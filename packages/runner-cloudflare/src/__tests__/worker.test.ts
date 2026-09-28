@@ -21,6 +21,7 @@ mock.module('cloudflare:workers', () => ({
 }))
 
 const { VozkaRunner } = await import('../worker')
+const { runnerInstanceName } = await import('../runner-key')
 
 const RUNNER_KEY = 'test-runner-key'
 const RUN_ID = '0198c0de-0000-7000-8000-000000000001'
@@ -118,10 +119,10 @@ interface Harness {
 	readonly touched: string[]
 }
 
-function harness(runnerKey?: string): Harness {
+function harness(runnerKey?: string, namespace: (touched: string[]) => Env['RUNNER'] = runnerNamespace): Harness {
 	const touched: string[] = []
 	const env: Env = {
-		RUNNER: runnerNamespace(touched),
+		RUNNER: namespace(touched),
 		RUN_LOGS: bucket(touched),
 		DB: database(touched),
 		ENVIRONMENT: 'stage',
@@ -172,7 +173,7 @@ describe('VozkaRunner.startRun', () => {
 	test("the right key proceeds to the run's container", async () => {
 		const { worker, touched } = harness(RUNNER_KEY)
 		await expect(worker.startRun(job)).rejects.toThrow(REACHED_CONTAINER)
-		expect(touched).toEqual([`idFromName:${RUN_ID}`])
+		expect(touched).toEqual([`idFromName:${await runnerInstanceName(RUNNER_KEY, RUN_ID)}`])
 	})
 })
 
@@ -198,6 +199,40 @@ describe('VozkaRunner.cancelRun', () => {
 	test("the right key proceeds to the run's container", async () => {
 		const { worker, touched } = harness(RUNNER_KEY)
 		await expect(worker.cancelRun(RUN_ID, RUNNER_KEY)).rejects.toThrow(REACHED_CONTAINER)
-		expect(touched).toEqual([`idFromName:${RUN_ID}`])
+		expect(touched).toEqual([`idFromName:${await runnerInstanceName(RUNNER_KEY, RUN_ID)}`])
+	})
+})
+
+/** A namespace whose ids are real enough to follow: `get` records the name it was given, then stops the call. */
+function addressingNamespace(touched: string[]): Env['RUNNER'] {
+	const refuse = (label: string) => (): never => {
+		touched.push(label)
+		throw new Error(REACHED_CONTAINER)
+	}
+	const id = (name: string): DurableObjectId => ({ name, toString: () => name, equals: (other) => other.name === name })
+	return {
+		idFromName: (name: string) => id(name),
+		newUniqueId: refuse('newUniqueId'),
+		idFromString: refuse('idFromString'),
+		get(target: DurableObjectId): never {
+			touched.push(`get:${target.name ?? ''}`)
+			throw new Error(REACHED_CONTAINER)
+		},
+		getByName: refuse('getByName'),
+		jurisdiction: refuse('jurisdiction'),
+	}
+}
+
+describe("a run's container is addressed by a keyed name", () => {
+	test('cancelRun reaches the same instance startRun created, and neither names it by the run id', async () => {
+		const { worker, touched } = harness(RUNNER_KEY, addressingNamespace)
+		await expect(worker.startRun(job)).rejects.toThrow(REACHED_CONTAINER)
+		await expect(worker.cancelRun(RUN_ID, RUNNER_KEY)).rejects.toThrow(REACHED_CONTAINER)
+
+		const addressed = touched.filter((entry) => entry.startsWith('get:'))
+		expect(addressed).toHaveLength(2)
+		expect(addressed[0]).toBe(addressed[1])
+		expect(addressed[0]).toBe(`get:${await runnerInstanceName(RUNNER_KEY, RUN_ID)}`)
+		expect(addressed[0]).not.toContain(RUN_ID)
 	})
 })

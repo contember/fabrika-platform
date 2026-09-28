@@ -1,9 +1,10 @@
-// The per-run container Durable Object. Mirrors the preventado pattern: a subclass of
+// The per-run container Durable Object: a subclass of
 // `@cloudflare/containers` `Container` whose `defaultPort` matches the in-container server, with a
 // generous `sleepAfter` so a long clone + install + provider deploy is never reaped mid-run.
 //
-// One DO instance == one container == one run. The vozka-runner Worker addresses a fresh instance per
-// run (`idFromName(runId)`), `startAndWaitForPorts()`, then relays the job through it. This DO lives in
+// One DO instance == one container == one run. The vozka-runner Worker addresses the instance by a KEYED
+// name (`runnerInstanceName`, an HMAC of the run id) that no other Worker can compute,
+// `startAndWaitForPorts()`, then relays the job through it. This DO lives in
 // vozka-runner (NOT the fabrika control plane) so a deploy of fabrika never resets the container that is
 // running that very deploy — the self-reset that previously orphaned fabrika's own runs.
 
@@ -11,6 +12,7 @@ import { Container } from '@cloudflare/containers'
 import { RUNNER_LOGS_PATH, RUNNER_PORT, RUNNER_STATUS_PATH, type RunnerStatus } from '@fabrika/runner-contract'
 import { backstopDecision, finishRun, isRunFinished } from './finish-run'
 import { logsKey, statusKey } from './relay'
+import { assertRunnerInstance } from './runner-key'
 import type { Env } from './worker-env'
 
 /** First backstop check, ~after a short deploy would normally finish (the relay handles the fast path). */
@@ -70,6 +72,7 @@ export class RunnerContainer extends Container<Env> {
 	 * status, because the control plane that would have applied it on the RPC return is the one that was reset.
 	 */
 	async armBackstop(runId: string, options: { dryRun: boolean }): Promise<void> {
+		await assertRunnerInstance(this.env.RUNNER, this.ctx.id, this.env.FABRIKA_RUNNER_KEY, runId)
 		const payload: BackstopPayload = { runId, deadline: Date.now() + BACKSTOP_MAX_MS, dryRun: options.dryRun }
 		await this.schedule(BACKSTOP_FIRST_DELAY_S, 'backstopCheck', payload)
 	}
@@ -77,6 +80,8 @@ export class RunnerContainer extends Container<Env> {
 	/** Scheduled backstop tick — records the run's terminal status if the relay didn't. Re-schedules itself while in flight. */
 	async backstopCheck(payload: BackstopPayload): Promise<void> {
 		const { runId, deadline } = payload
+		// Before the container or D1: a payload names a run, and only that run's own instance may record it.
+		await assertRunnerInstance(this.env.RUNNER, this.ctx.id, this.env.FABRIKA_RUNNER_KEY, runId)
 		// A tick armed before the payload carried `dryRun` belongs to a real deploy.
 		const dryRun = payload.dryRun === true
 		const expired = Date.now() > deadline

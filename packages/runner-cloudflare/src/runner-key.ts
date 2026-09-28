@@ -34,3 +34,39 @@ export const assertRunnerKey = async (configured: string | undefined, presented:
 		throw new Error('runner: unauthorized')
 	}
 }
+
+const INSTANCE_NAME_CONTEXT = 'vozka-runner/container-instance/v1:'
+
+/**
+ * The name a run's `RunnerContainer` is addressed by: HMAC-SHA256(FABRIKA_RUNNER_KEY, runId) as hex. Any
+ * Worker on the account can bind the class and address an instance by name, so a name derived from the
+ * run id alone would hand it the container of a real run; one derived with the key cannot be guessed.
+ * An unset key denies (fail closed), and the key never appears in the name or an error.
+ */
+export const runnerInstanceName = async (configured: string | undefined, runId: string): Promise<string> => {
+	if (configured === undefined || configured === '') {
+		throw new Error('runner: FABRIKA_RUNNER_KEY is not configured')
+	}
+	const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(configured), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+	const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${INSTANCE_NAME_CONTEXT}${runId}`))
+	return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** The slice of the `RUNNER` namespace that turns an instance name into its id. */
+export type RunnerInstanceIds = Pick<DurableObjectNamespace, 'idFromName'>
+
+/**
+ * Refuse to act for `runId` inside any instance but the one its keyed name addresses. An instance another
+ * Worker started under a name of its own choosing could otherwise write the terminal status (and the IAM
+ * reconcile) of a real run it names in a backstop payload.
+ */
+export const assertRunnerInstance = async (
+	namespace: RunnerInstanceIds,
+	self: DurableObjectId,
+	configured: string | undefined,
+	runId: string,
+): Promise<void> => {
+	if (!self.equals(namespace.idFromName(await runnerInstanceName(configured, runId)))) {
+		throw new Error('runner: this instance does not belong to that run')
+	}
+}

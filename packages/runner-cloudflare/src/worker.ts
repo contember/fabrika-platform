@@ -17,7 +17,7 @@ import { type CloudflareRunnerJob, isCloudflareRunnerJob } from '@fabrika/provid
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { finishRun, terminalRecord } from './finish-run'
 import { type ContainerLike, type RelayResult, relayRun } from './relay'
-import { assertRunnerKey } from './runner-key'
+import { assertRunnerKey, runnerInstanceName } from './runner-key'
 import type { Env } from './worker-env'
 
 export { RunnerContainer } from './RunnerContainer'
@@ -27,7 +27,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export class VozkaRunner extends WorkerEntrypoint<Env> {
 	/**
-	 * Execute one deploy run: address a fresh container instance for this `runId`, wait for its server
+	 * Execute one deploy run: address the container instance keyed to this `runId`, wait for its server
 	 * to come up, relay the job through it (logs + status → R2), then record the terminal status → D1.
 	 * Returns the terminal status to the caller — best-effort, since the caller may have been reset
 	 * mid-deploy; the D1 write is what guarantees the run is recorded regardless.
@@ -46,7 +46,7 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 		}
 		await assertRunnerKey(this.env.FABRIKA_RUNNER_KEY, job.runnerKey)
 
-		const id = this.env.RUNNER.idFromName(job.runId)
+		const id = this.env.RUNNER.idFromName(await runnerInstanceName(this.env.FABRIKA_RUNNER_KEY, job.runId))
 		const container = this.env.RUNNER.get(id)
 		await container.startAndWaitForPorts()
 		// Arm the backstop BEFORE the long relay: the container DO will record the terminal status on its
@@ -85,7 +85,7 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 			throw new Error('runner: invalid run id')
 		}
 
-		const container = this.env.RUNNER.get(this.env.RUNNER.idFromName(runId))
+		const container = this.env.RUNNER.get(this.env.RUNNER.idFromName(await runnerInstanceName(this.env.FABRIKA_RUNNER_KEY, runId)))
 		try {
 			await container.destroy()
 		} catch (err) {
