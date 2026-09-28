@@ -370,7 +370,8 @@ describe('Operations catalog projection window (backlog 84)', () => {
 	test('a flush that keeps coalescing starts no pass after its deadline, so it ends inside the lease TTL', async () => {
 		const { harness, deps } = fixture()
 		await register(harness, 'app-a')
-		const start = Date.now()
+		// Run in the past: a clock pushed into the future leaves uuidv7's monotonic clamp ahead of real time.
+		const start = Date.now() - 10 * 60 * 1000
 		let now = start
 		let calls = 0
 		// Every answer is `stale`, so the loop would run all its passes; each one costs 25 s of wall clock.
