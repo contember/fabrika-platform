@@ -9,6 +9,9 @@ that ships — only what genuinely helps a future reader. The git log holds the 
 
 <!-- optional: group by date or theme as it grows; one line per entry -->
 
+- [Close the locally testable backlog (2026-09-28)](sprint-2026-09-28-local-hardening.md)
+  — nine locally testable items: IAM correlation ids and principal key, catalog lease self-healing, the Cloudflare IAM reconcile on the run, keyed runner containers, in-place namespace profile changes, one-command Zerops registration, and a keyed private deploy in the local smoke.
+
 - [Connect the local builder to an installed platform (2026-09-21)](sprint-2026-09-21-local-builder-platform-flow.md)
   — completed 2026-09-23: human-approved local custody, exact-source and repeat deployment, CLI/UI preview, cross-plane verification and explicit recovery limits.
 

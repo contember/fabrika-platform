@@ -24,7 +24,7 @@ flow follows the same established audit semantics as the other Control mutations
 authorization and secret durability remain valid; this item does not make that feature privately
 blocked or justify a one-off audit mechanism inside it.
 
-[Item 57](./57-stop-the-caller-choosing-its-own-audit-correlation-id.md) concerns the provenance and
+Item 57 (shipped in the local-hardening sprint) concerned the provenance and
 bound of a request correlation value. This item concerns durable, exactly-once-visible delivery of a
 domain event and needs a separate stable event id.
 

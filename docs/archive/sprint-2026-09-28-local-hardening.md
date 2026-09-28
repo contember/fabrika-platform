@@ -1,3 +1,13 @@
+> **OUTCOME — shipped 2026-09-28 on branch `sprint/local-hardening`, not yet merged.** All seven work
+> units landed, each after an independent review and a leader-run gate. Commit map: WU2 → 4179dbe,
+> WU3 → 6312e80 (+ bf9a9cf test isolation fix), WU1 → 3eac6ad, WU6 → 2c0e694, WU4/88 → 04d01cd,
+> WU4/89 → cc22f19, WU7 → 817669d, WU5 → aa1c63d. Verification: `bun run typecheck`, `bun run lint`,
+> `bun run format:check`, and `bun run test` with `FABRIKA_TEST_POSTGRES_URL` set (3385 + 310 + 164
+> pass, 0 fail, 46 skip for S3 and live Zerops); `bun run local:reset && bun run local:smoke` passed
+> with a webhook-triggered keyed run on the fixture commit. Backlog closed: 57, 78, 79, 80, 81, 82, 84,
+> 88. Rescoped: 89 (keyed container name shipped; residual recorded). New: 92, 93, 94. Deferred: see the
+> run log.
+
 # Sprint — Close the locally testable backlog (2026-09-28)
 
 **Goal.** Close nine backlog items whose witness runs entirely on this machine: unit tests, the fake
@@ -137,3 +147,25 @@ a separate decision.
 ## Run log
 
 - 2026-09-28: Worktree `../fabrika-platform-local-hardening` created at the baseline.
+- 2026-09-28: Decisions made during the run: 89 cannot gate every DO method on `@cloudflare/containers`'
+  `Container` (RPC reaches TypeScript-private methods; the base class calls its own public ones), so the
+  user chose option (b), a keyed instance name, plus an instance check in the backstop methods → backlog
+  89 residual. 88 moved from at-most-once to at-least-once (IAM `putAppSchema` is a full-state PUT). 79
+  runs synchronously in the request, claims the row with the namespace lease and a `failed` marker
+  (a new state would need a D1 table rebuild behind the CHECK constraint), and treats the marker as
+  usable for deploys and proxy republish. `ZeropsApi` gained a required `configureAutoscaling`.
+- 2026-09-28: `local:smoke` was already broken at the baseline in three places: it called control REST
+  routes removed by the typed-RPC move, the Zerops emulator had no app-version upload lifecycle, and the
+  cheap `notes` app no longer compiled against `examples/zerops-app/zerops.yaml`. WU7 fixed all three.
+- 2026-09-28: Found and recorded: backlog 92 (`@fabrika/auth` trusts a caller's `cf-ray` on Zerops),
+  93 (stuck Cloudflare runs are never swept), 94 (two IAM reconciles of one app can land out of order).
+- 2026-09-28: Deferred, not recorded as items (small): the Node IAM root spells `X-Request-Id` instead of
+  sharing proxy-core's constant; `HttpOperationsService` drops the caller's `Request.signal`; the three
+  smaller findings in the former backlog 84 text (no final `getState` after the last handoff pass, the
+  relay-log line, a skipped `markApplied` row with no log); the emulator does not model the unpacker's
+  `BUILD_FAILED` for an archive without directory entries (the platform-facts row says so); assigning an
+  app environment to a namespace under update is refused until the update completes; the Zerops SIGTERM
+  grace period and the autoscaling read-back timing are unverified live.
+- 2026-09-28: Merge note: the main worktree's other sprint is changing `deploy_locks` and
+  `control/src/__tests__/operations-catalog.test.ts`; expect conflicts around WU3 and in
+  `docs/INDEX.md`, `docs/backlog/README.md` and `provider-zerops` test fakes when rebasing.

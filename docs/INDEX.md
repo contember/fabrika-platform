@@ -28,6 +28,8 @@ For local application development connected to an installation, see [Local build
 
 ## Active sprints
 
+[Close the locally testable backlog](archive/sprint-2026-09-28-local-hardening.md) shipped on 2026-09-28 on branch `sprint/local-hardening`: IAM correlation ids and one principal key, catalog lease self-healing, the Cloudflare IAM reconcile stored on the run, keyed runner containers, in-place namespace profile changes, one-command Zerops registration, and a local stack that exercises a private keyed deploy end to end.
+
 [Connect the local builder to an installed platform](archive/sprint-2026-09-21-local-builder-platform-flow.md) completed on 2026-09-23: human consent, local Zerops development and repeated Control deployment, with in-process cross-plane verification and documented browser/recovery limits.
 
 [Remove duplicate administrative REST](archive/sprint-2026-09-21-remove-duplicate-rest.md) shipped on 2026-09-21: RPC-only administration for Control and Operations, following [ADR-0041](decisions/0041-one-administrative-transport-for-control-and-operations.md).
@@ -115,8 +117,9 @@ of item 54 is a console architecture decision, not auth work.
   [ADR-0039](decisions/0039-retire-the-legacy-v1-source-credential-path.md) retired the legacy-v1
   generic delivery it used to owe. The
   production two-project shape and custom domains remain in
-  [`05`](backlog/05-bring-up-on-a-real-zerops-account.md); one-command local registration is
-  [`78`](backlog/78-register-a-zerops-app-from-local-config-in-one-command.md).
+  [`05`](backlog/05-bring-up-on-a-real-zerops-account.md). One-command local registration
+  (`fabrika app register`) shipped in the
+  [local-hardening sprint](archive/sprint-2026-09-28-local-hardening.md).
 - **Domain audit delivery is best-effort today.** `IamRpc.audit` intentionally returns before the IAM
   write is durable, which is the existing semantics followed by every Control mutation, including the
   source-connection flow. Repository-wide stable event ids, idempotent IAM acknowledgement and
