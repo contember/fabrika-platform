@@ -7,7 +7,8 @@ import { resolve } from 'node:path'
 // A relative import, because the module it names is dev-time only and therefore outside
 // `@fabrika/installation-zerops`'s published surface — see its header for why it cannot be exported.
 import { platformProxyManifestTemplate, resolvePlatformProxyManifest } from '../../installation-zerops/zerops/proxy-manifest'
-import { localSourceCredentialFixture } from './source-connection-fixture'
+import { githubDoubleApps } from './github-double/fixture'
+import { fixtureSharesAppKey, localSourceCredentialFixture } from './source-connection-fixture'
 
 export const REPO_ROOT = resolve(import.meta.dir, '..', '..', '..')
 export const LOCAL_STACK_DIR = resolve(REPO_ROOT, 'packages', 'local-stack')
@@ -72,6 +73,7 @@ export const prepareLocalSecrets = async (directory: string = STATE_DIR): Promis
 	if (existingFiles.length === requiredFiles.length) {
 		await ensureObjectStorageSecrets(directory)
 		await ensureSourceSecrets(directory)
+		await writeGitHubDoubleApps(directory)
 		return
 	}
 	if (existingFiles.length > 0) {
@@ -89,12 +91,8 @@ export const prepareLocalSecrets = async (directory: string = STATE_DIR): Promis
 	const sourceRpcKey = randomSecret()
 	const emulatorToken = randomSecret()
 	const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
-	const { privateKey: githubPrivateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 	const signingKeys = JSON.stringify([privateKey.export({ format: 'jwk' })])
-	const sourceCredentials = await localSourceCredentialFixture(
-		sourceRpcKey,
-		githubPrivateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
-	)
+	const sourceCredentials = await localSourceCredentialFixture(sourceRpcKey)
 
 	await Promise.all([
 		writeEnv(directory, 'platform-db.env', { POSTGRES_PASSWORD: platformDatabasePassword }),
@@ -135,6 +133,13 @@ export const prepareLocalSecrets = async (directory: string = STATE_DIR): Promis
 		writeEnv(directory, 'emulator.env', { LOCAL_ZEROPS_TOKEN: emulatorToken }),
 	])
 	await ensureObjectStorageSecrets(directory)
+	await writeGitHubDoubleApps(directory)
+}
+
+/** Only the public halves of the keyed source credentials, so the GitHub double can verify App JWTs. */
+async function writeGitHubDoubleApps(directory: string): Promise<void> {
+	const apps = githubDoubleApps(await readEnv(directory, 'source.env'))
+	await Bun.write(resolve(directory, 'github-double-apps.json'), `${JSON.stringify(apps, null, '\t')}\n`)
 }
 
 async function ensureObjectStorageSecrets(directory: string): Promise<void> {
@@ -170,14 +175,12 @@ async function ensureSourceSecrets(directory: string): Promise<void> {
 	}
 	const rpcKey = controlRpcKey ?? sourceRpcKey ?? randomSecret()
 	if (source === null) {
-		const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-		await writeEnv(
-			directory,
-			'source.env',
-			await localSourceCredentialFixture(rpcKey, privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()),
-		)
+		await writeEnv(directory, 'source.env', await localSourceCredentialFixture(rpcKey))
 	} else if (sourceRpcKey === undefined) {
 		throw new Error('the local source environment has no RPC credential')
+	} else if (fixtureSharesAppKey(source)) {
+		// Keeps the RPC key; only the fixture Apps' keys are replaced, one per connection.
+		await writeEnv(directory, 'source.env', await localSourceCredentialFixture(sourceRpcKey))
 	}
 	if (controlRpcKey === undefined) await writeEnv(directory, 'control.env', { ...control, FABRIKA_ZEROPS_SOURCE_RPC_KEY: rpcKey })
 }

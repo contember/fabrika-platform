@@ -31,9 +31,11 @@ export interface AppVersionRecord {
 	id: string
 	serviceStackId: string
 	projectId: string
-	status: 'BUILDING' | 'ACTIVE' | 'CANCELLED'
+	status: 'UPLOADING' | 'BUILDING' | 'ACTIVE' | 'CANCELLED'
 	sequence: number
 	activateAt?: number
+	/** Set once an archive was accepted on the version's upload URL; build-and-deploy refuses a version without one. */
+	uploaded?: boolean
 }
 
 /**
@@ -79,6 +81,12 @@ export interface IntegrationTokenRecord {
 	roleCode?: RoleCode
 }
 
+/** The highest app-version sequence a service ever issued, kept past a delete so no sequence repeats. */
+export interface AppVersionSequenceRecord {
+	serviceStackId: string
+	last: number
+}
+
 export interface EmulatorSnapshot {
 	nextProject: number
 	nextService: number
@@ -92,6 +100,7 @@ export interface EmulatorSnapshot {
 	appVersions: AppVersionRecord[]
 	processes: ProcessRecord[]
 	integrationTokens: IntegrationTokenRecord[]
+	appVersionSequences: AppVersionSequenceRecord[]
 }
 
 /**
@@ -141,4 +150,5 @@ export const emptySnapshot = (): EmulatorSnapshot => ({
 	appVersions: [],
 	processes: [],
 	integrationTokens: [],
+	appVersionSequences: [],
 })

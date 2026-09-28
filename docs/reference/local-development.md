@@ -28,11 +28,16 @@ machine API key described below.
 `local:smoke` is intentionally disruptive. It:
 
 1. creates or reuses the cheap `apps-prod` namespace with shared PostgreSQL;
-2. registers the notes app from its compiled Zerops manifest;
-3. triggers a deploy and waits for an external app-version id;
+2. registers the notes app from its compiled cheap-tier Zerops manifest as the private
+   repository `local-alpha/fabrika-example-zerops`, bound to the keyed fixture
+   connection `local-keyed-alpha`;
+3. sends a push signed with that connection's webhook secret to its scoped route
+   `/webhooks/github/local-keyed-alpha`, expects `200` with exactly one triggered
+   run, and waits for that run's external app-version id;
 4. hard-kills control while the emulated pipeline is `BUILDING`;
 5. starts control after the pipeline becomes `ACTIVE` and verifies startup
-   reconciliation plus terminal release projection;
+   reconciliation, terminal release projection, and that the run completed on
+   the fixture commit;
 6. verifies the explicit notes `publicOrigin`, stable managed ingest
    configuration, and deploy-scoped release values on the app service;
 7. checks the reconciled IAM schema, public and authenticated proxy routes, and
@@ -59,6 +64,58 @@ bun run local:reset
 
 This command removes only the `fabrika-local` Compose volumes and
 `packages/local-stack/.state/`. It then creates and starts a fresh stack.
+
+## GitHub double
+
+`source` needs GitHub for every keyed deploy: an installation token, the commit
+for a ref, the root `zerops.yaml`, and the tarball. The composition has no route
+to GitHub, so a small double answers those calls as `github-double` on the
+`platform` network (`packages/local-stack/src/github-double/`). It serves:
+
+| GitHub call                                      | Double behaviour                                                                                                                                                                             |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /app/installations/{id}/access_tokens`     | verifies the App JWT (RS256, `iss`, `iat`/`exp` window) against the App's public key; mints a token scoped to the requested repositories of that installation's owner, `contents: read` only |
+| `GET /repos/{owner}/{repo}/commits/{ref}`        | resolves the default branch, `refs/heads/<branch>` or the sha to one fixed commit                                                                                                            |
+| `GET /repos/{owner}/{repo}/contents/{path}?ref=` | serves the file raw (`application/vnd.github.raw+json` only)                                                                                                                                 |
+| `GET /repos/{owner}/{repo}/tarball/{ref}`        | `302` to `https://codeload.github.com/…?token=<one-time>`                                                                                                                                    |
+| codeload `…/legacy.tar.gz/{sha}?token=`          | serves a `git archive` tarball whose pax header names the commit; refuses a reused token and any `Authorization` header                                                                      |
+
+Every repository is private: a request without a token that names the
+repository answers `404`, as GitHub does. The one repository is
+`local-alpha/fabrika-example-zerops`, built from `examples/zerops-app` minus what
+its `.gitignore` excludes. It is the cheap-tier repository that the smoke registers,
+so its root `zerops.yaml` holds the contents of `zerops.shared-postgres.yaml`. Its
+commit is fixed:
+`0123456789abcdef0123456789abcdef01234567`.
+
+The double holds only public keys: the repository mount it shares with the
+other services has `packages/local-stack/.state/` masked by an empty `tmpfs`.
+Each fixture connection has its own App key, so a token requested through the
+wrong connection is refused. `local:up` derives
+`.state/github-double-apps.json` from the keyed credential bundles in
+`.state/source.env` every time it prepares the stack.
+
+`source` runs through `packages/local-stack/src/source-server.ts`. This file
+builds the production runtime with `createSourceRuntime` and passes a transport
+that maps `https://api.github.com` and `https://codeload.github.com` onto the
+double. The transport refuses every other destination. The production entry
+point, `packages/source-zerops/src/server.ts`, has no setting that moves those
+origins (ADR-0029).
+
+What the double does **not** cover:
+
+- real GitHub: App registration, the manifest flow, webhook configuration,
+  installation lookup, rate limits, and GitHub's error bodies;
+- the connection-status and verification calls (`GET /app`, installation
+  lookups), which the console uses but a deploy does not;
+- a repository whose contents change: the commit never moves;
+- a public repository: the anonymous source path has nothing to read, so an app
+  registered without a connection cannot deploy locally.
+
+A green `local:smoke` is therefore evidence for Fabrika's keyed path — credential
+selection by connection, token minting, private resolve and archive, and a scoped
+delivery that reaches a bound app. It is not evidence about GitHub itself. Only a
+live installation shows that.
 
 ## Local object storage
 
@@ -172,7 +229,7 @@ tracked files.
 
 The composition runs these real components:
 
-- IAM, Operations, control, and notes Bun servers;
+- IAM, Operations, control, source, and notes Bun servers;
 - their real PostgreSQL migrations and data stores;
 - SeaweedFS through the production S3-compatible run-log and Operations blob-store
   adapters;
@@ -196,9 +253,27 @@ PostgreSQL, SeaweedFS, IAM RPC, or Operations services.
 
 The stateful Zerops emulator implements only the REST calls used by
 `@fabrika/provider-zerops`: projects, services, service variables, imports, and
-app-version lifecycle. A delayed `BUILDING` to `ACTIVE` transition provides a
-restart-reconciliation witness. The emulator does not build code, run
-containers, bind domains, autoscale, provide HA, or reproduce Zerops logs.
+the app-version lifecycle. That lifecycle is create (`UPLOADING`, with a signed
+upload URL on the real `proxy.app-prg1.zerops.io` shape), upload, build-and-deploy,
+cancel, and delete. `source` uploads through its local composition root
+(`packages/local-stack/src/source-server.ts`), which maps only that upload
+endpoint onto the emulator. The emulator refuses what a provider regression
+would send:
+
+- an upload with a forged signature, or an archive that is not a non-empty gzip
+  tar;
+- a build-and-deploy of a version with no uploaded archive, or with a
+  `zeropsYaml` that does not parse or does not declare the selected setup.
+
+Two refusals are stricter than any recorded platform behaviour, not platform
+facts: a second upload to the same version (`409`) and deleting the active
+version. They exist so a provider that repeats an upload or deletes what it just
+activated fails locally. App-version sequences are monotonic per service and are
+never reused after a delete.
+
+A delayed `BUILDING` to `ACTIVE` transition provides a restart-reconciliation
+witness. The emulator does not build code, run containers, bind domains,
+autoscale, provide HA, or reproduce Zerops logs.
 
 ## Cloudflare Worker proxy witness
 

@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import {
 	type AppVersionRecord,
 	emptySnapshot,
@@ -33,6 +34,11 @@ import {
 	serviceStackNotFound,
 } from './zerops-emulator/protocol'
 
+/** The upload URL shape `source` accepts (`validateUploadUrl`); only its query is the double's own. */
+export const ZEROPS_UPLOAD_ORIGIN = 'https://proxy.app-prg1.zerops.io'
+export const ZEROPS_UPLOAD_PATH = '/api/rest/object-storage/upload'
+const TAR_BLOCK_BYTES = 512
+
 export interface ZeropsEmulatorOptions {
 	token: string
 	stateFile?: string
@@ -61,6 +67,10 @@ class ZeropsEmulator {
 		const path = url.pathname.replace(/^\/api\/rest\/public/, '')
 		if (path === '/healthz' && request.method === 'GET') {
 			return json({ ok: true })
+		}
+		// A pre-signed URL: the uploader holds no Zerops token, only the URL the app-version create returned.
+		if (url.pathname === ZEROPS_UPLOAD_PATH) {
+			return await this.upload(request, url)
 		}
 		if (request.headers.get('authorization') !== `Bearer ${this.options.token}`) {
 			return error(401, 'UNAUTHORIZED', 'invalid bearer token')
@@ -113,6 +123,60 @@ class ZeropsEmulator {
 			return json(this.importResponse(project, services))
 		}
 
+		// The application lifecycle the provider drives: create a version, upload its archive to the returned
+		// URL, then build-and-deploy it. Each step refuses what the platform would, so a provider that skips
+		// or reorders one fails here too.
+		const createVersion = path.match(/^\/service-stack\/([^/]+)\/app-version$/)
+		if (createVersion !== null && request.method === 'POST') {
+			const found = this.service(decodeURIComponent(createVersion[1] ?? ''))
+			if (found === undefined) {
+				return serviceStackNotFound()
+			}
+			const name = property(await parseJsonBody(request), 'name')
+			if (name !== undefined && (typeof name !== 'string' || name.trim() === '')) {
+				return error(400, 'invalidUserInput', 'name must be a non-empty string')
+			}
+			const version: AppVersionRecord = {
+				id: id('version', this.state.nextVersion++),
+				serviceStackId: found.id,
+				projectId: found.projectId,
+				status: 'UPLOADING',
+				sequence: this.nextSequence(found.id),
+			}
+			this.state.appVersions.push(version)
+			await this.persist()
+			return json({ ...version, uploadUrl: this.uploadUrl(version.id) })
+		}
+
+		const buildAndDeploy = path.match(/^\/app-version\/([^/]+)\/build-and-deploy$/)
+		if (buildAndDeploy !== null && request.method === 'PUT') {
+			const version = this.version(decodeURIComponent(buildAndDeploy[1] ?? ''))
+			if (version === undefined) {
+				return error(400, 'APP_VERSION_NOT_FOUND', 'app version not found')
+			}
+			// Synthetic SHOUTING_CASE codes, like the one above: the platform's own were never read off the wire.
+			if (version.status !== 'UPLOADING' || version.uploaded !== true) {
+				return error(400, 'APP_VERSION_NOT_UPLOADED', 'app version has no uploaded archive to build')
+			}
+			const body = await parseJsonBody(request)
+			const refusal = descriptorRefusal(property(body, 'zeropsYaml'), property(body, 'zeropsYamlSetup'))
+			if (refusal !== undefined) {
+				return error(400, 'INVALID_ZEROPS_YAML', refusal)
+			}
+			const activationDelayMs = this.options.activationDelayMs ?? 0
+			version.status = activationDelayMs === 0 ? 'ACTIVE' : 'BUILDING'
+			if (activationDelayMs === 0) {
+				const service = this.service(version.serviceStackId)
+				if (service !== undefined) service.activeAppVersionId = version.id
+			} else {
+				version.activateAt = this.now() + activationDelayMs
+			}
+			// UNVERIFIED NAME: no live run recorded this operation's action name; `trigger-pipeline`'s is reused.
+			const started = this.createProcess('stack.deploy', { serviceStackId: version.serviceStackId, appVersionId: version.id })
+			await this.persist()
+			return json(this.processResponse(started))
+		}
+
 		const trigger = path.match(/^\/service-stack\/([^/]+)\/trigger-pipeline$/)
 		if (trigger !== null && request.method === 'PUT') {
 			const service = this.service(decodeURIComponent(trigger[1] ?? ''))
@@ -132,7 +196,7 @@ class ZeropsEmulator {
 				serviceStackId: service.id,
 				projectId: service.projectId,
 				status: activationDelayMs === 0 ? 'ACTIVE' : 'BUILDING',
-				sequence: this.state.appVersions.filter((item) => item.serviceStackId === service.id).length + 1,
+				sequence: this.nextSequence(service.id),
 				...(activationDelayMs === 0 ? {} : { activateAt: this.now() + activationDelayMs }),
 			}
 			this.state.appVersions.push(version)
@@ -167,6 +231,19 @@ class ZeropsEmulator {
 			// The platform answers 400 rather than 404 here; its CODE was never read off the wire, so the double
 			// uses a deliberately synthetic SHOUTING_CASE one that could not be mistaken for the platform's.
 			return version === undefined ? error(400, 'APP_VERSION_NOT_FOUND', 'app version not found') : json(version)
+		}
+
+		if (appVersion !== null && request.method === 'DELETE') {
+			const version = this.version(decodeURIComponent(appVersion[1] ?? ''))
+			if (version === undefined) {
+				return error(400, 'APP_VERSION_NOT_FOUND', 'app version not found')
+			}
+			if (this.service(version.serviceStackId)?.activeAppVersionId === version.id) {
+				return error(400, 'APP_VERSION_IS_ACTIVE', 'the active app version cannot be deleted')
+			}
+			this.state.appVersions = this.state.appVersions.filter((item) => item.id !== version.id)
+			await this.persist()
+			return json({ success: true })
 		}
 
 		const cancel = path.match(/^\/app-version\/([^/]+)\/cancel-build$/)
@@ -211,6 +288,24 @@ class ZeropsEmulator {
 			const started = this.createProcess('stack.enableSubdomainAccess', { serviceStackId: found.id })
 			await this.persist()
 			return json(this.processResponse(started))
+		}
+
+		// The one way a live profile moves; a re-import with a changed `profile` changes nothing (see the
+		// import route). The action name is ours — no live run has recorded the platform's.
+		const autoscaling = path.match(/^\/service-stack\/([^/]+)\/autoscaling$/)
+		if (autoscaling !== null && request.method === 'PUT') {
+			const found = this.service(decodeURIComponent(autoscaling[1] ?? ''))
+			if (found === undefined) {
+				return serviceStackNotFound()
+			}
+			const profile = stringProperty(await parseJsonBody(request), 'autoscalingProfileId')
+			if (profile === undefined) {
+				return error(400, 'invalidUserInput', 'autoscalingProfileId is required')
+			}
+			found.autoscalingProfileId = profile
+			const started = this.createProcess('stack.autoscaling', { serviceStackId: found.id })
+			await this.persist()
+			return json({ process: this.processResponse(started) })
 		}
 
 		const serviceByName = path.match(/^\/service-stack-by-name\/([^/]+)\/([^/]+)$/)
@@ -424,6 +519,53 @@ class ZeropsEmulator {
 		return error(404, 'NOT_FOUND', 'endpoint is outside the local Zerops contract')
 	}
 
+	/** Accept one gzip tar archive for a version still waiting for it, authorized by the URL's signature. */
+	private async upload(request: Request, url: URL): Promise<Response> {
+		const appVersionId = url.searchParams.get('appVersionId') ?? ''
+		const signature = url.searchParams.get('signature') ?? ''
+		const expected = this.uploadSignature(appVersionId)
+		if (
+			request.method !== 'PUT' || signature.length !== expected.length
+			|| !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
+		) {
+			return error(403, 'UPLOAD_FORBIDDEN', 'upload URL is not valid')
+		}
+		const version = this.version(appVersionId)
+		if (version === undefined) {
+			return error(404, 'APP_VERSION_NOT_FOUND', 'app version not found')
+		}
+		if (version.status !== 'UPLOADING' || version.uploaded === true) {
+			return error(409, 'APP_VERSION_NOT_UPLOADING', 'app version does not accept an upload')
+		}
+		const refusal = archiveRefusal(new Uint8Array(await request.arrayBuffer()))
+		if (refusal !== undefined) {
+			return error(400, 'INVALID_ARCHIVE', refusal)
+		}
+		version.uploaded = true
+		await this.persist()
+		return json({})
+	}
+
+	/** Monotonic per service: one more than any version the service ever had, deleted ones included. */
+	private nextSequence(serviceStackId: string): number {
+		const record = this.state.appVersionSequences.find((entry) => entry.serviceStackId === serviceStackId)
+		const live = this.state.appVersions.filter((item) => item.serviceStackId === serviceStackId).map((item) => item.sequence)
+		const next = Math.max(record?.last ?? 0, ...live) + 1
+		if (record === undefined) this.state.appVersionSequences.push({ serviceStackId, last: next })
+		else record.last = next
+		return next
+	}
+
+	private uploadUrl(appVersionId: string): string {
+		const query = new URLSearchParams({ appVersionId, signature: this.uploadSignature(appVersionId) })
+		return `${ZEROPS_UPLOAD_ORIGIN}${ZEROPS_UPLOAD_PATH}?${query.toString()}`
+	}
+
+	/** Derived, never stored: the state file and `/__local/state` stay free of anything credential-shaped. */
+	private uploadSignature(appVersionId: string): string {
+		return createHmac('sha256', this.options.token).update(`upload:${appVersionId}`).digest('hex')
+	}
+
 	private createProject(clientId: string, document: ImportDocument): ProjectRecord {
 		const spec = document.project
 		if (spec === undefined) {
@@ -577,6 +719,44 @@ class ZeropsEmulator {
 			await Bun.write(this.options.stateFile, `${JSON.stringify(this.state, null, 2)}\n`)
 		}
 	}
+}
+
+/** A non-empty gzip tar: at least one ustar entry header, whole blocks, and the end-of-archive marker. */
+function archiveRefusal(body: Uint8Array<ArrayBuffer>): string | undefined {
+	let tar: Uint8Array
+	try {
+		tar = Bun.gunzipSync(body)
+	} catch {
+		return 'the archive is not gzip'
+	}
+	if (tar.byteLength < TAR_BLOCK_BYTES * 3 || tar.byteLength % TAR_BLOCK_BYTES !== 0) {
+		return 'the archive is empty or truncated'
+	}
+	if (new TextDecoder().decode(tar.subarray(257, 262)) !== 'ustar') {
+		return 'the archive does not start with a tar entry'
+	}
+	if (tar.subarray(tar.byteLength - TAR_BLOCK_BYTES * 2).some((byte) => byte !== 0)) {
+		return 'the archive has no end-of-archive marker'
+	}
+	return undefined
+}
+
+/** The descriptor a build runs from must parse and name the setup the caller selects. */
+function descriptorRefusal(zeropsYaml: unknown, setup: unknown): string | undefined {
+	if (typeof zeropsYaml !== 'string' || zeropsYaml.trim() === '') return 'zeropsYaml is required'
+	if (setup !== undefined && (typeof setup !== 'string' || setup === '')) return 'zeropsYamlSetup must be a non-empty string'
+	let document: unknown
+	try {
+		document = Bun.YAML.parse(zeropsYaml)
+	} catch {
+		return 'zeropsYaml does not parse'
+	}
+	const entries = property(document, 'zerops')
+	if (!Array.isArray(entries) || entries.length === 0) return 'zeropsYaml declares no setup'
+	if (setup !== undefined && !entries.some((entry) => property(entry, 'setup') === setup)) {
+		return 'zeropsYaml does not declare the selected setup'
+	}
+	return undefined
 }
 
 export const createZeropsEmulator = async (options: ZeropsEmulatorOptions): Promise<(request: Request) => Promise<Response>> => {

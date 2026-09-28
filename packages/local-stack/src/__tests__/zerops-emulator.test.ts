@@ -1,6 +1,8 @@
 import { createZeropsApi, type FetchLike, type Sleeper, waitForProcess } from '@fabrika/provider-zerops'
+import { validateUploadUrl } from '@fabrika/source-zerops'
 import { beforeAll, describe, expect, test } from 'bun:test'
 import { type FactContext, factsFor, type FactTransport, runFact } from '../../../provider-zerops/src/__tests__/platform-facts'
+import { gitArchiveTarball } from '../github-double/tarball'
 import { createZeropsEmulator } from '../zerops-emulator'
 
 const token = 'local-test-token'
@@ -314,6 +316,108 @@ describe('local Zerops emulator', () => {
 		const handler = await createZeropsEmulator({ token })
 		const response = await handler(new Request('http://zerops.local/api/rest/public/__local/state'))
 		expect(response.status).toBe(401)
+	})
+})
+
+describe('local Zerops emulator: the application version lifecycle', () => {
+	const DESCRIPTOR = ['zerops:', '  - setup: api', '    run:', '      start: bun src/server.ts', ''].join('\n')
+	const archive = (): Uint8Array<ArrayBuffer> =>
+		gitArchiveTarball({
+			prefix: 'owner-repo-0123456/',
+			commitSha: '0123456789abcdef0123456789abcdef01234567',
+			mtimeSeconds: 1_700_000_000,
+			files: [{ path: 'zerops.yaml', contents: new TextEncoder().encode(DESCRIPTOR), executable: false }],
+		})
+
+	const service = async (options: { activationDelayMs?: number; now?: () => number } = {}) => {
+		const { api, handler } = await emulator(options)
+		const imported = await api.importProject({
+			clientId: 'local-client',
+			yaml: ['project:', '  name: versions', 'services:', '  - hostname: api', '    type: alpine/bun@1.3'].join('\n'),
+			signal,
+		})
+		const upload = (uploadUrl: string, body: BodyInit): Promise<Response> => handler(new Request(uploadUrl, { method: 'PUT', body }))
+		return { api, handler, upload, serviceId: imported.services[0]?.id ?? '' }
+	}
+
+	test('creates a version with an upload URL source accepts, takes the archive, then builds and activates it', async () => {
+		let now = 1_000
+		const { api, upload, serviceId } = await service({ activationDelayMs: 5_000, now: () => now })
+		const version = await api.createAppVersion({ serviceId, name: 'run-1', signal })
+		expect(() => validateUploadUrl(version.uploadUrl)).not.toThrow()
+		expect((await api.getAppVersion({ appVersionId: version.id, signal })).status).toBe('UPLOADING')
+
+		expect((await upload(version.uploadUrl, archive())).status).toBe(200)
+		expect((await api.getAppVersion({ appVersionId: version.id, signal })).status).toBe('UPLOADING')
+
+		const process = await api.buildAndDeployAppVersion({ appVersionId: version.id, zeropsYaml: DESCRIPTOR, zeropsYamlSetup: 'api', signal })
+		expect(process).toMatchObject({ status: 'PENDING', actionName: 'stack.deploy', appVersionId: version.id })
+		expect((await api.getAppVersion({ appVersionId: version.id, signal })).status).toBe('BUILDING')
+		now += 5_000
+		expect((await api.getAppVersion({ appVersionId: version.id, signal })).status).toBe('ACTIVE')
+		expect((await api.getService({ serviceId, signal })).activeAppVersionId).toBe(version.id)
+	})
+
+	test('refuses to build a version whose archive never arrived', async () => {
+		const { api, serviceId } = await service()
+		const version = await api.createAppVersion({ serviceId, signal })
+		await expect(api.buildAndDeployAppVersion({ appVersionId: version.id, zeropsYaml: DESCRIPTOR, signal })).rejects.toThrow('(400)')
+		await expect(api.buildAndDeployAppVersion({ appVersionId: 'version-999999', zeropsYaml: DESCRIPTOR, signal })).rejects.toThrow('(400)')
+	})
+
+	test('refuses a forged upload URL, an empty or non-gzip archive, and a second upload', async () => {
+		const { api, upload, serviceId } = await service()
+		const version = await api.createAppVersion({ serviceId, signal })
+		const forged = new URL(version.uploadUrl)
+		forged.searchParams.set('signature', '0'.repeat(64))
+		expect((await upload(forged.toString(), archive())).status).toBe(403)
+		expect((await upload(version.uploadUrl, new Uint8Array())).status).toBe(400)
+		expect((await upload(version.uploadUrl, 'not an archive')).status).toBe(400)
+		expect((await upload(version.uploadUrl, Bun.gzipSync(new Uint8Array(1024)))).status).toBe(400)
+		await expect(api.buildAndDeployAppVersion({ appVersionId: version.id, zeropsYaml: DESCRIPTOR, signal })).rejects.toThrow('(400)')
+
+		expect((await upload(version.uploadUrl, archive())).status).toBe(200)
+		expect((await upload(version.uploadUrl, archive())).status).toBe(409)
+	})
+
+	test('refuses a descriptor that does not parse or does not declare the selected setup', async () => {
+		const { api, upload, serviceId } = await service()
+		const version = await api.createAppVersion({ serviceId, signal })
+		await upload(version.uploadUrl, archive())
+		await expect(api.buildAndDeployAppVersion({ appVersionId: version.id, zeropsYaml: DESCRIPTOR, zeropsYamlSetup: 'other', signal })).rejects
+			.toThrow('(400)')
+		await expect(api.buildAndDeployAppVersion({ appVersionId: version.id, zeropsYaml: 'zerops: [', signal })).rejects.toThrow('(400)')
+		expect((await api.getAppVersion({ appVersionId: version.id, signal })).status).toBe('UPLOADING')
+	})
+
+	test('creates a version only on a service that exists', async () => {
+		await expect((await client()).createAppVersion({ serviceId: 'service-999999', signal })).rejects.toThrow('(400)')
+	})
+
+	test('never repeats a sequence after a delete, including a delete of the newest version', async () => {
+		const { api, serviceId } = await service()
+		const sequence = async (appVersionId: string) => (await api.getAppVersion({ appVersionId, signal })).sequence
+		const first = await api.createAppVersion({ serviceId, signal })
+		const second = await api.createAppVersion({ serviceId, signal })
+		const third = await api.createAppVersion({ serviceId, signal })
+		expect([await sequence(first.id), await sequence(second.id), await sequence(third.id)]).toEqual([1, 2, 3])
+		await api.deleteAppVersion({ appVersionId: second.id, signal })
+		const fourth = await api.createAppVersion({ serviceId, signal })
+		expect(await sequence(fourth.id)).toBe(4)
+		await api.deleteAppVersion({ appVersionId: fourth.id, signal })
+		expect(await sequence((await api.createAppVersion({ serviceId, signal })).id)).toBe(5)
+	})
+
+	test('deletes a version that never went live, and refuses to delete the active one', async () => {
+		const { api, upload, serviceId } = await service()
+		const abandoned = await api.createAppVersion({ serviceId, signal })
+		await api.deleteAppVersion({ appVersionId: abandoned.id, signal })
+		await expect(api.getAppVersion({ appVersionId: abandoned.id, signal })).rejects.toThrow('(400)')
+
+		const live = await api.createAppVersion({ serviceId, signal })
+		await upload(live.uploadUrl, archive())
+		await api.buildAndDeployAppVersion({ appVersionId: live.id, zeropsYaml: DESCRIPTOR, signal })
+		await expect(api.deleteAppVersion({ appVersionId: live.id, signal })).rejects.toThrow('(400)')
 	})
 })
 

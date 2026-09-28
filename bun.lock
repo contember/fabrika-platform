@@ -380,6 +380,7 @@
         "@fabrika/proxy": "workspace:*",
         "@fabrika/proxy-contract": "workspace:*",
         "@fabrika/proxy-core": "workspace:*",
+        "@fabrika/source-zerops": "workspace:*",
       },
       "devDependencies": {
         "@types/bun": "latest",

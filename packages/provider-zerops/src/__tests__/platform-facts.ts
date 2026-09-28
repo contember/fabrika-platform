@@ -671,7 +671,8 @@ export const PLATFORM_FACTS: readonly PlatformFact[] = [
 		script: 'unpacker-flat-archive',
 		live: 'build',
 		emulator: false,
-		emulatorNote: 'the double has none of the three upload routes and runs no build',
+		emulatorNote:
+			'the double takes the upload and build-and-deploy but runs no build, so it cannot tell a flat archive from one with directory entries',
 	},
 	{
 		id: 'unpacker-directory-entries-build-active',
@@ -681,7 +682,8 @@ export const PLATFORM_FACTS: readonly PlatformFact[] = [
 		script: 'unpacker-directory-entries',
 		live: 'build',
 		emulator: false,
-		emulatorNote: 'the double has none of the three upload routes and runs no build',
+		emulatorNote:
+			'the double takes the upload and build-and-deploy but runs no build, so it cannot tell a flat archive from one with directory entries',
 	},
 
 	// ── deleting, and what an absent id answers ──────────────────────────────────
@@ -759,7 +761,7 @@ export const PLATFORM_FACTS: readonly PlatformFact[] = [
 		live: 'not-probed',
 		liveNote: 'needs a built app version AND a race against a user-data process that finishes in ~3 s',
 		emulator: false,
-		emulatorNote: 'the double has no `build-and-deploy` route',
+		emulatorNote: 'the double has the `build-and-deploy` route but never refuses it while a user-data process is pending',
 	},
 	{
 		id: 'env-omits-zerops-yaml-vars',
@@ -819,7 +821,7 @@ export const PLATFORM_FACTS: readonly PlatformFact[] = [
 		live: 'not-probed',
 		liveNote: 'an app version exists only after a build; the two unpacker rows assert two members of the enum and nothing asserts closure',
 		emulator: false,
-		emulatorNote: 'the double models three of the thirteen statuses',
+		emulatorNote: 'the double models four of the thirteen statuses',
 	},
 	{
 		id: 'project-delete-is-a-process',

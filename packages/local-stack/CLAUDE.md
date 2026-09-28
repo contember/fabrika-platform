@@ -71,6 +71,12 @@ bun run test:browser  # the opice suites in tests/browser/
   `docs/reference/zerops-platform.md` for what is actually verified. Its behaviour is pinned by the
   shared `platform-facts` table (`packages/provider-zerops/src/__tests__/platform-facts.ts`), which
   the opt-in live suite runs against a real account — change a fact there, not here.
+- **The GitHub double is a test double for GitHub's API, not for GitHub.** `source` reaches it only
+  through the transport in `src/source-server.ts`, a local composition root over the production
+  `createSourceRuntime`. Never give `source-zerops` an environment variable or config field that moves
+  its GitHub origins to make this work — ADR-0029 fixes them, and `source-zerops`'s `config.test.ts`
+  asserts it. The double verifies every App JWT against the fixture's public key; keep it refusing
+  what GitHub refuses.
 - **`local:smoke` is disruptive by design** — it hard-kills control mid-pipeline to prove startup
   reconciliation and exactly-once counting. Do not soften a step to make it pass; a failure there is
   a real finding.

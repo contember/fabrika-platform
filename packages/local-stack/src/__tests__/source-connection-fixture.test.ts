@@ -10,7 +10,7 @@ NjpcKCfCXekInbtbJjAC43eQG8vgFgqf5zTAdD91RLdyHuoXBj0u
 
 describe('local source connection fixture', () => {
 	test('composes two independent v2 slots and no unkeyed credential', async () => {
-		const env = await localSourceCredentialFixture('local-rpc-key', PRIVATE_KEY)
+		const env = await localSourceCredentialFixture('local-rpc-key', () => PRIVATE_KEY)
 		expect(env.FABRIKA_SOURCE_RPC_KEY).toBe('local-rpc-key')
 		expect(Object.keys(env).filter((name) => name.startsWith('GITHUB_APP_') && !name.startsWith(ZEROPS_SOURCE_CREDENTIAL_ENV_V2_PREFIX)))
 			.toEqual([])
@@ -19,5 +19,14 @@ describe('local source connection fixture', () => {
 		expect(slots.map(([, value]) => decodeZeropsSourceCredentialBundleV2(value).connectionId).sort()).toEqual(
 			[...LOCAL_KEYED_GITHUB_CONNECTION_IDS].sort(),
 		)
+	})
+
+	test('gives every connection its own App key by default', async () => {
+		const env = await localSourceCredentialFixture('local-rpc-key')
+		const keys = Object.entries(env)
+			.filter(([name]) => name.startsWith(ZEROPS_SOURCE_CREDENTIAL_ENV_V2_PREFIX))
+			.map(([, value]) => decodeZeropsSourceCredentialBundleV2(value).privateKeyPem)
+		expect(keys).toHaveLength(2)
+		expect(new Set(keys).size).toBe(2)
 	})
 })

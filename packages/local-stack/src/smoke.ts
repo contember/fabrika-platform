@@ -1,4 +1,3 @@
-import cheapNotesConfig from '@fabrika/example-zerops-app/cheap'
 import {
 	DEFAULT_OPERATIONS_SERVICE_KEY,
 	FABRIKA_APP_ID,
@@ -11,47 +10,31 @@ import {
 	operationsEnvelopeUrl,
 	operationsReleaseName,
 } from '@fabrika/operations-contract'
-import { compileFabrikaManifest, createZeropsArtifactSourceDescriptor, zeropsArtifactCodec } from '@fabrika/provider-zerops'
 import { createHmac, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { LOCAL_NOTES_REPOSITORY } from './github-double/fixture'
 import { requireMachineKey } from './machine-key'
 import { COMPOSE_FILE, REPO_ROOT, STATE_DIR } from './prepare'
-import { LOCAL_SOURCE_CONNECTIONS } from './source-connection-fixture'
+import {
+	CONTROL_ORIGIN,
+	NOTES_REPO_URL,
+	NOTES_SOURCE_CONNECTION,
+	poll,
+	property,
+	requiredArray,
+	requiredString,
+	type SmokeControl,
+	smokeControl,
+} from './smoke-control'
 
-const CONTROL_ORIGIN = 'http://control.fabrika.localhost:18080'
 const IAM_ORIGIN = 'http://iam.fabrika.localhost:18080'
 const NOTES_ORIGIN = 'http://notes.fabrika.localhost:18081'
 const OPERATIONS_ORIGIN = 'http://errors.fabrika.localhost:18080'
 const NOTES_APP_ID = 'notes'
 const NOTES_ENVIRONMENT = 'prod'
 const NOTES_DEPLOY_SERVICE = 'notesapi'
-const SMOKE_COMMIT_SHA = '0123456789abcdef0123456789abcdef01234567'
-// The keyed connection the notes app is bound to; its scoped route is the only one that can trigger it.
-const NOTES_SOURCE_CONNECTION = LOCAL_SOURCE_CONNECTIONS[0]
-if (NOTES_SOURCE_CONNECTION === undefined) throw new Error('the local source connection fixture is empty')
 const EXTERNAL_ACTIVATION_WAIT_MS = 11_000
-const POLL_INTERVAL_MS = 200
-const POLL_TIMEOUT_MS = 30_000
-
-const property = (value: unknown, key: string): unknown =>
-	typeof value === 'object' && value !== null && key in value ? Reflect.get(value, key) : undefined
-
-const requiredString = (value: unknown, key: string): string => {
-	const found = property(value, key)
-	if (typeof found !== 'string' || found === '') {
-		throw new Error(`response is missing ${key}`)
-	}
-	return found
-}
-
-const requiredArray = (value: unknown, key: string): unknown[] => {
-	const found = property(value, key)
-	if (!Array.isArray(found)) {
-		throw new Error(`response is missing ${key}`)
-	}
-	return found
-}
 
 const parseJson = (text: string, description: string): unknown => {
 	try {
@@ -109,14 +92,6 @@ const requestJson = async (
 	return body
 }
 
-/**
- * A machine call to the control API, through the proxy. The bearer is an IAM-issued `px_` service key
- * because that is the only machine credential the `service` gate can exchange — the provisioning key
- * has no `credentials` row and the proxy refuses it before control sees it.
- */
-const controlRequest = (path: string, machineKey: string, options: { body?: unknown; method?: string } = {}): Promise<unknown> =>
-	requestJson(CONTROL_ORIGIN, `/api${path}`, { bearer: machineKey, ...options })
-
 const compose = async (args: string[], expectSuccess = true, showOutput = true): Promise<number> => {
 	const process = Bun.spawn(
 		['docker', 'compose', '--project-name', 'fabrika-local', '--file', COMPOSE_FILE, ...args],
@@ -164,115 +139,16 @@ const postgresOutput = (database: 'control' | 'operations', sql: string): Promis
 		sql,
 	])
 
-const poll = async <T>(description: string, read: () => Promise<T>, done: (value: T) => boolean): Promise<T> => {
-	const deadline = Date.now() + POLL_TIMEOUT_MS
-	while (Date.now() < deadline) {
-		const value = await read()
-		if (done(value)) {
-			return value
-		}
-		await Bun.sleep(POLL_INTERVAL_MS)
-	}
-	throw new Error(`timed out waiting for ${description}`)
-}
-
-/** Provisioning runs behind the control queue now, so the request only enqueues it (backlog 74). */
-const namespaceIsReady = async (machineKey: string): Promise<void> => {
-	const namespace = await poll(
-		'deployment namespace apps-prod to become ready',
-		() => controlRequest('/namespaces/apps-prod', machineKey),
-		(value) => property(value, 'state') === 'ready' || property(value, 'state') === 'failed',
-	)
-	if (property(namespace, 'state') === 'failed') {
-		throw new Error(
-			`deployment namespace apps-prod failed to provision: ${String(property(namespace, 'lastErrorCode') ?? 'unknown')}: ${
-				String(property(namespace, 'lastError') ?? 'no reason recorded')
-			}`,
-		)
-	}
-}
-
-const ensureNamespace = async (machineKey: string): Promise<void> => {
-	const namespaces = await controlRequest('/namespaces', machineKey)
-	const existing = requiredArray(namespaces, 'items').find((item) => property(item, 'id') === 'apps-prod')
-	if (property(existing, 'state') === 'ready') {
-		return
-	}
-	if (existing !== undefined) {
-		await controlRequest('/namespaces/apps-prod/reconcile', machineKey, { body: {} })
-		await namespaceIsReady(machineKey)
-		return
-	}
-	const plan = await controlRequest('/namespaces/plan', machineKey, {
-		body: { id: 'apps-prod', env: 'prod', preset: 'cheap' },
-	})
-	const namespace = property(plan, 'namespace')
-	if (namespace === undefined) {
-		throw new Error('namespace plan is missing namespace')
-	}
-	await controlRequest('/namespaces', machineKey, { body: namespace })
-	await namespaceIsReady(machineKey)
-}
-
-const ensureNotesApp = async (machineKey: string): Promise<void> => {
-	const apps = await controlRequest('/apps', machineKey)
-	const sourceDescriptor = await createZeropsArtifactSourceDescriptor(readFileSync(resolve(REPO_ROOT, 'examples/zerops-app/zerops.yaml'), 'utf8'))
-	const manifest = compileFabrikaManifest(cheapNotesConfig, 'prod', sourceDescriptor)
-	const target = { provider: 'zerops', version: 2, payload: {} }
-	const artifact = {
-		provider: 'zerops',
-		version: zeropsArtifactCodec.version,
-		payload: zeropsArtifactCodec.encode(manifest),
-	}
-	if (requiredArray(apps, 'items').some((item) => property(item, 'id') === 'notes')) {
-		const environments = await controlRequest('/apps/notes/envs', machineKey)
-		const existing = requiredArray(environments, 'items').find((item) => property(item, 'env') === 'prod')
-		if (
-			property(existing, 'domain') !== 'notes.fabrika.localhost'
-			|| property(existing, 'publicOrigin') !== 'http://notes.fabrika.localhost:18081'
-		) {
-			await controlRequest('/apps/notes/envs/prod', machineKey, {
-				method: 'PUT',
-				body: {
-					domain: 'notes.fabrika.localhost',
-					publicOrigin: 'http://notes.fabrika.localhost:18081',
-					triggerRef: property(existing, 'triggerRef') ?? 'refs/heads/main',
-					namespaceId: property(existing, 'namespaceId') ?? 'apps-prod',
-					target: property(existing, 'target') ?? target,
-					artifact: property(existing, 'artifact') ?? artifact,
-				},
-			})
-		}
-		return
-	}
-	await controlRequest('/register-app', machineKey, {
-		body: {
-			id: 'notes',
-			repoUrl: 'https://github.com/contember/fabrika-platform.git',
-			defaultBranch: 'main',
-			workerDir: 'examples/zerops-app',
-			env: 'prod',
-			triggerRef: 'refs/heads/main',
-			domain: 'notes.fabrika.localhost',
-			publicOrigin: 'http://notes.fabrika.localhost:18081',
-			namespaceId: 'apps-prod',
-			target,
-			artifact,
-		},
-	})
-}
-
 /**
- * The scoped route resolves the connection's vault secret and verifies the HMAC before anything else,
- * so a 204 proves the signature was accepted. It cannot prove more here: `notes` is registered
- * anonymously because no local app can hold a keyed private binding (see backlog 81), so the delivery
- * matches no application and `handleWebhook` acknowledges it with an empty body.
+ * A signed push to the connection's scoped route is the deploy trigger. The route resolves the
+ * connection's vault secret and verifies the HMAC, then matches `notes` by repository and by its keyed
+ * binding — so exactly one triggered run is the only acceptable answer.
  */
-const proveScopedWebhookSignature = async (webhookSecret: string): Promise<void> => {
+const proveScopedWebhookDeploy = async (webhookSecret: string): Promise<string> => {
 	const body = JSON.stringify({
 		ref: 'refs/heads/main',
-		after: SMOKE_COMMIT_SHA,
-		repository: { clone_url: 'https://github.com/contember/fabrika-platform.git' },
+		after: LOCAL_NOTES_REPOSITORY.commitSha,
+		repository: { clone_url: NOTES_REPO_URL },
 		installation: { id: NOTES_SOURCE_CONNECTION.installationId },
 	})
 	const signature = createHmac('sha256', webhookSecret).update(body).digest('hex')
@@ -284,21 +160,23 @@ const proveScopedWebhookSignature = async (webhookSecret: string): Promise<void>
 		},
 		body,
 	})
-	if (response.status !== 204) {
-		throw new Error(`the scoped local webhook answered ${response.status}, not the expected 204`)
+	if (response.status !== 200) {
+		throw new Error(`the scoped local webhook answered ${response.status}, not the expected 200`)
 	}
-	console.info(`Scoped webhook ${NOTES_SOURCE_CONNECTION.connectionId} verified the delivery signature`)
+	const triggered = requiredArray(parseJson(await response.text(), 'The scoped local webhook'), 'triggered')
+	const runId = triggered[0]
+	if (triggered.length !== 1 || typeof runId !== 'string') {
+		throw new Error(`the scoped local webhook triggered ${triggered.length} runs, not exactly one`)
+	}
+	console.info(`Scoped webhook ${NOTES_SOURCE_CONNECTION.connectionId} triggered deploy ${runId}`)
+	return runId
 }
 
-const proveRestartReconciliation = async (machineKey: string): Promise<{ runId: string; commitSha: string }> => {
-	// Manual, not webhook-driven: triggering by delivery needs an app bound to a keyed connection.
-	const triggered = await controlRequest('/deploy', machineKey, {
-		body: { appId: NOTES_APP_ID, env: NOTES_ENVIRONMENT, ref: 'refs/heads/main' },
-	})
-	const runId = requiredString(triggered, 'id')
+/** The webhook-triggered run resolves, archives and uploads through the keyed connection's installation token. */
+const proveRestartReconciliation = async (control: SmokeControl, runId: string): Promise<{ runId: string; commitSha: string }> => {
 	await poll(
 		'a provider-owned running deploy',
-		() => controlRequest(`/runs/${runId}`, machineKey),
+		() => control.run(runId),
 		(value) => property(value, 'status') === 'running' && typeof property(value, 'externalRunId') === 'string',
 	)
 	console.info(`Deploy ${runId} reached the external Zerops pipeline; killing control`)
@@ -307,13 +185,13 @@ const proveRestartReconciliation = async (machineKey: string): Promise<{ runId: 
 	await compose(['up', '--detach', '--wait', 'control'])
 	await poll(
 		'startup reconciliation',
-		() => controlRequest(`/runs/${runId}`, machineKey),
+		() => control.run(runId),
 		(value) => property(value, 'status') === 'succeeded',
 	)
-	const completed = await controlRequest(`/runs/${runId}`, machineKey)
+	const completed = await control.run(runId)
 	const commitSha = requiredString(completed, 'commitSha')
-	if (!/^[0-9a-f]{40}$/.test(commitSha)) {
-		throw new Error('completed deploy did not record the resolved commit')
+	if (commitSha !== LOCAL_NOTES_REPOSITORY.commitSha) {
+		throw new Error('completed deploy did not run on the fixture commit')
 	}
 	return { runId, commitSha }
 }
@@ -718,11 +596,12 @@ const main = async (): Promise<void> => {
 	await requestJson(NOTES_ORIGIN, '/healthz')
 	await proveOperationsPublicBoundary(machineKey)
 	await proveControlIsGated()
-	await ensureNamespace(machineKey)
-	await ensureNotesApp(machineKey)
+	const control = smokeControl(machineKey)
+	await control.ensureNamespace()
+	await control.ensureNotesApp()
 	const activeConfig = await activeOperationsConfig()
-	await proveScopedWebhookSignature(webhookSecret)
-	const deployment = await proveRestartReconciliation(machineKey)
+	const runId = await proveScopedWebhookDeploy(webhookSecret)
+	const deployment = await proveRestartReconciliation(control, runId)
 	const deployedConfig = await activeOperationsConfig()
 	if (
 		deployedConfig.dsn !== activeConfig.dsn

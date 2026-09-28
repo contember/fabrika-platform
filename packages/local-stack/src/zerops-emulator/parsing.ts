@@ -95,7 +95,7 @@ export const readSnapshot = async (path: string | undefined): Promise<EmulatorSn
 	const arrays = ['projects', 'services', 'serviceEnv', 'appVersions']
 	// Processes and integration tokens arrived after the first state files were written; a file that
 	// predates them simply has none, and refusing it would cost a `local:reset` for no reader's benefit.
-	const laterArrays = ['processes', 'integrationTokens']
+	const laterArrays = ['processes', 'integrationTokens', 'appVersionSequences']
 	if (
 		typeof value !== 'object'
 		|| value === null
@@ -125,6 +125,10 @@ export const readSnapshot = async (path: string | undefined): Promise<EmulatorSn
 		appVersions: appVersions.map(readAppVersionRecord),
 		processes: laterArray(value, 'processes').map(readProcessRecord),
 		integrationTokens: laterArray(value, 'integrationTokens').map(readIntegrationTokenRecord),
+		appVersionSequences: laterArray(value, 'appVersionSequences').map((entry) => ({
+			serviceStackId: requiredString(entry, 'serviceStackId'),
+			last: readCounter(entry, 'last'),
+		})),
 	}
 }
 
@@ -192,7 +196,7 @@ const readServiceEnvRecord = (value: unknown): ServiceEnvRecord => ({
 
 const readAppVersionRecord = (value: unknown): AppVersionRecord => {
 	const status = stringProperty(value, 'status')
-	if (status !== 'BUILDING' && status !== 'ACTIVE' && status !== 'CANCELLED') {
+	if (status !== 'UPLOADING' && status !== 'BUILDING' && status !== 'ACTIVE' && status !== 'CANCELLED') {
 		throw new Error('invalid app-version status in state')
 	}
 	const activateAt = numberProperty(value, 'activateAt')
@@ -206,6 +210,7 @@ const readAppVersionRecord = (value: unknown): AppVersionRecord => {
 		status,
 		sequence: readCounter(value, 'sequence'),
 		...(activateAt === undefined ? {} : { activateAt }),
+		...(booleanProperty(value, 'uploaded') === true ? { uploaded: true } : {}),
 	}
 }
 

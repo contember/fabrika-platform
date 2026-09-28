@@ -76,13 +76,40 @@ services:
       timeout: 2s
       retries: 30
 
+  # Answers the GitHub REST and codeload calls `source` makes on the keyed private path. It holds only
+  # the fixture Apps' PUBLIC keys and verifies every App JWT against them.
+  github-double:
+    <<: *bun
+    command: bun packages/local-stack/src/github-double/main.ts
+    environment:
+      LOCAL_GITHUB_DOUBLE_APPS: /etc/github-double/apps.json
+    volumes:
+      - ../..:/workspace
+      - ./.state/github-double-apps.json:/etc/github-double/apps.json:ro
+    # Masks the generated credentials the repository mount would otherwise expose, including the Apps'
+    # private keys in `source.env`: the double reads the public-key file above and nothing else.
+    tmpfs:
+      - /workspace/packages/local-stack/.state
+    networks: [platform]
+    healthcheck:
+      test: [CMD, wget, -qO-, http://127.0.0.1:3000/healthz]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
   source:
     <<: *bun
-    command: bun packages/source-zerops/src/server.ts
+    # The production runtime with its GitHub and upload transports pointed at the doubles; see the file header.
+    command: bun packages/local-stack/src/source-server.ts
     env_file: .state/source.env
     environment:
       PORT: "3000"
     networks: [platform]
+    depends_on:
+      github-double:
+        condition: service_healthy
+      zerops-emulator:
+        condition: service_healthy
     healthcheck:
       test: [CMD, wget, -qO-, http://127.0.0.1:3000/healthz]
       interval: 2s

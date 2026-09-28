@@ -1,7 +1,7 @@
-import { createSourceRuntime } from './config'
+import { createSourceRuntime, type SourceRuntime } from './config'
 
-async function main(): Promise<void> {
-	const runtime = await createSourceRuntime()
+/** Serve an assembled runtime until SIGTERM/SIGINT; a composition root decides how it was assembled. */
+export function serveSourceRuntime(runtime: SourceRuntime): void {
 	const server = Bun.serve({
 		port: runtime.port,
 		// Bun closes an idle socket after 10s by default, and a handler that is still working counts as
@@ -38,7 +38,7 @@ async function main(): Promise<void> {
 }
 
 if (import.meta.main) {
-	main().catch(() => {
+	createSourceRuntime().then(serveSourceRuntime).catch(() => {
 		console.error('fabrika source failed to start')
 		process.exit(1)
 	})

@@ -18,6 +18,7 @@ export {
 	TarballRepositorySource,
 	type TarballRepositorySourceOptions,
 } from './repository'
+export { serveSourceRuntime } from './server'
 export {
 	gzipStream,
 	type SourceUploadFetch,

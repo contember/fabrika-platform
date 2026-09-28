@@ -1,8 +1,10 @@
+import { decodeZeropsSourceCredentialBundleV2, ZEROPS_SOURCE_CREDENTIAL_ENV_V2_PREFIX } from '@fabrika/provider-zerops'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { COMPOSE_FILE, prepareLocalSecrets } from '../prepare'
+import { generateGitHubAppPrivateKeyPem, localSourceCredentialFixture } from '../source-connection-fixture'
 
 let directory: string
 
@@ -97,6 +99,30 @@ describe('local storage preparation', () => {
 		await expect(prepareLocalSecrets(directory)).rejects.toThrow()
 		expect(await snapshotEnvironment()).toEqual(before)
 		expect(existsSync(resolve(directory, 'object-storage-identities.json'))).toBe(false)
+	})
+
+	test('gives an old shared-key source fixture one key per connection, and keeps its RPC key and every other file', async () => {
+		await seedExistingState()
+		const shared = generateGitHubAppPrivateKeyPem()
+		const serialize = (values: Record<string, string>): string => Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join('')
+		await Bun.write(resolve(directory, 'source.env'), serialize(await localSourceCredentialFixture('existing-source-key', () => shared)))
+		const before = await snapshotEnvironment()
+		await prepareLocalSecrets(directory)
+		const after = await snapshotEnvironment()
+		expect({ ...after, 'source.env': '' }).toEqual({ ...before, 'source.env': '' })
+		const source = after['source.env'] ?? ''
+		expect(source).toContain('FABRIKA_SOURCE_RPC_KEY=existing-source-key\n')
+		const keys = source.split('\n')
+			.filter((line) => line.startsWith(ZEROPS_SOURCE_CREDENTIAL_ENV_V2_PREFIX))
+			.map((line) => decodeZeropsSourceCredentialBundleV2(line.slice(line.indexOf('=') + 1)).privateKeyPem)
+		expect(keys).toHaveLength(2)
+		expect(new Set(keys).size).toBe(2)
+		expect(keys).not.toContain(shared)
+		const apps: unknown = await Bun.file(resolve(directory, 'github-double-apps.json')).json()
+		expect(Array.isArray(apps) ? new Set(apps.map((app) => Reflect.get(Object(app), 'publicKey'))).size : 0).toBe(2)
+
+		await prepareLocalSecrets(directory)
+		expect(await snapshotEnvironment()).toEqual(after)
 	})
 
 	test('refuses incomplete state rather than rotating IAM and database credentials', async () => {
