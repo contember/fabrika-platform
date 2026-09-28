@@ -26,6 +26,40 @@ export interface RunRow {
 	provider_state_json: string | null
 	/** Set while cancellation owns provider cleanup and blocks ordinary lifecycle writes. */
 	cancel_requested_at: number | null
+	/** The IAM schema the Cloudflare runner reported with the terminal status, as `RunIamReconcile` JSON. */
+	iam_reconcile_json: string | null
+	/** The lease of the control process applying `iam_reconcile_json`; another may take it once it expires. */
+	iam_reconcile_claimed_at: number | null
+	/** When IAM accepted `iam_reconcile_json`. A refused one leaves this null and fails the run instead. */
+	iam_reconcile_applied_at: number | null
+}
+
+/** How long one control process holds a reported IAM reconcile before another may apply it again. */
+export const IAM_RECONCILE_LEASE_S = 120
+
+/** The runner's reported IAM schema. Both fields are still untrusted: the provider validates them before IAM hears of them. */
+export interface RunIamReconcile {
+	readonly app: string
+	readonly schemaJson: string
+}
+
+/** Parse a persisted reconcile; the runner wrote it, but the row is still database text. */
+export const parseRunIamReconcile = (raw: string): RunIamReconcile => {
+	let value: unknown
+	try {
+		value = JSON.parse(raw)
+	} catch {
+		throw new Error('persisted IAM reconcile is not valid JSON')
+	}
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+		throw new Error('persisted IAM reconcile is not an object')
+	}
+	const app: unknown = Reflect.get(value, 'app')
+	const schemaJson: unknown = Reflect.get(value, 'schemaJson')
+	if (typeof app !== 'string' || typeof schemaJson !== 'string') {
+		throw new Error('persisted IAM reconcile has no app id or schema body')
+	}
+	return { app, schemaJson }
 }
 
 const isJsonValue = (value: unknown, seen: WeakSet<object> = new WeakSet()): value is JsonValue => {
@@ -67,6 +101,18 @@ const serializeProviderJson = (value: JsonValue): string => {
 	if (new TextEncoder().encode(serialized).byteLength > MAX_PROVIDER_STATE_BYTES) throw new Error('provider checkpoint exceeds 16 KiB')
 	return serialized
 }
+
+/**
+ * A succeeded run's reconcile that is neither applied nor superseded by a later run of the same app whose
+ * own reconcile IAM accepted. Later means finished later; the id breaks a tie. Unqualified columns are `runs`.
+ */
+const PENDING_IAM_RECONCILE = `status = 'succeeded' AND cancel_requested_at IS NULL
+	AND iam_reconcile_json IS NOT NULL AND iam_reconcile_applied_at IS NULL
+	AND NOT EXISTS (
+		SELECT 1 FROM runs AS later
+		WHERE later.app_id = runs.app_id AND later.iam_reconcile_applied_at IS NOT NULL
+			AND (later.finished_at > runs.finished_at OR (later.finished_at = runs.finished_at AND later.id > runs.id))
+	)`
 
 // ── Runs ─────────────────────────────────────────────────────────────────────
 
@@ -199,12 +245,18 @@ export class RunRepository {
 	 *
 	 * The statement + bind order are DUPLICATED verbatim by `@fabrika/runner-cloudflare`'s `finishRun`, whose
 	 * co-write the `WHERE status IN ('pending','running')` guard makes idempotent. Change both together.
+	 * Only the runner has an IAM reconcile to record; every control caller leaves it null.
 	 */
-	async markRunFinished(id: string, status: 'succeeded' | 'failed', exitCode: number | null): Promise<boolean> {
+	async markRunFinished(
+		id: string,
+		status: 'succeeded' | 'failed',
+		exitCode: number | null,
+		iamReconcileJson: string | null = null,
+	): Promise<boolean> {
 		const result = await this.d1
-			.prepare(`UPDATE runs SET status = ?, exit_code = ?, finished_at = ?
+			.prepare(`UPDATE runs SET status = ?, exit_code = ?, finished_at = ?, iam_reconcile_json = ?
 				WHERE id = ? AND status IN ('pending','running') AND cancel_requested_at IS NULL`)
-			.bind(status, exitCode, this.now(), id)
+			.bind(status, exitCode, this.now(), iamReconcileJson, id)
 			.run()
 		return (result.meta.changes ?? 0) > 0
 	}
@@ -220,6 +272,45 @@ export class RunRepository {
 			.bind(id)
 			.run()
 		return (result.meta.changes ?? 0) > 0
+	}
+
+	/**
+	 * Take a succeeded run's reported IAM reconcile for application, returning its raw JSON, or null when
+	 * there is none, it is applied, another process holds an unexpired lease, or a later run of the same
+	 * app already applied its own schema (applying this one would roll IAM back). One guarded UPDATE.
+	 */
+	async claimIamReconcile(id: string): Promise<string | null> {
+		const now = this.now()
+		const row = await this.d1
+			.prepare(`UPDATE runs SET iam_reconcile_claimed_at = ?
+				WHERE id = ? AND ${PENDING_IAM_RECONCILE}
+					AND (iam_reconcile_claimed_at IS NULL OR iam_reconcile_claimed_at < ?)
+				RETURNING iam_reconcile_json`)
+			.bind(now, id, now - IAM_RECONCILE_LEASE_S)
+			.first<{ iam_reconcile_json: string }>()
+		return row === null ? null : row.iam_reconcile_json
+	}
+
+	/** Record that IAM accepted the run's reconcile; it is never applied again. */
+	async markIamReconcileApplied(id: string): Promise<boolean> {
+		const result = await this.d1
+			.prepare(`UPDATE runs SET iam_reconcile_applied_at = ? WHERE id = ? AND iam_reconcile_applied_at IS NULL`)
+			.bind(this.now(), id)
+			.run()
+		return (result.meta.changes ?? 0) > 0
+	}
+
+	/** Succeeded runs whose reported IAM reconcile is still unapplied and unleased, in finishing order. */
+	async listPendingIamReconciles(limit: number): Promise<RunRow[]> {
+		const { results } = await this.d1
+			.prepare(`SELECT * FROM runs
+				WHERE ${PENDING_IAM_RECONCILE}
+					AND (iam_reconcile_claimed_at IS NULL OR iam_reconcile_claimed_at < ?)
+				ORDER BY finished_at, id
+				LIMIT ?`)
+			.bind(this.now() - IAM_RECONCILE_LEASE_S, limit)
+			.all<RunRow>()
+		return results
 	}
 
 	/** Finish a run only after cancellation has durably claimed and completed provider cleanup. */

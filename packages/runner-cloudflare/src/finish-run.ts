@@ -9,7 +9,7 @@
 // importing it — the executor and control plane are separate packages and must not form a cycle.
 // be a cycle. The control plane owns the `runs` schema + migrations; this is a single, stable column
 // write that must stay in sync with that method. Keep the two identical — same SQL text, same bind
-// order (status, exit_code, finished_at, id). `finished_at` is stamped CALLER-side in unix seconds
+// order (status, exit_code, finished_at, iam_reconcile_json, id). `finished_at` is stamped CALLER-side in unix seconds
 // (never `unixepoch()`, which does not exist in Postgres), exactly as `Db.markRunFinished` does.
 //
 // The status + cancellation guards make the write idempotent and order-independent:
@@ -18,6 +18,49 @@
 
 import type { SqlDatabase } from '@fabrika/platform'
 import type { RunnerStatus } from '@fabrika/runner-contract'
+
+/** What the runner writes to a run's row when it reaches a terminal state. */
+export interface TerminalRecord {
+	readonly state: 'succeeded' | 'failed'
+	readonly exitCode: number | null
+	/**
+	 * The IAM schema the executor reported, as `{ app, schemaJson }` JSON, for the control plane to apply.
+	 * It rides on the ROW, not only on the RPC result, because a control self-deploy loses that result.
+	 */
+	readonly iamReconcileJson: string | null
+}
+
+/** The container's outcome file is bounded at 1 MiB, so a legitimate reconcile never serializes past this. */
+const MAX_IAM_RECONCILE_BYTES = 1024 * 1024
+
+/**
+ * Turn the container's terminal status into the row write. The status body comes from the checkout's own
+ * code, so the reconcile is shape-checked and bounded here; one that cannot be recorded fails the run,
+ * as the control plane would on applying it. A dry run records none: it has nothing to apply.
+ */
+/** A status as the container reported it: its reconcile is typed, but nothing on the way validated it. */
+export type ReportedRunnerStatus = Omit<RunnerStatus, 'iamReconcile'> & { readonly iamReconcile?: unknown }
+
+export const terminalRecord = (status: ReportedRunnerStatus, options: { dryRun: boolean }): TerminalRecord => {
+	const exitCode = status.exitCode ?? null
+	if (status.state !== 'succeeded') {
+		return { state: 'failed', exitCode, iamReconcileJson: null }
+	}
+	const reconcile = status.iamReconcile
+	if (reconcile === undefined || options.dryRun) {
+		return { state: 'succeeded', exitCode, iamReconcileJson: null }
+	}
+	const app: unknown = typeof reconcile === 'object' && reconcile !== null ? Reflect.get(reconcile, 'app') : undefined
+	const schemaJson: unknown = typeof reconcile === 'object' && reconcile !== null ? Reflect.get(reconcile, 'schemaJson') : undefined
+	if (typeof app !== 'string' || app === '' || typeof schemaJson !== 'string') {
+		return { state: 'failed', exitCode, iamReconcileJson: null }
+	}
+	const iamReconcileJson = JSON.stringify({ app, schemaJson })
+	if (new TextEncoder().encode(iamReconcileJson).byteLength > MAX_IAM_RECONCILE_BYTES) {
+		return { state: 'failed', exitCode, iamReconcileJson: null }
+	}
+	return { state: 'succeeded', exitCode, iamReconcileJson }
+}
 
 /**
  * Record a run's terminal outcome. Returns true if THIS call performed the transition (the run was
@@ -30,14 +73,13 @@ import type { RunnerStatus } from '@fabrika/runner-contract'
 export const finishRun = async (
 	db: SqlDatabase,
 	runId: string,
-	status: 'succeeded' | 'failed',
-	exitCode: number | null,
+	record: TerminalRecord,
 	now: () => number = () => Math.floor(Date.now() / 1000),
 ): Promise<boolean> => {
 	const result = await db
-		.prepare(`UPDATE runs SET status = ?, exit_code = ?, finished_at = ?
+		.prepare(`UPDATE runs SET status = ?, exit_code = ?, finished_at = ?, iam_reconcile_json = ?
 			WHERE id = ? AND status IN ('pending','running') AND cancel_requested_at IS NULL`)
-		.bind(status, exitCode, now(), runId)
+		.bind(record.state, record.exitCode, now(), record.iamReconcileJson, runId)
 		.run()
 	return (result.meta.changes ?? 0) > 0
 }
@@ -54,8 +96,10 @@ export const isRunFinished = async (db: SqlDatabase, runId: string): Promise<boo
 /** What the backstop should do this tick — extracted as a pure function so the decision is unit-tested. */
 export type BackstopAction =
 	| { kind: 'noop' } // the relay/control-plane already recorded the run
-	| { kind: 'finish'; state: 'succeeded' | 'failed'; exitCode: number | null }
+	| { kind: 'finish'; record: TerminalRecord }
 	| { kind: 'reschedule' } // still in flight — poll again later
+
+const FAILED_WITHOUT_OUTCOME: TerminalRecord = { state: 'failed', exitCode: null, iamReconcileJson: null }
 
 /**
  * Decide the backstop action from what it observed: whether the run is already finished, the container's
@@ -65,17 +109,19 @@ export type BackstopAction =
  * vozka-runner) survives and finishes the deploy. Past the deadline an unfinished/unreachable run is
  * recorded as failed rather than left dangling forever.
  */
-export const backstopDecision = (input: { alreadyFinished: boolean; status: RunnerStatus | null; expired: boolean }): BackstopAction => {
+export const backstopDecision = (
+	input: { alreadyFinished: boolean; status: RunnerStatus | null; expired: boolean; dryRun: boolean },
+): BackstopAction => {
 	if (input.alreadyFinished) {
 		return { kind: 'noop' }
 	}
 	if (input.status === null) {
 		// Container unreachable: it's gone for good only once we're past the deadline.
-		return input.expired ? { kind: 'finish', state: 'failed', exitCode: null } : { kind: 'reschedule' }
+		return input.expired ? { kind: 'finish', record: FAILED_WITHOUT_OUTCOME } : { kind: 'reschedule' }
 	}
 	if (input.status.state === 'succeeded' || input.status.state === 'failed') {
-		return { kind: 'finish', state: input.status.state, exitCode: input.status.exitCode ?? null }
+		return { kind: 'finish', record: terminalRecord(input.status, { dryRun: input.dryRun }) }
 	}
 	// Still cloning/installing/deploying — keep polling until terminal or the deadline passes.
-	return input.expired ? { kind: 'finish', state: 'failed', exitCode: null } : { kind: 'reschedule' }
+	return input.expired ? { kind: 'finish', record: FAILED_WITHOUT_OUTCOME } : { kind: 'reschedule' }
 }

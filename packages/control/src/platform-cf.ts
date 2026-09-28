@@ -12,14 +12,21 @@ import type { IamRpc } from '@fabrika/auth'
 import { readEnvironmentName } from '@fabrika/auth-core'
 import type { BlobStore, HttpService, JobQueue } from '@fabrika/platform'
 import { type CloudflareRunnerJob, createCloudflareControlProvider } from '@fabrika/provider-cloudflare'
-import type { CloudflareRunOutcome } from '@fabrika/provider-cloudflare/runner'
+import {
+	applyCloudflareIamReconcile,
+	type CloudflareIamReconcileLease,
+	CloudflareIamReconcileRefused,
+	type CloudflareRunOutcome,
+} from '@fabrika/provider-cloudflare/runner'
 import type { ControlProvider, ProviderSource } from '@fabrika/provider-contract'
 import type { RelayResult, VozkaRunner } from '@fabrika/runner-cloudflare'
 import { createControlRepositories } from './db'
+import { parseRunIamReconcile, type RunRepository } from './db/runs'
 import type { Env } from './env'
 import { controlPublicOrigin } from './iam'
 import { GitHubAppRepoSource, type RepoSource } from './repo-source'
-import type { ControlJobMessage } from './run-lifecycle'
+import { applyPendingIamReconciles, type ControlJobMessage, type IamReconcileSweepSummary } from './run-lifecycle'
+import { operationsReleaseDeps, repositories } from './services'
 
 /**
  * The control-plane Worker's raw Cloudflare bindings + vars/secrets — what `WorkerEntrypoint` fills
@@ -152,19 +159,48 @@ const resolveSource = async (bindings: WorkerBindings, source: ProviderSource, s
 	return { repoUrl: target.cloneUrl, ref: target.ref }
 }
 
-/** The executor's IAM reconcile rides back on the outcome: the container compiles the schema, the control plane applies it. */
+/** The slice of the runs table the RPC return needs to take the runner's recorded reconcile. */
+export type RunnerReconcileClaims = Pick<RunRepository, 'claimIamReconcile' | 'getRun' | 'markIamReconcileApplied'>
+
+/**
+ * Map the runner's terminal status to the provider outcome. The IAM reconcile is read from the run ROW the
+ * runner wrote, under a lease this caller took: the maintenance sweep applies the same row when a control
+ * self-deploy loses this return, or when this apply fails transiently.
+ */
 export const startRunOnRunner = async (
 	svc: CloudflareRunnerService,
 	job: CloudflareRunnerJob,
+	runs: RunnerReconcileClaims,
 ): Promise<CloudflareRunOutcome> => {
 	const result = await svc.startRun(job)
 	const state = result.status.state === 'succeeded' ? 'succeeded' : 'failed'
-	return {
+	const outcome: CloudflareRunOutcome = {
 		state,
 		...(result.status.exitCode === undefined ? {} : { exitCode: result.status.exitCode }),
 		...(result.status.artifactState === undefined ? {} : { artifactState: result.status.artifactState }),
-		...(result.status.iamReconcile === undefined ? {} : { iamReconcile: result.status.iamReconcile }),
 	}
+	if (state !== 'succeeded' || job.dryRun === true) return outcome
+	const lease = (sweepRetries: boolean): CloudflareIamReconcileLease => ({
+		sweepRetries,
+		markApplied: async () => {
+			await runs.markIamReconcileApplied(job.runId)
+		},
+	})
+	const claimed = await runs.claimIamReconcile(job.runId)
+	if (claimed !== null) return { ...outcome, iamReconcile: parseRunIamReconcile(claimed), iamReconcileLease: lease(true) }
+	const row = await runs.getRun(job.runId)
+	// The run is gone with its app: there is nothing left to reconcile it for.
+	if (row === null) return outcome
+	// The runner refused to record what it was handed, and failed the run for it.
+	if (row.status === 'failed') {
+		return { state: 'failed', ...(outcome.artifactState === undefined ? {} : { artifactState: outcome.artifactState }) }
+	}
+	// A runner that predates the column, or whose own write failed: only the RPC result carries it.
+	if (row.iam_reconcile_json === null && result.status.iamReconcile !== undefined) {
+		return { ...outcome, iamReconcile: result.status.iamReconcile, iamReconcileLease: lease(false) }
+	}
+	// Applied already, or leased by the maintenance sweep.
+	return outcome
 }
 
 /** A cancel destroys a container and fails a run, so it presents the same key a job carries — and refuses without one. */
@@ -188,8 +224,30 @@ export function cloudflareControlProvider(bindings: WorkerBindings, env: Env): C
 			required(bindings.CLOUDFLARE_ACCOUNT_ID, 'CLOUDFLARE_ACCOUNT_ID')
 			required(bindings.CLOUDFLARE_API_TOKEN, 'CLOUDFLARE_API_TOKEN')
 			required(env.FABRIKA_RUNNER_KEY, 'FABRIKA_RUNNER_KEY')
-			return startRunOnRunner(runner(bindings), job)
+			return startRunOnRunner(runner(bindings), job, repositories(env).runs)
 		},
 		cancelRun: (runId) => cancelRunOnRunner(runner(bindings), runId, env.FABRIKA_RUNNER_KEY),
 	})
+}
+
+/** The Cloudflare maintenance pass that applies every IAM reconcile a runner recorded and no deploy applied. */
+export function cloudflareIamReconcileSweep(env: Env): () => Promise<IamReconcileSweepSummary> {
+	return () =>
+		applyPendingIamReconciles({
+			repositories: repositories(env),
+			operations: operationsReleaseDeps(env),
+			apply: async ({ appId, reconcile, returnOrigins, signal }) => {
+				try {
+					await applyCloudflareIamReconcile(cloudflareIamControlOptions(env), {
+						appId,
+						...(returnOrigins === undefined ? {} : { returnOrigins }),
+						signal,
+					}, reconcile)
+					return { outcome: 'applied' }
+				} catch (error) {
+					if (error instanceof CloudflareIamReconcileRefused) return { outcome: 'refused', reason: error.message }
+					throw error
+				}
+			},
+		})
 }

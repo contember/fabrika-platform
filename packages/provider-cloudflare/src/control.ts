@@ -1,3 +1,4 @@
+import { ReconcileSchemaError } from '@fabrika/auth'
 import type {
 	ControlProvider,
 	JsonValue,
@@ -179,8 +180,29 @@ export interface ResolvedCloudflareSource {
 	readonly ref: string
 }
 
-/** A run's terminal outcome plus the IAM reconcile the executor compiled, if the plan reached that step. */
-export type CloudflareRunOutcome = ProviderTerminalOutcome & { readonly iamReconcile?: RunnerIamReconcile }
+/** The deploy's hold on a reported reconcile: it records a successful apply, and says whether a failed one gets another try. */
+export interface CloudflareIamReconcileLease {
+	/** True when the reconcile is on the run row, where the control plane's maintenance sweep retries it. */
+	readonly sweepRetries: boolean
+	markApplied(): Promise<void>
+}
+
+/** A run's terminal outcome plus the IAM reconcile the executor compiled, present only when this caller holds it to apply. */
+export type CloudflareRunOutcome = ProviderTerminalOutcome & {
+	readonly iamReconcile?: RunnerIamReconcile
+	readonly iamReconcileLease?: CloudflareIamReconcileLease
+}
+
+/** IAM, or the checks before it, refused a reconcile outright: applying the same one again cannot succeed. */
+export class CloudflareIamReconcileRefused extends Error {
+	constructor(message: string) {
+		super(message)
+		this.name = 'CloudflareIamReconcileRefused'
+	}
+}
+
+/** A 4xx is IAM's answer about this request; 408 and 429 are about the moment, and a retry may pass. */
+const isDefiniteRefusal = (status: number): boolean => status >= 400 && status < 500 && status !== 408 && status !== 429
 
 export interface CloudflareControlOptions {
 	readonly accountId: string
@@ -261,48 +283,68 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 /** A megabyte of vocabulary is already absurd; beyond it the control plane refuses to parse at all. */
 const MAX_SCHEMA_JSON_CHARS = 1024 * 1024
 
+/** The IAM coordinates a reconcile needs; the control plane's own key, never the container's. */
+export type CloudflareIamReconcileOptions = Pick<CloudflareControlOptions, 'propustkaUrl' | 'propustkaProvisioningKey' | 'reconcileSchema'>
+
+/** The app a reported reconcile must belong to, and the return origins projected for it. */
+export interface CloudflareIamReconcileTarget {
+	readonly appId: string
+	readonly returnOrigins?: readonly string[]
+	readonly signal: AbortSignal
+}
+
 /**
  * Apply the schema the executor compiled, with the control plane's own IAM key. The container runs the
  * checkout's code and nothing validates its `/status` body on the way, so every field of the report is
- * type-checked, bounded and parsed here before IAM hears about it.
+ * type-checked, bounded and parsed here before IAM hears about it. Called on the deploy's RPC return and,
+ * when a control self-deploy lost that return, from the control plane's maintenance sweep.
  */
-const applyIamReconcile = async (
-	options: CloudflareControlOptions,
-	input: ProviderDeployInput,
+export const applyCloudflareIamReconcile = async (
+	options: CloudflareIamReconcileOptions,
+	target: CloudflareIamReconcileTarget,
 	reconcile: RunnerIamReconcile,
 ): Promise<void> => {
 	// Typed, but not validated by any transport between the container and here.
 	if (typeof reconcile.app !== 'string' || typeof reconcile.schemaJson !== 'string') {
-		throw new Error('reported an authz schema whose app id or body is not a string')
+		throw new CloudflareIamReconcileRefused('reported an authz schema whose app id or body is not a string')
 	}
-	if (reconcile.app !== input.app.id) {
-		throw new Error(`reported an authz schema for app "${reconcile.app}", expected "${input.app.id}"`)
+	if (reconcile.app !== target.appId) {
+		throw new CloudflareIamReconcileRefused(`reported an authz schema for app "${reconcile.app}", expected "${target.appId}"`)
 	}
 	if (reconcile.schemaJson.length > MAX_SCHEMA_JSON_CHARS) {
-		throw new Error(`reported an authz schema of ${reconcile.schemaJson.length} characters, over the ${MAX_SCHEMA_JSON_CHARS} limit`)
+		throw new CloudflareIamReconcileRefused(
+			`reported an authz schema of ${reconcile.schemaJson.length} characters, over the ${MAX_SCHEMA_JSON_CHARS} limit`,
+		)
 	}
 	let parsed: unknown
 	try {
 		parsed = JSON.parse(reconcile.schemaJson)
 	} catch {
-		throw new Error('reported an authz schema that is not valid JSON')
+		throw new CloudflareIamReconcileRefused('reported an authz schema that is not valid JSON')
 	}
 	const schema = parseAppSchema(parsed)
 	if (!schema.ok) {
-		throw new Error(`reported a malformed authz schema: ${schema.message}`)
+		throw new CloudflareIamReconcileRefused(`reported a malformed authz schema: ${schema.message}`)
 	}
 	if (options.propustkaUrl === undefined) return
 	// Return origins ride this call because `apps.setReturnOrigins` 404s for an app IAM has never heard
 	// of, and the schema reconcile is what registers it. Separate call, same moment.
-	const returnOrigins = input.returnOrigins !== undefined && input.returnOrigins.length > 0 ? input.returnOrigins : undefined
-	await (options.reconcileSchema ?? defaultReconcileSchema)({
-		url: options.propustkaUrl,
-		app: input.app.id,
-		schema: schema.schema,
-		...(returnOrigins === undefined ? {} : { returnOrigins }),
-		...(options.propustkaProvisioningKey === undefined ? {} : { adminKey: options.propustkaProvisioningKey }),
-		signal: input.signal,
-	})
+	const returnOrigins = target.returnOrigins !== undefined && target.returnOrigins.length > 0 ? target.returnOrigins : undefined
+	try {
+		await (options.reconcileSchema ?? defaultReconcileSchema)({
+			url: options.propustkaUrl,
+			app: target.appId,
+			schema: schema.schema,
+			...(returnOrigins === undefined ? {} : { returnOrigins }),
+			...(options.propustkaProvisioningKey === undefined ? {} : { adminKey: options.propustkaProvisioningKey }),
+			signal: target.signal,
+		})
+	} catch (error) {
+		if (error instanceof ReconcileSchemaError && isDefiniteRefusal(error.status)) {
+			throw new CloudflareIamReconcileRefused(error.message)
+		}
+		throw error
+	}
 }
 
 /** Build the Cloudflare control capability over its runner and source-resolution ports. */
@@ -312,15 +354,35 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	deploy: async (input) => {
 		await input.events.externalId(input.runId)
 		const outcome = await options.startRun(await buildJob(options, input))
+		const terminal: ProviderTerminalOutcome = {
+			state: outcome.state,
+			...(outcome.exitCode === undefined ? {} : { exitCode: outcome.exitCode }),
+			...(outcome.artifactState === undefined ? {} : { artifactState: outcome.artifactState }),
+		}
 		const reconcile = outcome.iamReconcile
-		if (reconcile === undefined || input.dryRun) return outcome
+		if (reconcile === undefined || input.dryRun) return terminal
 		try {
-			await applyIamReconcile(options, input, reconcile)
+			await applyCloudflareIamReconcile(options, {
+				appId: input.app.id,
+				...(input.returnOrigins === undefined ? {} : { returnOrigins: input.returnOrigins }),
+				signal: input.signal,
+			}, reconcile)
 		} catch (error) {
-			input.events.log(`reconcile-schema failed: ${error instanceof Error ? error.message : 'unknown error'}`)
+			const message = error instanceof Error ? error.message : 'unknown error'
+			if (!(error instanceof CloudflareIamReconcileRefused) && outcome.iamReconcileLease?.sweepRetries === true) {
+				input.events.log(`reconcile-schema failed, the maintenance sweep retries it: ${message}`)
+				return terminal
+			}
+			input.events.log(`reconcile-schema failed: ${message}`)
 			return { state: 'failed', ...(outcome.artifactState === undefined ? {} : { artifactState: outcome.artifactState }) }
 		}
-		return outcome
+		try {
+			await outcome.iamReconcileLease?.markApplied()
+		} catch {
+			// Unrecorded, the sweep applies the same full-state schema once more after the lease; harmless.
+			input.events.log('reconcile-schema applied, but recording it failed')
+		}
+		return terminal
 	},
 	cancel: (input) => options.cancelRun(input.runId),
 })

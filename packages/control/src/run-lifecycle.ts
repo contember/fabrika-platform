@@ -28,6 +28,7 @@ import {
 	parseProviderJson,
 	type RunRow,
 } from './db'
+import { parseRunIamReconcile, type RunIamReconcile } from './db/runs'
 import { type OperationsReleaseProjectionDeps, projectOperationsRun } from './operations-releases'
 import { projectedReturnOrigins } from './return-origins'
 import { appSecretPurpose, type SecretResolver } from './secret-resolver'
@@ -539,7 +540,7 @@ export async function executeDeploy(
  * projecting it again would double-count the release.
  */
 async function recordFailureOverRunnerSuccess(
-	deps: RunDeps,
+	deps: Pick<RunDeps, 'repositories' | 'operations'>,
 	runId: string,
 	dryRun: boolean,
 	outcome: 'succeeded' | 'failed',
@@ -549,6 +550,91 @@ async function recordFailureOverRunnerSuccess(
 	}
 	await projectTerminalRun(deps, runId, dryRun, 'failed')
 	return { runId, status: 'failed' }
+}
+
+/** What IAM made of one reconcile. A throw means neither: the attempt may succeed later (outage, timeout, 5xx). */
+export type IamReconcileApplyResult = { readonly outcome: 'applied' } | { readonly outcome: 'refused'; readonly reason: string }
+
+export interface IamReconcileSweepDeps {
+	repositories: ControlRepositories
+	operations?: OperationsReleaseProjectionDeps
+	/** Validate and apply one reported schema with the installation's own IAM key. */
+	apply(input: { appId: string; reconcile: RunIamReconcile; returnOrigins?: readonly string[]; signal: AbortSignal }): Promise<IamReconcileApplyResult>
+	/** Wall clock in unix SECONDS, for the age cap. */
+	now?: () => number
+}
+
+export interface IamReconcileSweepSummary {
+	applied: number
+	/** Refused by IAM or validation, or still failing past the age cap: the run is now failed. */
+	failed: number
+	/** Failed transiently; the lease expires and a later sweep applies it again. */
+	retrying: number
+}
+
+/** Bounds one apply; shorter than the lease, so a hung attempt never overlaps the next claimant's. */
+export const IAM_RECONCILE_APPLY_TIMEOUT_MS = 30_000
+/** A reconcile still failing transiently this long after its run finished fails the run. */
+export const IAM_RECONCILE_MAX_AGE_S = 30 * 60
+const IAM_RECONCILE_SWEEP_BATCH = 50
+
+/**
+ * Apply the IAM reconciles runners recorded that no deploy's RPC return applied — the run whose awaiting
+ * isolate a control self-deploy replaced, or one whose apply failed transiently. At least once: IAM's
+ * schema PUT is full-state, so a lease that expires mid-apply only costs a second identical PUT.
+ */
+export async function applyPendingIamReconciles(deps: IamReconcileSweepDeps): Promise<IamReconcileSweepSummary> {
+	const summary: IamReconcileSweepSummary = { applied: 0, failed: 0, retrying: 0 }
+	const runs = deps.repositories.runs
+	for (const run of await runs.listPendingIamReconciles(IAM_RECONCILE_SWEEP_BATCH)) {
+		try {
+			const raw = await runs.claimIamReconcile(run.id)
+			if (raw === null) continue
+			const result = await attemptIamReconcile(deps, run, raw)
+			if (result === 'retry') {
+				summary.retrying++
+			} else if (result.outcome === 'applied') {
+				await runs.markIamReconcileApplied(run.id)
+				summary.applied++
+			} else {
+				console.error(`deploy run ${run.id}: reconcile-schema failed: ${result.reason}`)
+				summary.failed++
+				// A failed run is settled: the claim only takes a succeeded one.
+				await recordFailureOverRunnerSuccess(deps, run.id, false, 'failed')
+			}
+		} catch {
+			// One unreadable row must not starve the rest of the batch.
+			console.error(`deploy run ${run.id}: pending IAM reconcile could not be processed`)
+		}
+	}
+	return summary
+}
+
+/** One apply of a claimed reconcile; `retry` leaves the lease to expire, past the age cap it becomes a refusal. */
+async function attemptIamReconcile(deps: IamReconcileSweepDeps, run: RunRow, raw: string): Promise<IamReconcileApplyResult | 'retry'> {
+	let reconcile: RunIamReconcile
+	try {
+		reconcile = parseRunIamReconcile(raw)
+	} catch (error) {
+		return { outcome: 'refused', reason: error instanceof Error ? error.message : 'unreadable reconcile' }
+	}
+	try {
+		const returnOrigins = await projectedReturnOrigins(deps.repositories.registry, run.app_id)
+		return await deps.apply({
+			appId: run.app_id,
+			reconcile,
+			...(returnOrigins === undefined ? {} : { returnOrigins }),
+			signal: AbortSignal.timeout(IAM_RECONCILE_APPLY_TIMEOUT_MS),
+		})
+	} catch (error) {
+		const message = error instanceof Error ? error.message : 'unknown error'
+		const now = (deps.now ?? (() => Math.floor(Date.now() / 1000)))()
+		if (run.finished_at !== null && run.finished_at < now - IAM_RECONCILE_MAX_AGE_S) {
+			return { outcome: 'refused', reason: `still failing ${IAM_RECONCILE_MAX_AGE_S}s after the run finished: ${message}` }
+		}
+		console.warn(`deploy run ${run.id}: reconcile-schema failed, will retry: ${message}`)
+		return 'retry'
+	}
 }
 
 export async function projectTerminalRun(

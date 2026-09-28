@@ -20,6 +20,13 @@ const BACKSTOP_POLL_S = 45
 /** Give up after this long (the container is hard-killed ~15 min in) and record the run failed. */
 const BACKSTOP_MAX_MS = 18 * 60 * 1000
 
+/** What a scheduled backstop tick carries; `dryRun` is optional only for ticks armed by an older runner. */
+interface BackstopPayload {
+	readonly runId: string
+	readonly deadline: number
+	readonly dryRun?: boolean
+}
+
 export class RunnerContainer extends Container<Env> {
 	// Must match the in-container Bun server's fixed port (and the oblaka Container image's EXPOSE).
 	override defaultPort = RUNNER_PORT
@@ -59,15 +66,19 @@ export class RunnerContainer extends Container<Env> {
 	 * container from the DO's own caller-independent context and writes the terminal status if the relay
 	 * couldn't. Scheduled via the Container's own `schedule()` (NOT a raw `alarm()` override — the base
 	 * class owns the alarm). The write is idempotent (guarded UPDATE), so the relay's fast-path wins when
-	 * it survives and the backstop is a cheap no-op.
+	 * it survives and the backstop is a cheap no-op. The IAM reconcile the run reported is written with the
+	 * status, because the control plane that would have applied it on the RPC return is the one that was reset.
 	 */
-	async armBackstop(runId: string): Promise<void> {
-		await this.schedule(BACKSTOP_FIRST_DELAY_S, 'backstopCheck', { runId, deadline: Date.now() + BACKSTOP_MAX_MS })
+	async armBackstop(runId: string, options: { dryRun: boolean }): Promise<void> {
+		const payload: BackstopPayload = { runId, deadline: Date.now() + BACKSTOP_MAX_MS, dryRun: options.dryRun }
+		await this.schedule(BACKSTOP_FIRST_DELAY_S, 'backstopCheck', payload)
 	}
 
 	/** Scheduled backstop tick — records the run's terminal status if the relay didn't. Re-schedules itself while in flight. */
-	async backstopCheck(payload: { runId: string; deadline: number }): Promise<void> {
+	async backstopCheck(payload: BackstopPayload): Promise<void> {
 		const { runId, deadline } = payload
+		// A tick armed before the payload carried `dryRun` belongs to a real deploy.
+		const dryRun = payload.dryRun === true
 		const expired = Date.now() > deadline
 
 		// Read the container's status; null = unreachable (it may have been hard-killed).
@@ -79,12 +90,12 @@ export class RunnerContainer extends Container<Env> {
 			status = null
 		}
 
-		const action = backstopDecision({ alreadyFinished: await isRunFinished(this.env.DB, runId), status, expired })
+		const action = backstopDecision({ alreadyFinished: await isRunFinished(this.env.DB, runId), status, expired, dryRun })
 		if (action.kind === 'noop') {
 			return
 		}
 		if (action.kind === 'reschedule') {
-			await this.schedule(BACKSTOP_POLL_S, 'backstopCheck', { runId, deadline })
+			await this.schedule(BACKSTOP_POLL_S, 'backstopCheck', { runId, deadline, dryRun })
 			return
 		}
 		// kind === 'finish': flush whatever the container still holds (best-effort — the relay was cut
@@ -102,6 +113,6 @@ export class RunnerContainer extends Container<Env> {
 				console.error('backstop: final log flush failed', err instanceof Error ? err.message : 'unknown error')
 			}
 		}
-		await finishRun(this.env.DB, runId, action.state, action.exitCode)
+		await finishRun(this.env.DB, runId, action.record)
 	}
 }

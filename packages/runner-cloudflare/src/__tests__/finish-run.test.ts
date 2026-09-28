@@ -1,7 +1,15 @@
 import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
 import type { RunnerStatus } from '@fabrika/runner-contract'
 import { describe, expect, test } from 'bun:test'
-import { backstopDecision, finishRun, isRunFinished } from '../finish-run'
+import {
+	type BackstopAction,
+	backstopDecision,
+	finishRun,
+	isRunFinished,
+	type ReportedRunnerStatus,
+	type TerminalRecord,
+	terminalRecord,
+} from '../finish-run'
 
 // finishRun is vozka-runner's single database write — a guarded UPDATE that records a run's terminal
 // status. These tests drive it (and the backstop's pure decision) against fakes — no real database.
@@ -43,10 +51,12 @@ const makeDb = (changes: number, rec: Recorded[], firstRow: unknown = null): Sql
 const NOW = 1_700_000_000
 const clock = (): number => NOW
 
+const succeeded: TerminalRecord = { state: 'succeeded', exitCode: 0, iamReconcileJson: null }
+
 describe('finishRun', () => {
 	test('writes the terminal status guarded on pending|running and reports the transition', async () => {
 		const rec: Recorded[] = []
-		const did = await finishRun(makeDb(1, rec), 'run-1', 'succeeded', 0, clock)
+		const did = await finishRun(makeDb(1, rec), 'run-1', succeeded, clock)
 
 		expect(did).toBe(true)
 		expect(rec).toHaveLength(1)
@@ -56,25 +66,33 @@ describe('finishRun', () => {
 		// `unixepoch()` is SQLite-only; the timestamp is bound, so the statement stays portable.
 		expect(rec[0]?.query).not.toContain('unixepoch')
 		expect(rec[0]?.query).toContain('finished_at = ?')
-		// Bound in order: status, exit code, finished_at, run id — the SAME order as Db.markRunFinished.
-		expect(rec[0]?.values).toEqual(['succeeded', 0, NOW, 'run-1'])
+		// Bound in order: status, exit code, finished_at, reconcile, run id — the SAME order as Db.markRunFinished.
+		expect(rec[0]?.values).toEqual(['succeeded', 0, NOW, null, 'run-1'])
+	})
+
+	test('records the reported IAM reconcile beside the terminal status', async () => {
+		const rec: Recorded[] = []
+		const reconcileJson = JSON.stringify({ app: 'api', schemaJson: '{"actions":[]}' })
+		await finishRun(makeDb(1, rec), 'run-1', { state: 'succeeded', exitCode: 0, iamReconcileJson: reconcileJson }, clock)
+		expect(rec[0]?.query).toContain('iam_reconcile_json = ?')
+		expect(rec[0]?.values).toEqual(['succeeded', 0, NOW, reconcileJson, 'run-1'])
 	})
 
 	test('a no-op (already terminal — the control plane beat us to it) reports false, never throws', async () => {
-		const did = await finishRun(makeDb(0, []), 'run-1', 'failed', 1, clock)
+		const did = await finishRun(makeDb(0, []), 'run-1', { state: 'failed', exitCode: 1, iamReconcileJson: null }, clock)
 		expect(did).toBe(false)
 	})
 
 	test('a failed run with no exit code binds null', async () => {
 		const rec: Recorded[] = []
-		await finishRun(makeDb(1, rec), 'run-2', 'failed', null, clock)
-		expect(rec[0]?.values).toEqual(['failed', null, NOW, 'run-2'])
+		await finishRun(makeDb(1, rec), 'run-2', { state: 'failed', exitCode: null, iamReconcileJson: null }, clock)
+		expect(rec[0]?.values).toEqual(['failed', null, NOW, null, 'run-2'])
 	})
 
 	test('defaults to the real clock in whole unix seconds when no clock is injected', async () => {
 		const rec: Recorded[] = []
 		const before = Math.floor(Date.now() / 1000)
-		await finishRun(makeDb(1, rec), 'run-3', 'succeeded', 0)
+		await finishRun(makeDb(1, rec), 'run-3', succeeded)
 
 		const stamped = rec[0]?.values[2]
 		if (typeof stamped !== 'number') {
@@ -103,36 +121,69 @@ describe('backstopDecision', () => {
 	})
 
 	test('already finished → noop (the relay/control-plane recorded it)', () => {
-		expect(backstopDecision({ alreadyFinished: true, status: status('deploying'), expired: false })).toEqual({ kind: 'noop' })
+		expect(backstopDecision({ alreadyFinished: true, status: status('deploying'), expired: false, dryRun: false })).toEqual({ kind: 'noop' })
 	})
 
 	test('container terminal → finish with its state + exit code', () => {
-		expect(backstopDecision({ alreadyFinished: false, status: status('succeeded', 0), expired: false })).toEqual({
+		expect(backstopDecision({ alreadyFinished: false, status: status('succeeded', 0), expired: false, dryRun: false })).toEqual({
 			kind: 'finish',
-			state: 'succeeded',
-			exitCode: 0,
+			record: { state: 'succeeded', exitCode: 0, iamReconcileJson: null },
 		})
-		expect(backstopDecision({ alreadyFinished: false, status: status('failed', 1), expired: false })).toEqual({
+		expect(backstopDecision({ alreadyFinished: false, status: status('failed', 1), expired: false, dryRun: false })).toEqual({
 			kind: 'finish',
-			state: 'failed',
-			exitCode: 1,
+			record: { state: 'failed', exitCode: 1, iamReconcileJson: null },
 		})
 	})
 
 	test('still in flight before the deadline → reschedule', () => {
-		expect(backstopDecision({ alreadyFinished: false, status: status('deploying'), expired: false })).toEqual({ kind: 'reschedule' })
+		expect(backstopDecision({ alreadyFinished: false, status: status('deploying'), expired: false, dryRun: false })).toEqual({ kind: 'reschedule' })
 	})
 
 	test('unreachable container before the deadline → reschedule (transient)', () => {
-		expect(backstopDecision({ alreadyFinished: false, status: null, expired: false })).toEqual({ kind: 'reschedule' })
+		expect(backstopDecision({ alreadyFinished: false, status: null, expired: false, dryRun: false })).toEqual({ kind: 'reschedule' })
 	})
 
 	test('past the deadline (in flight OR unreachable) → record failed rather than dangle forever', () => {
-		expect(backstopDecision({ alreadyFinished: false, status: status('deploying'), expired: true })).toEqual({
+		const failed: BackstopAction = { kind: 'finish', record: { state: 'failed', exitCode: null, iamReconcileJson: null } }
+		expect(backstopDecision({ alreadyFinished: false, status: status('deploying'), expired: true, dryRun: false })).toEqual(failed)
+		expect(backstopDecision({ alreadyFinished: false, status: null, expired: true, dryRun: false })).toEqual(failed)
+	})
+
+	test('a backstop that finds the run succeeded records its reported reconcile — the self-deploy path', () => {
+		const reported: RunnerStatus = { ...status('succeeded', 0), iamReconcile: { app: 'api', schemaJson: '{}' } }
+		expect(backstopDecision({ alreadyFinished: false, status: reported, expired: false, dryRun: false })).toEqual({
 			kind: 'finish',
-			state: 'failed',
-			exitCode: null,
+			record: { state: 'succeeded', exitCode: 0, iamReconcileJson: JSON.stringify({ app: 'api', schemaJson: '{}' }) },
 		})
-		expect(backstopDecision({ alreadyFinished: false, status: null, expired: true })).toEqual({ kind: 'finish', state: 'failed', exitCode: null })
+	})
+})
+
+describe('terminalRecord', () => {
+	const succeededWith = (iamReconcile: unknown): ReportedRunnerStatus => ({ runId: 'r', state: 'succeeded', exitCode: 0, startedAt: 1, iamReconcile })
+
+	test('keeps only the two reconcile fields, as JSON', () => {
+		const record = terminalRecord(succeededWith({ app: 'api', schemaJson: '{"a":1}', extra: 'dropped' }), { dryRun: false })
+		expect(record).toEqual({ state: 'succeeded', exitCode: 0, iamReconcileJson: '{"app":"api","schemaJson":"{\\"a\\":1}"}' })
+	})
+
+	test('a dry run records no reconcile — it has nothing to apply', () => {
+		expect(terminalRecord(succeededWith({ app: 'api', schemaJson: '{}' }), { dryRun: true })).toEqual({
+			state: 'succeeded',
+			exitCode: 0,
+			iamReconcileJson: null,
+		})
+	})
+
+	test('a failed run records no reconcile', () => {
+		const failed: RunnerStatus = { runId: 'r', state: 'failed', exitCode: 1, startedAt: 1, iamReconcile: { app: 'api', schemaJson: '{}' } }
+		expect(terminalRecord(failed, { dryRun: false })).toEqual({ state: 'failed', exitCode: 1, iamReconcileJson: null })
+	})
+
+	test('a reconcile the row cannot carry fails the run instead of reading green', () => {
+		const unusable: TerminalRecord = { state: 'failed', exitCode: 0, iamReconcileJson: null }
+		expect(terminalRecord(succeededWith({ app: 42, schemaJson: '{}' }), { dryRun: false })).toEqual(unusable)
+		expect(terminalRecord(succeededWith({ app: 'api' }), { dryRun: false })).toEqual(unusable)
+		expect(terminalRecord(succeededWith('api'), { dryRun: false })).toEqual(unusable)
+		expect(terminalRecord(succeededWith({ app: 'api', schemaJson: 'x'.repeat(1024 * 1024) }), { dryRun: false })).toEqual(unusable)
 	})
 })

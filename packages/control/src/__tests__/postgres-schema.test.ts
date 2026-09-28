@@ -156,6 +156,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0017_keyed_github_source_connections.sql' },
 			{ bundle: 'control', name: '0018_retire_legacy_github_source.sql' },
 			{ bundle: 'control', name: '0019_builder_connection_receipts.sql' },
+			{ bundle: 'control', name: '0020_run_iam_reconcile.sql' },
 		])
 	})
 
@@ -203,7 +204,8 @@ describe.skipIf(!hasPostgres)('the Postgres schema — column types the row shap
 			.prepare(`SELECT table_name, column_name, data_type FROM information_schema.columns
 				WHERE table_schema = ?
 				  AND column_name IN (
-					'created_at','started_at','finished_at','cancel_requested_at','last_polled_at','rotated_at','exit_code','github_installation_id'
+					'created_at','started_at','finished_at','cancel_requested_at','iam_reconcile_claimed_at','iam_reconcile_applied_at',
+					'last_polled_at','rotated_at','exit_code','github_installation_id'
 				  )
 				  AND table_name <> 'jobs'
 				ORDER BY table_name, column_name`)
@@ -600,6 +602,35 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect(await db.runs.sweepStaleRuns(3600)).toBe(0)
 		expect(await db.runs.sweepStaleRuns(-1)).toBe(1)
 		expect((await db.runs.getRun(second.id))?.status).toBe('failed')
+	})
+
+	test('runs: the recorded IAM reconcile is leased, applied once, and superseded by a later applied one', async () => {
+		await reset()
+		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })
+		await db.registry.upsertAppEnv(providerEnvironment('acme', 'prod'))
+		const older = await db.runs.createRun({ id: uuidv7(), appId: 'acme', env: 'prod', ref: 'main', trigger: 'manual' })
+		const newer = await db.runs.createRun({ id: uuidv7(), appId: 'acme', env: 'prod', ref: 'main', trigger: 'manual' })
+		const reconcile = JSON.stringify({ app: 'acme', schemaJson: '{}' })
+		for (const run of [older, newer]) {
+			await db.runs.markRunStarted(run.id, `runs/${run.id}/logs.ndjson`)
+			expect(await db.runs.markRunFinished(run.id, 'succeeded', 0, reconcile)).toBe(true)
+		}
+
+		expect((await db.runs.listPendingIamReconciles(10)).map((run) => run.id)).toEqual([older.id, newer.id])
+		expect(await db.runs.claimIamReconcile(older.id)).toBe(reconcile)
+		// The lease is held: neither a second claim nor the listing takes it.
+		expect(await db.runs.claimIamReconcile(older.id)).toBeNull()
+		expect(typeof (await db.runs.getRun(older.id))?.iam_reconcile_claimed_at).toBe('number')
+		expect((await db.runs.listPendingIamReconciles(10)).map((run) => run.id)).toEqual([newer.id])
+
+		expect(await db.runs.claimIamReconcile(newer.id)).toBe(reconcile)
+		expect(await db.runs.markIamReconcileApplied(newer.id)).toBe(true)
+		expect(await db.runs.markIamReconcileApplied(newer.id)).toBe(false)
+		expect(typeof (await db.runs.getRun(newer.id))?.iam_reconcile_applied_at).toBe('number')
+		// Expire the older lease: the later applied schema still keeps it from ever being claimed.
+		await raw.prepare('UPDATE runs SET iam_reconcile_claimed_at = 0 WHERE id = ?').bind(older.id).run()
+		expect(await db.runs.listPendingIamReconciles(10)).toEqual([])
+		expect(await db.runs.claimIamReconcile(older.id)).toBeNull()
 	})
 
 	test('repo poll state: the join that selects pollable envs, and the upsert', async () => {

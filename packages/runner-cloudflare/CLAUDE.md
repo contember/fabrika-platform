@@ -31,6 +31,17 @@ bun run bootstrap
 - The Worker publishes no hostname of its own: `routes: []`, `workers_dev: false`, `preview_urls: false`.
 - Never log credentials or secret values.
 - Keep the guarded `finishRun` update identical to the control plane's terminal-status write.
+- **The IAM reconcile rides on the run ROW.** `finishRun` writes the reported `{ app, schemaJson }` into
+  `runs.iam_reconcile_json` beside the terminal status (never for a dry run; an unrecordable one fails the
+  run), from `startRun` and from the backstop. A control self-deploy loses the `startRun` return, so the
+  control plane also applies the row from its maintenance sweep, under a lease, at least once (IAM's
+  schema PUT is full-state). The column comes from control's migration `0024_run_iam_reconcile.sql`.
+- **The upgrade that ships that column has a one-time gap.** The installation workflow deploys this Worker
+  before control, so for that window `finishRun` fails against the old schema (logged, never thrown). Do not
+  reorder the pair deploy for it: the old control's own `markRunFinished` still records the status and
+  applies the reconcile from the RPC result. A run whose control was replaced mid-run in that window stays
+  `running`: the stale-run sweep skips it, because the Cloudflare deploy records its run id as the external
+  run id. Cancel such a run by hand.
 - The Worker must stay separate from the control plane so self-deploys cannot reset active runs.
 - Each account deployment builds the container from its pinned fabrika checkout. Never restore a
   repository-wide registry tag or an upstream image publisher.

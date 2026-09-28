@@ -76,6 +76,8 @@ The upstream repository verifies and distributes Fabrika. It does not deploy cus
 
 Cloudflare installation creates a per-account repository whose workflow checks out the exact `fabrika.ref`. That workflow builds the runner image into the target account's own registry, then deploys IAM, Operations, the runner, and control. Active runner containers receive a 20-minute rollout grace before they become eligible for replacement.
 
+The runner deploys before control, so a release whose runner writes a column that a control migration adds has a window where the runner's terminal-status write fails. The release that adds `runs.iam_reconcile_json` (control migration `0024_run_iam_reconcile.sql`) is one: until control's migration lands, runs finishing in that window are recorded by the old control's own write, which also applies the IAM reconcile from the RPC result. A run whose control was replaced mid-run in that window stays `running`: the stale-run sweep skips it, because a Cloudflare deploy records its run id as the external run id, so an operator cancels it. The pair deploy is not reordered for this one-time effect.
+
 A Zerops installation rolls forward with one command: `fabrika platform upgrade --provider=zerops --to=<tag>` verifies the tag exists on this repository, writes `fabrika.ref` in the sidecar checkout, commits and pushes it, prints the workflow run URL and watches the run to its end. The sidecar builds `iam`, `operations` and `source` concurrently, then `proxy`, then `control`.
 
 Scaffold commits skip push CI because the GitHub Environment does not exist yet. `fabrika platform init` writes the account secrets and variables first, then explicitly dispatches the platform workflow.

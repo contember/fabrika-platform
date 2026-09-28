@@ -15,7 +15,7 @@
 
 import { type CloudflareRunnerJob, isCloudflareRunnerJob } from '@fabrika/provider-cloudflare/runner'
 import { WorkerEntrypoint } from 'cloudflare:workers'
-import { finishRun } from './finish-run'
+import { finishRun, terminalRecord } from './finish-run'
 import { type ContainerLike, type RelayResult, relayRun } from './relay'
 import { assertRunnerKey } from './runner-key'
 import type { Env } from './worker-env'
@@ -53,7 +53,7 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 		// own (caller-independent) schedule if this RPC is aborted mid-deploy — which is exactly what a
 		// fabrika self-deploy does (it resets fabrika, killing this RPC). The relay's fast path still wins when
 		// it survives; the backstop's write is idempotent (see RunnerContainer.armBackstop / finish-run).
-		await container.armBackstop(job.runId)
+		await container.armBackstop(job.runId, { dryRun: job.dryRun === true })
 		const relayable: ContainerLike = {
 			containerFetch: (input, init) => container.containerFetch(input, init),
 			heartbeat: () => container.heartbeat(),
@@ -63,9 +63,8 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 		// Persist the terminal outcome to D1 directly. The guarded UPDATE is idempotent, so if the
 		// control plane is still alive and also records it, whichever writes first wins and the other
 		// no-ops. Never log the error object on failure — a job/clone URL could carry a token.
-		const state = result.status.state === 'succeeded' ? 'succeeded' : 'failed'
 		try {
-			await finishRun(this.env.DB, job.runId, state, result.status.exitCode ?? null)
+			await finishRun(this.env.DB, job.runId, terminalRecord(result.status, { dryRun: job.dryRun === true }))
 		} catch (err) {
 			console.error('vozka-runner: failed to record terminal run status', err instanceof Error ? err.message : 'unknown error')
 		}
@@ -93,7 +92,7 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 			// The container may already be gone (hard-killed / never booted) — cancel still records the run.
 			console.error('vozka-runner: cancel destroy failed', err instanceof Error ? err.message : 'unknown error')
 		}
-		return finishRun(this.env.DB, runId, 'failed', null)
+		return finishRun(this.env.DB, runId, { state: 'failed', exitCode: null, iamReconcileJson: null })
 	}
 
 	// vozka-runner is RPC-only (invoked via the RUNNER_SVC service binding). It has no public route;
