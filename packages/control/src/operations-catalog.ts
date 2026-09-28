@@ -14,9 +14,15 @@ import { uuidv7 } from './uuid'
 
 const CATALOG_ENDPOINT = 'https://operations.internal/private/catalog/reconcile'
 const CATALOG_LOCK_KEY = 'operations-catalog-projection'
-const CATALOG_LOCK_TTL_MS = 5 * 60 * 1000
 const CATALOG_REQUEST_TIMEOUT_MS = 15_000
+/** No pass of one guarded flush starts, and no request outlives, this long after the lease was taken. */
+const CATALOG_FLUSH_DEADLINE_MS = 60_000
+/** The margin over the deadline covers the database writes of the last pass, which nothing here bounds. */
+const CATALOG_LOCK_TTL_MS = 2 * CATALOG_FLUSH_DEADLINE_MS
 const MIN_SYNC_KEY_LENGTH = 32
+const INTERRUPTED_MESSAGE = 'operations catalog sync interrupted by shutdown'
+/** A release that hangs must not hold up the rest of a shutdown. */
+const SHUTDOWN_RELEASE_TIMEOUT_MS = 5_000
 const MAX_COALESCED_PASSES = 20
 /** Guarded flushes after a release, for a change that coalesced against this holder's own handoff. */
 const MAX_HANDOFF_PASSES = 2
@@ -26,6 +32,39 @@ export type OperationsCatalogSyncOutcome = 'disabled' | 'applied' | 'unchanged' 
 export interface OperationsCatalogSyncSummary {
 	outcome: OperationsCatalogSyncOutcome
 	revision: number | null
+}
+
+interface CatalogLease {
+	locks: DeployLocks
+	holder: string
+	interrupt: AbortController
+}
+
+/** Leases this process holds right now, so a shutdown can hand them back instead of leaving them to expire. */
+const heldLeases = new Set<CatalogLease>()
+let closing = false
+
+/** A closing process takes no new lease; its pending revisions are left to the replay or the next process. */
+export function closeCatalogProjection(): void {
+	closing = true
+}
+
+/** Undo `closeCatalogProjection` — for a test process that keeps using this module after a shutdown. */
+export function reopenCatalogProjection(): void {
+	closing = false
+}
+
+/**
+ * Interrupt every flush this process is still running and release its lease. The process that a roll
+ * replaces is the usual dead holder (backlog 84); a flush interrupted here fails and stays pending.
+ */
+export async function releaseHeldCatalogLeases(): Promise<void> {
+	const leases = [...heldLeases]
+	heldLeases.clear()
+	await Promise.all(leases.map(async (lease) => {
+		lease.interrupt.abort()
+		await releaseLeaseWithin(lease, SHUTDOWN_RELEASE_TIMEOUT_MS)
+	}))
 }
 
 export interface OperationsCatalogSyncDeps {
@@ -101,16 +140,38 @@ async function flushUnderLock(
 	syncKey: string,
 	operationsOrigin: string,
 ): Promise<OperationsCatalogSyncSummary | null> {
+	if (closing) return null
 	const holder = uuidv7()
 	if (!(await deps.locks.acquire(CATALOG_LOCK_KEY, holder, CATALOG_LOCK_TTL_MS))) return null
+	const lease: CatalogLease = { locks: deps.locks, holder, interrupt: new AbortController() }
+	heldLeases.add(lease)
 	try {
-		return await flushCatalog(deps.catalog, service, syncKey, operationsOrigin)
+		return await flushCatalog(deps.catalog, service, syncKey, operationsOrigin, lease.interrupt.signal)
 	} finally {
-		try {
-			await deps.locks.release(CATALOG_LOCK_KEY, holder)
-		} catch {
-			console.warn('operations catalog lock release failed')
-		}
+		if (heldLeases.delete(lease)) await releaseLease(lease)
+	}
+}
+
+async function releaseLeaseWithin(lease: CatalogLease, timeoutMs: number): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const timedOut = new Promise<void>((resolve) => {
+		timer = setTimeout(() => {
+			console.warn('operations catalog lock release timed out')
+			resolve()
+		}, timeoutMs)
+	})
+	try {
+		await Promise.race([releaseLease(lease), timedOut])
+	} finally {
+		clearTimeout(timer)
+	}
+}
+
+async function releaseLease(lease: CatalogLease): Promise<void> {
+	try {
+		await lease.locks.release(CATALOG_LOCK_KEY, lease.holder)
+	} catch {
+		console.warn('operations catalog lock release failed')
 	}
 }
 
@@ -139,14 +200,18 @@ async function flushCatalog(
 	service: HttpService,
 	syncKey: string,
 	operationsOrigin: string,
+	interrupted: AbortSignal,
 ): Promise<OperationsCatalogSyncSummary> {
+	const deadline = Date.now() + CATALOG_FLUSH_DEADLINE_MS
 	let lastOutcome: OperationsCatalogSyncOutcome = 'unchanged'
 	let lastRevision: number | null = null
-	for (let pass = 0; pass < MAX_COALESCED_PASSES; pass++) {
+	for (let pass = 0; pass < MAX_COALESCED_PASSES && Date.now() < deadline; pass++) {
 		const state = await catalog.getState()
 		if (state.desiredRevision <= state.appliedRevision) {
 			return { outcome: lastOutcome, revision: lastRevision ?? state.appliedRevision }
 		}
+		// After the settled check, so an interrupt that lands after a pass applied reports that pass.
+		assertNotInterrupted(interrupted)
 
 		const snapshot = await catalog.snapshot()
 		const sources = snapshot.sources.map(projectSource)
@@ -158,7 +223,9 @@ async function flushCatalog(
 			sources,
 		}
 		await catalog.markAttempt(snapshot.revision, snapshotHash)
-		const response = await sendCatalog(service, syncKey, request)
+		const requestTimeoutMs = Math.max(0, Math.min(CATALOG_REQUEST_TIMEOUT_MS, deadline - Date.now()))
+		const response = await sendCatalog(service, syncKey, request, requestTimeoutMs, interrupted)
+		assertNotInterrupted(interrupted)
 		lastRevision = response.revision
 		if (response.outcome === 'stale') {
 			if (response.revision <= snapshot.revision) {
@@ -229,36 +296,18 @@ function catalogPublicOrigin(value: string | null): string | null {
 	}
 }
 
+function assertNotInterrupted(interrupted: AbortSignal): void {
+	if (interrupted.aborted) throw new CatalogSyncError(INTERRUPTED_MESSAGE)
+}
+
 async function sendCatalog(
 	service: HttpService,
 	syncKey: string,
 	payload: OperationsCatalogReconcileRequestV2,
+	timeoutMs: number,
+	interrupted: AbortSignal,
 ): Promise<OperationsCatalogReconcileResponseV2> {
-	let response: Response
-	try {
-		response = await service.fetch(
-			new Request(CATALOG_ENDPOINT, {
-				method: 'POST',
-				headers: {
-					authorization: `Bearer ${syncKey}`,
-					'content-type': 'application/json',
-				},
-				body: JSON.stringify(payload),
-				signal: AbortSignal.timeout(CATALOG_REQUEST_TIMEOUT_MS),
-			}),
-		)
-	} catch {
-		throw new CatalogSyncError('operations catalog request failed')
-	}
-	if (!response.ok) {
-		throw new CatalogSyncError(`operations catalog returned status ${response.status}`)
-	}
-	let value: unknown
-	try {
-		value = await response.json()
-	} catch {
-		throw new CatalogSyncError('operations catalog returned an invalid response')
-	}
+	const value = await withinRequestBudget(timeoutMs, interrupted, (signal) => exchangeCatalog(service, syncKey, payload, signal))
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
 		throw new CatalogSyncError('operations catalog returned an invalid response')
 	}
@@ -288,6 +337,64 @@ async function sendCatalog(
 		reenabled: responseCount(value, 'reenabled'),
 		unchanged: responseCount(value, 'unchanged'),
 		ingest: parsedIngest,
+	}
+}
+
+/**
+ * The lease TTL is derived from this bound, so it must hold even for a transport that ignores the
+ * request's signal: the flush stops waiting on its own timer, not on the transport honouring an abort.
+ */
+async function withinRequestBudget<T>(
+	timeoutMs: number,
+	interrupted: AbortSignal,
+	work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+	const timeout = new AbortController()
+	const timer = setTimeout(() => timeout.abort(), timeoutMs)
+	const signal = AbortSignal.any([timeout.signal, interrupted])
+	let onAbort = (): void => {}
+	const aborted = new Promise<never>((_, reject) => {
+		onAbort = () => reject(new CatalogSyncError(interrupted.aborted ? INTERRUPTED_MESSAGE : 'operations catalog request timed out'))
+		if (signal.aborted) onAbort()
+		else signal.addEventListener('abort', onAbort, { once: true })
+	})
+	try {
+		return await Promise.race([work(signal), aborted])
+	} finally {
+		clearTimeout(timer)
+		signal.removeEventListener('abort', onAbort)
+	}
+}
+
+async function exchangeCatalog(
+	service: HttpService,
+	syncKey: string,
+	payload: OperationsCatalogReconcileRequestV2,
+	signal: AbortSignal,
+): Promise<unknown> {
+	let response: Response
+	try {
+		response = await service.fetch(
+			new Request(CATALOG_ENDPOINT, {
+				method: 'POST',
+				headers: {
+					authorization: `Bearer ${syncKey}`,
+					'content-type': 'application/json',
+				},
+				body: JSON.stringify(payload),
+				signal,
+			}),
+		)
+	} catch {
+		throw new CatalogSyncError('operations catalog request failed')
+	}
+	if (!response.ok) {
+		throw new CatalogSyncError(`operations catalog returned status ${response.status}`)
+	}
+	try {
+		return await response.json()
+	} catch {
+		throw new CatalogSyncError('operations catalog returned an invalid response')
 	}
 }
 

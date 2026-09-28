@@ -171,7 +171,8 @@ export class OperationsCatalogRepository {
 							dsn = ?,
 							activated_revision = ?,
 							updated_at = ?
-						WHERE app_id = ? AND env = ? AND service_key = ? AND credential_id = ?`)
+						WHERE app_id = ? AND env = ? AND service_key = ? AND credential_id = ?
+							AND (activated_revision IS NULL OR activated_revision <= ?)`)
 					.bind(
 						config.ingestProjectId,
 						config.dsn,
@@ -181,6 +182,7 @@ export class OperationsCatalogRepository {
 						config.environment,
 						config.serviceKey,
 						config.credentialId,
+						revision,
 					)
 			),
 			this.db

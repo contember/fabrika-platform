@@ -21,11 +21,15 @@ import { PostgresJobConsumer } from '@fabrika/platform-node'
 import { controlApp } from '../app'
 import { controlJobLogLine, decodeControlJobMessage, runControlJob } from '../consumer'
 import type { Env } from '../env'
+import { closeCatalogProjection, releaseHeldCatalogLeases } from '../operations-catalog'
 import { reconcileProviderRuns } from '../provider-reconcile'
 import type { ControlJobMessage } from '../run-lifecycle'
 import { DEPLOY_LOCK_TTL_MS, locks, operationsReleaseDeps, repositories } from '../services'
 import type { SourceConnectionPort } from '../source-connection-port'
 import { createRuntime, type Runtime } from './runtime'
+
+// The Zerops SIGTERM-to-SIGKILL grace is unrecorded; 10 s outlasts a normal flush and likely fits that grace.
+const CATALOG_SHUTDOWN_GRACE_MS = 10_000
 
 /** Build the server's fetch handler for an assembled env. Exported so a test can drive it directly. */
 export function createFetchHandler(
@@ -131,9 +135,9 @@ async function main(): Promise<void> {
 			+ `vault=${state(runtime.env.FABRIKA_CONTROL_VAULT_KEY !== undefined)}, provider=${runtime.provider.id})`,
 	)
 
-	// SIGTERM is what the platform sends on redeploy/scale-down. Stop accepting, let in-flight requests
-	// finish, then stop the consumer — `stop()` waits for the pass in flight, so a shutdown never
-	// orphans a job it has already made invisible — and only then close the pool.
+	// SIGTERM (redeploy/scale-down): take no new catalog lease, stop accepting, drain requests, stop the
+	// consumer (it waits for its pass in flight), close the pool. A flush still running after the grace is
+	// interrupted and its lease released, so a kill cannot leave it to block the catalog (backlog 84).
 	let stopping = false
 	const stop = (signal: string): void => {
 		if (stopping) {
@@ -141,9 +145,18 @@ async function main(): Promise<void> {
 		}
 		stopping = true
 		console.info(`vozka shutting down (${signal})`)
+		closeCatalogProjection()
+		let catalogRelease: Promise<void> = Promise.resolve()
+		const catalogGrace = setTimeout(() => {
+			catalogRelease = releaseHeldCatalogLeases()
+		}, CATALOG_SHUTDOWN_GRACE_MS)
 		void server.stop(false)
 			.then(() => appHandler.drain())
 			.then(() => consumer.stop())
+			.then(() => {
+				clearTimeout(catalogGrace)
+				return catalogRelease
+			})
 			.then(() => runtime.shutdown())
 			.then(() => process.exit(0))
 			.catch((err: unknown) => {
