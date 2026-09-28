@@ -54,8 +54,8 @@ export async function listPrincipalsUseCase(c: AdminContext, input: ListPrincipa
 	return { items, nextCursor: cursorOf(items, limit, (item) => item.id) }
 }
 
-export async function getPrincipalUseCase(c: AdminContext, input: { id: string }): Promise<PrincipalDetail> {
-	const id = input.id
+export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInput): Promise<PrincipalDetail> {
+	const id = input.principalId
 	const row = await c.services.repositories.principals.getPrincipalById(id)
 	if (!row) {
 		return fail(404, 'principal not found')
@@ -153,22 +153,23 @@ export async function invitePrincipalUseCase(c: AdminContext, input: InviteReque
  * instead, because audit history and grant rows point at it.
  */
 export async function deletePrincipalUseCase(c: AdminContext, input: PrincipalIdInput): Promise<OkResponse> {
-	const row = await c.services.repositories.principals.getPrincipalById(input.id)
+	const id = input.principalId
+	const row = await c.services.repositories.principals.getPrincipalById(id)
 	if (!row) {
 		return fail(404, 'principal not found')
 	}
 	if (principalStatus(row) === 'invited') {
-		await c.services.repositories.principals.deletePrincipal(input.id)
-		await adminAudit(c, { action: 'iam.principal.invite_cancel', resourceType: 'principal', resourceId: input.id })
+		await c.services.repositories.principals.deletePrincipal(id)
+		await adminAudit(c, { action: 'iam.principal.invite_cancel', resourceType: 'principal', resourceId: id })
 		return { ok: true }
 	}
-	await c.services.repositories.principals.disablePrincipal(input.id)
-	await adminAudit(c, { action: 'iam.principal.disable', resourceType: 'principal', resourceId: input.id })
+	await c.services.repositories.principals.disablePrincipal(id)
+	await adminAudit(c, { action: 'iam.principal.disable', resourceType: 'principal', resourceId: id })
 	return { ok: true }
 }
 
 export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrincipalInput): Promise<PrincipalListItem> {
-	const { id, disabled } = input
+	const { principalId: id, disabled } = input
 	const row = await c.services.repositories.principals.getPrincipalById(id)
 	if (!row) {
 		return fail(404, 'principal not found')
