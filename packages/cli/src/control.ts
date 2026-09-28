@@ -21,6 +21,7 @@ import type {
 	PutAppEnvRequest,
 	PutAppVarRequest,
 	RegisterAppRequest,
+	RegisterAppResponse,
 	RunDto,
 } from '@fabrika/control-contract'
 
@@ -205,12 +206,16 @@ const readJsonFile = async (path: string): Promise<JsonValue> => {
 	if (!(await file.exists())) {
 		throw new Error(`No such file: ${path}`)
 	}
-	const text = await file.text()
+	return parseJsonText(await file.text(), path)
+}
+
+/** `label` names the source in errors: a file path, or what produced an in-memory manifest. */
+const parseJsonText = (text: string, label: string): JsonValue => {
 	try {
 		const parsed: unknown = JSON.parse(text)
-		return asJsonValue(parsed, path)
+		return asJsonValue(parsed, label)
 	} catch (error) {
-		throw error instanceof SyntaxError ? new Error(`${path} is not valid JSON`) : error
+		throw error instanceof SyntaxError ? new Error(`${label} is not valid JSON`) : error
 	}
 }
 
@@ -339,15 +344,19 @@ const ISSUE_KEY_DENIALS = ['missing_token', 'invalid_token', 'unknown_principal'
 const isIssueKeyDenial = (value: unknown): value is (typeof ISSUE_KEY_DENIALS)[number] =>
 	typeof value === 'string' && ISSUE_KEY_DENIALS.some((denial) => denial === value)
 
-const runRegister = async (flags: Flags, provider: string | undefined, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+const registrationLine = (result: RegisterAppResponse): string => `${result.app.id}\t${result.env.env}\t${result.env.provider}`
+
+const requireEnvelopeProvider = (provider: string | undefined): string => {
 	if (provider === undefined || provider === '') {
 		throw new Error('--provider=<name> is required: it labels the envelope this registration carries.')
 	}
-	const manifestPath = required(flags, 'manifest')
-	const manifest = await readJsonFile(manifestPath)
-	// The envelope's version is the manifest's own, never a literal: `fabrika app build` writes the
-	// version its provider's codec accepts, and a hardcoded one goes stale the moment that codec moves.
-	const version = manifestVersion(manifest, manifestPath)
+	return provider
+}
+
+/** Everything a registration carries except the manifest, read from flags before any manifest exists. */
+type RegistrationInputs = Omit<RegisterAppRequest, 'target' | 'artifact'>
+
+const registrationInputs = (flags: Flags): RegistrationInputs => {
 	const installationId = optional(flags, 'installation-id')
 	// Three states, because the registry has three: absent resolves from the connected GitHub App,
 	// `none` is the anonymous public-repository path, and a number names one installation outright.
@@ -356,13 +365,10 @@ const runRegister = async (flags: Flags, provider: string | undefined, env: Read
 	const publicOrigin = optional(flags, 'public-origin')
 	const triggerRef = optional(flags, 'trigger-ref')
 	const namespaceId = optional(flags, 'namespace')
-	const body: RegisterAppRequest = {
+	return {
 		id: required(flags, 'app'),
 		repoUrl: required(flags, 'repo'),
 		env: required(flags, 'env'),
-		// An empty placeholder: registration DISCOVERS the real target from the manifest and replaces this.
-		target: { provider, version, payload: {} },
-		artifact: { provider, version, payload: manifest },
 		...(installationId === undefined
 			// Blank → resolve from the installed GitHub App, which is what the console's empty field means.
 			? { resolveInstallationId: true }
@@ -374,8 +380,82 @@ const runRegister = async (flags: Flags, provider: string | undefined, env: Read
 		...(triggerRef === undefined ? {} : { triggerRef }),
 		...(namespaceId === undefined ? {} : { namespaceId }),
 	}
+}
+
+// The envelope's version is the manifest's own, never a literal: `fabrika app build` writes the
+// version its provider's codec accepts, and a hardcoded one goes stale the moment that codec moves.
+const registrationRequest = (inputs: RegistrationInputs, provider: string, manifest: JsonValue, version: number): RegisterAppRequest => {
+	const { id, repoUrl, env, ...rest } = inputs
+	return {
+		id,
+		repoUrl,
+		env,
+		// An empty placeholder: registration DISCOVERS the real target from the manifest and replaces this.
+		target: { provider, version, payload: {} },
+		artifact: { provider, version, payload: manifest },
+		...rest,
+	}
+}
+
+const runRegister = async (flags: Flags, provider: string | undefined, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+	const envelopeProvider = requireEnvelopeProvider(provider)
+	const manifestPath = required(flags, 'manifest')
+	const manifest = await readJsonFile(manifestPath)
+	const version = manifestVersion(manifest, manifestPath)
+	const body = registrationRequest(registrationInputs(flags), envelopeProvider, manifest, version)
 	const result = await controlClient(flags, env).register(body)
-	emit(flags, result, () => `${result.app.id}\t${result.env.env}\t${result.env.provider}`)
+	emit(flags, result, () => registrationLine(result))
+}
+
+/** Compiles the app's manifest for one environment and returns the exact text `app build` would write. */
+export type ManifestTextCompiler = (environment: string) => Promise<unknown>
+
+const IN_MEMORY_MANIFEST = 'the compiled manifest'
+
+const describeFailure = (error: unknown): string => {
+	if (error instanceof RpcError) return `${error.type}: ${error.message}`
+	return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * `fabrika app register`: compile in memory, then send the SAME request `control register` sends for
+ * that manifest read from disk. Inputs, the control origin and the credential are checked before the
+ * compile; nothing is written locally in either phase.
+ */
+export const registerCompiledManifest = async (
+	argv: readonly string[],
+	provider: string,
+	compile: ManifestTextCompiler,
+	env: Readonly<Record<string, string | undefined>> = process.env,
+): Promise<void> => {
+	const flags = parseControlFlags(argv)
+	for (const refused of ['manifest', 'output']) {
+		if (flags.values.has(refused)) {
+			throw new Error(
+				`\`app register\` compiles the manifest in memory and takes no --${refused}; use \`control register --manifest=<path>\` for a built file.`,
+			)
+		}
+	}
+	const inputs = registrationInputs(flags)
+	const client = controlClient(flags, env)
+	let body: RegisterAppRequest
+	try {
+		const text = await compile(inputs.env)
+		if (typeof text !== 'string') {
+			throw new Error('the provider returned no manifest text')
+		}
+		const manifest = parseJsonText(text, IN_MEMORY_MANIFEST)
+		body = registrationRequest(inputs, provider, manifest, manifestVersion(manifest, IN_MEMORY_MANIFEST))
+	} catch (error) {
+		throw new Error(`Compile phase failed; nothing was registered. ${describeFailure(error)}`)
+	}
+	let result: RegisterAppResponse
+	try {
+		result = await client.register(body)
+	} catch (error) {
+		throw new Error(`Register phase failed after a successful compile; no manifest file was written. ${describeFailure(error)}`)
+	}
+	emit(flags, result, () => registrationLine(result))
 }
 
 /**
