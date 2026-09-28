@@ -47,6 +47,14 @@ bun test
   existing service is left exactly as it is, so a changed `profile`/`maxContainers`/`objectStorageSize`
   is silently ignored. `assertZeropsInvariants` refuses a document missing it. Never describe the
   steady-state import as "reconciling"; change a live field through the API that owns it.
+- **A namespace's PostgreSQL profile moves only through `updates` (`src/namespace/update.ts`).** `plan`
+  merges the requested target over the stored one and refuses every other field, the PostgreSQL type
+  included, as `PROVIDER_NAMESPACE_IMMUTABLE`. `apply` calls `configureAutoscaling` and decides by reading
+  `autoscalingProfileId` back, within ~90 s. A platform 4xx on the PUT is a definite failure; anything
+  after the PUT was sent is `PROVIDER_NAMESPACE_UPDATE_UNCONFIRMED`, and a retry must converge:
+  `validateService` tells a live service that disagrees with the declared profile (drift, refused) from
+  one already on the profile being applied (the change in progress). UNVERIFIED: how soon the read-back
+  shows the new profile live.
 - **`compileProvisioningYaml`'s output is first-bring-up only.** Re-applying it at a service that carries
   code activates an EMPTY app version and demotes the running one to `BACKUP`.
 - **An import document CANNOT establish a `.zerops.app` subdomain** — `enableSubdomainAccess` is accepted

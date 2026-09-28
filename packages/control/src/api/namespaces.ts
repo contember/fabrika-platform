@@ -11,18 +11,23 @@ import type {
 	PlanDeploymentNamespaceRequest,
 	PlanDeploymentNamespaceResponse,
 	RemoveDeploymentNamespaceResponse,
+	UpdateDeploymentNamespaceRequest,
 } from '@fabrika/control-contract'
 import type { JobQueue } from '@fabrika/platform'
 import {
 	type ControlProvider,
+	PROVIDER_NAMESPACE_IMMUTABLE,
+	PROVIDER_NAMESPACE_UPDATE_UNCONFIRMED,
 	type ProviderDeploymentNamespace,
 	type ProviderNamespaceCapabilities,
 	ProviderNamespaceError,
 	type ProviderNamespaceHost,
 	type ProviderNamespaceMutationInput,
 	type ProviderNamespacePresentation,
+	type ProviderNamespaceUpdatePlan,
+	type ProviderNamespaceUpdates,
 } from '@fabrika/provider-contract'
-import { type ControlRepositories, type DeploymentNamespaceRow, NamespaceResourceClaimConflictError } from '../db'
+import { type ControlRepositories, type DeploymentNamespaceRow, isUnconfirmedNamespaceUpdate, NamespaceResourceClaimConflictError } from '../db'
 import type { ControlJobMessage, DeployLockGate, NamespaceJobMessage, NamespaceJobMutation } from '../run-lifecycle'
 import { uuidv7 } from '../uuid'
 import { fail } from './domain'
@@ -171,7 +176,7 @@ function asProviderNamespaceError(cause: unknown): ProviderNamespaceError | null
  * message; the log gets the same text UNCAPPED and, for an untyped cause, everything the cause said.
  * Neither is ever the error OBJECT: a cause can carry a clone URL with an embedded token.
  */
-function namespaceFailure(cause: unknown, mutation: NamespaceJobMutation): { code: string; message: string; log: string } {
+function namespaceFailure(cause: unknown, mutation: NamespaceJobMutation | 'update'): { code: string; message: string; log: string } {
 	const generic = `namespace ${mutation} failed`
 	const typed = asProviderNamespaceError(cause)
 	if (typed !== null) {
@@ -428,7 +433,7 @@ async function enqueueNamespaceJob(c: NamespaceUseCaseContext, row: DeploymentNa
 
 async function auditMutation(
 	c: NamespaceUseCaseContext,
-	action: 'namespace.create' | 'namespace.adopt' | 'namespace.reconcile' | 'namespace.remove',
+	action: 'namespace.create' | 'namespace.adopt' | 'namespace.reconcile' | 'namespace.update' | 'namespace.remove',
 	row: DeploymentNamespaceRow,
 	extra: Readonly<Record<string, unknown>> = {},
 ): Promise<void> {
@@ -534,6 +539,8 @@ export async function reconcileNamespaceUseCase(c: NamespaceUseCaseContext, id: 
 	const row = await c.repositories.registry.getDeploymentNamespace(id)
 	if (row === null) fail(404, 'deployment namespace not found')
 	if (row.provider !== c.provider.id) fail(409, `deployment namespace belongs to provider ${row.provider}`)
+	// Re-applying the stored target would fight a live change it does not describe yet.
+	refuseUnconfirmedUpdate(row)
 	const capabilities = c.provider.namespaces
 	if (capabilities === undefined) fail(409, `provider ${c.provider.id} does not support deployment namespaces`)
 	try {
@@ -567,12 +574,146 @@ export async function reconcileNamespaceUseCase(c: NamespaceUseCaseContext, id: 
 	const queued = await c.repositories.registry.requeueDeploymentNamespace(row.id)
 	const current = queued ?? await c.repositories.registry.getDeploymentNamespace(row.id)
 	if (current === null) fail(404, 'deployment namespace not found')
+	// An update claimed the row after the read above; the requeue's own guard already left it alone.
+	if (queued === null) refuseUnconfirmedUpdate(current)
 	await enqueueNamespaceJob(c, current, 'reconcile')
 	await auditMutation(c, 'namespace.reconcile', current)
 	if (republishFailed) {
 		fail(502, `deployment namespace ${row.id}: the provider reconcile is queued, but the proxy manifest did not publish — retry the republish`)
 	}
 	return toNamespaceDetail(c, current)
+}
+
+/** Longer than the provider's update budget (~90 s); a crashed holder frees the namespace within it. */
+const UPDATE_LEASE_TTL_MS = 5 * 60 * 1000
+
+const RETRY_UPDATE_ADVICE = 'retry namespaces.update with the same target'
+
+function refuseUnconfirmedUpdate(row: DeploymentNamespaceRow): void {
+	if (isUnconfirmedNamespaceUpdate(row)) fail(409, `deployment namespace ${row.id}: its last update is not confirmed — ${RETRY_UPDATE_ADVICE}`)
+}
+
+/**
+ * The claimed row changed while the lease was held — the lease expired and someone else wrote. What the
+ * live service holds is unknown, so the answer says to read the row before acting again.
+ */
+function rowMovedUnderUpdate(id: string, step: string): never {
+	console.error(`namespace update for ${id}: the row changed before ${step}; the stored state is no longer this update's`)
+	fail(409, `deployment namespace ${id} changed while its update was running — read it, then ${RETRY_UPDATE_ADVICE}`)
+}
+
+const leaseBusy = (id: string): never => fail(409, `deployment namespace ${id} is being changed by another operation; retry when it finishes`)
+
+/** The row exactly as read, so a later guarded write lands only on it. */
+const rowSnapshot = (row: DeploymentNamespaceRow) => ({ state: row.state, providerTargetJson: row.provider_target_json, lastError: row.last_error })
+
+function planNamespaceUpdate(
+	c: NamespaceUseCaseContext,
+	updates: ProviderNamespaceUpdates,
+	current: ProviderDeploymentNamespace,
+	input: UpdateDeploymentNamespaceRequest,
+): ProviderNamespaceUpdatePlan {
+	let plan: ProviderNamespaceUpdatePlan
+	try {
+		plan = updates.plan(current, input.target)
+	} catch (cause) {
+		const typed = asProviderNamespaceError(cause)
+		if (typed?.code === PROVIDER_NAMESPACE_IMMUTABLE) {
+			const reason = redactNamespaceErrorText(typed.message) || 'the requested change cannot be applied in place'
+			fail(409, `${reason} — the supported path is namespaces.remove, then namespaces.create with the new target`)
+		}
+		fail(400, cause instanceof Error ? redactNamespaceErrorText(cause.message) : 'invalid namespace target')
+	}
+	if (!sameCoordinates(plan.namespace, current, c.provider.id)) fail(400, 'provider returned a namespace for different coordinates')
+	return plan
+}
+
+/**
+ * Move a settled namespace to a new target (backlog 79), synchronously: only what the provider changes in
+ * place is accepted, and that is one platform call plus its read-back, not a provisioning run.
+ *
+ * Under the namespace lease the row is first marked as an UNCONFIRMED update, so a crash, an abort or an
+ * ambiguous provider answer leaves a namespace that says "retry this" rather than one whose stored target
+ * silently disagrees with the live service. Success stores the new target and `ready` in one guarded write;
+ * a definite failure restores the row exactly as it was.
+ */
+export async function updateNamespaceUseCase(
+	c: NamespaceUseCaseContext,
+	id: string,
+	input: UpdateDeploymentNamespaceRequest,
+): Promise<DeploymentNamespaceDetailDto> {
+	const row = await c.repositories.registry.getDeploymentNamespace(id)
+	if (row === null) fail(404, 'deployment namespace not found')
+	if (row.provider !== c.provider.id) fail(409, `deployment namespace belongs to provider ${row.provider}`)
+	const capabilities = c.provider.namespaces
+	if (capabilities === undefined) fail(409, `provider ${c.provider.id} does not support deployment namespaces`)
+	const updates = capabilities.updates
+	if (updates === undefined) fail(409, `provider ${c.provider.id} does not support namespace updates`)
+	const updatable = (candidate: DeploymentNamespaceRow): boolean => candidate.state === 'ready' || isUnconfirmedNamespaceUpdate(candidate)
+	if (!updatable(row)) {
+		fail(409, `deployment namespace is ${row.state}; only a ready namespace, or one whose last update is unconfirmed, can be updated`)
+	}
+	const plan = planNamespaceUpdate(c, updates, toProviderNamespace(row), input)
+	if (plan.change === null && row.state === 'ready') return toNamespaceDetail(c, row)
+
+	const key = namespaceLockKey(row.id)
+	const holder = uuidv7()
+	if (!(await c.repositories.registry.acquireNamespaceLease(key, holder, UPDATE_LEASE_TTL_MS))) leaseBusy(row.id)
+	try {
+		const before = await c.repositories.registry.getDeploymentNamespace(row.id)
+		if (before === null || !updatable(before) || before.provider_target_json !== row.provider_target_json) {
+			fail(409, `deployment namespace ${row.id} changed while it was being updated; read it and retry`)
+		}
+		const current = toProviderNamespace(before)
+		const claimed = await c.repositories.registry.transitionDeploymentNamespace({
+			id: before.id,
+			from: rowSnapshot(before),
+			to: {
+				state: 'failed',
+				providerTargetJson: before.provider_target_json,
+				lastError: encodeNamespaceError(PROVIDER_NAMESPACE_UPDATE_UNCONFIRMED, `an update started and is not confirmed — ${RETRY_UPDATE_ADVICE}`),
+			},
+		})
+		if (claimed === null) fail(409, `deployment namespace ${before.id} changed while it was being updated; read it and retry`)
+
+		let updated: ProviderDeploymentNamespace
+		try {
+			updated = await updates.apply({ namespace: current, next: plan.namespace, signal: c.signal })
+		} catch (cause) {
+			const failure = namespaceFailure(cause, 'update')
+			console.error(`namespace update failed for ${before.id}: ${failure.code}: ${failure.log}`)
+			if (asProviderNamespaceError(cause)?.code === PROVIDER_NAMESPACE_UPDATE_UNCONFIRMED) {
+				// Advice first, so the cap on the stored message can never cut it off.
+				const message = redactNamespaceErrorText(`${RETRY_UPDATE_ADVICE}: ${failure.message}`)
+				const marked = await c.repositories.registry.transitionDeploymentNamespace({
+					id: before.id,
+					from: rowSnapshot(claimed),
+					to: { state: 'failed', providerTargetJson: claimed.provider_target_json, lastError: encodeNamespaceError(failure.code, message) },
+				})
+				if (marked === null) rowMovedUnderUpdate(before.id, 'recording the unconfirmed outcome')
+				fail(502, `deployment namespace ${before.id}: ${message}`)
+			}
+			const restored = await c.repositories.registry.transitionDeploymentNamespace({
+				id: before.id,
+				from: rowSnapshot(claimed),
+				to: rowSnapshot(before),
+			})
+			if (restored === null) rowMovedUnderUpdate(before.id, 'restoring it after a definite failure')
+			fail(502, `deployment namespace ${before.id} update failed: ${failure.code}: ${failure.message}`)
+		}
+		// The live change is made; a result for other coordinates leaves the unconfirmed marker in place.
+		if (!sameCoordinates(updated, current, c.provider.id)) fail(502, `provider returned a namespace for different coordinates — ${RETRY_UPDATE_ADVICE}`)
+		const stored = await c.repositories.registry.transitionDeploymentNamespace({
+			id: before.id,
+			from: rowSnapshot(claimed),
+			to: { state: 'ready', providerTargetJson: JSON.stringify(updated.target), lastError: null },
+		})
+		if (stored === null) fail(409, `deployment namespace ${before.id} changed while it was being updated — ${RETRY_UPDATE_ADVICE}`)
+		await auditMutation(c, 'namespace.update', stored, plan.change === null ? {} : { from: plan.change.from, to: plan.change.to })
+		return toNamespaceDetail(c, stored)
+	} finally {
+		await c.repositories.registry.releaseNamespaceLease(key, holder)
+	}
 }
 
 /**
@@ -586,6 +727,11 @@ export async function removeNamespaceUseCase(c: NamespaceUseCaseContext, id: str
 	const row = await c.repositories.registry.getDeploymentNamespace(id)
 	if (row === null) fail(404, 'deployment namespace not found')
 	if (row.provider !== c.provider.id) fail(409, `deployment namespace belongs to provider ${row.provider}`)
+	return removeNamespaceRow(c, row)
+}
+
+async function removeNamespaceRow(c: NamespaceUseCaseContext, row: DeploymentNamespaceRow): Promise<RemoveDeploymentNamespaceResponse> {
+	const id = row.id
 	await refuseNamespaceRemoval(c, row)
 	// Answer from the row the DELETE returned, not from the read above: the statement is the moment the
 	// namespace ceased to exist, and its `RETURNING *` is the only description of it that is certainly true.
@@ -606,6 +752,9 @@ export async function removeNamespaceUseCase(c: NamespaceUseCaseContext, id: str
 async function refuseNamespaceRemoval(c: NamespaceUseCaseContext, row: DeploymentNamespaceRow | null): Promise<void> {
 	if (row === null) fail(404, 'deployment namespace not found')
 	if (row.state === 'provisioning') fail(409, 'deployment namespace provisioning is in progress')
+	if (isUnconfirmedNamespaceUpdate(row)) {
+		fail(409, `deployment namespace ${row.id} has an update in flight or unconfirmed — ${RETRY_UPDATE_ADVICE} before removing it`)
+	}
 	const environments = await c.repositories.registry.listAppEnvsByNamespace(row.id)
 	if (environments.length > 0) {
 		const apps = [...new Set(environments.map((environment) => environment.app_id))].sort()

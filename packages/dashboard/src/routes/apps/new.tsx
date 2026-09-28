@@ -2,6 +2,7 @@ import { createPage, Link, useNavigate } from '@buzola/router'
 import { useState } from 'react'
 import { Icon } from '../../components/Icon'
 import { api, ApiError, type JsonValue, type RegisterAppRequest } from '../../lib/api'
+import { isJsonValue } from '../../lib/json'
 
 // Onboarding. "Paste a GitHub repo URL + domain, pick an env" creates the app and its first env in one
 // `register-app` call. The built manifest is provider-owned input; control reserves its service names,
@@ -221,17 +222,4 @@ function readManifestVersion(manifest: JsonValue): number | null {
 	}
 	const version = Reflect.get(manifest, 'manifestVersion')
 	return typeof version === 'number' && Number.isSafeInteger(version) && version > 0 ? version : null
-}
-
-function isJsonValue(value: unknown): value is JsonValue {
-	if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-		return true
-	}
-	if (Array.isArray(value)) {
-		return value.every(isJsonValue)
-	}
-	if (typeof value !== 'object') {
-		return false
-	}
-	return Object.values(value).every((entry) => entry !== undefined && isJsonValue(entry))
 }

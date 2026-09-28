@@ -10,7 +10,7 @@ import {
 	zeropsNamespaceTargetCodec,
 } from '@fabrika/provider-zerops'
 import { encodeProxyManifestJson, FABRIKA_PROXY_MANIFEST_JSON, type ProxyManifest } from '@fabrika/proxy-contract'
-import type { ControlRegistryRepository } from '../db'
+import { type ControlRegistryRepository, isNamespaceUsable } from '../db'
 import { parseProviderEnvelope } from '../run-lifecycle'
 
 const POLL_INTERVAL_MS = 3000
@@ -174,7 +174,7 @@ export async function syncNamespaceProxy(input: SyncNamespaceProxyInput): Promis
 	if (row.provider !== 'zerops') {
 		throw new Error(`deployment namespace \`${row.id}\` belongs to provider ${row.provider}`)
 	}
-	if (row.state !== 'ready') {
+	if (!isNamespaceUsable(row)) {
 		throw new Error(`deployment namespace \`${row.id}\` is ${row.state}`)
 	}
 	const target = decodeEnvelope(

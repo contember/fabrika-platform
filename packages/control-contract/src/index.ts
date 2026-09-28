@@ -285,6 +285,15 @@ export interface AdoptDeploymentNamespaceRequest {
 	target: ProviderEnvelopeDto
 }
 
+/**
+ * A namespace's new provider target; it may name only what changes, and the provider merges it over the
+ * stored one. Only what the provider can change in place is accepted — on Zerops the PostgreSQL profile;
+ * anything else is refused with 409 naming `namespaces.remove` + `namespaces.create`.
+ */
+export interface UpdateDeploymentNamespaceRequest {
+	target: ProviderEnvelopeDto
+}
+
 export interface DeploymentNamespaceFactDto {
 	readonly label: string
 	readonly value: string
@@ -446,4 +455,5 @@ export type {
 	SecretValueInput,
 	SecretValueResponse,
 	TailRunInput,
+	UpdateNamespaceInput,
 } from './rpc.js'

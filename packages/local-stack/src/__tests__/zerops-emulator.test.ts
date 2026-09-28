@@ -184,6 +184,36 @@ describe('local Zerops emulator', () => {
 		expect((await api.getService({ serviceId, signal })).subdomainAccess).toBe(true)
 	})
 
+	test('moves a profile only through the autoscaling endpoint, never through a re-import', async () => {
+		const api = await client()
+		const document = (profile: string): string =>
+			[
+				'project:',
+				'  name: sized',
+				'services:',
+				'  - hostname: postgres',
+				'    type: postgresql:single@18',
+				'    override: true',
+				`    profile: ${profile}`,
+			].join('\n')
+		const imported = await api.importProject({ clientId: 'local-client', yaml: document('oltp-hobby'), signal })
+		const serviceId = imported.services[0]?.id
+		if (serviceId === undefined) {
+			throw new Error('postgres service id is missing')
+		}
+
+		await api.importServices({ projectId: imported.projectId, yaml: document('oltp-production').replace(/^project:\n {2}name: sized\n/, ''), signal })
+		expect((await api.getService({ serviceId, signal })).autoscalingProfileId).toBe('oltp-hobby')
+
+		const process = await api.configureAutoscaling({ serviceId, autoscalingProfileId: 'oltp-production', signal })
+		expect(process?.actionName).toBe('stack.autoscaling')
+		if (process === null) {
+			throw new Error('the autoscaling change returned no process')
+		}
+		await waitForProcess({ api, processId: process.id, sleep: async () => {}, signal })
+		expect((await api.getService({ serviceId, signal })).autoscalingProfileId).toBe('oltp-production')
+	})
+
 	test('hands an import a process per service it CREATED, and none for one it only re-applied', async () => {
 		const api = await client()
 		const imported = await api.importProject({

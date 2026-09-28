@@ -317,6 +317,24 @@ describe('a namespace republish addressed by id alone', () => {
 		}
 	})
 
+	test('republishes a namespace whose update is in flight or unconfirmed — its proxy is untouched by it', async () => {
+		const { db } = createHarness()
+		await seedNamespace(db, { proxyServiceId: 'proxy-shared', proxyBuildFromGit: 'https://github.com/acme/proxy' })
+		const stored = await db.registry.getDeploymentNamespace('apps-prod')
+		await db.registry.updateDeploymentNamespace({
+			id: 'apps-prod',
+			providerTargetJson: stored?.provider_target_json ?? '',
+			state: 'failed',
+			lastError: 'namespaceUpdateUnconfirmed: retry namespaces.update with the same target',
+		})
+		await seedApp(db, 'keeps', 'keeps.example.com')
+		const recorded = fakeApi()
+
+		await sync(db, recorded.api)
+
+		expect(recorded.calls).toContain('trigger')
+	})
+
 	test('refuses an unknown namespace rather than publishing an empty manifest over it', async () => {
 		const { db } = createHarness()
 		const recorded = fakeApi()

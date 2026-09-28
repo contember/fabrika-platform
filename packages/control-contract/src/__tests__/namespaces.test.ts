@@ -41,8 +41,9 @@ describe('deployment namespace contract', () => {
 	})
 
 	test('the namespace router exposes removal alongside the lifecycle verbs', () => {
-		const verbs: Array<keyof ControlRpcContract['namespaces']> = ['list', 'get', 'plan', 'create', 'adopt', 'reconcile', 'remove']
+		const verbs: Array<keyof ControlRpcContract['namespaces']> = ['list', 'get', 'plan', 'create', 'adopt', 'reconcile', 'update', 'remove']
 
 		expect(verbs).toContain('remove')
+		expect(verbs).toContain('update')
 	})
 })

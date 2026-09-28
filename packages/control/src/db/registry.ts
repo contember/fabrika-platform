@@ -1,4 +1,5 @@
-import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
+import { type SqlDatabase, SqlDeployLocks, type SqlStatement } from '@fabrika/platform'
+import { PROVIDER_NAMESPACE_UPDATE_UNCONFIRMED } from '@fabrika/provider-contract'
 import { type GitHubSourceTransportKind } from '../github-connection-store'
 import {
 	type AppEnvInput,
@@ -16,6 +17,27 @@ import {
 	type ZeropsSourceBinding,
 } from './registry-types'
 import { firstRow } from './returning'
+
+/**
+ * The marker an in-flight or unconfirmed `namespaces.update` leaves on a row: state `failed`, `last_error`
+ * coded `PROVIDER_NAMESPACE_UPDATE_UNCONFIRMED` (`<code>: <message>`). The code carries no LIKE wildcard.
+ */
+const UNCONFIRMED_UPDATE_PREFIX = `${PROVIDER_NAMESPACE_UPDATE_UNCONFIRMED}: `
+
+/** The same rule in SQL, so a statement cannot touch a marked row that the caller read before the claim. */
+const NOT_UNCONFIRMED_UPDATE = `COALESCE(last_error, '') NOT LIKE '${UNCONFIRMED_UPDATE_PREFIX}%'`
+
+export function isUnconfirmedNamespaceUpdate(row: DeploymentNamespaceRow): boolean {
+	return row.state === 'failed' && row.last_error?.startsWith(UNCONFIRMED_UPDATE_PREFIX) === true
+}
+
+/**
+ * Whether deploys and proxy republishes may use this namespace. A marked row qualifies: an update only
+ * moves the PostgreSQL profile, and its stored target is accurate in everything those paths read.
+ */
+export function isNamespaceUsable(row: DeploymentNamespaceRow): boolean {
+	return row.state === 'ready' || isUnconfirmedNamespaceUpdate(row)
+}
 
 /** Portable registry persistence; a composition root may replace this complete capability. */
 export class ControlRegistryRepository {
@@ -275,15 +297,54 @@ export class ControlRegistryRepository {
 	}
 
 	/**
+	 * Move one namespace from exactly the row the caller read to a new state, target and error, in one
+	 * guarded write. NULL = the row changed meanwhile; the caller must not assume its write landed.
+	 * `COALESCE` compares a NULL `last_error` portably across SQLite and Postgres.
+	 */
+	async transitionDeploymentNamespace(input: {
+		id: string
+		from: { state: DeploymentNamespaceState; providerTargetJson: string; lastError: string | null }
+		to: { state: DeploymentNamespaceState; providerTargetJson: string; lastError: string | null }
+	}): Promise<DeploymentNamespaceRow | null> {
+		return this.d1
+			.prepare(`UPDATE deployment_namespaces
+				SET state = ?, provider_target_json = ?, last_error = ?
+				WHERE id = ? AND state = ? AND provider_target_json = ? AND COALESCE(last_error, '') = ? RETURNING *`)
+			.bind(
+				input.to.state,
+				input.to.providerTargetJson,
+				input.to.lastError,
+				input.id,
+				input.from.state,
+				input.from.providerTargetJson,
+				input.from.lastError ?? '',
+			)
+			.first<DeploymentNamespaceRow>()
+	}
+
+	/**
+	 * The per-namespace lease — the same `namespace:<id>` key in the same lock table the namespace job
+	 * takes — for request-side work that must exclude that job and other requests.
+	 */
+	async acquireNamespaceLease(key: string, holder: string, ttlMs: number): Promise<boolean> {
+		return new SqlDeployLocks(this.d1).acquire(key, holder, ttlMs)
+	}
+
+	async releaseNamespaceLease(key: string, holder: string): Promise<void> {
+		await new SqlDeployLocks(this.d1).release(key, holder)
+	}
+
+	/**
 	 * Queue a SETTLED namespace for another provider mutation. Guarded to the terminal states and it
 	 * never writes `provider_target_json`, so a request that arrives while a job is in flight cannot
-	 * overwrite a checkpoint the worker has just written. NULL = it was not settled; leave it alone.
+	 * overwrite a checkpoint the worker has just written. A row an unconfirmed update marked is never
+	 * matched: re-applying its stored target would fight the live change. NULL = leave it alone.
 	 */
 	async requeueDeploymentNamespace(id: string): Promise<DeploymentNamespaceRow | null> {
 		return this.d1
 			.prepare(`UPDATE deployment_namespaces
 				SET state = 'pending', last_error = NULL
-				WHERE id = ? AND state IN ('ready', 'failed') RETURNING *`)
+				WHERE id = ? AND state IN ('ready', 'failed') AND ${NOT_UNCONFIRMED_UPDATE} RETURNING *`)
 			.bind(id)
 			.first<DeploymentNamespaceRow>()
 	}
@@ -293,10 +354,11 @@ export class ControlRegistryRepository {
 	 * (backlog 73). Claims go first because both foreign keys are `ON DELETE RESTRICT`, and BOTH
 	 * statements carry the SAME guard, so a removal refused between the caller's check and this write
 	 * cannot strip the claims of a namespace it then leaves in place. NULL = refused; the caller re-reads
-	 * the row to say why. It deletes no provider resource — that stays with the operator (ADR-0034).
+	 * the row to say why. It deletes no provider resource — that stays with the operator (ADR-0034). A row
+	 * an unconfirmed update marked is kept: the only way out of that state is the update's retry.
 	 */
 	async deleteDeploymentNamespaceWithResourceClaims(id: string): Promise<DeploymentNamespaceRow | null> {
-		const removable = `state <> 'provisioning' AND NOT EXISTS (SELECT 1 FROM app_envs WHERE namespace_id = ?)`
+		const removable = `state <> 'provisioning' AND ${NOT_UNCONFIRMED_UPDATE} AND NOT EXISTS (SELECT 1 FROM app_envs WHERE namespace_id = ?)`
 		const results = await this.d1.batch<DeploymentNamespaceRow | NamespaceResourceClaimRow>([
 			this.d1
 				.prepare(`DELETE FROM namespace_resource_claims

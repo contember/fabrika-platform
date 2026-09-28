@@ -340,6 +340,15 @@ export const createZeropsApi = (options: ZeropsApiOptions): ZeropsApi => {
 			await request('enable subdomain access', 'PUT', `/service-stack/${serviceId}/enable-subdomain-access`, { signal })
 		},
 
+		configureAutoscaling: async ({ serviceId, autoscalingProfileId, signal }) => {
+			const payload = await request('configure autoscaling', 'PUT', `/service-stack/${serviceId}/autoscaling`, {
+				body: { autoscalingProfileId },
+				signal,
+			})
+			const process = prop(payload, 'process')
+			return process === undefined || process === null ? null : readProcess(process)
+		},
+
 		getService: async ({ serviceId, signal }) => readService(await request('get service', 'GET', `/service-stack/${serviceId}`, { signal })),
 
 		findService: async ({ projectId, hostname, signal }) => {

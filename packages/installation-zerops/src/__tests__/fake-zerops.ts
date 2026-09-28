@@ -171,6 +171,7 @@ export const fakeZerops = (options: {
 		readBuildLog: NEVER('readBuildLog'),
 		listProjects: NEVER('listProjects'),
 		findService: NEVER('findService'),
+		configureAutoscaling: NEVER('configureAutoscaling'),
 
 		/** `POST /client/{id}/project/import`. The project exists only after this, and only once. */
 		importProject: async ({ clientId, yaml }) => {

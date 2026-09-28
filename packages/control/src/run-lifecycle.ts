@@ -24,6 +24,7 @@ import {
 	type ControlRegistryRepository,
 	type ControlRepositories,
 	type DeploymentNamespaceRow,
+	isNamespaceUsable,
 	type OperationsCatalogRepository,
 	parseProviderJson,
 	type RunRow,
@@ -185,7 +186,7 @@ const storedProviderEnvironment = (
 /**
  * Hydrate one persisted environment at the generic control-provider boundary.
  *
- * Deploys require a ready namespace. Cancellation, reconciliation, and managed-secret cleanup still
+ * Deploys require a usable namespace (`isNamespaceUsable`). Cancellation, reconciliation, and managed-secret cleanup still
  * need the original coordinates while a namespace is degraded, so those callers omit that guard.
  */
 export const providerEnvironment = async (
@@ -205,7 +206,7 @@ export const providerEnvironment = async (
 		if (stored.exclusive_app_id !== null && stored.exclusive_app_id !== row.app_id) {
 			throw new Error(`deployment namespace "${stored.id}" is exclusive to another app`)
 		}
-		if (options.requireReadyNamespace === true && stored.state !== 'ready') {
+		if (options.requireReadyNamespace === true && !isNamespaceUsable(stored)) {
 			throw new Error(`deployment namespace "${stored.id}" is not ready`)
 		}
 		namespace = providerNamespace(stored)
