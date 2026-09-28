@@ -26,7 +26,7 @@ import { principalStatus } from '../db'
 import type { Env, RequestContext } from '../env'
 import { logError } from '../log'
 import { normalizeOrigin } from '../origin'
-import { requestId } from '../request-id'
+import { generateRequestId } from '../request-id'
 import { resolveUserPermissions } from '../resolve'
 import { hashToken } from '../secret'
 import type { Config, Services } from '../services'
@@ -49,14 +49,19 @@ export const IAM_APP = 'propustka'
  * (`px_session` cookie) and/or an `Authorization: Bearer` credential. A bearer may be a `px_`
  * admin/provisioning key or a proxy-injected access JWT forwarded by a first-party gateway.
  */
-export function extractCredentials(request: Request, correlationId?: string): {
+export function extractCredentials(request: Request, requestId: string): {
 	bearer: string | null
 	session: string | null
 	requestId: string
 } {
-	const bearer = readBearer(request.headers.get('Authorization'))
-	const session = parseCookie(request.headers.get('Cookie'), SESSION_COOKIE)
-	return { bearer, session, requestId: correlationId ?? requestId(request) }
+	return { ...readCredentials(request), requestId }
+}
+
+function readCredentials(request: Request): { bearer: string | null; session: string | null } {
+	return {
+		bearer: readBearer(request.headers.get('Authorization')),
+		session: parseCookie(request.headers.get('Cookie'), SESSION_COOKIE),
+	}
 }
 
 /** Read the token out of an `Authorization: Bearer <token>` header. Null when absent/non-bearer. */
@@ -130,7 +135,7 @@ export function rejectCrossOrigin(request: Request, config: Pick<Config, 'adminO
 	if (SAFE_METHODS.has(request.method)) {
 		return null
 	}
-	const { bearer, session } = extractCredentials(request)
+	const { bearer, session } = readCredentials(request)
 	if (bearer !== null && session === null) {
 		return null
 	}
@@ -264,16 +269,18 @@ export async function resolveAdmin(
  * Handle a `/admin/*` PROVISIONING request. The caller is resolved from propustka-native credentials
  * (`px_session` SSO cookie or a `px_` bearer) and every handler runs only after `can('iam.admin')`
  * passes in-Worker (scope-less → global only). Returns 401 when the caller can't be authenticated,
- * 403 when authenticated but not an admin.
+ * 403 when authenticated but not an admin. `requestId` is the correlation id the composition root
+ * allowed (`src/request-id.ts`); a caller that supplies none gets a generated one.
  */
 export async function handleAdmin(
 	request: Request,
 	services: Services,
 	env: Pick<Env, 'FABRIKA_IAM_SIGNING_KEYS' | 'FABRIKA_IAM_PROVISIONING_KEY' | 'ENVIRONMENT'>,
 	ctx: RequestContext,
+	requestId: string = generateRequestId(),
 ): Promise<Response> {
 	const url = new URL(request.url)
-	const creds = extractCredentials(request)
+	const creds = extractCredentials(request, requestId)
 
 	// CSRF defense: reject cross-origin state-changing writes before touching the DB.
 	const crossOrigin = rejectCrossOrigin(request, services.config)
