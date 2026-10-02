@@ -3,9 +3,17 @@ id: 0029
 title: An operator-owned GitHub App delivers Zerops application sources
 status: accepted
 date: 2026-08-11
+amended-by: 0045
 ---
 
 # 0029 — An operator-owned GitHub App delivers Zerops application sources
+
+**Partial supersession:** [ADR-0045](0045-bound-hosted-git-writes-separately-from-source-delivery.md)
+extends the read-only App-permission ceiling and transport-only RPC/outcome restriction only for
+authorized hosted authoring. The trusted private source adapter performs policy-bound Git mutations
+without exporting App keys or tokens. Deployment tokens stay read-only; source never executes code
+or exposes a public port. This ADR remains
+accepted with its existing source-transport and recovery amendments; its historical rationale follows unchanged.
 
 ## Context
 

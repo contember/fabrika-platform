@@ -19,4 +19,6 @@ Lifecycle (full detail in [`../CLAUDE.md`](../CLAUDE.md)):
 
 ## Active
 
+- [Hosted builder productionization](sprint-2026-10-02-hosted-builder-productionization.md) — approved implementation and CI sprint for one organization's hosted MCP builder; IAM OAuth/CIMD, durable isolated execution, bounded private source Git writes, Zerops first and then independent Cloudflare. Both target gates remain required. Real-host verification is separate backlog 92.
+
 - [Zerops production readiness](sprint-2026-09-23-zerops-production-readiness.md) — approved release-readiness sprint for a small internal fleet; platform probes and contract design in progress.

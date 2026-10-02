@@ -1,8 +1,28 @@
 # Hosted builder MCP spike
 
 A local, executable experiment for coding through a user's MCP client. The client writes the code;
-Fabrika runs no language model. This private package is an opt-in experiment beside the local builder,
-not a replacement for the ownership decision in ADR-0042.
+Fabrika runs no language model. This private package started as an opt-in experiment beside the local
+builder. Baseline `6b79dba` remains the measured local experiment described below.
+
+The approved [hosted-builder sprint](../../docs/sprints/sprint-2026-10-02-hosted-builder-productionization.md)
+extends it for one organization: IAM-native OAuth with managed ChatGPT/Claude CIMD, Bun/Postgres/S3
+durability, a dedicated Docker execution host, bounded writes to existing connected GitHub repositories,
+and Control-owned application deployment: Zerops first, then independent Cloudflare, with both target
+gates required. Platform capabilities separate PR,
+merge and per-environment deploy; stricter project policies default to PR-only. Human review applies
+where policy requires it. [ADR-0044](../../docs/decisions/0044-host-a-bounded-builder-through-iam-and-control.md)
+and [ADR-0045](../../docs/decisions/0045-bound-hosted-git-writes-separately-from-source-delivery.md) define
+the extension; [ADR-0042](../../docs/decisions/0042-connect-local-builders-through-human-consent.md)
+continues to govern the local builder. Git operations stay in the provider-specific trusted private
+source adapter; authenticated mutation RPC carries no GitHub keys or tokens to the builder. Source
+never executes code or exposes a public port, and deployment tokens remain read-only. Zerops binds
+`connectionId` + `installationId`; Cloudflare keeps its independent installation/source/Control path
+without a Zerops connection row.
+
+Implementation and CI approval does not certify a production installation. Public HTTPS, real managed
+clients, GitHub permission upgrades, both cloud targets and host/backup recovery require the separate
+[real-infrastructure witness](../../docs/backlog/92-verify-hosted-builder-on-real-infrastructure.md).
+No live public deployment is part of the implementation sprint.
 
 ## Run
 
@@ -147,7 +167,7 @@ Docker socket and IAM RPC credential. This is a local orchestration boundary, no
 platform: running apps share one private network, one preview origin and one staging origin. It is
 not isolation between mutually untrusted projects.
 
-## Deliberate spike limits
+## Deliberate spike limits at baseline `6b79dba`
 
 - One fixed Bun/SQLite request-form starter. Four editable files: `src/app.ts`, `src/server.ts`,
   `src/app.test.ts`, `.fabrika/intent/brief.md`. No dependency installation or arbitrary shell tool.
@@ -164,6 +184,12 @@ not isolation between mutually untrusted projects.
   or business behavior. No separate browser-test executor is exposed to the model yet.
 
 ## Verification
+
+The coordinating session recorded the following results at `6b79dba`: modern MCP/scripted workflow
+E2E passed **4 tests / 88 assertions**, store tests passed **6 tests / 17 assertions**, and full
+typecheck, lint, formatting and release checks passed. These are supplied baseline results, not tests
+rerun by the documentation unit or hosted production evidence. The active sprint records subsequent
+implementation gates and actual execution results separately.
 
 ```bash
 bun test packages/builder-hosted-spike/src
@@ -187,3 +213,9 @@ At base commit `2e2a2a5`, two existing tests in
 descriptor text but receive normalized YAML. Both failures were reproduced in a clean base checkout
 without this spike. The root test command stops before its separate agent-interface and builder suites;
 those suites were run separately and passed.
+
+The coordinating session's triage identifies those two assertions as stale under
+[ADR-0043](../../docs/decisions/0043-validate-and-render-one-zerops-descriptor-meaning.md): canonical
+execution YAML is required while original source bytes/digest remain unchanged. Correction with an
+independent test oracle is pending; skipping the assertions or treating them as acceptable permanent
+failures is not the disposition.

@@ -9,6 +9,9 @@
 [ADR-0045](0045-upload-immutable-platform-and-namespace-proxy-sources.md) requires committed checkout uploads for installation builds and persisted immutable source identity for namespace proxies.
 
 [ADR-0044](0044-bind-zerops-managed-configuration-to-application-versions.md) binds new application versions to immutable managed service values and defines fenced recovery and collision-safe provisioning.
+[ADR-0044](0044-host-a-bounded-builder-through-iam-and-control.md) adds a one-organization hosted builder with IAM OAuth/CIMD, policy-bounded delegation, durable Bun/Postgres/S3 services and dedicated Docker execution. It extends only the platform-wide local-only reading of 0042.
+
+[ADR-0045](0045-bound-hosted-git-writes-separately-from-source-delivery.md) enables bounded Git writes through provider-specific trusted private source adapters with separate authoring and read-only deployment tokens. It extends 0029's App-permission ceiling and transport-only RPC/outcome restriction and 0042's no-push rule only for hosted authoring; source retains credential custody and never executes code or exposes a public port.
 
 [ADR-0043](0043-validate-and-render-one-zerops-descriptor-meaning.md) validates a strict descriptor subset and renders its checked meaning while preserving original source identity.
 
@@ -188,7 +191,7 @@ tuning preset, never the cap. HA and larger floors stay reachable through `--pos
 - [0026](0026-bind-session-handoffs-to-the-browser.md) — Bind session handoffs to the browser that started them (amends 0022 and 0023) — accepted (2026-08-06)
 - [0027](0027-platform-deploy-is-as-wide-as-the-provider-needs.md) — `platform deploy` is as wide as its provider needs, not uniformly wide — accepted (2026-08-06)
 - [0028](0028-zerops-apps-own-their-repository-root.md) — Zerops apps own their repository root — accepted (2026-08-11)
-- [0029](0029-an-operator-owned-github-app-delivers-zerops-sources.md) — An operator-owned GitHub App delivers Zerops application sources — accepted; packaging mechanism amended by 0037 (2026-08-11)
+- [0029](0029-an-operator-owned-github-app-delivers-zerops-sources.md) — An operator-owned GitHub App delivers Zerops application sources — accepted; packaging amended by 0037; hosted-authoring App-permission and transport-only RPC/outcome limits partially superseded by 0045 (2026-08-11)
 - [0030](0030-persist-github-app-creation-before-success.md) — Persist GitHub App creation before success — accepted; amends 0029's init durability detail (2026-08-12)
 - [0031](0031-manage-zerops-github-source-from-control.md) — Manage the Zerops GitHub source connection from control — accepted; supersedes 0030 for normal Zerops setup (2026-08-13)
 - [0032](0032-support-multiple-private-github-source-connections.md) — Support one private GitHub source connection per organization — accepted; extends 0029 and 0031; compatibility clause superseded by 0039 (2026-08-14)
@@ -202,3 +205,7 @@ tuning preset, never the cap. HA and larger floors stay reachable through `--pos
 - [0040](0040-share-one-token-verifier.md) — Share one token verifier between the SDK and the proxy — accepted; reverses a rejected option recorded in the 2026-08-04 auth-hardening sprint (2026-09-03)
 - [0041](0041-one-administrative-transport-for-control-and-operations.md) — One administrative transport for Control and Operations — accepted (2026-09-21)
 - [0048](0048-bind-cloudflare-delivery-to-the-recorded-commit.md) — Bind Cloudflare delivery to the recorded application commit — accepted (2026-10-05)
+- [0042](0042-connect-local-builders-through-human-consent.md) — Connect local builders through human consent — accepted for local mode; platform-wide local-only reading partially superseded by 0044, hosted Git writes extended by 0045 (2026-09-21)
+- [0043](0043-validate-and-render-one-zerops-descriptor-meaning.md) — Validate and render one Zerops descriptor meaning — accepted (2026-09-28)
+- [0044](0044-host-a-bounded-builder-through-iam-and-control.md) — Host a bounded builder through IAM and Control — accepted; hosted-mode extension of 0042 (2026-10-02)
+- [0045](0045-bound-hosted-git-writes-separately-from-source-delivery.md) — Bound hosted Git writes separately from source delivery — accepted; partial hosted-authoring extension of 0029 and 0042 (2026-10-02)

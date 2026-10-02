@@ -17,6 +17,12 @@ handoff amendment.
 
 For local application development connected to an installation, see [Local builder](reference/local-builder.md).
 
+For the approved hosted builder extension, read [ADR-0044](decisions/0044-host-a-bounded-builder-through-iam-and-control.md)
+and [ADR-0045](decisions/0045-bound-hosted-git-writes-separately-from-source-delivery.md).
+The [implementation sprint](sprints/sprint-2026-10-02-hosted-builder-productionization.md) records the
+`6b79dba` baseline, disjoint work units and acceptance/fault/recovery gates.
+[Real-host verification](backlog/92-verify-hosted-builder-on-real-infrastructure.md) is a separate follow-up.
+
 ## Folders
 
 - [`reference/`](reference/README.md) — how the system works now.
@@ -43,6 +49,12 @@ For local application development connected to an installation, see [Local build
 [ADR-0045](decisions/0045-upload-immutable-platform-and-namespace-proxy-sources.md) defines exact-source installation uploads and per-namespace proxy pins.
 
 [ADR-0044](decisions/0044-bind-zerops-managed-configuration-to-application-versions.md) defines the approved new-application configuration binding, collision-safe provisioning and fenced recovery contract for Zerops readiness.
+[Hosted builder productionization](sprints/sprint-2026-10-02-hosted-builder-productionization.md)
+implements one organization's hosted MCP builder with IAM OAuth/CIMD, Bun/Postgres/S3 durability,
+dedicated Docker execution, separate PR/merge/environment capabilities and Control-owned app
+deployment: Zerops first, then independent Cloudflare, with both target gates required. Implementation
+and CI are approved; live public deployment is not part of
+this sprint.
 
 [Zerops production readiness](sprints/sprint-2026-09-23-zerops-production-readiness.md) prepares the next release for a small internal fleet: deployment/configuration identity, immutable installation revisions, descriptor validation, safe egress, automatic source maps and real authentication/recovery witnesses. The sprint is approved and starts with platform probes and contract design; production deployment is separate.
 
