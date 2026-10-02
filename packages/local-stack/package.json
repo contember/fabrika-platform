@@ -18,6 +18,9 @@
 		"browser:reset": "bun src/browser-cli.ts reset",
 		"browser:down": "bun src/browser-cli.ts down",
 		"browser:test": "bun src/browser-test.ts",
+		"builder:up": "bun src/builder-spike.ts up",
+		"builder:down": "bun src/builder-spike.ts down",
+		"builder:status": "bun src/builder-spike.ts status",
 		"typecheck": "tsc --noEmit",
 		"test": "bun test"
 	},
@@ -28,6 +31,7 @@
 		"@fabrika/control-contract": "workspace:*",
 		"@fabrika/auth": "workspace:*",
 		"@fabrika/auth-core": "workspace:*",
+		"@fabrika/builder-hosted-spike": "workspace:*",
 		"@fabrika/control": "workspace:*",
 		"@fabrika/example-zerops-app": "workspace:*",
 		"@fabrika/installation-zerops": "workspace:*",

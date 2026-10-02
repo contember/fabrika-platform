@@ -12,6 +12,7 @@
 			"**/*.ts",
 			"**/*.tsx",
 			"!**/node_modules",
+			"!packages/local-stack/.state",
 			"!**/dist",
 			"!**/.tsc-out"
 		]

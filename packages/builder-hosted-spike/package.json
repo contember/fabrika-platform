@@ -1,0 +1,22 @@
+{
+	"name": "@fabrika/builder-hosted-spike",
+	"private": true,
+	"type": "module",
+	"exports": { "./schema": "./src/schema.ts" },
+	"scripts": {
+		"typecheck": "tsc --noEmit",
+		"test": "bun test src",
+		"e2e": "FABRIKA_BUILDER_E2E=1 bun test e2e"
+	},
+	"dependencies": {
+		"@fabrika/auth": "workspace:*",
+		"@fabrika/auth-core": "workspace:*",
+		"@modelcontextprotocol/core": "2.2.0",
+		"@modelcontextprotocol/server": "2.2.0",
+		"zod": "^4.0.0"
+	},
+	"devDependencies": {
+		"@modelcontextprotocol/client": "2.2.0",
+		"@types/bun": "latest"
+	}
+}
