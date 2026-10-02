@@ -19,11 +19,18 @@
  * service that owns identity.
  */
 
-import { API_KEY_PREFIX, type IamRpc, type MintFromKeyResult, PROXY_TOKEN_HEADER, TOKEN_REFRESH_SKEW_SECONDS } from '@fabrika/auth-core'
+import {
+	API_KEY_PREFIX,
+	type IamRpc,
+	type MintFromKeyResult,
+	parseTokenAudienceProfile,
+	PROXY_TOKEN_HEADER,
+	TOKEN_REFRESH_SKEW_SECONDS,
+	type TokenAudienceProfile,
+} from '@fabrika/auth-core'
 import { buildAuthContext, IamClient } from './client'
 import { readRequestId } from './request'
 import type {
-	AuthContext,
 	IssuedJwt,
 	IssuedKey,
 	IssueFailure,
@@ -33,6 +40,7 @@ import type {
 	PrincipalList,
 	RevokedKey,
 	RevokeFailure,
+	VerifiedAuthContext,
 } from './types'
 import { TokenVerifier } from './verify'
 
@@ -52,6 +60,8 @@ export interface IamEnv {
 export interface CreateIamOptions {
 	/** The IAM app id (baked in so it can never be mistyped). Falls back to `env.FABRIKA_APP_ID`. */
 	appId?: string
+	/** Explicit resource audience for proxy-injected OAuth/delegation tokens. No audience fallback. */
+	tokenAudience?: TokenAudienceProfile
 }
 
 // ── Authentication result ────────────────────────────────────────────────────────
@@ -73,7 +83,7 @@ export type AuthFailureReason =
  * three-state rule `@fabrika/proxy` implements. Neither method throws for either case.
  */
 export type AuthResult =
-	| { ok: true; context: AuthContext }
+	| { ok: true; context: VerifiedAuthContext }
 	| { ok: false; reason: AuthFailureReason; status: 401 | 403 | 503 }
 
 /** Failure half of `AuthResult` — what a caller maps to its own error envelope. */
@@ -87,10 +97,13 @@ export type AuthFailure = Extract<AuthResult, { ok: false }>
  * no token to verify, and nothing about the caller is known. An RPC procedure's `.require` on such a
  * request would (correctly) 403.
  */
-export function anonymousContext(): AuthContext {
+export function anonymousContext(): VerifiedAuthContext {
 	return {
 		ok: true,
 		principal: null,
+		authentication: { kind: 'anonymous' },
+		delegationTargets: null,
+		canDelegateTo: () => false,
 		can: () => false,
 		scopedTo: () => [],
 		audit: () => Promise.resolve(),
@@ -210,7 +223,7 @@ export class Iam {
 		const requestId = crypto.randomUUID()
 		if (!token.startsWith(API_KEY_PREFIX)) {
 			// A passthrough JWT — verify locally, no IAM call.
-			return await this.contextFor(token, requestId)
+			return await this.contextFor(token, requestId, { kind: 'app', app: this.appId })
 		}
 
 		const cache = keyCacheFor(this.binding)
@@ -218,7 +231,7 @@ export class Iam {
 		const now = Math.floor(Date.now() / 1000)
 		const cached = cache.get(index)
 		if (cached !== undefined && cached.expiresAt - now > TOKEN_REFRESH_SKEW_SECONDS) {
-			const result = await this.contextFor(cached.token, requestId)
+			const result = await this.contextFor(cached.token, requestId, { kind: 'app', app: this.appId })
 			if (result.ok || result.reason === 'unavailable') {
 				// Unverifiable because IAM is down is NOT evidence against the cached token — say so and stop.
 				return result
@@ -240,7 +253,7 @@ export class Iam {
 				? { ok: false, reason: 'invalid_token', status: 401 }
 				: { ok: false, reason: 'unknown_principal', status: 403 }
 		}
-		const result = await this.contextFor(minted.token, requestId)
+		const result = await this.contextFor(minted.token, requestId, { kind: 'app', app: this.appId })
 		if (result.ok) {
 			rememberKey(cache, index, { token: minted.token, expiresAt: minted.expiresAt })
 		}
@@ -250,8 +263,8 @@ export class Iam {
 	// ── Internals ─────────────────────────────────────────────────────────────────
 
 	/** Verify one token and wrap its claims in the `permits`-backed `AuthContext`. */
-	private async contextFor(token: string, requestId: string): Promise<AuthResult> {
-		const verified = await this.verifier.verify(token)
+	private async contextFor(token: string, requestId: string, tokenAudience?: TokenAudienceProfile): Promise<AuthResult> {
+		const verified = await this.verifier.verify(token, tokenAudience)
 		if (!verified.ok) {
 			return verified.reason === 'unavailable'
 				? { ok: false, reason: 'unavailable', status: 503 }
@@ -279,10 +292,12 @@ export function createIam(env: IamEnv, opts: CreateIamOptions = {}): Iam {
 		throw new Error('createIam: the IAM service binding is missing (env.IAM) — check the IAM ServiceReference.')
 	}
 	const issuer = canonicalIssuer(env.FABRIKA_IAM_ISSUER)
+	const tokenAudience = parseTokenAudienceProfile(opts.tokenAudience ?? { kind: 'app', app: appId })
+	if (tokenAudience === null || tokenAudience.app !== appId) throw new Error('createIam: token audience must match the app and name a valid resource')
 	return new Iam({
 		management: new IamClient(binding, appId),
 		binding,
-		verifier: new TokenVerifier(binding, issuer, appId),
+		verifier: new TokenVerifier(binding, issuer, tokenAudience),
 		appId,
 	})
 }

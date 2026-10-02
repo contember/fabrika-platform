@@ -1,27 +1,7 @@
-/**
- * The propustka-issued token contract — the SECOND thing (after `IamRpc`) that must not drift
- * between the Worker and the SDK.
- *
- * Background: today a request is authorized by the Worker resolving a Cloudflare Access JWT on
- * every call over RPC (the CF token carries only identity, so authz needs a round-trip). When
- * propustka issues its OWN token it can embed the already-resolved permission set, and the SDK
- * authorizes LOCALLY — no per-request round-trip. This module is the wire shape of that token:
- *
- *   - the Worker BUILDS claims here and signs them (`buildAccessClaims`);
- *   - the SDK verifies the signature with jose, then PARSES the payload back into typed claims
- *     here (`parseAccessClaims`) — structurally, so it reads them without an `as` cast — and maps a
- *     principal-bound token into the `ResolvedPrincipal` the existing `AuthContext` consumes.
- *
- * ONE shape, no `kind` discriminator — the optional `ptype` carries the distinction. Every token carries
- * `perms: PermissionEntry[]` (authorized via `permits` — scopes + wildcards) and an OPTIONAL
- * principal (`ptype`): present means the token is bound to a user/service principal; absent means an
- * anonymous credential (a share link / standalone JWT), whose `perms` are narrow scoped entries and
- * whose audit actor is `label`. `sub` is the subject id either way — a principal id when bound, else
- * the issuing credential/token id.
- *
- * Pure: no jose, no I/O. Signing/verifying (key material) stays in the packages that own it.
- */
+/** IAM claim construction and post-verification parsing. Signing and key material stay outside this package. */
 
+import { type AuthenticationProvenance, isNonemptyText, isOAuthResourceUri, parseAuthenticationProvenance, parseOAuthScopes } from './authentication'
+import { delegationTargetsMatchPermissions, fitsDownstreamDelegationGrant, parseDelegatedPermissions } from './delegation-targets'
 import { numberField, prop, stringField } from './json'
 import type { ResolvedPrincipal } from './rpc'
 import type { PermissionEntry, PermissionSource, PrincipalType, Scope } from './types'
@@ -49,6 +29,7 @@ export const API_KEY_PREFIX = 'px_'
 
 /** Signing algorithm propustka issues with and the SDK verifies (ECDSA P-256 — compact, ubiquitous). */
 export const TOKEN_ALG = 'ES256'
+export const RESOURCE_ACCESS_TOKEN_TYP = 'at+jwt'
 
 /** Default per-app access-token lifetime. Revocation/role changes take effect within this. */
 export const DEFAULT_TOKEN_TTL_SECONDS = 300
@@ -63,7 +44,7 @@ export const MAX_PASSTHROUGH_TTL_SECONDS = 24 * 60 * 60
  */
 export const TOKEN_REFRESH_SKEW_SECONDS = 30
 
-// ── Claim shape (one, no discriminator) ────────────────────────────────────────
+// ── Claim shape ───────────────────────────────────────────────────────────────
 
 /**
  * The propustka access token. `perms` is always present (matched via `permits`); `ptype` is present
@@ -87,6 +68,13 @@ export interface AccessTokenClaims {
 	ptype?: PrincipalType
 	/** Audit actor label — the principal's label, or the credential/jwt label, or null (anonymous). */
 	label: string | null
+	/** Signed app coordinate; required when aud is an OAuth resource URI. */
+	app?: string
+	/** Absent only on historical native tokens. Never derive this from ptype. */
+	authentication?: AuthenticationProvenance
+	client_id?: string
+	scope?: string
+	jti?: string
 }
 
 // ── Public JWKS (the SDK fetches this once, then verifies tokens locally) ───────
@@ -128,6 +116,8 @@ export interface AccessTokenParams {
 	permissions: PermissionEntry[]
 	issuedAt: number
 	expiresAt: number
+	/** Additive native issuer upgrade. Omit to preserve the historical wire shape. */
+	authentication?: AuthenticationProvenance
 }
 
 /** Assemble the claim object for an access token. Pure — the caller signs the result. */
@@ -144,7 +134,93 @@ export function buildAccessClaims(params: AccessTokenParams): AccessTokenClaims 
 	if (params.type !== undefined) {
 		claims.ptype = params.type
 	}
+	if (params.authentication !== undefined) {
+		claims.app = params.app
+		claims.authentication = params.authentication
+	}
 	return claims
+}
+
+export type TokenAudienceProfile = { kind: 'app'; app: string } | { kind: 'resource'; app: string; resource: string }
+
+export function parseTokenAudienceProfile(value: unknown): TokenAudienceProfile | null {
+	const kind = stringField(value, 'kind')
+	const app = prop(value, 'app')
+	if (!isNonemptyText(app)) return null
+	const fields = kind === 'app' ? ['kind', 'app'] : ['kind', 'app', 'resource']
+	if (typeof value !== 'object' || value === null || Array.isArray(value) || !Object.keys(value).every((key) => fields.includes(key))) return null
+	if (kind === 'app') return { kind, app }
+	const resource = prop(value, 'resource')
+	return kind === 'resource' && isOAuthResourceUri(resource) ? { kind, app, resource } : null
+}
+
+export interface ResourceAccessTokenParams extends AccessTokenParams {
+	resource: string
+	type: PrincipalType
+	authentication: Extract<AuthenticationProvenance, { kind: 'oauth' | 'delegation' }>
+	clientId: string
+	scopes: string[]
+	/** A fresh, issuer-generated unique ID for each access token, including refresh and delegation minting. */
+	tokenId: string
+}
+
+export interface ResourceAccessTokenClaims extends AccessTokenClaims {
+	app: string
+	ptype: PrincipalType
+	authentication: ResourceAccessTokenParams['authentication']
+	client_id: string
+	scope: string
+	jti: string
+}
+
+/** Stable internal client identity for delegation originating from a native session or machine credential. */
+export function nativeDelegationClientId(sourceApp: string): string {
+	if (!isNonemptyText(sourceApp) || sourceApp.includes('*')) throw new Error('Invalid delegation source app')
+	return `fabrika:${sourceApp}`
+}
+
+/** IAM signs this payload; a resource audience never replaces the signed app coordinate. */
+export function buildResourceAccessClaims(params: ResourceAccessTokenParams): ResourceAccessTokenClaims {
+	const claims = parseResourceAccessClaims({
+		...buildAccessClaims(params),
+		aud: params.resource,
+		client_id: params.clientId,
+		scope: params.scopes.join(' '),
+		jti: params.tokenId,
+	})
+	if (claims === null) throw new Error('Invalid resource access token claims')
+	return claims
+}
+
+export function parseResourceAccessClaims(value: unknown): ResourceAccessTokenClaims | null {
+	const claims = parseAccessClaims(value)
+	if (
+		claims === null || claims.app === undefined || claims.ptype === undefined || claims.client_id === undefined || claims.scope === undefined
+		|| claims.jti === undefined
+		|| (claims.authentication?.kind !== 'oauth' && claims.authentication?.kind !== 'delegation')
+	) return null
+	return {
+		...claims,
+		app: claims.app,
+		ptype: claims.ptype,
+		authentication: claims.authentication,
+		client_id: claims.client_id,
+		scope: claims.scope,
+		jti: claims.jti,
+	}
+}
+
+export function accessClaimsAuthentication(claims: AccessTokenClaims): AuthenticationProvenance {
+	return claims.authentication ?? { kind: 'legacy' }
+}
+
+export function matchesTokenAudience(claims: AccessTokenClaims, profile: TokenAudienceProfile): boolean {
+	if (profile.kind === 'app') {
+		return claims.aud === profile.app && (claims.app === undefined || claims.app === profile.app)
+			&& claims.authentication?.kind !== 'oauth' && claims.authentication?.kind !== 'delegation'
+	}
+	return claims.aud === profile.resource && claims.app === profile.app
+		&& (claims.authentication?.kind === 'oauth' || claims.authentication?.kind === 'delegation')
 }
 
 // ── Parse (SDK side, post-verify) ──────────────────────────────────────────────
@@ -163,16 +239,69 @@ export function parseAccessClaims(payload: unknown): AccessTokenClaims | null {
 	const perms = parsePermissionEntries(prop(payload, 'perms'))
 	const label = parseNullableString(prop(payload, 'label'))
 	const ptype = parseOptionalPrincipalType(prop(payload, 'ptype'))
+	const rawAuthentication = prop(payload, 'authentication')
+	const authentication = rawAuthentication === undefined ? undefined : parseAuthenticationProvenance(rawAuthentication)
+	const app = prop(payload, 'app')
+	const clientId = prop(payload, 'client_id')
+	const scope = prop(payload, 'scope')
+	const jti = prop(payload, 'jti')
+	const scopes = typeof scope === 'string' ? parseOAuthScopes(scope.split(' ')) : null
 	if (iss === undefined || aud === undefined || sub === undefined || iat === undefined || exp === undefined) {
 		return null
 	}
-	if (perms === null || label === undefined || ptype === undefined) {
+	if (perms === null || label === undefined || ptype === undefined || authentication === null) {
+		return null
+	}
+	if (
+		!isNonemptyText(iss) || !isNonemptyText(aud) || !isNonemptyText(sub) || !Number.isSafeInteger(iat) || iat < 0
+		|| !Number.isSafeInteger(exp) || exp <= iat || (app !== undefined && !isNonemptyText(app))
+	) return null
+	if (authentication !== undefined && authentication.kind !== 'legacy' && !isNonemptyText(app)) return null
+	if (authentication?.kind === 'session' && ptype !== 'user') return null
+	if (authentication?.kind === 'oauth' && ptype !== 'user') return null
+	if (
+		authentication?.kind === 'delegation' && (ptype === null || authentication.sourceApp === app
+			|| ((authentication.source.kind === 'session' || authentication.source.kind === 'oauth') && ptype !== 'user'))
+	) return null
+	if ((authentication?.kind === 'oauth' || authentication?.kind === 'delegation') && !isOAuthResourceUri(aud)) return null
+	if (
+		(clientId !== undefined && !isNonemptyText(clientId)) || (scope !== undefined && scopes === null) || (jti !== undefined && !isNonemptyText(jti))
+	) return null
+	if (authentication?.kind === 'oauth' || authentication?.kind === 'delegation') {
+		if (!isNonemptyText(clientId) || scopes === null || !isNonemptyText(jti)) return null
+		const source = authentication.kind === 'oauth' ? authentication : authentication.source
+		const expectedClientId = source.kind === 'oauth'
+			? source.clientId
+			: nativeDelegationClientId(authentication.kind === 'delegation' ? authentication.sourceApp : '')
+		const expectedScopes = source.kind === 'oauth'
+			? source.scopes
+			: authentication.kind === 'delegation'
+			? [...new Set(authentication.targets.map((entry) => entry.action))]
+			: []
+		if (clientId !== expectedClientId || scopes.length !== expectedScopes.length || !scopes.every((entry) => expectedScopes.includes(entry))) {
+			return null
+		}
+	}
+	if (authentication?.kind === 'delegation') {
+		const permissions = parseDelegatedPermissions(perms.map((permission) => ({ action: permission.action, scope: permission.scope })))
+		if (permissions === null || !delegationTargetsMatchPermissions(permissions, authentication.targets) || !isNonemptyText(app)) return null
+		if (
+			authentication.source.kind === 'oauth'
+			&& !fitsDownstreamDelegationGrant({ app, resource: aud, permissions, targets: authentication.targets }, authentication.source.downstream)
+		) return null
+	}
+	if (authentication !== undefined && authentication.kind !== 'oauth' && authentication.kind !== 'delegation' && app !== undefined && aud !== app) {
 		return null
 	}
 	const claims: AccessTokenClaims = { iss, aud, sub, iat, exp, perms, label }
 	if (ptype !== null) {
 		claims.ptype = ptype
 	}
+	if (isNonemptyText(app)) claims.app = app
+	if (authentication !== undefined) claims.authentication = authentication
+	if (isNonemptyText(clientId)) claims.client_id = clientId
+	if (typeof scope === 'string') claims.scope = scope
+	if (isNonemptyText(jti)) claims.jti = jti
 	return claims
 }
 

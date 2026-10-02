@@ -43,6 +43,7 @@ export type {
 	PrincipalList,
 	RevokedKey,
 	RevokeFailure,
+	VerifiedAuthContext,
 } from './types'
 
 // The header the proxy injects its verified token on. Re-exported so an app never spells it out.
@@ -58,12 +59,18 @@ export type {
 	AppGates,
 	AppSchema,
 	AppScopeDef,
+	AuthContextAuthentication,
+	AuthenticationProvenance,
 	CredentialLocation,
+	DelegationTarget,
+	DelegationTargetPermission,
 	DomainEvent,
+	DownstreamDelegationGrant,
 	GateKind,
 	GateRule,
 	IamRpc,
 	PrincipalListItem,
 	RoleDef,
 	Scope,
+	TokenAudienceProfile,
 } from '@fabrika/auth-core'

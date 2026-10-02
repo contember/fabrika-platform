@@ -11,6 +11,8 @@
 import type { RpcProcedureContract } from '@fabrika/app'
 import type { AppActionDef, AppSchema, AppScopeDef, PermissionEntry, PermissionSource, PrincipalType, RoleDef } from '@fabrika/auth-core'
 
+export * from './oauth'
+
 // ── Common wrappers ───────────────────────────────────────────────────────────
 
 /** A plain list response. */

@@ -23,3 +23,12 @@ export function numberField(value: unknown, key: string): number | undefined {
 	const v = prop(value, key)
 	return typeof v === 'number' && Number.isFinite(v) ? v : undefined
 }
+
+export function isNonemptyText(value: unknown): value is string {
+	if (typeof value !== 'string' || value.length === 0 || value.length > 2048 || value.trim() !== value) return false
+	for (const character of value) {
+		const code = character.charCodeAt(0)
+		if (code <= 31 || code === 127) return false
+	}
+	return true
+}

@@ -1,4 +1,14 @@
-import type { DomainEvent, IssueKeyServiceSpec, KeyGrant, PrincipalListItem, PrincipalType, Scope } from '@fabrika/auth-core'
+import type {
+	AuthContextAuthentication,
+	DelegationTarget,
+	DelegationTargetPermission,
+	DomainEvent,
+	IssueKeyServiceSpec,
+	KeyGrant,
+	PrincipalListItem,
+	PrincipalType,
+	Scope,
+} from '@fabrika/auth-core'
 
 /**
  * The resolved caller's identity — who Access says you are, as the IAM Worker recorded
@@ -33,6 +43,8 @@ export interface PrincipalIdentity {
  */
 export interface AuthContext {
 	readonly ok: true
+	/** SDK-verified provenance. Missing on older application-owned contexts means unknown, never interactive. */
+	readonly authentication?: AuthContextAuthentication
 	/**
 	 * The resolved caller identity (id / type / label), or `null` for an ANONYMOUS credential — a
 	 * passthrough JWT or a standalone (no-principal) share-link/API key. For stamping domain rows and
@@ -59,6 +71,15 @@ export interface AuthContext {
 	scopedTo(action: string, dimension: string): string[] | null
 	/** Emit a domain audit event; app/principal/requestId are auto-attached. Fire-and-forget. */
 	audit(event: DomainEvent): Promise<void>
+}
+
+/** Every context returned by this SDK has explicit provenance, including historical tokens. */
+export interface VerifiedAuthContext extends AuthContext {
+	readonly authentication: AuthContextAuthentication
+	/** Null means no delegated authority. It never means every target. */
+	readonly delegationTargets: readonly DelegationTargetPermission[] | null
+	/** An additional paired-target check; native can() and Control policy checks remain mandatory. */
+	canDelegateTo(action: string, target: DelegationTarget): boolean
 }
 
 /** Successful `issueKey` — the plaintext `px_` token returned ONCE; `id` is the durable revoke handle. */

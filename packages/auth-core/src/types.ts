@@ -100,6 +100,8 @@ export type GateKind =
 	| { kind: 'service'; credential?: CredentialLocation }
 	/** A logged-in human (a `user` principal via the `px_session`/`px_token` cookies). */
 	| { kind: 'human' }
+	/** OAuth bearer for one registered resource. Missing/invalid tokens challenge; never start browser handoff. */
+	| { kind: 'oauth'; resource: string; scopes: string[] }
 
 /**
  * One per-path gate rule. The array order on `AppGates.rules` is the PRECEDENCE: the first rule whose

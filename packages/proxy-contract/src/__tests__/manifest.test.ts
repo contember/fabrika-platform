@@ -70,9 +70,9 @@ describe('scheme — the scheme the BROWSER speaks, which no header can supply',
 		expect(parseProxyManifest(withScheme('HTTPS'))).toBeNull()
 	})
 
-	test('legacy non-string scheme values default to https', () => {
+	test('non-string scheme values are rejected', () => {
 		for (const scheme of [null, false, 1, {}, []]) {
-			expect(parseProxyManifest(withScheme(scheme))?.apps[0]?.scheme).toBe('https')
+			expect(parseProxyManifest(withScheme(scheme))).toBeNull()
 		}
 	})
 })

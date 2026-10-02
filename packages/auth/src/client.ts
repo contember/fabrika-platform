@@ -1,8 +1,7 @@
-import type { AccessTokenClaims, DomainEvent, IamRpc, PermissionEntry, Scope } from '@fabrika/auth-core'
-import { permits, scopedValues } from '@fabrika/auth-core'
+import type { AccessTokenClaims, AuthenticationProvenance, DelegationTarget, DomainEvent, IamRpc, PermissionEntry, Scope } from '@fabrika/auth-core'
+import { accessClaimsAuthentication, permits, permitsDelegationTarget, scopedValues } from '@fabrika/auth-core'
 import { readCredentials } from './request'
 import type {
-	AuthContext,
 	IssuedJwt,
 	IssuedKey,
 	IssueFailure,
@@ -13,6 +12,7 @@ import type {
 	PrincipalList,
 	RevokedKey,
 	RevokeFailure,
+	VerifiedAuthContext,
 } from './types'
 
 // ── AuthContext (real) ─────────────────────────────────────────────────────────
@@ -23,7 +23,7 @@ import type {
  * session / API key) and an ANONYMOUS one (passthrough JWT / standalone share link) — the latter has
  * `principal = null`; `audit` then attributes to the credential label + token id, principal null.
  */
-class RealAuthContext implements AuthContext {
+class RealAuthContext implements VerifiedAuthContext {
 	readonly ok = true
 
 	constructor(
@@ -36,7 +36,16 @@ class RealAuthContext implements AuthContext {
 		private readonly auditLabel: string,
 		/** The credential/token id, for the audit linkage of an anonymous caller (null when bound). */
 		private readonly anonymousTokenId: string | null,
+		readonly authentication: AuthenticationProvenance,
 	) {}
+
+	get delegationTargets() {
+		return this.authentication.kind === 'delegation' ? this.authentication.targets : null
+	}
+
+	canDelegateTo(action: string, target: DelegationTarget): boolean {
+		return this.authentication.kind === 'delegation' && permitsDelegationTarget(this.authentication.targets, action, target)
+	}
 
 	can(action: string, scope?: Scope): boolean {
 		// `permits` already encodes the scope-less rule: with no scope, ONLY global
@@ -73,12 +82,21 @@ class RealAuthContext implements AuthContext {
  * so `can()` / `scopedTo()` / `audit()` behave identically. A token with no `ptype` is anonymous
  * (`principal: null`).
  */
-export function buildAuthContext(binding: IamRpc, appId: string, claims: AccessTokenClaims, requestId: string): AuthContext {
+export function buildAuthContext(binding: IamRpc, appId: string, claims: AccessTokenClaims, requestId: string): VerifiedAuthContext {
 	const principal: PrincipalIdentity | null = claims.ptype === undefined
 		? null
 		: { id: claims.sub, type: claims.ptype, label: claims.label ?? claims.sub }
 	const auditLabel = claims.label ?? (principal === null ? `credential:${claims.sub}` : claims.sub)
-	return new RealAuthContext(binding, appId, claims.perms, requestId, principal, auditLabel, principal === null ? claims.sub : null)
+	return new RealAuthContext(
+		binding,
+		appId,
+		claims.perms,
+		requestId,
+		principal,
+		auditLabel,
+		principal === null ? claims.sub : null,
+		accessClaimsAuthentication(claims),
+	)
 }
 
 // ── IamClient ──────────────────────────────────────────────────────────────────

@@ -1,4 +1,12 @@
-import { buildAccessClaims, type Jwks, type PermissionEntry, PROXY_TOKEN_HEADER, type Scope } from '@fabrika/auth-core'
+import {
+	type AuthenticationProvenance,
+	buildAccessClaims,
+	buildResourceAccessClaims,
+	type Jwks,
+	type PermissionEntry,
+	PROXY_TOKEN_HEADER,
+	type Scope,
+} from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { exportJWK, generateKeyPair, type KeyLike, SignJWT } from 'jose'
 import { anonymousContext, createIam, type IamEnv } from '../iam'
@@ -120,8 +128,50 @@ describe('authenticate', () => {
 		expect(result.ok).toBe(true)
 		if (!result.ok) throw new Error('expected ok')
 		expect(result.context.principal?.id).toBe('user-1')
+		expect(result.context.authentication).toEqual({ kind: 'legacy' })
 		expect(result.context.can('demo.read')).toBe(true)
 		expect(result.context.can('demo.write')).toBe(false)
+	})
+
+	test('explicit resource profile exposes verified OAuth provenance only from the injected header', async () => {
+		const resource = 'https://builder.test/mcp'
+		const iam = createIam(iamEnv(new IamRpcStub({ jwks: JWKS })), { tokenAudience: { kind: 'resource', app: APP, resource } })
+		const authentication: AuthenticationProvenance = {
+			kind: 'oauth',
+			clientId: 'https://client.test/metadata.json',
+			grantId: 'g',
+			scopes: ['builder.read'],
+			downstream: [],
+		}
+		const claims = buildResourceAccessClaims({
+			iss: ISSUER,
+			app: APP,
+			resource,
+			subject: 'user-1',
+			type: 'user',
+			label: 'User',
+			permissions: PERMS,
+			issuedAt: now(),
+			expiresAt: now() + 300,
+			authentication,
+			clientId: authentication.clientId,
+			scopes: authentication.scopes,
+			tokenId: crypto.randomUUID(),
+		})
+		const token = await new SignJWT({ ...claims }).setProtectedHeader({ alg: 'ES256', kid: 'k1', typ: 'at+jwt' }).sign(privateKey)
+		const result = await iam.authenticate(proxied(token))
+		if (!result.ok) throw new Error('expected OAuth context')
+		expect(result.context.authentication).toEqual(authentication)
+		expect(result.context.can('demo.read')).toBe(true)
+		expect(await iam.authenticate(new Request(resource, { headers: { Authorization: `Bearer ${token}` } })))
+			.toEqual({ ok: false, reason: 'no_token', status: 401 })
+		expect(await iam.authenticate(proxied(await sign()))).toEqual({ ok: false, reason: 'invalid_token', status: 401 })
+		expect((await iam.redeemKey(await sign())).ok).toBe(true)
+	})
+
+	test('rejects a resource audience configured for another app at construction', () => {
+		expect(() => createIam(iamEnv(new IamRpcStub()), { tokenAudience: { kind: 'resource', app: 'other', resource: 'https://builder.test/mcp' } }))
+			.toThrow(/token audience/)
 	})
 
 	test('an anonymous token (no ptype) resolves with principal null', async () => {
