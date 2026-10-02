@@ -1,4 +1,6 @@
 export interface GitHubAppClientConfig {
+	/** Defaults to source-read. Existing source Apps cannot mint builder credentials. */
+	capability?: GitHubAppCapability
 	/** Numeric GitHub App id, kept as a string because it is the JWT issuer. */
 	appId: string
 	/** GitHub App RSA private key in PKCS1 or PKCS8 PEM form. */
@@ -23,6 +25,7 @@ export interface GitHubAppInstallation {
 	readonly accountLogin: string
 	readonly accountType: 'Organization' | 'User'
 	readonly repositorySelection: 'all' | 'selected'
+	readonly builderWrite?: true
 }
 
 export interface GitHubAppIdentity {
@@ -30,9 +33,7 @@ export interface GitHubAppIdentity {
 	readonly slug: string
 	readonly htmlUrl: string
 	readonly public: boolean
-	readonly permissions: {
-		readonly contents: 'read'
-	}
+	readonly permissions: GitHubAppPermissions
 	readonly events: readonly string[]
 	readonly owner: {
 		readonly login: string
@@ -70,6 +71,7 @@ export interface CreatedGitHubApp {
 }
 
 export interface GitHubAppManifestInput {
+	readonly capability?: GitHubAppCapability
 	readonly organization: string
 	readonly appName: string
 	readonly homepageUrl: string
@@ -77,6 +79,22 @@ export interface GitHubAppManifestInput {
 	readonly redirectUrl?: string
 	/** GitHub requires a public App when repositories outside its owner organization need it. */
 	readonly public: boolean
+}
+
+export type GitHubAppCapability = 'source-read' | 'builder-write'
+
+export type GitHubAppPermissions = { readonly contents: 'read' } | {
+	readonly contents: 'write'
+	readonly pull_requests: 'write'
+	readonly checks: 'read'
+	readonly statuses: 'read'
+}
+
+export interface GitHubBuilderRepositoryRequest extends GitHubRepositoryTokenRequest {
+	/** Numeric identity of the already-connected repository, not just its reusable owner/name. */
+	readonly repositoryId: number
+	/** Exact file paths authorized by the credential-owning caller for this operation. */
+	readonly allowedPaths: readonly string[]
 }
 
 export interface GitHubAppManifestExchangeOptions {

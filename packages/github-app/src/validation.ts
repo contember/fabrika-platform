@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { configurationError } from './errors'
-import type { GitHubAppIdentity, GitHubAppWebhookConfig } from './types'
+import type { GitHubAppCapability, GitHubAppIdentity, GitHubAppPermissions, GitHubAppWebhookConfig } from './types'
 
 const REPOSITORY_COMPONENT_PATTERN = /^[A-Za-z0-9_.-]+$/
 export const APP_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/
@@ -11,8 +11,16 @@ export const appReferenceSchema = z.object({
 	html_url: z.string(),
 })
 
+const sourcePermissionsSchema = z.object({ contents: z.literal('read'), metadata: z.literal('read').optional() }).strict()
+const builderPermissionsSchema = z.object({
+	contents: z.literal('write'),
+	pull_requests: z.literal('write'),
+	checks: z.literal('read'),
+	statuses: z.literal('read'),
+	metadata: z.literal('read').optional(),
+}).strict()
 const appIdentitySchema = appReferenceSchema.extend({
-	permissions: z.object({ contents: z.literal('read'), metadata: z.literal('read').optional() }).strict(),
+	permissions: z.union([sourcePermissionsSchema, builderPermissionsSchema]),
 	events: z.array(z.string().min(1).max(100)).max(100).refine((events) => events.includes('push')),
 	owner: z.object({ login: z.string().min(1).max(100).regex(REPOSITORY_COMPONENT_PATTERN), type: z.enum(['Organization', 'User']) }),
 })
@@ -32,7 +40,7 @@ export const installationSchema = z.object({
 })
 
 export const installationTokenSchema = z.object({
-	token: z.string().min(1).max(4096).refine((token) => !/\s/.test(token)),
+	token: z.string().min(1).max(4096).refine((token) => !/\s/.test(token) && !hasAsciiControl(token)),
 	expires_at: z.string().transform((value) => Date.parse(value)),
 })
 
@@ -74,10 +82,12 @@ export function validateWebhookSecret(value: string): void {
 	if (value.length === 0 || value.length > 4096 || hasAsciiControl(value)) throw configurationError()
 }
 
-export function decodeAppIdentity(value: unknown): Omit<GitHubAppIdentity, 'public'> | null {
+export function decodeAppIdentity(value: unknown, capability: GitHubAppCapability = 'source-read'): Omit<GitHubAppIdentity, 'public'> | null {
 	const result = appIdentitySchema.safeParse(value)
 	if (!result.success) return null
-	const { id, slug, html_url: htmlUrl, permissions: { contents }, events, owner: { login, type } } = result.data
+	const { id, slug, html_url: htmlUrl, permissions, events, owner: { login, type } } = result.data
+	const decodedPermissions = decodeAppPermissions(permissions, capability)
+	if (decodedPermissions === null) return null
 	let parsedHtmlUrl: URL
 	try {
 		parsedHtmlUrl = new URL(htmlUrl)
@@ -91,7 +101,7 @@ export function decodeAppIdentity(value: unknown): Omit<GitHubAppIdentity, 'publ
 	) {
 		return null
 	}
-	return { id, slug, htmlUrl, permissions: { contents }, events, owner: { login, type } }
+	return { id, slug, htmlUrl, permissions: decodedPermissions, events, owner: { login, type } }
 }
 
 export function sameAppIdentity(
@@ -101,6 +111,7 @@ export function sameAppIdentity(
 	return left.id === right.id && left.slug === right.slug && left.htmlUrl === right.htmlUrl
 		&& left.owner.login === right.owner.login && left.owner.type === right.owner.type
 		&& left.events.length === right.events.length && left.events.every((event, index) => event === right.events[index])
+		&& JSON.stringify(left.permissions) === JSON.stringify(right.permissions)
 }
 
 export function decodeWebhookConfig(value: unknown): GitHubAppWebhookConfig | null {
@@ -125,6 +136,18 @@ export function hasAsciiControl(value: string): boolean {
 	return false
 }
 
+export function decodeAppPermissions(value: unknown, capability: GitHubAppCapability): GitHubAppPermissions | null {
+	if (capability === 'source-read') {
+		return sourcePermissionsSchema.safeParse(value).success ? { contents: 'read' } : null
+	}
+	if (!builderPermissionsSchema.safeParse(value).success) return null
+	return { contents: 'write', pull_requests: 'write', checks: 'read', statuses: 'read' }
+}
+
 export function isPositiveSafeInteger(value: number): boolean {
 	return Number.isSafeInteger(value) && value > 0
+}
+
+export function objectField(value: unknown, key: string): unknown {
+	return typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined
 }

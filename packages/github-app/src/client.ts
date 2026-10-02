@@ -1,24 +1,31 @@
 import { configurationError, requestStatusError, responseError } from './errors'
+import { createBuilderRepositoryClient } from './repository'
+import type { GitHubBuilderRepositoryClient } from './repository-types'
+import { validateAllowedPaths } from './repository-validation'
 import { pemToPkcs8, signAppJwt } from './signing'
 import { createCancellation, GITHUB_ACCEPT, GITHUB_API_VERSION, readBoundedJson } from './transport'
 import type {
+	GitHubAppCapability,
 	GitHubAppClientConfig,
 	GitHubAppFetch,
 	GitHubAppIdentity,
 	GitHubAppInstallation,
 	GitHubAppWebhookConfig,
 	GitHubAppWebhookUpdate,
+	GitHubBuilderRepositoryRequest,
 	GitHubInstallationToken,
 	GitHubRepositoryTokenRequest,
 } from './types'
 import {
 	decodeAppIdentity,
+	decodeAppPermissions,
 	decodeWebhookConfig,
 	installationSchema,
 	installationTokenSchema,
 	isPositiveSafeInteger,
 	normalizeApiBaseUrl,
 	normalizeWebhookUrl,
+	objectField,
 	sameAppIdentity,
 	validateRepositoryComponent,
 	validateWebhookSecret,
@@ -40,10 +47,12 @@ export class GitHubAppClient {
 		private readonly fetchImplementation: GitHubAppFetch,
 		private readonly clock: () => number,
 		private readonly timeoutMs: number,
+		private readonly capability: GitHubAppCapability,
 	) {}
 
 	/** Validate all configuration and import the RSA key before a credential-owning service boots. */
 	static async create(config: GitHubAppClientConfig): Promise<GitHubAppClient> {
+		if (config.capability !== undefined && config.capability !== 'source-read' && config.capability !== 'builder-write') throw configurationError()
 		if (!APP_ID_PATTERN.test(config.appId) || config.appId.length > 32) {
 			throw configurationError()
 		}
@@ -64,18 +73,26 @@ export class GitHubAppClient {
 		} catch {
 			throw configurationError()
 		}
-		return new GitHubAppClient(config.appId, privateKey, apiBaseUrl, config.fetch ?? fetch, config.now ?? Date.now, timeoutMs)
+		return new GitHubAppClient(
+			config.appId,
+			privateKey,
+			apiBaseUrl,
+			config.fetch ?? fetch,
+			config.now ?? Date.now,
+			timeoutMs,
+			config.capability ?? 'source-read',
+		)
 	}
 
 	/** Read and bind the public identity represented by this client's App credentials. */
 	async getAuthenticatedApp(signal?: AbortSignal): Promise<GitHubAppIdentity> {
 		const body = await this.requestJson('/app', {}, signal, false)
 		if (body === NOT_FOUND) throw responseError()
-		const identity = decodeAppIdentity(body)
+		const identity = decodeAppIdentity(body, this.capability)
 		if (identity === null || String(identity.id) !== this.appId) throw responseError()
 		const publicBody = await this.requestJson(`/apps/${identity.slug}`, {}, signal, true, false)
 		if (publicBody === NOT_FOUND) return { ...identity, public: false }
-		const publicIdentity = decodeAppIdentity(publicBody)
+		const publicIdentity = decodeAppIdentity(publicBody, this.capability)
 		if (publicIdentity === null || !sameAppIdentity(identity, publicIdentity)) throw responseError()
 		return { ...identity, public: true }
 	}
@@ -160,6 +177,65 @@ export class GitHubAppClient {
 		if (body === NOT_FOUND) {
 			throw responseError()
 		}
+		const permissions = objectField(body, 'permissions')
+		if (permissions !== undefined && decodeAppPermissions(permissions, 'source-read') === null) throw responseError()
+		return this.decodeToken(body)
+	}
+
+	/** Explicit write opt-in, installation verification, and one-repository scope; never exports the write token. */
+	async mintBuilderRepositoryClient(input: GitHubBuilderRepositoryRequest): Promise<GitHubBuilderRepositoryClient> {
+		input = { ...input, allowedPaths: [...input.allowedPaths] }
+		if (this.capability !== 'builder-write' || !isPositiveSafeInteger(input.installationId) || !isPositiveSafeInteger(input.repositoryId)) {
+			throw configurationError()
+		}
+		validateRepositoryComponent(input.owner)
+		validateRepositoryComponent(input.repository)
+		const allowedPaths = validateAllowedPaths(input.allowedPaths)
+		await this.getAuthenticatedApp(input.signal)
+		const installation = await this.resolveRepositoryInstallation(input.owner, input.repository, input.signal)
+		if (installation?.id !== input.installationId || installation.builderWrite !== true) throw configurationError()
+		const permissions = { contents: 'write', pull_requests: 'write', checks: 'read', statuses: 'read' }
+		const body = await this.requestJson(
+			`/app/installations/${input.installationId}/access_tokens`,
+			{
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ repository_ids: [input.repositoryId], permissions }),
+			},
+			input.signal,
+			false,
+		)
+		const token = this.decodeToken(body)
+		const repositories = objectField(body, 'repositories')
+		if (!Array.isArray(repositories) || repositories.length !== 1 || decodeAppPermissions(objectField(body, 'permissions'), 'builder-write') === null) {
+			throw responseError()
+		}
+		const repository = repositories[0]
+		const repositoryId = objectField(repository, 'id')
+		const owner = objectField(objectField(repository, 'owner'), 'login')
+		const name = objectField(repository, 'name')
+		if (
+			typeof repositoryId !== 'number' || repositoryId !== input.repositoryId || typeof owner !== 'string' || typeof name !== 'string'
+			|| owner.toLowerCase() !== input.owner.toLowerCase() || name.toLowerCase() !== input.repository.toLowerCase()
+			|| objectField(repository, 'full_name') !== `${owner}/${name}` || token.expiresAt > this.now() + 65 * 60 * 1000
+		) throw responseError()
+		validateRepositoryComponent(owner)
+		validateRepositoryComponent(name)
+		return createBuilderRepositoryClient({
+			owner,
+			repository: name,
+			repositoryId,
+			token: token.token,
+			expiresAt: token.expiresAt,
+			now: () => this.now(),
+			apiBaseUrl: this.apiBaseUrl,
+			fetch: this.fetchImplementation,
+			timeoutMs: this.timeoutMs,
+			allowedPaths,
+		})
+	}
+
+	private decodeToken(body: unknown): GitHubInstallationToken {
 		const result = installationTokenSchema.safeParse(body)
 		if (!result.success) throw responseError()
 		const { token, expires_at: expiresAt } = result.data
@@ -208,9 +284,11 @@ export class GitHubAppClient {
 			}
 			cancellation.throwIfCancelled()
 			if (allowNotFound && response.status === 404) {
+				void response.body?.cancel().catch(() => {})
 				return NOT_FOUND
 			}
 			if (!response.ok) {
+				void response.body?.cancel().catch(() => {})
 				throw requestStatusError(response.status)
 			}
 			return await readBoundedJson(response, cancellation)
@@ -230,7 +308,8 @@ export class GitHubAppClient {
 		) {
 			throw responseError()
 		}
-		return { id, accountLogin: login, accountType: targetType, repositorySelection }
+		const builderWrite = decodeAppPermissions(objectField(body, 'permissions'), 'builder-write') !== null
+		return { id, accountLogin: login, accountType: targetType, repositorySelection, ...(builderWrite ? { builderWrite: true } : {}) }
 	}
 
 	private now(): number {

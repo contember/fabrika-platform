@@ -15,7 +15,7 @@ const manifestConversionSchema = appReferenceSchema.extend({
 	webhook_secret: z.string().min(1).max(4096).refine((secret) => !hasAsciiControl(secret)),
 })
 
-/** Build the one least-authority App manifest used by Fabrika repository source. */
+/** Build a source-read manifest unless builder authority is explicitly requested. */
 export function buildGitHubAppManifest(input: GitHubAppManifestInput): Readonly<Record<string, unknown>> {
 	validateManifestInput(input)
 	return {
@@ -24,7 +24,9 @@ export function buildGitHubAppManifest(input: GitHubAppManifestInput): Readonly<
 		hook_attributes: { url: input.webhookUrl, active: true },
 		...(input.redirectUrl === undefined ? {} : { redirect_url: input.redirectUrl }),
 		public: input.public,
-		default_permissions: { contents: 'read' },
+		default_permissions: input.capability === 'builder-write'
+			? { contents: 'write', pull_requests: 'write', checks: 'read', statuses: 'read' }
+			: { contents: 'read' },
 		default_events: ['push'],
 	}
 }
@@ -176,6 +178,9 @@ function readManifestChunk(
 }
 
 function validateManifestInput(input: GitHubAppManifestInput): void {
+	if (input.capability !== undefined && input.capability !== 'source-read' && input.capability !== 'builder-write') {
+		throw new Error('GitHub App manifest configuration is invalid')
+	}
 	if (
 		!ORGANIZATION_PATTERN.test(input.organization) || input.appName.length === 0 || input.appName.length > 100
 		|| hasAsciiControl(input.appName)

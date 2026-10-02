@@ -1,0 +1,789 @@
+import { describe, expect, test } from 'bun:test'
+import { Buffer } from 'node:buffer'
+import { createHash, generateKeyPairSync } from 'node:crypto'
+import {
+	buildGitHubAppManifest,
+	GitHubAppClient,
+	type GitHubAppFetch,
+	type GitHubBuilderRepositoryClient,
+	type GitHubBuilderRepositoryRequest,
+	type GitHubCreateCommitInput,
+	type GitHubMergePullRequestInput,
+	type GitHubMergeReconciliation,
+	GitHubRepositoryError,
+} from '..'
+import { objectField } from '../validation'
+
+const NOW = Date.UTC(2026, 9, 2)
+const TOKEN = 'ghs_secret-builder-token'
+const KEY = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } }).privateKey
+const BASE = 'a'.repeat(40)
+const HEAD = 'b'.repeat(40)
+const TREE = 'c'.repeat(40)
+const MERGE = 'd'.repeat(40)
+const BLOB_SHA = 'ce013625030ba8dba906f756967f9e9ca394464a'
+const PERMISSIONS = { contents: 'write', pull_requests: 'write', checks: 'read', statuses: 'read' }
+const REPOSITORY = { id: 91, name: 'app', full_name: 'owner/app', owner: { login: 'owner' } }
+const APP = {
+	id: 7,
+	slug: 'builder',
+	html_url: 'https://github.com/apps/builder',
+	permissions: PERMISSIONS,
+	events: ['push'],
+	owner: { login: 'owner', type: 'Organization' },
+}
+const INSTALLATION = {
+	id: 17,
+	app_id: 7,
+	account: { login: 'owner', type: 'Organization' },
+	target_type: 'Organization',
+	repository_selection: 'selected',
+	permissions: PERMISSIONS,
+}
+const TOKEN_BODY = {
+	token: TOKEN,
+	expires_at: new Date(NOW + 60 * 60 * 1000).toISOString(),
+	permissions: PERMISSIONS,
+	repositories: [REPOSITORY],
+}
+const TOKEN_INPUT: GitHubBuilderRepositoryRequest = {
+	installationId: 17,
+	owner: 'owner',
+	repository: 'app',
+	repositoryId: 91,
+	allowedPaths: ['src/app.ts', 'README.md'],
+}
+const AUTHOR = { name: 'Builder', email: 'builder@example.test', date: '2026-10-02T00:00:00Z' }
+const COMMIT_INPUT: GitHubCreateCommitInput = {
+	parentSha: BASE,
+	message: 'Implement application',
+	author: AUTHOR,
+	files: [{ path: 'src/app.ts', content: 'hello\n' }],
+}
+const MERGE_INPUT: GitHubMergePullRequestInput = {
+	number: 3,
+	expectedHeadSha: HEAD,
+	expectedBaseSha: BASE,
+	requiredChecks: [{ kind: 'check-run', name: 'test', appId: 41 }, { kind: 'status', context: 'lint' }],
+	method: 'squash',
+}
+
+type Reply = Response | ((init?: RequestInit) => Promise<Response>)
+
+function fixture(replies: Reply[]) {
+	const calls: { url: string; init?: RequestInit }[] = []
+	const fetchImplementation: GitHubAppFetch = async (input, init) => {
+		calls.push({ url: String(input), ...(init === undefined ? {} : { init }) })
+		const reply = replies.shift()
+		if (reply === undefined) throw new Error('fixture has no response')
+		return typeof reply === 'function' ? reply(init) : reply
+	}
+	return { calls, fetch: fetchImplementation }
+}
+
+async function app(fetchImplementation: GitHubAppFetch, capability: 'builder-write' | 'source-read' = 'builder-write', timeoutMs = 1000) {
+	return GitHubAppClient.create({ appId: '7', privateKeyPem: KEY, capability, fetch: fetchImplementation, now: () => NOW, timeoutMs })
+}
+
+async function builder(replies: Reply[], timeoutMs = 1000, input: GitHubBuilderRepositoryRequest = TOKEN_INPUT) {
+	const transport = fixture([
+		Response.json(APP),
+		new Response(null, { status: 404 }),
+		Response.json(INSTALLATION),
+		Response.json(TOKEN_BODY),
+		...replies,
+	])
+	const github = await (await app(transport.fetch, 'builder-write', timeoutMs)).mintBuilderRepositoryClient(input)
+	return { github, calls: transport.calls }
+}
+
+function commit(sha = HEAD, parent = BASE, overrides: Readonly<Record<string, unknown>> = {}) {
+	return { sha, tree: { sha: TREE }, parents: [{ sha: parent }], message: COMMIT_INPUT.message, author: AUTHOR, committer: AUTHOR, ...overrides }
+}
+
+function ref(branch: string, sha = HEAD) {
+	return { ref: `refs/heads/${branch}`, object: { type: 'commit', sha } }
+}
+
+function pr(overrides: Readonly<Record<string, unknown>> = {}) {
+	return {
+		number: 3,
+		html_url: 'https://github.com/owner/app/pull/3',
+		state: 'open',
+		draft: false,
+		merged: false,
+		merged_at: null,
+		merge_commit_sha: null,
+		head: { ref: 'builder/task', sha: HEAD, repo: REPOSITORY },
+		base: { ref: 'main', sha: BASE, repo: REPOSITORY },
+		...overrides,
+	}
+}
+
+function mergedPr() {
+	return pr({ state: 'closed', merged: true, merged_at: AUTHOR.date, merge_commit_sha: MERGE })
+}
+
+function checks(overrides: Readonly<Record<string, unknown>> = {}) {
+	return { total_count: 1, check_runs: [{ head_sha: HEAD, app: { id: 41 }, name: 'test', status: 'completed', conclusion: 'success', ...overrides }] }
+}
+
+function statuses(state = 'success') {
+	return { sha: HEAD, total_count: 1, statuses: [{ context: 'lint', state }] }
+}
+
+function diffReads(): Response[] {
+	return [
+		Response.json({
+			base_commit: { sha: BASE },
+			status: 'ahead',
+			total_commits: 1,
+			commits: [{ sha: HEAD, commit: { tree: { sha: TREE } } }],
+			files: [{ filename: 'src/app.ts', status: 'modified', sha: BLOB_SHA }],
+		}),
+		Response.json({ sha: TREE, truncated: false, tree: [{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: BLOB_SHA, size: 6 }] }),
+		Response.json({ sha: BLOB_SHA, size: 6, encoding: 'base64', content: 'aGVsbG8K\n' }),
+	]
+}
+
+function mergeReads(checkBody: unknown = checks(), statusBody: unknown = statuses()): Response[] {
+	return [
+		Response.json(pr()),
+		Response.json(checkBody),
+		Response.json(statusBody),
+		...diffReads(),
+		Response.json(ref('builder/task')),
+		Response.json(ref('main', BASE)),
+	]
+}
+
+async function failure(operation: Promise<unknown>): Promise<Error> {
+	try {
+		await operation
+	} catch (error) {
+		if (error instanceof Error) return error
+		throw new Error('unexpected non-Error')
+	}
+	throw new Error('expected failure')
+}
+
+interface BlobFixture {
+	readonly path: string
+	readonly status: 'added' | 'modified' | 'removed'
+	readonly sha: string
+	readonly size: number
+	readonly content: string
+}
+
+type Publication = 'create-branch' | 'update-branch' | 'merge'
+
+function changedBlob(path: string, value: string | Uint8Array, status: BlobFixture['status'] = 'modified'): BlobFixture {
+	const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : value
+	return {
+		path,
+		status,
+		sha: createHash('sha1').update(`blob ${bytes.byteLength}\0`).update(bytes).digest('hex'),
+		size: bytes.byteLength,
+		content: Buffer.from(bytes).toString('base64').replace(/(.{60})/g, '$1\n'),
+	}
+}
+
+function blobDiff(blobs: readonly BlobFixture[], inherited: readonly Readonly<Record<string, unknown>>[] = []): Response[] {
+	return [
+		Response.json({
+			base_commit: { sha: BASE },
+			status: 'ahead',
+			total_commits: 1,
+			commits: [{ sha: HEAD, commit: { tree: { sha: TREE } } }],
+			files: blobs.map((blob) => ({ filename: blob.path, status: blob.status, sha: blob.sha })),
+		}),
+		Response.json({
+			sha: TREE,
+			truncated: false,
+			tree: [
+				...blobs.filter((blob) => blob.status !== 'removed').map((blob) => ({
+					path: blob.path,
+					mode: '100644',
+					type: 'blob',
+					sha: blob.sha,
+					size: blob.size,
+				})),
+				...inherited,
+			],
+		}),
+		...blobs.filter((blob) => blob.status !== 'removed').map((blob) =>
+			Response.json({ sha: blob.sha, size: blob.size, encoding: 'base64', content: blob.content })
+		),
+	]
+}
+
+function publicationReplies(operation: Publication, diff: Reply[]): Reply[] {
+	if (operation === 'merge') {
+		return [
+			Response.json(pr()),
+			Response.json(checks()),
+			Response.json(statuses()),
+			...diff,
+			Response.json(ref('builder/task')),
+			Response.json(ref('main', BASE)),
+			Response.json({ merged: true, sha: MERGE }),
+			Response.json(mergedPr()),
+		]
+	}
+	if (operation === 'create-branch') {
+		return [Response.json(commit()), ...diff, new Response(null, { status: 404 }), Response.json(ref('main', BASE)), Response.json(ref('builder/task'))]
+	}
+	return [Response.json(commit()), ...diff, Response.json(ref('builder/task', BASE)), Response.json(ref('builder/task'))]
+}
+
+async function publish(github: GitHubBuilderRepositoryClient, operation: Publication): Promise<void> {
+	if (operation === 'merge') await github.mergePullRequest(MERGE_INPUT)
+	else if (operation === 'create-branch') {
+		await github.createBranch({ branch: 'builder/task', baseBranch: 'main', expectedBaseSha: BASE, commitSha: HEAD })
+	} else await github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD })
+}
+
+describe('existing commit changed-blob validation', () => {
+	const operations: Publication[] = ['create-branch', 'update-branch', 'merge']
+	const refAndMerge: Publication[] = ['update-branch', 'merge']
+
+	test('refuses oversized caller-selected commits before blob fetch or publication on every pathway', async () => {
+		const blob = changedBlob('src/app.ts', 'x'.repeat(100_000))
+		for (const operation of operations) {
+			const { github, calls } = await builder(publicationReplies(operation, blobDiff([blob])))
+			const error = await failure(publish(github, operation))
+			expect(error instanceof GitHubRepositoryError && error.outcome).toBe('failed')
+			expect(calls.slice(4).every((call) => call.init?.method === 'GET')).toBe(true)
+			expect(calls.some((call) => call.url.includes('/git/blobs/'))).toBe(false)
+		}
+	})
+
+	test('refuses binary caller-selected commits before branch publication or merge', async () => {
+		for (const value of [new Uint8Array([0xff, 0xfe]), new Uint8Array([0xc0, 0xaf]), `file\0${TOKEN}`, `file\u0001${TOKEN}`]) {
+			for (const operation of operations) {
+				const { github, calls } = await builder(publicationReplies(operation, blobDiff([changedBlob('src/app.ts', value)])))
+				const error = await failure(publish(github, operation))
+				expect(error.message).not.toContain(TOKEN)
+				expect(calls.slice(4).every((call) => call.init?.method === 'GET')).toBe(true)
+				expect(calls.filter((call) => call.url.includes('/git/blobs/'))).toHaveLength(1)
+			}
+		}
+	})
+
+	test('refuses over-limit changed-file aggregates before any changed blob request on every pathway', async () => {
+		const blobs = Array.from({ length: 5 }, (_, index) => changedBlob(`src/file-${index}.ts`, 'x'.repeat(53_000)))
+		for (const operation of operations) {
+			const { github, calls } = await builder(publicationReplies(operation, blobDiff(blobs)), 1000, {
+				...TOKEN_INPUT,
+				allowedPaths: blobs.map((blob) => blob.path),
+			})
+			await expect(publish(github, operation)).rejects.toThrow('rejected')
+			expect(calls.some((call) => call.url.includes('/git/blobs/'))).toBe(false)
+			expect(calls.slice(4).every((call) => call.init?.method === 'GET')).toBe(true)
+		}
+	})
+
+	test('accepts authenticated UTF-8 changed blobs including BOM and empty files on every pathway', async () => {
+		const blobs = [changedBlob('src/app.ts', '\ufeffPříliš žluťoučký kůň 🦊\r\n\treturn true\n'), changedBlob('README.md', '', 'added')]
+		for (const operation of operations) {
+			const { github, calls } = await builder(publicationReplies(operation, blobDiff(blobs)))
+			await publish(github, operation)
+			const reads = calls.filter((call) => call.url.includes('/git/blobs/'))
+			expect(reads).toHaveLength(2)
+			for (const read of reads) {
+				expect(new Headers(read.init?.headers).get('authorization')).toBe(`Bearer ${TOKEN}`)
+				expect(read.init?.redirect).toBe('error')
+			}
+			expect(calls.slice(4).filter((call) => call.init?.method !== 'GET')).toHaveLength(1)
+		}
+	})
+
+	test('allows exactly 256 KiB of changed contents plus deletion without fetching deleted or inherited binaries', async () => {
+		const added = Array.from({ length: 4 }, (_, index) => changedBlob(`src/file-${index}.ts`, 'x'.repeat(64 * 1024)))
+		const removed = changedBlob('README.md', new Uint8Array(100_000), 'removed')
+		const blobs = [...added, removed]
+		const inherited = [{ path: 'assets/data.bin', mode: '100644', type: 'blob', sha: BASE, size: 1_000_000 }]
+		for (const operation of refAndMerge) {
+			const { github, calls } = await builder(publicationReplies(operation, blobDiff(blobs, inherited)), 1000, {
+				...TOKEN_INPUT,
+				allowedPaths: blobs.map((blob) => blob.path),
+			})
+			await publish(github, operation)
+			expect(calls.filter((call) => call.url.includes('/git/blobs/'))).toHaveLength(4)
+			expect(calls.some((call) => call.url.endsWith(`/git/blobs/${removed.sha}`) || call.url.endsWith(`/git/blobs/${BASE}`))).toBe(false)
+		}
+	})
+
+	test('deletion must be authorized and absent from the head tree', async () => {
+		const unauthorized = changedBlob('src/not-allowed.ts', 'old', 'removed')
+		const denied = await builder(publicationReplies('update-branch', blobDiff([unauthorized])))
+		await expect(publish(denied.github, 'update-branch')).rejects.toThrow('rejected')
+		const removed = changedBlob('README.md', 'old', 'removed')
+		const stillPresent = await builder(
+			publicationReplies('merge', blobDiff([removed], [{ path: removed.path, mode: '100644', type: 'blob', sha: removed.sha, size: removed.size }])),
+		)
+		await expect(publish(stillPresent.github, 'merge')).rejects.toThrow('rejected')
+		expect(stillPresent.calls.some((call) => call.init?.method === 'PUT')).toBe(false)
+	})
+
+	test('refuses malformed blob metadata, noncanonical base64 and forged native SHA evidence before mutation', async () => {
+		const blob = changedBlob('src/app.ts', 'hello\n')
+		const valid = { sha: blob.sha, size: blob.size, encoding: 'base64', content: blob.content }
+		for (
+			const body of [
+				{ ...valid, sha: BASE },
+				{ ...valid, size: 5 },
+				{ ...valid, size: '6' },
+				{ ...valid, encoding: 'utf-8' },
+				{ ...valid, content: 'aGVsbG8K$' },
+				{ ...valid, content: 'aGVs bG8K' },
+				{ ...valid, content: Buffer.from('pwned\n').toString('base64') },
+			]
+		) {
+			for (const operation of refAndMerge) {
+				const diff = blobDiff([blob])
+				diff.pop()
+				const { github, calls } = await builder(publicationReplies(operation, [...diff, Response.json(body)]))
+				await expect(publish(github, operation)).rejects.toThrow('response is invalid')
+				expect(calls.slice(4).every((call) => call.init?.method === 'GET')).toBe(true)
+			}
+		}
+		const padding = changedBlob('src/app.ts', 'a')
+		const diff = blobDiff([padding])
+		diff.pop()
+		const { github } = await builder(
+			publicationReplies('update-branch', [...diff, Response.json({ sha: padding.sha, size: 1, encoding: 'base64', content: 'YR==' })]),
+		)
+		await expect(publish(github, 'update-branch')).rejects.toThrow('response is invalid')
+	})
+
+	test('rejects a streamed oversized base64 JSON response before decoding and cancels its body', async () => {
+		let cancelled = false
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode(`{"sha":"${BLOB_SHA}","size":6,"encoding":"base64","content":"`))
+				controller.enqueue(new Uint8Array(96 * 1024 + 1).fill(65))
+			},
+			cancel() {
+				cancelled = true
+			},
+		})
+		const diff = blobDiff([changedBlob('src/app.ts', 'hello\n')])
+		diff.pop()
+		const { github, calls } = await builder(publicationReplies('merge', [...diff, new Response(stream)]))
+		await expect(publish(github, 'merge')).rejects.toThrow('invalid_response')
+		expect(cancelled).toBe(true)
+		expect(calls.some((call) => call.init?.method === 'PUT')).toBe(false)
+	})
+})
+
+describe('explicit builder capability and credential scope', () => {
+	test('source manifest stays read-only; builder manifest requests only constrained permissions', () => {
+		const input = { organization: 'owner', appName: 'app', homepageUrl: 'https://example.test', webhookUrl: 'https://example.test/hook', public: false }
+		expect(objectField(buildGitHubAppManifest(input), 'default_permissions')).toEqual({ contents: 'read' })
+		expect(objectField(buildGitHubAppManifest({ ...input, capability: 'builder-write' }), 'default_permissions')).toEqual(PERMISSIONS)
+	})
+
+	test('source-only client cannot mint builder credentials and its read tokens never request write permission', async () => {
+		const transport = fixture([Response.json({ ...TOKEN_BODY, permissions: { contents: 'read' } }), Response.json(TOKEN_BODY)])
+		const source = await app(transport.fetch, 'source-read')
+		await expect(source.mintBuilderRepositoryClient(TOKEN_INPUT)).rejects.toThrow('configuration is invalid')
+		expect(transport.calls).toHaveLength(0)
+		const token = await source.mintRepositoryToken(TOKEN_INPUT)
+		expect(token.token).toBe(TOKEN)
+		expect(transport.calls[0]?.init?.body).toBe(JSON.stringify({ repositories: ['app'], permissions: { contents: 'read' } }))
+		expect('mergePullRequest' in token).toBe(false)
+		await expect(source.mintRepositoryToken(TOKEN_INPUT)).rejects.toThrow('response is invalid')
+	})
+
+	test('validates builder identity, installation and one-repository token, then hides credentials', async () => {
+		const { github, calls } = await builder([Response.json(ref('main', BASE))])
+		expect(await github.readRef('main')).toEqual({ branch: 'main', sha: BASE })
+		expect(calls[3]?.init?.body).toBe(JSON.stringify({ repository_ids: [91], permissions: PERMISSIONS }))
+		expect(calls[4]?.url).toBe('https://api.github.com/repos/owner/app/git/ref/heads/main')
+		expect(new Headers(calls[4]?.init?.headers).get('authorization')).toBe(`Bearer ${TOKEN}`)
+		expect(JSON.stringify(github)).toBe('{}')
+	})
+
+	test('refuses mismatched installation or absent builder grant before minting', async () => {
+		for (const changed of [{ ...INSTALLATION, id: 18 }, { ...INSTALLATION, app_id: 8 }, { ...INSTALLATION, permissions: { contents: 'read' } }]) {
+			const transport = fixture([Response.json(APP), new Response(null, { status: 404 }), Response.json(changed)])
+			await expect((await app(transport.fetch)).mintBuilderRepositoryClient(TOKEN_INPUT)).rejects.toThrow()
+			expect(transport.calls).toHaveLength(3)
+		}
+	})
+
+	test('rejects broadened permissions, wrong repository and malformed token responses', async () => {
+		for (
+			const changed of [
+				{ ...TOKEN_BODY, repositories: [REPOSITORY, { ...REPOSITORY, id: 92 }] },
+				{ ...TOKEN_BODY, repositories: [{ ...REPOSITORY, id: 92 }] },
+				{ ...TOKEN_BODY, repositories: [{ ...REPOSITORY, name: 'other', full_name: 'owner/other' }] },
+				{ ...TOKEN_BODY, repositories: [{ ...REPOSITORY, owner: { login: 'other' } }] },
+				{ ...TOKEN_BODY, permissions: { ...PERMISSIONS, workflows: 'write' } },
+				{ ...TOKEN_BODY, permissions: { ...PERMISSIONS, contents: 'read' } },
+				{ ...TOKEN_BODY, token: 'secret\ninvalid' },
+			]
+		) {
+			const transport = fixture([Response.json(APP), new Response(null, { status: 404 }), Response.json(INSTALLATION), Response.json(changed)])
+			const error = await failure((await app(transport.fetch)).mintBuilderRepositoryClient(TOKEN_INPUT))
+			expect(error.message).toBe('GitHub App response is invalid')
+			expect(error.message).not.toContain(TOKEN)
+		}
+	})
+
+	test('source Apps and broadened builder Apps fail explicit identity verification', async () => {
+		for (const permissions of [{ contents: 'read' }, { ...PERMISSIONS, administration: 'write' }, { ...PERMISSIONS, workflows: 'write' }]) {
+			const transport = fixture([Response.json({ ...APP, permissions })])
+			await expect((await app(transport.fetch)).mintBuilderRepositoryClient(TOKEN_INPUT)).rejects.toThrow('response is invalid')
+			expect(transport.calls).toHaveLength(1)
+		}
+	})
+})
+
+describe('immutable commits and fenced refs', () => {
+	test('writes exact UTF-8 files into a tree and validates returned commit against immutable intent', async () => {
+		const blob = 'ce013625030ba8dba906f756967f9e9ca394464a'
+		const { github, calls } = await builder([
+			Response.json(commit(BASE)),
+			Response.json({ sha: TREE, truncated: false, tree: [{ path: 'src', mode: '040000', type: 'tree', sha: BASE }] }),
+			Response.json({ sha: TREE, truncated: false, tree: [{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: blob }] }),
+			Response.json(commit()),
+		])
+		expect(await github.createCommit(COMMIT_INPUT)).toEqual({ sha: HEAD, treeSha: TREE, parents: [BASE], message: COMMIT_INPUT.message })
+		expect(calls[5]?.init?.body).toBe(
+			JSON.stringify({ base_tree: TREE, tree: [{ path: 'src/app.ts', content: 'hello\n', mode: '100644', type: 'blob' }] }),
+		)
+		expect(calls[6]?.url).toBe(`https://api.github.com/repos/owner/app/git/trees/${TREE}?recursive=1`)
+		expect(calls[7]?.init?.body).toBe(JSON.stringify({ message: COMMIT_INPUT.message, tree: TREE, parents: [BASE], author: AUTHOR, committer: AUTHOR }))
+	})
+
+	test('refuses unauthorized files, workflows, traversal, duplicates and excessive file contents before requests', async () => {
+		const { github, calls } = await builder([])
+		for (
+			const path of [
+				'.github/workflows/test.yml',
+				'.github/WORKFLOWS/test.yml',
+				'../src/app.ts',
+				'/src/app.ts',
+				'src//app.ts',
+				'.git/config',
+				'src/other.ts',
+			]
+		) {
+			await expect(github.createCommit({ ...COMMIT_INPUT, files: [{ path, content: 'x' }] })).rejects.toThrow('configuration is invalid')
+		}
+		await expect(github.createCommit({ ...COMMIT_INPUT, files: [...COMMIT_INPUT.files, ...COMMIT_INPUT.files] })).rejects.toThrow(
+			'configuration is invalid',
+		)
+		await expect(github.createCommit({ ...COMMIT_INPUT, files: [{ path: 'src/app.ts', content: 'x'.repeat(65537) }] })).rejects.toThrow(
+			'configuration is invalid',
+		)
+		await expect(github.createCommit({ ...COMMIT_INPUT, files: [{ path: 'src/app.ts', content: '\ud800' }] })).rejects.toThrow(
+			'configuration is invalid',
+		)
+		expect(calls).toHaveLength(4)
+	})
+
+	test('treats a mismatched successful commit response as unknown outcome', async () => {
+		const { github } = await builder([
+			Response.json(commit(BASE)),
+			Response.json({ sha: TREE, truncated: false, tree: [] }),
+			Response.json({
+				sha: TREE,
+				truncated: false,
+				tree: [{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: 'ce013625030ba8dba906f756967f9e9ca394464a' }],
+			}),
+			Response.json(commit(HEAD, MERGE)),
+		])
+		const error = await failure(github.createCommit(COMMIT_INPUT))
+		expect(error instanceof GitHubRepositoryError && error.code).toBe('outcome_unknown')
+	})
+
+	test('validates refs and returned read evidence, with no arbitrary URL surface', async () => {
+		const { github, calls } = await builder([])
+		for (
+			const branch of ['../main', 'main..x', 'main.lock', 'main/', '/main', 'refs//main', 'bad?query', 'https://evil.test', 'main@{0}', '-main', 'a\\b']
+		) {
+			await expect(github.readRef(branch)).rejects.toThrow('configuration is invalid')
+		}
+		await expect(github.readCommit('main')).rejects.toThrow('configuration is invalid')
+		expect(calls).toHaveLength(4)
+		const bad = await builder([Response.json(ref('other'))])
+		await expect(bad.github.readRef('main')).rejects.toThrow('response is invalid')
+		const invalidCommit = await builder([Response.json(commit('invalid'))])
+		await expect(invalidCommit.github.readCommit(HEAD)).rejects.toThrow('response is invalid')
+		const nullRef = await builder([Response.json(null)])
+		await expect(nullRef.github.readRef('main')).rejects.toThrow('response is invalid')
+	})
+
+	test('creates only against the expected base; refuses stale head without updating', async () => {
+		const stale = await builder([Response.json(commit()), ...diffReads(), Response.json(ref('builder/task', MERGE))])
+		const error = await failure(stale.github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD }))
+		expect(error instanceof GitHubRepositoryError && error.code).toBe('stale')
+		expect(stale.calls.slice(4).every((call) => call.init?.method === 'GET')).toBe(true)
+		const create = await builder([
+			Response.json(commit()),
+			...diffReads(),
+			new Response(null, { status: 404 }),
+			Response.json(ref('main', BASE)),
+			Response.json(ref('builder/task')),
+		])
+		expect(await create.github.createBranch({ branch: 'builder/task', baseBranch: 'main', expectedBaseSha: BASE, commitSha: HEAD })).toEqual({
+			branch: 'builder/task',
+			sha: HEAD,
+		})
+		expect(create.calls[10]?.init?.body).toBe(JSON.stringify({ ref: 'refs/heads/builder/task', sha: HEAD }))
+	})
+
+	test('updates non-force with a direct expected parent and reconciles an already-published commit', async () => {
+		const { github, calls } = await builder([
+			Response.json(commit()),
+			...diffReads(),
+			Response.json(ref('builder/task', BASE)),
+			Response.json(ref('builder/task')),
+			Response.json(commit()),
+			...diffReads(),
+			Response.json(ref('builder/task')),
+		])
+		const input = { branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD }
+		expect((await github.updateBranch(input)).sha).toBe(HEAD)
+		expect(calls[9]?.init?.body).toBe(JSON.stringify({ sha: HEAD, force: false }))
+		expect((await github.updateBranch(input)).sha).toBe(HEAD)
+		expect(calls.filter((call) => call.init?.method === 'PATCH')).toHaveLength(1)
+	})
+
+	test('a GitHub non-fast-forward rejection is a clean failure', async () => {
+		const { github } = await builder([
+			Response.json(commit()),
+			...diffReads(),
+			Response.json(ref('builder/task', BASE)),
+			new Response(TOKEN, { status: 422 }),
+		])
+		const error = await failure(github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD }))
+		expect(error instanceof GitHubRepositoryError && error.outcome).toBe('failed')
+		expect(error.message).not.toContain(TOKEN)
+	})
+
+	test('publication rejects existing commits with workflow changes or symlinks outside immutable-file intent', async () => {
+		for (const path of ['.github/workflows/test.yml', 'src/not-allowed.ts']) {
+			const { github, calls } = await builder([
+				Response.json(commit()),
+				Response.json({
+					base_commit: { sha: BASE },
+					status: 'ahead',
+					total_commits: 1,
+					commits: [{ sha: HEAD }],
+					files: [{ filename: path, status: 'modified', sha: MERGE }],
+				}),
+			])
+			await expect(github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD })).rejects.toThrow('rejected')
+			expect(calls.some((call) => call.init?.method === 'PATCH')).toBe(false)
+		}
+		const diffs = diffReads()
+		const compare = diffs[0]
+		if (compare === undefined) throw new Error('missing compare fixture')
+		const { github } = await builder([
+			Response.json(commit()),
+			compare,
+			Response.json({ sha: TREE, truncated: false, tree: [{ path: 'src/app.ts', mode: '120000', type: 'blob', sha: MERGE }] }),
+		])
+		await expect(github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD })).rejects.toThrow('rejected')
+	})
+})
+
+describe('PR creation and reconciliation', () => {
+	const input = { headBranch: 'builder/task', baseBranch: 'main', expectedHeadSha: HEAD, expectedBaseSha: BASE, title: 'Implement', body: 'Change' }
+
+	test('reconciles before creating and returns a verified PR on retry without another mutation', async () => {
+		const { github, calls } = await builder([
+			Response.json([]),
+			Response.json(ref('builder/task')),
+			Response.json(ref('main', BASE)),
+			Response.json(pr()),
+			Response.json([pr()]),
+			Response.json(pr()),
+		])
+		expect((await github.createPullRequest(input)).number).toBe(3)
+		expect((await github.createPullRequest(input)).number).toBe(3)
+		expect(calls.filter((call) => call.init?.method === 'POST')).toHaveLength(2)
+		expect(calls[7]?.init?.body).toBe(JSON.stringify({ title: 'Implement', body: 'Change', head: 'builder/task', base: 'main' }))
+	})
+
+	test('rejects another repository, stale reconciled head and invalid PR URLs', async () => {
+		for (
+			const body of [pr({ html_url: `https://evil.test/${TOKEN}` }), pr({ head: { ref: 'builder/task', sha: HEAD, repo: { ...REPOSITORY, id: 999 } } })]
+		) {
+			const { github } = await builder([Response.json(body)])
+			await expect(github.readPullRequest(3)).rejects.toThrow('response is invalid')
+		}
+		const stale = await builder([Response.json([pr()]), Response.json(pr({ head: { ref: 'builder/task', sha: MERGE, repo: REPOSITORY } }))])
+		const error = await failure(stale.github.reconcilePullRequest(input))
+		expect(error instanceof GitHubRepositoryError && error.code).toBe('stale')
+	})
+
+	test('unknown create outcome is reconciled through a read before a caller retries', async () => {
+		const { github, calls } = await builder([
+			Response.json([]),
+			Response.json(ref('builder/task')),
+			Response.json(ref('main', BASE)),
+			() => Promise.reject(new Error(TOKEN)),
+			Response.json([pr()]),
+			Response.json(pr()),
+		])
+		const error = await failure(github.createPullRequest(input))
+		expect(error instanceof GitHubRepositoryError && error.outcome).toBe('unknown')
+		expect((await github.reconcilePullRequest(input))?.number).toBe(3)
+		expect(calls.filter((call) => call.init?.method === 'POST')).toHaveLength(2)
+	})
+})
+
+describe('merge evidence and outcome reconciliation', () => {
+	test('requires exact successful check names, app identities and status contexts', async () => {
+		for (
+			const [checkBody, statusBody] of [
+				[{ total_count: 0, check_runs: [] }, statuses()],
+				[checks({ status: 'in_progress', conclusion: null }), statuses()],
+				[checks({ conclusion: 'failure' }), statuses()],
+				[checks({ conclusion: 'neutral' }), statuses()],
+				[checks({ app: { id: 42 } }), statuses()],
+				[checks({ name: 'test-extra' }), statuses()],
+				[checks(), statuses('pending')],
+				[checks(), statuses('failure')],
+				[checks(), { sha: HEAD, total_count: 0, statuses: [] }],
+			]
+		) {
+			const { github, calls } = await builder([Response.json(pr()), Response.json(checkBody), Response.json(statusBody)])
+			const error = await failure(github.mergePullRequest(MERGE_INPUT))
+			expect(error instanceof GitHubRepositoryError && error.code).toBe('checks_not_passed')
+			expect(calls.some((call) => call.init?.method === 'PUT')).toBe(false)
+		}
+	})
+
+	test('rejects duplicate evidence and evidence bound to another SHA', async () => {
+		const duplicate = checks()
+		const bad = await builder([
+			Response.json(pr()),
+			Response.json({ total_count: 2, check_runs: [...duplicate.check_runs, ...duplicate.check_runs] }),
+			Response.json(statuses()),
+		])
+		await expect(bad.github.mergePullRequest(MERGE_INPUT)).rejects.toThrow('checks_not_passed')
+		const wrong = await builder([Response.json(checks({ head_sha: BASE }))])
+		await expect(wrong.github.readCheckEvidence(HEAD)).rejects.toThrow('response is invalid')
+	})
+
+	test('merges with expected SHA and verifies the resulting PR', async () => {
+		const { github, calls } = await builder([...mergeReads(), Response.json({ merged: true, sha: MERGE }), Response.json(mergedPr())])
+		expect((await github.mergePullRequest(MERGE_INPUT)).merged).toBe(true)
+		expect(calls[12]?.init?.body).toBe(JSON.stringify({ sha: HEAD, merge_method: 'squash' }))
+		expect(calls[12]?.url).toBe('https://api.github.com/repos/owner/app/pulls/3/merge')
+	})
+
+	test('stale head/base and GitHub rule refusals never become successful merges', async () => {
+		const stale = await builder([Response.json(pr({ head: { ref: 'builder/task', sha: MERGE, repo: REPOSITORY } }))])
+		await expect(stale.github.mergePullRequest(MERGE_INPUT)).rejects.toThrow('stale')
+		const staleBase = await builder([Response.json(pr({ base: { ref: 'main', sha: MERGE, repo: REPOSITORY } }))])
+		await expect(staleBase.github.mergePullRequest(MERGE_INPUT)).rejects.toThrow('stale')
+		for (const response of [new Response(TOKEN, { status: 405 }), Response.json({ merged: false, message: TOKEN })]) {
+			const { github } = await builder([...mergeReads(), response])
+			const error = await failure(github.mergePullRequest(MERGE_INPUT))
+			expect(error instanceof GitHubRepositoryError && error.outcome).toBe('failed')
+			expect(error.message).not.toContain(TOKEN)
+		}
+	})
+
+	test('lost, malformed and 5xx merge responses are unknown and read reconciliation resolves them', async () => {
+		for (
+			const response of [
+				() => Promise.reject(new Error(`https://secret.test/${TOKEN}`)),
+				Response.json({ merged: true, sha: 'invalid', message: TOKEN }),
+				new Response(TOKEN, { status: 502 }),
+			]
+		) {
+			const { github, calls } = await builder([...mergeReads(), response, Response.json(mergedPr())])
+			const error = await failure(github.mergePullRequest(MERGE_INPUT))
+			expect(error instanceof GitHubRepositoryError && error.code).toBe('outcome_unknown')
+			expect(error.message).not.toContain(TOKEN)
+			expect((await github.reconcileMerge(3, HEAD)).outcome).toBe('merged')
+			expect(calls.filter((call) => call.init?.method === 'PUT')).toHaveLength(1)
+		}
+	})
+
+	test('read reconciliation distinguishes open, closed, stale and merged', async () => {
+		const { github } = await builder([
+			Response.json(pr()),
+			Response.json(pr({ state: 'closed' })),
+			Response.json(pr({ head: { ref: 'builder/task', sha: BASE, repo: REPOSITORY } })),
+			Response.json(mergedPr()),
+		])
+		const outcomes: GitHubMergeReconciliation['outcome'][] = ['open', 'closed', 'stale', 'merged']
+		for (const expected of outcomes) expect((await github.reconcileMerge(3, HEAD)).outcome).toBe(expected)
+	})
+
+	test('reads complete paginated evidence and rejects duplicate required status contexts', async () => {
+		const entries = Array.from(
+			{ length: 100 },
+			(_, index) => ({ head_sha: HEAD, app: { id: 41 }, name: `check-${index}`, status: 'completed', conclusion: 'success' }),
+		)
+		const { github, calls } = await builder([
+			Response.json({ total_count: 101, check_runs: entries }),
+			Response.json({ total_count: 101, check_runs: checks().check_runs }),
+			Response.json(statuses()),
+		])
+		expect((await github.readCheckEvidence(HEAD)).checks).toHaveLength(101)
+		expect(calls[5]?.url).toContain('page=2')
+		const duplicate = await builder([
+			Response.json(pr()),
+			Response.json(checks()),
+			Response.json({ sha: HEAD, total_count: 2, statuses: [...statuses().statuses, ...statuses().statuses] }),
+		])
+		await expect(duplicate.github.mergePullRequest(MERGE_INPUT)).rejects.toThrow('checks_not_passed')
+	})
+})
+
+describe('bounded and cancelled transport', () => {
+	test('cancels oversized response streams and bounds evidence pagination', async () => {
+		let cancelled = false
+		const stream = new ReadableStream<Uint8Array>({
+			cancel() {
+				cancelled = true
+			},
+		})
+		const { github } = await builder([new Response(stream, { headers: { 'content-length': '65537' } })])
+		await expect(github.readRef('main')).rejects.toThrow('invalid_response')
+		expect(cancelled).toBe(true)
+		const partial = await builder([Response.json({ total_count: 101, check_runs: [] })])
+		await expect(partial.github.readCheckEvidence(HEAD)).rejects.toThrow('response is invalid')
+	})
+
+	test('caller abort before dispatch makes no repository request', async () => {
+		const { github, calls } = await builder([])
+		const controller = new AbortController()
+		controller.abort(TOKEN)
+		const error = await failure(github.readRef('main', controller.signal))
+		expect(error.name).toBe('AbortError')
+		expect(error.message).not.toContain(TOKEN)
+		expect(calls).toHaveLength(4)
+	})
+
+	test('body timeouts cancel the stream; post-dispatch mutation cancellation is unknown', async () => {
+		let cancelled = false
+		const stream = new ReadableStream<Uint8Array>({
+			cancel() {
+				cancelled = true
+			},
+		})
+		const read = await builder([new Response(stream)], 100)
+		expect((await failure(read.github.readRef('main'))).name).toBe('TimeoutError')
+		expect(cancelled).toBe(true)
+		const controller = new AbortController()
+		const write = await builder([...mergeReads(), (init) =>
+			new Promise((_resolve, reject) => {
+				init?.signal?.addEventListener('abort', () => reject(new Error(TOKEN)), { once: true })
+				controller.abort(TOKEN)
+			})])
+		const error = await failure(write.github.mergePullRequest({ ...MERGE_INPUT, signal: controller.signal }))
+		expect(error instanceof GitHubRepositoryError && error.outcome).toBe('unknown')
+		expect(error.message).not.toContain(TOKEN)
+	})
+})

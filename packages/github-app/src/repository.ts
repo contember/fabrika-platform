@@ -1,0 +1,524 @@
+import { configurationError, GitHubRepositoryError, responseError } from './errors'
+import type {
+	GitHubBuilderRepositoryClient,
+	GitHubCheckEvidence,
+	GitHubCommit,
+	GitHubCreateBranchInput,
+	GitHubCreateCommitInput,
+	GitHubCreatePullRequestInput,
+	GitHubMergePullRequestInput,
+	GitHubMergeReconciliation,
+	GitHubPullRequest,
+	GitHubPullRequestIdentity,
+	GitHubRef,
+	GitHubRequiredCheck,
+	GitHubUpdateBranchInput,
+} from './repository-types'
+import {
+	boundedArray,
+	decodeBlobContent,
+	decodeCommit,
+	decodeName,
+	decodePullRequest,
+	decodeRef,
+	decodeSha,
+	MAX_BLOB_RESPONSE_BYTES,
+	MAX_CHANGED_FILE_BYTES,
+	MAX_FILE_BYTES,
+	validateAllowedPaths,
+	validateBranch,
+	validateFileContent,
+	validateFilePath,
+	validateNumber,
+	validateSha,
+	validateText,
+} from './repository-validation'
+import { createCancellation, GITHUB_ACCEPT, GITHUB_API_VERSION, readBoundedJson } from './transport'
+import type { GitHubAppFetch } from './types'
+import { hasAsciiControl, objectField } from './validation'
+
+interface RepositoryConfig {
+	readonly owner: string
+	readonly repository: string
+	readonly repositoryId: number
+	readonly token: string
+	readonly expiresAt: number
+	readonly now: () => number
+	readonly apiBaseUrl: string
+	readonly fetch: GitHubAppFetch
+	readonly timeoutMs: number
+	readonly allowedPaths: readonly string[]
+}
+
+const REPOSITORY_NOT_FOUND = Symbol('repository-not-found')
+
+/** Internal factory: only the App client's verified, restricted builder-token path calls this. */
+export function createBuilderRepositoryClient(config: RepositoryConfig): GitHubBuilderRepositoryClient {
+	return new RepositoryClient({ ...config, allowedPaths: validateAllowedPaths(config.allowedPaths) })
+}
+
+class RepositoryClient implements GitHubBuilderRepositoryClient {
+	readonly #config: RepositoryConfig
+
+	constructor(config: RepositoryConfig) {
+		this.#config = config
+	}
+
+	async readRef(branch: string, signal?: AbortSignal): Promise<GitHubRef | null> {
+		validateBranch(branch)
+		const body = await this.request(`/git/ref/heads/${encodeURIComponent(branch)}`, 'GET', undefined, signal, true)
+		return body === REPOSITORY_NOT_FOUND ? null : decodeRef(body, branch)
+	}
+
+	async readCommit(sha: string, signal?: AbortSignal): Promise<GitHubCommit> {
+		validateSha(sha)
+		const commit = decodeCommit(await this.request(`/git/commits/${sha}`, 'GET', undefined, signal))
+		if (commit.sha !== sha) throw responseError()
+		return commit
+	}
+
+	async createCommit(input: GitHubCreateCommitInput): Promise<GitHubCommit> {
+		input = { ...input, author: { ...input.author }, files: input.files.map((file) => ({ ...file })) }
+		validateSha(input.parentSha)
+		validateText(input.message, 16_384)
+		validateText(input.author.name, 200)
+		validateText(input.author.email, 254)
+		if (hasAsciiControl(input.author.name) || !/^[^\s<>@]+@[^\s<>@]+$/.test(input.author.email)) throw configurationError()
+		if (
+			!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(input.author.date) || !Number.isFinite(Date.parse(input.author.date))
+			|| new Date(input.author.date).toISOString().replace('.000Z', 'Z') !== input.author.date
+		) throw configurationError()
+		if (input.files.length === 0 || input.files.length > 100) throw configurationError()
+		const paths = new Set<string>()
+		let bytes = 0
+		const files = input.files.map((file) => {
+			validateFilePath(file.path)
+			if (!this.#config.allowedPaths.includes(file.path) || paths.has(file.path)) throw configurationError()
+			paths.add(file.path)
+			validateFileContent(file.content)
+			bytes += new TextEncoder().encode(file.content).byteLength
+			if (bytes > MAX_CHANGED_FILE_BYTES) throw configurationError()
+			return { path: file.path, content: file.content, mode: '100644', type: 'blob' }
+		})
+		if (files.some((file) => files.some((other) => other.path.startsWith(`${file.path}/`)))) throw configurationError()
+		const parent = await this.readCommit(input.parentSha, input.signal)
+		const treeSha = await this.mutate('/git/trees', 'POST', { base_tree: parent.treeSha, tree: files }, input.signal, async (body) => {
+			if (objectField(body, 'truncated') !== false) throw responseError()
+			const sha = decodeSha(objectField(body, 'sha'))
+			const recursiveTree = await this.request(`/git/trees/${sha}?recursive=1`, 'GET', undefined, input.signal)
+			if (objectField(recursiveTree, 'sha') !== sha || objectField(recursiveTree, 'truncated') !== false) throw responseError()
+			const tree = boundedArray(objectField(recursiveTree, 'tree'), 1000)
+			for (const file of files) {
+				const entries = tree.filter((entry) => objectField(entry, 'path') === file.path)
+				const entry = entries[0]
+				if (
+					entries.length !== 1 || objectField(entry, 'mode') !== file.mode || objectField(entry, 'type') !== file.type
+					|| decodeSha(objectField(entry, 'sha')) !== await blobSha(file.content)
+				) throw responseError()
+			}
+			return sha
+		})
+		return this.mutate(
+			'/git/commits',
+			'POST',
+			{
+				message: input.message,
+				tree: treeSha,
+				parents: [parent.sha],
+				author: { ...input.author },
+				committer: { ...input.author },
+			},
+			input.signal,
+			(body) => {
+				const commit = decodeCommit(body)
+				if (
+					commit.treeSha !== treeSha || commit.parents.length !== 1 || commit.parents[0] !== parent.sha || commit.message !== input.message
+				) throw responseError()
+				for (const key of ['author', 'committer']) {
+					const person = objectField(body, key)
+					if (
+						objectField(person, 'name') !== input.author.name || objectField(person, 'email') !== input.author.email
+						|| objectField(person, 'date') !== input.author.date
+					) {
+						throw responseError()
+					}
+				}
+				return commit
+			},
+		)
+	}
+
+	async createBranch(input: GitHubCreateBranchInput): Promise<GitHubRef> {
+		input = { ...input }
+		validateBranch(input.branch)
+		validateBranch(input.baseBranch)
+		validateSha(input.expectedBaseSha)
+		validateSha(input.commitSha)
+		if (input.branch === input.baseBranch) throw configurationError()
+		await this.requireParent(input.commitSha, input.expectedBaseSha, input.signal)
+		const existing = await this.readRef(input.branch, input.signal)
+		if (existing !== null) {
+			if (existing.sha !== input.commitSha) throw new GitHubRepositoryError('stale')
+			return existing
+		}
+		await this.requireRef(input.baseBranch, input.expectedBaseSha, input.signal)
+		return this.mutate('/git/refs', 'POST', { ref: `refs/heads/${input.branch}`, sha: input.commitSha }, input.signal, (body) => {
+			return this.matchRef(body, input.branch, input.commitSha)
+		})
+	}
+
+	async updateBranch(input: GitHubUpdateBranchInput): Promise<GitHubRef> {
+		input = { ...input }
+		validateBranch(input.branch)
+		validateSha(input.expectedHeadSha)
+		validateSha(input.commitSha)
+		await this.requireParent(input.commitSha, input.expectedHeadSha, input.signal)
+		const current = await this.readRef(input.branch, input.signal)
+		if (current?.sha === input.commitSha) return current
+		if (current?.sha !== input.expectedHeadSha) throw new GitHubRepositoryError('stale')
+		return this.mutate(`/git/refs/heads/${encodeURIComponent(input.branch)}`, 'PATCH', { sha: input.commitSha, force: false }, input.signal, (body) => {
+			return this.matchRef(body, input.branch, input.commitSha)
+		})
+	}
+
+	async readPullRequest(number: number, signal?: AbortSignal): Promise<GitHubPullRequest> {
+		validateNumber(number)
+		const pr = this.decodePr(await this.request(`/pulls/${number}`, 'GET', undefined, signal))
+		if (pr.number !== number) throw responseError()
+		return pr
+	}
+
+	async reconcilePullRequest(input: GitHubPullRequestIdentity): Promise<GitHubPullRequest | null> {
+		input = { ...input }
+		this.validatePrIdentity(input)
+		const query = new URLSearchParams({ state: 'all', head: `${this.#config.owner}:${input.headBranch}`, base: input.baseBranch, per_page: '100' })
+		const bodies = boundedArray(await this.request(`/pulls?${query}`, 'GET', undefined, input.signal))
+		if (bodies.length === 100) throw responseError()
+		const prs = bodies.map((body) => this.decodePr(body))
+		if (prs.some((pr) => pr.head.branch !== input.headBranch || pr.base.branch !== input.baseBranch) || prs.length > 1) throw responseError()
+		const found = prs[0]
+		if (found === undefined) return null
+		const pr = await this.readPullRequest(found.number, input.signal)
+		this.requirePrIdentity(pr, input)
+		return pr
+	}
+
+	async createPullRequest(input: GitHubCreatePullRequestInput): Promise<GitHubPullRequest> {
+		input = { ...input }
+		this.validatePrIdentity(input)
+		validateSha(input.expectedBaseSha)
+		validateText(input.title, 256)
+		validateText(input.body, 16_384, true)
+		const existing = await this.reconcilePullRequest(input)
+		if (existing !== null) return existing
+		await this.requireRef(input.headBranch, input.expectedHeadSha, input.signal)
+		await this.requireRef(input.baseBranch, input.expectedBaseSha, input.signal)
+		return this.mutate(
+			'/pulls',
+			'POST',
+			{ title: input.title, body: input.body, head: input.headBranch, base: input.baseBranch },
+			input.signal,
+			(body) => {
+				const pr = this.decodePr(body)
+				this.requirePrIdentity(pr, input)
+				if (pr.base.sha !== input.expectedBaseSha || pr.state !== 'open' || pr.merged || pr.draft) throw responseError()
+				return pr
+			},
+		)
+	}
+
+	async readCheckEvidence(sha: string, signal?: AbortSignal): Promise<GitHubCheckEvidence> {
+		validateSha(sha)
+		const checks: GitHubCheckEvidence['checks'][number][] = []
+		const statuses: GitHubCheckEvidence['statuses'][number][] = []
+		for (const kind of ['checks', 'statuses']) {
+			let total: number | undefined
+			let received = 0
+			for (let page = 1; page <= 5; page++) {
+				const path = kind === 'checks'
+					? `/commits/${sha}/check-runs?filter=latest&per_page=100&page=${page}`
+					: `/commits/${sha}/status?per_page=100&page=${page}`
+				const body = await this.request(path, 'GET', undefined, signal)
+				const count = objectField(body, 'total_count')
+				if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0 || count > 500 || (total !== undefined && total !== count)) {
+					throw responseError()
+				}
+				total = count
+				const entries = boundedArray(objectField(body, kind === 'checks' ? 'check_runs' : 'statuses'))
+				if (kind === 'statuses' && objectField(body, 'sha') !== sha) throw responseError()
+				for (const entry of entries) {
+					if (kind === 'checks') {
+						if (objectField(entry, 'head_sha') !== sha) throw responseError()
+						const status = objectField(entry, 'status')
+						const conclusion = objectField(entry, 'conclusion')
+						const appId = objectField(objectField(entry, 'app'), 'id')
+						if (
+							(status !== 'queued' && status !== 'in_progress' && status !== 'completed' && status !== 'waiting' && status !== 'requested'
+								&& status !== 'pending')
+							|| typeof appId !== 'number' || !Number.isSafeInteger(appId) || appId <= 0
+							|| (conclusion !== null
+								&& (typeof conclusion !== 'string'
+									|| !['success', 'failure', 'neutral', 'cancelled', 'skipped', 'timed_out', 'action_required', 'stale', 'startup_failure'].includes(
+										conclusion,
+									)))
+							|| (status !== 'completed' && conclusion !== null)
+						) throw responseError()
+						checks.push({ name: decodeName(objectField(entry, 'name')), appId, status, conclusion })
+					} else {
+						const state = objectField(entry, 'state')
+						if (state !== 'pending' && state !== 'success' && state !== 'failure' && state !== 'error') throw responseError()
+						statuses.push({ context: decodeName(objectField(entry, 'context')), state })
+					}
+				}
+				received += entries.length
+				if (received === total) break
+				if (received > total || entries.length !== 100 || page === 5) throw responseError()
+			}
+		}
+		return { sha, checks, statuses }
+	}
+
+	async mergePullRequest(input: GitHubMergePullRequestInput): Promise<GitHubPullRequest> {
+		input = { ...input, requiredChecks: input.requiredChecks.map((check) => ({ ...check })) }
+		validateNumber(input.number)
+		validateSha(input.expectedHeadSha)
+		validateSha(input.expectedBaseSha)
+		if (!['merge', 'squash', 'rebase'].includes(input.method)) throw configurationError()
+		this.validateRequiredChecks(input.requiredChecks)
+		const pr = await this.readPullRequest(input.number, input.signal)
+		if (pr.head.sha !== input.expectedHeadSha) throw new GitHubRepositoryError('stale')
+		if (pr.merged) return pr
+		if (pr.base.sha !== input.expectedBaseSha) throw new GitHubRepositoryError('stale')
+		if (pr.state !== 'open' || pr.draft) throw new GitHubRepositoryError('rejected')
+		const evidence = await this.readCheckEvidence(input.expectedHeadSha, input.signal)
+		this.requireChecks(evidence, input.requiredChecks)
+		await this.requireAllowedDiff(input.expectedBaseSha, input.expectedHeadSha, input.signal)
+		await this.requireRef(pr.head.branch, input.expectedHeadSha, input.signal)
+		await this.requireRef(pr.base.branch, input.expectedBaseSha, input.signal)
+		const mergeSha = await this.mutate(
+			`/pulls/${input.number}/merge`,
+			'PUT',
+			{ sha: input.expectedHeadSha, merge_method: input.method },
+			input.signal,
+			(body) => {
+				if (objectField(body, 'merged') === false) throw new GitHubRepositoryError('rejected')
+				if (objectField(body, 'merged') !== true) throw responseError()
+				return decodeSha(objectField(body, 'sha'))
+			},
+		)
+		try {
+			const result = await this.reconcileMerge(input.number, input.expectedHeadSha, input.signal)
+			if (result.outcome !== 'merged' || result.pullRequest.mergeCommitSha !== mergeSha) throw responseError()
+			return result.pullRequest
+		} catch {
+			throw new GitHubRepositoryError('outcome_unknown')
+		}
+	}
+
+	async reconcileMerge(number: number, expectedHeadSha: string, signal?: AbortSignal): Promise<GitHubMergeReconciliation> {
+		validateSha(expectedHeadSha)
+		const pr = await this.readPullRequest(number, signal)
+		if (pr.head.sha !== expectedHeadSha) return { outcome: 'stale', pullRequest: pr }
+		if (pr.merged) {
+			if (pr.mergeCommitSha === null) throw responseError()
+			return { outcome: 'merged', pullRequest: pr }
+		}
+		return { outcome: pr.state, pullRequest: pr }
+	}
+
+	private async requireParent(sha: string, expectedParent: string, signal?: AbortSignal): Promise<void> {
+		const commit = await this.readCommit(sha, signal)
+		if (commit.parents.length !== 1 || commit.parents[0] !== expectedParent) throw new GitHubRepositoryError('stale')
+		await this.requireAllowedDiff(expectedParent, sha, signal)
+	}
+
+	private async requireAllowedDiff(base: string, head: string, signal?: AbortSignal): Promise<void> {
+		const body = await this.request(`/compare/${base}...${head}?per_page=100`, 'GET', undefined, signal)
+		const commits = boundedArray(objectField(body, 'commits'))
+		const files = boundedArray(objectField(body, 'files'))
+		const status = objectField(body, 'status')
+		const total = objectField(body, 'total_commits')
+		if (
+			objectField(objectField(body, 'base_commit'), 'sha') !== base || (status !== 'ahead' && status !== 'diverged')
+			|| commits.length === 0 || total !== commits.length || objectField(commits[commits.length - 1], 'sha') !== head
+			|| files.length === 0
+		) throw responseError()
+		const paths = new Set<string>()
+		const changedFiles = files.map((file) => {
+			const path = objectField(file, 'filename')
+			const fileStatus = objectField(file, 'status')
+			if (
+				typeof path !== 'string' || !this.#config.allowedPaths.includes(path) || paths.has(path)
+				|| (fileStatus !== 'added' && fileStatus !== 'modified' && fileStatus !== 'removed')
+			) {
+				throw new GitHubRepositoryError('rejected')
+			}
+			validateFilePath(path)
+			const sha = decodeSha(objectField(file, 'sha'))
+			paths.add(path)
+			return { path, status: fileStatus, sha }
+		})
+		for (const commit of commits) decodeSha(objectField(commit, 'sha'))
+		const treeSha = decodeSha(objectField(objectField(objectField(commits[commits.length - 1], 'commit'), 'tree'), 'sha'))
+		const treeBody = await this.request(`/git/trees/${treeSha}?recursive=1`, 'GET', undefined, signal)
+		if (objectField(treeBody, 'sha') !== treeSha || objectField(treeBody, 'truncated') !== false) throw responseError()
+		const tree = boundedArray(objectField(treeBody, 'tree'), 1000)
+		let totalBytes = 0
+		const changedBlobs: { sha: string; size: number }[] = []
+		for (const file of changedFiles) {
+			const entries = tree.filter((entry) => objectField(entry, 'path') === file.path)
+			if (file.status === 'removed') {
+				if (entries.length !== 0) throw new GitHubRepositoryError('rejected')
+				continue
+			}
+			const entry = entries[0]
+			const size = objectField(entry, 'size')
+			if (
+				entries.length !== 1 || objectField(entry, 'mode') !== '100644' || objectField(entry, 'type') !== 'blob'
+				|| objectField(entry, 'sha') !== file.sha || typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0
+			) throw new GitHubRepositoryError('rejected')
+			if (size > MAX_FILE_BYTES) throw new GitHubRepositoryError('rejected')
+			totalBytes += size
+			if (totalBytes > MAX_CHANGED_FILE_BYTES) throw new GitHubRepositoryError('rejected')
+			changedBlobs.push({ sha: file.sha, size })
+		}
+		for (const blob of changedBlobs) {
+			const body = await this.request(`/git/blobs/${blob.sha}`, 'GET', undefined, signal, false, MAX_BLOB_RESPONSE_BYTES)
+			const content = decodeBlobContent(body, blob.sha, blob.size)
+			if (await blobSha(content) !== blob.sha) throw responseError()
+		}
+	}
+
+	private async requireRef(branch: string, expected: string, signal?: AbortSignal): Promise<void> {
+		if ((await this.readRef(branch, signal))?.sha !== expected) throw new GitHubRepositoryError('stale')
+	}
+
+	private matchRef(body: unknown, branch: string, sha: string): GitHubRef {
+		const ref = decodeRef(body, branch)
+		if (ref.sha !== sha) throw responseError()
+		return ref
+	}
+
+	private decodePr(body: unknown): GitHubPullRequest {
+		return decodePullRequest(body, this.#config.owner, this.#config.repository, this.#config.repositoryId)
+	}
+
+	private validatePrIdentity(input: GitHubPullRequestIdentity): void {
+		validateBranch(input.headBranch)
+		validateBranch(input.baseBranch)
+		validateSha(input.expectedHeadSha)
+		if (input.headBranch === input.baseBranch) throw configurationError()
+	}
+
+	private requirePrIdentity(pr: GitHubPullRequest, input: GitHubPullRequestIdentity): void {
+		if (pr.head.branch !== input.headBranch || pr.base.branch !== input.baseBranch || pr.head.sha !== input.expectedHeadSha) {
+			throw new GitHubRepositoryError('stale')
+		}
+	}
+
+	private validateRequiredChecks(required: readonly GitHubRequiredCheck[]): void {
+		if (required.length > 100) throw configurationError()
+		const keys = new Set<string>()
+		for (const check of required) {
+			if (check.kind !== 'check-run' && check.kind !== 'status') throw configurationError()
+			const name = check.kind === 'check-run' ? check.name : check.context
+			validateText(name, 200)
+			if (hasAsciiControl(name)) throw configurationError()
+			if (check.kind === 'check-run') validateNumber(check.appId)
+			const key = JSON.stringify(check.kind === 'check-run' ? [check.kind, check.name, check.appId] : [check.kind, check.context])
+			if (keys.has(key)) throw configurationError()
+			keys.add(key)
+		}
+	}
+
+	private requireChecks(evidence: GitHubCheckEvidence, required: readonly GitHubRequiredCheck[]): void {
+		for (const check of required) {
+			if (check.kind === 'check-run') {
+				const matching = evidence.checks.filter((entry) => entry.name === check.name && entry.appId === check.appId)
+				if (matching.length !== 1 || matching[0]?.status !== 'completed' || matching[0]?.conclusion !== 'success') {
+					throw new GitHubRepositoryError('checks_not_passed')
+				}
+			} else {
+				const matching = evidence.statuses.filter((entry) => entry.context === check.context)
+				if (matching.length !== 1 || matching[0]?.state !== 'success') throw new GitHubRepositoryError('checks_not_passed')
+			}
+		}
+	}
+
+	private async mutate<T>(
+		path: string,
+		method: 'POST' | 'PATCH' | 'PUT',
+		body: unknown,
+		signal: AbortSignal | undefined,
+		decode: (body: unknown) => T | Promise<T>,
+	): Promise<T> {
+		const response = await this.request(path, method, body, signal)
+		try {
+			return await decode(response)
+		} catch (error) {
+			if (error instanceof GitHubRepositoryError && error.code === 'rejected') throw error
+			throw new GitHubRepositoryError('outcome_unknown')
+		}
+	}
+
+	private async request(
+		path: string,
+		method: 'GET' | 'POST' | 'PATCH' | 'PUT',
+		body: unknown,
+		callerSignal?: AbortSignal,
+		allowNotFound = false,
+		maxResponseBytes?: number,
+	): Promise<unknown> {
+		const cancellation = createCancellation(callerSignal, this.#config.timeoutMs)
+		let dispatched = false
+		try {
+			cancellation.throwIfCancelled()
+			if (this.#config.expiresAt <= this.#config.now()) throw new GitHubRepositoryError('rejected')
+			const headers = new Headers({
+				authorization: `Bearer ${this.#config.token}`,
+				accept: GITHUB_ACCEPT,
+				'x-github-api-version': GITHUB_API_VERSION,
+				'user-agent': 'vozka',
+			})
+			if (body !== undefined) headers.set('content-type', 'application/json')
+			dispatched = true
+			const response = await this.#config.fetch(`${this.#config.apiBaseUrl}/repos/${this.#config.owner}/${this.#config.repository}${path}`, {
+				method,
+				headers,
+				...(body === undefined ? {} : { body: JSON.stringify(body) }),
+				redirect: 'error',
+				signal: cancellation.signal,
+			})
+			cancellation.throwIfCancelled()
+			if (allowNotFound && response.status === 404) {
+				void response.body?.cancel().catch(() => {})
+				return REPOSITORY_NOT_FOUND
+			}
+			if (!response.ok) {
+				void response.body?.cancel().catch(() => {})
+				throw new GitHubRepositoryError(
+					method !== 'GET' && (response.status >= 500 || response.status === 408) ? 'outcome_unknown' : 'rejected',
+					response.status,
+				)
+			}
+			return await readBoundedJson(response, cancellation, maxResponseBytes)
+		} catch (error) {
+			if (error instanceof GitHubRepositoryError) throw error
+			if (dispatched && method !== 'GET') throw new GitHubRepositoryError('outcome_unknown')
+			cancellation.throwIfCancelled()
+			throw new GitHubRepositoryError('invalid_response')
+		} finally {
+			cancellation.dispose()
+		}
+	}
+}
+
+async function blobSha(content: string): Promise<string> {
+	const bytes = new TextEncoder().encode(content)
+	const prefix = new TextEncoder().encode(`blob ${bytes.byteLength}\0`)
+	const input = new Uint8Array(prefix.byteLength + bytes.byteLength)
+	input.set(prefix)
+	input.set(bytes, prefix.byteLength)
+	const hash = new Uint8Array(await crypto.subtle.digest('SHA-1', input))
+	return Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
