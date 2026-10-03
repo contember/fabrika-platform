@@ -10,6 +10,7 @@ import {
 	type GitHubCreateCommitInput,
 	type GitHubMergePullRequestInput,
 	type GitHubMergeReconciliation,
+	type GitHubMutationBoundary,
 	GitHubRepositoryError,
 } from '..'
 import { objectField } from '../validation'
@@ -67,6 +68,128 @@ const MERGE_INPUT: GitHubMergePullRequestInput = {
 	requiredChecks: [{ kind: 'check-run', name: 'test', appId: 41 }, { kind: 'status', context: 'lint' }],
 	method: 'squash',
 }
+
+describe('repository mutation dispatch boundaries', () => {
+	test('every tree and commit fetch has its own guard; GET validation never invokes the boundary', async () => {
+		let prepares = 0
+		let guards = 0
+		const boundary: GitHubMutationBoundary = {
+			prepare: async () => {
+				prepares++
+				return {
+					beforeDispatch: () => {
+						guards++
+						return undefined
+					},
+				}
+			},
+		}
+		const { github } = await builder([
+			async () => {
+				expect(prepares).toBe(0)
+				return Response.json(commit(BASE))
+			},
+			async () => {
+				expect(guards).toBe(1)
+				return Response.json({ sha: TREE, truncated: false })
+			},
+			async () => {
+				expect(prepares).toBe(1)
+				return Response.json({ sha: TREE, truncated: false, tree: [{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: BLOB_SHA }] })
+			},
+			async () => {
+				expect(guards).toBe(2)
+				return Response.json(commit())
+			},
+		])
+		await github.createCommit({ ...COMMIT_INPUT, mutationBoundary: boundary })
+		expect(prepares).toBe(2)
+		expect(guards).toBe(2)
+	})
+
+	for (const operation of ['create-branch', 'update-branch', 'pr', 'merge']) {
+		test(`${operation} invokes the synchronous guard immediately before its sole mutating fetch`, async () => {
+			let prepares = 0
+			let guards = 0
+			const boundary: GitHubMutationBoundary = {
+				prepare: async () => {
+					prepares++
+					return {
+						beforeDispatch: () => {
+							guards++
+							return undefined
+						},
+					}
+				},
+			}
+			const mutationReply = async () => {
+				expect(prepares).toBe(1)
+				expect(guards).toBe(1)
+				return Response.json(operation === 'pr' ? pr() : operation === 'merge' ? { merged: true, sha: MERGE } : ref('builder/task'))
+			}
+			const replies = operation === 'pr'
+				? [Response.json([]), Response.json(ref('builder/task')), Response.json(ref('main', BASE)), mutationReply]
+				: operation === 'merge'
+				? [...mergeReads(), mutationReply, Response.json(mergedPr())]
+				: [
+					Response.json(commit()),
+					...diffReads(),
+					operation === 'create-branch' ? new Response(null, { status: 404 }) : Response.json(ref('builder/task', BASE)),
+					...(operation === 'create-branch' ? [Response.json(ref('main', BASE))] : []),
+					mutationReply,
+				]
+			const { github } = await builder(replies)
+			if (operation === 'pr') {
+				await github.createPullRequest({
+					headBranch: 'builder/task',
+					baseBranch: 'main',
+					expectedHeadSha: HEAD,
+					expectedBaseSha: BASE,
+					title: 'Update',
+					body: '',
+					mutationBoundary: boundary,
+				})
+			} else if (operation === 'merge') await github.mergePullRequest({ ...MERGE_INPUT, mutationBoundary: boundary })
+			else if (operation === 'create-branch') {
+				await github.createBranch({ branch: 'builder/task', baseBranch: 'main', expectedBaseSha: BASE, commitSha: HEAD, mutationBoundary: boundary })
+			} else await github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD, mutationBoundary: boundary })
+			expect(prepares).toBe(1)
+			expect(guards).toBe(1)
+		})
+	}
+
+	for (const stage of ['prepare', 'guard']) {
+		test(`${stage} callback fault is a bounded rejection without secret message or cause`, async () => {
+			const secret = 'postgres://secret:password@host ghp_private-token'
+			const boundary: GitHubMutationBoundary = {
+				prepare: async () => {
+					if (stage === 'prepare') throw new Error(secret)
+					return {
+						beforeDispatch: () => {
+							throw new Error(secret)
+						},
+					}
+				},
+			}
+			const { github, calls } = await builder([Response.json([]), Response.json(ref('builder/task')), Response.json(ref('main', BASE))])
+			const error = await failure(
+				github.createPullRequest({
+					headBranch: 'builder/task',
+					baseBranch: 'main',
+					expectedHeadSha: HEAD,
+					expectedBaseSha: BASE,
+					title: 'Update',
+					body: '',
+					mutationBoundary: boundary,
+				}),
+			)
+			expect(error).toBeInstanceOf(GitHubRepositoryError)
+			expect(error.message).toBe('GitHub repository operation rejected')
+			expect(error.cause).toBeUndefined()
+			expect(calls.slice(4).every((call) => call.init?.method === 'GET')).toBe(true)
+		})
+	}
+})
 
 type Reply = Response | ((init?: RequestInit) => Promise<Response>)
 

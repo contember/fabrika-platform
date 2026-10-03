@@ -16,7 +16,19 @@ export interface GitHubFileChange {
 	readonly content: string
 }
 
-export interface GitHubCreateCommitInput {
+export interface GitHubMutationDispatchGuard {
+	beforeDispatch(): undefined
+}
+
+export interface GitHubMutationBoundary {
+	prepare(): Promise<GitHubMutationDispatchGuard>
+}
+
+export interface GitHubMutationOptions {
+	readonly mutationBoundary?: GitHubMutationBoundary
+}
+
+export interface GitHubCreateCommitInput extends GitHubMutationOptions {
 	readonly parentSha: string
 	readonly message: string
 	readonly files: readonly GitHubFileChange[]
@@ -25,7 +37,7 @@ export interface GitHubCreateCommitInput {
 	readonly signal?: AbortSignal
 }
 
-export interface GitHubCreateBranchInput {
+export interface GitHubCreateBranchInput extends GitHubMutationOptions {
 	readonly branch: string
 	readonly baseBranch: string
 	readonly expectedBaseSha: string
@@ -33,7 +45,7 @@ export interface GitHubCreateBranchInput {
 	readonly signal?: AbortSignal
 }
 
-export interface GitHubUpdateBranchInput {
+export interface GitHubUpdateBranchInput extends GitHubMutationOptions {
 	readonly branch: string
 	readonly expectedHeadSha: string
 	readonly commitSha: string
@@ -58,7 +70,7 @@ export interface GitHubPullRequestIdentity {
 	readonly signal?: AbortSignal
 }
 
-export interface GitHubCreatePullRequestInput extends GitHubPullRequestIdentity {
+export interface GitHubCreatePullRequestInput extends GitHubPullRequestIdentity, GitHubMutationOptions {
 	readonly expectedBaseSha: string
 	readonly title: string
 	readonly body: string
@@ -80,7 +92,7 @@ export interface GitHubCheckEvidence {
 	readonly statuses: readonly { readonly context: string; readonly state: 'pending' | 'success' | 'failure' | 'error' }[]
 }
 
-export interface GitHubMergePullRequestInput {
+export interface GitHubMergePullRequestInput extends GitHubMutationOptions {
 	readonly number: number
 	readonly expectedHeadSha: string
 	readonly expectedBaseSha: string

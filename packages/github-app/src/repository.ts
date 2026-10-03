@@ -8,6 +8,8 @@ import type {
 	GitHubCreatePullRequestInput,
 	GitHubMergePullRequestInput,
 	GitHubMergeReconciliation,
+	GitHubMutationBoundary,
+	GitHubMutationDispatchGuard,
 	GitHubPullRequest,
 	GitHubPullRequestIdentity,
 	GitHubRef,
@@ -117,7 +119,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 				) throw responseError()
 			}
 			return sha
-		})
+		}, input.mutationBoundary)
 		return this.mutate(
 			'/git/commits',
 			'POST',
@@ -145,6 +147,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 				}
 				return commit
 			},
+			input.mutationBoundary,
 		)
 	}
 
@@ -164,7 +167,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		await this.requireRef(input.baseBranch, input.expectedBaseSha, input.signal)
 		return this.mutate('/git/refs', 'POST', { ref: `refs/heads/${input.branch}`, sha: input.commitSha }, input.signal, (body) => {
 			return this.matchRef(body, input.branch, input.commitSha)
-		})
+		}, input.mutationBoundary)
 	}
 
 	async updateBranch(input: GitHubUpdateBranchInput): Promise<GitHubRef> {
@@ -178,7 +181,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		if (current?.sha !== input.expectedHeadSha) throw new GitHubRepositoryError('stale')
 		return this.mutate(`/git/refs/heads/${encodeURIComponent(input.branch)}`, 'PATCH', { sha: input.commitSha, force: false }, input.signal, (body) => {
 			return this.matchRef(body, input.branch, input.commitSha)
-		})
+		}, input.mutationBoundary)
 	}
 
 	async readPullRequest(number: number, signal?: AbortSignal): Promise<GitHubPullRequest> {
@@ -224,6 +227,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 				if (pr.base.sha !== input.expectedBaseSha || pr.state !== 'open' || pr.merged || pr.draft) throw responseError()
 				return pr
 			},
+			input.mutationBoundary,
 		)
 	}
 
@@ -305,6 +309,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 				if (objectField(body, 'merged') !== true) throw responseError()
 				return decodeSha(objectField(body, 'sha'))
 			},
+			input.mutationBoundary,
 		)
 		try {
 			const result = await this.reconcileMerge(input.number, input.expectedHeadSha, input.signal)
@@ -451,8 +456,9 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		body: unknown,
 		signal: AbortSignal | undefined,
 		decode: (body: unknown) => T | Promise<T>,
+		mutationBoundary?: GitHubMutationBoundary,
 	): Promise<T> {
-		const response = await this.request(path, method, body, signal)
+		const response = await this.request(path, method, body, signal, false, undefined, mutationBoundary)
 		try {
 			return await decode(response)
 		} catch (error) {
@@ -468,6 +474,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		callerSignal?: AbortSignal,
 		allowNotFound = false,
 		maxResponseBytes?: number,
+		mutationBoundary?: GitHubMutationBoundary,
 	): Promise<unknown> {
 		const cancellation = createCancellation(callerSignal, this.#config.timeoutMs)
 		let dispatched = false
@@ -481,14 +488,34 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 				'user-agent': 'vozka',
 			})
 			if (body !== undefined) headers.set('content-type', 'application/json')
-			dispatched = true
-			const response = await this.#config.fetch(`${this.#config.apiBaseUrl}/repos/${this.#config.owner}/${this.#config.repository}${path}`, {
+			const fetch = this.#config.fetch
+			const url = `${this.#config.apiBaseUrl}/repos/${this.#config.owner}/${this.#config.repository}${path}`
+			const init: RequestInit = {
 				method,
 				headers,
 				...(body === undefined ? {} : { body: JSON.stringify(body) }),
 				redirect: 'error',
 				signal: cancellation.signal,
-			})
+			}
+			cancellation.throwIfCancelled()
+			if (this.#config.expiresAt <= this.#config.now()) throw new GitHubRepositoryError('rejected')
+			if (method !== 'GET' && mutationBoundary !== undefined) {
+				let guard: GitHubMutationDispatchGuard
+				try {
+					guard = await mutationBoundary.prepare()
+				} catch {
+					throw new GitHubRepositoryError('rejected')
+				}
+				cancellation.throwIfCancelled()
+				if (this.#config.expiresAt <= this.#config.now()) throw new GitHubRepositoryError('rejected')
+				try {
+					guard.beforeDispatch()
+				} catch {
+					throw new GitHubRepositoryError('rejected')
+				}
+			}
+			dispatched = true
+			const response = await fetch(url, init)
 			cancellation.throwIfCancelled()
 			if (allowNotFound && response.status === 404) {
 				void response.body?.cancel().catch(() => {})
