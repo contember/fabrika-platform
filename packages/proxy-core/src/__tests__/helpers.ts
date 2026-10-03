@@ -8,11 +8,13 @@
 
 import {
 	type AppGates,
+	type AuthenticationProvenance,
 	buildAccessClaims,
 	type ExchangeAuthCodeResult,
 	type Jwks,
 	type MintFromKeyResult,
 	type MintTokenResult,
+	nativeDelegationClientId,
 	type PermissionEntry,
 } from '@fabrika/auth-core'
 import type { ProxyApp, ProxyManifest } from '@fabrika/proxy-contract'
@@ -31,6 +33,96 @@ import type { LogFields, ProxyLogger } from '../log'
 export const ISSUER = 'https://iam.test'
 export const APP = 'example-app'
 export const HOST = 'app.example.com'
+export const RESOURCE = `https://${HOST}/mcp`
+export const RESOURCE_METADATA = `https://${HOST}/.well-known/oauth-protected-resource/mcp`
+export const OAUTH_RESOURCE = {
+	resource: RESOURCE,
+	resourceMetadata: RESOURCE_METADATA,
+	authorizationServers: [ISSUER],
+	scopesSupported: ['mcp:read', 'mcp:write'],
+}
+export const OAUTH_GATES: AppGates = { rules: [{ kind: 'oauth', path: '/*', resource: RESOURCE, scopes: ['mcp:read'] }] }
+
+export const MIXED_GATES: AppGates = {
+	rules: [
+		{ kind: 'public', path: '/public' },
+		{ kind: 'public', path: '/overlap-public' },
+		{ kind: 'service', path: '/service' },
+		{ kind: 'service', path: '/overlap-service' },
+		{ kind: 'service', path: '/fallback' },
+		{ kind: 'public', path: '/fallback' },
+		{ kind: 'human', path: '/human' },
+		{ kind: 'human', path: '/overlap-human' },
+		...OAUTH_GATES.rules,
+		{ kind: 'public', path: '/*' },
+	],
+}
+
+export const METADATA_RESOURCES = [
+	OAUTH_RESOURCE,
+	...[8443, 9443].map((port) => ({
+		...OAUTH_RESOURCE,
+		resource: `https://${HOST}:${port}/mcp`,
+		resourceMetadata: `https://${HOST}:${port}/.well-known/oauth-protected-resource/mcp`,
+	})),
+	{ ...OAUTH_RESOURCE, resource: `https://${HOST}/escaped`, resourceMetadata: `https://${HOST}/.well-known/oauth-protected-resource/%65scaped` },
+]
+
+export const LOCAL_OAUTH_RESOURCE = {
+	...OAUTH_RESOURCE,
+	resource: 'http://app.fabrika.localhost/mcp',
+	resourceMetadata: 'http://app.fabrika.localhost/.well-known/oauth-protected-resource/mcp',
+}
+
+export interface ResourceSignOptions extends SignOptions {
+	app?: string
+	authentication?: AuthenticationProvenance
+	scopes?: string[]
+	permissions?: PermissionEntry[]
+	typ?: string | null
+	clientId?: string | null
+	scope?: string | null
+	tokenId?: string | null
+}
+
+export async function signResourceToken(options: ResourceSignOptions = {}): Promise<string> {
+	const now = Math.floor(Date.now() / 1000)
+	const authentication: AuthenticationProvenance = options.authentication ?? {
+		kind: 'oauth',
+		clientId: 'https://client.example.com/metadata.json',
+		grantId: 'grant-1',
+		scopes: options.scopes ?? ['mcp:read'],
+		downstream: [],
+	}
+	const source = authentication.kind === 'delegation' ? authentication.source : authentication
+	const clientId = source.kind === 'oauth'
+		? source.clientId
+		: authentication.kind === 'delegation'
+		? nativeDelegationClientId(authentication.sourceApp)
+		: undefined
+	const scopes = source.kind === 'oauth'
+		? source.scopes
+		: authentication.kind === 'delegation'
+		? [...new Set(authentication.targets.map((entry) => entry.action))]
+		: undefined
+	return new SignJWT({
+		iss: options.issuer ?? ISSUER,
+		aud: options.audience ?? RESOURCE,
+		app: options.app ?? APP,
+		sub: options.subject ?? 'user-1',
+		ptype: options.type ?? 'user',
+		label: 'user',
+		perms: options.permissions ?? PERMS,
+		iat: now,
+		exp: now + (options.ttlSeconds ?? 300),
+		authentication,
+		client_id: options.clientId === null ? undefined : (options.clientId ?? clientId),
+		scope: options.scope === null ? undefined : (options.scope ?? scopes?.join(' ')),
+		jti: options.tokenId === null ? undefined : (options.tokenId ?? 'token-1'),
+	}).setProtectedHeader({ alg: 'ES256', kid: options.kid ?? 'k1', typ: options.typ === null ? undefined : (options.typ ?? 'at+jwt') }).sign(
+		options.key ?? primary.privateKey,
+	)
+}
 
 export const PERMS: PermissionEntry[] = [{ action: 'demo.read', scope: null, source: 'grant' }]
 
@@ -165,6 +257,7 @@ export function manifestWith(gates: AppGates, overrides: Partial<ProxyApp> = {})
 }
 
 export interface VerifyRequestOptions {
+	endpoint?: string
 	path?: string
 	method?: string
 	host?: string
@@ -200,7 +293,7 @@ export function verifyRequest(options: VerifyRequestOptions = {}): Request {
 	}
 	const app = options.app === undefined ? APP : options.app
 	const query = app === null ? '' : `?${APP_QUERY_PARAM}=${encodeURIComponent(app)}`
-	return new Request(`http://127.0.0.1:9000${DEFAULT_VERIFY_PATH}${query}`, { method: 'GET', headers })
+	return new Request(`http://127.0.0.1:9000${options.endpoint ?? DEFAULT_VERIFY_PATH}${query}`, { method: 'GET', headers })
 }
 
 // ── A logger that records everything, so tests can prove what was NOT written ──

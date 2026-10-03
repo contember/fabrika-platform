@@ -11,7 +11,7 @@
 
 import type { AppGates } from '@fabrika/auth-core'
 import type { ProxyApp, ProxyManifest } from '@fabrika/proxy-contract'
-import { CLIENT_ADDRESS_HEADER, PROXY_TOKEN_HEADER, REQUEST_ID_HEADER, UNTRUSTED_FORWARD_HEADERS } from '@fabrika/proxy-core'
+import { CLIENT_ADDRESS_HEADER, PROXY_GATE_HEADER, PROXY_TOKEN_HEADER, REQUEST_ID_HEADER, UNTRUSTED_FORWARD_HEADERS } from '@fabrika/proxy-core'
 import { describe, expect, test } from 'bun:test'
 import {
 	buildCaddyConfig,
@@ -134,7 +134,7 @@ describe('the per-app chain is fail-closed by construction', () => {
 			expect(first).toEqual({
 				handler: 'headers',
 				request: {
-					delete: [PROXY_TOKEN_HEADER, REQUEST_ID_HEADER, CLIENT_ADDRESS_HEADER, ...UNTRUSTED_FORWARD_HEADERS],
+					delete: [PROXY_TOKEN_HEADER, PROXY_GATE_HEADER, REQUEST_ID_HEADER, CLIENT_ADDRESS_HEADER, ...UNTRUSTED_FORWARD_HEADERS],
 					set: { [CLIENT_ADDRESS_HEADER]: ['{http.request.client_ip}'] },
 				},
 			})
@@ -300,6 +300,7 @@ describe('the forward_auth expansion matches Caddy v2.10.2', () => {
 
 	test('the original method and URI ride in X-Forwarded-* headers', () => {
 		expect(auth.headers?.request?.set).toEqual({
+			'X-Forwarded-Host': ['{http.request.hostport}'],
 			'X-Forwarded-Method': ['{http.request.method}'],
 			'X-Forwarded-Uri': ['{http.request.uri}'],
 		})
@@ -335,6 +336,14 @@ describe('the forward_auth expansion matches Caddy v2.10.2', () => {
 			handler: 'headers',
 			request: { set: { [REQUEST_ID_HEADER]: [placeholder] } },
 		})
+	})
+
+	test('only the trusted OAuth decision deletes Authorization; the marker is never copied', () => {
+		expect(auth.handle_response?.[0]?.routes?.[3]).toEqual({
+			match: [{ vars: { [`{http.reverse_proxy.header.${PROXY_GATE_HEADER}}`]: ['oauth'] } }],
+			handle: [{ handler: 'headers', request: { delete: ['Authorization'] } }],
+		})
+		expect(JSON.stringify(auth.handle_response)).not.toContain(`"${PROXY_GATE_HEADER}":`)
 	})
 })
 

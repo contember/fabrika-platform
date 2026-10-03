@@ -39,9 +39,12 @@ import {
 	APP_QUERY_PARAM,
 	CLIENT_ADDRESS_HEADER,
 	DEFAULT_VERIFY_PATH,
+	FORWARDED_HOST_HEADER,
 	FORWARDED_METHOD_HEADER,
 	FORWARDED_URI_HEADER,
 	LOGIN_REDIRECT_PARAM,
+	OAUTH_METADATA_VERIFY_PATH,
+	PROXY_GATE_HEADER,
 	PROXY_TOKEN_HEADER,
 	REQUEST_ID_HEADER,
 	UNTRUSTED_FORWARD_HEADERS,
@@ -113,6 +116,7 @@ export type CaddyHandler =
 
 /** A matcher set. Only the matchers we emit are typed; matchers within a set are AND-ed. */
 export interface CaddyMatcherSet {
+	expression?: string
 	host?: string[]
 	path?: string[]
 	not?: CaddyMatcherSet[]
@@ -336,11 +340,17 @@ function appRoute(app: ProxyApp, authUpstream: string, ownsIamSession: boolean):
 					handle: [{
 						handler: 'headers',
 						request: {
-							delete: [PROXY_TOKEN_HEADER, REQUEST_ID_HEADER, CLIENT_ADDRESS_HEADER, ...UNTRUSTED_FORWARD_HEADERS],
+							delete: [PROXY_TOKEN_HEADER, PROXY_GATE_HEADER, REQUEST_ID_HEADER, CLIENT_ADDRESS_HEADER, ...UNTRUSTED_FORWARD_HEADERS],
 							set: { [CLIENT_ADDRESS_HEADER]: [CLIENT_IP_PLACEHOLDER] },
 						},
 					}],
 				},
+				...(app.oauthResources ?? []).map((resource): CaddyRoute => {
+					const metadata = new URL(resource.resourceMetadata)
+					const handler = forwardAuth(app, authUpstream, OAUTH_METADATA_VERIFY_PATH)
+					delete handler.handle_response
+					return { match: [metadataMatcher(metadata)], handle: [handler], terminal: true }
+				}),
 				{ handle: [forwardAuth(app, authUpstream)] },
 				{
 					handle: [{
@@ -366,6 +376,17 @@ function appRoute(app: ProxyApp, authUpstream: string, ownsIamSession: boolean):
 	}
 }
 
+function metadataMatcher(metadata: URL): CaddyMatcherSet {
+	const defaultPort = metadata.protocol === 'https:' ? '443' : '80'
+	const port = metadata.port === '' ? `(:0*${defaultPort})?` : `:0*${metadata.port}`
+	const authority = `^${escapeRe2(metadata.hostname)}${port}$`
+	return {
+		expression: `{http.request.hostport}.lowerAscii().matches(${JSON.stringify(authority)}) && {http.request.uri}.split('?')[0] == ${
+			JSON.stringify(metadata.pathname)
+		}`,
+	}
+}
+
 /**
  * The `forward_auth` directive, expanded by hand. Matches what
  * `forwardauth/caddyfile.go` produces for:
@@ -375,16 +396,17 @@ function appRoute(app: ProxyApp, authUpstream: string, ownsIamSession: boolean):
  * including the no-op `vars` route (reverse_proxy skips a `handle_response` entry with no routes) and
  * the `not vars ""` guard on the copy (the headers handler would otherwise write an empty value).
  */
-function forwardAuth(app: ProxyApp, authUpstream: string): CaddyReverseProxyHandler {
+function forwardAuth(app: ProxyApp, authUpstream: string, verifyPath = DEFAULT_VERIFY_PATH): CaddyReverseProxyHandler {
 	return {
 		handler: 'reverse_proxy',
 		upstreams: [{ dial: authUpstream }],
 		// The route already knows which app it fronts — pin it rather than have the auth service
 		// re-derive it from a header the client can influence.
-		rewrite: { method: 'GET', uri: `${DEFAULT_VERIFY_PATH}?${APP_QUERY_PARAM}=${encodeURIComponent(app.id)}` },
+		rewrite: { method: 'GET', uri: `${verifyPath}?${APP_QUERY_PARAM}=${encodeURIComponent(app.id)}` },
 		headers: {
 			request: {
 				set: {
+					[FORWARDED_HOST_HEADER]: ['{http.request.hostport}'],
 					[FORWARDED_METHOD_HEADER]: ['{http.request.method}'],
 					[FORWARDED_URI_HEADER]: ['{http.request.uri}'],
 				},
@@ -396,6 +418,10 @@ function forwardAuth(app: ProxyApp, authUpstream: string): CaddyReverseProxyHand
 				{ handle: [{ handler: 'vars' }] },
 				copyResponseHeader(PROXY_TOKEN_HEADER),
 				copyResponseHeader(REQUEST_ID_HEADER),
+				{
+					match: [{ vars: { [`{http.reverse_proxy.header.${PROXY_GATE_HEADER}}`]: ['oauth'] } }],
+					handle: [{ handler: 'headers', request: { delete: ['Authorization'] } }],
+				},
 			],
 		}],
 	}

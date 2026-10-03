@@ -16,11 +16,18 @@
  * NOTHING here returns an allow on an unexpected condition. Every `catch` maps to a deny.
  */
 
-import { API_KEY_PREFIX, AUTH_CODE_PARAM, AUTH_HANDOFF_STATE_PARAM, SESSION_COOKIE, TOKEN_REFRESH_SKEW_SECONDS } from '@fabrika/auth-core'
-import type { ProxyApp } from '@fabrika/proxy-contract'
+import {
+	API_KEY_PREFIX,
+	AUTH_CODE_PARAM,
+	AUTH_HANDOFF_STATE_PARAM,
+	type GateRule,
+	SESSION_COOKIE,
+	TOKEN_REFRESH_SKEW_SECONDS,
+} from '@fabrika/auth-core'
+import type { OAuthBearerChallenge, ProxyApp } from '@fabrika/proxy-contract'
 import { cacheKey, type TokenCache } from './cache'
 import { LOGIN_REDIRECT_PARAM } from './constants'
-import { applicableGates, type CompiledGate, readCookie, readServiceCredential } from './gates'
+import { applicableGates, type CompiledGate, readBearer, readCookie, readServiceCredential } from './gates'
 import { createHandoffAttempt, type HandoffAttempt, handoffCookieName, setHandoffParams } from './handoff'
 import { type IamGateway, IamUnavailableError } from './iam'
 import { TokenVerifier } from './verifier'
@@ -33,6 +40,8 @@ export type DenyReason =
 	| 'no_credential'
 	/** A `px_` key or passthrough JWT was presented and is not valid. */
 	| 'invalid_key'
+	| 'invalid_token'
+	| 'insufficient_scope'
 	| 'no_session'
 	| 'invalid_session'
 	| 'unknown_principal'
@@ -49,13 +58,13 @@ export type DenyReason =
 export type Decision =
 	| {
 		outcome: 'allow'
-		gate: 'public' | 'service' | 'human'
+		gate: 'public' | 'service' | 'human' | 'oauth'
 		/** The verified token to inject upstream. `null` on a `public` gate — no credential, no token. */
 		token: string | null
 		/** Principal id (or credential id) for the log line. Never a secret. */
 		subject: string | null
 	}
-	| { outcome: 'deny'; status: 401 | 403 | 503; reason: DenyReason; clearHandoffState?: string }
+	| { outcome: 'deny'; status: 401 | 403 | 503; reason: DenyReason; clearHandoffState?: string; challenge?: OAuthBearerChallenge }
 	/**
 	 * A human hit a `human` gate without a usable session. `location` is where they must go to sign
 	 * in; `status` is only how they are TOLD — 302 for a document navigation, 401 for anything else,
@@ -158,6 +167,9 @@ export class Authorizer {
 		let session: SessionAttempt | null = null
 
 		for (const { rule } of matching) {
+			if (rule.kind === 'oauth') {
+				return await this.authorizeOAuth(resolved.app, rule, request)
+			}
 			if (rule.kind === 'public') {
 				return { outcome: 'allow', gate: 'public', token: null, subject: null }
 			}
@@ -186,6 +198,42 @@ export class Authorizer {
 		}
 		// Every matching rule was a `service` rule with no credential present.
 		return { outcome: 'deny', status: 401, reason: 'no_credential' }
+	}
+
+	private async authorizeOAuth(app: ProxyApp, rule: Extract<GateRule, { kind: 'oauth' }>, request: ForwardedRequest): Promise<Decision> {
+		const resource = app.oauthResources?.find((entry) => entry.resource === rule.resource)
+		if (resource === undefined || !rule.scopes.every((scope) => resource.scopesSupported.includes(scope))) {
+			return { outcome: 'deny', status: 503, reason: 'internal_error' }
+		}
+		const challenge: OAuthBearerChallenge = { resource_metadata: resource.resourceMetadata }
+		const authorization = request.headers.get('Authorization')
+		if (authorization === null) {
+			return { outcome: 'deny', status: 401, reason: 'no_credential', challenge }
+		}
+		const bearer = readBearer(authorization)
+		if (bearer === null || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(bearer)) {
+			return { outcome: 'deny', status: 401, reason: 'invalid_token', challenge: { ...challenge, error: 'invalid_token' } }
+		}
+		const verified = await this.verifier.verify(bearer, { kind: 'resource', app: app.id, resource: resource.resource })
+		if (!verified.ok) {
+			return verified.reason === 'unavailable'
+				? { outcome: 'deny', status: 503, reason: 'iam_unavailable' }
+				: { outcome: 'deny', status: 401, reason: 'invalid_token', challenge: { ...challenge, error: 'invalid_token' } }
+		}
+		const authentication = verified.claims.authentication
+		const scopes = verified.claims.scope?.split(' ')
+		if ((authentication?.kind !== 'oauth' && authentication?.kind !== 'delegation') || scopes === undefined) {
+			return { outcome: 'deny', status: 401, reason: 'invalid_token', challenge: { ...challenge, error: 'invalid_token' } }
+		}
+		if (!rule.scopes.every((scope) => scopes.includes(scope))) {
+			return {
+				outcome: 'deny',
+				status: 403,
+				reason: 'insufficient_scope',
+				challenge: { ...challenge, error: 'insufficient_scope', scope: rule.scopes.join(' ') },
+			}
+		}
+		return { outcome: 'allow', gate: 'oauth', token: bearer, subject: verified.claims.sub }
 	}
 
 	/**

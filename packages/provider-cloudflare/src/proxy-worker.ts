@@ -5,11 +5,14 @@ import {
 	consoleLogger,
 	createVerifyService,
 	DEFAULT_VERIFY_PATH,
+	findOAuthMetadata,
 	FORWARDED_HOST_HEADER,
 	FORWARDED_METHOD_HEADER,
 	FORWARDED_PROTO_HEADER,
 	FORWARDED_URI_HEADER,
 	MemoryTokenCache,
+	OAUTH_METADATA_VERIFY_PATH,
+	PROXY_GATE_HEADER,
 	PROXY_TOKEN_HEADER,
 	REQUEST_ID_HEADER,
 	stripFabrikaCookies,
@@ -101,6 +104,9 @@ export function createCloudflareProxyHandler(env: CloudflareProxyEnv, logger: Pr
 function proxyHandler(env: CloudflareProxyEnv, manifest: ProxyManifest, verify: VerifyService): ProxyFetch {
 	return async (request) => {
 		const url = new URL(request.url)
+		const app = findApp(manifest, url)
+		const isMetadata = app !== null && url.protocol === `${app.scheme}:`
+			&& findOAuthMetadata(app, { authority: url.host, requestUri: `${url.pathname}${url.search}` }) !== null
 		const clientAddress = request.headers.get(CLOUDFLARE_CLIENT_ADDRESS_HEADER)
 		const headers = new Headers(request.headers)
 		// The same strips the generated Caddy route does: a client may assert neither the injected token,
@@ -114,15 +120,15 @@ function proxyHandler(env: CloudflareProxyEnv, manifest: ProxyManifest, verify: 
 		if (clientAddress !== null && clientAddress !== '') headers.set(CLIENT_ADDRESS_HEADER, clientAddress)
 
 		const verification = await verify(
-			new Request(`https://fabrika-proxy.internal${DEFAULT_VERIFY_PATH}`, {
+			new Request(`https://fabrika-proxy.internal${isMetadata ? OAUTH_METADATA_VERIFY_PATH : DEFAULT_VERIFY_PATH}`, {
 				method: 'GET',
 				headers,
 			}),
 		)
 		if (!verification.ok) return verification
-
-		const app = findApp(manifest, url)
 		if (app === null) return new Response('not found', { status: 404 })
+		if (isMetadata) return verification
+
 		const upstream = env[app.upstream]
 		if (!isWorkerService(upstream)) return UNAVAILABLE.clone()
 
@@ -131,6 +137,7 @@ function proxyHandler(env: CloudflareProxyEnv, manifest: ProxyManifest, verify: 
 		const upstreamHeaders = new Headers(request.headers)
 		stripClientAsserted(upstreamHeaders)
 		stripFabrikaCookies(upstreamHeaders)
+		if (verification.headers.get(PROXY_GATE_HEADER) === 'oauth') upstreamHeaders.delete('Authorization')
 		if (clientAddress !== null && clientAddress !== '') upstreamHeaders.set(CLIENT_ADDRESS_HEADER, clientAddress)
 		const token = verification.headers.get(PROXY_TOKEN_HEADER)
 		if (token !== null && token !== '') upstreamHeaders.set(PROXY_TOKEN_HEADER, token)
@@ -144,6 +151,7 @@ function proxyHandler(env: CloudflareProxyEnv, manifest: ProxyManifest, verify: 
 /** Delete every header only this hop may assert, so nothing downstream can read a caller's version. */
 function stripClientAsserted(headers: Headers): void {
 	headers.delete(PROXY_TOKEN_HEADER)
+	headers.delete(PROXY_GATE_HEADER)
 	headers.delete(REQUEST_ID_HEADER)
 	headers.delete(CLIENT_ADDRESS_HEADER)
 	for (const header of UNTRUSTED_FORWARD_HEADERS) headers.delete(header)

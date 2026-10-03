@@ -19,6 +19,9 @@ export const FORWARDED_PROTO_HEADER = 'X-Forwarded-Proto'
 /** Correlation id, when the edge supplies one; otherwise the proxy generates a UUIDv7. */
 export const REQUEST_ID_HEADER = 'X-Request-Id'
 
+/** Trusted admission result, consumed by the transport and never sent to the application. */
+export const PROXY_GATE_HEADER = 'X-Fabrika-Proxy-Gate'
+
 /** The auth service's decision endpoint (Caddy's `uri` subdirective). */
 export const DEFAULT_VERIFY_PATH = '/verify'
 /** Liveness endpoint on the auth service itself — never routed publicly. */

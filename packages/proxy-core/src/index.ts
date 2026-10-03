@@ -26,6 +26,7 @@ export {
 	FORWARDED_URI_HEADER,
 	JWKS_TTL_SECONDS,
 	LOGIN_REDIRECT_PARAM,
+	PROXY_GATE_HEADER,
 	PROXY_TOKEN_HEADER,
 	REQUEST_ID_HEADER,
 	UNTRUSTED_FORWARD_HEADERS,
@@ -37,6 +38,8 @@ export { HttpIamGateway, IamUnavailableError } from './iam'
 export type { HttpIamGatewayOptions, IamGateway } from './iam'
 export { consoleLogger, redactPath, redactUrl, silentLogger } from './log'
 export type { LogFields, LogValue, ProxyLogger } from './log'
+export { findOAuthMetadata, OAUTH_METADATA_VERIFY_PATH, oauthMetadataResponse } from './oauth'
+export type { OAuthMetadataRequest } from './oauth'
 export { createVerifyService } from './service'
 export type { VerifyService, VerifyServiceConfig } from './service'
 export { TokenVerifier } from './verifier'

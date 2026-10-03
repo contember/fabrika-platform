@@ -22,7 +22,7 @@
  */
 
 import { AUTH_CALLBACK_PATH, HANDOFF_COOKIE_TTL_SECONDS, SESSION_COOKIE, uuidv7 } from '@fabrika/auth-core'
-import type { ProxyManifest } from '@fabrika/proxy-contract'
+import { formatOAuthBearerChallenge, type ProxyManifest } from '@fabrika/proxy-contract'
 import { Authorizer, type AuthorizerOptions, type Decision, type DenyReason, type ForwardedRequest, type ResolvedApp } from './authorize'
 import type { TokenCache } from './cache'
 import {
@@ -31,8 +31,8 @@ import {
 	DEFAULT_VERIFY_PATH,
 	FORWARDED_HOST_HEADER,
 	FORWARDED_METHOD_HEADER,
-	FORWARDED_PROTO_HEADER,
 	FORWARDED_URI_HEADER,
+	PROXY_GATE_HEADER,
 	PROXY_TOKEN_HEADER,
 	REQUEST_ID_HEADER,
 } from './constants'
@@ -40,6 +40,7 @@ import { compileGates } from './gates'
 import { type HandoffAttempt, handoffCookieName } from './handoff'
 import type { IamGateway } from './iam'
 import { type LogFields, type ProxyLogger, redactPath, silentLogger } from './log'
+import { findOAuthMetadata, OAUTH_METADATA_VERIFY_PATH, type OAuthMetadataRequest, oauthMetadataResponse } from './oauth'
 
 export interface VerifyServiceConfig {
 	manifest: ProxyManifest
@@ -98,7 +99,7 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 			if (url.pathname === healthPath) {
 				return new Response('ok', { status: 200, headers: { 'cache-control': 'no-store' } })
 			}
-			if (url.pathname !== DEFAULT_VERIFY_PATH) {
+			if (url.pathname !== DEFAULT_VERIFY_PATH && url.pathname !== OAUTH_METADATA_VERIFY_PATH) {
 				return textResponse(404, 'not found')
 			}
 			if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -106,19 +107,25 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 				return textResponse(405, 'method not allowed')
 			}
 
-			const forwarded = readForwardedRequest(request, requestId)
-			if (forwarded === null) {
+			const parts = readForwardedRequestParts(request, requestId)
+			if (parts === null) {
 				return denied(logger, { requestId }, { outcome: 'deny', status: 403, reason: 'bad_forward' })
 			}
 
-			const resolved = selectApp(url, forwarded.url.host, byId, byHost)
+			const resolved = selectApp(url, parts.authority, byId, byHost)
 			if (resolved === null) {
-				return denied(logger, { requestId, host: forwarded.url.host, path: redactPath(forwarded.url.pathname) }, {
+				return denied(logger, { requestId, host: parts.authority, path: redactPath(parts.requestUri.split('?')[0] ?? '') }, {
 					outcome: 'deny',
 					status: 403,
 					reason: 'no_app',
 				})
 			}
+
+			if (url.pathname === OAUTH_METADATA_VERIFY_PATH) {
+				const metadata = findOAuthMetadata(resolved.app, parts)
+				return metadata === null ? textResponse(404, 'not found') : oauthMetadataResponse(metadata, parts.method)
+			}
+			const forwarded = buildForwardedRequest(parts, resolved.app.scheme)
 
 			// The handoff callback is checked BEFORE the gates: it is how a browser becomes able to
 			// satisfy one, so it cannot itself be behind one. Because Caddy returns a non-2xx auth
@@ -136,7 +143,7 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 			}
 			if (decision.outcome === 'allow') {
 				logger.info('allow', { ...fields, gate: decision.gate, subject: decision.subject })
-				const headers = new Headers({ 'cache-control': 'no-store', [REQUEST_ID_HEADER]: requestId })
+				const headers = new Headers({ 'cache-control': 'no-store', [REQUEST_ID_HEADER]: requestId, [PROXY_GATE_HEADER]: decision.gate })
 				if (decision.token !== null) {
 					headers.set(PROXY_TOKEN_HEADER, decision.token)
 				}
@@ -202,6 +209,9 @@ function denied(
 		: textResponse(decision.status, decision.status === 401 ? 'unauthorized' : decision.status === 503 ? 'unavailable' : 'forbidden')
 	if (decision.clearHandoffState !== undefined) {
 		response.headers.append('set-cookie', clearHandoffCookie(decision.clearHandoffState))
+	}
+	if (decision.challenge !== undefined) {
+		response.headers.set('WWW-Authenticate', formatOAuthBearerChallenge(decision.challenge))
 	}
 	return response
 }
@@ -303,17 +313,14 @@ function textResponse(status: number, body: string): Response {
 	return new Response(body, { status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } })
 }
 
-/**
- * Rebuild the original request from the forwarded headers. Returns null — a DENY — whenever the
- * description is incomplete or suspicious, because a proxy that guesses what was asked for is a proxy
- * that authorizes the wrong thing.
- *
- * The URL is assembled by assignment rather than by `new URL(uri, base)`: a request line of
- * `GET //evil.example/x` is a legal path, and relative resolution would read it as a protocol-relative
- * URL, silently changing the host — which would both mis-match the gates and turn the login bounce
- * into an open redirect.
- */
-function readForwardedRequest(request: Request, requestId: string): ForwardedRequest | null {
+interface ForwardedRequestParts extends OAuthMetadataRequest {
+	method: string
+	headers: Headers
+	requestId: string
+}
+
+/** Preserve authority and URI text until the app's public scheme and metadata endpoint are known. */
+function readForwardedRequestParts(request: Request, requestId: string): ForwardedRequestParts | null {
 	const uri = request.headers.get(FORWARDED_URI_HEADER)
 	if (uri === null || !uri.startsWith('/')) {
 		return null
@@ -322,23 +329,24 @@ function readForwardedRequest(request: Request, requestId: string): ForwardedReq
 	if (host === null || !HOST_PATTERN.test(host)) {
 		return null
 	}
-	const proto = request.headers.get(FORWARDED_PROTO_HEADER) === 'http' ? 'http' : 'https'
-
-	const query = uri.indexOf('?')
-	const url = new URL(`${proto}://${host}`)
-	url.pathname = query === -1 ? uri : uri.slice(0, query)
-	url.search = query === -1 ? '' : uri.slice(query)
-	if (url.host.toLowerCase() !== host.toLowerCase()) {
-		// Defensive: the assignment above must not have been able to move the host.
-		return null
-	}
-
 	return {
 		method: request.headers.get(FORWARDED_METHOD_HEADER) ?? 'GET',
-		url,
+		authority: host,
+		requestUri: uri,
 		headers: request.headers,
 		requestId,
 	}
+}
+
+/** Assign the path so a protocol-relative request URI cannot change the app authority. */
+function buildForwardedRequest(parts: ForwardedRequestParts, scheme: 'http' | 'https'): ForwardedRequest {
+	const url = new URL(`${scheme}://${parts.authority}`)
+	const host = url.host
+	const query = parts.requestUri.indexOf('?')
+	url.pathname = query === -1 ? parts.requestUri : parts.requestUri.slice(0, query)
+	url.search = query === -1 ? '' : parts.requestUri.slice(query)
+	if (url.host !== host) throw new Error('forwarded URI changed authority')
+	return { method: parts.method, url, headers: parts.headers, requestId: parts.requestId }
 }
 
 /**
