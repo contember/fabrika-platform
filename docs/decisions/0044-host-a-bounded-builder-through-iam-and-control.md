@@ -3,6 +3,7 @@ id: 0044
 title: Host a bounded builder through IAM and Control
 status: accepted
 date: 2026-10-02
+amended-by: 0046, 0047
 ---
 
 # 0044 — Host a bounded builder through IAM and Control

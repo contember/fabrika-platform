@@ -9,7 +9,12 @@
 [ADR-0045](0045-upload-immutable-platform-and-namespace-proxy-sources.md) requires committed checkout uploads for installation builds and persisted immutable source identity for namespace proxies.
 
 [ADR-0044](0044-bind-zerops-managed-configuration-to-application-versions.md) binds new application versions to immutable managed service values and defines fenced recovery and collision-safe provisioning.
-[ADR-0044](0044-host-a-bounded-builder-through-iam-and-control.md) adds a one-organization hosted builder with IAM OAuth/CIMD, policy-bounded delegation, durable Bun/Postgres/S3 services and dedicated Docker execution. It extends only the platform-wide local-only reading of 0042.
+
+[ADR-0047](0047-select-preconfigured-bindings-and-provision-revision-previews.md) adds opaque MCP selection of operator-preconfigured repository/app/environment bindings, concrete-coordinate consent, authorized automatic platform preview provisioning and fresh per-revision preview data with healthy-old-preview preservation. It does not approve a core data API or select per-app versus central topology.
+
+[ADR-0046](0046-trust-exact-managed-cimd-endpoints.md) amends only 0044's managed-CIMD private-destination requirement: fetch exact operator-configured HTTPS ChatGPT/Claude metadata URLs, refuse redirects and never fetch unregistered client URLs. The operator trusts endpoint DNS authority; public-only DNS enforcement and generic SSRF-safe egress are not claimed. Arbitrary CIMD and DCR remain excluded.
+
+[ADR-0044](0044-host-a-bounded-builder-through-iam-and-control.md) adds a one-organization hosted builder with IAM OAuth/CIMD, policy-bounded delegation, durable Bun/Postgres/S3 services and dedicated Docker execution. It extends only the platform-wide local-only reading of 0042; 0046 amends managed CIMD and 0047 extends creation binding selection and preview provisioning/data lifecycle.
 
 [ADR-0045](0045-bound-hosted-git-writes-separately-from-source-delivery.md) enables bounded Git writes through provider-specific trusted private source adapters with separate authoring and read-only deployment tokens. It extends 0029's App-permission ceiling and transport-only RPC/outcome restriction and 0042's no-push rule only for hosted authoring; source retains credential custody and never executes code or exposes a public port.
 
@@ -207,5 +212,7 @@ tuning preset, never the cap. HA and larger floors stay reachable through `--pos
 - [0048](0048-bind-cloudflare-delivery-to-the-recorded-commit.md) — Bind Cloudflare delivery to the recorded application commit — accepted (2026-10-05)
 - [0042](0042-connect-local-builders-through-human-consent.md) — Connect local builders through human consent — accepted for local mode; platform-wide local-only reading partially superseded by 0044, hosted Git writes extended by 0045 (2026-09-21)
 - [0043](0043-validate-and-render-one-zerops-descriptor-meaning.md) — Validate and render one Zerops descriptor meaning — accepted (2026-09-28)
-- [0044](0044-host-a-bounded-builder-through-iam-and-control.md) — Host a bounded builder through IAM and Control — accepted; hosted-mode extension of 0042 (2026-10-02)
+- [0044](0044-host-a-bounded-builder-through-iam-and-control.md) — Host a bounded builder through IAM and Control — accepted; hosted-mode extension of 0042; managed-CIMD private-destination requirement partially superseded by 0046; creation/preview contract extended by 0047 (2026-10-02)
 - [0045](0045-bound-hosted-git-writes-separately-from-source-delivery.md) — Bound hosted Git writes separately from source delivery — accepted; partial hosted-authoring extension of 0029 and 0042 (2026-10-02)
+- [0046](0046-trust-exact-managed-cimd-endpoints.md) — Trust exact managed CIMD endpoints — accepted; amends only 0044's managed-CIMD private-destination requirement (2026-10-02)
+- [0047](0047-select-preconfigured-bindings-and-provision-revision-previews.md) — Select preconfigured bindings and provision revision previews — accepted; extends only 0044's creation/preview contract; core data API remains unapproved (2026-10-02)

@@ -4,6 +4,31 @@ A local, executable experiment for coding through a user's MCP client. The clien
 Fabrika runs no language model. This private package started as an opt-in experiment beside the local
 builder. Baseline `6b79dba` remains the measured local experiment described below.
 
+The authoritative [product purpose](../../docs/reference/overview.md#product-purpose) is employee-
+built applications in small and medium-sized companies using their own ChatGPT/Claude through MCP,
+with controlled authentication, authorization, previews, central management and observability.
+Employees must be able to propose their own entities, fields, relations, UI and workflows. The fixed
+starter is a focused witness, not a requests-only ceiling on the product. Platform-owned identity,
+backend data authorization, default scoped data/integration ceilings, runtime/secrets, job/preview/
+publication policy and audit/operations must enforce the boundary independently of generated code.
+Authorized code can still misuse authorized data; this is not a bug-free or absolute-security claim.
+
+Subsequent user selections add authoritative initial-product requirements: the independent Cloudflare
+data backend uses **Cloudflare services only**, without requiring external Node/Postgres hosting;
+**custom model-generated server-side business logic** is in scope, beyond UI/declarative workflows.
+Following the user's IAM/services analogy, the acknowledged native pairing is shared contracts/logical
+core with Cloudflare Worker/D1 and Zerops Bun/Postgres. Data topology, engine, invocation capabilities,
+dependencies and the new backend still require detailed proposal approval; no adoption or implementation
+is claimed. Contember research is not a native Cloudflare implementation witness.
+
+This requirement demands a revised runtime spec, not a newly approved data architecture. Data topology
+and editable metadata/schema policy remain unapproved; validated declarative definitions are a
+proposal only. The sprint proposes equipment loans and purchase approval with distinct models,
+relations and state flows, two SSO users with app/object/scoped permissions, preview/edit/PR/policy-
+enabled merge/deploy and central errors. These acceptance scopes/specs await approval and have not
+passed E2E. Central inventory/owner/source/revision/policy/live environments/cost limits/errors/health/
+backups describe the product aim, not new feature implementation authorization.
+
 The approved [hosted-builder sprint](../../docs/sprints/sprint-2026-10-02-hosted-builder-productionization.md)
 extends it for one organization: IAM-native OAuth with managed ChatGPT/Claude CIMD, Bun/Postgres/S3
 durability, a dedicated Docker execution host, bounded writes to existing connected GitHub repositories,
@@ -19,10 +44,33 @@ never executes code or exposes a public port, and deployment tokens remain read-
 `connectionId` + `installationId`; Cloudflare keeps its independent installation/source/Control path
 without a Zerops connection row.
 
+[ADR-0046](../../docs/decisions/0046-trust-exact-managed-cimd-endpoints.md) defines managed CIMD
+retrieval: fetch only exact operator-configured HTTPS ChatGPT/Claude metadata URLs, reject redirects
+with manual handling and never fetch unregistered client URLs. The operator trusts those endpoints'
+DNS authority; this version does not claim public-only DNS enforcement or generic SSRF-safe egress.
+Arbitrary CIMD and dynamic client registration remain excluded. Real-client setup requires current
+official CIMD/callback/OAuth documentation and operator-approved registrations.
+
+[ADR-0047](../../docs/decisions/0047-select-preconfigured-bindings-and-provision-revision-previews.md)
+adds creation by opaque selection of preconfigured operator repository/app/environment bindings,
+consent over concrete coordinates and automatic authorized platform preview provisioning from
+configured literal hosts, isolated networking and proxy/IAM registration. Each revision's preview
+gets fresh data; a failed candidate preserves the healthy selected preview. Real staging/production
+data remains separate in its provider environment. No model provisioning/admin authority is added.
+
+The core data API is **not approved**. A detailed proposal must precede approval of a separate trusted
+data API/model-controlled process arrangement; per-app versus central topology is undecided. Current
+template findings and affected consumer/data-provisioning work remain held at that approval boundary.
+
 Implementation and CI approval does not certify a production installation. Public HTTPS, real managed
 clients, GitHub permission upgrades, both cloud targets and host/backup recovery require the separate
 [real-infrastructure witness](../../docs/backlog/92-verify-hosted-builder-on-real-infrastructure.md).
 No live public deployment is part of the implementation sprint.
+
+[Read-only Swarm VM research](../../docs/sprints/sprint-2026-10-02-hosted-builder-productionization.md#zerops-swarm-vm-execution-candidate--read-only-research)
+identifies a promising Zerops execution candidate, not adoption or a live witness; replacing Docker
+requires architecture approval/re-gating, and independent data authorization/secret/network isolation
+remain necessary.
 
 ## Run
 
@@ -217,5 +265,50 @@ those suites were run separately and passed.
 The coordinating session's triage identifies those two assertions as stale under
 [ADR-0043](../../docs/decisions/0043-validate-and-render-one-zerops-descriptor-meaning.md): canonical
 execution YAML is required while original source bytes/digest remain unchanged. Correction with an
-independent test oracle is pending; skipping the assertions or treating them as acceptable permanent
-failures is not the disposition.
+independent test oracle passed review and is committed in `d2f3c2c`. The leader reports the YAML
+witness passing **21 tests / 67 assertions** and a focused regression check passing **276 tests / 851
+assertions**. The two stale baseline failures are fixed, not skipped. These are supplied historical
+focused results, not tests rerun by DOCS or a full-suite pass.
+
+Earlier historical checkpoints: auth/local-port fix approved, auth/GitHub **304 tests / 1,198
+assertions**, independent GitHub **68 tests / 417 assertions**, and proxy real-Caddy/native-port
+**226 tests / 728 assertions** passed. Earlier commits remain auth `2a486e4`, GitHub `9bbf5b9` and
+SDK transport `62ab52d`. Earlier IAM gate **201 passed / 2 failed / 870 assertions** and owner SQL
+check **122 passed / 0 failed / 0 skipped** in six files are superseded by the final full package gate.
+Its intermediate 597-test run (**596 passed / 1 failed / 2,373 assertions**) was corrected, not waived.
+Earlier source **30 passed / 1 skipped / 197 assertions** and separate real-Postgres **5 passed / 44
+assertions**, no skips, remain overlapping historical evidence; counts are not summed.
+
+Current leader checkpoint (2026-10-03); supplied results, not DOCS-run tests or whole-repository CI/E2E:
+
+- SDK transport: leader **33 tests / 389 assertions**, leased auth typecheck and scoped Biome/dprint/
+  diff checks passed. A separate real Bun HTTP SDK → actual IAM `handleDelegationHttp` probe passed
+  success/denial/wrong separate-key cases with a stubbed delegation use case; not full OAuth lifecycle.
+- IAM/iam-contract SQL and scope repairs approved, committed `7632b0d`. Full CPU-leased real-Postgres
+  `bun test packages/iam packages/iam-contract`: **597 passed / 0 failed / 2,389 assertions / 52 files**.
+  Actual OIDC-session Worker fixture mints before live grant with empty token permissions; bare JWT
+  Worker/RPC inspect/approve/deny/list attempts are refused. Independent review
+  `ses_eff0c36c8ffeRidtc4k5NEZaOd` reports no findings. All IAM/contract typechecks green; changed 43
+  TypeScript files lint-clean, entire IAM + changed contract dprint and diff clean. Broader IAM lint
+  exits 0 with four unchanged warnings in `admin/api-keys.ts` / `policies.ts`, not full-repository lint.
+- Source/GitHub narrow dispatch repair verified; final review reports no findings. Leader both-suite
+  real-Postgres run: **245 passed / 0 failed / 0 skipped / 12 files**, including hard-crash recovery.
+  GitHub/source/provider-Zerops typechecks and scoped lint/dprint/diff clean. Self-contained optional
+  GitHub guard committed `d9d0789`; source **remains uncommitted on unfrozen Delivery contracts**.
+  Full source workflow is not accepted; Delivery/Control route re-gate is still needed.
+- Runtime leader seven-file check: **20 tests / 113 assertions**, including actual Postgres concurrent
+  acceptance, fenced finish, edit CAS and snapshot restore with MemoryBlobs, not S3. Separate real-
+  Docker credential-free offline check: **1 test / 3 assertions**, under an enforcing CPU lease.
+  Earlier independent integrity review **19/108** passed without findings. **Full runtime remains
+  partial and unaccepted**; healthy-old-preview/fresh-revision data model is held pending data approval.
+- Proxy repairs close all three P2 findings; independent final review `ses_eff160c5cffevZ8OndO3fVbSwA`
+  has no findings, committed `c84b3c0`. Leader real-Caddy image `2.10.2`: **290 passed / 0 failed /
+  0 skipped / 1,502 assertions / 17 files**; all three leased typechecks and scoped 13-file lint/
+  dprint/diff green. One shared authorizer and transport-observable escaped paths are preserved;
+  Cloudflare `Request.url` is normalized, not the original raw wire path, so no raw-wire parity claim.
+- Consumer reports **16 boundary tests / 94 assertions**, but remains incomplete awaiting data/spec
+  and core seams. No live E2E is reported.
+- Delivery requires another gated fix round; Control webhook/poll policy enforcement is incomplete.
+  Affected templates/consumer/data provisioning await the detailed data proposal and revised spec.
+
+The active sprint records the remaining proposal, approval, review and integration gates.

@@ -21,4 +21,18 @@ Lifecycle (full detail in [`../CLAUDE.md`](../CLAUDE.md)):
 
 - [Hosted builder productionization](sprint-2026-10-02-hosted-builder-productionization.md) — approved implementation and CI sprint for one organization's hosted MCP builder; IAM OAuth/CIMD, durable isolated execution, bounded private source Git writes, Zerops first and then independent Cloudflare. Both target gates remain required. Real-host verification is separate backlog 92.
 
+  Managed CIMD now follows [ADR-0046](../decisions/0046-trust-exact-managed-cimd-endpoints.md)'s exact
+  configured HTTPS endpoint/DNS trust boundary. [ADR-0047](../decisions/0047-select-preconfigured-bindings-and-provision-revision-previews.md)
+  accepts preconfigured creation bindings and automatic fresh per-revision previews. Auth and GitHub
+  are approved and committed in `2a486e4` / `9bbf5b9`; SDK delegation is committed in `62ab52d`, IAM in
+  `7632b0d`, proxy in `c84b3c0` and the GitHub dispatch guard in `d9d0789`. Their scoped reviews and
+  leader gates passed. Source dispatch repairs passed review and real-Postgres checks but remain
+  uncommitted on unfrozen Delivery contracts. Runtime foundation fixes passed bounded review and
+  Postgres/Docker witnesses; the full runtime remains partial. Delivery needs another fix/re-gate and
+  Control policy enforcement is incomplete. The
+  [product clarification](../reference/overview.md#product-purpose) requires a revised runtime spec;
+  candidate two-app acceptance scopes, data topology and editable metadata/schema policy await approval.
+  Affected templates/consumer/data provisioning are held, while foundation fixes continue. Whole CI
+  and live E2E are not reported passed; the YAML correction is committed in `d2f3c2c`.
+
 - [Zerops production readiness](sprint-2026-09-23-zerops-production-readiness.md) — approved release-readiness sprint for a small internal fleet; platform probes and contract design in progress.

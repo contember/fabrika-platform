@@ -1,5 +1,49 @@
 # What fabrika-platform is
 
+## Product purpose
+
+**Fabrika's product goal is to let employees in small and medium-sized companies build their own
+applications through AI-assisted coding, with controlled authentication, authorization, previews,
+central management and observability.** This is the authoritative product requirement, not a claim
+that the implementation already provides every guarantee or an approval of a new architecture.
+
+Employees use their own ChatGPT or Claude through MCP. Fabrika runs no language model. They must be
+able to propose app-specific entities, fields, relations, UI and workflows. A fixed starter can prove
+one implementation path; a predefined requests-only API cannot be the general product target.
+
+The initial product scope also includes generated application-specific server code, not only UI and
+declarative processes. Both providers must operate independently using their native platform services,
+following the existing shared-core/runtime-adapter pattern: Cloudflare does not require external
+Node/Postgres hosting. These are requirements; the trusted data-service topology, engine and restricted
+invocation contract still require a detailed proposal and approval.
+
+The required security boundary is platform-owned and independent of generated application code:
+
+- SSO identity and backend data authorization, with scoped data access by default.
+- Data and integration permission ceilings that generated code cannot widen.
+- Security-sensitive runtime controls, secret custody and job/preview isolation.
+- Publication policy, audit and operations controls.
+
+Generated authorization checks alone cannot establish this guarantee. Arbitrary backend SQL, raw
+secret access or shared-realm authentication that lets generated code bypass the trusted boundary
+cannot serve as the security guarantee. The data topology and editable metadata/schema policy need
+a detailed proposal and explicit approval. Validated declarative data-type/schema/workflow definitions are
+a proposal to evaluate, not a selected or implemented design. The accepted ADRs remain in force.
+
+The platform can enforce identity, access scope, isolation, capability ceilings and publication
+policy independently of business correctness. Authorized code can still misuse data it is allowed
+to access or implement the wrong workflow. The goal does not promise bug-free applications or absolute
+protection against every authorized misuse.
+
+Central management should provide an application inventory with ownership, source/revision, policy,
+live environments, cost limits, errors, health and backup visibility. This describes the product aim;
+it does not approve implementation of new features. The
+[active hosted-builder sprint](../sprints/sprint-2026-10-02-hosted-builder-productionization.md)
+records the revised runtime-spec gate and the proposed two-application acceptance scenario separately
+from current implementation evidence.
+
+## Platform shape
+
 fabrika-platform is a **single-tenant application platform** with three product
 planes for applications that run entirely on **one** cloud platform:
 

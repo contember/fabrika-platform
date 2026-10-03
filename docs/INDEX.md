@@ -5,7 +5,7 @@ When sources disagree, precedence is: invariants/hard-rules → active sprint �
 decisions → reference → archive.
 
 **New here?** Start with [`reference/overview.md`](reference/overview.md) — what
-fabrika-platform is and how the pieces fit — then skim
+fabrika-platform is, its authoritative employee-built application product goal and how the pieces fit — then skim
 [`decisions/README.md`](decisions/README.md) for the _why_. For the current error
 ingest, grouping, triage, and alert workflows, read
 [`reference/operations-errors.md`](reference/operations-errors.md). For how
@@ -18,7 +18,12 @@ handoff amendment.
 For local application development connected to an installation, see [Local builder](reference/local-builder.md).
 
 For the approved hosted builder extension, read [ADR-0044](decisions/0044-host-a-bounded-builder-through-iam-and-control.md)
-and [ADR-0045](decisions/0045-bound-hosted-git-writes-separately-from-source-delivery.md).
+and [ADR-0045](decisions/0045-bound-hosted-git-writes-separately-from-source-delivery.md), followed by
+[ADR-0046](decisions/0046-trust-exact-managed-cimd-endpoints.md) for the exact operator-managed CIMD
+endpoint/DNS trust boundary; public-only DNS enforcement is not claimed.
+[ADR-0047](decisions/0047-select-preconfigured-bindings-and-provision-revision-previews.md) defines
+preconfigured creation bindings and automatic, fresh per-revision previews. The core data API awaits
+a detailed proposal and user approval; its topology is not selected.
 The [implementation sprint](sprints/sprint-2026-10-02-hosted-builder-productionization.md) records the
 `6b79dba` baseline, disjoint work units and acceptance/fault/recovery gates.
 [Real-host verification](backlog/92-verify-hosted-builder-on-real-infrastructure.md) is a separate follow-up.

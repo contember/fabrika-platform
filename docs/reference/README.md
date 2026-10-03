@@ -11,7 +11,8 @@ behaviour.
 <!-- index the reference docs here, one line each -->
 
 - [`overview.md`](overview.md) — what fabrika-platform is, why it exists, the
-  three product planes, the services an installation actually runs, packages, and
+  authoritative employee-built application product goal, three product planes,
+  the services an installation actually runs, packages, and
   primary request flows. **Start here.**
 - [`installing-on-zerops.md`](installing-on-zerops.md) — the operator's procedure from an empty
   Zerops account to a serving application: prerequisites, the command order, and a check per step.
