@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { type OAuthAuthorizationCoordinates, type OAuthAuthorizationParseResult, parseOAuthAuthorizationAttempt } from '../index'
 import {
 	type OAuthAuthorizationRequest,
 	type OAuthManagedClient,
@@ -69,6 +70,66 @@ test('authorization requires resource and S256 PKCE; supplied optional fields ar
 	const { state: _state, scope: _scope, ...minimal } = input
 	expect(parseOAuthAuthorizationRequest(minimal)).toEqual(minimal)
 	for (const state of ['', '  byte-exact state  ', 'opaque\tstate']) expect(parseOAuthAuthorizationRequest({ ...minimal, state })?.state).toBe(state)
+})
+
+const authorizationCoordinates: OAuthAuthorizationCoordinates = {
+	response_type: 'code',
+	client_id: client.clientId,
+	redirect_uri: client.redirectUris[0] ?? '',
+	resource: 'https://builder.test/mcp',
+	code_challenge: 'a'.repeat(43),
+	code_challenge_method: 'S256',
+}
+
+test('authorization attempt exports preserve malformed scope text and separate scope-free coordinates', () => {
+	for (const scope of ['', 'builder.read builder.read', 'builder.read\tbuilder.write', ' builder.read', 'builder.read ']) {
+		const coordinates = { ...authorizationCoordinates, state: '  opaque\tstate  ' }
+		const result: OAuthAuthorizationParseResult = parseOAuthAuthorizationAttempt({ ...coordinates, scope })
+		expect(result).toEqual({ kind: 'invalid_scope', coordinates, rawScope: scope })
+		if (result.kind !== 'invalid_scope') throw new Error('expected malformed string scope')
+		expect(Object.hasOwn(result.coordinates, 'scope')).toBe(false)
+		expect(parseOAuthAuthorizationRequest({ ...coordinates, scope })).toBeNull()
+	}
+})
+
+test('authorization attempts validate all non-scope fields before classifying a malformed string scope', () => {
+	for (
+		const changes of [
+			{ response_type: 'token' },
+			{ response_type: undefined },
+			{ client_id: 'not-a-uri' },
+			{ redirect_uri: 'https://client.test/callback#fragment' },
+			{ resource: undefined },
+			{ code_challenge_method: 'plain' },
+			{ code_challenge_method: undefined },
+			{ code_challenge: 'a'.repeat(42) },
+			{ code_challenge: undefined },
+			{ state: 1 },
+			{ state: null },
+			{ state: 's'.repeat(2049) },
+		]
+	) {
+		const input = { ...authorizationCoordinates, scope: '', ...changes }
+		expect(parseOAuthAuthorizationAttempt(input)).toEqual({ kind: 'invalid_request' })
+		expect(parseOAuthAuthorizationRequest(input)).toBeNull()
+	}
+	for (const scope of [null, 1, false, [], {}]) {
+		const input = { ...authorizationCoordinates, scope }
+		expect(parseOAuthAuthorizationAttempt(input)).toEqual({ kind: 'invalid_request' })
+		expect(parseOAuthAuthorizationRequest(input)).toBeNull()
+	}
+})
+
+test('valid authorization attempts leave unknown and omitted scopes to IAM and preserve optional state exactly', () => {
+	expect(parseOAuthAuthorizationAttempt(authorizationCoordinates)).toEqual({ kind: 'valid', request: authorizationCoordinates })
+	for (const state of ['', '  byte-exact state  ', 'opaque\tstate', 's'.repeat(2048)]) {
+		for (const scope of [undefined, 'unknown', 'builder.read builder.write']) {
+			const request: OAuthAuthorizationRequest = { ...authorizationCoordinates, state }
+			if (scope !== undefined) request.scope = scope
+			expect(parseOAuthAuthorizationAttempt(request)).toEqual({ kind: 'valid', request })
+			expect(parseOAuthAuthorizationRequest(request)).toEqual(request)
+		}
+	}
 })
 
 test('code exchange and refresh always carry an explicit resource and public CIMD client', () => {

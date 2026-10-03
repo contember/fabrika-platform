@@ -35,6 +35,7 @@ export interface ProcessConfig {
 	 * Never logged.
 	 */
 	proxyKey: string
+	delegationKey?: string
 }
 
 export interface Runtime {
@@ -83,6 +84,7 @@ export function createRuntime(source: Record<string, string | undefined> = proce
 		port: parsePort(source['PORT']),
 		rpcKey: sharedSecret(source, 'FABRIKA_IAM_RPC_KEY'),
 		proxyKey: sharedSecret(source, 'FABRIKA_IAM_PROXY_KEY'),
+		delegationKey: sharedSecret(source, 'FABRIKA_IAM_DELEGATION_KEY'),
 	}
 
 	const db = PostgresDatabase.connect(databaseUrl)
@@ -100,6 +102,7 @@ export function createRuntime(source: Record<string, string | undefined> = proce
 		// Which app's proxy token may administer. Passed through undefined so "unset" (the console
 		// gateway default) stays distinguishable from an explicit empty value (no JWT may administer).
 		ADMIN_AUDIENCES: source['FABRIKA_IAM_ADMIN_AUDIENCES'],
+		OAUTH_CONFIG: source['FABRIKA_IAM_OAUTH_CONFIG'],
 		ENVIRONMENT: environment,
 		LOCAL_DEV_LOGIN: source['LOCAL_DEV_LOGIN'] ?? '',
 		ISSUER: issuer,

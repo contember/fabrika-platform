@@ -4,8 +4,11 @@ import { handleAdmin } from './admin/router'
 import { adminRpcAuth, adminRpcRouter } from './admin/rpc'
 import { handleAuth } from './auth/routes'
 import { readClientAddress } from './client-address'
+import { createIamDelegationRpc } from './delegation'
+import { DELEGATION_PATH, handleDelegationHttp } from './delegation-http'
 import { handleDeviceAuthorization } from './device-http'
 import type { Env } from './env'
+import { handleOAuth } from './oauth-http'
 import { requestId } from './request-id'
 import { createIamRpc } from './rpc'
 import { handleMintHttp, handleRpcHttp, isMintPath, isRpcPath } from './rpc-http'
@@ -28,6 +31,7 @@ export interface IamAppOptions {
 	readonly rpcKey?: string
 	/** Shared secret for the process-only proxy mint transport. Empty disables the surface. */
 	readonly proxyKey?: string
+	readonly delegationKey?: string
 	/** Process liveness is mounted explicitly because the public Worker does not expose it. */
 	readonly health?: boolean
 	/**
@@ -61,6 +65,9 @@ export function createIamApp(options: IamAppOptions = {}) {
 				? [route.all<IamAppContext, '/healthz'>('/healthz', () => Response.json({ status: 'ok' }))]
 				: []),
 			route.all('/.well-known/jwks.json', (ctx) => handleAuth(ctx.request, ctx.services, ctx.env, ctx.exec, ctx.clientAddress)),
+			route.all('/.well-known/oauth-authorization-server', (ctx) => handleOAuth(ctx.request, ctx.services, ctx.env)),
+			route.all('/oauth/*path', (ctx) => handleOAuth(ctx.request, ctx.services, ctx.env, ctx.clientAddress)),
+			route.all(DELEGATION_PATH, (ctx) => handleDelegationHttp(ctx.request, createIamDelegationRpc(ctx.env), options.delegationKey ?? '')),
 			route.all('/auth', (ctx) => handleIamAuth(ctx, options)),
 			route.all('/auth/*path', (ctx) => handleIamAuth(ctx, options)),
 			route.rpc('/admin/rpc', adminRpcRouter, { use: [adminRpcAuth] }),

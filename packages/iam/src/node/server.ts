@@ -25,6 +25,7 @@ export function createFetchHandler(runtime: Runtime): (request: Request) => Prom
 	const app = createIamApp({
 		rpcKey: runtime.config.rpcKey,
 		proxyKey: runtime.config.proxyKey,
+		delegationKey: runtime.config.delegationKey,
 		health: true,
 		// This process is not publicly routed (ADR-0022 rule 1): the Caddy proxy is the only thing that
 		// can reach the port, and it deletes a caller's copy before writing its own. Same trust the

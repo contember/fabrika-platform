@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { IamRepositories } from './db'
 import { normalizeEmailIdentity } from './email-identity'
 import type { Env } from './env'
+import { type OAuthConfig, parseOAuthConfig } from './oauth-config'
 import { OidcClient } from './oidc'
 import { normalizeOrigin } from './origin'
 import { type PasswordHasher, WebCryptoPasswordHasher } from './password-crypto'
@@ -24,6 +25,7 @@ export interface Services {
 }
 
 export interface Config {
+	readonly oauth?: OAuthConfig
 	/**
 	 * The central human-admission allowlist — who may self-provision as a HUMAN at login. A `*` entry
 	 * in either list means admit-all; otherwise an exact email or matching domain. Owned by propustka
@@ -142,6 +144,7 @@ export function buildServices(env: Env): Services {
 		passwordHasher: new WebCryptoPasswordHasher(),
 		email: buildEmailSender(env),
 		config: {
+			oauth: parseOAuthConfig(env.OAUTH_CONFIG),
 			human: {
 				emailDomains: parseStringArray(env.HUMAN_EMAIL_DOMAINS),
 				emails: parseStringArray(env.HUMAN_EMAILS),

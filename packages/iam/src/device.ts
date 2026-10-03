@@ -26,6 +26,7 @@ import {
 	uuidv7,
 } from '@fabrika/auth-core'
 import type { Env } from './env'
+import { interactiveSession } from './interactive'
 import { pkceChallenge } from './oidc'
 import type { DeviceAuthorizationRow, DeviceReceiptRow } from './repositories/device'
 import { unixNow } from './repositories/sql'
@@ -37,7 +38,7 @@ import { getSigner, verifyAccessToken } from './signing'
 async function human(services: Services, env: Env, input: DeviceAuthorizationCaller) {
 	if (!services.config.adminAudiences.has(input.app) || input.credential.startsWith(API_KEY_PREFIX)) return null
 	const claims = await verifyAccessToken(await getSigner(env), input.credential, { issuer: services.config.issuer, audience: input.app })
-	if (claims?.ptype !== 'user') return null
+	if (claims === null || await interactiveSession(services, claims) === null) return null
 	return activeHuman(services, claims.sub)
 }
 

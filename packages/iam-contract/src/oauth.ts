@@ -52,6 +52,13 @@ export interface OAuthAuthorizationRequest {
 	code_challenge_method: 'S256'
 }
 
+export type OAuthAuthorizationCoordinates = Omit<OAuthAuthorizationRequest, 'scope'>
+
+export type OAuthAuthorizationParseResult =
+	| { kind: 'valid'; request: OAuthAuthorizationRequest }
+	| { kind: 'invalid_scope'; coordinates: OAuthAuthorizationCoordinates; rawScope: string }
+	| { kind: 'invalid_request' }
+
 export type OAuthTokenRequest =
 	| { grant_type: 'authorization_code'; client_id: string; code: string; redirect_uri: string; code_verifier: string; resource: string }
 	| { grant_type: 'refresh_token'; client_id: string; refresh_token: string; resource: string }
@@ -200,7 +207,7 @@ export function resolveOAuthAuthorizationScopes(scope: string | undefined, resou
 		: null
 }
 
-export function parseOAuthAuthorizationRequest(value: unknown): OAuthAuthorizationRequest | null {
+export function parseOAuthAuthorizationAttempt(value: unknown): OAuthAuthorizationParseResult {
 	const clientId = field(value, 'client_id')
 	const redirectUri = field(value, 'redirect_uri')
 	const resource = field(value, 'resource')
@@ -210,11 +217,11 @@ export function parseOAuthAuthorizationRequest(value: unknown): OAuthAuthorizati
 	if (
 		field(value, 'response_type') !== 'code' || field(value, 'code_challenge_method') !== 'S256' || !isCimdClientId(clientId)
 		|| !isOAuthResourceUri(redirectUri) || !isOAuthResourceUri(resource)
-		|| (scope !== undefined && (typeof scope !== 'string' || parseOAuthScopes(scope.split(' ')) === null))
 		|| (state !== undefined && (typeof state !== 'string' || state.length > 2048)) || typeof challenge !== 'string'
 		|| !/^[A-Za-z0-9_-]{43}$/.test(challenge)
-	) return null
-	const request: OAuthAuthorizationRequest = {
+	) return { kind: 'invalid_request' }
+	if (scope !== undefined && typeof scope !== 'string') return { kind: 'invalid_request' }
+	const coordinates: OAuthAuthorizationCoordinates = {
 		response_type: 'code',
 		client_id: clientId,
 		redirect_uri: redirectUri,
@@ -222,9 +229,16 @@ export function parseOAuthAuthorizationRequest(value: unknown): OAuthAuthorizati
 		code_challenge: challenge,
 		code_challenge_method: 'S256',
 	}
+	if (typeof state === 'string') coordinates.state = state
+	if (typeof scope === 'string' && parseOAuthScopes(scope.split(' ')) === null) return { kind: 'invalid_scope', coordinates, rawScope: scope }
+	const request: OAuthAuthorizationRequest = { ...coordinates }
 	if (typeof scope === 'string') request.scope = scope
-	if (typeof state === 'string') request.state = state
-	return request
+	return { kind: 'valid', request }
+}
+
+export function parseOAuthAuthorizationRequest(value: unknown): OAuthAuthorizationRequest | null {
+	const result = parseOAuthAuthorizationAttempt(value)
+	return result.kind === 'valid' ? result.request : null
 }
 
 export function parseOAuthTokenRequest(value: unknown): OAuthTokenRequest | null {

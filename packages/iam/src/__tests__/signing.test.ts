@@ -1,7 +1,7 @@
-import { buildAccessClaims, parseAccessClaims, type PermissionEntry, TOKEN_ALG } from '@fabrika/auth-core'
+import { buildAccessClaims, buildResourceAccessClaims, parseAccessClaims, type PermissionEntry, TOKEN_ALG } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
-import { createLocalJWKSet, exportJWK, generateKeyPair, jwtVerify } from 'jose'
-import { parseSigningKeys, Signer } from '../signing'
+import { createLocalJWKSet, exportJWK, generateKeyPair, jwtVerify, SignJWT } from 'jose'
+import { parseSigningKeys, Signer, verifyAccessToken } from '../signing'
 
 const ISS = 'https://propustka.test'
 const perms: PermissionEntry[] = [{ action: 'project.read', scope: { type: 'project', value: 'demo' }, source: 'grant' }]
@@ -30,6 +30,33 @@ function principalClaims() {
 }
 
 describe('Signer.fromPrivateJwks', () => {
+	test('resource tokens emit at+jwt, and verification refuses a valid resource payload under a native header', async () => {
+		const { privateKey } = await generateKeyPair(TOKEN_ALG, { extractable: true })
+		const jwk = await exportJWK(privateKey)
+		jwk.kid = 'resource-test'
+		const signer = await Signer.fromPrivateJwks([jwk])
+		const claims = buildResourceAccessClaims({
+			iss: ISS,
+			app: 'builder',
+			resource: 'https://builder.example.test/mcp',
+			subject: 'user',
+			type: 'user',
+			label: 'User',
+			permissions: perms,
+			issuedAt: Math.floor(Date.now() / 1000),
+			expiresAt: Math.floor(Date.now() / 1000) + 300,
+			authentication: { kind: 'oauth', clientId: 'https://managed.example.test/cimd', grantId: 'grant', scopes: ['project.read'], downstream: [] },
+			clientId: 'https://managed.example.test/cimd',
+			scopes: ['project.read'],
+			tokenId: 'resource-token-id',
+		})
+		const token = await signer.sign(claims)
+		const verified = await jwtVerify(token, createLocalJWKSet(signer.jwks()), { issuer: ISS })
+		expect(verified.protectedHeader.typ).toBe('at+jwt')
+		expect(await verifyAccessToken(signer, token, { issuer: ISS }) !== null).toBe(true)
+		const wrongHeader = await new SignJWT({ ...claims }).setProtectedHeader({ alg: TOKEN_ALG, kid: 'resource-test' }).sign(privateKey)
+		expect(await verifyAccessToken(signer, wrongHeader, { issuer: ISS }) === null).toBe(true)
+	})
 	test('signs a token the published JWKS verifies, round-tripping the claims', async () => {
 		const jwk = await privateJwk('key-1')
 		const signer = await Signer.fromPrivateJwks([jwk])

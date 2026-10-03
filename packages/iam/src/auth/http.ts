@@ -56,9 +56,9 @@ function originOf(value: string | null): string | null {
 	}
 }
 
-export async function readForm(request: Request): Promise<URLSearchParams | null> {
+export async function readForm(request: Request, maxBytes = 16_384): Promise<URLSearchParams | null> {
 	const contentLength = Number(request.headers.get('Content-Length') ?? '0')
-	if (Number.isFinite(contentLength) && contentLength > 16_384) return null
+	if (Number.isFinite(contentLength) && contentLength > maxBytes) return null
 	const contentType = request.headers.get('Content-Type') ?? ''
 	if (!contentType.toLowerCase().startsWith('application/x-www-form-urlencoded')) return null
 	if (request.body === null) return new URLSearchParams()
@@ -71,7 +71,7 @@ export async function readForm(request: Request): Promise<URLSearchParams | null
 			const chunk = await reader.read()
 			if (chunk.done) break
 			bytes += chunk.value.byteLength
-			if (bytes > 16_384) {
+			if (bytes > maxBytes) {
 				await reader.cancel()
 				return null
 			}

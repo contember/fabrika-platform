@@ -12,6 +12,7 @@
 
 import {
 	API_KEY_PREFIX,
+	type AuthenticationProvenance,
 	DEFAULT_TOKEN_TTL_SECONDS,
 	type IssueJwtInput,
 	type IssueJwtResult,
@@ -35,6 +36,7 @@ import { signAccessToken } from './tokens'
 interface Issuer {
 	id: string
 	permissions: PermissionEntry[]
+	authentication?: AuthenticationProvenance
 }
 
 type MintEnv = Pick<Env, 'FABRIKA_IAM_SIGNING_KEYS' | 'ENVIRONMENT'>
@@ -73,6 +75,9 @@ export async function issueKey(
 	issuer: Issuer,
 	app: string,
 ): Promise<{ result: IssueKeyResult; auditLabel?: string }> {
+	if (issuer.authentication?.kind === 'delegation' || issuer.authentication?.kind === 'oauth') {
+		return { result: { ok: false, reason: 'not_allowed' } }
+	}
 	// Service mode: create a NEW machine principal + grant and bind the key to it (the folded
 	// issueServiceToken). The grant is scoped to the issuer's verified `app`; the issuer must hold
 	// every requested action on `scope` (the same delegation rule as a grant).
@@ -147,6 +152,9 @@ export async function issueJwt(
 	input: IssueJwtInput,
 	issuer: Issuer,
 ): Promise<{ result: IssueJwtResult; auditLabel?: string }> {
+	if (issuer.authentication?.kind === 'delegation' || issuer.authentication?.kind === 'oauth') {
+		return { result: { ok: false, reason: 'not_allowed' } }
+	}
 	if (input.permissions.length === 0) {
 		return { result: { ok: false, reason: 'not_allowed' } }
 	}
@@ -166,6 +174,7 @@ export async function issueJwt(
 		permissions: input.permissions.map(grantToEntry),
 		issuedAt: now,
 		expiresAt,
+		authentication: { kind: 'capability', tokenId: id },
 	})
 	return { result: { ok: true, token, expiresAt, id }, auditLabel: input.label }
 }

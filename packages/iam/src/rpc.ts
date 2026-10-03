@@ -294,7 +294,7 @@ export function createIamRpc(env: Env, ctx: RequestContext): IamRpc & IamHandoff
 				}
 				const issuer = res.caller
 				const app = res.verifiedApp
-				const { result, auditLabel } = await issueKey(services, input, { id: issuer.id, permissions: issuer.permissions }, app)
+				const { result, auditLabel } = await issueKey(services, input, issuer, app)
 
 				if (result.ok) {
 					// iam.credential.create audit — issuer, label, binding + grants; NEVER the plaintext token.
@@ -347,7 +347,7 @@ export function createIamRpc(env: Env, ctx: RequestContext): IamRpc & IamHandoff
 				}
 				const issuer = res.caller
 				const app = res.verifiedApp
-				const { result, auditLabel } = await issueJwt(services, env, input, { id: issuer.id, permissions: issuer.permissions })
+				const { result, auditLabel } = await issueJwt(services, env, input, issuer)
 
 				if (result.ok) {
 					// iam.passthrough.issue audit — issuer, label, grants, expiry; NEVER the signed token.

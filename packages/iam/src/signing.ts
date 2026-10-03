@@ -12,7 +12,7 @@
  * One Signer per isolate, memoised like the `JwtValidator` (jose imports the key once).
  */
 
-import { type AccessTokenClaims, type Jwks, parseAccessClaims, type PublicJwk, TOKEN_ALG } from '@fabrika/auth-core'
+import { type AccessTokenClaims, type Jwks, parseAccessClaims, type PublicJwk, RESOURCE_ACCESS_TOKEN_TYP, TOKEN_ALG } from '@fabrika/auth-core'
 import {
 	calculateJwkThumbprint,
 	createLocalJWKSet,
@@ -46,14 +46,21 @@ export class Signer {
 	 * Sign a claims object with the ACTIVE key. The `kid` goes in the protected header so the SDK
 	 * picks the matching public JWK. The claims already carry `iss`/`aud`/`exp` (built in core).
 	 */
-	sign(claims: AccessTokenClaims): Promise<string> {
+	async sign(claims: AccessTokenClaims): Promise<string> {
 		const active = this.keys[0]
 		if (!active) {
 			throw new Error('Signer has no keys')
 		}
-		return new SignJWT({ ...claims })
-			.setProtectedHeader({ alg: TOKEN_ALG, kid: active.kid })
+		const resource = claims.authentication?.kind === 'oauth' || claims.authentication?.kind === 'delegation'
+		const token = await new SignJWT({ ...claims })
+			.setProtectedHeader({
+				alg: TOKEN_ALG,
+				kid: active.kid,
+				...(resource ? { typ: RESOURCE_ACCESS_TOKEN_TYP } : {}),
+			})
 			.sign(active.key)
+		if (resource && token.length > 32_768) throw new Error('Resource access token exceeds the supported size')
+		return token
 	}
 
 	/**
@@ -115,11 +122,16 @@ export async function verifyAccessToken(
 ): Promise<AccessTokenClaims | null> {
 	const jwks = createLocalJWKSet(signer.jwks())
 	try {
-		const { payload } = await jwtVerify(token, jwks, {
+		const { payload, protectedHeader } = await jwtVerify(token, jwks, {
+			algorithms: [TOKEN_ALG],
 			issuer: opts.issuer,
 			...(opts.audience === undefined ? {} : { audience: opts.audience }),
 		})
-		return parseAccessClaims(payload)
+		const claims = parseAccessClaims(payload)
+		if (
+			(claims?.authentication?.kind === 'oauth' || claims?.authentication?.kind === 'delegation') && protectedHeader.typ !== RESOURCE_ACCESS_TOKEN_TYP
+		) return null
+		return claims
 	} catch {
 		return null
 	}

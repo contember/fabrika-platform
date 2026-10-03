@@ -5,7 +5,9 @@ import { createIamRepositories } from '../db'
 import type { Env, RequestContext } from '../env'
 import { pkceChallenge, randomToken } from '../oidc'
 import { createIamRpc } from '../rpc'
+import { hashToken } from '../secret'
 import { buildServices } from '../services'
+import { getSigner, verifyAccessToken } from '../signing'
 import { signAccessToken } from '../tokens'
 import { seedUser } from './helpers/harness'
 import { allMigrations } from './helpers/migrations'
@@ -268,9 +270,24 @@ describe('Propustka RPC entrypoint (TEST-4)', () => {
 		const worker = makeEntrypoint(ctx, env)
 		const rpc = createIamRpc(env, ctx)
 		const principalId = seedUser(db, { sub: 'device-human', email: 'device@example.test' })
-		await env.REPOSITORIES.grants.createGrant({ principalId, app: 'vozka', permissions: ['deploy.read'], grantedBy: principalId })
 		const now = Math.floor(Date.now() / 1000)
-		const credential = await signAccessToken(buildServices(env), env, {
+		const session = randomToken(32)
+		const sessionId = await env.REPOSITORIES.sessions.createSession({
+			principalId,
+			tokenHash: await hashToken(session),
+			idpSub: 'device-human',
+			authenticationMethod: 'oidc',
+			expiresAt: now + 600,
+		})
+		const minted = await worker.mintToken({ app: 'vozka', session, requestId: 'worker-device-mint' })
+		expect(minted.ok).toBe(true)
+		if (!minted.ok) throw new Error('expected session mint to succeed')
+		const credential = minted.token
+		const claims = await verifyAccessToken(await getSigner(env), credential, { issuer: env.ISSUER, audience: 'vozka' })
+		expect(claims?.perms).toEqual([])
+		expect(claims?.authentication).toEqual({ kind: 'session', sessionId })
+		await env.REPOSITORIES.grants.createGrant({ principalId, app: 'vozka', permissions: ['deploy.read'], grantedBy: principalId })
+		const legacyCredential = await signAccessToken(buildServices(env), env, {
 			app: 'vozka',
 			subject: principalId,
 			type: 'user',
@@ -289,10 +306,20 @@ describe('Propustka RPC entrypoint (TEST-4)', () => {
 			redemptionChallenge: await pkceChallenge(randomToken(32)),
 		})
 		const input = { app: 'vozka', credential, requestId: 'worker-device', attemptId: started.attemptId, approvalVerifier }
+		const approval = { ...input, scope: { type: 'app', value: 'delivery-id' } }
+		const legacyInput = { ...input, credential: legacyCredential }
+		const legacyApproval = { ...approval, credential: legacyCredential }
+		expect(await worker.inspectDeviceAuthorization(legacyInput)).toEqual({ ok: false, reason: 'not_allowed' })
+		expect(await rpc.inspectDeviceAuthorization(legacyInput)).toEqual({ ok: false, reason: 'not_allowed' })
+		expect(await worker.approveDeviceAuthorization(legacyApproval)).toEqual({ ok: false, reason: 'not_allowed' })
+		expect(await rpc.approveDeviceAuthorization(legacyApproval)).toEqual({ ok: false, reason: 'not_allowed' })
+		expect(await worker.denyDeviceAuthorization(legacyInput)).toEqual({ ok: false, reason: 'not_allowed' })
+		expect(await rpc.denyDeviceAuthorization(legacyInput)).toEqual({ ok: false, reason: 'not_allowed' })
+		expect(await worker.listOwnDeviceAuthorizations(legacyInput)).toEqual({ ok: false, reason: 'not_allowed' })
+		expect(await rpc.listOwnDeviceAuthorizations(legacyInput)).toEqual({ ok: false, reason: 'not_allowed' })
 		const inspected = await worker.inspectDeviceAuthorization(input)
 		expect(inspected.ok).toBe(true)
 		expect(inspected).toEqual(await rpc.inspectDeviceAuthorization(input))
-		const approval = { ...input, scope: { type: 'app', value: 'delivery-id' } }
 		const approved = await worker.approveDeviceAuthorization(approval)
 		expect(approved.ok).toBe(true)
 		expect(approved).toEqual(await rpc.approveDeviceAuthorization(approval))

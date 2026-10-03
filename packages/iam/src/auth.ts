@@ -1,4 +1,4 @@
-import { API_KEY_PREFIX, type PermissionEntry, type PrincipalType } from '@fabrika/auth-core'
+import { API_KEY_PREFIX, type AuthenticationProvenance, type PermissionEntry, type PrincipalType } from '@fabrika/auth-core'
 import type { SessionRow } from './db'
 import type { Env } from './env'
 import { hashToken, timingSafeEqualHex } from './secret'
@@ -59,6 +59,7 @@ export interface ResolvedCaller {
 	type?: PrincipalType
 	label: string | null
 	permissions: PermissionEntry[]
+	authentication?: AuthenticationProvenance
 }
 
 export type CallerResolution =
@@ -116,7 +117,13 @@ export async function resolveCaller(
 		}
 		return {
 			ok: true,
-			caller: { id: eff.subject, ...(eff.type === undefined ? {} : { type: eff.type }), label: eff.label, permissions: eff.permissions },
+			caller: {
+				id: eff.subject,
+				...(eff.type === undefined ? {} : { type: eff.type }),
+				label: eff.label,
+				permissions: eff.permissions,
+				authentication: { kind: 'credential', credentialId: cred.id },
+			},
 			// The credential's OWN app when it names one — `input.app` is caller-asserted, and after
 			// SEC-2 there is a verified value to prefer. A cross-app credential has nothing to assert
 			// with, so the caller's claim stands; `resolveCredential` has already bounded what that buys.
@@ -133,7 +140,13 @@ export async function resolveCaller(
 	}
 	return {
 		ok: true,
-		caller: { id: claims.sub, ...(claims.ptype === undefined ? {} : { type: claims.ptype }), label: claims.label, permissions: claims.perms },
+		caller: {
+			id: claims.sub,
+			...(claims.ptype === undefined ? {} : { type: claims.ptype }),
+			label: claims.label,
+			permissions: claims.perms,
+			authentication: claims.authentication ?? { kind: 'legacy' },
+		},
 		verifiedApp: claims.aud,
 	}
 }

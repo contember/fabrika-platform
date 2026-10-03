@@ -2,9 +2,12 @@ import type {
 	ApproveDeviceAuthorizationInput,
 	ApproveDeviceAuthorizationResult,
 	AuditInput,
+	DelegateAccessInput,
+	DelegateAccessResult,
 	DenyDeviceAuthorizationResult,
 	ExchangeAuthCodeInput,
 	ExchangeAuthCodeResult,
+	IamDelegationRpc,
 	IamHandoffRpc,
 	IamRpc,
 	InspectDeviceAuthorizationInput,
@@ -29,6 +32,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers'
 import { createIamApp } from './app'
 import { runIamMaintenance } from './cron'
 import { createIamRepositories } from './db'
+import { createIamDelegationRpc } from './delegation'
 import type { Env } from './env'
 import { createIamRpc } from './rpc'
 
@@ -78,7 +82,10 @@ export function iamEnv(bindings: WorkerBindings): Env {
 	}
 }
 
-export class Propustka extends WorkerEntrypoint<WorkerBindings> implements IamRpc, IamHandoffRpc {
+export class Propustka extends WorkerEntrypoint<WorkerBindings> implements IamRpc, IamHandoffRpc, IamDelegationRpc {
+	delegateAccess(input: DelegateAccessInput): Promise<DelegateAccessResult> {
+		return createIamDelegationRpc(this.iam).delegateAccess(input)
+	}
 	inspectDeviceAuthorization(input: InspectDeviceAuthorizationInput): Promise<InspectDeviceAuthorizationResult> {
 		return this.rpc.inspectDeviceAuthorization(input)
 	}

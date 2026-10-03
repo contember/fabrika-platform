@@ -48,6 +48,7 @@ export interface Env {
 	 * replay it here.
 	 */
 	ADMIN_AUDIENCES?: string
+	OAUTH_CONFIG?: string
 	/** `local` / `stage` / `prod`. */
 	ENVIRONMENT: string
 	/** Explicit local-only human login bypass. Ignored unless `ENVIRONMENT=local`. */

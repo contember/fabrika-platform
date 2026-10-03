@@ -41,7 +41,7 @@ const exec = { waitUntil: (_promise: Promise<unknown>) => {} }
 
 beforeEach(async () => {
 	h = createHarness()
-	services = h.makeServices()
+	services = h.makeServices({ authentication: { oidc: false, password: true } })
 	env = {
 		DB: {
 			prepare: () => {
@@ -67,7 +67,15 @@ beforeEach(async () => {
 })
 afterEach(() => h.sqlite.close())
 
-function token(subject: string, type: 'user' | 'service' = 'user', app = 'vozka') {
+async function token(subject: string, type: 'user' | 'service' = 'user', app = 'vozka') {
+	const sessionId = type === 'user'
+		? await h.repositories.sessions.createSession({
+			principalId: subject,
+			tokenHash: await hashToken(randomToken()),
+			authenticationMethod: 'password',
+			expiresAt: now() + 3600,
+		})
+		: null
 	return signAccessToken(services, env, {
 		app,
 		subject,
@@ -76,6 +84,7 @@ function token(subject: string, type: 'user' | 'service' = 'user', app = 'vozka'
 		permissions: [{ action: '*', scope: null, source: 'grant' }],
 		issuedAt: now(),
 		expiresAt: now() + 300,
+		authentication: sessionId === null ? { kind: 'credential', credentialId: uuidv7() } : { kind: 'session', sessionId },
 	})
 }
 

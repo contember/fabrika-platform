@@ -66,6 +66,7 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 		// The session outlived its principal (deleted) — treat as unknown.
 		return { result: { ok: false, reason: 'unknown_principal' }, principalId: null }
 	}
+	if (principal.type !== 'user') return { result: { ok: false, reason: 'invalid_session' }, principalId: principal.id }
 	if (principalStatus(principal) === 'disabled') {
 		return { result: { ok: false, reason: 'disabled' }, principalId: principal.id }
 	}
@@ -91,6 +92,7 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 		permissions,
 		issuedAt: now,
 		expiresAt,
+		authentication: { kind: 'session', sessionId: session.id },
 	})
 	return { result: { ok: true, token, expiresAt }, principalId: principal.id }
 }
@@ -136,6 +138,7 @@ export async function mintFromKey(
 		permissions: effective.permissions,
 		issuedAt: now,
 		expiresAt,
+		authentication: { kind: 'credential', credentialId: cred.id },
 	})
 	return { result: { ok: true, token, expiresAt }, principalId: cred.principal_id, credentialId: cred.id }
 }

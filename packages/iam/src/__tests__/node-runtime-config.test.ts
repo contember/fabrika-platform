@@ -20,12 +20,16 @@ describe('the IAM Bun runtime environment', () => {
 			FABRIKA_IAM_DATABASE_URL: DATABASE_URL,
 			FABRIKA_IAM_RPC_KEY: RPC_KEY,
 			FABRIKA_IAM_PROXY_KEY: PROXY_KEY,
+			FABRIKA_IAM_DELEGATION_KEY: 'delegation-key-with-at-least-thirty-two-characters',
+			FABRIKA_IAM_OAUTH_CONFIG: '{"clients":[],"resources":[]}',
 			FABRIKA_IAM_SIGNING_KEYS: 'signing-key-material',
 			FABRIKA_IAM_PROVISIONING_KEY: 'px_provisioning',
 		})
 		try {
 			expect(runtime.config.rpcKey).toBe(RPC_KEY)
 			expect(runtime.config.proxyKey).toBe(PROXY_KEY)
+			expect(runtime.config.delegationKey).toBe('delegation-key-with-at-least-thirty-two-characters')
+			expect(runtime.env.OAUTH_CONFIG).toBe('{"clients":[],"resources":[]}')
 			expect(runtime.env.FABRIKA_IAM_SIGNING_KEYS).toBe('signing-key-material')
 			expect(runtime.env.FABRIKA_IAM_PROVISIONING_KEY).toBe('px_provisioning')
 			expect(runtime.env.OIDC_ENABLED).toBe('true')

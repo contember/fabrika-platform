@@ -24,6 +24,7 @@ import { API_KEY_PREFIX, type PermissionEntry, permits, type PrincipalType, SESS
 import { resolveCaller, sessionUsable } from '../auth'
 import { principalStatus } from '../db'
 import type { Env, RequestContext } from '../env'
+import { interactiveSession } from '../interactive'
 import { logError } from '../log'
 import { normalizeOrigin } from '../origin'
 import { requestId } from '../request-id'
@@ -196,7 +197,7 @@ export async function resolveAdmin(
 		if (!services.config.adminAudiences.has(claims.aud)) {
 			return { ok: false, status: 403, reason: 'not_allowed' }
 		}
-		if (claims.ptype === undefined) {
+		if (await interactiveSession(services, claims) === null) {
 			return { ok: false, status: 403, reason: 'not_allowed' }
 		}
 		const principal = await services.repositories.principals.getPrincipalById(claims.sub)
