@@ -1,6 +1,7 @@
 export * from './authoring'
 export * from './control'
 export * from './deploy'
+export * from './execution'
 export * from './json'
 export * from './provider'
 export * from './schema'
