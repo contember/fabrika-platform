@@ -56,32 +56,41 @@ export class PostgresStatement implements SqlStatement {
 	}
 
 	async first<T = Record<string, unknown>>(): Promise<T | null> {
-		const rows = await this.rows<T>(this.sql)
+		const rows = await this.execute<T>()
 		return rows[0] ?? null
 	}
 
 	async all<T = Record<string, unknown>>(): Promise<SqlQueryResult<T>> {
-		return { results: await this.rows<T>(this.sql) }
+		return { results: await this.execute<T>() }
 	}
 
 	async run(): Promise<SqlRunResult> {
-		const result: unknown = await this.execute<Record<string, unknown>>(this.sql)
+		const result: unknown = await this.execute<Record<string, unknown>>()
 		return { meta: { changes: changesOf(result) } }
 	}
 
 	/**
-	 * Run this statement on a specific handle — the pool, or the transaction-scoped handle `batch()`
-	 * opens. Internal to the package; the port only ever sees `first`/`all`/`run`.
+	 * Borrow an already-owned connection, such as the transaction handle `batch()` opens.
+	 * The caller keeps ownership; this statement does not reserve or release that handle.
 	 */
-	async rows<T>(handle: Bun.SQL): Promise<T[]> {
+	async rows<T>(handle: Pick<Bun.SQL, 'unsafe'>): Promise<T[]> {
 		return this.execute<T>(handle)
 	}
 
-	private execute<T>(handle: Bun.SQL): Promise<T[]> {
+	private async execute<T>(handle?: Pick<Bun.SQL, 'unsafe'>): Promise<T[]> {
 		if (this.values.length !== this.placeholders) {
 			throw new Error(`statement expects ${this.placeholders} bound value(s), got ${this.values.length}`)
 		}
-		return handle.unsafe<T[]>(this.text, [...this.values])
+		if (handle !== undefined) {
+			return handle.unsafe<T[]>(this.text, [...this.values])
+		}
+		// Bun 1.3.14 can route pool.unsafe() onto a connection owned by a concurrent transaction.
+		const reserved = await this.sql.reserve()
+		try {
+			return await reserved.unsafe<T[]>(this.text, [...this.values])
+		} finally {
+			reserved.release()
+		}
 	}
 }
 

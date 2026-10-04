@@ -9,7 +9,7 @@
 import type { SqlDatabase } from '@fabrika/platform'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { PostgresDatabase } from '../sql-postgres'
-import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './helpers/postgres'
+import { createPostgres, hasPostgres, type PostgresFixture, postgresUrl, skipReason } from './helpers/postgres'
 
 if (!hasPostgres) {
 	console.warn(`sql-postgres.test.ts ${skipReason}`)
@@ -263,6 +263,114 @@ describe.skipIf(!hasPostgres)('PostgresDatabase.connect', () => {
 			expect(error instanceof Error ? error.message : String(error)).not.toContain('sup3rsecret')
 		} finally {
 			await bad.close({ timeout: 0 })
+		}
+	})
+})
+
+describe.skipIf(!hasPostgres)('PostgresDatabase — pooled connection ownership', () => {
+	async function createCounter(): Promise<PostgresFixture> {
+		const counter = await createPostgres('pgpool')
+		await counter.db.prepare('CREATE TABLE counter (id INTEGER PRIMARY KEY, qty INTEGER NOT NULL)').run()
+		await counter.db.prepare('INSERT INTO counter (id, qty) VALUES (1, 0)').run()
+		return counter
+	}
+
+	test('32 standalone readers stay outside serialized mutating batches and all connections close', async () => {
+		const counter = await createCounter()
+		const pool = counter.db
+		interface ReadRow {
+			txid: string | null
+			qty: number
+		}
+		const read = pool.prepare('SELECT txid_current_if_assigned()::text AS txid, qty FROM counter WHERE id = 1')
+		try {
+			const readers = await Promise.all(Array.from({ length: 32 }, async (_, index) => {
+				const before = index % 2 === 0 ? await read.first<ReadRow>() : (await read.all<ReadRow>()).results[0]
+				await pool.batch([
+					pool.prepare('UPDATE counter SET qty = qty + 1 WHERE id = 1'),
+					pool.prepare('SELECT pg_sleep(0.001)'),
+				])
+				const after = index % 2 === 0 ? (await read.all<ReadRow>()).results[0] : await read.first<ReadRow>()
+				const run = await pool.prepare('SELECT 1 / CASE WHEN txid_current_if_assigned() IS NULL THEN 1 ELSE 0 END').run()
+				return { before, after, run }
+			}))
+			expect(readers).toHaveLength(32)
+			for (const reader of readers) {
+				expect(reader.before?.txid).toBeNull()
+				expect(reader.after?.txid).toBeNull()
+				expect(reader.run.meta.changes).toBe(0)
+			}
+			expect(await read.first<ReadRow>()).toEqual({ txid: null, qty: 32 })
+		} finally {
+			await counter.close()
+		}
+	})
+
+	test('independent read-only queries cannot see a batch update before it commits', async () => {
+		if (postgresUrl === null) throw new Error('Postgres is required')
+		const counter = await createCounter()
+		const observer = new Bun.SQL({ url: postgresUrl, max: 1 })
+		const gate = Math.floor(Math.random() * 1_000_000_000) + 1
+		let batch: ReturnType<PostgresDatabase['batch']> | undefined
+		try {
+			await observer.unsafe('SELECT pg_advisory_lock($1)', [gate])
+			batch = counter.db.batch([
+				counter.db.prepare('UPDATE counter SET qty = 1 WHERE id = 1'),
+				counter.db.prepare('SELECT pg_advisory_xact_lock(?)').bind(gate),
+			])
+			let blocked: { pid: number } | undefined
+			// The lock waiter proves the update ran and its transaction is still uncommitted.
+			while (blocked === undefined) {
+				const waiters = await observer.unsafe<{ pid: number }[]>(
+					"SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND objid = $1 AND NOT granted",
+					[gate],
+				)
+				blocked = waiters[0]
+			}
+			interface ReadRow {
+				pid: number
+				txid: string | null
+				qty: number
+			}
+			const read = counter.db.prepare('SELECT pg_backend_pid() AS pid, txid_current_if_assigned()::text AS txid, qty FROM counter WHERE id = 1')
+			const first = await read.first<ReadRow>()
+			const all = await read.all<ReadRow>()
+			for (const row of [first, ...all.results]) {
+				expect(row?.qty).toBe(0)
+				expect(row?.txid).toBeNull()
+				expect(row?.pid).not.toBe(blocked.pid)
+			}
+			expect(all.results).toHaveLength(1)
+			await expect(
+				counter.db.prepare(`SELECT 1 / CASE WHEN txid_current_if_assigned() IS NULL
+				AND (SELECT qty FROM counter WHERE id = 1) = 0 THEN 1 ELSE 0 END`).run(),
+			).resolves.toEqual({ meta: { changes: 0 } })
+		} finally {
+			await observer.unsafe('SELECT pg_advisory_unlock($1)', [gate])
+			await batch
+			await observer.close()
+			await counter.close()
+		}
+	})
+
+	test('statement failures release connections and failed batches roll back before bounded-pool reuse', async () => {
+		const counter = await createCounter()
+		try {
+			for (let index = 0; index < 8; index++) {
+				const failed = counter.db.prepare('SELECT 1 / ?').bind(0)
+				await expect(failed.first()).rejects.toBeInstanceOf(Bun.SQL.PostgresError)
+				await expect(failed.all()).rejects.toBeInstanceOf(Bun.SQL.PostgresError)
+				await expect(failed.run()).rejects.toBeInstanceOf(Bun.SQL.PostgresError)
+				await expect(counter.db.batch([
+					counter.db.prepare('UPDATE counter SET qty = qty + 1 WHERE id = 1'),
+					counter.db.prepare('INSERT INTO counter (id, qty) VALUES (1, 99)'),
+				])).rejects.toBeInstanceOf(Bun.SQL.PostgresError)
+				expect(await counter.db.prepare('SELECT qty FROM counter WHERE id = 1').first<{ qty: number }>()).toEqual({ qty: 0 })
+			}
+			await counter.db.batch([counter.db.prepare('UPDATE counter SET qty = 2 WHERE id = 1')])
+			expect(await counter.db.prepare('SELECT qty FROM counter WHERE id = 1').first<{ qty: number }>()).toEqual({ qty: 2 })
+		} finally {
+			await counter.close()
 		}
 	})
 })
