@@ -173,3 +173,93 @@ reset cleanup, encrypted leases, immutable preparation, bounded transport failur
 objects/getters, every SQL custody operation's failure boundary, and transaction rollback after closure writes.
 Postgres migration/admission behavior and a real fetch implementation are not integration-tested here.
 No cloud call, dependency installation, commit, or change outside this package was made by this unit.
+
+## Full provider and fixed broker unit — 2026-10-04
+
+This unit adds the generic execution factory, protocol 1, durable artifact custody, and a fixed
+operator-provisioned executable. The preceding sections describe the accepted transport/custody
+unit. This unit calls those interfaces and does not change their implementation or first migration.
+The coordinating session reported their accepted commits and 65 passing tests with real Postgres;
+that report is separate from the verification performed here.
+
+The factory is `createSwarmVmExecutionProvider({ database, config, client? })`, with public provider
+ID `swarmvm-execution`. Target payloads contain `poolBindingReference`; handle payloads contain
+the local reference UUID. Preparation makes no HTTP request. Complete check input is validated
+and immutably bound before admission. The new factory uses the accepted installation/project lane
+for allocate, execute, renew, and cleanup. A lost acquisition response never permits reacquisition,
+lease guessing, or takeover. A local original sender may complete the same execution from a
+positively attested broker status. Restarted observers receive no sender capability.
+
+The approved recipe identity uses the caller/operator's original raw recipe JSON, before schema
+normalization. Source consists of the four fixed files, with fatal UTF-8 checks and a 256,000-byte
+total bound. Protocol fragments are 12,000 bytes before base64. The entire outer exec request and
+NDJSON response are capped at 65,536 bytes. Each receipt binds the exact request digest, job/source
+IDs, input/source/recipe hashes, executable hash, and approved image pin. Generated stdout/stderr
+is independently drained and bounded by trusted nested PID 1; it never becomes protocol output.
+
+The broker must be compiled and installed by an operator below `/opt/fabrika/`, with a protected
+configuration at `/etc/fabrika/swarmvm-broker.json`. Its executable, Docker CLI, configuration,
+and ancestor directories are root-owned and not group/other-writable. It runs as UID/GID 2023.
+It checks the exact preloaded image repository digest and uses `--pull never`. Its fresh Docker CLI
+environment and fixed arguments are separate from generated execution. Generated source executes
+only inside a UID/GID-2023, network-none, read-only-root/source nested container with dropped
+capabilities, no-new-privileges, memory/swap/CPU/PID limits, bounded tmpfs storage, and no Docker
+socket or platform configuration mount. A dedicated outer-VM Docker daemon is an operator
+prerequisite. The broker checks a mode-0700 UID-2023 tmpfs workspace with capacity at most 16 MiB.
+
+`0002_execution_artifacts.sql` is additive. The new root exports
+`swarmVmExecutionMigrationBundle()` / `swarmVmExecutionMigrationPlan()` include both migrations
+under the original bundle, ledger, and advisory lock. Artifact records bind reference, installation,
+revision, recipe, provider, input hash, digest, byte count, and base64 content. Artifacts are persisted
+before execution closure and external cleanup, checked on every read, and retained after stop.
+Cleanup requires a tombstone, no active project admission, a new exclusive cleanup admission,
+fixed-broker nested termination, HTTP-200 wait-delete, and positive subsequent GET absence.
+202, lost/aborted responses, and outstanding prior admissions remain unknown. Preview and forward
+are explicitly denied; check health remains null.
+
+### Verification performed in this unit
+
+- `cpu-lease run -n 1 -- bun run typecheck`: passed.
+- `cpu-lease run -n 1 -- bunx --no-install tsc --noEmit -p broker/tsconfig.json`: passed, including executable fixtures.
+- `cpu-lease run -n 1 -- bun run test`: **82 passed, 4 skipped, 0 failed; 2,279 assertions**.
+  The four skips are the existing Postgres witnesses; `FABRIKA_TEST_POSTGRES_URL` is unset in this session.
+- Package Biome lint and dprint checks: passed with no findings.
+- `cpu-lease run -n 1 -- bun broker/witness.ts`: passed on local Docker with the existing preloaded
+  `oven/bun@sha256:e10577f0db68676a7024391c6e5cb4b879ebd17188ab750cf10024a6d700e5c4` image.
+  The local fixture built with network disabled and image pulling disabled. The final witnessed binary
+  SHA-256 was `66b0fd29d655134423db65b2fa5c77ddd23a4b442f4885dfd0f9c92f86a1219f`.
+  This hash identifies that local fixture build; operator CI must hash its own deployed binary.
+
+Provider tests use literal HTTP responses through the accepted SwarmClient, count actual HTTP
+effects, and retain source/lease custody in SQL. An independent process submits allocation through
+a loopback HTTP fixture while another provider instance tombstones it and attempts a higher-fence
+reference. The late positive response closes only its original owner and performs cleanup with
+zero generated runs. Other witnesses cover lost acquire/run, abort, no automatic redispatch,
+positive original-owner status, strict attestation rejection, outer-pool compatibility, source and
+artifact payloads larger than 64 KiB, known nonzero completion, claim-bound renewal, failed closure
+with retained markers, artifact corruption after stop, scoped inventory, and 200/202 deletion.
+
+The local executable witness independently verifies UID/GID, unavailable network, absent socket
+and operator configuration in generated execution, absent platform credential names, read-only
+source, dropped capabilities, no-new-privileges, configured resource limits, chunk and run
+idempotency, changed-fragment/source rejection, artifact receipt/content, and nested termination.
+It also executes large source uploads, a failing check (exit 1), generated output overflow (exit 125),
+and a timeout (exit 124). An incomplete irreversible run marker refuses redispatch and remains
+unknown despite absent Docker coordinates. Only owned fixture containers, volume, and image are
+removed; build evidence stays under ignored `broker/.work/`.
+
+The local witness exposed an inaccessible inherited image working directory for UID 2023.
+Docker CLI children now use fixed cwd `/`; generated children still use read-only `/app`.
+The fixture keeps the tmpfs workspace mounted for the outer-VM lifetime so independently invoked
+broker commands observe the same job metadata. These are local executable facts, not Swarm facts.
+
+### Remaining verification and enablement
+
+This unit made no Swarm/cloud call, created no Swarm project, installed no dependency, and made
+no commit. New artifact DDL was executed on the test SQL port; this unit did not run it against
+real Postgres. Full-path source execution on Swarm, the dedicated-daemon/workspace mapping,
+operator executable provisioning, and Swarm network/base hosting behavior remain unverified.
+The earlier nine manual cloud lifecycle probes concern the accepted transport and do not certify
+this source broker. Enabling the provider requires separately authorized operator CI deployment
+of the protected executable/configuration, approved preloaded image, and bounded workspace,
+plus a full-path Swarm check. Trusted preview provisioning remains a later unit.
