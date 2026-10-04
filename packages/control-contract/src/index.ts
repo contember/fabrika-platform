@@ -1,8 +1,82 @@
 import type { JsonValue, ProviderEnvelope } from '@fabrika/provider-contract'
+import { deliveryObject, deliveryOrganization, deliveryString } from './delivery-policy.js'
 
 export * from './builder-bootstrap.js'
 export * from './builder-connections.js'
 export * from './builder-pairing.js'
+export type {
+	AssertDeliveryDecisionInput,
+	DecideDeliveryAutomationRequest,
+	DeliveryApprovalDto,
+	DeliveryAutomationSubjectDto,
+	DeliveryCheckEvidenceDto,
+	DeliveryCloudflareSourceBindingDto,
+	DeliveryDecisionDto,
+	DeliveryDecisionReason,
+	DeliveryDelegatedActorDto,
+	DeliveryDeploySubjectDto,
+	DeliveryMergeSubjectDto,
+	DeliveryPublicationIdentityDto,
+	DeliveryPublicationSubjectDto,
+	DeliveryPullRequestEvidenceDto,
+	DeliveryPullRequestSubjectDto,
+	DeliveryRegistrationIdentityDto,
+	DeliveryRequiredCheckDto,
+	DeliveryRevisionDto,
+	DeliverySourceBindingDto,
+	DeliveryZeropsSourceBindingDto,
+	EvaluateDeliveryAutomationInput,
+	GetDeliveryDecisionRequest,
+	RecordDeliveryApprovalRequest,
+} from './delivery-evidence.js'
+export {
+	assertDeliveryDecision,
+	evaluateDeliveryAutomation,
+	parseDecideDeliveryAutomationRequest,
+	parseDeliveryApproval,
+	parseDeliveryAutomationSubject,
+	parseDeliveryCheckEvidence,
+	parseDeliveryChecks,
+	parseDeliveryDecision,
+	parseDeliveryDelegatedActor,
+	parseDeliveryPublicationIdentity,
+	parseDeliveryPullRequestEvidence,
+	parseDeliveryRegistrationIdentity,
+	parseDeliveryRequiredCheck,
+	parseDeliveryRequiredChecks,
+	parseDeliveryRevision,
+	parseDeliverySourceBinding,
+	parseGetDeliveryDecisionRequest,
+	parseRecordDeliveryApprovalRequest,
+	sameDeliverySubject,
+} from './delivery-evidence.js'
+export type {
+	DeliveryAutomationRuleDto,
+	DeliveryAutomationRulesDto,
+	DeliveryPolicyRevisionDto,
+	DeliveryPolicySnapshotDto,
+	EffectiveDeliveryPolicyDto,
+	GetDeliveryPolicyRequest,
+	PlatformDeliveryPolicyDto,
+	ProjectDeliveryPolicyDto,
+	SetPlatformDeliveryPolicyRequest,
+	SetProjectDeliveryPolicyRequest,
+} from './delivery-policy.js'
+export {
+	assertProjectDeliveryRestrictions,
+	defaultDeliveryAutomationRules,
+	parseDeliveryAutomationRules,
+	parseDeliveryPolicyRevision,
+	parseGetDeliveryPolicyRequest,
+	parsePlatformDeliveryPolicy,
+	parseProjectDeliveryPolicy,
+	parseSetPlatformDeliveryPolicyRequest,
+	parseSetProjectDeliveryPolicyRequest,
+	resolveDeliveryPolicy,
+} from './delivery-policy.js'
+export * from './delivery-publication.js'
+export * from './delivery-source.js'
+export * from './delivery-trigger.js'
 
 export type { JsonValue }
 
@@ -34,7 +108,8 @@ export interface GitHubSourceConnectionAppDto {
 		readonly type: 'Organization'
 	}
 	readonly permissions: {
-		readonly contents: 'read'
+		readonly contents: 'read' | 'write'
+		readonly pull_requests?: 'read' | 'write'
 	}
 	readonly events: readonly ['push']
 }
@@ -118,6 +193,28 @@ export interface StartGitHubSourceConnectionRequest {
 	readonly appName: string
 	readonly visibility: 'private' | 'public'
 	readonly repositories: readonly GitHubSourceRepositoryDto[]
+	readonly capability?: 'source-read' | 'builder-write'
+}
+
+export function parseStartGitHubSourceConnectionRequest(value: unknown): StartGitHubSourceConnectionRequest {
+	const data = deliveryObject(value, ['organization', 'appName', 'visibility', 'repositories', 'capability'])
+	const organization = deliveryOrganization(data, 'organization')
+	const visibility: unknown = Reflect.get(data, 'visibility')
+	if (visibility !== 'private' && visibility !== 'public') throw new Error('invalid source connection visibility')
+	const requestedCapability: unknown = Reflect.get(data, 'capability')
+	const capability = requestedCapability === undefined ? 'source-read' : requestedCapability
+	if (capability !== 'source-read' && capability !== 'builder-write') throw new Error('invalid source connection capability')
+	const entries: unknown = Reflect.get(data, 'repositories')
+	if (!Array.isArray(entries) || entries.length > 100) throw new Error('invalid source connection repositories')
+	const repositories = entries.map((entry: unknown): GitHubSourceRepositoryDto => {
+		const repository = deliveryObject(entry, ['owner', 'name'])
+		const owner = deliveryOrganization(repository, 'owner')
+		const name = deliveryString(repository, 'name', 100).toLowerCase()
+		if (owner !== organization || !/^[a-z0-9._-]+$/.test(name) || name === '.' || name === '..') throw new Error('invalid source connection repository')
+		return { owner, name }
+	}).sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
+	const uniqueRepositories = new Map(repositories.map((repository) => [repository.name, repository]))
+	return { organization, appName: deliveryString(data, 'appName', 100), visibility, repositories: [...uniqueRepositories.values()], capability }
 }
 
 export interface StartGitHubSourceConnectionResponse {
@@ -385,6 +482,10 @@ export interface TriggerDeployRequest {
 	appId: string
 	env: string
 	ref?: string
+	/** Resolution must verify this immutable commit before any deploy effect. */
+	expectedCommitSha?: string
+	/** Reference to trusted Control evidence; never a caller-supplied authorization decision. */
+	decisionId?: string
 }
 
 export interface RunTailResponse {
@@ -406,6 +507,7 @@ export type {
 	AppNamedValueInput,
 	ControlRpcContract,
 	CreateAppRequest,
+	DeliveryControlRpcContract,
 	GitHubSourceConnectionInput,
 	GitHubSourceConnectionRpcContract,
 	NamespaceIdInput,

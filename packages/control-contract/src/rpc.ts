@@ -11,6 +11,34 @@ import type {
 	RevokeKeyResult,
 } from './builder-pairing.js'
 import type {
+	DecideDeliveryAutomationRequest,
+	DeliveryApprovalDto,
+	DeliveryDecisionDto,
+	GetDeliveryDecisionRequest,
+	RecordDeliveryApprovalRequest,
+} from './delivery-evidence.js'
+import type {
+	DeliveryPolicySnapshotDto,
+	GetDeliveryPolicyRequest,
+	PlatformDeliveryPolicyDto,
+	ProjectDeliveryPolicyDto,
+	SetPlatformDeliveryPolicyRequest,
+	SetProjectDeliveryPolicyRequest,
+} from './delivery-policy.js'
+import type {
+	CreateDeliveryPublicationRequest,
+	DeliveryPublicationDto,
+	DeliveryPublishedRevisionDto,
+	PublishDeliveryRevisionRequest,
+} from './delivery-publication.js'
+import type {
+	CreateDeliveryPullRequestRequest,
+	DeliverySourceMutationResultDto,
+	DeliverySourceOperationStatusDto,
+	GetDeliverySourceOperationRequest,
+	MergeDeliveryPullRequestRequest,
+} from './delivery-source.js'
+import type {
 	AdoptDeploymentNamespaceRequest,
 	AppDto,
 	AppEnvDto,
@@ -184,4 +212,30 @@ export interface ControlRpcContract {
 	}
 	deploy: RpcProcedure<TriggerDeployRequest, RunDto>
 	register: RpcProcedure<RegisterAppRequest, RegisterAppResponse>
+}
+
+/** Composition roots opt in when they implement the policy store and credential-custody effects. */
+export interface DeliveryControlRpcContract extends ControlRpcContract {
+	deliveryPublications: {
+		create: RpcProcedure<CreateDeliveryPublicationRequest, DeliveryPublicationDto>
+	}
+	deliveryPolicy: {
+		getPlatform: RpcProcedure<void, PlatformDeliveryPolicyDto>
+		/** Platform administrators only; neither project grants nor delegation can raise the ceiling. */
+		setPlatform: RpcProcedure<SetPlatformDeliveryPolicyRequest, PlatformDeliveryPolicyDto>
+		getProject: RpcProcedure<GetDeliveryPolicyRequest, DeliveryPolicySnapshotDto>
+		setProject: RpcProcedure<SetProjectDeliveryPolicyRequest, ProjectDeliveryPolicyDto>
+	}
+	deliveryAutomation: {
+		decide: RpcProcedure<DecideDeliveryAutomationRequest, DeliveryDecisionDto>
+		getDecision: RpcProcedure<GetDeliveryDecisionRequest, DeliveryDecisionDto>
+		/** Authenticated reviewers record a decision; reviewer identity comes from IAM. */
+		recordApproval: RpcProcedure<RecordDeliveryApprovalRequest, DeliveryApprovalDto>
+	}
+	source: {
+		publishRevision: RpcProcedure<PublishDeliveryRevisionRequest, DeliveryPublishedRevisionDto>
+		status: RpcProcedure<GetDeliverySourceOperationRequest, DeliverySourceOperationStatusDto>
+		createPullRequest: RpcProcedure<CreateDeliveryPullRequestRequest, DeliverySourceMutationResultDto>
+		mergePullRequest: RpcProcedure<MergeDeliveryPullRequestRequest, DeliverySourceMutationResultDto>
+	}
 }
