@@ -11,6 +11,7 @@ import {
 import type {
 	DeliveryDecisionDto,
 	DeliveryMergeSubjectDto,
+	DeliveryModelFileChangeDto,
 	DeliveryPublicationIntentDto,
 	DeliveryPullRequestSubjectDto,
 	DeliveryTrustedSourceBundleDto,
@@ -24,10 +25,11 @@ import type { ZeropsSourceGitHubAppIdentityV1 } from '@fabrika/provider-zerops'
 import { afterEach, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { createBuilderRepositoryClient } from '../../../github-app/src/repository'
+import { MAX_GIT_METADATA_RESPONSE_BYTES } from '../../../github-app/src/repository-validation'
 import { GitHubConnection, type SourceGitHubConnection } from '../github-connection'
 import { ZeropsSourceMutationClient } from '../mutation-client'
 import type { SourceMergeRequest, SourcePublishRequest, SourcePullRequestRequest } from '../mutation-codecs'
-import { mutationFilePath } from '../mutation-codecs'
+import { mutationFilePath, parseSourcePublishRequest } from '../mutation-codecs'
 import { parseSourceBuilderBindings, type SourceBuilderBinding } from '../mutation-config'
 import { SqlSourceMutationStore } from '../mutation-store'
 import type { SourceMutationRecord } from '../mutation-store'
@@ -115,8 +117,14 @@ afterEach(() => {
 })
 
 async function harness(
-	options: { client?: GitHubBuilderRepositoryClient; now?: () => number; createStore?: (db: SourceTestDatabase) => SqlSourceMutationStore } = {},
+	options: {
+		client?: GitHubBuilderRepositoryClient
+		now?: () => number
+		createStore?: (db: SourceTestDatabase) => SqlSourceMutationStore
+		builderBinding?: SourceBuilderBinding
+	} = {},
 ) {
+	const builderBinding = options.builderBinding ?? binding
 	const db = new SourceTestDatabase()
 	databases.push(db)
 	const makeStore = () => options.createStore?.(db) ?? new SqlSourceMutationStore(db)
@@ -233,7 +241,10 @@ async function harness(
 						mintCalls++
 						if (clientUnavailable) throw new Error('transient client setup failure')
 						expect(input.repositoryId).toBe(100)
-						expect(input.allowedPaths).toEqual(binding.allowedPaths)
+						expect(input.installationId).toBe(42)
+						expect(input.owner).toBe('example')
+						expect(input.repository).toBe('app')
+						expect(input.allowedPaths).toEqual([...builderBinding.allowedPaths].sort())
 						return options.client ?? client
 					},
 				},
@@ -242,7 +253,7 @@ async function harness(
 		activateV2: async () => active,
 		statusV2: async () => buildZeropsSourceCredentialStatusResponseV2({ ...active, state: 'active' }),
 	}
-	const createOwner = () => new ZeropsSourceMutations({ github, store: makeStore(), bindings: [binding], now: options.now ?? (() => clock) })
+	const createOwner = () => new ZeropsSourceMutations({ github, store: makeStore(), bindings: [builderBinding], now: options.now ?? (() => clock) })
 	return {
 		owner: createOwner(),
 		createOwner,
@@ -380,6 +391,93 @@ async function publication(timestamp = now): Promise<SourcePublishRequest> {
 	}
 }
 
+async function publicationWithFiles(
+	modelFiles: readonly DeliveryModelFileChangeDto[],
+	compiledContent = 'trusted descriptor',
+): Promise<SourcePublishRequest> {
+	const input = await publication()
+	let bundle = {
+		...input.trustedSourceBundle,
+		modelPaths: modelFiles.map((file) => file.path),
+		compiledFiles: [{ path: 'zerops.yaml', content: compiledContent }],
+	}
+	bundle = { ...bundle, sha256: await deliveryTrustedSourceBundleSha256(bundle) }
+	let intent = { ...input.intent, modelFiles, publication: { ...input.intent.publication, trustedConfigSha256: bundle.sha256 } }
+	intent = { ...intent, publication: { ...intent.publication, intentSha256: await deliveryPublicationIntentSha256(intent) } }
+	return { ...input, intent, trustedSourceBundle: bundle, decision: decision({ kind: 'publish', publication: intent.publication }, input.decisionId) }
+}
+
+test('Source codec accepts 101 through 256 combined model and compiled changes with native deletions', async () => {
+	for (const count of [101, 128, 255, 256]) {
+		const input = await publicationWithFiles(
+			Array.from({ length: count - 1 }, (_, index) => ({ path: `src/file-${index}.ts`, content: index === 0 ? null : 'x' })),
+		)
+		const parsed = parseSourcePublishRequest(input)
+		expect(parsed.intent.modelFiles.length + parsed.trustedSourceBundle.compiledFiles.length).toBe(count)
+		expect(parsed.intent.modelFiles.find((file) => file.path === 'src/file-0.ts')?.content).toBeNull()
+		await assertDeliveryPublicationIntent(parsed.intent, parsed.trustedSourceBundle)
+	}
+})
+
+test('Source combined file count rejects 257 actual changes before credentials or durable intent', async () => {
+	const h = await harness()
+	const input = await publicationWithFiles(Array.from({ length: 256 }, (_, index) => ({ path: `src/file-${index}.ts`, content: null })))
+	expect(() => parseSourcePublishRequest(input)).toThrow('unsupported source file count')
+	await expect(h.owner.publishRevision(input, new AbortController().signal)).rejects.toThrow('unsupported source file count')
+	expect(await h.store.read(input.operationId)).toBeNull()
+	expect(h.counts().snapshotCalls).toBe(0)
+})
+
+test('Source null presence is digest-bound and compiled files cannot delete', async () => {
+	const input = await publicationWithFiles([{ path: 'src/app.ts', content: null }])
+	const parsed = parseSourcePublishRequest(input)
+	await assertDeliveryPublicationIntent(parsed.intent, parsed.trustedSourceBundle)
+	const omitted = { ...parsed.intent, modelFiles: [] }
+	const empty = { ...parsed.intent, modelFiles: [{ path: 'src/app.ts', content: '' }] }
+	expect(await deliveryPublicationIntentSha256(omitted)).not.toBe(parsed.intent.publication.intentSha256)
+	expect(await deliveryPublicationIntentSha256(empty)).not.toBe(parsed.intent.publication.intentSha256)
+	await expect(assertDeliveryPublicationIntent(omitted, parsed.trustedSourceBundle)).rejects.toThrow('intent digest mismatch')
+	await expect(assertDeliveryPublicationIntent(empty, parsed.trustedSourceBundle)).rejects.toThrow('intent digest mismatch')
+	expect(() =>
+		parseSourcePublishRequest({
+			...input,
+			trustedSourceBundle: { ...input.trustedSourceBundle, compiledFiles: [{ path: 'zerops.yaml', content: null }] },
+		})
+	).toThrow('compiled source cannot delete files')
+})
+
+test('Source deletions preserve combined ancestor, duplicate and protected-path validation', async () => {
+	const input = await publication()
+	for (const path of ['.github', '.GitHub/workflows', '.github/workflows/ci.yml', '.git/config', 'src/.Git/config']) {
+		expect(() => parseSourcePublishRequest({ ...input, intent: { ...input.intent, modelFiles: [{ path, content: null }] } })).toThrow()
+	}
+	for (const path of ['zerops.yaml', 'zerops.yaml/nested']) {
+		expect(() => parseSourcePublishRequest({ ...input, intent: { ...input.intent, modelFiles: [{ path, content: null }] } })).toThrow()
+	}
+	expect(() =>
+		parseSourcePublishRequest({
+			...input,
+			intent: { ...input.intent, modelFiles: [{ path: 'src/app.ts', content: null }, { path: 'src/app.ts', content: '' }] },
+		})
+	).toThrow('duplicate source file path')
+})
+
+test('Source deletions consume no bytes but all nonnull files retain the exact shared aggregate budget', async () => {
+	const files = [
+		{ path: 'src/deleted.ts', content: null },
+		...Array.from({ length: 4 }, (_, index) => ({ path: `src/file-${index}.ts`, content: 'x'.repeat(64 * 1024) })),
+	]
+	const input = await publicationWithFiles(files, '')
+	const parsed = parseSourcePublishRequest(input)
+	await assertDeliveryPublicationIntent(parsed.intent, parsed.trustedSourceBundle)
+	expect(() =>
+		parseSourcePublishRequest({
+			...input,
+			trustedSourceBundle: { ...input.trustedSourceBundle, compiledFiles: [{ path: 'zerops.yaml', content: 'x' }] },
+		})
+	).toThrow('unsupported source file bundle')
+})
+
 test('source publication persists immutable commit identity and creates the approved branch', async () => {
 	const h = await harness()
 	h.newBranch()
@@ -393,7 +491,7 @@ test('source publication persists immutable commit identity and creates the appr
 	expect(h.commits).toHaveLength(1)
 })
 
-test('publication refuses workflow writes, file allowlist bypasses and unsupported deletion before credentials', async () => {
+test('publication refuses workflow writes and file allowlist bypasses before credentials', async () => {
 	const h = await harness()
 	const input = await publication()
 	await expect(
@@ -402,12 +500,7 @@ test('publication refuses workflow writes, file allowlist bypasses and unsupport
 			new AbortController().signal,
 		),
 	).rejects.toThrow('unsafe source path')
-	for (
-		const file of [{ path: 'package.json', content: 'malicious' }, {
-			path: 'src/app.ts',
-			content: null,
-		}]
-	) {
+	for (const file of [{ path: 'package.json', content: 'malicious' }, { path: 'package.json', content: null }]) {
 		let bundle = { ...input.trustedSourceBundle, modelPaths: [file.path] }
 		bundle = { ...bundle, sha256: await deliveryTrustedSourceBundleSha256(bundle) }
 		let intent = { ...input.intent, modelFiles: [file], publication: { ...input.intent.publication, trustedConfigSha256: bundle.sha256 } }
@@ -664,7 +757,7 @@ test('PR title/body byte limits and malformed UTF-8 fail at the private boundary
 	expect(h.counts().prCalls).toBe(1)
 })
 
-test('unsupported publication bytes, counts, Unicode, deletion and metadata never reserve intent', async () => {
+test('unsupported publication bytes, counts, Unicode, unbound deletion and metadata never reserve intent', async () => {
 	const h = await harness()
 	const input = await publication()
 	const invalid: SourcePublishRequest[] = [
@@ -683,7 +776,7 @@ test('unsupported publication bytes, counts, Unicode, deletion and metadata neve
 				},
 			},
 		},
-		{ ...input, intent: { ...input.intent, modelFiles: Array.from({ length: 100 }, (_, index) => ({ path: `src/file${index}.ts`, content: 'x' })) } },
+		{ ...input, intent: { ...input.intent, modelFiles: Array.from({ length: 256 }, (_, index) => ({ path: `src/file${index}.ts`, content: 'x' })) } },
 		{
 			...input,
 			intent: {
@@ -738,7 +831,7 @@ test('private source path policy matches public workflow-parent and ancestor-bud
 
 type DispatchFault = 'success' | 'sync-throw' | 'reject' | 'lost' | 'lost-no-effect'
 
-async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTimestamp = now) {
+async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTimestamp = now, publicationInput?: SourcePublishRequest) {
 	let clock = now
 	let tokenClock = now * 1000
 	let prExists = kind === 'merge'
@@ -748,15 +841,29 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 	let onRead: (path: string, count: number) => void = () => {}
 	let onPrepare: () => Promise<void> = async () => {}
 	let onWrite: (path: string) => void = () => {}
+	let onMetadataResponse: (path: string) => Response | undefined = () => undefined
 	const reads = new Map<string, number>()
 	const writes: string[] = []
 	const commitBodies: unknown[] = []
+	const treeBodies: unknown[] = []
+	const metadataResponseBytes = new Map<string, number>()
+	const metadataResponse = (path: string, body: unknown): Response => {
+		const json = JSON.stringify(body)
+		metadataResponseBytes.set(path, Buffer.byteLength(json))
+		return onMetadataResponse(path) ?? new Response(json, { headers: { 'content-type': 'application/json' } })
+	}
 	const treeSha = 'f'.repeat(40)
-	const files = [{ path: 'src/app.ts', content: 'export const app = 1' }, { path: 'zerops.yaml', content: 'trusted descriptor' }]
-	const blobs = files.map((file) => ({
-		...file,
-		sha: createHash('sha1').update(`blob ${Buffer.byteLength(file.content)}\0`).update(file.content).digest('hex'),
-	}))
+	const files = publicationInput === undefined
+		? [{ path: 'src/app.ts', content: 'export const app = 1' }, { path: 'zerops.yaml', content: 'trusted descriptor' }]
+		: [...publicationInput.intent.modelFiles, ...publicationInput.trustedSourceBundle.compiledFiles]
+	const builderBinding = publicationInput === undefined ? binding : { ...binding, allowedPaths: files.map((file) => file.path).sort() }
+	const blobs = files.flatMap((file) =>
+		file.content === null ? [] : [{
+			path: file.path,
+			content: file.content,
+			sha: createHash('sha1').update(`blob ${Buffer.byteLength(file.content)}\0`).update(file.content).digest('hex'),
+		}]
+	)
 	const repo = { id: 100, name: 'app', full_name: 'example/app', owner: { login: 'example' } }
 	const pr = () => ({
 		number: 1,
@@ -773,7 +880,14 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 	const tree = () => ({
 		sha: treeSha,
 		truncated: false,
-		tree: blobs.map((blob) => ({ path: blob.path, mode: '100644', type: 'blob', sha: blob.sha, size: Buffer.byteLength(blob.content) })),
+		tree: blobs.map((blob) => ({
+			path: blob.path,
+			mode: '100644',
+			type: 'blob',
+			sha: blob.sha,
+			size: Buffer.byteLength(blob.content),
+			url: `https://api.github.com/repos/example/app/git/blobs/${blob.sha}`,
+		})),
 	})
 	const author = { name: 'Builder', email: 'builder@example.test', date: new Date(commitTimestamp * 1000).toISOString().replace('.000Z', 'Z') }
 	const commit = (sha: string) => ({
@@ -793,7 +907,7 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 		now: () => tokenClock,
 		apiBaseUrl: 'https://api.github.com',
 		timeoutMs: 1000,
-		allowedPaths: binding.allowedPaths,
+		allowedPaths: builderBinding.allowedPaths,
 		fetch: (url, init) => {
 			const path = new URL(String(url)).pathname.replace('/repos/example/app', '')
 			if (init?.method === 'GET') {
@@ -815,16 +929,19 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 				if (path.endsWith('/status')) return Promise.resolve(Response.json({ sha: head, total_count: 0, statuses: [] }))
 				if (path.startsWith('/compare/')) {
 					return Promise.resolve(
-						Response.json({
+						metadataResponse(path, {
 							base_commit: { sha: base },
 							status: 'ahead',
 							total_commits: 1,
 							commits: [{ sha: head, commit: { tree: { sha: treeSha } } }],
-							files: blobs.map((blob) => ({ filename: blob.path, status: 'modified', sha: blob.sha })),
+							files: [
+								...blobs.map((blob) => ({ filename: blob.path, status: 'modified', sha: blob.sha })),
+								...files.filter((file) => file.content === null).map((file) => ({ filename: file.path, status: 'removed', sha: base })),
+							],
 						}),
 					)
 				}
-				if (path.startsWith('/git/trees/')) return Promise.resolve(Response.json(tree()))
+				if (path.startsWith('/git/trees/')) return Promise.resolve(metadataResponse(path, tree()))
 				const blob = blobs.find((candidate) => path === `/git/blobs/${candidate.sha}`)
 				if (blob !== undefined) {
 					return Promise.resolve(
@@ -839,6 +956,11 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 				throw new Error('unexpected read')
 			}
 			writes.push(path)
+			if (path === '/git/trees') {
+				if (typeof init?.body !== 'string') throw new Error('missing tree request body')
+				const body: unknown = JSON.parse(init.body)
+				treeBodies.push(body)
+			}
 			if (path === '/git/commits') {
 				if (typeof init?.body !== 'string') throw new Error('missing commit request body')
 				const body: unknown = JSON.parse(init.body)
@@ -855,7 +977,7 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 			} else if (path === '/pulls/1/merge') {
 				isMerged = true
 				response = Response.json({ merged: true, sha: merged })
-			} else if (path === '/git/trees') response = Response.json(tree())
+			} else if (path === '/git/trees') response = metadataResponse(path, tree())
 			else if (path === '/git/commits') response = Response.json(commit(head))
 			else if (path === '/git/refs') {
 				branchExists = true
@@ -871,12 +993,14 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 			await onPrepare()
 		}
 	}
-	const h = await harness({ client, now: () => clock, createStore: (db) => new DispatchStore(db) })
+	const h = await harness({ client, now: () => clock, createStore: (db) => new DispatchStore(db), builderBinding })
 	const signal = new AbortController()
 	return {
 		...h,
 		writes,
 		commitBodies,
+		treeBodies,
+		metadataResponseBytes,
 		reads,
 		signal,
 		expireDecision: () => {
@@ -900,6 +1024,9 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 		},
 		onWrite: (hook: typeof onWrite) => {
 			onWrite = hook
+		},
+		onMetadataResponse: (hook: typeof onMetadataResponse) => {
+			onMetadataResponse = hook
 		},
 	}
 }
@@ -928,6 +1055,182 @@ test('seconds-based commit identity reaches the real GitHub commit POST as the e
 	expect(await h.createOwner().publishRevision(input, h.signal.signal)).toEqual(receipt)
 	expect(h.commitBodies).toHaveLength(1)
 })
+
+test('Source forwards an authorized null deletion into the literal guarded GitHub tree and binds the publication receipt', async () => {
+	const input = await publicationWithFiles([{ path: 'src/app.ts', content: null }])
+	const h = await dispatchHarness('publish', now, input)
+	let prepares = 0
+	h.onPrepare(async () => {
+		prepares++
+		expect((await h.store.read(input.operationId))?.state).toBe('unknown')
+	})
+	const receipt = await h.owner.publishRevision(input, h.signal.signal)
+	expect(h.treeBodies).toEqual([{
+		base_tree: 'f'.repeat(40),
+		tree: [
+			{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: null },
+			{ path: 'zerops.yaml', content: 'trusted descriptor', mode: '100644', type: 'blob' },
+		],
+	}])
+	expect(h.commitBodies).toEqual([{
+		message: 'Publish application',
+		tree: 'f'.repeat(40),
+		parents: [base],
+		author: { name: 'Builder', email: 'builder@example.test', date: '2026-10-02T00:00:00Z' },
+		committer: { name: 'Builder', email: 'builder@example.test', date: '2026-10-02T00:00:00Z' },
+	}])
+	expect(h.writes).toEqual(['/git/trees', '/git/commits', '/git/refs'])
+	expect(prepares).toBe(3)
+	expect(receipt).toMatchObject({
+		actor,
+		intentSha256: input.intent.publication.intentSha256,
+		trustedConfigSha256: input.trustedSourceBundle.sha256,
+		parentCommitSha: base,
+		revision: { source, registration, revisionId: 'revision', commitSha: head, baseCommitSha: base },
+	})
+	expect(receipt.intentSha256).not.toBe(await deliveryPublicationIntentSha256({ ...input.intent, modelFiles: [] }))
+	expect((await h.store.read(input.operationId))?.intent).toContain('"content":null')
+	expect(await h.createOwner().publishRevision(input, h.signal.signal)).toEqual(receipt)
+	expect(h.writes).toHaveLength(3)
+})
+
+test('Source publishes 101 and 256 combined changes through a constrained full allowlist and real GitHub validation', async () => {
+	for (const count of [101, 256]) {
+		const input = await publicationWithFiles(
+			Array.from({ length: count - 1 }, (_, index) => ({ path: `src/file-${index}.ts`, content: index === 0 ? null : 'x' })),
+		)
+		const allowedPaths = [...input.intent.modelFiles, ...input.trustedSourceBundle.compiledFiles].map((file) => file.path)
+		expect(parseSourceBuilderBindings([{ ...binding, allowedPaths }])[0]?.allowedPaths).toHaveLength(count)
+		const h = await dispatchHarness('publish', now, input)
+		const receipt = await h.owner.publishRevision(input, h.signal.signal)
+		expect(receipt.intentSha256).toBe(input.intent.publication.intentSha256)
+		expect(h.counts().mintCalls).toBe(1)
+		expect(h.writes).toEqual(['/git/trees', '/git/commits', '/git/refs'])
+		expect((await h.store.read(input.operationId))?.state).toBe('complete')
+	}
+})
+
+test('256 long-path changes publish complete receipts through native tree and compare JSON larger than 64 KiB', async () => {
+	for (const pathLength of [236, 500]) {
+		const prefix = `src/${'a'.repeat(pathLength - 11)}`
+		const input = await publicationWithFiles(
+			Array.from({ length: 255 }, (_, index) => ({ path: `${prefix}${String(index).padStart(4, '0')}.ts`, content: index === 0 ? null : 'x' })),
+			'xx',
+		)
+		const h = await dispatchHarness('publish', now, input)
+		let prepares = 0
+		h.onPrepare(async () => {
+			prepares++
+		})
+		h.onWrite(() => expect(prepares).toBe(h.writes.length))
+		const receipt = await h.owner.publishRevision(input, h.signal.signal)
+		expect(receipt).toMatchObject({ actor, parentCommitSha: base, intentSha256: input.intent.publication.intentSha256, revision: { commitSha: head } })
+		for (const path of ['/git/trees', `/git/trees/${'f'.repeat(40)}`, `/compare/${base}...${head}`]) {
+			const bytes = h.metadataResponseBytes.get(path)
+			expect(bytes).toBeGreaterThan(64 * 1024)
+			expect(bytes).toBeLessThan(MAX_GIT_METADATA_RESPONSE_BYTES)
+		}
+		expect(prepares).toBe(3)
+		expect(h.writes).toEqual(['/git/trees', '/git/commits', '/git/refs'])
+		expect((await h.store.read(input.operationId))?.state).toBe('complete')
+		expect((await h.store.read(input.operationId))?.workerId).toBeNull()
+		expect(await h.createOwner().publishRevision(input, h.signal.signal)).toEqual(receipt)
+		expect(h.writes).toHaveLength(3)
+		await h.store.reserve('next-publication', 'repository:100', { content: 'replacement' })
+	}
+})
+
+for (const endpoint of ['create-tree', 'recursive-tree', 'compare']) {
+	test(`${endpoint} metadata stream above 1 MiB is cancelled despite a false Content-Length and retains unknown publication custody`, async () => {
+		const input = await publicationWithFiles([{ path: 'src/app.ts', content: null }])
+		const h = await dispatchHarness('publish', now, input)
+		let cancelled = false
+		h.onMetadataResponse((path) => {
+			const target = endpoint === 'create-tree'
+				? path === '/git/trees'
+				: endpoint === 'recursive-tree'
+				? path.startsWith('/git/trees/')
+				: path.startsWith('/compare/')
+			if (!target) return undefined
+			return new Response(
+				new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(new Uint8Array(MAX_GIT_METADATA_RESPONSE_BYTES).fill(32))
+						controller.enqueue(new Uint8Array([32]))
+					},
+					cancel() {
+						cancelled = true
+					},
+				}),
+				{ headers: { 'content-length': '1' } },
+			)
+		})
+		await expect(h.owner.publishRevision(input, h.signal.signal)).rejects.toThrow('outcome-unknown')
+		expect(cancelled).toBe(true)
+		const expectedWrites = endpoint === 'compare' ? ['/git/trees', '/git/commits'] : ['/git/trees']
+		expect(h.writes).toEqual(expectedWrites)
+		expect((await h.store.read(input.operationId))?.state).toBe('unknown')
+		h.onMetadataResponse(() => undefined)
+		await expect(h.createOwner().publishRevision(input, h.signal.signal)).rejects.toThrow('outcome-unknown')
+		await expect(h.store.reserve('replacement', 'repository:100', {})).rejects.toThrow('busy')
+		expect(h.writes).toEqual(expectedWrites)
+	})
+}
+
+test('257 trusted allowed paths and 257 combined changes fail before Source credentials, intent or GitHub effects', async () => {
+	const h = await dispatchHarness('publish')
+	const allowedPaths = Array.from({ length: 257 }, (_, index) => `src/file-${index}.ts`)
+	expect(() => new ZeropsSourceMutations({ github: h.github, store: h.store, bindings: [{ ...binding, allowedPaths }], now: () => now }))
+		.toThrow('invalid source path policy')
+	const input = await publicationWithFiles(Array.from({ length: 256 }, (_, index) => ({ path: `src/file-${index}.ts`, content: null })))
+	await expect(h.owner.publishRevision(input, h.signal.signal)).rejects.toThrow('unsupported source file count')
+	expect(h.counts().snapshotCalls).toBe(0)
+	expect(h.counts().mintCalls).toBe(0)
+	expect(await h.store.read(input.operationId)).toBeNull()
+	expect(h.reads.size).toBe(0)
+	expect(h.writes).toEqual([])
+})
+
+for (const phase of ['before-tree', 'after-tree', 'after-commit']) {
+	test(`deletion publication decision expiry ${phase} blocks the next GitHub write and preserves historical outcome fences`, async () => {
+		const input = await publicationWithFiles([{ path: 'src/app.ts', content: null }])
+		const h = await dispatchHarness('publish', now, input)
+		if (phase === 'before-tree') {
+			h.onPrepare(async () => h.expireDecision())
+		} else {
+			h.onWrite((path) => {
+				if (path === (phase === 'after-tree' ? '/git/trees' : '/git/commits')) h.expireDecision()
+			})
+		}
+		await expect(h.owner.publishRevision(input, h.signal.signal)).rejects.toThrow(phase === 'before-tree' ? 'forbidden' : 'outcome-unknown')
+		const expectedWrites = phase === 'before-tree' ? [] : phase === 'after-tree' ? ['/git/trees'] : ['/git/trees', '/git/commits']
+		expect(h.writes).toEqual(expectedWrites)
+		expect((await h.store.read(input.operationId))?.state).toBe(phase === 'before-tree' ? 'refused' : 'unknown')
+		if (phase !== 'before-tree') {
+			h.resetClock()
+			h.onWrite(() => {})
+			await expect(h.createOwner().publishRevision(input, h.signal.signal)).rejects.toThrow('outcome-unknown')
+			const identity = {
+				operationId: input.operationId,
+				source,
+				actor,
+				requestSha256: await deliverySourceOperationRequestSha256(
+					{
+						kind: 'publish',
+						request: { operationId: input.operationId, decisionId: input.decisionId, publicationId: input.publicationId },
+						intent: input.intent,
+					},
+					source,
+					actor,
+				),
+			}
+			expect((await h.createOwner().status({ operation: identity, actor }, h.signal.signal)).state).toBe('indeterminate')
+			expect((await h.store.read(input.operationId))?.state).toBe('unknown')
+			await expect(h.store.reserve('replacement', 'repository:100', {})).rejects.toThrow('busy')
+			expect(h.writes).toEqual(expectedWrites)
+		}
+	})
+}
 
 for (const kind of ['pr', 'merge']) {
 	if (kind !== 'pr' && kind !== 'merge') continue

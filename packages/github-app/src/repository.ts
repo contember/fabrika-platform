@@ -26,7 +26,9 @@ import {
 	decodeSha,
 	MAX_BLOB_RESPONSE_BYTES,
 	MAX_CHANGED_FILE_BYTES,
+	MAX_CHANGED_FILES,
 	MAX_FILE_BYTES,
+	MAX_GIT_METADATA_RESPONSE_BYTES,
 	validateAllowedPaths,
 	validateBranch,
 	validateFileContent,
@@ -53,6 +55,12 @@ interface RepositoryConfig {
 }
 
 const REPOSITORY_NOT_FOUND = Symbol('repository-not-found')
+
+type GitHubTreeChange =
+	& { readonly path: string; readonly mode: '100644'; readonly type: 'blob' }
+	& (
+		{ readonly content: string } | { readonly sha: null }
+	)
 
 /** Internal factory: only the App client's verified, restricted builder-token path calls this. */
 export function createBuilderRepositoryClient(config: RepositoryConfig): GitHubBuilderRepositoryClient {
@@ -90,13 +98,14 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 			!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(input.author.date) || !Number.isFinite(Date.parse(input.author.date))
 			|| new Date(input.author.date).toISOString().replace('.000Z', 'Z') !== input.author.date
 		) throw configurationError()
-		if (input.files.length === 0 || input.files.length > 100) throw configurationError()
+		if (input.files.length === 0 || input.files.length > MAX_CHANGED_FILES) throw configurationError()
 		const paths = new Set<string>()
 		let bytes = 0
-		const files = input.files.map((file) => {
+		const files = input.files.map((file): GitHubTreeChange => {
 			validateFilePath(file.path)
 			if (!this.#config.allowedPaths.includes(file.path) || paths.has(file.path)) throw configurationError()
 			paths.add(file.path)
+			if (file.content === null) return { path: file.path, mode: '100644', type: 'blob', sha: null }
 			validateFileContent(file.content)
 			bytes += new TextEncoder().encode(file.content).byteLength
 			if (bytes > MAX_CHANGED_FILE_BYTES) throw configurationError()
@@ -104,22 +113,39 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		})
 		if (files.some((file) => files.some((other) => other.path.startsWith(`${file.path}/`)))) throw configurationError()
 		const parent = await this.readCommit(input.parentSha, input.signal)
-		const treeSha = await this.mutate('/git/trees', 'POST', { base_tree: parent.treeSha, tree: files }, input.signal, async (body) => {
-			if (objectField(body, 'truncated') !== false) throw responseError()
-			const sha = decodeSha(objectField(body, 'sha'))
-			const recursiveTree = await this.request(`/git/trees/${sha}?recursive=1`, 'GET', undefined, input.signal)
-			if (objectField(recursiveTree, 'sha') !== sha || objectField(recursiveTree, 'truncated') !== false) throw responseError()
-			const tree = boundedArray(objectField(recursiveTree, 'tree'), 1000)
-			for (const file of files) {
-				const entries = tree.filter((entry) => objectField(entry, 'path') === file.path)
-				const entry = entries[0]
-				if (
-					entries.length !== 1 || objectField(entry, 'mode') !== file.mode || objectField(entry, 'type') !== file.type
-					|| decodeSha(objectField(entry, 'sha')) !== await blobSha(file.content)
-				) throw responseError()
-			}
-			return sha
-		}, input.mutationBoundary)
+		const treeSha = await this.mutate(
+			'/git/trees',
+			'POST',
+			{ base_tree: parent.treeSha, tree: files },
+			input.signal,
+			async (body) => {
+				if (objectField(body, 'truncated') !== false) throw responseError()
+				const sha = decodeSha(objectField(body, 'sha'))
+				const recursiveTree = await this.request(`/git/trees/${sha}?recursive=1`, 'GET', undefined, input.signal, false, MAX_GIT_METADATA_RESPONSE_BYTES)
+				if (objectField(recursiveTree, 'sha') !== sha || objectField(recursiveTree, 'truncated') !== false) throw responseError()
+				const tree = boundedArray(objectField(recursiveTree, 'tree'), 1000)
+				for (const file of files) {
+					const entries = tree.filter((entry) => objectField(entry, 'path') === file.path)
+					if ('sha' in file) {
+						if (
+							entries.length !== 0 || tree.some((entry) => {
+								const path = objectField(entry, 'path')
+								return typeof path === 'string' && path.startsWith(`${file.path}/`)
+							})
+						) throw responseError()
+						continue
+					}
+					const entry = entries[0]
+					if (
+						entries.length !== 1 || objectField(entry, 'mode') !== file.mode || objectField(entry, 'type') !== file.type
+						|| decodeSha(objectField(entry, 'sha')) !== await blobSha(file.content)
+					) throw responseError()
+				}
+				return sha
+			},
+			input.mutationBoundary,
+			MAX_GIT_METADATA_RESPONSE_BYTES,
+		)
 		return this.mutate(
 			'/git/commits',
 			'POST',
@@ -338,9 +364,9 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 	}
 
 	private async requireAllowedDiff(base: string, head: string, signal?: AbortSignal): Promise<void> {
-		const body = await this.request(`/compare/${base}...${head}?per_page=100`, 'GET', undefined, signal)
+		const body = await this.request(`/compare/${base}...${head}?per_page=100`, 'GET', undefined, signal, false, MAX_GIT_METADATA_RESPONSE_BYTES)
 		const commits = boundedArray(objectField(body, 'commits'))
-		const files = boundedArray(objectField(body, 'files'))
+		const files = boundedArray(objectField(body, 'files'), MAX_CHANGED_FILES)
 		const status = objectField(body, 'status')
 		const total = objectField(body, 'total_commits')
 		if (
@@ -365,7 +391,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		})
 		for (const commit of commits) decodeSha(objectField(commit, 'sha'))
 		const treeSha = decodeSha(objectField(objectField(objectField(commits[commits.length - 1], 'commit'), 'tree'), 'sha'))
-		const treeBody = await this.request(`/git/trees/${treeSha}?recursive=1`, 'GET', undefined, signal)
+		const treeBody = await this.request(`/git/trees/${treeSha}?recursive=1`, 'GET', undefined, signal, false, MAX_GIT_METADATA_RESPONSE_BYTES)
 		if (objectField(treeBody, 'sha') !== treeSha || objectField(treeBody, 'truncated') !== false) throw responseError()
 		const tree = boundedArray(objectField(treeBody, 'tree'), 1000)
 		let totalBytes = 0
@@ -457,8 +483,9 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		signal: AbortSignal | undefined,
 		decode: (body: unknown) => T | Promise<T>,
 		mutationBoundary?: GitHubMutationBoundary,
+		maxResponseBytes?: number,
 	): Promise<T> {
-		const response = await this.request(path, method, body, signal, false, undefined, mutationBoundary)
+		const response = await this.request(path, method, body, signal, false, maxResponseBytes, mutationBoundary)
 		try {
 			return await decode(response)
 		} catch (error) {

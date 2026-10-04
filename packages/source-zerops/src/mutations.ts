@@ -70,7 +70,7 @@ export class ZeropsSourceMutations {
 		}
 		const files: GitHubFileChange[] = []
 		for (const file of [...input.intent.modelFiles, ...input.trustedSourceBundle.compiledFiles]) {
-			if (file.content === null || !binding.allowedPaths.includes(file.path)) throw new SourceMutationError('forbidden')
+			if (!binding.allowedPaths.includes(file.path)) throw new SourceMutationError('forbidden')
 			files.push({ path: file.path, content: file.content })
 		}
 		const identity = await this.identity('publish', input)

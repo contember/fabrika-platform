@@ -12,8 +12,8 @@ export interface GitHubCommit {
 
 export interface GitHubFileChange {
 	readonly path: string
-	/** UTF-8 regular-file contents. Deletion and executable/symlink writes are not supported. */
-	readonly content: string
+	/** UTF-8 regular-file contents, or null to delete the path. */
+	readonly content: string | null
 }
 
 export interface GitHubMutationDispatchGuard {

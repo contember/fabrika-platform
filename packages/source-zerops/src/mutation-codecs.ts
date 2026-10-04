@@ -1,4 +1,5 @@
 import {
+	DELIVERY_PUBLICATION_MAX_FILES,
 	parseCreateDeliveryPullRequestRequest,
 	parseDeliveryDecision,
 	parseDeliveryDelegatedActor,
@@ -173,13 +174,13 @@ function assertSupportedPublication(input: SourcePublishRequest): void {
 		throw new Error('unsupported source commit identity')
 	}
 	const files = [...input.intent.modelFiles, ...input.trustedSourceBundle.compiledFiles]
-	if (files.length === 0 || files.length > 100 || new Set(files.map((file) => file.path)).size !== files.length) {
+	if (files.length === 0 || files.length > DELIVERY_PUBLICATION_MAX_FILES || new Set(files.map((file) => file.path)).size !== files.length) {
 		throw new Error('unsupported source file count')
 	}
 	let totalBytes = 0
 	for (const file of files) {
 		mutationFilePath(file.path)
-		if (file.content === null) throw new Error('source deletion is unsupported')
+		if (file.content === null) continue
 		mutationText(file.content, 64 * 1024, true)
 		for (const character of file.content) {
 			const code = character.charCodeAt(0)

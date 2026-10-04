@@ -3,8 +3,11 @@ import type { GitHubCommit, GitHubPullRequest, GitHubRef } from './repository-ty
 import { hasAsciiControl, isPositiveSafeInteger, objectField } from './validation'
 
 export const MAX_FILE_BYTES = 64 * 1024
+export const MAX_CHANGED_FILES = 256
 export const MAX_CHANGED_FILE_BYTES = 256 * 1024
 export const MAX_BLOB_RESPONSE_BYTES = 96 * 1024
+// Covers 256 maximum-length changed paths and native API metadata while bounding repository-wide trees.
+export const MAX_GIT_METADATA_RESPONSE_BYTES = 1024 * 1024
 
 export function validateSha(value: string): void {
 	if (!/^[a-f0-9]{40}$/.test(value)) throw configurationError()
@@ -27,7 +30,7 @@ export function validateFilePath(value: string): void {
 }
 
 export function validateAllowedPaths(paths: readonly string[]): readonly string[] {
-	if (paths.length === 0 || paths.length > 100 || new Set(paths).size !== paths.length) throw configurationError()
+	if (paths.length === 0 || paths.length > MAX_CHANGED_FILES || new Set(paths).size !== paths.length) throw configurationError()
 	for (const path of paths) validateFilePath(path)
 	if (paths.some((path) => paths.some((other) => other.startsWith(`${path}/`)))) throw configurationError()
 	return [...paths]

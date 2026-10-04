@@ -1,3 +1,4 @@
+import { DELIVERY_PUBLICATION_MAX_FILES } from '@fabrika/control-contract'
 import type { DeliveryRegistrationIdentityDto, DeliverySourceBindingDto } from '@fabrika/control-contract'
 import type { GitHubRequiredCheck } from '@fabrika/github-app'
 import { mutationFilePath, mutationHasAsciiControl, mutationIdentifier, mutationObject, mutationText } from './mutation-codecs'
@@ -73,7 +74,7 @@ export function parseSourceBuilderBindings(value: unknown): readonly SourceBuild
 			|| !/^[1-9][0-9]*$/.test(githubAppId)
 		) throw new Error('invalid source repository configuration')
 		const paths: unknown = data['allowedPaths']
-		if (!Array.isArray(paths) || paths.length === 0 || paths.length > 100) throw new Error('invalid source path policy')
+		if (!Array.isArray(paths) || paths.length === 0 || paths.length > DELIVERY_PUBLICATION_MAX_FILES) throw new Error('invalid source path policy')
 		const allowedPaths = paths.map((path: unknown) => mutationFilePath(path)).sort()
 		if (new Set(allowedPaths).size !== allowedPaths.length) throw new Error('duplicate source allowed paths')
 		if (allowedPaths.some((path) => allowedPaths.some((other) => other.startsWith(`${path}/`)))) {

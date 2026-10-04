@@ -566,6 +566,166 @@ describe('explicit builder capability and credential scope', () => {
 })
 
 describe('immutable commits and fenced refs', () => {
+	test('writes null deletions as native tree entries and guards the exact parent and commit identity', async () => {
+		let prepares = 0
+		let guards = 0
+		const boundary: GitHubMutationBoundary = {
+			prepare: async () => {
+				prepares++
+				return {
+					beforeDispatch: () => {
+						guards++
+						return undefined
+					},
+				}
+			},
+		}
+		const { github, calls } = await builder([
+			Response.json(commit(BASE)),
+			async (init) => {
+				expect(guards).toBe(1)
+				expect(init?.body).toBe(JSON.stringify({
+					base_tree: TREE,
+					tree: [
+						{ path: 'README.md', mode: '100644', type: 'blob', sha: null },
+						{ path: 'src/app.ts', content: 'hello\n', mode: '100644', type: 'blob' },
+					],
+				}))
+				return Response.json({ sha: TREE, truncated: false })
+			},
+			Response.json({ sha: TREE, truncated: false, tree: [{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: BLOB_SHA }] }),
+			async (init) => {
+				expect(guards).toBe(2)
+				expect(init?.body).toBe(JSON.stringify({ message: COMMIT_INPUT.message, tree: TREE, parents: [BASE], author: AUTHOR, committer: AUTHOR }))
+				return Response.json(commit())
+			},
+		])
+		await github.createCommit({ ...COMMIT_INPUT, files: [{ path: 'README.md', content: null }, ...COMMIT_INPUT.files], mutationBoundary: boundary })
+		expect(prepares).toBe(2)
+		expect(guards).toBe(2)
+		expect(calls.slice(4).filter((call) => call.init?.method !== 'GET').map((call) => new URL(call.url).pathname)).toEqual([
+			'/repos/owner/app/git/trees',
+			'/repos/owner/app/git/commits',
+		])
+	})
+
+	test('requires deleted paths and descendants to be absent before committing', async () => {
+		for (const path of ['README.md', 'README.md/nested']) {
+			const { github, calls } = await builder([
+				Response.json(commit(BASE)),
+				Response.json({ sha: TREE, truncated: false }),
+				Response.json({ sha: TREE, truncated: false, tree: [{ path, mode: '100644', type: 'blob', sha: BLOB_SHA }] }),
+			])
+			await expect(github.createCommit({ ...COMMIT_INPUT, files: [{ path: 'README.md', content: null }] })).rejects.toThrow('outcome_unknown')
+			expect(calls.slice(4).filter((call) => call.init?.method === 'POST')).toHaveLength(1)
+		}
+	})
+
+	test('tree metadata within the endpoint byte budget still refuses truncated create and recursive responses', async () => {
+		for (const stage of ['create', 'recursive']) {
+			const truncated = { sha: TREE, truncated: true, tree: [], padding: 'x'.repeat(64 * 1024) }
+			const { github, calls } = await builder([
+				Response.json(commit(BASE)),
+				Response.json(stage === 'create' ? truncated : { sha: TREE, truncated: false }),
+				...(stage === 'recursive' ? [Response.json(truncated)] : []),
+			])
+			await expect(github.createCommit({ ...COMMIT_INPUT, files: [{ path: 'README.md', content: null }] })).rejects.toThrow('outcome_unknown')
+			expect(calls.slice(4).filter((call) => call.init?.method === 'POST')).toHaveLength(1)
+		}
+	})
+
+	test('a stale guard after a deletion tree prevents commit dispatch', async () => {
+		let stale = false
+		const boundary: GitHubMutationBoundary = {
+			prepare: async () => ({
+				beforeDispatch: () => {
+					if (stale) throw new Error('stale source')
+					return undefined
+				},
+			}),
+		}
+		const { github, calls } = await builder([
+			Response.json(commit(BASE)),
+			async () => {
+				stale = true
+				return Response.json({ sha: TREE, truncated: false })
+			},
+			Response.json({ sha: TREE, truncated: false, tree: [] }),
+		])
+		await expect(github.createCommit({ ...COMMIT_INPUT, files: [{ path: 'README.md', content: null }], mutationBoundary: boundary })).rejects.toThrow(
+			'rejected',
+		)
+		expect(calls.slice(4).filter((call) => call.init?.method === 'POST')).toHaveLength(1)
+	})
+
+	test('accepts 101 and 256 actual changes including deletions and verifies their diff before branch publication', async () => {
+		for (const count of [101, 256]) {
+			const files = Array.from({ length: count }, (_, index) => ({ path: `src/file-${index}.ts`, content: index === 0 ? null : 'hello\n' }))
+			const blobs = files.map((file) => changedBlob(file.path, file.content ?? 'old', file.content === null ? 'removed' : 'added'))
+			const diff = blobDiff(blobs)
+			const treeResponse = diff[1]
+			if (treeResponse === undefined) throw new Error('missing tree')
+			const { github, calls } = await builder(
+				[
+					Response.json(commit(BASE)),
+					Response.json({ sha: TREE, truncated: false }),
+					treeResponse.clone(),
+					Response.json(commit()),
+					...publicationReplies('create-branch', diff),
+				],
+				1000,
+				{ ...TOKEN_INPUT, allowedPaths: files.map((file) => file.path) },
+			)
+			await github.createCommit({ ...COMMIT_INPUT, files })
+			await publish(github, 'create-branch')
+			expect(calls.slice(4).filter((call) => call.init?.method === 'POST')).toHaveLength(3)
+			expect(calls.slice(4).some((call) => call.init?.method === 'POST' && call.url.includes('/git/blobs'))).toBe(false)
+		}
+	})
+
+	test('rejects 257 changes, duplicate deletions and protected deletions before repository requests', async () => {
+		const { github, calls } = await builder([])
+		const invalid = [
+			Array.from({ length: 257 }, (_, index) => ({ path: `src/file-${index}.ts`, content: null })),
+			[{ path: 'README.md', content: null }, { path: 'README.md', content: '' }],
+			...['.github', '.GitHub/workflows', '.github/workflows/ci.yml', '.git/config', 'src/.Git/config', 'src/other.ts'].map((
+				path,
+			) => [{ path, content: null }]),
+		]
+		for (const files of invalid) await expect(github.createCommit({ ...COMMIT_INPUT, files })).rejects.toThrow('configuration is invalid')
+		expect(calls).toHaveLength(4)
+		const transport = fixture([])
+		await expect((await app(transport.fetch)).mintBuilderRepositoryClient({
+			...TOKEN_INPUT,
+			allowedPaths: Array.from({ length: 257 }, (_, index) => `src/file-${index}.ts`),
+		})).rejects.toThrow('configuration is invalid')
+		expect(transport.calls).toHaveLength(0)
+	})
+
+	test('deletion uses a file slot but no content budget at the exact aggregate limit', async () => {
+		const files = [
+			{ path: 'README.md', content: null },
+			...Array.from({ length: 4 }, (_, index) => ({ path: `src/file-${index}.ts`, content: 'x'.repeat(64 * 1024) })),
+		]
+		const blobs = files.filter((file) => file.content !== null).map((file) => changedBlob(file.path, file.content ?? ''))
+		const { github, calls } = await builder(
+			[
+				Response.json(commit(BASE)),
+				Response.json({ sha: TREE, truncated: false }),
+				Response.json({ sha: TREE, truncated: false, tree: blobs.map((blob) => ({ path: blob.path, mode: '100644', type: 'blob', sha: blob.sha })) }),
+				Response.json(commit()),
+			],
+			1000,
+			{ ...TOKEN_INPUT, allowedPaths: [...files.map((file) => file.path), 'extra.ts'] },
+		)
+		await expect(github.createCommit({ ...COMMIT_INPUT, files: [...files, { path: 'extra.ts', content: 'x' }] })).rejects.toThrow(
+			'configuration is invalid',
+		)
+		expect(calls).toHaveLength(4)
+		await github.createCommit({ ...COMMIT_INPUT, files })
+		expect(calls.slice(4).filter((call) => call.init?.method === 'POST')).toHaveLength(2)
+	})
+
 	test('rejects the workflow parent itself and ancestor-colliding raw write/delete allowlists before token issuance', async () => {
 		for (const allowedPaths of [['.github'], ['.GitHub'], ['.github/workflows'], ['.github/WORKFLOWS/ci.yaml'], ['src', 'src/app.ts']]) {
 			const transport = fixture([])
