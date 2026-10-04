@@ -22,6 +22,46 @@ export interface SourceBuilderBinding {
 	readonly requiredChecks: readonly GitHubRequiredCheck[]
 }
 
+/** Composition supplies the provider and private binding; request metadata cannot select credential custody. */
+export interface SourceBindingResolver {
+	readonly provider: DeliverySourceBindingDto['provider']
+	/** Synchronous so the prepared GitHub send guard can recheck the exact binding immediately before fetch. */
+	resolve(source: DeliverySourceBindingDto, registration: DeliveryRegistrationIdentityDto): SourceBuilderBinding
+}
+
+export function createSourceBindingResolver(options: {
+	readonly provider: DeliverySourceBindingDto['provider']
+	readonly bindings: readonly SourceBuilderBinding[]
+}): SourceBindingResolver {
+	if (options.provider !== 'zerops' && options.provider !== 'cloudflare') throw new Error('invalid source composition provider')
+	const provider = options.provider
+	const bindings = parseSourceBuilderBindings(options.bindings).map((binding) =>
+		Object.freeze({
+			...binding,
+			allowedPaths: Object.freeze([...binding.allowedPaths]),
+			requiredChecks: Object.freeze(binding.requiredChecks.map((check) => Object.freeze(check))),
+		})
+	)
+	return Object.freeze({
+		provider,
+		resolve: (source: DeliverySourceBindingDto, registration: DeliveryRegistrationIdentityDto) =>
+			configuredSourceBuilderBinding(bindings, source, registration, provider),
+	})
+}
+
+export function resolveSourceBuilderBinding(
+	resolver: SourceBindingResolver,
+	source: DeliverySourceBindingDto,
+	registration: DeliveryRegistrationIdentityDto,
+): SourceBuilderBinding {
+	if (source.provider !== resolver.provider || registration.provider !== resolver.provider) throw new SourceMutationError('forbidden')
+	try {
+		return configuredSourceBuilderBinding(parseSourceBuilderBindings([resolver.resolve(source, registration)]), source, registration, resolver.provider)
+	} catch (error) {
+		throw new SourceMutationError(error instanceof SourceMutationError ? error.code : 'forbidden')
+	}
+}
+
 function positive(value: unknown): number {
 	if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) throw new Error('invalid source configuration identity')
 	return value
@@ -125,11 +165,13 @@ export function configuredSourceBuilderBinding(
 	bindings: readonly SourceBuilderBinding[],
 	source: DeliverySourceBindingDto,
 	registration: DeliveryRegistrationIdentityDto,
+	provider: DeliverySourceBindingDto['provider'] = 'zerops',
 ): SourceBuilderBinding {
-	if (source.provider !== 'zerops' || registration.provider !== 'zerops') throw new SourceMutationError('forbidden')
+	if (source.provider !== provider || registration.provider !== provider) throw new SourceMutationError('forbidden')
 	const binding = bindings.find((candidate) => candidate.appId === registration.appId && candidate.env === registration.env)
 	if (
-		binding === undefined || binding.registrationSha256 !== registration.sha256 || binding.connectionId !== source.connectionId
+		binding === undefined || binding.registrationSha256 !== registration.sha256
+		|| (source.provider === 'zerops' && binding.connectionId !== source.connectionId)
 		|| binding.installationId !== source.installationId || binding.owner !== source.owner || binding.repository !== source.repository
 		|| binding.ref !== source.ref || binding.baseRef !== source.baseRef
 	) throw new SourceMutationError('forbidden')

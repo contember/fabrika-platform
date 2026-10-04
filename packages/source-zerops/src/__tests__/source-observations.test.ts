@@ -545,6 +545,50 @@ test('ref drift during observation is refused rather than returning mixed eviden
 	await expect(h.client.observe({ ...request, signal: new AbortController().signal })).rejects.toThrow('conflict')
 })
 
+test('merged observations retain historical PR evidence and read the advanced target and merge commit separately', async () => {
+	const h = harness()
+	const merge = 'c'.repeat(40)
+	h.replace('/git/ref/heads/main', ref('main', merge))
+	h.replace(`/git/commits/${merge}`, commit(merge))
+	h.replace('/pulls/1', pr({ state: 'closed', merged: true, merged_at: new Date(now * 1000).toISOString(), merge_commit_sha: merge }))
+	const observation = await h.client.observe({ ...request, signal: new AbortController().signal })
+	expect(observation.baseCommitSha).toBe(base)
+	expect(observation.currentBaseCommitSha).toBe(merge)
+	expect(observation.headCommitSha).toBe(head)
+	expect(observation.pullRequest).toEqual({ number: 1, baseCommitSha: base, headCommitSha: head, mergeCommitSha: merge })
+	expect(observation.protection).toEqual({ baseCommitSha: base, headCommitSha: head, state: 'blocked' })
+	expect(h.calls.some(call => call.path === `/git/commits/${base}`)).toBe(true)
+	expect(h.calls.some(call => call.path === `/git/commits/${merge}`)).toBe(true)
+	expect(h.calls.filter(call => call.path === '/git/ref/heads/main')).toHaveLength(2)
+	expect(h.calls.every(call => call.method === 'GET')).toBe(true)
+	expect(() => assertDeliverySourceMergeObservation(observation)).toThrow()
+
+	const moved = 'e'.repeat(40)
+	h.replace('/git/ref/heads/main', ref('main', moved))
+	h.replace(`/git/commits/${moved}`, commit(moved))
+	const changed = await h.client.observe({ ...request, signal: new AbortController().signal })
+	expect(changed.currentBaseCommitSha).toBe(moved)
+	expect(changed.pullRequest).toEqual(observation.pullRequest)
+})
+
+test('merged observations refuse ref drift and substituted historical or merge commit objects', async () => {
+	const merge = 'c'.repeat(40)
+	for (const change of ['target-ref', 'head-ref', 'historical-commit', 'merge-commit']) {
+		const h = harness()
+		h.replace('/git/ref/heads/main', ref('main', merge))
+		h.replace(`/git/commits/${merge}`, commit(merge))
+		h.replace('/pulls/1', pr({ state: 'closed', merged: true, merged_at: new Date(now * 1000).toISOString(), merge_commit_sha: merge }))
+		if (change === 'historical-commit') h.replace(`/git/commits/${base}`, commit('e'.repeat(40)))
+		if (change === 'merge-commit') h.replace(`/git/commits/${merge}`, commit('e'.repeat(40)))
+		if (change === 'target-ref' || change === 'head-ref') {
+			const branch = change === 'target-ref' ? 'main' : 'builder'
+			h.hook((path, count) => path === `/git/ref/heads/${branch}` && count === 2 ? Response.json(ref(branch, 'e'.repeat(40))) : undefined)
+		}
+		await expect(h.client.observe({ ...request, signal: new AbortController().signal })).rejects.toThrow()
+		expect(h.calls.every(call => call.method === 'GET')).toBe(true)
+	}
+})
+
 test('excess combined check evidence is refused rather than truncated', async () => {
 	const h = harness()
 	h.replace(`/commits/${head}/check-runs`, {

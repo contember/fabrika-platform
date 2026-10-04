@@ -8,6 +8,36 @@
 			"bun": "./src/index.ts",
 			"types": "./src/index.ts",
 			"default": "./src/index.ts"
+		},
+		"./mutation-client": {
+			"bun": "./src/mutation-client.ts",
+			"types": "./src/mutation-client.ts",
+			"default": "./src/mutation-client.ts"
+		},
+		"./kernel": {
+			"bun": "./src/kernel.ts",
+			"types": "./src/kernel.ts",
+			"default": "./src/kernel.ts"
+		},
+		"./revision-binding-kernel": {
+			"bun": "./src/revision-binding-kernel.ts",
+			"types": "./src/revision-binding-kernel.ts",
+			"default": "./src/revision-binding-kernel.ts"
+		},
+		"./revision-binding-transport": {
+			"bun": "./src/revision-binding-transport.ts",
+			"types": "./src/revision-binding-transport.ts",
+			"default": "./src/revision-binding-transport.ts"
+		},
+		"./revision-binding": {
+			"bun": "./src/revision-binding.ts",
+			"types": "./src/revision-binding.ts",
+			"default": "./src/revision-binding.ts"
+		},
+		"./mutation-store": {
+			"bun": "./src/mutation-store.ts",
+			"types": "./src/mutation-store.ts",
+			"default": "./src/mutation-store.ts"
 		}
 	},
 	"scripts": {

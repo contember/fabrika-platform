@@ -1,5 +1,5 @@
 import type { SqlDatabase } from '@fabrika/platform'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { mutationIdentifier, mutationObject, mutationSha, mutationText } from './mutation-codecs'
 
 /** intent has not dispatched any repository mutation; unknown may have dispatched one. */
@@ -14,6 +14,42 @@ export interface SourceMutationRecord {
 	readonly receipt: string | null
 	readonly workerId: string | null
 }
+
+export interface SourceMutationStore {
+	reserve(operationId: string, resource: string, intent: unknown): Promise<SourceMutationRecord>
+	read(operationId: string): Promise<SourceMutationRecord | null>
+	claim(operationId: string, workerId: string): Promise<SourceMutationRecord>
+	save(operationId: string, workerId: string, state: SourceMutationState, commitSha: string | null, receipt?: unknown): Promise<void>
+	prepareDispatch(operationId: string, workerId: string): Promise<void>
+	release(operationId: string, workerId: string): Promise<void>
+}
+
+export interface SourceMutationMigration {
+	readonly bundle: 'source-mutations'
+	readonly filename: string
+	readonly statements: readonly string[]
+}
+
+/** Operator-owned SQLite/D1 and PostgreSQL DDL; kernels never apply migrations. */
+export const SOURCE_MUTATION_MIGRATIONS: readonly SourceMutationMigration[] = Object.freeze([
+	Object.freeze({
+		bundle: 'source-mutations',
+		filename: '0001_source_mutation_ledger.sql',
+		statements: Object.freeze([
+			`CREATE TABLE IF NOT EXISTS source_mutation_intents (
+				operation_id TEXT PRIMARY KEY, resource TEXT NOT NULL, request_digest TEXT NOT NULL,
+				intent TEXT NOT NULL, state TEXT NOT NULL, commit_sha TEXT, receipt TEXT, worker_id TEXT
+			)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS source_mutation_active_resource
+				ON source_mutation_intents(resource) WHERE state IN ('intent', 'unknown')`,
+			`CREATE TABLE IF NOT EXISTS source_mutation_worker_recoveries (
+				audit_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, stopped_worker_id TEXT NOT NULL,
+				operator_id TEXT NOT NULL, stop_evidence_id TEXT NOT NULL, recovered_at TEXT NOT NULL,
+				prior_state TEXT NOT NULL, request_digest TEXT NOT NULL
+			)`,
+		]),
+	}),
+])
 
 export interface SourceStoppedWorkerRecoveryInput {
 	readonly operationId: string
@@ -44,21 +80,13 @@ export function sourceMutationDigest(value: unknown): string {
 }
 
 /** SQL rows, not process promises, own operation identity and resource exclusion. */
-export class SqlSourceMutationStore {
+export class SqlSourceMutationStore implements SourceMutationStore {
 	constructor(private readonly db: SqlDatabase) {}
 
 	async initialize(): Promise<void> {
-		await this.db.prepare(`CREATE TABLE IF NOT EXISTS source_mutation_intents (
-			operation_id TEXT PRIMARY KEY, resource TEXT NOT NULL, request_digest TEXT NOT NULL,
-			intent TEXT NOT NULL, state TEXT NOT NULL, commit_sha TEXT, receipt TEXT, worker_id TEXT
-		)`).run()
-		await this.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS source_mutation_active_resource
-			ON source_mutation_intents(resource) WHERE state IN ('intent', 'unknown')`).run()
-		await this.db.prepare(`CREATE TABLE IF NOT EXISTS source_mutation_worker_recoveries (
-			audit_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, stopped_worker_id TEXT NOT NULL,
-			operator_id TEXT NOT NULL, stop_evidence_id TEXT NOT NULL, recovered_at TEXT NOT NULL,
-			prior_state TEXT NOT NULL, request_digest TEXT NOT NULL
-		)`).run()
+		for (const migration of SOURCE_MUTATION_MIGRATIONS) {
+			for (const sql of migration.statements) await this.db.prepare(sql).run()
+		}
 	}
 
 	async reserve(operationId: string, resource: string, intent: unknown): Promise<SourceMutationRecord> {
@@ -141,8 +169,8 @@ export class SqlSourceMutationStore {
 		if (mutationIdentifier(input.confirmedStoppedWorkerId) !== workerId) throw new SourceMutationError('forbidden')
 		const operatorId = mutationIdentifier(input.operatorId)
 		const stopEvidenceId = mutationIdentifier(input.stopEvidenceId)
-		const auditId = randomUUID()
-		const recoveryWorkerId = randomUUID()
+		const auditId = crypto.randomUUID()
+		const recoveryWorkerId = crypto.randomUUID()
 		const recoveredAt = new Date().toISOString()
 		const result = await this.db.batch<unknown>([
 			this.db.prepare(`UPDATE source_mutation_intents SET worker_id = ?
