@@ -51,8 +51,18 @@ function isJsonObject(value: unknown): value is JsonObject {
 	}
 }
 
-export const jsonValueSchema = z.custom<JsonValue>(isJsonValue, 'Invalid JSON value')
-export const jsonObjectSchema = z.custom<JsonObject>(isJsonObject, 'Invalid JSON object')
+export const jsonValueSchema = z.unknown().meta({
+	anyOf: [{ type: 'null' }, { type: 'boolean' }, { type: 'number' }, { type: 'string' }, { type: 'array' }, { type: 'object' }],
+}).transform((value, context) => {
+	if (isJsonValue(value)) return value
+	context.addIssue({ code: 'custom', message: 'Invalid JSON value' })
+	return z.NEVER
+})
+export const jsonObjectSchema = z.unknown().meta({ type: 'object', additionalProperties: true }).transform((value, context) => {
+	if (isJsonObject(value)) return value
+	context.addIssue({ code: 'custom', message: 'Invalid JSON object' })
+	return z.NEVER
+})
 export const rowVersionSchema = z.int().positive()
 export const cursorSchema = z.string().min(1).max(DATA_LIMITS.maxCursorLength)
 export const idempotencyKeySchema = z.string().min(1).max(DATA_LIMITS.maxIdempotencyKeyLength).regex(/^[\x21-\x7e]+$/)

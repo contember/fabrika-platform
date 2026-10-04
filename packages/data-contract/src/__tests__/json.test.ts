@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { z } from 'zod'
 import { dataDefinitionSchema, dataRequestSchema, jsonObjectSchema, type JsonValue, jsonValueSchema, operandSchema } from '../index.js'
 import { id, inventoryDefinition } from './fixtures.js'
 
@@ -10,6 +11,22 @@ function decoded(): unknown {
 }
 
 describe('lossless JSON boundary', () => {
+	test('advertises representable input schemas for primitive and nested application JSON', () => {
+		expect(z.toJSONSchema(jsonValueSchema, { io: 'input' }).anyOf?.map(schema => schema.type)).toEqual([
+			'null',
+			'boolean',
+			'number',
+			'string',
+			'array',
+			'object',
+		])
+		const object = z.toJSONSchema(jsonObjectSchema, { io: 'input' })
+		expect(object.type).toBe('object')
+		expect(object.additionalProperties).toBe(true)
+		expect(z.toJSONSchema(dataDefinitionSchema, { io: 'input' }).type).toBe('object')
+		expect(z.toJSONSchema(dataRequestSchema, { io: 'input' }).type).toBe('object')
+	})
+
 	test('preserves native JSON keys and validated values without mutation or prototype changes', () => {
 		const input = decoded()
 		const value = jsonValueSchema.parse(input)
