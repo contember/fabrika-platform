@@ -158,6 +158,16 @@ The optional `SourceConnectionPort.mutations` seam exposes publication, PR creat
 operation status. Control supplies `DeliverySourceBindingDto`, trusted decision, request and abort
 signal. Publication also supplies the immutable intent and trusted bundle. Responses carry no token.
 
+Merged-PR observations retain the historical PR/revision base in `baseCommitSha` and require
+`currentBaseCommitSha` for the freshly observed target-ref head. PR and protection evidence stay bound
+to the historical base/head. For a deployment, Control additionally requires the current target-ref
+head and observed merge commit to equal the exact expected deployment commit. For an unmerged PR or
+an observation without a PR, an optional current-base witness must equal `baseCommitSha`.
+
+The private compiler request allows 64 KiB of public publication input plus 8 KiB for trusted source
+and registration coordinates. Both private transports enforce this combined bound. The public
+publication RPC envelope remains capped at 64 KiB.
+
 The optional `SourceConnectionPort.observations` supplies `SourceObservationPort.observe` with resolved
 `sourceBinding`, `registration`, optional `pullRequestNumber` and the abort signal. It receives no
 credentials or caller actor/check assertions. `DeliverySourceObservationDto` contains source and

@@ -23,6 +23,7 @@ import { deliveryIdentifier, deliveryInteger, deliveryObject, deliveryString, de
 export const DELIVERY_PUBLICATION_MAX_FILES = 256
 export const DELIVERY_PUBLICATION_MAX_FILE_BYTES = 65536
 export const DELIVERY_PUBLICATION_MAX_TOTAL_BYTES = 262144
+export const DELIVERY_COMPILER_MAX_REQUEST_BYTES = 65536 + 8192
 
 export interface CreateDeliveryPublicationRequest {
 	readonly operationId: string

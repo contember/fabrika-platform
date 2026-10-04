@@ -33,6 +33,8 @@ export interface DeliverySourceObservationDto {
 	readonly registration: DeliveryRegistrationIdentityDto
 	readonly observedAt: number
 	readonly baseCommitSha: string
+	/** Fresh target-ref head, required when baseCommitSha records a merged PR's historical base. */
+	readonly currentBaseCommitSha?: string
 	readonly headCommitSha: string | null
 	readonly requiredChecks: readonly DeliveryRequiredCheckDto[]
 	readonly checks: readonly DeliveryCheckEvidenceDto[]
@@ -50,6 +52,7 @@ export function parseDeliverySourceObservation(value: unknown): DeliverySourceOb
 		'registration',
 		'observedAt',
 		'baseCommitSha',
+		'currentBaseCommitSha',
 		'headCommitSha',
 		'requiredChecks',
 		'checks',
@@ -64,6 +67,12 @@ export function parseDeliverySourceObservation(value: unknown): DeliverySourceOb
 	const checks = parseDeliveryChecks(Reflect.get(data, 'checks'))
 	if (checks.some((check) => check.commitSha !== headCommitSha)) throw new Error('observation check commit mismatch')
 	const pullRequest = Reflect.get(data, 'pullRequest') === null ? null : parseDeliveryPullRequestEvidence(Reflect.get(data, 'pullRequest'))
+	const currentBaseCommitSha = Object.hasOwn(data, 'currentBaseCommitSha') ? deliveryCommit(data, 'currentBaseCommitSha') : undefined
+	if (pullRequest?.mergeCommitSha) {
+		if (currentBaseCommitSha === undefined) throw new Error('merged observation requires current target commit')
+	} else if (currentBaseCommitSha !== undefined && currentBaseCommitSha !== baseCommitSha) {
+		throw new Error('unmerged observation target commit mismatch')
+	}
 	if (pullRequest !== null && (pullRequest.baseCommitSha !== baseCommitSha || pullRequest.headCommitSha !== headCommitSha)) {
 		throw new Error('observation pull request commit mismatch')
 	}
@@ -78,6 +87,7 @@ export function parseDeliverySourceObservation(value: unknown): DeliverySourceOb
 		registration,
 		observedAt: deliveryInteger(data, 'observedAt'),
 		baseCommitSha,
+		...(currentBaseCommitSha === undefined ? {} : { currentBaseCommitSha }),
 		headCommitSha,
 		requiredChecks: parseDeliveryRequiredChecks(Reflect.get(data, 'requiredChecks')),
 		checks,

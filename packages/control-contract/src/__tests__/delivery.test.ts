@@ -283,6 +283,21 @@ describe('trusted source observations', () => {
 		protection: { baseCommitSha: BASE, headCommitSha: HEAD, state: 'satisfied' },
 	}
 
+	test('merged observations preserve historical PR evidence and require a distinct current target-ref witness', () => {
+		const mergeCommitSha = 'c'.repeat(40)
+		const merged = { ...observation, pullRequest: { ...merge.pullRequest, mergeCommitSha } }
+		expect(() => parseDeliverySourceObservation(merged)).toThrow('current target commit')
+		const current = parseDeliverySourceObservation({ ...merged, currentBaseCommitSha: mergeCommitSha })
+		expect(current.baseCommitSha).toBe(BASE)
+		expect(current.currentBaseCommitSha).toBe(mergeCommitSha)
+		expect(current.pullRequest?.baseCommitSha).toBe(BASE)
+		expect(current.protection.baseCommitSha).toBe(BASE)
+		expect(parseDeliverySourceObservation({ ...merged, currentBaseCommitSha: 'd'.repeat(40) }).currentBaseCommitSha).toBe('d'.repeat(40))
+		expect(() => parseDeliverySourceObservation({ ...merged, currentBaseCommitSha: 'not-a-commit' })).toThrow()
+		expect(() => parseDeliverySourceObservation({ ...observation, currentBaseCommitSha: mergeCommitSha })).toThrow('target commit mismatch')
+		expect(parseDeliverySourceObservation({ ...observation, currentBaseCommitSha: BASE }).currentBaseCommitSha).toBe(BASE)
+	})
+
 	test('binding checks refuse another source, registration, PR, or inconsistent commit snapshot', () => {
 		expect(assertDeliverySourceObservation(pr.revision.source, pr.revision.registration, observation, 42)).toEqual(observation)
 		for (
