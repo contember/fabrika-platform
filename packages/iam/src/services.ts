@@ -2,7 +2,10 @@ import { LOCAL_ENVIRONMENT, readEnvironmentName } from '@fabrika/auth-core'
 import type { EmailSender } from '@fabrika/email'
 import { ResendEmailSender } from '@fabrika/email/resend'
 import { z } from 'zod'
+import { type DataAuthorityRegistration, parseDataAuthorityConfig } from './data-authority-config'
+import { type DataAuthorityProvisioningPolicy, parseDataAuthorityProvisioningConfig } from './data-authority-provisioning-config'
 import type { IamRepositories } from './db'
+import { type DelegationRefreshRegistration, parseDelegationRefreshConfig } from './delegation-refresh-config'
 import { normalizeEmailIdentity } from './email-identity'
 import type { Env } from './env'
 import { type OAuthConfig, parseOAuthConfig } from './oauth-config'
@@ -25,6 +28,9 @@ export interface Services {
 }
 
 export interface Config {
+	readonly dataAuthorityProvisioning?: readonly DataAuthorityProvisioningPolicy[]
+	readonly delegationRefresh?: readonly DelegationRefreshRegistration[]
+	readonly dataAuthority?: readonly DataAuthorityRegistration[]
 	readonly oauth?: OAuthConfig
 	/**
 	 * The central human-admission allowlist — who may self-provision as a HUMAN at login. A `*` entry
@@ -144,6 +150,9 @@ export function buildServices(env: Env): Services {
 		passwordHasher: new WebCryptoPasswordHasher(),
 		email: buildEmailSender(env),
 		config: {
+			dataAuthorityProvisioning: parseDataAuthorityProvisioningConfig(env.DATA_AUTHORITY_PROVISIONING_CONFIG),
+			delegationRefresh: parseDelegationRefreshConfig(env.DELEGATION_REFRESH_CONFIG),
+			dataAuthority: parseDataAuthorityConfig(env.DATA_AUTHORITY_CONFIG),
 			oauth: parseOAuthConfig(env.OAUTH_CONFIG),
 			human: {
 				emailDomains: parseStringArray(env.HUMAN_EMAIL_DOMAINS),

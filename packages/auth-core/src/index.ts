@@ -1,6 +1,9 @@
 // @fabrika/auth-core — pure logic, types, and wire names shared across auth components and apps.
 export * from './authentication'
+export * from './data-authority'
+export * from './data-authority-provisioning'
 export * from './delegation'
+export * from './delegation-refresh'
 export * from './delegation-targets'
 export * from './device'
 export * from './environment'

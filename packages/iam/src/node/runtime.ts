@@ -103,6 +103,9 @@ export function createRuntime(source: Record<string, string | undefined> = proce
 		// gateway default) stays distinguishable from an explicit empty value (no JWT may administer).
 		ADMIN_AUDIENCES: source['FABRIKA_IAM_ADMIN_AUDIENCES'],
 		OAUTH_CONFIG: source['FABRIKA_IAM_OAUTH_CONFIG'],
+		DATA_AUTHORITY_CONFIG: source['FABRIKA_IAM_DATA_AUTHORITY_CONFIG'],
+		DATA_AUTHORITY_PROVISIONING_CONFIG: source['FABRIKA_IAM_DATA_AUTHORITY_PROVISIONING_CONFIG'],
+		DELEGATION_REFRESH_CONFIG: source['FABRIKA_IAM_DELEGATION_REFRESH_CONFIG'],
 		ENVIRONMENT: environment,
 		LOCAL_DEV_LOGIN: source['LOCAL_DEV_LOGIN'] ?? '',
 		ISSUER: issuer,

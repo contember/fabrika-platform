@@ -3,6 +3,7 @@ import { PasswordRepository } from './password-db'
 import { AppSchemaRepository } from './repositories/app-schema'
 import { AuditRepository } from './repositories/audit'
 import { CredentialRepository } from './repositories/credentials'
+import { DataAuthorityRepository } from './repositories/data-authority'
 import { DeviceAuthorizationRepository } from './repositories/device'
 import { GrantRepository } from './repositories/grants'
 import { HandoffRepository } from './repositories/handoff'
@@ -21,6 +22,7 @@ export { type AuthenticationMethod, SessionRepository, type SessionRow } from '.
 
 /** IAM persistence capabilities selected together by a runtime composition root. */
 export interface IamRepositories {
+	dataAuthority: DataAuthorityRepository
 	oauth: OAuthRepository
 	device: DeviceAuthorizationRepository
 	principals: PrincipalRepository
@@ -36,6 +38,7 @@ export interface IamRepositories {
 /** The portable repository bundle. A composition root may replace one complete capability. */
 export function createIamRepositories(db: SqlDatabase, replacements: Partial<IamRepositories> = {}): IamRepositories {
 	return {
+		dataAuthority: replacements.dataAuthority ?? new DataAuthorityRepository(db),
 		oauth: replacements.oauth ?? new OAuthRepository(db),
 		device: replacements.device ?? new DeviceAuthorizationRepository(db),
 		principals: replacements.principals ?? new PrincipalRepository(db),

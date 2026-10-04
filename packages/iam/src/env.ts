@@ -49,6 +49,10 @@ export interface Env {
 	 */
 	ADMIN_AUDIENCES?: string
 	OAUTH_CONFIG?: string
+	/** Secret JSON: each trusted data registration contains its own transport credential. */
+	DATA_AUTHORITY_CONFIG?: string
+	DATA_AUTHORITY_PROVISIONING_CONFIG?: string
+	DELEGATION_REFRESH_CONFIG?: string
 	/** `local` / `stage` / `prod`. */
 	ENVIRONMENT: string
 	/** Explicit local-only human login bypass. Ignored unless `ENVIRONMENT=local`. */

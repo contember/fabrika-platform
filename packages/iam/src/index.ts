@@ -2,11 +2,21 @@ import type {
 	ApproveDeviceAuthorizationInput,
 	ApproveDeviceAuthorizationResult,
 	AuditInput,
+	DataAuthorityCaller,
+	DataAuthorityProvisioningCaller,
+	DataAuthorityResult,
 	DelegateAccessInput,
 	DelegateAccessResult,
+	DelegationRefreshCaller,
 	DenyDeviceAuthorizationResult,
+	EnrollDataAuthorityTargetInput,
+	EnrollDataAuthorityTargetResult,
+	EstablishDataAuthorityInput,
 	ExchangeAuthCodeInput,
 	ExchangeAuthCodeResult,
+	IamDataAuthorityProvisioningRpc,
+	IamDataAuthorityRpc,
+	IamDelegationRefreshRpc,
 	IamDelegationRpc,
 	IamHandoffRpc,
 	IamRpc,
@@ -25,14 +35,21 @@ import type {
 	MintFromKeyResult,
 	MintTokenInput,
 	MintTokenResult,
+	PrepareDispatchAuthorityInput,
+	RefreshDataAuthorityInput,
+	RefreshDelegationInput,
+	RefreshDelegationResult,
 	RevokeKeyInput,
 	RevokeKeyResult,
 } from '@fabrika/auth-core'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { createIamApp } from './app'
 import { runIamMaintenance } from './cron'
+import { createIamDataAuthorityRpc } from './data-authority'
+import { createIamDataAuthorityProvisioningRpc } from './data-authority-provisioning'
 import { createIamRepositories } from './db'
 import { createIamDelegationRpc } from './delegation'
+import { createIamDelegationRefreshRpc } from './delegation-refresh'
 import type { Env } from './env'
 import { createIamRpc } from './rpc'
 
@@ -162,3 +179,30 @@ export class Propustka extends WorkerEntrypoint<WorkerBindings> implements IamRp
 }
 
 export default Propustka
+
+export class IamDataAuthorityProvisioning extends WorkerEntrypoint<WorkerBindings> implements IamDataAuthorityProvisioningRpc {
+	enrollTarget(caller: DataAuthorityProvisioningCaller, input: EnrollDataAuthorityTargetInput): Promise<EnrollDataAuthorityTargetResult> {
+		return createIamDataAuthorityProvisioningRpc(iamEnv(this.env)).enrollTarget(caller, input)
+	}
+}
+
+export class IamDelegationRefresh extends WorkerEntrypoint<WorkerBindings> implements IamDelegationRefreshRpc {
+	refreshDelegation(caller: DelegationRefreshCaller, input: RefreshDelegationInput): Promise<RefreshDelegationResult> {
+		return createIamDelegationRefreshRpc(iamEnv(this.env)).refreshDelegation(caller, input)
+	}
+}
+
+export class IamDataAuthority extends WorkerEntrypoint<WorkerBindings> implements IamDataAuthorityRpc {
+	private get rpc(): IamDataAuthorityRpc {
+		return createIamDataAuthorityRpc(iamEnv(this.env))
+	}
+	establish(caller: DataAuthorityCaller, input: EstablishDataAuthorityInput): Promise<DataAuthorityResult> {
+		return this.rpc.establish(caller, input)
+	}
+	refresh(caller: DataAuthorityCaller, input: RefreshDataAuthorityInput): Promise<DataAuthorityResult> {
+		return this.rpc.refresh(caller, input)
+	}
+	prepareDispatch(caller: DataAuthorityCaller, input: PrepareDispatchAuthorityInput): Promise<DataAuthorityResult> {
+		return this.rpc.prepareDispatch(caller, input)
+	}
+}

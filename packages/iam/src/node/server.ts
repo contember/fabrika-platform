@@ -18,6 +18,9 @@
 import { createBunHandler } from '@fabrika/app/bun'
 import { CLIENT_ADDRESS_HEADER } from '@fabrika/auth-core'
 import { createIamApp } from '../app'
+import { DATA_AUTHORITY_PATH, handleDataAuthorityHttp } from '../data-authority-http'
+import { handleDataAuthorityProvisioningHttp } from '../data-authority-provisioning-http'
+import { DELEGATION_REFRESH_PATH, handleDelegationRefreshHttp } from '../delegation-refresh-http'
 import { createRuntime, type Runtime } from './runtime'
 
 /** Build the server's fetch handler for an assembled runtime. Exported so a test can drive it directly. */
@@ -33,7 +36,13 @@ export function createFetchHandler(runtime: Runtime): (request: Request) => Prom
 		// balancer hides the client makes every client share one bucket, not a forgeable one.
 		clientAddressHeader: CLIENT_ADDRESS_HEADER,
 	})
-	return createBunHandler(app, runtime.env, { executionContext: runtime.ctx }).fetch
+	const handler = createBunHandler(app, runtime.env, { executionContext: runtime.ctx }).fetch
+	return (request) => {
+		const pathname = new URL(request.url).pathname
+		if (pathname.startsWith('/data-authority-provisioning/')) return handleDataAuthorityProvisioningHttp(request, runtime.env)
+		if (pathname === DELEGATION_REFRESH_PATH) return handleDelegationRefreshHttp(request, runtime.env)
+		return pathname.startsWith(DATA_AUTHORITY_PATH) ? handleDataAuthorityHttp(request, runtime.env) : handler(request)
+	}
 }
 
 async function main(): Promise<void> {

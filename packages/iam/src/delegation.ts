@@ -13,6 +13,7 @@ import {
 	permits,
 	uuidv7,
 } from '@fabrika/auth-core'
+import { canonicalAuthorityPermissions } from './data-authority-values'
 import type { Env } from './env'
 import { interactiveSession } from './interactive'
 import { concreteAuthority, oauthGrantAuthority, permissionEntries } from './oauth-authority'
@@ -185,6 +186,7 @@ export async function delegateAccess(services: Services, env: Env, raw: unknown)
 		resource: input.resource,
 		provenance: JSON.stringify(source.authentication),
 		permissions: JSON.stringify(input.permissions),
+		sourcePermissions: JSON.stringify(canonicalAuthorityPermissions(source.permissions)),
 		targets: JSON.stringify(input.targets),
 		grantIds: JSON.stringify(grantIds),
 		requestId: input.requestId,

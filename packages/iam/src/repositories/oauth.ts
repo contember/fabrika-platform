@@ -48,6 +48,23 @@ export interface OAuthRefreshRow {
 	revoked_at: number | null
 }
 
+export interface DelegationRefreshRecord {
+	id: string
+	principal_id: string
+	source_app: string
+	target_app: string
+	resource: string
+	provenance: string
+	permissions: string
+	targets: string
+	grant_ids: string
+	source_permissions: string | null
+	expires_at: number
+	jti: string
+	mint_provenance: string
+	mint_expires_at: number
+}
+
 export class OAuthRepository {
 	constructor(private readonly db: SqlDatabase) {}
 
@@ -239,6 +256,7 @@ export class OAuthRepository {
 		resource: string
 		provenance: string
 		permissions: string
+		sourcePermissions: string
 		targets: string
 		grantIds: string
 		requestId: string
@@ -249,8 +267,8 @@ export class OAuthRepository {
 	}): Promise<string | null> {
 		const row = await this.db.prepare(`INSERT INTO iam_delegations
 			(id, principal_id, source_app, target_app, resource, provenance, permissions, targets, grant_ids, request_id, created_at, expires_at,
-			 source_kind, source_id, coordinate_digest)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 source_kind, source_id, coordinate_digest, source_permissions)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (source_kind, source_id, source_app, request_id) DO UPDATE SET id = iam_delegations.id
 			WHERE iam_delegations.coordinate_digest = excluded.coordinate_digest RETURNING id`).bind(
 			input.id,
@@ -268,6 +286,7 @@ export class OAuthRepository {
 			input.sourceKind,
 			input.sourceId,
 			input.coordinateDigest,
+			input.sourcePermissions,
 		).first<{ id: string }>()
 		return row?.id ?? null
 	}
@@ -275,5 +294,12 @@ export class OAuthRepository {
 	async recordDelegationMint(input: { jti: string; delegationId: string; provenance: string; grantIds: string; expiresAt: number }): Promise<void> {
 		await this.db.prepare(`INSERT INTO iam_delegation_mints (jti, delegation_id, provenance, grant_ids, created_at, expires_at)
 			VALUES (?, ?, ?, ?, ?, ?)`).bind(input.jti, input.delegationId, input.provenance, input.grantIds, unixNow(), input.expiresAt).run()
+	}
+
+	delegationForRefresh(id: string): Promise<DelegationRefreshRecord | null> {
+		return this.db.prepare(`SELECT d.*, m.jti, m.provenance AS mint_provenance, m.expires_at AS mint_expires_at
+			FROM iam_delegations d JOIN iam_delegation_mints m ON m.delegation_id = d.id
+			WHERE d.id = ? AND m.expires_at = d.expires_at ORDER BY m.created_at, m.jti LIMIT 1`)
+			.bind(id).first<DelegationRefreshRecord>()
 	}
 }

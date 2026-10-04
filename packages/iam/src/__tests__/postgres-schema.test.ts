@@ -95,6 +95,8 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0008_device_authorizations.sql' },
 			{ bundle: 'iam', name: '0009_oauth.sql' },
 			{ bundle: 'iam', name: '0010_oauth_admission_and_delegation_identity.sql' },
+			{ bundle: 'iam', name: '0011_data_authority.sql' },
+			{ bundle: 'iam', name: '0012_data_authority_enrollment.sql' },
 		])
 	})
 
