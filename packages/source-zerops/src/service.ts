@@ -34,6 +34,23 @@ import {
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { cancelled, SourceFailure } from './failure'
 import type { SourceGitHubConnection } from './github-connection'
+import {
+	parseSourceMergeRequest,
+	parseSourceObservationRequest,
+	parseSourceOperationStatusRequest,
+	parseSourcePublishRequest,
+	parseSourcePullRequestRequest,
+	SOURCE_MERGE_PATH,
+	SOURCE_MUTATION_MAX_BYTES,
+	SOURCE_MUTATION_STATUS_PATH,
+	SOURCE_OBSERVATION_MAX_BYTES,
+	SOURCE_OBSERVE_PATH,
+	SOURCE_PUBLISH_PATH,
+	SOURCE_PULL_REQUEST_PATH,
+} from './mutation-codecs'
+import { SourceMutationError } from './mutation-store'
+import type { ZeropsSourceMutations } from './mutations'
+import type { ZeropsSourceObservations } from './observations'
 import { type RepositorySource, TarballRepositorySource } from './repository'
 import type { ArchiveSummary, SourceBytes } from './tar'
 
@@ -58,6 +75,8 @@ export type SourceUploadFetch = (
 
 export interface ZeropsSourceServiceOptions {
 	rpcKey: string
+	mutations?: ZeropsSourceMutations
+	observations?: ZeropsSourceObservations
 	github?: SourceGitHubConnection
 	repository?: RepositorySource
 	uploadFetch?: SourceUploadFetch
@@ -84,6 +103,8 @@ export class ZeropsSourceService {
 	private readonly credentialTimeoutMs: number
 	private readonly github: SourceGitHubConnection | undefined
 	private readonly running = new Map<string, RunningUpload>()
+	private readonly mutations: ZeropsSourceMutations | undefined
+	private readonly observations: ZeropsSourceObservations | undefined
 
 	constructor(options: ZeropsSourceServiceOptions) {
 		if (options.rpcKey.length < 32 || options.rpcKey.length > 4096) {
@@ -115,6 +136,8 @@ export class ZeropsSourceService {
 		validateOperationTimeout(this.operationTimeoutsMs.resolve, SOURCE_OPERATION_TIMEOUTS_MS.resolve)
 		validateOperationTimeout(this.operationTimeoutsMs.upload, SOURCE_OPERATION_TIMEOUTS_MS.upload)
 		this.github = options.github
+		this.mutations = options.mutations
+		this.observations = options.observations
 	}
 
 	async fetch(request: Request): Promise<Response> {
@@ -138,18 +161,39 @@ export class ZeropsSourceService {
 				new SourceFailure('invalid_request', 'validate', false, 404),
 			)
 		}
-		const credentialDeadline = stage === 'credentials' ? operationDeadline(request.signal, this.credentialTimeoutMs) : undefined
+		const mutation = isMutationPath(path)
+		const observation = path === SOURCE_OBSERVE_PATH
+		const credentialDeadline = stage === 'credentials' ? operationDeadline(request.signal, mutation ? 120_000 : this.credentialTimeoutMs) : undefined
 		const requestSignal = credentialDeadline?.signal ?? request.signal
 		try {
 			const body = await readRequestJson(
 				request,
-				path === ZEROPS_SOURCE_CREDENTIAL_ACTIVATE_PATH_V2
+				mutation ? SOURCE_MUTATION_MAX_BYTES : path === ZEROPS_SOURCE_CREDENTIAL_ACTIVATE_PATH_V2
 					? MAX_CREDENTIAL_ACTIVATE_REQUEST_BYTES
 					: MAX_REQUEST_BYTES,
 				stage,
 				requestSignal,
 			)
 			switch (path) {
+				case SOURCE_OBSERVE_PATH:
+					if (this.observations === undefined) throw new SourceMutationError('unavailable')
+					return jsonResponse(
+						await this.observations.observe(decodeRequest(() => parseSourceObservationRequest(body)), requestSignal),
+						200,
+						SOURCE_OBSERVATION_MAX_BYTES,
+					)
+				case SOURCE_PUBLISH_PATH:
+					if (this.mutations === undefined) throw new SourceMutationError('unavailable')
+					return jsonResponse(await this.mutations.publishRevision(decodeRequest(() => parseSourcePublishRequest(body)), requestSignal))
+				case SOURCE_PULL_REQUEST_PATH:
+					if (this.mutations === undefined) throw new SourceMutationError('unavailable')
+					return jsonResponse(await this.mutations.createPullRequest(decodeRequest(() => parseSourcePullRequestRequest(body)), requestSignal))
+				case SOURCE_MERGE_PATH:
+					if (this.mutations === undefined) throw new SourceMutationError('unavailable')
+					return jsonResponse(await this.mutations.mergePullRequest(decodeRequest(() => parseSourceMergeRequest(body)), requestSignal))
+				case SOURCE_MUTATION_STATUS_PATH:
+					if (this.mutations === undefined) throw new SourceMutationError('unavailable')
+					return jsonResponse(await this.mutations.status(decodeRequest(() => parseSourceOperationStatusRequest(body)), requestSignal))
 				case ZEROPS_SOURCE_CREDENTIAL_STATUS_PATH_V2: {
 					const input = decodeRequest(() => decodeZeropsSourceCredentialStatusRequestV2(body))
 					const statusV2 = this.github?.statusV2
@@ -239,6 +283,10 @@ export class ZeropsSourceService {
 				}
 			}
 		} catch (error) {
+			if ((mutation || observation) && error instanceof SourceMutationError) {
+				const status = error.code === 'forbidden' ? 403 : error.code === 'unavailable' ? 503 : error.code === 'outcome-unknown' ? 502 : 409
+				return jsonResponse({ error: { code: error.code } }, status)
+			}
 			if (request.signal.aborted) return failureResponse(cancelled(stage))
 			if (credentialDeadline?.timedOut() === true) {
 				const retryable = path !== ZEROPS_SOURCE_CREDENTIAL_ACTIVATE_PATH_V2 && path !== ZEROPS_SOURCE_WEBHOOK_CONFIGURE_PATH
@@ -589,6 +637,7 @@ function decodeRequest<T>(decode: () => T): T {
 }
 
 function stageForPath(path: string): ZeropsSourceErrorStage {
+	if (isMutationPath(path) || path === SOURCE_OBSERVE_PATH) return 'credentials'
 	if (path === ZEROPS_SOURCE_RESOLVE_PATH || path === ZEROPS_SOURCE_RESOLVE_PATH_V2) return 'resolve'
 	if (path === ZEROPS_SOURCE_UPLOAD_PATH || path === ZEROPS_SOURCE_UPLOAD_PATH_V2) return 'upload'
 	if (path === ZEROPS_SOURCE_CANCEL_PATH) return 'cancel'
@@ -599,8 +648,14 @@ function stageForPath(path: string): ZeropsSourceErrorStage {
 	return 'validate'
 }
 
-function jsonResponse(value: unknown, status = 200): Response {
-	return new Response(JSON.stringify(value), {
+function isMutationPath(path: string): boolean {
+	return [SOURCE_PUBLISH_PATH, SOURCE_PULL_REQUEST_PATH, SOURCE_MERGE_PATH, SOURCE_MUTATION_STATUS_PATH].includes(path)
+}
+
+function jsonResponse(value: unknown, status = 200, maxBytes?: number): Response {
+	const body = JSON.stringify(value)
+	if (maxBytes !== undefined && new TextEncoder().encode(body).byteLength > maxBytes) throw new SourceMutationError('refused')
+	return new Response(body, {
 		status,
 		headers: { 'content-type': 'application/json; charset=utf-8' },
 	})

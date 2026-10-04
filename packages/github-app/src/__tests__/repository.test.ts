@@ -11,6 +11,7 @@ import {
 	type GitHubMergePullRequestInput,
 	type GitHubMergeReconciliation,
 	type GitHubMutationBoundary,
+	type GitHubPullRequest,
 	GitHubRepositoryError,
 } from '..'
 import { objectField } from '../validation'
@@ -565,6 +566,14 @@ describe('explicit builder capability and credential scope', () => {
 })
 
 describe('immutable commits and fenced refs', () => {
+	test('rejects the workflow parent itself and ancestor-colliding raw write/delete allowlists before token issuance', async () => {
+		for (const allowedPaths of [['.github'], ['.GitHub'], ['.github/workflows'], ['.github/WORKFLOWS/ci.yaml'], ['src', 'src/app.ts']]) {
+			const transport = fixture([])
+			const github = await app(transport.fetch)
+			await expect(github.mintBuilderRepositoryClient({ ...TOKEN_INPUT, allowedPaths })).rejects.toThrow('configuration is invalid')
+			expect(transport.calls).toHaveLength(0)
+		}
+	})
 	test('writes exact UTF-8 files into a tree and validates returned commit against immutable intent', async () => {
 		const blob = 'ce013625030ba8dba906f756967f9e9ca394464a'
 		const { github, calls } = await builder([
@@ -716,6 +725,33 @@ describe('immutable commits and fenced refs', () => {
 })
 
 describe('PR creation and reconciliation', () => {
+	test('PR mergeability read schema accepts only typed booleans and maps absent or future states to unknown', async () => {
+		const states: readonly (GitHubPullRequest['mergeableState'] | 'future-state')[] = [
+			'clean',
+			'dirty',
+			'blocked',
+			'behind',
+			'unstable',
+			'has_hooks',
+			'draft',
+			'unknown',
+			'future-state',
+		]
+		for (const mergeableState of states) {
+			const { github } = await builder([Response.json(pr({ mergeable: true, mergeable_state: mergeableState }))])
+			const result = await github.readPullRequest(3)
+			expect(result.mergeable).toBe(true)
+			expect(result.mergeableState).toBe(mergeableState === 'future-state' ? 'unknown' : mergeableState)
+		}
+		const missing = await builder([Response.json(pr())])
+		expect((await missing.github.readPullRequest(3)).mergeable).toBeNull()
+		const nullValue = await builder([Response.json(pr({ mergeable: null }))])
+		expect((await nullValue.github.readPullRequest(3)).mergeableState).toBe('unknown')
+		for (const fields of [{ mergeable: 'true' }, { mergeable_state: 3 }, { mergeable_state: null }]) {
+			const { github } = await builder([Response.json(pr(fields))])
+			await expect(github.readPullRequest(3)).rejects.toThrow('response is invalid')
+		}
+	})
 	const input = { headBranch: 'builder/task', baseBranch: 'main', expectedHeadSha: HEAD, expectedBaseSha: BASE, title: 'Implement', body: 'Change' }
 
 	test('reconciles before creating and returns a verified PR on retry without another mutation', async () => {

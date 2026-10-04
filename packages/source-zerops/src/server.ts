@@ -27,6 +27,7 @@ async function main(): Promise<void> {
 		console.info(`fabrika source shutting down (${signal})`)
 		void server
 			.stop(false)
+			.then(() => runtime.close())
 			.then(() => process.exit(0))
 			.catch(() => {
 				console.error('source shutdown failed')

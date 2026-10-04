@@ -58,6 +58,8 @@ export interface GitHubPullRequest {
 	readonly state: 'open' | 'closed'
 	readonly draft: boolean
 	readonly merged: boolean
+	readonly mergeable: boolean | null
+	readonly mergeableState: 'clean' | 'dirty' | 'blocked' | 'behind' | 'unstable' | 'has_hooks' | 'draft' | 'unknown'
 	readonly mergeCommitSha: string | null
 	readonly head: GitHubRef
 	readonly base: GitHubRef

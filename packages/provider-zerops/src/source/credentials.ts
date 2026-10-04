@@ -44,6 +44,7 @@ const credentialBundleSchema = z.object({
 	connectionId: identifierSchema,
 	githubAppId: z.string().min(1).max(32).regex(GITHUB_APP_ID_PATTERN),
 	privateKeyPem: z.string().min(1).max(MAX_GITHUB_APP_PRIVATE_KEY_LENGTH).refine(isCanonicalPrivateKeyPem, 'privateKeyPem is invalid'),
+	capability: z.literal('builder-write').optional(),
 }).strict()
 
 const githubAppIdentitySchema = z.object({
@@ -52,7 +53,10 @@ const githubAppIdentitySchema = z.object({
 	htmlUrl: z.string().min(1).max(2048),
 	public: z.boolean(),
 	owner: z.object({ login: z.string().min(1).max(100).regex(GITHUB_LOGIN_PATTERN), type: z.literal('Organization') }).strict(),
-	permissions: z.object({ contents: z.literal('read') }).strict(),
+	permissions: z.union([
+		z.object({ contents: z.literal('read') }).strict(),
+		z.object({ contents: z.literal('write'), pull_requests: z.literal('write'), checks: z.literal('read'), statuses: z.literal('read') }).strict(),
+	]),
 	events: z.tuple([z.literal('push')]),
 }).strict().refine(({ htmlUrl, slug }) => {
 	let parsed: URL
@@ -98,6 +102,7 @@ function canonicalCredentialBundle(parsed: ZeropsSourceCredentialBundleV2): stri
 		connectionId: parsed.connectionId,
 		githubAppId: parsed.githubAppId,
 		privateKeyPem: parsed.privateKeyPem,
+		...(parsed.capability === undefined ? {} : { capability: parsed.capability }),
 	})
 }
 

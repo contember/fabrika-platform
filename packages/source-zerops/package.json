@@ -17,10 +17,13 @@
 	},
 	"dependencies": {
 		"zod": "^3.25.76",
+		"@fabrika/control-contract": "workspace:*",
 		"@fabrika/github-app": "workspace:*",
+		"@fabrika/platform": "workspace:*",
+		"@fabrika/platform-node": "workspace:*",
 		"@fabrika/provider-zerops": "workspace:*"
 	},
 	"devDependencies": {
-		"@types/bun": "latest"
+		"@types/bun": "1.3.14"
 	}
 }

@@ -1,7 +1,14 @@
 import { GitHubAppClient, type GitHubAppFetch } from '@fabrika/github-app'
+import type { SqlDatabase } from '@fabrika/platform'
+import { PostgresDatabase } from '@fabrika/platform-node'
 import { ZEROPS_SOURCE_CREDENTIAL_ENV_V2_PREFIX } from '@fabrika/provider-zerops'
-import { GitHubConnection, type SourceGitHubClient } from './github-connection'
+import { GitHubConnection } from './github-connection'
 import { GitHubMetadataClient, type GitHubMetadataFetch } from './github-metadata'
+import type { SourceBuilderBinding } from './mutation-config'
+import { parseSourceBuilderBindings } from './mutation-config'
+import { SqlSourceMutationStore } from './mutation-store'
+import { ZeropsSourceMutations } from './mutations'
+import { ZeropsSourceObservations } from './observations'
 import { type RepositorySource, type SourceDownloadFetch, TarballRepositorySource } from './repository'
 import { type SourceUploadFetch, ZeropsSourceService } from './service'
 
@@ -18,13 +25,17 @@ export interface SourceRuntimeOptions {
 	downloadFetch?: SourceDownloadFetch
 	uploadFetch?: SourceUploadFetch
 	repository?: RepositorySource
-	createGitHubClient?: (input: { readonly appId: string; readonly privateKeyPem: string }) => Promise<SourceGitHubClient>
+	/** Shared durable SQL, injected by the source-service composition root. */
+	mutationDatabase?: SqlDatabase
+	builderBindings?: readonly SourceBuilderBinding[]
+	createGitHubClient?: Parameters<typeof GitHubConnection.create>[0]['createClient']
 }
 
 export interface SourceRuntime {
 	port: number
 	githubEnabled: boolean
 	service: ZeropsSourceService
+	close(): Promise<void>
 }
 
 /** Assemble the credential-owning runtime and import its private key before listening. */
@@ -51,10 +62,13 @@ export async function createSourceRuntime(
 			}),
 			...(options.downloadFetch === undefined ? {} : { downloadFetch: options.downloadFetch }),
 		})
+	const mutations = await sourceMutations(options, env, github)
 	const service = new ZeropsSourceService({
 		rpcKey,
 		repository,
 		github,
+		...(mutations.owner === undefined ? {} : { mutations: mutations.owner }),
+		...(mutations.observations === undefined ? {} : { observations: mutations.observations }),
 		...(options.uploadFetch === undefined
 			? {}
 			: { uploadFetch: options.uploadFetch }),
@@ -63,6 +77,45 @@ export async function createSourceRuntime(
 		port: parsePort(optional(env, 'PORT')),
 		githubEnabled: github.hasAnySnapshot(),
 		service,
+		close: mutations.close,
+	}
+}
+
+async function sourceMutations(
+	options: SourceRuntimeOptions,
+	env: SourceEnvironment,
+	github: GitHubConnection,
+): Promise<{ owner?: ZeropsSourceMutations; observations?: ZeropsSourceObservations; close(): Promise<void> }> {
+	const encoded = optional(env, 'FABRIKA_SOURCE_BUILDER_BINDINGS')
+	let bindings: unknown = options.builderBindings
+	if (encoded !== undefined) {
+		if (bindings !== undefined || encoded.length > 256 * 1024) throw new Error('source builder configuration is invalid')
+		bindings = JSON.parse(encoded)
+	}
+	const databaseUrl = optional(env, 'FABRIKA_SOURCE_DATABASE_URL')
+	if (bindings === undefined && options.mutationDatabase === undefined && databaseUrl === undefined) return { close: async () => {} }
+	if (
+		bindings === undefined || (options.mutationDatabase === undefined && databaseUrl === undefined)
+		|| (options.mutationDatabase !== undefined && databaseUrl !== undefined)
+	) throw new Error('source builder bindings require one shared durable mutation database')
+	const parsed = parseSourceBuilderBindings(bindings)
+	const postgres = databaseUrl === undefined ? undefined : PostgresDatabase.connect(databaseUrl, { max: 4, connectionTimeout: 10, idleTimeout: 30 })
+	const database = options.mutationDatabase ?? postgres
+	if (database === undefined) throw new Error('source mutation database is unavailable')
+	const close = async (): Promise<void> => {
+		await postgres?.close()
+	}
+	try {
+		const store = new SqlSourceMutationStore(database)
+		await store.initialize()
+		return {
+			owner: new ZeropsSourceMutations({ github, store, bindings: parsed }),
+			observations: new ZeropsSourceObservations({ github, bindings: parsed }),
+			close,
+		}
+	} catch {
+		await close()
+		throw new Error('source mutation database initialization failed')
 	}
 }
 

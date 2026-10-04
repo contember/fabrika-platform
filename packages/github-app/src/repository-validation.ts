@@ -22,13 +22,14 @@ export function validateFilePath(value: string): void {
 	if (
 		value.length === 0 || value.length > 500 || !/^[A-Za-z0-9_.\-/]+$/.test(value)
 		|| value.split('/').some((part) => part === '' || part === '.' || part === '..' || part.toLowerCase() === '.git')
-		|| value.toLowerCase() === '.github/workflows' || value.toLowerCase().startsWith('.github/workflows/')
+		|| value.toLowerCase() === '.github' || value.toLowerCase() === '.github/workflows' || value.toLowerCase().startsWith('.github/workflows/')
 	) throw configurationError()
 }
 
 export function validateAllowedPaths(paths: readonly string[]): readonly string[] {
 	if (paths.length === 0 || paths.length > 100 || new Set(paths).size !== paths.length) throw configurationError()
 	for (const path of paths) validateFilePath(path)
+	if (paths.some((path) => paths.some((other) => other.startsWith(`${path}/`)))) throw configurationError()
 	return [...paths]
 }
 
@@ -121,9 +122,13 @@ export function decodePullRequest(body: unknown, owner: string, repository: stri
 	const mergedAt = objectField(body, 'merged_at')
 	const mergeCommitSha = objectField(body, 'merge_commit_sha')
 	const url = objectField(body, 'html_url')
+	const mergeable = objectField(body, 'mergeable')
+	const mergeableState = objectField(body, 'mergeable_state')
 	if (
 		typeof number !== 'number' || !isPositiveSafeInteger(number) || (state !== 'open' && state !== 'closed') || typeof draft !== 'boolean'
 		|| (merged !== undefined && typeof merged !== 'boolean')
+		|| (mergeable !== undefined && mergeable !== null && typeof mergeable !== 'boolean')
+		|| (mergeableState !== undefined && typeof mergeableState !== 'string')
 		|| (mergedAt !== null && (typeof mergedAt !== 'string' || !Number.isFinite(Date.parse(mergedAt))))
 		|| url !== `https://github.com/${owner}/${repository}/pull/${number}`
 	) throw responseError()
@@ -131,7 +136,21 @@ export function decodePullRequest(body: unknown, owner: string, repository: stri
 	if ((merged !== undefined && merged !== isMerged) || (isMerged && (state !== 'closed' || mergeCommitSha === null))) throw responseError()
 	const head = decodePullRequestRef(objectField(body, 'head'), owner, repository, repositoryId)
 	const base = decodePullRequestRef(objectField(body, 'base'), owner, repository, repositoryId)
-	return { number, url, state, draft, merged: isMerged, mergeCommitSha: mergeCommitSha === null ? null : decodeSha(mergeCommitSha), head, base }
+	return {
+		number,
+		url,
+		state,
+		draft,
+		merged: isMerged,
+		mergeable: typeof mergeable === 'boolean' ? mergeable : null,
+		mergeableState: mergeableState === 'clean' || mergeableState === 'dirty' || mergeableState === 'blocked' || mergeableState === 'behind'
+				|| mergeableState === 'unstable' || mergeableState === 'has_hooks' || mergeableState === 'draft'
+			? mergeableState
+			: 'unknown',
+		mergeCommitSha: mergeCommitSha === null ? null : decodeSha(mergeCommitSha),
+		head,
+		base,
+	}
 }
 
 function decodePullRequestRef(value: unknown, owner: string, repository: string, repositoryId: number): GitHubRef {

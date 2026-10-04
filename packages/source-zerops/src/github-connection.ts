@@ -1,8 +1,11 @@
 import type {
+	GitHubAppCapability,
 	GitHubAppIdentity,
 	GitHubAppInstallation,
 	GitHubAppWebhookConfig,
 	GitHubAppWebhookUpdate,
+	GitHubBuilderRepositoryClient,
+	GitHubBuilderRepositoryRequest,
 	GitHubInstallationToken,
 	GitHubRepositoryTokenRequest,
 } from '@fabrika/github-app'
@@ -22,6 +25,8 @@ import {
 	type ZeropsSourceWebhookConfigureResponseV1,
 } from '@fabrika/provider-zerops'
 import { cancelled, SourceFailure, throwIfAborted } from './failure'
+import type { SourceBuilderBinding } from './mutation-config'
+import { SourceMutationError } from './mutation-store'
 
 export interface SourceGitHubClient {
 	getAuthenticatedApp(signal?: AbortSignal): Promise<GitHubAppIdentity>
@@ -32,17 +37,21 @@ export interface SourceGitHubClient {
 	resolveOrganizationInstallationId?(organization: string, signal?: AbortSignal): Promise<number | null>
 	resolveInstallationId(owner: string, repository: string, signal?: AbortSignal): Promise<number | null>
 	mintRepositoryToken(input: GitHubRepositoryTokenRequest): Promise<GitHubInstallationToken>
+	mintBuilderRepositoryClient?(input: GitHubBuilderRepositoryRequest): Promise<GitHubBuilderRepositoryClient>
 }
 
 export interface SourceGitHubSnapshot {
 	readonly client: SourceGitHubClient
 	readonly appId: string
 	readonly credentialSha256: string
+	readonly capability?: 'builder-write'
 }
 
 export interface GitHubConnectionOptions {
 	readonly credentialSlotsV2?: readonly { readonly name: string; readonly credentialBundle: string }[]
-	readonly createClient: (input: { readonly appId: string; readonly privateKeyPem: string }) => Promise<SourceGitHubClient>
+	readonly createClient: (
+		input: { readonly appId: string; readonly privateKeyPem: string; readonly capability?: GitHubAppCapability },
+	) => Promise<SourceGitHubClient>
 }
 
 export interface SourceGitHubConnection {
@@ -67,6 +76,32 @@ export interface SourceGitHubConnection {
 		scope: ZeropsSourceInstallationScopeV1,
 		signal: AbortSignal,
 	): Promise<ZeropsSourceInstallationsVerifyResponseV1>
+}
+
+export async function mintSourceBuilderRepositoryClient(
+	github: SourceGitHubConnection,
+	binding: SourceBuilderBinding,
+	signal: AbortSignal,
+): Promise<GitHubBuilderRepositoryClient> {
+	if (signal.aborted) throw new SourceMutationError('unavailable')
+	const snapshot = github.snapshotV2(binding.connectionId)
+	if (
+		snapshot === undefined || snapshot.appId !== binding.githubAppId || snapshot.credentialSha256 !== binding.credentialSha256
+		|| snapshot.capability !== 'builder-write' || snapshot.client.mintBuilderRepositoryClient === undefined
+	) throw new SourceMutationError('forbidden')
+	const status = await github.statusV2(binding.connectionId, signal)
+	if (
+		status.state !== 'active' || status.connectionId !== binding.connectionId || status.credentialSha256 !== binding.credentialSha256
+		|| String(status.githubApp.id) !== binding.githubAppId || status.githubApp.permissions.contents !== 'write'
+	) throw new SourceMutationError('forbidden')
+	return snapshot.client.mintBuilderRepositoryClient({
+		installationId: binding.installationId,
+		repositoryId: binding.repositoryId,
+		owner: binding.owner,
+		repository: binding.repository,
+		allowedPaths: binding.allowedPaths,
+		signal,
+	})
 }
 
 /** A snapshot whose identity binding is known, which is the only kind an operation may act through. */
@@ -99,12 +134,17 @@ export class GitHubConnection implements SourceGitHubConnection {
 					throw new Error('invalid keyed credential slot')
 				}
 				const credentialSha256 = await sha256ZeropsSourceCredentialBundleV2(slot.credentialBundle)
-				const client = await options.createClient({ appId: bundle.githubAppId, privateKeyPem: bundle.privateKeyPem })
+				const client = await options.createClient({
+					appId: bundle.githubAppId,
+					privateKeyPem: bundle.privateKeyPem,
+					...capabilityInput(bundle.capability),
+				})
 				keyed.set(bundle.connectionId, {
 					client,
 					appId: bundle.githubAppId,
 					credentialSha256,
 					connectionId: bundle.connectionId,
+					...(bundle.capability === undefined ? {} : { capability: bundle.capability }),
 				})
 			} catch {
 				throw new Error('GitHub App configuration is invalid')
@@ -147,9 +187,12 @@ export class GitHubConnection implements SourceGitHubConnection {
 		let client: SourceGitHubClient
 		let githubApp: ZeropsSourceGitHubAppIdentityV1
 		try {
-			client = await abortable(this.createClient({ appId: bundle.githubAppId, privateKeyPem: bundle.privateKeyPem }), signal)
+			client = await abortable(
+				this.createClient({ appId: bundle.githubAppId, privateKeyPem: bundle.privateKeyPem, ...capabilityInput(bundle.capability) }),
+				signal,
+			)
 			throwIfAborted(signal, 'credentials')
-			githubApp = verifiedIdentity(await abortable(client.getAuthenticatedApp(signal), signal), bundle.githubAppId)
+			githubApp = verifiedIdentity(await abortable(client.getAuthenticatedApp(signal), signal), bundle.githubAppId, bundle.capability)
 			throwIfAborted(signal, 'credentials')
 		} catch (error) {
 			throw credentialFailure(error, signal)
@@ -161,7 +204,14 @@ export class GitHubConnection implements SourceGitHubConnection {
 		}
 		if (current === before || current === undefined || current.githubApp === undefined) {
 			const updated = new Map(this.keyed)
-			updated.set(connectionId, { client, appId: bundle.githubAppId, credentialSha256: actualDigest, githubApp, connectionId })
+			updated.set(connectionId, {
+				client,
+				appId: bundle.githubAppId,
+				credentialSha256: actualDigest,
+				githubApp,
+				connectionId,
+				...capabilityInput(bundle.capability),
+			})
 			this.keyed = updated
 		}
 		return buildZeropsSourceCredentialActivateResponseV2({
@@ -179,7 +229,7 @@ export class GitHubConnection implements SourceGitHubConnection {
 		let githubApp = snapshot.githubApp
 		if (githubApp === undefined) {
 			try {
-				githubApp = verifiedIdentity(await abortable(snapshot.client.getAuthenticatedApp(signal), signal), snapshot.appId)
+				githubApp = verifiedIdentity(await abortable(snapshot.client.getAuthenticatedApp(signal), signal), snapshot.appId, snapshot.capability)
 				throwIfAborted(signal, 'credentials')
 			} catch (error) {
 				throw credentialFailure(error, signal)
@@ -288,7 +338,7 @@ export class GitHubConnection implements SourceGitHubConnection {
 	private async bindKeyed(slot: KeyedSnapshot, signal: AbortSignal): Promise<BoundSnapshot> {
 		let githubApp: ZeropsSourceGitHubAppIdentityV1
 		try {
-			githubApp = verifiedIdentity(await abortable(slot.client.getAuthenticatedApp(signal), signal), slot.appId)
+			githubApp = verifiedIdentity(await abortable(slot.client.getAuthenticatedApp(signal), signal), slot.appId, slot.capability)
 			throwIfAborted(signal, 'credentials')
 		} catch (error) {
 			throw credentialFailure(error, signal)
@@ -338,7 +388,7 @@ async function resolveRepositoryInstallations(
 	return verified ?? null
 }
 
-function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+export function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
 	if (signal.aborted) return Promise.reject(new DOMException('The credential operation was aborted', 'AbortError'))
 	return new Promise((resolve, reject) => {
 		let settled = false
@@ -359,9 +409,16 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
 	})
 }
 
-function verifiedIdentity(identity: GitHubAppIdentity, expectedAppId?: string): ZeropsSourceGitHubAppIdentityV1 {
+function capabilityInput(capability: 'builder-write' | undefined): { readonly capability?: 'builder-write' } {
+	return capability === undefined ? {} : { capability }
+}
+
+function verifiedIdentity(identity: GitHubAppIdentity, expectedAppId: string, capability?: 'builder-write'): ZeropsSourceGitHubAppIdentityV1 {
+	const permissions = identity.permissions
 	if (
-		(expectedAppId !== undefined && String(identity.id) !== expectedAppId)
+		String(identity.id) !== expectedAppId
+		|| (capability === 'builder-write' ? permissions.contents !== 'write' : permissions.contents !== 'read')
+		|| (permissions.contents === 'write' && (permissions.pull_requests !== 'write' || permissions.checks !== 'read' || permissions.statuses !== 'read'))
 		|| identity.owner.type !== 'Organization'
 		|| identity.events.length !== 1
 		|| identity.events[0] !== 'push'
@@ -374,7 +431,7 @@ function verifiedIdentity(identity: GitHubAppIdentity, expectedAppId?: string): 
 		htmlUrl: identity.htmlUrl,
 		public: identity.public,
 		owner: { login: identity.owner.login, type: 'Organization' },
-		permissions: { contents: 'read' },
+		permissions,
 		events: ['push'],
 	}
 }

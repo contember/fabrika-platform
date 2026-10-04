@@ -5,6 +5,8 @@ export interface ZeropsSourceCredentialBundleV2 {
 	readonly connectionId: string
 	readonly githubAppId: string
 	readonly privateKeyPem: string
+	/** Absence retains the legacy read-only connection. */
+	readonly capability?: 'builder-write'
 }
 
 export interface ZeropsSourceGitHubAppIdentityV1 {
@@ -17,7 +19,10 @@ export interface ZeropsSourceGitHubAppIdentityV1 {
 		readonly type: 'Organization'
 	}
 	readonly permissions: {
-		readonly contents: 'read'
+		readonly contents: 'read' | 'write'
+		readonly pull_requests?: 'write'
+		readonly checks?: 'read'
+		readonly statuses?: 'read'
 	}
 	readonly events: readonly ['push']
 }
