@@ -5,7 +5,14 @@ import { assertLiteralAssets } from './assets'
 import type { CloudflareAppConfig } from './authoring'
 import { type CloudflareArtifact, cloudflareArtifactCodec, type CloudflareTarget, cloudflareTargetCodec } from './codec'
 import { type CloudflareCollaborators, defaultCloudflareCollaborators } from './collaborators'
-import { assertAuthoredGraph, buildPlan, type CloudflareJobSpec, findMigratableDatabases } from './plan'
+import {
+	assertAuthoredGraph,
+	buildPlan,
+	CLOUDFLARE_DEPLOY_CREDENTIAL_NAMES,
+	type CloudflareJobSpec,
+	findMigratableDatabases,
+	resolveRuntimeGraph,
+} from './plan'
 
 const CANCELLED = 'deploy cancelled'
 
@@ -35,13 +42,36 @@ const assertRunning = (signal: AbortSignal): void => {
 
 type CloudflareRun = TypedProviderRun<CloudflareTarget, CloudflareArtifact>
 
-const withManagedEnvironment = (config: CloudflareAppConfig, authored: Worker, run: CloudflareRun): Worker => {
+export const credentialWorker = (config: CloudflareAppConfig, worker: Worker): Worker =>
+	config.runtimeRoles === undefined ? applicationWorker(worker) : resolveRuntimeGraph(worker, config.runtimeRoles).trusted
+
+export const withManagedEnvironment = (
+	config: CloudflareAppConfig,
+	authored: Worker,
+	run: Pick<CloudflareRun, 'managedEnvironment' | 'vars' | 'secrets'>,
+): Worker => {
 	const managed = run.managedEnvironment
 	const present: Record<string, string> = {}
 	const declared = new Set(config.pipeline?.vars ?? [])
-	const application = applicationWorker(authored)
+	const application = credentialWorker(config, authored)
+	if (config.runtimeRoles !== undefined) {
+		const { proxy, trusted, generated } = resolveRuntimeGraph(authored, config.runtimeRoles)
+		const boundNames = new Set([proxy, trusted, generated].flatMap((worker) => Object.keys(worker.options.bindings ?? {})))
+		const secretNames = new Set(config.pipeline?.secrets ?? [])
+		for (const name of new Set([...declared, ...secretNames, ...Object.keys(managed), ...Object.keys(run.vars), ...Object.keys(run.secrets)])) {
+			if (CLOUDFLARE_DEPLOY_CREDENTIAL_NAMES.has(name) || boundNames.has(name)) {
+				throw new Error('cloudflare: runtime environment names may not shadow bindings or deployment credentials')
+			}
+			if (secretNames.has(name) && (declared.has(name) || name in managed || application.options.vars?.[name] !== undefined)) {
+				throw new Error('cloudflare: runtime secret names may not shadow variables')
+			}
+		}
+	}
 	for (const [name, value] of Object.entries(managed)) {
-		if (declared.has(name) || application.options.vars?.[name] !== undefined || run.vars[name] !== undefined) {
+		if (
+			declared.has(name) || application.options.vars?.[name] !== undefined || run.vars[name] !== undefined
+			|| (config.runtimeRoles !== undefined && (config.pipeline?.secrets ?? []).includes(name))
+		) {
 			throw new Error(`cloudflare: application variable \`${name}\` is managed by Fabrika`)
 		}
 		if (value !== null) present[name] = value
@@ -54,12 +84,22 @@ const withManagedEnvironment = (config: CloudflareAppConfig, authored: Worker, r
 			...present,
 		},
 	})
-	return replaceApplicationWorker(authored, configured)
+	return config.runtimeRoles === undefined ? replaceApplicationWorker(authored, configured) : new Worker({
+		...authored.options,
+		bindings: { ...authored.options.bindings, APP: configured },
+	})
 }
 
 const applicationWorker = (worker: Worker): Worker => {
-	const child = worker.options.bindings?.['APP']
-	return child instanceof Worker ? applicationWorker(child) : worker
+	const visited = new Set<Worker>()
+	let current = worker
+	while (true) {
+		if (visited.has(current)) throw new Error('cloudflare: Worker graph contains a cycle')
+		visited.add(current)
+		const child = current.options.bindings?.['APP']
+		if (!(child instanceof Worker)) return current
+		current = child
+	}
 }
 
 const replaceApplicationWorker = (worker: Worker, replacement: Worker): Worker => {
@@ -203,7 +243,7 @@ const runStep = async (spec: CloudflareJobSpec, env: StepEnv): Promise<void> => 
 			return
 		}
 		case 'sync-secrets': {
-			const secretsDir = resolve(dir, applicationWorker(worker).options.dir)
+			const secretsDir = resolve(dir, credentialWorker(config, worker).options.dir)
 			for (const name of config.pipeline?.secrets ?? []) {
 				const value = run.secrets[name]
 				if (value === undefined) throw new Error(`sync-secrets: missing value for secret \`${name}\` (not in run.secrets)`)
@@ -248,18 +288,17 @@ export const createCloudflareProvider = (
 			if (loaded.config.id !== run.appId) {
 				throw new Error(`Cloudflare config declares app "${loaded.config.id}", expected "${run.appId}"`)
 			}
-			const worker = withManagedEnvironment(
-				loaded.config,
-				loaded.config.resources({ env: run.env, domain: run.domain }),
-				run,
-			)
+			const authored = loaded.config.resources({ env: run.env, domain: run.domain })
 			const platformResources = options.platformResources ?? 'refuse'
-			assertAuthoredGraph(worker, {
+			assertAuthoredGraph(authored, {
 				env: run.env,
+				appId: run.appId,
+				...(loaded.config.runtimeRoles === undefined ? {} : { runtimeRoles: loaded.config.runtimeRoles }),
 				...(run.domain === undefined ? {} : { domain: run.domain }),
 				stateNamespace: stateNamespace(loaded.config, run.target),
 				platformResources,
 			})
+			const worker = withManagedEnvironment(loaded.config, authored, run)
 			const dir = workerDir(loaded.config, loaded.cwd)
 			const plan = buildPlan(loaded.config, { appId: run.appId, env: run.env }, worker)
 			const byId = new Map(plan.steps.map((step): [string, CloudflareJobSpec] => [step.id, step]))

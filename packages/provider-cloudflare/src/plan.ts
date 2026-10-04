@@ -1,7 +1,73 @@
 import type { ProviderDeployPlan, ProviderJobSpec } from '@fabrika/provider-contract'
 import { isProxyHost } from '@fabrika/proxy-contract'
-import { Container, D1Database, KVNamespace, Queue, R2Bucket, ServiceReference, Worker } from 'oblaka-iac'
-import type { CloudflareAppConfig } from './authoring'
+import { posix } from 'node:path'
+import { Container, D1Database, type GeneratedConfig, KVNamespace, Queue, R2Bucket, ServiceReference, Worker } from 'oblaka-iac'
+import { type CloudflareAppConfig, isCloudflareRuntimeRoles } from './authoring'
+
+type RuntimeRoles = NonNullable<CloudflareAppConfig['runtimeRoles']>
+
+export const TRUSTED_RUNTIME_ROLLOUT_UNAVAILABLE =
+	'cloudflare: trusted runtime rollout unavailable; bootstrap, private candidate probe and proxy cutover are required'
+
+export interface CloudflareRuntimeGraph {
+	readonly proxy: Worker
+	readonly trusted: Worker
+	readonly generated: Worker
+}
+
+export const CLOUDFLARE_DEPLOY_CREDENTIAL_NAMES: ReadonlySet<string> = new Set([
+	'CLOUDFLARE_ACCOUNT_ID',
+	'CLOUDFLARE_API_TOKEN',
+	'FABRIKA_IAM_PROVISIONING_KEY',
+	'FABRIKA_RUNNER_KEY',
+])
+
+const assertWorkerTree = (root: Worker): void => {
+	const visited = new Set<Worker>()
+	const active = new Set<Worker>()
+	const visit = (worker: Worker): void => {
+		if (!(worker instanceof Worker)) throw new Error('cloudflare: graph root must be a native Worker')
+		if (active.has(worker)) throw new Error('cloudflare: Worker graph contains a cycle')
+		if (visited.has(worker)) throw new Error('cloudflare: Worker graph contains a repeated Worker')
+		visited.add(worker)
+		active.add(worker)
+		for (const value of Object.values(worker.options.bindings ?? {})) {
+			if (value instanceof Worker) visit(value)
+		}
+		active.delete(worker)
+	}
+	visit(root)
+}
+
+export const resolveRuntimeGraph = (root: Worker, roles: RuntimeRoles): CloudflareRuntimeGraph => {
+	assertWorkerTree(root)
+	if (!isCloudflareRuntimeRoles(roles)) throw new Error('cloudflare: invalid runtimeRoles')
+	const trusted = root.options.bindings?.['APP']
+	const generated = trusted instanceof Worker ? trusted.options.bindings?.['GENERATED'] : undefined
+	if (
+		!(trusted instanceof Worker) || !(generated instanceof Worker)
+		|| trusted.options.name !== roles.trusted || generated.options.name !== roles.generated
+	) throw new Error('cloudflare: runtimeRoles require proxy.APP trusted.GENERATED topology')
+	return { proxy: root, trusted, generated }
+}
+
+/** Final artifacts only; bootstrap, candidate probing and cutover require a separate rollout coordinator. */
+export const orderRuntimeWorkerConfigs = (
+	graph: CloudflareRuntimeGraph,
+	configs: readonly GeneratedConfig[],
+	env: string,
+): readonly GeneratedConfig[] => {
+	const workers = [graph.generated, graph.trusted, graph.proxy]
+	if (configs.length !== workers.length) throw new Error('cloudflare: runtime worker configs do not match the declared graph')
+	return workers.map((worker) => {
+		const matches = configs.filter((item) => item.config.name === `${env}-${worker.options.name}`)
+		const config = matches[0]
+		if (matches.length !== 1 || config === undefined || posix.normalize(config.path) !== posix.join(worker.options.dir, 'wrangler.jsonc')) {
+			throw new Error('cloudflare: runtime worker configs do not match the declared graph')
+		}
+		return config
+	})
+}
 
 export type CloudflareStepKind = 'build' | 'provision-resources' | 'migrate' | 'deploy-worker' | 'reconcile-schema' | 'sync-secrets'
 
@@ -33,6 +99,7 @@ const migratableDatabaseName = (value: unknown): string | null => {
 }
 
 export const findMigratableDatabases = (worker: Worker): MigratableDatabase[] => {
+	assertWorkerTree(worker)
 	const databases: MigratableDatabase[] = []
 	const visit = (current: Worker, prefix: string): void => {
 		for (const [binding, value] of Object.entries(current.options.bindings ?? {})) {
@@ -200,6 +267,93 @@ export interface AuthoredGraphLimits {
 	readonly stateNamespace: string
 	/** Fabrika deploying its own components is the one caller allowed to name a platform resource. */
 	readonly platformResources: 'refuse' | 'allow'
+	readonly appId?: string
+	readonly runtimeRoles?: RuntimeRoles
+}
+
+const assertContainedRuntimePath = (value: unknown, label: string, allowDot = false): void => {
+	if (
+		typeof value !== 'string' || value === '' || value.startsWith('/') || /[\\\s]/.test(value)
+		|| [...value].some((char) => {
+			const code = char.codePointAt(0) ?? 0
+			return code < 0x20 || code === 0x7f
+		})
+		|| value.split('/').some((part) => part === '..' || part === '.git')
+		|| (!allowDot && !value.split('/').some((part) => part !== '' && part !== '.'))
+	) throw new Error(`cloudflare: runtime ${label} must be a contained relative path`)
+}
+
+const assertNativeRuntimeObject = (value: object, prototype: object, keys: readonly string[]): void => {
+	if (Object.getPrototypeOf(value) !== prototype || Reflect.ownKeys(value).some((key) => typeof key !== 'string' || !keys.includes(key))) {
+		throw new Error('cloudflare: runtime graph requires native Oblaka resources')
+	}
+}
+
+const assertIamReference = (value: unknown): void => {
+	if (!(value instanceof ServiceReference)) throw new Error('cloudflare: runtime IAM must reference the platform IAM service')
+	assertNativeRuntimeObject(value, ServiceReference.prototype, ['serviceName', 'entrypoint'])
+	if (Reflect.get(value, 'serviceName') !== 'propustka-worker' || Reflect.get(value, 'entrypoint') !== undefined) {
+		throw new Error('cloudflare: runtime IAM must reference the platform IAM service')
+	}
+}
+
+const assertRuntimeGraph = (graph: CloudflareRuntimeGraph, limits: AuthoredGraphLimits): void => {
+	const { proxy, trusted, generated } = graph
+	const appId = limits.appId
+	if (appId === undefined || !/^[a-z0-9][a-z0-9-]*$/.test(appId)) throw new Error('cloudflare: runtime graph requires an app id')
+	if (!/^[a-z0-9-]+$/.test(limits.env)) throw new Error('cloudflare: runtime graph requires a valid environment name')
+	const names = new Set<string>()
+	const dirs = new Set<string>()
+	for (const worker of [proxy, trusted, generated]) {
+		assertNativeRuntimeObject(worker, Worker.prototype, ['options'])
+		if (!worker.options.name.startsWith(`${appId}-`) || !/^[a-z0-9][a-z0-9-]*$/.test(worker.options.name)) {
+			throw new Error('cloudflare: runtime resource name must use the app prefix')
+		}
+		if (`${limits.env}-${worker.options.name}`.length > 63) throw new Error('cloudflare: adopted runtime Worker name exceeds 63 characters')
+		if (names.has(worker.options.name)) throw new Error('cloudflare: runtime Worker names must be distinct')
+		names.add(worker.options.name)
+		assertContainedRuntimePath(worker.options.dir, 'Worker dir', true)
+		assertContainedRuntimePath(worker.options.main, 'Worker main')
+		const dir = posix.resolve('/', worker.options.dir)
+		if (dirs.has(dir)) throw new Error('cloudflare: runtime Worker directories must be distinct')
+		dirs.add(dir)
+		for (const name of Object.keys(worker.options.vars ?? {})) {
+			if (CLOUDFLARE_DEPLOY_CREDENTIAL_NAMES.has(name)) throw new Error('cloudflare: runtime variables may not contain deployment credentials')
+		}
+	}
+	if (!limits.stateNamespace.startsWith(`${appId}-`)) throw new Error('cloudflare: runtime state namespace must use the app prefix')
+	for (const worker of [trusted, generated]) {
+		if ((worker.options.routes?.length ?? 0) !== 0 || worker.options.workers_dev !== false || worker.options.preview_urls !== false) {
+			throw new Error('cloudflare: trusted and generated Workers must disable routes, workers.dev and preview URLs')
+		}
+	}
+	if (Object.keys(proxy.options.bindings ?? {}).some((key) => key !== 'APP' && key !== 'IAM')) {
+		throw new Error('cloudflare: runtime proxy may bind only APP and IAM')
+	}
+	assertIamReference(proxy.options.bindings?.['IAM'])
+	if (Object.keys(trusted.options.bindings ?? {}).some((key) => !['DB', 'IAM', 'GENERATED'].includes(key))) {
+		throw new Error('cloudflare: trusted runtime may bind only DB, IAM and GENERATED')
+	}
+	const database = trusted.options.bindings?.['DB']
+	if (!(database instanceof D1Database)) throw new Error('cloudflare: trusted runtime DB must be a native D1 database')
+	assertNativeRuntimeObject(database, D1Database.prototype, ['options'])
+	if (!database.options.name.startsWith(`${appId}-`) || !/^[a-z0-9][a-z0-9-]*$/.test(database.options.name)) {
+		throw new Error('cloudflare: runtime resource name must use the app prefix')
+	}
+	if (database.options.migrationsDir !== undefined) assertContainedRuntimePath(database.options.migrationsDir, 'D1 migrations')
+	if (trusted.options.bindings?.['IAM'] !== undefined) assertIamReference(trusted.options.bindings['IAM'])
+	const bindings = generated.options.bindings ?? {}
+	const data = bindings['DATA']
+	if (Object.keys(bindings).length !== 1 || !(data instanceof ServiceReference)) {
+		throw new Error('cloudflare: generated runtime must bind only DATA')
+	}
+	assertNativeRuntimeObject(data, ServiceReference.prototype, ['serviceName', 'entrypoint'])
+	if (Reflect.get(data, 'serviceName') !== trusted.options.name || Reflect.get(data, 'entrypoint') !== 'Data') {
+		throw new Error('cloudflare: generated DATA must reference the trusted Data entrypoint')
+	}
+	if (Object.keys(generated.options.vars ?? {}).length !== 0 || generated.options.assets !== undefined || generated.options.triggers !== undefined) {
+		throw new Error('cloudflare: generated runtime may not declare variables, assets or triggers')
+	}
 }
 
 /**
@@ -207,8 +361,11 @@ export interface AuthoredGraphLimits {
  * deploy holds an account-wide token, so the names and routes it may claim are bounded here (ADR-0014).
  */
 export const assertAuthoredGraph = (root: Worker, limits: AuthoredGraphLimits): void => {
-	const deployable = applicationChain(root)
-	const refuse = limits.platformResources === 'refuse'
+	assertWorkerTree(root)
+	const runtime = limits.runtimeRoles === undefined ? undefined : resolveRuntimeGraph(root, limits.runtimeRoles)
+	if (runtime !== undefined) assertRuntimeGraph(runtime, limits)
+	const deployable = runtime === undefined ? applicationChain(root) : new Set([runtime.proxy, runtime.trusted, runtime.generated])
+	const refuse = limits.platformResources === 'refuse' || runtime !== undefined
 	const assertAdoptable = (kind: string, name: string): void => {
 		const adoption = refuse ? platformAdoption(limits.env, name) : null
 		if (adoption !== null) {
@@ -272,6 +429,7 @@ export const buildPlan = (
 	input: CloudflarePlanInput,
 	worker: Worker,
 ): CloudflarePlan => {
+	if (config.runtimeRoles !== undefined) throw new Error(TRUSTED_RUNTIME_ROLLOUT_UNAVAILABLE)
 	const steps: CloudflareJobSpec[] = []
 	let previous: string | undefined
 
