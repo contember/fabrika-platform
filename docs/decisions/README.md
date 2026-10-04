@@ -10,7 +10,13 @@
 
 [ADR-0044](0044-bind-zerops-managed-configuration-to-application-versions.md) binds new application versions to immutable managed service values and defines fenced recovery and collision-safe provisioning.
 
-[ADR-0047](0047-select-preconfigured-bindings-and-provision-revision-previews.md) adds opaque MCP selection of operator-preconfigured repository/app/environment bindings, concrete-coordinate consent, authorized automatic platform preview provisioning and fresh per-revision preview data with healthy-old-preview preservation. It does not approve a core data API or select per-app versus central topology.
+[ADR-0050](0050-connect-private-preview-routing-artifacts-and-delivery-flows.md) completes the approved hosted composition boundaries: a private Cloudflare candidate probe router, separate Zerops prepared-preview and published-commit identities, pre-compilation allocation, and publication-flow-scoped delegations with immutable retry authority. Implementation acceptance remains in the sprint.
+
+[ADR-0049](0049-isolate-generated-code-from-app-data.md) resolves 0047's open data-design gate: per-app/environment trusted front doors, isolated generated server code, native Worker/D1 and Bun/Postgres kernels, restricted definitions, invocation ceilings and separately committed bounded outbox authority. The detailed [spec](../specs/hosted-builder-trusted-data.md) is approved; implementation acceptance remains in the sprint.
+
+[ADR-0048](0048-separate-execution-providers-from-deployment.md) adds an open public execution contract in `@fabrika/provider-contract` and private Docker/Swarm VM adapters. One execution adapter is statically composed independently of Cloudflare/Zerops deployment; credential-free handles, private lease custody and non-expiring external mutation admission remain mandatory.
+
+[ADR-0047](0047-select-preconfigured-bindings-and-provision-revision-previews.md) adds opaque MCP selection of operator-preconfigured repository/app/environment bindings, concrete-coordinate consent, authorized automatic platform preview provisioning and fresh per-revision preview data with healthy-old-preview preservation. Its historical data-design hold is resolved by 0049; its accepted body is retained.
 
 [ADR-0046](0046-trust-exact-managed-cimd-endpoints.md) amends only 0044's managed-CIMD private-destination requirement: fetch exact operator-configured HTTPS ChatGPT/Claude metadata URLs, refuse redirects and never fetch unregistered client URLs. The operator trusts endpoint DNS authority; public-only DNS enforcement and generic SSRF-safe egress are not claimed. Arbitrary CIMD and DCR remain excluded.
 
@@ -215,4 +221,7 @@ tuning preset, never the cap. HA and larger floors stay reachable through `--pos
 - [0044](0044-host-a-bounded-builder-through-iam-and-control.md) — Host a bounded builder through IAM and Control — accepted; hosted-mode extension of 0042; managed-CIMD private-destination requirement partially superseded by 0046; creation/preview contract extended by 0047 (2026-10-02)
 - [0045](0045-bound-hosted-git-writes-separately-from-source-delivery.md) — Bound hosted Git writes separately from source delivery — accepted; partial hosted-authoring extension of 0029 and 0042 (2026-10-02)
 - [0046](0046-trust-exact-managed-cimd-endpoints.md) — Trust exact managed CIMD endpoints — accepted; amends only 0044's managed-CIMD private-destination requirement (2026-10-02)
-- [0047](0047-select-preconfigured-bindings-and-provision-revision-previews.md) — Select preconfigured bindings and provision revision previews — accepted; extends only 0044's creation/preview contract; core data API remains unapproved (2026-10-02)
+- [0047](0047-select-preconfigured-bindings-and-provision-revision-previews.md) — Select preconfigured bindings and provision revision previews — accepted; extends only 0044's creation/preview contract; open data design resolved by 0049 (2026-10-02)
+- [0048](0048-separate-execution-providers-from-deployment.md) — Separate execution providers from deployment — accepted; amends 0044's dedicated-execution choice (2026-10-04)
+- [0049](0049-isolate-generated-code-from-app-data.md) — Isolate generated code from application data — accepted; resolves 0047's open data topology/engine gate (2026-10-04)
+- [0050](0050-connect-private-preview-routing-artifacts-and-delivery-flows.md) — Connect private preview routing, artifacts, and delivery flows — accepted; completes the approved hosted composition boundaries (2026-10-05)

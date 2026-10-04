@@ -22,8 +22,13 @@ and [ADR-0045](decisions/0045-bound-hosted-git-writes-separately-from-source-del
 [ADR-0046](decisions/0046-trust-exact-managed-cimd-endpoints.md) for the exact operator-managed CIMD
 endpoint/DNS trust boundary; public-only DNS enforcement is not claimed.
 [ADR-0047](decisions/0047-select-preconfigured-bindings-and-provision-revision-previews.md) defines
-preconfigured creation bindings and automatic, fresh per-revision previews. The core data API awaits
-a detailed proposal and user approval; its topology is not selected.
+preconfigured creation bindings and automatic, fresh per-revision previews.
+[ADR-0048](decisions/0048-separate-execution-providers-from-deployment.md) separates static execution
+adapter selection from application deployment. [ADR-0049](decisions/0049-isolate-generated-code-from-app-data.md)
+and the approved [trusted-data spec](specs/hosted-builder-trusted-data.md) select per-app/environment
+trusted front doors with isolated generated execution, native Worker/D1 and Bun/Postgres data kernels.
+[ADR-0050](decisions/0050-connect-private-preview-routing-artifacts-and-delivery-flows.md) connects private candidate routing,
+unpublished preview artifacts, and publication-flow-scoped delegation without extending old authority.
 The [implementation sprint](sprints/sprint-2026-10-02-hosted-builder-productionization.md) records the
 `6b79dba` baseline, disjoint work units and acceptance/fault/recovery gates.
 [Real-host verification](backlog/92-verify-hosted-builder-on-real-infrastructure.md) is a separate follow-up.
@@ -33,6 +38,7 @@ The [implementation sprint](sprints/sprint-2026-10-02-hosted-builder-productioni
 - [`reference/`](reference/README.md) — how the system works now.
 - [`ideas/`](ideas/README.md) — proposals, no commitment.
 - [`decisions/`](decisions/README.md) — ADRs (the _why_), immutable.
+- [`specs/`](specs/README.md) — approved pre-build designs; implementation gates remain in sprints.
 - [`backlog/`](backlog/README.md) — decided work, not yet scheduled.
 - [`sprints/`](sprints/README.md) — active thematic work-plans.
 - [`archive/`](archive/README.md) — shipped sprints + reference-worthy records.
@@ -56,10 +62,14 @@ The [implementation sprint](sprints/sprint-2026-10-02-hosted-builder-productioni
 [ADR-0044](decisions/0044-bind-zerops-managed-configuration-to-application-versions.md) defines the approved new-application configuration binding, collision-safe provisioning and fenced recovery contract for Zerops readiness.
 [Hosted builder productionization](sprints/sprint-2026-10-02-hosted-builder-productionization.md)
 implements one organization's hosted MCP builder with IAM OAuth/CIMD, Bun/Postgres/S3 durability,
-dedicated Docker execution, separate PR/merge/environment capabilities and Control-owned app
-deployment: Zerops first, then independent Cloudflare, with both target gates required. Implementation
-and CI are approved; live public deployment is not part of
-this sprint.
+independently selected Docker/Swarm VM execution, separate PR/merge/environment capabilities and Control-owned app
+deployment, with both provider gates required. Implementation and CI are approved; live public
+deployment is outside this sprint. IAM authority, the trusted SQL kernel, Source revision enrollment,
+execution adapters and bounded transports are locally committed. Control/Source connected provisioning
+and publication pass their PostgreSQL gates. Default production startup, actual provider preview
+composition and the complete two-provider hosted E2E gate remain open. ADR-0050 records the approved
+remaining seams; the sprint records measured checks and failures. A separately authorized temporary
+Swarm lifecycle probe was cleaned up; it does not authorize further cloud execution or deployment.
 
 [Zerops production readiness](sprints/sprint-2026-09-23-zerops-production-readiness.md) prepares the next release for a small internal fleet: deployment/configuration identity, immutable installation revisions, descriptor validation, safe egress, automatic source maps and real authentication/recovery witnesses. The sprint is approved and starts with platform probes and contract design; production deployment is separate.
 

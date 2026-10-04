@@ -4,6 +4,7 @@ title: Select preconfigured bindings and provision revision previews
 status: accepted
 date: 2026-10-02
 amends: 0044
+amended-by: 0049
 ---
 
 # 0047 — Select preconfigured bindings and provision revision previews
