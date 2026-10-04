@@ -386,24 +386,30 @@ for (const backend of ['sqlite', 'postgres']) {
 		})
 
 		test('dispatch admission bounds effects, immutable payload, integration pairs, deadline, attempt count and source expiry', async () => {
-			const parent = authority(await rpc.establish(caller, input)), request = dispatch(parent.authorityRef)
-			for (const changes of [{ integrationId: 'other' }, { targetId: 'other' }]) {
-				expect(await rpc.prepareDispatch(caller, { ...request, ...changes })).toEqual({ ok: false, code: 'forbidden' })
+			const now = Date.now()
+			const clock = spyOn(Date, 'now').mockReturnValue(now)
+			try {
+				const parent = authority(await rpc.establish(caller, input)), request = dispatch(parent.authorityRef)
+				for (const changes of [{ integrationId: 'other' }, { targetId: 'other' }]) {
+					expect(await rpc.prepareDispatch(caller, { ...request, ...changes })).toEqual({ ok: false, code: 'forbidden' })
+				}
+				for (const changes of [{ expiresAt: 1 }, { expiresAt: Math.floor(Date.now() / 1000) + 86401 }, { maxAttempts: 4 }]) {
+					expect(await rpc.prepareDispatch(caller, { ...request, ...changes })).toEqual({ ok: false, code: 'invalid_input' })
+				}
+				const child = authority(await rpc.prepareDispatch(caller, request))
+				expect(child.expiresAt).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 300)
+				expect(await rpc.prepareDispatch(caller, { ...request, eventId: 'request-rebound-event' })).toEqual({ ok: false, code: 'conflict' })
+				for (const changes of [{ payloadDigest: 'c'.repeat(64) }, { expiresAt: request.expiresAt + 1 }, { maxAttempts: 1 }]) {
+					expect(await rpc.prepareDispatch(caller, { ...request, ...changes })).toEqual({ ok: false, code: 'conflict' })
+				}
+				await f.repositories.grants.deleteGrant(f.sourceGrant.id)
+				expect(await rpc.refresh(caller, { requestId: 'dispatch-revoked', authorityRef: child.authorityRef, target: input.target })).toEqual({
+					ok: false,
+					code: 'forbidden',
+				})
+			} finally {
+				clock.mockRestore()
 			}
-			for (const changes of [{ expiresAt: 1 }, { expiresAt: Math.floor(Date.now() / 1000) + 86401 }, { maxAttempts: 4 }]) {
-				expect(await rpc.prepareDispatch(caller, { ...request, ...changes })).toEqual({ ok: false, code: 'invalid_input' })
-			}
-			const child = authority(await rpc.prepareDispatch(caller, request))
-			expect(child.expiresAt).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 300)
-			expect(await rpc.prepareDispatch(caller, { ...request, eventId: 'request-rebound-event' })).toEqual({ ok: false, code: 'conflict' })
-			for (const changes of [{ payloadDigest: 'c'.repeat(64) }, { expiresAt: request.expiresAt + 1 }, { maxAttempts: 1 }]) {
-				expect(await rpc.prepareDispatch(caller, { ...request, ...changes })).toEqual({ ok: false, code: 'conflict' })
-			}
-			await f.repositories.grants.deleteGrant(f.sourceGrant.id)
-			expect(await rpc.refresh(caller, { requestId: 'dispatch-revoked', authorityRef: child.authorityRef, target: input.target })).toEqual({
-				ok: false,
-				code: 'forbidden',
-			})
 		})
 
 		test('a parent deadline crossed while issuing an alias refuses preparation without invalidating an existing child', async () => {

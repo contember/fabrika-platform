@@ -80,18 +80,18 @@ describe('uuidv7', () => {
 
 	test('lexicographic order tracks generation time across a millisecond boundary', () => {
 		const ids: string[] = []
-		for (let batch = 0; batch < 5; batch++) {
-			// Spin until the wall clock is past the millisecond the generator last used.
-			const target = timestampOf(uuidv7())
-			while (Date.now() <= target) {
-				// spin
+		const base = freshMillis()
+		let now = base
+		withStubbedClock(() => now, () => {
+			for (let batch = 0; batch < 5; batch++) {
+				now = base + batch
+				for (let i = 0; i < 20; i++) {
+					ids.push(uuidv7())
+				}
 			}
-			for (let i = 0; i < 20; i++) {
-				ids.push(uuidv7())
-			}
-		}
+		})
 		expect(firstNonAscending(ids)).toBe(-1)
-		expect(new Set(ids.map(timestampOf)).size).toBeGreaterThanOrEqual(5)
+		expect([...new Set(ids.map(timestampOf))]).toEqual([base, base + 1, base + 2, base + 3, base + 4])
 	})
 
 	test('a clock that jumps backwards neither repeats an id nor reverses the order', () => {
