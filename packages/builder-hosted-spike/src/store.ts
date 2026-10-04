@@ -17,6 +17,8 @@ import {
 } from './model'
 import { starterFiles } from './template'
 
+export { type BuilderLimits, defaultBuilderLimits, SqlBuilderStore } from './persistence/repository'
+
 interface StoredRow {
 	document: string
 }

@@ -6,16 +6,23 @@
 	"scripts": {
 		"typecheck": "tsc --noEmit",
 		"test": "bun test src",
+		"persistence": "bun src/persistence/cli.ts",
 		"e2e": "FABRIKA_BUILDER_E2E=1 bun test e2e"
 	},
 	"dependencies": {
 		"@fabrika/auth": "workspace:*",
 		"@fabrika/auth-core": "workspace:*",
+		"@fabrika/platform": "workspace:*",
+		"@fabrika/platform-node": "workspace:*",
+		"@fabrika/provider-contract": "workspace:*",
+		"@fabrika/provider-execution-docker": "workspace:*",
 		"@modelcontextprotocol/core": "2.2.0",
 		"@modelcontextprotocol/server": "2.2.0",
 		"zod": "^4.0.0"
 	},
 	"devDependencies": {
+		"@fabrika/provider-cloudflare": "workspace:*",
+		"@fabrika/provider-zerops": "workspace:*",
 		"@modelcontextprotocol/client": "2.2.0",
 		"@types/bun": "latest"
 	}

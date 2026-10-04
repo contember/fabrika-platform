@@ -30,7 +30,7 @@ export const jobSchema = z.object({
 	id: idSchema,
 	projectId: idSchema,
 	revisionId: idSchema,
-	status: z.enum(['running', 'passed', 'failed', 'interrupted']),
+	status: z.enum(['queued', 'running', 'passed', 'failed', 'interrupted', 'cancelled']),
 	log: z.string(),
 	createdAt: z.string(),
 	finishedAt: z.string().nullable(),
