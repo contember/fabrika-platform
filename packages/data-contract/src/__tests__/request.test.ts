@@ -7,6 +7,8 @@ import {
 	mutateCommandSchema,
 	type Mutation,
 	mutationSchema,
+	type OutboxEffect,
+	type Query,
 	querySchema,
 	targetRefSchema,
 } from '../index.js'
@@ -29,6 +31,75 @@ describe('query transport boundary', () => {
 		if (parsed.command.type !== 'query') throw new Error('Expected query')
 		expect(parsed.command.query.page).toEqual({ limit: 25, cursor: 'opaque-policy-bound-cursor' })
 		expect(parsed.command.query.where).toEqual(query().where)
+	})
+
+	test('preserves absent ID selectors without adding defaults to existing queries', () => {
+		const input = { ...query(), relations: [{ relationId: id(30), direction: 'forward', query: { ...query(), relations: [] } }] } satisfies Query
+		const parsed = querySchema.parse(input)
+		expect(parsed).toEqual(input)
+		expect(Object.hasOwn(parsed, 'byIds')).toBe(false)
+		for (const relation of parsed.relations) expect(Object.hasOwn(relation.query, 'byIds')).toBe(false)
+		expect(JSON.stringify(parsed)).not.toContain('"byIds"')
+	})
+
+	test('preserves parent and nested target ID selectors alongside existing filters and cursors', () => {
+		const input = {
+			...request,
+			command: {
+				type: 'query',
+				query: {
+					...query(),
+					byIds: [id(90)],
+					relations: [{
+						relationId: id(30),
+						direction: 'forward',
+						query: {
+							...query(),
+							byIds: [id(91)],
+							page: { limit: 25, cursor: 'first-parent-next' },
+							relations: [{
+								relationId: id(31),
+								direction: 'inverse',
+								query: { ...query(), byIds: [id(92)], relations: [], page: { limit: 25, cursor: 'first-child-next' } },
+							}],
+						},
+					}],
+				},
+			},
+		} satisfies DataRequest
+		expect(dataRequestSchema.parse(input)).toEqual(input)
+	})
+
+	test('accepts at most 100 unique row IDs without changing query node budgets', () => {
+		const byIds = Array.from({ length: 100 }, (_, index) => id(1000 + index))
+		expect(querySchema.parse({ ...query(), byIds }).byIds).toEqual(byIds)
+		const nodes = {
+			...query(),
+			byIds: [id(90)],
+			fields: [],
+			relations: Array.from({ length: 64 }, (_, index) => ({
+				relationId: id(100 + index),
+				direction: 'forward',
+				query: { ...query(), fields: [], byIds: [id(1000 + index)] },
+			})),
+		}
+		expect(querySchema.safeParse(nodes).success).toBe(false)
+	})
+
+	test.each([
+		{ label: 'empty selection', byIds: [] },
+		{ label: 'duplicate IDs', byIds: [id(90), id(90)] },
+		{ label: 'non-UUID ID', byIds: ['not-a-row-id'] },
+		{ label: 'non-string ID', byIds: [90] },
+		{ label: 'oversized selection', byIds: Array.from({ length: 101 }, (_, index) => id(1000 + index)) },
+		{ label: 'null selection', byIds: null },
+		{ label: 'non-array selection', byIds: id(90) },
+	])('rejects $label at root and both relation query edges', ({ label, byIds }) => {
+		const invalid = { ...query(), byIds }
+		const inner = { ...query(), relations: [{ relationId: id(31), direction: 'inverse', query: invalid }] }
+		expect(querySchema.safeParse(invalid).success).toBe(false)
+		expect(querySchema.safeParse({ ...query(), relations: [{ relationId: id(30), direction: 'forward', query: invalid }] }).success).toBe(false)
+		expect(querySchema.safeParse({ ...query(), relations: [{ relationId: id(30), direction: 'forward', query: inner }] }).success).toBe(false)
 	})
 
 	test('permits two relation edges including inverse traversal and rejects a third', () => {
@@ -87,6 +158,60 @@ describe('query transport boundary', () => {
 })
 
 describe('mutation and workflow transport boundary', () => {
+	test('preserves mutation and transition request identity when effects are omitted', () => {
+		const inputs: DataRequest[] = [
+			{ ...request, command: { type: 'mutate', idempotencyKey: 'loan:create:1', steps: [create] } },
+			{ ...request, command: { type: 'transition', idempotencyKey: 'lend:1', transitionId: id(51), rowId: id(90), expectedVersion: 4 } },
+		]
+		for (const input of inputs) {
+			const parsed = dataRequestSchema.parse(input)
+			expect(parsed).toEqual(input)
+			expect(Object.hasOwn(parsed.command, 'effects')).toBe(false)
+			expect(JSON.stringify(parsed)).toBe(JSON.stringify(input))
+		}
+	})
+
+	test('accepts multiple integration effects alongside domain writes and workflow transitions', () => {
+		const effects: readonly OutboxEffect[] = [
+			{ integrationId: id(160), payload: { kind: 'loan.lent', rowId: id(90), equipment: ['projector'], deadline: null } },
+			{ integrationId: id(161), payload: { kind: 'training.complete', score: '92.50', attendance: { present: true } } },
+		]
+		const inputs: DataRequest[] = [
+			{ ...request, command: { type: 'mutate', idempotencyKey: 'loan:create:1', steps: [create], effects } },
+			{ ...request, command: { type: 'transition', idempotencyKey: 'lend:1', transitionId: id(51), rowId: id(90), expectedVersion: 4, effects } },
+		]
+		for (const input of inputs) {
+			const parsed = dataRequestSchema.parse(input)
+			expect(parsed).toEqual(input)
+			if (parsed.command.type === 'query') throw new Error('Expected mutation or transition')
+			expect(Object.isFrozen(parsed.command.effects)).toBe(true)
+		}
+		expect(Object.isFrozen(effects)).toBe(false)
+	})
+
+	test('accepts standalone effects through mutate but rejects an empty command', () => {
+		const input = {
+			...request,
+			command: { type: 'mutate', idempotencyKey: 'notify:1', steps: [], effects: [{ integrationId: id(160), payload: { message: 'Ready' } }] },
+		} satisfies DataRequest
+		expect(dataRequestSchema.parse(input)).toEqual(input)
+		expect(dataRequestSchema.safeParse({ ...request, command: { type: 'mutate', idempotencyKey: 'notify:1', steps: [] } }).success).toBe(false)
+		expect(dataRequestSchema.safeParse({ ...input, command: { ...input.command, effects: [] } }).success).toBe(false)
+		expect(
+			dataRequestSchema.safeParse({
+				...request,
+				command: { type: 'mutate', idempotencyKey: 'notify:1', effects: input.command.effects },
+			}).success,
+		).toBe(false)
+	})
+
+	test('never admits effects on a read-only query or request envelope', () => {
+		const effects = [{ integrationId: id(160), payload: { message: 'Ready' } }]
+		expect(dataRequestSchema.safeParse({ ...request, effects }).success).toBe(false)
+		expect(dataRequestSchema.safeParse({ ...request, command: { ...request.command, effects } }).success).toBe(false)
+		expect(dataRequestSchema.safeParse({ ...request, command: { type: 'query', query: { ...query(), effects } } }).success).toBe(false)
+	})
+
 	test('accepts atomic batch-local references, explicit versions and structured JSON values', () => {
 		const input = {
 			...request,

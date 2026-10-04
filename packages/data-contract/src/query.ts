@@ -11,6 +11,7 @@ export const queryPageRequestSchema = z.strictObject({
 
 const queryShape = {
 	entityId: stableIdSchema,
+	byIds: z.array(stableIdSchema).min(1).max(100).refine(uniqueItems, 'Duplicate row IDs').optional(),
 	fields: fieldIdsSchema,
 	where: predicateSchema,
 	orderBy: z.array(orderBySchema).max(DATA_LIMITS.maxFieldsPerEntity)

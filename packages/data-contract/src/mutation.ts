@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { DATA_LIMITS } from './limits.js'
+import { outboxEffectSchema } from './outbox.js'
 import { idempotencyKeySchema, jsonValueSchema, nameSchema, rowVersionSchema, stableIdSchema, uniqueItems } from './primitives.js'
 
 export const fieldValueSchema = z.strictObject({ fieldId: stableIdSchema, value: jsonValueSchema })
@@ -31,11 +32,18 @@ export const mutationSchema = z.discriminatedUnion('type', [
 	z.strictObject({ type: z.literal('delete'), entityId: stableIdSchema, rowId: stableIdSchema, expectedVersion: rowVersionSchema }),
 ])
 
+const effectsSchema = z.array(outboxEffectSchema).min(1).max(32).readonly().optional()
+
 export const mutateCommandSchema = z.strictObject({
 	type: z.literal('mutate'),
 	idempotencyKey: idempotencyKeySchema,
-	steps: z.array(mutationSchema).min(1).max(DATA_LIMITS.maxMutationSteps)
+	steps: z.array(mutationSchema).max(DATA_LIMITS.maxMutationSteps)
 		.refine(value => uniqueItems(value.filter(item => item.type === 'create').map(item => item.key)), 'Duplicate create keys'),
+	effects: effectsSchema,
+}).superRefine((value, context) => {
+	if (value.steps.length === 0 && (value.effects?.length ?? 0) === 0) {
+		context.addIssue({ code: 'custom', path: ['steps'], message: 'A mutation requires a step or an outbox effect' })
+	}
 })
 export const transitionCommandSchema = z.strictObject({
 	type: z.literal('transition'),
@@ -43,6 +51,7 @@ export const transitionCommandSchema = z.strictObject({
 	transitionId: stableIdSchema,
 	rowId: stableIdSchema,
 	expectedVersion: rowVersionSchema,
+	effects: effectsSchema,
 })
 
 export type FieldValue = z.infer<typeof fieldValueSchema>

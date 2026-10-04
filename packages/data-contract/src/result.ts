@@ -18,11 +18,13 @@ export const mutationReceiptSchema = z.strictObject({
 })
 
 const rowShape = { rowId: stableIdSchema, version: rowVersionSchema, values: fieldValuesSchema }
+const paginationShape = { count: z.int().nonnegative().nullable(), next: cursorSchema.nullable() }
 const queryRowLeafSchema = z.strictObject({ ...rowShape, relations: z.array(z.never()).max(0) })
 const queryRowInnerRelationSchema = z.strictObject({
 	relationId: stableIdSchema,
 	direction: relationDirectionSchema,
 	rows: z.array(queryRowLeafSchema).max(DATA_LIMITS.maxPageSize),
+	...paginationShape,
 })
 const queryRowInnerSchema = z.strictObject({
 	...rowShape,
@@ -33,6 +35,7 @@ export const queryRowRelationSchema = z.strictObject({
 	relationId: stableIdSchema,
 	direction: relationDirectionSchema,
 	rows: z.array(queryRowInnerSchema).max(DATA_LIMITS.maxPageSize),
+	...paginationShape,
 })
 export const queryRowSchema = z.strictObject({
 	...rowShape,
@@ -41,8 +44,7 @@ export const queryRowSchema = z.strictObject({
 })
 export const queryPageSchema = z.strictObject({
 	rows: z.array(queryRowSchema).max(DATA_LIMITS.maxPageSize),
-	count: z.int().nonnegative().nullable(),
-	next: cursorSchema.nullable(),
+	...paginationShape,
 })
 export const dataResultSchema = z.discriminatedUnion('type', [
 	z.strictObject({ type: z.literal('query'), page: queryPageSchema }),

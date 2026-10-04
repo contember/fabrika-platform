@@ -24,6 +24,8 @@ export {
 	transitionCommandSchema,
 } from './mutation.js'
 export type { FieldValue, MutateCommand, Mutation, RelationLink, TargetRef, TransitionCommand } from './mutation.js'
+export { outboxEffectSchema } from './outbox.js'
+export type { OutboxEffect } from './outbox.js'
 export { clauseSchema, entityAccessSchema, operandSchema, predicateSchema } from './policy.js'
 export type { Clause, EntityAccess, Operand, Predicate } from './policy.js'
 export {
