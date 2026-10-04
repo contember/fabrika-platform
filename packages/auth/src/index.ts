@@ -21,8 +21,14 @@ export type { AuthCarrier, Middleware } from './middleware'
 // The HTTP transport for the SAME `IamRpc` contract, for a runtime with no Cloudflare service binding
 // (a long-running Bun/Node process). Drops into anywhere a binding goes — `createIam`, `IamClient`,
 // `env.IAM` — because the contract is unchanged and only the transport differs.
+export { HttpIamDataAuthorityRpc } from './data-authority-http'
+export type { HttpIamDataAuthorityRpcOptions } from './data-authority-http'
+export { HttpIamDataAuthorityProvisioningRpc } from './data-authority-provisioning-http'
+export type { HttpIamDataAuthorityProvisioningRpcOptions } from './data-authority-provisioning-http'
 export { HttpIamDelegationRpc } from './delegation-http'
 export type { HttpIamDelegationRpcOptions } from './delegation-http'
+export { HttpIamDelegationRefreshRpc } from './delegation-refresh-http'
+export type { HttpIamDelegationRefreshRpcOptions } from './delegation-refresh-http'
 export { HttpIamRpc, IamTransportError } from './rpc-http'
 export type { FetchLike, HttpIamRpcOptions } from './rpc-http'
 // Local verification of the proxy-injected access token. `createIam` wires it for you; it is exported
@@ -64,18 +70,37 @@ export type {
 	AuthContextAuthentication,
 	AuthenticationProvenance,
 	CredentialLocation,
+	DataAuthorityCaller,
+	DataAuthorityDispatchEffect,
+	DataAuthorityProvisioningCaller,
+	DataAuthorityResult,
+	DataAuthoritySnapshot,
+	DataAuthorityTarget,
 	DelegateAccessInput,
 	DelegateAccessResult,
 	DelegatedPermission,
+	DelegationRefreshCaller,
+	DelegationRefreshCode,
 	DelegationTarget,
 	DelegationTargetPermission,
 	DomainEvent,
 	DownstreamDelegationGrant,
+	EnrollDataAuthorityTargetInput,
+	EnrollDataAuthorityTargetResult,
+	EstablishDataAuthorityInput,
 	GateKind,
 	GateRule,
+	IamDataAuthorityProvisioningRpc,
+	IamDataAuthorityRpc,
+	IamDelegationRefreshRpc,
 	IamDelegationRpc,
 	IamRpc,
+	PrepareDispatchAuthorityInput,
 	PrincipalListItem,
+	PublishedAuthoritySource,
+	RefreshDataAuthorityInput,
+	RefreshDelegationInput,
+	RefreshDelegationResult,
 	RoleDef,
 	Scope,
 	TokenAudienceProfile,
