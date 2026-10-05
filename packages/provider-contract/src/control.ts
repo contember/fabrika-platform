@@ -226,6 +226,8 @@ export interface ProviderNamespaceMutationInput {
 export interface ProviderRegistrationPreparationInput {
 	/** Historical state is scoped to the requested registration's app/environment. */
 	readonly readRetainedCheckpoint?: (externalId: string) => Promise<JsonValue | null>
+	/** Trusted persisted context supplied by Control, never copied from public request input. */
+	readonly existingRegistration?: ProviderRegistration
 	readonly registration: ProviderRegistration
 	readonly signal: AbortSignal
 }
