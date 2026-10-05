@@ -3,8 +3,7 @@ import type { RunnerStatus } from '@fabrika/runner-contract'
 import { describe, expect, test } from 'bun:test'
 import { backstopDecision, finishRun, isRunFinished } from '../finish-run'
 
-// finishRun is vozka-runner's single database write — a guarded UPDATE that records a run's terminal
-// status. These tests drive it (and the backstop's pure decision) against fakes — no real database.
+// SQL binding checks use fakes; finish-run-fence.test.ts exercises transactional behavior with SQLite.
 
 interface Recorded {
 	query: string
@@ -31,11 +30,14 @@ const makeDb = (changes: number, rec: Recorded[], firstRow: unknown = null): Sql
 			return Promise.resolve({ meta: { changes } })
 		},
 		first: <T>() => Promise.resolve(firstRow === null ? null : asRow<T>(firstRow)),
-		all: <T>() => Promise.resolve({ results: emptyRows<T>() }),
+		all: <T>() => {
+			rec.push({ query, values })
+			return Promise.resolve({ results: query.includes('RETURNING') && changes > 0 ? [asRow<T>({ id: 'run-1' })] : emptyRows<T>() })
+		},
 	})
 	return {
 		prepare: (query: string) => statement(query, []),
-		batch: () => Promise.reject(new Error('batch() is not used by finish-run')),
+		batch: <T>(statements: SqlStatement[]) => Promise.all(statements.map((entry) => entry.all<T>())),
 	}
 }
 
@@ -49,15 +51,17 @@ describe('finishRun', () => {
 		const did = await finishRun(makeDb(1, rec), 'run-1', 'succeeded', 0, clock)
 
 		expect(did).toBe(true)
-		expect(rec).toHaveLength(1)
+		expect(rec).toHaveLength(2)
+		expect(rec[0]?.query).toContain('DELETE FROM run_effect_fences WHERE run_id = ?')
+		expect(rec[0]?.values).toEqual(['run-1'])
 		// The guard makes a double-write (control plane + vozka-runner) idempotent.
-		expect(rec[0]?.query).toContain("status IN ('pending','running')")
-		expect(rec[0]?.query).toContain('cancel_requested_at IS NULL')
+		expect(rec[1]?.query).toContain("status IN ('pending','running')")
+		expect(rec[1]?.query).toContain('cancel_requested_at IS NULL')
 		// `unixepoch()` is SQLite-only; the timestamp is bound, so the statement stays portable.
-		expect(rec[0]?.query).not.toContain('unixepoch')
-		expect(rec[0]?.query).toContain('finished_at = ?')
+		expect(rec[1]?.query).not.toContain('unixepoch')
+		expect(rec[1]?.query).toContain('finished_at = ?')
 		// Bound in order: status, exit code, finished_at, run id — the SAME order as Db.markRunFinished.
-		expect(rec[0]?.values).toEqual(['succeeded', 0, NOW, 'run-1'])
+		expect(rec[1]?.values).toEqual(['succeeded', 0, NOW, 'run-1'])
 	})
 
 	test('a no-op (already terminal — the control plane beat us to it) reports false, never throws', async () => {
@@ -68,7 +72,7 @@ describe('finishRun', () => {
 	test('a failed run with no exit code binds null', async () => {
 		const rec: Recorded[] = []
 		await finishRun(makeDb(1, rec), 'run-2', 'failed', null, clock)
-		expect(rec[0]?.values).toEqual(['failed', null, NOW, 'run-2'])
+		expect(rec[1]?.values).toEqual(['failed', null, NOW, 'run-2'])
 	})
 
 	test('defaults to the real clock in whole unix seconds when no clock is injected', async () => {
@@ -76,7 +80,7 @@ describe('finishRun', () => {
 		const before = Math.floor(Date.now() / 1000)
 		await finishRun(makeDb(1, rec), 'run-3', 'succeeded', 0)
 
-		const stamped = rec[0]?.values[2]
+		const stamped = rec[1]?.values[2]
 		if (typeof stamped !== 'number') {
 			throw new Error('expected a numeric finished_at bind')
 		}

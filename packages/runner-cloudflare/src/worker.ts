@@ -15,7 +15,7 @@
 
 import { CLOUDFLARE_SOURCE_PROTOCOL, type CloudflareRunnerJob, cloudflareRunnerJobSchema } from '@fabrika/provider-cloudflare/runner'
 import { WorkerEntrypoint } from 'cloudflare:workers'
-import { finishRun } from './finish-run'
+import { finishObservedRun, finishRun } from './finish-run'
 import { type ContainerLike, type RelayResult, relayRun } from './relay'
 import { assertRunnerKey } from './runner-key'
 import type { Env } from './worker-env'
@@ -65,9 +65,8 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 		// Persist the terminal outcome to D1 directly. The guarded UPDATE is idempotent, so if the
 		// control plane is still alive and also records it, whichever writes first wins and the other
 		// no-ops. Never log the error object on failure — a job/clone URL could carry a token.
-		const state = result.status.state === 'succeeded' ? 'succeeded' : 'failed'
 		try {
-			await finishRun(this.env.DB, job.runId, state, result.status.exitCode ?? null)
+			await finishObservedRun(this.env.DB, job.runId, result.status)
 		} catch (err) {
 			console.error('vozka-runner: failed to record terminal run status', err instanceof Error ? err.message : 'unknown error')
 		}
@@ -89,8 +88,15 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 		}
 
 		const container = this.env.RUNNER.get(this.env.RUNNER.idFromName(runId))
-		await container.cancelDeploy()
-		return finishRun(this.env.DB, runId, 'failed', null)
+		let effectsFinished = false
+		try {
+			await container.cancelDeploy()
+			effectsFinished = true
+		} catch (err) {
+			// The container may already be gone (hard-killed / never booted) — cancel still records the run.
+			console.error('vozka-runner: cancel destroy failed', err instanceof Error ? err.message : 'unknown error')
+		}
+		return finishRun(this.env.DB, runId, 'failed', null, undefined, effectsFinished)
 	}
 
 	async recoverRun(runId: string, runnerKey: string): Promise<'running' | 'failed'> {

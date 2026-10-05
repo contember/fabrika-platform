@@ -1,31 +1,18 @@
-// The ONE database write vozka-runner makes: move a run to its terminal state (`succeeded` | `failed`),
-// stamping the exit code + `finished_at`. vozka-runner writes this DIRECTLY (rather than letting the
-// fabrika control plane record it after the relay returns) so a run is recorded even when the caller —
-// fabrika's queue consumer — was reset mid-deploy. That happens precisely for fabrika's OWN self-deploy:
-// the deploy resets the fabrika worker but NOT vozka-runner, so vozka-runner is the one component
-// guaranteed to survive to the end of the run and write the outcome.
-//
-// This deliberately DUPLICATES `@fabrika/control`'s `Db.markRunFinished` (same guarded UPDATE) instead of
-// importing it — the executor and control plane are separate packages and must not form a cycle.
-// be a cycle. The control plane owns the `runs` schema + migrations; this is a single, stable column
-// write that must stay in sync with that method. Keep the two identical — same SQL text, same bind
-// order (status, exit_code, finished_at, id). `finished_at` is stamped CALLER-side in unix seconds
-// (never `unixepoch()`, which does not exist in Postgres), exactly as `Db.markRunFinished` does.
-//
-// The status + cancellation guards make the write idempotent and order-independent:
-// whichever of vozka-runner / the (possibly still-alive) control plane writes FIRST wins the
-// pending|running → terminal transition; the other finds no matching row and is a harmless no-op.
+// Runner-owned completion survives control-plane replacement. Keep the transition guard and bind
+// order aligned with control's markRunFinished; confirmed completion also discharges its effect fence
+// atomically. A local failure or timeout alone is not proof that provider effects have stopped.
 
-import type { SqlDatabase } from '@fabrika/platform'
+import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
 import type { RunnerStatus } from '@fabrika/runner-contract'
 
 /**
  * Record a run's terminal outcome. Returns true if THIS call performed the transition (the run was
- * still pending|running), false if it was already terminal (a no-op — the control plane beat us to it).
+ * still pending|running), false if it was already terminal. Confirmed effects may still release its fence.
  * Never throws on a no-op; a thrown database error propagates to the caller (logged as a short message).
  *
  * `now` is injectable so the stamp is deterministic in tests; it returns unix SECONDS, the unit
  * `runs.finished_at` uses (the control plane's `Db` carries the same clock on its constructor).
+ * Set `effectsFinished` to false for inferred failures without observed completion or successful destruction.
  */
 export const finishRun = async (
 	db: SqlDatabase,
@@ -33,19 +20,40 @@ export const finishRun = async (
 	status: 'succeeded' | 'failed',
 	exitCode: number | null,
 	now: () => number = () => Math.floor(Date.now() / 1000),
+	effectsFinished = true,
 ): Promise<boolean> => {
-	const result = await db
-		.prepare(`UPDATE runs SET status = ?, exit_code = ?, finished_at = ?
-			WHERE id = ? AND status IN ('pending','running') AND cancel_requested_at IS NULL`)
-		.bind(status, exitCode, now(), runId)
-		.run()
-	return (result.meta.changes ?? 0) > 0
+	const statements: SqlStatement[] = []
+	if (effectsFinished) {
+		// Confirmed completion also resolves a fence retained by an earlier inferred failure.
+		statements.push(
+			db.prepare(`DELETE FROM run_effect_fences WHERE run_id = ?
+			AND EXISTS (SELECT 1 FROM runs WHERE id = run_effect_fences.run_id
+				AND app_id = run_effect_fences.app_id AND env = run_effect_fences.env
+				AND status IN ('pending','running','succeeded','failed') AND cancel_requested_at IS NULL)`).bind(runId),
+		)
+	}
+	// RETURNING keeps the transition result available through the portable batch contract.
+	statements.push(
+		db.prepare(`UPDATE runs SET status = ?, exit_code = ?, finished_at = ?
+		WHERE id = ? AND status IN ('pending','running') AND cancel_requested_at IS NULL RETURNING id`)
+			.bind(status, exitCode, now(), runId),
+	)
+	const results = await db.batch(statements)
+	return (results.at(-1)?.results.length ?? 0) > 0
 }
 
-/** True when the run has already reached a terminal state (so the backstop can skip its work). */
+/** Only a matching terminal observation can resolve an inferred failure's remaining effect fence. */
+export const finishObservedRun = async (db: SqlDatabase, runId: string, observed: RunnerStatus): Promise<boolean> => {
+	if (observed.runId !== runId || (observed.state !== 'succeeded' && observed.state !== 'failed')) return false
+	return finishRun(db, runId, observed.state, observed.exitCode ?? null)
+}
+
+/** The backstop may stop only once the run is terminal and its effect fence is resolved. */
 export const isRunFinished = async (db: SqlDatabase, runId: string): Promise<boolean> => {
 	const row = await db
-		.prepare(`SELECT status FROM runs WHERE id = ? AND status IN ('succeeded','failed')`)
+		.prepare(`SELECT status FROM runs WHERE id = ? AND status IN ('succeeded','failed')
+			AND NOT EXISTS (SELECT 1 FROM run_effect_fences WHERE run_id = runs.id
+				AND app_id = runs.app_id AND env = runs.env)`)
 		.bind(runId)
 		.first<{ status: string }>()
 	return row !== null
@@ -70,7 +78,7 @@ export const backstopDecision = (input: { alreadyFinished: boolean; status: Runn
 		return { kind: 'noop' }
 	}
 	if (input.status === null) {
-		// Container unreachable: it's gone for good only once we're past the deadline.
+		// Expiry records a local failure, not proof that provider effects have stopped.
 		return input.expired ? { kind: 'finish', state: 'failed', exitCode: null } : { kind: 'reschedule' }
 	}
 	if (input.status.state === 'succeeded' || input.status.state === 'failed') {

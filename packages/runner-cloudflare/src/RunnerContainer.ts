@@ -9,7 +9,7 @@
 
 import { Container } from '@cloudflare/containers'
 import { RUNNER_LOGS_PATH, RUNNER_PORT, RUNNER_RUN_PATH, RUNNER_STATUS_PATH, type RunnerStatus } from '@fabrika/runner-contract'
-import { backstopDecision, finishRun, isRunFinished } from './finish-run'
+import { backstopDecision, finishObservedRun, finishRun, isRunFinished } from './finish-run'
 import { backstopPayloadSchema, parseRunLogLine, parseRunnerStatus } from './protocol'
 import { logsKey, statusKey } from './relay'
 import { RunContainerGate } from './run-container-gate'
@@ -19,7 +19,7 @@ import type { Env } from './worker-env'
 const BACKSTOP_FIRST_DELAY_S = 90
 /** Re-poll interval while a run is still in flight. */
 const BACKSTOP_POLL_S = 45
-/** Give up after this long (the container is hard-killed ~15 min in) and record the run failed. */
+/** Infer failure after this long; retain the fence and keep observing until completion is confirmed. */
 const BACKSTOP_MAX_MS = 18 * 60 * 1000
 
 export class RunnerContainer extends Container<Env> {
@@ -111,6 +111,7 @@ export class RunnerContainer extends Container<Env> {
 		} catch {
 			status = null
 		}
+		if (status?.runId !== runId) status = null
 
 		const action = backstopDecision({ alreadyFinished: await isRunFinished(this.env.DB, runId), status, expired })
 		if (action.kind === 'noop') {
@@ -135,6 +136,13 @@ export class RunnerContainer extends Container<Env> {
 				console.error('backstop: final log flush failed', err instanceof Error ? err.message : 'unknown error')
 			}
 		}
-		await finishRun(this.env.DB, runId, action.state, action.exitCode)
+		if (status !== null && (status.state === 'succeeded' || status.state === 'failed')) {
+			await finishObservedRun(this.env.DB, runId, status)
+		} else {
+			await finishRun(this.env.DB, runId, action.state, action.exitCode, undefined, false)
+		}
+		if (!(await isRunFinished(this.env.DB, runId))) {
+			await this.schedule(BACKSTOP_POLL_S, 'backstopCheck', { runId, deadline })
+		}
 	}
 }

@@ -200,7 +200,8 @@ describe('VozkaRunner.sourceProtocol', () => {
 
 function relayHarness(health: unknown, postError?: Error, failedWrites: readonly string[] = []) {
 	const sqlite = new Database(':memory:')
-	sqlite.exec('CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT, exit_code INTEGER, finished_at INTEGER, cancel_requested_at INTEGER)')
+	sqlite.exec('CREATE TABLE runs (id TEXT PRIMARY KEY, app_id TEXT, env TEXT, status TEXT, exit_code INTEGER, finished_at INTEGER, cancel_requested_at INTEGER)')
+	sqlite.exec('CREATE TABLE run_effect_fences (run_id TEXT PRIMARY KEY, app_id TEXT, env TEXT)')
 	sqlite.run('INSERT INTO runs (id, status) VALUES (?, ?)', [RUN_ID, 'running'])
 	const statement = (sql: string, values: SQLQueryBindings[]): SqlStatement => ({
 		bind: (...input) =>
@@ -215,14 +216,21 @@ function relayHarness(health: unknown, postError?: Error, failedWrites: readonly
 		first: () => {
 			throw new Error('unexpected first')
 		},
-		all: () => {
-			throw new Error('unexpected all')
-		},
+		all: async <T>() => ({ results: sqlite.query<T, SQLQueryBindings[]>(sql).all(...values) }),
 	})
 	const db: SqlDatabase = {
 		prepare: (sql) => statement(sql, []),
-		batch: () => {
-			throw new Error('unexpected batch')
+		batch: async <T>(statements: SqlStatement[]) => {
+			sqlite.exec('BEGIN')
+			try {
+				const results = []
+				for (const statement of statements) results.push(await statement.all<T>())
+				sqlite.exec('COMMIT')
+				return results
+			} catch (error) {
+				sqlite.exec('ROLLBACK')
+				throw error
+			}
 		},
 	}
 	const objects = new Map<string, string>()

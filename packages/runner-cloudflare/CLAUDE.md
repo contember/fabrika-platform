@@ -30,7 +30,10 @@ bun run bootstrap
   closes the service-binding half of A6-4, not that one; do not read the invariant above as "A6-4 closed".
 - The Worker publishes no hostname of its own: `routes: []`, `workers_dev: false`, `preview_urls: false`.
 - Never log credentials or secret values.
-- Keep the guarded `finishRun` update identical to the control plane's terminal-status write.
+- Keep `finishRun`'s transition guard aligned with the control plane's terminal-status write. Observed
+  completion discharges only its matching run's effect fence in the same SQL batch, including after an
+  inferred terminal failure. Timeouts and failed container destruction retain the fence; the backstop
+  keeps polling until matching completion evidence resolves it. Cancellation claims retain their fence.
 - The Worker must stay separate from the control plane so self-deploys cannot reset active runs.
 - Each account deployment builds the container from its pinned fabrika checkout. Never restore a
   repository-wide registry tag or an upstream image publisher.
