@@ -77,6 +77,7 @@ export {
 export * from './delivery-publication.js'
 export * from './delivery-source.js'
 export * from './delivery-trigger.js'
+export * from './git-workspace.js'
 
 export type { JsonValue }
 
