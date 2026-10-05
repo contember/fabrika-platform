@@ -1,5 +1,5 @@
-import type { Jwks, PublicJwk } from '@fabrika/auth-core'
-import { prop, stringField } from './json'
+import type { Jwks } from '@fabrika/auth-core'
+import { parseJwks } from '@fabrika/jwks'
 import type { FetchLike } from './rpc-http'
 
 const MAX_RESPONSE_BYTES = 65_536
@@ -65,24 +65,9 @@ export class PublicJwksReader {
 				reader.releaseLock()
 			}
 			const body: unknown = JSON.parse(text)
-			const rawKeys = prop(body, 'keys')
-			if (!Array.isArray(rawKeys)) throw new Error('Invalid JWKS')
-			const keys: PublicJwk[] = []
-			for (const raw of rawKeys) {
-				const kty = stringField(raw, 'kty')
-				if (!kty) throw new Error('Invalid JWK')
-				const key: PublicJwk = { kty }
-				const fields: (keyof Omit<PublicJwk, 'kty'>)[] = ['crv', 'x', 'y', 'kid', 'alg', 'use']
-				for (const field of fields) {
-					const value = prop(raw, field)
-					if (value !== undefined) {
-						if (typeof value !== 'string') throw new Error('Invalid JWK field')
-						key[field] = value
-					}
-				}
-				keys.push(key)
-			}
-			return { keys }
+			const jwks = parseJwks(body)
+			if (jwks === null) throw new Error('Invalid JWKS')
+			return jwks
 		} catch {
 			// Transport errors can contain URLs; the verifier maps this sanitized failure to unavailable.
 			throw new Error('IAM public key set unavailable')

@@ -35,6 +35,19 @@
         "wrangler": "^4.24.0",
       },
     },
+    "examples/git-first-app": {
+      "name": "@fabrika/example-git-first-app",
+      "dependencies": {
+        "@fabrika/auth": "workspace:*",
+        "@fabrika/auth-core": "workspace:*",
+        "@fabrika/provider-zerops": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/bun": "latest",
+        "jose": "^5.9.0",
+        "typescript": "^5.9.3",
+      },
+    },
     "examples/zerops-app": {
       "name": "@fabrika/example-zerops-app",
       "dependencies": {
@@ -270,6 +283,19 @@
       "name": "@fabrika/data-contract",
       "version": "0.0.4",
       "dependencies": {
+        "zod": "^4.0.0",
+      },
+      "devDependencies": {
+        "@types/bun": "1.3.14",
+      },
+    },
+    "packages/data-core": {
+      "name": "@fabrika/data-core",
+      "version": "0.0.4",
+      "dependencies": {
+        "@fabrika/auth-core": "workspace:*",
+        "@fabrika/data-contract": "workspace:*",
+        "@fabrika/platform": "workspace:*",
         "zod": "^4.0.0",
       },
       "devDependencies": {
@@ -530,6 +556,21 @@
       },
       "devDependencies": {
         "@types/bun": "latest",
+      },
+    },
+    "packages/provider-execution-cloudflare": {
+      "name": "@fabrika/provider-execution-cloudflare",
+      "version": "0.0.4",
+      "dependencies": {
+        "@cloudflare/containers": "^0.0.30",
+        "@fabrika/auth-core": "workspace:*",
+        "@fabrika/platform": "workspace:*",
+        "@fabrika/provider-contract": "workspace:*",
+        "zod": "^4.0.0",
+      },
+      "devDependencies": {
+        "@cloudflare/workers-types": "^4.20260702.1",
+        "@types/bun": "1.3.14",
       },
     },
     "packages/provider-execution-docker": {
@@ -856,11 +897,15 @@
 
     "@fabrika/data-contract": ["@fabrika/data-contract@workspace:packages/data-contract"],
 
+    "@fabrika/data-core": ["@fabrika/data-core@workspace:packages/data-core"],
+
     "@fabrika/email": ["@fabrika/email@workspace:packages/email"],
 
     "@fabrika/engine": ["@fabrika/engine@workspace:packages/engine"],
 
     "@fabrika/example-app": ["@fabrika/example-app@workspace:examples/app"],
+
+    "@fabrika/example-git-first-app": ["@fabrika/example-git-first-app@workspace:examples/git-first-app"],
 
     "@fabrika/example-zerops-app": ["@fabrika/example-zerops-app@workspace:examples/zerops-app"],
 
@@ -897,6 +942,8 @@
     "@fabrika/provider-cloudflare": ["@fabrika/provider-cloudflare@workspace:packages/provider-cloudflare"],
 
     "@fabrika/provider-contract": ["@fabrika/provider-contract@workspace:packages/provider-contract"],
+
+    "@fabrika/provider-execution-cloudflare": ["@fabrika/provider-execution-cloudflare@workspace:packages/provider-execution-cloudflare"],
 
     "@fabrika/provider-execution-docker": ["@fabrika/provider-execution-docker@workspace:packages/provider-execution-docker"],
 
@@ -1392,9 +1439,13 @@
 
     "@fabrika/data-contract/zod": ["zod@4.4.3", "", {}, "sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ=="],
 
+    "@fabrika/data-core/zod": ["zod@4.4.3", "", {}, "sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ=="],
+
     "@fabrika/email/@types/bun": ["@types/bun@1.4.2", "", { "dependencies": { "bun-types": "1.4.2" } }, "sha512-GimotNn7+ZV0uVArItBbriZsR1oNf0+WTzPkdcFrzShI7k2norL0uzEaJT8T33dWr7O/c9ZDuAFQrctKCi72oQ=="],
 
     "@fabrika/engine/@types/bun": ["@types/bun@1.4.2", "", { "dependencies": { "bun-types": "1.4.2" } }, "sha512-GimotNn7+ZV0uVArItBbriZsR1oNf0+WTzPkdcFrzShI7k2norL0uzEaJT8T33dWr7O/c9ZDuAFQrctKCi72oQ=="],
+
+    "@fabrika/example-git-first-app/@types/bun": ["@types/bun@1.4.2", "", { "dependencies": { "bun-types": "1.4.2" } }, "sha512-GimotNn7+ZV0uVArItBbriZsR1oNf0+WTzPkdcFrzShI7k2norL0uzEaJT8T33dWr7O/c9ZDuAFQrctKCi72oQ=="],
 
     "@fabrika/example-zerops-app/@types/bun": ["@types/bun@1.4.2", "", { "dependencies": { "bun-types": "1.4.2" } }, "sha512-GimotNn7+ZV0uVArItBbriZsR1oNf0+WTzPkdcFrzShI7k2norL0uzEaJT8T33dWr7O/c9ZDuAFQrctKCi72oQ=="],
 
@@ -1421,6 +1472,8 @@
     "@fabrika/provider-cloudflare/@types/bun": ["@types/bun@1.4.2", "", { "dependencies": { "bun-types": "1.4.2" } }, "sha512-GimotNn7+ZV0uVArItBbriZsR1oNf0+WTzPkdcFrzShI7k2norL0uzEaJT8T33dWr7O/c9ZDuAFQrctKCi72oQ=="],
 
     "@fabrika/provider-contract/@types/bun": ["@types/bun@1.4.2", "", { "dependencies": { "bun-types": "1.4.2" } }, "sha512-GimotNn7+ZV0uVArItBbriZsR1oNf0+WTzPkdcFrzShI7k2norL0uzEaJT8T33dWr7O/c9ZDuAFQrctKCi72oQ=="],
+
+    "@fabrika/provider-execution-cloudflare/zod": ["zod@4.4.3", "", {}, "sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ=="],
 
     "@fabrika/provider-execution-docker/zod": ["zod@4.4.3", "", {}, "sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ=="],
 
@@ -1497,6 +1550,8 @@
     "@fabrika/email/@types/bun/bun-types": ["bun-types@1.4.2", "", { "dependencies": { "@types/node": "*" } }, "sha512-bxV1FgK7yBIzjRe5zBozIM4Bem11ZJcCXSrjWRG3YWLt8yFDePu4cLjpebO8OvPeIE9trbyPF4fuj3Cia4Fj3w=="],
 
     "@fabrika/engine/@types/bun/bun-types": ["bun-types@1.4.2", "", { "dependencies": { "@types/node": "*" } }, "sha512-bxV1FgK7yBIzjRe5zBozIM4Bem11ZJcCXSrjWRG3YWLt8yFDePu4cLjpebO8OvPeIE9trbyPF4fuj3Cia4Fj3w=="],
+
+    "@fabrika/example-git-first-app/@types/bun/bun-types": ["bun-types@1.4.2", "", { "dependencies": { "@types/node": "*" } }, "sha512-bxV1FgK7yBIzjRe5zBozIM4Bem11ZJcCXSrjWRG3YWLt8yFDePu4cLjpebO8OvPeIE9trbyPF4fuj3Cia4Fj3w=="],
 
     "@fabrika/example-zerops-app/@types/bun/bun-types": ["bun-types@1.4.2", "", { "dependencies": { "@types/node": "*" } }, "sha512-bxV1FgK7yBIzjRe5zBozIM4Bem11ZJcCXSrjWRG3YWLt8yFDePu4cLjpebO8OvPeIE9trbyPF4fuj3Cia4Fj3w=="],
 

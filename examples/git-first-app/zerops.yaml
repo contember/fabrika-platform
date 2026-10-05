@@ -1,0 +1,40 @@
+# Paths are relative to the monorepo archive root, not this file's directory.
+zerops:
+  - setup: notesapi
+    build:
+      base: alpine/bun@1.3
+      buildCommands:
+        - bun install --frozen-lockfile
+        - bun build examples/git-first-app/src/server.ts examples/git-first-app/src/migrate.ts --target=bun --outdir=examples/git-first-app/dist
+      deployFiles:
+        - examples/git-first-app/dist
+        - examples/git-first-app/migrations
+    deploy:
+      readinessCheck:
+        httpGet:
+          port: 3000
+          path: /healthz
+        retryPeriod: 10s
+        failureTimeout: 180s
+    run:
+      base: alpine/bun@1.3
+      initCommands:
+        - bun examples/git-first-app/dist/migrate.js
+      start: bun examples/git-first-app/dist/server.js
+      ports:
+        - port: 3000
+          httpSupport: true
+      healthCheck:
+        httpGet:
+          port: 3000
+          path: /healthz
+        execPeriod: 10s
+        disconnectTimeout: 30s
+        recoveryTimeout: 10s
+        failureTimeout: 120s
+      envVariables:
+        # Control injects FABRIKA_APP_ORIGIN from the stored app environment's public_origin.
+        # Like FABRIKA_IAM_ISSUER, it is service-scoped operator configuration, not a repository value.
+        PORT: "3000"
+        NOTES_APP_ID: git-first-notes
+        NOTES_DATABASE_URL: ${notesdb_connectionTlsString}/${notesdb_dbName}?sslmode=require

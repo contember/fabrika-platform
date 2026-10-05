@@ -1,0 +1,22 @@
+{
+	"name": "@fabrika/example-git-first-app",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "bun src/server.ts",
+		"migrate": "bun src/migrate.ts",
+		"build": "bun build src/server.ts src/migrate.ts --target=bun --outdir=dist",
+		"test": "bun test src",
+		"typecheck": "tsc --noEmit"
+	},
+	"dependencies": {
+		"@fabrika/auth": "workspace:*",
+		"@fabrika/auth-core": "workspace:*",
+		"@fabrika/provider-zerops": "workspace:*"
+	},
+	"devDependencies": {
+		"@types/bun": "latest",
+		"jose": "^5.9.0",
+		"typescript": "^5.9.3"
+	}
+}
