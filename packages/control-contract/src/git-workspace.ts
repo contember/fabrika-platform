@@ -187,6 +187,7 @@ export interface GitWorkspaceSourceAuthorityDto {
 
 export type GitWorkspaceSourceOperationDto =
 	| { readonly kind: 'create'; readonly request: CreateGitWorkspaceRequest }
+	| { readonly kind: 'get'; readonly request: GetGitWorkspaceRequest }
 	| { readonly kind: 'read-files'; readonly request: ReadGitWorkspaceFilesRequest }
 	| { readonly kind: 'list-files'; readonly request: ListGitWorkspaceFilesRequest }
 	| { readonly kind: 'edit'; readonly request: EditGitWorkspaceRequest }
@@ -206,6 +207,8 @@ export type GitWorkspaceSourceRequest<K extends GitWorkspaceSourceOperationDto['
 export interface GitWorkspaceSourcePort {
 	inspectBinding(input: GitWorkspaceSourceBindingRequest): Promise<GitWorkspaceBindingDto>
 	create(input: GitWorkspaceSourceRequest<'create'>): Promise<GitWorkspaceOperationDto>
+	/** Observe the live working-ref head and verify workspace ancestry without mutating Git. */
+	get(input: GitWorkspaceSourceRequest<'get'>): Promise<GitWorkspaceDto>
 	readFiles(input: GitWorkspaceSourceRequest<'read-files'>): Promise<GitWorkspaceFilesDto>
 	listFiles(input: GitWorkspaceSourceRequest<'list-files'>): Promise<GitWorkspaceTreeDto>
 	edit(input: GitWorkspaceSourceRequest<'edit'>): Promise<GitWorkspaceOperationDto>
@@ -602,6 +605,7 @@ export function parseGitWorkspaceSourceOperation(value: unknown): GitWorkspaceSo
 	const kind: unknown = Reflect.get(data, 'kind')
 	const request: unknown = Reflect.get(data, 'request')
 	if (kind === 'create') return { kind, request: parseCreateGitWorkspaceRequest(request) }
+	if (kind === 'get') return { kind, request: parseGetGitWorkspaceRequest(request) }
 	if (kind === 'read-files') return { kind, request: parseReadGitWorkspaceFilesRequest(request) }
 	if (kind === 'list-files') return { kind, request: parseListGitWorkspaceFilesRequest(request) }
 	if (kind === 'edit') return { kind, request: parseEditGitWorkspaceRequest(request) }

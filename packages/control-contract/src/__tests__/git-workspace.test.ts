@@ -397,6 +397,7 @@ describe('Git workspace private Source boundary', () => {
 	test('accepts only narrow operations with matching binding and workspace authority', () => {
 		const operations: GitWorkspaceSourceOperationDto[] = [
 			{ kind: 'create', request: create },
+			{ kind: 'get', request: { workspaceId: workspace.id } },
 			{ kind: 'read-files', request: read },
 			{ kind: 'list-files', request: listFiles },
 			{ kind: 'edit', request: edit },
@@ -421,6 +422,18 @@ describe('Git workspace private Source boundary', () => {
 		}
 		for (const kind of ['preview', 'merge', 'force-push', 'shell']) {
 			expect(() => parseGitWorkspaceSourceRequest({ authority, operation: { kind, request: edit } })).toThrow()
+		}
+	})
+
+	test('binds live-head reads to the workspace and rejects caller-selected authority or SHA', () => {
+		expect(() => parseGitWorkspaceSourceRequest({ authority, operation: { kind: 'get', request: { workspaceId: 'other' } } })).toThrow()
+		for (const field of ['actor', 'source', 'workingRef', 'commitSha', 'expectedHeadSha']) {
+			expect(() =>
+				parseGitWorkspaceSourceRequest({
+					authority,
+					operation: { kind: 'get', request: { workspaceId: workspace.id, [field]: 'injected' } },
+				})
+			).toThrow()
 		}
 	})
 
