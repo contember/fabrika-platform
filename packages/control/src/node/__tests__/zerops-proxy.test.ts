@@ -148,6 +148,7 @@ describe('Zerops proxy manifest delivery', () => {
 		let written = ''
 		const active: ZeropsAppVersion = { id: 'version-1', status: 'ACTIVE' }
 		const api = {
+			getProcess: async ({ processId }: { processId: string }) => ({ id: processId, status: 'FINISHED' }),
 			// The proxy already carries the PREVIOUS installation's issuer, which is the case that took a
 			// live proxy down: new code, configuration nobody rewrote.
 			listServiceEnv: () => Promise.resolve([{ id: 'env-1', key: ZEROPS_NAMESPACE_IAM_ISSUER_VARIABLE, content: 'https://iam.stale.example' }]),
@@ -249,6 +250,7 @@ describe('a namespace republish addressed by id alone', () => {
 		const calls: string[] = []
 		let written = ''
 		const api = {
+			getProcess: async ({ processId }: { processId: string }) => ({ id: processId, status: 'FINISHED' }),
 			listServiceEnv: () => Promise.resolve([]),
 			putServiceEnv: (input: { serviceId: string; key: string; value: string }) => {
 				calls.push(`put:${input.serviceId}:${input.key}`)
@@ -542,7 +544,7 @@ describe('a namespace republish addressed by id alone', () => {
 					...createZeropsApi({ token: 'not-used' }),
 					...recorded.api,
 					getProject: async () => ({ id: 'project-1', name: 'apps-prod', mode: 'LIGHT', description: 'Managed by Fabrika namespace apps-prod (prod).' }),
-					listProjectServices: async () => [{ id: 'proxy-shared', name: 'proxy', base: 'alpine@3.21', projectId: 'project-1' }],
+					listProjectServices: async () => [{ id: 'proxy-shared', name: 'proxy', base: 'alpine@3.21', projectId: 'project-1', status: 'ACTIVE' }],
 				},
 			})
 			const result = await runNamespaceJob({

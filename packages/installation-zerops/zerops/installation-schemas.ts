@@ -4,7 +4,7 @@ const strings = z.array(z.string())
 const stringOrList = z.union([z.string(), strings])
 const environment = z.record(z.union([z.string(), z.number(), z.boolean()]))
 // Installation images only; the provider's public catalog remains independent.
-const runtime = z.enum(['alpine/bun@1.3', 'alpine@3.21', 'alpine/go@latest', 'alpine/nodejs@22', 'ubuntu/bun@1.3'])
+const runtime = z.enum(['alpine/bun@1.3', 'alpine@3.21', 'alpine/go@latest', 'alpine/nodejs@22', 'alpine/nodejs@24', 'ubuntu/bun@1.3'])
 // Live probes require strings; generated-value tests enforce the installation's [10s, 1h] policy.
 const duration = z.string()
 const httpGet = z.object({ scheme: z.string().optional(), host: z.string().optional(), port: z.number().int(), path: z.string() }).strict()

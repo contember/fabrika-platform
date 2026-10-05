@@ -748,7 +748,7 @@ describe('namespace deployed source evidence and settlement', () => {
 		expect(zeropsNamespaceTargetCodec.decode(retry.target.payload).ready).toBe(false)
 		const recovered = await run(capabilities, retry, [], 'reconcile')
 		expect(zeropsNamespaceTargetCodec.decode(recovered.target.payload).ready).toBe(true)
-		expect(state.triggerCount).toBe(2)
+		expect(state.triggerCount).toBe(1)
 		await expect(run(capabilities, adoption, [])).rejects.toThrow('contains unmanaged service')
 	})
 
@@ -811,7 +811,7 @@ describe('namespace deployed source evidence and settlement', () => {
 			state.calls.length = 0
 			const result = await run(createZeropsNamespaceCapabilities({ ...base, source: undefined }), saved, [])
 			expect(zeropsNamespaceTargetCodec.decode(result.target.payload).ready).toBe(true)
-			expect(state.calls).toEqual([])
+			expect(state.calls).toEqual(phase === 'build_triggered' ? ['wait:process-uploaded-version-1'] : [])
 		})
 	}
 
@@ -1050,6 +1050,7 @@ describe('Zerops namespace lifecycle', () => {
 		expect(state.importProjectCount).toBe(1)
 		expect(state.triggerCount).toBe(1)
 		expect(state.calls.indexOf(`wait:import-${proxyId}`)).toBeLessThan(state.calls.indexOf(`put:${proxyId}:${FABRIKA_PROXY_MANIFEST_JSON}`))
+		expect(state.calls).not.toContain(`importServices:${projectId}`)
 		expect(state.env.get(proxyId)?.get(FABRIKA_PROXY_MANIFEST_JSON)?.content).toBe('{"apps":[]}')
 		expect(state.env.get(proxyId)?.get(ZEROPS_NAMESPACE_IAM_ISSUER_VARIABLE)?.content).toBe('https://iam.example.test')
 		expect(state.env.get(proxyId)?.get('FABRIKA_PROXY_SESSION_OWNER_JSON')?.content).toBe('null')
@@ -1059,7 +1060,57 @@ describe('Zerops namespace lifecycle', () => {
 		expect(JSON.stringify(checkpoints)).not.toContain('proxy-key-that-must-never-be-persisted')
 	})
 
-	test('recovers an imported project after its response is lost without creating a duplicate', async () => {
+	test('recovers a lost ready checkpoint without importing or clearing the active proxy manifest', async () => {
+		const state = freshState()
+		const capabilities = createZeropsNamespaceCapabilities(options(state))
+		let saved = namespace(zeropsNamespacePreset({
+			preset: 'cheap',
+			env: 'prod',
+			projectName: 'apps-prod',
+			proxyBuildFromGit: 'https://github.com/contember/fabrika-platform',
+		}))
+		await expect(capabilities.provision({
+			namespace: saved,
+			signal: new AbortController().signal,
+			events: {
+				checkpoint: async (value) => {
+					if (zeropsNamespaceTargetCodec.decode(value.target.payload).ready) throw new Error('ready checkpoint lost')
+					saved = value
+				},
+			},
+		})).rejects.toThrow('ready checkpoint lost')
+		expect(zeropsNamespaceTargetCodec.decode(saved.target.payload).proxyDeployment?.appVersionId).toBe('uploaded-version-1')
+		const manifest = state.env.get(proxyId)?.get(FABRIKA_PROXY_MANIFEST_JSON)?.content
+		expect(manifest).toBe('{"apps":[]}')
+		state.calls.length = 0
+		const recovered = await run(capabilities, saved, [])
+		expect(zeropsNamespaceTargetCodec.decode(recovered.target.payload).ready).toBe(true)
+		expect(state.triggerCount).toBe(1)
+		expect(state.calls).not.toContain(`importServices:${projectId}`)
+		expect(state.calls).not.toContain('createAppVersion:proxy-service')
+		expect(state.env.get(proxyId)?.get(FABRIKA_PROXY_MANIFEST_JSON)?.content).toBe(manifest)
+	})
+
+	test('refuses partial namespace resources without recreating or mutating services', async () => {
+		const state = freshState()
+		const capabilities = createZeropsNamespaceCapabilities(options(state))
+		const ready = await run(
+			capabilities,
+			namespace(zeropsNamespacePreset({
+				preset: 'cheap',
+				env: 'prod',
+				projectName: 'apps-prod',
+				proxyBuildFromGit: 'https://github.com/contember/fabrika-platform',
+			})),
+			[],
+		)
+		state.services.set(projectId, [proxy()])
+		state.calls.length = 0
+		await expect(run(capabilities, ready, [], 'reconcile')).rejects.toThrow('no shared PostgreSQL service')
+		expect(state.calls).toEqual([])
+	})
+
+	test('refuses a lost import receipt without creating a duplicate or adopting its services', async () => {
 		const state = freshState()
 		state.failImportAfterMutation = true
 		const capabilities = createZeropsNamespaceCapabilities(options(state))
@@ -1072,12 +1123,102 @@ describe('Zerops namespace lifecycle', () => {
 		}))
 
 		await expect(run(capabilities, initial, firstCheckpoints)).rejects.toThrow('response lost')
-		const result = await run(capabilities, initial, [])
-
-		expect(zeropsNamespaceTargetCodec.decode(result.target.payload).ready).toBe(true)
+		await expect(run(capabilities, initial, [])).rejects.toThrow('without a provisioning receipt')
 		expect(state.importProjectCount).toBe(1)
 		expect(state.projects.size).toBe(1)
 	})
+
+	test('checkpoints import receipts before interrupted polling and resumes their exact processes', async () => {
+		const state = freshState()
+		const base = options(state)
+		let interrupted = true
+		const capabilities = createZeropsNamespaceCapabilities({
+			...base,
+			api: {
+				...base.api,
+				getProcess: async (input) => {
+					if (interrupted) throw new Error('poll interrupted')
+					return base.api.getProcess(input)
+				},
+			},
+		})
+		const initial = namespace(
+			zeropsNamespacePreset({ preset: 'cheap', env: 'prod', projectName: 'apps-prod', proxyBuildFromGit: base.proxyBuildFromGit }),
+		)
+		const checkpoints: ProviderDeploymentNamespace[] = []
+		await expect(run(capabilities, initial, checkpoints)).rejects.toThrow('poll interrupted')
+		const saved = checkpoints.at(-1)
+		if (saved === undefined) throw new Error('expected import checkpoint')
+		expect(zeropsNamespaceTargetCodec.decode(saved.target.payload)).toMatchObject({
+			projectId,
+			pendingImportServices: [
+				{ id: postgresId, name: 'postgres', processes: [{ id: `import-${postgresId}` }] },
+				{ id: proxyId, name: 'proxy', processes: [{ id: `import-${proxyId}` }] },
+			],
+		})
+		expect(state.calls).toEqual(['importProject'])
+		interrupted = false
+		const ready = await run(capabilities, saved, [])
+		expect(zeropsNamespaceTargetCodec.decode(ready.target.payload).pendingImportServices).toBeUndefined()
+		expect(state.importProjectCount).toBe(1)
+		expect(state.calls).toContain(`wait:import-${postgresId}`)
+		expect(state.calls).toContain(`wait:import-${proxyId}`)
+		expect(state.calls).not.toContain(`importServices:${projectId}`)
+	})
+
+	for (const outcome of ['RUNNING', 'FAILED']) {
+		test(`preserves the proxy process across failed version discovery and refuses ready while it is ${outcome}`, async () => {
+			const state = freshState()
+			const base = options(state)
+			let discoveryFailed = false
+			let recovering = false
+			let processStatus = outcome
+			const capabilities = createZeropsNamespaceCapabilities({
+				...base,
+				sleep: async () => {
+					throw new Error('poll interrupted')
+				},
+				api: {
+					...base.api,
+					getAppVersion: async (input) => {
+						if (state.triggerCount > 0 && !discoveryFailed) {
+							discoveryFailed = true
+							throw new Error('discovery interrupted')
+						}
+						return base.api.getAppVersion(input)
+					},
+					getProcess: async (input) =>
+						recovering && input.processId === 'process-uploaded-version-1'
+							? { id: input.processId, status: processStatus }
+							: base.api.getProcess(input),
+				},
+			})
+			const checkpoints: ProviderDeploymentNamespace[] = []
+			await expect(run(
+				capabilities,
+				namespace(zeropsNamespacePreset({
+					preset: 'mid',
+					env: 'prod',
+					projectName: 'apps-prod',
+					proxyBuildFromGit: base.proxyBuildFromGit,
+				})),
+				checkpoints,
+			)).rejects.toThrow('remains unresolved')
+			const saved = checkpoints.at(-1)
+			if (saved === undefined) throw new Error('expected process checkpoint')
+			expect(zeropsNamespaceTargetCodec.decode(saved.target.payload).proxyBuild?.processId).toBe('process-uploaded-version-1')
+			recovering = true
+			await expect(run(capabilities, saved, checkpoints)).rejects.toThrow(outcome === 'FAILED' ? 'finished as FAILED' : 'poll interrupted')
+			expect(checkpoints.some((value) => zeropsNamespaceTargetCodec.decode(value.target.payload).ready)).toBe(false)
+			expect(state.triggerCount).toBe(1)
+			if (outcome === 'RUNNING') {
+				processStatus = 'FINISHED'
+				const ready = await run(capabilities, saved, [])
+				expect(zeropsNamespaceTargetCodec.decode(ready.target.payload).ready).toBe(true)
+				expect(state.triggerCount).toBe(1)
+			}
+		})
+	}
 
 	test('recovers a triggered proxy version after its response is lost', async () => {
 		const state = freshState()
@@ -1133,7 +1274,7 @@ describe('Zerops namespace lifecycle', () => {
 		expect(state.triggerCount).toBe(0)
 	})
 
-	test('adopts by observable invariants and reapplies service isolation without creating another project', async () => {
+	test('adopts an explicitly selected compatible project with service isolation enforced', async () => {
 		const state = freshState()
 		state.projects.set(projectId, project(projectId, 'external-prod', 'operator project'))
 		state.services.set(projectId, [proxy()])
@@ -1255,7 +1396,7 @@ describe('Zerops namespace lifecycle', () => {
 			state.calls.indexOf('buildAndDeployAppVersion:uploaded-version-1'),
 		)
 		expect(state.triggerCount).toBe(1)
-		expect(state.calls).toContain(`importServices:${projectId}`)
+		expect(state.calls).not.toContain(`importServices:${projectId}`)
 
 		state.calls.length = 0
 		await run(capabilities, result, [], 'reconcile')

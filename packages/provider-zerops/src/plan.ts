@@ -39,7 +39,7 @@ export const buildZeropsPlan = (
 	add({
 		id: 'apply-import',
 		kind: 'apply-import',
-		description: `Apply the Zerops import for ${serviceHostnames.length} service(s): ${serviceHostnames.join(', ')}`,
+		description: `Verify ${serviceHostnames.length} provisioned Zerops service(s): ${serviceHostnames.join(', ')}`,
 	})
 	add({ id: 'trigger-deploy', kind: 'trigger-deploy', description: 'Trigger the Zerops build+deploy pipeline' })
 	add({ id: 'await-deploy', kind: 'await-deploy', description: 'Await the Zerops pipeline and relay its build log' })

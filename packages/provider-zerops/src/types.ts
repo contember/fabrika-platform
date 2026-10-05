@@ -1,5 +1,6 @@
 import type { AppGates } from '@fabrika/auth-core'
 import type { AppConfigBase } from '@fabrika/provider-contract'
+import type { ZeropsRuntimeRoles } from './runtime-placement'
 import type {
 	ZeropsHealthCheck,
 	ZeropsImportProject,
@@ -102,6 +103,7 @@ export type ZeropsNamespaceResourceRequirement = ZeropsSharedPostgresBinding
 
 export interface ZeropsSourceTarget {
 	platform: 'zerops'
+	runtimeRoles?: ZeropsRuntimeRoles
 	deployService?: string
 	zeropsSetup?: string
 	proxy?: ZeropsProxySpec
@@ -137,4 +139,5 @@ export interface ZeropsRuntimeTarget {
 	apiBaseUrl?: string
 	propustkaUrl?: string
 	adminKey?: string
+	runtimeRoles?: ZeropsRuntimeRoles
 }

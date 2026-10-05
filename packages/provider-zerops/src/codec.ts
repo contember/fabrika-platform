@@ -1,6 +1,7 @@
 import type { ProviderCodec } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { parseManagedOwner } from './managed-environment/protocol'
+import { parseZeropsRuntimeRoles } from './runtime-placement'
 import type { ZeropsRuntimeTarget } from './types'
 
 const IMMUTABLE_GIT_OBJECT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
@@ -14,6 +15,7 @@ const runtimeSourceSchema = z.object({
 	return source
 })
 const runtimeTargetSchema = z.object({
+	runtimeRoles: z.unknown().transform(parseZeropsRuntimeRoles).optional(),
 	projectId: z.string().min(1),
 	serviceId: z.string().min(1),
 	accessToken: z.string().min(1),
@@ -38,6 +40,7 @@ const runtimeTargetSchema = z.object({
 export const zeropsTargetCodec: ProviderCodec<ZeropsRuntimeTarget> = {
 	version: 2,
 	encode: (target) => ({
+		...(target.runtimeRoles === undefined ? {} : { runtimeRoles: { ...parseZeropsRuntimeRoles(target.runtimeRoles) } }),
 		projectId: target.projectId,
 		serviceId: target.serviceId,
 		accessToken: target.accessToken,

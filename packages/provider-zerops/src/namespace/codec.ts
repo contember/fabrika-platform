@@ -51,6 +51,12 @@ export const postgresSchema = z.discriminatedUnion('type', [
 })
 
 const namespaceTargetSchema = z.object({
+	pendingImportServices: z.array(z.object({
+		id: z.string().min(1),
+		name: z.string().min(1),
+		processes: z.array(z.object({ id: z.string().min(1) })).min(1),
+	})).min(1).optional(),
+	proxyProcessId: z.string().min(1).optional(),
 	proxyDeployment: proxyDeploymentSchema.optional(),
 	proxySource: namespaceProxySourceSchema.optional(),
 	proxyBuild: proxyBuildSchema.optional(),
@@ -78,6 +84,14 @@ const namespaceTargetSchema = z.object({
 export const zeropsNamespaceTargetCodec: ProviderCodec<ZeropsNamespaceTarget> = {
 	version: 1,
 	encode: (target) => ({
+		...(target.pendingImportServices === undefined ? {} : {
+			pendingImportServices: target.pendingImportServices.map((service) => ({
+				id: service.id,
+				name: service.name,
+				processes: service.processes.map((process) => ({ id: process.id })),
+			})),
+		}),
+		...(target.proxyProcessId === undefined ? {} : { proxyProcessId: target.proxyProcessId }),
 		...(target.proxyDeployment === undefined
 			? {}
 			: {

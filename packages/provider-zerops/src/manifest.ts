@@ -4,6 +4,13 @@ import { z } from 'zod'
 import { compileImport, ENV_ISOLATION, OVERRIDE, renderYaml } from './compile'
 import { parseZeropsDescriptor, selectZeropsDescriptorSetup } from './descriptor'
 import { assertAuthoredManagedDocument, assertAuthoredManagedInputs } from './managed-environment/authored'
+import {
+	assertZeropsRuntimeRoleManifest,
+	assertZeropsRuntimeRoleServices,
+	parseZeropsRuntimeRoles,
+	planZeropsRuntimePlacement,
+} from './runtime-placement'
+import type { ZeropsRuntimeRolePlacementBinding, ZeropsRuntimeRoles } from './runtime-placement'
 import { allowedReferenceHosts, foreignReferenceHost } from './service-references'
 import type { ZeropsAppConfig, ZeropsNamespaceResourceRequirement, ZeropsProxySpec, ZeropsSharedPostgresBinding } from './types'
 
@@ -47,6 +54,7 @@ export interface FabrikaManifest {
 	}
 	target: {
 		platform: 'zerops'
+		runtimeRoles?: ZeropsRuntimeRoles
 		/** The exact repository-root build descriptor used for this artifact. */
 		sourceDescriptor: ZeropsArtifactSourceDescriptor
 		/** The canonical document used both for resource claims and the Zerops API payload. */
@@ -220,7 +228,7 @@ const foreignReferenceInValue = (value: unknown, allowed: ReadonlySet<string>): 
 	return null
 }
 
-const parseImportDocument = (value: unknown): FabrikaImportDocument => {
+export const parseImportDocument = (value: unknown): FabrikaImportDocument => {
 	if (value === undefined) {
 		throw new Error('invalid fabrika manifest Zerops import document')
 	}
@@ -350,6 +358,22 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 	}
 
 	const rawTarget = prop(value, 'target')
+	const rawRoles = prop(rawTarget, 'runtimeRoles')
+	const runtimeRoles = rawRoles === undefined ? undefined : parseZeropsRuntimeRoles(rawRoles)
+	if (
+		runtimeRoles !== undefined && Object.keys(jsonObject(rawTarget, 'target')).some((key) =>
+			![
+				'platform',
+				'runtimeRoles',
+				'sourceDescriptor',
+				'importDocument',
+				'deployService',
+				'zeropsSetup',
+				'proxy',
+				'namespaceResources',
+			].includes(key)
+		)
+	) throw new Error('invalid fabrika manifest runtime target field')
 	const sourceDescriptor = parseSourceDescriptor(prop(rawTarget, 'sourceDescriptor'))
 	const rawImportDocument = prop(rawTarget, 'importDocument')
 	const targetMetadata = targetMetadataSchema.safeParse(rawTarget)
@@ -413,7 +437,7 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 		throw new Error('invalid fabrika manifest: an app cannot declare a namespace-owned service')
 	}
 
-	return {
+	const manifest: FabrikaManifest = {
 		manifestVersion: FABRIKA_MANIFEST_VERSION,
 		app: {
 			id,
@@ -423,6 +447,7 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 		},
 		target: {
 			platform: 'zerops',
+			...(runtimeRoles === undefined ? {} : { runtimeRoles }),
 			sourceDescriptor,
 			importDocument,
 			deployService,
@@ -431,9 +456,16 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 			...(namespaceResources !== undefined ? { namespaceResources } : {}),
 		},
 	}
+	if (runtimeRoles !== undefined) assertZeropsRuntimeRoleManifest(manifest, runtimeRoles)
+	return manifest
 }
 
-export function compileFabrikaManifest(config: ZeropsAppConfig, env: string, sourceDescriptor: ZeropsArtifactSourceDescriptor): FabrikaManifest {
+export function compileFabrikaManifest(
+	config: ZeropsAppConfig,
+	env: string,
+	sourceDescriptor: ZeropsArtifactSourceDescriptor,
+	operatorPlacement?: ZeropsRuntimeRolePlacementBinding,
+): FabrikaManifest {
 	if (config.target.services === undefined) {
 		throw new Error('fabrika app build requires a source Zerops config')
 	}
@@ -444,7 +476,10 @@ export function compileFabrikaManifest(config: ZeropsAppConfig, env: string, sou
 		process.env[name] = `\${${name}}`
 	}
 	try {
-		const document = compileImport({ target: config.target, ctx: { env } })
+		const runtimeRoles = config.target.runtimeRoles === undefined ? undefined : parseZeropsRuntimeRoles(config.target.runtimeRoles)
+		const services = config.target.services({ env })
+		if (runtimeRoles !== undefined) assertZeropsRuntimeRoleServices(services, runtimeRoles, config.id)
+		const document = compileImport({ target: { ...config.target, services: () => services }, ctx: { env } })
 		const serviceHostnames = document.services.map((service) => service.hostname)
 		const deployService = config.target.deployService ?? (serviceHostnames.length === 1 ? serviceHostnames[0] : undefined)
 		if (deployService === undefined || !serviceHostnames.includes(deployService)) {
@@ -466,6 +501,7 @@ export function compileFabrikaManifest(config: ZeropsAppConfig, env: string, sou
 			},
 			target: {
 				platform: 'zerops',
+				...(runtimeRoles === undefined ? {} : { runtimeRoles }),
 				sourceDescriptor,
 				importDocument: parseImportDocument(document),
 				deployService,
@@ -474,7 +510,12 @@ export function compileFabrikaManifest(config: ZeropsAppConfig, env: string, sou
 				...(config.target.namespaceResources !== undefined ? { namespaceResources: [...config.target.namespaceResources] } : {}),
 			},
 		}
-		return parseFabrikaManifest(manifest, { appId: config.id, env })
+		const parsed = parseFabrikaManifest(manifest, { appId: config.id, env })
+		if (runtimeRoles !== undefined) {
+			if (operatorPlacement === undefined) throw new Error('fabrika app build: runtime roles require a private operator placement snapshot')
+			planZeropsRuntimePlacement(parsed, operatorPlacement)
+		} else if (operatorPlacement !== undefined) throw new Error('fabrika app build: operator placement requires runtime roles')
+		return parsed
 	} finally {
 		for (const name of declaredVars) {
 			const value = prior[name]

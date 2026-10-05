@@ -1,3 +1,4 @@
+export { parseProxyArtifactProof, PROXY_ARTIFACT_MAX_BYTES, PROXY_ARTIFACT_PATH } from '@fabrika/proxy-contract'
 export {
 	asAppVersionStatus,
 	createZeropsApi,
@@ -9,6 +10,9 @@ export {
 	ZEROPS_SERVICE_NOT_HTTP,
 	ZEROPS_TERMINAL,
 	ZeropsApiError,
+	type ZeropsServiceEnvProcessApi,
+	type ZeropsServiceEnvUpdateProcessApi,
+	type ZeropsServiceEnvWriteProcess,
 } from './api'
 export type {
 	FetchLike,
@@ -34,6 +38,26 @@ export type {
 } from './api'
 export { defineApp, isZeropsAppConfig, useSharedPostgres, zeropsSharedServiceHostname, zeropsSharedServicePrefix } from './authoring'
 export type { ZeropsAuthoredAppConfig } from './authoring'
+export {
+	createZeropsCandidateProbeHandler,
+	createZeropsCandidateVerifier,
+	parseZeropsCandidateEnrollment,
+	parseZeropsCandidateIdentity,
+	parseZeropsCandidateKernel,
+	parseZeropsCandidateReceipt,
+	ZEROPS_CANDIDATE_PROBE_PATH,
+	zeropsCandidateProof,
+} from './candidate-verifier'
+export type {
+	ZeropsCandidateEnrollment,
+	ZeropsCandidateIdentity,
+	ZeropsCandidateKernel,
+	ZeropsCandidateProof,
+	ZeropsCandidateReceipt,
+	ZeropsCandidateRegistration,
+	ZeropsCandidateRuntimeProbe,
+	ZeropsPrivateProbeHttp,
+} from './candidate-verifier'
 export { parseZeropsCliArgs } from './cli-args'
 export type { ZeropsCliArgs } from './cli-args'
 export { zeropsTargetCodec } from './codec'
@@ -101,10 +125,86 @@ export type {
 } from './namespace'
 export { runZeropsNamespaceCommand } from './namespace-command'
 export type { ZeropsNamespaceCommandDependencies } from './namespace-command'
+export { createZeropsRuntimeProvisioningPort } from './namespace/runtime-allocation'
+export type {
+	ZeropsRuntimeAllocationInput,
+	ZeropsRuntimeAllocationSession,
+	ZeropsRuntimeAllocationStore,
+	ZeropsRuntimeProvisioningOptions,
+	ZeropsRuntimeProvisioningPort,
+} from './namespace/runtime-allocation'
+export { createZeropsRuntimePlacementFactory, createZeropsRuntimePreviewPlacementFactory } from './namespace/runtime-placement'
+export type {
+	ZeropsRuntimePlacementFactory,
+	ZeropsRuntimePlacementOptions,
+	ZeropsRuntimePlacementRun,
+	ZeropsRuntimePlacementState,
+	ZeropsRuntimePreviewRun,
+	ZeropsRuntimeRoleSource,
+	ZeropsRuntimeUploadInput,
+	ZeropsRuntimeUploadPort,
+	ZeropsRuntimeUploadReceipt,
+	ZeropsTrustedRuntimeUploadReceipt,
+} from './namespace/runtime-placement'
+export { matchesRuntimeBase } from './namespace/runtime-placement-native'
 export { buildZeropsPlan, resolveDeployHostname } from './plan'
 export type { ZeropsJobSpec, ZeropsPlan, ZeropsStepKind } from './plan'
 export { CANCELLED, createZeropsProvider, interpolateManifest, zeropsProvider } from './provider'
 export type { ZeropsProvider } from './provider'
+export {
+	createZeropsRuntimeAllocationTemplateResolver,
+	parseZeropsRuntimeAllocationInventoryBindings,
+	parseZeropsRuntimeAllocationTemplate,
+	parseZeropsRuntimeAllocationTemplates,
+	parseZeropsRuntimeExecutionInventory,
+	selectZeropsRuntimeAllocation,
+	zeropsRuntimeAllocationTemplateSha256,
+} from './runtime-allocation-template'
+export type {
+	ZeropsRecordedExecutionService,
+	ZeropsRuntimeAllocationInventoryBinding,
+	ZeropsRuntimeAllocationSelection,
+	ZeropsRuntimeAllocationSelectorInput,
+	ZeropsRuntimeAllocationTemplate,
+	ZeropsRuntimeExecutionInventory,
+	ZeropsRuntimeRoleTemplate,
+} from './runtime-allocation-template'
+export { zeropsRuntimeBootstrap } from './runtime-bootstrap'
+export type { ZeropsRuntimeBootstrapType, ZeropsRuntimeBootstrapUpload } from './runtime-bootstrap'
+export { readZeropsRuntimeRoleBuilds } from './runtime-build'
+export type { ZeropsRuntimeRoleBuild } from './runtime-build'
+export {
+	finalizeZeropsRuntimePlacement,
+	finalizeZeropsRuntimePreviewPlacement,
+	parseZeropsRuntimeAllocationReceipt,
+	parseZeropsRuntimeAllocationRequest,
+	parseZeropsRuntimePreviewPlacementBinding,
+	parseZeropsRuntimeRolePlacementBinding,
+	parseZeropsRuntimeRoleSourceIdentity,
+	zeropsRuntimeAllocationSha256,
+	zeropsRuntimePlacementSourceIdentity,
+	zeropsRuntimeRolesFromAllocation,
+} from './runtime-placement'
+export type { ZeropsRuntimeAllocationReceipt, ZeropsRuntimeAllocationRequest, ZeropsRuntimeAllocationRoles } from './runtime-placement'
+export {
+	assertZeropsRuntimeRoleManifest,
+	assertZeropsRuntimeRoleServices,
+	parseZeropsRuntimePlacementBinding,
+	parseZeropsRuntimeRoles,
+	planZeropsRuntimePlacement,
+} from './runtime-placement'
+export type {
+	ZeropsRuntimePlacementBinding,
+	ZeropsRuntimePlacementPlan,
+	ZeropsRuntimePreviewPlacementBinding,
+	ZeropsRuntimePreviewPlacementPlan,
+	ZeropsRuntimeRecipient,
+	ZeropsRuntimeRolePlacementBinding,
+	ZeropsRuntimeRolePlacementPlan,
+	ZeropsRuntimeRoles,
+	ZeropsRuntimeRoleSourceIdentity,
+	ZeropsRuntimeServiceConfiguration,
+} from './runtime-placement'
 export type * from './schema.generated'
 export {
 	buildZeropsSourceCancelRequest,
@@ -227,6 +327,27 @@ export type {
 	SourceConnectionZeropsApi,
 	ZeropsSourceConnectionAdminOptions,
 } from './source-connection'
+export { parseZeropsTrustedEnvironment, parseZeropsTrustedEnvironmentContract, zeropsTrustedEnvironmentContract } from './trusted-environment'
+export type {
+	ZeropsFullTrustedRuntimeEnvironment,
+	ZeropsTrustedEnvironment,
+	ZeropsTrustedEnvironmentContract,
+	ZeropsTrustedRuntimeEnvironment,
+} from './trusted-environment'
+export {
+	decodeZeropsTrustedStartupManifest,
+	parseZeropsCompiledCandidateProbe,
+	parseZeropsRuntimeVersionAssignment,
+	parseZeropsTrustedStartupManifest,
+	ZEROPS_TRUSTED_STARTUP_MANIFEST_MAX_BYTES,
+	ZEROPS_TRUSTED_STARTUP_MANIFEST_PATH,
+} from './trusted-startup'
+export type {
+	ZeropsCandidateHealth,
+	ZeropsCompiledCandidateProbe,
+	ZeropsRuntimeVersionAssignment,
+	ZeropsTrustedStartupManifest,
+} from './trusted-startup'
 export type {
 	ZeropsAppConfig,
 	ZeropsCompilerOwnedProjectField,

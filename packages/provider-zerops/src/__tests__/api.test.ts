@@ -419,6 +419,110 @@ async (url, init) => {
 }
 
 describe('Zerops service-level environment writes', () => {
+	test('native HTTP update with a lost receipt changes the record once and makes no retry or process request', async () => {
+		const calls: string[] = []
+		let stored = 'old-value'
+		const server = Bun.serve({
+			hostname: '127.0.0.1',
+			port: 0,
+			async fetch(request) {
+				calls.push(`${request.method} ${new URL(request.url).pathname}`)
+				expect(request.headers.get('authorization')).toBe('Bearer private-token')
+				const body: unknown = await request.json()
+				expect(body).toEqual({ key: 'TOKEN', content: 'private-value', sensitive: true })
+				stored = 'private-value'
+				return new Response('lost private-token receipt')
+			},
+		})
+		try {
+			const api = createZeropsApi({ token: 'private-token', baseUrl: server.url.origin })
+			await expect(api.updateServiceEnvProcess({ serviceId: 'service-1', envId: 'env-1', key: 'TOKEN', value: 'private-value', signal: signal() }))
+				.rejects.toThrow('zerops: update service env outcome unknown')
+			expect(stored).toBe('private-value')
+			expect(calls).toEqual(['PUT /user-data/env-1'])
+		} finally {
+			server.stop(true)
+		}
+	})
+
+	test('existing-record update returns a native receipt after exactly one PUT and before polling', async () => {
+		const calls: string[] = []
+		const api = createZeropsApi({
+			token: 'pat',
+			baseUrl: 'https://zerops.test',
+			fetchImpl: async (url, init) => {
+				calls.push(`${init?.method} ${url}`)
+				expect(init?.body).toBe(JSON.stringify({ key: 'TOKEN', content: 'private-value', sensitive: true }))
+				return jsonResponse({ id: 'process-1', actionName: 'stack.updateUserData', serviceStacks: [{ id: 'service-1' }], status: 'RUNNING' })
+			},
+		})
+		expect(await api.updateServiceEnvProcess({ serviceId: 'service-1', envId: 'env-1', key: 'TOKEN', value: 'private-value', signal: signal() }))
+			.toEqual({
+				id: 'process-1',
+				actionName: 'stack.updateUserData',
+				serviceStackId: 'service-1',
+			})
+		expect(calls).toEqual(['PUT https://zerops.test/user-data/env-1'])
+	})
+
+	test('update refuses foreign/malformed receipts and ambiguous HTTP outcomes without retry or secret detail', async () => {
+		for (
+			const payload of [
+				null,
+				{ id: 'private-value' },
+				{ id: '', actionName: 'stack.updateUserData' },
+				{ id: 'process-1', actionName: 'stack.deploy' },
+				{ id: 'process-1', actionName: 'stack.updateUserData', serviceStackId: 'other' },
+				{ id: 'process-1', actionName: 'stack.updateUserData', serviceStacks: [{ id: 'other' }] },
+				{ id: 'process-1', actionName: 'stack.updateUserData', serviceStacks: {} },
+			]
+		) {
+			let calls = 0
+			const api = createZeropsApi({
+				token: 'pat',
+				fetchImpl: async () => {
+					calls++
+					return jsonResponse(payload)
+				},
+			})
+			await expect(api.updateServiceEnvProcess({ serviceId: 'service-1', envId: 'env-1', key: 'TOKEN', value: 'private-value', signal: signal() }))
+				.rejects.toThrow('zerops: update service env outcome unknown')
+			expect(calls).toBe(1)
+		}
+		for (const mode of ['throw', 'http', 'malformed']) {
+			let calls = 0
+			const api = createZeropsApi({
+				token: 'pat',
+				fetchImpl: async () => {
+					calls++
+					if (mode === 'throw') throw new Error('private-value pat')
+					if (mode === 'malformed') return new Response('private-value')
+					return jsonResponse({ error: { code: 'private-value', message: 'pat' } }, 500)
+				},
+			})
+			await expect(api.updateServiceEnvProcess({ serviceId: 'service-1', envId: 'env-1', key: 'TOKEN', value: 'private-value', signal: signal() }))
+				.rejects.toThrow('zerops: update service env outcome unknown')
+			expect(calls).toBe(1)
+		}
+	})
+
+	test('update accepts an action/id receipt without optional coordinates, and pre-dispatch cancellation sends no request', async () => {
+		let calls = 0
+		const api = createZeropsApi({
+			token: 'pat',
+			fetchImpl: async () => {
+				calls++
+				return jsonResponse({ id: 'process-1', actionName: 'stack.updateUserData' })
+			},
+		})
+		expect(await api.updateServiceEnvProcess({ serviceId: 'service-1', envId: 'env-1', key: 'TOKEN', value: 'private-value', signal: signal() }))
+			.toEqual({ id: 'process-1', actionName: 'stack.updateUserData', serviceStackId: 'service-1' })
+		await expect(
+			api.updateServiceEnvProcess({ serviceId: 'service-1', envId: 'env-1', key: 'TOKEN', value: 'private-value', signal: AbortSignal.abort() }),
+		)
+			.rejects.toThrow('outcome unknown')
+		expect(calls).toBe(1)
+	})
 	test('creates a variable once with the exact POST body and caller signal', async () => {
 		const controller = new AbortController()
 		const requests: Array<{
@@ -429,7 +533,7 @@ describe('Zerops service-level environment writes', () => {
 		}> = []
 		const fetchImpl: FetchLike = async (url, init) => {
 			requests.push({ method: init?.method, url, body: init?.body, signal: init?.signal })
-			return jsonResponse({ id: 'process-1' })
+			return jsonResponse({ id: 'process-1', actionName: 'stack.updateUserData', serviceStackId: 'service-1', status: 'FINISHED' })
 		}
 		const api = createZeropsApi({ token: 'secret', baseUrl: 'https://zerops.test', fetchImpl })
 
@@ -440,7 +544,7 @@ describe('Zerops service-level environment writes', () => {
 			url: 'https://zerops.test/service-stack/service-1/user-data',
 			body: JSON.stringify({ key: 'FABRIKA_RELEASE', content: 'v1', sensitive: true }),
 			signal: controller.signal,
-		}])
+		}, { method: 'GET', url: 'https://zerops.test/process/process-1', body: undefined, signal: controller.signal }])
 	})
 
 	test('marks every user-data write sensitive, which the platform requires', async () => {
@@ -492,9 +596,7 @@ describe('Zerops service-level environment writes', () => {
 		expect(slept).toEqual([2_000])
 	})
 
-	test('leaves a user-data response that is not a process alone rather than polling its record id', async () => {
-		// A record carries an `id` too. Polling `/process/{recordId}` would hang, so recognition is by
-		// `actionName` and an unrecognised response ends the write.
+	test('refuses a user-data record without process proof and never polls its record id', async () => {
 		const calls: string[] = []
 		const fetchImpl: FetchLike = async (url, init) => {
 			calls.push(`${init?.method ?? 'GET'} ${url.replace('https://zerops.test', '')}`)
@@ -502,9 +604,87 @@ describe('Zerops service-level environment writes', () => {
 		}
 		const api = createZeropsApi({ token: 'secret', baseUrl: 'https://zerops.test', fetchImpl, sleep: async () => {} })
 
-		await api.createServiceEnv({ serviceId: 'service-1', key: 'FABRIKA_RELEASE', value: 'v1', signal: signal() })
+		await expect(api.createServiceEnv({ serviceId: 'service-1', key: 'FABRIKA_RELEASE', value: 'v1', signal: signal() })).rejects.toThrow(
+			'create-only service env failed',
+		)
 
 		expect(calls).toEqual(['POST /service-stack/service-1/user-data'])
+	})
+
+	test('create-only process receipts refuse HTTP 200 without exact native action and service proof', async () => {
+		for (
+			const payload of [
+				null,
+				{},
+				{ id: 'process-1' },
+				{ id: 'process-1', actionName: 'stack.updateUserData' },
+				{ id: '', actionName: 'stack.updateUserData', serviceStackId: 'service-1' },
+				{ id: 'process-1', actionName: 'stack.deploy', serviceStackId: 'service-1' },
+				{ id: 'process-1', actionName: 'stack.updateUserData', serviceStackId: 'other' },
+				{ id: 'process-1', actionName: 'stack.updateUserData', serviceStacks: [{ id: 'other' }] },
+				{ id: 'process-1', actionName: 'stack.updateUserData', serviceStackId: 'service-1', serviceStacks: [{ id: 'other' }] },
+			]
+		) {
+			const calls: string[] = []
+			const api = createZeropsApi({
+				token: 'pat',
+				baseUrl: 'https://zerops.test',
+				fetchImpl: async (url, init) => {
+					calls.push(`${init?.method} ${url}`)
+					return jsonResponse(payload)
+				},
+			})
+			await expect(api.createServiceEnvProcess({ serviceId: 'service-1', key: 'TOKEN', value: 'private-value', signal: signal() }))
+				.rejects.toThrow('create-only service env failed')
+			expect(calls).toEqual(['POST https://zerops.test/service-stack/service-1/user-data'])
+		}
+	})
+
+	test('create-only receipt returns before polling and accepts the documented serviceStacks association', async () => {
+		let calls = 0
+		const api = createZeropsApi({
+			token: 'pat',
+			fetchImpl: async (_url, init) => {
+				expect(init?.method).toBe('POST')
+				calls++
+				return jsonResponse({
+					id: 'process-1',
+					actionName: 'stack.updateUserData',
+					serviceStackId: null,
+					serviceStacks: [{ id: 'service-1' }],
+					status: 'PENDING',
+				})
+			},
+		})
+		expect(await api.createServiceEnvProcess({ serviceId: 'service-1', key: 'TOKEN', value: 'private-value', signal: signal() })).toEqual({
+			id: 'process-1',
+			actionName: 'stack.updateUserData',
+			serviceStackId: 'service-1',
+		})
+		expect(calls).toBe(1)
+	})
+
+	test('legacy create-only delegation refuses mismatched completed process proof', async () => {
+		for (
+			const finished of [
+				{ id: 'other', actionName: 'stack.updateUserData', status: 'FINISHED', serviceStackId: 'service-1' },
+				{ id: 'process-1', actionName: 'stack.deploy', status: 'FINISHED', serviceStackId: 'service-1' },
+				{ id: 'process-1', actionName: 'stack.updateUserData', status: 'FINISHED', serviceStackId: 'other' },
+			]
+		) {
+			const api = createZeropsApi({
+				token: 'pat',
+				fetchImpl: async (_url, init) =>
+					jsonResponse(
+						init?.method === 'POST'
+							? { id: 'process-1', actionName: 'stack.updateUserData', serviceStackId: 'service-1', status: 'PENDING' }
+							: finished,
+					),
+			})
+			await expect(api.createServiceEnv({ serviceId: 'service-1', key: 'TOKEN', value: 'private-value', signal: signal() })).rejects.toThrow(
+				'invalid response',
+			)
+		}
 	})
 
 	test('keeps a duplicate generic and never reads or updates it', async () => {

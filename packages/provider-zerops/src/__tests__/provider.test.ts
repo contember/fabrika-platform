@@ -170,7 +170,7 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 			recorded.calls.push('enableSubdomainAccess')
 		},
 		getService: async ({ serviceId }) => ({ id: serviceId, name: 'api' }),
-		findService: async ({ hostname }) => ({ id: 'service-1', name: hostname }),
+		findService: async ({ hostname, projectId }) => ({ id: 'service-1', name: hostname, projectId, status: 'ACTIVE' }),
 		getProject: async ({ projectId }) => ({ id: projectId, name: 'project' }),
 		listProjects: async () => [],
 		findProjects: async () => [],
@@ -494,7 +494,7 @@ describe('Zerops provider', () => {
 		expect(recorded.v2Uploads).toHaveLength(0)
 	})
 
-	test('waits for the import processes before triggering, because an import answers before its services exist', async () => {
+	test('validates existing services on every deploy without replaying an import', async () => {
 		const provider = createZeropsProvider(() =>
 			makeCollaborators(recorded, {
 				importProcesses: [{ id: 'import-1', status: 'RUNNING' }],
@@ -504,10 +504,34 @@ describe('Zerops provider', () => {
 		)
 		const session = await provider.runtime.open(runtimeRun(recorded, provider, target()))
 		await session.execute('apply-import')
+		await session.execute('apply-import')
+		expect(recorded.imports).toEqual([])
+		expect(recorded.calls).toEqual([])
+	})
 
-		// Triggering a pipeline on a service Zerops is still creating answers 400
-		// `projectImportInvalidParameter`; the first deploy into a fresh namespace hit exactly that.
-		expect(recorded.calls).toEqual(['importServices', 'getProcess', 'getProcess'])
+	test('does not repair a missing registered service during deploy', async () => {
+		const collaborators = makeCollaborators(recorded)
+		const provider = createZeropsProvider(() => ({
+			...collaborators,
+			api: { ...collaborators.api, findService: async () => null },
+		}))
+		const session = await provider.runtime.open(runtimeRun(recorded, provider, target()))
+		await expect(session.execute('apply-import')).rejects.toThrow('registration must provision it first')
+		expect(recorded.calls).toEqual([])
+	})
+
+	test('an active version does not complete the deploy while its recorded process is running', async () => {
+		const provider = createZeropsProvider(() =>
+			makeCollaborators(recorded, {
+				statuses: ['ACTIVE'],
+				processStatuses: ['RUNNING', 'FINISHED'],
+			})
+		)
+		const session = await provider.runtime.open(runtimeRun(recorded, provider, target()))
+		await session.execute('trigger-deploy')
+		await session.execute('await-deploy')
+		expect(recorded.calls.filter((call) => call === 'getProcess')).toHaveLength(2)
+		expect(recorded.sleeps).toEqual([3000])
 	})
 
 	test('owns a distinct plan and executes it through the typed provider contract', async () => {
@@ -519,7 +543,6 @@ describe('Zerops provider', () => {
 		expect(session.plan.steps.map((step) => step.kind)).toEqual(['apply-import', 'trigger-deploy', 'await-deploy', 'reconcile-schema'])
 		await execute(runtimeRun(recorded, provider, target(), false, controller.signal), provider)
 		expect(recorded.calls).toEqual([
-			'importServices',
 			'createAppVersion:service-1',
 			'sourceUpload:version-1',
 			'buildAndDeployAppVersion:version-1',
@@ -571,7 +594,7 @@ describe('Zerops provider', () => {
 			zeropsYamlSetup: 'api',
 		}])
 		expect(recorded.sleeps).toEqual([3000])
-		expect(recorded.imports[0]?.yaml).toContain('registry.test/demo:v2')
+		expect(recorded.imports).toEqual([])
 		expect(recorded.triggers).toEqual([])
 		expect(recorded.schemas).toEqual(['demo'])
 		expect(recorded.schemaSignals).toEqual([controller.signal])

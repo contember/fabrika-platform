@@ -1,6 +1,6 @@
 import { ProviderInvocationAbort, ProviderNamespaceError } from '@fabrika/provider-contract'
 import { encodeProxyManifestJson, FABRIKA_PROXY_MANIFEST_JSON, parseProxyManifestJson } from '@fabrika/proxy-contract'
-import { ZEROPS_ACTIVE, ZEROPS_TERMINAL, type ZeropsApi, ZeropsApiError, type ZeropsAppVersion } from '../api'
+import { waitForProcess, ZEROPS_ACTIVE, ZEROPS_TERMINAL, type ZeropsApi, ZeropsApiError, type ZeropsAppVersion } from '../api'
 import { defaultSleep, type Sleeper } from '../collaborators'
 import { prepareZeropsDescriptor } from '../descriptor'
 import type { ZeropsSourceClient } from '../source'
@@ -10,7 +10,14 @@ import type { NamespaceProxyIamInput, ZeropsNamespaceTarget } from './types'
 
 export type ZeropsProxyAttemptApi = Pick<
 	ZeropsApi,
-	'listServiceEnv' | 'putServiceEnv' | 'createAppVersion' | 'deleteAppVersion' | 'buildAndDeployAppVersion' | 'getAppVersion' | 'cancelBuild'
+	| 'listServiceEnv'
+	| 'putServiceEnv'
+	| 'createAppVersion'
+	| 'deleteAppVersion'
+	| 'buildAndDeployAppVersion'
+	| 'getAppVersion'
+	| 'cancelBuild'
+	| 'getProcess'
 >
 
 export interface ZeropsProxyAttemptInput {
@@ -117,6 +124,19 @@ export async function runZeropsProxyAttempt(input: ZeropsProxyAttemptInput): Pro
 	const settle = async (): Promise<void> => {
 		const build = target.proxyBuild
 		if (build === undefined) return
+		if (build.processId !== undefined) {
+			const process = await waitForProcess({
+				api: input.api,
+				processId: build.processId,
+				sleep,
+				signal: input.signal,
+				label: 'the namespace proxy pipeline',
+			})
+			if (
+				process.id !== build.processId || (process.serviceStackId !== undefined && process.serviceStackId !== serviceId)
+				|| (process.appVersionId !== undefined && process.appVersionId !== build.appVersionId)
+			) throw unresolved(build.appVersionId)
+		}
 		const version = await observe(build.appVersionId, input.wait !== 'started')
 		await save({
 			...target,
@@ -187,7 +207,7 @@ export async function runZeropsProxyAttempt(input: ZeropsProxyAttemptInput): Pro
 		if (target.proxyBuild === undefined && deployed !== undefined) {
 			const version = await observe(deployed.appVersionId, false)
 			if (
-				input.refresh === false && settledAttempt && version.status === ZEROPS_ACTIVE && deployed.manifestSha256 === manifestSha256
+				input.refresh === false && (settledAttempt || !target.ready) && version.status === ZEROPS_ACTIVE && deployed.manifestSha256 === manifestSha256
 				&& deployed.repository.owner === pin.repository.owner && deployed.repository.name === pin.repository.name
 				&& deployed.commitSha === pin.commitSha && deployed.descriptorSha256 === pin.descriptor.sha256
 			) {

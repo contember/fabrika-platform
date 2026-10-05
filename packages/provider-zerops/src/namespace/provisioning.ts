@@ -5,8 +5,9 @@ import {
 	type ProviderNamespaceMutationInput,
 } from '@fabrika/provider-contract'
 import { encodeProxyManifestJson, FABRIKA_PROXY_MANIFEST_JSON } from '@fabrika/proxy-contract'
-import { waitForProcess, ZEROPS_SERVICE_NOT_HTTP, ZEROPS_TERMINAL, ZeropsApiError, type ZeropsProject, type ZeropsService } from '../api'
+import { ZEROPS_SERVICE_NOT_HTTP, ZEROPS_TERMINAL, ZeropsApiError, type ZeropsProject, type ZeropsService } from '../api'
 import { defaultSleep } from '../collaborators'
+import { assertProvisionedService, assertProvisioningReceipt, waitForProvisioning } from '../provisioning'
 import { namespaceResourceClaims, registrationResourceClaims } from './claims'
 import { checkpoint, decodeEnvelope, normalizedNamespace, normalizeTarget } from './codec'
 import { ZEROPS_NAMESPACE_POSTGRES_HOSTNAME, ZEROPS_NAMESPACE_PROXY_HOSTNAME, ZEROPS_NAMESPACE_SUBDOMAIN_VARIABLE } from './constants'
@@ -120,6 +121,7 @@ const validateService = (
 	if (service.id === '') {
 		throw new Error(`Zerops namespace service \`${service.name}\` returned an empty id`)
 	}
+	assertProvisionedService(service, projectId, service.name)
 	if (service.projectId !== undefined && service.projectId !== projectId) {
 		throw new Error(`Zerops namespace service \`${service.name}\` belongs to another project`)
 	}
@@ -248,7 +250,7 @@ const deployProxy = async (
 			.find(variable => variable.key === FABRIKA_PROXY_MANIFEST_JSON)?.content ?? EMPTY_PROXY_MANIFEST
 		: await options.proxyManifest(namespace.id)
 	const result = await runZeropsProxyAttempt({
-		refresh: target.proxyBuild === undefined,
+		refresh: target.ready && target.proxyBuild === undefined,
 		target,
 		manifest,
 		source: transporter,
@@ -344,7 +346,7 @@ const runNamespaceMutation = async (
 	let namespace = normalizedNamespace(input.namespace, options)
 	let target = normalizeTarget(namespace, options)
 	if (target.proxySource === undefined) throw new Error('Zerops namespace proxy source is unpinned; explicit migration is required')
-	if (target.proxyBaselineSequence !== undefined || target.proxyAppVersionId !== undefined) {
+	if (target.proxyBaselineSequence !== undefined || target.proxyAppVersionId !== undefined || target.proxyProcessId !== undefined) {
 		throw new Error('Legacy proxy operational checkpoints require explicit migration')
 	}
 	if (target.proxyBuild !== undefined && !equalProxySources(target.proxySource, target.proxyBuild.source)) {
@@ -374,30 +376,36 @@ const runNamespaceMutation = async (
 
 	if (target.projectId === undefined) {
 		const recovered = await managedProjectByMarker(namespace, target, options, input.signal)
-		const result = recovered === null
-			? await options.api.importProject({ clientId: options.clientId, yaml: topology.createYaml, signal: input.signal })
-			: { projectId: recovered.id, projectName: recovered.name, services: [] }
+		if (recovered !== null) throw new Error('Zerops namespace project exists without a provisioning receipt; refusing adoption')
+		const result = await options.api.importProject({ clientId: options.clientId, yaml: topology.createYaml, signal: input.signal })
 		if (result.projectId === '') {
 			throw new Error('Zerops namespace project import returned an empty project id')
 		}
-		target = { ...target, projectId: result.projectId, managed: true }
-		namespace = await checkpoint(input, namespace, target)
-		for (const service of result.services) {
-			for (const process of service.processes) {
-				await waitForProcess({
-					api: options.api,
-					processId: process.id,
-					sleep: options.sleep ?? defaultSleep,
-					signal: input.signal,
-					label: 'namespace import',
-				})
-			}
+		assertProvisioningReceipt(result)
+		target = {
+			...target,
+			projectId: result.projectId,
+			managed: true,
+			pendingImportServices: result.services,
+			proxyServiceId: result.services.find((service) => service.name === ZEROPS_NAMESPACE_PROXY_HOSTNAME)?.id,
+			postgresServiceId: result.services.find((service) => service.name === ZEROPS_NAMESPACE_POSTGRES_HOSTNAME)?.id,
 		}
+		namespace = await checkpoint(input, namespace, target)
 	}
 
 	const projectId = target.projectId
 	if (projectId === undefined) {
 		throw new Error('Zerops namespace project id was not checkpointed')
+	}
+	if (target.pendingImportServices !== undefined) {
+		await waitForProvisioning({
+			api: options.api,
+			result: { projectId, services: target.pendingImportServices },
+			sleep: options.sleep ?? defaultSleep,
+			signal: input.signal,
+		})
+		target = { ...target, pendingImportServices: undefined }
+		namespace = await checkpoint(input, namespace, target)
 	}
 	const project = await options.api.getProject({ projectId, signal: input.signal })
 	if (target.projectName !== project.name && initiallyAdopted && suppliedTarget.projectName === undefined) {
@@ -410,23 +418,18 @@ const runNamespaceMutation = async (
 		// Validate before the first mutation; the import below then enforces service-level envIsolation.
 		await resolveServices(namespace, target, options, input.signal, true)
 	}
-	if (target.proxyBuild === undefined) {
+	if (initiallyAdopted) {
 		const imported = await options.api.importServices({
 			projectId,
 			yaml: topology.servicesSteadyYaml,
 			signal: input.signal,
 		})
-		for (const service of imported.services) {
-			for (const process of service.processes) {
-				await waitForProcess({
-					api: options.api,
-					processId: process.id,
-					sleep: options.sleep ?? defaultSleep,
-					signal: input.signal,
-					label: 'namespace import',
-				})
-			}
-		}
+		assertProvisioningReceipt(imported)
+		target = { ...target, pendingImportServices: imported.services }
+		namespace = await checkpoint(input, namespace, target)
+		await waitForProvisioning({ api: options.api, result: imported, sleep: options.sleep ?? defaultSleep, signal: input.signal })
+		target = { ...target, pendingImportServices: undefined }
+		namespace = await checkpoint(input, namespace, target)
 	}
 	const resolved = await resolveServices(namespace, target, options, input.signal, false)
 	if (target.proxyServiceId !== undefined && target.proxyServiceId !== resolved.proxy.id) {

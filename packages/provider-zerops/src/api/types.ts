@@ -102,6 +102,25 @@ export const ZEROPS_PROCESS_FINISHED = 'FINISHED'
  */
 export const ZEROPS_PROCESS_TERMINAL: ReadonlySet<string> = new Set(['FINISHED', 'FAILED', 'CANCELED'])
 
+/** Strict create-only user-data receipt, associated through ResponseProcess's service identity. */
+export interface ZeropsServiceEnvWriteProcess {
+	readonly id: string
+	readonly actionName: 'stack.updateUserData'
+	readonly serviceStackId: string
+}
+
+/** A caller that owns durable write custody records the receipt before polling its process. */
+export interface ZeropsServiceEnvProcessApi {
+	createServiceEnvProcess(input: { serviceId: string; key: string; value: string; signal: AbortSignal }): Promise<ZeropsServiceEnvWriteProcess>
+}
+
+/** One existing-record PUT, returning its receipt before any process polling. No retry or CAS. */
+export interface ZeropsServiceEnvUpdateProcessApi {
+	updateServiceEnvProcess(
+		input: { serviceId: string; envId: string; key: string; value: string; signal: AbortSignal },
+	): Promise<ZeropsServiceEnvWriteProcess>
+}
+
 /** One service created or updated by an import. VERIFIED: `OutDtoProjectImportServiceStack`. */
 export interface ZeropsImportedService {
 	id: string

@@ -25,6 +25,9 @@ export {
 	type ZeropsRoleCode,
 	type ZeropsService,
 	type ZeropsServiceEnv,
+	type ZeropsServiceEnvProcessApi,
+	type ZeropsServiceEnvUpdateProcessApi,
+	type ZeropsServiceEnvWriteProcess,
 	type ZeropsServiceStatus,
 	type ZeropsTokenProjectGrant,
 } from './api/types'

@@ -7,11 +7,20 @@ import type {
 	ProviderEnvironment,
 	ProviderReconcileOutcome,
 	ProviderRegistrationInput,
+	ProviderRunReference,
 	RuntimeProviderRun,
 } from '@fabrika/provider-contract'
 import { ProviderInvocationAbort } from '@fabrika/provider-contract'
 import { beforeEach, describe, expect, test } from 'bun:test'
-import { type ZeropsApi, ZeropsApiError, type ZeropsAppVersionStatus, type ZeropsServiceEnv } from '../api'
+import {
+	type ZeropsApi,
+	ZeropsApiError,
+	type ZeropsAppVersion,
+	type ZeropsAppVersionStatus,
+	type ZeropsProcess,
+	type ZeropsService,
+	type ZeropsServiceEnv,
+} from '../api'
 import { useSharedPostgres } from '../authoring'
 import { zeropsTargetCodec } from '../codec'
 import { createZeropsControlProvider, type ZeropsControlProviderOptions, type ZeropsProviderExecutor, zeropsStoredTargetCodec } from '../control'
@@ -239,8 +248,14 @@ const makeApi = (
 		enableSubdomainAccess: async ({ serviceId }) => {
 			recorded.calls.push(`enableSubdomainAccess:${serviceId}`)
 		},
-		getService: async ({ serviceId }) => ({ id: serviceId, name: owner.hostname, projectId: owner.projectId, activeAppVersionId: 'bootstrap-1' }),
-		findService: async ({ hostname }) => ({ id: 'service-1', name: hostname }),
+		getService: async ({ serviceId }) => ({
+			id: serviceId,
+			name: owner.hostname,
+			projectId: owner.projectId,
+			activeAppVersionId: 'bootstrap-1',
+			status: 'ACTIVE',
+		}),
+		findService: async ({ hostname, projectId }) => ({ id: 'service-1', name: hostname, projectId, status: 'ACTIVE' }),
 		getProject: async ({ projectId }) => ({ id: projectId, name: 'project' }),
 		listProjects: async () => [],
 		findProjects: async () => [],
@@ -311,6 +326,234 @@ const createTestControlProvider = (options: TestControlProviderOptions) =>
 let recorded: Recorded
 beforeEach(() => {
 	recorded = fresh()
+})
+
+describe('Zerops read-only external run observation', () => {
+	const service: ZeropsService = { id: 'service-1', name: 'notes', projectId: 'project-1', status: 'ACTIVE' }
+	const process: ZeropsProcess = { id: 'process-1', serviceStackId: 'service-1', appVersionId: 'version-1', status: 'FINISHED' }
+	const version: ZeropsAppVersion = { id: 'version-1', serviceStackId: 'service-1', projectId: 'project-1', status: 'ACTIVE' }
+	const observe = async (overrides: {
+		service?: ZeropsService
+		process?: ZeropsProcess
+		version?: ZeropsAppVersion
+		run?: Partial<ProviderRunReference>
+		transportFailure?: boolean
+	} = {}) => {
+		const control = createTestControlProvider({
+			accessToken: 'unused',
+			propustkaUrl: 'https://iam.test',
+			reconcileSchema: async () => {
+				throw new Error('observation must not reconcile schema')
+			},
+			source: {
+				...makeSource(),
+				upload: async () => {
+					throw new Error('observation must not upload source')
+				},
+			},
+			api: {
+				...makeApi(recorded),
+				getService: async () => {
+					if (overrides.transportFailure) throw new Error('remote observation unavailable')
+					return overrides.service ?? service
+				},
+				getProcess: async () => overrides.process ?? process,
+				getAppVersion: async () => overrides.version ?? version,
+			},
+		})
+		if (control.observeRun === undefined) throw new Error('expected external run observation')
+		const withSchema = environment({
+			artifact: {
+				provider: 'zerops',
+				version: zeropsArtifactCodec.version,
+				payload: zeropsArtifactCodec.encode(compileFabrikaManifest({ ...config, schema: SCHEMA }, 'prod', SOURCE_DESCRIPTOR)),
+			},
+		})
+		const result = await control.observeRun({
+			runId: 'expired-authority-run',
+			externalId: 'version-1',
+			environment: withSchema,
+			providerState: { phase: 'build_triggered', appVersionId: 'version-1', processId: 'process-1' },
+			...overrides.run,
+		})
+		expect(recorded).toEqual(fresh())
+		return result
+	}
+
+	test('observes completed and failed native terminal effects without finishing deployment work', async () => {
+		expect(await observe()).toEqual({ state: 'terminal' })
+		expect(await observe({ process: { ...process, status: 'FAILED' }, version: { ...version, status: 'BUILD_FAILED' } })).toEqual({ state: 'terminal' })
+		expect(await observe({ process: { ...process, status: 'CANCELED' }, version: { ...version, status: 'CANCELLED' } })).toEqual({ state: 'terminal' })
+	})
+
+	test('an active version never makes a running process terminal', async () => {
+		for (const status of ['RUNNING', 'PENDING']) {
+			expect(await observe({ process: { ...process, status } })).toEqual({ state: 'running' })
+		}
+	})
+
+	test('missing receipts and uncertain evidence remain unknown', async () => {
+		const states: Array<JsonValue | undefined> = [
+			undefined,
+			{ phase: 'build_triggered', appVersionId: 'version-1' },
+			{ phase: 'source_uploaded', appVersionId: 'version-1' },
+			{ phase: 'build_triggered', appVersionId: 'different-version', processId: 'process-1' },
+		]
+		for (const providerState of states) expect(await observe({ run: { providerState } })).toEqual({ state: 'unknown' })
+		expect(await observe({ process: { ...process, status: undefined } })).toEqual({ state: 'unknown' })
+		expect(await observe({ process: { ...process, appVersionId: undefined } })).toEqual({ state: 'unknown' })
+		expect(await observe({ version: { ...version, serviceStackId: undefined } })).toEqual({ state: 'unknown' })
+		expect(await observe({ version: { ...version, status: undefined } })).toEqual({ state: 'unknown' })
+		expect(await observe({ version: { ...version, status: 'DEPLOYING' } })).toEqual({ state: 'unknown' })
+	})
+
+	test('mismatched remote identities cannot release a run fence', async () => {
+		for (const changed of [{ ...service, id: 'foreign' }, { ...service, projectId: 'foreign' }, { ...service, name: 'foreign' }]) {
+			expect(await observe({ service: changed })).toEqual({ state: 'unknown' })
+		}
+		for (const changed of [{ ...process, id: 'foreign' }, { ...process, serviceStackId: 'foreign' }, { ...process, appVersionId: 'foreign' }]) {
+			expect(await observe({ process: changed })).toEqual({ state: 'unknown' })
+		}
+		for (const changed of [{ ...version, id: 'foreign' }, { ...version, serviceStackId: 'foreign' }, { ...version, projectId: 'foreign' }]) {
+			expect(await observe({ version: changed })).toEqual({ state: 'unknown' })
+		}
+	})
+
+	test('unsupported runtime roles stay unknown and transport failures propagate', async () => {
+		expect(await observe({ run: { providerState: { kind: 'two-project-runtime' } } })).toEqual({ state: 'unknown' })
+		await expect(observe({ transportFailure: true })).rejects.toThrow('remote observation unavailable')
+		expect(recorded).toEqual(fresh())
+	})
+})
+
+describe('Zerops live deployment observation', () => {
+	const activeService: ZeropsService = {
+		id: 'service-1',
+		name: 'notes',
+		projectId: 'project-1',
+		status: 'ACTIVE',
+		activeAppVersionId: 'version-1',
+	}
+	const activeVersion: ZeropsAppVersion = {
+		id: 'version-1',
+		serviceStackId: 'service-1',
+		projectId: 'project-1',
+		status: 'ACTIVE',
+	}
+	const observe = async (service: ZeropsService, version: ZeropsAppVersion, current = service) => {
+		let reads = 0
+		const control = createTestControlProvider({
+			accessToken: 'unused',
+			api: {
+				...makeApi(recorded),
+				getService: async ({ serviceId }) => {
+					expect(serviceId).toBe('service-1')
+					return reads++ === 0 ? service : current
+				},
+				getAppVersion: async ({ appVersionId }) => {
+					expect(service.activeAppVersionId).toBe(appVersionId)
+					return version
+				},
+			},
+		})
+		if (control.observeDeployment === undefined) throw new Error('expected deployment observation')
+		const result = await control.observeDeployment({ app, environment: environment(), signal: new AbortController().signal })
+		expect(recorded).toEqual(fresh())
+		return result
+	}
+
+	test('returns only the remotely verified active version id', async () => {
+		expect(await observe(activeService, activeVersion)).toEqual({ externalId: 'version-1' })
+		expect(await observe(activeService, { id: 'version-1', status: 'ACTIVE' })).toEqual({ externalId: 'version-1' })
+	})
+
+	test('returns no evidence for absent or uncertain active versions', async () => {
+		for (
+			const service of [
+				{ ...activeService, activeAppVersionId: undefined },
+				{ ...activeService, activeAppVersionId: '' },
+				{ ...activeService, status: undefined },
+			]
+		) expect(await observe(service, activeVersion)).toEqual({ externalId: null })
+		expect(await observe(activeService, { ...activeVersion, status: 'BACKUP' })).toEqual({ externalId: null })
+		expect(await observe(activeService, { ...activeVersion, status: undefined })).toEqual({ externalId: null })
+	})
+
+	test('refuses foreign service and version identities', async () => {
+		for (
+			const service of [
+				{ ...activeService, id: 'foreign' },
+				{ ...activeService, name: 'foreign' },
+				{ ...activeService, projectId: 'foreign' },
+				{ ...activeService, projectId: undefined },
+			]
+		) expect(await observe(service, activeVersion)).toEqual({ externalId: null })
+		for (
+			const version of [
+				{ ...activeVersion, id: 'foreign' },
+				{ ...activeVersion, serviceStackId: 'foreign' },
+				{ ...activeVersion, projectId: 'foreign' },
+			]
+		) expect(await observe(activeService, version)).toEqual({ externalId: null })
+	})
+
+	test('observes changes between calls and rejects a change during observation', async () => {
+		const nextService = { ...activeService, activeAppVersionId: 'version-2' }
+		const nextVersion = { ...activeVersion, id: 'version-2' }
+		expect(await observe(activeService, activeVersion)).toEqual({ externalId: 'version-1' })
+		expect(await observe(nextService, nextVersion)).toEqual({ externalId: 'version-2' })
+		expect(await observe(activeService, activeVersion, nextService)).toEqual({ externalId: null })
+	})
+
+	test('leaves transport failures visible to Control', async () => {
+		const control = createTestControlProvider({
+			accessToken: 'unused',
+			api: {
+				...makeApi(recorded),
+				getService: async () => {
+					throw new Error('observation unavailable')
+				},
+			},
+		})
+		if (control.observeDeployment === undefined) throw new Error('expected deployment observation')
+		await expect(control.observeDeployment({ app, environment: environment(), signal: new AbortController().signal })).rejects.toThrow(
+			'observation unavailable',
+		)
+		expect(recorded).toEqual(fresh())
+	})
+
+	test('does not guess active evidence for runtime-role placements or an unready namespace', async () => {
+		const control = createTestControlProvider({
+			accessToken: 'unused',
+			api: {
+				...makeApi(recorded),
+				getService: async () => {
+					throw new Error('must not inspect this placement')
+				},
+			},
+		})
+		if (control.observeDeployment === undefined) throw new Error('expected deployment observation')
+		const unready = readyNamespace()
+		const candidates = [
+			environment({ target: { provider: 'zerops', version: zeropsStoredTargetCodec.version, payload: { serviceId: 'service-1', runtimeRoles: {} } } }),
+			environment({
+				namespace: {
+					...unready,
+					target: {
+						...unready.target,
+						payload: zeropsNamespaceTargetCodec.encode({
+							...zeropsNamespaceTargetCodec.decode(unready.target.payload),
+							ready: false,
+						}),
+					},
+				},
+			}),
+		]
+		for (const candidate of candidates) {
+			expect(await control.observeDeployment({ app, environment: candidate, signal: new AbortController().signal })).toEqual({ externalId: null })
+		}
+		expect(recorded).toEqual(fresh())
+	})
 })
 
 describe('Zerops ControlProvider registration', () => {
@@ -478,9 +721,29 @@ describe('Zerops ControlProvider registration', () => {
 
 	test('prepares codeless services and discovers the deploy-service id', async () => {
 		const api = makeApi(recorded, () => 'ACTIVE', true)
+		const timeline: string[] = []
+		let imported = false
+		let polls = 0
 		const control = createTestControlProvider({
 			accessToken: 'zt-secret',
-			api: { ...api, findService: async () => null },
+			api: {
+				...api,
+				findService: async (input) => imported ? api.findService(input) : null,
+				importServices: async (input) => {
+					imported = true
+					return api.importServices(input)
+				},
+				getProcess: async ({ processId, signal }) => {
+					timeline.push(`process:${processId}`)
+					polls++
+					return { ...await api.getProcess({ processId, signal }), status: polls === 1 ? 'RUNNING' : 'FINISHED' }
+				},
+				getService: async (input) => {
+					timeline.push('read-service')
+					return api.getService(input)
+				},
+			},
+			sleep: async () => {},
 			namespaces: {
 				clientId: 'client-1',
 				proxyBuildFromGit: 'https://github.com/contember/fabrika-platform',
@@ -559,6 +822,10 @@ describe('Zerops ControlProvider registration', () => {
 				accessToken: 'zt-secret',
 				api: {
 					...base,
+					getService: async (input) => ({
+						...await base.getService(input),
+						name: input.serviceId === 'service-2' ? 'notesworker' : reportedDeployService ? 'notes' : 'notesdb',
+					}),
 					findService: async () => {
 						recorded.calls.push('findService')
 						return imported ? { id: 'service-1', name: 'notes' } : null
@@ -642,7 +909,7 @@ describe('Zerops ControlProvider registration', () => {
 				const prepared = await preparation
 				expect(prepared.environment.target.payload).toEqual({ serviceId: 'service-1' })
 			} else {
-				await expect(preparation).rejects.toThrow('did not create deploy service')
+				await expect(preparation).rejects.toThrow('incomplete service receipts')
 				expect(recorded.envWrites).toEqual([])
 			}
 			expect(recorded.calls).toEqual([
@@ -689,7 +956,7 @@ describe('Zerops ControlProvider registration', () => {
 		expect(recorded.calls).toEqual(['findService', 'create', 'deploy'])
 	})
 
-	test('uses the steady-state import when every declared service already exists', async () => {
+	test('refuses to adopt existing services without a registration receipt', async () => {
 		const control = createTestControlProvider({
 			accessToken: 'zt-secret',
 			api: makeApi(recorded),
@@ -703,18 +970,91 @@ describe('Zerops ControlProvider registration', () => {
 		const prepare = control.namespaces?.prepareRegistration
 		if (prepare === undefined) throw new Error('expected registration preparation')
 
-		const prepared = await prepare({
+		await expect(prepare({
 			registration: {
 				app,
 				environment: environment({ target: { provider: 'zerops', version: zeropsStoredTargetCodec.version, payload: {} } }),
 			},
 			signal: new AbortController().signal,
-		})
+		})).rejects.toThrow('refusing adoption')
+		expect(recorded.imports).toEqual([])
+	})
 
-		expect(prepared.environment.target.payload).toEqual({ serviceId: 'service-1' })
-		expect(recorded.imports).toHaveLength(1)
-		expect(recorded.imports[0]?.yaml).not.toContain('startWithoutCode')
-		expect(recorded.imports[0]?.yaml).toContain('override: true')
+	test('updates a trusted existing registration without importing its services', async () => {
+		const api = makeApi(recorded)
+		const control = createTestControlProvider({
+			accessToken: 'zt-secret',
+			api: {
+				...api,
+				findService: async (input) => ({ ...await api.getService({ serviceId: 'service-1', signal: input.signal }), base: 'alpine/bun@1.3' }),
+			},
+			namespaces: {
+				clientId: 'client-1',
+				proxyBuildFromGit: 'https://github.com/contember/fabrika-platform',
+				iamUrl: 'https://iam.example.test',
+				iamKey: 'key',
+			},
+		})
+		const prepare = control.namespaces?.prepareRegistration
+		if (prepare === undefined) throw new Error('expected registration preparation')
+		const existingRegistration = { app, environment: environment() }
+		const registration = {
+			app,
+			environment: environment({
+				domain: 'updated.example.test',
+				target: { provider: 'zerops', version: zeropsStoredTargetCodec.version, payload: {} },
+			}),
+		}
+		const updated = await prepare({ registration, existingRegistration, signal: new AbortController().signal })
+		expect(updated.environment.domain).toBe('updated.example.test')
+		expect(updated.environment.target).toEqual(existingRegistration.environment.target)
+		expect(recorded.imports).toEqual([])
+		await expect(prepare({ registration: existingRegistration, signal: new AbortController().signal })).rejects.toThrow('refusing adoption')
+	})
+
+	test('refuses mismatched trusted ownership, topology, requested ids, and remote identities', async () => {
+		const api = makeApi(recorded)
+		let remoteId = 'service-1'
+		const control = createTestControlProvider({
+			accessToken: 'zt-secret',
+			api: { ...api, findService: async ({ signal }) => ({ ...await api.getService({ serviceId: remoteId, signal }), base: 'alpine/bun@1.3' }) },
+			namespaces: {
+				clientId: 'client-1',
+				proxyBuildFromGit: 'https://github.com/contember/fabrika-platform',
+				iamUrl: 'https://iam.example.test',
+				iamKey: 'key',
+			},
+		})
+		const prepare = control.namespaces?.prepareRegistration
+		if (prepare === undefined) throw new Error('expected registration preparation')
+		const existingRegistration = { app, environment: environment() }
+		const changedTopology = compileFabrikaManifest(
+			{
+				...config,
+				target: {
+					...config.target,
+					services: () => [{ hostname: 'notes', type: 'alpine/bun@1.3', minContainers: 2 }],
+				},
+			},
+			'prod',
+			SOURCE_DESCRIPTOR,
+		)
+		for (
+			const changed of [
+				environment({ namespace: { ...readyNamespace(), id: 'other-namespace' } }),
+				environment({ target: { provider: 'zerops', version: zeropsStoredTargetCodec.version, payload: { serviceId: 'invented' } } }),
+				environment({ artifact: { provider: 'zerops', version: zeropsArtifactCodec.version, payload: zeropsArtifactCodec.encode(changedTopology) } }),
+			]
+		) {
+			await expect(prepare({ registration: { app, environment: changed }, existingRegistration, signal: new AbortController().signal })).rejects.toThrow(
+				'changed',
+			)
+		}
+		remoteId = 'replacement-service'
+		await expect(prepare({ registration: existingRegistration, existingRegistration, signal: new AbortController().signal })).rejects.toThrow(
+			'different remote deploy service id',
+		)
+		expect(recorded.imports).toEqual([])
 	})
 
 	test('refuses a partial declared-service set without importing anything', async () => {
@@ -939,7 +1279,7 @@ describe('Zerops ControlProvider lifecycle', () => {
 		expect(hookCalls).toBe(1)
 		expect(input.environment.artifact.payload).toEqual(originalPayload)
 		expect(separatelyNormalizedArtifact.payload).toEqual(originalPayload)
-		expect(recorded.imports[0]?.yaml).toBe(renderFabrikaImportYaml(manifest))
+		expect(recorded.imports).toEqual([])
 		const state = await verifyManagedCheckpoint(checkpoint)
 		if (runtimeHash === undefined) throw new Error('expected runtime artifact hash')
 		expect(state.originalArtifactSha256).toBe(runtimeHash)
@@ -1155,7 +1495,7 @@ describe('Zerops ControlProvider lifecycle', () => {
 			},
 		})
 		await expect(control.deploy({ ...deployInput(recorded), signal: controller.signal })).rejects.toBe(reason)
-		expect(recorded.calls).toEqual(['importServices', 'createAppVersion:service-1'])
+		expect(recorded.calls).toEqual(['createAppVersion:service-1'])
 		expect(sourceCalls).toEqual([])
 	})
 	test('a cancel acknowledgement stays pending until the version itself settles, including activation winning the race', async () => {
@@ -1378,7 +1718,7 @@ describe('Zerops ControlProvider lifecycle', () => {
 		expect(recorded.triggers).toEqual([])
 		expect(recorded.calls).toContain('createAppVersion:service-1')
 		expect(recorded.calls).toContain('buildAndDeployAppVersion:version-1')
-		expect(recorded.calls.indexOf('beforeDeploy')).toBeLessThan(recorded.calls.indexOf('importServices'))
+		expect(recorded.calls.indexOf('beforeDeploy')).toBeLessThan(recorded.calls.indexOf('createAppVersion:service-1'))
 		expect(observedRun.cwd).toBe('apps/notes')
 		expect(recorded.logs.join('\n')).not.toContain('zt-secret')
 		expect(JSON.stringify(deployInput(recorded).environment)).not.toContain('zt-secret')
@@ -1476,8 +1816,7 @@ describe('Zerops ControlProvider lifecycle', () => {
 			{ serviceId: 'service-1', key: names.FABRIKA_RELEASE, value: 'fabrika/notes/prod/default/commit' },
 			{ serviceId: 'service-1', key: names.FABRIKA_OPERATIONS_DSN, value: dsn },
 		])
-		expect(recorded.imports[0]?.yaml).not.toContain('FABRIKA_OPERATIONS_DSN')
-		expect(recorded.imports[0]?.yaml).not.toContain(dsn)
+		expect(recorded.imports).toEqual([])
 		expect(recorded.logs.join('\n')).not.toContain(dsn)
 	})
 
@@ -1615,9 +1954,8 @@ describe('Zerops ControlProvider lifecycle', () => {
 			}),
 		})
 
-		expect(recorded.imports).toHaveLength(1)
-		expect(recorded.imports[0]?.projectId).toBe('project-1')
-		expect(recorded.imports[0]?.yaml).not.toContain('hostname: postgres')
+		expect(recorded.imports).toEqual([])
+		expect(recorded.calls).toContain('createAppVersion:service-1')
 		expect(manifest.target.namespaceResources).toEqual([{
 			resourceKey: 'service:postgres',
 			hostname: 'postgres',

@@ -15,10 +15,30 @@
 		"!src/**/__tests__/**"
 	],
 	"exports": {
+		"./trusted-startup": {
+			"bun": "./src/trusted-startup.ts",
+			"types": "./src/trusted-startup.ts",
+			"default": "./src/trusted-startup.ts"
+		},
+		"./trusted-environment": {
+			"bun": "./src/trusted-environment.ts",
+			"types": "./src/trusted-environment.ts",
+			"default": "./src/trusted-environment.ts"
+		},
 		".": {
 			"bun": "./src/index.ts",
 			"types": "./src/index.ts",
 			"default": "./src/index.ts"
+		},
+		"./candidate-verifier": {
+			"bun": "./src/candidate-verifier.ts",
+			"types": "./src/candidate-verifier.ts",
+			"default": "./src/candidate-verifier.ts"
+		},
+		"./proxy-artifact-inspector": {
+			"bun": "./src/proxy-artifact-inspector.ts",
+			"types": "./src/proxy-artifact-inspector.ts",
+			"default": "./src/proxy-artifact-inspector.ts"
 		},
 		"./cli": {
 			"bun": "./src/cli.ts",
@@ -34,6 +54,8 @@
 	"dependencies": {
 		"zod": "^3.25.76",
 		"@fabrika/app": "workspace:*",
+		"@fabrika/data-core": "workspace:*",
+		"@fabrika/data-contract": "workspace:*",
 		"@fabrika/control-contract": "workspace:*",
 		"@fabrika/auth": "workspace:*",
 		"@fabrika/auth-core": "workspace:*",

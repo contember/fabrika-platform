@@ -19,7 +19,6 @@ import {
 	type TypedProviderRun,
 } from '@fabrika/provider-contract'
 import {
-	waitForProcess,
 	ZEROPS_ACTIVE,
 	ZEROPS_PROCESS_FINISHED,
 	ZEROPS_PROCESS_TERMINAL,
@@ -53,7 +52,9 @@ import {
 	verifyZeropsArtifactSourceDescriptor,
 	zeropsArtifactCodec,
 } from './manifest'
+import type { ZeropsRuntimePlacementFactory } from './namespace/runtime-placement'
 import { buildZeropsPlan, resolveDeployHostname, type ZeropsJobSpec, type ZeropsPlan } from './plan'
+import { assertProvisionedService } from './provisioning'
 import { allowedReferenceHosts, foreignReferenceHost } from './service-references'
 import type { ZeropsSourceUploadInputV2, ZeropsSourceUploadResult } from './source'
 import type { ZeropsRunState, ZeropsRuntimeSource, ZeropsRuntimeTarget } from './types'
@@ -400,9 +401,10 @@ const awaitVersion = async (env: StepEnv, appVersionId: string, processId: strin
 		}
 		if (version.status !== undefined && ZEROPS_TERMINAL.has(version.status)) {
 			if (version.status === ZEROPS_ACTIVE) {
-				return
+				if (processId === undefined || process?.status === ZEROPS_PROCESS_FINISHED) return
+			} else {
+				throw new Error(terminalFailure(version))
 			}
-			throw new Error(terminalFailure(version))
 		}
 		if (Date.now() > deadline) {
 			throw new Error(`zerops: timed out after ${Math.round(POLL_TIMEOUT_MS / 60000)}m waiting for app-version ${appVersionId}`)
@@ -419,26 +421,17 @@ const runStep = async (spec: ZeropsJobSpec, env: StepEnv): Promise<void> => {
 	switch (spec.kind) {
 		case 'apply-import': {
 			if (dryRun) {
-				log(`  [dry-run] would POST the import for ${compiled.hostnames.length} service(s) to project ${target.projectId}:`)
-				for (const line of compiled.yaml.trimEnd().split('\n')) {
-					log(`  │ ${line}`)
-				}
+				log(`  [dry-run] would verify ${compiled.hostnames.length} provisioned service(s) in project ${target.projectId}`)
 				return
 			}
 			assertRunning(signal)
-			// `override: true` on every service (written by the compiler) is what makes re-applying safe.
-			const result = await zerops.api.importServices({ projectId: target.projectId, yaml: compiled.yaml, signal })
-			log(`  imported: ${result.services.map((service) => `${service.name} (${service.id})`).join(', ') || '(none reported)'}`)
-			// An import ANSWERS before its services exist. Triggering a pipeline on a service Zerops is
-			// still creating answers 400 `projectImportInvalidParameter`, which is what the first deploy
-			// into a fresh namespace hit; a re-apply onto services that already exist reports none.
-			const pending = result.services.flatMap((service) => service.processes.map((process) => ({ service: service.name, id: process.id })))
-			for (const process of pending) {
-				assertRunning(signal)
-				await waitForProcess({ api: zerops.api, processId: process.id, sleep: zerops.sleep, signal, label: `the ${process.service} import` })
-			}
-			if (pending.length > 0) {
-				log(`  awaited ${pending.length} import process(es)`)
+			for (const hostname of compiled.hostnames) {
+				const service = await zerops.api.findService({ projectId: target.projectId, hostname, signal })
+				if (service === null) throw new Error(`Zerops declared service \`${hostname}\` is missing; registration must provision it first`)
+				assertProvisionedService(service, target.projectId, hostname)
+				if (hostname === artifact.target.deployService && service.id !== target.serviceId) {
+					throw new Error('Zerops deploy service does not match the registered service id')
+				}
 			}
 			return
 		}
@@ -639,6 +632,7 @@ export type ZeropsProvider = ProviderModule<'zerops', ZeropsRuntimeTarget, Fabri
 export const createZeropsProvider = (
 	collaborators: ZeropsCollaboratorFactory = defaultZeropsCollaborators,
 	sourceTransport?: ZeropsSourceTransportRouting,
+	runtimePlacement?: ZeropsRuntimePlacementFactory,
 ): ZeropsProvider =>
 	createProvider({
 		id: 'zerops',
@@ -650,6 +644,15 @@ export const createZeropsProvider = (
 			}
 			if (run.artifact.app.env !== run.env) {
 				throw new Error(`zerops: artifact environment drift: expected \`${run.env}\`, got \`${run.artifact.app.env}\``)
+			}
+			if (run.artifact.target.runtimeRoles !== undefined || run.target.runtimeRoles !== undefined) {
+				if (
+					runtimePlacement === undefined || run.artifact.target.runtimeRoles === undefined || run.target.runtimeRoles === undefined
+					|| JSON.stringify(run.artifact.target.runtimeRoles) !== JSON.stringify(run.target.runtimeRoles)
+				) {
+					throw new Error('zerops: runtime roles require matching resolved placement and a private execution collaborator')
+				}
+				return runtimePlacement(run)
 			}
 			assertAuthoredManagedInputs({
 				variableNames: Object.keys(run.vars),

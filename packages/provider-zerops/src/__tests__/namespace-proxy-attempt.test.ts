@@ -23,6 +23,7 @@ function fixture() {
 	let sequence = 0
 	const deleted = new Set<string>()
 	const api: ZeropsProxyAttemptApi = {
+		getProcess: async ({ processId }) => ({ id: processId, status: 'FINISHED' }),
 		listServiceEnv: async () => [],
 		putServiceEnv: async input => {
 			calls.push(`env:${input.key}`)

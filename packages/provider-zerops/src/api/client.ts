@@ -3,7 +3,15 @@ import { apiError, isAppVersionNotFoundResponse, ZeropsApiError } from './errors
 import { waitForProcess } from './polling'
 import { prop, readAppVersion, readIntegrationToken, readProcess, readProject, readService, readServiceEnv } from './readers'
 import { parseServiceEnvResponse } from './service-env-response'
-import type { ZeropsApi, ZeropsApiOptions, ZeropsAppVersion, ZeropsImportResult, ZeropsLogLine } from './types'
+import type {
+	ZeropsApi,
+	ZeropsApiOptions,
+	ZeropsAppVersion,
+	ZeropsImportResult,
+	ZeropsLogLine,
+	ZeropsServiceEnvProcessApi,
+	ZeropsServiceEnvUpdateProcessApi,
+} from './types'
 
 /**
  * `sensitive` on every user-data WRITE, create and update alike. Required by the platform — omitting it answers
@@ -90,7 +98,7 @@ const timerSleep: Sleeper = (ms, signal) =>
 	})
 
 /** Build the real client. Every request carries the bearer and the run's signal. */
-export const createZeropsApi = (options: ZeropsApiOptions): ZeropsApi => {
+export const createZeropsApi = (options: ZeropsApiOptions): ZeropsApi & ZeropsServiceEnvProcessApi & ZeropsServiceEnvUpdateProcessApi => {
 	const base = (options.baseUrl ?? ZEROPS_API_BASE).replace(/\/+$/, '')
 	const doFetch = options.fetchImpl ?? fetch
 	// Its own, rather than `collaborators`' — that module imports this one, so taking the value back would close a cycle.
@@ -262,6 +270,51 @@ export const createZeropsApi = (options: ZeropsApiOptions): ZeropsApi => {
 
 	const getProcess: ZeropsApi['getProcess'] = async ({ processId, signal }) =>
 		readProcess(await request('get process', 'GET', `/process/${processId}`, { signal }))
+	const serviceEnvProcessSchema = z.object({
+		id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
+		actionName: z.literal('stack.updateUserData'),
+		serviceStackId: z.string().nullish(),
+		serviceStacks: z.array(z.object({ id: z.string() })).optional(),
+	})
+
+	const createServiceEnvProcess: ZeropsServiceEnvProcessApi['createServiceEnvProcess'] = async ({ serviceId, key, value, signal }) => {
+		try {
+			const payload = await request('create-only service env', 'POST', `/service-stack/${serviceId}/user-data`, {
+				body: { key, content: value, sensitive: SENSITIVE_USER_DATA },
+				signal,
+				omitErrorResponseDetails: true,
+			})
+			const { id, actionName, serviceStackId: reportedServiceId, serviceStacks = [] } = serviceEnvProcessSchema.parse(payload)
+			if (
+				(reportedServiceId !== undefined && reportedServiceId !== null && reportedServiceId !== serviceId)
+				|| (reportedServiceId !== serviceId && (serviceStacks.length !== 1 || serviceStacks[0]?.id !== serviceId))
+				|| serviceStacks.some((service) => service.id !== serviceId)
+			) throw invalidResponse('create-only service env')
+			return { id, actionName, serviceStackId: serviceId }
+		} catch (error) {
+			if (isAbortError(error)) throw error
+			throw new Error('zerops: create-only service env failed')
+		}
+	}
+
+	const updateServiceEnvProcess: ZeropsServiceEnvUpdateProcessApi['updateServiceEnvProcess'] = async ({ serviceId, envId, key, value, signal }) => {
+		try {
+			if (![serviceId, envId].every(id => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id))) throw invalidResponse('update service env')
+			const payload = await request('update service env', 'PUT', `/user-data/${envId}`, {
+				body: { key, content: value, sensitive: SENSITIVE_USER_DATA },
+				signal,
+				omitErrorResponseDetails: true,
+			})
+			const { id, actionName, serviceStackId: reportedServiceId, serviceStacks = [] } = serviceEnvProcessSchema.parse(payload)
+			if (
+				(reportedServiceId !== undefined && reportedServiceId !== null && reportedServiceId !== serviceId)
+				|| serviceStacks.some(service => service.id !== serviceId)
+			) throw invalidResponse('update service env')
+			return { id, actionName, serviceStackId: serviceId }
+		} catch {
+			throw new Error('zerops: update service env outcome unknown')
+		}
+	}
 
 	/**
 	 * Wait out the `stack.updateUserData` process every user-data write answers with.
@@ -414,19 +467,23 @@ export const createZeropsApi = (options: ZeropsApiOptions): ZeropsApi => {
 
 		listServiceEnv,
 
-		createServiceEnv: async ({ serviceId, key, value, signal }) => {
-			let started: unknown
-			try {
-				started = await request('create-only service env', 'POST', `/service-stack/${serviceId}/user-data`, {
-					body: { key, content: value, sensitive: SENSITIVE_USER_DATA },
-					signal,
-					omitErrorResponseDetails: true,
-				})
-			} catch (error) {
-				if (error instanceof Error && error.name === 'AbortError') throw error
-				throw new Error('zerops: create-only service env failed')
+		createServiceEnvProcess,
+		updateServiceEnvProcess,
+		createServiceEnv: async (input) => {
+			const started = await createServiceEnvProcess(input)
+			const finished = await waitForProcess({
+				api: { getProcess },
+				processId: started.id,
+				sleep,
+				signal: input.signal,
+				label: 'the create-only user-data sync',
+			})
+			if (
+				finished.id !== started.id || finished.actionName !== started.actionName
+				|| (finished.serviceStackId !== undefined && finished.serviceStackId !== started.serviceStackId)
+			) {
+				throw invalidResponse('create-only service env')
 			}
-			await awaitUserDataSync(started, `the user-data sync on service ${serviceId}`, signal)
 		},
 
 		putServiceEnv: async ({ serviceId, key, value, signal }) => {

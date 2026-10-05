@@ -1,5 +1,5 @@
 import type { ProviderNamespaceHost } from '@fabrika/provider-contract'
-import type { ZeropsApi, ZeropsProjectMode } from '../api'
+import type { ZeropsApi, ZeropsImportedService, ZeropsProjectMode } from '../api'
 import type { Sleeper } from '../collaborators'
 import type { ZeropsArtifactSourceDescriptor } from '../manifest'
 import type { ZeropsSourceClient, ZeropsSourceRepository } from '../source'
@@ -55,11 +55,13 @@ export interface ZeropsNamespaceTarget {
 	readonly postgres?: ZeropsNamespacePostgres
 	readonly managed?: boolean
 	readonly projectId?: string
+	readonly pendingImportServices?: ZeropsImportedService[]
 	readonly proxyServiceId?: string
 	readonly postgresServiceId?: string
 	readonly proxyConfigured?: boolean
 	readonly proxyBaselineSequence?: number
 	readonly proxyAppVersionId?: string
+	readonly proxyProcessId?: string
 	/** The hosts the published proxy answers on, recorded once so a namespace read needs no platform call. */
 	readonly proxyHosts?: readonly ProviderNamespaceHost[]
 	readonly ready?: boolean
