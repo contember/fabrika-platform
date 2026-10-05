@@ -376,6 +376,7 @@ async function mutateNamespace(
 	let current = toProviderNamespace(row)
 	await owner.checkpoint(JSON.stringify(current.target), 'provisioning')
 	const providerInput = (): ProviderNamespaceMutationInput => ({
+		invocation: owner.invocation,
 		namespace: current,
 		signal: c.signal,
 		events: {
@@ -593,6 +594,7 @@ export async function removeNamespaceUseCase(c: NamespaceUseCaseContext, id: str
 async function refuseNamespaceRemoval(c: NamespaceUseCaseContext, row: DeploymentNamespaceRow | null): Promise<void> {
 	if (row === null) fail(404, 'deployment namespace not found')
 	if (row.state === 'provisioning') fail(409, 'deployment namespace provisioning is in progress')
+	if (await c.repositories.registry.hasNamespaceEffectOwnership(row.id)) fail(409, 'deployment namespace retains provider resource ownership')
 	const environments = await c.repositories.registry.listAppEnvsByNamespace(row.id)
 	if (environments.length > 0) {
 		const apps = [...new Set(environments.map((environment) => environment.app_id))].sort()

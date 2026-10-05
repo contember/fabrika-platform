@@ -21,6 +21,7 @@ export async function createAppUseCase(c: RegistryUseCaseContext, input: CreateA
 	const sourceBinding = await sourceBindingFields(c, input, normalized)
 	const row = await c.repositories.registry.createApp({
 		id: input.id,
+		...(c.auth.authentication?.kind === 'session' && c.auth.principal?.type === 'user' ? { ownerPrincipalId: c.auth.principal.id } : {}),
 		repoUrl: normalized,
 		...appFields(input),
 		...sourceBinding,

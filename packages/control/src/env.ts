@@ -19,12 +19,37 @@
  */
 
 import type { IamRpc } from '@fabrika/auth'
+import type { IamDataAuthorityProvisioningRpc } from '@fabrika/auth-core'
 import type { AssetServer, BlobStore, HttpService, JobQueue, SqlDatabase, WaitUntil } from '@fabrika/platform'
+import type { SourcePublishedArtifactPort } from '@fabrika/source-zerops/published-artifact'
+import type { SourceRevisionEnrollmentPort } from '@fabrika/source-zerops/revision-binding'
 import type { ControlRepositories } from './db'
+import type { DeliveryActorAuthorizerPort } from './delivery-actor-authorizer'
 import type { RepoEvents } from './repo-source'
 import type { ControlJobMessage } from './run-lifecycle'
+import type { DeliverySourceCompilerPort, SourceConnectionPort } from './source-connection-port'
 
 export interface Env {
+	FABRIKA_CONTROL_GIT_WORKSPACE_NAMESPACES?: string
+	DELIVERY_SOURCE_COMPILER?: DeliverySourceCompilerPort
+	DELIVERY_SOURCE_REVISION_ENROLLMENT?: SourceRevisionEnrollmentPort
+	DELIVERY_SOURCE?: SourceConnectionPort
+	DELIVERY_PUBLISHED_ARTIFACT_SOURCE?: SourcePublishedArtifactPort
+	FABRIKA_CONTROL_PUBLISHED_DEPLOYMENT_CALLERS?: string
+	RUNTIME_PUBLISHED_REGISTRATION?: HttpService
+	RUNTIME_SELECTION?: HttpService
+	RUNTIME_ALLOCATIONS?: HttpService
+	DELIVERY_ACTOR_AUTHORIZER?: DeliveryActorAuthorizerPort
+	/** Exact public RFC 8707 resource for /api/automation/rpc. */
+	FABRIKA_CONTROL_RESOURCE?: string
+	/** Private operator configuration; enrollment persists even after entries are removed. */
+	FABRIKA_CONTROL_HOSTED_BINDINGS?: string
+	FABRIKA_CONTROL_REVISION_BINDINGS?: string
+	/** Separate private provisioner authority; never accepted by public Control RPC. */
+	FABRIKA_CONTROL_REVISION_PROVISIONING_KEY?: string
+	FABRIKA_IAM_DATA_PROVISIONING_REGISTRATION?: string
+	FABRIKA_IAM_DATA_PROVISIONING_KEY?: string
+	IAM_DATA_PROVISIONING?: IamDataAuthorityProvisioningRpc
 	/**
 	 * Registry (apps/app_envs/app_secrets/app_vars) + run history + the vault + the per-app-env deploy
 	 * locks — ONE database. D1 on Workers, Postgres on Bun. Schema: `migrations/` (SQLite/D1) and

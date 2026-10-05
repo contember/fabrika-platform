@@ -18,7 +18,7 @@ export function controlOriginGuard<Ctx extends AuthCarrier>(env: Pick<IamEnv, 'F
 	return (request, ctx, next) => {
 		const path = canonicalPath(request.url)
 		if (!guarded(path) || SAFE_METHODS.has(request.method)) return next()
-		if (exempt(request, ctx.auth)) return next()
+		if (exempt(ctx.auth)) return next()
 		return sameOrigin(request, expected) ? next() : Promise.resolve(refusal(path))
 	}
 }
@@ -37,15 +37,10 @@ function guarded(path: string): boolean {
 	return path.startsWith('/api/') && path !== '/api/health'
 }
 
-/**
- * CSRF is a defense against AMBIENT authority, so the signal is the credential's shape, not the
- * identity: a page cannot attach `Authorization` cross-origin without a preflight nothing here
- * answers, and a non-user principal is a machine. Anonymous and unauthenticated are CHECKED.
- */
-function exempt(request: Request, auth: AuthContext | null | undefined): boolean {
-	if (request.headers.get('Authorization') !== null) return true
-	const principal = auth === undefined || auth === null ? null : auth.principal
-	return principal !== null && principal.type !== 'user'
+/** Only signed, SDK-verified credential provenance establishes non-ambient authority. */
+function exempt(auth: AuthContext | null | undefined): boolean {
+	const kind = auth?.authentication?.kind
+	return kind === 'credential' || kind === 'capability' || kind === 'oauth' || kind === 'delegation'
 }
 
 /**
@@ -76,7 +71,7 @@ function originOf(value: string | null): string | null {
 
 /** RPC uses structural errors; protocol and unmatched paths use flat HTTP errors, as in `iam.ts`. */
 function refusal(path: string): Response {
-	return path === '/api/rpc'
+	return path === '/api/rpc' || path === '/api/automation/rpc'
 		? Response.json({ error: { type: 'forbidden', message: CROSS_ORIGIN } }, { status: 403 })
 		: error(403, CROSS_ORIGIN)
 }

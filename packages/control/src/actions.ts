@@ -36,6 +36,15 @@ export const ACTIONS = {
 	SECRET_MANAGE: 'secret.manage',
 	/** Manage the platform GitHub source connection. Global because it changes control-wide credentials. */
 	SOURCE_CONNECTION_MANAGE: 'source.connection.manage',
+	DELIVERY_POLICY_READ: 'delivery.policy.read',
+	DELIVERY_POLICY_MANAGE: 'delivery.policy.manage',
+	DELIVERY_PROJECT_POLICY_MANAGE: 'delivery.project-policy.manage',
+	DELIVERY_DECIDE: 'delivery.decide',
+	DELIVERY_APPROVE: 'delivery.approve',
+	SOURCE_PULL_REQUEST_CREATE: 'source.pull-request.create',
+	SOURCE_WORKSPACE_READ: 'source.workspace.read',
+	SOURCE_WORKSPACE_WRITE: 'source.workspace.write',
+	SOURCE_PULL_REQUEST_MERGE: 'source.pull-request.merge',
 } as const
 
 export type VozkaAction = (typeof ACTIONS)[keyof typeof ACTIONS]

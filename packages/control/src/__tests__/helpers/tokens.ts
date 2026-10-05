@@ -7,6 +7,7 @@
 // the token's `perms` are what `can()` reads, exactly as in production.
 
 import type { IamRpc } from '@fabrika/auth'
+import { type AuthenticationProvenance, buildResourceAccessClaims } from '@fabrika/auth-core'
 import { ACTIONS } from '../../actions'
 
 export const TEST_ISSUER = 'https://propustka.test'
@@ -66,6 +67,7 @@ export async function testToken(input: {
 	actions: readonly string[]
 	type?: 'user' | 'service'
 	subject?: string
+	authentication?: AuthenticationProvenance
 }): Promise<string> {
 	const now = Math.floor(Date.now() / 1000)
 	const type = input.type ?? 'user'
@@ -73,14 +75,43 @@ export async function testToken(input: {
 	const payload = base64Url(JSON.stringify({
 		iss: TEST_ISSUER,
 		aud: 'vozka',
+		app: 'vozka',
 		sub: input.subject ?? `${type}-${input.label}`,
 		iat: now,
 		exp: now + 300,
 		perms: input.actions.map((action) => ({ action, scope: null, source: 'grant' })),
 		ptype: type,
 		label: input.label,
+		authentication: input.authentication ?? (type === 'user'
+			? { kind: 'session', sessionId: `session-${input.label}` }
+			: { kind: 'credential', credentialId: `credential-${input.label}` }),
 	}))
 	const signingInput = `${header}.${payload}`
+	const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(signingInput))
+	return `${signingInput}.${base64Url(new Uint8Array(signature))}`
+}
+
+export async function testResourceToken(input: { resource: string; app?: string; label?: string; actions?: string[] }): Promise<string> {
+	const now = Math.floor(Date.now() / 1000)
+	const clientId = 'https://builder.test/oauth/client'
+	const scopes = ['delivery-write']
+	const claims = buildResourceAccessClaims({
+		iss: TEST_ISSUER,
+		app: input.app ?? 'vozka',
+		resource: input.resource,
+		subject: 'user-automation',
+		type: 'user',
+		label: input.label ?? 'automation@test',
+		issuedAt: now,
+		expiresAt: now + 300,
+		permissions: (input.actions ?? ['delivery.decide']).map((action) => ({ action, scope: null, source: 'grant' })),
+		authentication: { kind: 'oauth', clientId, grantId: 'grant', scopes, downstream: [] },
+		clientId,
+		scopes,
+		tokenId: crypto.randomUUID(),
+	})
+	const header = base64Url(JSON.stringify({ alg: 'ES256', kid: KEY_ID, typ: 'at+jwt' }))
+	const signingInput = `${header}.${base64Url(JSON.stringify(claims))}`
 	const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(signingInput))
 	return `${signingInput}.${base64Url(new Uint8Array(signature))}`
 }

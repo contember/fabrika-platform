@@ -51,6 +51,7 @@ export async function registerAppUseCase(c: RegistryUseCaseContext, input: Regis
 	const source = registration.app.source
 	const appInput = {
 		id: registration.app.id,
+		...(c.auth.authentication?.kind === 'session' && c.auth.principal?.type === 'user' ? { ownerPrincipalId: c.auth.principal.id } : {}),
 		repoUrl: source.repoUrl,
 		defaultBranch: source.ref,
 		workerDir: source.workerDir ?? null,
@@ -125,6 +126,7 @@ export async function prepareRegistration(
 	c: RegistryUseCaseContext,
 	preparation: NonNullable<NonNullable<ControlProvider['namespaces']>['prepareRegistration']>,
 	requested: ProviderRegistration,
+	existingRegistration?: ProviderRegistration,
 ): Promise<ProviderRegistration> {
 	const prepared = await preparation({
 		registration: requested,
@@ -133,6 +135,7 @@ export async function prepareRegistration(
 			appId: requested.app.id,
 			env: requested.environment.env,
 		}, c.signal),
+		...(existingRegistration === undefined ? {} : { existingRegistration }),
 	})
 	if (
 		prepared.app.id !== requested.app.id

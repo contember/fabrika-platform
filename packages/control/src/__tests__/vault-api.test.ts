@@ -298,7 +298,7 @@ describe('a vault ref is owned by the app secret that created it', () => {
 	test('a reserved name is refused on set and rotate, whichever target holds the value', async () => {
 		const { deps } = makeDeps(secretManager())
 		await seedTwoApps(deps)
-		for (const name of ['FABRIKA_IAM_ISSUER']) {
+		for (const name of ['FABRIKA_IAM_ISSUER', 'FABRIKA_APP_ORIGIN']) {
 			const set = await rpcResult(rpcRequest('vault.set', { appId: 'a', name, value: 'https://iam.attacker.example', env: 'prod' }), deps)
 			expect(set.status).toBe(400)
 			expect(await set.text()).toContain('managed by Fabrika')

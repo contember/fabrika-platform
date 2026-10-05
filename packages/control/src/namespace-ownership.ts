@@ -69,6 +69,10 @@ export class NamespaceOwnership {
 	get signal(): AbortSignal {
 		return this.controller.signal
 	}
+	get invocation(): { readonly namespaceId: string; readonly holder: string } {
+		this.assertOwned()
+		return { namespaceId: this.current.id, holder: this.holder }
+	}
 	assertOwned(): void {
 		if (this.timing.now() >= this.deadline) this.invalidate()
 		this.signal.throwIfAborted()

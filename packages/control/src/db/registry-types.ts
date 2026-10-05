@@ -68,6 +68,8 @@ export interface AppEnvInput {
 
 export interface AppInput {
 	id: string
+	/** Trusted creator from a verified native session; never parsed from a registration request. */
+	ownerPrincipalId?: string
 	repoUrl: string
 	defaultBranch?: string
 	workerDir?: string | null

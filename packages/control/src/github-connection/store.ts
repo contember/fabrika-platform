@@ -50,6 +50,47 @@ export class GitHubConnectionStore {
 		}
 	}
 
+	async beginAttempt(input: BeginGitHubSetupInput): Promise<GitHubSetupAttempt> {
+		const id = input.id ?? uuidv7()
+		const now = this.now()
+		validateSha256(input.stateHash, 'state hash')
+		validateNonEmpty(input.initiatedBy, 'principal')
+		validateControlOrigin(input.expectedOrigin)
+		validateGitHubOwner(input.desiredOwner)
+		validateNonEmpty(input.desiredAppName, 'desired app name')
+		if (!Number.isSafeInteger(input.expiresAt) || input.expiresAt <= now) throw new Error('invalid setup expiry')
+		const repositories = canonicalRepositories(input.requestedRepositories)
+		try {
+			const row = await this.db.prepare(`INSERT INTO github_source_setup_attempts (
+				id, status, phase, version, state_hash, initiated_by, expected_origin, desired_owner,
+				desired_app_name, desired_public, requested_repositories_json, created_at, updated_at, expires_at, capability
+			) SELECT ?, 'active', 'awaiting_manifest_callback', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			WHERE NOT EXISTS (
+				SELECT 1 FROM github_source_connections_keyed WHERE lower(app_owner) = lower(?)
+			) RETURNING *`)
+				.bind(
+					id,
+					input.stateHash,
+					input.initiatedBy,
+					input.expectedOrigin,
+					input.desiredOwner,
+					input.desiredAppName,
+					input.desiredPublic ? 1 : 0,
+					JSON.stringify(repositories),
+					now,
+					now,
+					input.expiresAt,
+					input.capability ?? 'source-read',
+					input.desiredOwner,
+				)
+				.first<GitHubSetupAttemptRow>()
+			if (row === null) throw new Error('setup write did not return state')
+			return decodeAttempt(row)
+		} catch {
+			throw new Error('GitHub source setup could not be started')
+		}
+	}
+
 	/** Atomically persist an expiring attempt and its encrypted one-use manifest state. */
 	async beginAttemptWithManifestState(input: BeginGitHubSetupInput, secret: PreparedVaultSecret): Promise<GitHubSetupAttempt> {
 		const id = input.id ?? uuidv7()
@@ -67,8 +108,8 @@ export class GitHubConnectionStore {
 		) throw new Error('invalid GitHub manifest state secret')
 		const attempt = this.db.prepare(`INSERT INTO github_source_setup_attempts (
 			id, status, phase, version, state_hash, manifest_state_secret_ref, initiated_by, expected_origin, desired_owner,
-			desired_app_name, desired_public, requested_repositories_json, created_at, updated_at, expires_at
-		) SELECT ?, 'active', 'awaiting_manifest_callback', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			desired_app_name, desired_public, requested_repositories_json, created_at, updated_at, expires_at, capability
+		) SELECT ?, 'active', 'awaiting_manifest_callback', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 		WHERE NOT EXISTS (
 			SELECT 1 FROM github_source_connections_keyed WHERE lower(app_owner) = lower(?)
 		) RETURNING *`)
@@ -85,6 +126,7 @@ export class GitHubConnectionStore {
 				now,
 				now,
 				input.expiresAt,
+				input.capability ?? 'source-read',
 				input.desiredOwner,
 			)
 		const vaultInsert = this.db.prepare(`INSERT INTO vault (id, scope, label, ciphertext, value_iv, wrapped_dek, dek_iv)
@@ -492,11 +534,11 @@ export class GitHubConnectionStore {
 			connection_id, transport_kind, app_id, app_slug, app_html_url, app_owner, app_name, app_public,
 			credential_sha256, webhook_url, webhook_secret_ref, installation_id,
 			installation_account_login, installation_selection, verified_repositories_json,
-			requested_repositories_json, connected_by, connected_at, verified_at, version
+			requested_repositories_json, connected_by, connected_at, verified_at, version, capability
 		) SELECT id, 'keyed-v2',
 			app_id, app_slug, app_html_url, desired_owner, desired_app_name, desired_public,
 			credential_sha256, ?, webhook_secret_ref, ?, ?, ?, ?, requested_repositories_json,
-			initiated_by, ?, ?, 1 FROM github_source_setup_attempts
+			initiated_by, ?, ?, 1, capability FROM github_source_setup_attempts
 			WHERE id = ? AND version = ? AND status = 'completed' AND phase = 'connected'
 				AND app_id IS NOT NULL AND app_slug IS NOT NULL AND app_html_url IS NOT NULL
 				AND credential_sha256 IS NOT NULL AND webhook_secret_ref = ?
@@ -504,7 +546,7 @@ export class GitHubConnectionStore {
 			UNION ALL SELECT
 				'invalid', 'invalid', '1', 'invalid', 'https://github.com/apps/invalid', 'invalid', 'invalid', 0,
 				'0000000000000000000000000000000000000000000000000000000000000000',
-				'https://invalid.example/webhooks/github', 'vault:invalid', 1, 'invalid', 'selected', '[]', '[]', 'invalid', 0, 0, 1
+				'https://invalid.example/webhooks/github', 'vault:invalid', 1, 'invalid', 'selected', '[]', '[]', 'invalid', 0, 0, 1, 'source-read'
 			WHERE (
 				SELECT COUNT(*) FROM github_source_setup_attempts
 				WHERE id = ? AND version = ? AND status = 'completed' AND phase = 'connected'

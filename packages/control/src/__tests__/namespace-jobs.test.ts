@@ -351,13 +351,13 @@ describe('namespace provisioning outlives the request that asked for it', () => 
 			repositories: harness.repositories,
 			provider,
 			lock: {
-				renew: lock.renew,
 				async acquire(key, holder) {
 					// Another worker finished this namespace while we were waiting for the lease.
 					expect(await runNamespaceJob(jobDeps(harness, namespacedProvider(recording())), provisionJob('apps-prod')))
 						.toEqual({ namespaceId: 'apps-prod', status: 'ready' })
 					return lock.acquire(key, holder)
 				},
+				renew: (key, holder) => lock.renew(key, holder),
 				release: (key, holder) => lock.release(key, holder),
 			},
 		}

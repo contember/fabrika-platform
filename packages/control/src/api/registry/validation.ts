@@ -1,4 +1,4 @@
-import { FABRIKA_IAM_ISSUER } from '@fabrika/auth-core'
+import { FABRIKA_APP_ORIGIN, FABRIKA_IAM_ISSUER } from '@fabrika/auth-core'
 import { operationsManagedEnvironmentCollisions } from '@fabrika/operations-contract/ingest'
 import { FABRIKA_RELEASE } from '@fabrika/operations-contract/releases'
 import { isProxyHost } from '@fabrika/proxy-contract'
@@ -18,7 +18,9 @@ const isControlCharacter = (code: number): boolean =>
 
 /** Refuse a name the platform assigns itself, whichever surface writes it (ADR-0035). */
 export function assertUnmanagedName(kind: 'variable' | 'secret', name: string): void {
-	if (name === FABRIKA_RELEASE || name === FABRIKA_IAM_ISSUER || operationsManagedEnvironmentCollisions([name]).length > 0) {
+	if (
+		name === FABRIKA_RELEASE || name === FABRIKA_IAM_ISSUER || name === FABRIKA_APP_ORIGIN || operationsManagedEnvironmentCollisions([name]).length > 0
+	) {
 		fail(400, `application ${kind} "${name}" is managed by Fabrika`)
 	}
 }

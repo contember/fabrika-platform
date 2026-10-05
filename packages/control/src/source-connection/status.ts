@@ -150,6 +150,7 @@ function attemptAppDto(attempt: GitHubSetupAttempt): GitHubSourceConnectionAppDt
 		appHtmlUrl: attempt.appHtmlUrl,
 		appPublic: attempt.desiredPublic,
 		appOwner: attempt.desiredOwner,
+		capability: attempt.capability,
 	})
 }
 
@@ -159,6 +160,7 @@ function appDto(state: {
 	readonly appHtmlUrl: string
 	readonly appPublic: boolean
 	readonly appOwner: string
+	readonly capability?: 'source-read' | 'builder-write'
 }): GitHubSourceConnectionAppDto {
 	const id = Number(state.appId)
 	if (!Number.isSafeInteger(id) || id <= 0) throw new SourceConnectionWorkflowError(500)
@@ -168,7 +170,7 @@ function appDto(state: {
 		htmlUrl: state.appHtmlUrl,
 		public: state.appPublic,
 		owner: { login: state.appOwner, type: 'Organization' },
-		permissions: { contents: 'read' },
+		permissions: state.capability === 'builder-write' ? { contents: 'write', pull_requests: 'write' } : { contents: 'read' },
 		events: ['push'],
 	}
 }

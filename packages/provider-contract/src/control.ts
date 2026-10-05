@@ -217,6 +217,8 @@ export interface ProviderNamespaceEvents {
 
 /** One idempotent namespace lifecycle invocation. */
 export interface ProviderNamespaceMutationInput {
+	/** Trusted invocation identity; storage must verify the corresponding live lease. */
+	readonly invocation?: { readonly namespaceId: string; readonly holder: string }
 	readonly namespace: ProviderDeploymentNamespace
 	readonly signal: AbortSignal
 	readonly events: ProviderNamespaceEvents

@@ -180,9 +180,15 @@ describe('parseGitHubRepo', () => {
 describe('decodePushEvent', () => {
 	test('reads ref / clone_url / after / installation id', () => {
 		const event = decodePushEvent(
-			{ ref: 'refs/heads/deploy/prod', after: 'sha1', repository: { clone_url: 'https://github.com/a/b.git' }, installation: { id: 7 } },
+			{ ref: 'refs/heads/deploy/prod', after: 'a'.repeat(40), repository: { clone_url: 'https://github.com/a/b.git' }, installation: { id: 7 } },
 		)
-		expect(event).toEqual({ ref: 'refs/heads/deploy/prod', repoUrl: 'https://github.com/a/b.git', commitSha: 'sha1', installationId: 7 })
+		expect(event).toEqual({ ref: 'refs/heads/deploy/prod', repoUrl: 'https://github.com/a/b.git', commitSha: 'a'.repeat(40), installationId: 7 })
+	})
+
+	test('rejects a mutable or malformed commit at the verified payload boundary', () => {
+		for (const after of ['main', 'deadbeef', 'a'.repeat(39), 'g'.repeat(40)]) {
+			expect(decodePushEvent({ ref: 'refs/heads/main', after, repository: { clone_url: 'https://github.com/a/b' } })).toBeNull()
+		}
 	})
 
 	test('falls back to html_url but never invents an installation id outside the payload', () => {

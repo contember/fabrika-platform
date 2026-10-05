@@ -356,8 +356,8 @@ describe('controlApp', () => {
 			env: 'prod',
 			namespaceId: null,
 			provider: 'cloudflare',
-			providerTargetJson: '{}',
-			providerArtifactJson: '{}',
+			providerTargetJson: '{"provider":"cloudflare","version":1,"payload":{}}',
+			providerArtifactJson: '{"provider":"cloudflare","version":1,"payload":{}}',
 			triggerRef: 'refs/heads/deploy/prod',
 		})
 		const fetch = application({ REPO_EVENTS: new FakeRepoSource({ webhookSecret: 'cloudflare-secret' }) }, harness)
@@ -405,8 +405,8 @@ async function seedZeropsTrigger(harness: Harness, appId: string): Promise<void>
 		env: 'prod',
 		namespaceId: null,
 		provider: 'zerops',
-		providerTargetJson: '{}',
-		providerArtifactJson: '{}',
+		providerTargetJson: '{"provider":"zerops","version":1,"payload":{}}',
+		providerArtifactJson: '{"provider":"zerops","version":1,"payload":{}}',
 		triggerRef: 'refs/heads/deploy/prod',
 	})
 }

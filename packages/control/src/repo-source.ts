@@ -204,7 +204,7 @@ export function decodePushEvent(body: unknown): PushEvent | null {
 const pushPayloadSchema = z.object({
 	ref: z.string(),
 	repository: z.object({ clone_url: z.string().optional().catch(undefined), html_url: z.string().optional().catch(undefined) }),
-	after: z.string().optional().catch(undefined),
+	after: z.string().regex(/^[0-9a-f]{40}$/i).transform(value => value.toLowerCase()).optional(),
 	installation: z.object({ id: z.number().int().safe().positive().optional().catch(undefined) }).optional().catch(undefined),
 })
 

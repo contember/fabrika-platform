@@ -5,10 +5,36 @@ import {
 	BUILDER_CONNECTION_ATTEMPT_ID,
 	BUILDER_CONNECTION_IDENTIFIER,
 	type ControlRpcContract,
+	type DeliveryControlRpcContract,
 	type GitHubSourceConnectionListInput,
 	githubSourceConnectionListInputSchema,
 	type GitHubSourceConnectionListResponse,
 	type GitHubSourceConnectionStatusDto,
+	type GitWorkspaceControlRpcContract,
+	parseCreateDeliveryPublicationRequest,
+	parseCreateDeliveryPullRequestRequest,
+	parseCreateGitWorkspacePullRequestRequest,
+	parseCreateGitWorkspaceRequest,
+	parseDecideDeliveryAutomationRequest,
+	parseEditGitWorkspaceRequest,
+	parseGetDeliveryDecisionRequest,
+	parseGetDeliveryPolicyRequest,
+	parseGetDeliverySourceOperationRequest,
+	parseGetGitWorkspaceBindingRequest,
+	parseGetGitWorkspaceOperationRequest,
+	parseGetGitWorkspaceRequest,
+	parseListGitWorkspaceFilesRequest,
+	parseListGitWorkspacesRequest,
+	parseMergeDeliveryPullRequestRequest,
+	parsePreviewGitWorkspaceRequest,
+	parsePublishDeliveryRevisionRequest,
+	parseReadGitWorkspaceFilesRequest,
+	parseRecordDeliveryApprovalRequest,
+	parseSetPlatformDeliveryPolicyRequest,
+	parseSetProjectDeliveryPolicyRequest,
+	parseStartGitHubSourceConnectionRequest,
+	parseTriggerDeployRequest,
+	type ProviderEnvelopeDto,
 } from '@fabrika/control-contract'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { z } from 'zod'
@@ -22,7 +48,33 @@ import {
 	listOwnBuilderPairings,
 	revokeBuilderPairing,
 } from './api/builder-pairing'
+import { getPlatformDeliveryPolicy, getProjectDeliveryPolicy, setPlatformDeliveryPolicy, setProjectDeliveryPolicy } from './api/delivery-settings'
+import {
+	createDeliveryPublication,
+	createDeliveryPullRequest,
+	decideDeliveryAutomation,
+	type DeliveryWorkflowContext,
+	getDeliveryDecision,
+	getDeliverySourceOperation,
+	mergeDeliveryPullRequest,
+	publishDeliveryRevision,
+	recordDeliveryApproval,
+	revalidateDecision,
+} from './api/delivery-workflow'
 import { fail } from './api/domain'
+import {
+	createGitWorkspace,
+	editGitWorkspace,
+	getGitWorkspace,
+	getGitWorkspaceBinding,
+	type GitWorkspaceContext,
+	gitWorkspaceOperation,
+	gitWorkspacePullRequest,
+	listGitWorkspaceFiles,
+	listGitWorkspaces,
+	previewGitWorkspace,
+	readGitWorkspaceFiles,
+} from './api/git-workspaces'
 import {
 	adoptNamespaceUseCase,
 	createNamespaceUseCase,
@@ -66,6 +118,7 @@ import {
 } from './api/runs'
 import { deleteAppSecretValueUseCase, rotateAppSecretValueUseCase, setAppSecretValueUseCase, type VaultUseCaseContext } from './api/vault'
 import type { Env } from './env'
+import { gitWorkspaceNamespaces } from './git-workspace-config'
 import { appScope } from './iam'
 import { jsonValueSchema } from './json-value'
 import { buildControlRpcDeps } from './services'
@@ -163,7 +216,7 @@ const runListInput = z.object({
 })
 const runId = z.object({ runId: nonEmpty })
 const tailRunInput = z.object({ runId: nonEmpty, after: z.number().int().nonnegative().optional() })
-const deployInput = z.object({ appId: nonEmpty, env: nonEmpty, ref: z.string().optional() })
+const deployInput = deliveryInput(parseTriggerDeployRequest)
 const registerInput = z.object({
 	id: nonEmpty,
 	repoUrl: nonEmpty,
@@ -180,17 +233,90 @@ const githubOwner = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-
 const githubRepositoryName = z.string().regex(/^[A-Za-z0-9._-]{1,100}$/)
 const sourceConnectionId = z.object({ connectionId: z.string().min(1).max(128) }).strict()
 const sourceConnectionListInput = githubSourceConnectionListInputSchema
-const startSourceConnectionInput = z.object({
-	organization: githubOwner,
-	appName: z.string().min(1).max(100),
-	visibility: z.enum(['private', 'public']),
-	repositories: z.array(z.object({ owner: githubOwner, name: githubRepositoryName }).strict()).max(100),
-}).strict()
+const startSourceConnectionInput = deliveryInput(parseStartGitHubSourceConnectionRequest)
 
 export const controlRpcRouter = createControlRpcRouter(buildControlRpcDeps)
 
-export function createControlRpcRouter(buildDeps: typeof buildControlRpcDeps): RpcRouterFor<ControlRpcContext, ControlRpcContract> {
+export function createControlRpcRouter(
+	buildDeps: typeof buildControlRpcDeps,
+): RpcRouterFor<ControlRpcContext, DeliveryControlRpcContract & GitWorkspaceControlRpcContract> {
 	return rpc.router({
+		gitWorkspaces: rpc.router({
+			binding: rpc.procedure.input(deliveryInput(parseGetGitWorkspaceBindingRequest)).query(({ ctx, input }) =>
+				controlCall(() => getGitWorkspaceBinding(workspaceContext(ctx), input.bindingId))
+			),
+			listFiles: rpc.procedure.input(deliveryInput(parseListGitWorkspaceFilesRequest)).query(({ ctx, input }) =>
+				controlCall(() => listGitWorkspaceFiles(workspaceContext(ctx), input))
+			),
+			list: rpc.procedure.input(deliveryInput(parseListGitWorkspacesRequest)).query(({ ctx, input }) =>
+				controlCall(() => listGitWorkspaces(workspaceContext(ctx), input))
+			),
+			create: rpc.procedure.input(deliveryInput(parseCreateGitWorkspaceRequest)).mutation(({ ctx, input }) =>
+				controlCall(() => createGitWorkspace(workspaceContext(ctx), input))
+			),
+			get: rpc.procedure.input(deliveryInput(parseGetGitWorkspaceRequest)).query(({ ctx, input }) =>
+				controlCall(() => getGitWorkspace(workspaceContext(ctx), input.workspaceId))
+			),
+			readFiles: rpc.procedure.input(deliveryInput(parseReadGitWorkspaceFilesRequest)).query(({ ctx, input }) =>
+				controlCall(() => readGitWorkspaceFiles(workspaceContext(ctx), input))
+			),
+			edit: rpc.procedure.input(deliveryInput(parseEditGitWorkspaceRequest)).mutation(({ ctx, input }) =>
+				controlCall(() => editGitWorkspace(workspaceContext(ctx), input))
+			),
+			preview: rpc.procedure.input(deliveryInput(parsePreviewGitWorkspaceRequest)).mutation(({ ctx, input }) =>
+				controlCall(() => previewGitWorkspace(workspaceContext(ctx), input))
+			),
+			pullRequest: rpc.procedure.input(deliveryInput(parseCreateGitWorkspacePullRequestRequest)).mutation(({ ctx, input }) =>
+				controlCall(() => gitWorkspacePullRequest(workspaceContext(ctx), input))
+			),
+			operation: rpc.procedure.input(deliveryInput(parseGetGitWorkspaceOperationRequest)).query(({ ctx, input }) =>
+				controlCall(() => gitWorkspaceOperation(workspaceContext(ctx), input))
+			),
+		}),
+		deliveryPublications: rpc.router({
+			create: rpc.procedure.input(deliveryInput(parseCreateDeliveryPublicationRequest)).mutation(({ ctx, input }) =>
+				controlCall(() => createDeliveryPublication(deliveryContext(ctx), input))
+			),
+		}),
+		deliveryAutomation: rpc.router({
+			decide: rpc.procedure.input(deliveryInput(parseDecideDeliveryAutomationRequest)).mutation(({ ctx, input }) =>
+				controlCall(() => decideDeliveryAutomation(deliveryContext(ctx), input.subject))
+			),
+			getDecision: rpc.procedure.input(deliveryInput(parseGetDeliveryDecisionRequest)).query(({ ctx, input }) =>
+				controlCall(() => getDeliveryDecision(deliveryContext(ctx), input.decisionId))
+			),
+			recordApproval: rpc.procedure.input(deliveryInput(parseRecordDeliveryApprovalRequest)).mutation(({ ctx, input }) =>
+				controlCall(() => recordDeliveryApproval(deliveryContext(ctx), input))
+			),
+		}),
+		source: rpc.router({
+			publishRevision: rpc.procedure.input(deliveryInput(parsePublishDeliveryRevisionRequest)).mutation(({ ctx, input }) =>
+				controlCall(() => publishDeliveryRevision(deliveryContext(ctx), input))
+			),
+			status: rpc.procedure.input(deliveryInput(parseGetDeliverySourceOperationRequest)).query(({ ctx, input }) =>
+				controlCall(() => getDeliverySourceOperation(deliveryContext(ctx), input.operationId))
+			),
+			createPullRequest: rpc.procedure.input(deliveryInput(parseCreateDeliveryPullRequestRequest)).mutation(({ ctx, input }) =>
+				controlCall(() => createDeliveryPullRequest(deliveryContext(ctx), input))
+			),
+			mergePullRequest: rpc.procedure.input(deliveryInput(parseMergeDeliveryPullRequestRequest)).mutation(({ ctx, input }) =>
+				controlCall(() => mergeDeliveryPullRequest(deliveryContext(ctx), input))
+			),
+		}),
+		deliveryPolicy: rpc.router({
+			getPlatform: rpc.procedure.require(ACTIONS.DELIVERY_POLICY_READ).query(({ ctx }) =>
+				controlCall(() => getPlatformDeliveryPolicy(deliverySettingsContext(ctx)))
+			),
+			setPlatform: rpc.procedure.input(deliveryInput(parseSetPlatformDeliveryPolicyRequest)).require(ACTIONS.DELIVERY_POLICY_MANAGE).mutation((
+				{ ctx, input },
+			) => controlCall(() => setPlatformDeliveryPolicy(deliverySettingsContext(ctx), input))),
+			getProject: rpc.procedure.input(deliveryInput(parseGetDeliveryPolicyRequest)).query(({ ctx, input }) =>
+				controlCall(() => getProjectDeliveryPolicy(deliverySettingsContext(ctx), input.appId))
+			),
+			setProject: rpc.procedure.input(deliveryInput(parseSetProjectDeliveryPolicyRequest)).mutation(({ ctx, input }) =>
+				controlCall(() => setProjectDeliveryPolicy(deliverySettingsContext(ctx), input))
+			),
+		}),
 		builderPairing: rpc.router({
 			inspect: rpc.procedure.input(pairingProof).query(({ ctx, input }) => controlCall(() => inspectBuilderPairing(pairingContext(ctx), input))),
 			approve: rpc.procedure.input(pairingProof).mutation(({ ctx, input }) => controlCall(() => approveBuilderPairing(pairingContext(ctx), input))),
@@ -355,7 +481,42 @@ export function createControlRpcRouter(buildDeps: typeof buildControlRpcDeps): R
 
 	function runsContext(ctx: ControlRpcContext): RunsUseCaseContext {
 		const deps = buildDeps(ctx.env, ctx.provider, ctx.auth)
-		return { repositories: deps.repositories, queue: deps.queue, logs: deps.logs, cancel: deps.cancelRun, auth: ctx.auth }
+		return {
+			repositories: deps.repositories,
+			queue: deps.queue,
+			logs: deps.logs,
+			cancel: deps.cancelRun,
+			auth: ctx.auth,
+			...(ctx.env.FABRIKA_CONTROL_RESOURCE === undefined ? {} : { resource: ctx.env.FABRIKA_CONTROL_RESOURCE }),
+			authorizeDelivery: (decision) => revalidateDecision(deliveryContext(ctx), decision),
+		}
+	}
+
+	function deliverySettingsContext(ctx: ControlRpcContext) {
+		const deps = buildDeps(ctx.env, ctx.provider, ctx.auth)
+		return { repositories: deps.repositories, auth: ctx.auth }
+	}
+
+	function deliveryContext(ctx: ControlRpcContext): DeliveryWorkflowContext {
+		const deps = buildDeps(ctx.env, ctx.provider, ctx.auth)
+		return {
+			repositories: deps.repositories,
+			auth: ctx.auth,
+			source: ctx.sourceConnection,
+			signal: ctx.request.signal,
+			...(ctx.env.FABRIKA_CONTROL_RESOURCE === undefined ? {} : { resource: ctx.env.FABRIKA_CONTROL_RESOURCE }),
+			...(deps.deliverySourceCompiler === undefined ? {} : { compiler: deps.deliverySourceCompiler }),
+		}
+	}
+
+	function workspaceContext(ctx: ControlRpcContext): GitWorkspaceContext {
+		const namespaceIds = gitWorkspaceNamespaces(ctx.env.FABRIKA_CONTROL_GIT_WORKSPACE_NAMESPACES)
+		return {
+			provider: ctx.provider,
+			...deliveryContext(ctx),
+			queue: buildDeps(ctx.env, ctx.provider, ctx.auth).queue,
+			...(namespaceIds === undefined ? {} : { namespaceIds }),
+		}
 	}
 
 	function vaultContext(ctx: ControlRpcContext): VaultUseCaseContext {
@@ -394,6 +555,17 @@ function refuses(assert: (value: string) => void): (value: string) => boolean {
 			return false
 		}
 	}
+}
+
+function deliveryInput<T>(parse: (value: unknown) => T) {
+	return z.unknown().transform((value, ctx) => {
+		try {
+			return parse(value)
+		} catch {
+			ctx.addIssue({ code: 'custom', message: 'invalid delivery input' })
+			return z.NEVER
+		}
+	})
 }
 
 async function controlCall<T>(run: () => Promise<T>): Promise<T> {

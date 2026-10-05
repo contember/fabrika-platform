@@ -2,12 +2,11 @@ import { WorkerEntrypoint } from 'cloudflare:workers'
 import { controlApp } from './app'
 import { controlJobLogLine, runControlJob } from './consumer'
 import { runMaintenance } from './cron'
-import type { Env } from './env'
+import { enrollConfiguredHostedDeliveryBindings } from './hosted-delivery-binding'
 import { cloudflareControlProvider, controlEnv, type WorkerBindings } from './platform-cf'
 import { reconcileProviderRuns } from './provider-reconcile'
 import type { ControlJobMessage } from './run-lifecycle'
-import { deployLock, operationsReleaseDeps } from './services'
-import { unavailableSourceConnection } from './source-connection-port'
+import { deliveryRunAuthorizer, deployLock, gitWorkspaceRunAuthorizer, operationsReleaseDeps } from './services'
 
 /**
  * The fabrika control plane — the CLOUDFLARE entrypoint, and nothing more. A single `WorkerEntrypoint`
@@ -25,16 +24,17 @@ import { unavailableSourceConnection } from './source-connection-port'
  */
 export class Vozka extends WorkerEntrypoint<WorkerBindings> {
 	/** The runtime-neutral view of this Worker's bindings. Cheap — three closures and a spread. */
-	private get control(): Env {
+	private get control(): ReturnType<typeof controlEnv> {
 		return controlEnv(this.env, (promise) => this.ctx.waitUntil(promise))
 	}
 
-	override fetch(request: Request): Promise<Response> {
+	override async fetch(request: Request): Promise<Response> {
 		const env = this.control
+		await enrollConfiguredHostedDeliveryBindings(env)
 		return controlApp.fetch(request, {
 			env,
 			provider: cloudflareControlProvider(this.env, env),
-			sourceConnection: unavailableSourceConnection('cloudflare'),
+			sourceConnection: env.DELIVERY_SOURCE,
 		}, this.ctx)
 	}
 
@@ -46,6 +46,7 @@ export class Vozka extends WorkerEntrypoint<WorkerBindings> {
 	 */
 	override async queue(batch: MessageBatch<ControlJobMessage>): Promise<void> {
 		const env = this.control
+		await enrollConfiguredHostedDeliveryBindings(env)
 		const provider = cloudflareControlProvider(this.env, env)
 		for (const message of batch.messages) {
 			try {
@@ -61,6 +62,7 @@ export class Vozka extends WorkerEntrypoint<WorkerBindings> {
 	/** The cron handler (`triggers.crons`, every 5 min): poll public repos, then sweep orphaned runs. */
 	override async scheduled(_controller: ScheduledController): Promise<void> {
 		const env = this.control
+		await enrollConfiguredHostedDeliveryBindings(env)
 		await runMaintenance(env, {
 			reconcile: () =>
 				reconcileProviderRuns({
@@ -68,6 +70,8 @@ export class Vozka extends WorkerEntrypoint<WorkerBindings> {
 					provider: cloudflareControlProvider(this.env, env),
 					lock: deployLock(env),
 					operations: operationsReleaseDeps(env),
+					authorizeDelivery: deliveryRunAuthorizer(env),
+					authorizeWorkspace: gitWorkspaceRunAuthorizer(env),
 				}),
 		})
 	}

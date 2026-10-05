@@ -1,5 +1,7 @@
 export { BuilderConnectionRepository } from './db/builder-connections'
 export { type ControlRepositories, createControlRepositories } from './db/composition'
+export { DeliveryOperationConflict, DeliveryPolicyConflict, DeliveryRepository } from './db/delivery'
+export { type NativePublishedRuntimeAdmission, NativePublishedRuntimeRepository } from './db/native-published-runtime'
 export {
 	type AppliedOperationsIngestConfig,
 	type OperationsCatalogProjectionRow,

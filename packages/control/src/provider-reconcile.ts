@@ -1,6 +1,15 @@
+import type { DeliveryDecisionDto } from '@fabrika/control-contract'
 import { parseProviderJson } from './db'
+import { assertRunDeliveryRegistration } from './delivery-deploy-authorization'
 import { projectedReturnOrigins } from './return-origins'
-import { projectTerminalRun, providerEnvironment, type RunDeps, settleRunCancellation } from './run-lifecycle'
+import {
+	assertWorkspaceRunAuthority,
+	observeRunTermination,
+	projectTerminalRun,
+	providerEnvironment,
+	type RunDeps,
+	settleRunCancellation,
+} from './run-lifecycle'
 import { RunOwnership } from './run-ownership'
 
 export interface ProviderReconcileSummary {
@@ -11,9 +20,11 @@ export interface ProviderReconcileSummary {
 	waiting: number
 }
 
-export type ProviderReconcileDeps = Pick<RunDeps, 'repositories' | 'provider' | 'lock' | 'operations' | 'ownershipTiming'> & {
-	projectTerminal?: typeof projectTerminalRun
-}
+export type ProviderReconcileDeps =
+	& Pick<RunDeps, 'repositories' | 'provider' | 'lock' | 'operations' | 'ownershipTiming' | 'authorizeWorkspace' | 'authorizeDelivery'>
+	& {
+		projectTerminal?: typeof projectTerminalRun
+	}
 
 async function project(deps: ProviderReconcileDeps, runId: string, state: 'failed' | 'succeeded'): Promise<void> {
 	try {
@@ -33,7 +44,14 @@ export async function reconcileProviderRuns(deps: ProviderReconcileDeps): Promis
 		}
 		try {
 			const run = owner.row
-			if (run.status !== 'pending' && run.status !== 'running') continue
+			if (run.status === 'failed' || run.status === 'succeeded') {
+				summary.checked++
+				if (await observeRunTermination(deps, run) === 'terminal') {
+					await deps.repositories.runs.finishObservedRun(run.id, run.status, run.exit_code, null, owner.guard())
+					summary[run.status]++
+				} else summary.inProgress++
+				continue
+			}
 			if (run.cancel_requested_at !== null) {
 				summary.checked++
 				if (await settleRunCancellation(deps, owner)) {
@@ -43,6 +61,10 @@ export async function reconcileProviderRuns(deps: ProviderReconcileDeps): Promis
 				continue
 			}
 			if (run.external_run_id === null) {
+				if (await deps.repositories.runs.hasUnresolvedEffect(run.app_id, run.env)) {
+					summary.inProgress++
+					continue
+				}
 				if (run.status === 'pending') {
 					summary.waiting++
 					continue
@@ -53,18 +75,39 @@ export async function reconcileProviderRuns(deps: ProviderReconcileDeps): Promis
 				await project(deps, run.id, 'failed')
 				continue
 			}
-			const reconcile = deps.provider.reconcile
-			if (reconcile === undefined) {
+			if (deps.provider.reconcile === undefined && await deps.repositories.gitWorkspaces.forRun(run.id) === null) {
 				summary.inProgress++
 				continue
 			}
+
 			summary.checked++
+
+			const fence = await deps.repositories.delivery.workflow.captureRegistryFence(run.app_id, run.env)
 			const appEnv = await deps.repositories.registry.getAppEnv(run.app_id, run.env)
 			if (appEnv === null || appEnv.provider !== deps.provider.id) throw new Error('provider environment disappeared or changed owner')
 			const returnOrigins = await projectedReturnOrigins(deps.repositories.registry, run.app_id)
 			const environment = await providerEnvironment(deps.repositories.registry, appEnv)
 			await owner.refreshCancellation()
 			owner.work.signal.throwIfAborted()
+			let decision: DeliveryDecisionDto | null
+			try {
+				decision = await assertRunDeliveryRegistration(deps.repositories, run, deps.authorizeDelivery)
+				await assertWorkspaceRunAuthority(deps, run)
+			} catch (error) {
+				const operation = await deps.repositories.gitWorkspaces.forRun(run.id)
+				if (operation?.kind !== 'preview' || await observeRunTermination(deps, run) !== 'terminal') throw error
+				if (await deps.repositories.runs.finishObservedRun(run.id, 'failed', null, 'authority-expired', owner.guard())) {
+					summary.failed++
+					await project(deps, run.id, 'failed')
+				} else summary.inProgress++
+				continue
+			}
+			const reconcile = deps.provider.reconcile
+			if (reconcile === undefined) {
+				summary.inProgress++
+				continue
+			}
+			if (!await deps.repositories.delivery.workflow.admitRun(run, fence, decision)) throw new Error('resumed deploy admission changed')
 			const outcome = await reconcile({
 				runId: run.id,
 				externalId: run.external_run_id,
@@ -86,7 +129,7 @@ export async function reconcileProviderRuns(deps: ProviderReconcileDeps): Promis
 				continue
 			}
 			const state = outcome.state
-			await owner.mutate((guard) => deps.repositories.runs.markRunFinished(run.id, state, outcome.exitCode ?? null, guard))
+			await owner.mutate((guard) => deps.repositories.runs.finishObservedRun(run.id, state, outcome.exitCode ?? null, null, guard))
 			summary[state]++
 			await project(deps, run.id, state)
 		} catch {

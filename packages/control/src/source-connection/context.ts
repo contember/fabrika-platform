@@ -19,7 +19,9 @@ export interface SourceConnectionWorkflowDeps {
 
 export function requireHuman(auth: AuthContext): string {
 	if (!auth.can(ACTIONS.SOURCE_CONNECTION_MANAGE)) throw new SourceConnectionWorkflowError(403)
-	if (auth.principal === null || auth.principal.type !== 'user') throw new SourceConnectionWorkflowError(403)
+	if (auth.principal === null || auth.principal.type !== 'user' || auth.authentication?.kind !== 'session') {
+		throw new SourceConnectionWorkflowError(403)
+	}
 	return auth.principal.id
 }
 

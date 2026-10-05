@@ -161,7 +161,7 @@ function validateIdentity(attempt: GitHubSetupAttempt, app: SourceGitHubAppIdent
 	if (
 		!validRemoteIdentity(app) || actualDigest !== expectedDigest
 		|| app.owner.type !== 'Organization' || app.owner.login.toLowerCase() !== attempt.desiredOwner.toLowerCase()
-		|| app.public !== attempt.desiredPublic || app.permissions.contents !== 'read'
+		|| app.public !== attempt.desiredPublic || !matchesCapability(app, attempt.capability)
 		|| app.events.length !== 1 || app.events[0] !== 'push'
 	) throw new Error('verified App identity does not match setup')
 }
@@ -171,7 +171,13 @@ export function matchesConnectionIdentity(connection: GitHubSourceConnection, ap
 		&& app.id === Number(connection.appId) && app.slug === connection.appSlug && app.htmlUrl === connection.appHtmlUrl
 		&& app.public === connection.appPublic && app.owner.type === 'Organization'
 		&& app.owner.login.toLowerCase() === connection.appOwner.toLowerCase()
-		&& app.permissions.contents === 'read' && app.events.length === 1 && app.events[0] === 'push'
+		&& matchesCapability(app, connection.capability) && app.events.length === 1 && app.events[0] === 'push'
+}
+
+function matchesCapability(app: SourceGitHubAppIdentity, capability: 'source-read' | 'builder-write' | undefined): boolean {
+	return capability === 'builder-write'
+		? app.permissions.contents === 'write' && app.permissions.pull_requests === 'write'
+		: app.permissions.contents === 'read' && app.permissions.pull_requests === undefined
 }
 
 function validRemoteIdentity(app: SourceGitHubAppIdentity): boolean {

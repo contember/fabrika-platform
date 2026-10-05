@@ -13,6 +13,7 @@ function context(input: { id: string; label: string; permissions: readonly { act
 	const entries: PermissionEntry[] = input.permissions.map((grant) => ({ action: grant.action, scope: grant.scope, source: 'grant' }))
 	return {
 		ok: true,
+		authentication: { kind: 'session', sessionId: `session-${input.id}` },
 		principal: { id: input.id, type: 'user', label: input.label },
 		can: (action, scope) => permits(entries, action, scope),
 		scopedTo: (action, dimension) => scopedValues(entries, action, dimension),

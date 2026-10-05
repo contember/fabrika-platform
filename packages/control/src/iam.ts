@@ -21,6 +21,7 @@ import {
 	type PrincipalIdentity,
 	type Scope,
 } from '@fabrika/auth'
+import { permitsDelegationTarget } from '@fabrika/auth-core'
 import { z } from 'zod'
 import { SCOPES, VOZKA_APP_ID } from './actions'
 import { error } from './http'
@@ -38,6 +39,7 @@ export interface IamEnv {
 	FABRIKA_CONTROL_BOOTSTRAP_ADMINS?: string
 	/** The control plane's own public domain — the CSRF guard's authority (see `controlPublicOrigin`). */
 	FABRIKA_CONTROL_DOMAIN?: string
+	FABRIKA_CONTROL_RESOURCE?: string
 }
 
 /**
@@ -105,6 +107,11 @@ export function parseBootstrapAdmins(raw: string | undefined): ReadonlySet<strin
 export function controlAuthMiddleware<Ctx extends AuthCarrier>(env: IamEnv): Middleware<Ctx> {
 	const iam = createAppIam(env, { appId: VOZKA_APP_ID })
 	const bootstrapAdmins = parseBootstrapAdmins(env.FABRIKA_CONTROL_BOOTSTRAP_ADMINS)
+	const publicOrigin = controlPublicOrigin(env)
+	const resource = publicOrigin === undefined ? undefined : `${publicOrigin}/api/automation/rpc`
+	const resourceIam = resource === undefined || env.FABRIKA_CONTROL_RESOURCE !== resource
+		? null
+		: createAppIam(env, { appId: VOZKA_APP_ID, tokenAudience: { kind: 'resource', app: VOZKA_APP_ID, resource } })
 
 	return async (request, ctx, next) => {
 		// As the ROUTER sees it — `matchRoutes` drops empty segments, so a raw `//api/rpc` would reach
@@ -112,14 +119,21 @@ export function controlAuthMiddleware<Ctx extends AuthCarrier>(env: IamEnv): Mid
 		const path = `/${new URL(request.url).pathname.split('/').filter((segment) => segment !== '').join('/')}`
 		if (!path.startsWith('/api/') || path === '/api/health') return next()
 
-		const result = await iam.authenticate(request)
+		const automation = path === '/api/automation/rpc'
+		if (automation && resourceIam === null) return authFailureResponse(path, { ok: false, status: 503, reason: 'unavailable' })
+		const result = await (automation && resourceIam !== null ? resourceIam : iam).authenticate(request)
 		if (!result.ok) {
-			return authFailureResponse(path, result)
+			const response = authFailureResponse(path, result)
+			if (automation && result.status === 401 && publicOrigin !== undefined) {
+				response.headers.set('www-authenticate', `Bearer resource_metadata="${publicOrigin}/.well-known/oauth-protected-resource/api/automation/rpc"`)
+			}
+			return response
 		}
 		const principal = result.context.principal
-		ctx.auth = principal !== null && principal.type === 'user' && bootstrapAdmins.has(principal.label)
-			? new BootstrapAdminAuthContext(result.context)
-			: result.context
+		ctx.auth =
+			principal !== null && principal.type === 'user' && result.context.authentication.kind === 'session' && bootstrapAdmins.has(principal.label)
+				? new BootstrapAdminAuthContext(result.context)
+				: result.context
 		return next()
 	}
 }
@@ -131,7 +145,7 @@ export function controlAuthMiddleware<Ctx extends AuthCarrier>(env: IamEnv): Mid
  * UPSTREAM 401 and is a different thing.)
  */
 function authFailureResponse(path: string, failure: AuthFailure): Response {
-	if (path === '/api/rpc') {
+	if (path === '/api/rpc' || path === '/api/automation/rpc') {
 		const type = failure.status === 401 ? 'auth' : failure.status === 403 ? 'forbidden' : 'error'
 		return Response.json({ error: { type, message: failure.reason } }, { status: failure.status })
 	}
@@ -153,9 +167,11 @@ function authFailureResponse(path: string, failure: AuthFailure): Response {
 class BootstrapAdminAuthContext implements AuthContext {
 	readonly ok = true
 	readonly principal: PrincipalIdentity | null
+	readonly authentication: NonNullable<AuthContext['authentication']>
 
 	constructor(private readonly inner: AuthContext) {
 		this.principal = inner.principal
+		this.authentication = inner.authentication ?? { kind: 'legacy' }
 	}
 
 	can(_action: string, _scope?: Scope): boolean {
@@ -179,4 +195,21 @@ export function appScope(appId: string): Scope {
 }
 export function envScope(env: string): Scope {
 	return { type: SCOPES.ENVIRONMENT, value: env }
+}
+
+export function canAtCoordinates(auth: AuthContext, action: string, appId: string, env: string, resource?: string): boolean {
+	const permitted = auth.can(action, appScope(appId)) || auth.can(action, envScope(env))
+	if (!permitted) return false
+	const authentication = auth.authentication
+	if (authentication?.kind === 'delegation') {
+		if ('canDelegateTo' in auth && typeof auth.canDelegateTo === 'function') return auth.canDelegateTo(action, { appId, env })
+		return permitsDelegationTarget(authentication.targets, action, { appId, env })
+	}
+	if (authentication?.kind === 'oauth') {
+		return resource !== undefined && authentication.downstream.some((grant) =>
+			grant.app === VOZKA_APP_ID && grant.resource === resource
+			&& permitsDelegationTarget(grant.targets, action, { appId, env })
+		)
+	}
+	return true
 }

@@ -21,11 +21,17 @@ import { PostgresJobConsumer } from '@fabrika/platform-node'
 import { controlApp } from '../app'
 import { controlJobLogLine, decodeControlJobMessage, runControlJob } from '../consumer'
 import type { Env } from '../env'
+import { enrollConfiguredHostedDeliveryBindings } from '../hosted-delivery-binding'
 import { reconcileProviderRuns } from '../provider-reconcile'
+import { handlePublishedDeploymentRead, parsePublishedDeploymentCallers, PUBLISHED_DEPLOYMENT_PATH } from '../published-deployment-transport'
+import { handlePrivateRevisionProvisioning, REVISION_PROVISIONING_PATH } from '../revision-provisioning-transport'
 import type { ControlJobMessage } from '../run-lifecycle'
-import { DEPLOY_LOCK_TTL_MS, deployLock, operationsReleaseDeps, repositories } from '../services'
+import { RUNTIME_PREVIEW_PATH } from '../runtime-preview-contract'
+import { deliveryRunAuthorizer, DEPLOY_LOCK_TTL_MS, deployLock, gitWorkspaceRunAuthorizer, operationsReleaseDeps, repositories } from '../services'
 import type { SourceConnectionPort } from '../source-connection-port'
 import { createRuntime, type Runtime } from './runtime'
+import { RUNTIME_PUBLISHED_REGISTRATION_PATH } from './runtime-published-registration'
+import { ZEROPS_RUNTIME_SELECTION_PATH } from './zerops-runtime-selection-transport'
 
 /** Build the server's fetch handler for an assembled env. Exported so a test can drive it directly. */
 export function createFetchHandler(
@@ -37,11 +43,42 @@ export function createFetchHandler(
 }
 
 function createControlBunHandler(env: Env, provider: Runtime['provider'], sourceConnection: SourceConnectionPort): BunHandler {
-	return createBunHandler(controlApp, { env, provider, sourceConnection }, {
+	const publishedCallers = env.FABRIKA_CONTROL_PUBLISHED_DEPLOYMENT_CALLERS === undefined
+		? []
+		: parsePublishedDeploymentCallers(
+			env.FABRIKA_CONTROL_PUBLISHED_DEPLOYMENT_CALLERS,
+			[
+				env.FABRIKA_CONTROL_REVISION_PROVISIONING_KEY,
+				env.FABRIKA_IAM_DATA_PROVISIONING_KEY,
+			].filter((value): value is string => value !== undefined),
+		)
+	const handler = createBunHandler(controlApp, { env, provider, sourceConnection }, {
 		onBackgroundError() {
 			console.error('control background task failed')
 		},
 	})
+	return {
+		...handler,
+		fetch: request => {
+			const path = new URL(request.url).pathname
+			if (path === REVISION_PROVISIONING_PATH) return handlePrivateRevisionProvisioning(request, env)
+			if (path === PUBLISHED_DEPLOYMENT_PATH) return handlePublishedDeploymentRead(request, env, publishedCallers)
+			if (path === RUNTIME_PUBLISHED_REGISTRATION_PATH || path.startsWith(ZEROPS_RUNTIME_SELECTION_PATH)) {
+				const service = path === RUNTIME_PUBLISHED_REGISTRATION_PATH ? env.RUNTIME_PUBLISHED_REGISTRATION : env.RUNTIME_SELECTION
+				return service?.fetch(request)
+					?? Promise.resolve(
+						new Response('{"error":"not_found"}', { status: 404, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }),
+					)
+			}
+			if (path.startsWith(RUNTIME_PREVIEW_PATH)) {
+				return env.RUNTIME_ALLOCATIONS?.fetch(request)
+					?? Promise.resolve(
+						new Response('{"error":"not_found"}', { status: 404, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }),
+					)
+			}
+			return handler.fetch(request)
+		},
+	}
 }
 
 /**
@@ -91,12 +128,16 @@ export function createConsumer(runtime: Runtime): PostgresJobConsumer<ControlJob
 
 async function main(): Promise<void> {
 	const runtime = createRuntime()
+	await runtime.runtimeNamespaces.enrollNamespaces(AbortSignal.timeout(30_000))
+	await enrollConfiguredHostedDeliveryBindings(runtime.env)
 	const consumer = createConsumer(runtime)
 	const reconciliation = await reconcileProviderRuns({
 		repositories: repositories(runtime.env),
 		provider: runtime.provider,
 		lock: deployLock(runtime.env),
 		operations: operationsReleaseDeps(runtime.env),
+		authorizeDelivery: deliveryRunAuthorizer(runtime.env),
+		authorizeWorkspace: gitWorkspaceRunAuthorizer(runtime.env),
 	})
 	console.info(
 		`Provider startup reconcile: checked=${reconciliation.checked} succeeded=${reconciliation.succeeded} `

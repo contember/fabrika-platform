@@ -229,7 +229,7 @@ export async function pushWebhookRequest(options: {
 }): Promise<Request> {
 	const body = JSON.stringify({
 		ref: options.ref,
-		after: options.after ?? 'deadbeef',
+		after: options.after ?? 'd'.repeat(40),
 		repository: { clone_url: options.cloneUrl },
 		...(options.installationId !== undefined ? { installation: { id: options.installationId } } : {}),
 	})

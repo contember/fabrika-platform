@@ -18,6 +18,56 @@
 			"bun": "./fabrika.schema.ts",
 			"types": "./fabrika.schema.ts",
 			"default": "./fabrika.schema.ts"
+		},
+		"./runtime-preview": {
+			"bun": "./src/runtime-preview-contract.ts",
+			"types": "./src/runtime-preview-contract.ts",
+			"default": "./src/runtime-preview-contract.ts"
+		},
+		"./runtime-allocations": {
+			"bun": "./src/node/runtime-allocations.ts",
+			"types": "./src/node/runtime-allocations.ts",
+			"default": "./src/node/runtime-allocations.ts"
+		},
+		"./runtime-allocation-http": {
+			"bun": "./src/node/runtime-allocation-http.ts",
+			"types": "./src/node/runtime-allocation-http.ts",
+			"default": "./src/node/runtime-allocation-http.ts"
+		},
+		"./runtime-placement": {
+			"bun": "./src/node/runtime-placement.ts",
+			"types": "./src/node/runtime-placement.ts",
+			"default": "./src/node/runtime-placement.ts"
+		},
+		"./native-published-artifacts": {
+			"bun": "./src/native-published-artifacts.ts",
+			"types": "./src/native-published-artifacts.ts",
+			"default": "./src/native-published-artifacts.ts"
+		},
+		"./cloudflare-native-provider": {
+			"bun": "./src/cloudflare-native-provider.ts",
+			"types": "./src/cloudflare-native-provider.ts",
+			"default": "./src/cloudflare-native-provider.ts"
+		},
+		"./cloudflare-native-runtime": {
+			"bun": "./src/cloudflare-native-runtime.ts",
+			"types": "./src/cloudflare-native-runtime.ts",
+			"default": "./src/cloudflare-native-runtime.ts"
+		},
+		"./published-deployment": {
+			"bun": "./src/published-deployment.ts",
+			"types": "./src/published-deployment.ts",
+			"default": "./src/published-deployment.ts"
+		},
+		"./published-deployment-transport": {
+			"bun": "./src/published-deployment-transport.ts",
+			"types": "./src/published-deployment-transport.ts",
+			"default": "./src/published-deployment-transport.ts"
+		},
+		"./runtime-published-registration": {
+			"bun": "./src/node/runtime-published-registration.ts",
+			"types": "./src/node/runtime-published-registration.ts",
+			"default": "./src/node/runtime-published-registration.ts"
 		}
 	},
 	"scripts": {
@@ -36,6 +86,8 @@
 		"@fabrika/auth": "workspace:*",
 		"@fabrika/auth-core": "workspace:*",
 		"@fabrika/control-contract": "workspace:*",
+		"@fabrika/data-contract": "workspace:*",
+		"@fabrika/data-core": "workspace:*",
 		"@fabrika/engine": "workspace:*",
 		"@fabrika/github-app": "workspace:*",
 		"@fabrika/operations-contract": "workspace:*",
@@ -46,6 +98,7 @@
 		"@fabrika/provider-zerops": "workspace:*",
 		"@fabrika/proxy-contract": "workspace:*",
 		"@fabrika/runner-cloudflare": "workspace:*",
+		"@fabrika/source-zerops": "workspace:*",
 		"zod": "^3.25.76"
 	},
 	"devDependencies": {

@@ -25,6 +25,7 @@ export type GitHubSetupPhase =
 	| 'connected'
 
 export interface GitHubSetupAttempt {
+	capability?: 'source-read' | 'builder-write'
 	id: string
 	status: GitHubSetupStatus
 	phase: GitHubSetupPhase
@@ -51,6 +52,7 @@ export interface GitHubSetupAttempt {
 }
 
 export interface GitHubSourceConnection {
+	capability?: 'source-read' | 'builder-write'
 	connectionId: string
 	transportKind: GitHubSourceTransportKind
 	appId: string
@@ -79,6 +81,7 @@ export interface GitHubWebhookSecretBinding {
 }
 
 export interface GitHubSetupAttemptRow {
+	capability: string
 	id: string
 	status: string
 	phase: string
@@ -105,6 +108,7 @@ export interface GitHubSetupAttemptRow {
 }
 
 export interface GitHubSourceConnectionRow {
+	capability: string
 	connection_id: string
 	transport_kind: string
 	app_id: string
@@ -138,6 +142,7 @@ export interface GitHubSourceConnectionPage {
 }
 
 export interface BeginGitHubSetupInput {
+	capability?: 'source-read' | 'builder-write'
 	id?: string
 	stateHash: string
 	initiatedBy: string

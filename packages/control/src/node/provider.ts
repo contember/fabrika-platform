@@ -16,7 +16,7 @@
 
 import { deploy } from '@fabrika/engine'
 import type { JobQueue } from '@fabrika/platform'
-import type { ControlProvider } from '@fabrika/provider-contract'
+import type { ControlProvider, ProviderNamespaceMutationInput } from '@fabrika/provider-contract'
 import {
 	createZeropsApi,
 	createZeropsControlProvider,
@@ -25,19 +25,24 @@ import {
 	type SourceConnectionAdmin,
 	SourceConnectionAdminError,
 	type SourceConnectionZeropsApi,
+	type ZeropsControlProviderOptions,
 	type ZeropsNamespaceProxySource,
+	zeropsNamespaceTargetCodec,
 	type ZeropsSourceClient,
 	type ZeropsSourceCredentialManager,
 	type ZeropsSourceCredentialManagerV2,
 } from '@fabrika/provider-zerops'
 import { encodeProxyManifestJson } from '@fabrika/proxy-contract'
 import type { NamespaceProxyChanged } from '../api/namespaces'
+import { NamespaceEffectRepository } from '../db/namespace-effects'
 import type { Env } from '../env'
 import type { ControlJobMessage } from '../run-lifecycle'
 import type { DeployLockGate } from '../run-ownership'
 import { deployLock, repositories } from '../services'
+import { uuidv7 } from '../uuid'
 import { HttpZeropsSourceClient } from './source-client'
 import { compileNamespaceProxyManifest, type NamespaceProxyRegistry, syncNamespaceProxy, syncZeropsProxy } from './zerops-proxy'
+import { createZeropsProxyHeadCustody, type ZeropsNamespaceProxyWriter } from './zerops-runtime-selection'
 
 const required = (source: Record<string, string | undefined>, name: string): string => {
 	const value = source[name]
@@ -113,7 +118,7 @@ export function zeropsSourceConnectionAdmin(
 }
 
 /** The one Zerops API client shape both the provider and the namespace proxy sync are built from. */
-const zeropsApi = (source: Record<string, string | undefined>) =>
+export const zeropsControlApi = (source: Record<string, string | undefined>) =>
 	createZeropsApi({
 		token: required(source, 'FABRIKA_ZEROPS_ACCESS_TOKEN'),
 		...((): { baseUrl?: string } => {
@@ -134,18 +139,22 @@ export function zeropsNamespaceProxySync(
 	lock: DeployLockGate,
 	queue: JobQueue<ControlJobMessage>,
 	sourceClient: ZeropsSourceClient = zeropsSourceClient(source),
+	effects: NamespaceEffectRepository,
+	writer?: ZeropsNamespaceProxyWriter,
 ): NamespaceProxyChanged {
 	return async (namespaceId) => {
 		const namespaces = zeropsNamespaceProcessConfig(source)
 		await syncNamespaceProxy({
 			db,
+			effects,
+			...(writer === undefined ? {} : { writer }),
+			iamUrl: namespaces.iamUrl,
+			iamKey: namespaces.iamKey,
 			lock,
 			queue,
 			source: sourceClient,
-			api: zeropsApi(source),
+			api: zeropsControlApi(source),
 			namespaceId,
-			iamUrl: namespaces.iamUrl,
-			iamKey: namespaces.iamKey,
 		})
 	}
 }
@@ -155,9 +164,11 @@ export function zeropsControlProvider(
 	env: Env,
 	source: Record<string, string | undefined>,
 	sourceClient: ZeropsSourceClient = zeropsSourceClient(source),
+	proxyWriter?: ZeropsNamespaceProxyWriter,
+	runtimePlacement?: ZeropsControlProviderOptions['runtimePlacement'],
 ): ControlProvider {
 	const namespaces = zeropsNamespaceProcessConfig(source)
-	return createZeropsControlProvider({
+	const provider = createZeropsControlProvider({
 		accessToken: required(source, 'FABRIKA_ZEROPS_ACCESS_TOKEN'),
 		source: sourceClient,
 		...((): { apiBaseUrl?: string } => {
@@ -168,6 +179,7 @@ export function zeropsControlProvider(
 		...(env.FABRIKA_IAM_PROVISIONING_KEY === undefined
 			? {}
 			: { adminKey: env.FABRIKA_IAM_PROVISIONING_KEY }),
+		...(runtimePlacement === undefined ? {} : { runtimePlacement }),
 		namespaces: {
 			...namespaces,
 			proxyManifest: async namespaceId => encodeProxyManifestJson(await compileNamespaceProxyManifest(repositories(env).registry, namespaceId)),
@@ -179,6 +191,8 @@ export function zeropsControlProvider(
 		beforeDeploy: async (input) => {
 			await syncZeropsProxy({
 				db: repositories(env).registry,
+				effects: new NamespaceEffectRepository(env.DB),
+				...(proxyWriter === undefined ? {} : { writer: proxyWriter }),
 				lock: deployLock(env),
 				source: sourceClient,
 				api: input.api,
@@ -190,4 +204,80 @@ export function zeropsControlProvider(
 			})
 		},
 	})
+	const capabilities = provider.namespaces
+	if (capabilities === undefined) return provider
+	const custody = createZeropsProxyHeadCustody(env.DB)
+	const effects = new NamespaceEffectRepository(env.DB)
+	const assertUnmanaged = async (input: ProviderNamespaceMutationInput): Promise<void> => {
+		const namespace = capabilities.normalize(input.namespace)
+		const target = zeropsNamespaceTargetCodec.decode(namespace.target.payload)
+		await custody.assertUnmanagedNamespace({
+			namespaceId: namespace.id,
+			...(target.projectId === undefined ? {} : { projectId: target.projectId }),
+			...(target.proxyServiceId === undefined ? {} : { proxyServiceId: target.proxyServiceId }),
+		}, input.signal)
+	}
+	const mutate = async (input: ProviderNamespaceMutationInput, mutation: 'provision' | 'reconcile') => {
+		const invocation = input.invocation
+		if (invocation === undefined || invocation.namespaceId !== input.namespace.id) throw new Error('Namespace mutation has no invocation fence')
+		const ownership = await effects.read(input.namespace.id)
+		if (ownership?.writer === 'runtime') {
+			if (mutation !== 'reconcile' || proxyWriter === undefined) throw new Error('Retained runtime custody requires its configured recovery writer')
+			const observed = await proxyWriter.inspectNamespace(input.namespace.id, input.signal, invocation)
+			if (observed !== null && observed.state !== 'selected') throw new Error('Runtime proxy operation remains unresolved')
+			const receipt = await proxyWriter.syncNamespace(
+				{ namespaceId: input.namespace.id, wait: 'active' },
+				live => compileNamespaceProxyManifest(repositories(env).registry, input.namespace.id, live),
+				input.signal,
+				invocation,
+			)
+			if (receipt.state !== 'selected') throw new Error('Runtime proxy operation remains unresolved')
+			return input.namespace
+		}
+		await assertUnmanaged(input)
+		const resources = (namespace: typeof input.namespace) => {
+			const target = zeropsNamespaceTargetCodec.decode(namespace.target.payload)
+			return [
+				{ provider: 'zerops', kind: 'namespace-marker', id: namespace.id },
+				...(target.projectId === undefined ? [] : [{ provider: 'zerops', kind: 'project', id: target.projectId }]),
+				...(target.proxyServiceId === undefined ? [] : [{ provider: 'zerops', kind: 'proxy', id: target.proxyServiceId }]),
+			]
+		}
+		const operationId = await effects.begin({
+			invocation,
+			writer: 'ordinary',
+			operationId: uuidv7(),
+			resume: true,
+			resources: resources(input.namespace),
+		})
+		const result = await capabilities[mutation]({
+			...input,
+			events: {
+				checkpoint: async namespace => {
+					await effects.begin({ invocation, writer: 'ordinary', operationId, resources: resources(namespace) })
+					await input.events.checkpoint(namespace)
+				},
+			},
+		})
+		await effects.begin({ invocation, writer: 'ordinary', operationId, resources: resources(result) })
+		await input.events.checkpoint(result)
+		const target = zeropsNamespaceTargetCodec.decode(result.target.payload)
+		if (!target.ready || target.proxyBuild !== undefined || target.pendingImportServices !== undefined) {
+			throw new Error('Namespace effects remain unresolved')
+		}
+		await effects.finish(invocation, operationId)
+		return result
+	}
+	return {
+		...provider,
+		namespaces: {
+			...capabilities,
+			async provision(input) {
+				return mutate(input, 'provision')
+			},
+			async reconcile(input) {
+				return mutate(input, 'reconcile')
+			},
+		},
+	}
 }

@@ -101,6 +101,7 @@ export function decodeAttempt(row: GitHubSetupAttemptRow): GitHubSetupAttempt {
 	const fields = parsed.data
 	return {
 		id: fields.id,
+		capability: parseCapability(row.capability),
 		status,
 		phase,
 		version: row.version,
@@ -172,6 +173,7 @@ export function decodeConnection(row: GitHubSourceConnectionRow): GitHubSourceCo
 	const fields = parsed.data
 	return {
 		connectionId: fields.connection_id,
+		capability: parseCapability(row.capability),
 		transportKind: parseTransportKind(row.transport_kind),
 		appId: fields.app_id,
 		appSlug: fields.app_slug,
@@ -198,6 +200,12 @@ function parseTransportKind(value: string): GitHubSourceTransportKind {
 	const parsed = z.literal('keyed-v2').safeParse(value)
 	if (parsed.success) return parsed.data
 	throw new Error('invalid GitHub source transport kind')
+}
+
+function parseCapability(value: string | undefined): 'source-read' | 'builder-write' {
+	if (value === undefined) return 'source-read'
+	if (value === 'source-read' || value === 'builder-write') return value
+	throw new Error('invalid GitHub credential capability')
 }
 
 function parseStatus(value: string): GitHubSetupStatus {

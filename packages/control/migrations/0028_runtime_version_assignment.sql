@@ -1,0 +1,2 @@
+ALTER TABLE runtime_placement_admissions ADD COLUMN version_assignment_json TEXT;
+ALTER TABLE runtime_placement_admissions ADD COLUMN version_assignment_sha256 TEXT;

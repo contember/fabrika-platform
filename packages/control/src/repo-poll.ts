@@ -11,8 +11,11 @@
 // the repo-source header describes; it is standalone (no webhook HMAC applies to a public feed) rather
 // than a `RepoSource` implementation.
 
+import type { DeliveryDecisionDto } from '@fabrika/control-contract'
 import type { JobQueue } from '@fabrika/platform'
 import { type ControlRepositories, uuidv7 } from './db'
+import { deliveryRegistrationIdentity } from './delivery-registration'
+import { authorizeAutomaticDelivery } from './delivery-trigger-authorization'
 import { refMatches } from './ref-match'
 import { normalizeRepoUrl } from './repo-source'
 import type { DeployJobMessage } from './run-lifecycle'
@@ -25,6 +28,7 @@ export type FetchFn = (input: RequestInfo | URL, init?: RequestInit) => Promise<
 
 /** Everything the poller needs, injected so the core is pure + testable. */
 export interface PollDeps {
+	authorizeDelivery?: (decision: DeliveryDecisionDto) => Promise<void>
 	repositories: ControlRepositories
 	/** `fetch` for the conditional GET of the Atom feed. The real global, or a fake in tests. */
 	fetch: FetchFn
@@ -256,7 +260,22 @@ export async function pollPublicRepos(deps: PollDeps): Promise<PollSummary> {
 
 			// New head (branch) / new matching tag → trigger a deploy of THIS (app, env), like a verified
 			// webhook push. The deployed ref is always concrete (the branch ref, or the resolved tag).
+			const authorization = await authorizeAutomaticDelivery({
+				repositories: deps.repositories,
+				appId: app.id,
+				env: appEnv.env,
+				trigger: 'poll',
+				ref: deployRef,
+				commitSha,
+				...(deps.authorizeDelivery === undefined ? {} : { authorizeDelivery: deps.authorizeDelivery }),
+			})
+			if (authorization.kind === 'blocked') {
+				summary.skipped++
+				continue
+			}
 			const run = await deps.repositories.runs.createRun({
+				...(authorization.kind === 'allowed' ? { decisionId: authorization.decision.decisionId } : {}),
+				registrationSha256: (await deliveryRegistrationIdentity(deps.repositories, app.id, appEnv.env)).sha256,
 				id: uuidv7(),
 				appId: app.id,
 				env: appEnv.env,

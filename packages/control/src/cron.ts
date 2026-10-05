@@ -14,7 +14,14 @@ import type { OperationsReleaseProjectionSummary } from './operations-releases'
 import { replayOperationsReleases } from './operations-releases'
 import { type ProviderReconcileSummary, sweepStaleRuns } from './provider-reconcile'
 import { type FetchFn, pollPublicRepos, type PollSummary } from './repo-poll'
-import { deployLock, operationsReleaseDeps, replayOperationsCatalogProjection, repositories, STALE_RUN_MAX_AGE_S } from './services'
+import {
+	deliveryRunAuthorizer,
+	deployLock,
+	operationsReleaseDeps,
+	replayOperationsCatalogProjection,
+	repositories,
+	STALE_RUN_MAX_AGE_S,
+} from './services'
 
 /** What one maintenance pass did. Returned for the tests + the log line; counts only, never a URL. */
 export interface MaintenanceSummary {
@@ -61,6 +68,7 @@ export async function runMaintenance(env: Env, options: MaintenanceOptions = {})
 		fetch: options.fetch ?? fetch,
 		queue: env.DEPLOY_QUEUE,
 		now: options.now ?? (() => Math.floor(Date.now() / 1000)),
+		authorizeDelivery: deliveryRunAuthorizer(env),
 	})
 	console.info(
 		`repo poll: polled=${poll.polled} triggered=${poll.triggered} unchanged=${poll.unchanged} errored=${poll.errored} skipped=${poll.skipped}`,

@@ -1,5 +1,5 @@
-import { FABRIKA_IAM_ISSUER } from '@fabrika/auth-core'
-import type { RunLogLine } from '@fabrika/control-contract'
+import { FABRIKA_APP_ORIGIN, FABRIKA_IAM_ISSUER } from '@fabrika/auth-core'
+import type { DeliveryDecisionDto, RunLogLine } from '@fabrika/control-contract'
 import {
 	OPERATIONS_MANAGED_ENVIRONMENT_KEYS,
 	operationsManagedEnvironment,
@@ -29,6 +29,7 @@ import {
 	parseProviderJson,
 	type RunRow,
 } from './db'
+import { assertRunDeliveryRegistration } from './delivery-deploy-authorization'
 import { type OperationsReleaseProjectionDeps, projectOperationsRun } from './operations-releases'
 import { retainedCheckpointReader } from './retained-run-checkpoints'
 import { projectedReturnOrigins } from './return-origins'
@@ -40,6 +41,8 @@ export type RunOutcome = ProviderTerminalOutcome
 
 /** Everything the provider-neutral lifecycle needs. */
 export interface RunDeps {
+	authorizeWorkspace?: (run: RunRow) => Promise<void>
+	authorizeDelivery?: (decision: DeliveryDecisionDto) => Promise<void>
 	repositories: ControlRepositories
 	secrets: SecretResolver
 	provider: ControlProvider
@@ -289,7 +292,7 @@ const assertUnmanagedNames = (kind: 'variable' | 'secret', names: readonly strin
 	}
 	// `FABRIKA_RELEASE` is only caught by the release-context loop below, and only when Operations is
 	// configured — an installation without it had no deploy-time guard at all.
-	for (const reserved of [FABRIKA_IAM_ISSUER, FABRIKA_RELEASE]) {
+	for (const reserved of [FABRIKA_IAM_ISSUER, FABRIKA_APP_ORIGIN, FABRIKA_RELEASE]) {
 		if (names.includes(reserved)) {
 			throw new Error(`application ${kind} "${reserved}" is managed by Fabrika`)
 		}
@@ -351,6 +354,8 @@ export async function executeDeploy(
 			)
 		}
 		const sourceBinding = await deps.repositories.registry.getZeropsSourceBinding(app.id, appEnv.env)
+		await assertRunDeliveryRegistration(deps.repositories, startedRun, deps.authorizeDelivery)
+		await assertWorkspaceRunAuthority(deps, startedRun)
 		const appInput = providerApp(app, run)
 		const environmentInput = await providerEnvironment(deps.repositories.registry, appEnv, { requireReadyNamespace: true })
 		let registration = deps.provider.normalizeRegistration({
@@ -387,9 +392,12 @@ export async function executeDeploy(
 		if (message.dryRun !== true && resolveSource !== undefined) {
 			await owner.refreshCancellation()
 			owner.work.signal.throwIfAborted()
+			const sourceFence = await deps.repositories.delivery.workflow.captureRegistryFence(run.app_id, run.env)
+			const sourceDecision = await assertRunDeliveryRegistration(deps.repositories, startedRun, deps.authorizeDelivery)
 			const expectedCommitSha = startedRun.commit_sha === null
 				? undefined
 				: immutableGitObjectId(startedRun.commit_sha, 'recorded commit')
+			if (!await deps.repositories.delivery.workflow.admitRun(startedRun, sourceFence, sourceDecision)) throw new Error('source admission changed')
 			const resolution = await resolveSource({
 				runId: run.id,
 				app: registration.app,
@@ -409,6 +417,9 @@ export async function executeDeploy(
 			startedRun = resolvedRun
 			registration = { ...registration, app: providerAppAtCommit(registration.app, commitSha) }
 		}
+		if (message.dryRun !== true && resolveSource === undefined && startedRun.commit_sha !== null) {
+			registration = { ...registration, app: providerAppAtCommit(registration.app, immutableGitObjectId(startedRun.commit_sha, 'recorded commit')) }
+		}
 		const releaseContext = deps.operations === undefined
 			? null
 			: await projectOperationsRun(deps.operations, startedRun, {
@@ -422,7 +433,11 @@ export async function executeDeploy(
 		// Resolved here rather than at the provider call, so a reserved secret name fails before any effect.
 		const secrets = await resolveSecrets(deps, app.id, appEnv.env)
 		assertUnmanagedNames('secret', Object.keys(secrets))
-		const managedEnvironment: Record<string, string | null> = { [FABRIKA_RELEASE]: null, [FABRIKA_IAM_ISSUER]: null }
+		const managedEnvironment: Record<string, string | null> = {
+			[FABRIKA_RELEASE]: null,
+			[FABRIKA_IAM_ISSUER]: null,
+			[FABRIKA_APP_ORIGIN]: appEnv.public_origin,
+		}
 		for (const key of OPERATIONS_MANAGED_ENVIRONMENT_KEYS) managedEnvironment[key] = null
 		// `null` means REMOVE, so an installation that cannot name its own issuer strips a stale one
 		// instead of deploying an app that verifies against the previous installation's tokens.
@@ -501,6 +516,16 @@ export async function executeDeploy(
 					},
 				},
 			}
+			const finalFence = await deps.repositories.delivery.workflow.captureRegistryFence(run.app_id, run.env)
+			const finalDecision = await assertRunDeliveryRegistration(deps.repositories, startedRun, deps.authorizeDelivery)
+			await assertWorkspaceRunAuthority(deps, startedRun)
+			await owner.refreshCancellation()
+			owner.work.signal.throwIfAborted()
+			if (!await deps.repositories.delivery.workflow.admitRun(startedRun, finalFence, finalDecision)) throw new Error('deploy admission changed')
+			if (sourceBinding !== null && deps.provider.deployWithBinding === undefined) {
+				throw new Error(`provider "${deps.provider.id}" cannot deploy a bound private source`)
+			}
+			if (!await deps.repositories.runs.beginProviderEffect(startedRun)) throw new Error('provider effect admission changed')
 			if (sourceBinding === null) {
 				outcome = await deps.provider.deploy(deployInput)
 			} else {
@@ -520,7 +545,7 @@ export async function executeDeploy(
 			return { runId, status: settled ? 'skipped' : 'running' }
 		}
 		if (outcome.state === 'running') return { runId, status: 'running' }
-		if (!(await deps.repositories.runs.markRunFinished(run.id, outcome.state, outcome.exitCode ?? null, owner.guard()))) {
+		if (!(await deps.repositories.runs.finishObservedRun(run.id, outcome.state, outcome.exitCode ?? null, null, owner.guard()))) {
 			return await recordFailureOverRunnerSuccess(deps, run.id, message.dryRun === true, outcome.state, owner)
 		}
 		await projectTerminalRun(deps, run.id, message.dryRun === true, outcome.state, outcome.artifactState)
@@ -535,6 +560,13 @@ export async function executeDeploy(
 		}
 		if (owner.hasAccepted) return { runId, status: 'running' }
 		console.error(`deploy run ${run.id} failed:`, error instanceof Error ? error.message : 'unknown error')
+		const observed = await deps.repositories.runs.getRun(run.id)
+		if (observed?.status === 'succeeded') {
+			return recordFailureOverRunnerSuccess(deps, run.id, message.dryRun === true, 'failed', owner)
+		}
+		if (await deps.repositories.runs.hasUnresolvedEffect(run.app_id, run.env)) {
+			return { runId: run.id, status: 'running' }
+		}
 		if (await deps.repositories.runs.markRunFinished(run.id, 'failed', null, owner.guard())) {
 			await projectTerminalRun(deps, run.id, message.dryRun === true, 'failed')
 			return { runId: run.id, status: 'failed' }
@@ -566,6 +598,13 @@ async function recordFailureOverRunnerSuccess(
 	}
 	await projectTerminalRun(deps, runId, dryRun, 'failed')
 	return { runId, status: 'failed' }
+}
+
+export async function assertWorkspaceRunAuthority(deps: Pick<RunDeps, 'repositories' | 'authorizeWorkspace'>, run: RunRow): Promise<void> {
+	const operation = await deps.repositories.gitWorkspaces.forRun(run.id)
+	if (operation === null || operation.kind !== 'preview') return
+	if (deps.authorizeWorkspace === undefined) throw new Error('current Git workspace authority unavailable')
+	await deps.authorizeWorkspace(run)
 }
 
 export async function projectTerminalRun(
@@ -612,6 +651,8 @@ export async function settleRunCancellation(
 				: { providerState: parseProviderJson(cancelling.provider_state_json, `provider state for run ${cancelling.id}`) }),
 		})
 		if (result.state === 'pending') return false
+		await owner.mutate((guard) => deps.repositories.runs.finishObservedCancellation(cancelling.id, guard))
+		return true
 	}
 	await owner.mutate((guard) => deps.repositories.runs.markRunCancellationFinished(cancelling.id, guard))
 	return true
@@ -630,4 +671,28 @@ export async function cancelDeploy(
 	} finally {
 		await owner.close()
 	}
+}
+
+export async function observeRunTermination(
+	deps: Pick<RunDeps, 'repositories' | 'provider'>,
+	run: RunRow,
+): Promise<'running' | 'terminal' | 'unknown'> {
+	if (run.external_run_id === null || deps.provider.observeRun === undefined) return 'unknown'
+	const environment = await deps.repositories.registry.getAppEnv(run.app_id, run.env)
+	if (environment === null || environment.provider !== deps.provider.id) return 'unknown'
+	try {
+		return (await deps.provider.observeRun({
+			runId: run.id,
+			externalId: run.external_run_id,
+			environment: await providerEnvironment(deps.repositories.registry, environment),
+			...(run.provider_state_json === null ? {} : { providerState: parseProviderJson(run.provider_state_json, `provider state for run ${run.id}`) }),
+		})).state
+	} catch {
+		return 'unknown'
+	}
+}
+
+/** Map a pushed git ref to the app environment it triggers. */
+export async function refToEnv(db: ControlRegistryRepository, appId: string, ref: string): Promise<AppEnvRow | null> {
+	return db.getAppEnvByTriggerRef(appId, ref)
 }

@@ -129,7 +129,19 @@ export class ControlRegistryRepository {
 	}
 
 	async createApp(input: AppInput): Promise<AppRow> {
+		if (input.ownerPrincipalId !== undefined) {
+			const results = await this.d1.batch<AppRow>([this.appInsertStatement(input), ...this.projectOwnerInsertStatements(input)])
+			const row = results.at(0)?.results.at(0)
+			if (row === undefined) throw new Error('expected an app insert result')
+			return row
+		}
 		return firstRow<AppRow>(this.appInsertStatement(input))
+	}
+
+	private projectOwnerInsertStatements(input: AppInput): SqlStatement[] {
+		return input.ownerPrincipalId === undefined ? [] : [
+			this.d1.prepare('INSERT INTO delivery_project_owners (app_id, principal_id) VALUES (?, ?)').bind(input.id, input.ownerPrincipalId),
+		]
 	}
 
 	private appInsertStatement(input: AppInput): SqlStatement {
@@ -321,7 +333,8 @@ export class ControlRegistryRepository {
 	 * the row to say why. It deletes no provider resource — that stays with the operator (ADR-0034).
 	 */
 	async deleteDeploymentNamespaceWithResourceClaims(id: string): Promise<DeploymentNamespaceRow | null> {
-		const removable = `state <> 'provisioning' AND NOT EXISTS (SELECT 1 FROM app_envs WHERE namespace_id = ?)`
+		const removable = `state <> 'provisioning' AND NOT EXISTS (SELECT 1 FROM app_envs WHERE namespace_id = ?)
+			AND NOT EXISTS (SELECT 1 FROM namespace_effect_ownership WHERE namespace_id = deployment_namespaces.id)`
 		const results = await this.d1.batch<DeploymentNamespaceRow | NamespaceResourceClaimRow>([
 			this.d1
 				.prepare(`DELETE FROM namespace_resource_claims
@@ -348,6 +361,10 @@ export class ControlRegistryRepository {
 			.bind(namespaceId)
 			.all<NamespaceResourceClaimRow>()
 		return results
+	}
+
+	async hasNamespaceEffectOwnership(namespaceId: string): Promise<boolean> {
+		return await this.d1.prepare('SELECT namespace_id FROM namespace_effect_ownership WHERE namespace_id = ?').bind(namespaceId).first() !== null
 	}
 
 	/**
@@ -501,10 +518,11 @@ export class ControlRegistryRepository {
 			ownerEnv: input.env,
 			resourceKeys,
 		}
+		const claimStatements = this.namespaceResourceClaimStatements(owner)
 		const results = await this.withNamespaceResourceClaimConflict(owner, () =>
 			this.d1.batch<AppEnvRow | NamespaceResourceClaimRow>([
 				this.appEnvUpsertStatement(input),
-				...this.namespaceResourceClaimStatements(owner),
+				...claimStatements,
 			]))
 		const [appResult, ...claimResults] = results
 		const appEnv = appResult?.results[0]
@@ -547,11 +565,13 @@ export class ControlRegistryRepository {
 			ownerEnv: environmentInput.env,
 			resourceKeys,
 		}
+		const claimStatements = this.namespaceResourceClaimStatements(owner)
 		const results = await this.withNamespaceResourceClaimConflict(owner, () =>
 			this.d1.batch<AppRow | AppEnvRow | NamespaceResourceClaimRow>([
 				this.appInsertStatement(appInput),
 				this.appEnvUpsertStatement(environmentInput),
-				...this.namespaceResourceClaimStatements(owner),
+				...claimStatements,
+				...this.projectOwnerInsertStatements(appInput),
 			]))
 		const app = results[0]?.results[0]
 		const appEnv = results[1]?.results[0]
@@ -562,7 +582,7 @@ export class ControlRegistryRepository {
 			throw new Error('expected one row from an app environment upsert')
 		}
 		const resourceClaims: NamespaceResourceClaimRow[] = []
-		for (const result of results.slice(2)) {
+		for (const result of results.slice(2, 2 + claimStatements.length)) {
 			const claim = result.results[0]
 			if (claim === undefined || !('resource_key' in claim) || result.results.length !== 1) {
 				throw new Error('expected one row from a namespace resource claim acquisition')

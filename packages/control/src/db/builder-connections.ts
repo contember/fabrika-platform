@@ -22,6 +22,11 @@ export class BuilderConnectionRepository {
 		return (await this.find(attemptId))?.receipt ?? null
 	}
 
+	async hasBindingForApp(appId: string): Promise<boolean> {
+		return await this.db.prepare('SELECT attempt_id FROM builder_connection_receipts WHERE app_id = ? LIMIT 1')
+			.bind(appId).first<{ attempt_id: string }>() !== null
+	}
+
 	async find(attemptId: string): Promise<StoredBuilderConnectionReceipt | null> {
 		const row = await this.db.prepare(
 			'SELECT attempt_id, app_id, creator_id, request_key, receipt_json FROM builder_connection_receipts WHERE attempt_id = ?',

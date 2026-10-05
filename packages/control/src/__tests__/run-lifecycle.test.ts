@@ -1,4 +1,4 @@
-import { FABRIKA_IAM_ISSUER } from '@fabrika/auth-core'
+import { FABRIKA_APP_ORIGIN, FABRIKA_IAM_ISSUER } from '@fabrika/auth-core'
 import { FABRIKA_APP_ID, FABRIKA_ENVIRONMENT, FABRIKA_OPERATIONS_DSN, FABRIKA_SERVICE_KEY } from '@fabrika/operations-contract/ingest'
 import { FABRIKA_RELEASE, parseOperationsReleasePayload } from '@fabrika/operations-contract/releases'
 import type { BlobStore } from '@fabrika/platform'
@@ -617,6 +617,7 @@ describe('provider-neutral run lifecycle', () => {
 			[FABRIKA_SERVICE_KEY]: null,
 			[FABRIKA_RELEASE]: null,
 			[FABRIKA_IAM_ISSUER]: null,
+			[FABRIKA_APP_ORIGIN]: 'https://public.example.com',
 		})
 		expect(input.dryRun).toBe(true)
 
@@ -709,7 +710,7 @@ describe('provider-neutral run lifecycle', () => {
 		expect(stored.objects.get(key)).toBe(runnerContents)
 	})
 
-	test('waits for queued log writes after a provider throw before recording failure', async () => {
+	test('waits for queued log writes after a provider throw and preserves unknown effects', async () => {
 		const { db } = createHarness()
 		const runId = await seedRun(db)
 		let startWrite = () => {}
@@ -737,8 +738,9 @@ describe('provider-neutral run lifecycle', () => {
 		await writeStarted
 		expect((await requireRun(db, runId)).status).toBe('running')
 		finishWrite()
-		expect((await deploy).status).toBe('failed')
-		expect((await requireRun(db, runId)).status).toBe('failed')
+		expect((await deploy).status).toBe('running')
+		expect((await requireRun(db, runId)).status).toBe('running')
+		expect(await db.runs.hasUnresolvedEffect('app', 'prod')).toBe(true)
 	})
 
 	test('keeps provider success when blob persistence fails and does not log storage error details', async () => {
@@ -778,6 +780,7 @@ describe('provider-neutral run lifecycle', () => {
 			[FABRIKA_SERVICE_KEY]: null,
 			[FABRIKA_RELEASE]: null,
 			[FABRIKA_IAM_ISSUER]: null,
+			[FABRIKA_APP_ORIGIN]: 'https://public.example.com',
 		})
 
 		const secondRunId = uuidv7()
@@ -801,6 +804,7 @@ describe('provider-neutral run lifecycle', () => {
 			[FABRIKA_SERVICE_KEY]: 'default',
 			[FABRIKA_RELEASE]: null,
 			[FABRIKA_IAM_ISSUER]: null,
+			[FABRIKA_APP_ORIGIN]: 'https://public.example.com',
 		})
 	})
 
@@ -834,11 +838,20 @@ describe('provider-neutral run lifecycle', () => {
 		expect(refused).toEqual([])
 	})
 
+	test('refuses an origin variable override before provider effects', async () => {
+		const { db } = createHarness()
+		const runId = await seedRun(db)
+		await db.registry.upsertAppVar({ appId: 'app', env: 'prod', name: FABRIKA_APP_ORIGIN, value: 'https://attacker.example' })
+		const inputs: ProviderDeployInput[] = []
+		expect((await executeDeploy(makeDeps(db, makeProvider(inputs, { state: 'succeeded' })), { runId })).status).toBe('failed')
+		expect(inputs).toEqual([])
+	})
+
 	test('refuses a reserved SECRET name before the provider is invoked, exactly as it refuses a variable', async () => {
 		// The registry surface refuses these names too; this is the belt for a row that predates that check
 		// or arrived through a provider-managed target.
 		const { db } = createHarness()
-		for (const name of [FABRIKA_IAM_ISSUER, FABRIKA_RELEASE, FABRIKA_OPERATIONS_DSN]) {
+		for (const name of [FABRIKA_IAM_ISSUER, FABRIKA_APP_ORIGIN, FABRIKA_RELEASE, FABRIKA_OPERATIONS_DSN]) {
 			const runId = await seedRun(db)
 			await db.registry.upsertAppSecret({ appId: 'app', env: 'prod', name, valueRef: 'literal:attacker' })
 			const refused: ProviderDeployInput[] = []

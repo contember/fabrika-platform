@@ -1,4 +1,4 @@
-import { FABRIKA_IAM_ISSUER } from '@fabrika/auth-core'
+import { FABRIKA_APP_ORIGIN, FABRIKA_IAM_ISSUER } from '@fabrika/auth-core'
 import { OPERATIONS_MANAGED_ENVIRONMENT_KEYS } from '@fabrika/operations-contract/ingest'
 import { FABRIKA_RELEASE } from '@fabrika/operations-contract/releases'
 import type { ControlProvider, JsonValue, ProviderEnvelope, ProviderRegistrationInput } from '@fabrika/provider-contract'
@@ -726,7 +726,9 @@ describe('platform-owned names, bounded values, and literal hosts', () => {
 
 	test('a reserved name is refused on the SECRET surface, exactly as it is on the variable surface', async () => {
 		const { deps } = await seededApp()
-		for (const name of [FABRIKA_IAM_ISSUER, FABRIKA_RELEASE, ...OPERATIONS_MANAGED_ENVIRONMENT_KEYS]) {
+		for (const name of [FABRIKA_IAM_ISSUER, FABRIKA_APP_ORIGIN, FABRIKA_RELEASE, ...OPERATIONS_MANAGED_ENVIRONMENT_KEYS]) {
+			const variable = await rpcResult(rpcRequest('apps.variables.put', { appId: 'app', variable: { name, value: 'https://attacker.example' } }), deps)
+			expect(variable.status).toBe(400)
 			const refused = await rpcResult(rpcRequest('apps.secrets.put', { appId: 'app', secret: { name, valueRef: 'literal:x' } }), deps)
 			expect(`${name}: ${refused.status}`).toBe(`${name}: 400`)
 			expect(((await refused.json()) as { error: string }).error).toContain('managed by Fabrika')

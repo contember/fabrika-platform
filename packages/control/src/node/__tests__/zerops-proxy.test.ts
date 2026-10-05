@@ -19,6 +19,7 @@ import { describe, expect, test } from 'bun:test'
 import { createHarness } from '../../__tests__/helpers/harness'
 import { runNamespaceJob } from '../../api/namespaces'
 import { runMaintenance } from '../../cron'
+import { NamespaceEffectRepository } from '../../db/namespace-effects'
 import type { Env } from '../../env'
 import { FakeRepoSource } from '../../repo-source'
 import type { ControlJobMessage } from '../../run-lifecycle'
@@ -176,6 +177,7 @@ describe('Zerops proxy manifest delivery', () => {
 		expect((await compileNamespaceProxyManifest(db.registry, 'gamma-prod')).apps.map((app) => app.id)).toEqual(['gamma'])
 		await syncZeropsProxy({
 			db: db.registry,
+			effects: new NamespaceEffectRepository(d1),
 			lock: lock(d1),
 			source,
 			api,
@@ -309,6 +311,7 @@ describe('a namespace republish addressed by id alone', () => {
 	const sync = (db: ReturnType<typeof createHarness>['db'], api: ReturnType<typeof fakeApi>['api'], d1: SqlDatabase) =>
 		syncNamespaceProxy({
 			db: db.registry,
+			effects: new NamespaceEffectRepository(d1),
 			queue: { send: async () => {} },
 			lock: lock(d1),
 			source,
@@ -410,6 +413,7 @@ describe('a namespace republish addressed by id alone', () => {
 		}
 		const first = syncZeropsProxy({
 			db: db.registry,
+			effects: new NamespaceEffectRepository(d1),
 			lock: lock(d1),
 			source,
 			api,
@@ -467,6 +471,7 @@ describe('a namespace republish addressed by id alone', () => {
 		}
 		const input = {
 			db: db.registry,
+			effects: new NamespaceEffectRepository(d1),
 			lock: lock(d1),
 			queue: { send: async () => {} },
 			source,
@@ -500,6 +505,7 @@ describe('a namespace republish addressed by id alone', () => {
 			}
 			const input = {
 				db: db.registry,
+				effects: new NamespaceEffectRepository(d1),
 				lock: lock(d1),
 				source,
 				api: recorded.api,
@@ -562,7 +568,7 @@ describe('a namespace republish addressed by id alone', () => {
 			expect(result.status).toBe('ready')
 			expect(recorded.calls.filter(call => call === 'trigger')).toHaveLength(1)
 			expect((await db.registry.getDeploymentNamespace('apps-prod'))?.state).toBe('ready')
-			expect(await db.registry.deleteDeploymentNamespaceWithResourceClaims('apps-prod')).not.toBeNull()
+			expect(await db.registry.deleteDeploymentNamespaceWithResourceClaims('apps-prod')).toBeNull()
 		})
 	}
 })

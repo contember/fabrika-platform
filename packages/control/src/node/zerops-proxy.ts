@@ -12,9 +12,12 @@ import {
 } from '@fabrika/provider-zerops'
 import { encodeProxyManifestJson, type ProxyManifest } from '@fabrika/proxy-contract'
 import type { ControlRegistryRepository } from '../db'
+import type { NamespaceEffectRepository } from '../db/namespace-effects'
 import { NamespaceOwnership } from '../namespace-ownership'
 import { type ControlJobMessage, parseProviderEnvelope } from '../run-lifecycle'
 import type { DeployLockGate } from '../run-ownership'
+import { uuidv7 } from '../uuid'
+import type { ZeropsNamespaceProxyWriter } from './zerops-runtime-selection'
 
 const decodeEnvelope = <T>(kind: string, envelope: ProviderEnvelope, codec: ProviderCodec<T>): T => {
 	if (envelope.provider !== 'zerops' || envelope.version !== codec.version) {
@@ -27,6 +30,7 @@ const decodeEnvelope = <T>(kind: string, envelope: ProviderEnvelope, codec: Prov
 export async function compileNamespaceProxyManifest(
 	db: Pick<ControlRegistryRepository, 'listAppEnvsByNamespace'>,
 	namespaceId: string,
+	live?: ProxyManifest,
 ): Promise<ProxyManifest> {
 	const rows = await db.listAppEnvsByNamespace(namespaceId)
 	const apps: ProxyManifest['apps'] = []
@@ -60,27 +64,41 @@ export async function compileNamespaceProxyManifest(
 		hosts.add(host)
 		// A Zerops public domain is always served over the project's TLS-terminating L7 balancer, so the
 		// browser speaks https even though the proxy itself is reached over plain HTTP (ADR-0021).
-		apps.push({ id: row.app_id, hosts: [host], upstream: proxy.upstream, gates: proxy.gates, scheme: 'https' })
+		const selected = live?.apps.find(app => app.id === row.app_id)
+		if (manifest.target.runtimeRoles !== undefined && selected === undefined) throw new Error('selected runtime route is unavailable')
+		apps.push({
+			id: row.app_id,
+			hosts: [host],
+			upstream: manifest.target.runtimeRoles === undefined ? proxy.upstream : selected?.upstream ?? proxy.upstream,
+			gates: proxy.gates,
+			scheme: 'https',
+		})
 	}
 	return { apps }
 }
 
-export interface SyncZeropsProxyInput {
+interface ProxySyncContext {
+	effects: NamespaceEffectRepository
+	writer?: ZeropsNamespaceProxyWriter
 	db: NamespaceProxyRegistry
 	lock: DeployLockGate
 	queue?: JobQueue<ControlJobMessage>
-	source: ZeropsSourceClient
-	api: ZeropsProxyAttemptApi
 	namespaceId: string
 	proxySource?: ZeropsNamespaceProxySource
-	/** The public IAM origin this installation's proxies verify against. */
-	iamUrl: string
-	iamKey: string
 	/** `started` waits for the bounded upload and positive submission evidence; `active` also waits for activation. */
 	wait?: 'active' | 'started'
 	signal?: AbortSignal
 	sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }
+
+export type SyncZeropsProxyInput =
+	& ProxySyncContext
+	& ({ writer: ZeropsNamespaceProxyWriter } | {
+		source: ZeropsSourceClient
+		api: ZeropsProxyAttemptApi
+		iamUrl: string
+		iamKey: string
+	})
 
 /** Registry and application callbacks share the namespace job's lease and durable attempt ledger. */
 export async function syncZeropsProxy(input: SyncZeropsProxyInput): Promise<void> {
@@ -96,6 +114,26 @@ export async function syncZeropsProxy(input: SyncZeropsProxyInput): Promise<void
 			parseProviderEnvelope(row.provider_target_json, `target for namespace ${row.id}`),
 			zeropsNamespaceTargetCodec,
 		)
+		const ownership = await input.effects.read(row.id)
+		if (ownership?.writer === 'runtime') {
+			if (input.writer === undefined) throw new Error('Retained runtime proxy custody has no configured writer')
+			const receipt = await input.writer.syncNamespace(
+				{ namespaceId: row.id, wait: input.wait ?? 'active' },
+				live => compileNamespaceProxyManifest(input.db, row.id, live),
+				owner.signal,
+				owner.invocation,
+			)
+			if (receipt.state !== 'selected' && !(input.wait === 'started' && receipt.state === 'pending' && receipt.processId !== undefined)) {
+				throw new Error('Zerops proxy roll requires reconciliation; predecessor retained')
+			}
+			await owner.checkpoint(row.provider_target_json, receipt.state === 'selected' ? 'ready' : 'provisioning')
+			if (receipt.state !== 'selected') {
+				if (input.queue === undefined) throw new Error('Namespace proxy background settlement queue is required')
+				await input.queue.send({ kind: 'namespace', namespaceId: row.id, mutation: 'reconcile' })
+			}
+			return
+		}
+		if (!('source' in input)) throw new Error('Ordinary namespace proxy execution is unavailable')
 		if (target.proxySource === undefined) throw new Error('Zerops namespace proxy source is unpinned; explicit migration is required')
 		await verifyZeropsNamespaceProxySource(target.proxySource)
 		if (
@@ -112,6 +150,16 @@ export async function syncZeropsProxy(input: SyncZeropsProxyInput): Promise<void
 		const signal = input.signal === undefined ? owner.signal : AbortSignal.any([owner.signal, input.signal])
 		signal.throwIfAborted()
 		const manifest = encodeProxyManifestJson(await compileNamespaceProxyManifest(input.db, row.id))
+		const operationId = await input.effects.begin({
+			invocation: owner.invocation,
+			writer: 'ordinary',
+			operationId: uuidv7(),
+			resume: true,
+			resources: [
+				...(target.projectId === undefined ? [] : [{ provider: 'zerops', kind: 'project', id: target.projectId }]),
+				{ provider: 'zerops', kind: 'proxy', id: target.proxyServiceId },
+			],
+		})
 		await owner.checkpoint(row.provider_target_json, 'provisioning')
 		const result = await runZeropsProxyAttempt({
 			target,
@@ -137,6 +185,8 @@ export async function syncZeropsProxy(input: SyncZeropsProxyInput): Promise<void
 		if (result.proxyBuild !== undefined) {
 			if (input.queue === undefined) throw new Error('Namespace proxy background settlement queue is required')
 			await input.queue.send({ kind: 'namespace', namespaceId: row.id, mutation: 'reconcile' })
+		} else {
+			await input.effects.finish(owner.invocation, operationId)
 		}
 	} finally {
 		await owner.close()

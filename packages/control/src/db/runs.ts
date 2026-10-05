@@ -13,6 +13,11 @@ export interface RunMutationGuard {
 	readonly expectedProviderStateJson: string | null
 }
 
+export interface RunDeliveryEvidence {
+	readonly decisionId: string | null
+	readonly registrationSha256: string | null
+}
+
 export interface RunRow {
 	id: string
 	app_id: string
@@ -81,8 +86,22 @@ export const serializeProviderJson = (value: JsonValue): string => {
 export class RunRepository {
 	constructor(protected readonly d1: SqlDatabase, protected readonly now: () => number = () => Math.floor(Date.now() / 1000)) {}
 
-	private async mutateRun(id: string, sql: string, values: (string | number | null)[], guard?: RunMutationGuard): Promise<boolean> {
+	private async mutateRun(
+		id: string,
+		sql: string,
+		values: (string | number | null)[],
+		guard?: RunMutationGuard,
+		dischargeEffect = false,
+	): Promise<boolean> {
+		const terminal = `EXISTS (SELECT 1 FROM runs WHERE id = run_effect_fences.run_id AND status IN ('succeeded', 'failed'))`
 		if (guard === undefined) {
+			if (dischargeEffect) {
+				const results = await this.d1.batch<{ id: string }>([
+					this.d1.prepare(`${sql} RETURNING id`).bind(...values),
+					this.d1.prepare(`DELETE FROM run_effect_fences WHERE run_id = ? AND ${terminal}`).bind(id),
+				])
+				return (results[0]?.results.length ?? 0) > 0
+			}
 			const result = await this.d1.prepare(sql).bind(...values).run()
 			return result.meta.changes > 0
 		}
@@ -98,8 +117,33 @@ export class RunRepository {
 				AND EXISTS (SELECT 1 FROM deploy_locks
 					WHERE lock_key = runs.app_id || ':' || runs.env AND holder = ? AND expires_at > ?)
 				RETURNING id`).bind(...values, ...checkpointValues, guard.holder, guard.nowMs),
+			...(dischargeEffect
+				? [
+					this.d1.prepare(`DELETE FROM run_effect_fences WHERE run_id = ? AND ${terminal}
+				AND EXISTS (SELECT 1 FROM runs WHERE id = run_effect_fences.run_id AND ${checkpointPredicate}
+					AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = runs.app_id || ':' || runs.env AND holder = ? AND expires_at > ?))`)
+						.bind(id, ...checkpointValues, guard.holder, guard.nowMs),
+				]
+				: []),
 		])
 		return (results[1]?.results.length ?? 0) > 0
+	}
+
+	async hasUnresolvedEffect(appId: string, env: string): Promise<boolean> {
+		return await this.d1.prepare('SELECT run_id FROM run_effect_fences WHERE app_id = ? AND env = ?')
+			.bind(appId, env).first() !== null
+	}
+
+	async hasRunningRun(appId: string, env: string): Promise<boolean> {
+		return await this.d1.prepare("SELECT id FROM runs WHERE app_id = ? AND env = ? AND status = 'running' LIMIT 1")
+			.bind(appId, env).first() !== null
+	}
+
+	async beginProviderEffect(run: RunRow): Promise<boolean> {
+		const result = await this.d1.prepare(`INSERT INTO run_effect_fences (app_id, env, run_id)
+			SELECT app_id, env, id FROM runs WHERE id = ? AND status = 'running' AND cancel_requested_at IS NULL
+			ON CONFLICT (app_id, env) DO NOTHING`).bind(run.id).run()
+		return (result.meta.changes ?? 0) > 0
 	}
 
 	/** Create a run row in `pending`, ready to be enqueued. Returns the inserted row. */
@@ -109,13 +153,25 @@ export class RunRepository {
 		env: string
 		ref: string
 		commitSha?: string | null
+		decisionId?: string
+		registrationSha256?: string
 		trigger: RunTrigger
 	}): Promise<RunRow> {
+		if (input.decisionId !== undefined && (input.commitSha === undefined || input.commitSha === null || input.registrationSha256 === undefined)) {
+			throw new Error('a delivery decision requires an exact commit and registration identity')
+		}
+		const commitSha = input.commitSha?.toLowerCase() ?? null
+		if (commitSha !== null && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commitSha)) {
+			throw new Error('invalid expected GitHub commit')
+		}
+		if (input.registrationSha256 !== undefined && !/^[0-9a-f]{64}$/.test(input.registrationSha256)) {
+			throw new Error('invalid delivery registration identity')
+		}
 		return firstRow<RunRow>(
 			this.d1
-				.prepare(`INSERT INTO runs (id, app_id, env, ref, commit_sha, trigger, status)
-					VALUES (?, ?, ?, ?, ?, ?, 'pending') RETURNING *`)
-				.bind(input.id, input.appId, input.env, input.ref, input.commitSha ?? null, input.trigger),
+				.prepare(`INSERT INTO runs (id, app_id, env, ref, commit_sha, trigger, status, delivery_decision_id, registration_sha256)
+					VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING *`)
+				.bind(input.id, input.appId, input.env, input.ref, commitSha, input.trigger, input.decisionId ?? null, input.registrationSha256 ?? null),
 		)
 	}
 
@@ -129,6 +185,25 @@ export class RunRepository {
 			.bind(input.appId, input.env, input.externalId).all<RunRow>()
 		if (result.results.length > 1) throw new Error('Provider version has ambiguous retained run state')
 		return result.results[0] ?? null
+	}
+
+	async observedCommit(input: { appId: string; env: string; externalId: string; registrationSha256: string; ref: string }): Promise<string | null> {
+		const { results } = await this.d1.prepare(`SELECT commit_sha FROM runs
+			WHERE app_id = ? AND env = ? AND external_run_id = ? AND registration_sha256 = ? AND ref = ? AND commit_sha IS NOT NULL
+			GROUP BY commit_sha`)
+			.bind(input.appId, input.env, input.externalId, input.registrationSha256, input.ref).all<{ commit_sha: string }>()
+		const commit = results.length === 1 ? results[0]?.commit_sha ?? null : null
+		return commit !== null && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit) ? commit.toLowerCase() : null
+	}
+
+	async getDeliveryEvidence(id: string): Promise<RunDeliveryEvidence | null> {
+		const row = await this.d1.prepare('SELECT delivery_decision_id, registration_sha256 FROM runs WHERE id = ?').bind(id)
+			.first<{ delivery_decision_id: string | null; registration_sha256: string | null }>()
+		if (row === null) return null
+		if (row.registration_sha256 !== null && !/^[0-9a-f]{64}$/.test(row.registration_sha256)) {
+			throw new Error('invalid persisted delivery registration identity')
+		}
+		return { decisionId: row.delivery_decision_id, registrationSha256: row.registration_sha256 }
 	}
 
 	/** Persist a provider-owned operation id and optional resume state in one guarded write. */
@@ -179,7 +254,7 @@ export class RunRepository {
 		const { results } = await this.d1
 			.prepare(`SELECT r.* FROM runs r
 				JOIN app_envs e ON e.app_id = r.app_id AND e.env = r.env
-				WHERE e.provider = ? AND r.status IN ('pending', 'running')
+				WHERE e.provider = ? AND (r.status IN ('pending', 'running') OR EXISTS (SELECT 1 FROM run_effect_fences f WHERE f.run_id = r.id))
 				ORDER BY r.id`)
 			.bind(provider)
 			.all<RunRow>()
@@ -224,7 +299,8 @@ export class RunRepository {
 		return this.mutateRun(
 			id,
 			`UPDATE runs SET status = 'running', started_at = ?, log_key = ?
-			WHERE id = ? AND status = 'pending' AND cancel_requested_at IS NULL ${runningPredicate}`,
+			WHERE id = ? AND status = 'pending' AND cancel_requested_at IS NULL ${runningPredicate}
+			AND NOT EXISTS (SELECT 1 FROM run_effect_fences f WHERE f.app_id = runs.app_id AND f.env = runs.env)`,
 			[this.now(), logKey, id],
 			guard,
 		)
@@ -268,6 +344,34 @@ export class RunRepository {
 		)
 	}
 
+	async finishObservedRun(
+		id: string,
+		status: 'succeeded' | 'failed',
+		exitCode: number | null,
+		reason: string | null = null,
+		guard?: RunMutationGuard,
+	): Promise<boolean> {
+		return this.mutateRun(
+			id,
+			`UPDATE runs SET status = ?, exit_code = ?, finished_at = ?, terminal_reason = ?
+			WHERE id = ? AND status IN ('pending', 'running') AND cancel_requested_at IS NULL`,
+			[status, exitCode, this.now(), reason, id],
+			guard,
+			true,
+		)
+	}
+
+	async finishObservedCancellation(id: string, guard?: RunMutationGuard): Promise<boolean> {
+		return this.mutateRun(
+			id,
+			`UPDATE runs SET status = 'failed', exit_code = NULL, finished_at = ?, terminal_reason = 'cancelled'
+			WHERE id = ? AND status IN ('pending', 'running') AND cancel_requested_at IS NOT NULL`,
+			[this.now(), id],
+			guard,
+			true,
+		)
+	}
+
 	/**
 	 * The runner's `finishRun` records `succeeded` inside `startRun`, before control applies the IAM reconcile; this
 	 * is the one succeeded→failed correction that a later failure needs. Keeps `finished_at`, refuses a cancelled run.
@@ -275,10 +379,11 @@ export class RunRepository {
 	async markRunFailedAfterRunner(id: string, guard?: RunMutationGuard): Promise<boolean> {
 		return this.mutateRun(
 			id,
-			`UPDATE runs SET status = 'failed', exit_code = NULL
+			`UPDATE runs SET status = 'failed', exit_code = NULL, terminal_reason = 'runner-post-work-failed'
 			WHERE id = ? AND status = 'succeeded' AND cancel_requested_at IS NULL`,
 			[id],
 			guard,
+			true,
 		)
 	}
 
@@ -287,7 +392,8 @@ export class RunRepository {
 		return this.mutateRun(
 			id,
 			`UPDATE runs SET status = 'failed', exit_code = NULL, finished_at = ?
-			WHERE id = ? AND status IN ('pending','running') AND cancel_requested_at IS NOT NULL`,
+			WHERE id = ? AND status IN ('pending','running') AND cancel_requested_at IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM run_effect_fences f WHERE f.run_id = runs.id)`,
 			[this.now(), id],
 			guard,
 		)
@@ -301,7 +407,8 @@ export class RunRepository {
 				WHERE status IN ('pending','running')
 					AND cancel_requested_at IS NULL
 					AND COALESCE(started_at, created_at) < ?
-					AND external_run_id IS NULL`)
+					AND external_run_id IS NULL
+					AND NOT EXISTS (SELECT 1 FROM run_effect_fences f WHERE f.run_id = runs.id)`)
 			.bind(now - maxAgeSeconds)
 			.all<RunRow>()
 		return result.results

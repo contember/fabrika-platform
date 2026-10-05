@@ -51,7 +51,7 @@ export async function startSourceConnection(
 	const owner = input.organization.toLowerCase()
 	const repositories = canonicalRepositories(input.organization, input.repositories)
 	const attemptId = uuidv7()
-	buildManifest(owner, input.appName, origin, attemptId)
+	buildManifest(owner, input.appName, origin, attemptId, input.capability)
 	const [existing, workflow, sameOwner] = await Promise.all([
 		deps.env.REPOSITORIES.githubConnections.listConnections({ limit: 1 }),
 		deps.env.REPOSITORIES.githubConnections.getWorkflowAttempt(),
@@ -83,6 +83,7 @@ export async function startSourceConnection(
 			desiredOwner: owner,
 			desiredAppName: input.appName,
 			desiredPublic: false,
+			capability: input.capability ?? 'source-read',
 			requestedRepositories: repositories.map((repository) => `${repository.owner}/${repository.name}`),
 			expiresAt: now + SETUP_TTL_SECONDS,
 		}, prepared)
@@ -126,7 +127,7 @@ export async function manifestHandoff(deps: SourceConnectionWorkflowDeps, connec
 		throw new SourceConnectionWorkflowError(409)
 	}
 	if (await sha256(state) !== attempt.stateHash) throw new SourceConnectionWorkflowError(409)
-	const manifest = buildManifest(attempt.desiredOwner, attempt.desiredAppName, origin, attempt.id)
+	const manifest = buildManifest(attempt.desiredOwner, attempt.desiredAppName, origin, attempt.id, attempt.capability)
 	const action = `https://github.com/organizations/${encodeURIComponent(attempt.desiredOwner)}/settings/apps/new?state=${encodeURIComponent(state)}`
 	return secureHtml(manifestForm(action, JSON.stringify(manifest)))
 }
@@ -163,8 +164,14 @@ export async function manifestCallback(deps: SourceConnectionWorkflowDeps): Prom
 		const persistence = serverDeadline(RECOVERY_DEADLINE_MS)
 		let stored: GitHubSetupAttempt | null
 		try {
+			const credentialInput = {
+				connectionId: claimed.id,
+				appId: String(created.id),
+				privateKeyPem: created.pem,
+				...(claimed.capability === 'builder-write' ? { capability: claimed.capability } : {}),
+			}
 			preparedCredential = await abortable(
-				deps.source.prepareCredential({ connectionId: claimed.id, appId: String(created.id), privateKeyPem: created.pem }),
+				deps.source.prepareCredential(credentialInput),
 				persistence.signal,
 			)
 			const secretVault = await abortable(vault(deps.env), persistence.signal)
@@ -226,7 +233,7 @@ function manifestForm(action: string, manifest: string): string {
 	}"><input type="hidden" name="manifest" value="${html(manifest)}"><button type="submit">Continue to GitHub</button></form></body></html>`
 }
 
-function buildManifest(organization: string, appName: string, origin: string, connectionId: string) {
+function buildManifest(organization: string, appName: string, origin: string, connectionId: string, capability?: 'source-read' | 'builder-write') {
 	try {
 		return buildGitHubAppManifest({
 			organization,
@@ -235,6 +242,7 @@ function buildManifest(organization: string, appName: string, origin: string, co
 			webhookUrl: `${origin}/webhooks/github/${encodeURIComponent(connectionId)}`,
 			redirectUrl: `${origin}${CALLBACK_PATH}`,
 			public: false,
+			...(capability === 'builder-write' ? { capability } : {}),
 		})
 	} catch {
 		throw new SourceConnectionWorkflowError(400)

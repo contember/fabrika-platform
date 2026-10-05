@@ -6,15 +6,19 @@
 // Decoupled from the Worker (takes repositories + RepoSource + queue) so it's unit-testable with FakeRepoSource
 // and an in-memory queue — no GitHub, no Cloudflare.
 
+import type { DeliveryDecisionDto } from '@fabrika/control-contract'
 import type { JobQueue } from '@fabrika/platform'
 import type { ControlRepositories } from './db'
 import { uuidv7 } from './db'
+import { deliveryRegistrationIdentity } from './delivery-registration'
+import { authorizeAutomaticDelivery } from './delivery-trigger-authorization'
 import { error, json } from './http'
 import { refMatches } from './ref-match'
 import { normalizeRepoUrl, parseGitHubRepo, type PushEvent, type RepoEvents } from './repo-source'
 import type { DeployJobMessage } from './run-lifecycle'
 
 export interface WebhookDeps {
+	authorizeDelivery?: (decision: DeliveryDecisionDto) => Promise<void>
 	repositories: ControlRepositories
 	repoSource: RepoEvents
 	queue: JobQueue<DeployJobMessage>
@@ -44,7 +48,7 @@ export async function handleWebhook(request: Request, deps: WebhookDeps): Promis
 		// not distinguish, to avoid leaking which check failed).
 		return error(401, 'invalid webhook signature')
 	}
-	if (push.installationId === null) return new Response(null, { status: 204 })
+	if (push.installationId === null || push.commitSha === null || push.commitSha === '0'.repeat(40)) return new Response(null, { status: 204 })
 
 	const normalized = normalizeRepoUrl(push.repoUrl)
 	const apps = deps.binding.kind === 'installation-only'
@@ -66,12 +70,24 @@ export async function handleWebhook(request: Request, deps: WebhookDeps): Promis
 			if (appEnv.trigger_ref === null || !refMatches(appEnv.trigger_ref, push.ref)) {
 				continue
 			}
+			const authorization = await authorizeAutomaticDelivery({
+				repositories: deps.repositories,
+				appId: app.id,
+				env: appEnv.env,
+				trigger: 'webhook',
+				ref: push.ref,
+				commitSha: push.commitSha,
+				...(deps.authorizeDelivery === undefined ? {} : { authorizeDelivery: deps.authorizeDelivery }),
+			})
+			if (authorization.kind === 'blocked') continue
 			const run = await deps.repositories.runs.createRun({
+				...(authorization.kind === 'allowed' ? { decisionId: authorization.decision.decisionId } : {}),
 				id: uuidv7(),
 				appId: app.id,
 				env: appEnv.env,
 				ref: push.ref,
 				commitSha: push.commitSha,
+				registrationSha256: (await deliveryRegistrationIdentity(deps.repositories, app.id, appEnv.env)).sha256,
 				trigger: 'webhook',
 			})
 			await deps.queue.send({ runId: run.id })

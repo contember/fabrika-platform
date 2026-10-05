@@ -1,5 +1,5 @@
 import type { ControlProvider, ProviderReconcileOutcome } from '@fabrika/provider-contract'
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import type { ControlRepositories } from '../db'
 import { type ProviderReconcileSummary, reconcileProviderRuns } from '../provider-reconcile'
 import { createHarness } from './helpers/harness'
@@ -36,6 +36,36 @@ function provider(outcomes: Readonly<Record<string, ProviderReconcileOutcome>>, 
 }
 
 describe('reconcileProviderRuns', () => {
+	test('registration changes during environment hydration refuse native reconciliation', async () => {
+		const { db } = createHarness()
+		await db.registry.createApp({ id: 'app', repoUrl: 'github.com/o/app' })
+		await db.registry.upsertAppEnv(providerEnvironment('app', 'prod'))
+		await db.runs.createRun({ id: 'racing', appId: 'app', env: 'prod', ref: 'main', trigger: 'manual' })
+		await db.runs.markRunStarted('racing', 'logs')
+		await db.runs.setRunExternalId('racing', 'operation')
+		const getAppEnv = db.registry.getAppEnv.bind(db.registry)
+		const hydration = spyOn(db.registry, 'getAppEnv').mockImplementationOnce(async (app, env) => {
+			const original = await getAppEnv(app, env)
+			await db.registry.upsertAppEnv({ ...providerEnvironment(app, env), publicOrigin: 'https://changed.example.test' })
+			return original
+		})
+		const environments: string[] = []
+		try {
+			expect(
+				await reconcileProviderRuns({
+					repositories: db,
+					provider: provider({ operation: { state: 'succeeded' } }, environments),
+					lock: makeFakeLock(db),
+				}),
+			)
+				.toMatchObject({ inProgress: 1, succeeded: 0 })
+			expect(environments).toEqual([])
+			expect((await db.runs.getRun('racing'))?.status).toBe('running')
+		} finally {
+			hydration.mockRestore()
+		}
+	})
+
 	test('retries durable provider cancellation without reconciling or losing checkpoint state', async () => {
 		const { db } = createHarness()
 		await db.registry.createApp({ id: 'app', repoUrl: 'github.com/o/app' })

@@ -45,6 +45,7 @@ function auth(type: 'user' | 'service' = 'user', allowed = true, auditFails = fa
 	return {
 		ok: true,
 		principal: { id: `${type}-1`, type, label: `${type}@example.test` },
+		authentication: type === 'user' ? { kind: 'session', sessionId: 'session-1' } : { kind: 'credential', credentialId: 'key-1' },
 		can: () => allowed,
 		scopedTo: () => null,
 		audit: (event) => {
@@ -66,6 +67,8 @@ class FakeSourceConnection implements SourceConnectionPort {
 	}
 	readonly calls: string[] = []
 	readonly preparedConnectionIds: string[] = []
+	readonly preparedCapabilities: ('builder-write' | undefined)[] = []
+	remoteBuilderWrite = false
 	readonly credentialDigests = new Map<string, string>()
 	githubOwner = 'acme'
 	githubAppId = 123
@@ -83,9 +86,10 @@ class FakeSourceConnection implements SourceConnectionPort {
 		return Promise.resolve(this.inspection)
 	}
 
-	prepareCredential(input: SourceCredentialInput): Promise<{ bundle: string; sha256: string }> {
+	prepareCredential(input: SourceCredentialInput & { readonly capability?: 'builder-write' }): Promise<{ bundle: string; sha256: string }> {
 		this.calls.push('prepare')
 		this.preparedConnectionIds.push(input.connectionId)
+		this.preparedCapabilities.push(input.capability)
 		if (this.prepareFails) return Promise.reject(new Error('prepare failed with private material'))
 		return Promise.resolve({ bundle: 'bounded-credential-bundle', sha256: CREDENTIAL_DIGEST })
 	}
@@ -127,7 +131,10 @@ class FakeSourceConnection implements SourceConnectionPort {
 	}
 
 	private activation(connectionId: string): SourceCredentialActivation {
-		return activation(connectionId, this.githubOwner, this.githubAppId, this.githubAppSlug)
+		const observed = activation(connectionId, this.githubOwner, this.githubAppId, this.githubAppSlug)
+		return this.remoteBuilderWrite
+			? { ...observed, githubApp: { ...observed.githubApp, permissions: { contents: 'write', pull_requests: 'write' } } }
+			: observed
 	}
 }
 
@@ -195,11 +202,99 @@ function environment(now: () => number = () => 1_000): Env {
 	}
 }
 
-function deps(env: Env, source: SourceConnectionPort, request: Request, caller = auth(), now: () => number = () => 1_000) {
+function deps(env: Env, source: SourceConnectionPort, request: Request, caller: AuthContext = auth(), now: () => number = () => 1_000) {
 	return { env, source, auth: caller, request, now, randomBytes: (length: number) => new Uint8Array(length).fill(7) }
 }
 
 describe('GitHub source connection workflow', () => {
+	test('OAuth and delegated user identities cannot create write consent or recover it with a forged browser Origin', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const caller = auth()
+		const actors: AuthContext[] = [
+			{ ...caller, authentication: { kind: 'oauth', clientId: 'client', grantId: 'grant', scopes: [], downstream: [] } },
+			{
+				...caller,
+				authentication: {
+					kind: 'delegation',
+					delegationId: 'delegation',
+					sourceApp: 'builder',
+					source: { kind: 'credential', credentialId: 'key' },
+					targets: [],
+				},
+			},
+		]
+		for (const actor of actors) {
+			const c = deps(env, source, mutationRequest('/api/rpc'), actor)
+			await expect(
+				startSourceConnection(c, { organization: 'acme', appName: 'source', visibility: 'private', repositories: [], capability: 'builder-write' }),
+			)
+				.rejects.toMatchObject({ httpStatus: 403 })
+			await expect(repairSourceConnection(c, 'attempt')).rejects.toMatchObject({ httpStatus: 403 })
+			await expect(reconcileSourceConnection(c, 'attempt')).rejects.toMatchObject({ httpStatus: 403 })
+			await expect(verifySourceInstallation(c, 'attempt')).rejects.toMatchObject({ httpStatus: 403 })
+			await expect(manifestCallback(c)).rejects.toMatchObject({ httpStatus: 403 })
+		}
+		expect(source.calls).toEqual([])
+		expect(await env.REPOSITORIES.githubConnections.getWorkflowAttempt()).toBeNull()
+	})
+	test('explicit builder-write consent survives manifest, recovery, identity verification and connection publication', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		source.remoteBuilderWrite = true
+		const started = await startSourceConnection(deps(env, source, mutationRequest('/api/rpc')), {
+			organization: 'acme',
+			appName: 'fabrika-source',
+			visibility: 'private',
+			repositories: [],
+			capability: 'builder-write',
+		})
+		expect((await env.REPOSITORIES.githubConnections.getAttempt(started.connectionId))?.capability).toBe('builder-write')
+		const manifest = await manifestHandoff(deps(env, source, new Request(`${ORIGIN}${started.continuePath}`)), started.connectionId)
+		expect(await manifest.text()).toContain('&quot;contents&quot;:&quot;write&quot;')
+		await manifestCallback({
+			...deps(env, source, new Request(`${ORIGIN}/api/source/github/callback?code=one-time&state=${token(32)}`)),
+			exchangeManifest: async () => ({
+				id: 123,
+				slug: 'fabrika-source',
+				htmlUrl: 'https://github.com/apps/fabrika-source',
+				pem: 'private-pem',
+				webhookSecret: 'unused',
+			}),
+		})
+		expect(source.preparedCapabilities).toEqual(['builder-write'])
+		await verifySourceInstallation(deps(env, source, mutationRequest('/api/rpc')), started.connectionId)
+		expect((await env.REPOSITORIES.githubConnections.getConnectionById(started.connectionId))?.capability).toBe('builder-write')
+		expect(await sourceConnectionStatus(deps(env, source, new Request(`${ORIGIN}/api/rpc`)))).toMatchObject({
+			state: 'connected',
+			app: { permissions: { contents: 'write', pull_requests: 'write' } },
+		})
+	})
+
+	test('requesting builder-write does not confer authority when the observed App is read-only', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const started = await startSourceConnection(deps(env, source, mutationRequest('/api/rpc')), {
+			organization: 'acme',
+			appName: 'fabrika-source',
+			visibility: 'private',
+			repositories: [],
+			capability: 'builder-write',
+		})
+		await manifestCallback({
+			...deps(env, source, new Request(`${ORIGIN}/api/source/github/callback?code=one-time&state=${token(32)}`)),
+			exchangeManifest: async () => ({
+				id: 123,
+				slug: 'fabrika-source',
+				htmlUrl: 'https://github.com/apps/fabrika-source',
+				pem: 'private-pem',
+				webhookSecret: 'unused',
+			}),
+		})
+		expect(await env.REPOSITORIES.githubConnections.getConnectionById(started.connectionId)).toBeNull()
+		expect((await env.REPOSITORIES.githubConnections.getAttempt(started.connectionId))?.phase).toBe('recovery_stored')
+	})
+
 	test('persists encrypted one-use state and emits a secure plain-submit handoff', async () => {
 		const env = environment()
 		const source = new FakeSourceConnection()
@@ -216,6 +311,7 @@ describe('GitHub source connection workflow', () => {
 		const attempt = await env.REPOSITORIES.githubConnections.getAttempt(started.connectionId)
 		expect(attempt?.stateHash).toMatch(/^[0-9a-f]{64}$/)
 		expect(attempt?.manifestStateSecretRef).toStartWith('vault:')
+		expect(attempt?.capability).toBe('source-read')
 		expect(await sourceConnectionStatus(deps(env, source, new Request(`${ORIGIN}/api/rpc`)))).toMatchObject({
 			state: 'setup-pending',
 			continuePath: started.continuePath,

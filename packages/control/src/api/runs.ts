@@ -1,12 +1,23 @@
 import type { AuthContext } from '@fabrika/auth'
-import type { CursorList, RunDto, RunListInput, RunLogLine, RunLogResponse, RunTailResponse, TriggerDeployRequest } from '@fabrika/control-contract'
+import type {
+	CursorList,
+	DeliveryDecisionDto,
+	RunDto,
+	RunListInput,
+	RunLogLine,
+	RunLogResponse,
+	RunTailResponse,
+	TriggerDeployRequest,
+} from '@fabrika/control-contract'
 import type { BlobStore, JobQueue } from '@fabrika/platform'
 import { logsKey } from '@fabrika/runner-cloudflare'
 import { z } from 'zod'
 import { ACTIONS } from '../actions'
 import type { ControlRepositories, RunRow } from '../db'
 import { uuidv7 } from '../db'
-import { appScope, envScope } from '../iam'
+import { authorizeDecisionDeploy } from '../delivery-deploy-authorization'
+import { deliveryRegistrationIdentity } from '../delivery-registration'
+import { appScope, canAtCoordinates, envScope } from '../iam'
 import { isRefPattern } from '../ref-match'
 import type { ControlJobMessage } from '../run-lifecycle'
 import { fail } from './domain'
@@ -22,6 +33,8 @@ export type DeployQueue = JobQueue<ControlJobMessage>
 export type LogReader = Pick<BlobStore, 'get'>
 
 export interface RunsUseCaseContext {
+	resource?: string
+	authorizeDelivery?: (decision: DeliveryDecisionDto) => Promise<void>
 	repositories: ControlRepositories
 	queue: DeployQueue
 	logs: LogReader
@@ -51,7 +64,7 @@ function toRunDto(row: RunRow): RunDto {
 const DEFAULT_LIMIT = 50
 
 export async function listRunsUseCase(c: RunsUseCaseContext, input: RunListInput): Promise<CursorList<RunDto>> {
-	authorizeList(c.auth, input)
+	authorizeList(c.auth, input, c.resource)
 	const limit = input.limit ?? DEFAULT_LIMIT
 	const appId = input.appId
 	const env = input.env
@@ -169,13 +182,34 @@ export async function triggerDeployUseCase(c: RunsUseCaseContext, input: Trigger
 	if (!appEnv) {
 		fail(404, 'app env not found')
 	}
-	if (!canAtCoordinates(c.auth, ACTIONS.DEPLOY_TRIGGER, appId, env)) fail(404, 'app env not found')
+	if (!canAtCoordinates(c.auth, ACTIONS.DEPLOY_TRIGGER, appId, env, c.resource)) fail(404, 'app env not found')
 	// Explicit ref wins; else the env's trigger_ref when it's a concrete ref; else the app's default
 	// branch. A GLOB trigger_ref (e.g. `refs/tags/v*`) is never a deployable ref, so it falls through to
 	// the default branch — pass an explicit `ref` to manually deploy a specific tag of a pattern env.
 	const concreteTriggerRef = appEnv.trigger_ref !== null && !isRefPattern(appEnv.trigger_ref) ? appEnv.trigger_ref : null
 	const ref = input.ref ?? concreteTriggerRef ?? `refs/heads/${app.default_branch}`
-	const run = await c.repositories.runs.createRun({ id: uuidv7(), appId, env, ref, trigger: 'manual' })
+	if (input.decisionId === undefined && await c.repositories.delivery.hasHostedBinding(appId, env)) {
+		fail(403, 'hosted deployment requires an approved delivery decision')
+	}
+	const native = (c.auth.authentication?.kind === 'session' && c.auth.principal?.type === 'user')
+		|| (c.auth.authentication?.kind === 'credential' && c.auth.principal?.type === 'service')
+	const authorization = native && input.decisionId === undefined
+		? { expectedCommitSha: input.expectedCommitSha, registrationSha256: (await deliveryRegistrationIdentity(c.repositories, appId, env)).sha256 }
+		: await authorizeDecisionDeploy(c.repositories, c.auth, input, ref, c.resource)
+	if ('decision' in authorization) {
+		if (c.authorizeDelivery === undefined) fail(503, 'trusted source deployment authorization unavailable')
+		await c.authorizeDelivery(authorization.decision)
+	}
+	const run = await c.repositories.runs.createRun({
+		id: uuidv7(),
+		appId,
+		env,
+		ref,
+		trigger: 'manual',
+		...(authorization.expectedCommitSha === undefined ? {} : { commitSha: authorization.expectedCommitSha }),
+		registrationSha256: authorization.registrationSha256,
+		...(input.decisionId === undefined ? {} : { decisionId: input.decisionId }),
+	})
 	await c.queue.send({ runId: run.id })
 	await c.auth.audit({
 		action: 'deploy.trigger',
@@ -188,23 +222,22 @@ export async function triggerDeployUseCase(c: RunsUseCaseContext, input: Trigger
 
 async function requireVisibleRun(c: RunsUseCaseContext, id: string, action: string): Promise<RunRow> {
 	const run = await c.repositories.runs.getRun(id)
-	if (run === null || !canAtCoordinates(c.auth, action, run.app_id, run.env)) fail(404, 'run not found')
+	if (run === null || !canAtCoordinates(c.auth, action, run.app_id, run.env, c.resource)) fail(404, 'run not found')
 	return run
 }
 
-function authorizeList(auth: AuthContext, input: RunListInput): void {
+function authorizeList(auth: AuthContext, input: RunListInput, resource?: string): void {
 	const appId = input.appId
 	const env = input.env
 	const allowed = appId !== undefined && appId !== ''
 		? env !== undefined && env !== ''
-			? auth.can(ACTIONS.DEPLOY_READ, appScope(appId)) || auth.can(ACTIONS.DEPLOY_READ, envScope(env))
+			? canAtCoordinates(auth, ACTIONS.DEPLOY_READ, appId, env, resource)
 			: auth.can(ACTIONS.DEPLOY_READ, appScope(appId))
 		: env !== undefined && env !== ''
 		? auth.can(ACTIONS.DEPLOY_READ, envScope(env))
 		: auth.can(ACTIONS.DEPLOY_READ)
-	if (!allowed) fail(403, `not authorized: ${ACTIONS.DEPLOY_READ}`)
-}
-
-function canAtCoordinates(auth: AuthContext, action: string, appId: string, env: string): boolean {
-	return auth.can(action, appScope(appId)) || auth.can(action, envScope(env))
+	const pairedAuthority = auth.authentication?.kind === 'delegation' || auth.authentication?.kind === 'oauth'
+	if (!allowed || (pairedAuthority && (!appId || !env))) {
+		fail(403, `not authorized: ${ACTIONS.DEPLOY_READ}`)
+	}
 }

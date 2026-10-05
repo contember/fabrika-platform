@@ -104,10 +104,15 @@ describe('controlOriginGuard', () => {
 	test('exempts on the credential`s shape, not on who the caller is', async () => {
 		const noOrigin = { domain: CONTROL_ORIGIN, headers: {} }
 
-		// A bearer is never attached by a page cross-origin without a preflight nothing here answers —
-		// so a personal `px_` key, which mints a USER principal, keeps working from the CLI.
-		expect(await guarded({ ...noOrigin, auth: principal('user'), headers: { authorization: 'Bearer px_personal_key' } })).toEqual(ALLOWED)
-		expect(await guarded({ ...noOrigin, auth: principal('service') })).toEqual(ALLOWED)
+		expect(await guarded({ ...noOrigin, auth: principal('user'), headers: { authorization: 'Bearer px_personal_key' } })).toEqual(REFUSED)
+		expect(await guarded({ ...noOrigin, auth: principal('service') })).toEqual(REFUSED)
+		const principalTypes: readonly ('user' | 'service')[] = ['user', 'service']
+		for (const type of principalTypes) {
+			expect(await guarded({ ...noOrigin, auth: { ...principal(type), authentication: { kind: 'credential', credentialId: 'verified' } } })).toEqual(
+				ALLOWED,
+			)
+		}
+		expect(await guarded({ ...noOrigin, auth: { ...principal('user'), authentication: { kind: 'capability', tokenId: 'verified' } } })).toEqual(ALLOWED)
 		// No equivalent fact covers a credential-less or anonymous caller, so both are CHECKED.
 		expect(await guarded({ ...noOrigin, auth: anonymousToken })).toEqual(REFUSED)
 		expect(await guarded({ ...noOrigin, auth: null })).toEqual(REFUSED)
@@ -192,10 +197,11 @@ function createRequest(token: string | null, headers: Record<string, string>, id
 }
 
 async function appIds(fetch: (request: Request) => Promise<Response>): Promise<string[]> {
+	const readerToken = await testToken({ label: 'reader', actions: ['*'], authentication: { kind: 'credential', credentialId: 'reader' } })
 	const listed: unknown = await (await fetch(
 		new Request(`${CONTROL_ORIGIN}/api/rpc`, {
 			method: 'POST',
-			headers: { [PROXY_TOKEN_HEADER]: adminToken, authorization: 'Bearer px_test_reader', 'content-type': 'application/json' },
+			headers: { [PROXY_TOKEN_HEADER]: readerToken, 'content-type': 'application/json' },
 			body: JSON.stringify({ method: 'apps.list', input: null }),
 		}),
 	))
@@ -240,9 +246,10 @@ describe('controlApp under the origin guard', () => {
 		const machine = await testToken({ label: 'automation', type: 'service', actions: ['*'] })
 
 		expect((await fetch(createRequest(machine, {}, 'machine-app'))).status).toBe(200)
-		// A personal `px_` key mints a USER principal; the forwarded bearer is what exempts it.
-		const personal = await fetch(createRequest(adminToken, { authorization: 'Bearer px_personal_key' }, 'cli-app'))
+		const personalToken = await testToken({ label: 'personal', actions: ['*'], authentication: { kind: 'credential', credentialId: 'personal' } })
+		const personal = await fetch(createRequest(personalToken, {}, 'cli-app'))
 		expect(personal.status).toBe(200)
+		expect((await fetch(createRequest(adminToken, { authorization: 'Bearer forged' }, 'forged-app'))).status).toBe(403)
 		expect(await appIds(fetch)).toEqual(['cli-app', 'machine-app'])
 	})
 

@@ -13,6 +13,7 @@ import type {
 	DeliverySourceOperationIdentityDto,
 	DeliverySourceOperationStatusDto,
 	DeliveryTrustedSourceBundleDto,
+	GitWorkspaceSourcePort,
 	MergeDeliveryPullRequestRequest,
 	PublishDeliveryRevisionRequest,
 } from '@fabrika/control-contract'
@@ -29,6 +30,7 @@ export interface SourceConnectionPort {
 	/** Optional private effects. Existing deploy/archive token issuance remains contents:read only. */
 	readonly mutations?: SourceMutationPort
 	readonly observations?: SourceObservationPort
+	readonly gitWorkspaces?: GitWorkspaceSourcePort
 }
 
 export interface SourceObservationPort {

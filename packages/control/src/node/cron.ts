@@ -11,13 +11,16 @@
 // Run it: `bun src/node/cron.ts`.
 
 import { runMaintenance } from '../cron'
+import { enrollConfiguredHostedDeliveryBindings } from '../hosted-delivery-binding'
 import { reconcileProviderRuns } from '../provider-reconcile'
-import { deployLock, operationsReleaseDeps, repositories } from '../services'
+import { deliveryRunAuthorizer, deployLock, gitWorkspaceRunAuthorizer, operationsReleaseDeps, repositories } from '../services'
 import { createRuntime } from './runtime'
 
 async function main(): Promise<void> {
 	const runtime = createRuntime()
 	try {
+		await runtime.runtimeNamespaces.enrollNamespaces(AbortSignal.timeout(30_000))
+		await enrollConfiguredHostedDeliveryBindings(runtime.env)
 		await runMaintenance(runtime.env, {
 			reconcile: () =>
 				reconcileProviderRuns({
@@ -25,6 +28,8 @@ async function main(): Promise<void> {
 					provider: runtime.provider,
 					lock: deployLock(runtime.env),
 					operations: operationsReleaseDeps(runtime.env),
+					authorizeDelivery: deliveryRunAuthorizer(runtime.env),
+					authorizeWorkspace: gitWorkspaceRunAuthorizer(runtime.env),
 				}),
 		})
 	} finally {

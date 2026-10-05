@@ -617,12 +617,14 @@ describe('app environment namespace assignment', () => {
 			throw new Error('expected namespace capabilities')
 		}
 		let prepared = 0
+		const existingTargets: unknown[] = []
 		const provider: ControlProvider = {
 			...base,
 			namespaces: {
 				...base.namespaces,
 				prepareRegistration: (input) => {
 					prepared += 1
+					existingTargets.push(input.existingRegistration?.environment.target)
 					return Promise.resolve({
 						app: input.registration.app,
 						environment: { ...input.registration.environment, target: target(`discovered-${prepared}`) },
@@ -659,6 +661,17 @@ describe('app environment namespace assignment', () => {
 		expect(updated.status).toBe(200)
 		expect(prepared).toBe(2)
 		expect((await deps.repositories.registry.getAppEnv('billing', 'prod'))?.provider_target_json).toBe(JSON.stringify(target('discovered-2')))
+		const repeated = await rpcResult(
+			rpcRequest('apps.environments.put', {
+				appId: 'billing',
+				env: 'prod',
+				environment: { namespaceId: 'apps-prod', ...registrationBody(), target: target('caller-invented') },
+			}),
+			deps,
+		)
+		expect(repeated.status).toBe(200)
+		expect(existingTargets).toEqual([undefined, target('discovered-1'), target('discovered-2')])
+		expect(await deps.repositories.runs.listRuns({ limit: 10 })).toEqual([])
 	})
 
 	test('removes the provisional app and claims when provider preparation fails', async () => {

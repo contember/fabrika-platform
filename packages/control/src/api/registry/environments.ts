@@ -1,6 +1,7 @@
 import type { AppEnvDto, ListResponse, OkResponse, PutAppEnvRequest } from '@fabrika/control-contract'
 import type { ProviderApp, ProviderRegistration } from '@fabrika/provider-contract'
 import { type AppEnvRow, type AppRow, NamespaceResourceClaimConflictError } from '../../db'
+import { providerEnvironment } from '../../run-lifecycle'
 import { fail } from '../domain'
 import { syncChangedNamespaceProxies } from '../namespaces'
 import { assertNoHeldResourceClaims, requireApp } from './apps'
@@ -55,7 +56,10 @@ export async function putAppEnvUseCase(c: RegistryUseCaseContext, appId: string,
 		// Unlike `register`, nothing has been written yet, so a refusal here leaves the environment as it
 		// was and there is nothing to roll back.
 		try {
-			registration = await prepareRegistration(c, preparation, requested)
+			const persisted = existing === null
+				? undefined
+				: { app: toProviderApp(app), environment: await providerEnvironment(c.repositories.registry, existing) }
+			registration = await prepareRegistration(c, preparation, requested, persisted)
 		} catch (cause) {
 			return fail(502, preparationFailure(cause))
 		}

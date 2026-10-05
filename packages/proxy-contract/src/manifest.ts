@@ -93,7 +93,7 @@ export const proxyAppSchema = z.preprocess(
 		upstream: prop(value, 'upstream'),
 		gates: prop(value, 'gates'),
 		scheme: prop(value, 'scheme'),
-		oauthResources: prop(value, 'oauthResources'),
+		...(prop(value, 'oauthResources') === undefined ? {} : { oauthResources: prop(value, 'oauthResources') }),
 	}),
 	z.object({
 		id: z.string().min(1),

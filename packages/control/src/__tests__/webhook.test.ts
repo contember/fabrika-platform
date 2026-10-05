@@ -66,8 +66,8 @@ async function seedZeropsApp(
 		env: 'prod',
 		namespaceId: null,
 		provider: 'zerops',
-		providerTargetJson: '{}',
-		providerArtifactJson: '{}',
+		providerTargetJson: '{"provider":"zerops","version":1,"payload":{}}',
+		providerArtifactJson: '{"provider":"zerops","version":1,"payload":{}}',
 		triggerRef: 'refs/heads/deploy/prod',
 	})
 }
@@ -87,7 +87,7 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 		const cloneUrl = 'https://github.com/acme/app.git'
 		await seedRegistry(db, cloneUrl)
 		const queue = makeQueue()
-		const request = await pushWebhookRequest({ ref: 'refs/heads/deploy/prod', cloneUrl, after: 'sha-1', installationId: 42, secret: SECRET })
+		const request = await pushWebhookRequest({ ref: 'refs/heads/deploy/prod', cloneUrl, after: 'a'.repeat(40), installationId: 42, secret: SECRET })
 
 		const response = await handleWebhook(request, {
 			repositories: db,
@@ -106,7 +106,7 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 		expect(run?.status).toBe('pending')
 		expect(run?.trigger).toBe('webhook')
 		expect(run?.env).toBe('prod')
-		expect(run?.commit_sha).toBe('sha-1')
+		expect(run?.commit_sha).toBe('a'.repeat(40))
 		// And it was enqueued.
 		expect(queue.sent).toEqual([{ runId: body.triggered[0]! }])
 	})
@@ -200,7 +200,7 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 		await db.registry.createApp({ id: 'app', repoUrl: normalizeRepoUrl(cloneUrl), githubInstallationId: 42 })
 		await db.registry.upsertAppEnv(providerEnvironment('app', 'release', { triggerRef: 'refs/tags/v*' }))
 		const queue = makeQueue()
-		const request = await pushWebhookRequest({ ref: 'refs/tags/v1.2.3', cloneUrl, after: 'sha-tag', installationId: 42, secret: SECRET })
+		const request = await pushWebhookRequest({ ref: 'refs/tags/v1.2.3', cloneUrl, after: 'b'.repeat(40), installationId: 42, secret: SECRET })
 
 		const response = await handleWebhook(request, {
 			repositories: db,

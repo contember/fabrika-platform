@@ -63,6 +63,9 @@ afterAll(async () => {
 async function reset(): Promise<void> {
 	for (
 		const table of [
+			'git_workspace_operations',
+			'git_workspaces',
+			'run_effect_fences',
 			'github_source_connections_keyed',
 			'github_source_setup_attempts',
 			'namespace_resource_claims',
@@ -135,7 +138,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 		// so "already current" must be the normal, silent outcome and not an error.
 		expect(await applyMigrations(raw)).toEqual([])
 		const { results } = await raw
-			.prepare('SELECT bundle, name FROM control_schema_migrations ORDER BY name')
+			.prepare('SELECT bundle, name FROM control_schema_migrations ORDER BY bundle, name')
 			.all<{ bundle: string; name: string }>()
 		expect(results).toEqual([
 			{ bundle: 'control', name: '0001_init.sql' },
@@ -157,6 +160,16 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0017_keyed_github_source_connections.sql' },
 			{ bundle: 'control', name: '0018_retire_legacy_github_source.sql' },
 			{ bundle: 'control', name: '0019_builder_connection_receipts.sql' },
+			{ bundle: 'control', name: '0020_delivery_automation.sql' },
+			{ bundle: 'control', name: '0021_runtime_preview.sql' },
+			{ bundle: 'control', name: '0022_runtime_placement.sql' },
+			{ bundle: 'control', name: '0023_native_published_runtime.sql' },
+			{ bundle: 'control', name: '0024_runtime_version_assignment.sql' },
+			{ bundle: 'control', name: '0025_run_effect_fences.sql' },
+			{ bundle: 'control', name: '0026_git_workspaces.sql' },
+			{ bundle: 'control', name: '0027_workspace_recovery.sql' },
+			{ bundle: 'zerops-runtime-selection', name: '0001_zerops_runtime_selection_custody.sql' },
+			{ bundle: 'zerops-runtime-selection', name: '0002_approved_proxy_heads.sql' },
 		])
 	})
 
@@ -175,6 +188,9 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'app_secrets',
 				'app_vars',
 				'runs',
+				'run_effect_fences',
+				'git_workspaces',
+				'git_workspace_operations',
 				'repo_poll_state',
 				'vault',
 				'deploy_locks',
@@ -185,6 +201,26 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'github_source_setup_attempts',
 				'github_source_connections_keyed',
 				'builder_connection_receipts',
+				'delivery_platform_policy',
+				'delivery_project_owners',
+				'delivery_project_policy',
+				'delivery_decisions',
+				'delivery_approvals',
+				'delivery_source_operations',
+				'delivery_publications',
+				'delivery_operation_outbox',
+				'delivery_transaction_assertions',
+				'delivery_hosted_bindings',
+				'delivery_revision_enrollments',
+				'delivery_revision_source_enrollments',
+				'runtime_allocation_admissions',
+				'runtime_placement_admissions',
+				'runtime_placement_exclusions',
+				'runtime_placement_effects',
+				'delivery_native_published_runs',
+				'zerops_proxy_write_admission',
+				'zerops_runtime_selections',
+				'zerops_proxy_approved_heads',
 			]
 		) {
 			expect(names).toContain(table)
@@ -513,7 +549,7 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		for (const row of forProd) {
 			resolved[row.name] = row.value_ref
 		}
-		expect(resolved['API_KEY']).toBe('vault:prod')
+		expect(resolved.API_KEY).toBe('vault:prod')
 
 		// A different env sees only its own layer plus the all-env one.
 		expect((await db.registry.getAppSecretsForEnv('acme', 'stage')).map((s) => s.value_ref)).toEqual(['vault:all2', 'vault:shared'])
@@ -548,7 +584,14 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 
 		const first = await db.runs.createRun({ id: uuidv7(), appId: 'acme', env: 'prod', ref: 'refs/heads/main', trigger: 'webhook' })
 		expect(first.status).toBe('pending')
-		const second = await db.runs.createRun({ id: uuidv7(), appId: 'acme', env: 'stage', ref: 'refs/heads/dev', commitSha: 'abc', trigger: 'poll' })
+		const second = await db.runs.createRun({
+			id: uuidv7(),
+			appId: 'acme',
+			env: 'stage',
+			ref: 'refs/heads/dev',
+			commitSha: 'a'.repeat(40),
+			trigger: 'poll',
+		})
 
 		expect((await db.runs.getRun(first.id))?.trigger).toBe('webhook')
 		// UUIDv7 ids are monotonic (RFC 9562 §6.2 counter), so `ORDER BY id DESC` is chronological on a
@@ -648,12 +691,12 @@ describe.skipIf(!hasPostgres)('src/vault.ts — envelope encryption, unmodified,
 
 		const row = await raw.prepare('SELECT * FROM vault').first<Record<string, unknown>>()
 		expect(JSON.stringify(row)).not.toContain('super-secret-value')
-		expect(typeof row?.['created_at']).toBe('number')
-		expect(row?.['rotated_at']).toBeNull()
+		expect(typeof row?.created_at).toBe('number')
+		expect(row?.rotated_at).toBeNull()
 
 		await vault.rotate(ref, 'rotated-value')
 		expect(await vault.getSecret(ref)).toBe('rotated-value')
-		expect(typeof (await raw.prepare('SELECT * FROM vault').first<Record<string, unknown>>())?.['rotated_at']).toBe('number')
+		expect(typeof (await raw.prepare('SELECT * FROM vault').first<Record<string, unknown>>())?.rotated_at).toBe('number')
 
 		expect(await vault.delete(ref)).toBe(true)
 		expect(await vault.delete(ref)).toBe(false)
@@ -993,7 +1036,7 @@ describe.skipIf(!hasPostgres)('the deploy queue, as a table', () => {
 		expect(await queue.claim({ limit: 5, visibilityTimeoutMs: 60_000, decode: (p) => decode(p) })).toHaveLength(0)
 	})
 
-	test('a provider failure is recorded instead of leaving the run pending', async () => {
+	test('an uncertain provider response leaves a durable effect fence even though the lease releases', async () => {
 		await reset()
 		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })
 		await db.registry.upsertAppEnv(providerEnvironment('acme', 'prod'))
@@ -1004,11 +1047,12 @@ describe.skipIf(!hasPostgres)('the deploy queue, as a table', () => {
 			deploy: () => Promise.reject(new Error('provider unavailable')),
 		}
 		const result = await runDeployJob(env(), failingProvider, { runId: run.id })
-		expect(result.status).toBe('failed')
+		expect(result.status).toBe('running')
 		const after = await db.runs.getRun(run.id)
-		expect(after?.status).toBe('failed')
+		expect(after?.status).toBe('running')
 		expect(after?.exit_code).toBeNull()
-		// The lock was taken and released, so the next trigger for this target is not wedged.
+		expect(await db.runs.hasUnresolvedEffect('acme', 'prod')).toBe(true)
+		// The expiring lease is independent of the durable unknown-effect fence.
 		expect(await new SqlDeployLocks(raw).acquire('acme:prod', 'next-run', 60_000)).toBe(true)
 	})
 
@@ -1035,7 +1079,8 @@ describe.skipIf(!hasPostgres)('the Bun entrypoint, end to end on Postgres', () =
 	test('serves liveness, the API and the SPA fallback from one handler', async () => {
 		await reset()
 		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })
-		const handler = createFetchHandler(env(), fakeControlProvider, unavailableSourceConnection('harbor'))
+		const origin = 'http://localhost:18291'
+		const handler = createFetchHandler({ ...env(), FABRIKA_CONTROL_DOMAIN: origin }, fakeControlProvider, unavailableSourceConnection('harbor'))
 
 		// The process-level liveness route is claimed before the SPA fallback.
 		expect((await handler(new Request('http://localhost:18291/healthz'))).status).toBe(200)
@@ -1047,7 +1092,7 @@ describe.skipIf(!hasPostgres)('the Bun entrypoint, end to end on Postgres', () =
 		const apps: unknown = await (await handler(
 			new Request('http://localhost:18291/api/rpc', {
 				method: 'POST',
-				headers: { [PROXY_TOKEN_HEADER]: adminToken, authorization: 'Bearer px_test_reader', 'content-type': 'application/json' },
+				headers: { [PROXY_TOKEN_HEADER]: adminToken, origin, 'content-type': 'application/json' },
 				body: JSON.stringify({ method: 'apps.list', input: null }),
 			}),
 		)).json()

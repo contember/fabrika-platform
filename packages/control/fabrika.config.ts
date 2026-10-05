@@ -24,6 +24,7 @@ import {
 } from '@fabrika/provider-cloudflare'
 import { CONTROL_PROXY_GATES } from './fabrika.gates'
 import { controlSchema } from './fabrika.schema'
+import { controlNativeRuntimeResourceBindings, controlNativeRuntimeResources } from './native-runtime-resources'
 import { VOZKA_APP_ID } from './src/actions'
 
 /**
@@ -33,7 +34,7 @@ import { VOZKA_APP_ID } from './src/actions'
  */
 const LOCAL_IAM_URL = 'http://localhost:18191'
 
-const resolveIamUrl = (isLocal: boolean): string => process.env['FABRIKA_IAM_ISSUER'] ?? (isLocal ? LOCAL_IAM_URL : '')
+const resolveIamUrl = (isLocal: boolean): string => process.env.FABRIKA_IAM_ISSUER ?? (isLocal ? LOCAL_IAM_URL : '')
 
 /**
  * Build fabrika's full Cloudflare resource graph for one environment. This is the SINGLE source of the
@@ -47,17 +48,66 @@ const resolveIamUrl = (isLocal: boolean): string => process.env['FABRIKA_IAM_ISS
 export const buildControlApplicationWorker = (ctx: ResourceContext): Worker => {
 	const { env, domain } = ctx
 	const isLocal = env === 'local'
-	const operationsArtifactOrigin = process.env['OPERATIONS_ARTIFACT_ORIGIN']
-	const bootstrapAdmins = process.env['FABRIKA_CONTROL_BOOTSTRAP_ADMINS'] ?? '[]'
+	const nativeResources = controlNativeRuntimeResources({
+		inventory: process.env.FABRIKA_CONTROL_NATIVE_RUNTIME_RESOURCES,
+		scopes: process.env.FABRIKA_CONTROL_NATIVE_RUNTIME_BINDINGS,
+		accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
+		stage: env,
+	})
+	const operationsArtifactOrigin = process.env.OPERATIONS_ARTIFACT_ORIGIN
+	const bootstrapAdmins = process.env.FABRIKA_CONTROL_BOOTSTRAP_ADMINS ?? '[]'
 	const iamUrl = resolveIamUrl(isLocal)
+	const compilerService = process.env.FABRIKA_DELIVERY_COMPILER_SERVICE
+	if (compilerService !== undefined && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(compilerService)) throw new Error('invalid private compiler service name')
+	const revisionBindings = process.env.FABRIKA_CONTROL_REVISION_BINDINGS
+	if (revisionBindings !== undefined && compilerService === undefined) {
+		throw new Error('private revision provisioning requires its trusted compiler service')
+	}
+	const database = new D1Database({ name: 'vozka', migrationsDir: './migrations', locationHint: 'weur' })
+	const sourceDatabase = new D1Database({ name: 'vozka-source-mutations', locationHint: 'weur' })
+	const revisionProvisioning: Record<string, Worker> = revisionBindings === undefined || compilerService === undefined ? {} : {
+		CONTROL_REVISION_PROVISIONING: new Worker({
+			dir: '.',
+			name: 'vozka-revision-provisioning',
+			main: './src/revision-provisioning-worker.ts',
+			compatibility_flags: ['nodejs_compat'],
+			compatibility_date: '2025-05-25',
+			workers_dev: false,
+			preview_urls: false,
+			routes: [],
+			observability: { enabled: true },
+			vars: {
+				FABRIKA_CONTROL_REVISION_BINDINGS: revisionBindings,
+				...Object.fromEntries([
+					'FABRIKA_CONTROL_HOSTED_BINDINGS',
+					'FABRIKA_IAM_DATA_PROVISIONING_REGISTRATION',
+					'FABRIKA_DELIVERY_COMPILER_SEMANTICS',
+					'FABRIKA_SOURCE_BUILDER_BINDINGS',
+					'FABRIKA_SOURCE_REVISION_BINDINGS',
+					'FABRIKA_SOURCE_CAPABILITY',
+					'FABRIKA_SOURCE_CONNECTION_ID',
+					'GITHUB_APP_ID',
+				].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])),
+			},
+			bindings: {
+				DB: database,
+				SOURCE_MUTATION_DB: sourceDatabase,
+				IAM_DATA_PROVISIONING: new ServiceReference('propustka-worker', 'IamDataAuthorityProvisioning'),
+				DELIVERY_COMPILER: new ServiceReference(compilerService),
+			},
+		}),
+	}
 
 	return new Worker({
 		dir: '.',
 		name: 'vozka',
 		main: './src/index.ts',
+		// Oblaka's automatic deletion treats removed cross-script bindings as local classes.
+		deleteDurableObjectsOnRemoval: false,
 		compatibility_flags: ['nodejs_compat'],
 		compatibility_date: '2025-05-25',
 		workers_dev: false,
+		preview_urls: false,
 		// Public routing belongs to the proxy Worker. The application is reached through its APP service binding.
 		routes: [],
 		observability: { enabled: true },
@@ -80,7 +130,7 @@ export const buildControlApplicationWorker = (ctx: ResourceContext): Worker => {
 			FABRIKA_CONTROL_BOOTSTRAP_ADMINS: bootstrapAdmins,
 			// The selected Cloudflare provider's account id and IAM origin. The composition root
 			// injects them into provider jobs without persisting credentials in the registry.
-			CLOUDFLARE_ACCOUNT_ID: process.env['CLOUDFLARE_ACCOUNT_ID'] ?? '',
+			CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID ?? '',
 			FABRIKA_IAM_ISSUER: iamUrl,
 			...(operationsArtifactOrigin === undefined || operationsArtifactOrigin === ''
 				? {}
@@ -88,7 +138,18 @@ export const buildControlApplicationWorker = (ctx: ResourceContext): Worker => {
 			// The GitHub App's numeric id (public, not a secret) — it's the `iss` of the App JWT that mints
 			// installation tokens to clone PRIVATE app repos. The PEM key is a `pipeline.secret`; the id is
 			// just config, so it rides as a var. Without it the JWT iss is empty and GitHub answers 401.
-			GITHUB_APP_ID: process.env['GITHUB_APP_ID'] ?? '',
+			GITHUB_APP_ID: process.env.GITHUB_APP_ID ?? '',
+			FABRIKA_SOURCE_CONNECTION_ID: process.env.FABRIKA_SOURCE_CONNECTION_ID ?? 'cloudflare',
+			FABRIKA_SOURCE_CAPABILITY: process.env.FABRIKA_SOURCE_CAPABILITY ?? 'source-read',
+			...Object.fromEntries([
+				'FABRIKA_SOURCE_BUILDER_BINDINGS',
+				'FABRIKA_SOURCE_REVISION_BINDINGS',
+				'FABRIKA_CONTROL_RESOURCE',
+				'FABRIKA_CONTROL_HOSTED_BINDINGS',
+				'FABRIKA_CONTROL_DELEGATION_REGISTRATION_ID',
+				'FABRIKA_DELIVERY_COMPILER_SEMANTICS',
+				'FABRIKA_CONTROL_NATIVE_RUNTIME_BINDINGS',
+			].flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])),
 		},
 		bindings: {
 			// Run logs + terminal status, keyed by run id (runs/<id>/logs.ndjson, runs/<id>/status.json).
@@ -97,7 +158,7 @@ export const buildControlApplicationWorker = (ctx: ResourceContext): Worker => {
 			// serializes deploys of the same target (it replaced a Durable Object — see src/deploy-locks.ts),
 			// so two triggers can't race on cf-state / wrangler / IAM. D1 is region-specific → pinned
 			// to EU West. Migrations in ./migrations.
-			DB: new D1Database({ name: 'vozka', migrationsDir: './migrations', locationHint: 'weur' }),
+			DB: database,
 			// Deploy job queue: producer (POST /webhooks/github + triggerDeploy) + consumer (queue()).
 			// A run is enqueued by id; the consumer loads it from D1, assembles the job, and runs it.
 			DEPLOY_QUEUE: new Queue({
@@ -117,6 +178,11 @@ export const buildControlApplicationWorker = (ctx: ResourceContext): Worker => {
 			// binds the same service unconditionally. Local dev therefore wants `packages/iam`'s
 			// `bun run dev` running alongside, exactly as `examples/app` does.
 			IAM: new ServiceReference('propustka-worker'),
+			IAM_DELEGATION_REFRESH: new ServiceReference('propustka-worker', 'IamDelegationRefresh'),
+			SOURCE_MUTATION_DB: sourceDatabase,
+			...revisionProvisioning,
+			...(nativeResources === null ? {} : controlNativeRuntimeResourceBindings(nativeResources)),
+			...(compilerService === undefined ? {} : { DELIVERY_COMPILER: new ServiceReference(compilerService) }),
 			// Off-local only: Operations, and vozka-runner — the deploy executor the queue consumer hands
 			// each run to (RUNNER_SVC.startRun). vozka-runner is its OWN worker so a deploy of fabrika
 			// never resets the container running it — deployed out-of-band (packages/runner-cloudflare bootstrap).
@@ -169,6 +235,11 @@ export default defineApp({
 			'FABRIKA_IAM_PROVISIONING_KEY',
 			'FABRIKA_RUNNER_KEY',
 			'OPERATIONS_SYNC_KEY',
+			...(process.env.FABRIKA_CONTROL_NATIVE_RUNTIME_BINDINGS === undefined
+				? []
+				: ['FABRIKA_CONTROL_NATIVE_RUNTIME_SECRETS', 'FABRIKA_ROLLOUT_KEY', 'FABRIKA_PROBE_KEY']),
+			...(process.env.FABRIKA_DELIVERY_COMPILER_SERVICE === undefined ? [] : ['FABRIKA_DELIVERY_COMPILER_KEY']),
+			...(process.env.FABRIKA_CONTROL_DELEGATION_REGISTRATION_ID === undefined ? [] : ['FABRIKA_CONTROL_DELEGATION_REFRESH_SECRET']),
 		],
 	},
 })

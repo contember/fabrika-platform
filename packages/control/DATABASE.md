@@ -45,6 +45,10 @@ lifecycle stay in `CLAUDE.md`.
 - **The Bun migration wrapper owns `control_schema_migrations`, bundle `control`, and advisory lock
   `4471902583`.** Bundle and filename form durable identity. Legacy `schema_migrations` rows may be
   adopted only when the control sentinels and migration effects prove ownership; see ADR-0017.
+- The Node installer also applies the private `zerops-runtime-selection` bundle from
+  `src/node/zerops-runtime-selection-migrations.ts` under the same ledger and advisory lock.
+  The selection and generic proxy writer share these custody tables. Runtime startup does not create
+  them. The CLI reports qualified bundle/filename identities, including dependency migrations.
 
 ```bash
 bunx wrangler d1 migrations apply DB --local      # SQLite/D1

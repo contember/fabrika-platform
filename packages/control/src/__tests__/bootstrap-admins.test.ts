@@ -44,18 +44,22 @@ function base64Url(value: string | Uint8Array): string {
 }
 
 /** An IAM-shaped access token, the way the proxy would inject it. */
-async function token(input: { label: string; ptype: 'user' | 'service'; actions?: readonly string[] }): Promise<string> {
+async function token(input: { label: string; ptype: 'user' | 'service'; actions?: readonly string[]; legacy?: boolean }): Promise<string> {
 	const now = Math.floor(Date.now() / 1000)
 	const header = base64Url(JSON.stringify({ alg: 'ES256', kid: 'service-test', typ: 'JWT' }))
 	const payload = base64Url(JSON.stringify({
 		iss: ISSUER,
 		aud: 'vozka',
+		app: 'vozka',
 		sub: `${input.ptype}-one`,
 		iat: now,
 		exp: now + 300,
 		perms: (input.actions ?? ['deploy.read']).map((action) => ({ action, scope: null, source: 'grant' })),
 		ptype: input.ptype,
 		label: input.label,
+		...(input.legacy === true
+			? {}
+			: { authentication: input.ptype === 'user' ? { kind: 'session', sessionId: 'session-1' } : { kind: 'credential', credentialId: 'credential-1' } }),
 	}))
 	const signingInput = `${header}.${payload}`
 	const signature = await crypto.subtle.sign(
@@ -103,6 +107,17 @@ describe('parseBootstrapAdmins', () => {
 const ENV = { ENVIRONMENT: 'stage', IAM: serviceIam, FABRIKA_IAM_ISSUER: ISSUER } as const
 
 describe('controlAuthMiddleware bootstrap semantics', () => {
+	test('a listed historical user token does not gain bootstrap authority', async () => {
+		const result = await runMiddleware(
+			{ ...ENV, FABRIKA_CONTROL_BOOTSTRAP_ADMINS: '["viewer@vozka.test"]' },
+			new Request('https://control.test/api/apps', {
+				headers: { [PROXY_TOKEN_HEADER]: await token({ label: 'viewer@vozka.test', ptype: 'user', legacy: true }) },
+			}),
+		)
+		expect(result.nextCalled).toBe(true)
+		expect(result.auth?.authentication?.kind).toBe('legacy')
+		expect(result.auth?.can(ACTIONS.APP_MANAGE)).toBe(false)
+	})
 	test('the provisioning key buys nothing here — machine access is an IAM-issued service key', async () => {
 		// The hatch is deleted, not disabled. Behind the proxy it was already dead: `/api/*` is gated
 		// `service`, the proxy resolves a `px_` bearer by asking IAM to mint from it, and the provisioning

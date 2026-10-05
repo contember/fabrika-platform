@@ -8,7 +8,8 @@ import { controlAuthMiddleware, controlPublicOrigin } from './iam'
 import { forwardIamAdmin } from './iam-admin'
 import { forwardOperationsApi } from './operations-gateway'
 import { controlOriginGuard } from './origin-guard'
-import { repositories, type WebhookRoute, webhookRoute } from './services'
+import { controlRpcIngress } from './rpc-ingress'
+import { deliveryRunAuthorizer, repositories, type WebhookRoute, webhookRoute } from './services'
 import { manifestCallback, manifestHandoff, SourceConnectionWorkflowError } from './source-connection'
 import type { SourceConnectionPort } from './source-connection-port'
 import { handleWebhook } from './webhook'
@@ -42,6 +43,7 @@ export const controlApp = defineApp<ControlAppEnv, ControlAppContext>({
 		(request, _ctx, next) => Promise.resolve(builderPublicResponse(request, env, provider.id) ?? next()),
 		controlAuthMiddleware(env),
 		controlOriginGuard(env),
+		controlRpcIngress(),
 	],
 	routes: [
 		route.all('/healthz', () => Response.json({ status: 'ok' })),
@@ -59,6 +61,7 @@ export const controlApp = defineApp<ControlAppEnv, ControlAppContext>({
 		route.all('/operations/api', () => error(404, 'not found')),
 		route.all('/operations/api/*path', () => error(404, 'not found')),
 		route.rpc('/api/rpc', controlRpcRouter),
+		route.rpc('/api/automation/rpc', controlRpcRouter),
 		route.all('/api', () => error(404, 'not found')),
 		route.all('/api/*path', () => error(404, 'not found')),
 		route.all('/*path', (ctx) => ctx.env.ASSETS.fetch(ctx.request)),
@@ -85,6 +88,7 @@ async function webhook(ctx: ControlAppContext, connectionId?: string): Promise<R
 		repoSource: target.repoSource,
 		queue: ctx.env.DEPLOY_QUEUE,
 		binding: target.binding,
+		authorizeDelivery: deliveryRunAuthorizer(ctx.env),
 	})
 }
 

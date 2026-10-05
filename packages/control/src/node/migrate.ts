@@ -6,6 +6,7 @@ import {
 	postgresMigrationResultMessage,
 } from '@fabrika/platform-node'
 import { join } from 'node:path'
+import { ZEROPS_RUNTIME_SELECTION_MIGRATIONS } from './zerops-runtime-selection-migrations'
 
 const MIGRATION_LOCK_KEY = 4471902583
 const MIGRATIONS_DIR = join(import.meta.dir, '..', '..', 'migrations-postgres')
@@ -14,6 +15,10 @@ const serviceMigrations = definePostgresServiceMigrations({
 	directory: MIGRATIONS_DIR,
 	ledgerTable: 'control_schema_migrations',
 	lockKey: MIGRATION_LOCK_KEY,
+	dependencies: [{
+		name: 'zerops-runtime-selection',
+		migrations: ZEROPS_RUNTIME_SELECTION_MIGRATIONS.map(migration => ({ name: migration.filename, sql: migration.statements.join(';\n') })),
+	}],
 	legacy: {
 		table: 'schema_migrations',
 		sentinelTables: ['apps', 'runs'],
@@ -59,7 +64,7 @@ async function main(): Promise<void> {
 	if (url === undefined || url.trim() === '') throw new Error('FABRIKA_CONTROL_DATABASE_URL is required')
 	const db = PostgresDatabase.connect(url, { max: 1 })
 	try {
-		const applied = await applyMigrations(db)
+		const applied = await serviceMigrations.applyQualified(db)
 		console.info(postgresMigrationResultMessage(applied))
 	} finally {
 		await db.close()

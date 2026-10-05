@@ -45,7 +45,8 @@ function resolveLocal(fromFile: string, specifier: string): string | null {
 		return null
 	}
 	const base = resolve(dirname(fromFile), specifier)
-	for (const candidate of [base, `${base}.ts`, join(base, 'index.ts')]) {
+	const sourceFile = base.endsWith('.js') ? `${base.slice(0, -3)}.ts` : `${base}.ts`
+	for (const candidate of [base, sourceFile, join(base, 'index.ts')]) {
 		try {
 			readFileSync(candidate, 'utf8')
 			return candidate
@@ -93,6 +94,7 @@ const PROCESS_ONLY = (specifier: string): boolean =>
 	specifier.startsWith('node:') || specifier.startsWith('bun:') || specifier === '@fabrika/platform-node'
 
 const PROVIDERS = new Set(['@fabrika/provider-cloudflare', '@fabrika/provider-zerops'])
+const namesProvider = (specifier: string, provider: string): boolean => specifier === provider || specifier.startsWith(`${provider}/`)
 
 /** The layer both entrypoints sit on — every shared module either one enters through. */
 const SHARED = ['app.ts', 'consumer.ts', 'cron.ts', 'services.ts', 'db.ts', 'env.ts', 'iam.ts', 'control-rpc.ts', 'webhook.ts', 'repo-poll.ts']
@@ -110,8 +112,8 @@ describe('entrypoint isolation', () => {
 		expect(graph.files).toContain('db.ts')
 		expect(graph.files).toContain('platform-cf.ts')
 		expect([...graph.externals]).toContain('cloudflare:workers')
-		expect([...graph.externals]).toContain('@fabrika/provider-cloudflare')
-		expect([...graph.externals]).not.toContain('@fabrika/provider-zerops')
+		expect([...graph.externals].some(specifier => namesProvider(specifier, '@fabrika/provider-cloudflare'))).toBe(true)
+		expect([...graph.externals].some(specifier => namesProvider(specifier, '@fabrika/provider-zerops'))).toBe(false)
 	})
 
 	test('the Bun entrypoint reaches no Cloudflare-only module', () => {
@@ -130,7 +132,7 @@ describe('entrypoint isolation', () => {
 		expect(graph.files).toContain('db.ts')
 		expect([...graph.externals]).toContain('@fabrika/platform-node')
 		expect([...graph.externals]).toContain('@fabrika/provider-zerops')
-		expect([...graph.externals]).not.toContain('@fabrika/provider-cloudflare')
+		expect([...graph.externals].some(specifier => namesProvider(specifier, '@fabrika/provider-cloudflare'))).toBe(false)
 	})
 
 	test('the cron command and the migration runner stay on the process side too', () => {
@@ -166,7 +168,9 @@ describe('entrypoint isolation', () => {
 
 	test('the shared layer reaches no concrete provider package', () => {
 		for (const entry of SHARED) {
-			expect(`${entry}: ${[...walk(entry).externals].filter((specifier) => PROVIDERS.has(specifier)).join(',')}`).toBe(`${entry}: `)
+			expect(
+				`${entry}: ${[...walk(entry).externals].filter((specifier) => [...PROVIDERS].some(provider => namesProvider(specifier, provider))).join(',')}`,
+			).toBe(`${entry}: `)
 		}
 	})
 
