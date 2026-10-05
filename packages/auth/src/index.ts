@@ -35,6 +35,8 @@ export { HttpIamRpc, IamTransportError } from './rpc-http'
 export type { FetchLike, HttpIamRpcOptions } from './rpc-http'
 // Local verification of the proxy-injected access token. `createIam` wires it for you; it is exported
 // for an app that resolves a token outside the `Iam` surface.
+export { PublicJwksReader } from './public-jwks'
+export type { PublicJwksReaderOptions } from './public-jwks'
 export { TokenVerifier } from './verify'
 export type { VerifyResult } from './verify'
 // Deploy-time helper: reconcile an app's declared AppSchema (authz vocabulary) into IAM (an

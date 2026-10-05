@@ -20,9 +20,9 @@ import { createJwksCache, type JwksCache, TokenVerifier as JwksVerifier, type Ve
 export type { VerifyResult }
 
 /** Key set + cooldown cached per binding, so they survive the per-request SDK objects built over them. */
-const jwksCache = new WeakMap<IamRpc, JwksCache>()
+const jwksCache = new WeakMap<Pick<IamRpc, 'getJwks'>, JwksCache>()
 
-function cacheFor(binding: IamRpc): JwksCache {
+function cacheFor(binding: Pick<IamRpc, 'getJwks'>): JwksCache {
 	let cache = jwksCache.get(binding)
 	if (cache === undefined) {
 		cache = createJwksCache()
@@ -36,7 +36,7 @@ export class TokenVerifier {
 	private readonly inner: JwksVerifier
 
 	constructor(
-		binding: IamRpc,
+		binding: Pick<IamRpc, 'getJwks'>,
 		issuer: string,
 		private readonly audience: string | TokenAudienceProfile,
 		now: () => number = () => Math.floor(Date.now() / 1000),
