@@ -1,4 +1,4 @@
-import { DELIVERY_PUBLICATION_MAX_FILES } from '@fabrika/control-contract'
+import { DELIVERY_PUBLICATION_MAX_FILES, parseGitWorkspacePath } from '@fabrika/control-contract'
 import type { DeliveryRegistrationIdentityDto, DeliverySourceBindingDto } from '@fabrika/control-contract'
 import type { GitHubRequiredCheck } from '@fabrika/github-app'
 import { mutationFilePath, mutationHasAsciiControl, mutationIdentifier, mutationObject, mutationText } from './mutation-codecs'
@@ -18,7 +18,9 @@ export interface SourceBuilderBinding {
 	readonly repository: string
 	readonly ref: string
 	readonly baseRef: string
+	/** Exact publication paths; workspace recipe reads require an intentional entry here. */
 	readonly allowedPaths: readonly string[]
+	readonly workspaceWritableDirectories?: readonly string[]
 	readonly requiredChecks: readonly GitHubRequiredCheck[]
 }
 
@@ -27,6 +29,8 @@ export interface SourceBindingResolver {
 	readonly provider: DeliverySourceBindingDto['provider']
 	/** Synchronous so the prepared GitHub send guard can recheck the exact binding immediately before fetch. */
 	resolve(source: DeliverySourceBindingDto, registration: DeliveryRegistrationIdentityDto): SourceBuilderBinding
+	inspect?(source: DeliverySourceBindingDto, registration: DeliveryRegistrationIdentityDto): SourceBuilderBinding
+	resolveWorkspace?(workspaceId: string, source: DeliverySourceBindingDto, registration: DeliveryRegistrationIdentityDto): SourceBuilderBinding
 }
 
 export function createSourceBindingResolver(options: {
@@ -39,6 +43,9 @@ export function createSourceBindingResolver(options: {
 		Object.freeze({
 			...binding,
 			allowedPaths: Object.freeze([...binding.allowedPaths]),
+			...(binding.workspaceWritableDirectories === undefined
+				? {}
+				: { workspaceWritableDirectories: Object.freeze([...binding.workspaceWritableDirectories]) }),
 			requiredChecks: Object.freeze(binding.requiredChecks.map((check) => Object.freeze(check))),
 		})
 	)
@@ -46,7 +53,49 @@ export function createSourceBindingResolver(options: {
 		provider,
 		resolve: (source: DeliverySourceBindingDto, registration: DeliveryRegistrationIdentityDto) =>
 			configuredSourceBuilderBinding(bindings, source, registration, provider),
+		inspect: (source: DeliverySourceBindingDto, registration: DeliveryRegistrationIdentityDto) => {
+			if (source.ref !== source.baseRef) throw new SourceMutationError('forbidden')
+			const approved = bindings.find(binding => binding.appId === registration.appId && binding.env === registration.env)
+			if (approved === undefined) throw new SourceMutationError('forbidden')
+			return configuredSourceBuilderBinding(bindings, { ...source, ref: approved.ref }, registration, provider)
+		},
+		resolveWorkspace: (workspaceId: string, source: DeliverySourceBindingDto, registration: DeliveryRegistrationIdentityDto) => {
+			if (source.ref !== `refs/heads/workspaces/${mutationIdentifier(workspaceId)}`) throw new SourceMutationError('forbidden')
+			const approved = bindings.find(binding => binding.appId === registration.appId && binding.env === registration.env)
+			if (approved === undefined) throw new SourceMutationError('forbidden')
+			const binding = configuredSourceBuilderBinding(bindings, { ...source, ref: approved.ref }, registration, provider)
+			return { ...binding, ref: source.ref }
+		},
 	})
+}
+
+export function resolveSourceWorkspaceBinding(
+	resolver: SourceBindingResolver,
+	workspaceId: string,
+	source: DeliverySourceBindingDto,
+	registration: DeliveryRegistrationIdentityDto,
+): SourceBuilderBinding {
+	if (source.ref !== `refs/heads/workspaces/${mutationIdentifier(workspaceId)}` || resolver.resolveWorkspace === undefined) {
+		throw new SourceMutationError('forbidden')
+	}
+	const bindings = parseSourceBuilderBindings([resolver.resolveWorkspace(workspaceId, source, registration)])
+	return configuredSourceBuilderBinding(bindings, source, registration, resolver.provider)
+}
+
+export function inspectSourceBuilderBinding(
+	resolver: SourceBindingResolver,
+	source: DeliverySourceBindingDto,
+	registration: DeliveryRegistrationIdentityDto,
+): SourceBuilderBinding {
+	if (source.ref !== source.baseRef || resolver.inspect === undefined) throw new SourceMutationError('forbidden')
+	try {
+		const bindings = parseSourceBuilderBindings([resolver.inspect(source, registration)])
+		const approved = bindings[0]
+		if (approved === undefined) throw new SourceMutationError('forbidden')
+		return configuredSourceBuilderBinding(bindings, { ...source, ref: approved.ref }, registration, resolver.provider)
+	} catch (error) {
+		throw new SourceMutationError(error instanceof SourceMutationError ? error.code : 'forbidden')
+	}
 }
 
 export function resolveSourceBuilderBinding(
@@ -90,6 +139,7 @@ function branchRef(value: unknown): string {
 export function parseSourceBuilderBindings(value: unknown): readonly SourceBuilderBinding[] {
 	if (!Array.isArray(value) || value.length === 0 || value.length > 100) throw new Error('invalid source builder bindings')
 	const bindings = value.map((raw: unknown): SourceBuilderBinding => {
+		const hasWorkspaceDirectories = typeof raw === 'object' && raw !== null && Object.hasOwn(raw, 'workspaceWritableDirectories')
 		const data = mutationObject(raw, [
 			'appId',
 			'env',
@@ -105,7 +155,15 @@ export function parseSourceBuilderBindings(value: unknown): readonly SourceBuild
 			'baseRef',
 			'allowedPaths',
 			'requiredChecks',
+			...(hasWorkspaceDirectories ? ['workspaceWritableDirectories'] : []),
 		])
+		let workspaceWritableDirectories: readonly string[] | undefined
+		if (hasWorkspaceDirectories) {
+			const directories: unknown = Reflect.get(data, 'workspaceWritableDirectories')
+			if (!Array.isArray(directories) || directories.length > 100) throw new Error('invalid workspace path policy')
+			workspaceWritableDirectories = directories.map(parseGitWorkspacePath).sort()
+			if (new Set(workspaceWritableDirectories).size !== workspaceWritableDirectories.length) throw new Error('duplicate workspace directory')
+		}
 		const owner = mutationText(data['owner'], 39)
 		const repository = mutationText(data['repository'], 100)
 		const githubAppId = mutationText(data['githubAppId'], 32)
@@ -152,6 +210,7 @@ export function parseSourceBuilderBindings(value: unknown): readonly SourceBuild
 			ref,
 			baseRef,
 			allowedPaths,
+			...(workspaceWritableDirectories === undefined ? {} : { workspaceWritableDirectories }),
 			requiredChecks,
 		}
 	})

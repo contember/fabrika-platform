@@ -10,6 +10,29 @@ import { createSourceRuntime } from '../config'
 const rpcKey = 'source-rpc-key-that-is-at-least-32-characters'
 
 describe('source runtime configuration', () => {
+	test('rejects reused private authority keys before opening SQL or selecting GitHub credentials', async () => {
+		for (
+			const name of [
+				'FABRIKA_SOURCE_REVISION_PROVISIONING_KEY',
+				'FABRIKA_SOURCE_PREPARED_ARTIFACT_KEY',
+				'FABRIKA_SOURCE_PUBLISHED_ARTIFACT_KEY',
+				'FABRIKA_SOURCE_PUBLISHED_RUNTIME_KEY',
+				'FABRIKA_SOURCE_PROBE_RELAY_KEY',
+				'FABRIKA_SOURCE_CANDIDATE_PROBE_KEY',
+				'FABRIKA_SOURCE_CHECKED_COMPILATION_KEY',
+				'FABRIKA_SOURCE_RUNTIME_PREVIEW_KEY',
+			]
+		) {
+			await expect(createSourceRuntime({
+				env: {
+					FABRIKA_SOURCE_RPC_KEY: rpcKey,
+					[name]: rpcKey,
+					FABRIKA_SOURCE_DATABASE_URL: 'invalid-database-url',
+				},
+			})).rejects.toThrow('Source private authorities require separate keys')
+		}
+	})
+
 	test('boots the anonymous public source path without GitHub App credentials', async () => {
 		const runtime = await createSourceRuntime({
 			env: { FABRIKA_SOURCE_RPC_KEY: rpcKey, PORT: '3000' },

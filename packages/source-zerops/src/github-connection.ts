@@ -7,6 +7,8 @@ import type {
 	GitHubBuilderRepositoryClient,
 	GitHubBuilderRepositoryRequest,
 	GitHubInstallationToken,
+	GitHubReadRepositoryClient,
+	GitHubReadRepositoryRequest,
 	GitHubRepositoryTokenRequest,
 } from '@fabrika/github-app'
 import {
@@ -38,6 +40,7 @@ export interface SourceGitHubClient {
 	resolveInstallationId(owner: string, repository: string, signal?: AbortSignal): Promise<number | null>
 	mintRepositoryToken(input: GitHubRepositoryTokenRequest): Promise<GitHubInstallationToken>
 	mintBuilderRepositoryClient?(input: GitHubBuilderRepositoryRequest): Promise<GitHubBuilderRepositoryClient>
+	mintReadRepositoryClient?(input: GitHubReadRepositoryRequest): Promise<GitHubReadRepositoryClient>
 }
 
 export interface SourceGitHubSnapshot {
@@ -100,6 +103,31 @@ export async function mintSourceBuilderRepositoryClient(
 		owner: binding.owner,
 		repository: binding.repository,
 		allowedPaths: binding.allowedPaths,
+		signal,
+	})
+}
+
+export async function mintSourceReadRepositoryClient(
+	github: SourceGitHubConnection,
+	binding: SourceBuilderBinding,
+	signal: AbortSignal,
+): Promise<GitHubReadRepositoryClient> {
+	if (signal.aborted) throw new SourceMutationError('unavailable')
+	const snapshot = github.snapshotV2(binding.connectionId)
+	if (
+		snapshot === undefined || snapshot.appId !== binding.githubAppId || snapshot.credentialSha256 !== binding.credentialSha256
+		|| snapshot.client.mintReadRepositoryClient === undefined
+	) throw new SourceMutationError('forbidden')
+	const status = await github.statusV2(binding.connectionId, signal)
+	if (
+		status.state !== 'active' || status.connectionId !== binding.connectionId || status.credentialSha256 !== binding.credentialSha256
+		|| String(status.githubApp.id) !== binding.githubAppId
+	) throw new SourceMutationError('forbidden')
+	return snapshot.client.mintReadRepositoryClient({
+		installationId: binding.installationId,
+		repositoryId: binding.repositoryId,
+		owner: binding.owner,
+		repository: binding.repository,
 		signal,
 	})
 }

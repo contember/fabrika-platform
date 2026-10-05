@@ -4,6 +4,71 @@
 	"private": true,
 	"type": "module",
 	"exports": {
+		"./workspace-client": {
+			"bun": "./src/workspace-client.ts",
+			"types": "./src/workspace-client.ts",
+			"default": "./src/workspace-client.ts"
+		},
+		"./trusted-installation": {
+			"bun": "./src/trusted-installation.ts",
+			"types": "./src/trusted-installation.ts",
+			"default": "./src/trusted-installation.ts"
+		},
+		"./proxy-artifact-custody": {
+			"bun": "./src/proxy-artifact-custody.ts",
+			"types": "./src/proxy-artifact-custody.ts",
+			"default": "./src/proxy-artifact-custody.ts"
+		},
+		"./recorded-allocation": {
+			"bun": "./src/recorded-allocation.ts",
+			"types": "./src/recorded-allocation.ts",
+			"default": "./src/recorded-allocation.ts"
+		},
+		"./recorded-allocation-transport": {
+			"bun": "./src/recorded-allocation-transport.ts",
+			"types": "./src/recorded-allocation-transport.ts",
+			"default": "./src/recorded-allocation-transport.ts"
+		},
+		"./probe-relay": {
+			"bun": "./src/probe-relay.ts",
+			"types": "./src/probe-relay.ts",
+			"default": "./src/probe-relay.ts"
+		},
+		"./published-runtime": {
+			"bun": "./src/published-runtime.ts",
+			"types": "./src/published-runtime.ts",
+			"default": "./src/published-runtime.ts"
+		},
+		"./published-artifact": {
+			"bun": "./src/published-artifact.ts",
+			"types": "./src/published-artifact.ts",
+			"default": "./src/published-artifact.ts"
+		},
+		"./published-artifact-transport": {
+			"bun": "./src/published-artifact-transport.ts",
+			"types": "./src/published-artifact-transport.ts",
+			"default": "./src/published-artifact-transport.ts"
+		},
+		"./runtime-allocation": {
+			"bun": "./src/runtime-allocation.ts",
+			"types": "./src/runtime-allocation.ts",
+			"default": "./src/runtime-allocation.ts"
+		},
+		"./prepared-artifact": {
+			"bun": "./src/prepared-artifact.ts",
+			"types": "./src/prepared-artifact.ts",
+			"default": "./src/prepared-artifact.ts"
+		},
+		"./prepared-transport": {
+			"bun": "./src/prepared-transport.ts",
+			"types": "./src/prepared-transport.ts",
+			"default": "./src/prepared-transport.ts"
+		},
+		"./prepared-candidate": {
+			"bun": "./src/prepared-candidate.ts",
+			"types": "./src/prepared-candidate.ts",
+			"default": "./src/prepared-candidate.ts"
+		},
 		".": {
 			"bun": "./src/index.ts",
 			"types": "./src/index.ts",
@@ -38,11 +103,17 @@
 			"bun": "./src/mutation-store.ts",
 			"types": "./src/mutation-store.ts",
 			"default": "./src/mutation-store.ts"
+		},
+		"./trusted-preview": {
+			"bun": "./src/trusted-preview.ts",
+			"types": "./src/trusted-preview.ts",
+			"default": "./src/trusted-preview.ts"
 		}
 	},
 	"scripts": {
 		"typecheck": "tsc --noEmit",
 		"test": "bun test",
+		"migrate": "bun src/migrate.ts",
 		"serve": "bun src/server.ts"
 	},
 	"dependencies": {

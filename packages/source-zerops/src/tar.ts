@@ -1,4 +1,5 @@
 import { ZEROPS_SOURCE_DESCRIPTOR_MAX_BYTES } from '@fabrika/provider-zerops'
+import { decodeZeropsTrustedStartupManifest, ZEROPS_TRUSTED_STARTUP_MANIFEST_PATH } from '@fabrika/provider-zerops/trusted-startup'
 import { createHash, type Hash } from 'node:crypto'
 import { SourceFailure } from './failure'
 
@@ -29,6 +30,9 @@ export interface TarRewriteInput {
 	/** The exact commit the tarball must name in its pax global header. */
 	commitSha: string
 	descriptorSha256: string
+	/** Private compiler-owned role projection. Unselected files are validated but never emitted. */
+	files?: readonly { readonly path: string; readonly sha256: string }[]
+	readonly trustedStartupManifest?: string
 }
 
 export interface TarRewrite {
@@ -45,13 +49,26 @@ export interface TarRewrite {
  * through chunk by chunk. Platform mode also retains bounded namespace metadata for link validation.
  */
 export function createTarRewrite(input: TarRewriteInput): TarRewrite {
+	if (input.trustedStartupManifest !== undefined) {
+		if (input.files === undefined) throw archiveRejected()
+		decodeZeropsTrustedStartupManifest(input.trustedStartupManifest)
+	}
 	if (!SHA256_PATTERN.test(input.descriptorSha256)) {
 		throw new SourceFailure('descriptor_mismatch', 'archive', false, 409)
 	}
+	if (
+		input.files !== undefined && (
+			input.files.length === 0 || input.files.length > 256
+			|| new Set(input.files.map(file => file.path)).size !== input.files.length
+			|| input.files.some(file => !safeRepositoryPath(file.path) || file.path === SOURCE_SUBMODULE_MARKER || !SHA256_PATTERN.test(file.sha256))
+			|| input.files.some(file => file.path === SOURCE_DESCRIPTOR_PATH && file.sha256 !== input.descriptorSha256)
+		)
+	) throw archiveRejected()
+	const frozen = { ...input, ...(input.files === undefined ? {} : { files: input.files.map(file => ({ ...file })) }) }
 	const outcome = Promise.withResolvers<ArchiveSummary>()
 	// The caller reads this only after the PUT settles; keep an early rejection from looking unhandled.
 	outcome.promise.catch(() => {})
-	const rewriter = new TarRewriter(input)
+	const rewriter = new TarRewriter(frozen)
 	const transform = new TransformStream<SourceBytes, SourceBytes>({
 		transform(chunk, controller) {
 			try {
@@ -119,6 +136,10 @@ class TarRewriter {
 	private paxIndex = 0
 	private descriptorHash: Hash | undefined
 	private descriptorDigest: string | undefined
+	private selectedHash: Hash | undefined
+	private selectedFile: { readonly path: string; readonly sha256: string } | undefined
+	private emitEntry = true
+	private readonly verifiedFiles = new Set<string>()
 	private readonly paths = new Set<string>()
 	private readonly directories = new Set<string>()
 	private readonly namespace = new Map<string, NamespaceEntry>()
@@ -138,12 +159,13 @@ class TarRewriter {
 				const take = Math.min(phase.remaining, chunk.byteLength - offset)
 				const slice = chunk.subarray(offset, offset + take)
 				this.descriptorHash?.update(slice)
-				controller.enqueue(slice)
+				this.selectedHash?.update(slice)
+				if (this.emitEntry) controller.enqueue(slice)
 				phase.remaining -= take
 				offset += take
 				if (phase.remaining === 0) {
 					this.completeEntry()
-					if (phase.padding > 0) controller.enqueue(new Uint8Array(phase.padding))
+					if (this.emitEntry && phase.padding > 0) controller.enqueue(new Uint8Array(phase.padding))
 					this.phase = phase.padding === 0 ? { kind: 'header' } : { kind: 'discard', remaining: phase.padding }
 				}
 				continue
@@ -193,9 +215,17 @@ class TarRewriter {
 		for (const [path, entry] of this.namespace) {
 			if (entry.kind === 'symlink') this.validateLink(path)
 		}
+		if (this.input.files?.some(file => !this.verifiedFiles.has(file.path))) throw archiveRejected()
 		const descriptorSha256 = this.descriptorDigest
 		if (descriptorSha256 === undefined) {
 			throw new SourceFailure('descriptor_missing', 'archive', false, 422)
+		}
+		if (this.input.trustedStartupManifest !== undefined) {
+			const bytes = new TextEncoder().encode(this.input.trustedStartupManifest)
+			this.writeParentDirectories(ZEROPS_TRUSTED_STARTUP_MANIFEST_PATH, controller)
+			this.writeEntryHeader(ZEROPS_TRUSTED_STARTUP_MANIFEST_PATH, 0o644, bytes.byteLength, controller)
+			controller.enqueue(bytes)
+			if (paddingFor(bytes.byteLength) > 0) controller.enqueue(new Uint8Array(paddingFor(bytes.byteLength)))
 		}
 		controller.enqueue(new Uint8Array(BLOCK_BYTES * END_OF_ARCHIVE_BLOCKS))
 		return {
@@ -249,6 +279,12 @@ class TarRewriter {
 		this.pendingLinkpath = undefined
 		this.started = true
 		const relative = this.strip(path)
+		if (
+			this.input.files !== undefined
+			&& (relative === ZEROPS_TRUSTED_STARTUP_MANIFEST_PATH || relative.startsWith(`${ZEROPS_TRUSTED_STARTUP_MANIFEST_PATH}/`))
+		) {
+			throw archiveRejected()
+		}
 		// Directory entries are derived from file paths below, so the tarball's own are not needed.
 		if (header.typeflag === '5') {
 			const directory = relative.endsWith('/') ? relative.slice(0, -1) : relative
@@ -312,8 +348,13 @@ class TarRewriter {
 			}
 			this.descriptorHash = createHash('sha256')
 		}
-		this.writeParentDirectories(path, controller)
-		this.writeEntryHeader(path, mode, size, controller)
+		this.selectedFile = this.input.files?.find(file => file.path === path)
+		this.selectedHash = this.selectedFile === undefined ? undefined : createHash('sha256')
+		this.emitEntry = this.input.files === undefined || this.selectedFile !== undefined
+		if (this.emitEntry) {
+			this.writeParentDirectories(path, controller)
+			this.writeEntryHeader(path, mode, size, controller)
+		}
 		if (size === 0) {
 			this.completeEntry()
 			this.phase = { kind: 'header' }
@@ -323,6 +364,12 @@ class TarRewriter {
 	}
 
 	private completeEntry(): void {
+		if (this.selectedHash !== undefined && this.selectedFile !== undefined) {
+			if (this.selectedHash.digest('hex') !== this.selectedFile.sha256) throw archiveRejected()
+			this.verifiedFiles.add(this.selectedFile.path)
+		}
+		this.selectedHash = undefined
+		this.selectedFile = undefined
 		const hash = this.descriptorHash
 		if (hash === undefined) return
 		this.descriptorHash = undefined
@@ -620,7 +667,7 @@ function paxRecord(key: string, value: string): SourceBytes {
 	}
 }
 
-function tarHeader(
+export function tarHeader(
 	path: string,
 	mode: number,
 	size: number,
@@ -645,6 +692,28 @@ function tarHeader(
 	header[154] = 0
 	header[155] = 0x20
 	return header
+}
+
+/** Reuses the destination tar format for the small, fixed platform bootstrap archive. */
+export function createBootstrapTar(files: readonly { readonly path: string; readonly content: string }[]): ReadableStream<SourceBytes> {
+	if (files.length !== 2 || files[0]?.path !== 'health.js' || files[1]?.path !== SOURCE_DESCRIPTOR_PATH) throw archiveRejected()
+	const entries = files.map((file) => {
+		const content = new TextEncoder().encode(file.content)
+		if (content.byteLength > 64 * 1024) throw archiveRejected()
+		return { path: file.path, content }
+	})
+	return new ReadableStream({
+		start(controller) {
+			for (const file of entries) {
+				controller.enqueue(tarHeader(file.path, 0o644, file.content.byteLength, '0'))
+				controller.enqueue(file.content)
+				const padding = (BLOCK_BYTES - file.content.byteLength % BLOCK_BYTES) % BLOCK_BYTES
+				if (padding) controller.enqueue(new Uint8Array(padding))
+			}
+			controller.enqueue(new Uint8Array(END_OF_ARCHIVE_BLOCKS * BLOCK_BYTES))
+			controller.close()
+		},
+	})
 }
 
 function writeTarText(

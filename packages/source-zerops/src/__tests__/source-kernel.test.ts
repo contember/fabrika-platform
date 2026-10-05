@@ -239,7 +239,30 @@ async function harness(options: {
 										}),
 									)
 								}
-								if (path === `/git/trees/${treeSha}`) return Promise.resolve(Response.json({ sha: treeSha, truncated: false, tree }))
+								if (path.startsWith('/git/trees/')) {
+									const requestedSha = path.slice('/git/trees/'.length)
+									const directories = new Map<string, string>([[treeSha, '']])
+									for (const entry of tree) {
+										const parts = entry.path.split('/')
+										for (let length = 1; length < parts.length; length++) {
+											const directory = parts.slice(0, length).join('/')
+											directories.set(createHash('sha1').update(directory).digest('hex'), directory)
+										}
+									}
+									const directory = directories.get(requestedSha)
+									if (directory === undefined) throw new Error('missing test directory')
+									const prefix = directory === '' ? '' : `${directory}/`
+									return Promise.resolve(Response.json({
+										sha: requestedSha,
+										truncated: false,
+										tree: [
+											...[...directories].filter(([, name]) => name !== directory && name.startsWith(prefix) && !name.slice(prefix.length).includes('/'))
+												.map(([sha, name]) => ({ path: name.slice(prefix.length), sha, type: 'tree', mode: '040000' })),
+											...tree.filter(entry => entry.path.startsWith(prefix) && !entry.path.slice(prefix.length).includes('/'))
+												.map(entry => ({ ...entry, path: entry.path.slice(prefix.length) })),
+										],
+									}))
+								}
 								if (path === '/pulls') return Promise.resolve(Response.json(observedPr ? [pr()] : []))
 								if (path === '/pulls/1') return Promise.resolve(Response.json(pr()))
 								if (path.endsWith('/check-runs')) {
@@ -554,7 +577,9 @@ test('native CF stopped-worker recovery audits exact identity and preserves perm
 })
 
 test('native CF publication keeps the exact 256-change and null-deletion contract through real GitHub validation', async () => {
-	const input = await publication(Array.from({ length: 255 }, (_, index) => ({ path: `src/file-${index}.ts`, content: index === 0 ? null : 'x' })))
+	const input = await publication(
+		Array.from({ length: 255 }, (_, index) => ({ path: `src/file-${index}.ts`, content: index === 0 ? null : `content ${index}` })),
+	)
 	const h = await harness({ publication: input })
 	expect((await h.kernel.publishRevision(input, signal)).intentSha256).toBe(input.intent.publication.intentSha256)
 	expect((await h.store.read(input.operationId))?.state).toBe('complete')

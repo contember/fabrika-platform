@@ -220,7 +220,7 @@ async function harness(
 	const active = buildZeropsSourceCredentialActivateResponseV2({
 		connectionId: 'connection',
 		credentialVersion: 2,
-		credentialSha256: binding.credentialSha256,
+		credentialSha256: builderBinding.credentialSha256,
 		githubApp: app,
 	})
 	const github: SourceGitHubConnection = {
@@ -228,7 +228,7 @@ async function harness(
 			snapshotCalls++
 			return {
 				appId: '123',
-				credentialSha256: binding.credentialSha256,
+				credentialSha256: builderBinding.credentialSha256,
 				capability: 'builder-write',
 				client: {
 					getAuthenticatedApp: async () => ({
@@ -350,7 +350,7 @@ test('an open PR after an indeterminate merge does not trigger a second merge re
 	expect(h.counts().mergeCalls).toBe(1)
 })
 
-async function publication(timestamp = now): Promise<SourcePublishRequest> {
+export async function publication(timestamp = now): Promise<SourcePublishRequest> {
 	let bundle: DeliveryTrustedSourceBundleDto = {
 		version: 1,
 		bundleId: 'bundle',
@@ -831,7 +831,12 @@ test('private source path policy matches public workflow-parent and ancestor-bud
 
 type DispatchFault = 'success' | 'sync-throw' | 'reject' | 'lost' | 'lost-no-effect'
 
-async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTimestamp = now, publicationInput?: SourcePublishRequest) {
+export async function dispatchHarness(
+	kind: 'pr' | 'merge' | 'publish' = 'pr',
+	commitTimestamp = now,
+	publicationInput?: SourcePublishRequest,
+	credentialSha256 = binding.credentialSha256,
+) {
 	let clock = now
 	let tokenClock = now * 1000
 	let prExists = kind === 'merge'
@@ -856,7 +861,17 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 	const files = publicationInput === undefined
 		? [{ path: 'src/app.ts', content: 'export const app = 1' }, { path: 'zerops.yaml', content: 'trusted descriptor' }]
 		: [...publicationInput.intent.modelFiles, ...publicationInput.trustedSourceBundle.compiledFiles]
-	const builderBinding = publicationInput === undefined ? binding : { ...binding, allowedPaths: files.map((file) => file.path).sort() }
+	const builderBinding = publicationInput === undefined
+		? binding
+		: {
+			...binding,
+			credentialSha256,
+			ref: publicationInput.sourceBinding.ref,
+			baseRef: publicationInput.sourceBinding.baseRef,
+			allowedPaths: files.map((file) => file.path).sort(),
+		}
+	const headBranch = builderBinding.ref.slice(11)
+	let currentBase = base
 	const blobs = files.flatMap((file) =>
 		file.content === null ? [] : [{
 			path: file.path,
@@ -873,7 +888,7 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 		merged: isMerged,
 		merged_at: isMerged ? new Date(now * 1000).toISOString() : null,
 		merge_commit_sha: isMerged ? merged : null,
-		head: { ref: 'builder', sha: head, repo },
+		head: { ref: headBranch, sha: head, repo },
 		base: { ref: 'main', sha: base, repo },
 	})
 	const ref = (branch: string, sha: string) => ({ ref: `refs/heads/${branch}`, object: { type: 'commit', sha } })
@@ -889,6 +904,29 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 			url: `https://api.github.com/repos/example/app/git/blobs/${blob.sha}`,
 		})),
 	})
+	const directories = new Map<string, string>([[treeSha, '']])
+	for (const blob of blobs) {
+		const parts = blob.path.split('/')
+		for (let length = 1; length < parts.length; length++) {
+			const directory = parts.slice(0, length).join('/')
+			directories.set(createHash('sha1').update(directory).digest('hex'), directory)
+		}
+	}
+	const directoryTree = (sha: string) => {
+		const directory = directories.get(sha)
+		if (directory === undefined) throw new Error('unexpected directory tree')
+		const prefix = directory === '' ? '' : `${directory}/`
+		return {
+			sha,
+			truncated: false,
+			tree: [
+				...[...directories].filter(([, path]) => path !== directory && path.startsWith(prefix) && !path.slice(prefix.length).includes('/'))
+					.map(([sha, path]) => ({ path: path.slice(prefix.length), mode: '040000', type: 'tree', sha })),
+				...tree().tree.filter(blob => blob.path.startsWith(prefix) && !blob.path.slice(prefix.length).includes('/'))
+					.map(blob => ({ ...blob, path: blob.path.slice(prefix.length) })),
+			],
+		}
+	}
 	const author = { name: 'Builder', email: 'builder@example.test', date: new Date(commitTimestamp * 1000).toISOString().replace('.000Z', 'Z') }
 	const commit = (sha: string) => ({
 		sha,
@@ -898,6 +936,91 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 		author,
 		committer: author,
 	})
+	const repositoryFetch: NonNullable<Parameters<typeof createBuilderRepositoryClient>[0]['fetch']> = (url, init) => {
+		const path = decodeURIComponent(new URL(String(url)).pathname).replace('/repos/example/app', '')
+		if (init?.method === 'GET') {
+			const count = (reads.get(path) ?? 0) + 1
+			reads.set(path, count)
+			onRead(path, count)
+			if (path === '/pulls') return Promise.resolve(Response.json(prExists ? [pr()] : []))
+			if (path === '/pulls/1') return Promise.resolve(Response.json(pr()))
+			if (path === '/git/ref/heads/main') return Promise.resolve(Response.json(ref('main', currentBase)))
+			if (path === `/git/ref/heads/${headBranch}`) {
+				return Promise.resolve(branchExists ? Response.json(ref(headBranch, head)) : new Response(null, { status: 404 }))
+			}
+			if (path.startsWith('/git/commits/')) return Promise.resolve(Response.json(commit(path.slice('/git/commits/'.length))))
+			if (path.endsWith('/check-runs')) {
+				return Promise.resolve(
+					Response.json({ total_count: 1, check_runs: [{ head_sha: head, app: { id: 11 }, name: 'test', status: 'completed', conclusion: 'success' }] }),
+				)
+			}
+			if (path.endsWith('/status')) return Promise.resolve(Response.json({ sha: head, total_count: 0, statuses: [] }))
+			if (path.startsWith('/compare/')) {
+				return Promise.resolve(
+					metadataResponse(path, {
+						base_commit: { sha: base },
+						status: 'ahead',
+						total_commits: 1,
+						commits: [{ sha: head, commit: { tree: { sha: treeSha } } }],
+						files: [
+							...blobs.map((blob) => ({ filename: blob.path, status: 'modified', sha: blob.sha })),
+							...files.filter((file) => file.content === null).map((file) => ({ filename: file.path, status: 'removed', sha: base })),
+						],
+					}),
+				)
+			}
+			if (path.startsWith('/git/trees/')) {
+				const recursive = new URL(String(url)).searchParams.get('recursive') === '1'
+				return Promise.resolve(
+					recursive
+						? metadataResponse(`${path}?recursive=1`, tree())
+						: metadataResponse(path, directoryTree(path.slice('/git/trees/'.length))),
+				)
+			}
+			const blob = blobs.find((candidate) => path === `/git/blobs/${candidate.sha}`)
+			if (blob !== undefined) {
+				return Promise.resolve(
+					Response.json({
+						sha: blob.sha,
+						size: Buffer.byteLength(blob.content),
+						encoding: 'base64',
+						content: Buffer.from(blob.content).toString('base64'),
+					}),
+				)
+			}
+			throw new Error('unexpected read')
+		}
+		writes.push(path)
+		if (path === '/git/trees') {
+			if (typeof init?.body !== 'string') throw new Error('missing tree request body')
+			const body: unknown = JSON.parse(init.body)
+			treeBodies.push(body)
+		}
+		if (path === '/git/commits') {
+			if (typeof init?.body !== 'string') throw new Error('missing commit request body')
+			const body: unknown = JSON.parse(init.body)
+			commitBodies.push(body)
+		}
+		onWrite(path)
+		if (fault === 'sync-throw') throw new Error('ghs_transport-secret')
+		if (fault === 'reject') return Promise.reject(new Error('ghs_transport-secret'))
+		if (fault === 'lost-no-effect') return Promise.reject(new Error('ghs_lost-secret'))
+		let response: Response
+		if (path === '/pulls') {
+			prExists = true
+			response = Response.json(pr())
+		} else if (path === '/pulls/1/merge') {
+			isMerged = true
+			response = Response.json({ merged: true, sha: merged })
+		} else if (path === '/git/trees') response = metadataResponse(path, tree())
+		else if (path === '/git/commits') response = Response.json(commit(head))
+		else if (path === '/git/refs') {
+			branchExists = true
+			response = Response.json(ref(headBranch, head))
+		} else throw new Error('unexpected write')
+		if (fault === 'lost') return Promise.reject(new Error('ghs_lost-secret'))
+		return Promise.resolve(response)
+	}
 	const client = createBuilderRepositoryClient({
 		owner: 'example',
 		repository: 'app',
@@ -908,84 +1031,7 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 		apiBaseUrl: 'https://api.github.com',
 		timeoutMs: 1000,
 		allowedPaths: builderBinding.allowedPaths,
-		fetch: (url, init) => {
-			const path = new URL(String(url)).pathname.replace('/repos/example/app', '')
-			if (init?.method === 'GET') {
-				const count = (reads.get(path) ?? 0) + 1
-				reads.set(path, count)
-				onRead(path, count)
-				if (path === '/pulls') return Promise.resolve(Response.json(prExists ? [pr()] : []))
-				if (path === '/pulls/1') return Promise.resolve(Response.json(pr()))
-				if (path === '/git/ref/heads/main') return Promise.resolve(Response.json(ref('main', base)))
-				if (path === '/git/ref/heads/builder') {
-					return Promise.resolve(branchExists ? Response.json(ref('builder', head)) : new Response(null, { status: 404 }))
-				}
-				if (path.startsWith('/git/commits/')) return Promise.resolve(Response.json(commit(path.slice('/git/commits/'.length))))
-				if (path.endsWith('/check-runs')) {
-					return Promise.resolve(
-						Response.json({ total_count: 1, check_runs: [{ head_sha: head, app: { id: 11 }, name: 'test', status: 'completed', conclusion: 'success' }] }),
-					)
-				}
-				if (path.endsWith('/status')) return Promise.resolve(Response.json({ sha: head, total_count: 0, statuses: [] }))
-				if (path.startsWith('/compare/')) {
-					return Promise.resolve(
-						metadataResponse(path, {
-							base_commit: { sha: base },
-							status: 'ahead',
-							total_commits: 1,
-							commits: [{ sha: head, commit: { tree: { sha: treeSha } } }],
-							files: [
-								...blobs.map((blob) => ({ filename: blob.path, status: 'modified', sha: blob.sha })),
-								...files.filter((file) => file.content === null).map((file) => ({ filename: file.path, status: 'removed', sha: base })),
-							],
-						}),
-					)
-				}
-				if (path.startsWith('/git/trees/')) return Promise.resolve(metadataResponse(path, tree()))
-				const blob = blobs.find((candidate) => path === `/git/blobs/${candidate.sha}`)
-				if (blob !== undefined) {
-					return Promise.resolve(
-						Response.json({
-							sha: blob.sha,
-							size: Buffer.byteLength(blob.content),
-							encoding: 'base64',
-							content: Buffer.from(blob.content).toString('base64'),
-						}),
-					)
-				}
-				throw new Error('unexpected read')
-			}
-			writes.push(path)
-			if (path === '/git/trees') {
-				if (typeof init?.body !== 'string') throw new Error('missing tree request body')
-				const body: unknown = JSON.parse(init.body)
-				treeBodies.push(body)
-			}
-			if (path === '/git/commits') {
-				if (typeof init?.body !== 'string') throw new Error('missing commit request body')
-				const body: unknown = JSON.parse(init.body)
-				commitBodies.push(body)
-			}
-			onWrite(path)
-			if (fault === 'sync-throw') throw new Error('ghs_transport-secret')
-			if (fault === 'reject') return Promise.reject(new Error('ghs_transport-secret'))
-			if (fault === 'lost-no-effect') return Promise.reject(new Error('ghs_lost-secret'))
-			let response: Response
-			if (path === '/pulls') {
-				prExists = true
-				response = Response.json(pr())
-			} else if (path === '/pulls/1/merge') {
-				isMerged = true
-				response = Response.json({ merged: true, sha: merged })
-			} else if (path === '/git/trees') response = metadataResponse(path, tree())
-			else if (path === '/git/commits') response = Response.json(commit(head))
-			else if (path === '/git/refs') {
-				branchExists = true
-				response = Response.json(ref('builder', head))
-			} else throw new Error('unexpected write')
-			if (fault === 'lost') return Promise.reject(new Error('ghs_lost-secret'))
-			return Promise.resolve(response)
-		},
+		fetch: repositoryFetch,
 	})
 	class DispatchStore extends SqlSourceMutationStore {
 		override async prepareDispatch(operationId: string, workerId: string): Promise<void> {
@@ -997,6 +1043,16 @@ async function dispatchHarness(kind: 'pr' | 'merge' | 'publish' = 'pr', commitTi
 	const signal = new AbortController()
 	return {
 		...h,
+		builderBinding,
+		repositoryClient: client,
+		repositoryFetch,
+		setMergedBase() {
+			isMerged = true
+			currentBase = merged
+		},
+		setCurrentBase(sha: string) {
+			currentBase = sha
+		},
 		writes,
 		commitBodies,
 		treeBodies,
@@ -1110,7 +1166,7 @@ test('Source publishes 101 and 256 combined changes through a constrained full a
 	}
 })
 
-test('256 long-path changes publish complete receipts through native tree and compare JSON larger than 64 KiB', async () => {
+test('256 long-path changes publish complete receipts through native directory tree and compare JSON larger than 64 KiB', async () => {
 	for (const pathLength of [236, 500]) {
 		const prefix = `src/${'a'.repeat(pathLength - 11)}`
 		const input = await publicationWithFiles(
@@ -1125,7 +1181,8 @@ test('256 long-path changes publish complete receipts through native tree and co
 		h.onWrite(() => expect(prepares).toBe(h.writes.length))
 		const receipt = await h.owner.publishRevision(input, h.signal.signal)
 		expect(receipt).toMatchObject({ actor, parentCommitSha: base, intentSha256: input.intent.publication.intentSha256, revision: { commitSha: head } })
-		for (const path of ['/git/trees', `/git/trees/${'f'.repeat(40)}`, `/compare/${base}...${head}`]) {
+		const sourceDirectorySha = createHash('sha1').update('src').digest('hex')
+		for (const path of ['/git/trees', `/git/trees/${sourceDirectorySha}`, `/compare/${base}...${head}`]) {
 			const bytes = h.metadataResponseBytes.get(path)
 			expect(bytes).toBeGreaterThan(64 * 1024)
 			expect(bytes).toBeLessThan(MAX_GIT_METADATA_RESPONSE_BYTES)
@@ -1140,7 +1197,7 @@ test('256 long-path changes publish complete receipts through native tree and co
 	}
 })
 
-for (const endpoint of ['create-tree', 'recursive-tree', 'compare']) {
+for (const endpoint of ['create-tree', 'directory-tree', 'compare']) {
 	test(`${endpoint} metadata stream above 1 MiB is cancelled despite a false Content-Length and retains unknown publication custody`, async () => {
 		const input = await publicationWithFiles([{ path: 'src/app.ts', content: null }])
 		const h = await dispatchHarness('publish', now, input)
@@ -1148,7 +1205,7 @@ for (const endpoint of ['create-tree', 'recursive-tree', 'compare']) {
 		h.onMetadataResponse((path) => {
 			const target = endpoint === 'create-tree'
 				? path === '/git/trees'
-				: endpoint === 'recursive-tree'
+				: endpoint === 'directory-tree'
 				? path.startsWith('/git/trees/')
 				: path.startsWith('/compare/')
 			if (!target) return undefined

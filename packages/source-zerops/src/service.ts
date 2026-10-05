@@ -1,3 +1,4 @@
+import type { GitWorkspaceSourcePort } from '@fabrika/control-contract'
 import {
 	buildZeropsSourceCancelResponse,
 	buildZeropsSourceCredentialStatusResponseV2,
@@ -53,6 +54,7 @@ import type { ZeropsSourceMutations } from './mutations'
 import type { ZeropsSourceObservations } from './observations'
 import { type RepositorySource, TarballRepositorySource } from './repository'
 import type { ArchiveSummary, SourceBytes } from './tar'
+import { SOURCE_GIT_WORKSPACE_BINDING_PATH, SOURCE_GIT_WORKSPACE_PATH, sourceGitWorkspaceHttp } from './workspace-http'
 
 const MAX_REQUEST_BYTES = 64 * 1024
 const MAX_CREDENTIAL_ACTIVATE_REQUEST_BYTES = 128 * 1024
@@ -75,6 +77,7 @@ export type SourceUploadFetch = (
 
 export interface ZeropsSourceServiceOptions {
 	rpcKey: string
+	gitWorkspaces?: GitWorkspaceSourcePort
 	mutations?: ZeropsSourceMutations
 	observations?: ZeropsSourceObservations
 	github?: SourceGitHubConnection
@@ -105,6 +108,7 @@ export class ZeropsSourceService {
 	private readonly running = new Map<string, RunningUpload>()
 	private readonly mutations: ZeropsSourceMutations | undefined
 	private readonly observations: ZeropsSourceObservations | undefined
+	private readonly gitWorkspaces: GitWorkspaceSourcePort | undefined
 
 	constructor(options: ZeropsSourceServiceOptions) {
 		if (options.rpcKey.length < 32 || options.rpcKey.length > 4096) {
@@ -138,6 +142,7 @@ export class ZeropsSourceService {
 		this.github = options.github
 		this.mutations = options.mutations
 		this.observations = options.observations
+		this.gitWorkspaces = options.gitWorkspaces
 	}
 
 	async fetch(request: Request): Promise<Response> {
@@ -155,6 +160,7 @@ export class ZeropsSourceService {
 				new SourceFailure('invalid_request', 'validate', false, 405),
 			)
 		}
+		if (path === SOURCE_GIT_WORKSPACE_PATH || path === SOURCE_GIT_WORKSPACE_BINDING_PATH) return sourceGitWorkspaceHttp(request, this.gitWorkspaces)
 		const stage = stageForPath(path)
 		if (stage === 'validate') {
 			return failureResponse(

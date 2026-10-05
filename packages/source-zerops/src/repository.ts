@@ -38,6 +38,8 @@ export interface RepositoryArchiveInput {
 	githubInstallationId?: number
 	privateBinding?: ZeropsSourcePrivateBindingV2
 	descriptorSha256: string
+	files?: readonly { readonly path: string; readonly sha256: string }[]
+	readonly trustedStartupManifest?: string
 	signal: AbortSignal
 }
 
@@ -159,6 +161,8 @@ export class TarballRepositorySource implements RepositorySource {
 				...(input.archiveKind !== undefined ? { archiveKind: input.archiveKind } : {}),
 				commitSha: input.commitSha,
 				descriptorSha256: input.descriptorSha256,
+				...(input.files === undefined ? {} : { files: input.files }),
+				...(input.trustedStartupManifest === undefined ? {} : { trustedStartupManifest: input.trustedStartupManifest }),
 			})
 			const inflated: ReadableStream<SourceBytes> = tarball.pipeThrough(
 				new DecompressionStream('gzip'),

@@ -168,6 +168,25 @@ export class GitHubMetadataClient {
 			() => new SourceFailure('descriptor_missing', stage, false, 422),
 		)
 	}
+	async file(repository: ZeropsSourceRepository, commitSha: string, path: string, token: string, signal: AbortSignal): Promise<string | null> {
+		if (!OBJECT_ID_PATTERN.test(commitSha) || !safeRepositoryPath(path)) throw rejected('archive')
+		try {
+			const bytes = await this.request(
+				`${prefix(repository)}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${commitSha}`,
+				GITHUB_RAW_ACCEPT,
+				token,
+				signal,
+				'archive',
+				256 * 1024,
+				() => new SourceFailure('archive_rejected', 'archive', false, 413),
+				() => new SourceFailure('descriptor_missing', 'archive', false, 404),
+			)
+			return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+		} catch (error) {
+			if (error instanceof SourceFailure && error.code === 'descriptor_missing') return null
+			throw error
+		}
+	}
 
 	private async request(
 		path: string,
