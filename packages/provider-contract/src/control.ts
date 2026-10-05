@@ -321,6 +321,14 @@ export interface ProviderNamespaceCapabilities {
  * every provider-specific deploy lifecycle capability.
  */
 export interface ControlProvider {
+	/** Read-only external quiescence evidence, independent of deployment success or remaining reconciliation. */
+	observeRun?(input: ProviderRunReference): Promise<{ readonly state: 'running' | 'terminal' | 'unknown' }>
+	/** Read-only live evidence; an external id does not by itself identify a source commit. */
+	observeDeployment?(input: {
+		readonly app: ProviderApp
+		readonly environment: ProviderEnvironment
+		readonly signal: AbortSignal
+	}): Promise<{ readonly externalId: string | null }>
 	readonly id: string
 	normalizeRegistration(input: ProviderRegistrationInput): ProviderRegistration
 	resolveSource?(input: ProviderSourceResolutionInput): Promise<ProviderSourceResolution>
