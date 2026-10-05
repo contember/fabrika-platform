@@ -279,6 +279,8 @@ describe('the migration renames the sessions the bypass already minted', () => {
 				'0010_oauth_admission_and_delegation_identity.sql',
 				'0011_data_authority.sql',
 				'0012_data_authority_enrollment.sql',
+				'0013_data_authority_inspection.sql',
+				'0014_delegation_source_authority.sql',
 			])
 
 			const { results } = await db.prepare('SELECT id, authentication_method FROM sessions ORDER BY id')

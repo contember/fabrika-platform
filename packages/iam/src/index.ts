@@ -9,17 +9,22 @@ import type {
 	DelegateAccessResult,
 	DelegationRefreshCaller,
 	DenyDeviceAuthorizationResult,
+	EnrollDataAuthorityInspectionTargetInput,
+	EnrollDataAuthorityInspectionTargetResult,
 	EnrollDataAuthorityTargetInput,
 	EnrollDataAuthorityTargetResult,
 	EstablishDataAuthorityInput,
 	ExchangeAuthCodeInput,
 	ExchangeAuthCodeResult,
+	IamDataAuthorityInspectionRpc,
 	IamDataAuthorityProvisioningRpc,
 	IamDataAuthorityRpc,
 	IamDelegationRefreshRpc,
 	IamDelegationRpc,
 	IamHandoffRpc,
 	IamRpc,
+	InspectDataAuthorityEnrollmentInput,
+	InspectDataAuthorityEnrollmentResult,
 	InspectDeviceAuthorizationInput,
 	InspectDeviceAuthorizationResult,
 	IssueJwtInput,
@@ -46,7 +51,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers'
 import { createIamApp } from './app'
 import { runIamMaintenance } from './cron'
 import { createIamDataAuthorityRpc } from './data-authority'
-import { createIamDataAuthorityProvisioningRpc } from './data-authority-provisioning'
+import { createIamDataAuthorityInspectionRpc, createIamDataAuthorityProvisioningRpc } from './data-authority-provisioning'
 import { createIamRepositories } from './db'
 import { createIamDelegationRpc } from './delegation'
 import { createIamDelegationRefreshRpc } from './delegation-refresh'
@@ -181,8 +186,29 @@ export class Propustka extends WorkerEntrypoint<WorkerBindings> implements IamRp
 export default Propustka
 
 export class IamDataAuthorityProvisioning extends WorkerEntrypoint<WorkerBindings> implements IamDataAuthorityProvisioningRpc {
+	enrollInspectionTarget(
+		caller: DataAuthorityProvisioningCaller,
+		input: EnrollDataAuthorityInspectionTargetInput,
+	): Promise<EnrollDataAuthorityInspectionTargetResult> {
+		return createIamDataAuthorityProvisioningRpc(iamEnv(this.env)).enrollInspectionTarget(caller, input)
+	}
+	inspectEnrollment(
+		caller: DataAuthorityProvisioningCaller,
+		input: InspectDataAuthorityEnrollmentInput,
+	): Promise<InspectDataAuthorityEnrollmentResult> {
+		return createIamDataAuthorityProvisioningRpc(iamEnv(this.env)).inspectEnrollment(caller, input)
+	}
 	enrollTarget(caller: DataAuthorityProvisioningCaller, input: EnrollDataAuthorityTargetInput): Promise<EnrollDataAuthorityTargetResult> {
 		return createIamDataAuthorityProvisioningRpc(iamEnv(this.env)).enrollTarget(caller, input)
+	}
+}
+
+export class IamDataAuthorityInspection extends WorkerEntrypoint<WorkerBindings> implements IamDataAuthorityInspectionRpc {
+	inspectEnrollment(
+		caller: DataAuthorityProvisioningCaller,
+		input: InspectDataAuthorityEnrollmentInput,
+	): Promise<InspectDataAuthorityEnrollmentResult> {
+		return createIamDataAuthorityInspectionRpc(iamEnv(this.env)).inspectEnrollment(caller, input)
 	}
 }
 

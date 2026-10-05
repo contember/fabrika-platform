@@ -25,7 +25,7 @@ export type DelegateAccessResult =
 
 /** Separate until both IAM transports implement it. No optional method on the existing IamRpc. */
 export interface IamDelegationRpc {
-	/** Verify source resource/app, re-resolve target grants, intersect exact scoped permissions, cap TTL at source expiry. */
+	/** Reauthorize exact retries against original provenance, grants, targets and immutable expiry; each success mints a fresh JTI. */
 	delegateAccess(input: DelegateAccessInput): Promise<DelegateAccessResult>
 }
 

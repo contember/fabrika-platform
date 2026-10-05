@@ -19,6 +19,7 @@ export interface DataAuthorityProvisioningPolicy {
 	constraintsDigest: string
 	sources: { app: string; audience: string }[]
 	permissions: KeyGrant[]
+	inspectionRegistrationIds?: string[]
 }
 function identifier(value: unknown): value is string {
 	return isNonemptyText(value) && !value.includes('*')
@@ -41,6 +42,7 @@ export function parseDataAuthorityProvisioningConfig(raw: string | undefined): D
 			environment = prop(entry, 'environment'),
 			constraintsDigest = prop(entry, 'constraintsDigest'),
 			rawSources = prop(entry, 'sources')
+		const inspectionRegistrationIds = prop(entry, 'inspectionRegistrationIds')
 		if (
 			!provisioningFields(entry, [
 				'registrationId',
@@ -52,11 +54,15 @@ export function parseDataAuthorityProvisioningConfig(raw: string | undefined): D
 				'constraintsDigest',
 				'sources',
 				'permissions',
+				'inspectionRegistrationIds',
 			])
 			|| !identifier(registrationId) || !isNonemptyText(secret) || secret.length < 32 || !identifier(dataRegistrationId)
 			|| !identifier(appId) || !identifier(environment) || typeof constraintsDigest !== 'string' || !/^[0-9a-f]{64}$/.test(constraintsDigest)
 			|| publishedSource === null || permissions === null || !Array.isArray(rawSources) || rawSources.length === 0 || rawSources.length > 32
 			|| policies.some((policy) => policy.registrationId === registrationId || policy.secret === secret)
+			|| inspectionRegistrationIds !== undefined && (!Array.isArray(inspectionRegistrationIds) || inspectionRegistrationIds.length === 0
+					|| inspectionRegistrationIds.length > 64 || !inspectionRegistrationIds.every(identifier)
+					|| new Set(inspectionRegistrationIds).size !== inspectionRegistrationIds.length)
 		) throw new Error('Invalid DATA_AUTHORITY_PROVISIONING_CONFIG')
 		const sources: DataAuthorityProvisioningPolicy['sources'] = []
 		for (const source of rawSources) {
@@ -67,7 +73,18 @@ export function parseDataAuthorityProvisioningConfig(raw: string | undefined): D
 			) throw new Error('Invalid DATA_AUTHORITY_PROVISIONING_CONFIG')
 			sources.push({ app, audience })
 		}
-		policies.push({ registrationId, secret, dataRegistrationId, publishedSource, appId, environment, constraintsDigest, sources, permissions })
+		policies.push({
+			registrationId,
+			secret,
+			dataRegistrationId,
+			publishedSource,
+			appId,
+			environment,
+			constraintsDigest,
+			sources,
+			permissions,
+			...(inspectionRegistrationIds === undefined ? {} : { inspectionRegistrationIds }),
+		})
 	}
 	return policies
 }

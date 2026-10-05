@@ -14,6 +14,9 @@
 # generated per isolate (dev only; sessions reset on restart). Real keys (stage/prod) are a JSON
 # array of EC P-256 private JWKs, provisioned via `wrangler secret put FABRIKA_IAM_SIGNING_KEYS`.
 FABRIKA_IAM_SIGNING_KEYS=
+# Worker and Bun configuration reject inspection keys reused for admin, data, provisioning or refresh.
+# Admin comparison uses the trimmed FABRIKA_IAM_PROVISIONING_KEY; registration secrets stay exact.
+# Bun also rejects inspection-key reuse for RPC, proxy and delegation transports before opening Postgres.
 # OIDC client secret — required only when OIDC is enabled. The provider is generic:
 # OIDC_ISSUER (a var) selects ANY OIDC provider via discovery; only the secret lives here.
 OIDC_CLIENT_SECRET=local-oidc-client-secret

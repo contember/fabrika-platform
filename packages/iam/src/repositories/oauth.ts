@@ -48,7 +48,7 @@ export interface OAuthRefreshRow {
 	revoked_at: number | null
 }
 
-export interface DelegationRefreshRecord {
+export interface DelegationOperationRecord {
 	id: string
 	principal_id: string
 	source_app: string
@@ -59,7 +59,15 @@ export interface DelegationRefreshRecord {
 	targets: string
 	grant_ids: string
 	source_permissions: string | null
+	source_authority: string | null
+	source_kind: string | null
+	source_id: string | null
+	coordinate_digest: string | null
+	created_at: number
 	expires_at: number
+}
+
+export interface DelegationRefreshRecord extends DelegationOperationRecord {
 	jti: string
 	mint_provenance: string
 	mint_expires_at: number
@@ -257,6 +265,7 @@ export class OAuthRepository {
 		provenance: string
 		permissions: string
 		sourcePermissions: string
+		sourceAuthority: string
 		targets: string
 		grantIds: string
 		requestId: string
@@ -264,13 +273,13 @@ export class OAuthRepository {
 		sourceKind: 'oauth' | 'session' | 'credential'
 		sourceId: string
 		coordinateDigest: string
-	}): Promise<string | null> {
+	}): Promise<DelegationOperationRecord | null> {
 		const row = await this.db.prepare(`INSERT INTO iam_delegations
 			(id, principal_id, source_app, target_app, resource, provenance, permissions, targets, grant_ids, request_id, created_at, expires_at,
-			 source_kind, source_id, coordinate_digest, source_permissions)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 source_kind, source_id, coordinate_digest, source_permissions, source_authority)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (source_kind, source_id, source_app, request_id) DO UPDATE SET id = iam_delegations.id
-			WHERE iam_delegations.coordinate_digest = excluded.coordinate_digest RETURNING id`).bind(
+			WHERE iam_delegations.coordinate_digest = excluded.coordinate_digest RETURNING *`).bind(
 			input.id,
 			input.principalId,
 			input.sourceApp,
@@ -287,8 +296,9 @@ export class OAuthRepository {
 			input.sourceId,
 			input.coordinateDigest,
 			input.sourcePermissions,
-		).first<{ id: string }>()
-		return row?.id ?? null
+			input.sourceAuthority,
+		).first<DelegationOperationRecord>()
+		return row
 	}
 
 	async recordDelegationMint(input: { jti: string; delegationId: string; provenance: string; grantIds: string; expiresAt: number }): Promise<void> {
@@ -299,7 +309,7 @@ export class OAuthRepository {
 	delegationForRefresh(id: string): Promise<DelegationRefreshRecord | null> {
 		return this.db.prepare(`SELECT d.*, m.jti, m.provenance AS mint_provenance, m.expires_at AS mint_expires_at
 			FROM iam_delegations d JOIN iam_delegation_mints m ON m.delegation_id = d.id
-			WHERE d.id = ? AND m.expires_at = d.expires_at ORDER BY m.created_at, m.jti LIMIT 1`)
-			.bind(id).first<DelegationRefreshRecord>()
+			WHERE d.id = ? AND m.expires_at > ? AND m.expires_at <= d.expires_at ORDER BY m.created_at, m.jti LIMIT 1`)
+			.bind(id, unixNow()).first<DelegationRefreshRecord>()
 	}
 }

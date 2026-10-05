@@ -14,6 +14,7 @@ import { readEnvironmentName } from '@fabrika/auth-core'
 import { createBackgroundTasks, PostgresDatabase } from '@fabrika/platform-node'
 import { createIamRepositories } from '../db'
 import type { Env, RequestContext } from '../env'
+import { parseIamAuthorityConfig } from '../services'
 
 /** Config that exists ONLY off Workers — the process's own knobs, not part of the service's `Env`. */
 export interface ProcessConfig {
@@ -86,6 +87,19 @@ export function createRuntime(source: Record<string, string | undefined> = proce
 		proxyKey: sharedSecret(source, 'FABRIKA_IAM_PROXY_KEY'),
 		delegationKey: sharedSecret(source, 'FABRIKA_IAM_DELEGATION_KEY'),
 	}
+	const authorityConfig = {
+		DATA_AUTHORITY_INSPECTION_CONFIG: source['FABRIKA_IAM_DATA_AUTHORITY_INSPECTION_CONFIG'],
+		DATA_AUTHORITY_PROVISIONING_CONFIG: source['FABRIKA_IAM_DATA_AUTHORITY_PROVISIONING_CONFIG'],
+		DATA_AUTHORITY_CONFIG: source['FABRIKA_IAM_DATA_AUTHORITY_CONFIG'],
+		DELEGATION_REFRESH_CONFIG: source['FABRIKA_IAM_DELEGATION_REFRESH_CONFIG'],
+		FABRIKA_IAM_PROVISIONING_KEY: source['FABRIKA_IAM_PROVISIONING_KEY'] ?? '',
+	}
+	const { dataAuthorityInspection } = parseIamAuthorityConfig(authorityConfig)
+	if (
+		dataAuthorityInspection.some(entry => [config.rpcKey, config.proxyKey, config.delegationKey].includes(entry.secret))
+	) {
+		throw new Error('IAM inspection requires a separate credential')
+	}
 
 	const db = PostgresDatabase.connect(databaseUrl)
 	const tasks = createBackgroundTasks({ label: 'iam background task' })
@@ -103,15 +117,12 @@ export function createRuntime(source: Record<string, string | undefined> = proce
 		// gateway default) stays distinguishable from an explicit empty value (no JWT may administer).
 		ADMIN_AUDIENCES: source['FABRIKA_IAM_ADMIN_AUDIENCES'],
 		OAUTH_CONFIG: source['FABRIKA_IAM_OAUTH_CONFIG'],
-		DATA_AUTHORITY_CONFIG: source['FABRIKA_IAM_DATA_AUTHORITY_CONFIG'],
-		DATA_AUTHORITY_PROVISIONING_CONFIG: source['FABRIKA_IAM_DATA_AUTHORITY_PROVISIONING_CONFIG'],
-		DELEGATION_REFRESH_CONFIG: source['FABRIKA_IAM_DELEGATION_REFRESH_CONFIG'],
+		...authorityConfig,
 		ENVIRONMENT: environment,
 		LOCAL_DEV_LOGIN: source['LOCAL_DEV_LOGIN'] ?? '',
 		ISSUER: issuer,
 		// Empty off-local is refused by `getSigner`, not here — one owner for that rule.
 		FABRIKA_IAM_SIGNING_KEYS: source['FABRIKA_IAM_SIGNING_KEYS'] ?? '',
-		FABRIKA_IAM_PROVISIONING_KEY: source['FABRIKA_IAM_PROVISIONING_KEY'] ?? '',
 		OIDC_ENABLED: String(oidcEnabled),
 		PASSWORD_ENABLED: String(passwordEnabled),
 		OIDC_ISSUER: oidcIssuer,

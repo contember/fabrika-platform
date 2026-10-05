@@ -23,6 +23,8 @@ export type { AuthCarrier, Middleware } from './middleware'
 // `env.IAM` — because the contract is unchanged and only the transport differs.
 export { HttpIamDataAuthorityRpc } from './data-authority-http'
 export type { HttpIamDataAuthorityRpcOptions } from './data-authority-http'
+export { HttpIamDataAuthorityInspectionRpc } from './data-authority-inspection-http'
+export type { HttpIamDataAuthorityInspectionRpcOptions } from './data-authority-inspection-http'
 export { HttpIamDataAuthorityProvisioningRpc } from './data-authority-provisioning-http'
 export type { HttpIamDataAuthorityProvisioningRpcOptions } from './data-authority-provisioning-http'
 export { HttpIamDelegationRpc } from './delegation-http'
@@ -72,6 +74,7 @@ export type {
 	CredentialLocation,
 	DataAuthorityCaller,
 	DataAuthorityDispatchEffect,
+	DataAuthorityEnrollmentMetadata,
 	DataAuthorityProvisioningCaller,
 	DataAuthorityResult,
 	DataAuthoritySnapshot,
@@ -85,16 +88,21 @@ export type {
 	DelegationTargetPermission,
 	DomainEvent,
 	DownstreamDelegationGrant,
+	EnrollDataAuthorityInspectionTargetInput,
+	EnrollDataAuthorityInspectionTargetResult,
 	EnrollDataAuthorityTargetInput,
 	EnrollDataAuthorityTargetResult,
 	EstablishDataAuthorityInput,
 	GateKind,
 	GateRule,
+	IamDataAuthorityInspectionRpc,
 	IamDataAuthorityProvisioningRpc,
 	IamDataAuthorityRpc,
 	IamDelegationRefreshRpc,
 	IamDelegationRpc,
 	IamRpc,
+	InspectDataAuthorityEnrollmentInput,
+	InspectDataAuthorityEnrollmentResult,
 	PrepareDispatchAuthorityInput,
 	PrincipalListItem,
 	PublishedAuthoritySource,
@@ -104,4 +112,5 @@ export type {
 	RoleDef,
 	Scope,
 	TokenAudienceProfile,
+	VerifiedDataAuthorityEnrollment,
 } from '@fabrika/auth-core'

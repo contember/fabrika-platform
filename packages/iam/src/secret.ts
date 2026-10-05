@@ -10,6 +10,10 @@ export async function hashToken(token: string): Promise<string> {
 	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
+export function normalizeProvisioningAdminKey(value: string | undefined): string {
+	return (value ?? '').trim()
+}
+
 /**
  * Constant-time equality for two SHA-256 hex digests (`hashToken` output). Compares hashes, not raw
  * secrets, and in constant time over equal-length inputs — so neither a length nor a per-character

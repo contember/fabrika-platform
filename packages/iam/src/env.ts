@@ -52,6 +52,8 @@ export interface Env {
 	/** Secret JSON: each trusted data registration contains its own transport credential. */
 	DATA_AUTHORITY_CONFIG?: string
 	DATA_AUTHORITY_PROVISIONING_CONFIG?: string
+	/** Secret JSON: read-only callers with exact enrolled-target/source allowlists and separate keys. */
+	DATA_AUTHORITY_INSPECTION_CONFIG?: string
 	DELEGATION_REFRESH_CONFIG?: string
 	/** `local` / `stage` / `prod`. */
 	ENVIRONMENT: string

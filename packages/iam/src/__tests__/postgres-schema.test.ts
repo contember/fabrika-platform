@@ -97,6 +97,8 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0010_oauth_admission_and_delegation_identity.sql' },
 			{ bundle: 'iam', name: '0011_data_authority.sql' },
 			{ bundle: 'iam', name: '0012_data_authority_enrollment.sql' },
+			{ bundle: 'iam', name: '0013_data_authority_inspection.sql' },
+			{ bundle: 'iam', name: '0014_delegation_source_authority.sql' },
 		])
 	})
 
@@ -132,6 +134,8 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'auth_codes',
 				'app_return_origins',
 				'device_authorizations',
+				'iam_data_authority_inspection_targets',
+				'iam_data_authority_inspection_enrollments',
 			]
 		) {
 			expect(names).toContain(table)

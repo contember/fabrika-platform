@@ -12,19 +12,24 @@ import {
 	type PermissionEntry,
 	permits,
 	type PrincipalType,
-	type RoleDef,
 } from '@fabrika/auth-core'
 import { sessionUsable } from './auth'
 import { canonicalAuthorityPermissions, canonicalAuthorityValue, compareAuthorityValues } from './data-authority-values'
-import { type GrantRow, principalStatus } from './db'
+import { type GrantRow, type PrincipalRow, principalStatus } from './db'
+import {
+	delegationGrantRoles,
+	type DelegationSourceAuthority,
+	parseDelegationSourceAuthority,
+	uniqueSourcePermissions,
+} from './delegation-source-authority'
 import type { Env } from './env'
 import { parseJsonOrNull, prop } from './json'
 import { concreteAuthority, oauthGrantAuthority, permissionEntries } from './oauth-authority'
 import { managedClient } from './oauth-client'
+import type { DelegationEvidence } from './repositories/data-authority'
 import type { SessionRow } from './repositories/sessions'
 import { unixNow } from './repositories/sql'
 import { computePermissions, resolveServicePermissions, resolveUserPermissions } from './resolve'
-import { makeRoleSource } from './roles'
 import { hashToken } from './secret'
 import type { Services } from './services'
 import { getSigner, verifyAccessToken } from './signing'
@@ -220,6 +225,8 @@ async function delegationGrantWitnesses(
 	sourcePermissions: KeyGrant[],
 	targetPermissions: KeyGrant[],
 	oauthGrantId: string | null,
+	originalAuthority: DelegationSourceAuthority | null,
+	principal: PrincipalRow,
 ) {
 	const ids = parseJsonOrNull(rawIds)
 	if (
@@ -247,22 +254,29 @@ async function delegationGrantWitnesses(
 			witnesses.push({ app: source.app, grantId: id })
 		}
 	}
-	for (
-		const authority of [
-			{ app: sourceApp, grants: sourceGrants, permissions: sourcePermissions },
-			{ app: source.app, grants: targetGrants, permissions: targetPermissions },
-		]
-	) {
-		const definitions: Record<string, RoleDef> = {}
-		for (const role of await services.repositories.appSchema.listRoles(authority.app)) {
-			const permissions = parseJsonOrNull(role.permissions)
-			if (Array.isArray(permissions) && permissions.every((permission): permission is string => typeof permission === 'string')) {
-				definitions[role.role_key] = { name: role.name, permissions }
-			}
+	const sourceRoles = await delegationGrantRoles(services, sourceApp)
+	if (originalAuthority === null) {
+		const explicit = computePermissions({ app: sourceApp, grants: sourceGrants, isBootstrapAdmin: false }, sourceRoles)
+		if (!sourcePermissions.every((permission) => permits(explicit, permission.action, permission.scope ?? undefined))) return null
+	} else {
+		for (const original of originalAuthority.grants) {
+			const grant = sourceGrants.find((entry) => entry.id === original.id && entry.app === original.app)
+			if (grant === undefined) return null
+			const explicit = computePermissions({ app: sourceApp, grants: [grant], isBootstrapAdmin: false }, sourceRoles)
+			if (!original.permissions.every((permission) => permits(explicit, permission.action, permission.scope ?? undefined))) return null
 		}
-		const live = computePermissions({ app: authority.app, grants: authority.grants, isBootstrapAdmin: false }, makeRoleSource(definitions))
-		if (!authority.permissions.every((permission) => permits(live, permission.action, permission.scope ?? undefined))) return null
+		const bootstrap = originalAuthority.bootstrap
+		if (
+			bootstrap !== null && (principal.type !== 'user' || principal.email !== bootstrap.email || !services.config.bootstrapAdmins.has(bootstrap.email))
+		) {
+			return null
+		}
 	}
+	const target = computePermissions(
+		{ app: source.app, grants: targetGrants, isBootstrapAdmin: false },
+		await delegationGrantRoles(services, source.app),
+	)
+	if (!targetPermissions.every((permission) => permits(target, permission.action, permission.scope ?? undefined))) return null
 	return { witnesses, expiresAt }
 }
 
@@ -277,13 +291,24 @@ export async function liveDataAuthoritySource(services: Services, source: DataAu
 	}
 	if (source.jti === null || source.permissions === null) return null
 	const record = await services.repositories.dataAuthority.delegation(provenance.delegationId, source.jti)
-	const mintProvenance = record === null ? null : parseAuthenticationProvenance(parseJsonOrNull(record.mint_provenance))
-	const originalSource = record === null ? null : parseAuthenticationProvenance(parseJsonOrNull(record.provenance))
+	return record === null ? null : liveDelegationAuthoritySource(services, source, record)
+}
+
+export async function liveDelegationAuthoritySource(
+	services: Services,
+	source: DataAuthoritySource,
+	record: DelegationEvidence,
+): Promise<LiveDataSource | null> {
+	const provenance = source.provenance
+	if (provenance.kind !== 'delegation' || source.permissions === null || source.expiresAt <= unixNow()) return null
+	const mintProvenance = parseAuthenticationProvenance(parseJsonOrNull(record.mint_provenance))
+	const originalSource = parseAuthenticationProvenance(parseJsonOrNull(record.provenance))
 	if (
-		record === null || mintProvenance === null || originalSource === null || originalSource.kind === 'delegation'
+		mintProvenance === null || originalSource === null || originalSource.kind === 'delegation'
 		|| originalSource.kind === 'legacy' || originalSource.kind === 'capability' || record.coordinate_digest === null
 		|| record.principal_id !== source.actorId || record.target_app !== source.app || record.resource !== source.audience
-		|| record.source_app !== provenance.sourceApp || record.mint_expires_at !== source.expiresAt
+		|| record.id !== provenance.delegationId || record.source_app !== provenance.sourceApp || record.mint_expires_at !== source.expiresAt
+		|| source.expiresAt > record.expires_at
 		|| record.expires_at <= unixNow() || record.source_permissions === null
 		|| canonicalAuthorityValue(mintProvenance) !== canonicalAuthorityValue(provenance)
 		|| canonicalAuthorityValue(dataSourceIdentity(originalSource)) !== canonicalAuthorityValue(dataSourceIdentity(provenance.source))
@@ -291,12 +316,18 @@ export async function liveDataAuthoritySource(services: Services, source: DataAu
 	) return null
 	const permissions = parseDelegatedPermissions(parseJsonOrNull(record.permissions)), targets = parseDelegationTargets(parseJsonOrNull(record.targets))
 	const sourcePermissions = parseDataAuthorityPermissions(parseJsonOrNull(record.source_permissions))
+	const originalAuthority = record.source_authority === null ? null : parseDelegationSourceAuthority(parseJsonOrNull(record.source_authority))
 	if (
 		permissions === null || targets === null || sourcePermissions === null || canonicalAuthorityValue(canonicalAuthorityPermissions(permissions))
 			!== canonicalAuthorityValue(canonicalAuthorityPermissions(source.permissions))
 		|| canonicalAuthorityValue([...targets].sort(compareAuthorityValues))
 			!== canonicalAuthorityValue([...provenance.targets].sort(compareAuthorityValues))
+		|| record.source_authority !== null && originalAuthority === null
 	) return null
+	if (originalAuthority !== null) {
+		const backed = [...originalAuthority.grants.flatMap((grant) => grant.permissions), ...(originalAuthority.bootstrap?.permissions ?? [])]
+		if (canonicalAuthorityValue(uniqueSourcePermissions(backed)) !== canonicalAuthorityValue(uniqueSourcePermissions(sourcePermissions))) return null
+	}
 	const config = services.config.oauth
 	if (config === undefined) return null
 	const originalGrant = provenance.source.kind === 'oauth' ? await services.repositories.oauth.grant(provenance.source.grantId) : null
@@ -332,6 +363,8 @@ export async function liveDataAuthoritySource(services: Services, source: DataAu
 			&& permits(originalLive.permissions, permission.action, permission.scope ?? undefined)
 		)
 	) return null
+	const principal = await services.repositories.principals.getPrincipalById(source.actorId)
+	if (principal === null) return null
 	const oauthGrantId = provenance.source.kind === 'oauth' ? provenance.source.grantId : null
 	const originalWitnesses = await delegationGrantWitnesses(
 		services,
@@ -341,6 +374,8 @@ export async function liveDataAuthoritySource(services: Services, source: DataAu
 		sourcePermissions,
 		permissions,
 		oauthGrantId,
+		originalAuthority,
+		principal,
 	)
 	const mintWitnesses = await delegationGrantWitnesses(
 		services,
@@ -350,6 +385,8 @@ export async function liveDataAuthoritySource(services: Services, source: DataAu
 		sourcePermissions,
 		permissions,
 		oauthGrantId,
+		originalAuthority,
+		principal,
 	)
 	if (originalWitnesses === null || mintWitnesses === null) return null
 	const requested = { app: source.app, resource: source.audience, permissions, targets }
@@ -367,8 +404,6 @@ export async function liveDataAuthoritySource(services: Services, source: DataAu
 		)
 		if (ceiling === undefined || !fitsDownstreamDelegationGrant(requested, ceiling.downstream)) return null
 	}
-	const principal = await services.repositories.principals.getPrincipalById(source.actorId)
-	if (principal === null) return null
 	const targetPermissions = principal.type === 'service'
 		? await resolveServicePermissions(services.repositories, principal, source.app)
 		: await resolveUserPermissions({

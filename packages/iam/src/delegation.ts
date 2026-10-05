@@ -1,5 +1,6 @@
 import {
 	API_KEY_PREFIX,
+	type AuthenticationProvenance,
 	buildResourceAccessClaims,
 	DEFAULT_TOKEN_TTL_SECONDS,
 	type DelegatableAuthentication,
@@ -7,15 +8,20 @@ import {
 	fitsDownstreamDelegationGrant,
 	type IamDelegationRpc,
 	nativeDelegationClientId,
+	parseAuthenticationProvenance,
+	parseDataAuthorityPermissions,
 	parseDelegateAccessInput,
 	parseDelegateAccessResult,
 	type PermissionEntry,
 	permits,
 	uuidv7,
 } from '@fabrika/auth-core'
+import { liveDelegationAuthoritySource, parseDataAuthoritySource } from './data-authority-source'
 import { canonicalAuthorityPermissions } from './data-authority-values'
+import { captureDelegationSourceAuthority } from './delegation-source-authority'
 import type { Env } from './env'
 import { interactiveSession } from './interactive'
+import { parseJsonOrNull } from './json'
 import { concreteAuthority, oauthGrantAuthority, permissionEntries } from './oauth-authority'
 import { managedClient } from './oauth-client'
 import { targetAppsCovered } from './oauth-config'
@@ -148,15 +154,18 @@ export async function delegateAccess(services: Services, env: Env, raw: unknown)
 	if (sourceGrantAuthority === null && (principal.email === null || !services.config.bootstrapAdmins.has(principal.email))) {
 		return { ok: false, reason: 'authority_lost' }
 	}
+	const sourceGrants = await services.repositories.grants.getActiveGrantsForApp(principal.id, input.sourceApp)
+	const sourceBacking = await captureDelegationSourceAuthority(services, principal, input.sourceApp, sourceGrants, source.permissions)
+	if (sourceBacking === null) return { ok: false, reason: 'authority_lost' }
 	const now = unixNow()
-	const expiresAt = Math.min(
+	let expiresAt = Math.min(
 		now + DEFAULT_TOKEN_TTL_SECONDS,
 		source.expiresAt,
 		targetAuthority.expiresAt,
 		sourceGrantAuthority?.expiresAt ?? Number.POSITIVE_INFINITY,
+		...sourceGrants.map((entry) => entry.expires_at ?? Number.POSITIVE_INFINITY),
 	)
 	if (expiresAt <= now) return { ok: false, reason: 'authority_lost' }
-	const sourceGrants = await services.repositories.grants.getActiveGrantsForApp(principal.id, input.sourceApp)
 	const grantIds = [
 		...new Set([
 			...sourceGrants.map((entry) => entry.id),
@@ -178,7 +187,7 @@ export async function delegateAccess(services: Services, env: Env, raw: unknown)
 		permissions: input.permissions.map((entry) => JSON.stringify([entry.action, entry.scope.type, entry.scope.value])).sort(),
 		targets: input.targets.map((entry) => JSON.stringify([entry.action, entry.target.appId, entry.target.env])).sort(),
 	}))
-	const delegationId = await services.repositories.oauth.claimDelegationOperation({
+	const operation = await services.repositories.oauth.claimDelegationOperation({
 		id: uuidv7(),
 		principalId: principal.id,
 		sourceApp: input.sourceApp,
@@ -187,6 +196,7 @@ export async function delegateAccess(services: Services, env: Env, raw: unknown)
 		provenance: JSON.stringify(source.authentication),
 		permissions: JSON.stringify(input.permissions),
 		sourcePermissions: JSON.stringify(canonicalAuthorityPermissions(source.permissions)),
+		sourceAuthority: JSON.stringify(sourceBacking),
 		targets: JSON.stringify(input.targets),
 		grantIds: JSON.stringify(grantIds),
 		requestId: input.requestId,
@@ -195,9 +205,46 @@ export async function delegateAccess(services: Services, env: Env, raw: unknown)
 		sourceId,
 		coordinateDigest,
 	})
-	if (delegationId === null) return { ok: false, reason: 'not_allowed' }
-	const authentication = { kind: 'delegation', delegationId, sourceApp: input.sourceApp, source: source.authentication, targets: input.targets }
+	if (operation === null) return { ok: false, reason: 'not_allowed' }
+	expiresAt = Math.min(expiresAt, operation.expires_at)
+	if (expiresAt <= unixNow()) return { ok: false, reason: 'authority_lost' }
+	const original = parseAuthenticationProvenance(parseJsonOrNull(operation.provenance))
+	const originalPermissions = parseDataAuthorityPermissions(parseJsonOrNull(operation.source_permissions ?? 'null'))
+	if (
+		original === null || original.kind === 'legacy' || original.kind === 'delegation' || original.kind === 'capability'
+		|| originalPermissions === null || !originalPermissions.every((entry) => permits(source.permissions, entry.action, entry.scope ?? undefined))
+	) {
+		return { ok: false, reason: 'authority_lost' }
+	}
+	const delegationId = operation.id
+	const authentication: AuthenticationProvenance = {
+		kind: 'delegation',
+		delegationId,
+		sourceApp: input.sourceApp,
+		source: original,
+		targets: input.targets,
+	}
 	const tokenId = uuidv7()
+	const proposedSource = parseDataAuthoritySource({
+		actorId: principal.id,
+		principalType: principal.type,
+		app: input.targetApp,
+		audience: input.resource,
+		provenance: authentication,
+		permissions: input.permissions,
+		expiresAt,
+		jti: tokenId,
+	})
+	const live = proposedSource === null ? null : await liveDelegationAuthoritySource(services, proposedSource, {
+		...operation,
+		mint_provenance: JSON.stringify(authentication),
+		mint_grant_ids: JSON.stringify(grantIds),
+		mint_created_at: now,
+		mint_expires_at: expiresAt,
+	})
+	if (live === null) return { ok: false, reason: 'authority_lost' }
+	expiresAt = Math.min(expiresAt, live.expiresAt)
+	if (expiresAt <= unixNow()) return { ok: false, reason: 'authority_lost' }
 	const token = await (await getSigner(env)).sign(buildResourceAccessClaims({
 		iss: services.config.issuer,
 		app: input.targetApp,
@@ -208,11 +255,12 @@ export async function delegateAccess(services: Services, env: Env, raw: unknown)
 		issuedAt: now,
 		expiresAt,
 		permissions: permissionEntries(input.permissions),
-		authentication: { kind: 'delegation', delegationId, sourceApp: input.sourceApp, source: source.authentication, targets: input.targets },
-		clientId: source.authentication.kind === 'oauth' ? source.authentication.clientId : nativeDelegationClientId(input.sourceApp),
-		scopes: source.authentication.kind === 'oauth' ? source.authentication.scopes : [...new Set(input.targets.map((entry) => entry.action))],
+		authentication,
+		clientId: original.kind === 'oauth' ? original.clientId : nativeDelegationClientId(input.sourceApp),
+		scopes: original.kind === 'oauth' ? original.scopes : [...new Set(input.targets.map((entry) => entry.action))],
 		tokenId,
 	}))
+	if (expiresAt <= unixNow()) return { ok: false, reason: 'authority_lost' }
 	await services.repositories.oauth.recordDelegationMint({
 		jti: tokenId,
 		delegationId,

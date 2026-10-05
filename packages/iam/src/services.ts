@@ -3,6 +3,7 @@ import type { EmailSender } from '@fabrika/email'
 import { ResendEmailSender } from '@fabrika/email/resend'
 import { z } from 'zod'
 import { type DataAuthorityRegistration, parseDataAuthorityConfig } from './data-authority-config'
+import { type DataAuthorityInspectionRegistration, parseDataAuthorityInspectionConfig } from './data-authority-inspection-config'
 import { type DataAuthorityProvisioningPolicy, parseDataAuthorityProvisioningConfig } from './data-authority-provisioning-config'
 import type { IamRepositories } from './db'
 import { type DelegationRefreshRegistration, parseDelegationRefreshConfig } from './delegation-refresh-config'
@@ -12,6 +13,7 @@ import { type OAuthConfig, parseOAuthConfig } from './oauth-config'
 import { OidcClient } from './oidc'
 import { normalizeOrigin } from './origin'
 import { type PasswordHasher, WebCryptoPasswordHasher } from './password-crypto'
+import { normalizeProvisioningAdminKey } from './secret'
 
 /**
  * Pre-wired services + parsed config for every request. Handlers take `Services`
@@ -28,6 +30,7 @@ export interface Services {
 }
 
 export interface Config {
+	readonly dataAuthorityInspection?: readonly DataAuthorityInspectionRegistration[]
 	readonly dataAuthorityProvisioning?: readonly DataAuthorityProvisioningPolicy[]
 	readonly delegationRefresh?: readonly DelegationRefreshRegistration[]
 	readonly dataAuthority?: readonly DataAuthorityRegistration[]
@@ -133,7 +136,34 @@ function parseBootstrapAdmins(raw: string): Set<string> {
 	return new Set(parseStringArray(raw).map(normalizeEmailIdentity).filter((value) => value !== ''))
 }
 
+export function parseIamAuthorityConfig(
+	env: Pick<
+		Env,
+		| 'DATA_AUTHORITY_INSPECTION_CONFIG'
+		| 'DATA_AUTHORITY_PROVISIONING_CONFIG'
+		| 'DELEGATION_REFRESH_CONFIG'
+		| 'DATA_AUTHORITY_CONFIG'
+		| 'FABRIKA_IAM_PROVISIONING_KEY'
+	>,
+) {
+	const dataAuthorityInspection = parseDataAuthorityInspectionConfig(env.DATA_AUTHORITY_INSPECTION_CONFIG)
+	const dataAuthorityProvisioning = parseDataAuthorityProvisioningConfig(env.DATA_AUTHORITY_PROVISIONING_CONFIG)
+	const delegationRefresh = parseDelegationRefreshConfig(env.DELEGATION_REFRESH_CONFIG)
+	const dataAuthority = parseDataAuthorityConfig(env.DATA_AUTHORITY_CONFIG)
+	const privilegedKeys = [
+		normalizeProvisioningAdminKey(env.FABRIKA_IAM_PROVISIONING_KEY),
+		...dataAuthorityProvisioning.map(policy => policy.secret),
+		...delegationRefresh.map(registration => registration.secret),
+		...dataAuthority.map(registration => registration.secret),
+	]
+	if (dataAuthorityInspection.some(registration => privilegedKeys.includes(registration.secret))) {
+		throw new Error('IAM inspection requires a separate credential')
+	}
+	return { dataAuthorityInspection, dataAuthorityProvisioning, delegationRefresh, dataAuthority }
+}
+
 export function buildServices(env: Env): Services {
+	const authorityConfig = parseIamAuthorityConfig(env)
 	// This root's public origin IS `ISSUER`, so `local` cannot survive an IAM that mints tokens for a
 	// public name. Enforced here rather than per entrypoint because both engines pass through this
 	// function — the same reason `buildOidc` lives here.
@@ -150,9 +180,7 @@ export function buildServices(env: Env): Services {
 		passwordHasher: new WebCryptoPasswordHasher(),
 		email: buildEmailSender(env),
 		config: {
-			dataAuthorityProvisioning: parseDataAuthorityProvisioningConfig(env.DATA_AUTHORITY_PROVISIONING_CONFIG),
-			delegationRefresh: parseDelegationRefreshConfig(env.DELEGATION_REFRESH_CONFIG),
-			dataAuthority: parseDataAuthorityConfig(env.DATA_AUTHORITY_CONFIG),
+			...authorityConfig,
 			oauth: parseOAuthConfig(env.OAUTH_CONFIG),
 			human: {
 				emailDomains: parseStringArray(env.HUMAN_EMAIL_DOMAINS),

@@ -1,5 +1,6 @@
 import { uuidv7 } from '@fabrika/auth-core'
 import type { SqlDatabase } from '@fabrika/platform'
+import type { DelegationOperationRecord } from './oauth'
 import { unixNow } from './sql'
 
 export const DATA_AUTHORITY_LIMITS = { deployment: 4096, registration: 256, aliases: 8, dispatches: 32, receipts: 65536, registrationReceipts: 4096 }
@@ -40,22 +41,7 @@ export interface EnrolledAuthorityTarget {
 	created_at: number
 }
 
-export interface DelegationEvidence {
-	id: string
-	principal_id: string
-	source_app: string
-	target_app: string
-	resource: string
-	provenance: string
-	permissions: string
-	targets: string
-	grant_ids: string
-	source_permissions: string | null
-	source_kind: string | null
-	source_id: string | null
-	coordinate_digest: string | null
-	created_at: number
-	expires_at: number
+export interface DelegationEvidence extends DelegationOperationRecord {
 	mint_provenance: string
 	mint_grant_ids: string
 	mint_created_at: number

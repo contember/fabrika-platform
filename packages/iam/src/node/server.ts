@@ -19,6 +19,7 @@ import { createBunHandler } from '@fabrika/app/bun'
 import { CLIENT_ADDRESS_HEADER } from '@fabrika/auth-core'
 import { createIamApp } from '../app'
 import { DATA_AUTHORITY_PATH, handleDataAuthorityHttp } from '../data-authority-http'
+import { handleDataAuthorityInspectionHttp } from '../data-authority-inspection-http'
 import { handleDataAuthorityProvisioningHttp } from '../data-authority-provisioning-http'
 import { DELEGATION_REFRESH_PATH, handleDelegationRefreshHttp } from '../delegation-refresh-http'
 import { createRuntime, type Runtime } from './runtime'
@@ -40,6 +41,7 @@ export function createFetchHandler(runtime: Runtime): (request: Request) => Prom
 	return (request) => {
 		const pathname = new URL(request.url).pathname
 		if (pathname.startsWith('/data-authority-provisioning/')) return handleDataAuthorityProvisioningHttp(request, runtime.env)
+		if (pathname.startsWith('/data-authority-inspection/')) return handleDataAuthorityInspectionHttp(request, runtime.env)
 		if (pathname === DELEGATION_REFRESH_PATH) return handleDelegationRefreshHttp(request, runtime.env)
 		return pathname.startsWith(DATA_AUTHORITY_PATH) ? handleDataAuthorityHttp(request, runtime.env) : handler(request)
 	}

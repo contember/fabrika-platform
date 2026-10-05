@@ -3,11 +3,14 @@ import { parseOAuthTokenRequest } from '@fabrika/iam-contract'
 import type { SqlDatabase } from '@fabrika/platform'
 import { PostgresDatabase } from '@fabrika/platform-node'
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { createIamDataAuthorityRpc } from '../data-authority'
+import type { DataAuthorityRegistration } from '../data-authority-config'
 import { liveDataAuthoritySource, parseDataAuthoritySource } from '../data-authority-source'
 import { createIamRepositories } from '../db'
 import { delegateAccess } from '../delegation'
 import { createIamDelegationRefreshRpc } from '../delegation-refresh'
 import { type DelegationRefreshRegistration, parseDelegationRefreshConfig } from '../delegation-refresh-config'
+import { parseDelegationSourceAuthority } from '../delegation-source-authority'
 import { parseJsonOrNull } from '../json'
 import { exchangeOAuthToken } from '../oauth'
 import { hashToken } from '../secret'
@@ -87,13 +90,13 @@ for (const backend of ['sqlite', 'postgres']) {
 			await close()
 		})
 
-		async function delegated(credential?: string, requestId = 'original-operation') {
+		async function attemptDelegation(credential?: string, requestId = 'original-operation') {
 			if (credential === undefined) {
 				const minted = (await mintToken(buildServices(f.env), f.env, { app: 'builder', session: f.sessionToken, requestId: 'native-proof' })).result
 				if (!minted.ok) throw new Error('Missing native proof')
 				credential = minted.token
 			}
-			const result = await delegateAccess(f.services, f.env, {
+			return delegateAccess(f.services, f.env, {
 				requestId,
 				sourceApp: 'builder',
 				credential,
@@ -102,6 +105,9 @@ for (const backend of ['sqlite', 'postgres']) {
 				permissions: f.downstream.permissions,
 				targets: f.downstream.targets,
 			})
+		}
+		async function delegated(credential?: string, requestId = 'original-operation') {
+			const result = await attemptDelegation(credential, requestId)
 			if (!result.ok) throw new Error(`Missing real delegation: ${result.reason}`)
 			return result
 		}
@@ -119,6 +125,51 @@ for (const backend of ['sqlite', 'postgres']) {
 		function reconfigure() {
 			f.env.OAUTH_CONFIG = JSON.stringify(f.config)
 			f.env.DELEGATION_REFRESH_CONFIG = JSON.stringify([registration])
+		}
+		function bootstrapMember(enabled: boolean) {
+			const email = f.principal.email
+			if (email === null) throw new Error('Missing bootstrap mailbox')
+			f.services.config.bootstrapAdmins = new Set(enabled ? [email] : [])
+			f.env.IAM_BOOTSTRAP_ADMINS = JSON.stringify(enabled ? [email] : [])
+		}
+		function dataAuthority() {
+			const dataCaller = { registrationId: 'original-data', secret: 'private-original-data-registration-key' }
+			const target = {
+				appId: 'alpha',
+				environment: 'stage',
+				datasetId: 'alpha',
+				revisionId: 'v1',
+				actionId: 'deploy.trigger',
+				constraintsDigest: 'a'.repeat(64),
+			}
+			const dataRegistration: DataAuthorityRegistration = {
+				...dataCaller,
+				appId: target.appId,
+				environment: target.environment,
+				sources: [{ app: f.downstream.app, audience: f.downstream.resource }],
+				targets: [{
+					datasetId: target.datasetId,
+					revisionId: target.revisionId,
+					actionId: target.actionId,
+					constraintsDigest: target.constraintsDigest,
+					permissions: [{ action: 'deploy.trigger', scope: { type: 'app', value: 'alpha' } }],
+				}],
+				integrations: [],
+				maxDispatchSeconds: 300,
+				maxDispatchAttempts: 3,
+			}
+			f.env.DATA_AUTHORITY_CONFIG = JSON.stringify([dataRegistration])
+			const dataRpc = createIamDataAuthorityRpc(f.env)
+			return {
+				establish: (token: string, requestId: string) =>
+					dataRpc.establish(dataCaller, {
+						requestId,
+						sourceApp: f.downstream.app,
+						sourceAudience: f.downstream.resource,
+						sourceJwt: token,
+						target,
+					}),
+			}
 		}
 		async function oauthDelegated() {
 			const approved = await f.approve(), input = parseOAuthTokenRequest(approved.exchange)
@@ -400,7 +451,7 @@ for (const backend of ['sqlite', 'postgres']) {
 				await db.prepare('UPDATE grants SET expires_at = ? WHERE id = ?').bind(first.expiresAt + 600, f.targetGrant.id).run()
 				const reminted = await delegated()
 				expect(reminted.delegationId).toBe(first.delegationId)
-				expect(reminted.expiresAt).toBeGreaterThan(first.expiresAt)
+				expect(reminted.expiresAt).toBe(first.expiresAt)
 				expect(success(await rpc.refreshDelegation(caller, { delegationId: first.delegationId })).expiresAt).toBe(first.expiresAt)
 				clock.mockReturnValue((first.expiresAt + 1) * 1000)
 				expect(await rpc.refreshDelegation(caller, { delegationId: first.delegationId })).toEqual({ ok: false, code: 'forbidden' })
@@ -409,6 +460,272 @@ for (const backend of ['sqlite', 'postgres']) {
 				clock.mockRestore()
 			}
 		})
+
+		test('OAuth refresh beyond the original expiry refuses exact retry; a new operation receives a fresh bounded delegation', async () => {
+			const approved = await f.approve(), exchange = parseOAuthTokenRequest(approved.exchange)
+			if (exchange === null) throw new Error('Missing OAuth exchange input')
+			const issued = await exchangeOAuthToken(f.services, f.env, exchange)
+			if (issued?.refresh_token === undefined) throw new Error('Missing OAuth refresh credential')
+			const input = {
+				requestId: 'original-publication',
+				sourceApp: 'builder',
+				credential: issued.access_token,
+				targetApp: f.downstream.app,
+				resource: f.downstream.resource,
+				permissions: f.downstream.permissions,
+				targets: f.downstream.targets,
+			}
+			const first = await delegateAccess(f.services, f.env, input)
+			if (!first.ok) throw new Error('Missing original OAuth delegation')
+			const initial = await operations(), audits = await mints(), original = await claims(first.token)
+			const clock = spyOn(Date, 'now').mockReturnValue((first.expiresAt - 30) * 1000)
+			try {
+				const refreshed = await exchangeOAuthToken(f.services, f.env, {
+					grant_type: 'refresh_token',
+					client_id: f.clientId,
+					resource: f.authorization.resource,
+					refresh_token: issued.refresh_token,
+				})
+				if (refreshed?.refresh_token === undefined) throw new Error('Missing fresh OAuth proof')
+				input.credential = refreshed.access_token
+				const retry = await delegateAccess(f.services, f.env, input)
+				if (!retry.ok) throw new Error('Live exact retry failed')
+				expect(retry.delegationId).toBe(first.delegationId)
+				expect(retry.expiresAt).toBe(first.expiresAt)
+				const repeated = await claims(retry.token)
+				expect(repeated.jti).not.toBe(original.jti)
+				expect(repeated.authentication).toEqual(original.authentication)
+				clock.mockReturnValue((first.expiresAt + 1) * 1000)
+				expect(await rpc.refreshDelegation(caller, { delegationId: first.delegationId })).toEqual({ ok: false, code: 'forbidden' })
+				const afterExpiry = await exchangeOAuthToken(f.services, f.env, {
+					grant_type: 'refresh_token',
+					client_id: f.clientId,
+					resource: f.authorization.resource,
+					refresh_token: refreshed.refresh_token,
+				})
+				if (afterExpiry === null) throw new Error('OAuth refresh after delegation expiry failed')
+				input.credential = afterExpiry.access_token
+				expect(await delegateAccess(f.services, f.env, input)).toEqual({ ok: false, reason: 'authority_lost' })
+				expect(await operations()).toEqual(initial)
+				expect((await mints()).length).toBe(audits.length + 1)
+				const next = await delegateAccess(f.services, f.env, { ...input, requestId: 'new-publication' })
+				if (!next.ok) throw new Error('New publication delegation failed')
+				expect(next.delegationId).not.toBe(first.delegationId)
+				const nextClaims = await claims(next.token),
+					source = await verifyAccessToken(await getSigner(f.env), afterExpiry.access_token, { issuer: f.env.ISSUER })
+				if (source === null) throw new Error('Missing refreshed source claims')
+				expect(nextClaims.exp).toBeGreaterThan(first.expiresAt)
+				expect(nextClaims.exp).toBeLessThanOrEqual(source.exp)
+				expect(nextClaims.exp).toBeLessThanOrEqual(f.targetGrant.expires_at ?? Infinity)
+				expect(nextClaims.authentication).toMatchObject({ kind: 'delegation', delegationId: next.delegationId, source: source.authentication })
+				expect(nextClaims.perms).toEqual(original.perms)
+				expect(await rpc.refreshDelegation(caller, { delegationId: first.delegationId })).toEqual({ ok: false, code: 'forbidden' })
+				const snapshot = JSON.stringify([await operations(), await mints()])
+				for (
+					const secret of [
+						issued.access_token,
+						issued.refresh_token,
+						refreshed.access_token,
+						refreshed.refresh_token,
+						afterExpiry.access_token,
+						first.token,
+						retry.token,
+						next.token,
+					]
+				) {
+					expect(snapshot).not.toContain(secret)
+				}
+			} finally {
+				clock.mockRestore()
+			}
+		})
+
+		test('private refresh selects a live bounded mint after the initial grant-shortened proof expires', async () => {
+			const claim = f.repositories.oauth.claimDelegationOperation.bind(f.repositories.oauth)
+			const expiry = Math.floor(Date.now() / 1000) + 30
+			const shorten = spyOn(f.repositories.oauth, 'claimDelegationOperation').mockImplementation(async (input) => {
+				const record = await claim(input)
+				await db.prepare('UPDATE grants SET expires_at = ? WHERE id = ?').bind(expiry, f.targetGrant.id).run()
+				return record
+			})
+			let restoreClock = () => {}
+			try {
+				const first = await delegated(), initial = await operations(), original = await claims(first.token)
+				expect(first.expiresAt).toBe(expiry)
+				const record = await f.repositories.oauth.delegationForRefresh(first.delegationId)
+				if (record === null) throw new Error('Missing bounded initial mint evidence')
+				expect(record.expires_at).toBeGreaterThan(first.expiresAt)
+				expect(success(await rpc.refreshDelegation(caller, { delegationId: first.delegationId })).expiresAt).toBe(expiry)
+				expect(await operations()).toEqual(initial)
+				shorten.mockRestore()
+				const clock = spyOn(Date, 'now').mockReturnValue((expiry + 1) * 1000)
+				restoreClock = () => clock.mockRestore()
+				await db.prepare('UPDATE grants SET expires_at = ? WHERE id = ?').bind(record.expires_at + 600, f.targetGrant.id).run()
+				expect(await rpc.refreshDelegation(caller, { delegationId: first.delegationId })).toEqual({ ok: false, code: 'forbidden' })
+				const retry = await delegated(), repeated = await claims(retry.token)
+				expect(retry.delegationId).toBe(first.delegationId)
+				expect(retry.expiresAt).toBe(record.expires_at)
+				expect(repeated.authentication).toEqual(original.authentication)
+				expect(repeated.perms).toEqual(original.perms)
+				expect(repeated.jti).not.toBe(original.jti)
+				const eligible = await f.repositories.oauth.delegationForRefresh(first.delegationId)
+				expect(eligible?.jti).toBe(repeated.jti)
+				const refreshed = success(await rpc.refreshDelegation(caller, { delegationId: first.delegationId })), verified = await claims(refreshed.token)
+				expect(refreshed.delegationId).toBe(first.delegationId)
+				expect(refreshed.expiresAt).toBeLessThanOrEqual(record.expires_at)
+				expect(verified.authentication).toEqual(original.authentication)
+				expect(verified.perms).toEqual(original.perms)
+				expect(verified.jti).not.toBe(repeated.jti)
+				expect((await mints()).length).toBe(4)
+				expect(await operations()).toEqual(initial)
+			} finally {
+				restoreClock()
+				shorten.mockRestore()
+			}
+		})
+
+		for (const change of ['none', 'bootstrap-removed', 'source-revoked', 'target-replaced', 'target-widened', 'native-ceiling-removed']) {
+			test(`bootstrap-backed source ${change} retains original grants and concrete target bounds`, async () => {
+				const email = f.principal.email
+				if (email === null) throw new Error('Missing bootstrap user mailbox')
+				f.services.config.bootstrapAdmins = new Set([email])
+				f.env.IAM_BOOTSTRAP_ADMINS = JSON.stringify([email])
+				const first = await delegated(), initial = await operations(), original = await claims(first.token), audits = await mints()
+				expect(original.sub).toBe(f.principal.id)
+				expect(original.perms.map((entry) => ({ action: entry.action, scope: entry.scope }))).toEqual(f.downstream.permissions)
+				expect(original.perms.some((entry) => entry.action === '*')).toBe(false)
+				if (change === 'bootstrap-removed') {
+					f.services.config.bootstrapAdmins = new Set()
+					f.env.IAM_BOOTSTRAP_ADMINS = '[]'
+				}
+				if (change === 'source-revoked') await f.repositories.grants.deleteGrant(f.sourceGrant.id)
+				if (change === 'target-replaced') {
+					await f.repositories.grants.deleteGrant(f.targetGrant.id)
+					await f.repositories.grants.createGrant({
+						principalId: f.principal.id,
+						app: f.downstream.app,
+						permissions: ['deploy.trigger'],
+						scopeType: 'app',
+						scopeValue: 'alpha',
+					})
+				}
+				if (change === 'target-widened') {
+					f.downstream.permissions.push({ action: 'deploy.read', scope: { type: 'app', value: 'alpha' } })
+					f.downstream.targets.push({ action: 'deploy.read', target: { appId: 'alpha', env: 'stage' } })
+				}
+				if (change === 'native-ceiling-removed') f.config.nativeCeilings = []
+				reconfigure()
+				const input = {
+					requestId: 'original-operation',
+					sourceApp: 'builder',
+					credential: (await mintToken(buildServices(f.env), f.env, { app: 'builder', session: f.sessionToken, requestId: 'retry-proof' })).result,
+					targetApp: f.downstream.app,
+					resource: f.downstream.resource,
+					permissions: f.downstream.permissions,
+					targets: f.downstream.targets,
+				}
+				if (!input.credential.ok) throw new Error('Missing fresh bootstrap source proof')
+				const retry = await delegateAccess(f.services, f.env, { ...input, credential: input.credential.token })
+				if (change === 'none') {
+					if (!retry.ok) throw new Error('Bootstrap-backed exact retry failed')
+					const repeated = await claims(retry.token)
+					expect(retry.delegationId).toBe(first.delegationId)
+					expect(retry.expiresAt).toBeLessThanOrEqual(first.expiresAt)
+					expect(repeated.authentication).toEqual(original.authentication)
+					expect(repeated.perms).toEqual(original.perms)
+					expect(repeated.jti).not.toBe(original.jti)
+					const refreshed = success(await rpc.refreshDelegation(caller, { delegationId: first.delegationId }))
+					expect(refreshed.expiresAt).toBeLessThanOrEqual(first.expiresAt)
+					expect((await claims(refreshed.token)).authentication).toEqual(original.authentication)
+					expect((await mints()).length).toBe(audits.length + 2)
+				} else {
+					expect(retry).toEqual({ ok: false, reason: change === 'native-ceiling-removed' ? 'not_allowed' : 'authority_lost' })
+					if (change === 'target-widened') {
+						const fresh = await delegateAccess(f.services, f.env, { ...input, requestId: 'widened-publication', credential: input.credential.token })
+						expect(fresh).toEqual({ ok: false, reason: 'authority_lost' })
+					} else expect(await rpc.refreshDelegation(caller, { delegationId: first.delegationId })).toEqual({ ok: false, code: 'forbidden' })
+					expect(await mints()).toEqual(audits)
+				}
+				expect(await operations()).toEqual(initial)
+			})
+		}
+
+		for (const originallyBootstrap of [false, true]) {
+			for (const originalAction of ['project.write', '*']) {
+				for (const loss of ['action', 'scope']) {
+					test(`original ${originalAction} grant ${loss} loss cannot be replaced by bootstrap (original membership ${originallyBootstrap})`, async () => {
+						bootstrapMember(originallyBootstrap)
+						if (originalAction === '*') {
+							await db.prepare('UPDATE grants SET permissions = ?, scope_type = NULL, scope_value = NULL WHERE id = ?')
+								.bind(JSON.stringify(['*']), f.sourceGrant.id).run()
+						}
+						const first = await delegated(), initial = await operations(), audits = await mints(), data = dataAuthority()
+						const record = await f.repositories.oauth.delegationForRefresh(first.delegationId)
+						if (record === null || record.source_authority === null) throw new Error('Missing stored source authority')
+						const proof = parseDelegationSourceAuthority(parseJsonOrNull(record.source_authority))
+						if (proof === null) throw new Error('Missing frozen source authority')
+						expect(proof.bootstrap === null).toBe(!originallyBootstrap)
+						expect(proof.grants.find((grant) => grant.id === f.sourceGrant.id)?.permissions).toEqual([
+							{ action: originalAction, scope: originalAction === '*' ? null : { type: 'project', value: 'alpha' } },
+						])
+						expect((await data.establish(first.token, 'before-source-loss')).ok).toBe(true)
+						bootstrapMember(true)
+						if (loss === 'action') {
+							await db.prepare('UPDATE grants SET permissions = ? WHERE id = ?').bind(JSON.stringify(['project.read']), f.sourceGrant.id).run()
+						} else {
+							await db.prepare('UPDATE grants SET scope_type = ?, scope_value = ? WHERE id = ?').bind('project', 'beta', f.sourceGrant.id).run()
+						}
+						expect(await attemptDelegation()).toEqual({ ok: false, reason: 'authority_lost' })
+						expect(await rpc.refreshDelegation(caller, { delegationId: first.delegationId })).toEqual({ ok: false, code: 'forbidden' })
+						expect(await data.establish(first.token, 'after-source-loss')).toEqual({ ok: false, code: 'forbidden' })
+						expect(await operations()).toEqual(initial)
+						expect(await mints()).toEqual(audits)
+					})
+				}
+			}
+		}
+
+		for (const originallyBootstrap of [false, true]) {
+			test(`legacy source authority preserves explicit backing without assuming bootstrap (original membership ${originallyBootstrap})`, async () => {
+				bootstrapMember(originallyBootstrap)
+				const first = await delegated(), data = dataAuthority()
+				await db.prepare('UPDATE iam_delegations SET source_authority = NULL WHERE id = ?').bind(first.delegationId).run()
+				const initial = await operations()
+				bootstrapMember(true)
+				if (!originallyBootstrap) {
+					const retry = await attemptDelegation()
+					if (!retry.ok) throw new Error('Legacy explicit source backing failed')
+					const refreshed = success(await rpc.refreshDelegation(caller, { delegationId: first.delegationId }))
+					expect(retry.delegationId).toBe(first.delegationId)
+					expect(refreshed.delegationId).toBe(first.delegationId)
+					expect((await data.establish(first.token, 'legacy-source-live')).ok).toBe(true)
+					await db.prepare('UPDATE grants SET permissions = ? WHERE id = ?').bind(JSON.stringify(['project.read']), f.sourceGrant.id).run()
+				}
+				const audits = await mints()
+				expect(await attemptDelegation()).toEqual({ ok: false, reason: 'authority_lost' })
+				expect(await rpc.refreshDelegation(caller, { delegationId: first.delegationId })).toEqual({ ok: false, code: 'forbidden' })
+				expect(await data.establish(first.token, 'legacy-source-loss')).toEqual({ ok: false, code: 'forbidden' })
+				expect(await operations()).toEqual(initial)
+				expect(await mints()).toEqual(audits)
+			})
+		}
+
+		for (
+			const invalid of [
+				'{invalid',
+				JSON.stringify({ version: 1, grants: [], bootstrap: null }),
+				JSON.stringify({ version: 1, grants: [], bootstrap: true }),
+			]
+		) {
+			test(`invalid persisted source authority ${invalid} refuses retry, refresh and original-token data establishment`, async () => {
+				const first = await delegated(), data = dataAuthority(), audits = await mints()
+				await db.prepare('UPDATE iam_delegations SET source_authority = ? WHERE id = ?').bind(invalid, first.delegationId).run()
+				expect(await attemptDelegation()).toEqual({ ok: false, reason: 'authority_lost' })
+				expect(await rpc.refreshDelegation(caller, { delegationId: first.delegationId })).toEqual({ ok: false, code: 'forbidden' })
+				expect(await data.establish(first.token, 'invalid-source-proof')).toEqual({ ok: false, code: 'forbidden' })
+				expect(await mints()).toEqual(audits)
+			})
+		}
 
 		for (const change of ['none', 'revoked', 'restriction', 'expiry', 'app']) {
 			test(`principal-bound credential ${change} retains its current restrictions and original lifetime`, async () => {

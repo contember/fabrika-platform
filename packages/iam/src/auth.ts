@@ -1,7 +1,7 @@
 import { API_KEY_PREFIX, type AuthenticationProvenance, type PermissionEntry, type PrincipalType } from '@fabrika/auth-core'
 import type { SessionRow } from './db'
 import type { Env } from './env'
-import { hashToken, timingSafeEqualHex } from './secret'
+import { hashToken, normalizeProvisioningAdminKey, timingSafeEqualHex } from './secret'
 import type { Config, Services } from './services'
 import { getSigner, verifyAccessToken } from './signing'
 import { resolveCredential } from './tokens'
@@ -97,7 +97,7 @@ export async function resolveCaller(
 		// a fresh control plane can reconcile/issue before any DB-backed admin credential exists. Empty env
 		// (the default) disables it. Compared by hash in constant time; resolves the seeded `provisioning-admin`
 		// principal (migration 0008) so its audit FK holds.
-		const provisioningKey = (env.FABRIKA_IAM_PROVISIONING_KEY ?? '').trim()
+		const provisioningKey = normalizeProvisioningAdminKey(env.FABRIKA_IAM_PROVISIONING_KEY)
 		if (provisioningKey !== '' && timingSafeEqualHex(presentedHash, await hashToken(provisioningKey))) {
 			return {
 				ok: true,

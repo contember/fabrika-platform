@@ -84,10 +84,10 @@ for (const backend of ['sqlite', 'postgres']) {
 			await close()
 		})
 
-		async function delegate() {
+		async function attemptDelegation() {
 			const native = (await mintToken(buildServices(f.env), f.env, { app: 'builder', session: f.sessionToken, requestId: 'fresh-source-proof' })).result
 			if (!native.ok) throw new Error('Missing native source proof')
-			const result = await delegateAccess(f.services, f.env, {
+			return delegateAccess(f.services, f.env, {
 				requestId: 'immutable-delegation',
 				sourceApp: 'builder',
 				credential: native.token,
@@ -96,6 +96,10 @@ for (const backend of ['sqlite', 'postgres']) {
 				permissions: f.downstream.permissions,
 				targets: f.downstream.targets,
 			})
+		}
+
+		async function delegate() {
+			const result = await attemptDelegation()
 			expect(result.ok).toBe(true)
 			if (!result.ok) throw new Error(`Expected delegation mint, got ${result.reason}`)
 			return result
@@ -139,7 +143,7 @@ for (const backend of ['sqlite', 'postgres']) {
 				'source-expiry',
 			]
 		) {
-			test(`${change} cannot be rebound by a valid fresh mint, and all existing authority aliases lose their backing`, async () => {
+			test(`${change} refuses delegation retry, and all existing authority aliases lose their backing`, async () => {
 				const first = await delegate(), initial = await original(first.delegationId)
 				const parent = authority(await rpc.establish(caller, establishInput(first.token)))
 				const alias = authority(await rpc.establish(caller, establishInput(first.token)))
@@ -176,10 +180,10 @@ for (const backend of ['sqlite', 'postgres']) {
 						})
 					}
 				}
-				const reminted = await delegate()
-				expect(reminted.delegationId).toBe(first.delegationId)
+				expect(await attemptDelegation()).toEqual({ ok: false, reason: 'authority_lost' })
 				expect(await original(first.delegationId)).toEqual(initial)
-				expect(await rpc.establish(caller, establishInput(reminted.token, 'after-remint'))).toEqual({ ok: false, code: 'forbidden' })
+				expect((await db.prepare('SELECT jti FROM iam_delegation_mints').all()).results.length).toBe(1)
+				expect(await rpc.establish(caller, establishInput(first.token, 'after-backing-loss'))).toEqual({ ok: false, code: 'forbidden' })
 				for (const snapshot of [parent, alias, child]) {
 					expect(await rpc.refresh(caller, { requestId: 'backing-loss', authorityRef: snapshot.authorityRef, target })).toEqual({
 						ok: false,
@@ -192,10 +196,8 @@ for (const backend of ['sqlite', 'postgres']) {
 		test('first data establishment after original write becomes read refuses the still-live but unrelated action', async () => {
 			const first = await delegate()
 			await db.prepare('UPDATE grants SET permissions = ? WHERE id = ?').bind(JSON.stringify(['project.read']), f.sourceGrant.id).run()
-			const reminted = await delegate()
-			expect(reminted.delegationId).toBe(first.delegationId)
+			expect(await attemptDelegation()).toEqual({ ok: false, reason: 'authority_lost' })
 			expect(await rpc.establish(caller, establishInput(first.token))).toEqual({ ok: false, code: 'forbidden' })
-			expect(await rpc.establish(caller, establishInput(reminted.token))).toEqual({ ok: false, code: 'forbidden' })
 			expect((await db.prepare('SELECT id FROM iam_data_authorities').all()).results.length).toBe(0)
 		})
 
@@ -206,10 +208,9 @@ for (const backend of ['sqlite', 'postgres']) {
 			expect(parseDataAuthorityPermissions(sourcePermissions)).toEqual([{ action: 'project.*', scope: { type: 'project', value: 'alpha' } }])
 			authority(await rpc.establish(caller, establishInput(first.token)))
 			await db.prepare('UPDATE grants SET permissions = ? WHERE id = ?').bind(JSON.stringify(['project.write']), f.sourceGrant.id).run()
-			const reminted = await delegate()
-			expect(reminted.delegationId).toBe(first.delegationId)
+			expect(await attemptDelegation()).toEqual({ ok: false, reason: 'authority_lost' })
 			expect(await original(first.delegationId)).toEqual(initial)
-			expect(await rpc.establish(caller, establishInput(reminted.token, 'concrete-only'))).toEqual({ ok: false, code: 'forbidden' })
+			expect(await rpc.establish(caller, establishInput(first.token, 'concrete-only'))).toEqual({ ok: false, code: 'forbidden' })
 		})
 
 		test('actual mint witnesses must remain valid even when every original witness still authorizes the operation', async () => {
@@ -235,16 +236,14 @@ for (const backend of ['sqlite', 'postgres']) {
 			try {
 				const reminted = await delegate()
 				expect(reminted.delegationId).toBe(first.delegationId)
-				expect(reminted.expiresAt).toBeGreaterThan(initial.expires_at)
+				expect(reminted.expiresAt).toBe(initial.expires_at)
 				const parent = authority(await rpc.establish(caller, establishInput(reminted.token)))
 				const child = authority(await rpc.prepareDispatch(caller, dispatchInput(parent)))
 				expect(child.expiresAt).toBe(initial.expires_at)
 				clock.mockReturnValue((initial.expires_at + 1) * 1000)
-				const afterDeadline = await delegate()
-				expect(afterDeadline.delegationId).toBe(first.delegationId)
-				expect(afterDeadline.expiresAt).toBeGreaterThan(initial.expires_at)
+				expect(await attemptDelegation()).toEqual({ ok: false, reason: 'authority_lost' })
 				expect(await original(first.delegationId)).toEqual(initial)
-				expect(await rpc.establish(caller, establishInput(afterDeadline.token, 'past-original-deadline'))).toEqual({ ok: false, code: 'forbidden' })
+				expect(await rpc.establish(caller, establishInput(reminted.token, 'past-original-deadline'))).toEqual({ ok: false, code: 'forbidden' })
 				expect(await rpc.refresh(caller, { requestId: 'child-original-deadline', authorityRef: child.authorityRef, target })).toEqual({
 					ok: false,
 					code: 'not_found',
@@ -255,13 +254,12 @@ for (const backend of ['sqlite', 'postgres']) {
 			}
 		})
 
-		test('historical NULL source metadata is never reconstructed or overwritten by a successful delegation retry', async () => {
+		test('historical NULL source metadata refuses delegation retry without reconstruction', async () => {
 			const first = await delegate()
 			await db.prepare('UPDATE iam_delegations SET source_permissions = NULL WHERE id = ?').bind(first.delegationId).run()
-			const reminted = await delegate()
-			expect(reminted.delegationId).toBe(first.delegationId)
+			expect(await attemptDelegation()).toEqual({ ok: false, reason: 'authority_lost' })
 			expect((await original(first.delegationId)).source_permissions).toBeNull()
-			expect(await rpc.establish(caller, establishInput(reminted.token))).toEqual({ ok: false, code: 'forbidden' })
+			expect(await rpc.establish(caller, establishInput(first.token))).toEqual({ ok: false, code: 'forbidden' })
 		})
 	})
 }
