@@ -554,6 +554,33 @@ test('wrong provider/version handles refuse persistence and external dispatch', 
 	}
 })
 
+test('a data-only revision requires its own check and artifact binding', async () => {
+	const f = await witness()
+	const definition = {
+		formatVersion: 1,
+		schemaRevisionId: uuidv7(),
+		kernelVersion: 1,
+		entities: [],
+		relations: [],
+		actions: [],
+		workflows: [],
+	} satisfies import('@fabrika/data-contract').DataDefinition
+	const modeled = await f.store.applyChanges(f.revision.projectId, f.revision.id, [], plan, 'creator', definition)
+	expect(modeled.files).toEqual(f.revision.files)
+	expect(modeled.digest).not.toBe(f.revision.digest)
+	await expect(f.store.checkedJob(modeled.projectId, modeled.id)).rejects.toThrow('exact revision')
+	const job = await f.runtime.check(modeled, 'creator', 'model-check')
+	await f.runtime.execute({ operationId: job.id })
+	const checked = await f.store.checkedJob(modeled.projectId, modeled.id)
+	if (!checked.artifact) throw new Error('Expected checked model artifact')
+	expect((await f.store.artifact(checked.artifact)).revisionDigest).toBe(modeled.digest)
+	const next = await f.store.applyChanges(modeled.projectId, modeled.id, [], plan, 'creator', { ...definition, schemaRevisionId: uuidv7() })
+	expect(next.files).toEqual(modeled.files)
+	expect(next.digest).not.toBe(modeled.digest)
+	await expect(f.store.checkedJob(next.projectId, next.id)).rejects.toThrow('exact revision')
+	expect((await f.store.checkedJob(modeled.projectId, modeled.id)).id).toBe(job.id)
+})
+
 test('a handle already owned by another durable attempt cannot be rebound', async () => {
 	const f = await witness()
 	const previous = (await f.store.executionAttempts(f.job.id))[0]

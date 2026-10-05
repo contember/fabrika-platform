@@ -1,7 +1,8 @@
 import type { ProviderEnvelope } from '@fabrika/provider-contract'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { BuilderError, idSchema, planSchema, type Revision, revisionSchema, type SourceFile } from '../model'
+import type { BoundCreation, BuilderBinding } from '../bindings'
+import { BuilderError, canonicalDefinitionJson, idSchema, planSchema, type Revision, revisionSchema, type SourceFile } from '../model'
 
 export const digestSchema = z.string().regex(/^[a-f0-9]{64}$/)
 export const environmentSchema = z.enum(['preview', 'staging'])
@@ -156,15 +157,28 @@ export function sha256(value: string | Uint8Array): string {
 	return createHash('sha256').update(value).digest('hex')
 }
 
-export function revisionDigest(files: SourceFile[], plan: unknown): string {
+export function revisionDigest(files: SourceFile[], plan: unknown, definition?: unknown): string {
 	const sorted = [...files].sort((a, b) => a.path.localeCompare(b.path))
-	return sha256(JSON.stringify({ files: sorted, plan: planSchema.parse(plan) }))
+	return sha256(JSON.stringify({
+		files: sorted,
+		plan: planSchema.parse(plan),
+		...(definition === undefined ? {} : { definition: canonicalDefinitionJson(definition) }),
+	}))
+}
+
+export function creationInputDigest(input: BoundCreation, binding: BuilderBinding, files: SourceFile[]): string {
+	return sha256(JSON.stringify({
+		input: { ...input, definition: canonicalDefinitionJson(input.definition) },
+		binding,
+		files: [...files].sort((a, b) => a.path.localeCompare(b.path)),
+	}))
 }
 
 export function validateRevision(value: unknown): Revision {
 	const revision = revisionSchema.parse(value)
 	if (new Set(revision.files.map((file) => file.path)).size !== revision.files.length) throw new BuilderError('Duplicate source path', 400)
-	if (revision.digest !== revisionDigest(revision.files, revision.plan)) throw new BuilderError('Revision digest mismatch', 400)
+	if (revision.definition && revision.files.length !== 4) throw new BuilderError('A model revision requires all four source files', 400)
+	if (revision.digest !== revisionDigest(revision.files, revision.plan, revision.definition)) throw new BuilderError('Revision digest mismatch', 400)
 	return revision
 }
 

@@ -9,7 +9,7 @@ if (form) {
 		buttons.forEach((button) => {
 			button.disabled = true
 		})
-		status.textContent = 'Saving review…'
+		status.textContent = 'Saving developer feedback…'
 		try {
 			const response = await fetch('/api/reviews', {
 				method: 'POST',
@@ -23,11 +23,11 @@ if (form) {
 			})
 			if (!response.ok) {
 				const result = await response.json()
-				throw new Error(result.error ?? 'Could not save review.')
+				throw new Error(result.error ?? 'Could not save developer feedback.')
 			}
 			location.reload()
 		} catch (error) {
-			status.textContent = error instanceof Error ? error.message : 'Could not save review.'
+			status.textContent = error instanceof Error ? error.message : 'Could not save developer feedback.'
 			buttons.forEach((button) => {
 				button.disabled = false
 			})

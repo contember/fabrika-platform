@@ -1,8 +1,29 @@
+import { dataDefinitionSchema } from '@fabrika/data-contract'
+import { canonicalJson, validateDataDefinition } from '@fabrika/data-core'
 import { z } from 'zod'
 
 export const idSchema = z.string().uuid()
 export const sourcePathSchema = z.enum(['src/app.ts', 'src/server.ts', 'src/app.test.ts', '.fabrika/intent/brief.md'])
-export const fileSchema = z.object({ path: sourcePathSchema, content: z.string().max(32_000) }).strict()
+const storedLegacyFileSchema = z.object({ path: sourcePathSchema, content: z.string().max(32_000) }).strict()
+export const fileSchema = storedLegacyFileSchema.extend({
+	content: z.string().max(32_000).refine(
+		(value) => !value.includes('\u0000') && new TextEncoder().encode(value).byteLength <= 32_000,
+		'Source must be bounded UTF-8 text without NUL bytes',
+	),
+}).strict()
+export const definitionSchema = dataDefinitionSchema.superRefine((definition, context) => {
+	if (new TextEncoder().encode(JSON.stringify(definition)).byteLength > 64_000) {
+		context.addIssue({ code: 'custom', message: 'Data definition exceeds the revision budget' })
+	}
+	try {
+		validateDataDefinition(definition)
+	} catch {
+		context.addIssue({ code: 'custom', message: 'Invalid data definition references or policy' })
+	}
+})
+export function canonicalDefinitionJson(value: unknown): string {
+	return canonicalJson(definitionSchema.parse(value))
+}
 export const planSchema = z.object({
 	summary: z.string().trim().min(1).max(2_000),
 	decisions: z.array(z.string().trim().min(1).max(500)).max(10),
@@ -15,8 +36,10 @@ export const projectSchema = z.object({
 	createdBy: z.string(),
 	createdAt: z.string(),
 	currentRevision: idSchema,
-})
-export const revisionSchema = z.object({
+	bindingId: idSchema.optional(),
+	organizationId: z.string().min(1).max(200).optional(),
+}).refine((project) => (project.bindingId === undefined) === (project.organizationId === undefined), 'Project binding metadata is incomplete')
+export const newRevisionSchema = z.object({
 	id: idSchema,
 	projectId: idSchema,
 	parentId: idSchema.nullable(),
@@ -24,7 +47,22 @@ export const revisionSchema = z.object({
 	createdAt: z.string(),
 	files: z.array(fileSchema),
 	plan: planSchema,
+	definition: definitionSchema.optional(),
 	digest: z.string().regex(/^[a-f0-9]{64}$/),
+})
+// Historical definition-free records used a character limit and allowed NUL bytes.
+export const storedLegacyRevisionSchema = newRevisionSchema.extend({
+	files: z.array(storedLegacyFileSchema),
+	definition: z.undefined().optional(),
+})
+export const revisionSchema = storedLegacyRevisionSchema.extend({ definition: definitionSchema.optional() }).superRefine((revision, context) => {
+	if (revision.definition === undefined) return
+	for (const [index, file] of revision.files.entries()) {
+		const parsed = fileSchema.safeParse(file)
+		if (!parsed.success) {
+			for (const issue of parsed.error.issues) context.addIssue({ ...issue, path: ['files', index, ...issue.path] })
+		}
+	}
 })
 export const jobSchema = z.object({
 	id: idSchema,

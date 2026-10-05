@@ -1,5 +1,13 @@
 # Hosted builder MCP spike
 
+## Git-first variant (ADR-0052)
+
+The current opt-in Git-first runtime starts with `bun run --cwd packages/builder-hosted-spike serve:git-first`.
+It provides authenticated MCP and read-only browser status over Control-owned Git workspaces.
+See [Git-first setup](./GIT_FIRST.md) for environment variables, IAM/proxy registration, delegation,
+the ordinary Bun/Postgres template, and verification commands. It does not start the legacy
+data/compiler/execution runtime described in the historical sections below.
+
 A local, executable experiment for coding through a user's MCP client. The client writes the code;
 Fabrika runs no language model. This private package started as an opt-in experiment beside the local
 builder. Baseline `6b79dba` remains the measured local experiment described below.
@@ -17,21 +25,27 @@ Subsequent user selections add authoritative initial-product requirements: the i
 data backend uses **Cloudflare services only**, without requiring external Node/Postgres hosting;
 **custom model-generated server-side business logic** is in scope, beyond UI/declarative workflows.
 Following the user's IAM/services analogy, the acknowledged native pairing is shared contracts/logical
-core with Cloudflare Worker/D1 and Zerops Bun/Postgres. Data topology, engine, invocation capabilities,
-dependencies and the new backend still require detailed proposal approval; no adoption or implementation
-is claimed. Contember research is not a native Cloudflare implementation witness.
+core with Cloudflare Worker/D1 and Zerops Bun/Postgres. On 2026-10-04 the user approved the detailed
+[trusted-data spec](../../docs/specs/hosted-builder-trusted-data.md) and
+[ADR-0049](../../docs/decisions/0049-isolate-generated-code-from-app-data.md): one trusted front door/
+data service per application/environment, separate generated server execution, restricted versioned
+schema/policy/workflow definitions, invocation capabilities and operator ceilings. Mutations compile
+to predetermined atomic SQL batches; bounded committed outbox authority survives normal invocation
+completion but requires live reauthorization before every send. Generated code receives no DB/IAM/
+provider/integration credentials. Cloudflare managed roles/secret targeting change together; Zerops
+trusted data and generated execution occupy different projects. Use existing dependency versions.
+This is approved design, not implementation acceptance. No broad backend adoption or Contember
+Node/Postgres engine as a native Worker/D1 implementation is claimed.
 
-This requirement demands a revised runtime spec, not a newly approved data architecture. Data topology
-and editable metadata/schema policy remain unapproved; validated declarative definitions are a
-proposal only. The sprint proposes equipment loans and purchase approval with distinct models,
-relations and state flows, two SSO users with app/object/scoped permissions, preview/edit/PR/policy-
-enabled merge/deploy and central errors. These acceptance scopes/specs await approval and have not
-passed E2E. Central inventory/owner/source/revision/policy/live environments/cost limits/errors/health/
+The sprint requires two distinct models and two differently authorized SSO users; equipment loans
+and purchase approval make that witness concrete, with preview/edit/PR/policy-enabled merge/deploy
+and central errors. These workflows have not passed E2E. Central inventory/owner/source/revision/
+policy/live environments/cost limits/errors/health/
 backups describe the product aim, not new feature implementation authorization.
 
 The approved [hosted-builder sprint](../../docs/sprints/sprint-2026-10-02-hosted-builder-productionization.md)
 extends it for one organization: IAM-native OAuth with managed ChatGPT/Claude CIMD, Bun/Postgres/S3
-durability, a dedicated Docker execution host, bounded writes to existing connected GitHub repositories,
+durability, independently selected dedicated execution, bounded writes to existing connected GitHub repositories,
 and Control-owned application deployment: Zerops first, then independent Cloudflare, with both target
 gates required. Platform capabilities separate PR,
 merge and per-environment deploy; stricter project policies default to PR-only. Human review applies
@@ -58,21 +72,165 @@ configured literal hosts, isolated networking and proxy/IAM registration. Each r
 gets fresh data; a failed candidate preserves the healthy selected preview. Real staging/production
 data remains separate in its provider environment. No model provisioning/admin authority is added.
 
-The core data API is **not approved**. A detailed proposal must precede approval of a separate trusted
-data API/model-controlled process arrangement; per-app versus central topology is undecided. Current
-template findings and affected consumer/data-provisioning work remain held at that approval boundary.
+The former core data proposal is now the approved spec. Its concrete data/IAM/provider contracts,
+atomic assertion/fencing behavior on D1/Postgres and custody/preview witnesses remain implementation
+gates. Shared-realm/raw-credential template findings, unnecessary service-ID registration and
+pagination/body limits must be resolved against it; the prior data-design hold is removed.
+
+[ADR-0048](../../docs/decisions/0048-separate-execution-providers-from-deployment.md) puts the public
+execution contract in `@fabrika/provider-contract`, using the existing open versioned-envelope pattern.
+Private `provider-execution-docker` and `provider-execution-swarmvm` implementations are statically
+selected one at a time, independently of Cloudflare/Zerops application deployment. Handles carry no
+credentials; external lease secrets stay in provider-private custody. External mutation admission
+uses an exclusive SQL-CAS marker before effects and cannot auto-expire or be lease-reclaimed.
+Monotonic stop tombstones prohibit new admission; stop confirmation requires every admitted sender
+proven closed plus external termination proof. Paused/crashed/lost-response senders remain unknown
+despite clock advance, new fences, budgets or new attempts in the same project lane. Late acquire
+responses persist only for private cleanup, never execution. Swarm acquire has no idempotency key;
+GET cannot recover its lease secret, and TTL is not termination proof.
 
 Implementation and CI approval does not certify a production installation. Public HTTPS, real managed
 clients, GitHub permission upgrades, both cloud targets and host/backup recovery require the separate
 [real-infrastructure witness](../../docs/backlog/92-verify-hosted-builder-on-real-infrastructure.md).
-No live public deployment is part of the implementation sprint.
+No live public deployment is part of the implementation sprint. Its sole live exception was a
+separately authorized temporary LIGHT Swarm VM probe in `prg1`, minimum 0/maximum 1 VM, 1 CPU,
+1 GB RAM and 5 GB disk, followed by deletion. The
+[sprint witness](../../docs/sprints/sprint-2026-10-02-hosted-builder-productionization.md#zerops-swarm-vm--approved-adapter-and-bounded-manual-lifecycle-witness)
+records the official OpenAPI version/digest, the first incorrect wrong-lease oracle and the corrected
+HTTP-400 `containerAction`/`held-by-other` oracle. All nine corrected manual checks passed; both
+temporary projects were deleted and independently absent from project listing. This scratch harness
+is not committed or a regression suite, and proves neither hostile isolation, broker/firewall
+enforcement nor the full hosted product. Further cloud deployment requires separate approval.
 
-[Read-only Swarm VM research](../../docs/sprints/sprint-2026-10-02-hosted-builder-productionization.md#zerops-swarm-vm-execution-candidate--read-only-research)
-identifies a promising Zerops execution candidate, not adoption or a live witness; replacing Docker
-requires architecture approval/re-gating, and independent data authorization/secret/network isolation
-remain necessary.
+The following foundation checkpoint precedes the current connected-root work; data and Delivery
+integration still belong to the full goal.
+Execution contract `36184ca` is accepted after fresh codec-error normalization, clean independent
+review and leader normal-workspace typecheck/tests. Durable CHECK coordinator `a39ad24`, bounded
+Swarm custody `1b30d76`, data-boundary/effect contracts and CF trusted role graphs are committed.
+Subsequent accepted foundation packages and their exact witnesses are recorded in the leader's
+chronological sprint log. Connected preview/staging/CRUD hosting, default-root attachments and
+publication/rollout acceptance remain unfinished. Package tests and native dry-runs do not establish
+cloud acceptance or a complete product.
 
-## Run
+On 2026-10-05 the user instructed completion after approving all three remaining production seams.
+[ADR-0050](../../docs/decisions/0050-connect-private-preview-routing-artifacts-and-delivery-flows.md)
+accepts private Cloudflare candidate routing, Zerops unpublished prepared-preview identity and
+publication-flow-scoped delegation. These are implementation tasks, not unanswered approval
+questions. Default startup is incomplete until the roots attach these collaborators and connected
+tests exercise the production compositions. The leader's last whole hosted gate remains
+**8 passed / 2 failed**; fixture passes are not native preview acceptance.
+
+## Operator startup and private collaborators
+
+This inventory follows source inspected on 2026-10-05. Roots are being integrated; linked schemas
+define exact configuration shapes. This is not a completed production-startup or deployment recipe.
+Do not infer an environment variable, endpoint or service binding from a collaborator's type name.
+
+### Node configuration and static execution
+
+The Node entrypoint is [src/server.ts](src/server.ts), listening on private port 3000 behind the
+existing proxy. [consumer/config.ts](src/consumer/config.ts) parses these existing inputs:
+
+| Purpose                                 | Operator inputs                                                                                                                                                                         |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Immutable coordinates                   | `FABRIKA_BUILDER_BINDINGS`, `FABRIKA_BUILDER_INSTALLATION_ID`                                                                                                                           |
+| Separate origins                        | `FABRIKA_BUILDER_ORIGIN`, `FABRIKA_BUILDER_PREVIEW_ORIGIN`, `FABRIKA_BUILDER_STAGING_ORIGIN`, `FABRIKA_IAM_ISSUER`                                                                      |
+| Metadata                                | `FABRIKA_BUILDER_DATABASE_URL`                                                                                                                                                          |
+| Immutable artifact storage              | `FABRIKA_BUILDER_S3_BUCKET`, `FABRIKA_BUILDER_S3_ENDPOINT`, `FABRIKA_BUILDER_S3_REGION`, `FABRIKA_BUILDER_S3_ACCESS_KEY_ID`, `FABRIKA_BUILDER_S3_SECRET_ACCESS_KEY`                     |
+| Private IAM verification                | `FABRIKA_IAM_RPC_ORIGIN`, `FABRIKA_IAM_RPC_KEY`                                                                                                                                         |
+| Hosted composition, configured together | `FABRIKA_BUILDER_HOSTED_CONFIG`, `FABRIKA_BUILDER_COMPILER_KEY`, `FABRIKA_IAM_DELEGATION_KEY`                                                                                           |
+| Static execution selection              | `FABRIKA_BUILDER_EXECUTION_CONFIG`; omission selects local Docker configuration                                                                                                         |
+| Local Docker configuration              | `FABRIKA_BUILDER_OPERATOR_PRESET_REFERENCE`, `FABRIKA_BUILDER_DATA_ROOT`, `FABRIKA_BUILDER_HOST_DATA_ROOT`, `FABRIKA_BUILDER_DOCKER_HOST`, `FABRIKA_BUILDER_UID`, `FABRIKA_BUILDER_GID` |
+
+Hosted configuration must match immutable bindings, organization and IAM issuer. Its Control
+resource is the exact HTTPS `/api/automation/rpc` resource; see
+[hosted-config.ts](src/consumer/hosted-config.ts) and
+[hosted-composition.ts](src/consumer/hosted-composition.ts).
+
+[node-execution-config.ts](src/node-execution-config.ts) and [node-execution.ts](src/node-execution.ts)
+select one `docker-execution` or `swarmvm-execution` provider for the process, matching every operator
+binding's target and the original CHECK recipe identity. Docker is the local default; the approved
+Node production composition statically selects Swarm. Existing Swarm JSON configuration includes
+its private API token and a canonical base64-encoded 32-byte custody encryption key. Keep those values
+in trusted operator custody, never source, MCP results or logs. Broker prerequisites are in the
+[Swarm provider README](../provider-execution-swarmvm/README.md).
+
+The Node main and `createConfiguredNodeBuilder` now use `createNodeExecution`; main applies its
+selected execution migration plan and the Builder plan. This corrects the earlier Docker-only root.
+**Remaining root contradiction:** they still supply neither `preview` nor the read-only Zerops
+allocation resolver to `createNodeBuilder`. Hosted construction
+refuses missing preview collaborators; shared composition also refuses Zerops compilation without
+completed-allocation receipt lookup. Configuration alone therefore does not enable a connected
+hosted Node service. The root owner is implementing the attachments; no new startup pass is implied.
+
+### Private collaborator and secret inventory
+
+| Boundary                           | Existing interface/configuration                                                                                                                                                                                                                                                                | Custody and remaining attachment                                                                                                                                                                                                                                                                                      |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Control revision provisioning      | [ControlRevisionProvisioning](../control/src/revision-provisioning-worker.ts) exposes `enrollRevision`; [hosted-provisioning.ts](src/consumer/hosted-provisioning.ts) supplies native/HTTP clients. Node path: `/private/revision-provisioning/enrollRevision`.                                 | Private binding on Workers or authenticated private HTTP on Node. Existing inputs: `FABRIKA_CONTROL_REVISION_PROVISIONING_KEY`, `FABRIKA_CONTROL_HOSTED_BINDINGS`, `FABRIKA_CONTROL_REVISION_BINDINGS`. Not model-callable administration.                                                                            |
+| IAM/source enrollment and compiler | Control requires `IAM_DATA_PROVISIONING`, `DELIVERY_SOURCE_COMPILER`, `DELIVERY_SOURCE_REVISION_ENROLLMENT`; the Worker can derive its bound compiler and Cloudflare Source enrollment adapters.                                                                                                | `FABRIKA_IAM_DATA_PROVISIONING_REGISTRATION`, `FABRIKA_IAM_DATA_PROVISIONING_KEY`, `FABRIKA_DELIVERY_COMPILER_KEY` stay with trusted owners. IAM and Control provisioning keys must differ. See [private transport](../control/src/revision-provisioning-transport.ts).                                               |
+| Source enrollment                  | [Source config](../source-zerops/src/config.ts): `FABRIKA_SOURCE_DATABASE_URL`, `FABRIKA_SOURCE_BUILDER_BINDINGS`, paired `FABRIKA_SOURCE_REVISION_BINDINGS`/`FABRIKA_SOURCE_REVISION_PROVISIONING_KEY`, existing separate `FABRIKA_SOURCE_RPC_KEY`. Path: `/private/revision-bindings/enroll`. | Static ceilings bound immutable revision/compiler evidence. Explicitly migrate before revision enrollment. Source owns GitHub custody; Builder receives no GitHub token.                                                                                                                                              |
+| Unpublished Zerops preview         | [createZeropsPreparedArtifactPort](../source-zerops/src/prepared-artifact.ts) resolves checked compilation and completed allocation from private custody. [prepared-transport.ts](../source-zerops/src/prepared-transport.ts) supplies private HTTP attachment/client.                          | Preview identity binds revision, compilation and prepared-artifact digests; published delivery retains its real commit path. Source runtime accepts an injected `preparedArtifacts` port/key; default startup does not supply it.                                                                                     |
+| Native CF probe router             | [NativeRuntimeProbeRouting](../provider-cloudflare/src/runtime-rollout-native-probe-worker.ts), `RUNTIME_PROBE_ROUTING`, `RUNTIME_PROBE_ROUTER_CONFIG`, `RUNTIME_ROLLOUT_DB`; configuration names approved scope/proxy/router/fixed binding/initial version.                                    | Orchestration owns `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `FABRIKA_ROLLOUT_KEY`, `FABRIKA_PROBE_KEY`. The [private router](../provider-cloudflare/src/runtime-rollout-native-probe-router.ts) receives only its probe key and exact-candidate `APP` binding; no DB/IAM/provider credential or public route. |
+
+The inspected [CF resource recipe](src/cloudflare.ts) describes Builder D1/R2/Queue, execution
+D1/R2/Containers and optional rollout custody/proxy-selection resources. Its optional rollout input
+still names `candidateProbeService` and generates the older `RUNTIME_CANDIDATE_PROBE` binding.
+It does not yet describe ADR-0050's routing namespace/configuration or private Control provisioning
+attachment. The default Worker factory also constructs Builder without a preview port. Treat the
+recipe and default Worker as incomplete for connected hosting until their owner integrates those
+resources; injected test fetchers do not establish production candidate connectivity.
+
+The prepared-artifact transport now uses `/private/zerops/prepared-artifacts/{action}` for
+`prepare`, `inspect`, `binding`, `registration`, `manifest`, `install` and `upload`. Its provisioning
+key must differ from the mutation RPC key. The runtime's `preparedArtifacts` option attaches it;
+[Source main](../source-zerops/src/server.ts) still calls `createSourceRuntime()` without that option.
+The inspected files therefore establish an injectable private transport, not completed default
+prepared-preview startup. No environment variable for that attachment is established here.
+
+Publication delegation binds one durable publication operation/chain. New flows may request fresh
+bounded delegation using the ephemeral source OAuth credential. Exact retries retain original
+identity/expiry. Builder never persists the source JWT or holds Control's refresh key; a fresh
+authorized observer cannot replace a mutation's historical identity.
+
+### Migration and startup order
+
+1. Apply IAM/Control migrations before their consumers. The owning
+   [Control instructions](../control/CLAUDE.md#commands-this-package) describe Node migration startup;
+   the CF recipe exposes migration directories and initialization bundles.
+2. **Migrate Source explicitly before enabling revision enrollment.** From `packages/source-zerops`,
+   with its trusted database configuration loaded:
+
+   ```bash
+   bun run migrate
+   ```
+
+   [src/migrate.ts](../source-zerops/src/migrate.ts) installs mutation and revision-binding DDL.
+   Source startup does not install revision-binding DDL; it checks that the table exists.
+3. Apply Builder and selected execution-custody migrations before consumers. Node main now obtains
+   the selected Docker/Swarm plan from `createNodeExecution` and applies it with the Builder plan.
+   The Swarm provider README requires migrations before construction, while the inspected main
+   constructs the adapter before applying its plan; that ordering needs owner verification.
+   CF uses the recipe's Builder/execution
+   directories and rollout custody initialization. The router additionally needs
+   `RUNTIME_PROBE_ROUTER_CUSTODY_SQL` and Durable Object registration in the owner's integrated recipe.
+   Do not manufacture a migration tag or edit generated deployment configuration.
+4. Load separate trusted keys/configuration, attach private compiler/enrollment/artifact/router
+   collaborators, then start private services behind the proxy. Source's existing command is
+   `bun run serve` from `packages/source-zerops`; Node Builder's executable is
+   `bun packages/builder-hosted-spike/src/server.ts` from the repository root. The contradictions above
+   prevent treating that Builder command as completed hosted startup.
+5. Rerun connected provider/E2E acceptance using the real roots/private transports with external APIs
+   mocked. The leader records exact scopes/counts. Startup is not done because an injected constructor
+   works or a generic landing page is healthy. Keep the baseline stack's historical containers separate.
+
+## Baseline local workflow
+
+The instructions below describe the measured spike at `6b79dba`. The in-progress hosted integration
+has not passed a fresh complete workflow gate; use the sprint's current checks and blockers when
+assessing HEAD.
+
+### Run
 
 From the repository root:
 
@@ -108,7 +266,7 @@ This stops its labeled application containers and composition, while retaining d
 files. After a full stop/start, request `start_preview` and `publish_staging` again to restart application
 containers. Restarting only the builder process preserves running applications and their routing.
 
-## Connect a local MCP client
+### Connect a local MCP client
 
 - URL: `http://builder.fabrika.localhost:18080/mcp`.
 - Transport: Streamable HTTP.
@@ -175,7 +333,7 @@ An example first request:
 
 When resuming in another conversation, start with `list_projects` and `get_project`.
 
-## Tool workflow
+### Tool workflow
 
 1. `create_project` stores the name, brief, plan and initial source revision.
 2. `read_files` returns source and the current revision ID.
@@ -191,7 +349,7 @@ Publication rechecks approval immediately before selecting the healthy container
 keeps the previous routing selection. Preview and staging use separate SQLite directories; changing
 the selected staging revision reuses its data directory.
 
-## Implementation boundaries
+### Implementation boundaries at baseline
 
 - `store.ts`: SQLite records for projects, immutable source/plan revisions, jobs, human reviews and
   runtime selection. Stored documents are parsed with explicit schemas on read.
@@ -279,7 +437,7 @@ Its intermediate 597-test run (**596 passed / 1 failed / 2,373 assertions**) was
 Earlier source **30 passed / 1 skipped / 197 assertions** and separate real-Postgres **5 passed / 44
 assertions**, no skips, remain overlapping historical evidence; counts are not summed.
 
-Current leader checkpoint (2026-10-03); supplied results, not DOCS-run tests or whole-repository CI/E2E:
+Verified package checkpoint (2026-10-03); supplied results, not DOCS-run tests or whole-repository CI/E2E:
 
 - SDK transport: leader **33 tests / 389 assertions**, leased auth typecheck and scoped Biome/dprint/
   diff checks passed. A separate real Bun HTTP SDK → actual IAM `handleDelegationHttp` probe passed
@@ -300,15 +458,52 @@ Current leader checkpoint (2026-10-03); supplied results, not DOCS-run tests or 
   acceptance, fenced finish, edit CAS and snapshot restore with MemoryBlobs, not S3. Separate real-
   Docker credential-free offline check: **1 test / 3 assertions**, under an enforcing CPU lease.
   Earlier independent integrity review **19/108** passed without findings. **Full runtime remains
-  partial and unaccepted**; healthy-old-preview/fresh-revision data model is held pending data approval.
+  partial and unaccepted**; healthy-old-preview/fresh-revision data behavior still needs implementation
+  witnesses under the now-approved data spec.
 - Proxy repairs close all three P2 findings; independent final review `ses_eff160c5cffevZ8OndO3fVbSwA`
   has no findings, committed `c84b3c0`. Leader real-Caddy image `2.10.2`: **290 passed / 0 failed /
   0 skipped / 1,502 assertions / 17 files**; all three leased typechecks and scoped 13-file lint/
   dprint/diff green. One shared authorizer and transport-observable escaped paths are preserved;
   Cloudflare `Request.url` is normalized, not the original raw wire path, so no raw-wire parity claim.
-- Consumer reports **16 boundary tests / 94 assertions**, but remains incomplete awaiting data/spec
-  and core seams. No live E2E is reported.
+- Consumer reports **16 boundary tests / 94 assertions**, but remains incomplete; the approved data
+  spec and independently accepted core seams must be integrated. No live E2E is reported.
 - Delivery requires another gated fix round; Control webhook/poll policy enforcement is incomplete.
-  Affected templates/consumer/data provisioning await the detailed data proposal and revised spec.
+  Templates/consumer/data provisioning now follow the approved spec and still require acceptance witnesses.
 
-The active sprint records the remaining proposal, approval, review and integration gates.
+Earlier supplied checkpoint (2026-10-04); detailed evidence is in the sprint:
+
+- Execution contract `36184ca`: accepted/committed after fresh error normalization and clean review;
+  leader normal typecheck, **25 tests / 364 assertions**, scoped lint/format/diff passed.
+- CHECK `a39ad24`: actual-PG leader **41 passed / 0 skipped**, legacy **1/6**. JSON `2577b90`:
+  accepted independent **60/280**. Swarm custody `1b30d76`: leader **65/530**, including actual PG;
+  full adapter/broker still unfinished. Nested pages/byIds/atomic-effect contracts `16f6d5f`:
+  independent **84 passed / 0 failed**, typecheck; core behavior still requires implementation.
+- CF role graphs `735b18b`: leader **44/88**, normal typecheck, native dry-run only. Native broker
+  author offline **27 SDK/SQLite + 6 real local-image tests**, Bun **1.3.14**; POSIX thread-verified
+  privilege drop fixes ignored Node UID/GID options. User approved `node:child_process.spawn`;
+  independent review pending, no CF cloud acceptance.
+- Latest full IAM actual-PG gate **696 passed / 3 FAILED / 0 skipped / 3,287 assertions / 53 files**;
+  hook/dispatch-race diagnosis pending. Focused metadata review **13 SQLite / 13 PG skips** and
+  private HTTP client **19 author / 43 independent combined**, normal typecheck, **64 KiB / 5 s**
+  are narrower evidence; core IAM uncommitted. Source author **266 passed / 0 skipped** actual PG
+  missed an epoch-seconds P1 with old millisecond fixtures; repair active, integration unaccepted.
+- Bound creation author **44 passed / 2 PG skips**; server bindings/backup still integrating.
+  Generic starter real-Bun landing/health/build is not CRUD hosting. SQL/invocation/outbox and
+  publication/rollout work are active, unaccepted. Shutdown scope AND current provider/install labels
+  passed author **9 real-Docker tests**, foreign containers retained; alias-fixed leader local gate pending.
+- Leader `bun install --ignore-scripts` preserved **423 existing dependency identities**; workspace
+  aliases only, existing `zod` version. Integrated typecheck must establish the earlier six-error
+  checkpoint's disposition. Earlier counts are history and are not combined with new witnesses.
+- Delivery re-gate is approved and underway, not frozen: exact private ingress, server-owned
+  publication/source observations, opt-in profiles and one native `/api/rpc`/OAuth `/api/automation/rpc`
+  handler; **64 KiB/file and 256 KiB total trusted files**, including generated files, with ancestor
+  collision refusal. Preserve files-plus-plan revision identity; any files-only helper is separate.
+  Source/Control orchestration remains unaccepted on underway policy contracts. No repository creation, workflow edits,
+  force-push or cloud deployment is authorized. Full Data/Delivery integration, repository/CI and
+  complete hosted-product acceptance remain open.
+
+Current approval checkpoint (2026-10-05): ADR-0050 accepts all three remaining connectivity/source/
+delegation seams; implementation owners are active. The leader's chronological sprint log records
+subsequent package commits/tests separately. The last whole hosted gate remains 8 passed / 2 failed
+until connected production-composition reruns replace incomplete preview fixtures. This maintenance
+run inspected startup/configuration and checked docs only; it reran no code tests.

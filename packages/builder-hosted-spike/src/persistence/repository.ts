@@ -1,11 +1,24 @@
 import { uuidv7 } from '@fabrika/auth-core'
+import type { DataDefinition } from '@fabrika/data-contract'
 import type { BlobStore, JobQueue, SqlDatabase, SqlStatement } from '@fabrika/platform'
 import type { ExecutionHandle, ProviderEnvelope } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import {
+	type BoundCreation,
+	boundCreationSchema,
+	type BuilderBinding,
+	builderBindingSchema,
+	type ProjectBinding,
+	projectBindingSchema,
+} from '../bindings'
+import {
 	BuilderError,
+	canonicalDefinitionJson,
+	definitionSchema,
 	fileSchema,
+	idSchema,
 	type Job,
+	newRevisionSchema,
 	type Plan,
 	type Project,
 	projectSchema,
@@ -24,6 +37,7 @@ import {
 	type Candidate,
 	candidateSchema,
 	type Claim,
+	creationInputDigest,
 	type ExecutionAttemptRecord,
 	executionAttemptRecordSchema,
 	executionAttemptSchema,
@@ -143,8 +157,36 @@ export class SqlBuilderStore {
 	async project(id: string): Promise<Project> {
 		return projectSchema.parse(await this.one('projects', id))
 	}
+	async binding(projectId: string): Promise<ProjectBinding | null> {
+		const project = await this.project(projectId)
+		const value = await this.statement('SELECT * FROM builder_project_bindings WHERE project_id = ?', projectId).first<unknown>()
+		if (!value) {
+			if (project.bindingId !== undefined) throw new BuilderError('Project binding metadata missing', 503)
+			return null
+		}
+		const row = z.object({
+			project_id: z.string(),
+			binding_id: z.string(),
+			organization_id: z.string(),
+			created_by: z.string(),
+			app_id: z.string(),
+			environment: z.string(),
+			document: z.string(),
+		}).parse(value)
+		const metadata = projectBindingSchema.parse(JSON.parse(row.document))
+		if (
+			metadata.projectId !== project.id || metadata.projectId !== row.project_id || metadata.createdBy !== project.createdBy
+			|| metadata.createdBy !== row.created_by || metadata.binding.id !== project.bindingId || metadata.binding.id !== row.binding_id
+			|| metadata.binding.organizationId !== project.organizationId || metadata.binding.organizationId !== row.organization_id
+			|| metadata.binding.application.appId !== row.app_id || metadata.binding.application.environment !== row.environment
+		) throw new BuilderError('Project binding metadata mismatch', 503)
+		return metadata
+	}
 	async revision(id: string): Promise<Revision> {
-		return validateRevision(await this.one('revisions', id))
+		const revision = validateRevision(await this.one('revisions', id))
+		const project = await this.project(revision.projectId)
+		if (project.bindingId !== undefined && !revision.definition) throw new BuilderError('Bound revision data definition missing', 503)
+		return revision
 	}
 	async operation(id: string): Promise<Operation> {
 		const row = await this.statement('SELECT * FROM builder_operations WHERE id = ?', id).first<unknown>()
@@ -218,23 +260,122 @@ export class SqlBuilderStore {
 		return project
 	}
 
-	private newRevision(projectId: string, parentId: string | null, files: SourceFile[], plan: Plan, actor: string): Revision {
+	async createBoundProject(input: BoundCreation, binding: BuilderBinding, actor: string, files: SourceFile[]): Promise<Project> {
+		const parsed = boundCreationSchema.parse(input)
+		const preset = builderBindingSchema.parse(binding)
+		const creator = z.string().min(1).max(200).parse(actor)
+		if (parsed.bindingId !== preset.id) throw new BuilderError('Binding selection mismatch', 400)
+		const hash = creationInputDigest(parsed, preset, files)
+		const existing = await this.createdProject(creator, parsed.idempotencyKey, hash)
+		if (existing) return existing
+		const projectId = uuidv7()
+		const revision = this.newRevision(projectId, null, files, parsed.plan, creator, parsed.definition)
+		const project = projectSchema.parse({
+			id: projectId,
+			name: parsed.name,
+			brief: parsed.brief,
+			createdBy: creator,
+			createdAt: revision.createdAt,
+			currentRevision: revision.id,
+			bindingId: preset.id,
+			organizationId: preset.organizationId,
+		})
+		const metadata = projectBindingSchema.parse({ formatVersion: 1, projectId, createdBy: creator, binding: preset })
+		const bytes = Buffer.byteLength(JSON.stringify(revision)) + Buffer.byteLength(JSON.stringify(metadata))
+		const token = uuidv7()
+		try {
+			await this.db.batch([
+				this.statement(
+					'UPDATE builder_quota SET projects = projects + 1, source_bytes = source_bytes + ?, mutation_token = ? WHERE id = 1 AND projects < ? AND source_bytes + ? <= ?',
+					bytes,
+					token,
+					this.limits.maxProjects,
+					bytes,
+					this.limits.maxSourceBytes,
+				),
+				...this.guard('EXISTS (SELECT 1 FROM builder_quota WHERE mutation_token = ?)', token),
+				this.statement('INSERT INTO builder_projects (id, current_revision, document) VALUES (?, ?, ?)', projectId, revision.id, JSON.stringify(project)),
+				this.statement('INSERT INTO builder_revisions (id, project_id, document) VALUES (?, ?, ?)', revision.id, projectId, JSON.stringify(revision)),
+				this.statement(
+					'INSERT INTO builder_project_bindings (project_id, binding_id, organization_id, created_by, app_id, environment, document) VALUES (?, ?, ?, ?, ?, ?, ?)',
+					projectId,
+					preset.id,
+					preset.organizationId,
+					creator,
+					preset.application.appId,
+					preset.application.environment,
+					JSON.stringify(metadata),
+				),
+				this.statement(
+					'INSERT INTO builder_project_creations (actor, idempotency_key, input_hash, project_id) VALUES (?, ?, ?, ?)',
+					creator,
+					parsed.idempotencyKey,
+					hash,
+					projectId,
+				),
+				...['preview', 'staging'].map((kind) => this.statement('INSERT INTO builder_selections VALUES (?, ?, 0, NULL)', projectId, kind)),
+			])
+		} catch {
+			const raced = await this.createdProject(creator, parsed.idempotencyKey, hash)
+			if (raced) return raced
+			throw new BuilderError('Binding unavailable or project/source quota exceeded')
+		}
+		return project
+	}
+
+	private async createdProject(actor: string, key: string, hash: string): Promise<Project | null> {
+		const value = await this.statement(
+			'SELECT input_hash, project_id FROM builder_project_creations WHERE actor = ? AND idempotency_key = ?',
+			actor,
+			key,
+		)
+			.first<unknown>()
+		if (!value) return null
+		const row = z.object({ input_hash: z.string(), project_id: z.string().uuid() }).parse(value)
+		if (row.input_hash !== hash) throw new BuilderError('Idempotency key was used for a different input')
+		return this.project(row.project_id)
+	}
+
+	private newRevision(
+		projectId: string,
+		parentId: string | null,
+		files: SourceFile[],
+		plan: Plan,
+		actor: string,
+		definition?: DataDefinition,
+	): Revision {
 		const sorted = files.map((file) => fileSchema.parse(file)).sort((a, b) => a.path.localeCompare(b.path))
-		return validateRevision({
+		return validateRevision(newRevisionSchema.parse({
 			id: uuidv7(),
 			projectId,
 			parentId,
 			files: sorted,
 			plan,
-			digest: revisionDigest(sorted, plan),
+			...(definition === undefined ? {} : { definition: definitionSchema.parse(definition) }),
+			digest: revisionDigest(sorted, plan, definition),
 			createdBy: actor,
 			createdAt: new Date(this.now()).toISOString(),
-		})
+		}))
 	}
-	async applyChanges(projectId: string, baseRevision: string, changes: SourceFile[], plan: Plan, actor: string): Promise<Revision> {
+	async applyChanges(
+		projectId: string,
+		baseRevision: string,
+		changes: SourceFile[],
+		plan: Plan,
+		actor: string,
+		definition?: DataDefinition,
+	): Promise<Revision> {
 		const project = await this.project(projectId)
 		if (project.currentRevision !== baseRevision) throw new BuilderError('Revision conflict. Read the project again before editing.')
 		const previous = await this.revision(baseRevision)
+		if (project.bindingId !== undefined && (!previous.definition || definition === undefined)) {
+			throw new BuilderError('Bound projects require a complete data definition for each revision', 400)
+		}
+		const nextDefinition = definition === undefined ? previous.definition : definitionSchema.parse(definition)
+		if (
+			previous.definition && nextDefinition && previous.definition.schemaRevisionId === nextDefinition.schemaRevisionId
+			&& canonicalDefinitionJson(previous.definition) !== canonicalDefinitionJson(nextDefinition)
+		) throw new BuilderError('A changed data definition requires a new schemaRevisionId; preserve entity, field and action IDs', 400)
 		if (new Set(changes.map((change) => change.path)).size !== changes.length) throw new BuilderError('Duplicate source path', 400)
 		const parsed = changes.map((change) => fileSchema.parse(change))
 		const revision = this.newRevision(
@@ -243,6 +384,7 @@ export class SqlBuilderStore {
 			previous.files.map((file) => parsed.find((change) => change.path === file.path) ?? file),
 			plan,
 			actor,
+			nextDefinition,
 		)
 		const bytes = Buffer.byteLength(JSON.stringify(revision))
 		const token = uuidv7()
@@ -402,6 +544,13 @@ export class SqlBuilderStore {
 		}).strict().parse(input)
 		const operation = await this.operation(parsed.operationId)
 		if (operation.kind !== 'check') throw new BuilderError('Generic preview execution is unavailable', 503)
+		const project = await this.project(operation.projectId)
+		if (project.bindingId !== undefined) {
+			const metadata = await this.binding(project.id)
+			if (!metadata || JSON.stringify(metadata.binding.executionTarget) !== JSON.stringify(parsed.target)) {
+				throw new BuilderError('Execution target does not match the project binding', 503)
+			}
+		}
 		const revision = await this.revision(operation.revisionId)
 		const attemptId = uuidv7()
 		const identity = executionAttemptSchema.parse({
@@ -886,11 +1035,14 @@ export class SqlBuilderStore {
 		).first<unknown>()
 		return row ? this.job(readOperation(row).id) : null
 	}
-	async checkedJob(projectId: string, revisionId: string): Promise<Job> {
+	async checkedJob(projectId: string, revisionId: string, checkId?: string): Promise<Job> {
 		const row = await this.statement(
-			"SELECT * FROM builder_operations WHERE project_id = ? AND revision_id = ? AND kind = 'check' AND status = 'passed' AND artifact_id IS NOT NULL AND EXISTS (SELECT 1 FROM builder_artifacts WHERE id = artifact_id AND state = 'available') ORDER BY id DESC LIMIT 1",
+			`SELECT * FROM builder_operations WHERE project_id = ? AND revision_id = ? AND kind = 'check' AND status = 'passed' AND artifact_id IS NOT NULL AND EXISTS (SELECT 1 FROM builder_artifacts WHERE id = artifact_id AND state = 'available')${
+				checkId === undefined ? '' : ' AND id = ?'
+			} ORDER BY id DESC LIMIT 1`,
 			projectId,
 			revisionId,
+			...(checkId === undefined ? [] : [idSchema.parse(checkId)]),
 		).first<unknown>()
 		if (!row) throw new BuilderError('Run checks successfully on this exact revision first.')
 		const operation = readOperation(row)

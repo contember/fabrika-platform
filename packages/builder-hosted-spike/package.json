@@ -2,9 +2,16 @@
 	"name": "@fabrika/builder-hosted-spike",
 	"private": true,
 	"type": "module",
-	"exports": { "./schema": "./src/schema.ts" },
+	"exports": {
+		"./git-first/schema": "./src/git-first/schema.ts",
+		"./schema": "./src/schema.ts",
+		"./handler": "./src/handler.ts",
+		"./cloudflare": "./src/cloudflare.ts"
+	},
 	"scripts": {
+		"serve:git-first": "bun src/git-first/server.ts",
 		"typecheck": "tsc --noEmit",
+		"build:cloudflare": "mkdir -p dist/cloudflare-assets && cp src/style.css src/ui.js dist/cloudflare-assets/ && bun build src/cloudflare.ts --target=browser --external 'node:*' --outfile dist/cloudflare.js && bun build src/cloudflare-native.ts --target=browser --external 'node:*' --external cloudflare:workers --outfile dist/cloudflare-native.js",
 		"test": "bun test src",
 		"persistence": "bun src/persistence/cli.ts",
 		"e2e": "FABRIKA_BUILDER_E2E=1 bun test e2e"
@@ -12,17 +19,25 @@
 	"dependencies": {
 		"@fabrika/auth": "workspace:*",
 		"@fabrika/auth-core": "workspace:*",
+		"@fabrika/control": "workspace:*",
+		"@fabrika/control-contract": "workspace:*",
+		"@fabrika/data-contract": "workspace:*",
+		"@fabrika/data-core": "workspace:*",
 		"@fabrika/platform": "workspace:*",
 		"@fabrika/platform-node": "workspace:*",
+		"@fabrika/provider-cloudflare": "workspace:*",
 		"@fabrika/provider-contract": "workspace:*",
+		"@fabrika/provider-execution-cloudflare": "workspace:*",
 		"@fabrika/provider-execution-docker": "workspace:*",
+		"@fabrika/provider-execution-swarmvm": "workspace:*",
+		"@fabrika/provider-zerops": "workspace:*",
+		"@fabrika/source-zerops": "workspace:*",
 		"@modelcontextprotocol/core": "2.2.0",
 		"@modelcontextprotocol/server": "2.2.0",
 		"zod": "^4.0.0"
 	},
 	"devDependencies": {
-		"@fabrika/provider-cloudflare": "workspace:*",
-		"@fabrika/provider-zerops": "workspace:*",
+		"@cloudflare/workers-types": "^4.20260702.1",
 		"@modelcontextprotocol/client": "2.2.0",
 		"@types/bun": "latest"
 	}

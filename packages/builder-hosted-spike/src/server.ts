@@ -1,111 +1,283 @@
-import { createIam, HttpIamRpc, PROXY_TOKEN_HEADER } from '@fabrika/auth'
-import { mkdirSync } from 'node:fs'
+import { createIam, type FetchLike, HttpIamDelegationRpc, HttpIamRpc } from '@fabrika/auth'
+import type { BlobStore, SqlDatabase } from '@fabrika/platform'
+import { applyPostgresMigrations, PostgresDatabase, type PostgresMigrationPlan, S3BlobStore } from '@fabrika/platform-node'
+import type { ExecutionProvider, ProviderEnvelope } from '@fabrika/provider-contract'
+import { dockerExecutionPostgresMigrationPlan } from '@fabrika/provider-execution-docker'
+import { swarmVmExecutionMigrationPlan } from '@fabrika/provider-execution-swarmvm'
 import { join } from 'node:path'
-import { z } from 'zod'
-import { handleMcp } from './mcp'
-import { BuilderError, idSchema } from './model'
-import { DockerRuntime } from './runtime'
-import { BUILDER_APP_ID, BUILDER_ORIGIN, PREVIEW_ORIGIN, RUNTIME_APP_ID, STAGING_ORIGIN } from './schema'
-import { authorize, BuilderService } from './service'
-import { BuilderStore } from './store'
-import { applicationsPage, projectPage } from './ui'
+import { HttpZeropsPreparedArtifactClient } from '../../source-zerops/src/prepared-transport'
+import { createCheckedCompilationHttp } from './consumer/checked-compilation-http'
+import { parseServerConfiguration } from './consumer/config'
+import {
+	createHostedBuilderComposition,
+	createHostedRuntimeAuthentication,
+	type HostedBuilderCompositionOptions,
+} from './consumer/hosted-composition'
+import { createHttpHostedRevisionProvisioner } from './consumer/hosted-provisioning'
+import { createHttpHostedZeropsPreview } from './consumer/hosted-zerops-preview'
+import { startBuilderWorker } from './consumer/worker'
+import { BuilderExecutionRuntime } from './execution-coordinator'
+import { type BuilderHandlerOptions, createBuilderHandler as portableBuilderHandler } from './handler'
+import type { HostedPreviewPort } from './hosted-lifecycle-contracts'
+import { createHostedZeropsPublishedArtifacts } from './hosted-zerops-published-artifacts'
+import { createHostedPublishedDeploymentHttpResolver, createHostedZeropsPublishedArtifactsHttp } from './hosted-zerops-published-transport'
+import { createNodeExecution, type NodeExecutionOptions } from './node-execution'
+import { builderMigrationPlan } from './persistence/migrate'
+import { SqlBuilderStore } from './persistence/repository'
+import { BUILDER_APP_ID } from './schema'
+import { BuilderService } from './service'
 
-const configSchema = z.object({
-	FABRIKA_BUILDER_DATA_ROOT: z.string().startsWith('/'),
-	FABRIKA_BUILDER_HOST_DATA_ROOT: z.string().startsWith('/'),
-	FABRIKA_BUILDER_RUNTIME_NETWORK: z.string().min(1),
-	FABRIKA_BUILDER_UID: z.coerce.number().int().positive(),
-	FABRIKA_BUILDER_GID: z.coerce.number().int().positive(),
-	FABRIKA_IAM_ISSUER: z.string().url(),
-	FABRIKA_IAM_RPC_KEY: z.string().min(1),
-})
-const reviewInputSchema = z.object({
-	projectId: idSchema,
-	revisionId: idSchema,
-	decision: z.enum(['approve', 'changes_requested']),
-	note: z.string().max(4_000),
-}).strict()
-const config = configSchema.parse(process.env)
-mkdirSync(config.FABRIKA_BUILDER_DATA_ROOT, { recursive: true })
-const store = new BuilderStore(join(config.FABRIKA_BUILDER_DATA_ROOT, 'builder.sqlite'))
-const runtime = new DockerRuntime(
-	store,
-	config.FABRIKA_BUILDER_DATA_ROOT,
-	config.FABRIKA_BUILDER_HOST_DATA_ROOT,
-	config.FABRIKA_BUILDER_RUNTIME_NETWORK,
-	config.FABRIKA_BUILDER_UID,
-	config.FABRIKA_BUILDER_GID,
-)
-const service = new BuilderService(store, runtime)
-const iamEnv = {
-	IAM: new HttpIamRpc({ origin: 'http://iam:18080', key: config.FABRIKA_IAM_RPC_KEY }),
-	FABRIKA_IAM_ISSUER: config.FABRIKA_IAM_ISSUER,
-}
-const builderIam = createIam(iamEnv, { appId: BUILDER_APP_ID })
-const runtimeIam = createIam(iamEnv, { appId: RUNTIME_APP_ID })
-
-async function handle(request: Request): Promise<Response> {
-	const url = new URL(request.url)
-	if (url.pathname === '/healthz' && request.method === 'GET') return Response.json({ status: 'ok' })
-	if (![BUILDER_ORIGIN, PREVIEW_ORIGIN, STAGING_ORIGIN].includes(url.origin)) return new Response('Unrecognized authority', { status: 400 })
-	const runtimeHost = url.origin === PREVIEW_ORIGIN || url.origin === STAGING_ORIGIN
-	const result = await (runtimeHost ? runtimeIam : builderIam).authenticate(request)
-	if (!result.ok) return Response.json({ error: result.reason }, { status: result.status })
-	const auth = result.context
-	if (runtimeHost) {
-		const match = url.pathname.match(/^\/p\/([^/]+)(\/.*)$/)
-		const projectId = idSchema.parse(match?.[1])
-		authorize(auth, 'runtime.read', projectId)
-		const kind = url.origin === PREVIEW_ORIGIN ? 'preview' : 'staging'
-		const target = store.runtime(projectId, kind)
-		if (!target) throw new BuilderError('This application has not been started.', 404)
-		const headers = new Headers(request.headers)
-		for (const name of ['authorization', 'cookie', PROXY_TOKEN_HEADER, 'host', 'origin', 'referer', 'x-request-id']) headers.delete(name)
-		headers.set('x-fabrika-base-path', `/p/${projectId}`)
-		const path = `${match?.[2] ?? '/'}${url.search}`
-		const response = await fetch(`http://${target.container}:3000${path}`, {
-			method: request.method,
-			headers,
-			body: request.body,
-			redirect: 'manual',
-			signal: AbortSignal.timeout(10_000),
-		})
-		const outgoing = new Headers(response.headers)
-		outgoing.delete('set-cookie')
-		const location = outgoing.get('location')
-		if (location?.startsWith('/') && !location.startsWith('//')) outgoing.set('location', `/p/${projectId}${location}`)
-		outgoing.set('cache-control', 'no-store')
-		return new Response(response.body, { status: response.status, headers: outgoing })
-	}
-	const origin = request.headers.get('origin')
-	if (origin !== null && origin !== BUILDER_ORIGIN) return Response.json({ error: 'Cross-origin requests are not admitted.' }, { status: 403 })
-	if (url.pathname === '/mcp') return handleMcp(request, service, auth)
-	if (url.pathname === '/api/reviews' && request.method === 'POST') {
-		if (origin !== BUILDER_ORIGIN) throw new BuilderError('Review must come from the builder interface.', 403)
-		const input = reviewInputSchema.parse(await request.json())
-		return Response.json(service.review(auth, input.projectId, input.revisionId, input.decision, input.note))
-	}
-	if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 })
-	if (url.pathname === '/style.css' || url.pathname === '/ui.js') return new Response(Bun.file(join(import.meta.dir, url.pathname.slice(1))))
-	if (url.pathname === '/') return applicationsPage(service, auth)
-	const match = url.pathname.match(/^\/projects\/([^/]+)$/)
-	if (match) return projectPage(service, auth, idSchema.parse(match[1]))
-	return new Response('Not found', { status: 404 })
+export function createBuilderHandler(options: Omit<BuilderHandlerOptions, 'assets'> & Partial<Pick<BuilderHandlerOptions, 'assets'>>) {
+	return portableBuilderHandler({
+		...options,
+		assets: options.assets ?? {
+			fetch: async (request) => new Response(Bun.file(join(import.meta.dir, new URL(request.url).pathname.slice(1)))),
+		},
+	})
 }
 
-Bun.serve({
-	hostname: '0.0.0.0',
-	port: 3000,
-	maxRequestBodySize: 160_000,
-	async fetch(request) {
-		try {
-			return await handle(request)
-		} catch (error) {
-			if (error instanceof BuilderError) return Response.json({ error: error.message }, { status: error.status })
-			if (error instanceof z.ZodError || error instanceof SyntaxError) return Response.json({ error: 'Invalid request input.' }, { status: 400 })
-			console.error('Hosted builder request failed')
-			return Response.json({ error: 'The operation could not complete.' }, { status: 503 })
+export function createNodeBuilder(options: {
+	configuration: ReturnType<typeof parseServerConfiguration>
+	database: SqlDatabase
+	blobs: BlobStore
+	execution: ExecutionProvider
+	target: ProviderEnvelope
+	preview?: HostedPreviewPort
+	iamFetch?: FetchLike
+	controlFetch?: FetchLike
+	runtimeFetch?: FetchLike
+	resolveZeropsAllocation?: HostedBuilderCompositionOptions['resolveZeropsAllocation']
+	proxyArtifactBindings?: HostedBuilderCompositionOptions['proxyArtifactBindings']
+	zeropsAllocation?: HostedBuilderCompositionOptions['zeropsAllocation']
+}) {
+	const { env, execution } = options.configuration
+	const store = new SqlBuilderStore(options.database)
+	const runtime = new BuilderExecutionRuntime({
+		store,
+		blobs: options.blobs,
+		execution: options.execution,
+		installationId: execution.installationId,
+		target: options.target,
+	})
+	const iam = new HttpIamRpc({ origin: env.FABRIKA_IAM_RPC_ORIGIN, key: env.FABRIKA_IAM_RPC_KEY, fetch: options.iamFetch })
+	let hosted: ReturnType<typeof createHostedBuilderComposition> | undefined
+	let publishedArtifacts: ReturnType<typeof createHostedZeropsPublishedArtifactsHttp> | undefined
+	if (env.FABRIKA_BUILDER_HOSTED_CONFIG) {
+		const config = env.FABRIKA_BUILDER_HOSTED_CONFIG
+		let zerops: ReturnType<typeof createHttpHostedZeropsPreview> | undefined
+		if (!options.preview) {
+			if (
+				!env.FABRIKA_BUILDER_ZEROPS_RUNTIME_CALLERS || !env.FABRIKA_BUILDER_REVISION_PROVISIONING_ORIGIN
+				|| !env.FABRIKA_BUILDER_REVISION_PROVISIONING_KEY || !env.FABRIKA_BUILDER_CHECKED_COMPILATION_KEY
+				|| config.registrations.some(registration => registration.deployment.provider !== 'zerops')
+			) {
+				throw new Error('Node hosted Zerops runtime callers are not configured')
+			}
+			zerops = createHttpHostedZeropsPreview({
+				store,
+				config,
+				iam,
+				issuer: env.FABRIKA_IAM_ISSUER,
+				callers: env.FABRIKA_BUILDER_ZEROPS_RUNTIME_CALLERS,
+				provisioner: createHttpHostedRevisionProvisioner({
+					origin: env.FABRIKA_BUILDER_REVISION_PROVISIONING_ORIGIN,
+					key: env.FABRIKA_BUILDER_REVISION_PROVISIONING_KEY,
+					fetch: options.runtimeFetch,
+				}),
+				fetch: options.runtimeFetch,
+			})
 		}
-	},
-})
-console.info('Hosted builder spike listening on its private service port')
+		const preview = options.preview ?? zerops?.preview
+		if (!env.FABRIKA_BUILDER_COMPILER_KEY || !env.FABRIKA_IAM_DELEGATION_KEY || !preview) {
+			throw new Error('Node hosted builder collaborators are not configured')
+		}
+		hosted = createHostedBuilderComposition({
+			store,
+			blobs: options.blobs,
+			config: env.FABRIKA_BUILDER_HOSTED_CONFIG,
+			bindings: env.FABRIKA_BUILDER_BINDINGS,
+			iam,
+			issuer: env.FABRIKA_IAM_ISSUER,
+			builderOrigin: env.FABRIKA_BUILDER_ORIGIN,
+			delegation: new HttpIamDelegationRpc({
+				origin: env.FABRIKA_IAM_RPC_ORIGIN,
+				delegationKey: env.FABRIKA_IAM_DELEGATION_KEY,
+				fetch: options.iamFetch,
+			}),
+			compilerKey: env.FABRIKA_BUILDER_COMPILER_KEY,
+			preview,
+			controlFetch: options.controlFetch,
+			resolveZeropsAllocation: options.resolveZeropsAllocation ?? zerops?.resolveZeropsAllocation,
+			proxyArtifactBindings: options.proxyArtifactBindings ?? zerops?.proxyArtifactBindings,
+			zeropsAllocation: options.zeropsAllocation ?? zerops?.zeropsAllocation,
+		})
+		const publishedOrigin = env.FABRIKA_BUILDER_PUBLISHED_DEPLOYMENT_ORIGIN
+		const publishedKey = env.FABRIKA_BUILDER_PUBLISHED_DEPLOYMENT_KEY
+		const preparedOrigin = env.FABRIKA_BUILDER_ZEROPS_PREPARED_SOURCE_ORIGIN
+		const preparedKey = env.FABRIKA_BUILDER_ZEROPS_PREPARED_SOURCE_KEY
+		const readKey = env.FABRIKA_BUILDER_ZEROPS_PUBLISHED_READ_KEY
+		const prepareKey = env.FABRIKA_BUILDER_ZEROPS_PUBLISHED_PREPARE_KEY
+		if (publishedOrigin && publishedKey && preparedOrigin && preparedKey && readKey && prepareKey) {
+			const runtimeFetch = options.runtimeFetch
+			const prepared = new HttpZeropsPreparedArtifactClient({
+				baseUrl: preparedOrigin,
+				provisioningKey: preparedKey,
+				fetch: runtimeFetch
+					? (input, init) => {
+						const request = new Request(input, init)
+						return runtimeFetch(request.url, request)
+					}
+					: undefined,
+			})
+			const artifacts = createHostedZeropsPublishedArtifacts({
+				store,
+				compiler: hosted.compiler,
+				prepared,
+				resolvePublishedDeployment: createHostedPublishedDeploymentHttpResolver({
+					origin: publishedOrigin,
+					key: publishedKey,
+					fetch: options.runtimeFetch,
+				}),
+			})
+			publishedArtifacts = createHostedZeropsPublishedArtifactsHttp({
+				artifacts,
+				readKey,
+				prepareKey,
+				forbiddenKeys: [
+					env.FABRIKA_BUILDER_COMPILER_KEY,
+					env.FABRIKA_BUILDER_CHECKED_COMPILATION_KEY,
+					env.FABRIKA_BUILDER_REVISION_PROVISIONING_KEY,
+					env.FABRIKA_IAM_DELEGATION_KEY,
+					env.FABRIKA_IAM_RPC_KEY,
+					publishedKey,
+					preparedKey,
+					...(env.FABRIKA_BUILDER_ZEROPS_RUNTIME_CALLERS?.map(caller => caller.key) ?? []),
+				].filter(value => value !== undefined),
+			})
+		} else if (!options.preview) throw new Error('Default hosted Node published custody readers are not configured')
+	}
+	const service = new BuilderService(
+		store,
+		runtime,
+		{ bindings: env.FABRIKA_BUILDER_BINDINGS, lifecycle: hosted?.lifecycle },
+		env.FABRIKA_BUILDER_ORIGIN,
+	)
+	const iamEnv = { IAM: iam, FABRIKA_IAM_ISSUER: env.FABRIKA_IAM_ISSUER }
+	const runtimeAuthentication = createHostedRuntimeAuthentication(iamEnv, env.FABRIKA_BUILDER_HOSTED_CONFIG)
+	const checkedCompiler = hosted?.compiler
+	const handler = createBuilderHandler({
+		service,
+		builderIam: createIam(iamEnv, { appId: BUILDER_APP_ID }),
+		mcpIam: createIam(iamEnv, {
+			appId: BUILDER_APP_ID,
+			tokenAudience: { kind: 'resource', app: BUILDER_APP_ID, resource: `${service.builderOrigin}/mcp` },
+		}),
+		runtimeIam: runtimeAuthentication,
+		previewOrigins: [env.FABRIKA_BUILDER_PREVIEW_ORIGIN, env.FABRIKA_BUILDER_STAGING_ORIGIN, ...runtimeAuthentication.origins],
+		compiler: hosted?.privateCompiler,
+		zeropsPublishedArtifacts: publishedArtifacts,
+		checkedCompilation: checkedCompiler && env.FABRIKA_BUILDER_CHECKED_COMPILATION_KEY
+			? createCheckedCompilationHttp({
+				key: env.FABRIKA_BUILDER_CHECKED_COMPILATION_KEY,
+				load: (request, signal) => checkedCompiler.checkedZeropsCompilation(request, signal),
+			})
+			: undefined,
+	})
+	return { store, runtime, service, handler, hosted, publishedArtifacts }
+}
+
+export async function createConfiguredNodeBuilder(options: {
+	configuration: ReturnType<typeof parseServerConfiguration>
+	database: SqlDatabase
+	blobs: BlobStore
+	iamFetch?: FetchLike
+	controlFetch?: FetchLike
+	runtimeFetch?: FetchLike
+	swarmFetch?: NodeExecutionOptions['swarmFetch']
+}) {
+	const execution = await createNodeExecution({
+		database: options.database,
+		configuration: options.configuration.executionConfiguration,
+		swarmFetch: options.swarmFetch,
+	})
+	const builder = createNodeBuilder({ ...options, execution: execution.runtime, target: execution.target })
+	return { ...builder, execution }
+}
+
+async function migrate(url: string, plan: Readonly<PostgresMigrationPlan>): Promise<void> {
+	const executionDb = PostgresDatabase.connect(url, { max: 1 })
+	try {
+		await applyPostgresMigrations(executionDb, plan)
+	} finally {
+		await executionDb.close()
+	}
+	const builderDb = PostgresDatabase.connect(url, { max: 1 })
+	try {
+		await applyPostgresMigrations(builderDb, builderMigrationPlan())
+	} finally {
+		await builderDb.close()
+	}
+}
+
+async function main(): Promise<void> {
+	const configuration = parseServerConfiguration(process.env)
+	const { env } = configuration
+	const migrationPlan = configuration.executionConfiguration.provider === 'docker-execution'
+		? dockerExecutionPostgresMigrationPlan()
+		: swarmVmExecutionMigrationPlan()
+	await migrate(env.FABRIKA_BUILDER_DATABASE_URL, migrationPlan)
+	const database = PostgresDatabase.connect(env.FABRIKA_BUILDER_DATABASE_URL, { max: 4 })
+	try {
+		const blobs = S3BlobStore.connect({
+			bucket: env.FABRIKA_BUILDER_S3_BUCKET,
+			accessKeyId: env.FABRIKA_BUILDER_S3_ACCESS_KEY_ID,
+			secretAccessKey: env.FABRIKA_BUILDER_S3_SECRET_ACCESS_KEY,
+			endpoint: env.FABRIKA_BUILDER_S3_ENDPOINT,
+			region: env.FABRIKA_BUILDER_S3_REGION,
+			virtualHostedStyle: false,
+		})
+		const execution = await createNodeExecution({ database, configuration: configuration.executionConfiguration })
+		const { store, runtime, handler, hosted } = createNodeBuilder({
+			configuration,
+			database,
+			blobs,
+			execution: execution.runtime,
+			target: execution.target,
+		})
+		const server = Bun.serve({ hostname: '0.0.0.0', port: 3000, maxRequestBodySize: 160_000, fetch: handler })
+		const worker = startBuilderWorker(store, runtime, hosted?.lifecycle)
+		let shuttingDown = false
+		const shutdown = async () => {
+			if (shuttingDown) return
+			shuttingDown = true
+			await server.stop(false)
+			await worker.stop()
+			try {
+				await runtime.reconcile()
+			} catch {
+				console.error('Builder shutdown left durable recovery work')
+			} finally {
+				await database.close()
+			}
+		}
+		for (const signal of ['SIGTERM', 'SIGINT']) {
+			process.once(signal, () => {
+				void shutdown().catch(() => {
+					console.error('Builder shutdown failed')
+					process.exitCode = 1
+				})
+			})
+		}
+		console.info('Hosted builder listening on its private service port')
+	} catch {
+		await database.close()
+		throw new Error('Builder startup failed')
+	}
+}
+
+if (import.meta.main) {
+	void main().catch(() => {
+		console.error('Builder startup failed; check operator configuration and services')
+		process.exitCode = 1
+	})
+}

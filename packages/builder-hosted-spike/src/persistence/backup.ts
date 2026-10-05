@@ -1,24 +1,68 @@
 import type { BlobStore, SqlDatabase } from '@fabrika/platform'
 import { z } from 'zod'
-import { BuilderError, projectSchema, reviewSchema, revisionSchema } from '../model'
-import { artifactSchema, digestSchema, operationInputHash, operationSchema, policyEvidenceSchema, sha256, validateRevision } from './contracts'
+import { boundCreationSchema, projectBindingSchema } from '../bindings'
+import { idempotencyKeySchema } from '../consumer/inputs'
+import { BuilderError, idSchema, projectSchema, reviewSchema, type Revision, revisionSchema } from '../model'
+import {
+	artifactSchema,
+	creationInputDigest,
+	digestSchema,
+	operationInputHash,
+	operationSchema,
+	policyEvidenceSchema,
+	sha256,
+	validateRevision,
+} from './contracts'
 import { readOperation, type SqlBuilderStore } from './repository'
 
-export const backupSchema = z.object({
-	format: z.literal(1),
+const backupInventorySchema = z.object({
 	createdAt: z.string().datetime(),
-	projects: z.array(projectSchema).max(100_000),
-	revisions: z.array(revisionSchema).max(100_000),
-	reviews: z.array(reviewSchema).max(100_000),
+	projects: z.array(projectSchema.strict()).max(100_000),
+	revisions: z.array(revisionSchema.strict()).max(100_000),
+	reviews: z.array(reviewSchema.strict()).max(100_000),
 	operations: z.array(z.object({ operation: operationSchema, idempotencyKey: z.string(), inputHash: digestSchema }).strict()).max(100_000),
 	policyEvidence: z.array(policyEvidenceSchema).max(100_000),
 	artifacts: z.array(z.object({ binding: artifactSchema, base64: z.string().max(1_333_336) }).strict()).max(100_000),
 }).strict()
+const legacyBackupSchema = z.object({
+	format: z.literal(1),
+	...backupInventorySchema.shape,
+	projects: z.array(projectSchema.strict().refine((project) => project.bindingId === undefined, 'Format 1 cannot contain bound projects')).max(
+		100_000,
+	),
+	revisions: z.array(revisionSchema.strict().refine((revision) => revision.definition === undefined, 'Format 1 cannot contain data definitions')).max(
+		100_000,
+	),
+}).strict()
+const creationRecordSchema = z.object({
+	actor: z.string().min(1).max(200),
+	idempotencyKey: idempotencyKeySchema,
+	inputHash: digestSchema,
+	projectId: idSchema,
+}).strict()
+const boundBackupSchema = z.object({
+	format: z.literal(2),
+	...backupInventorySchema.shape,
+	projectBindings: z.array(projectBindingSchema).max(100_000),
+	projectCreations: z.array(creationRecordSchema).max(100_000),
+}).strict()
+export const backupSchema = z.discriminatedUnion('format', [legacyBackupSchema, boundBackupSchema])
 export type BuilderBackup = z.infer<typeof backupSchema>
 const MAX_BACKUP_BYTES = 150_000_000
 
+async function hasBindingTables(db: SqlDatabase, dialect: 'postgres' | 'sqlite'): Promise<boolean> {
+	const sql = dialect === 'postgres'
+		? "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name IN ('builder_project_bindings', 'builder_project_creations')"
+		: "SELECT name AS table_name FROM sqlite_master WHERE type = 'table' AND name IN ('builder_project_bindings', 'builder_project_creations')"
+	const { results } = await db.prepare(sql).all<unknown>()
+	const names = results.map((row) => z.object({ table_name: z.enum(['builder_project_bindings', 'builder_project_creations']) }).parse(row).table_name)
+	if (new Set(names).size !== names.length || names.length === 1) throw new BuilderError('Builder binding migration is incomplete', 503)
+	return names.length === 2
+}
+
 /** Postgres uses a real repeatable-read snapshot; SQLite batch() supplies its own read snapshot. */
 export async function exportBuilderBackup(store: SqlBuilderStore, blobs: BlobStore, dialect: 'postgres' | 'sqlite'): Promise<BuilderBackup> {
+	const bound = await hasBindingTables(store.db, dialect)
 	const statements = [
 		store.db.prepare('SELECT document FROM builder_projects ORDER BY id'),
 		store.db.prepare('SELECT document FROM builder_revisions ORDER BY id'),
@@ -26,6 +70,12 @@ export async function exportBuilderBackup(store: SqlBuilderStore, blobs: BlobSto
 		store.db.prepare("SELECT document FROM builder_artifacts WHERE state = 'available' ORDER BY id"),
 		store.db.prepare('SELECT * FROM builder_operations ORDER BY id'),
 		store.db.prepare('SELECT document FROM builder_policy_evidence ORDER BY id'),
+		...(bound
+			? [
+				store.db.prepare('SELECT * FROM builder_project_bindings ORDER BY project_id'),
+				store.db.prepare('SELECT * FROM builder_project_creations ORDER BY project_id'),
+			]
+			: []),
 	]
 	if (dialect === 'postgres') statements.unshift(store.db.prepare('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
 	const results = await store.db.batch<unknown>(statements)
@@ -51,8 +101,32 @@ export async function exportBuilderBackup(store: SqlBuilderStore, blobs: BlobSto
 		return { operation, idempotencyKey: fields.idempotency_key, inputHash: fields.input_hash }
 	})
 	const policyEvidence = documents(5).map((value) => policyEvidenceSchema.parse(value))
+	const projectBindings = (results[offset + 6]?.results ?? []).map((value) => {
+		const row = z.object({
+			project_id: idSchema,
+			binding_id: idSchema,
+			organization_id: z.string(),
+			created_by: z.string(),
+			app_id: z.string(),
+			environment: z.string(),
+			document: z.string(),
+		}).parse(value)
+		const metadata = projectBindingSchema.parse(JSON.parse(row.document))
+		if (
+			metadata.projectId !== row.project_id || metadata.binding.id !== row.binding_id || metadata.binding.organizationId !== row.organization_id
+			|| metadata.createdBy !== row.created_by || metadata.binding.application.appId !== row.app_id
+			|| metadata.binding.application.environment !== row.environment
+		) throw new BuilderError('Backup binding row mismatch', 400)
+		return metadata
+	})
+	const projectCreations = (results[offset + 7]?.results ?? []).map((value) => {
+		const row = z.object({ actor: z.string(), idempotency_key: z.string(), input_hash: digestSchema, project_id: idSchema }).parse(value)
+		return creationRecordSchema.parse({ actor: row.actor, idempotencyKey: row.idempotency_key, inputHash: row.input_hash, projectId: row.project_id })
+	})
 	const artifacts: BuilderBackup['artifacts'] = []
-	let inventoryBytes = Buffer.byteLength(JSON.stringify({ projects, revisions, reviews, operations, policyEvidence }))
+	let inventoryBytes = Buffer.byteLength(
+		JSON.stringify({ projects, revisions, reviews, operations, policyEvidence, ...(bound ? { projectBindings, projectCreations } : {}) }),
+	)
 	for (const value of documents(3)) {
 		const binding = artifactSchema.parse(value)
 		inventoryBytes += Math.ceil(binding.bytes / 3) * 4 + Buffer.byteLength(JSON.stringify(binding))
@@ -61,7 +135,7 @@ export async function exportBuilderBackup(store: SqlBuilderStore, blobs: BlobSto
 		artifacts.push({ binding, base64: Buffer.from(bytes).toString('base64') })
 	}
 	return validateBuilderBackup({
-		format: 1,
+		...(bound ? { format: 2, projectBindings, projectCreations } : { format: 1 }),
 		createdAt: new Date(store.now()).toISOString(),
 		projects,
 		revisions,
@@ -97,6 +171,58 @@ export function validateBuilderBackup(value: unknown): BuilderBackup {
 	}
 	for (const project of projects.values()) {
 		if (revisions.get(project.currentRevision)?.projectId !== project.id) throw new BuilderError('Backup project reference mismatch', 400)
+	}
+	if (backup.format === 2) {
+		const roots = new Map<string, { revision: Revision; count: number }>()
+		for (const revision of revisions.values()) {
+			if (revision.parentId === null) roots.set(revision.projectId, { revision, count: (roots.get(revision.projectId)?.count ?? 0) + 1 })
+		}
+		const bindings = new Map(backup.projectBindings.map((metadata) => [metadata.projectId, metadata]))
+		const creations = new Map(backup.projectCreations.map((creation) => [creation.projectId, creation]))
+		const bindingIds = new Set(backup.projectBindings.map((metadata) => metadata.binding.id))
+		const destinations = new Set(
+			backup.projectBindings.map((metadata) => JSON.stringify([metadata.binding.application.appId, metadata.binding.application.environment])),
+		)
+		const creationKeys = new Set(backup.projectCreations.map((creation) => JSON.stringify([creation.actor, creation.idempotencyKey])))
+		if (
+			bindings.size !== backup.projectBindings.length || bindingIds.size !== bindings.size || destinations.size !== bindings.size
+			|| creations.size !== backup.projectCreations.length || creationKeys.size !== creations.size || creations.size !== bindings.size
+		) throw new BuilderError('Duplicate backup binding, destination or creation identity', 400)
+		for (const metadata of bindings.values()) {
+			const project = projects.get(metadata.projectId)
+			if (
+				!project || project.bindingId !== metadata.binding.id || project.organizationId !== metadata.binding.organizationId
+				|| project.createdBy !== metadata.createdBy || !creations.has(project.id)
+			) throw new BuilderError('Backup project binding reference mismatch', 400)
+		}
+		for (const project of projects.values()) {
+			if ((project.bindingId !== undefined) !== bindings.has(project.id)) throw new BuilderError('Backup project binding inventory is incomplete', 400)
+		}
+		for (const revision of revisions.values()) {
+			if (bindings.has(revision.projectId) && !revision.definition) throw new BuilderError('Backup bound revision definition missing', 400)
+		}
+		for (const creation of creations.values()) {
+			const metadata = bindings.get(creation.projectId)
+			const project = projects.get(creation.projectId)
+			const entry = roots.get(creation.projectId)
+			const root = entry?.revision
+			if (
+				!metadata || !project || entry?.count !== 1 || !root || root.createdBy !== creation.actor || project.createdBy !== creation.actor
+				|| root.createdAt !== project.createdAt
+			) {
+				throw new BuilderError('Backup project creation reference mismatch', 400)
+			}
+			const input = boundCreationSchema.parse({
+				bindingId: metadata.binding.id,
+				name: project.name,
+				brief: project.brief,
+				plan: root.plan,
+				definition: root.definition,
+				idempotencyKey: creation.idempotencyKey,
+			})
+			const hash = creationInputDigest(input, metadata.binding, root.files)
+			if (hash !== creation.inputHash) throw new BuilderError('Backup bound creation input hash mismatch', 400)
+		}
 	}
 	for (const review of backup.reviews) {
 		if (revisions.get(review.revisionId)?.projectId !== review.projectId) throw new BuilderError('Backup review reference mismatch', 400)
@@ -146,7 +272,16 @@ export async function restoreBuilderBackup(store: SqlBuilderStore, blobs: BlobSt
 	)
 	if (counts.executions) throw new BuilderError('Restore destination contains execution custody; operator recovery required', 503)
 	if (counts.projects || counts.operations || counts.artifacts) throw new BuilderError('Restore destination must be empty')
+	if (backup.format === 2) {
+		const boundCounts = z.object({ bindings: z.coerce.number().int().nonnegative(), creations: z.coerce.number().int().nonnegative() }).parse(
+			await store.db.prepare(
+				'SELECT (SELECT COUNT(*) FROM builder_project_bindings) AS bindings, (SELECT COUNT(*) FROM builder_project_creations) AS creations',
+			).first<unknown>(),
+		)
+		if (boundCounts.bindings || boundCounts.creations) throw new BuilderError('Restore destination contains binding or creation identities')
+	}
 	const sourceBytes = backup.revisions.reduce((sum, revision) => sum + Buffer.byteLength(JSON.stringify(revision)), 0)
+		+ (backup.format === 2 ? backup.projectBindings.reduce((sum, metadata) => sum + Buffer.byteLength(JSON.stringify(metadata)), 0) : 0)
 	const artifactBytes = backup.artifacts.reduce((sum, item) => sum + item.binding.bytes, 0)
 	if (
 		backup.projects.length > store.limits.maxProjects || sourceBytes > store.limits.maxSourceBytes || artifactBytes > store.limits.maxArtifactBytes
@@ -168,6 +303,33 @@ export async function restoreBuilderBackup(store: SqlBuilderStore, blobs: BlobSt
 			['preview', 'staging'].map((kind) => store.db.prepare('INSERT INTO builder_selections VALUES (?, ?, 0, NULL)').bind(project.id, kind))
 		),
 	]
+	if (backup.format === 2) {
+		for (const metadata of backup.projectBindings) {
+			statements.push(
+				store.db.prepare(
+					'INSERT INTO builder_project_bindings (project_id, binding_id, organization_id, created_by, app_id, environment, document) VALUES (?, ?, ?, ?, ?, ?, ?)',
+				).bind(
+					metadata.projectId,
+					metadata.binding.id,
+					metadata.binding.organizationId,
+					metadata.createdBy,
+					metadata.binding.application.appId,
+					metadata.binding.application.environment,
+					JSON.stringify(metadata),
+				),
+			)
+		}
+		for (const creation of backup.projectCreations) {
+			statements.push(
+				store.db.prepare('INSERT INTO builder_project_creations (actor, idempotency_key, input_hash, project_id) VALUES (?, ?, ?, ?)').bind(
+					creation.actor,
+					creation.idempotencyKey,
+					creation.inputHash,
+					creation.projectId,
+				),
+			)
+		}
+	}
 	for (const { operation, idempotencyKey, inputHash } of backup.operations) {
 		const status = operation.status === 'queued' || operation.status === 'running' ? 'failed' : operation.status
 		statements.push(

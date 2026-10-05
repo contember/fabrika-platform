@@ -1,5 +1,11 @@
 import type { SourceFile } from './model'
 
+export { compileTrustedSource, createSourceSnapshot } from './templates/compiler'
+export type { CompiledSourceBundle, SourceSnapshot } from './templates/compiler'
+export { providerBindingSchema } from './templates/contracts'
+export type { CloudflareProviderBinding, ProviderBinding, RepositoryFile, ZeropsProviderBinding } from './templates/contracts'
+export { trustedStarterFiles, trustedStarterFiles as cloudflareStarterFiles, trustedStarterFiles as zeropsStarterFiles } from './templates/starter'
+
 export function starterFiles(brief: string): SourceFile[] {
 	return [
 		{ path: '.fabrika/intent/brief.md', content: brief },
