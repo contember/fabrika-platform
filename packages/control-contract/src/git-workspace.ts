@@ -15,6 +15,7 @@ import type { ControlRpcContract } from './rpc.js'
 export const GIT_WORKSPACE_MAX_PATHS = 100
 export const GIT_WORKSPACE_MAX_FILE_BYTES = 64 * 1024
 export const GIT_WORKSPACE_MAX_BATCH_BYTES = 256 * 1024
+export const GIT_WORKSPACE_MAX_PR_BODY_BYTES = 16 * 1024
 
 export interface GetGitWorkspaceBindingRequest {
 	readonly bindingId: string
@@ -377,12 +378,14 @@ export function parsePreviewGitWorkspaceRequest(value: unknown): PreviewGitWorks
 
 export function parseCreateGitWorkspacePullRequestRequest(value: unknown): CreateGitWorkspacePullRequestRequest {
 	const data = deliveryObject(value, ['workspaceId', 'operationId', 'expectedHeadSha', 'title', 'body'])
+	const body = fileContent(Reflect.get(data, 'body'))
+	if (new TextEncoder().encode(body).byteLength > GIT_WORKSPACE_MAX_PR_BODY_BYTES) throw new Error('Git workspace pull request body too large')
 	return {
 		workspaceId: deliveryIdentifier(data, 'workspaceId'),
 		operationId: deliveryIdentifier(data, 'operationId'),
 		expectedHeadSha: deliveryCommit(data, 'expectedHeadSha'),
 		title: deliveryString(data, 'title', 256),
-		body: fileContent(Reflect.get(data, 'body')),
+		body,
 	}
 }
 
