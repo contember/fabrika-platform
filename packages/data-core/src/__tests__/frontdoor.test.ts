@@ -2,7 +2,7 @@ import { type AccessTokenClaims, buildResourceAccessClaims, type DataAuthoritySn
 import type { DataCommand } from '@fabrika/data-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { AuthorityPort } from '../authority-port.js'
-import { createTrustedFrontdoor, type FrontdoorOptions, type FrontdoorRoute } from '../frontdoor.js'
+import { createTrustedCandidateHealthFrontdoor, createTrustedFrontdoor, type FrontdoorOptions, type FrontdoorRoute } from '../frontdoor.js'
 import { createGeneratedDataClient, createGeneratedDataEntrypoint, type GeneratedRuntime, type GeneratedRuntimeInput } from '../generated-runtime.js'
 import { createCapability, type DataBinding } from '../invocation-schema.js'
 import { DataService } from '../invocation.js'
@@ -219,6 +219,25 @@ function bearerClaims(native: AccessTokenClaims, kind: 'oauth' | 'delegation' | 
 }
 
 describe('trusted frontdoor and real invocation custody', () => {
+	test('private candidate factory refuses mutating methods and write actions at construction', async () => {
+		const fixture = await frontdoorFixture()
+		const mutatingRoutes: FrontdoorRoute[] = [
+			{ path: '/health', method: 'POST', actionId: id(41) },
+			{ path: '/health', method: 'PUT', actionId: id(41) },
+			{ path: '/health', method: 'PATCH', actionId: id(41) },
+			{ path: '/health', method: 'DELETE', actionId: id(41) },
+		]
+		for (const route of mutatingRoutes) {
+			expect(() => createTrustedCandidateHealthFrontdoor({ ...fixture.options, routes: [route] })).toThrow(new DataKernelError('invalid_input'))
+		}
+		for (const method of ['GET', 'HEAD']) {
+			const readRoute: FrontdoorRoute = { path: '/health', method: method === 'GET' ? 'GET' : 'HEAD', actionId: id(41) }
+			expect(() => createTrustedCandidateHealthFrontdoor({ ...fixture.options, routes: [readRoute] })).not.toThrow()
+			expect(() => createTrustedCandidateHealthFrontdoor({ ...fixture.options, routes: [{ ...readRoute, actionId: id(40) }] }))
+				.toThrow(new DataKernelError('invalid_input'))
+		}
+	})
+
 	test('uses live permission grants even with an empty JWT snapshot; strips all inbound headers and query credentials', async () => {
 		const fixture = await frontdoorFixture()
 		const frontdoor = createTrustedFrontdoor(fixture.options)

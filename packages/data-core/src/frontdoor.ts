@@ -74,6 +74,14 @@ function faultResponse(error: unknown): Response {
 }
 
 export function createTrustedFrontdoor(options: FrontdoorOptions): { fetch(request: Request): Promise<Response> } {
+	return createFrontdoor(options, 'user')
+}
+
+export function createTrustedCandidateHealthFrontdoor(options: FrontdoorOptions): { fetch(request: Request): Promise<Response> } {
+	return createFrontdoor(options, 'candidate-health')
+}
+
+function createFrontdoor(options: FrontdoorOptions, purpose: 'user' | 'candidate-health'): { fetch(request: Request): Promise<Response> } {
 	const definition = structuredClone(validateDataDefinition(options.definition))
 	const routes = options.routes.map(route => routeSchema.parse(route))
 	const seen = new Set<string>()
@@ -81,7 +89,8 @@ export function createTrustedFrontdoor(options: FrontdoorOptions): { fetch(reque
 		const url = new URL(route.path, 'https://generated.invalid')
 		const key = `${route.method} ${route.path}`
 		if (url.origin !== 'https://generated.invalid' || url.pathname !== route.path || url.search || url.hash || seen.has(key)) fail('invalid_input')
-		if (!definition.actions.some(action => action.id === route.actionId)) fail('invalid_input')
+		const action = definition.actions.find(action => action.id === route.actionId) ?? fail('invalid_input')
+		if (purpose === 'candidate-health' && (action.mode !== 'read' || route.method !== 'GET' && route.method !== 'HEAD')) fail('invalid_input')
 		seen.add(key)
 	}
 	const sourceApp = z.string().min(1).max(200).parse(options.sourceApp)
@@ -105,15 +114,18 @@ export function createTrustedFrontdoor(options: FrontdoorOptions): { fetch(reque
 				const action = definition.actions.find(value => value.id === route.actionId) ?? fail('forbidden')
 				if (request.headers.has('upgrade')) return fail('unavailable')
 				const readOnly = request.method === 'GET' || request.method === 'HEAD'
+				if (purpose === 'candidate-health' && (!readOnly || action.mode !== 'read')) return fail('forbidden')
 				if (readOnly && action.mode !== 'read') return fail('forbidden')
 				const token = request.headers.get(PROXY_TOKEN_HEADER)
 				if (!token || token.length > 32768) return fail('forbidden')
 				const verified = await deadline.run(() => verifier.verify(token))
 				const claims = parseAccessClaims(verified)
 				if (
-					claims === null || claims.ptype !== 'user' || claims.app !== sourceApp || claims.aud !== sourceAudience
+					claims === null || claims.ptype !== (purpose === 'candidate-health' ? 'service' : 'user') || claims.app !== sourceApp
+					|| claims.aud !== sourceAudience
 					|| claims.authentication === undefined || claims.authentication.kind === 'legacy' || claims.authentication.kind === 'capability'
 				) return fail('forbidden')
+				if (purpose === 'candidate-health' && claims.authentication.kind !== 'credential') return fail('forbidden')
 				const source: VerifiedSource = { claims, token }
 				if (
 					action.mode === 'write' && claims.authentication.kind === 'session'

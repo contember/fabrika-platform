@@ -13,6 +13,7 @@ import {
 	findMigratableDatabases,
 	resolveRuntimeGraph,
 } from './plan'
+import { openRuntimeRollout } from './runtime-rollout'
 
 const CANCELLED = 'deploy cancelled'
 
@@ -300,6 +301,17 @@ export const createCloudflareProvider = (
 			})
 			const worker = withManagedEnvironment(loaded.config, authored, run)
 			const dir = workerDir(loaded.config, loaded.cwd)
+			if (loaded.config.runtimeRoles !== undefined && cf.runtimeRollout !== undefined) {
+				const ports = cf.runtimeRollout
+				const buildEnv: StepEnv = { config: loaded.config, run, worker, dir, cf, platformResources, generatedConfigs: [] }
+				return openRuntimeRollout({ config: loaded.config, graph: resolveRuntimeGraph(worker, loaded.config.runtimeRoles), directory: dir, run }, {
+					...ports,
+					prepare: async (input) => {
+						await runStep({ id: 'build', kind: 'build', description: 'build candidate artifacts' }, buildEnv)
+						return ports.prepare(input)
+					},
+				})
+			}
 			const plan = buildPlan(loaded.config, { appId: run.appId, env: run.env }, worker)
 			const byId = new Map(plan.steps.map((step): [string, CloudflareJobSpec] => [step.id, step]))
 			const env: StepEnv = { config: loaded.config, run, worker, dir, cf, platformResources, generatedConfigs: [] }

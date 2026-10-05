@@ -47,6 +47,7 @@ function fixture() {
 		bindings: {
 			DB: new D1Database({ name: 'demo-data', migrationsDir: './migrations' }),
 			IAM: new ServiceReference('propustka-worker'),
+			IAM_DATA_AUTHORITY: new ServiceReference('propustka-worker', 'IamDataAuthority'),
 			GENERATED: generated,
 		},
 	})
@@ -89,6 +90,19 @@ describe('Cloudflare trusted runtime roles', () => {
 		expect(findMigratableDatabases(graph.proxy)).toEqual([{ binding: 'APP.DB', name: 'demo-data' }])
 	})
 
+	test('admits only the native trusted IAM authority entrypoint and keeps its registration key on trusted', () => {
+		const graph = fixture()
+		graph.trusted.options.vars = { FABRIKA_DATA_IAM_KEY: 'trusted-registration-key' }
+		validate(graph)
+		const authority = graph.trusted.options.bindings['IAM_DATA_AUTHORITY']
+		if (!(authority instanceof ServiceReference)) throw new Error('Expected native IAM authority reference')
+		expect(authority.configureBinding({ config: {}, binding: 'IAM_DATA_AUTHORITY', env: 'stage' }).services).toEqual([
+			{ binding: 'IAM_DATA_AUTHORITY', service: 'stage-propustka-worker', entrypoint: 'IamDataAuthority' },
+		])
+		expect(graph.generated.options.vars).toBeUndefined()
+		expect(graph.proxy.options.vars).toBeUndefined()
+	})
+
 	test('orders real native dry-run configs without executing a deployment', async () => {
 		const graph = fixture()
 		validate(graph)
@@ -109,12 +123,47 @@ describe('Cloudflare trusted runtime roles', () => {
 		const ordered = orderRuntimeWorkerConfigs(resolveRuntimeGraph(graph.proxy, roles), configs, 'stage')
 		expect(ordered.map((item) => item.config.name)).toEqual([`stage-${roles.generated}`, `stage-${roles.trusted}`, 'stage-demo-proxy'])
 		expect(ordered[0]?.config.services).toEqual([{ binding: 'DATA', service: `stage-${roles.trusted}`, entrypoint: 'Data' }])
+		expect(ordered[1]?.config.services).toContainEqual({
+			binding: 'IAM_DATA_AUTHORITY',
+			service: 'stage-propustka-worker',
+			entrypoint: 'IamDataAuthority',
+		})
 		expect(() => orderRuntimeWorkerConfigs(resolveRuntimeGraph(graph.proxy, roles), configs.slice(1), 'stage')).toThrow('do not match')
 		expect(() => orderRuntimeWorkerConfigs(resolveRuntimeGraph(graph.proxy, roles), configs.map((item) => ({ ...item, path: '../escape' })), 'stage'))
 			.toThrow('do not match')
 	})
 
 	const rejected: Array<[string, (graph: Fixture) => void, string]> = [
+		['unnamed trusted IAM data authority', (graph) => {
+			graph.trusted.options.bindings['IAM_DATA_AUTHORITY'] = new ServiceReference('propustka-worker')
+		}, 'platform IAM'],
+		['wrong named trusted IAM data authority', (graph) => {
+			graph.trusted.options.bindings['IAM_DATA_AUTHORITY'] = new ServiceReference('propustka-worker', 'Admin')
+		}, 'platform IAM'],
+		['foreign trusted IAM data authority', (graph) => {
+			graph.trusted.options.bindings['IAM_DATA_AUTHORITY'] = new ServiceReference('demo-iam', 'IamDataAuthority')
+		}, 'platform IAM'],
+		['named authority substituted for default trusted IAM', (graph) => {
+			graph.trusted.options.bindings['IAM'] = new ServiceReference('propustka-worker', 'IamDataAuthority')
+		}, 'platform IAM'],
+		['generated IAM data authority', (graph) => {
+			graph.generated.options.bindings['IAM_DATA_AUTHORITY'] = new ServiceReference('propustka-worker', 'IamDataAuthority')
+		}, 'bind only DATA'],
+		['IAM authority substituted for generated DATA', (graph) => {
+			graph.generated.options.bindings['DATA'] = new ServiceReference('propustka-worker', 'IamDataAuthority')
+		}, 'Data entrypoint'],
+		['proxy IAM data authority', (graph) => {
+			graph.proxy.options.bindings['IAM_DATA_AUTHORITY'] = new ServiceReference('propustka-worker', 'IamDataAuthority')
+		}, 'proxy may bind only'],
+		['named authority substituted for default proxy IAM', (graph) => {
+			graph.proxy.options.bindings['IAM'] = new ServiceReference('propustka-worker', 'IamDataAuthority')
+		}, 'platform IAM'],
+		['proxy data authority registration key', (graph) => {
+			graph.proxy.options.vars = { FABRIKA_DATA_IAM_KEY: 'trusted-only' }
+		}, 'belongs only to trusted'],
+		['generated data authority registration key', (graph) => {
+			graph.generated.options.vars = { FABRIKA_DATA_IAM_KEY: 'trusted-only' }
+		}, 'belongs only to trusted'],
 		['extra generated DB', (graph) => {
 			graph.generated.options.bindings['DB'] = new D1Database({ name: 'demo-data' })
 		}, 'bind only DATA'],
@@ -261,7 +310,19 @@ describe('Cloudflare trusted runtime roles', () => {
 
 	test('rejects credential, binding, managed-variable and secret collisions', () => {
 		const graph = fixture()
-		for (const name of ['DATA', 'DB', 'IAM', 'GENERATED', 'APP', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'FABRIKA_RUNNER_KEY']) {
+		for (
+			const name of [
+				'DATA',
+				'DB',
+				'IAM',
+				'IAM_DATA_AUTHORITY',
+				'GENERATED',
+				'APP',
+				'CLOUDFLARE_API_TOKEN',
+				'CLOUDFLARE_ACCOUNT_ID',
+				'FABRIKA_RUNNER_KEY',
+			]
+		) {
 			expect(() => withManagedEnvironment(graph.config, graph.proxy, { managedEnvironment: { [name]: 'value' }, vars: {}, secrets: {} }))
 				.toThrow('may not shadow')
 			const config = defineApp({ ...graph.config, pipeline: { secrets: [name] } })

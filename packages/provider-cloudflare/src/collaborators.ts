@@ -4,6 +4,7 @@ import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { type Definition, deploy as oblakaDeploy, type DeployResult as OblakaDeployResult } from 'oblaka-iac'
 import { type CloudflareAppConfig, isCloudflareAppConfig } from './authoring'
+import type { RuntimeRolloutCollaborators } from './runtime-rollout'
 
 export interface CommandSpec {
 	readonly command: string
@@ -51,6 +52,7 @@ export interface CloudflareCollaborators {
 	readonly runCommand: CommandRunner
 	readonly provision: OblakaProvisioner
 	readonly writeOutcome: OutcomeWriter
+	readonly runtimeRollout?: RuntimeRolloutCollaborators
 }
 
 export const loadCloudflareConfig = async (cwd: string, configPath: string): Promise<LoadedCloudflareConfig & { readonly absolutePath: string }> => {

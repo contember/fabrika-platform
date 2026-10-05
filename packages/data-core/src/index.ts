@@ -3,7 +3,7 @@ export type { AuthorityPort } from './authority-port.js'
 export { canonicalJson } from './cursor.js'
 export { createDataHttp, DATA_HTTP_PATH, DataHttp } from './data-http.js'
 export type { DataExecutor } from './data-http.js'
-export { createTrustedFrontdoor } from './frontdoor.js'
+export { createTrustedCandidateHealthFrontdoor, createTrustedFrontdoor } from './frontdoor.js'
 export type { FrontdoorDataService, FrontdoorOptions, FrontdoorRoute, SourceVerifier, VerifiedSource } from './frontdoor.js'
 export { createGeneratedDataHttpTransport, createGeneratedRuntimeEnvironment, createGeneratedRuntimeHttp } from './generated-runtime-http.js'
 export {

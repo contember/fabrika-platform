@@ -289,10 +289,10 @@ const assertNativeRuntimeObject = (value: object, prototype: object, keys: reado
 	}
 }
 
-const assertIamReference = (value: unknown): void => {
+const assertIamReference = (value: unknown, entrypoint?: 'IamDataAuthority'): void => {
 	if (!(value instanceof ServiceReference)) throw new Error('cloudflare: runtime IAM must reference the platform IAM service')
 	assertNativeRuntimeObject(value, ServiceReference.prototype, ['serviceName', 'entrypoint'])
-	if (Reflect.get(value, 'serviceName') !== 'propustka-worker' || Reflect.get(value, 'entrypoint') !== undefined) {
+	if (Reflect.get(value, 'serviceName') !== 'propustka-worker' || Reflect.get(value, 'entrypoint') !== entrypoint) {
 		throw new Error('cloudflare: runtime IAM must reference the platform IAM service')
 	}
 }
@@ -319,6 +319,7 @@ const assertRuntimeGraph = (graph: CloudflareRuntimeGraph, limits: AuthoredGraph
 		dirs.add(dir)
 		for (const name of Object.keys(worker.options.vars ?? {})) {
 			if (CLOUDFLARE_DEPLOY_CREDENTIAL_NAMES.has(name)) throw new Error('cloudflare: runtime variables may not contain deployment credentials')
+			if (name === 'FABRIKA_DATA_IAM_KEY' && worker !== trusted) throw new Error('cloudflare: FABRIKA_DATA_IAM_KEY belongs only to trusted runtime')
 		}
 	}
 	if (!limits.stateNamespace.startsWith(`${appId}-`)) throw new Error('cloudflare: runtime state namespace must use the app prefix')
@@ -331,8 +332,8 @@ const assertRuntimeGraph = (graph: CloudflareRuntimeGraph, limits: AuthoredGraph
 		throw new Error('cloudflare: runtime proxy may bind only APP and IAM')
 	}
 	assertIamReference(proxy.options.bindings?.['IAM'])
-	if (Object.keys(trusted.options.bindings ?? {}).some((key) => !['DB', 'IAM', 'GENERATED'].includes(key))) {
-		throw new Error('cloudflare: trusted runtime may bind only DB, IAM and GENERATED')
+	if (Object.keys(trusted.options.bindings ?? {}).some((key) => !['DB', 'IAM', 'IAM_DATA_AUTHORITY', 'GENERATED'].includes(key))) {
+		throw new Error('cloudflare: trusted runtime may bind only DB, IAM, IAM_DATA_AUTHORITY and GENERATED')
 	}
 	const database = trusted.options.bindings?.['DB']
 	if (!(database instanceof D1Database)) throw new Error('cloudflare: trusted runtime DB must be a native D1 database')
@@ -342,6 +343,9 @@ const assertRuntimeGraph = (graph: CloudflareRuntimeGraph, limits: AuthoredGraph
 	}
 	if (database.options.migrationsDir !== undefined) assertContainedRuntimePath(database.options.migrationsDir, 'D1 migrations')
 	if (trusted.options.bindings?.['IAM'] !== undefined) assertIamReference(trusted.options.bindings['IAM'])
+	if (trusted.options.bindings?.['IAM_DATA_AUTHORITY'] !== undefined) {
+		assertIamReference(trusted.options.bindings['IAM_DATA_AUTHORITY'], 'IamDataAuthority')
+	}
 	const bindings = generated.options.bindings ?? {}
 	const data = bindings['DATA']
 	if (Object.keys(bindings).length !== 1 || !(data instanceof ServiceReference)) {

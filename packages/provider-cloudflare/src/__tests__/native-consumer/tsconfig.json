@@ -1,0 +1,5 @@
+{
+	"extends": "../../../../installation-cloudflare/tsconfig.json",
+	"compilerOptions": { "types": ["@types/bun"] },
+	"include": ["../../../../installation-cloudflare/src/**/*", "./consumer.ts"]
+}
