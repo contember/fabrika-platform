@@ -29,6 +29,8 @@ and the approved [trusted-data spec](specs/hosted-builder-trusted-data.md) selec
 trusted front doors with isolated generated execution, native Worker/D1 and Bun/Postgres data kernels.
 [ADR-0050](decisions/0050-connect-private-preview-routing-artifacts-and-delivery-flows.md) connects private candidate routing,
 unpublished preview artifacts, and publication-flow-scoped delegation without extending old authority.
+[ADR-0051](decisions/0051-derive-runtime-allocation-and-inspection-from-operator-policy.md) supplies operator-owned
+allocation templates, exact automatic read-only inspection policy and independent hosted proxy artifact verification.
 The [implementation sprint](sprints/sprint-2026-10-02-hosted-builder-productionization.md) records the
 `6b79dba` baseline, disjoint work units and acceptance/fault/recovery gates.
 [Real-host verification](backlog/92-verify-hosted-builder-on-real-infrastructure.md) is a separate follow-up.

@@ -9,6 +9,7 @@
 [ADR-0045](0045-upload-immutable-platform-and-namespace-proxy-sources.md) requires committed checkout uploads for installation builds and persisted immutable source identity for namespace proxies.
 
 [ADR-0044](0044-bind-zerops-managed-configuration-to-application-versions.md) binds new application versions to immutable managed service values and defines fenced recovery and collision-safe provisioning.
+[ADR-0051](0051-derive-runtime-allocation-and-inspection-from-operator-policy.md) approves operator-bounded allocation templates, automatic exact IAM inspection enrollment with a read-only runtime entrypoint, and hosted proxy build/loaded-configuration verification through an existing project-local trusted service. Implementation acceptance remains in the sprint.
 
 [ADR-0050](0050-connect-private-preview-routing-artifacts-and-delivery-flows.md) completes the approved hosted composition boundaries: a private Cloudflare candidate probe router, separate Zerops prepared-preview and published-commit identities, pre-compilation allocation, and publication-flow-scoped delegations with immutable retry authority. Implementation acceptance remains in the sprint.
 
@@ -225,3 +226,4 @@ tuning preset, never the cap. HA and larger floors stay reachable through `--pos
 - [0048](0048-separate-execution-providers-from-deployment.md) — Separate execution providers from deployment — accepted; amends 0044's dedicated-execution choice (2026-10-04)
 - [0049](0049-isolate-generated-code-from-app-data.md) — Isolate generated code from application data — accepted; resolves 0047's open data topology/engine gate (2026-10-04)
 - [0050](0050-connect-private-preview-routing-artifacts-and-delivery-flows.md) — Connect private preview routing, artifacts, and delivery flows — accepted; completes the approved hosted composition boundaries (2026-10-05)
+- [0051](0051-derive-runtime-allocation-and-inspection-from-operator-policy.md) — Derive runtime allocation and inspection from operator policy — accepted; completes automatic revision allocation/read policy and independent proxy artifact verification (2026-10-05)
