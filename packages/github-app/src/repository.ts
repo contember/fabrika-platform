@@ -1,5 +1,12 @@
 import { configurationError, GitHubRepositoryError, responseError } from './errors'
-import { createRepositoryTreeReader, MAX_READ_METADATA_BYTES, MAX_READ_REQUESTS, validateTraversalPath } from './repository-tree'
+import {
+	createRepositoryTreeReader,
+	MAX_READ_METADATA_BYTES,
+	MAX_READ_REQUESTS,
+	MAX_WRITE_METADATA_REQUESTS,
+	MAX_WRITE_VERIFICATION_REQUESTS,
+	validateTraversalPath,
+} from './repository-tree'
 import type {
 	GitHubBuilderRepositoryClient,
 	GitHubCheckEvidence,
@@ -146,7 +153,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		return { commitSha: commit.sha, treeSha: commit.treeSha, files, missingPaths }
 	}
 
-	private async readSnapshot(commitSha: string, signal?: AbortSignal, verifiedCommit?: GitHubCommit): Promise<{
+	private async readSnapshot(commitSha: string, signal?: AbortSignal, verifiedCommit?: GitHubCommit, purpose: 'read' | 'write' = 'read'): Promise<{
 		commit: GitHubCommit
 		readDirectory: (directory: string) => Promise<ReadonlyMap<string, GitHubTreeEntry> | null>
 		readPath: (path: string) => Promise<GitHubTreeEntry | undefined>
@@ -154,17 +161,22 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		readCompare: (base: string) => Promise<unknown>
 	}> {
 		validateSha(commitSha)
-		let remainingRequests = MAX_READ_REQUESTS
+		let remainingRequests = purpose === 'write' ? MAX_WRITE_VERIFICATION_REQUESTS : MAX_READ_REQUESTS
+		let remainingMetadataRequests = purpose === 'write' ? MAX_WRITE_METADATA_REQUESTS : MAX_READ_REQUESTS
 		const metadataBudget: ResponseByteBudget = { remainingBytes: MAX_READ_METADATA_BYTES }
 		const request = (path: string, maxBytes: number, metadata: boolean): Promise<unknown> => {
-			if (remainingRequests === 0 || (metadata && metadataBudget.remainingBytes <= 0)) throw new GitHubRepositoryError('rejected')
+			if (remainingRequests === 0 || (metadata && (remainingMetadataRequests === 0 || metadataBudget.remainingBytes <= 0))) {
+				throw new GitHubRepositoryError('rejected')
+			}
 			remainingRequests--
+			if (metadata) remainingMetadataRequests--
 			return this.request(path, 'GET', undefined, signal, false, maxBytes, undefined, metadata ? metadataBudget : undefined)
 		}
 		const commit = verifiedCommit ?? decodeCommit(await request(`/git/commits/${commitSha}`, 64 * 1024, true))
 		if (verifiedCommit !== undefined) {
 			// Charge the prior commit read conservatively, including its full response allowance.
 			remainingRequests--
+			remainingMetadataRequests--
 			metadataBudget.remainingBytes -= 64 * 1024
 		}
 		if (commit.sha !== commitSha) throw responseError()
@@ -209,7 +221,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		if (files.some((file) => files.some((other) => other.path.startsWith(`${file.path}/`)))) throw configurationError()
 		const parent = await this.readCommit(input.parentSha, input.signal)
 		// Reserve the parent read and both mutations at their full response allowances.
-		let remainingTreeRequests = MAX_READ_REQUESTS - 3
+		let remainingTreeRequests = MAX_WRITE_METADATA_REQUESTS - 3
 		const metadataBudget: ResponseByteBudget = { remainingBytes: MAX_READ_METADATA_BYTES - MAX_GIT_METADATA_RESPONSE_BYTES - 2 * 64 * 1024 }
 		const treeSha = await this.mutate(
 			'/git/trees',
@@ -461,7 +473,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 	}
 
 	private async requireAllowedDiff(base: string, head: string, signal?: AbortSignal, verifiedCommit?: GitHubCommit): Promise<void> {
-		const snapshot = await this.readSnapshot(head, signal, verifiedCommit)
+		const snapshot = await this.readSnapshot(head, signal, verifiedCommit, 'write')
 		const body = await snapshot.readCompare(base)
 		const commits = boundedArray(objectField(body, 'commits'))
 		const files = boundedArray(objectField(body, 'files'), MAX_CHANGED_FILES)

@@ -496,8 +496,20 @@ describe('existing commit changed-blob validation', () => {
 		}
 	})
 
-	test('diff admission includes commit, compare, directory and blob reads in its request budget', async () => {
-		const blobs = Array.from({ length: 125 }, (_, index) => changedBlob(`src/file-${index}.ts`, `value ${index}`))
+	test('diff admission accepts 256 distinct blobs plus 128 metadata requests at the write budget', async () => {
+		const blobs = Array.from({ length: 256 }, (_, index) => changedBlob(`dir-${index % 125}/file-${index}.ts`, `value ${index}`))
+		const { github, calls } = await builder(publicationReplies('update-branch', blobDiff(blobs)), 1000, {
+			...TOKEN_INPUT,
+			allowedPaths: blobs.map(blob => blob.path),
+		})
+		await publish(github, 'update-branch')
+		expect(calls.slice(4, -2)).toHaveLength(384)
+		expect(calls.filter(call => call.url.includes('/git/blobs/'))).toHaveLength(256)
+		expect(calls.at(-1)?.init?.body).toBe(JSON.stringify({ sha: HEAD, force: false }))
+	})
+
+	test('diff admission refuses exhausted write metadata budget before blobs or ref mutation', async () => {
+		const blobs = Array.from({ length: 126 }, (_, index) => changedBlob(`dir-${index}/file.ts`, `value ${index}`))
 		const { github, calls } = await builder(publicationReplies('update-branch', blobDiff(blobs)), 1000, {
 			...TOKEN_INPUT,
 			allowedPaths: blobs.map(blob => blob.path),
@@ -505,6 +517,7 @@ describe('existing commit changed-blob validation', () => {
 		await expect(publish(github, 'update-branch')).rejects.toMatchObject({ code: 'rejected' })
 		expect(calls.slice(4)).toHaveLength(128)
 		expect(calls.slice(4).every(call => call.init?.method === 'GET')).toBe(true)
+		expect(calls.some(call => call.url.includes('/git/blobs/'))).toBe(false)
 	})
 
 	test('diff admission enforces depth and aggregate metadata budgets before publication', async () => {
@@ -727,6 +740,30 @@ describe('explicit builder capability and credential scope', () => {
 })
 
 describe('immutable commits and fenced refs', () => {
+	test('creates and publishes 256 distinct small file contents through real GitHub verification', async () => {
+		const files = Array.from({ length: 256 }, (_, index) => ({ path: `src/file-${index}.ts`, content: `export const value = ${index}\n` }))
+		const blobs = files.map(file => changedBlob(file.path, file.content, 'added'))
+		const { github, calls } = await builder(
+			[
+				Response.json(commit(BASE)),
+				Response.json({ sha: TREE, truncated: false }),
+				...directoryReplies(
+					blobs.map(blob => ({ path: blob.path, sha: blob.sha, size: blob.size, type: 'blob', mode: '100644' })),
+					files.map(file => file.path),
+				),
+				Response.json(commit()),
+				...publicationReplies('update-branch', blobDiff(blobs)),
+			],
+			1000,
+			{ ...TOKEN_INPUT, allowedPaths: files.map(file => file.path) },
+		)
+		expect((await github.createCommit({ ...COMMIT_INPUT, files })).sha).toBe(HEAD)
+		await publish(github, 'update-branch')
+		const blobCalls = calls.filter(call => call.url.includes('/git/blobs/'))
+		expect(blobCalls).toHaveLength(256)
+		expect(new Set(blobCalls.map(call => call.url)).size).toBe(256)
+		expect(calls.at(-1)?.init?.body).toBe(JSON.stringify({ sha: HEAD, force: false }))
+	})
 	test('creates and publishes ordinary route and Unicode file names', async () => {
 		const paths = ['src/routes/[slug].tsx', 'src/$route.ts', 'src/žluťoučký-😀.ts', 'a'.repeat(1024)]
 		const blobs = paths.map(path => changedBlob(path, 'hello\n'))

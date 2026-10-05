@@ -1,10 +1,12 @@
 import { configurationError, GitHubRepositoryError, responseError } from './errors'
 import type { GitHubTreeEntry } from './repository-types'
-import { boundedArray, decodeSha, validateReadPath } from './repository-validation'
+import { boundedArray, decodeSha, MAX_CHANGED_FILES, validateReadPath } from './repository-validation'
 import { objectField } from './validation'
 
 export const MAX_READ_PATH_DEPTH = 16
 export const MAX_READ_REQUESTS = 128
+export const MAX_WRITE_METADATA_REQUESTS = 128
+export const MAX_WRITE_VERIFICATION_REQUESTS = MAX_CHANGED_FILES + MAX_WRITE_METADATA_REQUESTS
 export const MAX_READ_METADATA_BYTES = 2 * 1024 * 1024
 const MAX_DIRECTORY_ENTRIES = 1000
 

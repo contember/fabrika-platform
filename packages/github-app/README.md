@@ -122,8 +122,10 @@ capability and pass it to the App-client factory. Legacy credentials remain sour
   Unchanged inherited files are not fetched or content-validated. Diff admission uses the bounded
   non-recursive snapshot traversal for exact changed/deleted paths and both rename endpoints. A
   directory at a deleted or renamed-away path is not absence. The snapshot's head tree must match
-  the comparison's head tree. Admission allows 128 commit/compare/tree/blob requests, 2 MiB of
-  aggregate metadata and 16 path components, just like snapshot reads. A previously read commit
+  the comparison's head tree. Write admission permits 384 verification requests: up to 256 distinct
+  blob reads plus 128 commit/compare/tree metadata requests. The metadata sublimit independently
+  bounds directory traversal. Aggregate metadata stays capped at 2 MiB and paths at 16 components;
+  public snapshot reads retain their 128-total-request limit. A previously read commit
   is charged one request and its full 64 KiB response allowance. Identical blobs are fetched once,
   but every changed file still counts toward the total content bound.
 - Responses are bounded to 64 KiB, including streamed bodies; changed-blob JSON responses have a
@@ -132,8 +134,9 @@ capability and pass it to the App-client factory. Legacy credentials remain sour
   pagination required. Comparison is limited to 100 commits and 256 changed files. Visited
   directories are limited to 1,000 entries. New-commit verification uses the same non-recursive
   path traversal, rooted at the newly created tree SHA before a commit exists. It verifies every
-  put's regular-file mode, byte size and content SHA, and every deletion's absence. Its 128-request
-  and 2 MiB metadata budgets reserve the parent read and both mutations at their full response
+  put's regular-file mode, byte size and content SHA, and every deletion's absence. Since creation
+  downloads no blobs, it uses the write metadata sublimit of 128 requests and the 2 MiB metadata
+  budget, reserving the parent read and both mutations at their full response
   allowances (64 KiB, 1 MiB, 64 KiB); remaining tree responses consume the shared balance.
   Truncated or larger evidence refuses the operation.
 - Branch publication requires a direct expected parent, a matching current ref, validated allowed-file
