@@ -1,7 +1,7 @@
 ---
 id: 0049
 title: Isolate generated code from application data
-status: accepted
+status: superseded by 0052
 date: 2026-10-04
 amends: 0047
 ---

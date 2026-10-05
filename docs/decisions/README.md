@@ -9,6 +9,9 @@
 [ADR-0045](0045-upload-immutable-platform-and-namespace-proxy-sources.md) requires committed checkout uploads for installation builds and persisted immutable source identity for namespace proxies.
 
 [ADR-0044](0044-bind-zerops-managed-configuration-to-application-versions.md) binds new application versions to immutable managed service values and defines fenced recovery and collision-safe provisioning.
+
+[ADR-0052](0052-use-git-first-zerops-workspaces.md) approves Git-first hosted authoring on Zerops: ordinary application-owned data authorization, working branches before explicit PRs, and stable branch previews. It supersedes the hosted data-kernel, mandatory CHECK, fresh-per-revision dataset and unpublished-source requirements of 0044 and 0047–0051 for the new variant. Historical implementations and unresolved effects remain preserved during migration.
+
 [ADR-0051](0051-derive-runtime-allocation-and-inspection-from-operator-policy.md) approves operator-bounded allocation templates, automatic exact IAM inspection enrollment with a read-only runtime entrypoint, and hosted proxy build/loaded-configuration verification through an existing project-local trusted service. Implementation acceptance remains in the sprint.
 
 [ADR-0050](0050-connect-private-preview-routing-artifacts-and-delivery-flows.md) completes the approved hosted composition boundaries: a private Cloudflare candidate probe router, separate Zerops prepared-preview and published-commit identities, pre-compilation allocation, and publication-flow-scoped delegations with immutable retry authority. Implementation acceptance remains in the sprint.
