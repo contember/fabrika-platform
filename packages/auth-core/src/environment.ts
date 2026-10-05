@@ -42,6 +42,9 @@ export const LOCAL_ENVIRONMENT = 'local'
  */
 export const FABRIKA_IAM_ISSUER = 'FABRIKA_IAM_ISSUER'
 
+/** Platform-managed application origin, injected from the environment's stored public_origin. */
+export const FABRIKA_APP_ORIGIN = 'FABRIKA_APP_ORIGIN'
+
 export class EnvironmentNameError extends Error {
 	constructor(publicOrigin: string) {
 		super(
