@@ -1,5 +1,5 @@
 import { configurationError, GitHubRepositoryError, responseError } from './errors'
-import { decodeRepositoryTree } from './repository-tree'
+import { decodeRepositoryTree, MAX_READ_METADATA_BYTES, MAX_READ_REQUESTS, validateTraversalPath } from './repository-tree'
 import type {
 	GitHubBuilderRepositoryClient,
 	GitHubCheckEvidence,
@@ -41,11 +41,10 @@ import {
 	validateFileContent,
 	validateFilePath,
 	validateNumber,
-	validateReadPath,
 	validateSha,
 	validateText,
 } from './repository-validation'
-import { createCancellation, GITHUB_ACCEPT, GITHUB_API_VERSION, readBoundedJson } from './transport'
+import { createCancellation, GITHUB_ACCEPT, GITHUB_API_VERSION, readBoundedJson, type ResponseByteBudget } from './transport'
 import type { GitHubAppFetch } from './types'
 import { hasAsciiControl, objectField } from './validation'
 
@@ -107,11 +106,12 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 	}
 
 	async readTree(commitSha: string, directory = '', signal?: AbortSignal): Promise<GitHubTreeListing> {
-		if (directory !== '') validateReadPath(directory)
-		const { commit, tree } = await this.readSnapshot(commitSha, signal)
-		if (directory !== '' && tree.get(directory)?.type !== 'tree') throw new GitHubRepositoryError('rejected')
+		if (directory !== '') validateTraversalPath(directory)
+		const { commit, readDirectory } = await this.readSnapshot(commitSha, signal)
+		const tree = await readDirectory(directory)
+		if (tree === null) throw new GitHubRepositoryError('rejected')
 		const prefix = directory === '' ? '' : `${directory}/`
-		const entries = [...tree.values()].filter((entry) => entry.path.startsWith(prefix) && !entry.path.slice(prefix.length).includes('/'))
+		const entries = [...tree.values()].map((entry) => ({ ...entry, path: `${prefix}${entry.path}` }))
 		if (entries.length > MAX_READ_PATHS) throw new GitHubRepositoryError('rejected')
 		entries.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
 		return { commitSha: commit.sha, treeSha: commit.treeSha, directory, entries }
@@ -120,30 +120,27 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 	async readFiles(commitSha: string, paths: readonly string[], signal?: AbortSignal): Promise<GitHubFileRead> {
 		paths = [...paths]
 		if (paths.length === 0 || paths.length > MAX_READ_PATHS || new Set(paths).size !== paths.length) throw configurationError()
-		for (const path of paths) validateReadPath(path)
-		const { commit, tree } = await this.readSnapshot(commitSha, signal)
+		for (const path of paths) validateTraversalPath(path)
+		const { commit, readDirectory, readBlob } = await this.readSnapshot(commitSha, signal)
 		const selected: { path: string; sha: string; size: number }[] = []
 		const missingPaths: string[] = []
 		let bytes = 0
 		for (const path of paths) {
-			const entry = tree.get(path)
+			const separator = path.lastIndexOf('/')
+			const tree = await readDirectory(separator === -1 ? '' : path.slice(0, separator))
+			const entry = tree?.get(path.slice(separator + 1))
 			if (entry === undefined) {
-				const parts = path.split('/')
-				for (let i = 1; i < parts.length; i++) {
-					const ancestor = tree.get(parts.slice(0, i).join('/'))
-					if (ancestor !== undefined && ancestor.type !== 'tree') throw new GitHubRepositoryError('rejected')
-				}
 				missingPaths.push(path)
 				continue
 			}
 			if (entry.type !== 'blob' || entry.mode !== '100644' || entry.size > MAX_FILE_BYTES) throw new GitHubRepositoryError('rejected')
 			bytes += entry.size
 			if (bytes > MAX_CHANGED_FILE_BYTES) throw new GitHubRepositoryError('rejected')
-			selected.push(entry)
+			selected.push({ ...entry, path })
 		}
 		const files: GitHubTextFile[] = []
 		for (const entry of selected) {
-			const body = await this.request(`/git/blobs/${entry.sha}`, 'GET', undefined, signal, false, MAX_BLOB_RESPONSE_BYTES)
+			const body = await readBlob(entry.sha)
 			const content = decodeBlobContent(body, entry.sha, entry.size)
 			if (await blobSha(content) !== entry.sha) throw responseError()
 			files.push({ path: entry.path, blobSha: entry.sha, size: entry.size, content })
@@ -153,11 +150,39 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 
 	private async readSnapshot(commitSha: string, signal?: AbortSignal): Promise<{
 		commit: GitHubCommit
-		tree: ReadonlyMap<string, GitHubTreeEntry>
+		readDirectory: (directory: string) => Promise<ReadonlyMap<string, GitHubTreeEntry> | null>
+		readBlob: (sha: string) => Promise<unknown>
 	}> {
-		const commit = await this.readCommit(commitSha, signal)
-		const body = await this.request(`/git/trees/${commit.treeSha}?recursive=1`, 'GET', undefined, signal, false, MAX_GIT_METADATA_RESPONSE_BYTES)
-		return { commit, tree: decodeRepositoryTree(body, commit.treeSha) }
+		validateSha(commitSha)
+		let remainingRequests = MAX_READ_REQUESTS
+		const metadataBudget: ResponseByteBudget = { remainingBytes: MAX_READ_METADATA_BYTES }
+		const request = (path: string, maxBytes: number, metadata: boolean): Promise<unknown> => {
+			if (remainingRequests === 0 || (metadata && metadataBudget.remainingBytes <= 0)) throw new GitHubRepositoryError('rejected')
+			remainingRequests--
+			return this.request(path, 'GET', undefined, signal, false, maxBytes, undefined, metadata ? metadataBudget : undefined)
+		}
+		const commit = decodeCommit(await request(`/git/commits/${commitSha}`, 64 * 1024, true))
+		if (commit.sha !== commitSha) throw responseError()
+		const trees = new Map<string, ReadonlyMap<string, GitHubTreeEntry>>()
+		const readDirectory = async (directory: string): Promise<ReadonlyMap<string, GitHubTreeEntry> | null> => {
+			let sha = commit.treeSha
+			const parts = directory === '' ? [] : directory.split('/')
+			for (let index = 0; index <= parts.length; index++) {
+				let tree = trees.get(sha)
+				if (tree === undefined) {
+					tree = decodeRepositoryTree(await request(`/git/trees/${sha}`, MAX_GIT_METADATA_RESPONSE_BYTES, true), sha)
+					trees.set(sha, tree)
+				}
+				const part = parts[index]
+				if (part === undefined) return tree
+				const entry = tree.get(part)
+				if (entry === undefined) return null
+				if (entry.type !== 'tree') throw new GitHubRepositoryError('rejected')
+				sha = entry.sha
+			}
+			throw responseError()
+		}
+		return { commit, readDirectory, readBlob: (sha) => request(`/git/blobs/${sha}`, MAX_BLOB_RESPONSE_BYTES, false) }
 	}
 
 	async createCommit(input: GitHubCreateCommitInput): Promise<GitHubCommit> {
@@ -575,6 +600,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		allowNotFound = false,
 		maxResponseBytes?: number,
 		mutationBoundary?: GitHubMutationBoundary,
+		responseBudget?: ResponseByteBudget,
 	): Promise<unknown> {
 		const cancellation = createCancellation(callerSignal, this.#config.timeoutMs)
 		let dispatched = false
@@ -628,7 +654,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 					response.status,
 				)
 			}
-			return await readBoundedJson(response, cancellation, maxResponseBytes)
+			return await readBoundedJson(response, cancellation, maxResponseBytes, responseBudget)
 		} catch (error) {
 			if (error instanceof GitHubRepositoryError) throw error
 			if (dispatched && method !== 'GET') throw new GitHubRepositoryError('outcome_unknown')

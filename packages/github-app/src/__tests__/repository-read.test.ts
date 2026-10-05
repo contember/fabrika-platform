@@ -113,16 +113,115 @@ describe('read-only repository token factory', () => {
 })
 
 describe('immutable repository reads', () => {
+	test('reads and lists an application in a large monorepo without fetching unrelated descendants', async () => {
+		const examplesSha = 'c'.repeat(40)
+		const applicationSha = 'd'.repeat(40)
+		const unrelatedSha = 'e'.repeat(40)
+		const main = file('main.ts')
+		const readme = file('README.md')
+		const directory = (path: string, sha: string): GitHubTreeEntry => ({ path, sha, type: 'tree', mode: '040000' })
+		const trees = new Map<string, GitHubTreeEntry[]>([
+			[TREE, [directory('examples', examplesSha), directory('unrelated', unrelatedSha)]],
+			[examplesSha, [directory('git-first-app', applicationSha)]],
+			[applicationSha, [main.entry, readme.entry]],
+			[unrelatedSha, Array.from({ length: 2000 }, (_, i) => file(`irrelevant-${i}.txt`).entry)],
+		])
+		const calls: string[] = []
+		const appClient = await GitHubAppClient.create({
+			appId: '7',
+			privateKeyPem: KEY,
+			now: () => NOW,
+			fetch: async (input, init) => {
+				const path = new URL(String(input)).pathname
+				if (path.endsWith('/installation')) return Response.json(INSTALLATION)
+				if (path.endsWith('/access_tokens')) return Response.json(TOKEN_BODY)
+				calls.push(path)
+				expect(new URL(String(input)).search).toBe('')
+				expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${TOKEN}`)
+				expect(init?.redirect).toBe('error')
+				if (path.endsWith(`/commits/${COMMIT}`)) return Response.json({ sha: COMMIT, tree: { sha: TREE }, parents: [], message: 'Monorepo' })
+				const sha = path.split('/').at(-1) ?? ''
+				if (path.includes('/trees/')) return Response.json({ sha, truncated: false, tree: trees.get(sha) })
+				if (path.endsWith(`/blobs/${main.entry.sha}`)) return Response.json(main.body)
+				return new Response(null, { status: 404 })
+			},
+		})
+		const github = await appClient.mintReadRepositoryClient(INPUT)
+		const result = await github.readFiles(COMMIT, ['examples/git-first-app/main.ts', 'examples/git-first-app/README.md'])
+		expect(result.files.map((entry) => entry.path)).toEqual(['examples/git-first-app/main.ts', 'examples/git-first-app/README.md'])
+		expect(calls.filter((path) => path.includes('/trees/'))).toEqual(
+			[TREE, examplesSha, applicationSha].map((sha) => `/repos/owner/app/git/trees/${sha}`),
+		)
+		calls.length = 0
+		const listing = await github.readTree(COMMIT, 'examples/git-first-app')
+		expect(listing.entries.map((entry) => entry.path)).toEqual(['examples/git-first-app/README.md', 'examples/git-first-app/main.ts'])
+		expect(calls.filter((path) => path.includes('/trees/'))).toEqual(
+			[TREE, examplesSha, applicationSha].map((sha) => `/repos/owner/app/git/trees/${sha}`),
+		)
+		expect(calls.some((path) => path.includes('/blobs/'))).toBe(false)
+		expect(JSON.stringify(github)).toBe('{}')
+	})
+
+	test('rejects paths deeper than 16 components before dispatch', async () => {
+		const path = Array.from({ length: 17 }, () => 'a').join('/')
+		const { github, calls } = await reader([])
+		await expect(github.readFiles(COMMIT, [path])).rejects.toThrow('configuration is invalid')
+		await expect(github.readTree(COMMIT, path)).rejects.toThrow('configuration is invalid')
+		expect(calls).toHaveLength(0)
+	})
+
+	test('bounds combined directory and blob requests to 128 per call', async () => {
+		const dirs = Array.from({ length: 64 }, (_, i) => ({ path: `dir${i}`, sha: (i + 1).toString(16).padStart(40, '0'), type: 'tree', mode: '040000' }))
+		const selected = file('a')
+		const { github, calls } = await reader([
+			...snapshot(dirs),
+			...dirs.map((entry) => Response.json({ sha: entry.sha, truncated: false, tree: [selected.entry] })),
+			...dirs.map(() => Response.json(selected.body)),
+		])
+		await expect(github.readFiles(COMMIT, dirs.map((entry) => `${entry.path}/a`))).rejects.toMatchObject({ code: 'rejected' })
+		expect(calls).toHaveLength(128)
+		expect(calls.filter((entry) => entry.path.includes('/blobs/'))).toHaveLength(62)
+	})
+
+	test('bounds aggregate metadata bytes across individually valid directory responses', async () => {
+		const dirs = Array.from({ length: 3 }, (_, i) => ({ path: `dir${i}`, sha: (i + 1).toString(16).padStart(40, '0'), type: 'tree', mode: '040000' }))
+		const { github, calls } = await reader([
+			...snapshot(dirs),
+			...dirs.map((entry) => Response.json({ sha: entry.sha, truncated: false, tree: [], padding: 'x'.repeat(750 * 1024) })),
+		])
+		await expect(github.readFiles(COMMIT, dirs.map((entry) => `${entry.path}/missing`))).rejects.toMatchObject({ code: 'invalid_response' })
+		expect(calls).toHaveLength(5)
+		expect(calls.some((entry) => entry.path.includes('/blobs/'))).toBe(false)
+	})
+
+	test('refuses truncated ancestor trees instead of reporting missing paths', async () => {
+		const sha = 'c'.repeat(40)
+		const { github, calls } = await reader([
+			...snapshot([{ path: 'src', sha, type: 'tree', mode: '040000' }]),
+			Response.json({ sha, truncated: true, tree: [] }),
+		])
+		await expect(github.readFiles(COMMIT, ['src/a'])).rejects.toThrow('response is invalid')
+		expect(calls).toHaveLength(3)
+	})
+
 	test('lists immediate children with identities and modes without fetching blobs', async () => {
+		const sourceTree = 'c'.repeat(40)
 		const entries: GitHubTreeEntry[] = [
-			{ path: 'src', sha: 'c'.repeat(40), mode: '040000', type: 'tree' },
+			{ path: 'src', sha: sourceTree, mode: '040000', type: 'tree' },
 			file('src/index.ts').entry,
 			file('src/run.sh', 'echo ok', '100755').entry,
 			file('README.md').entry,
 		]
-		const { github, calls } = await reader(snapshot(entries))
+		const { github, calls } = await reader([
+			...snapshot([entries[0], entries[3]]),
+			Response.json({ sha: sourceTree, truncated: false, tree: [file('index.ts').entry, file('run.sh', 'echo ok', '100755').entry] }),
+		])
 		expect(await github.readTree(COMMIT, 'src')).toEqual({ commitSha: COMMIT, treeSha: TREE, directory: 'src', entries: entries.slice(1, 3) })
-		expect(calls.map((call) => call.path)).toEqual([`/repos/owner/app/git/commits/${COMMIT}`, `/repos/owner/app/git/trees/${TREE}?recursive=1`])
+		expect(calls.map((call) => call.path)).toEqual([
+			`/repos/owner/app/git/commits/${COMMIT}`,
+			`/repos/owner/app/git/trees/${TREE}`,
+			`/repos/owner/app/git/trees/${sourceTree}`,
+		])
 		expect(calls.every((call) => call.method === 'GET' && call.authorization === `Bearer ${TOKEN}` && call.redirect === 'error')).toBe(true)
 	})
 

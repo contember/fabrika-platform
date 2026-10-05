@@ -38,11 +38,17 @@ readFiles(commitSha: string, paths: readonly string[], signal?: AbortSignal): Pr
   retain request order. Files are limited to 64 KiB each and 256 KiB combined, with all
   advertised sizes checked before any blob download. Only regular `100644` files qualify.
   Binary controls, invalid UTF-8/base64, size mismatches and blob SHA-1 mismatches fail.
-- Both operations fetch one commit and one recursive metadata tree, capped at 1,000 entries
-  and 1 MiB of tree JSON. Truncated, duplicate, structurally inconsistent or oversized trees
-  fail; no result implies an incomplete tree is complete. A selected read makes at most
-  100 additional blob requests, each capped at 96 KiB of JSON. Unselected blobs are never
-  downloaded. Commit metadata retains the existing 64 KiB response cap.
+- Both operations fetch one commit and non-recursive trees along requested paths only.
+  Directory trees are memoized by immutable SHA within each call. Unselected descendant
+  metadata and blobs are never downloaded, so repository-wide file counts do not limit
+  targeted reads. Each visited directory is capped at 1,000 immediate entries and 1 MiB
+  of JSON; a returned listing is still limited to 100 children. Truncated, duplicate,
+  structurally inconsistent or oversized trees fail rather than becoming partial results.
+- Each call permits at most 128 total requests (commit, trees and blobs combined), 2 MiB
+  of aggregate commit/tree response bytes, and paths of at most 16 components. These
+  independent limits bound branching traversal as well as depth. At most 100 selected
+  blobs are fetched, each capped at 96 KiB of JSON. Commit metadata retains its 64 KiB
+  response cap. Exceeding any budget fails the whole read, with no partial result.
 - Paths use the existing 500-character ASCII path grammar. Traversal and case-insensitive
   `.git` components fail, including in returned trees. Read-only inspection permits
   `.github/workflows`; the write-path prohibition is unchanged. A child of a symlink,

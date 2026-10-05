@@ -10,6 +10,10 @@ interface RequestCancellation {
 	dispose(): void
 }
 
+export interface ResponseByteBudget {
+	remainingBytes: number
+}
+
 export function createCancellation(callerSignal: AbortSignal | undefined, timeoutMs: number): RequestCancellation {
 	const controller = new AbortController()
 	let timedOut = false
@@ -47,7 +51,9 @@ export async function readBoundedJson(
 	response: Response,
 	cancellation: RequestCancellation,
 	maxResponseBytes = MAX_RESPONSE_BYTES,
+	budget?: ResponseByteBudget,
 ): Promise<unknown> {
+	maxResponseBytes = Math.min(maxResponseBytes, budget?.remainingBytes ?? maxResponseBytes)
 	cancellation.throwIfCancelled()
 	const contentLength = response.headers.get('content-length')
 	if (contentLength !== null && /^[0-9]+$/.test(contentLength) && Number(contentLength) > maxResponseBytes) {
@@ -67,6 +73,7 @@ export async function readBoundedJson(
 				break
 			}
 			total += result.value.byteLength
+			if (budget !== undefined) budget.remainingBytes -= result.value.byteLength
 			if (total > maxResponseBytes) {
 				throw responseError()
 			}

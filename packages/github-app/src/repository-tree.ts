@@ -1,19 +1,25 @@
-import { responseError } from './errors'
+import { configurationError, responseError } from './errors'
 import type { GitHubTreeEntry } from './repository-types'
 import { boundedArray, decodeSha, validateReadPath } from './repository-validation'
 import { objectField } from './validation'
 
+export const MAX_READ_PATH_DEPTH = 16
+export const MAX_READ_REQUESTS = 128
+export const MAX_READ_METADATA_BYTES = 2 * 1024 * 1024
+const MAX_DIRECTORY_ENTRIES = 1000
+
+export function validateTraversalPath(path: string): void {
+	validateReadPath(path)
+	if (path.split('/').length > MAX_READ_PATH_DEPTH) throw configurationError()
+}
+
 export function decodeRepositoryTree(body: unknown, expectedSha: string): ReadonlyMap<string, GitHubTreeEntry> {
 	if (objectField(body, 'sha') !== expectedSha || objectField(body, 'truncated') !== false) throw responseError()
 	const entries = new Map<string, GitHubTreeEntry>()
-	for (const value of boundedArray(objectField(body, 'tree'), 1000)) {
+	for (const value of boundedArray(objectField(body, 'tree'), MAX_DIRECTORY_ENTRIES)) {
 		const entry = decodeEntry(value)
-		if (entries.has(entry.path)) throw responseError()
+		if (entry.path.includes('/') || entries.has(entry.path)) throw responseError()
 		entries.set(entry.path, entry)
-	}
-	for (const entry of entries.values()) {
-		const separator = entry.path.lastIndexOf('/')
-		if (separator !== -1 && entries.get(entry.path.slice(0, separator))?.type !== 'tree') throw responseError()
 	}
 	return entries
 }
