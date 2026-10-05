@@ -19,6 +19,7 @@ behaviour.
 - [`application-runtime.md`](application-runtime.md) — the `@fabrika/app` request
   pipeline, typed RPC, and authorization boundary.
 - [`local-builder.md`](local-builder.md) — connect local coding and preview to an installed platform through human consent, then deploy and update the same application.
+- [`git-first-builder.md`](git-first-builder.md) — authenticated MCP editing of ordinary applications, stable isolated Zerops previews, explicit pull requests and the local verification boundary.
 - [`core-application-composition.md`](core-application-composition.md) — how IAM,
   Delivery, and Operations share that runtime, RPC, auth, migrations, and
   protocol boundaries.

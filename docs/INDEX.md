@@ -17,6 +17,12 @@ handoff amendment.
 
 For local application development connected to an installation, see [Local builder](reference/local-builder.md).
 
+The current hosted redesign is [Git-first workspaces (ADR-0052)](decisions/0052-use-git-first-zerops-workspaces.md):
+ordinary Bun/Postgres applications, Zerops branch previews and explicit PRs. ADR-0052
+supersedes the earlier hosted requirements below for this variant. The
+[completed implementation record](archive/sprint-2026-10-05-git-first-builder.md) states the local acceptance results and remaining verification limits.
+See [Git-first Builder setup and workflow](reference/git-first-builder.md) for runtime ownership, operator setup and the local verification boundary.
+
 For the approved hosted builder extension, read [ADR-0044](decisions/0044-host-a-bounded-builder-through-iam-and-control.md)
 and [ADR-0045](decisions/0045-bound-hosted-git-writes-separately-from-source-delivery.md), followed by
 [ADR-0046](decisions/0046-trust-exact-managed-cimd-endpoints.md) for the exact operator-managed CIMD
@@ -31,6 +37,8 @@ trusted front doors with isolated generated execution, native Worker/D1 and Bun/
 unpublished preview artifacts, and publication-flow-scoped delegation without extending old authority.
 [ADR-0051](decisions/0051-derive-runtime-allocation-and-inspection-from-operator-policy.md) supplies operator-owned
 allocation templates, exact automatic read-only inspection policy and independent hosted proxy artifact verification.
+The [Zerops startup contract](specs/zerops-trusted-startup.md) fixes the per-version manifest,
+credential names and initialization order for the default trusted listener.
 The [implementation sprint](sprints/sprint-2026-10-02-hosted-builder-productionization.md) records the
 `6b79dba` baseline, disjoint work units and acceptance/fault/recovery gates.
 [Real-host verification](backlog/92-verify-hosted-builder-on-real-infrastructure.md) is a separate follow-up.

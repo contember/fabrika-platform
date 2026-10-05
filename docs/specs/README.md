@@ -10,3 +10,5 @@ rather than silently changing its architecture.
   See [ADR-0049](../decisions/0049-isolate-generated-code-from-app-data.md) and the
   [active sprint](../sprints/sprint-2026-10-02-hosted-builder-productionization.md)
   for rationale and implementation gates.
+- [Zerops trusted startup](zerops-trusted-startup.md) — canonical manifest, version
+  assignment, upload custody and automatic trusted-runtime initialization contract.
