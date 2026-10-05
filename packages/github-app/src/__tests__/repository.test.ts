@@ -94,10 +94,10 @@ describe('repository mutation dispatch boundaries', () => {
 				expect(guards).toBe(1)
 				return Response.json({ sha: TREE, truncated: false })
 			},
-			async () => {
+			...directoryReplies([{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: BLOB_SHA, size: 6 }], ['src/app.ts']).map(response => async () => {
 				expect(prepares).toBe(1)
-				return Response.json({ sha: TREE, truncated: false, tree: [{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: BLOB_SHA }] })
-			},
+				return response
+			}),
 			async () => {
 				expect(guards).toBe(2)
 				return Response.json(commit())
@@ -257,17 +257,7 @@ function statuses(state = 'success') {
 }
 
 function diffReads(): Response[] {
-	return [
-		Response.json({
-			base_commit: { sha: BASE },
-			status: 'ahead',
-			total_commits: 1,
-			commits: [{ sha: HEAD, commit: { tree: { sha: TREE } } }],
-			files: [{ filename: 'src/app.ts', status: 'modified', sha: BLOB_SHA }],
-		}),
-		Response.json({ sha: TREE, truncated: false, tree: [{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: BLOB_SHA, size: 6 }] }),
-		Response.json({ sha: BLOB_SHA, size: 6, encoding: 'base64', content: 'aGVsbG8K\n' }),
-	]
+	return blobDiff([changedBlob('src/app.ts', 'hello\n')])
 }
 
 function mergeReads(checkBody: unknown = checks(), statusBody: unknown = statuses()): Response[] {
@@ -275,6 +265,7 @@ function mergeReads(checkBody: unknown = checks(), statusBody: unknown = statuse
 		Response.json(pr()),
 		Response.json(checkBody),
 		Response.json(statusBody),
+		Response.json(commit()),
 		...diffReads(),
 		Response.json(ref('builder/task')),
 		Response.json(ref('main', BASE)),
@@ -313,6 +304,7 @@ function changedBlob(path: string, value: string | Uint8Array, status: BlobFixtu
 }
 
 function blobDiff(blobs: readonly BlobFixture[], inherited: readonly Readonly<Record<string, unknown>>[] = []): Response[] {
+	const present = blobs.filter(blob => blob.status !== 'removed')
 	return [
 		Response.json({
 			base_commit: { sha: BASE },
@@ -321,24 +313,54 @@ function blobDiff(blobs: readonly BlobFixture[], inherited: readonly Readonly<Re
 			commits: [{ sha: HEAD, commit: { tree: { sha: TREE } } }],
 			files: blobs.map((blob) => ({ filename: blob.path, status: blob.status, sha: blob.sha })),
 		}),
-		Response.json({
-			sha: TREE,
-			truncated: false,
-			tree: [
-				...blobs.filter((blob) => blob.status !== 'removed').map((blob) => ({
-					path: blob.path,
-					mode: '100644',
-					type: 'blob',
-					sha: blob.sha,
-					size: blob.size,
-				})),
-				...inherited,
-			],
-		}),
-		...blobs.filter((blob) => blob.status !== 'removed').map((blob) =>
+		...directoryReplies([
+			...present.map((blob) => ({
+				path: blob.path,
+				mode: '100644',
+				type: 'blob',
+				sha: blob.sha,
+				size: blob.size,
+			})),
+			...inherited,
+		], blobs.map(blob => blob.path)),
+		...[...new Map(present.map(blob => [blob.sha, blob])).values()].map((blob) =>
 			Response.json({ sha: blob.sha, size: blob.size, encoding: 'base64', content: blob.content })
 		),
 	]
+}
+
+function directoryReplies(entries: readonly Readonly<Record<string, unknown>>[], selectedPaths: readonly string[]): Response[] {
+	const directories = new Map<string, Map<string, Readonly<Record<string, unknown>>>>([['', new Map()]])
+	const sha = (path: string) => path === '' ? TREE : createHash('sha1').update(path).digest('hex')
+	for (const entry of entries) {
+		const path = objectField(entry, 'path')
+		if (typeof path !== 'string') throw new Error('missing fixture path')
+		const parts = path.split('/')
+		for (let i = 0; i < parts.length; i++) {
+			const parent = parts.slice(0, i).join('/')
+			const name = parts[i]
+			if (name === undefined) throw new Error('missing fixture component')
+			let tree = directories.get(parent)
+			if (tree === undefined) {
+				tree = new Map()
+				directories.set(parent, tree)
+			}
+			tree.set(
+				name,
+				i === parts.length - 1 ? { ...entry, path: name } : { path: name, sha: sha(parts.slice(0, i + 1).join('/')), type: 'tree', mode: '040000' },
+			)
+		}
+	}
+	const selectedDirectories = new Set([''])
+	for (const path of selectedPaths) {
+		const parts = path.split('/')
+		for (let i = 1; i < parts.length; i++) {
+			const directory = parts.slice(0, i).join('/')
+			if (!directories.has(directory)) break
+			selectedDirectories.add(directory)
+		}
+	}
+	return [...selectedDirectories].map(path => Response.json({ sha: sha(path), truncated: false, tree: [...(directories.get(path)?.values() ?? [])] }))
 }
 
 function publicationReplies(operation: Publication, diff: Reply[]): Reply[] {
@@ -347,6 +369,7 @@ function publicationReplies(operation: Publication, diff: Reply[]): Reply[] {
 			Response.json(pr()),
 			Response.json(checks()),
 			Response.json(statuses()),
+			Response.json(commit()),
 			...diff,
 			Response.json(ref('builder/task')),
 			Response.json(ref('main', BASE)),
@@ -370,6 +393,144 @@ async function publish(github: GitHubBuilderRepositoryClient, operation: Publica
 describe('existing commit changed-blob validation', () => {
 	const operations: Publication[] = ['create-branch', 'update-branch', 'merge']
 	const refAndMerge: Publication[] = ['update-branch', 'merge']
+
+	test('creates a commit and updates a monorepo branch with changes, deletion and rename without recursive tree requests', async () => {
+		const entries = [
+			{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: BLOB_SHA, size: 6 },
+			{ path: 'src/new.ts', mode: '100644', type: 'blob', sha: BLOB_SHA, size: 6 },
+			{ path: 'docs/keep.md', mode: '100644', type: 'blob', sha: BASE, size: 1 },
+			...Array.from({ length: 2001 }, (_, index) => ({ path: `unrelated/file-${index}`, mode: '100644', type: 'blob', sha: BASE, size: 1 })),
+		]
+		const paths = ['src/app.ts', 'docs/deleted.md', 'docs/old.ts', 'src/new.ts']
+		const { github, calls } = await builder(
+			[
+				Response.json(commit(BASE, MERGE, { tree: { sha: MERGE } })),
+				Response.json({ sha: TREE, truncated: false }),
+				...directoryReplies(entries, paths),
+				Response.json(commit()),
+				Response.json(commit()),
+				Response.json({
+					base_commit: { sha: BASE },
+					status: 'ahead',
+					total_commits: 1,
+					commits: [{ sha: HEAD, commit: { tree: { sha: TREE } } }],
+					files: [
+						{ filename: paths[0], status: 'modified', sha: BLOB_SHA },
+						{ filename: paths[1], status: 'removed', sha: BASE },
+						{ filename: paths[3], previous_filename: paths[2], status: 'renamed', sha: BLOB_SHA },
+					],
+				}),
+				...directoryReplies(entries, paths),
+				Response.json({ sha: BLOB_SHA, size: 6, encoding: 'base64', content: 'aGVsbG8K' }),
+				Response.json(ref('builder/task', BASE)),
+				Response.json(ref('builder/task')),
+			],
+			1000,
+			{ ...TOKEN_INPUT, allowedPaths: paths },
+		)
+		const files = [
+			{ path: 'src/app.ts', content: 'hello\n' },
+			{ path: 'docs/deleted.md', content: null },
+			{ path: 'docs/old.ts', content: null },
+			{ path: 'src/new.ts', content: 'hello\n' },
+		]
+		expect(await github.createCommit({ ...COMMIT_INPUT, files })).toEqual({ sha: HEAD, treeSha: TREE, parents: [BASE], message: COMMIT_INPUT.message })
+		expect(calls[5]?.init?.body).toBe(JSON.stringify({
+			base_tree: MERGE,
+			tree: files.map(file =>
+				file.content === null
+					? { path: file.path, mode: '100644', type: 'blob', sha: null }
+					: { path: file.path, content: file.content, mode: '100644', type: 'blob' }
+			),
+		}))
+		expect(await github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD })).toEqual({ branch: 'builder/task', sha: HEAD })
+		expect(calls.slice(4).filter(call => call.url.includes('/git/trees/')).map(call => new URL(call.url).pathname)).toEqual([
+			TREE,
+			createHash('sha1').update('src').digest('hex'),
+			createHash('sha1').update('docs').digest('hex'),
+			TREE,
+			createHash('sha1').update('src').digest('hex'),
+			createHash('sha1').update('docs').digest('hex'),
+		].map(sha => `/repos/owner/app/git/trees/${sha}`))
+		expect(calls.some(call => new URL(call.url).searchParams.has('recursive'))).toBe(false)
+		expect(calls.filter(call => call.url.includes('/git/blobs/'))).toHaveLength(1)
+		expect(calls.at(-1)?.init?.body).toBe(JSON.stringify({ sha: HEAD, force: false }))
+	})
+
+	test('rejects a compare tree that differs from the immutable head commit before traversing', async () => {
+		const { github, calls } = await builder([
+			Response.json(commit(HEAD, BASE, { tree: { sha: MERGE } })),
+			...diffReads(),
+		])
+		await expect(github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD })).rejects.toThrow('response is invalid')
+		expect(calls).toHaveLength(6)
+	})
+
+	test('refuses directories at deleted and renamed-away paths', async () => {
+		for (const status of ['removed', 'renamed']) {
+			const { github, calls } = await builder(
+				[
+					Response.json(commit()),
+					Response.json({
+						base_commit: { sha: BASE },
+						status: 'ahead',
+						total_commits: 1,
+						commits: [{ sha: HEAD, commit: { tree: { sha: TREE } } }],
+						files: [{ filename: status === 'removed' ? 'old' : 'new', previous_filename: 'old', status, sha: BLOB_SHA }],
+					}),
+					Response.json({
+						sha: TREE,
+						truncated: false,
+						tree: [
+							{ path: 'old', type: 'tree', mode: '040000', sha: MERGE },
+							{ path: 'new', type: 'blob', mode: '100644', sha: BLOB_SHA, size: 6 },
+						],
+					}),
+				],
+				1000,
+				{ ...TOKEN_INPUT, allowedPaths: ['old', 'new'] },
+			)
+			await expect(github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD })).rejects.toMatchObject({ code: 'rejected' })
+			expect(calls).toHaveLength(7)
+			expect(calls.slice(4).every(call => call.init?.method === 'GET')).toBe(true)
+		}
+	})
+
+	test('diff admission includes commit, compare, directory and blob reads in its request budget', async () => {
+		const blobs = Array.from({ length: 125 }, (_, index) => changedBlob(`src/file-${index}.ts`, `value ${index}`))
+		const { github, calls } = await builder(publicationReplies('update-branch', blobDiff(blobs)), 1000, {
+			...TOKEN_INPUT,
+			allowedPaths: blobs.map(blob => blob.path),
+		})
+		await expect(publish(github, 'update-branch')).rejects.toMatchObject({ code: 'rejected' })
+		expect(calls.slice(4)).toHaveLength(128)
+		expect(calls.slice(4).every(call => call.init?.method === 'GET')).toBe(true)
+	})
+
+	test('diff admission enforces depth and aggregate metadata budgets before publication', async () => {
+		const deepPath = `${'dir/'.repeat(16)}file.ts`
+		const deep = await builder(publicationReplies('update-branch', blobDiff([changedBlob(deepPath, 'hello\n')])), 1000, {
+			...TOKEN_INPUT,
+			allowedPaths: [deepPath],
+		})
+		await expect(publish(deep.github, 'update-branch')).rejects.toThrow('configuration is invalid')
+		expect(deep.calls).toHaveLength(6)
+		const diff = diffReads()
+		const padded: Response[] = []
+		for (let index = 0; index < diff.length; index++) {
+			const response = diff[index]
+			if (response === undefined) throw new Error('missing fixture response')
+			if (index < 3) {
+				const body: unknown = await response.json()
+				if (typeof body !== 'object' || body === null) throw new Error('invalid fixture response')
+				padded.push(Response.json({ ...body, padding: 'x'.repeat(900 * 1024) }))
+			} else padded.push(response)
+		}
+		const limited = await builder(publicationReplies('update-branch', padded))
+		await expect(publish(limited.github, 'update-branch')).rejects.toMatchObject({ code: 'invalid_response' })
+		expect(limited.calls).toHaveLength(8)
+		expect(limited.calls.slice(4).every(call => call.init?.method === 'GET')).toBe(true)
+	})
 
 	test('refuses oversized caller-selected commits before blob fetch or publication on every pathway', async () => {
 		const blob = changedBlob('src/app.ts', 'x'.repeat(100_000))
@@ -433,7 +594,7 @@ describe('existing commit changed-blob validation', () => {
 				allowedPaths: blobs.map((blob) => blob.path),
 			})
 			await publish(github, operation)
-			expect(calls.filter((call) => call.url.includes('/git/blobs/'))).toHaveLength(4)
+			expect(calls.filter((call) => call.url.includes('/git/blobs/'))).toHaveLength(1)
 			expect(calls.some((call) => call.url.endsWith(`/git/blobs/${removed.sha}`) || call.url.endsWith(`/git/blobs/${BASE}`))).toBe(false)
 		}
 	})
@@ -566,6 +727,117 @@ describe('explicit builder capability and credential scope', () => {
 })
 
 describe('immutable commits and fenced refs', () => {
+	test('creates and publishes ordinary route and Unicode file names', async () => {
+		const paths = ['src/routes/[slug].tsx', 'src/$route.ts', 'src/žluťoučký-😀.ts', 'a'.repeat(1024)]
+		const blobs = paths.map(path => changedBlob(path, 'hello\n'))
+		const { github, calls } = await builder(
+			[
+				Response.json(commit(BASE)),
+				Response.json({ sha: TREE, truncated: false }),
+				...directoryReplies(blobs.map(blob => ({ path: blob.path, sha: blob.sha, mode: '100644', type: 'blob', size: blob.size })), paths),
+				Response.json(commit()),
+				Response.json(commit()),
+				...blobDiff(blobs),
+				Response.json(ref('builder/task', BASE)),
+				Response.json(ref('builder/task')),
+			],
+			1000,
+			{ ...TOKEN_INPUT, allowedPaths: paths },
+		)
+		expect((await github.createCommit({ ...COMMIT_INPUT, files: paths.map(path => ({ path, content: 'hello\n' })) })).sha).toBe(HEAD)
+		expect(calls[5]?.init?.body).toBe(
+			JSON.stringify({ base_tree: TREE, tree: paths.map(path => ({ path, content: 'hello\n', mode: '100644', type: 'blob' })) }),
+		)
+		expect((await github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD })).sha).toBe(HEAD)
+	})
+
+	test('refuses unsafe write paths before any repository request', async () => {
+		const { github, calls } = await builder([])
+		for (
+			const path of [
+				'a'.repeat(1025),
+				'src/\uD800.ts',
+				'src/\uDC00.ts',
+				'src/\u0085.ts',
+				'src/\0.ts',
+				'src/\u001b.ts',
+				'src/a\\b.ts',
+				'/src/a.ts',
+				'src/../a.ts',
+				'src/.GiT/config',
+				'src/a b.ts',
+				'src/a:b.ts',
+				'src/%2e.ts',
+			]
+		) {
+			await expect(github.createCommit({ ...COMMIT_INPUT, files: [{ path, content: 'hello\n' }] })).rejects.toThrow('configuration is invalid')
+		}
+		expect(calls).toHaveLength(4)
+	})
+
+	test('publishes a GitHub-detected rename only when both paths are authorized', async () => {
+		const oldPath = 'src/$old.ts'
+		const newPath = 'src/[nový].tsx'
+		const renamed = { filename: newPath, previous_filename: oldPath, status: 'renamed', sha: BLOB_SHA }
+		const compare = (files: readonly unknown[]) =>
+			Response.json({
+				base_commit: { sha: BASE },
+				status: 'ahead',
+				total_commits: 1,
+				commits: [{ sha: HEAD, commit: { tree: { sha: TREE } } }],
+				files,
+			})
+		const { github, calls } = await builder(
+			[
+				Response.json(commit()),
+				compare([renamed]),
+				...directoryReplies([{ path: newPath, mode: '100644', type: 'blob', sha: BLOB_SHA, size: 6 }], [oldPath, newPath]),
+				Response.json({ sha: BLOB_SHA, size: 6, encoding: 'base64', content: 'aGVsbG8K' }),
+				Response.json(ref('builder/task', BASE)),
+				Response.json(ref('builder/task')),
+			],
+			1000,
+			{ ...TOKEN_INPUT, allowedPaths: [oldPath, newPath] },
+		)
+		expect(await github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD })).toEqual({ branch: 'builder/task', sha: HEAD })
+		expect(calls.at(-1)?.init?.body).toBe(JSON.stringify({ sha: HEAD, force: false }))
+		for (const allowedPaths of [[oldPath], [newPath]]) {
+			const denied = await builder([Response.json(commit()), compare([renamed])], 1000, { ...TOKEN_INPUT, allowedPaths })
+			await expect(denied.github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD })).rejects.toMatchObject({
+				code: 'rejected',
+			})
+			expect(denied.calls).toHaveLength(6)
+			expect(denied.calls.slice(4).every(call => call.init?.method === 'GET')).toBe(true)
+		}
+		for (
+			const files of [
+				[{ ...renamed, previous_filename: newPath }],
+				[{ ...renamed, previous_filename: undefined }],
+				[renamed, renamed],
+				[renamed, { filename: oldPath, status: 'modified', sha: BLOB_SHA }],
+				[{ filename: oldPath, status: 'removed', sha: BLOB_SHA }, renamed],
+			]
+		) {
+			const denied = await builder([Response.json(commit()), compare(files)], 1000, { ...TOKEN_INPUT, allowedPaths: [oldPath, newPath] })
+			await expect(denied.github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD })).rejects.toMatchObject({
+				code: 'rejected',
+			})
+			expect(denied.calls).toHaveLength(6)
+		}
+		const retained = await builder(
+			[
+				Response.json(commit()),
+				compare([renamed]),
+				...directoryReplies([oldPath, newPath].map(path => ({ path, mode: '100644', type: 'blob', sha: BLOB_SHA, size: 6 })), [oldPath, newPath]),
+			],
+			1000,
+			{ ...TOKEN_INPUT, allowedPaths: [oldPath, newPath] },
+		)
+		await expect(retained.github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD })).rejects.toMatchObject({
+			code: 'rejected',
+		})
+		expect(retained.calls).toHaveLength(8)
+	})
 	test('writes null deletions as native tree entries and guards the exact parent and commit identity', async () => {
 		let prepares = 0
 		let guards = 0
@@ -593,7 +865,7 @@ describe('immutable commits and fenced refs', () => {
 				}))
 				return Response.json({ sha: TREE, truncated: false })
 			},
-			Response.json({ sha: TREE, truncated: false, tree: [{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: BLOB_SHA }] }),
+			...directoryReplies([{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: BLOB_SHA, size: 6 }], ['README.md', 'src/app.ts']),
 			async (init) => {
 				expect(guards).toBe(2)
 				expect(init?.body).toBe(JSON.stringify({ message: COMMIT_INPUT.message, tree: TREE, parents: [BASE], author: AUTHOR, committer: AUTHOR }))
@@ -614,24 +886,81 @@ describe('immutable commits and fenced refs', () => {
 			const { github, calls } = await builder([
 				Response.json(commit(BASE)),
 				Response.json({ sha: TREE, truncated: false }),
-				Response.json({ sha: TREE, truncated: false, tree: [{ path, mode: '100644', type: 'blob', sha: BLOB_SHA }] }),
+				...directoryReplies([{ path, mode: '100644', type: 'blob', sha: BLOB_SHA, size: 6 }], ['README.md']),
 			])
 			await expect(github.createCommit({ ...COMMIT_INPUT, files: [{ path: 'README.md', content: null }] })).rejects.toThrow('outcome_unknown')
 			expect(calls.slice(4).filter((call) => call.init?.method === 'POST')).toHaveLength(1)
 		}
 	})
 
-	test('tree metadata within the endpoint byte budget still refuses truncated create and recursive responses', async () => {
-		for (const stage of ['create', 'recursive']) {
+	test('tree metadata within the endpoint byte budget still refuses truncated create and directory responses', async () => {
+		for (const stage of ['create', 'directory']) {
 			const truncated = { sha: TREE, truncated: true, tree: [], padding: 'x'.repeat(64 * 1024) }
 			const { github, calls } = await builder([
 				Response.json(commit(BASE)),
 				Response.json(stage === 'create' ? truncated : { sha: TREE, truncated: false }),
-				...(stage === 'recursive' ? [Response.json(truncated)] : []),
+				...(stage === 'directory' ? [Response.json(truncated)] : []),
 			])
 			await expect(github.createCommit({ ...COMMIT_INPUT, files: [{ path: 'README.md', content: null }] })).rejects.toThrow('outcome_unknown')
 			expect(calls.slice(4).filter((call) => call.init?.method === 'POST')).toHaveLength(1)
 		}
+	})
+
+	test('new-tree verification refuses missing puts, wrong identities, sizes and non-plain modes before creating a commit', async () => {
+		const valid = { path: 'src/app.ts', mode: '100644', type: 'blob', sha: BLOB_SHA, size: 6 }
+		for (
+			const entries of [
+				[],
+				[{ ...valid, sha: MERGE }],
+				[{ ...valid, size: 5 }],
+				[{ ...valid, mode: '100755' }],
+				[{ ...valid, mode: '120000' }],
+				[{ ...valid, mode: '160000', type: 'commit' }],
+				[{ ...valid, mode: '040000', type: 'tree' }],
+				[{ ...valid, path: 'src', mode: '120000' }],
+				[{ ...valid, path: 'src', mode: '100755' }],
+				[{ ...valid, path: 'src', mode: '160000', type: 'commit' }],
+			]
+		) {
+			const { github, calls } = await builder([
+				Response.json(commit(BASE)),
+				Response.json({ sha: TREE, truncated: false }),
+				...directoryReplies(entries, ['src/app.ts']),
+			])
+			await expect(github.createCommit(COMMIT_INPUT)).rejects.toMatchObject({ code: 'outcome_unknown' })
+			expect(calls.slice(4).filter(call => call.init?.method === 'POST').map(call => new URL(call.url).pathname)).toEqual(['/repos/owner/app/git/trees'])
+		}
+	})
+
+	test('new-tree verification bounds requests and cumulative metadata before commit dispatch', async () => {
+		const paths = Array.from({ length: 125 }, (_, index) => `dir-${index}/file.ts`)
+		const entries = paths.map(path => ({ path, mode: '100644', type: 'blob', sha: BLOB_SHA, size: 6 }))
+		const limited = await builder(
+			[
+				Response.json(commit(BASE)),
+				Response.json({ sha: TREE, truncated: false }),
+				...directoryReplies(entries, paths),
+			],
+			1000,
+			{ ...TOKEN_INPUT, allowedPaths: paths },
+		)
+		await expect(limited.github.createCommit({ ...COMMIT_INPUT, files: paths.map(path => ({ path, content: 'hello\n' })) })).rejects.toMatchObject({
+			code: 'outcome_unknown',
+		})
+		expect(limited.calls.slice(4)).toHaveLength(127)
+		expect(limited.calls.some(call => call.url.endsWith('/git/commits') && call.init?.method === 'POST')).toBe(false)
+
+		const trees = directoryReplies([{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: BLOB_SHA, size: 6 }], ['src/app.ts'])
+		const padded: Response[] = []
+		for (const response of trees) {
+			const body: unknown = await response.json()
+			if (typeof body !== 'object' || body === null) throw new Error('invalid fixture response')
+			padded.push(Response.json({ ...body, padding: 'x'.repeat(500 * 1024) }))
+		}
+		const metadata = await builder([Response.json(commit(BASE)), Response.json({ sha: TREE, truncated: false }), ...padded])
+		await expect(metadata.github.createCommit(COMMIT_INPUT)).rejects.toMatchObject({ code: 'outcome_unknown' })
+		expect(metadata.calls.slice(4)).toHaveLength(4)
+		expect(metadata.calls.some(call => call.url.endsWith('/git/commits') && call.init?.method === 'POST')).toBe(false)
 	})
 
 	test('a stale guard after a deletion tree prevents commit dispatch', async () => {
@@ -663,13 +992,15 @@ describe('immutable commits and fenced refs', () => {
 			const files = Array.from({ length: count }, (_, index) => ({ path: `src/file-${index}.ts`, content: index === 0 ? null : 'hello\n' }))
 			const blobs = files.map((file) => changedBlob(file.path, file.content ?? 'old', file.content === null ? 'removed' : 'added'))
 			const diff = blobDiff(blobs)
-			const treeResponse = diff[1]
-			if (treeResponse === undefined) throw new Error('missing tree')
+			const trees = directoryReplies(
+				blobs.filter(blob => blob.status !== 'removed').map(blob => ({ path: blob.path, sha: blob.sha, mode: '100644', type: 'blob', size: blob.size })),
+				files.map(file => file.path),
+			)
 			const { github, calls } = await builder(
 				[
 					Response.json(commit(BASE)),
 					Response.json({ sha: TREE, truncated: false }),
-					treeResponse.clone(),
+					...trees,
 					Response.json(commit()),
 					...publicationReplies('create-branch', diff),
 				],
@@ -712,7 +1043,10 @@ describe('immutable commits and fenced refs', () => {
 			[
 				Response.json(commit(BASE)),
 				Response.json({ sha: TREE, truncated: false }),
-				Response.json({ sha: TREE, truncated: false, tree: blobs.map((blob) => ({ path: blob.path, mode: '100644', type: 'blob', sha: blob.sha })) }),
+				...directoryReplies(
+					blobs.map((blob) => ({ path: blob.path, mode: '100644', type: 'blob', sha: blob.sha, size: blob.size })),
+					files.map(file => file.path),
+				),
 				Response.json(commit()),
 			],
 			1000,
@@ -739,15 +1073,17 @@ describe('immutable commits and fenced refs', () => {
 		const { github, calls } = await builder([
 			Response.json(commit(BASE)),
 			Response.json({ sha: TREE, truncated: false, tree: [{ path: 'src', mode: '040000', type: 'tree', sha: BASE }] }),
-			Response.json({ sha: TREE, truncated: false, tree: [{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: blob }] }),
+			...directoryReplies([{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: blob, size: 6 }], ['src/app.ts']),
 			Response.json(commit()),
 		])
 		expect(await github.createCommit(COMMIT_INPUT)).toEqual({ sha: HEAD, treeSha: TREE, parents: [BASE], message: COMMIT_INPUT.message })
 		expect(calls[5]?.init?.body).toBe(
 			JSON.stringify({ base_tree: TREE, tree: [{ path: 'src/app.ts', content: 'hello\n', mode: '100644', type: 'blob' }] }),
 		)
-		expect(calls[6]?.url).toBe(`https://api.github.com/repos/owner/app/git/trees/${TREE}?recursive=1`)
-		expect(calls[7]?.init?.body).toBe(JSON.stringify({ message: COMMIT_INPUT.message, tree: TREE, parents: [BASE], author: AUTHOR, committer: AUTHOR }))
+		expect(calls[6]?.url).toBe(`https://api.github.com/repos/owner/app/git/trees/${TREE}`)
+		expect(calls.at(-1)?.init?.body).toBe(
+			JSON.stringify({ message: COMMIT_INPUT.message, tree: TREE, parents: [BASE], author: AUTHOR, committer: AUTHOR }),
+		)
 	})
 
 	test('refuses unauthorized files, workflows, traversal, duplicates and excessive file contents before requests', async () => {
@@ -781,11 +1117,9 @@ describe('immutable commits and fenced refs', () => {
 		const { github } = await builder([
 			Response.json(commit(BASE)),
 			Response.json({ sha: TREE, truncated: false, tree: [] }),
-			Response.json({
-				sha: TREE,
-				truncated: false,
-				tree: [{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: 'ce013625030ba8dba906f756967f9e9ca394464a' }],
-			}),
+			...directoryReplies([{ path: 'src/app.ts', mode: '100644', type: 'blob', sha: 'ce013625030ba8dba906f756967f9e9ca394464a', size: 6 }], [
+				'src/app.ts',
+			]),
 			Response.json(commit(HEAD, MERGE)),
 		])
 		const error = await failure(github.createCommit(COMMIT_INPUT))
@@ -899,7 +1233,7 @@ describe('immutable commits and fenced refs', () => {
 			branch: 'builder/task',
 			sha: HEAD,
 		})
-		expect(create.calls[10]?.init?.body).toBe(JSON.stringify({ ref: 'refs/heads/builder/task', sha: HEAD }))
+		expect(create.calls.at(-1)?.init?.body).toBe(JSON.stringify({ ref: 'refs/heads/builder/task', sha: HEAD }))
 	})
 
 	test('updates non-force with a direct expected parent and reconciles an already-published commit', async () => {
@@ -914,7 +1248,7 @@ describe('immutable commits and fenced refs', () => {
 		])
 		const input = { branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD }
 		expect((await github.updateBranch(input)).sha).toBe(HEAD)
-		expect(calls[9]?.init?.body).toBe(JSON.stringify({ sha: HEAD, force: false }))
+		expect(calls.find(call => call.init?.method === 'PATCH')?.init?.body).toBe(JSON.stringify({ sha: HEAD, force: false }))
 		expect((await github.updateBranch(input)).sha).toBe(HEAD)
 		expect(calls.filter((call) => call.init?.method === 'PATCH')).toHaveLength(1)
 	})
@@ -952,7 +1286,7 @@ describe('immutable commits and fenced refs', () => {
 		const { github } = await builder([
 			Response.json(commit()),
 			compare,
-			Response.json({ sha: TREE, truncated: false, tree: [{ path: 'src/app.ts', mode: '120000', type: 'blob', sha: MERGE }] }),
+			...directoryReplies([{ path: 'src/app.ts', mode: '120000', type: 'blob', sha: MERGE, size: 6 }], ['src/app.ts']),
 		])
 		await expect(github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD })).rejects.toThrow('rejected')
 	})
@@ -1068,8 +1402,8 @@ describe('merge evidence and outcome reconciliation', () => {
 	test('merges with expected SHA and verifies the resulting PR', async () => {
 		const { github, calls } = await builder([...mergeReads(), Response.json({ merged: true, sha: MERGE }), Response.json(mergedPr())])
 		expect((await github.mergePullRequest(MERGE_INPUT)).merged).toBe(true)
-		expect(calls[12]?.init?.body).toBe(JSON.stringify({ sha: HEAD, merge_method: 'squash' }))
-		expect(calls[12]?.url).toBe('https://api.github.com/repos/owner/app/pulls/3/merge')
+		expect(calls.find(call => call.init?.method === 'PUT')?.init?.body).toBe(JSON.stringify({ sha: HEAD, merge_method: 'squash' }))
+		expect(calls.find(call => call.init?.method === 'PUT')?.url).toBe('https://api.github.com/repos/owner/app/pulls/3/merge')
 	})
 
 	test('stale head/base and GitHub rule refusals never become successful merges', async () => {

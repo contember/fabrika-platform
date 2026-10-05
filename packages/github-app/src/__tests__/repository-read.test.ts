@@ -113,6 +113,43 @@ describe('read-only repository token factory', () => {
 })
 
 describe('immutable repository reads', () => {
+	test('reads route, Unicode and maximum-length paths without placing file names in request URLs', async () => {
+		const names = ['[slug].tsx', '$route.ts', 'žluťoučký-😀.ts', 'a'.repeat(1020)]
+		const directorySha = 'c'.repeat(40)
+		const files = names.map(name => file(name))
+		const { github, calls } = await reader([
+			...snapshot([{ path: 'src', type: 'tree', mode: '040000', sha: directorySha }]),
+			Response.json({ sha: directorySha, truncated: false, tree: files.map(file => file.entry) }),
+			...files.map(file => Response.json(file.body)),
+		])
+		const paths = names.map(name => `src/${name}`)
+		expect((await github.readFiles(COMMIT, paths)).files.map(file => file.path)).toEqual(paths)
+		expect(calls.every(call => !call.path.includes('src') && !call.path.includes('%'))).toBe(true)
+	})
+
+	test('rejects unsafe read paths before repository transport', async () => {
+		const { github, calls } = await reader([])
+		for (
+			const path of [
+				'a'.repeat(1025),
+				'src/\uD800.ts',
+				'src/\uDC00.ts',
+				'src/\u0085.ts',
+				'src/\0.ts',
+				'src/\u001b.ts',
+				'src/a\\b.ts',
+				'/src/a.ts',
+				'src/../a.ts',
+				'src/.GiT/config',
+				'src/a b.ts',
+				'src/a:b.ts',
+				'src/%2e.ts',
+			]
+		) {
+			await expect(github.readFiles(COMMIT, [path])).rejects.toThrow('configuration is invalid')
+		}
+		expect(calls).toHaveLength(0)
+	})
 	test('reads and lists an application in a large monorepo without fetching unrelated descendants', async () => {
 		const examplesSha = 'c'.repeat(40)
 		const applicationSha = 'd'.repeat(40)

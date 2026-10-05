@@ -24,7 +24,8 @@ export function validateBranch(value: string): void {
 
 export function validateReadPath(value: string): void {
 	if (
-		value.length === 0 || value.length > 500 || !/^[A-Za-z0-9_.\-/]+$/.test(value)
+		value.length === 0 || value.length > 1024 || hasAsciiControl(value) || /[\\\s:%\u0080-\u009F]/.test(value)
+		|| /[\uD800-\uDFFF]/u.test(value)
 		|| value.split('/').some((part) => part === '' || part === '.' || part === '..' || part.toLowerCase() === '.git')
 	) throw configurationError()
 }

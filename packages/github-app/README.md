@@ -49,7 +49,8 @@ readFiles(commitSha: string, paths: readonly string[], signal?: AbortSignal): Pr
   independent limits bound branching traversal as well as depth. At most 100 selected
   blobs are fetched, each capped at 96 KiB of JSON. Commit metadata retains its 64 KiB
   response cap. Exceeding any budget fails the whole read, with no partial result.
-- Paths use the existing 500-character ASCII path grammar. Traversal and case-insensitive
+- Paths support up to 1,024 characters, including Unicode, brackets and dollar signs.
+  Whitespace, controls, unpaired surrogates, backslashes, colons and percent signs fail. Traversal and case-insensitive
   `.git` components fail, including in returned trees. Read-only inspection permits
   `.github/workflows`; the write-path prohibition is unchanged. A child of a symlink,
   executable, gitlink or regular file fails rather than being reported as a missing file.
@@ -111,16 +112,29 @@ capability and pass it to the App-client factory. Legacy credentials remain sour
 
 ## Bounds and concurrency
 
-- At most 100 exact allowed file paths; ASCII repository paths; no `.git`, traversal, or
+- At most 256 exact allowed file paths; no `.git`, traversal, or
   `.github/workflows` paths. Writes add or replace regular UTF-8 files only, with a 64 KiB per-file
   and 256 KiB total changed-content bound. Publication and merge also fetch changed blobs for existing
   commits, verify their sizes, strict base64, UTF-8 text, and Git SHA-1. Allowed-path deletions in existing
-  commits count as zero bytes and must be absent from the head tree. Renames, executable files, and
-  symlinks are refused. Unchanged inherited files are not fetched or content-validated.
+  commits count as zero bytes and must be absent from the head tree. GitHub-detected renames require
+  both distinct old and new paths in the exact allowlist, without collisions with other changed paths;
+  the old path must be absent from the head tree. Executable files and symlinks are refused.
+  Unchanged inherited files are not fetched or content-validated. Diff admission uses the bounded
+  non-recursive snapshot traversal for exact changed/deleted paths and both rename endpoints. A
+  directory at a deleted or renamed-away path is not absence. The snapshot's head tree must match
+  the comparison's head tree. Admission allows 128 commit/compare/tree/blob requests, 2 MiB of
+  aggregate metadata and 16 path components, just like snapshot reads. A previously read commit
+  is charged one request and its full 64 KiB response allowance. Identical blobs are fetched once,
+  but every changed file still counts toward the total content bound.
 - Responses are bounded to 64 KiB, including streamed bodies; changed-blob JSON responses have a
   separate 96 KiB bound for base64-encoded files of up to 64 KiB. Every request has a timeout and
   caller cancellation. Evidence is limited to 500 check runs and 500 status contexts, with complete
-  pagination required. Comparison is limited to 100 commits/files and trees to 1,000 entries.
+  pagination required. Comparison is limited to 100 commits and 256 changed files. Visited
+  directories are limited to 1,000 entries. New-commit verification uses the same non-recursive
+  path traversal, rooted at the newly created tree SHA before a commit exists. It verifies every
+  put's regular-file mode, byte size and content SHA, and every deletion's absence. Its 128-request
+  and 2 MiB metadata budgets reserve the parent read and both mutations at their full response
+  allowances (64 KiB, 1 MiB, 64 KiB); remaining tree responses consume the shared balance.
   Truncated or larger evidence refuses the operation.
 - Branch publication requires a direct expected parent, a matching current ref, validated allowed-file
   comparison, and `force: false` for updates. Initial branch creation also permits the exact expected

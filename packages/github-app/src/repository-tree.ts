@@ -1,4 +1,4 @@
-import { configurationError, responseError } from './errors'
+import { configurationError, GitHubRepositoryError, responseError } from './errors'
 import type { GitHubTreeEntry } from './repository-types'
 import { boundedArray, decodeSha, validateReadPath } from './repository-validation'
 import { objectField } from './validation'
@@ -11,6 +11,36 @@ const MAX_DIRECTORY_ENTRIES = 1000
 export function validateTraversalPath(path: string): void {
 	validateReadPath(path)
 	if (path.split('/').length > MAX_READ_PATH_DEPTH) throw configurationError()
+}
+
+export function createRepositoryTreeReader(rootSha: string, fetchTree: (sha: string) => Promise<unknown>) {
+	const trees = new Map<string, ReadonlyMap<string, GitHubTreeEntry>>()
+	const readDirectory = async (directory: string): Promise<ReadonlyMap<string, GitHubTreeEntry> | null> => {
+		if (directory !== '') validateTraversalPath(directory)
+		let sha = rootSha
+		const parts = directory === '' ? [] : directory.split('/')
+		for (let index = 0; index <= parts.length; index++) {
+			let tree = trees.get(sha)
+			if (tree === undefined) {
+				tree = decodeRepositoryTree(await fetchTree(sha), sha)
+				trees.set(sha, tree)
+			}
+			const part = parts[index]
+			if (part === undefined) return tree
+			const entry = tree.get(part)
+			if (entry === undefined) return null
+			if (entry.type !== 'tree') throw new GitHubRepositoryError('rejected')
+			sha = entry.sha
+		}
+		throw responseError()
+	}
+	const readPath = async (path: string): Promise<GitHubTreeEntry | undefined> => {
+		validateTraversalPath(path)
+		const separator = path.lastIndexOf('/')
+		const tree = await readDirectory(separator === -1 ? '' : path.slice(0, separator))
+		return tree?.get(path.slice(separator + 1))
+	}
+	return { readDirectory, readPath }
 }
 
 export function decodeRepositoryTree(body: unknown, expectedSha: string): ReadonlyMap<string, GitHubTreeEntry> {
