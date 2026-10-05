@@ -184,6 +184,20 @@ describe('Git workspace public boundary', () => {
 		}
 	})
 
+	test('bounds pull request titles to 256 UTF-8 bytes at both request boundaries', () => {
+		for (const title of ['a'.repeat(256), 'é'.repeat(128), '🌍'.repeat(64)]) {
+			const request = { ...pullRequest, title }
+			const operation: GitWorkspaceSourceOperationDto = { kind: 'pull-request', request }
+			expect(parseCreateGitWorkspacePullRequestRequest(request).title).toBe(title)
+			expect(parseGitWorkspaceSourceRequest({ authority, operation }).operation).toEqual(operation)
+		}
+		for (const title of ['a'.repeat(257), `${'é'.repeat(128)}a`, `${'🌍'.repeat(64)}a`, '', 'invalid\ntitle', 'invalid\u0000title']) {
+			const request = { ...pullRequest, title }
+			expect(() => parseCreateGitWorkspacePullRequestRequest(request)).toThrow()
+			expect(() => parseGitWorkspaceSourceRequest({ authority, operation: { kind: 'pull-request', request } })).toThrow()
+		}
+	})
+
 	test('bounds pull request bodies to 16 KiB of valid UTF-8 including multibyte text', () => {
 		for (const body of ['', 'a'.repeat(16384), 'é'.repeat(8192), '🌍'.repeat(4096)]) {
 			expect(parseCreateGitWorkspacePullRequestRequest({ ...pullRequest, body }).body).toBe(body)

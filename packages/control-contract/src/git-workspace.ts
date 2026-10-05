@@ -381,13 +381,15 @@ export function parsePreviewGitWorkspaceRequest(value: unknown): PreviewGitWorks
 
 export function parseCreateGitWorkspacePullRequestRequest(value: unknown): CreateGitWorkspacePullRequestRequest {
 	const data = deliveryObject(value, ['workspaceId', 'operationId', 'expectedHeadSha', 'title', 'body'])
+	const title = deliveryString(data, 'title', 256)
+	if (new TextEncoder().encode(title).byteLength > 256) throw new Error('Git workspace pull request title too large')
 	const body = fileContent(Reflect.get(data, 'body'))
 	if (new TextEncoder().encode(body).byteLength > GIT_WORKSPACE_MAX_PR_BODY_BYTES) throw new Error('Git workspace pull request body too large')
 	return {
 		workspaceId: deliveryIdentifier(data, 'workspaceId'),
 		operationId: deliveryIdentifier(data, 'operationId'),
 		expectedHeadSha: deliveryCommit(data, 'expectedHeadSha'),
-		title: deliveryString(data, 'title', 256),
+		title,
 		body,
 	}
 }
