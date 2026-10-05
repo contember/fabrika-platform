@@ -809,6 +809,80 @@ describe('immutable commits and fenced refs', () => {
 		await expect(nullRef.github.readRef('main')).rejects.toThrow('response is invalid')
 	})
 
+	test('creates a workspace at the exact approved base and replays without another mutation', async () => {
+		let guards = 0
+		const { github, calls } = await builder([
+			new Response(null, { status: 404 }),
+			Response.json(ref('main', BASE)),
+			Response.json(ref('builder/task', BASE)),
+			Response.json(ref('builder/task', BASE)),
+		])
+		const input = {
+			branch: 'builder/task',
+			baseBranch: 'main',
+			expectedBaseSha: BASE,
+			commitSha: BASE,
+			mutationBoundary: {
+				prepare: async () => ({
+					beforeDispatch: () => {
+						guards++
+						return undefined
+					},
+				}),
+			},
+		}
+		expect(await github.createBranch(input)).toEqual({ branch: 'builder/task', sha: BASE })
+		expect(await github.createBranch(input)).toEqual({ branch: 'builder/task', sha: BASE })
+		expect(calls.slice(4).map(call => ({ path: new URL(call.url).pathname, method: call.init?.method }))).toEqual([
+			{ path: '/repos/owner/app/git/ref/heads/builder%2Ftask', method: 'GET' },
+			{ path: '/repos/owner/app/git/ref/heads/main', method: 'GET' },
+			{ path: '/repos/owner/app/git/refs', method: 'POST' },
+			{ path: '/repos/owner/app/git/ref/heads/builder%2Ftask', method: 'GET' },
+		])
+		expect(calls[6]?.init?.body).toBe(JSON.stringify({ ref: 'refs/heads/builder/task', sha: BASE }))
+		expect(guards).toBe(1)
+	})
+
+	test('exact-base creation refuses moved base and conflicting existing workspace without mutation', async () => {
+		for (
+			const replies of [
+				[new Response(null, { status: 404 }), Response.json(ref('main', HEAD))],
+				[Response.json(ref('builder/task', HEAD))],
+			]
+		) {
+			const count = replies.length
+			const { github, calls } = await builder(replies)
+			await expect(github.createBranch({ branch: 'builder/task', baseBranch: 'main', expectedBaseSha: BASE, commitSha: BASE })).rejects.toMatchObject({
+				code: 'stale',
+			})
+			expect(calls.slice(4)).toHaveLength(count)
+			expect(calls.slice(4).every(call => call.init?.method === 'GET')).toBe(true)
+		}
+	})
+
+	test('exact-base creation still validates both SHAs and refuses the base branch as workspace', async () => {
+		const { github, calls } = await builder([])
+		for (
+			const input of [
+				{ branch: 'main', baseBranch: 'main', expectedBaseSha: BASE, commitSha: BASE },
+				{ branch: 'builder/task', baseBranch: 'main', expectedBaseSha: 'main', commitSha: 'main' },
+				{ branch: 'builder/task', baseBranch: 'main', expectedBaseSha: BASE, commitSha: 'main' },
+				{ branch: 'builder/task', baseBranch: 'main', expectedBaseSha: 'main', commitSha: BASE },
+			]
+		) await expect(github.createBranch(input)).rejects.toThrow('configuration is invalid')
+		expect(calls).toHaveLength(4)
+	})
+
+	test('a differing branch commit must still be a direct child of the expected base', async () => {
+		const { github, calls } = await builder([Response.json(commit(HEAD, MERGE))])
+		await expect(github.createBranch({ branch: 'builder/task', baseBranch: 'main', expectedBaseSha: BASE, commitSha: HEAD })).rejects.toMatchObject({
+			code: 'stale',
+		})
+		expect(calls.slice(4).map(call => ({ path: new URL(call.url).pathname, method: call.init?.method }))).toEqual([
+			{ path: `/repos/owner/app/git/commits/${HEAD}`, method: 'GET' },
+		])
+	})
+
 	test('creates only against the expected base; refuses stale head without updating', async () => {
 		const stale = await builder([Response.json(commit()), ...diffReads(), Response.json(ref('builder/task', MERGE))])
 		const error = await failure(stale.github.updateBranch({ branch: 'builder/task', expectedHeadSha: BASE, commitSha: HEAD }))

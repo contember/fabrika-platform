@@ -282,7 +282,7 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		validateSha(input.expectedBaseSha)
 		validateSha(input.commitSha)
 		if (input.branch === input.baseBranch) throw configurationError()
-		await this.requireParent(input.commitSha, input.expectedBaseSha, input.signal)
+		if (input.commitSha !== input.expectedBaseSha) await this.requireParent(input.commitSha, input.expectedBaseSha, input.signal)
 		const existing = await this.readRef(input.branch, input.signal)
 		if (existing !== null) {
 			if (existing.sha !== input.commitSha) throw new GitHubRepositoryError('stale')

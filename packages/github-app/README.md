@@ -123,7 +123,9 @@ capability and pass it to the App-client factory. Legacy credentials remain sour
   pagination required. Comparison is limited to 100 commits/files and trees to 1,000 entries.
   Truncated or larger evidence refuses the operation.
 - Branch publication requires a direct expected parent, a matching current ref, validated allowed-file
-  comparison, and `force: false` for updates. PR creation reconciles existing PRs for the exact branch
+  comparison, and `force: false` for updates. Initial branch creation also permits the exact expected
+  base commit, without a changed-file comparison; the base ref must still match before creation.
+  An existing branch at the requested SHA is a successful replay. PR creation reconciles existing PRs for the exact branch
   pair and head before creating; multiple matches refuse the operation.
 - Merge verifies PR identity, current refs, allowed-file comparison, and checks, then sends GitHub's
   atomic head-SHA precondition. It verifies the resulting merged PR and merge SHA after success.
