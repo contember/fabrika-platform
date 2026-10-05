@@ -10,6 +10,7 @@ export type {
 	GitHubCreateCommitInput,
 	GitHubCreatePullRequestInput,
 	GitHubFileChange,
+	GitHubFileRead,
 	GitHubMergePullRequestInput,
 	GitHubMergeReconciliation,
 	GitHubMutationBoundary,
@@ -17,8 +18,12 @@ export type {
 	GitHubMutationOptions,
 	GitHubPullRequest,
 	GitHubPullRequestIdentity,
+	GitHubReadRepositoryClient,
 	GitHubRef,
 	GitHubRequiredCheck,
+	GitHubTextFile,
+	GitHubTreeEntry,
+	GitHubTreeListing,
 	GitHubUpdateBranchInput,
 } from './repository-types'
 export { pemToPkcs8 } from './signing'
@@ -36,5 +41,6 @@ export type {
 	GitHubAppWebhookUpdate,
 	GitHubBuilderRepositoryRequest,
 	GitHubInstallationToken,
+	GitHubReadRepositoryRequest,
 	GitHubRepositoryTokenRequest,
 } from './types'

@@ -10,6 +10,43 @@ export interface GitHubCommit {
 	readonly message: string
 }
 
+export type GitHubTreeEntry =
+	& { readonly path: string; readonly sha: string }
+	& (
+		| { readonly type: 'tree'; readonly mode: '040000' }
+		| { readonly type: 'blob'; readonly mode: '100644' | '100755' | '120000'; readonly size: number }
+		| { readonly type: 'commit'; readonly mode: '160000' }
+	)
+
+export interface GitHubTreeListing {
+	readonly commitSha: string
+	readonly treeSha: string
+	/** Empty for the root; entries use repository-relative paths. */
+	readonly directory: string
+	readonly entries: readonly GitHubTreeEntry[]
+}
+
+export interface GitHubTextFile {
+	readonly path: string
+	readonly blobSha: string
+	readonly size: number
+	readonly content: string
+}
+
+export interface GitHubFileRead {
+	readonly commitSha: string
+	readonly treeSha: string
+	readonly files: readonly GitHubTextFile[]
+	readonly missingPaths: readonly string[]
+}
+
+export interface GitHubReadRepositoryClient {
+	readRef(branch: string, signal?: AbortSignal): Promise<GitHubRef | null>
+	readCommit(sha: string, signal?: AbortSignal): Promise<GitHubCommit>
+	readTree(commitSha: string, directory?: string, signal?: AbortSignal): Promise<GitHubTreeListing>
+	readFiles(commitSha: string, paths: readonly string[], signal?: AbortSignal): Promise<GitHubFileRead>
+}
+
 export interface GitHubFileChange {
 	readonly path: string
 	/** UTF-8 regular-file contents, or null to delete the path. */

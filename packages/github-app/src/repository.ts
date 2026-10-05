@@ -1,4 +1,5 @@
 import { configurationError, GitHubRepositoryError, responseError } from './errors'
+import { decodeRepositoryTree } from './repository-tree'
 import type {
 	GitHubBuilderRepositoryClient,
 	GitHubCheckEvidence,
@@ -6,14 +7,19 @@ import type {
 	GitHubCreateBranchInput,
 	GitHubCreateCommitInput,
 	GitHubCreatePullRequestInput,
+	GitHubFileRead,
 	GitHubMergePullRequestInput,
 	GitHubMergeReconciliation,
 	GitHubMutationBoundary,
 	GitHubMutationDispatchGuard,
 	GitHubPullRequest,
 	GitHubPullRequestIdentity,
+	GitHubReadRepositoryClient,
 	GitHubRef,
 	GitHubRequiredCheck,
+	GitHubTextFile,
+	GitHubTreeEntry,
+	GitHubTreeListing,
 	GitHubUpdateBranchInput,
 } from './repository-types'
 import {
@@ -29,11 +35,13 @@ import {
 	MAX_CHANGED_FILES,
 	MAX_FILE_BYTES,
 	MAX_GIT_METADATA_RESPONSE_BYTES,
+	MAX_READ_PATHS,
 	validateAllowedPaths,
 	validateBranch,
 	validateFileContent,
 	validateFilePath,
 	validateNumber,
+	validateReadPath,
 	validateSha,
 	validateText,
 } from './repository-validation'
@@ -67,6 +75,17 @@ export function createBuilderRepositoryClient(config: RepositoryConfig): GitHubB
 	return new RepositoryClient({ ...config, allowedPaths: validateAllowedPaths(config.allowedPaths) })
 }
 
+/** Expose only reads, including at runtime; the token never leaves the repository transport. */
+export function createReadRepositoryClient(config: Omit<RepositoryConfig, 'allowedPaths'>): GitHubReadRepositoryClient {
+	const client = new RepositoryClient({ ...config, allowedPaths: [] })
+	return Object.freeze({
+		readRef: client.readRef.bind(client),
+		readCommit: client.readCommit.bind(client),
+		readTree: client.readTree.bind(client),
+		readFiles: client.readFiles.bind(client),
+	})
+}
+
 class RepositoryClient implements GitHubBuilderRepositoryClient {
 	readonly #config: RepositoryConfig
 
@@ -85,6 +104,60 @@ class RepositoryClient implements GitHubBuilderRepositoryClient {
 		const commit = decodeCommit(await this.request(`/git/commits/${sha}`, 'GET', undefined, signal))
 		if (commit.sha !== sha) throw responseError()
 		return commit
+	}
+
+	async readTree(commitSha: string, directory = '', signal?: AbortSignal): Promise<GitHubTreeListing> {
+		if (directory !== '') validateReadPath(directory)
+		const { commit, tree } = await this.readSnapshot(commitSha, signal)
+		if (directory !== '' && tree.get(directory)?.type !== 'tree') throw new GitHubRepositoryError('rejected')
+		const prefix = directory === '' ? '' : `${directory}/`
+		const entries = [...tree.values()].filter((entry) => entry.path.startsWith(prefix) && !entry.path.slice(prefix.length).includes('/'))
+		if (entries.length > MAX_READ_PATHS) throw new GitHubRepositoryError('rejected')
+		entries.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+		return { commitSha: commit.sha, treeSha: commit.treeSha, directory, entries }
+	}
+
+	async readFiles(commitSha: string, paths: readonly string[], signal?: AbortSignal): Promise<GitHubFileRead> {
+		paths = [...paths]
+		if (paths.length === 0 || paths.length > MAX_READ_PATHS || new Set(paths).size !== paths.length) throw configurationError()
+		for (const path of paths) validateReadPath(path)
+		const { commit, tree } = await this.readSnapshot(commitSha, signal)
+		const selected: { path: string; sha: string; size: number }[] = []
+		const missingPaths: string[] = []
+		let bytes = 0
+		for (const path of paths) {
+			const entry = tree.get(path)
+			if (entry === undefined) {
+				const parts = path.split('/')
+				for (let i = 1; i < parts.length; i++) {
+					const ancestor = tree.get(parts.slice(0, i).join('/'))
+					if (ancestor !== undefined && ancestor.type !== 'tree') throw new GitHubRepositoryError('rejected')
+				}
+				missingPaths.push(path)
+				continue
+			}
+			if (entry.type !== 'blob' || entry.mode !== '100644' || entry.size > MAX_FILE_BYTES) throw new GitHubRepositoryError('rejected')
+			bytes += entry.size
+			if (bytes > MAX_CHANGED_FILE_BYTES) throw new GitHubRepositoryError('rejected')
+			selected.push(entry)
+		}
+		const files: GitHubTextFile[] = []
+		for (const entry of selected) {
+			const body = await this.request(`/git/blobs/${entry.sha}`, 'GET', undefined, signal, false, MAX_BLOB_RESPONSE_BYTES)
+			const content = decodeBlobContent(body, entry.sha, entry.size)
+			if (await blobSha(content) !== entry.sha) throw responseError()
+			files.push({ path: entry.path, blobSha: entry.sha, size: entry.size, content })
+		}
+		return { commitSha: commit.sha, treeSha: commit.treeSha, files, missingPaths }
+	}
+
+	private async readSnapshot(commitSha: string, signal?: AbortSignal): Promise<{
+		commit: GitHubCommit
+		tree: ReadonlyMap<string, GitHubTreeEntry>
+	}> {
+		const commit = await this.readCommit(commitSha, signal)
+		const body = await this.request(`/git/trees/${commit.treeSha}?recursive=1`, 'GET', undefined, signal, false, MAX_GIT_METADATA_RESPONSE_BYTES)
+		return { commit, tree: decodeRepositoryTree(body, commit.treeSha) }
 	}
 
 	async createCommit(input: GitHubCreateCommitInput): Promise<GitHubCommit> {

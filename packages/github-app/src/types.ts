@@ -97,6 +97,10 @@ export interface GitHubBuilderRepositoryRequest extends GitHubRepositoryTokenReq
 	readonly allowedPaths: readonly string[]
 }
 
+export interface GitHubReadRepositoryRequest extends GitHubRepositoryTokenRequest {
+	readonly repositoryId: number
+}
+
 export interface GitHubAppManifestExchangeOptions {
 	readonly fetch?: GitHubAppFetch
 	readonly signal?: AbortSignal

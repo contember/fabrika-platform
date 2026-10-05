@@ -10,6 +10,51 @@ with GitHub's optional `metadata: read`. No workflow or repository-administratio
 broader permissions when the token response includes permissions. Its existing minimal token-response
 contract remains supported.
 
+## Immutable workspace reads
+
+`GitHubAppClient.mintReadRepositoryClient(input: GitHubReadRepositoryRequest)` returns
+`Promise<GitHubReadRepositoryClient>`. Supply `installationId`, `repositoryId`, `owner`,
+`repository`, and optional `signal`. The factory verifies the repository installation and
+mints `{ repository_ids: [repositoryId], permissions: { contents: 'read' } }`. It requires
+the response to bind the exact repository ID, owner/name, and read-only permission profile.
+Both source-read and builder-write Apps can use it. The returned object exposes only reads,
+and retains its token privately through the existing repository transport.
+
+```ts
+readRef(branch: string, signal?: AbortSignal): Promise<GitHubRef | null>
+readCommit(sha: string, signal?: AbortSignal): Promise<GitHubCommit>
+readTree(commitSha: string, directory?: string, signal?: AbortSignal): Promise<GitHubTreeListing>
+readFiles(commitSha: string, paths: readonly string[], signal?: AbortSignal): Promise<GitHubFileRead>
+```
+
+- Resolve a branch with `readRef`, then pass its full lowercase 40-character SHA to all
+  snapshot reads. Results include the verified `commitSha` and root `treeSha`.
+- `readTree` lists up to 100 immediate children, sorted by repository-relative path.
+  Omit `directory` or use `''` for the root. Entries retain Git `sha`, `type`, `mode`, and
+  blob `size`. Symlinks, executables and gitlinks are visible as metadata, never followed.
+  Missing or non-directory listing targets fail.
+- `readFiles` accepts 1–100 unique paths. It returns `files` with `path`, `blobSha`, `size`
+  and UTF-8 `content`, plus explicit `missingPaths`. File results and missing paths each
+  retain request order. Files are limited to 64 KiB each and 256 KiB combined, with all
+  advertised sizes checked before any blob download. Only regular `100644` files qualify.
+  Binary controls, invalid UTF-8/base64, size mismatches and blob SHA-1 mismatches fail.
+- Both operations fetch one commit and one recursive metadata tree, capped at 1,000 entries
+  and 1 MiB of tree JSON. Truncated, duplicate, structurally inconsistent or oversized trees
+  fail; no result implies an incomplete tree is complete. A selected read makes at most
+  100 additional blob requests, each capped at 96 KiB of JSON. Unselected blobs are never
+  downloaded. Commit metadata retains the existing 64 KiB response cap.
+- Paths use the existing 500-character ASCII path grammar. Traversal and case-insensitive
+  `.git` components fail, including in returned trees. Read-only inspection permits
+  `.github/workflows`; the write-path prohibition is unchanged. A child of a symlink,
+  executable, gitlink or regular file fails rather than being reported as a missing file.
+- Every request retains transport timeout, cancellation, token-expiry checks, disabled
+  redirects and sanitized errors. No read auto-retries. Invalid caller input and decoded
+  evidence use the existing generic configuration/response errors; transport refusals and
+  unsupported content use `GitHubRepositoryError`.
+
+Source owns actor authorization and connection lifecycle checks before calling this factory.
+The read client does not depend on a write allowlist or grant write authority.
+
 ## Builder API
 
 `GitHubAppClient.mintBuilderRepositoryClient(input: GitHubBuilderRepositoryRequest)` returns

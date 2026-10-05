@@ -1,6 +1,6 @@
 import { configurationError, requestStatusError, responseError } from './errors'
-import { createBuilderRepositoryClient } from './repository'
-import type { GitHubBuilderRepositoryClient } from './repository-types'
+import { createBuilderRepositoryClient, createReadRepositoryClient } from './repository'
+import type { GitHubBuilderRepositoryClient, GitHubReadRepositoryClient } from './repository-types'
 import { validateAllowedPaths } from './repository-validation'
 import { pemToPkcs8, signAppJwt } from './signing'
 import { createCancellation, GITHUB_ACCEPT, GITHUB_API_VERSION, readBoundedJson } from './transport'
@@ -14,6 +14,7 @@ import type {
 	GitHubAppWebhookUpdate,
 	GitHubBuilderRepositoryRequest,
 	GitHubInstallationToken,
+	GitHubReadRepositoryRequest,
 	GitHubRepositoryTokenRequest,
 } from './types'
 import {
@@ -180,6 +181,52 @@ export class GitHubAppClient {
 		const permissions = objectField(body, 'permissions')
 		if (permissions !== undefined && decodeAppPermissions(permissions, 'source-read') === null) throw responseError()
 		return this.decodeToken(body)
+	}
+
+	/** Verify the installation and numeric repository identity; retain a strictly read-only token. */
+	async mintReadRepositoryClient(input: GitHubReadRepositoryRequest): Promise<GitHubReadRepositoryClient> {
+		input = { ...input }
+		if (!isPositiveSafeInteger(input.installationId) || !isPositiveSafeInteger(input.repositoryId)) throw configurationError()
+		validateRepositoryComponent(input.owner)
+		validateRepositoryComponent(input.repository)
+		const installation = await this.resolveRepositoryInstallation(input.owner, input.repository, input.signal)
+		if (installation?.id !== input.installationId) throw configurationError()
+		const body = await this.requestJson(
+			`/app/installations/${input.installationId}/access_tokens`,
+			{
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ repository_ids: [input.repositoryId], permissions: { contents: 'read' } }),
+			},
+			input.signal,
+			false,
+		)
+		const token = this.decodeToken(body)
+		const repositories = objectField(body, 'repositories')
+		if (!Array.isArray(repositories) || repositories.length !== 1 || decodeAppPermissions(objectField(body, 'permissions'), 'source-read') === null) {
+			throw responseError()
+		}
+		const repository = repositories[0]
+		const owner = objectField(objectField(repository, 'owner'), 'login')
+		const name = objectField(repository, 'name')
+		if (
+			objectField(repository, 'id') !== input.repositoryId || typeof owner !== 'string' || typeof name !== 'string'
+			|| owner.toLowerCase() !== input.owner.toLowerCase() || name.toLowerCase() !== input.repository.toLowerCase()
+			|| objectField(repository, 'full_name') !== `${owner}/${name}` || token.expiresAt > this.now() + 65 * 60 * 1000
+		) throw responseError()
+		validateRepositoryComponent(owner)
+		validateRepositoryComponent(name)
+		return createReadRepositoryClient({
+			owner,
+			repository: name,
+			repositoryId: input.repositoryId,
+			token: token.token,
+			expiresAt: token.expiresAt,
+			now: () => this.now(),
+			apiBaseUrl: this.apiBaseUrl,
+			fetch: this.fetchImplementation,
+			timeoutMs: this.timeoutMs,
+		})
 	}
 
 	/** Explicit write opt-in, installation verification, and one-repository scope; never exports the write token. */

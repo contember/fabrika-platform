@@ -6,6 +6,7 @@ export const MAX_FILE_BYTES = 64 * 1024
 export const MAX_CHANGED_FILES = 256
 export const MAX_CHANGED_FILE_BYTES = 256 * 1024
 export const MAX_BLOB_RESPONSE_BYTES = 96 * 1024
+export const MAX_READ_PATHS = 100
 // Covers 256 maximum-length changed paths and native API metadata while bounding repository-wide trees.
 export const MAX_GIT_METADATA_RESPONSE_BYTES = 1024 * 1024
 
@@ -21,12 +22,18 @@ export function validateBranch(value: string): void {
 	) throw configurationError()
 }
 
-export function validateFilePath(value: string): void {
+export function validateReadPath(value: string): void {
 	if (
 		value.length === 0 || value.length > 500 || !/^[A-Za-z0-9_.\-/]+$/.test(value)
 		|| value.split('/').some((part) => part === '' || part === '.' || part === '..' || part.toLowerCase() === '.git')
-		|| value.toLowerCase() === '.github' || value.toLowerCase() === '.github/workflows' || value.toLowerCase().startsWith('.github/workflows/')
 	) throw configurationError()
+}
+
+export function validateFilePath(value: string): void {
+	validateReadPath(value)
+	if (value.toLowerCase() === '.github' || value.toLowerCase() === '.github/workflows' || value.toLowerCase().startsWith('.github/workflows/')) {
+		throw configurationError()
+	}
 }
 
 export function validateAllowedPaths(paths: readonly string[]): readonly string[] {
