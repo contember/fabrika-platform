@@ -41,6 +41,7 @@ import { createControlRepositories, DeliveryOperationConflict } from '../db'
 import { deliveryRegistrationIdentity } from '../delivery-registration'
 import { enrollTrustedHostedDeliveryBinding } from '../hosted-delivery-binding'
 import { reconcileProviderRuns } from '../provider-reconcile'
+import { makeFakeLock } from './helpers/lock'
 import { pollPublicRepos } from '../repo-poll'
 import { executeDeploy, type RunDeps } from '../run-lifecycle'
 import { type SourceConnectionPort, unavailableSourceConnection } from '../source-connection-port'
@@ -853,7 +854,7 @@ describe('Delivery workflow with production SQLite repositories', () => {
 			await f.c.repositories.runs.createRun({ id: 'resumed', appId: 'app', env: 'stage', ref: 'refs/heads/main', trigger: 'webhook', commitSha: head })
 			await f.c.repositories.runs.markRunStarted('resumed', 'resumed.log')
 			await f.c.repositories.runs.setRunExternalId('resumed', 'provider-operation')
-			await reconcileProviderRuns({ repositories: f.c.repositories, provider, releaseLock: async () => {} })
+			await reconcileProviderRuns({ repositories: f.c.repositories, provider, lock: makeFakeLock(f.c.repositories) })
 			expect(effects).toBe(0)
 		}
 	})
@@ -957,7 +958,7 @@ describe('Delivery workflow with production SQLite repositories', () => {
 				if (boundary === 'resumed') {
 					await f.c.repositories.runs.markRunStarted(run.id, `${run.id}.log`)
 					await f.c.repositories.runs.setRunExternalId(run.id, 'external')
-					await reconcileProviderRuns({ repositories: f.c.repositories, provider, authorizeDelivery, releaseLock: async () => {} })
+					await reconcileProviderRuns({ repositories: f.c.repositories, provider, authorizeDelivery, lock: makeFakeLock(f.c.repositories) })
 				} else {
 					const deps: RunDeps = {
 						repositories: f.c.repositories,

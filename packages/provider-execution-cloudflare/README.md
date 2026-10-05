@@ -18,6 +18,49 @@ description. The image pin and original recipe JSON digest remain unchanged.
 
 ## API
 
+### Private native Worker preparation
+
+Apply both `0001-custody.sql` and `0002-worker-artifacts.sql`. The latter also
+retains CHECK's original bounded input so preparation can verify exact successful
+source custody instead of reconstructing its timeout or changing its recipe.
+
+`createPrivateWorkerBuildClient` in `src/artifact-protocol.ts` calls the private
+Worker methods `readCheckedSource`, `prepareWorkerBuild` and `inspectWorkerBuild`.
+All authenticate the installation's execution key before reading custody. Build
+requests contain only checked model files, compiler constants and immutable receipt
+pins. The Container builds the operator-owned catalog with a fixed browser target;
+it accepts no command, artifact URL or runtime dependency download.
+
+Trusted candidate probes bind `IAM_DATA_ENROLLMENT_INSPECTION` to the narrow
+`IamDataAuthorityInspection` entrypoint. Its `IamDataAuthorityInspectionRpc`
+contract exposes only `inspectEnrollment`. Independent inspection credentials
+remain `FABRIKA_DATA_INSPECTION_ID` and `FABRIKA_DATA_INSPECTION_KEY`; the health
+source credential remains `FABRIKA_PROBE_SOURCE_KEY`. Enrollment mutations are
+not available through this runtime service binding.
+
+Candidate trusted/generated Worker names and the physical D1 name use the
+immutable build reference's operation UUID. The fixed builder derives the probe's
+compiled operation pin from that reference; no separate operation is accepted in
+the request. The wrapper compares the installed identity's operation and resource
+names to that pin. Source revision, logical dataset and IAM/model identities remain
+their original values. Proxy and router names stay stable across operations.
+
+Set `EXECUTION_CONFIG.catalogDigest` to the compiled catalog digest in addition to
+the broker image/source pins. `bun run build:broker` builds both the fixed catalog
+and the broker into the offline Docker context. CHECK and build instances are
+separate, but admissions share the installation/project lane. An unresolved build
+owns its lane indefinitely; inspection can observe durable completion after a lost
+response and cannot authorize another send.
+
+The hosted compiler factory lives in
+`packages/builder-hosted-spike/src/cloudflare-artifact-compiler.ts`. It uses separate
+Builder CHECK blobs and execution artifact storage, copies a verified CHECK witness
+into native artifact custody, and records immutable Worker references. Preview and
+published-source approvals are tagged separately. Published approval requires an
+actual admitted Control run and exact observed merged source.
+
+### CHECK execution
+
 ```ts
 const execution = await createCloudflareExecutionProvider({
 	database, // native D1Database structurally satisfies SqlDatabase

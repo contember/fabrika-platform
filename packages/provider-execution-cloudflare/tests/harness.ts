@@ -190,9 +190,13 @@ export class FakeSdk implements ContainerSdk {
 	}
 }
 
-export async function fixture(database = new Database(':memory:')) {
+export async function fixture(
+	database = new Database(':memory:'),
+	buildPins?: Pick<CloudflareExecutionConfig, 'brokerImage' | 'brokerSourceDigest' | 'catalogDigest'>,
+) {
 	database.exec('PRAGMA foreign_keys = ON')
 	database.exec(await Bun.file(new URL('../migrations/0001-custody.sql', import.meta.url)).text())
+	database.exec(await Bun.file(new URL('../migrations/0002-worker-artifacts.sql', import.meta.url)).text())
 	const db = new SqliteDatabase(database)
 	const config: CloudflareExecutionConfig = {
 		installationId: attempt().installationId,
@@ -201,8 +205,10 @@ export async function fixture(database = new Database(':memory:')) {
 		recipeDigest: await hash(JSON.stringify(recipe)),
 		brokerImage: `example/check-broker@sha256:${'b'.repeat(64)}`,
 		brokerSourceDigest: 'c'.repeat(64),
+		catalogDigest: 'd'.repeat(64),
 		bunVersion: '1.3.14',
 		resources: { vcpu: 1, memoryMiB: 256, diskMB: 1_000, maxInstances: 10 },
+		...buildPins,
 	}
 	const artifacts = new MemoryArtifacts()
 	const sdk = new FakeSdk(config)

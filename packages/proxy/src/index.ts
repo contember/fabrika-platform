@@ -6,6 +6,7 @@
 // `src/main.ts` into a static musl binary and bakes `caddy.json` beside it. Nothing outside this
 // repository should import it; a consumer that needs the decision imports the core.
 
+export { buildHostedProxyArtifact, readCleanProxyBuildCommit } from './build-hosted'
 export { buildCaddyConfig, CaddyConfigError, uriRedactionPattern } from './caddy'
 export type {
 	CaddyBuildOptions,
@@ -17,3 +18,11 @@ export type {
 	CaddyServer,
 	CaddyStaticIpSource,
 } from './caddy'
+export {
+	buildHostedCaddyConfigJson,
+	buildHostedDefaultCaddyConfigJson,
+	createHostedProxyService,
+	PROXY_CADDY_AUTOSAVE_PATH,
+	proxyCaddyConfigSha256,
+} from './hosted-artifact'
+export type { BakedProxyArtifact } from './hosted-artifact'

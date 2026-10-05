@@ -177,6 +177,8 @@ test('the actual Cloudflare provider root refuses durable hosted scopes without 
 		let runnerEffects = 0
 		const root = cloudflareControlProvider({
 			RUNNER_SVC: {
+				sourceProtocol: async () => { throw new Error('classic runner unavailable') },
+				recoverRun: async () => { throw new Error('classic runner unavailable') },
 				startRun: async () => {
 					runnerEffects++
 					throw new Error('classic runner unavailable')

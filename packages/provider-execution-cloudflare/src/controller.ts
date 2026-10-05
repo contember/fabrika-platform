@@ -53,6 +53,11 @@ export class ExecutionController {
 			throw new ExecutionContractError('cleanup-unconfirmed')
 		}
 		if (!await custody.isSendable(job.reference, owner)) throw new ExecutionContractError('denied')
+		await this.database.prepare('INSERT INTO execution_cloudflare_check_inputs (reference, input_json) VALUES (?, ?) ON CONFLICT DO NOTHING')
+			.bind(job.reference, JSON.stringify(job.input)).run()
+		const source = await this.database.prepare('SELECT input_json FROM execution_cloudflare_check_inputs WHERE reference = ?')
+			.bind(job.reference).first<{ input_json: string }>()
+		if (source?.input_json !== JSON.stringify(job.input)) throw new ExecutionContractError('ownership-mismatch')
 		await this.storage.put('execution-owner', { owner, reference: job.reference, phase: 'executing' })
 		// This durable owner is never replaced after a crash, even when a later fence is higher.
 		if (!await custody.isSendable(job.reference, owner)) {

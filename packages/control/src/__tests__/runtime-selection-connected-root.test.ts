@@ -14,6 +14,8 @@ import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
 import { buildHostedDefaultCaddyConfigJson } from '../../../proxy/src/hosted-artifact'
 import { createControlRepositories } from '../db'
+import { NamespaceEffectRepository } from '../db/namespace-effects'
+import { deployLock } from '../services'
 import type { Env } from '../env'
 import { fixture as nativeFixture } from '../node/__tests__/zerops-runtime-selection.test'
 import { zeropsControlProvider, zeropsNamespaceProxySync, zeropsSourceConnectionAdmin } from '../node/provider'
@@ -241,7 +243,8 @@ for (
 					RUNTIME_SELECTION: root.handler,
 				}
 				const provider = zeropsControlProvider(env, source, undefined, root.selection.proxyWriter)
-				const hook = zeropsNamespaceProxySync(repositories.registry, root.selection.proxyWriter)
+				const hook = zeropsNamespaceProxySync(source, repositories.registry, deployLock(env), env.DEPLOY_QUEUE, undefined,
+					new NamespaceEffectRepository(h.db), root.selection.proxyWriter)
 				await hook('namespace')
 				const writes = [...native.writes], admission = await root.selection.admission.current('namespace', native.namespace.proxyServiceId)
 				expect(writes).toHaveLength(4)

@@ -634,6 +634,8 @@
       "version": "0.0.4",
       "dependencies": {
         "@fabrika/auth-core": "workspace:*",
+        "@fabrika/data-contract": "workspace:*",
+        "@fabrika/data-core": "workspace:*",
         "@fabrika/proxy-contract": "workspace:*",
         "@fabrika/proxy-core": "workspace:*",
         "zod": "^3.25.76",

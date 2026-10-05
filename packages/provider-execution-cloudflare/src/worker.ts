@@ -4,6 +4,9 @@ import type { ExecutionAttempt, ExecutionHandle, ExecutionInput, ExecutionInvent
 import { ExecutionContractError } from '@fabrika/provider-contract'
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers'
 import { z } from 'zod'
+import { WorkerArtifactController, workerBuildDispatchSchema } from './artifact-controller'
+import { WorkerArtifactCustody } from './artifact-custody'
+import { type WorkerBuildRequest, workerBuildRequestSchema } from './artifact-protocol'
 import { type ContainerSdk, ExecutionController } from './controller'
 import { createCloudflareExecutionProvider, sanitized } from './index'
 import { assertExecutionKey, executeRequestSchema, terminateRequestSchema } from './protocol'
@@ -184,6 +187,24 @@ export class ExecutionContainer extends DurableObject<CloudflareExecutionEnv> {
 		})
 	}
 
+	async buildWorkers(key: string, request: unknown): Promise<void> {
+		return sanitized(async () => {
+			await assertExecutionKey(this.env.FABRIKA_EXECUTION_KEY, key)
+			const parsed = parse(workerBuildDispatchSchema, request)
+			return this.#serialized(() =>
+				new WorkerArtifactController(this.env.EXECUTION_DB, this.env.EXECUTION_CONFIG, r2Artifacts(this.env.EXECUTION_ARTIFACTS), this.ctx.storage, {
+					startAndWaitForPorts: options => this.#runtime.startBroker(options),
+					getState: () => this.#runtime.getState(),
+					containerFetch: (request, port) => {
+						if (port !== 8080) throw new ExecutionContractError('denied')
+						return this.#native.getTcpPort(8080).fetch(request)
+					},
+					destroy: () => this.#runtime.destroy(),
+				}).execute(parsed)
+			)
+		})
+	}
+
 	override async fetch(): Promise<Response> {
 		return new Response(null, { status: 404 })
 	}
@@ -220,6 +241,39 @@ export class CloudflareExecutionWorker extends WorkerEntrypoint<CloudflareExecut
 
 	async prepare(key: string, input: { attempt: ExecutionAttempt; target: ProviderEnvelope }): Promise<ExecutionHandle> {
 		return sanitized(async () => (await this.#provider(key)).prepare(input))
+	}
+
+	async prepareWorkerBuild(key: string, raw: WorkerBuildRequest) {
+		return sanitized(async () => {
+			await assertExecutionKey(this.env.FABRIKA_EXECUTION_KEY, key)
+			const config = parse(configSchema, this.env.EXECUTION_CONFIG)
+			const request = parse(workerBuildRequestSchema, raw)
+			const custody = new WorkerArtifactCustody(this.env.EXECUTION_DB, config)
+			const { row, admitted } = await custody.reserve(request)
+			if (admitted && row.owner_token !== null) {
+				try {
+					await this.env.EXECUTION_CONTAINERS.get(this.env.EXECUTION_CONTAINERS.idFromName(`worker-build:${config.installationId}:${row.reference}`))
+						.buildWorkers(key, { owner: row.owner_token, request })
+				} catch {
+					// The nonexpiring admission survives a lost response; only custody observation can resolve it.
+				}
+			}
+			return custody.inspect(request.reference)
+		})
+	}
+
+	async inspectWorkerBuild(key: string, reference: string) {
+		return sanitized(async () => {
+			await assertExecutionKey(this.env.FABRIKA_EXECUTION_KEY, key)
+			return new WorkerArtifactCustody(this.env.EXECUTION_DB, parse(configSchema, this.env.EXECUTION_CONFIG)).inspect(reference)
+		})
+	}
+
+	async readCheckedSource(key: string, reference: string) {
+		return sanitized(async () => {
+			await assertExecutionKey(this.env.FABRIKA_EXECUTION_KEY, key)
+			return new WorkerArtifactCustody(this.env.EXECUTION_DB, parse(configSchema, this.env.EXECUTION_CONFIG)).checkedSource(reference)
+		})
 	}
 
 	async dispatch(key: string, handle: ExecutionHandle, input: ExecutionInput): Promise<void> {

@@ -21,7 +21,10 @@ export type CustodyRecord = z.infer<typeof recordSchema>
 const admissionSchema = z.object({ owner_token: uuidSchema, kind: z.enum(['execute', 'cleanup']), input_digest: digestSchema })
 const laneAvailable = `NOT EXISTS (SELECT 1 FROM execution_cloudflare_admissions admission
 	WHERE admission.installation_id = execution_cloudflare_records.installation_id
-	AND admission.project_id = execution_cloudflare_records.project_id AND admission.active = 1)`
+	AND admission.project_id = execution_cloudflare_records.project_id AND admission.active = 1)
+	AND NOT EXISTS (SELECT 1 FROM execution_cloudflare_worker_builds build
+	WHERE build.installation_id = execution_cloudflare_records.installation_id
+	AND build.project_id = execution_cloudflare_records.project_id AND build.owner_token IS NOT NULL AND build.result_json IS NULL)`
 
 export class CloudflareCustody {
 	constructor(private readonly db: SqlDatabase, readonly installationId: string, private readonly configurationDigest: string) {}

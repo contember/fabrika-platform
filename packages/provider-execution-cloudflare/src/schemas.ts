@@ -30,6 +30,7 @@ export const configSchema = z.object({
 	recipeDigest: digestSchema,
 	brokerImage: imageSchema,
 	brokerSourceDigest: digestSchema,
+	catalogDigest: digestSchema.optional(),
 	bunVersion: z.literal(BASE_BUN_VERSION),
 	resources: z.object({
 		vcpu: z.literal(1),

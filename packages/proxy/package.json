@@ -25,6 +25,8 @@
 	"dependencies": {
 		"zod": "^3.25.76",
 		"@fabrika/auth-core": "workspace:*",
+		"@fabrika/data-core": "workspace:*",
+		"@fabrika/data-contract": "workspace:*",
 		"@fabrika/proxy-contract": "workspace:*",
 		"@fabrika/proxy-core": "workspace:*"
 	},

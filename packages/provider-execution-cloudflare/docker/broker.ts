@@ -4,6 +4,7 @@ import { chmod, open, readdir, readFile } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { boundedBytes, jobSchema } from '../src/protocol'
 import { BASE_BUN_IMAGE, BASE_BUN_VERSION, type CheckInput, hash, inputDigest, parse, recipeMatches } from '../src/schemas'
+import { buildWorkerArtifacts } from './artifact-builder'
 
 const recipe: CheckInput['recipe'] = {
 	image: BASE_BUN_IMAGE,
@@ -168,6 +169,7 @@ async function readArtifact(): Promise<Uint8Array> {
 let admittedDigest: string | null = null
 let terminal: Promise<Response> | null = null
 let artifact: Uint8Array | null = null
+let admittedOperation: 'check' | 'worker-build' | null = null
 
 async function execute(body: Uint8Array): Promise<Response> {
 	const job = parse(jobSchema, JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)))
@@ -208,18 +210,22 @@ Bun.serve({
 	hostname: '0.0.0.0',
 	port: 8080,
 	idleTimeout: 0,
-	maxRequestBodySize: 256_000,
+	maxRequestBodySize: 1_000_000,
 	fetch: async (request) => {
 		const path = new URL(request.url).pathname
 		if (path === '/artifact' && request.method === 'GET') return artifact ? new Response(new Uint8Array(artifact)) : new Response(null, { status: 404 })
-		if (path !== '/job' || request.method !== 'POST') return new Response(null, { status: 404 })
+		if (!['/job', '/worker-build'].includes(path) || request.method !== 'POST') return new Response(null, { status: 404 })
 		try {
-			const body = await boundedBytes(request.body, 256_000)
+			const body = await boundedBytes(request.body, path === '/job' ? 256_000 : 1_000_000)
 			const digest = await hash(body)
+			const operation = path === '/job' ? 'check' : 'worker-build'
+			if (admittedOperation !== null && admittedOperation !== operation) return new Response(null, { status: 409 })
 			if (admittedDigest !== null && digest !== admittedDigest) return new Response(null, { status: 409 })
 			if (terminal !== null) return (await terminal).clone()
 			admittedDigest = digest
-			terminal = execute(body).catch(() => new Response(null, { status: 503 }))
+			admittedOperation = operation
+			terminal = (operation === 'check' ? execute(body) : buildWorkerArtifacts(body, brokerSourceDigest).then(receipt => Response.json(receipt)))
+				.catch(() => new Response(null, { status: 503 }))
 			return (await terminal).clone()
 		} catch {
 			return new Response(null, { status: 400 })

@@ -10,7 +10,7 @@
 	"scripts": {
 		"typecheck": "tsc --noEmit",
 		"test": "bun test tests",
-		"build:broker": "bun scripts/build-broker.ts"
+		"build:broker": "bun scripts/build-catalog.ts && bun scripts/build-broker.ts"
 	},
 	"dependencies": {
 		"@cloudflare/containers": "^0.0.30",

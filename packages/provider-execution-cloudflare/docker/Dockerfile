@@ -8,6 +8,7 @@ RUN find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
     && chown 2023:2023 /out \
     && chmod 0700 /out
 COPY --chown=0:0 --chmod=0400 dist/broker.js /broker/main.js
+COPY --chown=0:0 --chmod=0400 dist/catalog /broker/catalog
 WORKDIR /broker
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/bun", "/broker/main.js"]

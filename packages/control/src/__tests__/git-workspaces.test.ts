@@ -15,7 +15,8 @@ import {
 import { toAppDto } from '../api/registry/apps'
 import { createControlRepositories, RunRepository, uuidv7 } from '../db'
 import { GitWorkspaceRepository, workspaceDto, type WorkspaceOperationRow } from '../db/git-workspaces'
-import { reconcileProviderRuns } from '../provider-reconcile'
+import { reconcileProviderRuns, sweepStaleRuns } from '../provider-reconcile'
+import { makeFakeLock } from './helpers/lock'
 import { cancelDeploy, executeDeploy, type RunDeps } from '../run-lifecycle'
 import { unavailableSourceConnection } from '../source-connection-port'
 import { createHarness } from './helpers/harness'
@@ -747,7 +748,7 @@ for (const backend of ['sqlite', 'postgres']) {
 						reconciles++
 						return { state: 'succeeded' }
 					},
-					cancel: async () => {},
+					cancel: async () => ({ state: terminal ? 'settled' : 'pending' }),
 				}
 				async function dispatched(operationId: string) {
 					const receipt = await previewGitWorkspace(f.context, { workspaceId: f.workspace.id, operationId, expectedHeadSha: sha })
@@ -764,7 +765,7 @@ for (const backend of ['sqlite', 'postgres']) {
 				const deps = {
 					repositories: f.context.repositories,
 					provider,
-					releaseLock: async () => {},
+					lock: makeFakeLock(f.context.repositories),
 					authorizeWorkspace: async () => {
 						throw new Error('expired delegation')
 					},
@@ -783,7 +784,7 @@ for (const backend of ['sqlite', 'postgres']) {
 				expect(reconciles).toBe(0)
 				const cancelling = await dispatched('cancelling')
 				terminal = false
-				await cancelDeploy({ ...deps, lock: { release: async () => {} } }, cancelling)
+				await cancelDeploy(deps, cancelling)
 				expect(await deps.repositories.runs.hasUnresolvedEffect('app', 'stage')).toBe(true)
 				terminal = true
 				await reconcileProviderRuns(deps)
@@ -855,7 +856,7 @@ for (const backend of ['sqlite', 'postgres']) {
 				}
 				expect((await executeDeploy(deps, { runId: 'first' })).status).toBe('running')
 				const restarted = { ...deps, repositories: createControlRepositories(fixture.db) }
-				await restarted.repositories.runs.sweepStaleRuns(-1)
+				await sweepStaleRuns(restarted, -1)
 				expect((await restarted.repositories.runs.getRun('first'))?.status).toBe('running')
 				await fixture.db.prepare("UPDATE runs SET status = 'pending' WHERE id = 'second'").run()
 				expect((await executeDeploy(restarted, { runId: 'second' })).status).toBe('deferred')

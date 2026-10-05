@@ -34,7 +34,7 @@
 
 import type { GateRule } from '@fabrika/auth-core'
 import { API_KEY_PREFIX, AUTH_CODE_PARAM, FABRIKA_COOKIE_PREFIX, SESSION_COOKIE } from '@fabrika/auth-core'
-import { isProxyHost, type ProxyApp, type ProxyManifest } from '@fabrika/proxy-contract'
+import { isProxyHost, PROXY_ARTIFACT_PATH, type ProxyApp, type ProxyManifest } from '@fabrika/proxy-contract'
 import {
 	APP_QUERY_PARAM,
 	CLIENT_ADDRESS_HEADER,
@@ -190,6 +190,8 @@ export interface CaddyBuildOptions {
 	 * trusting those two.
 	 */
 	trustedProxies?: readonly string[]
+	/** Hosted artifacts expose their compiled identity only through the existing private health listener. */
+	artifactProof?: boolean
 }
 
 /** Thrown when a manifest cannot be turned into a config that routes deterministically. */
@@ -248,6 +250,9 @@ export function buildCaddyConfig(manifest: ProxyManifest, options: CaddyBuildOpt
 			&& app.upstream === iamOwner.upstream
 		return appRoute(app, options.authUpstream, ownsIamSession)
 	})
+	if (options.artifactProof === true) {
+		routes.unshift({ match: [{ path: [PROXY_ARTIFACT_PATH] }], handle: [{ handler: 'static_response', status_code: 404 }], terminal: true })
+	}
 	// Nothing falls off the end: an unmatched Host is a 404, never a pass-through to anything.
 	routes.push({ handle: [{ handler: 'static_response', status_code: 404, body: 'not found' }] })
 
@@ -289,6 +294,12 @@ export function buildCaddyConfig(manifest: ProxyManifest, options: CaddyBuildOpt
 						listen: healthListen,
 						automatic_https: { disable: true },
 						routes: [
+							...(options.artifactProof === true
+								? [{
+									match: [{ path: [PROXY_ARTIFACT_PATH] }],
+									handle: [{ handler: 'reverse_proxy', upstreams: [{ dial: options.authUpstream }], rewrite: { method: 'GET', uri: PROXY_ARTIFACT_PATH } }],
+								}] satisfies CaddyRoute[]
+								: []),
 							{ match: [{ path: [healthPath] }], handle: [{ handler: 'static_response', status_code: 200, body: 'ok' }] },
 							{ handle: [{ handler: 'static_response', status_code: 404 }] },
 						],
