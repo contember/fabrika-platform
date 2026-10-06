@@ -2,7 +2,7 @@
 
 **Design approved on 2026-10-04.** Implement a trusted front door/data service
 per application and environment, with generated server code running separately.
-[ADR-0049](../decisions/0049-isolate-generated-code-from-app-data.md) records the
+[ADR-0054](../decisions/0054-isolate-generated-code-from-app-data.md) records the
 decision. Approval establishes the design and implementation direction; it does
 not establish implemented guarantees, passing acceptance tests or deployment.
 
@@ -17,14 +17,14 @@ Use shared contracts/logical core with Cloudflare Worker/D1 and Zerops
 Bun/Postgres compositions. The Cloudflare backend requires only native Cloudflare
 services, not external Node/Postgres hosting.
 
-[ADR-0047](../decisions/0047-select-preconfigured-bindings-and-provision-revision-previews.md)
+[ADR-0052](../decisions/0052-select-preconfigured-bindings-and-provision-revision-previews.md)
 accepts operator binding selection, automatic authorized preview provisioning,
-fresh revision data and healthy-candidate activation. ADR-0049 resolves its
+fresh revision data and healthy-candidate activation. ADR-0054 resolves its
 previously open data topology and engine boundary. See the
 [active sprint](../sprints/sprint-2026-10-02-hosted-builder-productionization.md)
 for the authoritative product requirements and implementation gates.
 
-[ADR-0050](../decisions/0050-connect-private-preview-routing-artifacts-and-delivery-flows.md)
+[ADR-0055](../decisions/0055-connect-private-preview-routing-artifacts-and-delivery-flows.md)
 adds the approved private candidate router, unpublished Zerops prepared-source
 identity and publication-chain delegation boundaries. All three seams are approved
 for completion; root wiring and connected acceptance remain implementation work.
@@ -33,7 +33,7 @@ maps existing configuration, private collaborators and explicit migrations witho
 claiming completed default startup.
 
 Execution is a separate axis under
-[ADR-0048](../decisions/0048-separate-execution-providers-from-deployment.md).
+[ADR-0053](../decisions/0053-separate-execution-providers-from-deployment.md).
 The user separately authorized only a temporary LIGHT Swarm VM lifecycle probe
 in `prg1`: minimum 0, maximum 1 VM, 1 CPU, 1 GB RAM and 5 GB disk, followed by
 deletion. Its supplied manual witness is recorded in the active sprint. It proves
@@ -116,7 +116,7 @@ could still expose credentials. Trusted artifacts and configuration come from
 platform-owned inputs; generated source cannot replace them or add bindings.
 
 Private revision-specific candidate connectivity uses the operator-owned router
-approved in ADR-0050. Builder holds a fixed service binding; trusted orchestration
+approved in ADR-0055. Builder holds a fixed service binding; trusted orchestration
 uploads a fixed router version whose `APP` targets the exact trusted candidate.
 Router probes require private authentication and exact paths; the router has no
 DB/IAM/provider credentials or public endpoint. Serialize changes by concrete
@@ -448,7 +448,7 @@ required for the full product. Freeze and independently review each shared seam,
 then verify and locally commit its unit through the coordinating session. Current
 review and integration dispositions belong in the active sprint.
 
-Publication delegations bind the durable operation/chain under ADR-0050. A new
+Publication delegations bind the durable operation/chain under ADR-0055. A new
 flow may establish fresh bounded authority; exact retries keep original actor,
 request, delegation and expiry ceilings. Builder stores no source JWT and receives
 no Control refresh credential. Fresh authorized observation of an old outcome

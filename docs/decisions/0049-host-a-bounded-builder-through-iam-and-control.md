@@ -1,12 +1,12 @@
 ---
-id: 0044
+id: 0049
 title: Host a bounded builder through IAM and Control
 status: accepted
 date: 2026-10-02
-amended-by: 0046, 0047
+amended-by: 0051, 0052
 ---
 
-# 0044 — Host a bounded builder through IAM and Control
+# 0049 — Host a bounded builder through IAM and Control
 
 ## Context
 
@@ -26,7 +26,7 @@ We will add a hosted builder beside the local builder. This supersedes **only th
 local-only reading** of ADR-0042's opening decision and rejected remote-workspace alternative. Its
 local daemon, device pairing, credential custody, explicit remote commit, and no-commit/no-push
 contract continue to govern the local builder. Hosted Git writes are defined separately by
-[ADR-0045](0045-bound-hosted-git-writes-separately-from-source-delivery.md).
+[ADR-0050](0050-bound-hosted-git-writes-separately-from-source-delivery.md).
 
 1. **IAM owns bounded OAuth.** Implement authorization-code flow with S256 PKCE, explicit resource
    binding, consent, hash-only single-use codes and refresh credentials, rotation and revocation using

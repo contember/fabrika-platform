@@ -1,12 +1,12 @@
 ---
-id: 0052
+id: 0057
 title: Use Git-first Zerops workspaces for hosted authoring
 status: accepted
 date: 2026-10-05
-amends: [0044, 0045, 0047, 0048, 0049, 0050, 0051]
+amends: [0049, 0050, 0052, 0053, 0054, 0055, 0056]
 ---
 
-# 0052 — Use Git-first Zerops workspaces for hosted authoring
+# 0057 — Use Git-first Zerops workspaces for hosted authoring
 
 ## Context
 
@@ -19,7 +19,7 @@ remove the need for a platform-owned data language and a second source identity.
 This decision supersedes the hosted-path requirements for restricted data ASTs,
 separate trusted/generated application runtimes, mandatory isolated CHECK jobs,
 fresh datasets per revision, and unpublished prepared-source identities in
-ADRs 0044 and 0047–0051. Their accepted texts remain historical evidence. Existing
+ADRs 0049 and 0052–0056. Their accepted texts remain historical evidence. Existing
 data and unresolved operations are not discarded or reinterpreted by this change.
 
 ## Decision

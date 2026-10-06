@@ -3,13 +3,13 @@ id: 0042
 title: Connect local builders through human consent
 status: accepted
 date: 2026-09-21
-amended-by: 0044, 0045
+amended-by: 0049, 0050
 ---
 
 # 0042 — Connect local builders through human consent
 
-**Partial supersession:** [ADR-0044](0044-host-a-bounded-builder-through-iam-and-control.md) adds a
-separate hosted mode, superseding only a platform-wide local-only reading. [ADR-0045](0045-bound-hosted-git-writes-separately-from-source-delivery.md)
+**Partial supersession:** [ADR-0049](0049-host-a-bounded-builder-through-iam-and-control.md) adds a
+separate hosted mode, superseding only a platform-wide local-only reading. [ADR-0050](0050-bound-hosted-git-writes-separately-from-source-delivery.md)
 extends Git writes only for that hosted mode. This ADR remains accepted for the local builder,
 including its no-commit/no-push and daemon-custody contracts; its historical rationale follows unchanged.
 

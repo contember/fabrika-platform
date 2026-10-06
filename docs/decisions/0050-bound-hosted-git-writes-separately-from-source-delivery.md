@@ -1,11 +1,11 @@
 ---
-id: 0045
+id: 0050
 title: Bound hosted Git writes separately from source delivery
 status: accepted
 date: 2026-10-02
 ---
 
-# 0045 — Bound hosted Git writes separately from source delivery
+# 0050 — Bound hosted Git writes separately from source delivery
 
 ## Context
 
@@ -14,7 +14,7 @@ an operator-owned GitHub App and kept source delivery read-only and non-executin
 connection and tarball amendments remain in force. The shared GitHub client currently requests only
 `contents: read` for deployment tokens (`packages/github-app/src/client.ts:142–155` at `6b79dba`).
 
-The hosted workflow accepted in [ADR-0044](0044-host-a-bounded-builder-through-iam-and-control.md)
+The hosted workflow accepted in [ADR-0049](0049-host-a-bounded-builder-through-iam-and-control.md)
 needs to turn checked immutable revisions into commits and PRs in existing connected repositories.
 It also permits merging only when independently authorized. Read-only deployment credentials cannot
 perform these writes; widening the existing token silently would also widen source's authority.

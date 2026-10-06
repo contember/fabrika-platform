@@ -106,7 +106,7 @@ and exact target. The runtime reader may differ from Source's external reader;
 both must inspect the same enabled live target state.
 
 Private Control/IAM reciprocal target enrollment remains the existing
-[ADR-0051](../../docs/decisions/0051-derive-runtime-allocation-and-inspection-from-operator-policy.md)
+[ADR-0056](../../docs/decisions/0056-derive-runtime-allocation-and-inspection-from-operator-policy.md)
 flow. The trusted runtime receives read-only inspection authority, not enrollment
 or administrator authority.
 

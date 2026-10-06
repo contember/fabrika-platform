@@ -31,7 +31,7 @@ The user's subsequent selections establish these **authoritative initial-product
 
 On 2026-10-04 the user approved the detailed
 [trusted-data design](../specs/hosted-builder-trusted-data.md), now recorded by
-[ADR-0049](../decisions/0049-isolate-generated-code-from-app-data.md): per-app/environment trusted
+[ADR-0054](../decisions/0054-isolate-generated-code-from-app-data.md): per-app/environment trusted
 front doors, isolated generated server execution, restricted/versioned definitions and policy/workflow
 ceilings, invocation capabilities, predetermined atomic SQL batches, managed Cloudflare roles/secret
 custody changes and separate trusted/execution Zerops projects. Committed outbox authority remains
@@ -41,7 +41,7 @@ implementation, independent review, dual-backend or cross-plane acceptance gates
 
 On 2026-10-05 the user instructed completion after explicitly approving all three
 production-composition seams in
-[ADR-0050](../decisions/0050-connect-private-preview-routing-artifacts-and-delivery-flows.md):
+[ADR-0055](../decisions/0055-connect-private-preview-routing-artifacts-and-delivery-flows.md):
 private Cloudflare candidate routing, Zerops prepared unpublished source identity and
 publication-flow-scoped delegation. Their approval gate is closed. Owners continue router,
 artifact/allocation, delegation, default-root and connected-E2E implementation; this is not a
@@ -130,8 +130,8 @@ treating these line numbers as evidence of completed work.
 
 ### Follow-up decision and committed evidence
 
-- ✔ Documentation contract committed as `dbe13da`; ADR-0044's historical body remains immutable.
-  [ADR-0046](../decisions/0046-trust-exact-managed-cimd-endpoints.md) supersedes only its managed-CIMD
+- ✔ Documentation contract committed as `dbe13da`; ADR-0049's historical body remains immutable.
+  [ADR-0051](../decisions/0051-trust-exact-managed-cimd-endpoints.md) supersedes only its managed-CIMD
   private-destination requirement. Exact operator-configured HTTPS ChatGPT/Claude metadata endpoints
   and their DNS authority are trusted; redirects are manually rejected, and unregistered client URLs
   are never fetched. Public-only DNS enforcement or a general SSRF-safe fetch layer is not claimed.
@@ -141,10 +141,10 @@ treating these line numbers as evidence of completed work.
   focused witnesses below. This resolves the two old baseline assertion failures; it does not prove
   the full repository suite or hosted system complete.
 - ✔ New user-approved creation/preview requirements are recorded in
-  [ADR-0047](../decisions/0047-select-preconfigured-bindings-and-provision-revision-previews.md):
+  [ADR-0052](../decisions/0052-select-preconfigured-bindings-and-provision-revision-previews.md):
   opaque selection of existing operator bindings, concrete-coordinate consent, automatic authorized
   platform preview provisioning and fresh data per revision. These are requirements, not completed
-  implementation witnesses. ADR-0049 subsequently resolves its separate data-design gate.
+  implementation witnesses. ADR-0054 subsequently resolves its separate data-design gate.
 
 ### Baseline verification supplied by the coordinating session
 
@@ -222,7 +222,7 @@ the original raw wire path. The repaired boundary preserves those semantics with
 
 - Execution/check integration is the next step, followed by trusted data and Delivery integration;
   the goal remains the full hosted product, not only a check service. The public execution seam in
-  `@fabrika/provider-contract` follows ADR-0048 and is now accepted and committed as `36184ca`.
+  `@fabrika/provider-contract` follows ADR-0053 and is now accepted and committed as `36184ca`.
   Fresh error normalization closes the codec-error secret leak; final independent review has no
   findings. Leader normal-workspace typecheck, **25 tests / 364 assertions**, scoped lint/format/diff
   passed. This accepts the execution contract, not an adapter or the complete product.
@@ -307,7 +307,7 @@ authority, while cancellation, revocation and revision deactivation prevent new 
 | auth-seams / WU1                                      | Committed `2a486e4` and SDK transport `62ab52d`; both reviewed without findings; local-port fix done                                    | Retain focused transport witnesses; full IAM OAuth/proxy integration remains independently gated                                                                  |
 | delivery-seams / WU6                                  | Approved bounded re-gate is in implementation; policy contracts remain unfrozen                                                         | Private ingress, server-compiled publication/source observations, explicit opt-in profiles, shared native/OAuth handler and trusted-total/path witnesses below    |
 | GitHub / WU3                                          | Earlier profile commit `9bbf5b9`; self-contained optional dispatch guard committed `d9d0789`; final dispatch review without findings    | Preserve verified dispatch boundary; full source/Control/publication integration remains separate                                                                 |
-| templates / WU7                                       | Not committed; data design now approved under ADR-0049                                                                                  | Implement separate trusted/generated artifacts; close shared-realm/raw-credential, service-ID registration and pagination/body findings; re-gate against the spec |
+| templates / WU7                                       | Not committed; data design now approved under ADR-0054                                                                                  | Implement separate trusted/generated artifacts; close shared-realm/raw-credential, service-ID registration and pagination/body findings; re-gate against the spec |
 | runtime / WU2                                         | CHECK coordinator committed `a39ad24`, actual-Postgres leader 41 passed / 0 skipped; legacy 1/6                                         | CHECK only; preview/staging/data activation, provisioner and fresh-revision/healthy-old witnesses remain open                                                     |
 | IAM / WU8                                             | Earlier repair `7632b0d` remains committed; latest full actual-Postgres gate 696 passed / 3 failed / 0 skipped                          | Diagnose hook/dispatch races before acceptance; focused metadata/client reviews do not close the failing full gate                                                |
 | proxy / WU9                                           | All three P2 repairs closed; final real-Caddy 290/1,502 and all three typechecks green; no review findings; committed `c84b3c0`         | Preserve one shared authorizer and transport-observable escaped-path semantics; complete preview/Control/E2E integration gates                                    |
@@ -320,15 +320,15 @@ authority, while cancellation, revocation and revision deactivation prevent new 
 | Cloudflare trusted graph / native broker              | Graph committed `735b18b`, leader 44/88 plus typecheck/dry-run; broker author offline 27 SDK/SQLite + 6 local-image tests               | Broker independent review pending; candidate-first rollout under implementation; no Cloudflare cloud acceptance                                                   |
 | Baseline-test unit                                    | Review passed; committed `d2f3c2c`                                                                                                      | YAML correction gate passed with the supplied focused evidence; no further fix round is pending for this unit                                                     |
 
-The managed-CIMD architecture blocker is resolved by the user-approved ADR-0046 trust decision.
+The managed-CIMD architecture blocker is resolved by the user-approved ADR-0051 trust decision.
 Auth and GitHub approvals close their reported fix-round findings, not the whole workflow. Delivery
-still needs a further fix/re-gate. ADR-0047's historical data-design hold is now resolved by ADR-0049;
+still needs a further fix/re-gate. ADR-0052's historical data-design hold is now resolved by ADR-0054;
 its immutable body records the earlier decision boundary.
 
 ### Trusted data design — approved, implementation gates open
 
 The former proposal graduated to the approved
-[spec](../specs/hosted-builder-trusted-data.md) and ADR-0049 on 2026-10-04. It selects
+[spec](../specs/hosted-builder-trusted-data.md) and ADR-0054 on 2026-10-04. It selects
 per-app/environment trusted placement over a central API and separates generated server code from
 database/IAM custody. Its detailed restricted AST, live IAM intersection, invocation/SQL ceilings,
 outbox authority, native custody, migration and fresh-preview contracts govern implementation.
@@ -343,7 +343,7 @@ independent Delivery source-publication budget/profile/ingress review.
 
 ### Execution contract — accepted implementation, adapter integration pending
 
-ADR-0048 adopts the existing open provider-envelope pattern, one static execution adapter independent
+ADR-0053 adopts the existing open provider-envelope pattern, one static execution adapter independent
 of deployment and private provider lease custody. The independently step-reviewed dispatch semantics
 are binding: SQL CAS persists an exclusive active marker before an external effect; a monotonic stop
 tombstone prevents future admission. Stop is confirmed only when **all** admitted senders are proven
@@ -409,7 +409,7 @@ subsequent implementation approval and limited live probe:
 - [Zerops Box](https://zerops.io/box) is a distinct announced product marked **Soon**, not this
   documented Swarm service or evidence of an available Box implementation.
 
-On 2026-10-04 the user approved the replaceable execution design in ADR-0048 and **only** a temporary
+On 2026-10-04 the user approved the replaceable execution design in ADR-0053 and **only** a temporary
 standalone LIGHT project in `prg1`, `swarm-vm@1`, minimum 0/maximum 1 VM, 1 CPU, 1 GB RAM and 5 GB
 disk for a bounded lifecycle probe followed by deletion. No public route or VPN setup was used.
 The official orchestrator `/swagger/openapi.yml` was retrieved through the authenticated platform
@@ -491,8 +491,8 @@ the earlier backend/check witnesses do not establish that lifecycle.
   dedicated Docker execution host and isolated project preview placement; explicit model contracts
   for policy-bound source/job/review identity. Compile outside Control and source. Hand hosted tool,
   policy, Git/Control orchestration and UI changes to WU12; hand starters to WU7.
-  Apply ADR-0047's fresh data per revision, platform-owned literal-host/network/proxy/IAM provisioning
-  and healthy-old-preview retention under the approved trusted-data spec and ADR-0049.
+  Apply ADR-0052's fresh data per revision, platform-owned literal-host/network/proxy/IAM provisioning
+  and healthy-old-preview retention under the approved trusted-data spec and ADR-0054.
 - **Acceptance / witness.** Real Postgres/S3 tests prove immutable revision identity, stale-edit
   refusal, cross-project refusal, revision-bound review and crash recovery. Fault tests prove single
   lease ownership, bounded cancellation/expiry, no orphan routing activation and retention that keeps
@@ -639,7 +639,7 @@ This bounded repair does not approve a broader timestamp/schema redesign or data
 - **Problem.** Shared authentication contracts do not implement durable OAuth consent/token state.
 - **Verify first.** Consume reviewed auth-seams contracts after completion; trace both SQL backends.
 - **Scope.** IAM-native authorization-code/S256 PKCE, managed CIMD, live consent/delegation checks,
-  refresh rotation and revocation with existing `jose`, Web Crypto and SQL. Follow ADR-0046: resolve
+  refresh rotation and revocation with existing `jose`, Web Crypto and SQL. Follow ADR-0051: resolve
   exact operator registrations before fetching only their configured HTTPS metadata URL, use manual
   redirect handling and reject redirects, and trust configured endpoint DNS authority. No arbitrary
   client URL fetch, DCR, public-only DNS guarantee or generic outbound URL surface.
@@ -783,7 +783,7 @@ publication/deployment workflow is claimed.
 | GitHub / WU3           | `packages/github-app/**`                                                                                                                                                                               | Private source adapter and provider callers; no builder-held credentials                  |
 | runtime / WU2          | Builder `src/model.ts`, `src/store.ts`, `src/store.test.ts`, `src/runtime.ts`, `src/{model,runtime}.test.ts`, `src/persistence/**`, `src/execution/**`                                                 | Templates, hosted consumers and composition                                               |
 | templates / WU7        | Builder `src/template.ts`, `src/templates/**`, `src/templates.test.ts`                                                                                                                                 | Runtime/source model and hosted consumers                                                 |
-| DOCS / WU5             | Current integration assignment: trusted-data spec and its old idea path, specs/ideas indices, ADR-0048/0049, ADR-0047 frontmatter only, decisions index, `docs/INDEX.md`, this sprint and spike README | All other docs, code, manifests and workflows; exact files assigned by the leader         |
+| DOCS / WU5             | Current integration assignment: trusted-data spec and its old idea path, specs/ideas indices, ADR-0053/0054, ADR-0052 frontmatter only, decisions index, `docs/INDEX.md`, this sprint and spike README | All other docs, code, manifests and workflows; exact files assigned by the leader         |
 | IAM / WU8              | `packages/iam/**`                                                                                                                                                                                      | Shared auth contracts remain auth-seams-owned                                             |
 | proxy / WU9            | `packages/proxy-core/**`, `packages/proxy/**`, `packages/provider-cloudflare/src/proxy-worker.ts`                                                                                                      | Proxy contracts remain auth-seams-owned                                                   |
 | Control / WU10         | `packages/control/**` except `src/source-connection-port.ts`                                                                                                                                           | Delivery seam port remains delivery-seams-owned and is not yet frozen                     |
@@ -800,7 +800,7 @@ silently repurpose it. Units return changed files, checks with actual results, `
 
 | Gate                     | Acceptance witness                                                                                                                                                                                                   | Fault/recovery requirement                                                                                                                                                                                                                                                 |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| OAuth and proxy          | Exact operator-configured HTTPS managed CIMD fixture → human consent → builder-resource bearer through real proxy; browser review uses verified session-provenance context                                           | Unregistered client identity makes zero fetches; manual redirect responses, bad redirect/resource/PKCE/metadata, byte/deadline failures, replay, refresh reuse and IAM outage deny; configured endpoint DNS is trusted under ADR-0046, not public-only enforced            |
+| OAuth and proxy          | Exact operator-configured HTTPS managed CIMD fixture → human consent → builder-resource bearer through real proxy; browser review uses verified session-provenance context                                           | Unregistered client identity makes zero fetches; manual redirect responses, bad redirect/resource/PKCE/metadata, byte/deadline failures, replay, refresh reuse and IAM outage deny; configured endpoint DNS is trusted under ADR-0051, not public-only enforced            |
 | Policy and delegation    | PR-only default; explicitly enabled merge and each environment tested independently                                                                                                                                  | Tightened policy/disabled human revokes new work; stale approval or app/env mismatch denies immediately before external action                                                                                                                                             |
 | SQL and S3 identity      | Immutable digest/source/job references survive restart with real backends                                                                                                                                            | Blob failure creates no usable revision; corrupt/missing selected artifact is explicit failure; concurrent stale edit/lease loser cannot overwrite or activate                                                                                                             |
 | Creation bindings        | Opaque MCP ID selects only an authorized preconfigured operator repository/app/environment binding; consent names concrete coordinates                                                                               | Unknown/unauthorized binding or attempted coordinate substitution denies; model has no provisioning/admin authority; current caller/policy checks still apply                                                                                                              |
@@ -836,25 +836,25 @@ No invented numeric production capacity or recovery-time target is implied by th
 
 ## Decisions
 
-- [ADR-0044](../decisions/0044-host-a-bounded-builder-through-iam-and-control.md) adds the one-org hosted
+- [ADR-0049](../decisions/0049-host-a-bounded-builder-through-iam-and-control.md) adds the one-org hosted
   mode, IAM OAuth/CIMD/delegation, policy-specific review, Bun/Postgres/S3 durability and dedicated
   Docker execution while preserving proxy-only gates, runtime ports and typed Control RPC.
-- [ADR-0045](../decisions/0045-bound-hosted-git-writes-separately-from-source-delivery.md) permits
+- [ADR-0050](../decisions/0050-bound-hosted-git-writes-separately-from-source-delivery.md) permits
   bounded hosted Git writes in existing connections with exact App permissions and separate read-only
   deploy tokens. It retains source's no-execution boundary and local builder's no-push contract.
-- [ADR-0046](../decisions/0046-trust-exact-managed-cimd-endpoints.md) resolves the IAM managed-CIMD
+- [ADR-0051](../decisions/0051-trust-exact-managed-cimd-endpoints.md) resolves the IAM managed-CIMD
   architecture blocker: exact operator-configured HTTPS metadata URLs only, manual redirect rejection,
   no fetch for unregistered identities and explicit endpoint/DNS trust. It does not require or claim
   public-only DNS enforcement; arbitrary CIMD/DCR remain excluded and generic clients require a
   separately approved future egress layer.
-- [ADR-0047](../decisions/0047-select-preconfigured-bindings-and-provision-revision-previews.md)
+- [ADR-0052](../decisions/0052-select-preconfigured-bindings-and-provision-revision-previews.md)
   accepts preconfigured creation binding selection, concrete-coordinate consent, authorized automatic
   platform preview provisioning and fresh data per revision with healthy-old-preview preservation.
-  Its originally open data-design gate is resolved by ADR-0049; the old body is historical and immutable.
-- [ADR-0048](../decisions/0048-separate-execution-providers-from-deployment.md) accepts public open
+  Its originally open data-design gate is resolved by ADR-0054; the old body is historical and immutable.
+- [ADR-0053](../decisions/0053-separate-execution-providers-from-deployment.md) accepts public open
   execution contracts and private Docker/Swarm VM adapters, independent static deployment selection,
   credential-free handles/private lease custody and non-expiring external mutation admission.
-- [ADR-0049](../decisions/0049-isolate-generated-code-from-app-data.md) and the
+- [ADR-0054](../decisions/0054-isolate-generated-code-from-app-data.md) and the
   [spec](../specs/hosted-builder-trusted-data.md) accept per-app/environment trusted data placement,
   isolated generated server code, restricted definitions, native kernels and bounded invocation/outbox authority.
 - User steering is **Zerops first, then independent Cloudflare**; both app target gates remain
@@ -870,7 +870,7 @@ No invented numeric production capacity or recovery-time target is implied by th
    and leader witnesses. Source's narrow dispatch fix is verified but source remains uncommitted on
    unfrozen Delivery contracts; re-gate Delivery/Control before full workflow acceptance or source
    integration. Runtime integrity and actual-Postgres/offline-Docker witnesses are bounded;
-   full runtime remains unaccepted. Data design is approved under ADR-0049. Preserve ADR-0046/0047 and
+   full runtime remains unaccepted. Data design is approved under ADR-0054. Preserve ADR-0051/0052 and
    do not infer integrated completion from focused witnesses.
 2. Complete the approved bounded Delivery re-gate above, including server-owned publication/source
    evidence, explicit opt-in profiles, shared native/OAuth handler, complete trusted-file budgets,
@@ -884,8 +884,8 @@ No invented numeric production capacity or recovery-time target is implied by th
    broker and implement candidate-first provider rollout. Diagnose the failed full IAM gate and
    repair source's epoch-seconds defect. Rerun integrated builder typecheck against the earlier six-error checkpoint.
    Adapter previews must deny until provisioned; do not substitute the manual probe for regression witnesses.
-4. Implement the approved trusted-data spec under ADR-0049 through owner-frozen contracts. Resolve
-   the P1/P2 template findings and implement ADR-0047 binding selection and platform-automatic
+4. Implement the approved trusted-data spec under ADR-0054 through owner-frozen contracts. Resolve
+   the P1/P2 template findings and implement ADR-0052 binding selection and platform-automatic
    preview provisioning with fresh revision data. Amend runtime selected-
    availability behavior accordingly; run actual Postgres/Docker and old-preview-failure witnesses.
    Unit-only results are insufficient. Integration retains all package manifests and owner handoffs.
@@ -906,7 +906,7 @@ No invented numeric production capacity or recovery-time target is implied by th
 
 | Risk/input                                 | Required evidence or owner action                                                                                                                                                                                                                    |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Managed-client protocol support            | Look up current official CIMD/callback/OAuth documentation; operator approves exact HTTPS metadata URLs and callbacks and trusts endpoint DNS authority under ADR-0046; measure protocol compatibility; no public-only DNS or generic SSRF guarantee |
+| Managed-client protocol support            | Look up current official CIMD/callback/OAuth documentation; operator approves exact HTTPS metadata URLs and callbacks and trusts endpoint DNS authority under ADR-0051; measure protocol compatibility; no public-only DNS or generic SSRF guarantee |
 | Public identity and routing                | Operator supplies HTTPS issuer, builder/review/preview origins, DNS/TLS and private topology; generated apps cannot share the trusted review origin                                                                                                  |
 | Docker host compromise/resource exhaustion | Dedicated host identity, authenticated private connection, network policy, image pinning, disk quotas/retention and orphan reconciliation; measure resource behavior on that host                                                                    |
 | Persistence and recovery                   | Postgres and S3 coordinates/custody, backup/restore procedure and consistency witness; do not put secrets in this document                                                                                                                           |
@@ -926,7 +926,7 @@ adapter work. Earlier entries describing a data-design hold remain historical, n
 
 - 2026-10-02 — User-approved implementation/CI contract recorded at `6b79dba`; code facts reread by
   DOCS. Baseline verification counts are supplied by the coordinating session, not rerun here.
-- 2026-10-02 — Accepted hosted and Git-write decisions → ADR-0044 / ADR-0045. Real-host/client/provider
+- 2026-10-02 — Accepted hosted and Git-write decisions → ADR-0049 / ADR-0050. Real-host/client/provider
   verification remains a separate follow-up → backlog 92.
 - 2026-10-02 — DOCS checks passed: targeted dprint check for 11 files, 185 relative links, preservation
   of both historical ADR bodies and assigned write territory, and targeted `git diff --check`.
@@ -939,7 +939,7 @@ adapter work. Earlier entries describing a data-design hold remain historical, n
 - 2026-10-02 — Review-fix DOCS checks passed: targeted formatting/check for 11 files, 187 relative
   links, unchanged historical ADR-0029/0042 bodies, assigned DOCS territory and targeted diff check.
   No code tests, E2E or live verification were run by this unit.
-- 2026-10-02 — User resolved the managed-CIMD architectural blocker → ADR-0046. Fetch only exact
+- 2026-10-02 — User resolved the managed-CIMD architectural blocker → ADR-0051. Fetch only exact
   operator-configured HTTPS ChatGPT/Claude metadata URLs, reject manual redirects, never fetch
   unregistered identities and trust endpoint DNS authority. Public-only DNS enforcement is not claimed
   or required for this bounded version; generic-client egress needs a future approved layer.
@@ -951,7 +951,7 @@ adapter work. Earlier entries describing a data-design hold remain historical, n
 - 2026-10-02 — User approved preconfigured opaque creation binding selection and concrete-coordinate
   consent, automatic authorized platform preview provisioning from literal hosts/isolated network/
   proxy-IAM registration and fresh per-revision preview data with healthy-old-preview retention →
-  ADR-0047. Real staging/production data stays provider-separate; no model provisioning/admin authority.
+  ADR-0052. Real staging/production data stays provider-separate; no model provisioning/admin authority.
 - 2026-10-02 — Core data API is unapproved. Two read-only design investigations are researching a
   detailed proposal; no per-app/central topology or separate trusted API/model-process design is chosen.
   Affected templates/consumer/data provisioning are held. Template review: P1 shared-realm auth bypass/
@@ -1025,8 +1025,8 @@ adapter work. Earlier entries describing a data-design hold remain historical, n
 - 2026-10-03 — User requested Zerops sandbox research → Swarm VM candidate above, based only on
   official documentation. No live pool calls, adoption or architecture approval; Docker replacement
   needs explicit re-gating and independent data-security/isolation guarantees remain required.
-- 2026-10-04 — User approved independent execution providers → ADR-0048, and the detailed trusted-data
-  design → ADR-0049 / approved spec. Data-design hold removed; execution/check integration first,
+- 2026-10-04 — User approved independent execution providers → ADR-0053, and the detailed trusted-data
+  design → ADR-0054 / approved spec. Data-design hold removed; execution/check integration first,
   then required Data/Delivery integration for the full hosted goal. Concrete contracts, review and
   implementation witnesses remain open; existing dependency versions and verified local unit commits required.
 - 2026-10-04 — Independently step-reviewed execution dispatch semantics frozen; implementation still
@@ -1038,8 +1038,8 @@ adapter work. Earlier entries describing a data-design hold remain historical, n
   `containerAction` oracle passed all nine checks at identical bounds in a second project. Both
   projects deleted and independently absent from project listing. Scratch harness is not committed
   or a regression suite; no hostile isolation, broker/firewall or full hosted acceptance claim.
-- 2026-10-04 — DOCS integration: proposal graduated to specs; navigation and ADR-0048/0049 added;
-  ADR-0047 changed only by exact `amended-by: 0049` frontmatter. Scoped dprint/diff checks, 190
+- 2026-10-04 — DOCS integration: proposal graduated to specs; navigation and ADR-0053/0054 added;
+  ADR-0052 changed only by exact `amended-by: 0054` frontmatter. Scoped dprint/diff checks, 190
   relative file links and five heading fragments passed across ten assigned documents. Current
   gates and historical evidence remain distinct. DOCS ran no code/cloud tests and made no commits.
 - 2026-10-04 — Subsequent read-only DOCS review reports no findings. Execution contract codec-error
@@ -1167,7 +1167,7 @@ adapter work. Earlier entries describing a data-design hold remain historical, n
   paths passing an enrolled immutable revision ref. One repair round now compares the actual canonical
   publication model digest with the enrolled digest before reservation or dispatch. Other enrollment
   transport/ceiling checks passed on SQLite and Postgres; the unit is not accepted until re-review.
-- 2026-10-05 — User instructed completion after the explicit three-seam approval request → ADR-0050.
+- 2026-10-05 — User instructed completion after the explicit three-seam approval request → ADR-0055.
   Implementation resumes for the private Cloudflare probe router, Zerops prepared-preview source
   identity and publication-flow-scoped delegations. Source model-byte repair passed bounded independent
   acceptance and was committed as `d493bc7`. Control/Source owner reports 1,098 tests passed with actual
@@ -1203,12 +1203,12 @@ adapter work. Earlier entries describing a data-design hold remain historical, n
   proxy verification now has a serving-side owner on the existing private health listener; no health,
   environment or fixture response substitutes for the artifact proof.
 - 2026-10-05 — User again instructed completion after the explicit remaining three-boundary status
-  report → ADR-0051. Operator allocation templates, Control/IAM-owned exact inspection enrollment,
+  report → ADR-0056. Operator allocation templates, Control/IAM-owned exact inspection enrollment,
   read-only full-trusted IAM binding and baked/loaded proxy evidence with project-local inspection are
   approved. Implementation and both default-root E2E gates remain open. The hosted CI gate now also
   includes the actual default-native test and prepares the trusted broker/Caddy images; no live
   application deployment or publication is part of this change.
-- 2026-10-05 — Independent review accepted ADR-0051 and its navigation entries. Delegation review
+- 2026-10-05 — Independent review accepted ADR-0056 and its navigation entries. Delegation review
   closed the live-mint and initial-bootstrap regressions after actual Postgres rechecks, but found a
   new P1: later bootstrap membership can replace lost original source-grant permissions on retry,
   private refresh and data establishment. The prior repair round is closed; a separately gated IAM

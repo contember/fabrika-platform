@@ -1,12 +1,12 @@
 ---
-id: 0051
+id: 0056
 title: Derive runtime allocation and inspection from operator policy
 status: accepted
 date: 2026-10-05
-amends: [0047, 0049, 0050]
+amends: [0052, 0054, 0055]
 ---
 
-# 0051 — Derive runtime allocation and inspection from operator policy
+# 0056 — Derive runtime allocation and inspection from operator policy
 
 ## Context
 

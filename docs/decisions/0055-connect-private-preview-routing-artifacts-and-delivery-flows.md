@@ -1,12 +1,12 @@
 ---
-id: 0050
+id: 0055
 title: Connect private preview routing, artifacts, and delivery flows
 status: accepted
 date: 2026-10-05
-amends: [0044, 0047, 0049]
+amends: [0049, 0052, 0054]
 ---
 
-# 0050 — Connect private preview routing, artifacts, and delivery flows
+# 0055 — Connect private preview routing, artifacts, and delivery flows
 
 ## Context
 

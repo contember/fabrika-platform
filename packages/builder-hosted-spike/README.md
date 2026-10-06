@@ -1,6 +1,6 @@
 # Hosted builder MCP spike
 
-## Git-first variant (ADR-0052)
+## Git-first variant (ADR-0057)
 
 The current opt-in Git-first runtime starts with `bun run --cwd packages/builder-hosted-spike serve:git-first`.
 It provides authenticated MCP and read-only browser status over Control-owned Git workspaces.
@@ -27,7 +27,7 @@ data backend uses **Cloudflare services only**, without requiring external Node/
 Following the user's IAM/services analogy, the acknowledged native pairing is shared contracts/logical
 core with Cloudflare Worker/D1 and Zerops Bun/Postgres. On 2026-10-04 the user approved the detailed
 [trusted-data spec](../../docs/specs/hosted-builder-trusted-data.md) and
-[ADR-0049](../../docs/decisions/0049-isolate-generated-code-from-app-data.md): one trusted front door/
+[ADR-0054](../../docs/decisions/0054-isolate-generated-code-from-app-data.md): one trusted front door/
 data service per application/environment, separate generated server execution, restricted versioned
 schema/policy/workflow definitions, invocation capabilities and operator ceilings. Mutations compile
 to predetermined atomic SQL batches; bounded committed outbox authority survives normal invocation
@@ -49,8 +49,8 @@ durability, independently selected dedicated execution, bounded writes to existi
 and Control-owned application deployment: Zerops first, then independent Cloudflare, with both target
 gates required. Platform capabilities separate PR,
 merge and per-environment deploy; stricter project policies default to PR-only. Human review applies
-where policy requires it. [ADR-0044](../../docs/decisions/0044-host-a-bounded-builder-through-iam-and-control.md)
-and [ADR-0045](../../docs/decisions/0045-bound-hosted-git-writes-separately-from-source-delivery.md) define
+where policy requires it. [ADR-0049](../../docs/decisions/0049-host-a-bounded-builder-through-iam-and-control.md)
+and [ADR-0050](../../docs/decisions/0050-bound-hosted-git-writes-separately-from-source-delivery.md) define
 the extension; [ADR-0042](../../docs/decisions/0042-connect-local-builders-through-human-consent.md)
 continues to govern the local builder. Git operations stay in the provider-specific trusted private
 source adapter; authenticated mutation RPC carries no GitHub keys or tokens to the builder. Source
@@ -58,14 +58,14 @@ never executes code or exposes a public port, and deployment tokens remain read-
 `connectionId` + `installationId`; Cloudflare keeps its independent installation/source/Control path
 without a Zerops connection row.
 
-[ADR-0046](../../docs/decisions/0046-trust-exact-managed-cimd-endpoints.md) defines managed CIMD
+[ADR-0051](../../docs/decisions/0051-trust-exact-managed-cimd-endpoints.md) defines managed CIMD
 retrieval: fetch only exact operator-configured HTTPS ChatGPT/Claude metadata URLs, reject redirects
 with manual handling and never fetch unregistered client URLs. The operator trusts those endpoints'
 DNS authority; this version does not claim public-only DNS enforcement or generic SSRF-safe egress.
 Arbitrary CIMD and dynamic client registration remain excluded. Real-client setup requires current
 official CIMD/callback/OAuth documentation and operator-approved registrations.
 
-[ADR-0047](../../docs/decisions/0047-select-preconfigured-bindings-and-provision-revision-previews.md)
+[ADR-0052](../../docs/decisions/0052-select-preconfigured-bindings-and-provision-revision-previews.md)
 adds creation by opaque selection of preconfigured operator repository/app/environment bindings,
 consent over concrete coordinates and automatic authorized platform preview provisioning from
 configured literal hosts, isolated networking and proxy/IAM registration. Each revision's preview
@@ -77,7 +77,7 @@ atomic assertion/fencing behavior on D1/Postgres and custody/preview witnesses r
 gates. Shared-realm/raw-credential template findings, unnecessary service-ID registration and
 pagination/body limits must be resolved against it; the prior data-design hold is removed.
 
-[ADR-0048](../../docs/decisions/0048-separate-execution-providers-from-deployment.md) puts the public
+[ADR-0053](../../docs/decisions/0053-separate-execution-providers-from-deployment.md) puts the public
 execution contract in `@fabrika/provider-contract`, using the existing open versioned-envelope pattern.
 Private `provider-execution-docker` and `provider-execution-swarmvm` implementations are statically
 selected one at a time, independently of Cloudflare/Zerops application deployment. Handles carry no
@@ -113,7 +113,7 @@ publication/rollout acceptance remain unfinished. Package tests and native dry-r
 cloud acceptance or a complete product.
 
 On 2026-10-05 the user instructed completion after approving all three remaining production seams.
-[ADR-0050](../../docs/decisions/0050-connect-private-preview-routing-artifacts-and-delivery-flows.md)
+[ADR-0055](../../docs/decisions/0055-connect-private-preview-routing-artifacts-and-delivery-flows.md)
 accepts private Cloudflare candidate routing, Zerops unpublished prepared-preview identity and
 publication-flow-scoped delegation. These are implementation tasks, not unanswered approval
 questions. Default startup is incomplete until the roots attach these collaborators and connected
@@ -176,7 +176,7 @@ hosted Node service. The root owner is implementing the attachments; no new star
 The inspected [CF resource recipe](src/cloudflare.ts) describes Builder D1/R2/Queue, execution
 D1/R2/Containers and optional rollout custody/proxy-selection resources. Its optional rollout input
 still names `candidateProbeService` and generates the older `RUNTIME_CANDIDATE_PROBE` binding.
-It does not yet describe ADR-0050's routing namespace/configuration or private Control provisioning
+It does not yet describe ADR-0055's routing namespace/configuration or private Control provisioning
 attachment. The default Worker factory also constructs Builder without a preview port. Treat the
 recipe and default Worker as incomplete for connected hosting until their owner integrates those
 resources; injected test fetchers do not establish production candidate connectivity.
@@ -502,7 +502,7 @@ Earlier supplied checkpoint (2026-10-04); detailed evidence is in the sprint:
   force-push or cloud deployment is authorized. Full Data/Delivery integration, repository/CI and
   complete hosted-product acceptance remain open.
 
-Current approval checkpoint (2026-10-05): ADR-0050 accepts all three remaining connectivity/source/
+Current approval checkpoint (2026-10-05): ADR-0055 accepts all three remaining connectivity/source/
 delegation seams; implementation owners are active. The leader's chronological sprint log records
 subsequent package commits/tests separately. The last whole hosted gate remains 8 passed / 2 failed
 until connected production-composition reruns replace incomplete preview fixtures. This maintenance

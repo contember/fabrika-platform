@@ -1,6 +1,6 @@
 # Git-first Builder
 
-This opt-in variant implements [ADR-0052](../../docs/decisions/0052-use-git-first-zerops-workspaces.md).
+This opt-in variant implements [ADR-0057](../../docs/decisions/0057-use-git-first-zerops-workspaces.md).
 Control owns workspaces, Git operations and preview deployment. Builder stores only immutable
 delegated-operation identity in PostgreSQL. Git contains source files and ordinary commits.
 Start with the application template in [`examples/git-first-app`](../../examples/git-first-app).

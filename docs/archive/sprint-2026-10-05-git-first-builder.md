@@ -69,7 +69,7 @@ are documented in [Git-first Builder](../reference/git-first-builder.md).
 **Goal.** Edit an ordinary application through authenticated MCP, deploy two Git
 commits into one stable private Zerops preview, and explicitly open a pull request.
 
-**Decision.** [ADR-0052](../decisions/0052-use-git-first-zerops-workspaces.md).
+**Decision.** [ADR-0057](../decisions/0057-use-git-first-zerops-workspaces.md).
 The user approved implementation, independent review, local verification and
 coherent commits including related existing work. No push or live deployment.
 

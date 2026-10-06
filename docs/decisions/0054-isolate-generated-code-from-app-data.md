@@ -1,16 +1,16 @@
 ---
-id: 0049
+id: 0054
 title: Isolate generated code from application data
-status: superseded by 0052
+status: superseded by 0057
 date: 2026-10-04
-amends: 0047
+amends: 0052
 ---
 
-# 0049 — Isolate generated code from application data
+# 0054 — Isolate generated code from application data
 
 ## Context
 
-[ADR-0047](0047-select-preconfigured-bindings-and-provision-revision-previews.md)
+[ADR-0052](0052-select-preconfigured-bindings-and-provision-revision-previews.md)
 accepts binding selection, fresh revision previews and healthy-candidate activation,
 but leaves data topology open. The initial product includes custom entities,
 relations, workflows and generated server-side business logic. Loading generated

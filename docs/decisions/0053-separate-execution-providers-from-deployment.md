@@ -1,16 +1,16 @@
 ---
-id: 0048
+id: 0053
 title: Separate execution providers from deployment
 status: accepted
 date: 2026-10-04
-amends: 0044
+amends: 0049
 ---
 
-# 0048 — Separate execution providers from deployment
+# 0053 — Separate execution providers from deployment
 
 ## Context
 
-[ADR-0044](0044-host-a-bounded-builder-through-iam-and-control.md) selects dedicated
+[ADR-0049](0049-host-a-bounded-builder-through-iam-and-control.md) selects dedicated
 Docker execution for the hosted builder. Checks and generated workloads need a
 replaceable execution boundary without changing the application's deployment
 provider. Swarm VM offers a second execution implementation, not a new application
@@ -53,7 +53,7 @@ neutral contract enumerate Docker and Swarm or coupling execution to cloud choic
    remains uncertain; lease TTL is not termination proof.
 7. Preserve credential-free, network-disabled Docker checks. Preview dispatch
    requires authorized provisioning, revision-scoped data and the trusted boundary
-   under [ADR-0049](0049-isolate-generated-code-from-app-data.md); adapter existence
+   under [ADR-0054](0054-isolate-generated-code-from-app-data.md); adapter existence
    alone cannot enable previews.
 
 **Invariant: execution and deployment are independent static provider axes behind

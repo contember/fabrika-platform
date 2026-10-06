@@ -42,7 +42,7 @@ mounting candidate health manually does not prove acceptance.
 - `docs/sprints/sprint-2026-10-02-hosted-builder-productionization.md`: active plan
   and historical run log. Historical pending entries can be superseded by this handoff.
 - `docs/specs/zerops-trusted-startup.md`: canonical startup revC contract.
-- `docs/specs/hosted-builder-trusted-data.md` and ADRs 0048–0051.
+- `docs/specs/hosted-builder-trusted-data.md` and ADRs 0053–0056.
 - `docs/decisions/0022-the-proxy-is-the-only-enforcement-point.md`.
 - `docs/reference/zerops-platform.md`: verified native archive/network/lifecycle facts.
 - `packages/builder-hosted-spike/OPERATOR_RUNTIME_PROBE.md`: existing operator

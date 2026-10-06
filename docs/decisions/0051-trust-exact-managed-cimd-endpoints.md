@@ -1,16 +1,16 @@
 ---
-id: 0046
+id: 0051
 title: Trust exact managed CIMD endpoints
 status: accepted
 date: 2026-10-02
-amends: 0044
+amends: 0049
 ---
 
-# 0046 — Trust exact managed CIMD endpoints
+# 0051 — Trust exact managed CIMD endpoints
 
 ## Context
 
-[ADR-0044](0044-host-a-bounded-builder-through-iam-and-control.md), committed in `dbe13da`, requires
+[ADR-0049](0049-host-a-bounded-builder-through-iam-and-control.md), committed in `dbe13da`, requires
 managed ChatGPT/Claude metadata fetches to refuse private destinations and redirects. IAM implementation
 encountered a boundary the portable fetch contract cannot prove: the network address actually selected
 by DNS resolution is not exposed as a portable, enforceable public-only destination constraint.
@@ -22,7 +22,7 @@ This resolves the managed-client implementation blocker without claiming generic
 ## Decision
 
 We will fetch CIMD only from exact operator-configured HTTPS ChatGPT/Claude metadata URLs. This
-supersedes **only ADR-0044 Decision 2's private-destination refusal requirement for this bounded
+supersedes **only ADR-0049 Decision 2's private-destination refusal requirement for this bounded
 managed-client version**. Its redirect refusal, byte/time limits, validated metadata/cache lifetime,
 exact callback restrictions and remaining IAM/proxy/delegation requirements still apply.
 

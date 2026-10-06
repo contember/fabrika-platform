@@ -1,17 +1,17 @@
 ---
-id: 0047
+id: 0052
 title: Select preconfigured bindings and provision revision previews
 status: accepted
 date: 2026-10-02
-amends: 0044
-amended-by: 0049
+amends: 0049
+amended-by: 0054
 ---
 
-# 0047 — Select preconfigured bindings and provision revision previews
+# 0052 — Select preconfigured bindings and provision revision previews
 
 ## Context
 
-[ADR-0044](0044-host-a-bounded-builder-through-iam-and-control.md) establishes hosted delegation,
+[ADR-0049](0049-host-a-bounded-builder-through-iam-and-control.md) establishes hosted delegation,
 dedicated execution and private project previews without defining how creation selects deployment
 coordinates or who provisions preview identity and routing. The executable baseline keeps preview
 selection on candidate failure, but its reusable preview data directory does not provide fresh data
@@ -23,10 +23,10 @@ detailed proposal and user approval; neither a per-app nor a central data API ha
 
 ## Decision
 
-We will extend ADR-0044's hosted creation and preview contract as follows. This amends **only creation
+We will extend ADR-0049's hosted creation and preview contract as follows. This amends **only creation
 binding selection and preview provisioning/data lifecycle** in Decisions 5, 7 and 8. It grants no new
 model administration authority and preserves proxy-only gates, IAM-owned delegation, typed Control
-RPC and provider-specific source custody. [ADR-0046](0046-trust-exact-managed-cimd-endpoints.md)'s
+RPC and provider-specific source custody. [ADR-0051](0051-trust-exact-managed-cimd-endpoints.md)'s
 managed-CIMD trust boundary remains unchanged.
 
 1. **Select an existing operator binding at creation.** The operator preconfigures permitted

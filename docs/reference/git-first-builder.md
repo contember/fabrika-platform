@@ -1,6 +1,6 @@
 # Git-first Builder
 
-The Git-first variant implements [ADR-0052](../decisions/0052-use-git-first-zerops-workspaces.md).
+The Git-first variant implements [ADR-0057](../decisions/0057-use-git-first-zerops-workspaces.md).
 An employee uses authenticated MCP to edit a working Git branch, deploy an ordinary
 application to its stable private Zerops preview, and explicitly open a pull request.
 

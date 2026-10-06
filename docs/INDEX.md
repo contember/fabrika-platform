@@ -17,25 +17,25 @@ handoff amendment.
 
 For local application development connected to an installation, see [Local builder](reference/local-builder.md).
 
-The current hosted redesign is [Git-first workspaces (ADR-0052)](decisions/0052-use-git-first-zerops-workspaces.md):
-ordinary Bun/Postgres applications, Zerops branch previews and explicit PRs. ADR-0052
+The current hosted redesign is [Git-first workspaces (ADR-0057)](decisions/0057-use-git-first-zerops-workspaces.md):
+ordinary Bun/Postgres applications, Zerops branch previews and explicit PRs. ADR-0057
 supersedes the earlier hosted requirements below for this variant. The
 [completed implementation record](archive/sprint-2026-10-05-git-first-builder.md) states the local acceptance results and remaining verification limits.
 See [Git-first Builder setup and workflow](reference/git-first-builder.md) for runtime ownership, operator setup and the local verification boundary.
 
-For the approved hosted builder extension, read [ADR-0044](decisions/0044-host-a-bounded-builder-through-iam-and-control.md)
-and [ADR-0045](decisions/0045-bound-hosted-git-writes-separately-from-source-delivery.md), followed by
-[ADR-0046](decisions/0046-trust-exact-managed-cimd-endpoints.md) for the exact operator-managed CIMD
+For the approved hosted builder extension, read [ADR-0049](decisions/0049-host-a-bounded-builder-through-iam-and-control.md)
+and [ADR-0050](decisions/0050-bound-hosted-git-writes-separately-from-source-delivery.md), followed by
+[ADR-0051](decisions/0051-trust-exact-managed-cimd-endpoints.md) for the exact operator-managed CIMD
 endpoint/DNS trust boundary; public-only DNS enforcement is not claimed.
-[ADR-0047](decisions/0047-select-preconfigured-bindings-and-provision-revision-previews.md) defines
+[ADR-0052](decisions/0052-select-preconfigured-bindings-and-provision-revision-previews.md) defines
 preconfigured creation bindings and automatic, fresh per-revision previews.
-[ADR-0048](decisions/0048-separate-execution-providers-from-deployment.md) separates static execution
-adapter selection from application deployment. [ADR-0049](decisions/0049-isolate-generated-code-from-app-data.md)
+[ADR-0053](decisions/0053-separate-execution-providers-from-deployment.md) separates static execution
+adapter selection from application deployment. [ADR-0054](decisions/0054-isolate-generated-code-from-app-data.md)
 and the approved [trusted-data spec](specs/hosted-builder-trusted-data.md) select per-app/environment
 trusted front doors with isolated generated execution, native Worker/D1 and Bun/Postgres data kernels.
-[ADR-0050](decisions/0050-connect-private-preview-routing-artifacts-and-delivery-flows.md) connects private candidate routing,
+[ADR-0055](decisions/0055-connect-private-preview-routing-artifacts-and-delivery-flows.md) connects private candidate routing,
 unpublished preview artifacts, and publication-flow-scoped delegation without extending old authority.
-[ADR-0051](decisions/0051-derive-runtime-allocation-and-inspection-from-operator-policy.md) supplies operator-owned
+[ADR-0056](decisions/0056-derive-runtime-allocation-and-inspection-from-operator-policy.md) supplies operator-owned
 allocation templates, exact automatic read-only inspection policy and independent hosted proxy artifact verification.
 The [Zerops startup contract](specs/zerops-trusted-startup.md) fixes the per-version manifest,
 credential names and initialization order for the default trusted listener.
@@ -77,7 +77,7 @@ deployment, with both provider gates required. Implementation and CI are approve
 deployment is outside this sprint. IAM authority, the trusted SQL kernel, Source revision enrollment,
 execution adapters and bounded transports are locally committed. Control/Source connected provisioning
 and publication pass their PostgreSQL gates. Default production startup, actual provider preview
-composition and the complete two-provider hosted E2E gate remain open. ADR-0050 records the approved
+composition and the complete two-provider hosted E2E gate remain open. ADR-0055 records the approved
 remaining seams; the sprint records measured checks and failures. A separately authorized temporary
 Swarm lifecycle probe was cleaned up; it does not authorize further cloud execution or deployment.
 

@@ -15,12 +15,12 @@ The [hosted-builder sprint](../sprints/sprint-2026-10-02-hosted-builder-producti
 `6b79dba` with scripted modern MCP E2E and SQLite store evidence. It does not prove public HTTPS,
 ChatGPT/Claude web-client interoperability, an actual dedicated execution host, cloud deployment from
 hosted delegation, or a coordinated Postgres/S3 restore. Accepted architecture is in
-[ADR-0044](../decisions/0044-host-a-bounded-builder-through-iam-and-control.md) and
-[ADR-0045](../decisions/0045-bound-hosted-git-writes-separately-from-source-delivery.md), with the
+[ADR-0049](../decisions/0049-host-a-bounded-builder-through-iam-and-control.md) and
+[ADR-0050](../decisions/0050-bound-hosted-git-writes-separately-from-source-delivery.md), with the
 managed-CIMD endpoint/DNS trust amendment in
-[ADR-0046](../decisions/0046-trust-exact-managed-cimd-endpoints.md).
+[ADR-0051](../decisions/0051-trust-exact-managed-cimd-endpoints.md).
 Creation bindings and revision-scoped previews follow
-[ADR-0047](../decisions/0047-select-preconfigured-bindings-and-provision-revision-previews.md).
+[ADR-0052](../decisions/0052-select-preconfigured-bindings-and-provision-revision-previews.md).
 The core data API needs a detailed proposal and user approval before affected template, consumer and
 data-provisioning implementation can supply these witnesses; no data API topology is selected here.
 
@@ -40,7 +40,7 @@ Acceptance requires all of the following, with revision/configuration identities
    CIMD client identities/metadata URLs, exact callback URLs, supported OAuth profile and protocol
    requirements. Record source links and lookup date; do not derive production registrations from
    guessed URLs or fixtures. The operator approves the exact HTTPS metadata URLs and callback
-   allowlists, including trust in each metadata endpoint's DNS authority under ADR-0046.
+   allowlists, including trust in each metadata endpoint's DNS authority under ADR-0051.
    Verify that unregistered identities cause no metadata request, fetches use only configured URLs,
    redirects are rejected with manual redirect handling, and body/deadline/metadata restrictions deny
    issuance on failure. Public-only DNS enforcement or generic SSRF-safe fetch is not claimed or
