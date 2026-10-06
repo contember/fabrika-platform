@@ -6,18 +6,19 @@ services:
     working_dir: /workspace
     command: bun packages/builder-hosted-spike/src/server.ts
     env_file: .state/builder.env
-    environment:
-      FABRIKA_BUILDER_DATA_ROOT: /workspace/packages/local-stack/.state/builder
-      FABRIKA_BUILDER_HOST_DATA_ROOT: ${FABRIKA_BUILDER_HOST_DATA_ROOT:?builder spike supplies the host data root}
-      FABRIKA_BUILDER_RUNTIME_NETWORK: fabrika-builder-spike_builder-runtime
-      FABRIKA_BUILDER_UID: ${FABRIKA_BUILDER_UID:?builder spike supplies the host uid}
-      FABRIKA_BUILDER_GID: ${FABRIKA_BUILDER_GID:?builder spike supplies the host gid}
-      FABRIKA_IAM_ISSUER: http://iam.fabrika.localhost:18080
     volumes:
-      - ../..:/workspace
+      - ../..:/workspace:ro
+      - ${FABRIKA_BUILDER_HOST_DATA_ROOT:?builder setup supplies a fresh check directory}:${FABRIKA_BUILDER_DATA_ROOT:?builder setup supplies its matching container path}
       - /var/run/docker.sock:/var/run/docker.sock
-    networks: [platform, builder-runtime]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: [no-new-privileges:true]
+    networks: [platform]
     depends_on:
+      platform-db:
+        condition: service_healthy
+      object-storage:
+        condition: service_healthy
       iam:
         condition: service_healthy
     healthcheck:
@@ -44,7 +45,3 @@ networks:
   iam-public:
     ipam:
       config: [{subnet: 172.16.243.0/24}]
-  builder-runtime:
-    internal: true
-    ipam:
-      config: [{subnet: 172.16.244.0/24}]
