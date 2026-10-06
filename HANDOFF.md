@@ -1,5 +1,30 @@
 # Hosted builder completion handoff
 
+## Rebase checkpoint — 2026-10-06
+
+The `mcp-spike` branch was rebased onto local main at `6090968`. The duplicate
+installation descriptor test commit was superseded by main's semantic descriptor
+tests. Hosted decisions were renumbered to ADR-0049 through ADR-0057.
+
+Integration verification: the repository typecheck, formatter, linter and diff
+checks passed. The targeted Control/provider/runner suite passed 308 tests with
+PostgreSQL enabled. The full repository test command did not pass: it reached
+the ten-minute limit with failures, including isolated-test initialization errors
+and bundle-boundary assertions. No live provider acceptance or push was performed.
+
+The shared namespace admission and recovery integration preserves both execution
+paths. A remaining architectural issue is the runtime-owned proxy's historical
+`buildFromGit` transport: source identity is checked after activation, unlike the
+ordinary namespace's pinned upload to a reserved version. Extending immutable
+uploads to hosted proxy builds was approved in scope but is not implemented.
+The investigated approach is a Source-generated Git-tree-checked file inventory,
+bound to an exact upload/version receipt and checked by the compiler and inspector.
+It also requires an explicitly compatible pinned build recipe; existing pins and
+unresolved historical operations must not be silently converted. The final user
+instruction was to finish the rebase, rather than continue expanding its design.
+
+The original product handoff below remains historical context.
+
 Updated 2026-10-05. **The product goal is NOT complete.** Component test passes and
 source hash freezes do not establish a deployable application from ChatGPT.
 
