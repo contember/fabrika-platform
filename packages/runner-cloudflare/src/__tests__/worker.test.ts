@@ -200,7 +200,9 @@ describe('VozkaRunner.sourceProtocol', () => {
 
 function relayHarness(health: unknown, postError?: Error, failedWrites: readonly string[] = []) {
 	const sqlite = new Database(':memory:')
-	sqlite.exec('CREATE TABLE runs (id TEXT PRIMARY KEY, app_id TEXT, env TEXT, status TEXT, exit_code INTEGER, finished_at INTEGER, cancel_requested_at INTEGER)')
+	sqlite.exec(
+		'CREATE TABLE runs (id TEXT PRIMARY KEY, app_id TEXT, env TEXT, status TEXT, exit_code INTEGER, finished_at INTEGER, cancel_requested_at INTEGER)',
+	)
 	sqlite.exec('CREATE TABLE run_effect_fences (run_id TEXT PRIMARY KEY, app_id TEXT, env TEXT)')
 	sqlite.run('INSERT INTO runs (id, status) VALUES (?, ?)', [RUN_ID, 'running'])
 	const statement = (sql: string, values: SQLQueryBindings[]): SqlStatement => ({

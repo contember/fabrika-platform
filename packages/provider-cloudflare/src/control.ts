@@ -165,6 +165,7 @@ export interface CloudflareControlOptions {
 	startRun(job: CloudflareRunnerJob): Promise<CloudflareRunOutcome>
 	cancelRun(runId: string): Promise<void>
 	recoverRun?(runId: string): Promise<'running' | 'failed'>
+	observeRun?(runId: string): Promise<'terminal' | 'running' | 'unknown'>
 }
 
 const encodeEnvelope = <T>(codec: ProviderCodec<T>, value: T): ProviderEnvelope => ({
@@ -344,6 +345,12 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 		if (options.recoverRun === undefined) return { state: 'running' }
 		const state = await options.recoverRun(input.runId)
 		input.signal.throwIfAborted()
+		return { state }
+	},
+	observeRun: async (input) => {
+		const observe = options.observeRun
+		if (input.externalId !== input.runId || observe === undefined) return { state: 'unknown' }
+		const state = await observe(input.runId)
 		return { state }
 	},
 	cancel: async (input) => {

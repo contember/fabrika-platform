@@ -172,6 +172,7 @@ export function cfJobQueue<T>(queue: Queue<T>): JobQueue<T> {
  * structurally; naming it keeps the two adapters below reachable without a Workers RPC stub.
  */
 export interface CloudflareRunnerService {
+	observeRun?(runId: string, runnerKey: string): Promise<'terminal' | 'running' | 'unknown'>
 	sourceProtocol(runnerKey: string): Promise<typeof CLOUDFLARE_SOURCE_PROTOCOL>
 	startRun(job: CloudflareRunnerJob): Promise<RelayResult>
 	cancelRun(runId: string, runnerKey: string): Promise<unknown>
@@ -291,6 +292,11 @@ export function cloudflareControlProvider(
 			return startRunOnRunner(runner(bindings), job)
 		},
 		cancelRun: (runId) => cancelRunOnRunner(runner(bindings), runId, env.FABRIKA_RUNNER_KEY),
+		observeRun: async (runId) => {
+			const svc = runner(bindings)
+			if (svc.observeRun === undefined) return 'unknown'
+			return svc.observeRun(runId, required(env.FABRIKA_RUNNER_KEY, 'FABRIKA_RUNNER_KEY'))
+		},
 		recoverRun: (runId) => {
 			const svc = runner(bindings)
 			return svc.recoverRun(runId, required(env.FABRIKA_RUNNER_KEY, 'FABRIKA_RUNNER_KEY'))

@@ -328,6 +328,32 @@ describe('Cloudflare control provider', () => {
 		state = 'failed'
 		expect(await provider.reconcile(input)).toEqual({ state: 'failed' })
 	})
+	test('terminal observation requires matching runner identity and confirmed remote completion', async () => {
+		let state: 'unknown' | 'running' | 'terminal' = 'unknown'
+		let reads = 0
+		const provider = createCloudflareControlProvider({
+			accountId: 'account',
+			apiToken: 'token',
+			runnerKey: 'key',
+			...sourceOptions,
+			prepareClone: async source => source,
+			startRun: async () => ({ state: 'succeeded' }),
+			cancelRun: async () => {},
+			observeRun: async () => {
+				reads++
+				return state
+			},
+		})
+		if (provider.observeRun === undefined) throw new Error('missing observation')
+		const input = { runId: RUN_ID, externalId: RUN_ID, environment: deployInput().environment }
+		expect(await provider.observeRun({ ...input, externalId: 'foreign' })).toEqual({ state: 'unknown' })
+		expect(reads).toBe(0)
+		const states: ('unknown' | 'running' | 'terminal')[] = ['unknown', 'running', 'terminal']
+		for (const next of states) {
+			state = next
+			expect(await provider.observeRun(input)).toEqual({ state })
+		}
+	})
 	for (const kind of ['cancel_requested', 'lease_lost']) {
 		test(`${kind} interrupts an outstanding runner RPC without conflating lease loss with cancellation`, async () => {
 			const entered = Promise.withResolvers<void>()

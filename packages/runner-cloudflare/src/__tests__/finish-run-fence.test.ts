@@ -24,7 +24,10 @@ const { RunnerContainer } = await import('../RunnerContainer')
 const observation = (state: RunnerStatus['state'], runId = 'run-1'): RunnerStatus => ({ runId, state, startedAt: 1 })
 
 function backstop(db: SqlDatabase) {
-	const instance: unknown = Reflect.construct(RunnerContainer, [{ storage: { get: async () => undefined } }, { DB: db, RUN_LOGS: { put: async () => {} } }])
+	const instance: unknown = Reflect.construct(RunnerContainer, [{ storage: { get: async () => undefined } }, {
+		DB: db,
+		RUN_LOGS: { put: async () => {} },
+	}])
 	if (!(instance instanceof RunnerContainer)) throw new Error('failed to construct runner container')
 	return instance
 }
@@ -89,6 +92,18 @@ async function fixture() {
 }
 
 describe('runner-owned effect fence completion', () => {
+	test('read-only observation distinguishes matching terminal evidence from an unreachable or foreign run', async () => {
+		const { db, run } = await fixture()
+		const container = backstop(db)
+		expect(await container.observeDeploy('run-1')).toBe('unknown')
+		observed = observation('deploying')
+		expect(await container.observeDeploy('run-1')).toBe('running')
+		observed = observation('succeeded', 'foreign')
+		expect(await container.observeDeploy('run-1')).toBe('unknown')
+		observed = observation('succeeded')
+		expect(await container.observeDeploy('run-1')).toBe('terminal')
+		expect(run()?.status).toBe('running')
+	})
 	for (const status of ['succeeded', 'failed'] satisfies ('succeeded' | 'failed')[]) {
 		test(`${status} completion records the result and releases the matching fence without Control`, async () => {
 			const { db, fence, run } = await fixture()

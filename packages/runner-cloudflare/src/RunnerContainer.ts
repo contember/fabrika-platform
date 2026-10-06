@@ -52,6 +52,16 @@ export class RunnerContainer extends Container<Env> {
 	cancelDeploy(): Promise<void> {
 		return this.runGate.cancel(() => this.destroy())
 	}
+
+	async observeDeploy(runId: string): Promise<'terminal' | 'running' | 'unknown'> {
+		try {
+			const response = await this.deployFetch(`http://container${RUNNER_STATUS_PATH}`)
+			const status = parseRunnerStatus(await response.json(), runId)
+			return status.state === 'succeeded' || status.state === 'failed' ? 'terminal' : 'running'
+		} catch {
+			return 'unknown'
+		}
+	}
 	// Must match the in-container Bun server's fixed port (and the oblaka Container image's EXPOSE).
 	override defaultPort = RUNNER_PORT
 

@@ -105,6 +105,12 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 		return this.env.RUNNER.get(this.env.RUNNER.idFromName(runId)).recoverDeploy()
 	}
 
+	async observeRun(runId: string, runnerKey: string): Promise<'terminal' | 'running' | 'unknown'> {
+		await assertRunnerKey(this.env.FABRIKA_RUNNER_KEY, runnerKey)
+		if (typeof runId !== 'string' || !UUID.test(runId)) throw new Error('runner: invalid run id')
+		return this.env.RUNNER.get(this.env.RUNNER.idFromName(runId)).observeDeploy(runId)
+	}
+
 	// vozka-runner is RPC-only (invoked via the RUNNER_SVC service binding). It has no public route;
 	// a stray direct request just gets a 404 rather than crashing the worker.
 	override fetch(): Response {
