@@ -1,0 +1,26 @@
+name: Prepare offline hosted runtime fixtures
+description: Build the fixed native execution broker and supply immutable local test image identities.
+runs:
+  using: composite
+  steps:
+    - name: Build trusted Worker catalog and broker
+      shell: bash
+      run: bun run --filter @fabrika/provider-execution-cloudflare build:broker
+
+    - name: Build native execution test image
+      shell: bash
+      run: |
+        base_image="$(awk '/^FROM / { print $2; exit }' packages/provider-execution-cloudflare/docker/Dockerfile)"
+        docker pull "$base_image"
+        docker build --network=none --pull=false \
+          --tag fabrika-connected-native-default:local \
+          packages/provider-execution-cloudflare/docker
+        image="$(docker image inspect --format '{{.Id}}' fabrika-connected-native-default:local)"
+        echo "FABRIKA_TEST_CLOUDFLARE_BROKER_IMAGE=$image" >> "$GITHUB_ENV"
+
+    - name: Prepare real Caddy test image
+      shell: bash
+      run: |
+        docker pull caddy:2.10.2-alpine
+        image="$(docker image inspect --format '{{.Id}}' caddy:2.10.2-alpine)"
+        echo "FABRIKA_TEST_CADDY_IMAGE=$image" >> "$GITHUB_ENV"

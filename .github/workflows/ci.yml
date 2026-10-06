@@ -90,8 +90,52 @@ jobs:
           done
           docker exec fabrika-test-s3 curl -fsS -o /dev/null 'http://127.0.0.1:8888/buckets/fabrika-test/?limit=1'
 
+      - name: Prepare native hosted runtime fixtures
+        uses: ./.github/actions/prepare-hosted-native
+
       - name: Run full test suite
         run: bun run test
+
+      - name: Clean up test object storage
+        if: always()
+        run: |
+          if docker container inspect fabrika-test-s3 >/dev/null 2>&1; then
+            docker rm --force fabrika-test-s3
+          fi
+
+  builder-e2e:
+    name: Hosted builder connected end-to-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+    env:
+      FABRIKA_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Prepare native hosted runtime fixtures
+        uses: ./.github/actions/prepare-hosted-native
+
+      - name: Run hosted builder end-to-end suite
+        run: bun run test:hosted
 
   build:
     name: Build deployable artifacts
@@ -111,6 +155,9 @@ jobs:
 
       - name: Build proxy
         run: bun run --filter @fabrika/proxy build:check
+
+      - name: Build native hosted builder
+        run: bun run --filter @fabrika/builder-hosted-spike build:cloudflare
 
   release-artifacts:
     name: Verify release artifacts
