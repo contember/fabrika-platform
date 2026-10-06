@@ -29,28 +29,40 @@ The user's subsequent selections establish these **authoritative initial-product
   is shared contracts/logical core with Cloudflare Worker/D1 and Zerops Bun/Postgres implementations.
   This is the required native runtime pattern, not approval of a particular new backend design.
 
-Data topology, engine, invocation capabilities, dependencies and the new backend remain unapproved
-pending the detailed proposal. These requirements do not claim implementation or adoption.
+On 2026-10-04 the user approved the detailed
+[trusted-data design](../specs/hosted-builder-trusted-data.md), now recorded by
+[ADR-0049](../decisions/0049-isolate-generated-code-from-app-data.md): per-app/environment trusted
+front doors, isolated generated server execution, restricted/versioned definitions and policy/workflow
+ceilings, invocation capabilities, predetermined atomic SQL batches, managed Cloudflare roles/secret
+custody changes and separate trusted/execution Zerops projects. Committed outbox authority remains
+bounded and separate from normal invocation completion, with live reauthorization before sends.
+Existing dependency versions are required. This removes the data-design approval hold, not the
+implementation, independent review, dual-backend or cross-plane acceptance gates.
 
-**This clarification demands a revised runtime specification.** It does not silently supersede the
-approved architecture or authorize a shared data API, per-app composition, editable metadata/schema
-policy or declarative definition engine. Data topology and metadata/schema policy remain research
-questions requiring the requested detailed proposal and explicit user approval. Keep affected data,
-template and consumer work at that gate. Runtime foundation fixes can proceed independently.
+On 2026-10-05 the user instructed completion after explicitly approving all three
+production-composition seams in
+[ADR-0050](../decisions/0050-connect-private-preview-routing-artifacts-and-delivery-flows.md):
+private Cloudflare candidate routing, Zerops prepared unpublished source identity and
+publication-flow-scoped delegation. Their approval gate is closed. Owners continue router,
+artifact/allocation, delegation, default-root and connected-E2E implementation; this is not a
+finished-hosting claim. The leader-owned chronological run log holds the latest exact evidence.
+The [Builder operator inventory](../../packages/builder-hosted-spike/README.md#operator-startup-and-private-collaborators)
+records source-inspected configuration, private provisioning and explicit Source migration needs.
 
-The revised proposal must place SSO identity, backend data authorization, default scoped data and
+The approved runtime specification places SSO identity, backend data authorization, default scoped data and
 integration permission ceilings, security runtime/secrets, job/preview/publication policy and audit/
 operations under structural platform control. Generated code's authorization checks alone are not a
 guarantee. Arbitrary backend SQL, raw secrets or a shared-realm authentication bypass are not an
-acceptable substitute. Validated declarative data-type/schema/workflow inputs are one proposal to assess,
-not a chosen design. State separately what the platform enforces and what remains business correctness:
+acceptable substitute. Validated restricted data-type/schema/policy/workflow inputs are selected;
+they cannot widen operator ceilings. State separately what the platform enforces and what remains business correctness:
 authorized code can misuse authorized data, so no absolute bug-free/security claim follows.
 
-### Candidate product acceptance — scope/spec approval pending
+### Product acceptance — implementation witnesses pending
 
-Keep the fixed starter as a focused implementation witness. Propose these two distinct applications
-as the revised product acceptance goal; their detailed scopes, policies and executable specification
-need approval before implementation or acceptance gates change:
+Keep the fixed starter as a focused implementation witness. The approved data design requires two
+distinct application models and two differently authorized SSO users. Use the following candidate
+business scenarios to make that witness concrete; their app-specific policies and executable fixtures
+must be specified without silently expanding the approved product scope:
 
 | Application       | Candidate app-owned model and relations                                                       | Candidate state flow                                 |
 | ----------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
@@ -68,7 +80,8 @@ need approval before implementation or acceptance gates change:
   owner, source/revision, policy, live environments, cost limits and backups as product requirements,
   not authorization to implement unapproved operations features.
 
-This candidate is not a passing E2E, release-completion claim or approval of data architecture.
+These scenarios are not a passing E2E or release-completion claim. Data architecture is approved;
+its required behavior has not yet passed implementation acceptance.
 Existing repository/provider gates remain required; real-client/infrastructure acceptance stays in
 [backlog 92](../backlog/92-verify-hosted-builder-on-real-infrastructure.md).
 
@@ -131,7 +144,7 @@ treating these line numbers as evidence of completed work.
   [ADR-0047](../decisions/0047-select-preconfigured-bindings-and-provision-revision-previews.md):
   opaque selection of existing operator bindings, concrete-coordinate consent, automatic authorized
   platform preview provisioning and fresh data per revision. These are requirements, not completed
-  implementation witnesses. The separate core data API remains unapproved and under investigation.
+  implementation witnesses. ADR-0049 subsequently resolves its separate data-design gate.
 
 ### Baseline verification supplied by the coordinating session
 
@@ -171,7 +184,7 @@ These rows preserve historical checkpoints; use the latest table and disposition
 | Earlier source checks                       | 30 passed / 1 skipped / 197 assertions in four files; separate real-Postgres recovery 5 passed / 44 assertions, no skips | Overlapping scopes, not summed; final dispatch review and 245-test run below  |
 | Runtime integrity re-review                 | 19 passed / 108 assertions in six files; no findings                                                                     | Bounded mocked/in-memory integrity approval; full runtime still partial       |
 
-### Latest evidence supplied by the leader (2026-10-03)
+### Verified package checkpoint supplied by the leader (2026-10-03)
 
 | Witness                              | Reported result                                                                                                                           | Current limit / disposition                                                                                                                                                    |
 | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -184,9 +197,9 @@ These rows preserve historical checkpoints; use the latest table and disposition
 | Runtime leader checks                | Seven files: 20 passed / 113 assertions; separate real-Docker offline check: 1 passed / 3 assertions                                      | Actual Postgres concurrency/fencing/edit-CAS/snapshot-restore with MemoryBlobs, not S3; credential-free CPU-leased Docker check; full runtime still partial                    |
 | Hosted consumer                      | 16 boundary tests / 94 assertions                                                                                                         | Incomplete and uncommitted; awaits data/spec and core seams; no live E2E                                                                                                       |
 
-Current repair commits are IAM/contract `7632b0d`, proxy `c84b3c0` and self-contained GitHub optional
+At this historical checkpoint, repair commits were IAM/contract `7632b0d`, proxy `c84b3c0` and self-contained GitHub optional
 dispatch guard `d9d0789`; earlier auth/GitHub/SDK commits remain `2a486e4` / `9bbf5b9` / `62ab52d`.
-Runtime and source remain uncommitted. These are supplied witnesses; scopes overlap and counts are not combined.
+Runtime and source were uncommitted at that checkpoint. These are supplied witnesses; scopes overlap and counts are not combined.
 Whole CI, complete backend/execution integration, fresh preview provisioning and a complete policy-enforced
 workflow remain unverified. A test pass does not close an active review fix round.
 
@@ -205,65 +218,178 @@ bare JWT Worker/RPC inspect, approve, deny and list attempts are refused. Final 
 Proxy escaped-path semantics are transport-observable: Cloudflare `Request.url` is normalized, not
 the original raw wire path. The repaired boundary preserves those semantics without claiming raw-wire parity.
 
+### Earlier integration checkpoint supplied by the leader (2026-10-04)
+
+- Execution/check integration is the next step, followed by trusted data and Delivery integration;
+  the goal remains the full hosted product, not only a check service. The public execution seam in
+  `@fabrika/provider-contract` follows ADR-0048 and is now accepted and committed as `36184ca`.
+  Fresh error normalization closes the codec-error secret leak; final independent review has no
+  findings. Leader normal-workspace typecheck, **25 tests / 364 assertions**, scoped lint/format/diff
+  passed. This accepts the execution contract, not an adapter or the complete product.
+- Data-contract leader normal-workspace typecheck and **63 tests / 159 assertions** passed;
+  independent review reports no findings. The initial review test could not resolve `zod`; workspace
+  setup resolved that blocker before the normal-workspace gate. This is contract evidence, not
+  implemented runtime authorization or a native data-kernel behavior witness.
+- Docker's one fix round repaired the P1 cross-attempt lane and P2 error-redaction defects. Independent
+  acceptance passed **23 tests / 169 assertions**, SQLite probes and normal-workspace typecheck.
+  The agent reports a real offline check passed; the leader's final real-Docker rerun is pending.
+  New Postgres tests are being implemented and are not verified. Keep those gates separate from
+  the earlier Docker 1-test/3-assertion witness; no full adapter/backend acceptance follows.
+- Swarm client/private-custody leader normal-workspace typecheck and **34 tests / 195 assertions**
+  passed. Review found three defects: P1 cross-attempt project-lane admission, P2 SQL-error redaction
+  and P2 handling of incoming `SwarmError`. One bounded fix round is pending. This is not acceptance
+  of the full Swarm provider or a broker. Preview dispatch must deny until the authorized provisioner
+  and trusted data composition exist.
+- Generic execution coordination, async hosted consumers, data model semantics and IAM data-authority
+  implementation are in progress. No passing full-product workflow or implemented data-authorization
+  guarantee is claimed. The earlier builder typecheck reported **six errors** at the integration seam;
+  a fresh integrated rerun must establish their disposition. Supplied earlier
+  diagnostics: `server.ts:29` expects 1 argument but receives 6; `service.ts:83` has a missing await
+  and expects 3 arguments but receives 1; `service.ts:95` expects 5 but receives 3;
+  `service.ts:111` expects 5 but receives 4; `templates.test.ts:170` passes a possibly undefined argument.
+  These earlier errors are not waived by scoped package passes; DOCS did not rerun typecheck.
+- The verified commit chain adds execution contract `36184ca` to auth `2a486e4`, GitHub `9bbf5b9`, SDK `62ab52d`, IAM `7632b0d`,
+  proxy `c84b3c0`, GitHub guard `d9d0789`, with documentation checkpoint `a9e00cc` and earlier YAML
+  correction `d2f3c2c`. Preserve the preceding evidence counts; scopes overlap and are not summed.
+- The leader's `bun install --ignore-scripts` preserved all **423 existing dependency identities**.
+  Added aliases are workspaces only; `zod` uses the existing version. This supplies workspace setup
+  evidence, not new dependency-version approval or a command run by DOCS.
+- Delivery's approved bounded re-gate below is being implemented; its policy contracts remain
+  unfrozen. Source's verified dispatch unit remains uncommitted while those contracts are underway;
+  Control/source/consumer integration cannot claim a passing publication workflow. The data-design
+  hold is removed by explicit approval, while its concrete contracts and behavior witnesses remain
+  required. No complete hosted workflow, full repository/CI pass or further cloud deployment is claimed.
+
+### Earlier committed and in-progress checkpoint supplied by the leader (2026-10-04)
+
+These are subsequent supplied results, not tests rerun by DOCS. Earlier counts and pending states
+remain chronological evidence; scopes overlap and are not summed. Preview, staging and CRUD hosting
+are **unfinished**. Neither the next backlog item nor the full product is marked complete.
+
+| Boundary                                          | Latest evidence                                                                                                                                          | Acceptance limit / next gate                                                                                         |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Durable CHECK coordinator                         | Committed `a39ad24`; leader actual-Postgres 41 passed / 0 skipped; separate legacy witness 1 test / 6 assertions                                         | CHECK coordination only; preview/staging activation remains unfinished                                               |
+| Lossless JSON boundary                            | Committed `2577b90`; P1/P2 semantic repair accepted; independent 60 tests / 280 assertions                                                               | Parsing preserves JSON meaning; it does not implement runtime data authorization                                     |
+| Swarm bounded transport/private custody           | Committed `1b30d76`; leader 65 tests / 530 assertions including actual Postgres                                                                          | Previous custody fix round closed; full adapter/broker remains in implementation and unaccepted                      |
+| Nested pages/ID narrowing/atomic-effect contracts | Committed `16f6d5f`; independent 84 passed / 0 failed and typecheck passed                                                                               | Core cursor, policy and atomic SQL behavior still require implementation witnesses                                   |
+| Cloudflare trusted role graph                     | Committed `735b18b`; leader 44 tests / 88 assertions and normal typecheck; native dry-run                                                                | Graph/credential-targeting evidence, not a Cloudflare rollout or candidate-first activation witness                  |
+| Native Cloudflare broker                          | Author-complete offline: 27 SDK/SQLite tests plus 6 real local-image tests                                                                               | Independent review pending; no Cloudflare cloud acceptance                                                           |
+| IAM data-authority metadata                       | Original source permission snapshot/grants and immutable delegation expiry fixes accepted by focused review: 13 SQLite cases, 13 Postgres cases skipped  | Core IAM work uncommitted; skipped Postgres cases prove no Postgres behavior; full gate below fails                  |
+| Full IAM leader gate                              | Actual Postgres: **696 passed / 3 FAILED / 0 skipped / 3,287 assertions / 53 files**                                                                     | Diagnosis pending for hook race/32-retry and dispatch races; never report this run as passed acceptance              |
+| Source observation integration                    | Author actual-Postgres 266 passed / 0 skipped, using older millisecond fixtures                                                                          | Independent P1 epoch-seconds defect under repair; integration not accepted                                           |
+| Private auth data-authority HTTP client           | Author 19 tests; independent combined 43 tests, no findings; normal typecheck; inputs/responses bounded to 64 KiB and 5 seconds                          | Client boundary accepted; core IAM implementation remains uncommitted                                                |
+| Bound creation                                    | Author 44 passed / 2 Postgres skips; generic definition plus immutable bindings and idempotent one-project-per-app/environment semantics                 | Server bindings/backup integration remains active; generic starter real-Bun landing/health/build is not CRUD hosting |
+| Local shutdown scope                              | Read-only scope rule accepted: scope AND current execution-provider/installation labels; author 9 tests with real Docker and foreign containers retained | Independent rerun hit a load error; workspace aliases now fixed, leader local gate pending                           |
+
+The native broker's pinned local base runs actual Bun **1.3.14**. It ignores the Node spawn UID/GID
+options; the author fixed privilege dropping through POSIX and verified thread credentials in the
+real local image. The user explicitly approved `node:child_process.spawn` and directed implementation
+without another approval question. An earlier summary describing spawn as rejected was incorrect.
+This local witness does not establish cloud runtime behavior or accepted broker isolation.
+
+The SQL kernel, invocation/outbox trusted front door, full Swarm adapter/broker, Cloudflare
+candidate-first rollout and source/Control publication orchestration are actively being implemented.
+Their transient signatures and authored work are **unaccepted and not execution evidence**;
+invocation dependencies are now linked. The existing historical local-stack containers remain
+untouched. No new cloud request, repository creation, push or publish is authorized by this checkpoint.
+
+The approved spec now states nested per-parent pages/counts/cursors and narrowing `byIds`, 1–32
+integration effects committed with domain changes, explicit trusted-facade `operationId` shared by
+IAM and SQL/outbox, and receipt-first idempotent replay without fresh effects. Child dispatch policy
+generation is independent of IAM invocation generation. Preserve original source permissions/grants
+and immutable expiry; normal parent completion/expiry does not invalidate already committed outbox
+authority, while cancellation, revocation and revision deactivation prevent new dispatch.
+
 ### Current unit review disposition
 
-| Unit                                                  | Review disposition                                                                                                                            | Required next gate                                                                                                                                                            |
-| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| auth-seams / WU1                                      | Committed `2a486e4` and SDK transport `62ab52d`; both reviewed without findings; local-port fix done                                          | Retain focused transport witnesses; full IAM OAuth/proxy integration remains independently gated                                                                              |
-| delivery-seams / WU6                                  | After one fix, remaining P1 findings; another unit fix round and re-gate required                                                             | Correct publication ingress, 64 KiB/256 KiB budget consistency and ancestor-path handling; do not claim the seam frozen or publication workflow complete                      |
-| GitHub / WU3                                          | Earlier profile commit `9bbf5b9`; self-contained optional dispatch guard committed `d9d0789`; final dispatch review without findings          | Preserve verified dispatch boundary; full source/Control/publication integration remains separate                                                                             |
-| templates / WU7                                       | Not committed; affected work held pending a new approved data specification                                                                   | P1 shared-realm auth bypass/raw DB credentials; P1 unnecessary service-ID registration blocking; P2 pagination/body limits; proposal and user approval precede implementation |
-| runtime / WU2                                         | Leader 20/113 across seven files with actual Postgres; separate real-Docker offline check 1/3; uncommitted                                    | Partial runtime only; MemoryBlobs is not S3; healthy-old-preview/fresh-revision data model held pending data approval                                                         |
-| IAM / WU8                                             | SQL/scope repairs approved; full real-Postgres package gate 597 passed / 0 failed / 2,389 assertions; no review findings; committed `7632b0d` | Retain session/live-grant and bare-JWT refusals; cross-plane/full-repository CI/E2E still open                                                                                |
-| proxy / WU9                                           | All three P2 repairs closed; final real-Caddy 290/1,502 and all three typechecks green; no review findings; committed `c84b3c0`               | Preserve one shared authorizer and transport-observable escaped-path semantics; complete preview/Control/E2E integration gates                                                |
-| Control / WU10                                        | Incomplete; webhook/poll paths do not yet enforce policy                                                                                      | Enforce effective policy at every publication/deployment ingress, including webhook/poll; re-gate with corrected delivery contracts                                           |
-| source / WU11                                         | Narrow dispatch repair verified; final review without findings; real-Postgres combined gate 245 passed / 0 failed / 0 skipped; uncommitted    | Imports unfrozen Delivery contracts; re-gate Delivery/Control routes before integration/commit; full source workflow not accepted                                             |
-| hosted-consumer / WU12 and affected data provisioning | Incomplete; 16 boundary tests / 94 assertions; affected data work held                                                                        | Await revised data/runtime spec and core seams; no accepted topology or editable metadata/schema policy, no live E2E                                                          |
-| Baseline-test unit                                    | Review passed; committed `d2f3c2c`                                                                                                            | YAML correction gate passed with the supplied focused evidence; no further fix round is pending for this unit                                                                 |
+| Unit                                                  | Review disposition                                                                                                                      | Required next gate                                                                                                                                                |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| auth-seams / WU1                                      | Committed `2a486e4` and SDK transport `62ab52d`; both reviewed without findings; local-port fix done                                    | Retain focused transport witnesses; full IAM OAuth/proxy integration remains independently gated                                                                  |
+| delivery-seams / WU6                                  | Approved bounded re-gate is in implementation; policy contracts remain unfrozen                                                         | Private ingress, server-compiled publication/source observations, explicit opt-in profiles, shared native/OAuth handler and trusted-total/path witnesses below    |
+| GitHub / WU3                                          | Earlier profile commit `9bbf5b9`; self-contained optional dispatch guard committed `d9d0789`; final dispatch review without findings    | Preserve verified dispatch boundary; full source/Control/publication integration remains separate                                                                 |
+| templates / WU7                                       | Not committed; data design now approved under ADR-0049                                                                                  | Implement separate trusted/generated artifacts; close shared-realm/raw-credential, service-ID registration and pagination/body findings; re-gate against the spec |
+| runtime / WU2                                         | CHECK coordinator committed `a39ad24`, actual-Postgres leader 41 passed / 0 skipped; legacy 1/6                                         | CHECK only; preview/staging/data activation, provisioner and fresh-revision/healthy-old witnesses remain open                                                     |
+| IAM / WU8                                             | Earlier repair `7632b0d` remains committed; latest full actual-Postgres gate 696 passed / 3 failed / 0 skipped                          | Diagnose hook/dispatch races before acceptance; focused metadata/client reviews do not close the failing full gate                                                |
+| proxy / WU9                                           | All three P2 repairs closed; final real-Caddy 290/1,502 and all three typechecks green; no review findings; committed `c84b3c0`         | Preserve one shared authorizer and transport-observable escaped-path semantics; complete preview/Control/E2E integration gates                                    |
+| Control / WU10                                        | Incomplete; webhook/poll paths do not yet enforce policy                                                                                | Enforce effective policy at every publication/deployment ingress, including webhook/poll; re-gate with corrected delivery contracts                               |
+| source / WU11                                         | Earlier narrow dispatch witness retained; observation author 266 passed / 0 skipped actual Postgres, but epoch-seconds P1 repair active | Older millisecond fixtures did not catch the defect; re-review correction and Delivery/Control publication integration before acceptance                          |
+| hosted-consumer / WU12 and affected data provisioning | Bound creation authored 44 passed / 2 PG skips; async consumers/data semantics/IAM/front-door work integrating                          | Generic landing/health/build is not CRUD hosting; server binding/backup, SQL/invocation/outbox and integrated typecheck gates remain open                         |
+| Execution contract                                    | Accepted and committed `36184ca`; clean final review; leader normal typecheck and 25 tests / 364 assertions; scoped quality green       | Preserve accepted dispatch/redaction semantics in adapter and coordinator integration; contract acceptance is not full execution acceptance                       |
+| Docker execution adapter                              | One lane/redaction fix round closed; independent acceptance 23/169, SQLite probes and normal typecheck passed                           | Leader final actual offline rerun pending; Postgres tests underway/unverified; no full backend or preview acceptance                                              |
+| Swarm client/private custody                          | Bounded transport/encrypted private custody committed `1b30d76`; leader 65/530 including actual Postgres                                | Custody repair closed; full adapter/broker remains in implementation and unaccepted                                                                               |
+| Cloudflare trusted graph / native broker              | Graph committed `735b18b`, leader 44/88 plus typecheck/dry-run; broker author offline 27 SDK/SQLite + 6 local-image tests               | Broker independent review pending; candidate-first rollout under implementation; no Cloudflare cloud acceptance                                                   |
+| Baseline-test unit                                    | Review passed; committed `d2f3c2c`                                                                                                      | YAML correction gate passed with the supplied focused evidence; no further fix round is pending for this unit                                                     |
 
 The managed-CIMD architecture blocker is resolved by the user-approved ADR-0046 trust decision.
 Auth and GitHub approvals close their reported fix-round findings, not the whole workflow. Delivery
-still needs a further fix/re-gate. ADR-0047 accepts creation/preview behavior without approving the
-separate data architecture.
+still needs a further fix/re-gate. ADR-0047's historical data-design hold is now resolved by ADR-0049;
+its immutable body records the earlier decision boundary.
 
-### Core data API proposal — user approval pending
+### Trusted data design — approved, implementation gates open
 
-The user requests a **detailed proposal before approval** of a separate trusted data API and
-model-controlled process arrangement. The coordinating session reports two read-only design agents
-researching it. Their investigation is not implementation authorization, and DOCS launches no agents.
-Neither per-app nor central API topology is selected. Keep affected templates, consumers and data
-provisioning held until the user approves the proposal and the resulting concrete specification.
+The former proposal graduated to the approved
+[spec](../specs/hosted-builder-trusted-data.md) and ADR-0049 on 2026-10-04. It selects
+per-app/environment trusted placement over a central API and separates generated server code from
+database/IAM custody. Its detailed restricted AST, live IAM intersection, invocation/SQL ceilings,
+outbox authority, native custody, migration and fresh-preview contracts govern implementation.
+No Contember Node/Postgres engine adoption or Cloudflare-native implementation proof is claimed.
 
-The proposal must address these decision-relevant points before implementation resumes:
+Freeze concrete data/IAM/provider seams with their owners before consumers implement them. Required
+witnesses include real D1/Postgres rollback and contention, revocation/late-effect races, direct-call
+and cross-scope denials, field/filter/join/count leaks, bounded outbox delivery after normal invocation
+completion, uncertain-send refusal, migration restore and healthy-old-preview preservation. The
+spec contains the full list and ownership handoffs. Data-API 64 KiB/256 KiB limits do not close the
+independent Delivery source-publication budget/profile/ingress review.
 
-- Satisfy the provider-native requirements above and support custom generated server-side business
-  logic under platform-owned security boundaries. Specify the engine, invocation capabilities and
-  dependencies for Worker/D1 and Bun/Postgres without requiring external Node/Postgres hosting for
-  Cloudflare. Contember research cannot count as a native Cloudflare implementation witness.
-- Compare per-app and central trusted data API placement, ownership and isolation with real tradeoffs;
-  do not present either as already chosen. Describe which process is model-controlled, where trusted
-  authorization would run and what data/credentials could cross each boundary.
-- Support user-proposed entities, fields, relations and workflows for distinct applications. Define
-  editable metadata/schema policy, validation, migrations and platform-enforced permission ceilings;
-  evaluate declarative definitions without treating them as selected. A requests-only API is insufficient.
-- Explain how the design resolves the P1 shared-realm authentication bypass and raw database
-  credential exposure found in templates. Specify independently enforceable project/app/environment
-  and principal boundaries, including direct-call and cross-project failure witnesses.
-- Explain creation from approved operator bindings and automatic preview provisioning without the P1
-  unnecessary service-ID registration dependency blocking use of an already prepared binding.
-- Specify fresh data per preview revision, healthy old selection on candidate failure, cleanup and
-  provider-separate staging/production data. Identify the backend/API/provisioning contracts required
-  to implement these approved lifecycle requirements without choosing an unapproved topology.
-- Define pagination, request/response body bounds and error behavior for the P2 findings, and reconcile
-  proposed payload budgets with the delivery contract's outstanding 64 KiB/256 KiB review findings.
-- Provide typed API and migration/restore/credential-custody contracts, meaningful authorization and
-  fault witnesses, and exact owner handoffs. State what requires user approval before source/code work.
+### Execution contract — accepted implementation, adapter integration pending
 
-This is a proposal brief and hold point, not an accepted data API design or an implementation result.
+ADR-0048 adopts the existing open provider-envelope pattern, one static execution adapter independent
+of deployment and private provider lease custody. The independently step-reviewed dispatch semantics
+are binding: SQL CAS persists an exclusive active marker before an external effect; a monotonic stop
+tombstone prevents future admission. Stop is confirmed only when **all** admitted senders are proven
+closed and external termination is proven. Paused/crashed/lost-response admissions remain unknown.
+Clock advance, lease/TTL expiry, new fences, budgets and new attempts across the same project lane
+cannot reclaim/bypass that admission. Late acquire responses enter only private durable cleanup
+custody, never execution. Swarm has no acquire idempotency key and GET cannot recover a lease secret;
+TTL is not termination proof. Fresh error normalization closed the codec-error redaction repair;
+the leader accepted and committed the contract as `36184ca` after a clean independent review,
+normal-workspace typecheck, 25 tests / 364 assertions and scoped lint/format/diff checks. Earlier
+pending-fix entries remain historical. Docker and Swarm adapter gates are separate.
 
-### Zerops Swarm VM execution candidate — read-only research
+### Delivery publication — approved bounded re-gate, implementation underway
 
-Official documentation checked on 2026-10-03 after the user asked about Zerops sandboxes:
+The latest user approval narrows the pending Delivery fix to the following contract and ingress
+behavior. The implementation unit is running; approval does not freeze unfinished contracts or
+accept a publication workflow. Record this gate here without changing accepted ADR bodies.
+
+- Accept publication only through exact authenticated private ingress. The trusted server compiles
+  the publication and its publication ID; callers cannot replace it with arbitrary source or self-
+  attested evidence. Trusted source observations bind head/base, PR, check results and protection
+  state before the permitted action.
+- Capabilities/profiles are explicit opt-in. Native `/api/rpc` and OAuth
+  `/api/automation/rpc` use the same handler and policy checks; neither route can bypass the
+  effective caller/app/environment/action intersection. Binding existence or a source event grants
+  no merge/deploy authority.
+- Enforce **64 KiB per file and 256 KiB combined total across all trusted publication files**,
+  including server-added/generated files. Apply the total to the full trusted bundle, not only the
+  model-submitted subset. Reject ancestor/path collisions before mutation. These bounds are
+  independent of the data API's request/response limits.
+- Preserve the existing immutable revision digest identity over **files plus plan**. A separate
+  files-only helper may represent publication content; it cannot silently redefine the stored
+  revision digest or source/review identity.
+- No automatic repository creation, workflow edits, force-push or cloud deployment is authorized
+  by this fix. Source retains its verified mutation-dispatch boundary and private credential custody.
+  Its unit remains uncommitted until the policy contracts and affected routes are re-gated.
+
+Required acceptance: consistent refusal through both ingress routes, server-owned publication/source
+evidence, opt-in policy narrowing, exact complete-bundle byte bounds, ancestor-collision denials and
+files-plus-plan identity preservation. Control/source/consumer integration and independent review
+must pass before the Delivery seam is declared frozen.
+
+### Zerops Swarm VM — approved adapter and bounded manual lifecycle witness
+
+The following official-documentation research was checked on 2026-10-03, before the
+subsequent implementation approval and limited live probe:
 
 - [Swarm overview](https://docs.zerops.io/swarm/overview) documents `swarm@1` Linux containers and
   `swarm-vm@1` Docker-capable VMs with their own kernel. The private orchestrator offers HTTP acquire,
@@ -283,10 +409,38 @@ Official documentation checked on 2026-10-03 after the user asked about Zerops s
 - [Zerops Box](https://zerops.io/box) is a distinct announced product marked **Soon**, not this
   documented Swarm service or evidence of an available Box implementation.
 
-Swarm VM is a promising **Zerops execution candidate only**. There is no adoption or architecture
-approval, implementation or live acceptance witness. It cannot replace the approved Docker execution
-boundary without a new approval/re-gate covering credentials, egress, isolation, lifecycle and recovery.
-It does not settle or replace the separate trusted data-security design.
+On 2026-10-04 the user approved the replaceable execution design in ADR-0048 and **only** a temporary
+standalone LIGHT project in `prg1`, `swarm-vm@1`, minimum 0/maximum 1 VM, 1 CPU, 1 GB RAM and 5 GB
+disk for a bounded lifecycle probe followed by deletion. No public route or VPN setup was used.
+The official orchestrator `/swagger/openapi.yml` was retrieved through the authenticated platform
+UI proxy: **62,058 bytes**, API version **1.0.0**, SHA-256
+`39edb731a31a419f9dfa0e33008f29c3d6656e3c30763babb3a9babad31bbc6e`.
+
+The first probe verified pool bounds, acquired a VM and inspected it without a lease. Its strict
+wrong-lease oracle then failed: the API returned `held-by-other`, not the assumed unknown-lease reason.
+The first project was deleted. The corrected probe required HTTP **400**, `containerAction` and the
+sanitized observed reason **held-by-other**. It used a second project with the same bounds, rather
+than changing the expected result to success. The leader reports all **nine manual checks passed**:
+
+| Manual check          | Supplied observation                                                                |
+| --------------------- | ----------------------------------------------------------------------------------- |
+| Pool limits           | Authorized 0/1 VM and resource bounds                                               |
+| Acquire               | ACTIVE, current-image, clean VM                                                     |
+| Inspect without lease | Observation succeeds without revealing lease custody                                |
+| Wrong lease           | HTTP 400 `containerAction`, sanitized reason `held-by-other`                        |
+| Normal exec           | UID 2023; Linux `6.6.142-0-virt`; Docker `26.1.5`; `API_TOKEN`/`ADMIN_TOKEN` absent |
+| Renew                 | 600-second TTL                                                                      |
+| Release               | Reset completed                                                                     |
+| Reacquire             | Same VM, new lease; previous `/tmp` file absent                                     |
+| Delete/wait           | HTTP 200 and empty inventory                                                        |
+
+Both temporary projects were deleted, with deletion validated by a separate project-list check.
+The probe was a local scratch harness, not committed and not a regression suite. The evidence is
+supplied by the leader, not rerun by DOCS. It does not prove hostile workload isolation, broker or
+firewall enforcement, deny-all egress, adapter crash safety, preview provisioning or the full hosted
+product. The nine successful checks do not make TTL a termination proof for unknown mutations.
+Further cloud mutation/deployment needs new approval; the limited test authorizes no application
+rollout or durable Swarm installation.
 
 ## Work units
 
@@ -319,8 +473,13 @@ port fix is done; IAM implementation review and proxy integration remain separat
 Postgres concurrent acceptance, fenced finish, edit CAS and snapshot restore with MemoryBlobs (not
 S3). A separate CPU-leased real-Docker credential-free offline check passed 1 test / 3 assertions.
 Earlier independent integrity review passed 19/108 without findings; its bounded fixes remain closed.
-No commit; **full runtime remains partial and unaccepted**. Healthy-old-preview/fresh-revision data
-model work is held pending data approval; these backend/check witnesses do not establish that lifecycle.
+CHECK coordinator is committed as `a39ad24`, leader actual-Postgres 41 passed / 0 skipped with separate
+legacy 1/6; **full runtime remains partial and unaccepted**. Execution contract `36184ca` is accepted.
+Docker's one lane/redaction repair round passed independent 23/169 acceptance and SQLite
+probes; later real-backend disposition must be independently recorded. Swarm transport/private custody
+is committed `1b30d76` at leader 65/530 including actual Postgres; full adapter/broker remains in
+implementation. Adapter integration and healthy-old-preview/fresh-revision data witnesses remain open;
+the earlier backend/check witnesses do not establish that lifecycle.
 
 - **Problem.** State and concurrency are process-local, Docker shares preview placement, and staging
   bypasses Control (`store.ts:24–38`, `runtime.ts:146–187`, `service.ts:104–112`).
@@ -333,7 +492,7 @@ model work is held pending data approval; these backend/check witnesses do not e
   for policy-bound source/job/review identity. Compile outside Control and source. Hand hosted tool,
   policy, Git/Control orchestration and UI changes to WU12; hand starters to WU7.
   Apply ADR-0047's fresh data per revision, platform-owned literal-host/network/proxy/IAM provisioning
-  and healthy-old-preview retention; do not select or implement an unapproved core data API topology.
+  and healthy-old-preview retention under the approved trusted-data spec and ADR-0049.
 - **Acceptance / witness.** Real Postgres/S3 tests prove immutable revision identity, stale-edit
   refusal, cross-project refusal, revision-bound review and crash recovery. Fault tests prove single
   lease ownership, bounded cancellation/expiry, no orphan routing activation and retention that keeps
@@ -405,8 +564,8 @@ publication workflow acceptance remains separate.
 
 ### WU6 — Typed delivery seams (effort M; delivery-seams unit)
 
-**Current disposition:** after one fix round, remaining P1 publication-ingress, 64 KiB/256 KiB budget and
-ancestor-path findings require another implementation fix round and re-gate. Not frozen or complete.
+**Current disposition:** the user approved the bounded private-ingress/publication/opt-in/byte-budget/
+path and identity re-gate above; implementation is running. Policy contracts are not frozen or complete.
 
 - **Problem.** IAM claims, Git profiles, builder consumers and Control authorization must agree;
   app-only grants cannot express the hosted environment intersection (`control-contract/src/rpc.ts:128–185`).
@@ -418,17 +577,19 @@ ancestor-path findings require another implementation fix round and re-gate. Not
 - **Acceptance / witness.** Contract tests reject malformed provider/source coordinates and unsafe
   mutation inputs. Cross-plane negative tests and both target deployment witnesses remain required
   when callers/owners implement the contracts; seam completion alone does not pass those gates.
-  Correct and witness publication ingress, consistent payload budgets and ancestor-path rejection
-  before re-review; do not infer a complete publication workflow from prior unit results.
+  Witness exact private publication ingress, server-owned publication/source evidence, opt-in profiles
+  and the shared native/OAuth handler. Bound each file to 64 KiB and all trusted files combined to
+  256 KiB; reject ancestor collisions and preserve files-plus-plan revision identity before re-review.
+  Do not infer a complete publication workflow from prior unit results.
 - **Touch points.** `packages/control-contract/**` excluding its manifest, and
   `packages/control/src/source-connection-port.ts`. The latter remains exclusively reserved here;
   it is not claimed frozen before completion and review.
 
 ### WU7 — Provider starters (effort M; templates unit)
 
-**Current disposition:** not committed; affected work held for a new approved data specification.
+**Current disposition:** not committed; implement the approved trusted-data specification.
 Review findings: P1 shared-realm auth bypass/raw DB credentials, P1 unnecessary service-ID registration
-blocking, and P2 pagination/body limits. The detailed proposal above must precede user approval.
+blocking, and P2 pagination/body limits remain behavior gates, not a continuing data-design hold.
 
 - **Problem.** The baseline has one fixed Bun/SQLite starter rather than independent target artifacts.
 - **Verify first.** Inspect the existing starter and provider compiler contracts before changing source.
@@ -440,7 +601,12 @@ blocking, and P2 pagination/body limits. The detailed proposal above must preced
 
 ### WU8 — IAM lifecycle (effort L; IAM owner)
 
-**Current disposition:** SQL and malformed-scope repairs approved and committed with IAM/contract
+**Current disposition:** latest leader full actual-Postgres gate has **696 passed / 3 failed /
+0 skipped / 3,287 assertions / 53 files**. Hook race/32-retry and dispatch-race diagnosis is pending;
+this is a failed gate. Focused metadata fixes passed review at 13 SQLite cases with 13 Postgres skips;
+the private HTTP client passed independent combined 43 tests, but core IAM is uncommitted.
+
+**Earlier accepted repair:** SQL and malformed-scope repairs approved and committed with IAM/contract
 as `7632b0d`. CPU-leased full real-Postgres `bun test packages/iam packages/iam-contract` passed
 597 tests / 0 failures / 2,389 assertions across 52 files. Independent review
 `ses_eff0c36c8ffeRidtc4k5NEZaOd` reports no findings. All IAM/contract typechecks are green; changed
@@ -521,7 +687,11 @@ contracts and all-ingress policy witnesses are required before claiming publicat
 
 ### WU11 — Private source mutations (effort L; source owner)
 
-**Current disposition:** final dispatch review reports no findings; narrow source/GitHub repair is
+**Current disposition:** source observation integration author reports actual-Postgres 266 passed /
+0 skipped, but its older millisecond fixtures missed an independent P1 epoch-seconds defect. Repair
+is active; observation/publication integration is not accepted.
+
+**Earlier narrow repair:** final dispatch review reports no findings; narrow source/GitHub repair is
 verified. Leader real-Postgres run passed 245 tests / 0 failures / 0 skips across 12 files in both
 suites, including hard-crash Postgres recovery. GitHub/source/provider-Zerops typechecks and scoped
 lint/dprint/diff are clean. Self-contained GitHub guard is committed `d9d0789`; source remains
@@ -545,9 +715,12 @@ expiry findings are closed for the narrow repair; earlier counts remain in the h
 
 ### WU12 — Hosted tools, policies and review (effort L; hosted-consumer owner)
 
-**Current disposition:** 16 boundary tests / 94 assertions reported; incomplete and uncommitted, with no
-live E2E. Consumer completion awaits data/runtime specification and core seams. Affected data work is
-held for the detailed proposal and approval; neither topology nor editable metadata/schema policy is chosen.
+**Current disposition:** bound creation author 44 passed / 2 PG skips; immutable server bindings and
+backup integration remain active. Generic real-Bun starter landing/health/build is not CRUD hosting.
+Earlier consumer 16/94 and data-contract 63/159 remain history; committed JSON/nested/effect seams
+have subsequent witnesses above. SQL kernel, invocation/outbox front door and IAM data authority
+are still being implemented and unaccepted. A fresh integrated builder typecheck must establish
+the earlier six-error checkpoint's disposition; preview/staging/CRUD and full cross-plane gates remain open.
 
 - **Problem.** Baseline tools enforce unconditional approval and local staging only.
 - **Verify first.** Consume completed/reviewed runtime, templates, auth and delivery seams; trace all
@@ -599,25 +772,25 @@ after affected units stop and acknowledge the new boundary; append the adjustmen
 
 The first six rows retain their assigned territory. IAM/contract and proxy repairs are reviewed and
 committed; source's verified narrow fix remains uncommitted on unfrozen Delivery contracts. Control
-remains incomplete and affected hosted-consumer/data work is held as recorded above. Territory
+remains incomplete; hosted-consumer/data work follows the approved spec and concrete seam gates. Territory
 assignment does not imply full workflow approval: Delivery still requires a fix/re-gate. No complete
 publication/deployment workflow is claimed.
 
-| Owner                  | Exclusive write territory (package manifests excluded except integration)                                                                                                   | Handoff                                                                                   |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| auth-seams / WU1       | `packages/auth-core/**`, `packages/auth/**`, `packages/jwks/**`, `packages/proxy-contract/**`, `packages/iam-contract/**`                                                   | IAM lifecycle, proxy consumers and Control                                                |
-| delivery-seams / WU6   | `packages/control-contract/**`, `packages/control/src/source-connection-port.ts`                                                                                            | Control/source enforcement and hosted consumers                                           |
-| GitHub / WU3           | `packages/github-app/**`                                                                                                                                                    | Private source adapter and provider callers; no builder-held credentials                  |
-| runtime / WU2          | Builder `src/model.ts`, `src/store.ts`, `src/store.test.ts`, `src/runtime.ts`, `src/{model,runtime}.test.ts`, `src/persistence/**`, `src/execution/**`                      | Templates, hosted consumers and composition                                               |
-| templates / WU7        | Builder `src/template.ts`, `src/templates/**`, `src/templates.test.ts`                                                                                                      | Runtime/source model and hosted consumers                                                 |
-| DOCS / WU5             | `docs/**`, `packages/builder-hosted-spike/README.md`                                                                                                                        | All code, manifests and workflows                                                         |
-| IAM / WU8              | `packages/iam/**`                                                                                                                                                           | Shared auth contracts remain auth-seams-owned                                             |
-| proxy / WU9            | `packages/proxy-core/**`, `packages/proxy/**`, `packages/provider-cloudflare/src/proxy-worker.ts`                                                                           | Proxy contracts remain auth-seams-owned                                                   |
-| Control / WU10         | `packages/control/**` except `src/source-connection-port.ts`                                                                                                                | Delivery seam port remains delivery-seams-owned and is not yet frozen                     |
-| source / WU11          | `packages/source-zerops/**`, `packages/provider-zerops/src/source/**`, `packages/provider-zerops/src/source.ts`                                                             | Cloudflare uses its independent Control/source path; no common source service             |
-| hosted-consumer / WU12 | Builder `src/service.ts`, `src/mcp.ts`, `src/server.ts`, `src/schema.ts`, `src/ui.ts`, `src/ui.js`, `src/style.css`, `src/{service,mcp,server,schema,ui}.test.ts`, `e2e/**` | Runtime, templates, contracts and integration                                             |
-| integration / WU4      | `packages/local-stack/**`, `packages/installation-*/**`, root manifests/scripts/lockfile, `.github/workflows/**`, all package manifests                                     | Assigned code changes go to their owners; no concurrent edits in their territory          |
-| Leader                 | All remaining unassigned files                                                                                                                                              | Explicit assignment before another unit writes; no concurrent edits in reserved territory |
+| Owner                  | Exclusive write territory (package manifests excluded except integration)                                                                                                                              | Handoff                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| auth-seams / WU1       | `packages/auth-core/**`, `packages/auth/**`, `packages/jwks/**`, `packages/proxy-contract/**`, `packages/iam-contract/**`                                                                              | IAM lifecycle, proxy consumers and Control                                                |
+| delivery-seams / WU6   | `packages/control-contract/**`, `packages/control/src/source-connection-port.ts`                                                                                                                       | Control/source enforcement and hosted consumers                                           |
+| GitHub / WU3           | `packages/github-app/**`                                                                                                                                                                               | Private source adapter and provider callers; no builder-held credentials                  |
+| runtime / WU2          | Builder `src/model.ts`, `src/store.ts`, `src/store.test.ts`, `src/runtime.ts`, `src/{model,runtime}.test.ts`, `src/persistence/**`, `src/execution/**`                                                 | Templates, hosted consumers and composition                                               |
+| templates / WU7        | Builder `src/template.ts`, `src/templates/**`, `src/templates.test.ts`                                                                                                                                 | Runtime/source model and hosted consumers                                                 |
+| DOCS / WU5             | Current integration assignment: trusted-data spec and its old idea path, specs/ideas indices, ADR-0048/0049, ADR-0047 frontmatter only, decisions index, `docs/INDEX.md`, this sprint and spike README | All other docs, code, manifests and workflows; exact files assigned by the leader         |
+| IAM / WU8              | `packages/iam/**`                                                                                                                                                                                      | Shared auth contracts remain auth-seams-owned                                             |
+| proxy / WU9            | `packages/proxy-core/**`, `packages/proxy/**`, `packages/provider-cloudflare/src/proxy-worker.ts`                                                                                                      | Proxy contracts remain auth-seams-owned                                                   |
+| Control / WU10         | `packages/control/**` except `src/source-connection-port.ts`                                                                                                                                           | Delivery seam port remains delivery-seams-owned and is not yet frozen                     |
+| source / WU11          | `packages/source-zerops/**`, `packages/provider-zerops/src/source/**`, `packages/provider-zerops/src/source.ts`                                                                                        | Cloudflare uses its independent Control/source path; no common source service             |
+| hosted-consumer / WU12 | Builder `src/service.ts`, `src/mcp.ts`, `src/server.ts`, `src/schema.ts`, `src/ui.ts`, `src/ui.js`, `src/style.css`, `src/{service,mcp,server,schema,ui}.test.ts`, `e2e/**`                            | Runtime, templates, contracts and integration                                             |
+| integration / WU4      | `packages/local-stack/**`, `packages/installation-*/**`, root manifests/scripts/lockfile, `.github/workflows/**`, all package manifests                                                                | Assigned code changes go to their owners; no concurrent edits in their territory          |
+| Leader                 | All remaining unassigned files                                                                                                                                                                         | Explicit assignment before another unit writes; no concurrent edits in reserved territory |
 
 Existing `packages/builder/**` local behavior remains governed by ADR-0042; the hosted unit cannot
 silently repurpose it. Units return changed files, checks with actual results, `outsideTerritory` and
@@ -649,10 +822,11 @@ No invented numeric production capacity or recovery-time target is implied by th
 - Multi-tenant SaaS, billing, central GitHub App custody, automatic repository creation, arbitrary
   OAuth client registration and replacing the local builder have no approved requirement here.
 - Platform self-deployment remains operator/CI-owned. Application tools cannot update the installation.
-- Implementation of the separate core data API/model-controlled process arrangement is not approved.
-  Per-app versus central topology remains undecided while two read-only design investigations proceed.
-  Affected template, consumer and data-provisioning changes await the detailed proposal, user approval
-  and a new concrete specification; do not ship the recorded P1/P2 template findings.
+- Broad backend/tenant-engine adoption is not approved. Implement only the approved trusted-data
+  spec using existing dependencies/versions and native Worker/D1 and Bun/Postgres compositions;
+  Contember's Node/Postgres engine is not a demonstrated Cloudflare implementation.
+- The sole live exception is the completed temporary Swarm test above. No additional cloud mutation
+  or deployment follows from data/adapter implementation approval.
 - Existing [Cloudflare executor credential exposure](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md)
   and [durable domain-audit delivery](../backlog/71-deliver-domain-audit-events-durably.md) are separate
   work. Preserve their recorded limits; this sprint cannot claim hardened cloud execution or durable
@@ -676,7 +850,13 @@ No invented numeric production capacity or recovery-time target is implied by th
 - [ADR-0047](../decisions/0047-select-preconfigured-bindings-and-provision-revision-previews.md)
   accepts preconfigured creation binding selection, concrete-coordinate consent, authorized automatic
   platform preview provisioning and fresh data per revision with healthy-old-preview preservation.
-  It does not approve the core data API or choose per-app versus central topology.
+  Its originally open data-design gate is resolved by ADR-0049; the old body is historical and immutable.
+- [ADR-0048](../decisions/0048-separate-execution-providers-from-deployment.md) accepts public open
+  execution contracts and private Docker/Swarm VM adapters, independent static deployment selection,
+  credential-free handles/private lease custody and non-expiring external mutation admission.
+- [ADR-0049](../decisions/0049-isolate-generated-code-from-app-data.md) and the
+  [spec](../specs/hosted-builder-trusted-data.md) accept per-app/environment trusted data placement,
+  isolated generated server code, restricted definitions, native kernels and bounded invocation/outbox authority.
 - User steering is **Zerops first, then independent Cloudflare**; both app target gates remain
   required. Each Control composition still selects one provider bundle. Provider choice is not a
   runtime-port choice or permission to share credential selection across providers.
@@ -690,21 +870,23 @@ No invented numeric production capacity or recovery-time target is implied by th
    and leader witnesses. Source's narrow dispatch fix is verified but source remains uncommitted on
    unfrozen Delivery contracts; re-gate Delivery/Control before full workflow acceptance or source
    integration. Runtime integrity and actual-Postgres/offline-Docker witnesses are bounded;
-   full runtime remains unaccepted and affected data topology held. Preserve ADR-0046/0047 and
+   full runtime remains unaccepted. Data design is approved under ADR-0049. Preserve ADR-0046/0047 and
    do not infer integrated completion from focused witnesses.
-2. Delivery needs an additional implementation fix round for the remaining P1 publication-ingress,
-   64 KiB/256 KiB budget and ancestor-path findings, followed by fresh tests/review. Keep it unfrozen.
+2. Complete the approved bounded Delivery re-gate above, including server-owned publication/source
+   evidence, explicit opt-in profiles, shared native/OAuth handler, complete trusted-file budgets,
+   ancestor collisions and unchanged files-plus-plan revision identity. Fresh tests/review are required;
+   keep policy contracts unfrozen while implementation runs.
    Complete Control policy enforcement on webhook/poll as well as direct RPC; no complete publication
    or deployment workflow can be claimed before these gates pass.
-3. Keep affected template, hosted-consumer and data-provisioning work held. Two read-only design
-   investigations are researching the core data API; wait for their detailed proposal and explicit
-   user approval before approving a separate trusted API/model-controlled process design or selecting
-   per-app versus central topology or editable metadata/schema policy. The product clarification
-   demands a revised runtime spec supporting app-owned models/relations/workflows and structural
-   platform security. Obtain scope/spec approval for the candidate equipment-loan and purchase-
-   approval acceptance scenario. Resolve the P1/P2 template findings; foundation fixes are not held.
-4. After approval of the concrete affected data specification, implement ADR-0047 binding selection
-   and platform-automatic preview provisioning with fresh revision data. Amend runtime selected-
+3. Integrate execution/check first using contract `36184ca` and durable CHECK coordinator `a39ad24`.
+   Preserve committed Swarm custody `1b30d76` while implementing its full adapter/broker. Re-gate
+   local shutdown after the load-error/alias repair; independently review the author-complete native
+   broker and implement candidate-first provider rollout. Diagnose the failed full IAM gate and
+   repair source's epoch-seconds defect. Rerun integrated builder typecheck against the earlier six-error checkpoint.
+   Adapter previews must deny until provisioned; do not substitute the manual probe for regression witnesses.
+4. Implement the approved trusted-data spec under ADR-0049 through owner-frozen contracts. Resolve
+   the P1/P2 template findings and implement ADR-0047 binding selection and platform-automatic
+   preview provisioning with fresh revision data. Amend runtime selected-
    availability behavior accordingly; run actual Postgres/Docker and old-preview-failure witnesses.
    Unit-only results are insufficient. Integration retains all package manifests and owner handoffs.
 5. Implement and run the Zerops source/Control/template/E2E path **first**. Its source binding is the
@@ -715,7 +897,7 @@ No invented numeric production capacity or recovery-time target is implied by th
 7. Leader runs required typecheck, lint, format, full tests and release checks under CPU leases,
    retains the corrected YAML independent-oracle regression witness, reviews negative/recovery
    witnesses, and records exact commands, results and skipped backend counts. Any new failure blocks
-   completion. Keep this sprint active while required gates, delivery fixes or data approval remain
+   completion. Keep this sprint active while required gates, delivery fixes or data implementation remain
    open. Supplied focused results, scoped lint/dprint and real-Caddy tests are not a whole-CI pass.
 8. Schedule backlog 92 after infrastructure inputs arrive. Only its real-host witnesses can close the
    client/provider/backup operational acceptance gap.
@@ -738,6 +920,9 @@ No invented numeric production capacity or recovery-time target is implied by th
 
 Entries below are chronological historical checkpoints. Superseded failures, pending reviews and
 repair stages are retained as history; current evidence and dispositions above govern the active gate.
+
+The current integration checkpoint includes the explicitly approved trusted-data design and execution
+adapter work. Earlier entries describing a data-design hold remain historical, not active blockers.
 
 - 2026-10-02 — User-approved implementation/CI contract recorded at `6b79dba`; code facts reread by
   DOCS. Baseline verification counts are supplied by the coordinating session, not rerun here.
@@ -840,3 +1025,326 @@ repair stages are retained as history; current evidence and dispositions above g
 - 2026-10-03 — User requested Zerops sandbox research → Swarm VM candidate above, based only on
   official documentation. No live pool calls, adoption or architecture approval; Docker replacement
   needs explicit re-gating and independent data-security/isolation guarantees remain required.
+- 2026-10-04 — User approved independent execution providers → ADR-0048, and the detailed trusted-data
+  design → ADR-0049 / approved spec. Data-design hold removed; execution/check integration first,
+  then required Data/Delivery integration for the full hosted goal. Concrete contracts, review and
+  implementation witnesses remain open; existing dependency versions and verified local unit commits required.
+- 2026-10-04 — Independently step-reviewed execution dispatch semantics frozen; implementation still
+  has one codec-error secret-leak fix round pending the leader gate, uncommitted. Private Docker
+  offline-check implementation and Swarm client/lease custody are in progress; previews deny pending
+  provisioner. Fresh builder typecheck has six errors at the integration seams listed above.
+- 2026-10-04 — Limited authorized Swarm manual probe: official 62,058-byte/version-1.0.0 spec recorded
+  above; first wrong-lease oracle failed on `held-by-other`, first project deleted; corrected HTTP-400
+  `containerAction` oracle passed all nine checks at identical bounds in a second project. Both
+  projects deleted and independently absent from project listing. Scratch harness is not committed
+  or a regression suite; no hostile isolation, broker/firewall or full hosted acceptance claim.
+- 2026-10-04 — DOCS integration: proposal graduated to specs; navigation and ADR-0048/0049 added;
+  ADR-0047 changed only by exact `amended-by: 0049` frontmatter. Scoped dprint/diff checks, 190
+  relative file links and five heading fragments passed across ten assigned documents. Current
+  gates and historical evidence remain distinct. DOCS ran no code/cloud tests and made no commits.
+- 2026-10-04 — Subsequent read-only DOCS review reports no findings. Execution contract codec-error
+  normalization accepted after a clean independent review and committed `36184ca`; leader normal
+  typecheck, 25 tests / 364 assertions and scoped lint/format/diff passed. This closes the earlier
+  contract fix gate, not adapter or full-product integration.
+- 2026-10-04 — Data-contract leader normal-workspace typecheck and 63 tests / 159 assertions passed;
+  independent review has no findings after resolving its initial missing-`zod` setup failure. Contract
+  evidence does not establish runtime authorization. Leader `bun install --ignore-scripts` preserved
+  423 existing dependency identities; additions are workspace aliases with the existing `zod` version.
+- 2026-10-04 — Docker's one fix round closed P1 cross-attempt lane/P2 error redaction; independent
+  acceptance 23 tests / 169 assertions, SQLite probes and normal typecheck passed. Agent real offline
+  check passed; leader final real run pending. New Postgres tests underway, not verified. Swarm client/
+  custody leader normal typecheck and 34/195 passed; review leaves P1 cross-attempt lane, P2 SQL-error
+  redaction and P2 incoming-`SwarmError` handling for one pending fix round; no full provider/broker.
+- 2026-10-04 — Generic coordinator, async consumers, data model semantics and IAM data-authority
+  implementation active; no functional full-product claim. Approved Delivery re-gate above is in
+  implementation: exact private ingress, server-owned publication/source observations, opt-in profiles,
+  shared native/OAuth handler, 64 KiB/file and 256 KiB total trusted files, ancestor collisions and
+  unchanged files-plus-plan revision identity. Source's verified dispatch unit remains uncommitted
+  on underway policy contracts. No new repository/workflow/force-push/cloud authority is granted.
+- 2026-10-04 — Subsequent commits: CHECK coordinator `a39ad24` (leader actual PG 41 passed / 0 skipped,
+  legacy 1/6); accepted JSON semantic fixes `2577b90` (independent 60/280); Swarm bounded transport/
+  encrypted custody `1b30d76` (leader 65/530 including actual PG); nested-page/byIds/integration-effect
+  contracts `16f6d5f` (independent 84 passed / 0 failed, typecheck); CF trusted graphs `735b18b`
+  (leader 44/88, normal typecheck, native dry-run only). These commits do not finish preview/staging/CRUD hosting.
+- 2026-10-04 — Native CF broker author-complete offline: 27 SDK/SQLite + 6 real local-image tests,
+  actual Bun 1.3.14 pinned base. Node UID/GID options are ignored there; POSIX privilege drop verified
+  thread credentials. `node:child_process.spawn` was explicitly user-approved; earlier rejected-summary
+  interpretation corrected. Independent review pending; no CF cloud acceptance or rollout.
+- 2026-10-04 — IAM metadata snapshot/grants/immutable-expiry fixes accepted by focused review,
+  13 SQLite cases / 13 PG skips; private HTTP client author 19, independent combined 43/no findings,
+  normal typecheck, 64 KiB input/response and 5-second bounds. Core IAM uncommitted. Leader full actual
+  PG run **696 passed / 3 failed / 0 skipped / 3,287 assertions / 53 files**, hook race/32-retry and
+  dispatch-race diagnosis pending. This run fails acceptance and is not waived by focused review.
+- 2026-10-04 — Source observation author actual-PG 266 passed / 0 skipped used older millisecond
+  fixtures; independent P1 epoch-seconds defect under repair, integration unaccepted. Bound creation
+  author 44 passed / 2 PG skips; generic definitions, immutable bindings and idempotent one-project/
+  app-environment semantics authored, server binding/backup integration active. Real-Bun generic
+  starter landing/health/build is not CRUD hosting.
+- 2026-10-04 — SQL kernel/invocation/outbox front door, full Swarm adapter/broker, CF candidate-first
+  rollout and source/Control publication orchestration actively being written, unaccepted; transient
+  signatures are not executed evidence, invocation dependencies linked. Shutdown scope AND current
+  provider/install labels accepted read-only; author 9 real-Docker tests retain foreign containers;
+  independent rerun load error resolved by workspace aliases, leader local gate pending. Historical
+  running local-stack containers untouched; no new cloud/repository/push/publish authority.
+- 2026-10-04 — Approved data spec clarified: nested parent-specific page/count/cursor and narrowing
+  byIds; 1–32 `{ integrationId, payload }` effects, including effect-only mutation; one trusted facade
+  operationId shared across IAM/SQL/outbox; exact receipt replay before fresh reservation creates no
+  new effects. Child generation independent of invocation generation, source snapshot/grants/expiry
+  immutable; normal parent completion/expiry preserves committed outbox authority, cancellation/
+  revocation/revision deactivation prevents new dispatch. Implementation and full-product gates stay open.
+- 2026-10-04 — User approved completing the interconnected employee flow with integration/E2E tests
+  and mocked external providers, without production validation. The active completion gate is binding
+  selection → immutable custom revision → check → private enrollment/fresh-data preview → independent
+  Control publication/PR/merge/deploy. Further generic infrastructure work must serve this flow.
+- 2026-10-04 — Guided/hosted classification repair supplied full Control acceptance: 679 passed,
+  0 failed/skipped, 3,503 assertions across 63 files with actual Postgres. The unchanged guided daemon
+  completed two deployments and revocation. An immutable app/environment hosted marker replaces the
+  generic pairing receipt as classifier; missing configuration never downgrades a persisted marker.
+- 2026-10-04 — Native Builder supplied 24 focused passes / 251 assertions and both offline Worker
+  builds. Leader root typecheck initially failed only on an ambient D1 type leaked through the public
+  CF provider; explicit imported types and their existing package dependency repair the consuming
+  installation typecheck. Concurrent connected-E2E fixtures are still under implementation; no final
+  root typecheck or complete hosted-flow pass is reported.
+- 2026-10-04 — Independent runtime review accepted 49 scoped frontdoor/compiler tests and emitted
+  native/Bun builds. Independent CF rollout repair review accepted 112 tests and package typecheck.
+  SQL review accepted five repairs but reproduced a required incoming relation bypass when an endpoint
+  implicitly deletes a join row. Leader opened a separate bounded root-cause repair with a dual-dialect
+  rollback regression; SQL acceptance remains open.
+- 2026-10-04 — Outbox repair re-review accepted the approved logical-fence semantics. Exclusive admission
+  commits at the `pending` → `sending` SQL CAS. Final send authorization is the successful gate's SQL
+  snapshot; delaying delivery of that result does not move authorization after cancellation. A later
+  cancellation tombstone blocks subsequent authorization and automatic resend, but cannot prove that
+  the already-authorized sender has stopped. SQL, IAM and HTTP have no shared atomic cancellation point.
+  A local mutex would not establish a cross-process guarantee. Scoped evidence: 30 passed, no skips,
+  including real SQLite replay/dispatch; no external exactly-once or instantaneous revocation claim.
+- 2026-10-04 — Accepted Swarm execution adapter/broker committed locally as `06a5d24`. Leader leased
+  gate: 86 passed, 0 failed/skipped, 2,366 assertions with actual Postgres; adapter and broker typechecks,
+  scoped format and lint passed. Native Swarm source execution remains separately unenabled. Private
+  IAM target enrollment, Control provisioning, both preview compositions and the connected E2E gate
+  are in progress. No push, publication or application deployment occurred.
+- 2026-10-04 — Accepted immutable IAM data authority, separate target provisioning and Control-only
+  private delegation refresh committed locally as `2c84d64`. Independent enrollment checks: 64 passed,
+  0 failed/skipped, 321 assertions with SQLite and actual Postgres. Bounded SDK transports committed as
+  `879dfd2`; leader full auth SDK gate: 169 passed, 0 failed, 5,556 assertions. Builder must use its
+  ephemeral source OAuth credential for interactive delegation; it never holds the Control refresh key.
+- 2026-10-04 — Accepted SQL kernel, invocation/data HTTP, trusted frontdoor and outbox committed as
+  `cc34f8c`. The dependent implicit-join deletion rollback repair closed the earlier SQL finding.
+  Leader data-core gate: 186 passed, 0 failed/skipped, 1,012 assertions with actual Postgres; typecheck,
+  scoped lint and formatting passed. These package results do not establish the whole hosted flow.
+- 2026-10-04 — Native Source merge → deployment counterexample repaired: historical PR base/head
+  remain immutable; fresh `currentBaseCommitSha` must equal the actual merge and expected deploy SHA.
+  Native GitHub HTTP-mock publication → PR → squash merge advancing `main` → queued exact-SHA deploy
+  passed independently on SQLite and Postgres. Wrong SHAs/ref and movement after enqueue refuse effects.
+  Contract and private compiler overhead accepted independently: 47 passed / 257 assertions; private
+  request bound is 73,728 bytes, while the public publication RPC remains limited to 65,536 bytes.
+  Contract committed as `c8dd7fc`; implementation integration remains uncommitted.
+- 2026-10-04 — Leader local Postgres/S3 backend gate: 163 passed, 0 failed, 585 assertions across
+  11 files. Docker custody regression committed as `f7d0fa5`. Initial combined root gate failed;
+  clock-sensitive UUID/deadline tests were made deterministic without relaxing their assertions
+  (`9de70fe`), and the stale proxy strip-list expectation now requires the trusted gate marker
+  (`53ef57e`). The unchanged guided daemon passed its focused two-deploy/revocation rerun. Strict
+  emitted native wrappers, connected preview recovery and the final root gates are still open.
+- 2026-10-04 — Control private IAM enrollment author reports 724 full Control passes with Postgres.
+  Independent review passed 21 focused tests / 192 assertions but reproduced a pending-receipt model
+  digest contradiction. One bounded repair round now compares the complete parsed receipt with its
+  immutable reservation identity, including actions, targets, permissions and stable request IDs.
+- 2026-10-04 — Connected integration exposed another production gap hidden by test-side configuration
+  changes: static Source custody knew only the template ref, while publication uses an exact immutable
+  revision ref. Private ceiling-bounded Source revision enrollment, compiler path/bundle evidence and
+  native/Bun transports are being connected. Zerops allocation/origin discovery and private role upload
+  are implemented; candidate-specific trusted-project health and durable stable-proxy selection remain
+  active. No complete passing two-provider hosted acceptance or final release gate is claimed.
+- 2026-10-04 — Leader isolated release pack and tarball smoke passed for all 30 public packages at
+  the local validation tag `v0.0.0-ci.0`; no package was published. The corrected clock/quota regressions
+  passed 93 tests across three files with real Postgres. Native strict type-graph isolation now passes
+  the 14-test emitted-wrapper suite; the full provider package passed 204 tests / 1,909 assertions.
+- 2026-10-04 — Latest leader connected hosted gate: 8 passed, 2 failed, 205 assertions across five
+  files. Binding-scoped OAuth creation/read, real IAM/MCP, Control refresh, both emitted-runtime CRUD
+  cases and the current Cloudflare full-flow fixture passed. Zerops preview recovery and PR-only
+  consent remain failing. Preview fixtures still require replacement with real provider coordination;
+  provider labels on a local runtime are not native preview acceptance.
+- 2026-10-04 — Independent Source enrollment review reproduced changed model bytes at identical
+  paths passing an enrolled immutable revision ref. One repair round now compares the actual canonical
+  publication model digest with the enrolled digest before reservation or dispatch. Other enrollment
+  transport/ceiling checks passed on SQLite and Postgres; the unit is not accepted until re-review.
+- 2026-10-05 — User instructed completion after the explicit three-seam approval request → ADR-0050.
+  Implementation resumes for the private Cloudflare probe router, Zerops prepared-preview source
+  identity and publication-flow-scoped delegations. Source model-byte repair passed bounded independent
+  acceptance and was committed as `d493bc7`. Control/Source owner reports 1,098 tests passed with actual
+  Postgres, no failures/skips, including complete receipt integrity and connected publication. The
+  last whole hosted gate remains 8 passed / 2 failed until the production compositions are connected
+  and rerun; default Builder startup currently lacks those attachments.
+- 2026-10-05 — Completion integration preparation: native Builder build includes the actual
+  `cloudflare-native.ts` entrypoint; concrete provider and Source dependencies are runtime-owned.
+  Generated Zerops artifact check and release dependency validation pass. Leased pack and isolated
+  tarball smoke pass for all 30 public packages, including the native rollout and private Zerops
+  probe public subpaths. Release-script typecheck and scoped lint/format pass. These checks ran before
+  the remaining root/provider edits finished and are not the final integrated acceptance gate.
+  Node startup's hardcoded Docker dependency is being replaced with explicit static Docker/Swarm
+  composition using the previously accepted execution adapter; no live Swarm execution is authorized.
+- 2026-10-05 — Interim root typecheck was terminated by the command's 120-second timeout after
+  multiple package checks completed. It is not a passing root gate. The final root run requires a
+  longer command budget after the active compositions settle.
+- 2026-10-05 — Leader Node execution-composition gate uses actual SQLite and Postgres: 8 passed,
+  0 failed/skipped, 552 assertions. The static Swarm factory performs no startup/prepare HTTP calls;
+  native mock transport witnesses CHECK/artifact/confirmed stop and unknown-run custody after restart.
+  Independent read-only review accepted the four-file unit with no findings. Root caller must preserve the raw operator recipe before parsing and
+  align its existing Docker test fixture target; these are not bypassed by the unit's passing gate.
+- 2026-10-05 — Approved execution, trusted-data and completion-boundary decisions/spec are committed
+  locally as `814bc6c`; no push or deployment. Connected acceptance added an original-delegation-expiry
+  regression: OAuth refresh succeeds but retrying the old IAM delegation request currently extends
+  its ceiling. A separate IAM root-cause unit is fixing issuance; the failing assertion remains.
+  Complete E2E still waits for default provider preview/deployment compositions rather than injected
+  preview maps or a deployment provider returning `succeeded`.
+- 2026-10-05 — Default queued deployment also requires a compiler-approved native deployment
+  reference pinned to the actual merged commit and revision; a Control enrollment bundle is not a
+  native rollout approval. Source's published candidate custody and Control's private runtime
+  allocation/preview/retirement roots are being connected. Stable Zerops selection's mandatory baked
+  proxy verification now has a serving-side owner on the existing private health listener; no health,
+  environment or fixture response substitutes for the artifact proof.
+- 2026-10-05 — User again instructed completion after the explicit remaining three-boundary status
+  report → ADR-0051. Operator allocation templates, Control/IAM-owned exact inspection enrollment,
+  read-only full-trusted IAM binding and baked/loaded proxy evidence with project-local inspection are
+  approved. Implementation and both default-root E2E gates remain open. The hosted CI gate now also
+  includes the actual default-native test and prepares the trusted broker/Caddy images; no live
+  application deployment or publication is part of this change.
+- 2026-10-05 — Independent review accepted ADR-0051 and its navigation entries. Delegation review
+  closed the live-mint and initial-bootstrap regressions after actual Postgres rechecks, but found a
+  new P1: later bootstrap membership can replace lost original source-grant permissions on retry,
+  private refresh and data establishment. The prior repair round is closed; a separately gated IAM
+  provenance unit now preserves original authority backing rather than trusting later elevation.
+  No IAM all-green or complete-product acceptance is claimed from the 972-pass/1-fail interim run.
+- 2026-10-05 — The original-source authority unit passed independent review and 40 SQLite/actual
+  Postgres checks. Its versioned persisted provenance prevents later bootstrap membership from
+  replacing lost original grant permissions. The latest IAM/auth run passed 1,216 tests with zero
+  failures or skips (11,054 assertions, 83 files); this is package evidence, not product acceptance.
+  The dedicated `fabrika-test-pg` container disappeared during concurrent local work. The leader
+  restored an isolated cached Postgres 17 instance on `127.0.0.1:55433` and confirmed readiness.
+  Helpers inspect its fresh credentials privately. The previously frozen broker image is also
+  absent; current compiler changes require a fresh verified image before final hosted acceptance.
+  The hosted CI job now provisions its own PostgreSQL service for the mandatory Source witness.
+- 2026-10-05 — Independent automatic-inspector review found one P1 credential-separation defect:
+  padded administrator-key configuration bypasses raw inspection-key collision checks, allowing an
+  inspection credential to perform foreign-app administrative writes. Its single repair round must
+  validate normalized credentials in shared IAM assembly before Worker or Bun exposes capabilities.
+  The previously green 1,216-test run does not establish acceptance of this boundary.
+  Serving evidence now includes a compiled baked artifact with fresh real-Caddy autosave inspection,
+  private proof success, public proof refusal and runtime-manifest override refusal. Independent
+  serving review is active; its compiler/Control/Source attachment remains a separate product gate.
+- 2026-10-05 — Both IAM authority units are independently accepted and landed locally in `63e5fed`.
+  The repaired full IAM/auth suite passed 1,222 tests, zero failures/skips, 11,163 assertions across
+  83 files. Independent collision rechecks passed nine SQLite/Postgres tests and the original
+  production-module reproduction. The inspector key cannot become an administrator credential.
+  The local Docker composition repair is independently accepted: selected roots must match the
+  Compose mount, and Swarm is rejected before settings writes or cleanup. Its scoped run passed
+  11 tests with one optional real-Docker lifecycle witness skipped; package typecheck passed.
+  The hosted suite now uses `--isolate`. The latest completed root typecheck has two remaining
+  provider/Source test typing errors; root formatting found 20 draft files needing formatting.
+  Root lint exited successfully with 16 warnings and 1,913 informational diagnostics. Neither
+  successful lint nor package evidence closes the default two-provider product acceptance gate.
+- 2026-10-05 — Default Builder proxy-binding attachment passed its upgraded shared-fixture scope:
+  25 tests, zero failures, 347 assertions. The producer is real Control SQL allocation custody with
+  separate Source SQL, default recorded inventory and mounted private HTTP read; no static success
+  reader. Builder typecheck and both offline native builds passed. Source's serving relay positive
+  still constructs the read handler directly; it has not exercised the compiler-emitted default
+  Bun listener. That emitted-listener Postgres witness and the full Builder immutable published
+  index graph remain product gates. The limited Source startup witness mocks its upstream published
+  registration transport. Serving recheck closed rejected-build output residue, but found a new P2:
+  failed rollback deletes the predecessor config backup. A separately gated backup-custody unit
+  must preserve that recovery file; its prior repair round is closed.
+- 2026-10-05 — The leader created the private `fabrika-connected-test-custody` network and attached
+  the designated custody backends at `fabrika-custody-postgres:5432` and
+  `http://fabrika-custody-storage:9000`. A trusted container completed a real SQL query and bucket
+  read. The new native database harness subsequently verified both custody backends, signed S3
+  reads, real per-allocation Postgres 18 DNS aliases, install/rollback/reopen and owned-resource
+  closure. Generated execution retains its separate network and credential restrictions.
+  The rebuilt native broker `sha256:8a9092c1287ae88998c433b30aad9c024b4f54143c97ebb42c0a7d5f7801e059`
+  is available; its 69 execution, 19 factory and four transport checks are pre-repair scoped evidence.
+  Independent Source review found three P2s: Source-version drift across probes, registration
+  responses too small for supported migrations, and latest-CHECK selection invalidating original
+  prepared custody. Their single coordinated repair round is active. Compiler review also requires
+  the canonical namespace parser to accept Control's colon grammar. Artifact identity remains open
+  until post-repair transitive bundle bytes are compared; no stale image proof is relabeled.
+- 2026-10-05 — The coordinated native operation contract now separates operation custody from the
+  actual source revision. Artifact factory, broker and catalog sources derive operation identity
+  from the immutable build reference; candidate Worker and physical D1 names use that operation.
+  The stable proxy/router, logical dataset and IAM revision remain unchanged. Independent scoped
+  artifact review found no actionable defects. Source-only execution checks passed 59 tests with
+  11 image-dependent skips; factory/transport checks passed 26 tests with two Docker skips. These
+  overlapping scopes are not a combined total or corrected-image acceptance. Broker/catalog byte
+  comparison and emitted-runtime verification remain gated on all-owner source freezes.
+- 2026-10-05 — The compiler frontdoor and asynchronous test-key unit is frozen. Cloudflare emits
+  service then human gates; Zerops preserves its public Data exception before those gates. Actual
+  proxy/JWT tests cover invalid-bearer refusal, human fallback and unchanged claims without token
+  minting. The five-file isolated regression passed 94 tests, and the emitted-wrapper scope passed
+  17 tests; those scopes are not additive. Builder strict typechecking passes after the external
+  execution fixture parses the unchanged canonical recipe through its existing schema. Independent
+  review accepted this new compiler unit with no findings and reran both actual compiled proxy/JWT
+  cases: two passed, zero failed, 728 assertions. The original CHECK/namespace review is separate.
+- 2026-10-05 — Shared native custody stays Builder-owned. Control's approved operator input is
+  `FABRIKA_CONTROL_NATIVE_RUNTIME_RESOURCES`, with `accountId`, infrastructure `stage`, unqualified
+  `scriptName`, and actual Builder recipe inventory in
+  `builder: { name, rolloutDatabase: { id, name }, artifactBucketName }`. Control must match account
+  and stage, and require its existing service-reference qualification to equal `builder.name`
+  exactly. The recipe uses its supplied name directly. Rollout D1 and execution R2 references use
+  the exact recipe identities; no default basename, prefix stripping or second DO namespace is
+  permitted. The owner graph checks passed 16 tests with zero failures and 122 assertions against
+  actual Builder recipes and installed IaC generation across local, stage and production settings.
+  Regeneration without native inventory preserved the exact Control Wrangler bytes and all three
+  existing migrations. The owner reports final Control and provider strict typechecks, scoped format
+  and lint checks passing. Independent storage-reference/graph review remains open, as do initial
+  proxy-manifest alignment and both complete default-provider employee flows. The external
+  CHECK witness may use the already-cached exact production
+  recipe image after digest/version checks; it does not authorize recipe changes or an OCI rebuild.
+- 2026-10-05 — Startup coordination is consolidated in
+  [the canonical revC contract](../specs/zerops-trusted-startup.md): fixed
+  `.fabrika/installed-candidate.json`, flat inspection registration/input and health,
+  no inspection-ID environment variable, and a 65,536-byte manifest. Source's local
+  expanded projection and materialized GZIP each have an approved 8 MiB ceiling;
+  existing compiler and full Git archive budgets remain unchanged. The real fixed
+  allocation bootstrap port retains its two-field receipt. A Source fixture that
+  attempted full placement with bootstrap v1 is corrected to test refusal before
+  effects, preserving the original allocation/ownership proof.
+- 2026-10-05 — Current-run leader verification found and repaired two concrete
+  provider-consumer mismatches. IAM issues a canonical 30-byte `px_` credential;
+  only the probe source-key parser now accepts that form alongside its existing
+  32–4096-byte range. Other authority-key bounds and separation remain intact.
+  The role-build reader accepts the exact trusted manifest deploy path while
+  retaining read support for the original descriptor; generated projection is
+  unchanged. An asynchronous provider fixture caused isolated-test initialization
+  failures and now computes its actual descriptor hash synchronously. Five edited
+  files are handed back to the sole provider integrator for final checks and freeze.
+  The corrected isolated provider scope passed 56 tests, zero failures, 755 assertions.
+  This replaces the earlier provider snapshot as test evidence, not final byte closure.
+- 2026-10-05 — The actual emitted default Zerops listener passed its focused
+  startup witness with Postgres: one test, zero failures, 1,275 assertions. It reads
+  its bounded own manifest and automatically installs private candidate health,
+  then uses real IAM service issuance/minting, narrow inspection and generated DATA
+  reads. Ordinary public frontdoor remains user-only. Source's actual mounted HTTP
+  prepared-upload witness subsequently passed one test, zero failures, 1,329 assertions.
+  These scopes are not a combined employee-flow or published-deployment acceptance.
+- 2026-10-05 — User instructed completion of the current run without starting more
+  agents. No further agents were started. Current release validation passes for
+  30 public packages using the local validation argument `--tag=v0.0.4`; nothing
+  was published. Root lint exits successfully with 17 warnings and 1,935 informational
+  diagnostics. Root format check still finds draft files, and root typechecking
+  has fixture diagnostics and a terminated 120-second attempt. Neither is passed.
+  Provider corrected freeze, Source/Control startup integration, coherent native
+  artifact bytes and both complete default-root employee flows remain open.
+- 2026-10-05 — Provider integrator replaced the obsolete snapshot with a checked
+  twelve-file source freeze. The existing independent reviewer matched all twelve
+  hashes and closed the unit without actionable findings. Its isolated combined
+  scope passed 57 tests, zero failures, 771 assertions; the earlier forbidden-ID
+  P2 is closed. The actual-issued IAM credential regression and exact old/new
+  descriptor-list negative cases are included. Compiler then matched the provider
+  freeze and passed its three-test startup/artifact/metadata scope with actual
+  IAM and Postgres (3,201 assertions). This overlaps the leader startup witness;
+  counts are not added. No corrected OCI artifact or complete product claim follows.
+- 2026-10-05 — The longer leader root typecheck completed with Source, Builder and
+  provider packages passing. Only the in-progress Control assignment test has a
+  `Uint8Array<ArrayBufferLike>` versus `ArrayBuffer` diagnostic at native GZIP
+  decoding; the diagnostic is sent to its existing owner without scheduling a new
+  agent run. Root scripts checking was not reached. Source's bounded archive repair
+  is approved: one concrete canonical manifest beyond at most 256 original files,
+  plus required deduplicated/bounded parent-directory TAR entries using the existing
+  internal header writer. Original file bytes/hashes and compiler limits are retained.
