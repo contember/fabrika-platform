@@ -87,8 +87,9 @@ async function postgres(): Promise<SqlDatabase> {
 }
 function loseSqlResult(db: SqlDatabase, matches: (text: string, values: readonly unknown[]) => boolean, committed: boolean): SqlDatabase {
 	let lose = true
+	const originals = new WeakMap<SqlStatement, SqlStatement>()
 	function wrap(statement: SqlStatement, text: string, values: readonly unknown[]): SqlStatement {
-		return {
+		const wrapped: SqlStatement = {
 			bind: (...parameters) => wrap(statement.bind(...parameters), text, parameters),
 			first: <T>() => statement.first<T>(),
 			all: <T>() => statement.all<T>(),
@@ -101,8 +102,18 @@ function loseSqlResult(db: SqlDatabase, matches: (text: string, values: readonly
 				return statement.run()
 			},
 		}
+		originals.set(wrapped, statement)
+		return wrapped
 	}
-	return { prepare: text => wrap(db.prepare(text), text, []), batch: statements => db.batch(statements) }
+	return {
+		prepare: text => wrap(db.prepare(text), text, []),
+		batch: statements =>
+			db.batch(statements.map(statement => {
+				const original = originals.get(statement)
+				if (original === undefined) throw new Error('foreign statement in fault-injection batch')
+				return original
+			})),
+	}
 }
 export async function fixture(
 	sql: SqlDatabase,

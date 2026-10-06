@@ -15,7 +15,6 @@ import { z } from 'zod'
 import { buildHostedDefaultCaddyConfigJson } from '../../../proxy/src/hosted-artifact'
 import { createControlRepositories } from '../db'
 import { NamespaceEffectRepository } from '../db/namespace-effects'
-import { deployLock } from '../services'
 import type { Env } from '../env'
 import { fixture as nativeFixture } from '../node/__tests__/zerops-runtime-selection.test'
 import { zeropsControlProvider, zeropsNamespaceProxySync, zeropsSourceConnectionAdmin } from '../node/provider'
@@ -25,6 +24,7 @@ import { zeropsSourceConnectionPort } from '../node/source-connection'
 import { createZeropsRuntimeRegistry } from '../node/zerops-runtime-registry'
 import { parseZeropsSelectionManifest, ZEROPS_RUNTIME_SELECTION_MIGRATIONS } from '../node/zerops-runtime-selection'
 import { FakeRepoSource } from '../repo-source'
+import { deployLock } from '../services'
 import { createHarness } from './helpers/harness'
 import { createPostgres, hasPostgres } from './helpers/postgres'
 
@@ -47,24 +47,25 @@ for (
 			let nativeServer: ReturnType<typeof Bun.serve> | undefined, sourceServer: ReturnType<typeof Bun.serve> | undefined
 			try {
 				const native = await nativeFixture(h.db), repositories = createControlRepositories(h.db), signal = AbortSignal.timeout(30_000)
+				const proxySource = {
+					repository: { owner: 'example', name: 'platform' },
+					commitSha: native.namespace.proxyBuildCommitSha,
+					descriptor: await createZeropsArtifactSourceDescriptor('zerops:\n  - setup: proxy\n'),
+				}
+				const demoHostname = parseZeropsSelectionManifest(native.namespace.approvedManifestJson).apps.find(app => app.id === 'demo')?.upstream.split(
+					':',
+				)[0]
+				if (demoHostname === undefined) throw new Error('missing demo hostname')
 				const target = {
 					provider: 'zerops',
 					version: zeropsNamespaceTargetCodec.version,
 					payload: zeropsNamespaceTargetCodec.encode({
 						projectId: native.namespace.projectId,
 						proxyServiceId: native.namespace.proxyServiceId,
-						proxyBuildFromGit: native.namespace.proxyBuildFromGit,
+						proxySource,
 						ready: true,
 					}),
 				}
-				await repositories.registry.createDeploymentNamespace({
-					id: 'namespace',
-					env: 'preview',
-					exclusiveAppId: null,
-					provider: 'zerops',
-					state: 'ready',
-					providerTargetJson: JSON.stringify(target),
-				})
 				const descriptor = await createZeropsArtifactSourceDescriptor('zerops:\n  - setup: app\n')
 				let deployInput: ProviderDeployInput | undefined
 				for (const app of parseZeropsSelectionManifest(native.namespace.approvedManifestJson).apps) {
@@ -107,7 +108,14 @@ for (
 							environment,
 							secrets: {},
 							vars: {},
-							managedEnvironment: {},
+							managedEnvironment: {
+								FABRIKA_RELEASE: null,
+								FABRIKA_OPERATIONS_DSN: null,
+								FABRIKA_IAM_ISSUER: null,
+								FABRIKA_APP_ID: null,
+								FABRIKA_ENVIRONMENT: null,
+								FABRIKA_SERVICE_KEY: null,
+							},
 							dryRun: false,
 							signal,
 							events: { log: () => {}, externalId: async () => {}, checkpoint: async () => {} },
@@ -120,6 +128,36 @@ for (
 					async fetch(request) {
 						expect(request.headers.get('authorization')).toBe('Bearer private-native-token')
 						const path = new URL(request.url).pathname
+						if (request.method === 'GET' && path === '/service-stack/demo-service') {
+							return Response.json({
+								id: 'demo-service',
+								name: demoHostname,
+								projectId: native.namespace.projectId,
+								status: 'ACTIVE',
+								activeAppVersion: { id: 'demo-bootstrap' },
+							})
+						}
+						if (request.method === 'GET' && path === '/service-stack/demo-service/env') {
+							return Response.json({
+								items: [{
+									id: 'demo-marker',
+									key: 'FABRIKA_MENV_PROTOCOL',
+									sensitive: true,
+									serviceStackId: 'demo-service',
+									content: JSON.stringify({
+										protocol: 1,
+										appId: 'demo',
+										environment: 'preview',
+										namespaceId: 'namespace',
+										projectId: native.namespace.projectId,
+										serviceId: 'demo-service',
+										hostname: demoHostname,
+										creationProcessId: 'demo-creation',
+										initialCodelessAppVersionId: 'demo-bootstrap',
+									}),
+								}],
+							})
+						}
 						if (path === '/service-stack/recorded-source') {
 							return Response.json({
 								id: 'recorded-source',
@@ -204,7 +242,7 @@ for (
 				})
 				const source = {
 					FABRIKA_ZEROPS_CLIENT_ID: 'operator-client',
-					FABRIKA_ZEROPS_PROXY_BUILD_FROM_GIT: native.namespace.proxyBuildFromGit,
+					FABRIKA_ZEROPS_PROXY_SOURCE_JSON: JSON.stringify(proxySource),
 					FABRIKA_ZEROPS_PROXY_IAM_URL: native.options.iam.issuer,
 					FABRIKA_ZEROPS_PROXY_IAM_KEY: native.options.iam.key,
 					FABRIKA_ZEROPS_ACCESS_TOKEN: 'private-native-token',
@@ -243,13 +281,20 @@ for (
 					RUNTIME_SELECTION: root.handler,
 				}
 				const provider = zeropsControlProvider(env, source, undefined, root.selection.proxyWriter)
-				const hook = zeropsNamespaceProxySync(source, repositories.registry, deployLock(env), env.DEPLOY_QUEUE, undefined,
-					new NamespaceEffectRepository(h.db), root.selection.proxyWriter)
+				const hook = zeropsNamespaceProxySync(
+					source,
+					repositories.registry,
+					deployLock(env),
+					env.DEPLOY_QUEUE,
+					undefined,
+					new NamespaceEffectRepository(h.db),
+					root.selection.proxyWriter,
+				)
 				await hook('namespace')
 				const writes = [...native.writes], admission = await root.selection.admission.current('namespace', native.namespace.proxyServiceId)
 				expect(writes).toHaveLength(4)
 				expect(admission).not.toBeNull()
-				await expect(provider.deploy(deployInput)).rejects.toThrow()
+				await expect(provider.deploy(deployInput)).rejects.toThrow('reconciliation')
 				expect(reads).toBeGreaterThan(0)
 				expect(native.writes).toEqual(writes)
 				expect(await root.selection.admission.current('namespace', native.namespace.proxyServiceId)).toEqual(admission)

@@ -32,7 +32,7 @@ import {
 	type ZeropsSourceCredentialManager,
 	type ZeropsSourceCredentialManagerV2,
 } from '@fabrika/provider-zerops'
-import { encodeProxyManifestJson } from '@fabrika/proxy-contract'
+import { encodeProxyManifestJson, parseProxyManifestJson } from '@fabrika/proxy-contract'
 import type { NamespaceProxyChanged } from '../api/namespaces'
 import { NamespaceEffectRepository } from '../db/namespace-effects'
 import type { Env } from '../env'
@@ -225,6 +225,13 @@ export function zeropsControlProvider(
 			if (mutation !== 'reconcile' || proxyWriter === undefined) throw new Error('Retained runtime custody requires its configured recovery writer')
 			const observed = await proxyWriter.inspectNamespace(input.namespace.id, input.signal, invocation)
 			if (observed !== null && observed.state !== 'selected') throw new Error('Runtime proxy operation remains unresolved')
+			const target = zeropsNamespaceTargetCodec.decode(input.namespace.target.payload)
+			if (target.proxyServiceId === undefined) throw new Error('Runtime namespace has no proxy service')
+			const head = await custody.approvedHead(input.namespace.id, target.proxyServiceId, input.signal)
+			const live = head === null ? null : parseProxyManifestJson(head.manifestJson)
+			if (head === null || live === null) throw new Error('Runtime namespace has no approved manifest')
+			const desired = await compileNamespaceProxyManifest(repositories(env).registry, input.namespace.id, live)
+			if (encodeProxyManifestJson(desired) === head.manifestJson) return input.namespace
 			const receipt = await proxyWriter.syncNamespace(
 				{ namespaceId: input.namespace.id, wait: 'active' },
 				live => compileNamespaceProxyManifest(repositories(env).registry, input.namespace.id, live),

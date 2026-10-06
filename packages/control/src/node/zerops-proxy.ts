@@ -115,12 +115,13 @@ export async function syncZeropsProxy(input: SyncZeropsProxyInput): Promise<void
 			zeropsNamespaceTargetCodec,
 		)
 		const ownership = await input.effects.read(row.id)
+		const signal = input.signal === undefined ? owner.signal : AbortSignal.any([owner.signal, input.signal])
 		if (ownership?.writer === 'runtime') {
 			if (input.writer === undefined) throw new Error('Retained runtime proxy custody has no configured writer')
 			const receipt = await input.writer.syncNamespace(
 				{ namespaceId: row.id, wait: input.wait ?? 'active' },
 				live => compileNamespaceProxyManifest(input.db, row.id, live),
-				owner.signal,
+				signal,
 				owner.invocation,
 			)
 			if (receipt.state !== 'selected' && !(input.wait === 'started' && receipt.state === 'pending' && receipt.processId !== undefined)) {
@@ -147,7 +148,6 @@ export async function syncZeropsProxy(input: SyncZeropsProxyInput): Promise<void
 		if (target.proxyServiceId === undefined || (target.proxyBuild === undefined && (target.ready !== true || row.state === 'failed'))) {
 			throw new Error(`Namespace ${row.id} is not ready`)
 		}
-		const signal = input.signal === undefined ? owner.signal : AbortSignal.any([owner.signal, input.signal])
 		signal.throwIfAborted()
 		const manifest = encodeProxyManifestJson(await compileNamespaceProxyManifest(input.db, row.id))
 		const operationId = await input.effects.begin({
