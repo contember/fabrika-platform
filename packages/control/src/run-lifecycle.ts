@@ -525,7 +525,8 @@ export async function executeDeploy(
 			if (sourceBinding !== null && deps.provider.deployWithBinding === undefined) {
 				throw new Error(`provider "${deps.provider.id}" cannot deploy a bound private source`)
 			}
-			if (!await deps.repositories.runs.beginProviderEffect(startedRun)) throw new Error('provider effect admission changed')
+			if (!await deps.repositories.runs.beginProviderEffect(startedRun, owner.guard())) throw new Error('provider effect admission changed')
+			owner.work.signal.throwIfAborted()
 			if (sourceBinding === null) {
 				outcome = await deps.provider.deploy(deployInput)
 			} else {

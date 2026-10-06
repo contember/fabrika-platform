@@ -16,11 +16,11 @@ import { toAppDto } from '../api/registry/apps'
 import { createControlRepositories, RunRepository, uuidv7 } from '../db'
 import { GitWorkspaceRepository, workspaceDto, type WorkspaceOperationRow } from '../db/git-workspaces'
 import { reconcileProviderRuns, sweepStaleRuns } from '../provider-reconcile'
-import { makeFakeLock } from './helpers/lock'
 import { cancelDeploy, executeDeploy, type RunDeps } from '../run-lifecycle'
 import { unavailableSourceConnection } from '../source-connection-port'
 import { createHarness } from './helpers/harness'
 import { allowAllAuth } from './helpers/iam'
+import { makeFakeLock } from './helpers/lock'
 import { createPostgres, hasPostgres } from './helpers/postgres'
 
 const sha = 'a'.repeat(40)
@@ -758,14 +758,24 @@ for (const backend of ['sqlite', 'postgres']) {
 					await f.context.repositories.runs.setRunExternalId(id, `${operationId}-external`)
 					const run = await f.context.repositories.runs.getRun(id)
 					if (run === null) throw new Error('missing run')
-					expect(await f.context.repositories.runs.beginProviderEffect(run)).toBe(true)
+					const lock = makeFakeLock(fixture.db)
+					const key = `${run.app_id}:${run.env}`
+					expect(await lock.acquire(key, operationId)).toBe(true)
+					expect(
+						await f.context.repositories.runs.beginProviderEffect(run, {
+							holder: operationId,
+							nowMs: Date.now(),
+							expectedProviderStateJson: run.provider_state_json,
+						}),
+					).toBe(true)
+					await lock.release(key, operationId)
 					return run
 				}
 				const run = await dispatched('expired')
 				const deps = {
 					repositories: f.context.repositories,
 					provider,
-					lock: makeFakeLock(f.context.repositories),
+					lock: makeFakeLock(fixture.db),
 					authorizeWorkspace: async () => {
 						throw new Error('expired delegation')
 					},
@@ -839,6 +849,16 @@ for (const backend of ['sqlite', 'postgres']) {
 					release: (key: string, holder: string) => locks.release(key, holder),
 				}
 				const deps: RunDeps = {
+					ownershipTiming: {
+						now: () => clock,
+						ttlMs: 10,
+						pollMs: 1000,
+						wait: (_ms, signal) =>
+							new Promise((_resolve, reject) => {
+								signal.throwIfAborted()
+								signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+							}),
+					},
 					repositories,
 					secrets: { resolveSecret: async () => '' },
 					lock,

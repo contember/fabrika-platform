@@ -139,11 +139,19 @@ export class RunRepository {
 			.bind(appId, env).first() !== null
 	}
 
-	async beginProviderEffect(run: RunRow): Promise<boolean> {
-		const result = await this.d1.prepare(`INSERT INTO run_effect_fences (app_id, env, run_id)
-			SELECT app_id, env, id FROM runs WHERE id = ? AND status = 'running' AND cancel_requested_at IS NULL
-			ON CONFLICT (app_id, env) DO NOTHING`).bind(run.id).run()
-		return (result.meta.changes ?? 0) > 0
+	async beginProviderEffect(run: RunRow, guard: RunMutationGuard): Promise<boolean> {
+		const checkpoint = guard.expectedProviderStateJson === null ? 'provider_state_json IS NULL' : 'provider_state_json = ?'
+		const values = guard.expectedProviderStateJson === null ? [] : [guard.expectedProviderStateJson]
+		const result = await this.d1.batch([
+			this.d1.prepare(`UPDATE deploy_locks SET holder = holder WHERE lock_key = ? AND holder = ? AND expires_at > ?`)
+				.bind(`${run.app_id}:${run.env}`, guard.holder, guard.nowMs),
+			this.d1.prepare(`INSERT INTO run_effect_fences (app_id, env, run_id)
+				SELECT app_id, env, id FROM runs WHERE id = ? AND status = 'running' AND cancel_requested_at IS NULL
+				AND ${checkpoint} AND EXISTS (SELECT 1 FROM deploy_locks
+					WHERE lock_key = runs.app_id || ':' || runs.env AND holder = ? AND expires_at > ?)
+				ON CONFLICT (app_id, env) DO NOTHING RETURNING run_id`).bind(run.id, ...values, guard.holder, guard.nowMs),
+		])
+		return result[1]?.results.length === 1
 	}
 
 	/** Create a run row in `pending`, ready to be enqueued. Returns the inserted row. */

@@ -41,13 +41,13 @@ import { createControlRepositories, DeliveryOperationConflict } from '../db'
 import { deliveryRegistrationIdentity } from '../delivery-registration'
 import { enrollTrustedHostedDeliveryBinding } from '../hosted-delivery-binding'
 import { reconcileProviderRuns } from '../provider-reconcile'
-import { makeFakeLock } from './helpers/lock'
 import { pollPublicRepos } from '../repo-poll'
 import { executeDeploy, type RunDeps } from '../run-lifecycle'
 import { type SourceConnectionPort, unavailableSourceConnection } from '../source-connection-port'
 import { handleWebhook } from '../webhook'
 import { createHarness } from './helpers/harness'
 import { allowAllAuth } from './helpers/iam'
+import { makeFakeLock } from './helpers/lock'
 import { createPostgres, hasPostgres } from './helpers/postgres'
 
 const bindingId = '019c7654-1234-7123-8123-123456789012'
@@ -732,7 +732,7 @@ describe('Delivery workflow with production SQLite repositories', () => {
 				},
 			},
 			secrets: { resolveSecret: () => Promise.reject(new Error('no fixture secrets')) },
-			lock: { acquire: () => Promise.resolve(true), renew: () => Promise.resolve(true), release: () => Promise.resolve() },
+			lock: makeFakeLock(fixture.c.repositories),
 			logs: { put: () => Promise.resolve() },
 		}
 		expect((await executeDeploy(deps, { runId: run.id })).status).toBe('succeeded')
@@ -847,7 +847,7 @@ describe('Delivery workflow with production SQLite repositories', () => {
 				repositories: f.c.repositories,
 				provider,
 				secrets: { resolveSecret: async () => '' },
-				lock: { acquire: async () => true, renew: async () => true, release: async () => {} },
+				lock: makeFakeLock(f.c.repositories),
 				logs: { put: async () => {} },
 			}
 			expect((await executeDeploy(deps, { runId: run.id })).status).toBe('failed')
@@ -960,6 +960,7 @@ describe('Delivery workflow with production SQLite repositories', () => {
 					await f.c.repositories.runs.setRunExternalId(run.id, 'external')
 					await reconcileProviderRuns({ repositories: f.c.repositories, provider, authorizeDelivery, lock: makeFakeLock(f.c.repositories) })
 				} else {
+					const lock = makeFakeLock(f.c.repositories)
 					const deps: RunDeps = {
 						repositories: f.c.repositories,
 						provider,
@@ -967,11 +968,11 @@ describe('Delivery workflow with production SQLite repositories', () => {
 						secrets: { resolveSecret: async () => '' },
 						logs: { put: async () => {} },
 						lock: {
-							acquire: async () => true,
-							release: async () => {},
-							renew: async () => {
-								if (boundary === 'lease') await mutate()
-								return true
+							...lock,
+							acquire: async (key, holder) => {
+								const acquired = await lock.acquire(key, holder)
+								if (acquired && boundary === 'lease') await mutate()
+								return acquired
 							},
 						},
 					}
@@ -1070,7 +1071,7 @@ for (const backend of ['SQLite', 'PostgreSQL']) {
 							throw new Error('no fixture secrets')
 						},
 					},
-					lock: { acquire: async () => true, renew: async () => true, release: async () => {} },
+					lock: makeFakeLock(postgres?.db ?? fixture.c.repositories),
 					logs: { put: async () => {} },
 				}
 				expect(queued).toEqual([{ runId: run.id }])

@@ -1,12 +1,12 @@
-import { SqlDeployLocks } from '@fabrika/platform'
+import { type SqlDatabase, SqlDeployLocks } from '@fabrika/platform'
 import type { ControlRepositories } from '../../db'
 import type { DeployLockGate } from '../../run-lifecycle'
 import { harnessDatabase } from './harness'
 
 /** Run and namespace tests that checkpoint require repositories for real SQL fencing. */
-export function makeFakeLock(repositories?: ControlRepositories): DeployLockGate & { held: Map<string, string> } {
+export function makeFakeLock(repositories?: ControlRepositories | SqlDatabase): DeployLockGate & { held: Map<string, string> } {
 	const held = new Map<string, string>()
-	const sql = repositories === undefined ? undefined : new SqlDeployLocks(harnessDatabase(repositories))
+	const sql = repositories === undefined ? undefined : new SqlDeployLocks('prepare' in repositories ? repositories : harnessDatabase(repositories))
 	return {
 		held,
 		async acquire(key, holder) {

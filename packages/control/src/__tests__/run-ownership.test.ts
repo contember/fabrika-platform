@@ -65,6 +65,19 @@ async function fixture() {
 	return { ...harness, clock, lock, deps, row }
 }
 
+test('a superseded invocation cannot admit provider effects or block its successor', async () => {
+	const { db, clock, lock, row, sqlite } = await fixture()
+	try {
+		await db.runs.markRunStarted(row.id, 'logs')
+		expect(await lock.acquire('app:prod', 'replacement')).toBe(true)
+		expect(await db.runs.beginProviderEffect(row, { holder: 'stale', nowMs: clock.now(), expectedProviderStateJson: null })).toBe(false)
+		expect(await db.runs.hasUnresolvedEffect('app', 'prod')).toBe(false)
+		expect(await db.runs.beginProviderEffect(row, { holder: 'replacement', nowMs: clock.now(), expectedProviderStateJson: null })).toBe(true)
+	} finally {
+		sqlite.close()
+	}
+})
+
 for (const result of ['resolve', 'reject']) {
 	test(`close abandons a hanging observer read and safely handles its late ${result}`, async () => {
 		const { db, clock, lock, row } = await fixture()
