@@ -107,7 +107,10 @@ const HEADER = [
 /** Single-quoted for dprint, with the two characters that could end the literal escaped. */
 const quote = (value: string): string => `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`
 
-const renderRule = (rule: GateRule): string => {
+export const renderPlatformProxyRule = (rule: GateRule): string => {
+	if (rule.kind === 'oauth') {
+		return `{ path: ${quote(rule.path)}, kind: 'oauth', resource: ${quote(rule.resource)}, scopes: [${rule.scopes.map(quote).join(', ')}] }`
+	}
 	const credential = rule.kind === 'service' && rule.credential !== undefined
 		? `, credential: { in: ${quote(rule.credential.in)}, name: ${quote(rule.credential.name)} }`
 		: ''
@@ -123,7 +126,7 @@ const renderApp = (app: PlatformProxyApp): string =>
 		`\t\t\tupstream: ${quote(app.upstream)},`,
 		'\t\t\tgates: {',
 		'\t\t\t\trules: [',
-		...app.gates.rules.map((rule) => `\t\t\t\t\t${renderRule(rule)},`),
+		...app.gates.rules.map((rule) => `\t\t\t\t\t${renderPlatformProxyRule(rule)},`),
 		'\t\t\t\t],',
 		'\t\t\t},',
 		'\t\t},',

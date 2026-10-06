@@ -21,6 +21,7 @@ import {
 	PLATFORM_PROXY_APPS,
 	platformProxyManifestArtifact,
 	platformProxyManifestTemplate,
+	renderPlatformProxyRule,
 	resolvePlatformProxyManifest,
 } from '../proxy-manifest'
 import { fabrikaZeropsYaml, PROXY_HEALTH_PORT, PROXY_PUBLIC_PORTS } from '../setups'
@@ -142,6 +143,13 @@ describe('resolving the template', () => {
 })
 
 describe('the committed artifact', () => {
+	test('preserves OAuth resource and required scopes in generated rules', () => {
+		expect(
+			renderPlatformProxyRule({ path: '/mcp', kind: 'oauth', resource: 'https://builder.example.com/mcp', scopes: ['project.read', 'project.write'] }),
+		)
+			.toBe("{ path: '/mcp', kind: 'oauth', resource: 'https://builder.example.com/mcp', scopes: ['project.read', 'project.write'] }")
+	})
+
 	test('is what the declaration produces', () => {
 		const artifact = platformProxyManifestArtifact()
 		expect(readFileSync(resolve(REPO_ROOT, artifact.path), 'utf8')).toBe(artifact.content)
