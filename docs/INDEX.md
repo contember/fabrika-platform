@@ -28,6 +28,8 @@ For local application development connected to an installation, see [Local build
 
 ## Active sprints
 
+[MCP application authoring](sprints/sprint-2026-10-07-mcp-authoring.md) is active: MCP in Control, IAM OAuth for Claude/ChatGPT, Git workspaces, stage deploys and pull requests on Zerops ([ADR-0049](decisions/0049-author-applications-through-mcp-in-control.md)).
+
 [Static validation and parser simplification](archive/sprint-2026-10-05-static-validation.md) is complete: owner-local schemas, static Zerops installation validation, 5,056 passing tests, ten browser walkthroughs and natural-lease Docker recovery. Public Zerops type-generator replacement remains deferred.
 
 [Source identity and provider cleanup](archive/sprint-2026-10-05-source-identity-and-provider-cleanup.md) completed on 2026-10-05: verified Cloudflare commit/checkout/release/map identity and bounded provider cleanup; 4,615 tests passed with PostgreSQL/S3. C2 normalization reuse and operator-owned live acceptance remain deferred.

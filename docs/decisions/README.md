@@ -1,5 +1,7 @@
 # decisions (ADR)
 
+[ADR-0049](0049-author-applications-through-mcp-in-control.md) serves MCP authoring from Control over Git workspaces, with IAM as the OAuth server and production through merge and Delivery.
+
 [ADR-0048](0048-bind-cloudflare-delivery-to-the-recorded-commit.md) binds Cloudflare run/release identity to a verified pre-install checkout and requires compatible Worker/image admission.
 
 [ADR-0047](0047-settle-pretrigger-cancellation-by-confirmed-version-deletion.md) settles pre-trigger cancellation through build exclusion and confirmed exact-version deletion, without promising source transport termination.
@@ -202,3 +204,4 @@ tuning preset, never the cap. HA and larger floors stay reachable through `--pos
 - [0040](0040-share-one-token-verifier.md) — Share one token verifier between the SDK and the proxy — accepted; reverses a rejected option recorded in the 2026-08-04 auth-hardening sprint (2026-09-03)
 - [0041](0041-one-administrative-transport-for-control-and-operations.md) — One administrative transport for Control and Operations — accepted (2026-09-21)
 - [0048](0048-bind-cloudflare-delivery-to-the-recorded-commit.md) — Bind Cloudflare delivery to the recorded application commit — accepted (2026-10-05)
+- [0049](0049-author-applications-through-mcp-in-control.md) — Author applications through an MCP endpoint in Control over Git workspaces — accepted (2026-10-07)
