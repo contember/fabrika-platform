@@ -19,7 +19,15 @@
  * service that owns identity.
  */
 
-import { API_KEY_PREFIX, type IamRpc, type MintFromKeyResult, PROXY_TOKEN_HEADER, TOKEN_REFRESH_SKEW_SECONDS } from '@fabrika/auth-core'
+import {
+	API_KEY_PREFIX,
+	type IamRpc,
+	isOAuthResourceUri,
+	type MintFromKeyResult,
+	PROXY_TOKEN_HEADER,
+	TOKEN_REFRESH_SKEW_SECONDS,
+	type TokenAudienceProfile,
+} from '@fabrika/auth-core'
 import { buildAuthContext, IamClient } from './client'
 import { readRequestId } from './request'
 import type {
@@ -52,6 +60,12 @@ export interface IamEnv {
 export interface CreateIamOptions {
 	/** The IAM app id (baked in so it can never be mistyped). Falls back to `env.FABRIKA_APP_ID`. */
 	appId?: string
+	/**
+	 * Which tokens `authenticate` accepts. Defaults to the app's native tokens; a resource server
+	 * passes `{ kind: 'resource', app, resource }` to accept OAuth tokens minted for that resource.
+	 * `redeemKey` always uses the app's native tokens.
+	 */
+	tokenAudience?: TokenAudienceProfile
 }
 
 // ── Authentication result ────────────────────────────────────────────────────────
@@ -145,6 +159,7 @@ interface IamConfig {
 	binding: IamRpc
 	verifier: TokenVerifier
 	appId: string
+	tokenAudience: TokenAudienceProfile
 }
 
 /**
@@ -157,6 +172,7 @@ export class Iam {
 	private readonly binding: IamRpc
 	private readonly verifier: TokenVerifier
 	private readonly appId: string
+	private readonly tokenAudience: TokenAudienceProfile
 
 	/** @internal — use `createIam`. */
 	constructor(config: IamConfig) {
@@ -164,6 +180,7 @@ export class Iam {
 		this.binding = config.binding
 		this.verifier = config.verifier
 		this.appId = config.appId
+		this.tokenAudience = config.tokenAudience
 	}
 
 	// ── Management surface (delegated to the real client) ─────────────────────────
@@ -196,7 +213,7 @@ export class Iam {
 		if (token === '') {
 			return Promise.resolve({ ok: false, reason: 'no_token', status: 401 })
 		}
-		return this.contextFor(token, readRequestId(request))
+		return this.contextFor(token, readRequestId(request), this.tokenAudience)
 	}
 
 	/**
@@ -210,7 +227,7 @@ export class Iam {
 		const requestId = crypto.randomUUID()
 		if (!token.startsWith(API_KEY_PREFIX)) {
 			// A passthrough JWT — verify locally, no IAM call.
-			return await this.contextFor(token, requestId)
+			return await this.contextFor(token, requestId, this.appAudience())
 		}
 
 		const cache = keyCacheFor(this.binding)
@@ -218,7 +235,7 @@ export class Iam {
 		const now = Math.floor(Date.now() / 1000)
 		const cached = cache.get(index)
 		if (cached !== undefined && cached.expiresAt - now > TOKEN_REFRESH_SKEW_SECONDS) {
-			const result = await this.contextFor(cached.token, requestId)
+			const result = await this.contextFor(cached.token, requestId, this.appAudience())
 			if (result.ok || result.reason === 'unavailable') {
 				// Unverifiable because IAM is down is NOT evidence against the cached token — say so and stop.
 				return result
@@ -240,7 +257,7 @@ export class Iam {
 				? { ok: false, reason: 'invalid_token', status: 401 }
 				: { ok: false, reason: 'unknown_principal', status: 403 }
 		}
-		const result = await this.contextFor(minted.token, requestId)
+		const result = await this.contextFor(minted.token, requestId, this.appAudience())
 		if (result.ok) {
 			rememberKey(cache, index, { token: minted.token, expiresAt: minted.expiresAt })
 		}
@@ -250,14 +267,18 @@ export class Iam {
 	// ── Internals ─────────────────────────────────────────────────────────────────
 
 	/** Verify one token and wrap its claims in the `permits`-backed `AuthContext`. */
-	private async contextFor(token: string, requestId: string): Promise<AuthResult> {
-		const verified = await this.verifier.verify(token)
+	private async contextFor(token: string, requestId: string, audience: TokenAudienceProfile): Promise<AuthResult> {
+		const verified = await this.verifier.verify(token, audience)
 		if (!verified.ok) {
 			return verified.reason === 'unavailable'
 				? { ok: false, reason: 'unavailable', status: 503 }
 				: { ok: false, reason: 'invalid_token', status: 401 }
 		}
 		return { ok: true, context: buildAuthContext(this.binding, this.appId, verified.claims, requestId) }
+	}
+
+	private appAudience(): TokenAudienceProfile {
+		return { kind: 'app', app: this.appId }
 	}
 }
 
@@ -279,11 +300,16 @@ export function createIam(env: IamEnv, opts: CreateIamOptions = {}): Iam {
 		throw new Error('createIam: the IAM service binding is missing (env.IAM) — check the IAM ServiceReference.')
 	}
 	const issuer = canonicalIssuer(env.FABRIKA_IAM_ISSUER)
+	const tokenAudience = opts.tokenAudience ?? { kind: 'app', app: appId }
+	if (tokenAudience.app !== appId || (tokenAudience.kind === 'resource' && !isOAuthResourceUri(tokenAudience.resource))) {
+		throw new Error('createIam: tokenAudience must name this app and, for a resource, a valid OAuth resource URI.')
+	}
 	return new Iam({
 		management: new IamClient(binding, appId),
 		binding,
 		verifier: new TokenVerifier(binding, issuer, appId),
 		appId,
+		tokenAudience,
 	})
 }
 
