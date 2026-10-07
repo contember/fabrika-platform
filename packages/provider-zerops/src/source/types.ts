@@ -235,6 +235,7 @@ export type ZeropsSourceErrorCode =
 	| 'credentials_invalid'
 	| 'credentials_conflict'
 	| 'cancelled'
+	| 'stale_head'
 	| 'internal'
 
 export const ZEROPS_SOURCE_ERROR_CODES: readonly [ZeropsSourceErrorCode, ...ZeropsSourceErrorCode[]] = [
@@ -252,6 +253,7 @@ export const ZEROPS_SOURCE_ERROR_CODES: readonly [ZeropsSourceErrorCode, ...Zero
 	'credentials_invalid',
 	'credentials_conflict',
 	'cancelled',
+	'stale_head',
 	'internal',
 ]
 
@@ -263,6 +265,7 @@ export type ZeropsSourceErrorStage =
 	| 'upload'
 	| 'cancel'
 	| 'credentials'
+	| 'workspace'
 
 export const ZEROPS_SOURCE_ERROR_STAGES: readonly [ZeropsSourceErrorStage, ...ZeropsSourceErrorStage[]] = [
 	'authenticate',
@@ -272,6 +275,7 @@ export const ZEROPS_SOURCE_ERROR_STAGES: readonly [ZeropsSourceErrorStage, ...Ze
 	'upload',
 	'cancel',
 	'credentials',
+	'workspace',
 ]
 
 export interface ZeropsSourceErrorEnvelope {

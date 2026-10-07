@@ -216,6 +216,33 @@ export type {
 	ZeropsSourceWebhookConfigureRequestV1,
 	ZeropsSourceWebhookConfigureResponseV1,
 } from './source'
+export {
+	buildZeropsSourceWorkspaceRequest,
+	buildZeropsSourceWorkspaceResponse,
+	decodeZeropsSourceWorkspaceRequest,
+	decodeZeropsSourceWorkspaceResponse,
+	WORKSPACE_BRANCH_PREFIX,
+	WORKSPACE_MAX_CHANGES,
+	WORKSPACE_MAX_COMMIT_MESSAGE_BYTES,
+	WORKSPACE_MAX_FILE_BYTES,
+	WORKSPACE_MAX_PATH_LENGTH,
+	WORKSPACE_MAX_PR_BODY_LENGTH,
+	WORKSPACE_MAX_PR_TITLE_LENGTH,
+	WORKSPACE_MAX_READ_PATHS,
+	WORKSPACE_MAX_REQUEST_BYTES,
+	WORKSPACE_MAX_TREE_ENTRIES,
+	workspacePathSchema,
+	workspaceResultOf,
+	ZEROPS_SOURCE_WORKSPACE_PATH_V2,
+} from './source'
+export type {
+	ZeropsSourceWorkspaceOperation,
+	ZeropsSourceWorkspaceRequest,
+	ZeropsSourceWorkspaceResponse,
+	ZeropsSourceWorkspaceResult,
+	ZeropsSourceWorkspaceResultOf,
+	ZeropsSourceWorkspaceTarget,
+} from './source'
 export { createZeropsSourceConnectionAdmin, SourceConnectionAdminError } from './source-connection'
 export type {
 	SourceConnectionActivateInput,
