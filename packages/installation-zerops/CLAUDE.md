@@ -46,6 +46,7 @@ and is deliberate — someone reading only one path will guess wrong about the o
 - `src/manifest.ts` — composing the platform's apps with an installation's application entries.
 - `src/hosts.ts` — where one installation answers. `src/log.ts` — progress, with no secret-taking helper.
 - `src/proxy-manifest.ts` — the proxy manifest TEMPLATE type and `resolvePlatformProxyManifest`.
+- `src/mcp.ts` — the operator's MCP client list and IAM's `FABRIKA_IAM_OAUTH_CONFIG` built from it.
 - `zerops/setups.ts` — typed IAM, Operations, source, proxy, and control setup definitions.
 - `zerops/topology.ts` — project and service topology.
 - `zerops/proxy-manifest.ts` — the three fronted apps and their gates. **Dev-time only.**
@@ -196,6 +197,14 @@ and is deliberate — someone reading only one path will guess wrong about the o
   matches the gate modules. Hosts and scheme are one installation's, so they are arguments. A
   `ProxyManifest` cannot carry the template alone — `parseProxyManifest` refuses an app with no hosts —
   which is why the template is a type of its own rather than a manifest with the hosts left empty.
+- **MCP authoring is opt-in, and ONE input turns on both halves** (ADR-0049,
+  [`mcp-authoring.md`](../../docs/reference/mcp-authoring.md)). `FABRIKA_PLATFORM_MCP_CLIENTS_JSON` /
+  `--mcp-clients` makes `resolvePlatformProxyManifest` gate the console's `oauthResource` and register it,
+  and `desiredServiceEnv` write `FABRIKA_IAM_OAUTH_CONFIG` for the SAME resource URI. Without it the
+  manifest carries no `oauth` rule and the IAM variable is left untouched — never cleared, because an empty
+  write on Zerops is unverified. The template's `oauthResource` is generated from `CONTROL_MCP_PATH` /
+  `CONTROL_MCP_SCOPE`; `zerops/__tests__/proxy-manifest.test.ts` pins the resolved gates to
+  `controlProxyGates(origin)`.
 - `enableSubdomainAccess` in a generated artifact is a DECLARATION, never a mechanism: the platform
   accepts it and drops it. Applying a `zerops-subdomain` artifact publishes nothing until an operator
   calls `PUT /service-stack/{id}/enable-subdomain-access` on the deployed proxy, and the artifact's

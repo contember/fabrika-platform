@@ -17,6 +17,8 @@ handoff amendment.
 
 For local application development connected to an installation, see [Local builder](reference/local-builder.md).
 
+For editing an application from Claude or ChatGPT through MCP, see [MCP authoring](reference/mcp-authoring.md).
+
 ## Folders
 
 - [`reference/`](reference/README.md) — how the system works now.
