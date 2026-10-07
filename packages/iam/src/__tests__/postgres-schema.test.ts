@@ -93,6 +93,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0006_credential_app.sql' },
 			{ bundle: 'iam', name: '0007_session_method_local_dev.sql' },
 			{ bundle: 'iam', name: '0008_device_authorizations.sql' },
+			{ bundle: 'iam', name: '0009_oauth.sql' },
 		])
 	})
 
@@ -128,6 +129,9 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'auth_codes',
 				'app_return_origins',
 				'device_authorizations',
+				'oauth_grants',
+				'oauth_codes',
+				'oauth_refresh_tokens',
 			]
 		) {
 			expect(names).toContain(table)
