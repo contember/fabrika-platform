@@ -28,9 +28,11 @@ import type { ControlJobMessage } from '../run-lifecycle'
 import { deployLock, type NamespaceProxyEnv } from '../services'
 import type { SourceConnectionPort } from '../source-connection-port'
 import { HttpIamAdminGateway } from './iam-admin'
+import { controlMcpRoute, type McpRoute } from './mcp'
 import { HttpOperationsService } from './operations'
 import { zeropsControlProvider, zeropsNamespaceProxySync, zeropsSourceClient, zeropsSourceConnectionAdmin } from './provider'
 import { zeropsSourceConnectionPort } from './source-connection'
+import { zeropsWorkspaceSource } from './workspace-source'
 
 /** Config that exists ONLY off Workers — the process's own knobs, not part of the service's `Env`. */
 export interface ProcessConfig {
@@ -48,6 +50,8 @@ export interface Runtime {
 	sourceConnectionAdmin: SourceConnectionAdmin
 	/** Provider-neutral adapter consumed by the shared authenticated workflow. */
 	sourceConnection: SourceConnectionPort
+	/** The `/mcp` endpoint (ADR-0049); null when no console public origin is configured. */
+	mcp: McpRoute | null
 	config: ProcessConfig
 	/** The control queue (deploys + namespace jobs), as the concrete producer the consumer is built from. */
 	queue: PostgresJobQueue<ControlJobMessage>
@@ -147,6 +151,7 @@ export function createRuntime(source: Record<string, string | undefined> = proce
 		provider: zeropsControlProvider(env, source, sourceClient),
 		sourceConnectionAdmin,
 		sourceConnection,
+		mcp: controlMcpRoute(env, zeropsWorkspaceSource(sourceClient)),
 		config,
 		queue,
 		async shutdown(): Promise<void> {

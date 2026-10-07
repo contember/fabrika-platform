@@ -8,6 +8,7 @@ import {
 	buildZeropsSourceUploadRequest,
 	buildZeropsSourceUploadRequestV2,
 	buildZeropsSourceWebhookConfigureRequest,
+	buildZeropsSourceWorkspaceRequest,
 	decodeZeropsSourceCancelResponse,
 	decodeZeropsSourceCredentialActivateResponseV2,
 	decodeZeropsSourceCredentialStatusResponseV2,
@@ -18,6 +19,8 @@ import {
 	decodeZeropsSourceUploadResponse,
 	decodeZeropsSourceUploadResponseV2,
 	decodeZeropsSourceWebhookConfigureResponse,
+	decodeZeropsSourceWorkspaceResponse,
+	workspaceResultOf,
 	ZEROPS_SOURCE_CANCEL_PATH,
 	ZEROPS_SOURCE_CREDENTIAL_ACTIVATE_PATH_V2,
 	ZEROPS_SOURCE_CREDENTIAL_STATUS_PATH_V2,
@@ -27,6 +30,7 @@ import {
 	ZEROPS_SOURCE_UPLOAD_PATH,
 	ZEROPS_SOURCE_UPLOAD_PATH_V2,
 	ZEROPS_SOURCE_WEBHOOK_CONFIGURE_PATH,
+	ZEROPS_SOURCE_WORKSPACE_PATH_V2,
 	type ZeropsSourceCancelInput,
 	type ZeropsSourceClient,
 	type ZeropsSourceClientV2,
@@ -48,11 +52,16 @@ import {
 	type ZeropsSourceUploadResult,
 	type ZeropsSourceWebhookConfigureInput,
 	type ZeropsSourceWebhookConfigureResponseV1,
+	type ZeropsSourceWorkspaceOperation,
+	type ZeropsSourceWorkspaceResultOf,
+	type ZeropsSourceWorkspaceTarget,
 } from '@fabrika/provider-zerops'
 
 const MIN_RPC_KEY_LENGTH = 32
 const MALFORMED = Symbol('malformed source response')
 export const ZEROPS_SOURCE_RESPONSE_MAX_BYTES = 64 * 1024
+/** A tree listing or a batch of file reads; Source bounds a read batch at 2 MiB of content before JSON escaping. */
+export const ZEROPS_SOURCE_WORKSPACE_RESPONSE_MAX_BYTES = 6 * 1024 * 1024
 export const ZEROPS_SOURCE_REQUEST_TIMEOUTS_MS = {
 	resolve: 5 * 60_000,
 	upload: 20 * 60_000,
@@ -61,6 +70,8 @@ export const ZEROPS_SOURCE_REQUEST_TIMEOUTS_MS = {
 	credentialStatus: 30_000,
 	configureWebhook: 30_000,
 	verifyInstallations: 30_000,
+	// Above Source's own 60 s per-operation deadline, so its classified 504 arrives first.
+	workspace: 75_000,
 }
 
 interface SourceResponse {
@@ -78,6 +89,7 @@ export type ZeropsSourceClientOperation =
 	| 'credential-status-v2'
 	| 'configure-webhook'
 	| 'verify-installations'
+	| 'workspace'
 export type ZeropsSourceClientErrorCode = ZeropsSourceErrorCode | 'transport_error' | 'invalid_response'
 export type ZeropsSourceClientErrorStage = ZeropsSourceErrorStage | 'transport'
 
@@ -95,6 +107,7 @@ export interface HttpZeropsSourceClientOptions {
 		credentialStatus?: number
 		configureWebhook?: number
 		verifyInstallations?: number
+		workspace?: number
 	}
 }
 
@@ -135,6 +148,7 @@ export class HttpZeropsSourceClient
 			credentialStatus: options.timeoutsMs?.credentialStatus ?? ZEROPS_SOURCE_REQUEST_TIMEOUTS_MS.credentialStatus,
 			configureWebhook: options.timeoutsMs?.configureWebhook ?? ZEROPS_SOURCE_REQUEST_TIMEOUTS_MS.configureWebhook,
 			verifyInstallations: options.timeoutsMs?.verifyInstallations ?? ZEROPS_SOURCE_REQUEST_TIMEOUTS_MS.verifyInstallations,
+			workspace: options.timeoutsMs?.workspace ?? ZEROPS_SOURCE_REQUEST_TIMEOUTS_MS.workspace,
 		}
 		for (const timeout of Object.values(this.timeoutsMs)) {
 			if (!Number.isSafeInteger(timeout) || timeout <= 0) {
@@ -328,6 +342,22 @@ export class HttpZeropsSourceClient
 		}
 	}
 
+	/** Run one Git workspace operation; the response must answer the operation kind that was sent. */
+	async workspace<K extends ZeropsSourceWorkspaceOperation['kind']>(
+		target: ZeropsSourceWorkspaceTarget,
+		operation: Extract<ZeropsSourceWorkspaceOperation, { kind: K }>,
+		signal: AbortSignal,
+	): Promise<ZeropsSourceWorkspaceResultOf<K>> {
+		const clientOperation = 'workspace'
+		const request = this.build(clientOperation, () => buildZeropsSourceWorkspaceRequest(target, operation))
+		const result = await this.post(clientOperation, ZEROPS_SOURCE_WORKSPACE_PATH_V2, request, signal, ZEROPS_SOURCE_WORKSPACE_RESPONSE_MAX_BYTES)
+		try {
+			return workspaceResultOf(operation.kind, decodeZeropsSourceWorkspaceResponse(result.value))
+		} catch {
+			throw invalidResponse(clientOperation, result.status)
+		}
+	}
+
 	private build<T>(operation: ZeropsSourceClientOperation, builder: () => T): T {
 		try {
 			return builder()
@@ -336,7 +366,13 @@ export class HttpZeropsSourceClient
 		}
 	}
 
-	private async post(operation: ZeropsSourceClientOperation, path: string, body: unknown, signal: AbortSignal): Promise<SourceResponse> {
+	private async post(
+		operation: ZeropsSourceClientOperation,
+		path: string,
+		body: unknown,
+		signal: AbortSignal,
+		maxResponseBytes: number = ZEROPS_SOURCE_RESPONSE_MAX_BYTES,
+	): Promise<SourceResponse> {
 		if (signal.aborted) throw abortError()
 		const deadline = linkedDeadline(signal, timeoutFor(operation, this.timeoutsMs))
 		let response: Response
@@ -360,7 +396,7 @@ export class HttpZeropsSourceClient
 		}
 
 		try {
-			const value = await readResponseJson(response, deadline.signal)
+			const value = await readResponseJson(response, deadline.signal, maxResponseBytes)
 			if (signal.aborted) throw abortError()
 			if (deadline.timedOut()) throw transportError(operation)
 			if (!response.ok) {
@@ -393,6 +429,7 @@ const timeoutFor = (operation: ZeropsSourceClientOperation, timeouts: typeof ZER
 	if (operation === 'credential-status-v2') return timeouts.credentialStatus
 	if (operation === 'configure-webhook') return timeouts.configureWebhook
 	if (operation === 'verify-installations') return timeouts.verifyInstallations
+	if (operation === 'workspace') return timeouts.workspace
 	if (operation === 'resolve-v2') return timeouts.resolve
 	if (operation === 'upload-v2') return timeouts.upload
 	return timeouts[operation]
@@ -458,6 +495,7 @@ const transportRetryable = (operation: ZeropsSourceClientOperation): boolean =>
 	&& operation !== 'upload-v2'
 	&& operation !== 'activate-credentials-v2'
 	&& operation !== 'configure-webhook'
+	&& operation !== 'workspace'
 
 const installationResponseMatchesScope = (
 	response: ZeropsSourceInstallationsVerifyResponseV1,
@@ -471,11 +509,11 @@ const installationResponseMatchesScope = (
 
 const abortError = (): DOMException => new DOMException('The source request was aborted', 'AbortError')
 
-const readResponseJson = async (response: Response, signal: AbortSignal): Promise<unknown | typeof MALFORMED> => {
+const readResponseJson = async (response: Response, signal: AbortSignal, maxBytes: number): Promise<unknown | typeof MALFORMED> => {
 	const declaredLength = response.headers.get('content-length')
 	if (declaredLength !== null) {
 		const parsedLength = Number(declaredLength)
-		if (Number.isFinite(parsedLength) && parsedLength > ZEROPS_SOURCE_RESPONSE_MAX_BYTES) {
+		if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
 			await response.body?.cancel().catch(() => {})
 			return MALFORMED
 		}
@@ -497,7 +535,7 @@ const readResponseJson = async (response: Response, signal: AbortSignal): Promis
 			const result = await reader.read()
 			if (result.done) break
 			length += result.value.byteLength
-			if (length > ZEROPS_SOURCE_RESPONSE_MAX_BYTES) {
+			if (length > maxBytes) {
 				await reader.cancel().catch(() => {})
 				return MALFORMED
 			}

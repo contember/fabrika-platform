@@ -24,6 +24,8 @@ export {
 	type NamespaceResourceClaimOwner,
 	type NamespaceResourceClaimRow,
 	type ZeropsSourceBinding,
+	ZeropsSourceBindingError,
 } from './db/registry-types'
 export { parseProviderJson, type RunMutationGuard, RunRepository, type RunRow, type RunStatus, type RunTrigger } from './db/runs'
+export { type WorkspaceInput, WorkspaceRepository, type WorkspaceRow } from './db/workspaces'
 export { uuidv7 } from './uuid'

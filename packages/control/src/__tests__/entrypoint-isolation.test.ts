@@ -170,6 +170,16 @@ describe('entrypoint isolation', () => {
 		}
 	})
 
+	test('only the Bun entrypoint mounts MCP, and the workspace use cases stay provider-neutral', () => {
+		// ADR-0049: the Worker serves no `/mcp`, so the SDK must not enter its bundle.
+		expect([...walk('index.ts').externals]).not.toContain('@modelcontextprotocol/server')
+		expect(walk('index.ts').files).not.toContain('mcp/handler.ts')
+		expect([...walk('node/server.ts').externals]).toContain('@modelcontextprotocol/server')
+		const workspaces = walk('api/workspaces.ts')
+		expect([...workspaces.externals].filter((specifier) => PROVIDERS.has(specifier) || PROCESS_ONLY(specifier) || CLOUDFLARE_ONLY(specifier)))
+			.toEqual([])
+	})
+
 	test('the Zerops process graph does not read or expose GitHub App credentials', () => {
 		for (const file of walk('node/server.ts').files) {
 			const source = readFileSync(resolve(SRC, file), 'utf8')
