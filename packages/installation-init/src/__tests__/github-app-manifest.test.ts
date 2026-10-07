@@ -35,7 +35,7 @@ describe('GitHub App manifest mechanic', () => {
 			url: 'https://control.example.test',
 			hook_attributes: { url: 'https://control.example.test/webhooks/github', active: true },
 			public: false,
-			default_permissions: { contents: 'read' },
+			default_permissions: { contents: 'write', pull_requests: 'write', metadata: 'read' },
 			default_events: ['push'],
 		})
 		expect(() =>
