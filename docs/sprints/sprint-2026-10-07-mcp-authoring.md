@@ -149,3 +149,19 @@ open PR. The MCP SDK (`@modelcontextprotocol/server`) is an approved new depende
 | 6    | WU7           | last                   |
 
 ## Run log
+
+- 2026-10-07 — All work units landed, each after an independent review and its fix round:
+  contracts `5f71bbd`, GitHub client `a7ac2e5`, Source `bb52acb`, proxy/SDK `3232434`, IAM OAuth
+  `42ad543`, Control MCP `4c3cb64` + `0078e19`, installation/local stack `abbe9f4`, in-process
+  witness `e309d17`, builder fixture `526d138`. Full `bun run test`: 4,512 + 323 + 180 pass, 0 fail (293 skipped: suites needing Postgres/S3 env). WU6 (template) needed no new code: `examples/zerops-app` is already the
+  ordinary Bun/Postgres app.
+- Review-driven changes beyond the plan: IAM's native verifier refuses resource tokens;
+  `get_deployment` is owner-scoped; `deploy_stage` always deploys the live head; all of `.github/`
+  is protected; one authoring environment per app; platform hosts are lowercased.
+- Known limits: an issued access token stays valid ≤ 300 s after revocation; a concurrent reset of a
+  workspace branch to an ancestor can still be fast-forwarded (REST has no compare-and-swap); two
+  concurrent `authoring: true` puts on different envs can race; existing sidecars need a hand edit to
+  pass `FABRIKA_PLATFORM_MCP_CLIENTS_JSON`; the App identity DTOs still state `contents: read`.
+- Open acceptance (needs an operator): a real Claude/ChatGPT connector against a real installation,
+  a real GitHub App with write permissions, and a real Zerops stage build of a workspace commit.
+  The in-process witness does not run Caddy, a Zerops build, GitHub or a real client.
