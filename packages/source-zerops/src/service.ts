@@ -15,7 +15,9 @@ import {
 	decodeZeropsSourceUploadRequest,
 	decodeZeropsSourceUploadRequestV2,
 	decodeZeropsSourceWebhookConfigureRequest,
+	decodeZeropsSourceWorkspaceRequest,
 	isZeropsUploadDestination,
+	WORKSPACE_MAX_REQUEST_BYTES,
 	ZEROPS_SOURCE_CANCEL_PATH,
 	ZEROPS_SOURCE_CREDENTIAL_ACTIVATE_PATH_V2,
 	ZEROPS_SOURCE_CREDENTIAL_STATUS_PATH_V2,
@@ -25,17 +27,20 @@ import {
 	ZEROPS_SOURCE_UPLOAD_PATH,
 	ZEROPS_SOURCE_UPLOAD_PATH_V2,
 	ZEROPS_SOURCE_WEBHOOK_CONFIGURE_PATH,
+	ZEROPS_SOURCE_WORKSPACE_PATH_V2,
 	type ZeropsSourceErrorStage,
 	type ZeropsSourceResolveRequestV1,
 	type ZeropsSourceResolveRequestV2,
 	type ZeropsSourceUploadRequestV1,
 	type ZeropsSourceUploadRequestV2,
+	type ZeropsSourceWorkspaceRequest,
 } from '@fabrika/provider-zerops'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { cancelled, SourceFailure } from './failure'
 import type { SourceGitHubConnection } from './github-connection'
 import { type RepositorySource, TarballRepositorySource } from './repository'
 import type { ArchiveSummary, SourceBytes } from './tar'
+import { runWorkspaceOperation } from './workspace'
 
 const MAX_REQUEST_BYTES = 64 * 1024
 const MAX_CREDENTIAL_ACTIVATE_REQUEST_BYTES = 128 * 1024
@@ -45,6 +50,7 @@ const DEFAULT_CREDENTIAL_OPERATION_TIMEOUT_MS = 30_000
 export const SOURCE_OPERATION_TIMEOUTS_MS = {
 	resolve: 4 * 60_000,
 	upload: 15 * 60_000,
+	workspace: 60_000,
 }
 
 export interface SourceUploadRequestInit extends RequestInit {
@@ -66,6 +72,7 @@ export interface ZeropsSourceServiceOptions {
 	operationTimeoutsMs?: {
 		resolve?: number
 		upload?: number
+		workspace?: number
 	}
 }
 
@@ -111,9 +118,11 @@ export class ZeropsSourceService {
 		this.operationTimeoutsMs = {
 			resolve: options.operationTimeoutsMs?.resolve ?? SOURCE_OPERATION_TIMEOUTS_MS.resolve,
 			upload: options.operationTimeoutsMs?.upload ?? SOURCE_OPERATION_TIMEOUTS_MS.upload,
+			workspace: options.operationTimeoutsMs?.workspace ?? SOURCE_OPERATION_TIMEOUTS_MS.workspace,
 		}
 		validateOperationTimeout(this.operationTimeoutsMs.resolve, SOURCE_OPERATION_TIMEOUTS_MS.resolve)
 		validateOperationTimeout(this.operationTimeoutsMs.upload, SOURCE_OPERATION_TIMEOUTS_MS.upload)
+		validateOperationTimeout(this.operationTimeoutsMs.workspace, SOURCE_OPERATION_TIMEOUTS_MS.workspace)
 		this.github = options.github
 	}
 
@@ -141,14 +150,7 @@ export class ZeropsSourceService {
 		const credentialDeadline = stage === 'credentials' ? operationDeadline(request.signal, this.credentialTimeoutMs) : undefined
 		const requestSignal = credentialDeadline?.signal ?? request.signal
 		try {
-			const body = await readRequestJson(
-				request,
-				path === ZEROPS_SOURCE_CREDENTIAL_ACTIVATE_PATH_V2
-					? MAX_CREDENTIAL_ACTIVATE_REQUEST_BYTES
-					: MAX_REQUEST_BYTES,
-				stage,
-				requestSignal,
-			)
+			const body = await readRequestJson(request, requestBodyLimit(path), stage, requestSignal)
 			switch (path) {
 				case ZEROPS_SOURCE_CREDENTIAL_STATUS_PATH_V2: {
 					const input = decodeRequest(() => decodeZeropsSourceCredentialStatusRequestV2(body))
@@ -220,6 +222,10 @@ export class ZeropsSourceService {
 				case ZEROPS_SOURCE_UPLOAD_PATH_V2: {
 					const input = decodeRequest(() => decodeZeropsSourceUploadRequestV2(body))
 					return await this.uploadSource(input, request.signal)
+				}
+				case ZEROPS_SOURCE_WORKSPACE_PATH_V2: {
+					const input = decodeRequest(() => decodeZeropsSourceWorkspaceRequest(body))
+					return await this.workspace(input, request.signal)
 				}
 				case ZEROPS_SOURCE_CANCEL_PATH: {
 					const input = decodeRequest(() => decodeZeropsSourceCancelRequest(body))
@@ -296,6 +302,22 @@ export class ZeropsSourceService {
 				? buildZeropsSourceResolveResponse(response)
 				: buildZeropsSourceResolveResponseV2(response),
 		)
+	}
+
+	private async workspace(input: ZeropsSourceWorkspaceRequest, requestSignal: AbortSignal): Promise<Response> {
+		const deadline = operationDeadline(requestSignal, this.operationTimeoutsMs.workspace)
+		try {
+			const response = await runWorkspaceOperation(this.github, input, deadline.signal)
+			if (requestSignal.aborted) throw cancelled('workspace')
+			if (deadline.timedOut()) throw operationTimedOut('workspace', true)
+			return jsonResponse(response)
+		} catch (error) {
+			if (requestSignal.aborted) throw cancelled('workspace')
+			if (deadline.timedOut()) throw operationTimedOut('workspace', true)
+			throw error
+		} finally {
+			deadline.dispose()
+		}
 	}
 
 	private async uploadSource(
@@ -592,11 +614,18 @@ function stageForPath(path: string): ZeropsSourceErrorStage {
 	if (path === ZEROPS_SOURCE_RESOLVE_PATH || path === ZEROPS_SOURCE_RESOLVE_PATH_V2) return 'resolve'
 	if (path === ZEROPS_SOURCE_UPLOAD_PATH || path === ZEROPS_SOURCE_UPLOAD_PATH_V2) return 'upload'
 	if (path === ZEROPS_SOURCE_CANCEL_PATH) return 'cancel'
+	if (path === ZEROPS_SOURCE_WORKSPACE_PATH_V2) return 'workspace'
 	if (
 		path === ZEROPS_SOURCE_CREDENTIAL_ACTIVATE_PATH_V2 || path === ZEROPS_SOURCE_CREDENTIAL_STATUS_PATH_V2
 		|| path === ZEROPS_SOURCE_WEBHOOK_CONFIGURE_PATH || path === ZEROPS_SOURCE_INSTALLATIONS_VERIFY_PATH
 	) return 'credentials'
 	return 'validate'
+}
+
+function requestBodyLimit(path: string): number {
+	if (path === ZEROPS_SOURCE_CREDENTIAL_ACTIVATE_PATH_V2) return MAX_CREDENTIAL_ACTIVATE_REQUEST_BYTES
+	if (path === ZEROPS_SOURCE_WORKSPACE_PATH_V2) return WORKSPACE_MAX_REQUEST_BYTES
+	return MAX_REQUEST_BYTES
 }
 
 function jsonResponse(value: unknown, status = 200): Response {

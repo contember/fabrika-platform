@@ -139,6 +139,9 @@ describe('Zerops source RPC authentication and routing', () => {
 				}),
 				resolveOrganizationInstallationId: async () => 41,
 				resolveInstallationId: async () => 42,
+				openRepository: async () => {
+					throw new Error('repository not expected')
+				},
 				mintRepositoryToken: async () => ({ token: 'must-not-leak', expiresAt: Date.now() + 60_000 }),
 			}),
 		})
@@ -371,6 +374,9 @@ describe('Zerops source RPC authentication and routing', () => {
 				events: ['push'],
 			}),
 			resolveInstallationId: async () => 42,
+			openRepository: async () => {
+				throw new Error('repository not expected')
+			},
 			mintRepositoryToken: async () => ({ token: 'must-not-leak', expiresAt: Date.now() + 60_000 }),
 		})
 		await Bun.sleep(0)
@@ -396,6 +402,9 @@ describe('Zerops source RPC authentication and routing', () => {
 				},
 				updateWebhookConfig: async (input) => ({ url: input.url, contentType: 'json', insecureSsl: '0' }),
 				resolveInstallationId: async () => 42,
+				openRepository: async () => {
+					throw new Error('repository not expected')
+				},
 				mintRepositoryToken: async () => ({ token: 'must-not-leak', expiresAt: Date.now() + 60_000 }),
 			}),
 		})
@@ -646,6 +655,9 @@ describe('Zerops source RPC authentication and routing', () => {
 					events: ['push'],
 				}),
 				resolveInstallationId: async () => 42,
+				openRepository: async () => {
+					throw new Error('repository not expected')
+				},
 				mintRepositoryToken: async () => ({ token: 'must-not-leak', expiresAt: Date.now() + 60_000 }),
 			}),
 		})

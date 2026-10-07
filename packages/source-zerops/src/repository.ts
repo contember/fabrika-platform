@@ -1,7 +1,7 @@
 import type { ZeropsSourcePrivateBindingV2, ZeropsSourceRepository } from '@fabrika/provider-zerops'
 import { createHash } from 'node:crypto'
 import { cancelled, SourceFailure, throwIfAborted } from './failure'
-import type { SourceGitHubClient, SourceGitHubConnection } from './github-connection'
+import { connectionClient, type SourceGitHubConnection } from './github-connection'
 import { GitHubMetadataClient } from './github-metadata'
 import { type ArchiveSummary, createTarRewrite, type SourceBytes } from './tar'
 
@@ -267,12 +267,10 @@ export class TarballRepositorySource implements RepositorySource {
 		const installationId = input.privateBinding?.installationId ?? input.githubInstallationId
 		if (installationId === undefined) return {}
 		// A v1 request names no connection, so since ADR-0039 it has no credential to select at all.
-		const github: SourceGitHubClient | undefined = input.privateBinding === undefined
-			? undefined
-			: this.options.github?.snapshotV2(input.privateBinding.connectionId)?.client
-		if (github === undefined) {
+		if (input.privateBinding === undefined) {
 			throw new SourceFailure('installation_not_found', stage, false, 404)
 		}
+		const github = connectionClient(this.options.github, input.privateBinding.connectionId, stage)
 		try {
 			const token = await github.mintRepositoryToken({
 				installationId,

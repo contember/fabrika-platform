@@ -55,6 +55,9 @@ describe('Zerops source resolve', () => {
 			resolveInstallationId: async () => {
 				throw new Error('installation lookup not expected')
 			},
+			openRepository: async () => {
+				throw new Error('repository not expected')
+			},
 			mintRepositoryToken: async (input) => {
 				mintCalls.push(input)
 				return { token, expiresAt: Date.now() + 60_000 }
@@ -126,6 +129,9 @@ describe('Zerops source resolve', () => {
 			},
 			resolveInstallationId: async () => {
 				throw new Error('installation lookup not expected')
+			},
+			openRepository: async () => {
+				throw new Error('repository not expected')
 			},
 			mintRepositoryToken: async (input) => {
 				mintCalls.push({ connectionId, installationId: input.installationId })

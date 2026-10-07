@@ -4,6 +4,8 @@ import type {
 	GitHubAppWebhookConfig,
 	GitHubAppWebhookUpdate,
 	GitHubInstallationToken,
+	GitHubRepositoryClient,
+	GitHubRepositoryOpenRequest,
 	GitHubRepositoryTokenRequest,
 } from '@fabrika/github-app'
 import {
@@ -16,6 +18,7 @@ import {
 	type ZeropsSourceCredentialActivateResponseV2,
 	zeropsSourceCredentialEnvV2,
 	type ZeropsSourceCredentialStatusResponseV2,
+	type ZeropsSourceErrorStage,
 	type ZeropsSourceGitHubAppIdentityV1,
 	type ZeropsSourceInstallationScopeV1,
 	type ZeropsSourceInstallationsVerifyResponseV1,
@@ -32,6 +35,7 @@ export interface SourceGitHubClient {
 	resolveOrganizationInstallationId?(organization: string, signal?: AbortSignal): Promise<number | null>
 	resolveInstallationId(owner: string, repository: string, signal?: AbortSignal): Promise<number | null>
 	mintRepositoryToken(input: GitHubRepositoryTokenRequest): Promise<GitHubInstallationToken>
+	openRepository(input: GitHubRepositoryOpenRequest): Promise<GitHubRepositoryClient>
 }
 
 export interface SourceGitHubSnapshot {
@@ -67,6 +71,17 @@ export interface SourceGitHubConnection {
 		scope: ZeropsSourceInstallationScopeV1,
 		signal: AbortSignal,
 	): Promise<ZeropsSourceInstallationsVerifyResponseV1>
+}
+
+/** The client of the connection a V2 private binding names; a connection without a credential is refused. */
+export function connectionClient(
+	github: SourceGitHubConnection | undefined,
+	connectionId: string,
+	stage: ZeropsSourceErrorStage,
+): SourceGitHubClient {
+	const client = github?.snapshotV2(connectionId)?.client
+	if (client === undefined) throw new SourceFailure('installation_not_found', stage, false, 404)
+	return client
 }
 
 /** A snapshot whose identity binding is known, which is the only kind an operation may act through. */

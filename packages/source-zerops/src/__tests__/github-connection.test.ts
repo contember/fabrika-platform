@@ -38,6 +38,9 @@ function client(app = identity()): SourceGitHubClient {
 		resolveRepositoryInstallation: async () => installation(42),
 		resolveOrganizationInstallationId: async () => 41,
 		resolveInstallationId: async () => 42,
+		openRepository: async () => {
+			throw new Error('repository not expected')
+		},
 		mintRepositoryToken: async () => ({ token: 'token', expiresAt: Date.now() + 60_000 }),
 	}
 }
