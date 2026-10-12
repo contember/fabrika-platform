@@ -47,6 +47,16 @@ export interface DealActivitiesTable {
 	created_at: ColumnType<Date, Date | string | undefined, Date | string>
 }
 
+export interface DealStageChangesTable {
+	id: string
+	deal_id: string
+	company_id: string
+	org_id: string
+	from_stage: 'lead' | 'qualified' | 'proposal' | 'won' | 'lost'
+	to_stage: 'lead' | 'qualified' | 'proposal' | 'won' | 'lost'
+	changed_at: ColumnType<Date, Date | string, Date | string>
+}
+
 export interface DealsTable {
 	id: string
 	company_id: string
@@ -81,6 +91,7 @@ export interface DB {
 	contact_activities: ContactActivitiesTable
 	contacts: ContactsTable
 	deal_activities: DealActivitiesTable
+	deal_stage_changes: DealStageChangesTable
 	deals: DealsTable
 	tasks: TasksTable
 }
@@ -157,6 +168,25 @@ export const columns: TypedColumnList<DB> = {
 			},
 		],
 		timestamps: ['created_at'],
+	},
+	'deal_stage_changes': {
+		columns: [
+			'id',
+			'deal_id',
+			'company_id',
+			'org_id',
+			'from_stage',
+			'to_stage',
+			'changed_at',
+		],
+		foreignKeys: [
+			{
+				columns: ['deal_id', 'company_id', 'org_id'],
+				table: 'deals',
+				references: ['id', 'company_id', 'org_id'],
+			},
+		],
+		timestamps: ['changed_at'],
 	},
 	'deals': {
 		columns: [

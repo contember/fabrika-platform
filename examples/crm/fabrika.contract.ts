@@ -2,6 +2,7 @@
 // The proxy enforces this file's endpoint table and the data layer the policies of src/db/tables.ts.
 
 import { activities } from './src/activities/endpoints'
+import { admin } from './src/admin/endpoints'
 import { app } from './src/app-kit'
 import { companies } from './src/companies/endpoints'
 import { contacts } from './src/contacts/endpoints'
@@ -11,7 +12,7 @@ import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_DEAL } from './src/schemas'
 import { overdue, tasks } from './src/tasks/endpoints'
 
 export const contract = app.contract((c) => ({
-	api: c.rpc('/api', { orgs, companies, contacts, deals, tasks, activities }),
+	api: c.rpc('/api', { orgs, companies, contacts, deals, tasks, activities, admin }),
 	site: c.spa('/', { dir: 'dist/web', access: { action: 'crm.read', over: 'org' } }),
 	files: {
 		attachments: c.files({

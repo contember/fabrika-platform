@@ -36,6 +36,10 @@ export const tables = defineTables(vocabulary, columns)({
 		version: 'version',
 		createdBy: 'created_by',
 	},
+	deal_stage_changes: {
+		scope: { child: 'deals' },
+		actions: { read: 'crm.audit' },
+	},
 	contact_activities: {
 		scope: { child: 'contacts' },
 		actions: { read: 'crm.read', insert: 'activities.write' },

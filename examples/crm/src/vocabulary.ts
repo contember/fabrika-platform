@@ -18,6 +18,7 @@ export const vocabulary = defineVocabulary({
 		'tasks.write': 'Create tasks and mark them done',
 		'activities.write': 'Log activities on contacts and deals',
 		'members.manage': 'Invite and remove the members of an org',
+		'crm.audit': 'Read the stage history and the pipeline of every org',
 	},
 	roles: {
 		manager: {
@@ -25,6 +26,7 @@ export const vocabulary = defineVocabulary({
 			member: { scope: 'org', assignableBy: ['manager'] },
 		},
 		sales: { grants: ['crm.read', 'deals.write', 'tasks.write', 'activities.write'], member: { scope: 'org', assignableBy: ['manager'] } },
+		auditor: { grants: ['crm.audit'] },
 		viewer: { grants: ['crm.read'], member: { scope: 'org', assignableBy: ['manager'] } },
 	},
 })
