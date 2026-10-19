@@ -149,11 +149,12 @@ src/
     dispatch.ts       ContractRuntime: the per-request pipeline and the error envelope
     capability.ts     Ref, Within, createCapabilityIssuer (a mint and its CapabilityAuthority)
     membership.ts     creates, ctx.members and ctx.links: requests to IAM through IamMembership
-    anonymous.ts      the bounded body read, the share bootstrap, GitHub's signature
+    anonymous.ts      the bounded body read, the share bootstrap
     form-admission.ts a form's client bucket (`X-Fabrika-Client-Ip` only) and what its submission carries beside the row
     multipart.ts      the `multipart/form-data` reader of a form with files: part by part as the body streams, strict
     challenge.ts      a form's challenge: Turnstile's siteverify under a deadline, strictly read
-    webhook.ts        the generated binding endpoints and a delivery's principal
+    webhook.ts        a webhook's bindings (ctx.webhooks, a GitHub webhook's generated endpoints) and a delivery's principal
+    verifiers.ts      a delivery's signature: the presets and the hmac shape, constant-time
     faults.ts         ServerFault: a framework failure whose message only the log sees
     failures.ts       FailureReports: a 5xx as one log line and one rate-limited Operations event, by code
     crashes.ts        a boot that throws, an uncaught exception, an unhandled rejection: one crash report each
@@ -310,7 +311,7 @@ src/
   for a dimension with `in`, because IAM's `createScope` makes only top-level values.
 - Membership, scopes and share links are requests to IAM through `@fabrika/auth`'s
   `IamMembership`. The framework writes no grant and mints no credential.
-- A webhook bound to a dimension generates `POST /api/webhooks.<name>.bind` and `.unbind`
+- A GitHub webhook (`github-sha256`) bound to a dimension generates `POST /api/webhooks.<name>.bind` and `.unbind`
   (`WEBHOOKS_PREFIX`), for a holder of that dimension's `members.manage`; their shapes
   (`WEBHOOK_BIND_*` in `build.ts`) and the zod schemas `boot` parses with
   (`webhook.ts`) must describe each other (`membership-shapes.test.ts`).
@@ -595,7 +596,7 @@ vocabulary (`packages/db/CLAUDE.md`).
   by default), within the per-minute budget. Listeners start only after a successful boot, so a boot failure is not
   reported twice; a request's and a job's failures are caught before any listener. Tests inject the event source:
   never let a test install a listener on the real `process`.
-- **`boot` refuses to start rather than answer nothing**: a webhook bound to `app`, an SPA or a link mount without an asset server, a link mount
+- **`boot` refuses to start rather than answer nothing**: an SPA or a link mount without an asset server, a link mount
   whose dimension no table owns, a form or webhook without a `scoped(tables)` layer, a
   form field that is not a column of its inbox (its honeypot and `challengeToken` excepted), a form whose challenge
   names an application variable that is not set, a job that cannot run (see Jobs), an endpoint that asks IAM with no
@@ -679,6 +680,18 @@ vocabulary (`packages/db/CLAUDE.md`).
   (`repeatableChallengeToken`, Turnstile's test-widget token, which never changes); never set it outside `app dev`. The secret is the application
   variable the contract names (`challenge.secret`), read by `boot`, which refuses to start without it; never put
   the value in the contract or a log.
+- **A webhook's verifier is framework code** (`verifiers.ts`): a preset (`github-sha256`, `standard-webhooks`, `stripe`)
+  or an `{ hmac }` shape, over the raw body, a signed timestamp within `WEBHOOK_TIMESTAMP_TOLERANCE_MS`. `buildArtifact`
+  refuses `{ basic }` and `{ bearer }`: the proxy removes `Authorization` from an anonymous endpoint's request (ADR-0022
+  rule 3), so they could never verify. Only `github-sha256` checks the account the payload names.
+- **A webhook's `limits` bound its body and its handler** (`WEBHOOK_LIMITS`): `maxBytes` (1 MiB by default and at most)
+  is its row's body limit, read within the deadline `bodyDeadlineMs` derives from it; `timeoutMs` (10 s, at most 60 s)
+  is its handler's, which the artifact records on the mount and the delivery claim's lease outlasts.
+- **A binding is written by a procedure that declares `binds: '<webhook>'`** (`webhookBindings`): `ctx.webhooks('<name>')`
+  names only that webhook, `.bind(capability, account)` and `.unbind(capability, id)` take a capability of this
+  request on the bound value (a `Ref` of the webhook's dimension, an `AppCapability` for `'app'`) and run in the
+  procedure's transaction. A webhook bound to `'app'` has one row per binding with the scope `APP_BINDING_SCOPE`; its
+  handler mints `ctx.app('<action>')` for a declared action, as a job does, and holds no `ctx.refs`.
 - **A webhook delivery is checked in a fixed order**: binding (404), signature over the
   raw body with that binding's secret (401), account (403), input after dropping every
   undeclared field (400, `project` then the strict schema), the webhook's credential (503:
@@ -688,12 +701,16 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **Replay protection keys on authenticated content only**: the delivery key is
   `sha256(bindingId ‖ raw body)`, kept per binding for `WEBHOOK_REPLAY_RETENTION_MS`
   (30 days). `X-GitHub-Delivery` is unsigned, the caller's word: it decides nothing and reaches no log line. A redelivery of one event therefore has the same key and is ignored.
-- **A webhook handler is at-least-once.** The key is recorded before the handler runs, outside any transaction of the
-  handler, and forgotten when it throws, so GitHub's redelivery runs a failed delivery again. The handler gets the key
-  as `ctx.delivery.key`; idempotent writes key on it. A staged-kit delivery's writes are one invocation transaction,
-  rolled back before the key is forgotten, so the redelivery starts from nothing (a framework test's `implement` tree
-  has no invocation transaction). Never move the record into the handler's transaction: a concurrent copy of the delivery would
-  wait on it, and a failure would roll the record back with the work.
+- **A webhook handler is at-least-once, and a delivery is recoverable.** The key is claimed before the handler runs,
+  outside its transaction, under a lease of the handler's time limit plus `WEBHOOK_CLAIM_GRACE_MS`; a copy that finds
+  the claim held is answered as received at once, without waiting. The handler's transaction completes the claim
+  (clears the lease, fenced by it) right before it commits, so the work and the completion commit together. A failure
+  gives the claim back, so the provider's redelivery runs it again; a crash before the commit leaves the claim to expire,
+  and the next redelivery takes it over. A completion that finds its claim taken over fails the delivery
+  (`webhook_claim_lost`) and commits nothing. A row without a lease is a completed delivery, as every row an older
+  release recorded is. The handler gets the key as `ctx.delivery.key`; idempotent writes key on it (or use
+  `insert(…, { onConflict })`). Never move the claim into the handler's transaction (a concurrent copy would wait on
+  it), and never complete it outside that transaction (a crash between the two would lose the delivery).
 - **A staged-kit site runs in its invocation's transaction** (`invocation.ts`). `serve` puts each site
   into the handler tree as `siteHandler(handler, declared)`; `boot` parses the leaf's declaration (a query's `'write'`, a
   table outside `src/db/tables.ts` and a `fabrika_*` table are `BootError`s) and runs the site with the approved
@@ -1015,6 +1032,7 @@ vocabulary (`packages/db/CLAUDE.md`).
   handles) reads each statement on its own and refuses every write; `ctx.transaction((tx) => …)` is one transaction
   fenced by the attempt's lease (`DataAccess.transaction`), refused outside the attempt, whose `tx.db` writes and whose
   handles refuse once it returned.
-- An attempt without a `timeout` is cancelled after `DEFAULT_JOB_TIMEOUT_MS` (15 min); the lease lasts the timeout
+- An attempt is cancelled after its `limits.timeoutMs` (`JOB_LIMITS`: 15 min by default, at most a day), which the artifact
+  records as the job's `timeoutMs`; the lease lasts the timeout
   plus `LEASE_GRACE_MS`. Retries back off exponentially from one second, capped at five minutes, half jittered.
 - The type witnesses live in `src/__tests__/job-mistakes/`, compiled by `job-types.test.ts`.

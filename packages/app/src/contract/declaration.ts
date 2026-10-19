@@ -52,10 +52,10 @@ export const BUILDER_FIELDS: Readonly<Record<Builder, BuilderFields>> = {
 	link: { options: ['spa', 'dimension', 'grants', 'issuedBy', 'maxDays', 'procedures'], owned: ['kind', 'prefix'] },
 	spa: { options: ['dir', 'access', 'public'], owned: ['kind', 'prefix'] },
 	form: { options: ['input', 'appendTo', 'maxBytes', 'rate', 'honeypot', 'challenge', 'then', 'crossOrigin', 'files'], owned: ['kind', 'path'] },
-	webhook: { options: ['scheme', 'boundTo', 'actions', 'input', 'maxBytes'], owned: ['kind', 'path'] },
+	webhook: { options: ['scheme', 'boundTo', 'actions', 'input', 'limits'], owned: ['kind', 'path'] },
 	files: { options: ['owner', 'read', 'write', 'delete', 'maxBytes', 'types', 'maxPerOwner', 'link', 'scan'], owned: ['kind'] },
 	fileKind: { options: ['types', 'maxBytes', 'scan'], owned: ['kind'] },
-	cron: { options: ['actions', 'scope', 'timeout', 'retries'], owned: ['kind', 'schedule'] },
+	cron: { options: ['actions', 'scope', 'limits', 'retries'], owned: ['kind', 'schedule'] },
 	export: { options: ['version', 'consumers', 'audience', 'procedures'], owned: ['kind'] },
 	attachment: { options: ['format', 'filename', 'row', 'maxBytes', 'maxRows'], owned: [] },
 }
@@ -70,7 +70,7 @@ export function unknownOptions(options: object, builder: Builder): string[] {
  * The off-road fields a site of the staged kit declares beside its builder's options. The kit copies them into
  * `declared`; `buildArtifact` checks which of them the site may carry.
  */
-export const DECLARED_FIELDS = ['sql', 'unscoped', 'connect', 'issues', 'then', 'mailer', 'kicks'] as const
+export const DECLARED_FIELDS = ['sql', 'unscoped', 'connect', 'issues', 'then', 'mailer', 'kicks', 'binds'] as const
 
 /** The keys of a kit site's `options` that are neither `builder`'s option fields nor a declared field. */
 export function kitUnknownOptions(options: object, builder: Builder): string[] {
@@ -78,7 +78,7 @@ export function kitUnknownOptions(options: object, builder: Builder): string[] {
 }
 
 /**
- * The reach a site of the staged kit declares, as written (`sql`, `unscoped`, `connect`, `issues`, `then`, `mailer`): only the fields
+ * The reach a site of the staged kit declares, as written (`sql`, `unscoped`, `connect`, `issues`, `then`, `mailer`, `kicks`, `binds`): only the fields
  * its options carry. Unchecked here: the static reader copies what the source holds, and `buildArtifact` parses it.
  */
 export interface DeclaredDeclaration {
@@ -89,6 +89,7 @@ export interface DeclaredDeclaration {
 	readonly then?: unknown
 	readonly mailer?: unknown
 	readonly kicks?: unknown
+	readonly binds?: unknown
 }
 
 /** The declared fields of a kit site's options, each one only when the options carry it. */
@@ -101,6 +102,7 @@ export function declaredOf(options: DeclaredDeclaration): DeclaredDeclaration {
 		...(options.then === undefined ? {} : { then: options.then }),
 		...(options.mailer === undefined ? {} : { mailer: options.mailer }),
 		...(options.kicks === undefined ? {} : { kicks: options.kicks }),
+		...(options.binds === undefined ? {} : { binds: options.binds }),
 	}
 }
 
@@ -285,12 +287,14 @@ export interface FormMountDeclaration<S> extends OptionsRecord {
 export interface WebhookMountDeclaration<S> extends OptionsRecord {
 	readonly kind: 'webhook'
 	readonly path: string
-	readonly scheme: 'github-sha256'
+	/** A preset or a verifier shape, as written; `buildArtifact` checks it. */
+	readonly scheme: unknown
 	/** A dimension, or `app` for the whole application. */
 	readonly boundTo: string
 	readonly actions: readonly string[]
 	readonly input: S
-	readonly maxBytes?: number
+	/** `{ maxBytes?, timeoutMs? }`, as written; `buildArtifact` checks each against its ceiling. */
+	readonly limits?: unknown
 	/** What a webhook of the staged kit declares off the paved road. */
 	readonly declared?: unknown
 }
@@ -328,7 +332,8 @@ export interface CronDeclaration extends OptionsRecord {
 	readonly actions: readonly string[]
 	/** A dimension, or `app` for the whole application. */
 	readonly scope: string
-	readonly timeout?: string
+	/** `{ timeoutMs? }`, as written; `buildArtifact` checks it against its ceiling. */
+	readonly limits?: unknown
 	readonly retries?: number
 	/** What a job of the staged kit declares off the paved road. */
 	readonly declared?: unknown

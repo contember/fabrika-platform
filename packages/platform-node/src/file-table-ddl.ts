@@ -13,7 +13,7 @@ export const FILE_STATUSES = ['pending', 'live', 'quarantined', 'rejected'] as c
 
 export const FILE_TABLE_PREFIX = 'fabrika_files_'
 
-/** Every stored file (`@fabrika/db`'s `0007_files.sql`): an application's file column is a foreign key to its `id`. */
+/** Every stored file (`@fabrika/db`'s `0008_files.sql`): an application's file column is a foreign key to its `id`. */
 export const STORED_FILES_TABLE = 'fabrika_files'
 
 /** What an application's last adoption migration of a file collection calls, with the collection's name. */

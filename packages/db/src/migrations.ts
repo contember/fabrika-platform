@@ -136,7 +136,15 @@ CREATE TABLE ${FORM_BYTES_TABLE} (
 `,
 	}),
 	Object.freeze({
-		name: '0007_files.sql',
+		name: '0007_webhook_delivery_claims.sql',
+		sql: `-- A delivery is claimed with a lease and completed in its handler's transaction, which clears the lease. A claim
+-- whose lease expired without completion is taken over by the provider's redelivery. Every row recorded before has
+-- no lease, so it stays a completed delivery, as does one an older framework release records during a rollout.
+ALTER TABLE ${WEBHOOK_DELIVERIES_TABLE} ADD COLUMN lease_until BIGINT;
+`,
+	}),
+	Object.freeze({
+		name: '0008_files.sql',
 		sql: `-- Every stored file: a value a table's file column references by id. A row is 'pending' from before its object
 -- (<kind>/<id>) is written until the first reference claims it, then 'quarantined' (a scanning kind) or 'live'; the scan
 -- makes a quarantined one 'live' or 'rejected'. scope is the top-level value of its first dimensional reference; legacy

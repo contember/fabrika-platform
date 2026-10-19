@@ -44,6 +44,7 @@ import {
 	type TableActionArtifact,
 	tableActions,
 	type TablePolicyArtifact,
+	type WebhookScheme,
 } from '@fabrika/auth-core'
 import type { DeviationSubjectDto } from '@fabrika/control-contract'
 import type { MigrationDeviation } from '@fabrika/platform-node/sql'
@@ -148,7 +149,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		if (!Object.hasOwn(baseline.roles, name)) changes.add(...externalChange(name, undefined, role.external))
 	}
 	compareKeyed(changes, record(baseline.mounts), record(candidate.mounts), {
-		added: (name, mount) => `New ${mount.kind} mount \`${name}\`${servedVariables(mount)}${takenFiles(mount)}`,
+		added: (name, mount) => `New ${mount.kind} mount \`${name}\`${servedVariables(mount)}${takenFiles(mount)}${webhookPhrase(mount)}`,
 		removed: (name) => (mountsShown.has(name) ? [] : `Mount \`${name}\` is removed`),
 		changed: mountChanges,
 	})
@@ -164,11 +165,12 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		changed: fileKindChanges,
 	})
 	compareKeyed(changes, record(baseline.jobs), record(candidate.jobs), {
-		added: (name, job) => `New job \`${name}\` with ${listOf(job.actions, 'no actions')}`,
+		added: (name, job) => `New job \`${name}\` with ${listOf(job.actions, 'no actions')}, running at most ${seconds(job.timeoutMs)}`,
 		removed: (name) => `Job \`${name}\` is removed`,
 		changed: (name, from, to) => [
 			...setChanges(`Job \`${name}\``, from.actions, to.actions, 'gains action', 'loses action'),
 			...valueChange(`Job \`${name}\` scope`, from.scope, to.scope),
+			...timeLimitChange(`Job \`${name}\``, from.timeoutMs, to.timeoutMs),
 		],
 	})
 	compareKeyed(changes, record(baseline.exports), record(candidate.exports), {
@@ -276,6 +278,12 @@ function seconds(ms: number): string {
 	return ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`
 }
 
+/** A longer time limit widens: the site holds its connection, its lease or its claim longer. */
+function timeLimitChange(name: string, before: number, after: number): AccessChange[] {
+	if (before === after) return []
+	return [(after > before ? widening : narrowing)(`${name} time limit changes from ${seconds(before)} to ${seconds(after)}`)]
+}
+
 function procedureChanges(name: string, from: ProcedureArtifact, to: ProcedureArtifact): AccessChange[] {
 	const buckets = BUCKETS.flatMap(([bucket, words]): AccessChange[] => {
 		const before = from.rate[bucket]
@@ -292,9 +300,7 @@ function procedureChanges(name: string, from: ProcedureArtifact, to: ProcedureAr
 		: from.challenge === null
 		? [narrowing(`${name} asks for a ${to.challenge.provider} challenge`)]
 		: valueChange(`${name} challenge`, from.challenge, to.challenge)
-	const time = from.timeoutMs === to.timeoutMs
-		? []
-		: [(to.timeoutMs > from.timeoutMs ? widening : narrowing)(`${name} time limit changes from ${seconds(from.timeoutMs)} to ${seconds(to.timeoutMs)}`)]
+	const time = timeLimitChange(name, from.timeoutMs, to.timeoutMs)
 	const query = schemaChanges({ endpoint: `${name} URL query`, side: 'input', path: '' }, from.query ?? null, to.query ?? null)
 	return [...buckets, ...challenge, ...time, ...query]
 }
@@ -374,7 +380,23 @@ function compareDeclared(
 		changes.add(...endpointKickChange(site, sites[site]?.then, after[site]?.then))
 		changes.add(...kicksChanges(site, sites[site]?.kicks ?? [], after[site] ?? NO_REACH))
 		changes.add(...workloadActionChanges(site, sites[site]?.actions ?? [], after[site]?.actions ?? []))
+		changes.add(...bindsChange(site, sites[site]?.binds, after[site]?.binds))
 	}
+}
+
+/**
+ * The webhook whose bindings a mutation creates and removes (`binds`): each binding it creates admits a provider's
+ * deliveries, which run as the webhook's workload, and the mutation sees the binding's secret once.
+ */
+function bindsChange(site: string, before: string | undefined, after: string | undefined): AccessChange[] {
+	if (before === after) return []
+	const name = siteName(site)
+	return [
+		...(after === undefined
+			? []
+			: [closerWidening(`${name} binds webhook \`${after}\`: it creates and removes its bindings, and sees each new binding's secret`)]),
+		...(before === undefined ? [] : [narrowing(`${name} no longer binds webhook \`${before}\``)]),
+	]
 }
 
 /**
@@ -1436,6 +1458,19 @@ function takenFiles(mount: MountArtifact): string {
 		: `, taking files from anyone: ${files.map(([field, file]) => `\`${field}\` into files \`${file.collection}\``).join(', ')}`
 }
 
+/** How a new webhook verifies a delivery, what one binding of it reaches, and how long its handler runs. */
+function webhookPhrase(mount: MountArtifact): string {
+	if (mount.kind !== 'webhook') return ''
+	const bound = mount.boundTo.kind === 'app' ? 'once for the whole application' : `to one \`${mount.boundTo.dimension}\` each`
+	return `, verified by ${schemeName(mount.scheme)}, its bindings ${bound}, running at most ${seconds(mount.timeoutMs)}`
+}
+
+function schemeName(scheme: WebhookScheme): string {
+	if (typeof scheme === 'string') return `the \`${scheme}\` preset`
+	if ('hmac' in scheme) return `an HMAC-${scheme.hmac.algorithm.toUpperCase()} in \`${scheme.hmac.header}\``
+	return 'basic' in scheme ? "the binding's secret as a Basic password" : "the binding's secret as a bearer token"
+}
+
 /** The public variables a new mount hands its pages: an SPA's own list, a challenge's site key. */
 function servedVariables(mount: MountArtifact): string {
 	const names = servedNames(mount)
@@ -1453,6 +1488,11 @@ function servedNames(mount: MountArtifact): readonly string[] {
  * get a line each, by name. The rest of a mount is compared as a value.
  */
 function mountChanges(name: string, from: MountArtifact, to: MountArtifact): AccessChange[] {
+	if (from.kind === 'webhook' && to.kind === 'webhook') {
+		const { timeoutMs: before, ...fromRest } = from
+		const { timeoutMs: after, ...toRest } = to
+		return [...valueChange(`Mount \`${name}\``, fromRest, toRest), ...timeLimitChange(`Webhook \`${name}\``, before, after)]
+	}
 	if (from.kind === 'spa' && to.kind === 'spa') {
 		const { public: before = [], ...fromRest } = from
 		const { public: after = [], ...toRest } = to

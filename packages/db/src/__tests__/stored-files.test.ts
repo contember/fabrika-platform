@@ -124,8 +124,8 @@ beforeAll(async () => {
 	await admin(async (sql) => {
 		await sql.unsafe(`create schema ${schema}`)
 		// A collection's table exists before the framework migration that copies it, as in an installation.
-		const before = FRAMEWORK_MIGRATIONS.filter((file) => file.name < '0007').map((file) => file.sql).join('\n')
-		const after = FRAMEWORK_MIGRATIONS.filter((file) => file.name >= '0007').map((file) => file.sql).join('\n')
+		const before = FRAMEWORK_MIGRATIONS.filter((file) => file.name < '0008').map((file) => file.sql).join('\n')
+		const after = FRAMEWORK_MIGRATIONS.filter((file) => file.name >= '0008').map((file) => file.sql).join('\n')
 		await sql.unsafe(`set search_path to ${schema}; ${before} ${legacyCollection} ${after} ${migration}`)
 		await sql.unsafe(`insert into ${schema}.deals (id, org_id, name) values ('d1', 'o1', 'One'), ('d2', 'o2', 'Two')`)
 	})

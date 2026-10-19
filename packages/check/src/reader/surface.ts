@@ -405,17 +405,17 @@ class SurfaceReader {
 				const [path, optionsValue] = args(at, 'c.webhook', 2, 2)
 				const options = builderOptions(optionsValue, at, 'c.webhook')
 				const scheme = options.get('scheme')
-				if (scheme?.kind !== 'string' || scheme.value !== 'github-sha256') {
-					throw new Refused(scheme?.at ?? at.at, 'c.webhook needs a known scheme', "scheme: 'github-sha256'")
+				if (scheme === undefined) {
+					throw new Refused(at.at, 'c.webhook needs a scheme', "scheme: 'github-sha256', a preset, or { hmac: { … } }")
 				}
 				return {
 					kind: 'webhook',
 					path: text(path, at, 'the path'),
-					scheme: scheme.value,
+					scheme: plain(scheme),
 					boundTo: text(options.get('boundTo'), at, 'boundTo'),
 					actions: texts(options.get('actions'), at, 'actions'),
 					input: this.#schema(options.get('input'), at, 'input'),
-					maxBytes: optionalNumber(options.get('maxBytes'), 'maxBytes'),
+					...limitsOption(options),
 					unknownOptions: optionKeys(options, 'webhook'),
 				}
 			}
@@ -637,7 +637,7 @@ class SurfaceReader {
 			schedule: text(schedule, at, 'the schedule'),
 			actions: texts(options.get('actions'), at, 'actions'),
 			scope: text(options.get('scope'), at, 'scope'),
-			timeout: optionalText(options.get('timeout'), 'timeout'),
+			...limitsOption(options),
 			retries: optionalNumber(options.get('retries'), 'retries'),
 			unknownOptions: optionKeys(options, 'cron'),
 		}
@@ -765,7 +765,14 @@ function declared(options: Entries): DeclaredDeclaration {
 		then: plain(options.get('then')),
 		mailer: plain(options.get('mailer')),
 		kicks: plain(options.get('kicks')),
+		binds: plain(options.get('binds')),
 	})
+}
+
+/** A webhook's or a job's `limits` as the plain value the builder copies, only when written. */
+function limitsOption(options: Entries): { readonly limits?: unknown } {
+	const limits = options.get('limits')
+	return limits === undefined ? {} : { limits: plain(limits) }
 }
 
 /** The procedure options that hold plain values, each only when written, as the kit copies them. */
@@ -805,7 +812,7 @@ function plain(value: LiteralValue | undefined): unknown {
 }
 
 const DECLARED_ALLOWED =
-	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', then: '<cron job>', mailer: 'installation' | 'own', kicks: ['<cron job>']"
+	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', then: '<cron job>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>'"
 
 /** A builder of the kit read as the `defineContract` builder of the same name, which builds the same declaration. */
 const asSurface = (builder: BuilderValue): LiteralValue => ({

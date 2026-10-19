@@ -1,7 +1,7 @@
 // `defineContract`: the application's whole access surface as data. Browser-safe: it builds plain objects and
 // holds zod schemas; it validates nothing at runtime, `compileContract` does.
 
-import type { BuiltinRoleKey, ChallengeProvider, Locale, MailTemplates, RpcCaller } from '@fabrika/auth-core'
+import type { BuiltinRoleKey, ChallengeProvider, Locale, MailTemplates, RpcCaller, WebhookScheme } from '@fabrika/auth-core'
 import type { z } from 'zod/v4'
 import {
 	type CronDeclaration,
@@ -26,6 +26,11 @@ import {
 } from './declaration'
 
 export type Path = `/${string}`
+
+/** A job attempt's time limit: 15 minutes by default, at most a day. A job reads no body, so it has no `maxBytes`. */
+export interface JobLimitsOption {
+	readonly timeoutMs?: number
+}
 
 /** Any zod 4 schema. `compileContract` refuses every form outside the contract subset. */
 export type Schema = z.core.$ZodType
@@ -414,11 +419,12 @@ export interface Kit<A extends string, D extends string, CD extends string> {
 	webhook<const B extends D | 'app', const Acts extends readonly [A, ...A[]], I extends InputSchema>(
 		path: Path,
 		options: {
-			readonly scheme: 'github-sha256'
+			readonly scheme: WebhookScheme
 			readonly boundTo: B
 			readonly actions: Acts
 			readonly input: I & NotLoose<I>
-			readonly maxBytes?: number
+			/** A delivery's body (1 MiB by default and at most) and its handler's time (10 s by default, at most 60 s). */
+			readonly limits?: { readonly maxBytes?: number; readonly timeoutMs?: number }
 		} & Owned<'kind' | 'path'>,
 	): WebhookMount<B, Acts[number], I>
 	/**
@@ -453,7 +459,7 @@ export interface Kit<A extends string, D extends string, CD extends string> {
 	): FileCollection<A, L>
 	cron<const Acts extends readonly [A, ...A[]], const Sc extends D | 'app'>(
 		schedule: string,
-		options: { readonly actions: Acts; readonly scope: Sc; readonly timeout?: string; readonly retries?: number } & Owned<'kind' | 'schedule'>,
+		options: { readonly actions: Acts; readonly scope: Sc; readonly limits?: JobLimitsOption; readonly retries?: number } & Owned<'kind' | 'schedule'>,
 	): CronJob<Acts[number], Sc>
 	export<const T extends QueryTree>(
 		definition: {
@@ -601,7 +607,7 @@ export function surfaceKit<A extends string, D extends string, CD extends string
 			boundTo: options.boundTo,
 			actions: options.actions,
 			input: options.input,
-			maxBytes: options.maxBytes,
+			...(options.limits === undefined ? {} : { limits: options.limits }),
 			unknownOptions: unknownOptions(options, 'webhook'),
 		}),
 		files: filesBuilder,
@@ -610,7 +616,7 @@ export function surfaceKit<A extends string, D extends string, CD extends string
 			schedule,
 			actions: options.actions,
 			scope: options.scope,
-			timeout: options.timeout,
+			...(options.limits === undefined ? {} : { limits: options.limits }),
 			retries: options.retries,
 			unknownOptions: unknownOptions(options, 'cron'),
 		}),

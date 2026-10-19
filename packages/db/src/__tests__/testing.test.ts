@@ -250,7 +250,8 @@ describe.skipIf(!hasPostgres)('a test database on Postgres', () => {
 				{ bundle: 'fabrika', name: '0004_job_kicks.sql' },
 				{ bundle: 'fabrika', name: '0005_form_files.sql' },
 				{ bundle: 'fabrika', name: '0006_form_bytes.sql' },
-				{ bundle: 'fabrika', name: '0007_files.sql' },
+				{ bundle: 'fabrika', name: '0007_webhook_delivery_claims.sql' },
+				{ bundle: 'fabrika', name: '0008_files.sql' },
 				{ bundle: 'app', name: '20261009120000_init.sql' },
 			])
 		} finally {
