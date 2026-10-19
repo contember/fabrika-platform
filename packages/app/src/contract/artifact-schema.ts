@@ -16,6 +16,7 @@ import {
 	JOB_MAILERS,
 	LOCALES,
 	mailTemplateProblems,
+	MAX_CACHE_AGE_SECONDS,
 	type MessageKind,
 	type NumberShape,
 	type OutputShape,
@@ -25,8 +26,10 @@ import {
 	type TablePolicyArtifact,
 	type TupleShape,
 } from '@fabrika/auth-core'
+import { isPolicyOrigin } from '@fabrika/proxy-core/headers'
 import { z } from 'zod/v4'
 import { FORM_LIMITS, JOB_LIMITS, PROCEDURE_LIMITS } from './defaults'
+import { TOKEN_MAX_DAYS } from './token'
 import { webhookSchemeSchema } from './webhook-scheme'
 
 const name = z.string().min(1)
@@ -75,6 +78,7 @@ export const schemaShapeSchema: z.ZodType<SchemaShape> = z.lazy(() =>
 		z.strictObject({ type: z.literal('optional'), inner: schemaShapeSchema }),
 		z.strictObject({ type: z.literal('nullable'), inner: schemaShapeSchema }),
 		z.strictObject({ type: z.literal('union'), options: z.array(schemaShapeSchema) }),
+		z.strictObject({ type: z.literal('token'), purpose: name }),
 		z.strictObject({ type: z.literal('file'), kind: z.string().min(1) }),
 	])
 )
@@ -139,6 +143,11 @@ const requirement = z.discriminatedUnion('kind', [
 	}),
 ])
 
+const endpointCacheSchema = z.union([
+	z.literal('immutable'),
+	z.strictObject({ maxAgeSeconds: z.int().min(1).max(MAX_CACHE_AGE_SECONDS) }),
+])
+
 const rowBase = {
 	id: name,
 	source: z.strictObject({ kind: z.enum(['mount', 'export', 'files']), name }),
@@ -174,7 +183,8 @@ const endpointRow: z.ZodType<EndpointRow> = z.union([
 		callers: z.tuple([]),
 		requirement: z.null(),
 		crossOrigin: z.enum(['environment', 'any']).optional(),
-	}),
+		cache: endpointCacheSchema.optional(),
+	}).refine((row) => row.cache === undefined || row.method === 'GET', 'only a GET answer is cached'),
 	// A public SPA is a fixed static row: GET only, no body, no schemas.
 	z.strictObject({
 		...rowBase,
@@ -209,7 +219,7 @@ const bucket = z.int().positive().max(PROCEDURE_LIMITS.maxPerMinute).nullable()
 const challenge = z.strictObject({ provider: z.literal('turnstile'), secret: applicationVariable, siteKey: applicationVariable.optional() })
 
 const mount = z.discriminatedUnion('kind', [
-	z.strictObject({ kind: z.literal('rpc'), prefix: name, callers: z.array(rpcCaller) }),
+	z.strictObject({ kind: z.literal('rpc'), prefix: name, callers: z.array(rpcCaller), compatibility: z.literal('backward').optional() }),
 	z.strictObject({
 		kind: z.literal('link'),
 		prefix: name,
@@ -363,6 +373,8 @@ export const contractArtifactSchema: z.ZodType<ContractArtifact> = z.strictObjec
 		actions: actions.nonempty().optional(),
 		kicks: z.array(name).nonempty().optional(),
 		binds: name.optional(),
+		signs: z.array(name).nonempty().optional(),
+		egress: z.array(z.string().refine((origin) => isPolicyOrigin(origin))).nonempty().optional(),
 	})).superRefine((declared, context) => {
 		for (const [site, reach] of Object.entries(declared)) {
 			if (reach.actions !== undefined && !isOwnWorkloadName('public', site)) {
@@ -387,7 +399,9 @@ export const contractArtifactSchema: z.ZodType<ContractArtifact> = z.strictObjec
 		challenge: challenge.nullable(),
 		timeoutMs: z.int().positive().max(PROCEDURE_LIMITS.maxTimeoutMs),
 		query: schemaShapeSchema.optional(),
+		changesStateOnGet: z.literal(true).optional(),
 	})).optional(),
+	tokens: record(z.strictObject({ claims: schemaShapeSchema, maxDays: z.int().positive().max(TOKEN_MAX_DAYS) })).optional(),
 }).superRefine((artifact, context) => {
 	for (const row of artifact.endpoints) {
 		if (row.kind === 'public' && artifact.declared?.[row.id]?.actions === undefined) {

@@ -67,6 +67,18 @@ export interface ContractArtifact extends EndpointTable {
 	 * procedure (a `defineContract` one, an older release's), so its digest stays.
 	 */
 	readonly procedures?: Readonly<Record<string, ProcedureArtifact>>
+	/**
+	 * The purposes of the signed tokens the application issues (`token(Claims, { maxDays })` of `defineApp`'s options): each
+	 * purpose's claims and the longest lifetime a token of it may have. Control keeps a retired signing key verifying until
+	 * the last token it signed may expire. Absent unless declared, so the digest stays.
+	 */
+	readonly tokens?: Readonly<Record<string, TokenPurposeArtifact>>
+}
+
+/** One token purpose: the claims a token of it carries, and the most days a site may sign one for. */
+export interface TokenPurposeArtifact {
+	readonly claims: SchemaShape
+	readonly maxDays: number
 }
 
 /**
@@ -81,6 +93,11 @@ export interface ProcedureArtifact {
 	readonly timeoutMs: number
 	/** A POST's flat schema of the URL's parameters, the handler's `query`; absent without one, so digests stay. */
 	readonly query?: SchemaShape
+	/**
+	 * A public mutation served on `GET` (its input holds a signed token): a link scanner that follows the URL changes
+	 * state. Absent otherwise, so digests stay.
+	 */
+	readonly changesStateOnGet?: true
 }
 
 /**
@@ -166,10 +183,21 @@ interface EndpointRowBase {
 	 * answer of it, a denial included, ADR-0022's file treatment. Absent otherwise, so every other row keeps its digest.
 	 */
 	readonly response?: EndpointResponse
+	/**
+	 * How long a browser or a CDN may reuse a successful answer: a public `GET` query only (`http.cache`). Absent for
+	 * every other row, which answers `no-store`, so every row without it keeps its digest.
+	 */
+	readonly cache?: EndpointCache
 }
 
 /** The answer profile of a row that answers a stored file. */
 export type EndpointResponse = 'file'
+
+/** A cacheable row's lifetime: `maxAgeSeconds`, or `immutable`, a year, for an input that names an immutable value. */
+export type EndpointCache = { readonly maxAgeSeconds: number } | 'immutable'
+
+/** The longest `maxAgeSeconds`: one year, the lifetime the proxy gives `immutable` too. */
+export const MAX_CACHE_AGE_SECONDS = 31_536_000
 
 /** The endpoint kinds whose row may answer a stored file: a procedure's. */
 export const FILE_RESPONSE_KINDS: readonly EndpointKind[] = ['query', 'mutation', 'public']
@@ -270,7 +298,18 @@ export type SchemaShape =
 	| { readonly type: 'optional'; readonly inner: SchemaShape }
 	| { readonly type: 'nullable'; readonly inner: SchemaShape }
 	| { readonly type: 'union'; readonly options: readonly SchemaShape[] }
+	| TokenShape
 	| FileShape
+
+/**
+ * A signed token of a declared purpose (`signedToken('<purpose>')`): on the wire a string, verified by the application's
+ * framework as it parses the input (an HMAC over the purpose and the claims, and the expiry), and handed to the handler
+ * as the purpose's typed claims. Only a top-level field of a procedure's input or its `http.query`.
+ */
+export interface TokenShape {
+	readonly type: 'token'
+	readonly purpose: string
+}
 
 /**
  * A stored file of a declared kind (`file('<kind>')`). In an input it is a top-level field, optional, or a bounded
@@ -419,7 +458,15 @@ export interface RpcMountArtifact {
 	readonly prefix: string
 	/** The callers of its credentialed procedures; none when every procedure it mounts is public. */
 	readonly callers: readonly RpcCaller[]
+	/**
+	 * `backward`: Control refuses a publication that breaks a caller of a procedure it mounts (`incompatibleMountChanges`).
+	 * Absent for the default, `unchecked`, so every other mount keeps its digest.
+	 */
+	readonly compatibility?: MountCompatibility
 }
+
+/** The promise a mount makes its callers; only `backward` is recorded. */
+export type MountCompatibility = 'backward'
 
 export interface LinkMountArtifact {
 	readonly kind: 'link'
@@ -649,6 +696,16 @@ export interface DeclaredReach {
 	 * secret once. Absent unless declared, so the digest stays.
 	 */
 	readonly binds?: string
+	/**
+	 * The token purposes this site signs (`ctx.tokens.sign('<purpose>', …)`), sorted. Absent unless declared, so the digest
+	 * stays.
+	 */
+	readonly signs?: readonly string[]
+	/**
+	 * The HTTPS origins this site's code calls (`fetch`), sorted: a credentialed procedure, a webhook or a job. Absent
+	 * unless declared, so the digest stays.
+	 */
+	readonly egress?: readonly string[]
 	/**
 	 * A public procedure's workload actions, sorted: all its handler holds, through the key Control issues for the
 	 * endpoint (`contractWorkloads`). Present only on a public procedure's entry, so every other digest stays.

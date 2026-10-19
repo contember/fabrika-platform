@@ -14,8 +14,9 @@ export type {
 	EmailSenderIdentity,
 	EmailTransportConfig,
 } from './config.js'
-export { EMAIL_DELIVERY_ERRORS, EmailDeliveryError, mayRetryDelivery } from './email.js'
+export { attachmentBytes, EMAIL_DELIVERY_ERRORS, EmailDeliveryError, mayRetryDelivery, oneClickUnsubscribeHeaders } from './email.js'
 export type {
+	EmailAttachment,
 	EmailDeliveryErrorCode,
 	EmailDeliveryErrorOptions,
 	EmailDeliveryOutcome,
@@ -25,4 +26,15 @@ export type {
 	EmailSender,
 	EmailSenderCapabilities,
 } from './email.js'
-export { isValidEmailAddress, isValidEmailDisplayName, isValidEmailFrom, MAX_EMAIL_SUBJECT_LENGTH, validateEmailMessage } from './validation.js'
+export {
+	isUnsubscribeUrl,
+	isValidAttachmentFilename,
+	isValidEmailAddress,
+	isValidEmailDisplayName,
+	isValidEmailFrom,
+	MAX_EMAIL_ATTACHMENTS,
+	MAX_EMAIL_SUBJECT_LENGTH,
+	MAX_UNSUBSCRIBE_URL_LENGTH,
+	validateEmailAttachments,
+	validateEmailMessage,
+} from './validation.js'

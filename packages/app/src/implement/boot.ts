@@ -42,7 +42,7 @@ import { compileContract } from '../contract/compile'
 import { exportDescription } from '../contract/connect'
 import { isProcedure, type ProcedureDeclaration, type ProcedureTreeDeclaration, SURFACE_SECTIONS } from '../contract/declaration'
 import { exportBase, FORM_CHALLENGE_FIELD, FORM_FILE_LIMITS, FORM_LIMITS, spaPrefixRowId } from '../contract/defaults'
-import type { Schema } from '../contract/define'
+import type { AnyContract, Schema } from '../contract/define'
 import { kitOriginOf } from '../contract/handled'
 import { schemaFromShape } from '../contract/schema-from-shape'
 import type { RequestExecutionContext } from '../fetch'
@@ -68,6 +68,7 @@ import {
 	type ServedSite,
 	type SpaAssets,
 } from './dispatch'
+import { installEgressGuard, platformCall, platformFacility } from './egress'
 import type { CapturedEnvironment } from './environment'
 import { FailureReports } from './failures'
 import { ServerFault } from './faults'
@@ -77,6 +78,8 @@ import type { ContractDatabase, ContractImplementation, ImplementationDatabase }
 import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration } from './invocation'
 import type { ReadDirectory } from './membership'
 import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedureAdmission, publicShareOf } from './public'
+import { readTokenKeys, type RuntimePurpose, SignedTokens } from './tokens'
+import { appUrl, readAppOrigin } from './urls'
 import { type BindableWebhook, bindingHandlers, webhookBindInput, webhookBindOutput, webhookUnbindInput, webhookUnbindOutput } from './webhook'
 import { type WorkloadCredential, workloadCredentials, workloadSite, type WorkloadTokenSource } from './workload'
 
@@ -434,6 +437,11 @@ function boundHandler(
 	return null
 }
 
+/** The origins a staged-kit site's handler reaches, a kit without tables included; nothing for a bare handler. */
+function egressOf(bound: BoundHandler): { readonly egress?: readonly string[] } {
+	return !bound.site || bound.declaration === null ? {} : { egress: bound.declaration.egress }
+}
+
 /** A staged-kit contract's endpoint gets `ctx.links` only for the link mount it declares it `issues`. */
 function siteFacilities(facilities: Facilities, declaration: SiteDeclaration | null): Facilities {
 	if (declaration === null) {
@@ -722,12 +730,32 @@ function bindWebhookBindings(
 	}
 }
 
+/** Each approved token purpose with the claims schema the application declared for it. */
+function runtimePurposes(contract: AnyContract, artifact: ContractArtifact): ReadonlyMap<string, RuntimePurpose> {
+	const declared = contract.surface.tokens ?? {}
+	const purposes = new Map<string, RuntimePurpose>()
+	for (const [purpose, approved] of Object.entries(artifact.tokens ?? {})) {
+		const own = Object.hasOwn(declared, purpose) ? declared[purpose] : undefined
+		if (own !== undefined) {
+			purposes.set(purpose, { claims: own.claims, maxDays: approved.maxDays })
+		}
+	}
+	return purposes
+}
+
 export function boot(app: ContractImplementation, options: BootOptions): ContractApp {
 	const problems: string[] = []
+	installEgressGuard()
+	// What a handler reaches through these is the platform's own request, which no site's egress covers.
+	const objects = options.files === undefined ? undefined : platformFacility(options.files)
+	const membershipRpc = options.membership === undefined ? undefined : platformFacility(options.membership)
+	const workloadTokens = options.workloadTokens === undefined ? undefined : platformFacility(options.workloadTokens)
 	const variables = readFramework(options.environment.framework, app.contract.vocabulary.app, problems)
 	const artifact = compileContract(app.contract, app.database?.tables ?? {})
 	checkContractDigest(options.environment.framework, artifact, problems)
 	const proxySecret = readProxySecret(options.environment.framework, options.requireProxySecret === true, problems)
+	const tokens = new SignedTokens(runtimePurposes(app.contract, artifact), readTokenKeys(options.environment.framework, artifact, problems))
+	const url = appUrl(artifact, readAppOrigin(options.environment.framework, problems))
 	const operations = operationsSettings(options.environment.framework, problems)
 	const scrubber = environmentScrubber(options.environment)
 	const reporterFor = (source: ReportSource): OperationsReporter | null =>
@@ -743,26 +771,30 @@ export function boot(app: ContractImplementation, options: BootOptions): Contrac
 	unservable(artifact, options.assets, owned, containers, problems)
 	// This runtime's own: what another `boot` call mints, application code's included, its stores refuse.
 	const issuer = createCapabilityIssuer()
-	const files = fileCollections(artifact, app.database, options.files, issuer.authority, issuer.mint, problems)
-	const fileKinds = storedFileKinds(artifact, app.database, options.files, problems)
+	const files = fileCollections(artifact, app.database, objects, issuer.authority, issuer.mint, problems)
+	const fileKinds = storedFileKinds(artifact, app.database, objects, problems)
 	const bound = contractDatabase(app.database, options.database, issuer.authority, problems)
 	const framework = bound?.framework ?? null
 	frameworkProblems(artifact, framework, problems)
 	const database = files === null || bound === null ? (bound?.database ?? null) : files.locating(bound.database)
-	const verifier = new TokenVerifier({ getJwks: () => options.iam.getJwks(), issuer: variables.issuer })
+	const verifier = new TokenVerifier({ getJwks: () => platformCall(() => options.iam.getJwks()), issuer: variables.issuer })
 	const workloads = workloadCredentials({
 		artifact,
 		framework: options.environment.framework,
 		audience: variables.iamAppId,
-		source: options.workloadTokens,
+		source: workloadTokens,
 		verifier,
 	}, problems)
 	const connect = wireImports({
 		artifact,
 		snapshots: app.connect ?? {},
 		framework: options.environment.framework,
-		bindings: options.connectBindings ?? {},
-		fallback: (request) => fetch(request),
+		bindings: Object.fromEntries(
+			Object.entries(options.connectBindings ?? {}).map((
+				[name, binding],
+			): [string, ConnectFetch] => [name, (request) => platformCall(() => binding(request))]),
+		),
+		fallback: (request) => platformCall(() => fetch(request)),
 	}, problems)
 	const configs = browserConfigs(artifact, options.environment, {
 		dsn: operations === null ? null : (options.environment.framework['FABRIKA_OPERATIONS_DSN'] ?? '').trim(),
@@ -842,6 +874,7 @@ export function boot(app: ContractImplementation, options: BootOptions): Contrac
 						facilities: siteFacilities(facilitiesOf(artifact, row), bound.declaration),
 						connect: siteConnect(connect.get(id), bound.declaration),
 						site: servedSite(procedure.type, bound),
+						...egressOf(bound),
 						...(bound.declaration?.then == null ? {} : { then: bound.declaration.then }),
 						...bindsOf(id, bound.declaration, artifact, problems),
 						...admissionOf(id, artifact, options, problems),
@@ -886,7 +919,7 @@ export function boot(app: ContractImplementation, options: BootOptions): Contrac
 	for (const [id, served] of files?.endpoints(rows, problems) ?? []) {
 		endpoints.set(id, served)
 	}
-	const membership = options.membership === undefined ? null : new IamMembership(options.membership, variables.iamAppId)
+	const membership = membershipRpc === undefined ? null : new IamMembership(membershipRpc, variables.iamAppId)
 	const jobs = bindJobs({
 		artifact,
 		handlers,
@@ -932,6 +965,8 @@ export function boot(app: ContractImplementation, options: BootOptions): Contrac
 		containers,
 		...(options.revealHandlerErrors === undefined ? {} : { revealHandlerErrors: options.revealHandlerErrors }),
 		mail,
+		tokens,
+		url,
 	}, problems)
 	for (const id of jobs.declared) {
 		declared.add(id)
@@ -958,6 +993,7 @@ export function boot(app: ContractImplementation, options: BootOptions): Contrac
 					facilities: NO_FACILITIES,
 					readOnly: true,
 					site: servedSite('query', bound),
+					...egressOf(bound),
 					...admissionOf(id, artifact, options, problems),
 				})
 			}
@@ -1013,6 +1049,8 @@ export function boot(app: ContractImplementation, options: BootOptions): Contrac
 		actions: Object.freeze(Object.keys(artifact.actions).sort()),
 		publicShare: new InFlightShare(publicShareOf(options.connections ?? DEFAULT_CONNECTIONS)),
 		clientVouched: options.clientAddress === 'vouched',
+		tokens,
+		url,
 	})
 	return Object.freeze({
 		fetch: (request: Request, exec?: RequestExecutionContext) => runtime.fetch(request, exec),

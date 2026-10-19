@@ -14,6 +14,7 @@ import {
 	type CrossOriginForm,
 	type DeclaredReach,
 	type DimensionArtifact,
+	type EndpointCache,
 	endpointDelegation,
 	type EndpointDirectory,
 	endpointMembers,
@@ -33,6 +34,7 @@ import {
 	LOCALES,
 	MESSAGE_KINDS,
 	type MountArtifact,
+	type MountCompatibility,
 	type NumberShape,
 	type OutputShape,
 	planEndpoint,
@@ -217,6 +219,16 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		const shown = new Set(before === undefined ? [] : fileColumnLines(name, before).map((change) => change.line))
 		changes.add(...fileColumnLines(name, table).filter((change) => !shown.has(change.line)))
 	}
+	compareKeyed(changes, record(baseline.tokens ?? {}), record(candidate.tokens ?? {}), {
+		added: (name, purpose) => `New token purpose \`${name}\`, a token of it valid up to ${purpose.maxDays} days`,
+		removed: (name) => `Token purpose \`${name}\` is removed`,
+		changed: (name, from, to) => [
+			...(from.maxDays === to.maxDays
+				? []
+				: [(to.maxDays > from.maxDays ? widening : narrowing)(`Token purpose \`${name}\` lifetime changes from ${from.maxDays} to ${to.maxDays} days`)]),
+			...schemaChanges({ endpoint: `Token purpose \`${name}\` claims`, side: 'input', path: '' }, from.claims, to.claims),
+		],
+	})
 	compareDeclared(changes, baseline.declared, candidate.declared)
 	compareProcedures(changes, baseline, candidate)
 	compareDirectories(changes, baseline, candidate)
@@ -239,6 +251,7 @@ function compareProcedures(changes: Changes, baseline: ContractArtifact, candida
 				neutral(
 					`\`${id}\` admits ${ratePhrase(rules.rate)}${challengePhrase(rules.challenge)}; it runs at most ${seconds(rules.timeoutMs)}${bodyPhrase(row)}`,
 				),
+				...(rules.changesStateOnGet === true ? [closerWidening(stateOnGet(`\`${id}\``))] : []),
 			)
 			continue
 		}
@@ -302,7 +315,17 @@ function procedureChanges(name: string, from: ProcedureArtifact, to: ProcedureAr
 		: valueChange(`${name} challenge`, from.challenge, to.challenge)
 	const time = timeLimitChange(name, from.timeoutMs, to.timeoutMs)
 	const query = schemaChanges({ endpoint: `${name} URL query`, side: 'input', path: '' }, from.query ?? null, to.query ?? null)
-	return [...buckets, ...challenge, ...time, ...query]
+	const onGet = from.changesStateOnGet === to.changesStateOnGet
+		? []
+		: to.changesStateOnGet === true
+		? [closerWidening(stateOnGet(name))]
+		: [narrowing(`${name} no longer changes state on GET`)]
+	return [...buckets, ...challenge, ...time, ...query, ...onGet]
+}
+
+/** What a public mutation served on `GET` means: whoever follows its URL, a mail client's link scanner too, changes state. */
+function stateOnGet(name: string): string {
+	return `${name} changes state on GET; link scanners may trigger it`
 }
 
 // ── Member directories ──────────────────────────────────────────────────────────────────────────
@@ -358,7 +381,7 @@ function compareDirectories(changes: Changes, baseline: ContractArtifact, candid
 
 /**
  * The reach each site declares (`sql`, `unscoped`, `connect`, link issuing, a job's mail transport, a public procedure's
- * workload actions). A site is keyed by its endpoint id or job, so a handler that moves keeps its site; each effect is
+ * workload actions, the token purposes it signs, the origins it calls). A site is keyed by its endpoint id or job, so a handler that moves keeps its site; each effect is
  * compared on its own. A new site, table, connector, mount or workload action and `read` → `write` widen with closer
  * review; a removal and `write` → `read` narrow. A mutation's kick (`then`) is shown and widens nothing.
  */
@@ -381,7 +404,35 @@ function compareDeclared(
 		changes.add(...kicksChanges(site, sites[site]?.kicks ?? [], after[site] ?? NO_REACH))
 		changes.add(...workloadActionChanges(site, sites[site]?.actions ?? [], after[site]?.actions ?? []))
 		changes.add(...bindsChange(site, sites[site]?.binds, after[site]?.binds))
+		changes.add(...signsChanges(site, sites[site]?.signs ?? [], after[site]?.signs ?? []))
+		changes.add(...egressChanges(site, sites[site]?.egress ?? [], after[site]?.egress ?? []))
 	}
+}
+
+/**
+ * The origins a site's code calls (`egress`): a new one is a place the site's data may go, so it widens with closer
+ * review; a dropped one narrows.
+ */
+function egressChanges(site: string, from: readonly string[], to: readonly string[]): AccessChange[] {
+	const name = siteName(site)
+	return union(from, to).flatMap((origin) => {
+		if (!from.includes(origin)) return [closerWidening(`${name} calls ${origin}`)]
+		if (!to.includes(origin)) return [narrowing(`${name} no longer calls ${origin}`)]
+		return []
+	})
+}
+
+/**
+ * The token purposes a site signs (`signs`): whoever holds a token it signs may call what verifies one, a public
+ * procedure included, so a new purpose widens; a dropped one narrows, while the tokens already signed stay valid.
+ */
+function signsChanges(site: string, from: readonly string[], to: readonly string[]): AccessChange[] {
+	const name = siteName(site)
+	return union(from, to).flatMap((purpose) => {
+		if (!from.includes(purpose)) return [widening(`${name} signs \`${purpose}\` tokens`)]
+		if (!to.includes(purpose)) return [narrowing(`${name} no longer signs \`${purpose}\` tokens`)]
+		return []
+	})
 }
 
 /**
@@ -551,7 +602,7 @@ export function snapshotDeviations(snapshot: AccessSnapshot): DeviationSubjectDt
 function compareEndpoints(changes: Changes, baseline: ContractArtifact, candidate: ContractArtifact): ReadonlySet<string> {
 	compareKeyed(changes, endpointMap(baseline.endpoints), endpointMap(candidate.endpoints), {
 		added: (id, row) => {
-			const line = `New endpoint \`${id}\` (${route(row)}) ${audience(row)}${answersFile(row)}${callableFrom(row)}`
+			const line = `New endpoint \`${id}\` (${route(row)}) ${audience(row)}${answersFile(row)}${callableFrom(row)}${reusedFor(row.cache)}`
 			// Code anyone can call gets a closer review than code a signed-in caller reaches.
 			const change = row.kind === 'public' ? closerWidening(line) : widening(line)
 			return row.crossOrigin === 'environment' ? { ...change, environmentOrigins: true } : change
@@ -773,6 +824,8 @@ const ADMITS_NO_MORE: { readonly [Field in keyof EndpointRow]-?: (after: Endpoin
 	crossOrigin: (after, before) => crossOriginRank(after.crossOrigin) <= crossOriginRank(before.crossOrigin),
 	// The file treatment the proxy gives every answer of a file procedure, denials included.
 	response: (after, before) => after.response === before.response,
+	// A cache keeps a copy of a public answer beyond a change: a row that caches where the removed one did not is shown.
+	cache: (after, before) => canonicalJson(after.cache ?? null) === canonicalJson(before.cache ?? null),
 	// The rows that answer the removed row's paths now were selected by its method; the paths are the removed row's.
 	method: (after, before) => after.method === before.method,
 	path: () => true,
@@ -823,6 +876,7 @@ function endpointChanges(id: string, from: EndpointRow, to: EndpointRow): Access
 		...valueChange(`${name} requirement`, from.requirement, to.requirement),
 		...admissionChanges(name, from, to),
 		...crossOriginChanges(name, from.crossOrigin, to.crossOrigin),
+		...cacheChange(name, from.cache, to.cache),
 		...schemaChanges({ endpoint: name, side: 'input', path: '' }, from.input, to.input),
 		...outputChanges(name, from.output, to.output),
 	]
@@ -848,6 +902,23 @@ function crossOriginChanges(name: string, from: CrossOriginForm | undefined, to:
 		? narrowing(`${name} is callable only from ${crossOriginReach(to)}`)
 		: widening(`${name} becomes callable from ${crossOriginReach(to)}`)
 	return [to === 'environment' ? { ...line, environmentOrigins: true } : line]
+}
+
+/**
+ * `, whose answers … may reuse` for a public query that declares `http.cache`: a copy outlives a change the application
+ * makes, and `immutable` is right only when the input names a value that never changes, which the approver checks.
+ */
+function reusedFor(cache: EndpointCache | undefined): string {
+	if (cache === undefined) return ''
+	return cache === 'immutable'
+		? ', whose successful answers a browser or a CDN reuses for a year: its input must name a value that never changes'
+		: `, whose successful answers a browser or a CDN reuses for ${seconds(cache.maxAgeSeconds * 1000)}`
+}
+
+/** A changed `http.cache` reaches no data: the line shows how long a copy may outlive a change. */
+function cacheChange(name: string, from: EndpointCache | undefined, to: EndpointCache | undefined): AccessChange[] {
+	if (canonicalJson(from ?? null) === canonicalJson(to ?? null)) return []
+	return [neutral(to === undefined ? `${name} answers are no longer reused` : `${name}${reusedFor(to)}`)]
 }
 
 /** `, answering the file …` for an endpoint whose output is an attachment: the approver sees that data leaves as a file. */
@@ -1488,6 +1559,11 @@ function servedNames(mount: MountArtifact): readonly string[] {
  * get a line each, by name. The rest of a mount is compared as a value.
  */
 function mountChanges(name: string, from: MountArtifact, to: MountArtifact): AccessChange[] {
+	if (from.kind === 'rpc' && to.kind === 'rpc') {
+		const { compatibility: before, ...fromRest } = from
+		const { compatibility: after, ...toRest } = to
+		return [...valueChange(`Mount \`${name}\``, fromRest, toRest), ...compatibilityChange(name, before, after)]
+	}
 	if (from.kind === 'webhook' && to.kind === 'webhook') {
 		const { timeoutMs: before, ...fromRest } = from
 		const { timeoutMs: after, ...toRest } = to
@@ -1573,6 +1649,18 @@ function kickChange(name: string, before: string | undefined, after: string | un
 }
 
 /** Any change of a value the diff does not order widens. */
+/** A mount's promise to its callers reaches no data: it is shown, and Control enforces it at publication. */
+function compatibilityChange(name: string, before: MountCompatibility | undefined, after: MountCompatibility | undefined): AccessChange[] {
+	if (before === after) return []
+	return [
+		neutral(
+			after === 'backward'
+				? `Mount \`${name}\` promises its callers backward compatibility: a deploy that breaks one of its procedures is refused`
+				: `Mount \`${name}\` no longer promises backward compatibility; this deploy is the last one held to it`,
+		),
+	]
+}
+
 function valueChange(subject: string, before: unknown, after: unknown): AccessChange[] {
 	const from = canonicalJson(before)
 	const to = canonicalJson(after)

@@ -34,6 +34,15 @@ export interface SiteDeclaration {
 	readonly kicks: readonly string[]
 	/** The webhook whose bindings `ctx.webhooks` creates and removes. */
 	readonly binds: string | null
+	/** The token purposes `ctx.tokens.sign` may sign. */
+	readonly signs: readonly string[]
+	/** The HTTPS origins the global `fetch` reaches while the site's handler runs. */
+	readonly egress: readonly string[]
+}
+
+/** A public procedure's reach: the texts the verified signed tokens of its request carry, which name the rows it changes. */
+export interface PublicReach {
+	readonly carried: ReadonlySet<string>
 }
 
 export type SiteFunction = (args: { readonly input?: unknown; readonly ctx: object }) => unknown
@@ -70,6 +79,8 @@ const NO_DECLARATION: SiteDeclaration = Object.freeze({
 	mailer: null,
 	kicks: Object.freeze([]),
 	binds: null,
+	signs: Object.freeze([]),
+	egress: Object.freeze([]),
 })
 
 function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -156,6 +167,16 @@ export function parseDeclaration(where: string, declared: unknown, kind: DataKin
 	if (binds !== undefined && typeof binds !== 'string') {
 		problems.push(`${where}: binds is not the name of a webhook`)
 	}
+	const signsField = ownField(declared, 'signs')
+	const signs = Array.isArray(signsField) ? signsField.filter((purpose): purpose is string => typeof purpose === 'string') : []
+	if (signsField !== undefined && (!Array.isArray(signsField) || signs.length !== signsField.length)) {
+		problems.push(`${where}: signs is not a list of token purposes`)
+	}
+	const egressField = ownField(declared, 'egress')
+	const egress = Array.isArray(egressField) ? egressField.filter((origin): origin is string => typeof origin === 'string') : []
+	if (egressField !== undefined && (!Array.isArray(egressField) || egress.length !== egressField.length)) {
+		problems.push(`${where}: egress is not a list of origins`)
+	}
 	return Object.freeze({
 		sql: sql === 'read' || sql === 'write' ? sql : null,
 		unscoped: Object.freeze(unscoped),
@@ -165,6 +186,8 @@ export function parseDeclaration(where: string, declared: unknown, kind: DataKin
 		mailer,
 		kicks: Object.freeze([...new Set(kicks)].sort()),
 		binds: typeof binds === 'string' ? binds : null,
+		signs: Object.freeze([...new Set(signs)].sort()),
+		egress: Object.freeze([...new Set(egress)].sort()),
 	})
 }
 
@@ -209,6 +232,8 @@ export function approvedReach(site: string, artifact: ContractArtifact): SiteDec
 			mailer: reach.mailer ?? null,
 			kicks: Object.freeze([...(reach.kicks ?? [])]),
 			binds: reach.binds ?? null,
+			signs: Object.freeze([...(reach.signs ?? [])]),
+			egress: Object.freeze([...(reach.egress ?? [])]),
 		})
 }
 
@@ -227,6 +252,8 @@ function describeDeclaration(declaration: SiteDeclaration): string {
 		...(declaration.mailer === null ? {} : { mailer: declaration.mailer }),
 		...(declaration.kicks.length === 0 ? {} : { kicks: declaration.kicks }),
 		...(declaration.binds === null ? {} : { binds: declaration.binds }),
+		...(declaration.signs.length === 0 ? {} : { signs: declaration.signs }),
+		...(declaration.egress.length === 0 ? {} : { egress: declaration.egress }),
 	})
 }
 
@@ -258,14 +285,14 @@ export class Invocation {
 	}
 
 	/**
-	 * The handles of the site, all of them running in this invocation's transaction. A public procedure's (`reach:
-	 * 'public'`) insert and read under its actions only.
+	 * The handles of the site, all of them running in this invocation's transaction. A public procedure's (`reach` its
+	 * carried texts) insert and read under its actions only, and update or remove only a row a verified token names.
 	 */
 	handles(
 		kind: DataKind,
 		declaration: SiteDeclaration,
 		principal: string,
-		reach: 'public' | 'declared' = 'declared',
+		reach: PublicReach | 'declared' = 'declared',
 		files?: FileBinding,
 	): DataHandles {
 		const transaction = this.#transaction
@@ -275,7 +302,7 @@ export class Invocation {
 			principal,
 			check: boundTo(this.#frame, () => transaction.ended),
 			session: () => transaction.session(),
-			...(reach === 'public' ? { public: true } : {}),
+			...(reach === 'declared' ? {} : { public: true, carried: reach.carried }),
 			...(files === undefined ? {} : { files }),
 		}
 		return this.#data.handles(site)

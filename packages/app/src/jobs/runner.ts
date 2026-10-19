@@ -22,6 +22,7 @@ import {
 	runInRequest,
 	type Within,
 } from '../implement/capability'
+import { runAsSite } from '../implement/egress'
 import { failureCode, type FailureReason, failureReason } from '../implement/failures'
 import { ServerFault } from '../implement/faults'
 import type { ContractDatabase } from '../implement/implement'
@@ -40,6 +41,8 @@ import {
 	undeclaredSql,
 } from '../implement/invocation'
 import { jobLinkIssuing, type JobLinkMount } from '../implement/membership'
+import type { SignedTokens } from '../implement/tokens'
+import { type AppUrl, appUrl } from '../implement/urls'
 import { type WorkloadCredential, workloadSite } from '../implement/workload'
 import { jobMail, type MailTransports } from './mail'
 import type { OperationsReporter } from './report'
@@ -182,6 +185,9 @@ interface RunnerContext {
 	readonly mail: MailTransports
 	/** Kicks a contract job in the background: what a job's own `ctx.kick` sends once its run succeeded. */
 	readonly kick: (name: string) => Promise<void>
+	/** The environment's signed tokens: `ctx.tokens` of a job that declares `signs`. */
+	readonly tokens: SignedTokens | null
+	readonly url: AppUrl
 }
 
 /** Where `fabrika app dev` shows what a handler threw, on the developer's own machine; nothing else sets one. */
@@ -219,6 +225,10 @@ export interface JobBindingInput {
 	readonly revealHandlerErrors?: HandlerErrorSink
 	/** The transports of the jobs that declare `mailer`, which `boot` resolved. */
 	readonly mail: MailTransports
+	/** The environment's signed tokens, which a job that declares `signs` signs with. */
+	readonly tokens?: SignedTokens
+	/** `ctx.url`: absolute links to the application's own procedures; without it every link is refused. */
+	readonly url?: AppUrl
 }
 
 interface BoundFrameworkJob {
@@ -317,6 +327,8 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 		containers: input.containers,
 		revealHandlerErrors: input.revealHandlerErrors ?? null,
 		mail: input.mail,
+		tokens: input.tokens ?? null,
+		url: input.url ?? appUrl(input.artifact, null),
 		// A job's kicks run only after the job is bound, so `kick` below is defined by then.
 		kick: (name: string) => kick(name),
 	})
@@ -684,7 +696,12 @@ async function attemptOnce(
 	const ctx = { ...jobContext(job, frame, attempt, signal, context, authority.perms), kick: kicks.kick }
 	try {
 		const ran = runInRequest(frame, async () => {
-			await job.handler({ ctx })
+			const site = job.site
+			if (site === null) {
+				await job.handler({ ctx })
+			} else {
+				await runAsSite(`job '${job.name}'`, site.egress, async () => await job.handler({ ctx }))
+			}
 			kicked.push(...kicks.kicked())
 		}).then(() => null, (error: unknown) => {
 			const failed = failureOf(error, job.mailer === null ? null : (context.mail[job.mailer]?.sender.capabilities ?? null))
@@ -786,6 +803,7 @@ function jobContext(
 		runId: frame.id,
 		attempt,
 		signal,
+		url: context.url,
 		...(job.site === null || context.data === null
 			? {}
 			: kitJobContext(
@@ -801,6 +819,9 @@ function jobContext(
 			)),
 		...(job.links === null || context.membership === null ? {} : { links: jobLinksOf(job, job.links, context.membership, frame, context) }),
 		...(job.mailer === null ? {} : { mail: jobMailOf(job, job.mailer, frame, signal, context) }),
+		...(job.site === null || job.site.signs.length === 0 || context.tokens === null
+			? {}
+			: { tokens: context.tokens.context(`job '${job.name}'`, job.site.signs) }),
 		within<const Act extends string, const Dim extends string>(action: Act, dimension: Dim): Within<Dim, Act> {
 			check(action, dimension)
 			return context.mint.within(frame, dimension, action, principal.id, 'all')
@@ -848,16 +869,14 @@ function jobMailOf(job: BoundJob, mailer: JobMailer, frame: RequestFrame, signal
 	if (transport === null) {
 		throw new ServerFault('facility_unbound', `job '${job.name}' declares mailer: '${mailer}', and boot resolved no transport for it`)
 	}
-	return jobMail({
-		transport,
-		keyPrefix: context.mail.keyPrefix,
-		signal,
-		assertLive: () => {
-			if (frame.ended) {
-				throw new CapabilityRefusedError('ended', `attempt ${frame.id} of job '${job.name}' has ended; it sends no mail`)
-			}
-		},
-	})
+	const assertLive = (): void => {
+		if (frame.ended) {
+			throw new CapabilityRefusedError('ended', `attempt ${frame.id} of job '${job.name}' has ended; it sends no mail`)
+		}
+	}
+	// The attempt's holdings belong to its frame, so this work opens what `ctx.files.open` of the attempt opens.
+	const files = storedFilesHandle(context.fileKinds, new FileWork(frame, frame.id), { where: `job '${job.name}'`, check: assertLive, writes: false })
+	return jobMail({ transport, keyPrefix: context.mail.keyPrefix, signal, assertLive, open: files.open })
 }
 
 /**
