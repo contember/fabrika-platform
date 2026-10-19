@@ -1,5 +1,6 @@
 import { BinaryOperationNode, type OperationNode, OperatorNode, type ReturningNode, ValueNode } from 'kysely'
 import {
+	defineValue,
 	freeze,
 	hasOwn,
 	inSet,
@@ -42,6 +43,8 @@ import {
 	type TableShape,
 } from './description'
 import { CapabilityError, ConflictError, NotFoundError, PolicyError, QueryRefusedError } from './errors'
+import { answerFiles, type FileBinding, fileValue, referenceFiles, rowScope, storedRowScope } from './file-columns'
+import { fileReference } from './file-references'
 import { fileTables } from './file-tables'
 import { formAdmissions, type InboxQuota, takeFromBucket } from './form-admissions'
 import { formFiles, type HeldFormFiles, holdFormFiles } from './form-files'
@@ -100,6 +103,7 @@ import {
 } from './policy'
 import { frameworkSideOf, type Locator, register } from './registry'
 import type { ScopeTerms, ScopeTest, ScopeUse } from './sql'
+import { storedFiles, storedFilesMetadata } from './stored-files'
 import { type TablePolicies, tablePolicies } from './tables'
 import { answerDays, dayInput, timestampInput } from './temporal'
 
@@ -760,6 +764,8 @@ export interface Runner {
 	read(): Promise<Session>
 	/** Runs `work` in one transaction. */
 	write<T>(work: (transaction: Session) => Promise<T>): Promise<T>
+	/** Where file references are made and checked; a store's own runner has none, and its file columns read as ids. */
+	readonly files?: FileBinding
 }
 
 /**
@@ -820,6 +826,10 @@ export function readValues(values: unknown, allowed: NameSet, what: 'insert' | '
 		const key = keys[index] ?? ''
 		const value: unknown = descriptors[index]?.value
 		if (value === undefined) {
+			continue
+		}
+		if (hasOwn(model.files, key)) {
+			copied.set(key, fileValue(model, key, value))
 			continue
 		}
 		if (value !== null && !isPrimitive(value)) {
@@ -912,17 +922,66 @@ function joinedDays(own: NameSet, state: SelectState): NameSet {
 	return nameSet(names)
 }
 
-/** One row by its scope predicate, with `visible` columns (the table's read action's, unless a capability reads its own). */
-export async function selectOne<O>(context: TableContext, run: Runner, scope: OperationNode, visible = context.model.visible): Promise<O> {
+/**
+ * One row by its scope predicate, with `visible` columns (the table's read action's, unless a capability reads its own).
+ * `action` is what read it: each file column then answers a reference that reads the file only under a read action.
+ */
+export async function selectOne<O>(
+	context: TableContext,
+	run: Runner,
+	scope: OperationNode,
+	visible = context.model.visible,
+	action?: string,
+): Promise<O> {
 	const start = startSelect(context.shape)
 	const state = finishSelect(start, start)
 	const node = selectNode(state, visible, scope, undefined, context.model.dates)
-	const rows = await (await run.read()).run<O>(node, guard(context, 'SelectQueryNode', scope))
+	const session = await run.read()
+	const rows = await session.run<O>(node, guard(context, 'SelectQueryNode', scope))
 	const [row] = answerDays(context.model.name, context.model.dates, rows)
 	if (row === undefined) {
 		throw new NotFoundError(`${context.model.name} not found`)
 	}
+	if (action !== undefined) {
+		await answerFiles(context.model, run.files, session, [row], action)
+	}
 	return row
+}
+
+/** The file references an insert wrote, in its transaction: stamped with the scope of the row's own values. */
+async function referenceInserted(
+	context: TableContext,
+	run: Runner,
+	transaction: Session,
+	values: ReadonlyMap<string, Primitive | null>,
+): Promise<void> {
+	const model = context.model
+	await referenceFiles(model, run.files, transaction, values, async () => {
+		const scope = rowScope(model, values)
+		if (scope === undefined) {
+			throw new QueryRefusedError('unexpected_row', `an insert into ${model.name} carries no value of its top-level scope`)
+		}
+		return scope
+	})
+}
+
+/** The file references an update wrote, in its transaction: stamped with the scope the updated row lies in. */
+async function referenceUpdated(
+	context: TableContext,
+	run: Runner,
+	transaction: Session,
+	changes: ReadonlyMap<string, Primitive | null>,
+	row: unknown,
+): Promise<void> {
+	const model = context.model
+	await referenceFiles(model, run.files, transaction, changes, async () => {
+		const key = keyOf(model)
+		const value: unknown = typeof row === 'object' && row !== null ? ownDescriptor(row, key)?.value : undefined
+		if (typeof value !== 'string') {
+			throw new QueryRefusedError('unexpected_row', `an update of ${model.name} answered no ${key}`)
+		}
+		return storedRowScope(model, transaction, key, value)
+	})
 }
 
 export function answer(context: TableContext): ReturningNode {
@@ -982,6 +1041,7 @@ export async function insertRow<O>(
 			throw new QueryRefusedError('unexpected_row', `the insert into ${context.model.name} returned no row`)
 		}
 		checkVersion(context, row)
+		await referenceInserted(context, run, transaction, values)
 		return row
 	})
 }
@@ -1112,6 +1172,7 @@ function insertedScope(context: TableContext, values: ReadonlyMap<string, Primit
  */
 async function insertOnConflict(
 	context: TableContext,
+	run: Runner,
 	transaction: Session,
 	values: ReadonlyMap<string, Primitive | null>,
 	conflict: OnConflict,
@@ -1135,6 +1196,7 @@ async function insertOnConflict(
 		})
 		if (row !== undefined) {
 			checkVersion(context, row)
+			await referenceInserted(context, run, transaction, values)
 			return { ...row, inserted: true }
 		}
 		if (scope === undefined) {
@@ -1151,6 +1213,7 @@ async function insertOnConflict(
 		)
 		if (updated !== undefined) {
 			checkVersion(context, updated)
+			await referenceUpdated(context, run, transaction, conflict.updates, updated)
 			return { ...updated, inserted: false }
 		}
 	}
@@ -1220,6 +1283,7 @@ export async function updateRow<O>(
 		const [row] = await transaction.run<O>(node, guard(context, unchanged ? 'SelectQueryNode' : 'UpdateQueryNode', target.scope))
 		if (row !== undefined) {
 			checkVersion(context, row)
+			await referenceUpdated(context, run, transaction, changes, row)
 			return row
 		}
 		return missingOrChanged(context, transaction, target, expectedVersion)
@@ -1410,7 +1474,7 @@ export function insertPrepared(context: TableContext, run: Runner, prepared: Pre
 		if (prepared.destination !== undefined) {
 			await lockDestination(transaction, context, prepared.destination)
 		}
-		return insertOnConflict(context, transaction, prepared.row, conflict)
+		return insertOnConflict(context, run, transaction, prepared.row, conflict)
 	})
 }
 
@@ -1576,6 +1640,37 @@ export class ChildTable<DB, P, T extends string> {
 Object.freeze(ChildTable.prototype)
 
 /**
+ * The runner of `@fabrika/db/testing`'s probe: a store's own, with a file binding of its own, and `held`, which turns
+ * each stored file's id in a file column of `values` into a reference the probe holds. The probe writes the file the
+ * isolation fixture seeded as a handler writes a reference it read; an id of no stored file stays an id, and is refused.
+ */
+function probeRunner(context: TableContext): { readonly run: Runner; readonly held: (values: unknown) => Promise<unknown> } {
+	const holder = {}
+	const run: Runner = { ...storeRunner(context), files: { holder, request: 'probe', graceMs: 1, scans: () => false } }
+	const held = async (values: unknown): Promise<unknown> => {
+		const columns = ownKeys(context.model.files)
+		if (columns.length === 0 || typeof values !== 'object' || values === null) {
+			return values
+		}
+		const ids = columns.flatMap((column) => {
+			const value: unknown = ownDescriptor(values, column)?.value
+			return typeof value === 'string' ? [value] : []
+		})
+		const metadata = ids.length === 0 ? new Map() : await storedFilesMetadata(await run.read(), ids)
+		const copy = { ...values }
+		for (const column of columns) {
+			const value: unknown = ownDescriptor(values, column)?.value
+			const meta = typeof value === 'string' ? metadata.get(value) : undefined
+			if (meta !== undefined) {
+				defineValue(copy, column, fileReference(meta, holder, true))
+			}
+		}
+		return copy
+	}
+	return { run, held }
+}
+
+/**
  * One table's operations without the store types, for `@fabrika/db/testing` only: the generated isolation tests address
  * a table by name. Every runtime check of a store applies; a child row is addressed by its parent's capability and
  * `key`, a dimension row by its capability alone.
@@ -1613,7 +1708,7 @@ function probeOf(context: TableContext): TableProbe {
 	}
 	// A capability reads the columns of its own action, as ctx.db does.
 	const visible = (capability: unknown): readonly string[] => visibleFor(context.model, heldAction(context, capability))
-	const run = storeRunner(context)
+	const { run, held } = probeRunner(context)
 	return freeze({
 		mode: child ? 'child' : 'dimension',
 		get: async (capability: unknown, key?: string) => selectOne<Readonly<Record<string, unknown>>>(context, run, object(capability, key, 'read')),
@@ -1647,10 +1742,12 @@ function probeOf(context: TableContext): TableProbe {
 			return typeof count === 'string' ? count : '0'
 		},
 		insert: async (capability: unknown, values: unknown) =>
-			child ? insertIntoChild(context, run, capability, values) : insertIntoDimension(context, run, capability, values),
+			child
+				? insertIntoChild(context, run, capability, await held(values))
+				: insertIntoDimension(context, run, capability, await held(values)),
 		update: async (capability: unknown, key: string | undefined, values: unknown, expectVersion?: number) => {
 			const scope = object(capability, key, 'update')
-			const changes = readValues(values, context.model.update, 'update', context.model)
+			const changes = readValues(await held(values), context.model.update, 'update', context.model)
 			return updateRow(context, run, addressed(scope), changes, versionArgument(context, expectVersion === undefined ? [] : [{ expectVersion }]))
 		},
 		remove: async (capability: unknown, key?: string) => removeRow(context, run, addressed(object(capability, key, 'delete'))),
@@ -1662,7 +1759,7 @@ function probeOf(context: TableContext): TableProbe {
  * also takes a scoped site's `Ref` or `Within` of the table's read action.
  */
 function appProbeOf(context: TableContext): TableProbe {
-	const run = storeRunner(context)
+	const { run, held } = probeRunner(context)
 	// A scoped site reads an application table too: the probe answers both, as ctx.db.app does.
 	const scoped = (capability: unknown): boolean => runtimeOf(context.connection).capabilities.resolve(capability).kind !== 'app'
 	const every = (capability: unknown): OperationNode =>
@@ -1702,10 +1799,10 @@ function appProbeOf(context: TableContext): TableProbe {
 				groupBy: columns,
 				count: true,
 			}),
-		insert: async (capability: unknown, values: unknown) => insertIntoApplication(context, run, capability, values),
+		insert: async (capability: unknown, values: unknown) => insertIntoApplication(context, run, capability, await held(values)),
 		update: async (capability: unknown, key: string | undefined, values: unknown, expectVersion?: number) => {
 			const scope = appRowPredicate(context, capability, key, 'update')
-			const changes = readValues(values, context.model.update, 'update', context.model)
+			const changes = readValues(await held(values), context.model.update, 'update', context.model)
 			return updateRow(context, run, addressed(scope), changes, versionArgument(context, expectVersion === undefined ? [] : [{ expectVersion }]))
 		},
 		remove: async (capability: unknown, key?: string) => removeRow(context, run, addressed(appRowPredicate(context, capability, key, 'delete'))),
@@ -1839,6 +1936,7 @@ export function scoped<DB, P>(tables: Tables<DB, P>): ScopedDatabase<DB, P> {
 			jobs: jobLeases(() => runtimeOf(connection)),
 			forms: formAdmissions(() => runtimeOf(connection)),
 			formFiles: formFiles(() => runtimeOf(connection)),
+			files: storedFiles(() => runtimeOf(connection)),
 		}),
 		data: dataAccess({
 			models,
