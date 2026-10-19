@@ -5,6 +5,7 @@ import type { ArrayShape, NumberShape, SchemaShape, StringShape } from '@fabrika
 import { z } from 'zod/v4'
 import { attachmentOf } from './attachment'
 import type { Problems } from './problems'
+import { signedTokenOf } from './token'
 
 const SUBSET = 'allowed: the supported z subset of packages/check/CLAUDE.md'
 
@@ -21,6 +22,10 @@ export function describeSchema(schema: z.core.$ZodType, where: string, problems:
 	if (attachmentOf(schema) !== null) {
 		problems.add(where, "an attachment() is a procedure's whole output, never part of a schema or an input (allowed: output: attachment({ … }))")
 		return null
+	}
+	const token = signedTokenOf(schema)
+	if (token !== null) {
+		return { type: 'token', purpose: token.purpose }
 	}
 	if (schema instanceof z.core.$ZodString || schema instanceof z.core.$ZodStringFormat) {
 		return describeString(schema, where, problems)

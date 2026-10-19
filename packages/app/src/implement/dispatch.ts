@@ -111,6 +111,7 @@ import { paramsObject, urlParams } from './params'
 import { pageCallerOf, presentedBy, type Principal } from './principal'
 import { project, ProjectionRefusedError } from './project'
 import { bucketsOf, DEFAULT_ADMISSION, type InFlightShare, type ProcedureAdmission, requestClient } from './public'
+import type { SignedTokens } from './tokens'
 import { githubAccounts, verifyDelivery } from './verifiers'
 import {
 	APP_BINDING_SCOPE,
@@ -309,6 +310,8 @@ export interface RuntimeParts {
 	readonly publicShare: InFlightShare
 	/** Whether the proxy's `X-Fabrika-Client-Ip` is the visitor's, so `ctx.client.ip` reads it. */
 	readonly clientVouched: boolean
+	/** The environment's signed tokens: verified in each input and query, signed by `ctx.tokens`. */
+	readonly tokens: SignedTokens
 }
 
 interface Caller {
@@ -556,8 +559,9 @@ export class ContractRuntime {
 		const caller = await this.#authorize(served.row, request)
 		const admission = served.admission ?? DEFAULT_ADMISSION
 		await this.#admit(served.row.id, admission, request, caller.subject)
-		const input = await readInput(served, request)
-		const query = readQuery(served.row, served.query?.schema, served.query?.shape, request)
+		const carried = new Set<string>()
+		const input = this.#parts.tokens.verifyFields(served.row.input, await readInput(served, request), carried)
+		const query = this.#verifiedQuery(served.row, served.query, request, carried)
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: served.readOnly === true, endpoint: served.row.id })
 		const site = served.site
 		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), site.kind === 'query' || served.readOnly === true)
@@ -589,6 +593,7 @@ export class ContractRuntime {
 						...(served.binds === undefined || invocation === null
 							? {}
 							: { webhooks: this.#webhookBindings(served.row.id, served.binds, invocation, caller.subject) }),
+						...this.#signing(`'${served.row.id}'`, site?.declaration.signs ?? []),
 						kick: kicks.kick,
 					})
 					return await served.handler({ input: access.input, ctx, ...(query === undefined ? {} : { query }) })
@@ -596,7 +601,7 @@ export class ContractRuntime {
 			} finally {
 				frame.end()
 			}
-			const answer = this.#answerOf(served, result, request)
+			const answer = this.#answerOf(served, result, request, carried)
 			await invocation?.commit(signal)
 			this.#kickAll([...(served.then === undefined ? [] : [served.then]), ...kicks.kicked()], exec)
 			return answer
@@ -609,12 +614,28 @@ export class ContractRuntime {
 	 * The output as JSON, projected and validated whole; or an attachment's file, whose rows are projected, validated
 	 * and encoded one at a time, so a result over a limit stops before it is copied.
 	 */
-	#answerOf(served: Extract<ServedEndpoint, { kind: 'procedure' }>, result: unknown, request: Request): Response {
+	#answerOf(served: Extract<ServedEndpoint, { kind: 'procedure' }>, result: unknown, request: Request, carried: ReadonlySet<string>): Response {
 		const file = served.row.output !== null && isAttachmentShape(served.row.output) ? served.row.output : null
 		if (file !== null) {
 			return attachmentResponse(served.row.id, file, served.output, result)
 		}
-		return outputResponse(served.row, served.output, result, request)
+		return outputResponse(served.row, served.output, result, request, carried)
+	}
+
+	/** A POST's `query`, parsed from the URL, each signed token in it verified; `undefined` without one. */
+	#verifiedQuery(
+		row: EndpointRow,
+		query: ProcedureQuery | undefined,
+		request: Request,
+		carried: Set<string>,
+	): Readonly<Record<string, unknown>> | undefined {
+		const read = readQuery(row, query?.schema, query?.shape, request)
+		return read === undefined ? undefined : this.#parts.tokens.verifyFields(query?.shape ?? null, read, carried)
+	}
+
+	/** `ctx.tokens` of a site that declares `signs`; nothing for one that declares none, whose type has no such member. */
+	#signing(site: string, signs: readonly string[]): { readonly tokens?: object } {
+		return signs.length === 0 ? {} : { tokens: this.#parts.tokens.context(site, signs) }
 	}
 
 	/** `ctx.webhooks` of a procedure that declares `binds`: its bindings are written in the invocation's transaction. */
@@ -1103,7 +1124,9 @@ export class ContractRuntime {
 		try {
 			const { admission } = served
 			await this.#admit(served.row.id, admission, request, null)
-			const input = await readInput({ row: served.row, input: served.input }, request)
+			const carried = new Set<string>()
+			const input = this.#parts.tokens.verifyFields(served.row.input, await readInput({ row: served.row, input: served.input }, request), carried)
+			const query = this.#verifiedQuery(served.row, served.query, request, carried)
 			const authority = await served.credential.authority()
 			if (!authority.ok) {
 				throw new ServerFault('workload_unauthorized', `the key of public procedure '${served.row.id}' gives it no authority: ${authority.reason}`, 503)
@@ -1119,8 +1142,7 @@ export class ContractRuntime {
 					403,
 				)
 			}
-			const query = readQuery(served.row, served.query?.schema, served.query?.shape, request)
-			return await this.#publicInvocation(served, request, input, query, authority.perms, exec)
+			return await this.#publicInvocation(served, request, input, query, carried, authority.perms, exec)
 		} finally {
 			release()
 		}
@@ -1153,6 +1175,7 @@ export class ContractRuntime {
 		request: Request,
 		input: Readonly<Record<string, unknown>>,
 		query: Readonly<Record<string, unknown>> | undefined,
+		carried: ReadonlySet<string>,
 		perms: readonly PermissionEntry[],
 		exec: RequestExecutionContext | undefined,
 	): Promise<Response> {
@@ -1185,6 +1208,7 @@ export class ContractRuntime {
 						client: requestClient(request, this.#parts.clientVouched),
 						app,
 						db: Object.freeze({ app: (action: string) => handles.app(app(action)) }),
+						...this.#signing(`'${served.row.id}'`, served.site.declaration.signs),
 						kick: kicks.kick,
 					})
 					return await served.handler({ input, ctx, ...(query === undefined ? {} : { query }) })
@@ -1192,7 +1216,7 @@ export class ContractRuntime {
 			} finally {
 				frame.end()
 			}
-			const answer = outputResponse(served.row, served.output, result, request)
+			const answer = outputResponse(served.row, served.output, result, request, carried)
 			await invocation.commit(signal)
 			this.#kickAll(kicks.kicked(), exec)
 			return answer
@@ -1290,6 +1314,7 @@ export class ContractRuntime {
 							...reach.context,
 							delivery,
 							files: webhookFiles(served.webhook),
+							...this.#signing(`webhook '${served.webhook}'`, site?.signs ?? []),
 							kick: kicks.kick,
 							...data,
 						}),
@@ -1398,14 +1423,17 @@ function holdsOnChain(perms: PermissionEntry[], action: string, dimension: strin
 	return scopes.some(([type, scope]) => permits(perms, action, { type, value: scope }))
 }
 
-/** The output, projected and validated whole: JSON, or a redirect to its validated target. */
-function outputResponse(row: EndpointRow, schema: Schema, result: unknown, request: Request): Response {
+/**
+ * The output, projected and validated whole: JSON, or a redirect to its validated target. `carried` are the texts the
+ * request's verified tokens carry: a URL among them is a target the application signed.
+ */
+function outputResponse(row: EndpointRow, schema: Schema, result: unknown, request: Request, carried: ReadonlySet<string>): Response {
 	const output = z.safeParse(schema, projectSchema(row.id, schema, result))
 	if (!output.success) {
 		throw new ServerFault('output_refused', `'${row.id}' returned a value its output schema refuses`)
 	}
 	if (row.output !== null && isRedirectShape(row.output)) {
-		return redirectResponse(row, row.output, output.data, request)
+		return redirectResponse(row, row.output, output.data, request, carried)
 	}
 	return jsonResponse({ result: output.data }, 200)
 }
@@ -1604,23 +1632,28 @@ function readQuery(
 }
 
 /**
- * A redirect's answer: 303 after a POST, 302 after a GET, to a path of the application's own origin or a URL of an
- * origin the output lists. Any other target fails the invocation, so the procedure is never an open redirect.
+ * A redirect's answer: 303 after a POST, 302 after a GET, to a path of the application's own origin, a URL of an origin
+ * the output lists, or an http(s) URL a verified token of this request carries as it is. Any other target fails the
+ * invocation, so the procedure is never an open redirect.
  */
-function redirectResponse(row: EndpointRow, shape: RedirectShape, output: unknown, request: Request): Response {
+function redirectResponse(row: EndpointRow, shape: RedirectShape, output: unknown, request: Request, carried: ReadonlySet<string>): Response {
 	const to = isRecord(output) && typeof output['to'] === 'string' ? output['to'] : ''
 	const own = to.startsWith('/') && !to.startsWith('//') && !to.includes('\\')
 	let listed = false
 	if (!own) {
 		try {
 			const url = new URL(to)
-			listed = url.protocol === 'https:' && shape.origins.includes(url.origin)
+			listed = (url.protocol === 'https:' && shape.origins.includes(url.origin))
+				|| ((url.protocol === 'https:' || url.protocol === 'http:') && carried.has(to))
 		} catch {
 			listed = false
 		}
 	}
 	if (!own && !listed) {
-		throw new ServerFault('redirect_refused', `'${row.id}' redirected to a target that is neither its own origin's path nor a listed origin's URL`)
+		throw new ServerFault(
+			'redirect_refused',
+			`'${row.id}' redirected to a target that is neither its own origin's path, a listed origin's URL nor a URL a verified token carries`,
+		)
 	}
 	return new Response(null, { status: request.method === 'GET' ? 302 : 303, headers: { Location: to } })
 }
