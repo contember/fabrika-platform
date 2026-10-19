@@ -10,6 +10,7 @@ import {
 	CROSS_ORIGIN_KINDS,
 	displayNameProblem,
 	type EndpointRow,
+	isOwnWorkloadName,
 	JOB_MAILERS,
 	LOCALES,
 	mailTemplateProblems,
@@ -114,9 +115,22 @@ const accessForm = z.discriminatedUnion('form', [
 	z.strictObject({ form: z.literal('app') }),
 ])
 
+const capabilityForm = z.discriminatedUnion('form', [
+	z.strictObject({ form: z.literal('over'), dimension: name }),
+	z.strictObject({ form: z.literal('in'), dimension: name, from: name }),
+	z.strictObject({ form: z.literal('on'), dimension: name, from: name }),
+])
+
 const requirement = z.discriminatedUnion('kind', [
 	z.strictObject({ kind: z.literal('member') }),
 	z.strictObject({ kind: z.literal('action'), action, access: accessForm }),
+	z.strictObject({
+		kind: z.literal('capabilities'),
+		capabilities: record(z.strictObject({ action, access: capabilityForm })).refine(
+			(capabilities) => Object.keys(capabilities).length >= 2,
+			'several capabilities are at least two',
+		),
+	}),
 ])
 
 const rowBase = {
@@ -313,7 +327,14 @@ export const contractArtifactSchema: z.ZodType<ContractArtifact> = z.strictObjec
 		issues: nullableName,
 		then: name.optional(),
 		mailer: z.enum(JOB_MAILERS).optional(),
-	})).optional(),
+		actions: actions.nonempty().optional(),
+	})).superRefine((declared, context) => {
+		for (const [site, reach] of Object.entries(declared)) {
+			if (reach.actions !== undefined && !isOwnWorkloadName('public', site)) {
+				context.addIssue({ code: 'custom', path: [site, 'actions'], message: 'workload actions belong to a public procedure, keyed by its endpoint id' })
+			}
+		}
+	}).optional(),
 	directories: record(z.strictObject({ dimension: name, lists: z.boolean() })).optional(),
 	locale: z.enum(LOCALES).optional(),
 	displayName: z.string().refine((value) => displayNameProblem(value) === null, 'not a display name').optional(),

@@ -297,14 +297,24 @@ export interface AccessCapabilities {
 	readonly app?: unknown
 }
 
-/** `ctx.db` of an endpoint, by its access form: the API matrix of `docs/reference/application-runtime.md`. */
+/**
+ * `ctx.db` of an endpoint, by its access form: the API matrix of `docs/reference/application-runtime.md`. An endpoint of
+ * several capabilities binds each, as a job binds what it minted: `ctx.db.on(ref)`, `.in(ref)`, `.over(within)`.
+ */
 export function endpointData(
 	handles: DataHandles,
-	form: 'on' | 'in' | 'over' | 'creates' | 'app' | 'member',
+	form: 'on' | 'in' | 'over' | 'creates' | 'app' | 'member' | 'capabilities',
 	access: AccessCapabilities,
 ): object {
 	const shared = { reference: handles.reference, ...(handles.unscoped === undefined ? {} : { unscoped: handles.unscoped }) }
 	switch (form) {
+		case 'capabilities':
+			return Object.freeze({
+				on: (ref: unknown) => handles.target(ref, 'on'),
+				in: (ref: unknown) => handles.target(ref, 'in'),
+				over: (within: unknown) => handles.within(within),
+				...shared,
+			})
 		case 'on':
 			return Object.freeze({ target: handles.target(access.target, 'on'), app: handles.app(access.target), ...shared })
 		case 'in':
@@ -321,14 +331,28 @@ export function endpointData(
 }
 
 /** `ctx.db` of a job or a webhook: each capability it minted or received binds the same handles an endpoint gets. */
-export function siteData(handles: DataHandles): object {
+export function siteData(handles: DataHandles, app: (action: string) => object): object {
 	return Object.freeze({
 		on: (ref: unknown) => handles.target(ref, 'on'),
 		in: (ref: unknown) => handles.target(ref, 'in'),
 		over: (within: unknown) => handles.within(within),
+		app,
 		reference: handles.reference,
 		...(handles.unscoped === undefined ? {} : { unscoped: handles.unscoped }),
 	})
+}
+
+/**
+ * `ctx.app` and `ctx.db.app` of a webhook bound to a dimension. The types already refuse them; at run time they exist
+ * only to refuse by name.
+ */
+export function boundWebhookApp(webhook: string): (action: string) => never {
+	return () => {
+		throw new CapabilityRefusedError(
+			'undeclared_action',
+			`webhook '${webhook}' is bound to a dimension and acts on its bound value: use ctx.refs and ctx.db.on(ref)`,
+		)
+	}
 }
 
 /**
