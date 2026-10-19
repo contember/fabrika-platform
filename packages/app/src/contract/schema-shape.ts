@@ -4,6 +4,7 @@
 import type { ArrayShape, NumberShape, SchemaShape, StringShape } from '@fabrika/auth-core'
 import { z } from 'zod/v4'
 import { attachmentOf } from './attachment'
+import { fileOf } from './file'
 import type { Problems } from './problems'
 import { signedTokenOf } from './token'
 
@@ -26,6 +27,10 @@ export function describeSchema(schema: z.core.$ZodType, where: string, problems:
 	const token = signedTokenOf(schema)
 	if (token !== null) {
 		return { type: 'token', purpose: token.purpose }
+	}
+	const file = fileOf(schema)
+	if (file !== null) {
+		return { type: 'file', kind: file.kind }
 	}
 	if (schema instanceof z.core.$ZodString || schema instanceof z.core.$ZodStringFormat) {
 		return describeString(schema, where, problems)

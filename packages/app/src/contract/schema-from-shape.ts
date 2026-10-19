@@ -59,6 +59,9 @@ export function schemaFromShape(shape: SchemaShape): z.ZodType {
 		case 'token':
 			// The text of a signed token; the runtime verifies it and hands the handler its claims.
 			return z.string().min(1).max(SIGNED_TOKEN_MAX_LENGTH)
+		case 'file':
+			// No export carries a file: the build refuses one, so a description that holds one admits nothing.
+			return z.never()
 	}
 }
 

@@ -126,6 +126,8 @@ function schemaSource(shape: SchemaShape, where: string): string {
 		case 'token':
 			// The build refuses a signed token in an export, so no description it vendors holds one.
 			throw new ContractError([`procedure '${where}': a signed token has no zod source in a connector snapshot`])
+		case 'file':
+			throw new ContractError([`procedure '${where}': an export carries no file`])
 	}
 }
 
