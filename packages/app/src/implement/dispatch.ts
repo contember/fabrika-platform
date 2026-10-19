@@ -29,8 +29,10 @@ import {
 	type RedirectShape,
 	satisfies,
 	type SchemaShape,
+	type ScopeBinding,
 	scopedValues,
 	sha256Hex,
+	type WebhookScheme,
 } from '@fabrika/auth-core'
 import { type CapabilityAuthority, type ContainerGrant, MAX_WITHIN_VALUES } from '@fabrika/db/capability'
 import type { DataAccess, FrameworkTables } from '@fabrika/db/framework'
@@ -63,16 +65,7 @@ import {
 import type { RequestExecutionContext } from '../fetch'
 import type { FileCollections, ReceivedFormFile } from '../files/collections'
 import { FileDownload, fileResponse, withFileTreatment } from '../files/treatment'
-import {
-	abortedBody,
-	bodyDeadlineMs,
-	bootstrapPath,
-	bootstrapResponse,
-	githubAccounts,
-	readBoundedBody,
-	verifyGithubSignature,
-	withBootstrap,
-} from './anonymous'
+import { abortedBody, bodyDeadlineMs, bootstrapPath, bootstrapResponse, readBoundedBody, withBootstrap } from './anonymous'
 import { attachmentResponse } from './attachment'
 import { handlerSignal, readBoundedBytes } from './bounded'
 import type { BrowserConfig } from './browser-config'
@@ -118,7 +111,18 @@ import { paramsObject, urlParams } from './params'
 import { pageCallerOf, presentedBy, type Principal } from './principal'
 import { project, ProjectionRefusedError } from './project'
 import { bucketsOf, DEFAULT_ADMISSION, type InFlightShare, type ProcedureAdmission, requestClient } from './public'
-import { deliveryKey, WEBHOOK_REPLAY_RETENTION_MS, type WebhookPrincipal, webhookSubject } from './webhook'
+import { githubAccounts, verifyDelivery } from './verifiers'
+import {
+	APP_BINDING_SCOPE,
+	type BindableWebhook,
+	deliveryKey,
+	WEBHOOK_CLAIM_GRACE_MS,
+	WEBHOOK_REPLAY_RETENTION_MS,
+	webhookBindings,
+	webhookFiles,
+	type WebhookPrincipal,
+	webhookSubject,
+} from './webhook'
 import type { WorkloadCredential } from './workload'
 
 /** SHA-256 of a proxy secret: 32 bytes whatever the secret's length, as `timingSafeEqual` needs. */
@@ -172,6 +176,8 @@ export type ServedEndpoint =
 		readonly admission?: ProcedureAdmission
 		/** A POST's `query`, parsed from the URL beside the body: its schema and its shape. */
 		readonly query?: ProcedureQuery
+		/** The webhook whose bindings `ctx.webhooks` creates and removes; absent without `binds`. */
+		readonly binds?: BindableWebhook
 	}
 	/** What an export's consumer vendors, behind the export's own callers. */
 	| { readonly kind: 'description'; readonly row: CredentialedEndpoint; readonly description: ExportDescription }
@@ -221,7 +227,10 @@ export type ServedEndpoint =
 		readonly kind: 'webhook'
 		readonly row: EndpointRow
 		readonly webhook: string
-		readonly dimension: string
+		readonly scheme: WebhookScheme
+		readonly boundTo: ScopeBinding
+		/** How long a delivery's handler runs after the last body byte; its claim's lease outlasts it. */
+		readonly timeoutMs: number
 		readonly actions: readonly string[]
 		readonly input: Schema
 		readonly handler: (args: { readonly input: unknown; readonly ctx: object }) => unknown
@@ -577,6 +586,9 @@ export class ContractRuntime {
 						...(site === undefined || invocation === null || served.readOnly === true
 							? {}
 							: { files: this.#files(served.row.id, frame, invocation, site.kind) }),
+						...(served.binds === undefined || invocation === null
+							? {}
+							: { webhooks: this.#webhookBindings(served.row.id, served.binds, invocation, caller.subject) }),
 						kick: kicks.kick,
 					})
 					return await served.handler({ input: access.input, ctx, ...(query === undefined ? {} : { query }) })
@@ -603,6 +615,18 @@ export class ContractRuntime {
 			return attachmentResponse(served.row.id, file, served.output, result)
 		}
 		return outputResponse(served.row, served.output, result, request)
+	}
+
+	/** `ctx.webhooks` of a procedure that declares `binds`: its bindings are written in the invocation's transaction. */
+	#webhookBindings(endpoint: string, webhook: BindableWebhook, invocation: Invocation, principal: string): (name: string) => object {
+		return webhookBindings({
+			site: `'${endpoint}'`,
+			webhook,
+			tables: () => this.#framework().webhooks,
+			authority: this.#parts.capabilities,
+			...invocation.frameworkSite('ctx.webhooks'),
+			principal,
+		})
 	}
 
 	/** `ctx.files` of a staged-kit site, in its invocation's transaction. */
@@ -1178,10 +1202,11 @@ export class ContractRuntime {
 	}
 
 	/**
-	 * A GitHub delivery, in order: the binding the path names, the signature over the raw body with that binding's
-	 * secret, the account the payload names, the input, then the delivery key — the hash of the binding and the
+	 * A webhook delivery, in order: the binding the path names, the signature over the raw body with that binding's
+	 * secret, the account a GitHub payload names, the input, then the delivery key — the hash of the binding and the
 	 * signed body, so a replay is ignored whatever its unsigned headers say. The handler gets a `Ref` of the bound
-	 * value for each declared action and the key, and runs at least once: a failed run is forgotten and redelivered.
+	 * value for each declared action, or mints application-wide ones when the webhook is bound to `'app'`, and the
+	 * key; it runs at least once: a failed run is forgotten and redelivered.
 	 */
 	async #webhook(
 		served: Extract<ServedEndpoint, { kind: 'webhook' }>,
@@ -1190,32 +1215,35 @@ export class ContractRuntime {
 		exec: RequestExecutionContext | undefined,
 	): Promise<Response> {
 		admitContentType(served.row, request)
-		const body = await readBoundedBody(request, maxBytesOf(served.row))
+		const limit = maxBytesOf(served.row)
+		const body = await readBoundedBody(request, limit, AbortSignal.timeout(bodyDeadlineMs(limit)))
 		const tables = this.#framework().webhooks
 		const bindingId = params[WEBHOOK_BINDING_PARAMETER] ?? ''
 		const binding = BINDING_ID.test(bindingId) ? await tables.binding(served.webhook, bindingId) : null
 		if (binding === null) {
 			throw new NotFoundError('Not found')
 		}
-		if (!(await verifyGithubSignature(request.headers.get('X-Hub-Signature-256'), binding.secret, body))) {
+		if (!(await verifyDelivery(served.scheme, request.headers, binding.secret, body, Date.now()))) {
 			throw new UnauthorizedError('The delivery signature does not verify with this binding')
 		}
 		const payload = parseJson(body)
-		if (!githubAccounts(payload).includes(binding.account)) {
+		// Only GitHub names the account in its payload; another provider's binding is its own secret.
+		if (served.scheme === 'github-sha256' && !githubAccounts(payload).includes(binding.account)) {
 			throw new ForbiddenError('The delivery names another account than its binding accepts')
 		}
 		const input = strictInput(served.row, served.input, stripped(served, payload))
-		if (binding.scope.type !== served.dimension) {
+		const bound = served.boundTo.kind === 'app' ? APP_BINDING_SCOPE.type : served.boundTo.dimension
+		if (binding.scope.type !== bound) {
 			throw new ServerFault(
 				'webhook_binding_mismatch',
-				`binding '${binding.id}' reaches a '${binding.scope.type}', and '${served.webhook}' is bound to '${served.dimension}'`,
+				`binding '${binding.id}' reaches a '${binding.scope.type}', and '${served.webhook}' is bound to '${bound}'`,
 			)
 		}
-		const chain = await this.#chain(binding.scope.type, binding.scope.value)
+		const chain = served.boundTo.kind === 'app' ? new Map<string, string>() : await this.#chain(binding.scope.type, binding.scope.value)
 		if (chain === null) {
 			throw new NotFoundError('The bound value no longer exists')
 		}
-		// Asked before the delivery is recorded: a delivery that cannot run is not one GitHub must not redeliver.
+		// Asked before the delivery is claimed: a delivery that cannot run is one the provider must redeliver.
 		const authority = await served.credential.authority()
 		if (!authority.ok) {
 			throw new ServerFault('workload_unauthorized', `the key of webhook '${served.webhook}' gives it no authority: ${authority.reason}`, 503)
@@ -1225,54 +1253,99 @@ export class ContractRuntime {
 			throw new ServerFault('workload_unauthorized', `the token IAM signed for the key of webhook '${served.webhook}' does not carry '${unheld}'`, 503)
 		}
 		const key = await deliveryKey(binding.id, body)
+		const budgetMs = served.timeoutMs
 		const now = Date.now()
-		if (!(await tables.recordDelivery(binding.id, key, now, now - WEBHOOK_REPLAY_RETENTION_MS))) {
+		const claim = await tables.claimDelivery(binding.id, key, now, budgetMs + WEBHOOK_CLAIM_GRACE_MS, now - WEBHOOK_REPLAY_RETENTION_MS)
+		if (claim === null) {
 			return jsonResponse({ result: { received: true } }, 200)
 		}
 		const frame = new RequestFrame(crypto.randomUUID())
 		const site = served.site
-		// A staged-kit delivery is one transaction; the delivery record above stays outside it, so a failure forgets it.
+		// The claim stays outside the delivery's transaction, and its completion commits inside it, with the work.
 		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), false)
 		const kicks = kickRecorder(`webhook '${served.webhook}'`, site?.kicks ?? [])
+		const signal = handlerSignal(request, budgetMs)
 		try {
 			try {
 				await runInRequest(frame, async () => {
 					const subject = webhookSubject(binding.id)
-					const refs = Object.freeze(
-						Object.fromEntries(
-							served.actions.map((action) => [action, this.#parts.mint.ref(frame, served.dimension, action, subject, binding.scope.value, chain)]),
-						),
-					)
+					const reach = this.#webhookReach(served, frame, subject, binding.scope.value, chain)
 					const principal: WebhookPrincipal = Object.freeze({ kind: 'webhook', bindingId: binding.id })
 					const delivery = Object.freeze({ key })
-					const app = boundWebhookApp(served.webhook)
-					const data = site === undefined || invocation === null
+					const handles = site === undefined || invocation === null ? null : invocation.handles('mutation', site, subject)
+					const data = site === undefined || invocation === null || handles === null
 						? {}
 						: {
-							db: siteData(invocation.handles('mutation', site, subject), app),
+							db: siteData(handles, (action) => handles.app(reach.app(action))),
 							sql: site.sql === null ? undeclaredSql(served.row.id, 'mutation') : invocation.sql(site.sql),
 						}
-					const signal = handlerSignal(request)
 					const client = requestClient(request, this.#parts.clientVouched)
 					await served.handler({
 						input,
-						ctx: Object.freeze({ principal, requestId: frame.id, signal, client, refs, delivery, app, kick: kicks.kick, ...data }),
+						ctx: Object.freeze({
+							principal,
+							requestId: frame.id,
+							signal,
+							client,
+							...reach.context,
+							delivery,
+							files: webhookFiles(served.webhook),
+							kick: kicks.kick,
+							...data,
+						}),
 					})
 				})
 			} finally {
 				frame.end()
 			}
-			await invocation?.commit(null)
+			const using = invocation === null ? undefined : await invocation.frameworkSite('the delivery claim').session()
+			if (!(await tables.completeDelivery(claim, using))) {
+				throw new ServerFault('webhook_claim_lost', `the claim of a delivery to '${served.webhook}' expired and another copy took it over`)
+			}
+			await invocation?.commit(signal)
 			this.#kickAll(kicks.kicked(), exec)
 		} catch (error) {
 			await invocation?.rollback()
-			// The provider redelivers a failed delivery; forgetting its key lets the redelivery run. The unsigned
+			// The provider redelivers a failed delivery; giving the claim back lets the redelivery run at once. The unsigned
 			// delivery header is the caller's word, so the log names only the endpoint.
 			console.error(`fabrika: ${served.row.id}: delivery_failed; the provider's redelivery runs it again`)
-			await tables.forgetDelivery(binding.id, key)
+			await tables.releaseDelivery(claim)
 			throw error
 		}
 		return jsonResponse({ result: { received: true } }, 200)
+	}
+
+	/**
+	 * What a delivery's handler acts with: a `Ref` of the bound value for each declared action, or, for a webhook bound to
+	 * `'app'`, `ctx.app(<action>)`, which mints a declared action the webhook's token carries; `ctx.db.app` binds its
+	 * handles to what `app` mints, and a webhook bound to a dimension refuses both.
+	 */
+	#webhookReach(
+		served: Extract<ServedEndpoint, { kind: 'webhook' }>,
+		frame: RequestFrame,
+		subject: string,
+		value: string,
+		chain: ReadonlyMap<string, string>,
+	): { readonly context: Readonly<Record<string, unknown>>; readonly app: (action: string) => AppCapability<string> } {
+		const boundTo = served.boundTo
+		if (boundTo.kind === 'dimension') {
+			const refs = Object.freeze(
+				Object.fromEntries(served.actions.map((action) => [action, this.#parts.mint.ref(frame, boundTo.dimension, action, subject, value, chain)])),
+			)
+			const app = boundWebhookApp(served.webhook)
+			return { context: { refs, app }, app }
+		}
+		// The delivery checked once that the token carries every declared action, before it was recorded.
+		const app = (action: string): AppCapability<string> => {
+			if (frame.ended) {
+				throw new CapabilityRefusedError('ended', `delivery ${frame.id} has ended; it mints no capability`)
+			}
+			if (!served.actions.includes(action)) {
+				throw new CapabilityRefusedError('undeclared_action', `webhook '${served.webhook}' does not declare this action`)
+			}
+			return this.#parts.mint.app(frame, action, subject)
+		}
+		return { context: { app }, app }
 	}
 
 	#framework(): FrameworkTables {

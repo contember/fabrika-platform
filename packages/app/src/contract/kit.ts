@@ -3,7 +3,7 @@
 // handlers beside their endpoints, in any module, type-check without a cycle. Browser-safe: it builds plain data and
 // holds each handler beside its site (`handled.ts`), never calling one.
 
-import type { JobMailer, RpcCaller } from '@fabrika/auth-core'
+import type { JobMailer, RpcCaller, WebhookScheme } from '@fabrika/auth-core'
 import type { AnyDbIndex, DbIndex, Tables, Unavailable, UnscopedDeclaration, UnscopedMode } from '@fabrika/db/tables'
 import type { z } from 'zod/v4'
 import type { Declared, JobKitContext, KickContext, KitImports, KitTypes, NoTablesIndex, SqlMode, WebhookKitContext } from './context'
@@ -39,6 +39,7 @@ import {
 	type FormMount,
 	type FormOptions,
 	type InputSchema,
+	type JobLimitsOption,
 	type Kit,
 	type LinkMount,
 	type NotLoose,
@@ -61,6 +62,7 @@ import type {
 	GroupInput,
 	GroupKit,
 	KicksField,
+	LimitsOption,
 	LinkGroupKit,
 	ListOf,
 	PendingIn,
@@ -88,7 +90,7 @@ export type KitOf<V, Ix, Imp extends KitImports> = V extends AppVocabulary<infer
 
 export type CronOptions<Acts, Sc, S, U, Is, Ix extends AnyDbIndex, M = never, Ks = never> =
 	& Owned<'kind' | 'schedule'>
-	& { readonly actions: Acts; readonly scope: Sc; readonly timeout?: string; readonly retries?: number }
+	& { readonly actions: Acts; readonly scope: Sc; readonly limits?: JobLimitsOption; readonly retries?: number }
 	& DeclaredFields<S, U, never, Is, Ix>
 	& MailerField<M>
 	& KicksField<Ks>
@@ -120,11 +122,12 @@ export interface CronBuilder<
 export type WebhookOptions<B, Acts, I, S, U, Ix extends AnyDbIndex, Ks = never> =
 	& Owned<'kind' | 'path'>
 	& {
-		readonly scheme: 'github-sha256'
+		readonly scheme: WebhookScheme
 		readonly boundTo: B
 		readonly actions: Acts
 		readonly input: I & NotLoose<I>
-		readonly maxBytes?: number
+		/** A delivery's body (1 MiB by default and at most) and its handler's time (10 s by default, at most 60 s). */
+		readonly limits?: LimitsOption
 	}
 	& DeclaredFields<S, U, never, never, Ix>
 	& KicksField<Ks>
@@ -287,9 +290,12 @@ export interface App<K extends KitTypes> {
 		schedule: string,
 		options: CronOptions<Acts, Sc, S, U, Is, K['index'], M, Ks>,
 	): CronBuilder<K, Acts[number], Sc, Declared<S, U, never, Is, M>, Ks>
-	/** A GitHub webhook bound per value of `boundTo`; the contract mounts it by name. */
+	/**
+	 * A webhook whose deliveries `scheme` verifies, bound per value of `boundTo` or once for the application (`'app'`);
+	 * the contract mounts it by name.
+	 */
 	webhook<
-		const B extends K['dimension'],
+		const B extends K['dimension'] | 'app',
 		const Acts extends readonly [K['action'], ...K['action'][]],
 		I extends InputSchema,
 		const S extends SqlMode = never,
@@ -427,16 +433,16 @@ interface RuntimeGroup extends GroupDeclaration {
 interface CronSiteOptions extends DeclaredDeclaration {
 	readonly actions: readonly string[]
 	readonly scope: string
-	readonly timeout?: string
+	readonly limits?: object
 	readonly retries?: number
 }
 
 interface WebhookSiteOptions extends DeclaredDeclaration {
-	readonly scheme: 'github-sha256'
+	readonly scheme: WebhookScheme
 	readonly boundTo: string
 	readonly actions: readonly string[]
 	readonly input: Schema
-	readonly maxBytes?: number
+	readonly limits?: object
 }
 
 interface LinkSiteOptions {
@@ -500,7 +506,7 @@ function runtimeApp(vocabulary: AnyAppVocabulary, imports: KitImports | undefine
 				schedule,
 				actions: options.actions,
 				scope: options.scope,
-				timeout: options.timeout,
+				...(options.limits === undefined ? {} : { limits: options.limits }),
 				retries: options.retries,
 				declared: declaredOf(options),
 				unknownOptions: kitUnknownOptions(options, 'cron'),
@@ -515,7 +521,7 @@ function runtimeApp(vocabulary: AnyAppVocabulary, imports: KitImports | undefine
 				boundTo: options.boundTo,
 				actions: options.actions,
 				input: options.input,
-				maxBytes: options.maxBytes,
+				...(options.limits === undefined ? {} : { limits: options.limits }),
 				declared: declaredOf(options),
 				unknownOptions: kitUnknownOptions(options, 'webhook'),
 			}
