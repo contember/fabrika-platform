@@ -3,6 +3,7 @@
 // access widens it.
 
 import {
+	type AdmissionRate,
 	type AttachmentShape,
 	canonicalizeArtifact,
 	canonicalJson,
@@ -19,8 +20,11 @@ import {
 	type EndpointRequirement,
 	type EndpointRow,
 	type FileCollectionArtifact,
+	type FormChallenge,
 	type FormMountArtifact,
 	isAttachmentShape,
+	isRedirectShape,
+	isSchemaOutput,
 	JOB_SITE_PREFIX,
 	type JobMailer,
 	LOCALES,
@@ -29,6 +33,8 @@ import {
 	type NumberShape,
 	type OutputShape,
 	planEndpoint,
+	type ProcedureArtifact,
+	type RedirectShape,
 	type RoleArtifact,
 	type SchemaShape,
 	type StringShape,
@@ -196,7 +202,87 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		changed: tableChanges,
 	})
 	compareDeclared(changes, baseline.declared, candidate.declared)
+	compareProcedures(changes, baseline, candidate)
 	compareDirectories(changes, baseline, candidate)
+}
+
+// ── Procedure admission and limits ──────────────────────────────────────────────────────────────
+
+/**
+ * Each procedure's admission and time limit (ADR-0050): a procedure whose rules the baseline does not record (a new one,
+ * or every one of an older release's contract) is shown with its effective values; a changed bound widens when it
+ * admits more or runs longer, and narrows otherwise.
+ */
+function compareProcedures(changes: Changes, baseline: ContractArtifact, candidate: ContractArtifact): void {
+	const before = baseline.procedures ?? {}
+	for (const [id, rules] of Object.entries(candidate.procedures ?? {})) {
+		const row = candidate.endpoints.find((endpoint) => endpoint.id === id)
+		const from = Object.hasOwn(before, id) ? before[id] : undefined
+		if (from === undefined) {
+			changes.add(
+				neutral(
+					`\`${id}\` admits ${ratePhrase(rules.rate)}${challengePhrase(rules.challenge)}; it runs at most ${seconds(rules.timeoutMs)}${bodyPhrase(row)}`,
+				),
+			)
+			continue
+		}
+		changes.add(...procedureChanges(`\`${id}\``, from, rules))
+	}
+}
+
+const BUCKETS = [
+	['perClient', 'per client'],
+	['perCaller', 'per caller'],
+	['perEndpoint', 'in all'],
+	['bytesPerHour', 'bytes per hour'],
+] as const
+
+/** `10 calls per minute per client and 100 in all`, or `any number of calls` without a bucket. */
+function ratePhrase(rate: AdmissionRate): string {
+	const counted = BUCKETS.flatMap(([bucket, words]) => {
+		const value = rate[bucket]
+		if (value === null) return []
+		if (bucket === 'bytesPerHour') return [`${value} ${words}`]
+		// On Zerops the proxy sees the balancer, not the visitor, until its range is trusted.
+		return [bucket === 'perClient' ? `${value} ${words} (one client on Zerops)` : `${value} ${words}`]
+	})
+	return counted.length === 0 ? 'any number of calls' : `calls per minute: ${andList(counted)}`
+}
+
+function challengePhrase(challenge: FormChallenge | null): string {
+	return challenge === null ? '' : `, after a ${challenge.provider} challenge`
+}
+
+function bodyPhrase(row: EndpointRow | undefined): string {
+	const limit = row?.admission?.maxBytes ?? null
+	return limit === null ? '' : `, with a body of at most ${bytes(limit)}`
+}
+
+function seconds(ms: number): string {
+	return ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`
+}
+
+function procedureChanges(name: string, from: ProcedureArtifact, to: ProcedureArtifact): AccessChange[] {
+	const buckets = BUCKETS.flatMap(([bucket, words]): AccessChange[] => {
+		const before = from.rate[bucket]
+		const after = to.rate[bucket]
+		if (before === after) return []
+		// A bucket removed or raised admits more calls.
+		const more = after === null || (before !== null && after > before)
+		return [(more ? widening : narrowing)(`${name} bucket ${words} changes from ${before ?? 'none'} to ${after ?? 'none'}`)]
+	})
+	const challenge = canonicalJson(from.challenge) === canonicalJson(to.challenge)
+		? []
+		: to.challenge === null
+		? [widening(`${name} no longer asks for a challenge`)]
+		: from.challenge === null
+		? [narrowing(`${name} asks for a ${to.challenge.provider} challenge`)]
+		: valueChange(`${name} challenge`, from.challenge, to.challenge)
+	const time = from.timeoutMs === to.timeoutMs
+		? []
+		: [(to.timeoutMs > from.timeoutMs ? widening : narrowing)(`${name} time limit changes from ${seconds(from.timeoutMs)} to ${seconds(to.timeoutMs)}`)]
+	const query = schemaChanges({ endpoint: `${name} URL query`, side: 'input', path: '' }, from.query ?? null, to.query ?? null)
+	return [...buckets, ...challenge, ...time, ...query]
 }
 
 // ── Member directories ──────────────────────────────────────────────────────────────────────────
@@ -272,6 +358,7 @@ function compareDeclared(
 	for (const site of union(Object.keys(sites), Object.keys(after))) {
 		changes.add(...reachChanges(site, sites[site] ?? NO_REACH, after[site] ?? NO_REACH))
 		changes.add(...endpointKickChange(site, sites[site]?.then, after[site]?.then))
+		changes.add(...kicksChanges(site, sites[site]?.kicks ?? [], after[site] ?? NO_REACH))
 		changes.add(...workloadActionChanges(site, sites[site]?.actions ?? [], after[site]?.actions ?? []))
 	}
 }
@@ -332,6 +419,24 @@ function endpointKickChange(site: string, before: string | undefined, after: str
 		? `${name} no longer starts job \`${before}\` after a call`
 		: `${name} starts job \`${after}\` after each committed call, beside its schedule`
 	return [neutral(line)]
+}
+
+/**
+ * The jobs a site kicks after its commit (`kicks`). A job runs under its own approved actions, so a kick widens nothing,
+ * except from a public procedure: anyone who calls it then decides when the job runs, which widens with closer review.
+ */
+function kicksChanges(site: string, from: readonly string[], to: DeclaredReach): AccessChange[] {
+	const name = siteName(site)
+	const kicks = to.kicks ?? []
+	return union(from, kicks).flatMap((job) => {
+		if (!from.includes(job)) {
+			return to.actions === undefined
+				? [neutral(`${name} starts job \`${job}\` after each committed run, beside its schedule`)]
+				: [closerWidening(`${name} starts job \`${job}\` whenever anyone calls it`)]
+		}
+		if (!kicks.includes(job)) return [narrowing(`${name} no longer starts job \`${job}\``)]
+		return []
+	})
 }
 
 /** `null` is undeclared; `write` reaches more than `read`. */
@@ -411,7 +516,9 @@ function compareEndpoints(changes: Changes, baseline: ContractArtifact, candidat
 	compareKeyed(changes, endpointMap(baseline.endpoints), endpointMap(candidate.endpoints), {
 		added: (id, row) => {
 			const line = `New endpoint \`${id}\` (${route(row)}) ${audience(row)}${answersFile(row)}${callableFrom(row)}`
-			return row.crossOrigin === 'environment' ? { ...widening(line), environmentOrigins: true } : line
+			// Code anyone can call gets a closer review than code a signed-in caller reaches.
+			const change = row.kind === 'public' ? closerWidening(line) : widening(line)
+			return row.crossOrigin === 'environment' ? { ...change, environmentOrigins: true } : change
 		},
 		removed: () => [],
 		changed: endpointChanges,
@@ -641,7 +748,7 @@ const ADMITS_NO_MORE: { readonly [Field in keyof EndpointRow]-?: (after: Endpoin
 
 /** An anonymous endpoint that turns no caller away: anyone who asks gets the answer. */
 function opensToAnyone(row: EndpointRow): boolean {
-	return row.kind === 'health' || row.kind === 'public-spa'
+	return row.kind === 'health' || row.kind === 'public-spa' || row.kind === 'public'
 }
 
 /** Whether the row's requirement takes its scope from one of the row's path parameters. */
@@ -667,9 +774,11 @@ function andList(values: readonly string[]): string {
 
 function endpointChanges(id: string, from: EndpointRow, to: EndpointRow): AccessChange[] {
 	const name = `Endpoint \`${id}\``
-	const becomesPublic = from.requirement !== null && to.kind === 'public-spa'
+	const becomesPublic = from.requirement !== null && (to.kind === 'public-spa' || to.kind === 'public')
 	return [
-		...(becomesPublic ? [widening(`${name} becomes public: anyone opens it without signing in`)] : []),
+		...(!becomesPublic ? [] : to.kind === 'public'
+			? [closerWidening(`${name} becomes public: anyone calls it without signing in`)]
+			: [widening(`${name} becomes public: anyone opens it without signing in`)]),
 		...valueChange(`${name} kind`, from.kind, to.kind),
 		...valueChange(`${name} route`, `${from.method} ${from.path}`, `${to.method} ${to.path}`),
 		...setChanges(name, from.callers, to.callers, 'gains caller', 'loses caller'),
@@ -705,6 +814,7 @@ function crossOriginChanges(name: string, from: CrossOriginForm | undefined, to:
 
 /** `, answering the file …` for an endpoint whose output is an attachment: the approver sees that data leaves as a file. */
 function answersFile(row: EndpointRow): string {
+	if (row.output !== null && isRedirectShape(row.output)) return `, answering ${redirectReach(row.output)}`
 	const file = attachmentName(row)
 	return file === null ? '' : `, answering ${file}`
 }
@@ -722,7 +832,11 @@ function outputChanges(name: string, from: OutputShape | null, to: OutputShape |
 	if (from !== null && isAttachmentShape(from) && to !== null && isAttachmentShape(to)) {
 		return attachmentChanges(name, from, to)
 	}
-	if ((from === null || !isAttachmentShape(from)) && (to === null || !isAttachmentShape(to))) {
+	if (from !== null && isRedirectShape(from) && to !== null && isRedirectShape(to)) {
+		// A redirect may go to more places: an added origin widens, a dropped one narrows.
+		return setChanges(`${name} redirect`, from.origins, to.origins, 'may go to', 'no longer goes to')
+	}
+	if ((from === null || isSchemaOutput(from)) && (to === null || isSchemaOutput(to))) {
 		return schemaChanges({ endpoint: name, side: 'output', path: '' }, from, to)
 	}
 	return [widening(`${name} output changes from ${outputKind(from)} to ${outputKind(to)}`)]
@@ -730,7 +844,13 @@ function outputChanges(name: string, from: OutputShape | null, to: OutputShape |
 
 function outputKind(shape: OutputShape | null): string {
 	if (shape === null) return 'none'
+	if (isRedirectShape(shape)) return redirectReach(shape)
 	return isAttachmentShape(shape) ? `the ${shape.format.toUpperCase()} file \`${shape.filename}\`` : 'JSON'
+}
+
+/** `a redirect to its own origin` or `… or https://partner.example`: where anyone who calls it may be sent. */
+function redirectReach(shape: RedirectShape): string {
+	return shape.origins.length === 0 ? 'a redirect to its own origin' : `a redirect to its own origin or ${listOf(shape.origins, '')}`
 }
 
 function attachmentChanges(name: string, from: AttachmentShape, to: AttachmentShape): AccessChange[] {
@@ -943,7 +1063,7 @@ function segmentsOf(path: string): string[] {
 }
 
 function audience(row: EndpointRow): string {
-	if (row.kind === 'public-spa') return 'for anyone, without signing in'
+	if (row.kind === 'public-spa' || row.kind === 'public') return 'for anyone, without signing in'
 	if (row.requirement === null) return `for anonymous ${row.kind} requests`
 	return `for ${row.callers.join(', ')} callers ${requirementPhrase(row.requirement)}`
 }

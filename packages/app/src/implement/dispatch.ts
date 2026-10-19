@@ -14,8 +14,10 @@ import {
 	type EndpointPlan,
 	type EndpointRow,
 	type ExportDescription,
+	FORM_URLENCODED_TYPE,
 	type FormFileArtifact,
 	isAttachmentShape,
+	isRedirectShape,
 	type LinkTokenClaims,
 	parseEndpointHeader,
 	type PermissionEntry,
@@ -24,7 +26,9 @@ import {
 	PROXY_SECRET_HEADER,
 	PROXY_TOKEN_HEADER,
 	rawRequestTarget,
+	type RedirectShape,
 	satisfies,
+	type SchemaShape,
 	scopedValues,
 	sha256Hex,
 } from '@fabrika/auth-core'
@@ -36,6 +40,8 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod/v4'
 import {
 	BROWSER_CONFIG_FILE,
+	challengeAction,
+	FORM_CHALLENGE_FIELD,
 	FORM_FILE_LIMITS,
 	FORM_INPUT_PART,
 	FORM_MULTIPART_TYPE,
@@ -57,11 +63,29 @@ import {
 import type { RequestExecutionContext } from '../fetch'
 import type { FileCollections, ReceivedFormFile } from '../files/collections'
 import { FileDownload, fileResponse, withFileTreatment } from '../files/treatment'
-import { abortedBody, bootstrapPath, bootstrapResponse, githubAccounts, readBoundedBody, verifyGithubSignature, withBootstrap } from './anonymous'
+import {
+	abortedBody,
+	bodyDeadlineMs,
+	bootstrapPath,
+	bootstrapResponse,
+	githubAccounts,
+	readBoundedBody,
+	verifyGithubSignature,
+	withBootstrap,
+} from './anonymous'
 import { attachmentResponse } from './attachment'
 import { handlerSignal, readBoundedBytes } from './bounded'
 import type { BrowserConfig } from './browser-config'
-import { CapabilityLimitError, type CapabilityMint, type Ref, RequestFrame, runInRequest, type Within } from './capability'
+import {
+	type AppCapability,
+	CapabilityLimitError,
+	type CapabilityMint,
+	CapabilityRefusedError,
+	type Ref,
+	RequestFrame,
+	runInRequest,
+	type Within,
+} from './capability'
 import { CHALLENGE_LIMITS, type ChallengeVerifier } from './challenge'
 import { connectContext, type ImportWire } from './connect'
 import type { FailureReports } from './failures'
@@ -69,7 +93,16 @@ import { ServerFault } from './faults'
 import { ACCEPTED_BUCKET, clientBucket, type Submission, type SubmissionFields, submissionOf } from './form-admission'
 import { type HeaderPolicy, withHeaderPolicy } from './headers'
 import type { ContractDatabase } from './implement'
-import { boundWebhookApp, endpointData, Invocation, noFileCollections, siteData, type SiteDeclaration, undeclaredSql } from './invocation'
+import {
+	boundWebhookApp,
+	endpointData,
+	Invocation,
+	kickRecorder,
+	noFileCollections,
+	siteData,
+	type SiteDeclaration,
+	undeclaredSql,
+} from './invocation'
 import {
 	applicationDirectory,
 	createScope,
@@ -81,8 +114,10 @@ import {
 	type ReadDirectory,
 } from './membership'
 import { multipartBoundary, MultipartError, multipartParts, type MultipartReader } from './multipart'
+import { paramsObject, urlParams } from './params'
 import { pageCallerOf, presentedBy, type Principal } from './principal'
 import { project, ProjectionRefusedError } from './project'
+import { bucketsOf, DEFAULT_ADMISSION, type InFlightShare, type ProcedureAdmission, requestClient } from './public'
 import { deliveryKey, WEBHOOK_REPLAY_RETENTION_MS, type WebhookPrincipal, webhookSubject } from './webhook'
 import type { WorkloadCredential } from './workload'
 
@@ -123,7 +158,7 @@ export type ServedEndpoint =
 		readonly row: CredentialedEndpoint
 		readonly input: Schema | null
 		readonly output: Schema
-		readonly handler: (args: { readonly input: Readonly<Record<string, unknown>>; readonly ctx: object }) => unknown
+		readonly handler: (args: { readonly input: Readonly<Record<string, unknown>>; readonly ctx: object; readonly query?: unknown }) => unknown
 		readonly facilities: Facilities
 		/** An export procedure: its request may only read. */
 		readonly readOnly?: true
@@ -133,6 +168,10 @@ export type ServedEndpoint =
 		readonly site?: ServedSite
 		/** The cron job this mutation kicks once its transaction committed; absent without `then`. */
 		readonly then?: string
+		/** Its buckets and time limit; without them (a generated endpoint) no bucket and the request budget. */
+		readonly admission?: ProcedureAdmission
+		/** A POST's `query`, parsed from the URL beside the body: its schema and its shape. */
+		readonly query?: ProcedureQuery
 	}
 	/** What an export's consumer vendors, behind the export's own callers. */
 	| { readonly kind: 'description'; readonly row: CredentialedEndpoint; readonly description: ExportDescription }
@@ -165,6 +204,20 @@ export type ServedEndpoint =
 		readonly then: string | null
 	}
 	| {
+		/** A procedure anyone calls: its handler runs as the endpoint's own workload, holding `actions` only. */
+		readonly kind: 'public'
+		readonly row: EndpointRow
+		readonly input: Schema | null
+		readonly output: Schema
+		readonly handler: (args: { readonly input: Readonly<Record<string, unknown>>; readonly ctx: object; readonly query?: unknown }) => unknown
+		readonly actions: readonly string[]
+		readonly query?: ProcedureQuery
+		/** The endpoint's key: `ctx.app` mints only what IAM signs for it. */
+		readonly credential: WorkloadCredential
+		readonly admission: ProcedureAdmission
+		readonly site: ServedSite
+	}
+	| {
 		readonly kind: 'webhook'
 		readonly row: EndpointRow
 		readonly webhook: string
@@ -177,6 +230,12 @@ export type ServedEndpoint =
 		/** A staged-kit webhook's declaration: its delivery runs in one transaction, through `ctx.db`. */
 		readonly site?: SiteDeclaration
 	}
+
+/** A POST procedure's `http.query`: the schema it is parsed with, and its described shape, which reads the parameters. */
+export interface ProcedureQuery {
+	readonly schema: Schema
+	readonly shape: SchemaShape
+}
 
 /** A form's file fields and the collections they land in: such a form reads `multipart/form-data`. */
 export interface FormFileAdmission {
@@ -237,6 +296,10 @@ export interface RuntimeParts {
 	readonly kick: (job: string) => Promise<void>
 	/** The contract's actions, sorted: what a caller document lists a pattern grant as. */
 	readonly actions: readonly string[]
+	/** The connections all public procedures of this instance hold at once, at most. */
+	readonly publicShare: InFlightShare
+	/** Whether the proxy's `X-Fabrika-Client-Ip` is the visitor's, so `ctx.client.ip` reads it. */
+	readonly clientVouched: boolean
 }
 
 interface Caller {
@@ -340,8 +403,10 @@ export class ContractRuntime {
 					return await this.#file(served, request, plan.params)
 				case 'form':
 					return await this.#form(served, request, exec)
+				case 'public':
+					return await this.#public(served, request, exec)
 				case 'webhook':
-					return await this.#webhook(served, request, plan.params)
+					return await this.#webhook(served, request, plan.params, exec)
 				case 'description':
 					await this.#authorize(served.row, request)
 					await readInput({ row: served.row, input: null }, request)
@@ -480,11 +545,16 @@ export class ContractRuntime {
 		exec: RequestExecutionContext | undefined,
 	): Promise<Response> {
 		const caller = await this.#authorize(served.row, request)
+		const admission = served.admission ?? DEFAULT_ADMISSION
+		await this.#admit(served.row.id, admission, request, caller.subject)
 		const input = await readInput(served, request)
+		const query = readQuery(served.row, served.query?.schema, served.query?.shape, request)
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: served.readOnly === true, endpoint: served.row.id })
 		const site = served.site
 		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), site.kind === 'query' || served.readOnly === true)
-		const signal = handlerSignal(request)
+		// The handler's time starts after the last body byte, so a slow upload does not eat it.
+		const signal = handlerSignal(request, admission.timeoutMs)
+		const kicks = kickRecorder(`'${served.row.id}'`, site?.declaration.kicks ?? [])
 		try {
 			let result: unknown
 			try {
@@ -495,6 +565,7 @@ export class ContractRuntime {
 						principal: caller.principal,
 						requestId: frame.id,
 						signal,
+						client: requestClient(request, this.#parts.clientVouched),
 						...access.context,
 						...this.#facilities(served.facilities, served.row, membership, access.context['target'], {
 							credential: caller.token,
@@ -506,19 +577,16 @@ export class ContractRuntime {
 						...(site === undefined || invocation === null || served.readOnly === true
 							? {}
 							: { files: this.#files(served.row.id, frame, invocation, site.kind) }),
+						kick: kicks.kick,
 					})
-					return await served.handler({ input: access.input, ctx })
+					return await served.handler({ input: access.input, ctx, ...(query === undefined ? {} : { query }) })
 				})
 			} finally {
 				frame.end()
 			}
-			const answer = this.#answerOf(served, result)
+			const answer = this.#answerOf(served, result, request)
 			await invocation?.commit(signal)
-			if (served.then !== undefined) {
-				// Without an execution context the kick runs detached; it never rejects.
-				const kicked = this.#parts.kick(served.then)
-				exec?.waitUntil(kicked)
-			}
+			this.#kickAll([...(served.then === undefined ? [] : [served.then]), ...kicks.kicked()], exec)
 			return answer
 		} finally {
 			await invocation?.rollback()
@@ -529,16 +597,12 @@ export class ContractRuntime {
 	 * The output as JSON, projected and validated whole; or an attachment's file, whose rows are projected, validated
 	 * and encoded one at a time, so a result over a limit stops before it is copied.
 	 */
-	#answerOf(served: Extract<ServedEndpoint, { kind: 'procedure' }>, result: unknown): Response {
+	#answerOf(served: Extract<ServedEndpoint, { kind: 'procedure' }>, result: unknown, request: Request): Response {
 		const file = served.row.output !== null && isAttachmentShape(served.row.output) ? served.row.output : null
 		if (file !== null) {
 			return attachmentResponse(served.row.id, file, served.output, result)
 		}
-		const output = z.safeParse(served.output, projectOutput(served, result))
-		if (!output.success) {
-			throw new ServerFault('output_refused', `'${served.row.id}' returned a value its output schema refuses`)
-		}
-		return jsonResponse({ result: output.data }, 200)
+		return outputResponse(served.row, served.output, result, request)
 	}
 
 	/** `ctx.files` of a staged-kit site, in its invocation's transaction. */
@@ -977,7 +1041,14 @@ export class ContractRuntime {
 	 * The token verifies for this host and this form, and was not accepted before unless it is the `repeatable` one: a
 	 * failure is 400, an unreachable provider 503.
 	 */
-	async #challenge(form: string, verifier: ChallengeVerifier, token: string | null, request: Request, repeatable: string | null): Promise<void> {
+	async #challenge(
+		form: string,
+		verifier: ChallengeVerifier,
+		token: string | null,
+		request: Request,
+		repeatable: string | null,
+		refusal: 400 | 403 = 400,
+	): Promise<void> {
 		const outcome = token === null ? 'failed' : await verifier.verify({ token, hostname: new URL(request.url).hostname, action: form })
 		if (outcome === 'unavailable') {
 			throw new ServerFault('challenge_unavailable', `the ${verifier.provider} challenge of '${form}' could not be verified`, 503)
@@ -989,7 +1060,120 @@ export class ContractRuntime {
 			|| (token !== repeatable
 				&& !(await this.#framework().forms.recordChallenge(form, sha256Hex(token), CHALLENGE_LIMITS.maxAgeMs + CHALLENGE_LIMITS.maxSkewMs)))
 		if (refused) {
-			throw new HttpError(400, 'challenge_failed', 'The challenge did not verify; solve it again')
+			throw new HttpError(refusal, 'challenge_failed', 'The challenge did not verify; solve it again')
+		}
+	}
+
+	/**
+	 * A public procedure, in the order of the idea's public request: the in-flight share (503), then every bucket in the
+	 * order of `bucketsOf` (429), each charged before the body is read and kept whatever follows; the bounded body and the
+	 * strict input (413, 400); the workload token, before a challenge spends its token (503); the challenge (403); then
+	 * the handler in one transaction, the output and the commit. The handler's time starts after the last body byte.
+	 */
+	async #public(served: Extract<ServedEndpoint, { kind: 'public' }>, request: Request, exec: RequestExecutionContext | undefined): Promise<Response> {
+		admitContentType(served.row, request)
+		const release = this.#parts.publicShare.enter()
+		if (release === null) {
+			throw new HttpError(503, 'public_share_full', 'Too many anonymous requests at once; try again shortly')
+		}
+		try {
+			const { admission } = served
+			await this.#admit(served.row.id, admission, request, null)
+			const input = await readInput({ row: served.row, input: served.input }, request)
+			const authority = await served.credential.authority()
+			if (!authority.ok) {
+				throw new ServerFault('workload_unauthorized', `the key of public procedure '${served.row.id}' gives it no authority: ${authority.reason}`, 503)
+			}
+			if (admission.challenge !== null) {
+				const token = input[FORM_CHALLENGE_FIELD]
+				await this.#challenge(
+					challengeAction(served.row.id),
+					admission.challenge,
+					typeof token === 'string' ? token : null,
+					request,
+					admission.repeatableToken,
+					403,
+				)
+			}
+			const query = readQuery(served.row, served.query?.schema, served.query?.shape, request)
+			return await this.#publicInvocation(served, request, input, query, authority.perms, exec)
+		} finally {
+			release()
+		}
+	}
+
+	/**
+	 * Sends each job once, after the commit: in the background, never awaited and never rejecting. Without an execution
+	 * context a kick runs detached.
+	 */
+	#kickAll(jobs: readonly string[], exec: RequestExecutionContext | undefined): void {
+		for (const job of new Set(jobs)) {
+			exec?.waitUntil(this.#parts.kick(job))
+		}
+	}
+
+	/**
+	 * Takes one from each bucket of the endpoint, in order, before the body is read; a full one is a 429, and a take
+	 * stays taken whatever the request does next. `caller` is the principal a `perCaller` bucket counts.
+	 */
+	async #admit(endpoint: string, admission: ProcedureAdmission, request: Request, caller: string | null): Promise<void> {
+		for (const { bucket, limit } of bucketsOf(admission.rate, request, caller)) {
+			if (!(await this.#framework().forms.take(endpoint, bucket, limit))) {
+				throw new HttpError(429, 'rate_limited', `'${endpoint}' admits no more calls this minute; try again later`)
+			}
+		}
+	}
+
+	async #publicInvocation(
+		served: Extract<ServedEndpoint, { kind: 'public' }>,
+		request: Request,
+		input: Readonly<Record<string, unknown>>,
+		query: Readonly<Record<string, unknown>> | undefined,
+		perms: readonly PermissionEntry[],
+		exec: RequestExecutionContext | undefined,
+	): Promise<Response> {
+		const kicks = kickRecorder(`'${served.row.id}'`, served.site.declaration.kicks)
+		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: served.site.kind === 'query', endpoint: served.row.id })
+		const invocation = new Invocation(frame, this.#data(), served.site.kind === 'query')
+		const signal = handlerSignal(request, served.admission.timeoutMs)
+		const subject = publicSubject(served.row.id)
+		const app = (action: string): AppCapability<string> => {
+			if (frame.ended) {
+				throw new CapabilityRefusedError('ended', `request ${frame.id} has ended; it mints no capability`)
+			}
+			if (!served.actions.includes(action)) {
+				throw new CapabilityRefusedError('undeclared_action', `public procedure '${served.row.id}' does not declare this action`)
+			}
+			if (!permits([...perms], action)) {
+				throw new CapabilityRefusedError('undeclared_action', `the token IAM signed for the key of '${served.row.id}' does not carry this action`)
+			}
+			return this.#parts.mint.app(frame, action, subject)
+		}
+		try {
+			let result: unknown
+			try {
+				result = await runInRequest(frame, async () => {
+					const handles = invocation.handles(served.site.kind, served.site.declaration, subject, 'public')
+					const ctx = Object.freeze({
+						principal: Object.freeze({ kind: 'public', endpoint: served.row.id }),
+						requestId: frame.id,
+						signal,
+						client: requestClient(request, this.#parts.clientVouched),
+						app,
+						db: Object.freeze({ app: (action: string) => handles.app(app(action)) }),
+						kick: kicks.kick,
+					})
+					return await served.handler({ input, ctx, ...(query === undefined ? {} : { query }) })
+				})
+			} finally {
+				frame.end()
+			}
+			const answer = outputResponse(served.row, served.output, result, request)
+			await invocation.commit(signal)
+			this.#kickAll(kicks.kicked(), exec)
+			return answer
+		} finally {
+			await invocation.rollback()
 		}
 	}
 
@@ -999,7 +1183,12 @@ export class ContractRuntime {
 	 * signed body, so a replay is ignored whatever its unsigned headers say. The handler gets a `Ref` of the bound
 	 * value for each declared action and the key, and runs at least once: a failed run is forgotten and redelivered.
 	 */
-	async #webhook(served: Extract<ServedEndpoint, { kind: 'webhook' }>, request: Request, params: Readonly<Record<string, string>>): Promise<Response> {
+	async #webhook(
+		served: Extract<ServedEndpoint, { kind: 'webhook' }>,
+		request: Request,
+		params: Readonly<Record<string, string>>,
+		exec: RequestExecutionContext | undefined,
+	): Promise<Response> {
 		admitContentType(served.row, request)
 		const body = await readBoundedBody(request, maxBytesOf(served.row))
 		const tables = this.#framework().webhooks
@@ -1044,6 +1233,7 @@ export class ContractRuntime {
 		const site = served.site
 		// A staged-kit delivery is one transaction; the delivery record above stays outside it, so a failure forgets it.
 		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), false)
+		const kicks = kickRecorder(`webhook '${served.webhook}'`, site?.kicks ?? [])
 		try {
 			try {
 				await runInRequest(frame, async () => {
@@ -1063,12 +1253,17 @@ export class ContractRuntime {
 							sql: site.sql === null ? undeclaredSql(served.row.id, 'mutation') : invocation.sql(site.sql),
 						}
 					const signal = handlerSignal(request)
-					await served.handler({ input, ctx: Object.freeze({ principal, requestId: frame.id, signal, refs, delivery, app, ...data }) })
+					const client = requestClient(request, this.#parts.clientVouched)
+					await served.handler({
+						input,
+						ctx: Object.freeze({ principal, requestId: frame.id, signal, client, refs, delivery, app, kick: kicks.kick, ...data }),
+					})
 				})
 			} finally {
 				frame.end()
 			}
 			await invocation?.commit(null)
+			this.#kickAll(kicks.kicked(), exec)
 		} catch (error) {
 			await invocation?.rollback()
 			// The provider redelivers a failed delivery; forgetting its key lets the redelivery run. The unsigned
@@ -1130,15 +1325,32 @@ function holdsOnChain(perms: PermissionEntry[], action: string, dimension: strin
 	return scopes.some(([type, scope]) => permits(perms, action, { type, value: scope }))
 }
 
-function projectOutput(served: Extract<ServedEndpoint, { kind: 'procedure' }>, result: unknown): unknown {
+/** The output, projected and validated whole: JSON, or a redirect to its validated target. */
+function outputResponse(row: EndpointRow, schema: Schema, result: unknown, request: Request): Response {
+	const output = z.safeParse(schema, projectSchema(row.id, schema, result))
+	if (!output.success) {
+		throw new ServerFault('output_refused', `'${row.id}' returned a value its output schema refuses`)
+	}
+	if (row.output !== null && isRedirectShape(row.output)) {
+		return redirectResponse(row, row.output, output.data, request)
+	}
+	return jsonResponse({ result: output.data }, 200)
+}
+
+function projectSchema(endpoint: string, output: Schema, result: unknown): unknown {
 	try {
-		return project(served.output, result)
+		return project(output, result)
 	} catch (error) {
 		if (error instanceof ProjectionRefusedError) {
-			throw new ServerFault('output_refused', `'${served.row.id}' returned a value no branch of its output union accepts`)
+			throw new ServerFault('output_refused', `'${endpoint}' returned a value no branch of its output union accepts`)
 		}
 		throw error
 	}
+}
+
+/** The principal a public procedure's capabilities are granted to: its workload, never a visitor. */
+function publicSubject(endpoint: string): string {
+	return `public:${endpoint}`
 }
 
 /**
@@ -1273,17 +1485,30 @@ function nulAt(value: unknown, path: readonly string[]): readonly string[] | nul
 }
 
 /** The strictly parsed input; a procedure without input takes an empty body or `{}`. */
+/**
+ * A procedure's input: a GET's from the URL's flat parameters; a POST's from its body, JSON or a native form's
+ * urlencoded fields, within the row's body limit and deadline.
+ */
 async function readInput(
-	served: { readonly row: CredentialedEndpoint; readonly input: Schema | null },
+	served: { readonly row: EndpointRow; readonly input: Schema | null },
 	request: Request,
 ): Promise<Readonly<Record<string, unknown>>> {
-	const text = await request.text()
 	let body: unknown = {}
-	if (text.trim() !== '') {
-		try {
-			body = JSON.parse(text)
-		} catch {
-			throw new BadRequestError('The body is not JSON')
+	if (served.row.method === 'GET') {
+		body = paramsObject(urlParams(request), served.row.input)
+	} else {
+		const limit = served.row.admission?.maxBytes ?? null
+		const text = limit === null
+			? await request.text()
+			: new TextDecoder().decode(await readBoundedBody(request, limit, AbortSignal.timeout(bodyDeadlineMs(limit))))
+		if (mediaType(request.headers.get('Content-Type')) === FORM_URLENCODED_TYPE) {
+			body = paramsObject(new URLSearchParams(text), served.row.input)
+		} else if (text.trim() !== '') {
+			try {
+				body = JSON.parse(text)
+			} catch {
+				throw new BadRequestError('The body is not JSON')
+			}
 		}
 	}
 	if (served.input === null) {
@@ -1293,6 +1518,38 @@ async function readInput(
 		return {}
 	}
 	return strictInput(served.row, served.input, body)
+}
+
+/** A POST's `query`: the URL's flat parameters, parsed strictly by the declared schema; `undefined` without one. */
+function readQuery(
+	row: EndpointRow,
+	query: Schema | undefined,
+	shape: SchemaShape | undefined,
+	request: Request,
+): Readonly<Record<string, unknown>> | undefined {
+	return query === undefined ? undefined : strictInput(row, query, paramsObject(urlParams(request), shape ?? null))
+}
+
+/**
+ * A redirect's answer: 303 after a POST, 302 after a GET, to a path of the application's own origin or a URL of an
+ * origin the output lists. Any other target fails the invocation, so the procedure is never an open redirect.
+ */
+function redirectResponse(row: EndpointRow, shape: RedirectShape, output: unknown, request: Request): Response {
+	const to = isRecord(output) && typeof output['to'] === 'string' ? output['to'] : ''
+	const own = to.startsWith('/') && !to.startsWith('//') && !to.includes('\\')
+	let listed = false
+	if (!own) {
+		try {
+			const url = new URL(to)
+			listed = url.protocol === 'https:' && shape.origins.includes(url.origin)
+		} catch {
+			listed = false
+		}
+	}
+	if (!own && !listed) {
+		throw new ServerFault('redirect_refused', `'${row.id}' redirected to a target that is neither its own origin's path nor a listed origin's URL`)
+	}
+	return new Response(null, { status: request.method === 'GET' ? 302 : 303, headers: { Location: to } })
 }
 
 /** A canonical path's segments all decode; a value that does not is no id of anything. */

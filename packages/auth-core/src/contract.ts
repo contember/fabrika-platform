@@ -56,6 +56,39 @@ export interface ContractArtifact extends EndpointTable {
 	readonly members?: { readonly manage: string; readonly list: string }
 	/** `labels`: the application's directory shows labels to `members.list` holders. Absent unless declared, so digests stay. */
 	readonly directory?: 'labels'
+	/**
+	 * What each procedure of the staged kit admits and how long it runs, by endpoint id, with every default applied: the
+	 * rules the application applies itself, beside the row the proxy applies. Absent for a contract with no such
+	 * procedure (a `defineContract` one, an older release's), so its digest stays.
+	 */
+	readonly procedures?: Readonly<Record<string, ProcedureArtifact>>
+}
+
+/**
+ * One procedure's own admission and time limit, effective values only. The body limit and codec are the row's
+ * `admission`, the origin rule its `crossOrigin`.
+ */
+export interface ProcedureArtifact {
+	readonly rate: AdmissionRate
+	/** The challenge the framework verifies before the handler; a public procedure only. */
+	readonly challenge: FormChallenge | null
+	/** How long the handler may run after the last body byte, in ms. */
+	readonly timeoutMs: number
+	/** A POST's flat schema of the URL's parameters, the handler's `query`; absent without one, so digests stay. */
+	readonly query?: SchemaShape
+}
+
+/**
+ * A procedure's buckets, per minute and shared by every instance; `null` is no bucket. `perClient` counts by the client
+ * address (public only), `perCaller` by the principal or link key (credentialed and link only), `perEndpoint` every
+ * call. Every bucket is charged before the body is read and stays charged whatever the handler does.
+ */
+export interface AdmissionRate {
+	readonly perClient: number | null
+	readonly perCaller: number | null
+	readonly perEndpoint: number | null
+	/** The bytes the procedure's file fields may write per hour, all calls together. */
+	readonly bytesPerHour: number | null
 }
 
 // ── The endpoint table ──────────────────────────────────────────────────────────────────────────
@@ -89,9 +122,11 @@ export type CredentialedEndpointKind = 'query' | 'mutation' | 'spa' | 'upload' |
 
 /**
  * Fixed anonymous kinds: no caller, no requirement, no token. `link-spa` is the shell of a link mount's SPA;
- * `public-spa` is an SPA anyone opens (`access: { public: true }`).
+ * `public-spa` is an SPA anyone opens (`access: { public: true }`); `public` is a procedure anyone calls, whose handler
+ * runs as the endpoint's own workload. A proxy that does not know `public` refuses the manifest that holds one, so no
+ * proxy serves a public procedure without its admission rules.
  */
-export type AnonymousEndpointKind = 'health' | 'form' | 'webhook' | 'link-spa' | 'public-spa'
+export type AnonymousEndpointKind = 'health' | 'form' | 'webhook' | 'link-spa' | 'public-spa' | 'public'
 
 export type EndpointKind = CredentialedEndpointKind | AnonymousEndpointKind
 
@@ -117,18 +152,18 @@ interface EndpointRowBase {
 	readonly output: OutputShape | null
 	/**
 	 * Whether a page on another origin may call the endpoint (ADR-0022 "Cross-origin endpoints"): `environment` from
-	 * the origins its environment lists, `any` (a form only) from every origin. Absent unless declared, so every other
-	 * row keeps its digest. Only an RPC procedure and a form may carry it.
+	 * the origins its environment lists, `any` (a form or a public procedure only) from every origin. Absent unless
+	 * declared, so every other row keeps its digest. Only an RPC procedure, a public procedure and a form may carry it.
 	 */
 	readonly crossOrigin?: CrossOriginForm
 }
 
-/** How an endpoint admits another origin: from the environment's list, or (a form only) from any origin. */
+/** How an endpoint admits another origin: from the environment's list, or (a form or a public procedure) from any origin. */
 export type CrossOriginForm = 'environment' | 'any'
 
-/** The endpoint kinds that may declare `crossOrigin`, and the one of them that may admit any origin. */
-export const CROSS_ORIGIN_KINDS: readonly EndpointKind[] = ['query', 'mutation', 'form']
-export const ANY_ORIGIN_KINDS: readonly EndpointKind[] = ['form']
+/** The endpoint kinds that may declare `crossOrigin`, and those of them that may admit any origin. */
+export const CROSS_ORIGIN_KINDS: readonly EndpointKind[] = ['query', 'mutation', 'form', 'public']
+export const ANY_ORIGIN_KINDS: readonly EndpointKind[] = ['form', 'public']
 
 export interface CredentialedEndpoint extends EndpointRowBase {
 	readonly kind: CredentialedEndpointKind
@@ -215,8 +250,30 @@ export type SchemaShape =
 	| { readonly type: 'nullable'; readonly inner: SchemaShape }
 	| { readonly type: 'union'; readonly options: readonly SchemaShape[] }
 
-/** What a procedure answers: a JSON value of a schema, or a file of rows (`attachment()` of `@fabrika/app/contract`). */
-export type OutputShape = SchemaShape | AttachmentShape
+/**
+ * What a procedure answers: a JSON value of a schema, a file of rows (`attachment()` of `@fabrika/app/contract`), or a
+ * redirect (`redirect()`).
+ */
+export type OutputShape = SchemaShape | AttachmentShape | RedirectShape
+
+/**
+ * A procedure whose handler returns `{ to }` and whose answer is a redirect there: 303 after a POST, 302 after a GET.
+ * A target is a path of the application's own origin or a URL of one of `origins`; anything else fails the invocation.
+ */
+export interface RedirectShape {
+	readonly type: 'redirect'
+	/** Exact `https://` origins a target may name, besides the application's own. */
+	readonly origins: readonly string[]
+}
+
+export function isRedirectShape(shape: OutputShape): shape is RedirectShape {
+	return shape.type === 'redirect'
+}
+
+/** An output answered as JSON of a schema: neither a file nor a redirect. */
+export function isSchemaOutput(shape: OutputShape): shape is SchemaShape {
+	return shape.type !== 'attachment' && shape.type !== 'redirect'
+}
 
 /**
  * A procedure whose handler returns rows and whose answer is a file the framework encodes from them. The columns are
@@ -325,7 +382,8 @@ export type MountArtifact =
 export interface RpcMountArtifact {
 	readonly kind: 'rpc'
 	readonly prefix: string
-	readonly callers: readonly [RpcCaller, ...RpcCaller[]]
+	/** The callers of its credentialed procedures; none when every procedure it mounts is public. */
+	readonly callers: readonly RpcCaller[]
 }
 
 export interface LinkMountArtifact {
@@ -380,6 +438,9 @@ export interface FormMountArtifact {
  * refuses such a form's request from an origin its row does not admit (ADR-0061).
  */
 export const FORM_MULTIPART_TYPE = 'multipart/form-data'
+
+/** The media type of a public procedure that declares `http: { body: 'urlencoded' }`: flat scalar fields, as a native form posts them. */
+export const FORM_URLENCODED_TYPE = 'application/x-www-form-urlencoded'
 
 /** One file field of a form: the collection the file lands in, and whether a submission must carry it. */
 export interface FormFileArtifact {
@@ -494,8 +555,13 @@ export interface DeclaredReach {
 	readonly unscoped: Readonly<Record<string, 'read' | 'write'>>
 	readonly connect: readonly string[]
 	readonly issues: string | null
-	/** The cron job this mutation kicks after its commit; absent unless declared, so the digest stays. */
+	/** The cron job this mutation kicks after its commit (an older release's form); absent unless declared, so the digest stays. */
 	readonly then?: string
+	/**
+	 * The cron jobs this site may kick (`ctx.kick`), sorted: a mutation, a webhook or a job. Absent unless declared, so
+	 * the digest stays. A contract's kick edges between jobs are acyclic.
+	 */
+	readonly kicks?: readonly string[]
 	/** The mail transport this job reaches: the installation's or its own; absent unless declared. */
 	readonly mailer?: JobMailer
 	/**

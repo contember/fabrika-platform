@@ -59,6 +59,7 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 					...reach,
 					connect: sorted(reach.connect),
 					...(reach.actions === undefined ? {} : { actions: sorted(reach.actions) }),
+					...(reach.kicks === undefined ? {} : { kicks: sorted(reach.kicks) }),
 				})),
 			}),
 		...(artifact.directories === undefined ? {} : { directories: artifact.directories }),
@@ -67,6 +68,11 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 		...(artifact.mail === undefined ? {} : { mail: artifact.mail }),
 		...(artifact.members === undefined ? {} : { members: artifact.members }),
 		...(artifact.directory === undefined ? {} : { directory: artifact.directory }),
+		...(artifact.procedures === undefined
+			? {}
+			: {
+				procedures: mapValues(artifact.procedures, (rules) => rules.query === undefined ? rules : { ...rules, query: canonicalShape(rules.query) }),
+			}),
 	}
 }
 
@@ -91,7 +97,7 @@ function canonicalRole(role: RoleArtifact): RoleArtifact {
 function canonicalMount(mount: MountArtifact): MountArtifact {
 	switch (mount.kind) {
 		case 'rpc':
-			return { ...mount, callers: sortedTuple(mount.callers) }
+			return { ...mount, callers: sorted(mount.callers) }
 		case 'link':
 			return { ...mount, grants: sorted(mount.grants) }
 		case 'webhook':
@@ -157,6 +163,9 @@ export function canonicalAdmission(admission: BodyAdmission): BodyAdmission {
 
 /** An output shape: an attachment keeps its column order, which is the file's; each column's shape is canonical. */
 export function canonicalOutput(shape: OutputShape): OutputShape {
+	if (shape.type === 'redirect') {
+		return { type: 'redirect', origins: sorted(shape.origins) }
+	}
 	if (shape.type !== 'attachment') {
 		return canonicalShape(shape)
 	}
