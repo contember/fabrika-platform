@@ -6,7 +6,7 @@ import { isRelativeSpecifier } from '../layout'
 /**
  * What a call root builds. `surface` is the parameter of a `defineContract` callback (`c`, `l`); `app` is
  * `defineApp`, `kit` a const it returned, `shell` the parameter of `app.contract`'s callback and `endpoints` that of
- * a group's, a link's or an export's; `attachment` is the output `attachment({ … })`.
+ * a group's, a link's or an export's; `attachment` is the output `attachment({ … })`, `file` a file field or output.
  */
 export type BuilderKind =
 	| 'zod'
@@ -20,6 +20,7 @@ export type BuilderKind =
 	| 'endpoints'
 	| 'attachment'
 	| 'redirect'
+	| 'file'
 
 /** The only imported names a literal module may use: the builders the platform reads without executing them. */
 export const BUILDER_IMPORTS: Readonly<Record<string, Readonly<Record<string, BuilderKind>>>> = {
@@ -30,6 +31,7 @@ export const BUILDER_IMPORTS: Readonly<Record<string, Readonly<Record<string, Bu
 		defineApp: 'app',
 		attachment: 'attachment',
 		redirect: 'redirect',
+		file: 'file',
 	},
 	'@fabrika/db/tables': { defineTables: 'tables' },
 }
@@ -341,6 +343,10 @@ const shapeProblem = (kind: BuilderKind, root: AstNode, links: readonly Link[]):
 			return links.length === 1 && calls === 1
 				? undefined
 				: { node: root, message: 'redirect used other than as one call', allowed: "redirect() or redirect({ origins: ['https://…'] })" }
+		case 'file':
+			return links.length === 1 && calls === 1
+				? undefined
+				: { node: root, message: 'file used other than as one call', allowed: "file('<kind>')" }
 		case 'tables':
 			return calls === links.length && (calls === 1 || calls === 2)
 				? undefined
