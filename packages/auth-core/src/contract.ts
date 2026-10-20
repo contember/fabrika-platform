@@ -188,7 +188,17 @@ interface EndpointRowBase {
 	 * every other row, which answers `no-store`, so every row without it keeps its digest.
 	 */
 	readonly cache?: EndpointCache
+	/**
+	 * `forward`: the proxy passes the request's own `Authorization` to the application, never reading it as a platform
+	 * credential: a webhook row whose verifier (`basic`, `bearer`) compares it with the binding's secret. A value that
+	 * carries a `px_` key is still removed, and every other anonymous row loses the header (ADR-0022 rule 3). Absent
+	 * otherwise, so every other row keeps its digest.
+	 */
+	readonly authorization?: EndpointAuthorization
 }
+
+/** What the proxy does with an anonymous request's `Authorization` on a row that names it: forward it to the application. */
+export type EndpointAuthorization = 'forward'
 
 /** The answer profile of a row that answers a stored file. */
 export type EndpointResponse = 'file'
@@ -558,16 +568,19 @@ export interface WebhookMountArtifact {
 	readonly timeoutMs: number
 }
 
-/** The providers whose signature the framework checks by name; every one signs the raw body with the binding's secret. */
-export const WEBHOOK_PRESETS = ['github-sha256', 'standard-webhooks', 'stripe'] as const
+/**
+ * The providers whose signature the framework checks by name; every one signs the raw body with the binding's secret,
+ * and Twilio the public URL with it. Slack and Twilio post forms as well as JSON.
+ */
+export const WEBHOOK_PRESETS = ['github-sha256', 'slack', 'standard-webhooks', 'stripe', 'twilio'] as const
 
 export type WebhookPreset = (typeof WEBHOOK_PRESETS)[number]
 
 /**
  * How a delivery proves it holds its binding's secret: a preset, an HMAC the framework computes in a declared shape,
  * or the secret itself as a Basic password or a bearer token. A verifier is framework code, never the application's.
- * `basic` and `bearer` read `Authorization`, which the proxy removes from an anonymous endpoint's request (ADR-0022
- * rule 3), so `buildArtifact` refuses them while it does.
+ * `basic` and `bearer` read `Authorization`, which the proxy passes only to a row that declares `authorization:
+ * 'forward'` (ADR-0022 rule 3).
  */
 export type WebhookScheme =
 	| WebhookPreset
