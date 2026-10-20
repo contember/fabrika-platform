@@ -49,10 +49,10 @@ export interface BuilderFields {
 }
 
 export const BUILDER_FIELDS: Readonly<Record<Builder, BuilderFields>> = {
-	procedure: { options: ['input', 'output', 'access', 'crossOrigin', 'actions', 'admission', 'limits', 'http'], owned: ['~kind', 'type'] },
+	procedure: { options: ['input', 'output', 'access', 'actions', 'admission', 'limits', 'http'], owned: ['~kind', 'type'] },
 	rpc: { options: ['callers'], owned: ['kind', 'prefix', 'procedures'] },
 	link: { options: ['spa', 'dimension', 'grants', 'issuedBy', 'maxDays', 'procedures'], owned: ['kind', 'prefix'] },
-	spa: { options: ['dir', 'access', 'public'], owned: ['kind', 'prefix'] },
+	spa: { options: ['dir', 'access', 'browserConfig'], owned: ['kind', 'prefix'] },
 	webhook: { options: ['scheme', 'boundTo', 'actions', 'input', 'limits'], owned: ['kind', 'path'] },
 	fileKind: { options: ['types', 'maxBytes', 'scan'], owned: ['kind'] },
 	cron: { options: ['actions', 'limits', 'retries'], owned: ['kind', 'schedule'] },
@@ -183,8 +183,6 @@ export interface ProcedureDeclaration<S, Access = AccessDeclaration> extends Opt
 	readonly input: S | null
 	readonly output: S
 	readonly access: Access
-	/** `true` opens the procedure to the environment's listed origins, as written; `buildArtifact` refuses anything else. */
-	readonly crossOrigin?: unknown
 	/** A public procedure's workload actions, as written: all its handler holds. Required there, refused elsewhere. */
 	readonly actions?: unknown
 	/** `{ origins?, rate?, challenge? }`, as written; `buildArtifact` merges it into the defaults. */
@@ -259,7 +257,7 @@ export interface SpaMountDeclaration extends OptionsRecord {
 	readonly dir: string
 	readonly access: SpaAccessDeclaration
 	/** Application variables whose values the mount's pages read from `<prefix>/__fabrika-config.json`. */
-	readonly public?: readonly string[]
+	readonly browserConfig?: readonly string[]
 }
 
 export interface HealthMountDeclaration {

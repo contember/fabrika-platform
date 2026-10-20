@@ -243,8 +243,6 @@ export interface ProcedureDef<I, O, Acc> extends Owned<'~kind' | 'type'> {
 	readonly input?: I & NotLoose<I>
 	readonly output: O & NotLoose<O>
 	readonly access: Acc
-	/** A page on one of the environment's listed origins may call it, with a key (ADR-0022). An RPC procedure only. */
-	readonly crossOrigin?: true
 }
 
 /** `C` names the callers of its credentialed procedures; `readonly []` when every procedure is public. */
@@ -354,7 +352,7 @@ export interface Kit<A extends string, D extends string, CD extends string> {
 			readonly dir: string
 			readonly access: Acc
 			/** Application variables whose values the pages read from `<prefix>/__fabrika-config.json`: public values only. */
-			readonly public?: readonly [string, ...string[]]
+			readonly browserConfig?: readonly [string, ...string[]]
 		} & Owned<'kind' | 'prefix'>,
 	): SpaMount<Acc>
 	health(path: Path): HealthMount
@@ -423,7 +421,6 @@ function procedure<T extends ProcedureType, I extends InputSchema | null, O exte
 		input: def.input ?? null,
 		output: def.output,
 		access: def.access,
-		...(def.crossOrigin === undefined ? {} : { crossOrigin: def.crossOrigin }),
 		unknownOptions: unknownOptions(def, 'procedure'),
 	}
 }
@@ -463,7 +460,7 @@ export function surfaceKit<A extends string, D extends string, CD extends string
 			prefix,
 			dir: options.dir,
 			access: options.access,
-			public: options.public,
+			browserConfig: options.browserConfig,
 			unknownOptions: unknownOptions(options, 'spa'),
 		}),
 		health: (path) => ({ kind: 'health', path }),
