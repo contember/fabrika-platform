@@ -51,7 +51,7 @@ the SPA is added with it.
   `FabrikaProvider` reads the DSN, release and environment the framework serves at `<prefix>/__fabrika-config.json`
   and sends every uncaught error and unhandled rejection there; add no error-reporting SDK. The same file carries
   `public: { <VARIABLE>: <value> }`: each public procedure's challenge `siteKey`, and the variables the SPA mount lists in
-  `c.spa(prefix, { …, public: ['SIGNUP_URL'] })`. A page reads a per-environment public value (a site key, a link
+  `c.spa(prefix, { …, browserConfig: ['SIGNUP_URL'] })`. A page reads a per-environment public value (a site key, a link
   target) there, never as a build-time constant; it holds no other variable, and the contract refuses a secret in it.
   `react`, `react-dom` and `@fabrika/ui` (with `@types/react`, `@types/react-dom` and `@happy-dom/global-registrator`
   for the screen tests) are the SPA's: add them with it.
@@ -156,6 +156,10 @@ export default serve(contract, { database: scoped(tables) })
   the variable with the widget's public site key, which every SPA mount serves its pages (below). On Zerops every
   visitor still shares one client address (the balancer), so `perClient` acts as a second per-endpoint limit: raise
   it, and use the challenge. `references/public-intake.md` builds a whole public intake on it.
+- `defineApp(vocabulary, tables, { imports?, tokens? })`: `imports` names other applications' exports
+  (`references/webhooks-links-connectors.md`), `tokens` the purposes of signed tokens (`references/endpoint.md`).
+- `c.rpc('/api/v1', groups, { compatibility: 'backward' })` promises a mount's callers a stable API
+  (`references/endpoint.md`).
 - `kicks: ['<job>']` on a mutation names cron jobs of the same contract (`jobs`), and `ctx.kick('<job>')` in its
   handler starts one once its transaction committed: a run starts within seconds, under the job's own key, and the
   answer never waits for it (`references/jobs.md`). Kicks coalesce on the job's lease (at most one run and one
