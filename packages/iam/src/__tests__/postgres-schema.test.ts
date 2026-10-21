@@ -116,6 +116,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0018_app_members.sql' },
 			{ bundle: 'iam', name: '0019_app_mail_html.sql' },
 			{ bundle: 'iam', name: '0020_public_workloads.sql' },
+			{ bundle: 'iam', name: '0021_terminals.sql' },
 		])
 	})
 
@@ -164,6 +165,9 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'app_presentation',
 				'app_mail_templates',
 				'app_schema_revisions',
+				'terminals',
+				'terminal_asserters',
+				'terminal_identifications',
 			]
 		) {
 			expect(names).toContain(table)
