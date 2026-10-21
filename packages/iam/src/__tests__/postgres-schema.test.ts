@@ -119,6 +119,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0021_terminals.sql' },
 			{ bundle: 'iam', name: '0022_app_terminals.sql' },
 			{ bundle: 'iam', name: '0023_terminal_completion.sql' },
+			{ bundle: 'iam', name: '0024_terminal_generation.sql' },
 		])
 	})
 
