@@ -129,6 +129,8 @@ rows and the re-pin: `fabrika control namespaces update --namespace=<id> --proxy
 - a public procedure, also with `http.cache` (the row kind `public` and its `cache`);
 - a procedure with a file output (the row's `response: 'file'`);
 - an endpoint of several capabilities (the requirement kind `capabilities`).
+- a contract that declares a terminal (`terminal`, ADR-0065), named as `terminal`: its sessions end at the proxy's
+  `/__fabrika/auth/signout`, which no older release's proxy serves.
 
 A later row form is covered without a change here. A row one of those parsers reads deploys as before: every row of a
 0.4, 0.5 or 0.6 application, and every row of a newer one that uses none of these forms. A GET mutation is such a row:

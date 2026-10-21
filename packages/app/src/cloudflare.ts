@@ -1,7 +1,7 @@
 // ─── Cloudflare Workers adapter ──────────────────────────────────────
 
-import { DecodedIamMembership } from '@fabrika/auth'
-import type { IamMembershipRpc } from '@fabrika/auth-core'
+import { DecodedIamMembership, DecodedIamTerminals } from '@fabrika/auth'
+import type { IamMembershipRpc, IamTerminalRpc } from '@fabrika/auth-core'
 import { parseJwks } from '@fabrika/jwks'
 import type { FetchService, RequestExecutionContext } from './fetch.js'
 import { boot, type ContractApp, type IamKeySource } from './implement/boot.js'
@@ -103,6 +103,21 @@ function bindingMembership(binding: unknown): IamMembershipRpc | undefined {
 	})
 }
 
+/** The identifications at a terminal over the IAM binding, when its entrypoint serves them (ADR-0065). */
+function bindingTerminals(binding: unknown): IamTerminalRpc | undefined {
+	const methods = ['inspectIdentification', 'assertIdentity', 'cancelIdentification'] as const
+	if (!methods.every((name) => method(binding, name) !== null)) {
+		return undefined
+	}
+	return new DecodedIamTerminals(async (name, input) => {
+		const call = method(binding, name)
+		if (call === null) {
+			throw new Error(`the IAM binding has no ${name}`)
+		}
+		return await call(input)
+	})
+}
+
 function bindingAssets(binding: unknown): SpaAssets | undefined {
 	const fetchAsset = method(binding, 'fetch')
 	if (fetchAsset === null) {
@@ -189,6 +204,7 @@ export function createContractWorker(load: ImplementationLoader, options: Contra
 				iam: bindingKeySource(env['IAM']),
 				assets: bindingAssets(env['ASSETS']),
 				membership: bindingMembership(env['IAM']),
+				terminals: bindingTerminals(env['IAM']),
 				connectBindings: connectBindings(env),
 				// The proxy Worker sets `X-Fabrika-Client-Ip` from `CF-Connecting-IP`, the visitor Cloudflare saw.
 				clientAddress: 'vouched',
