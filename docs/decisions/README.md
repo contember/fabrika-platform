@@ -90,3 +90,4 @@ a commit message suffices.
 | [0066](0066-the-installation-shows-its-clients-logo.md)                                 | The installation shows its client's logo on IAM's and the proxy's pages, kept in IAM                      |
 | [0067](0067-a-terminal-signs-a-person-in-on-an-application-s-word.md)                   | A terminal signs a person in on an application's word                                                     |
 | [0068](0068-control-reaches-an-application-environments-object.md)                      | Control reaches an application environment's object over a composed ops row, and freezes it by generation |
+| [0070](0070-data-protection-of-an-application-environment-on-cloudflare.md)             | Back up an environment's object daily, verify each backup by importing it, and restore into a clone       |
