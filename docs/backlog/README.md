@@ -104,4 +104,5 @@ bring-up and release rehearsal in item [05](05-bring-up-on-a-real-zerops-account
 - [216](216-cloudflare-application-runtime-follow-ups.md): Smaller gaps of the Cloudflare application runtime.
 - [217](217-postmark-managed-unsubscribes-never-reach-the-application.md): An unsubscribe through Postmark's own link or footer reaches only Postmark; the application's consent records drift.
 - [218](218-the-skill-names-no-working-one-click-unsubscribe-target.md): The skill's unsubscribe procedure is POST JSON, which refuses a mailbox's RFC 8058 one-click POST.
+- [226](226-application-object-review-follow-ups.md): The P2s and open decisions of the application object waves 0–1 reviews: checker lexer, timers, ledger digest, read path, entry pin.
 - [10](10-app-scope-secrets-on-zerops.md) — Open: how the `app` secret scope is represented across separate Zerops projects.
