@@ -154,6 +154,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0012_token_keys.sql' },
 			{ bundle: 'control', name: '0013_mail_relay.sql' },
 			{ bundle: 'control', name: '0014_data_operations.sql' },
+			{ bundle: 'control', name: '0015_ops_keys.sql' },
 		])
 	})
 
@@ -185,6 +186,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'builder_connection_receipts',
 				'app_env_data_operations',
 				'app_env_data_generations',
+				'app_env_ops_keys',
 			]
 		) {
 			expect(names).toContain(table)
