@@ -681,7 +681,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	if (platformResources === 'refuse' && served === null) {
 		throw new Error('cloudflare: the checkout has no `fabrika.contract.ts`; Fabrika deploys an application only with a contract')
 	}
-	if (platformResources === 'refuse' && contract !== null) assertCloudflareContract(contract)
+	if (platformResources === 'refuse' && contract !== null) assertCloudflareContract(contract, run.approved?.framework)
 	// Read once, before `resources()` runs the checkout's code again: nothing below reads the config's schema.
 	const schema = configSchema(loaded.config)
 	assertContractSchema(schema, contract)

@@ -284,9 +284,9 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 		throw new Error('Cloudflare deploy requires a canonical 40-character commit SHA')
 	}
 	const approvedAccess = runnerApprovedAccess(input.environment)
-	// The deployer refuses it again from the contract it serves; this fails before the clone.
-	if (approvedAccess !== undefined) assertCloudflareContract(approvedAccess.contract)
 	const release = input.environment.access?.checker
+	// The deployer refuses it again from the contract it serves; this fails before the clone.
+	if (approvedAccess !== undefined) assertCloudflareContract(approvedAccess.contract, release)
 	const stateless = release !== undefined && !runsInObject(release)
 	if (stateless) assertStatelessEnvironment(input.managedEnvironment, release)
 	const source = await awaitWithSignal(input.signal, () => options.prepareClone(input.app.source, input.signal, input.sourceBinding))
