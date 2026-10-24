@@ -10,8 +10,10 @@ import { HandoffRepository } from './repositories/handoff'
 import { MembershipRepository } from './repositories/membership'
 import { MembershipTransportKeyRepository } from './repositories/membership-transport'
 import { OAuthRepository } from './repositories/oauth'
+import { PasswordPolicyRepository } from './repositories/password-policy'
 import { PrincipalRepository } from './repositories/principals'
 import { SessionRepository } from './repositories/sessions'
+import { TerminalRepository } from './repositories/terminals'
 import { WorkloadRepository } from './repositories/workloads'
 
 export {
@@ -56,8 +58,18 @@ export {
 } from './repositories/membership'
 export { MembershipTransportKeyRepository, type MembershipTransportKeyRow } from './repositories/membership-transport'
 export { type OAuthCodeRow, type OAuthGrantRow, type OAuthRefreshTokenRow, OAuthRepository } from './repositories/oauth'
+export { PasswordPolicyRepository, type PasswordPolicyRow } from './repositories/password-policy'
 export { PrincipalRepository, type PrincipalRow, type PrincipalStatus, principalStatus } from './repositories/principals'
-export { type AuthenticationMethod, SessionRepository, type SessionRow } from './repositories/sessions'
+export { type AuthenticationMethod, SessionRepository, type SessionRow, type SessionTerminal, sessionTerminal } from './repositories/sessions'
+export {
+	DEFAULT_TERMINAL_SESSION_TTL_SECONDS,
+	MAX_TERMINAL_SESSION_TTL_SECONDS,
+	type TerminalAsserter,
+	type TerminalIdentificationRow,
+	type TerminalProfile,
+	TerminalRepository,
+	type TerminalRow,
+} from './repositories/terminals'
 export { type AppWorkloadRow, type WorkloadPrincipalRow, WorkloadRepository } from './repositories/workloads'
 
 /** IAM persistence capabilities selected together by a runtime composition root. */
@@ -74,8 +86,10 @@ export interface IamRepositories {
 	oauth: OAuthRepository
 	audit: AuditRepository
 	workloads: WorkloadRepository
+	terminals: TerminalRepository
 	membershipTransport: MembershipTransportKeyRepository
 	brand: InstallationBrandRepository
+	passwordPolicy: PasswordPolicyRepository
 }
 
 /**
@@ -101,8 +115,10 @@ export function createIamRepositories(
 		oauth: replacements.oauth ?? new OAuthRepository(db, writer),
 		audit: replacements.audit ?? new AuditRepository(db, writer),
 		workloads: replacements.workloads ?? new WorkloadRepository(db),
+		terminals: replacements.terminals ?? new TerminalRepository(db, writer),
 		membershipTransport: replacements.membershipTransport ?? new MembershipTransportKeyRepository(db),
 		brand: replacements.brand ?? new InstallationBrandRepository(db, writer),
+		passwordPolicy: replacements.passwordPolicy ?? new PasswordPolicyRepository(db, writer),
 	}
 }
 

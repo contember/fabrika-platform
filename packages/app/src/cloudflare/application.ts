@@ -17,7 +17,7 @@ import { type CapturedEnvironment, captureEnvironment } from '../implement/envir
 import type { ContractImplementation } from '../implement/implement.js'
 import type { CrashReporter } from '../jobs/report.js'
 import { isDueAt } from '../jobs/schedule.js'
-import { bindingAssets, bindingKeySource, bindingMembership, bindingWorkloadTokens, connectBindings } from './bindings.js'
+import { bindingAssets, bindingKeySource, bindingMembership, bindingTerminals, bindingWorkloadTokens, connectBindings } from './bindings.js'
 import { CLOUDFLARE_FILES_BINDING } from './names.js'
 import { r2FileObjectStore } from './r2-files.js'
 
@@ -141,6 +141,7 @@ async function bootApplication(
 		iam: bindingKeySource(env['IAM']),
 		assets: bindingAssets(env['ASSETS']),
 		membership: bindingMembership(env['IAM']),
+		terminals: bindingTerminals(env['IAM']),
 		workloadTokens: bindingWorkloadTokens(env['IAM']),
 		connectBindings: connectBindings(env),
 		database,

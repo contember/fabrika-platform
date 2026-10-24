@@ -15,46 +15,74 @@ import {
 import { uuidv7 } from '@fabrika/platform'
 import { z } from 'zod'
 import { contractGrantProblem } from '../contract-rules'
-import { type GrantRow, type PrincipalRow, principalStatus } from '../db'
+import { type CredentialRow, type GrantRow, type PrincipalRow, principalStatus } from '../db'
 import { generateToken, hashToken } from '../secret'
 import { type AdminContext, adminEvent, fail } from './context'
 import { appField, parseRoleOrInline, parseScope, RoleKnownCache, toGrantDtos } from './grant-support'
 import { cursorOf, groupBy, normalizeLimit } from './pagination'
 
 /**
- * One page of service principals with their grants. TWO queries per page, whatever the page holds:
- * the roster read, and one grants read for the page's ids. It used to be 1+N over an unbounded
+ * One page of service principals with their grants and live credentials. THREE queries per page, whatever the page
+ * holds: the roster read, then one grants read and one credentials read for the page's ids. It used to be 1+N over an unbounded
  * roster, with no pagination at all (SEC-22).
  */
-export async function listApiKeysUseCase(c: AdminContext, input: ListApiKeysInput): Promise<CursorList<ApiKeyDto>> {
+export async function listApiKeysUseCase(c: AdminContext, input: ListApiKeysInput): Promise<CursorList<ApiKeyDetail>> {
 	const limit = normalizeLimit(input.limit)
 	const principals = await c.services.repositories.principals.listPrincipals({
 		type: 'service',
 		withoutWorkloads: true,
+		withoutTerminals: true,
 		...(input.before ? { before: input.before } : {}),
 		limit,
 	})
-	const grants = groupBy(await c.services.repositories.grants.listGrantsFor(principals.map((p) => p.id)), (row) => row.principal_id)
+	const ids = principals.map((p) => p.id)
+	const [grantRows, credentialRows] = await Promise.all([
+		c.services.repositories.grants.listGrantsFor(ids),
+		c.services.repositories.credentials.listLiveCredentialsFor(ids),
+	])
+	const grants = groupBy(grantRows, (row) => row.principal_id)
+	const live = new Map<string, CredentialRow>()
+	for (const row of credentialRows) {
+		if (row.principal_id !== null && !live.has(row.principal_id)) live.set(row.principal_id, row)
+	}
 	const cache = new RoleKnownCache(c.services)
-	const items: ApiKeyDto[] = []
+	const items: ApiKeyDetail[] = []
 	for (const principal of principals) {
-		items.push(await toApiKeyDto(c, principal, grants.get(principal.id) ?? [], cache))
+		const dto = await toApiKeyDto(c, principal, grants.get(principal.id) ?? [], cache)
+		items.push({ ...dto, credential: credentialDto(live.get(principal.id)) })
 	}
 	return { items, nextCursor: cursorOf(items, limit, (item) => item.principalId) }
 }
 
-/** One key with its grants and its live credential, for the console's key page. A workload's key is not an API key. */
+/**
+ * The service principal behind an API key, or null. A workload's key and a terminal are service principals too, and
+ * neither is an API key: a terminal holds no key at all, and rotating one would hand it a `px_` credential.
+ */
+async function apiKeyPrincipal(c: AdminContext, principalId: string): Promise<PrincipalRow | null> {
+	const { principals, grants, terminals } = c.services.repositories
+	const principal = await principals.getPrincipalById(principalId)
+	if (principal?.type !== 'service' || (await grants.isWorkloadPrincipal(principalId)) || (await terminals.getById(principalId)) !== null) {
+		return null
+	}
+	return principal
+}
+
+/** One key with its grants and its live credential, for the console's key page. */
 export async function getApiKeyUseCase(c: AdminContext, input: ApiKeyIdInput): Promise<ApiKeyDetail> {
 	const { principalId } = input
-	const { principals, grants, credentials } = c.services.repositories
-	const principal = await principals.getPrincipalById(principalId)
-	if (principal?.type !== 'service' || (await grants.isWorkloadPrincipal(principalId))) {
+	const { grants, credentials } = c.services.repositories
+	const principal = await apiKeyPrincipal(c, principalId)
+	if (principal === null) {
 		return fail(404, 'service principal not found')
 	}
 	// `listCredentialsForPrincipal` is newest-first and rotation revokes every older key, so this is the live one.
 	const live = (await credentials.listCredentialsForPrincipal(principalId)).find((row) => row.revoked_at === null)
 	const dto = await toApiKeyDto(c, principal, await grants.listGrants(principalId), new RoleKnownCache(c.services))
-	return { ...dto, credential: live === undefined ? null : { app: live.app, expiresAt: live.expires_at } }
+	return { ...dto, credential: credentialDto(live) }
+}
+
+function credentialDto(live: CredentialRow | undefined): ApiKeyDetail['credential'] {
+	return live === undefined ? null : { app: live.app, expiresAt: live.expires_at }
 }
 
 async function toApiKeyDto(c: AdminContext, principal: PrincipalRow, grants: GrantRow[], cache: RoleKnownCache): Promise<ApiKeyDto> {
@@ -150,8 +178,8 @@ export async function provisionApiKeyUseCase(c: AdminContext, input: ProvisionAp
 
 export async function revokeApiKeyUseCase(c: AdminContext, input: { principalId: string }): Promise<OkResponse> {
 	const { principalId } = input
-	const principal = await c.services.repositories.principals.getPrincipalById(principalId)
-	if (principal?.type !== 'service' || (await c.services.repositories.grants.isWorkloadPrincipal(principalId))) {
+	const principal = await apiKeyPrincipal(c, principalId)
+	if (principal === null) {
 		return fail(404, 'service principal not found')
 	}
 
@@ -180,8 +208,8 @@ export async function revokeApiKeyUseCase(c: AdminContext, input: { principalId:
  */
 export async function rotateApiKeyUseCase(c: AdminContext, input: RotateApiKeyInput): Promise<RotateApiKeyResponse> {
 	const { principalId } = input
-	const principal = await c.services.repositories.principals.getPrincipalById(principalId)
-	if (principal?.type !== 'service' || (await c.services.repositories.grants.isWorkloadPrincipal(principalId))) {
+	const principal = await apiKeyPrincipal(c, principalId)
+	if (principal === null) {
 		return fail(404, 'service principal not found')
 	}
 	if (principal.disabled_at !== null) {

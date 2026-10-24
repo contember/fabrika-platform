@@ -25,6 +25,7 @@ import type {
 	WorkloadKind,
 } from '@fabrika/auth-core'
 import type { InstallationBrand } from '@fabrika/proxy-core/brand'
+import type { PasswordPolicyDto, SetPasswordPolicyRequest } from './password-policy'
 
 // ── Common wrappers ───────────────────────────────────────────────────────────
 
@@ -135,8 +136,11 @@ export interface UpdatePrincipalRequest {
 export interface SessionDto {
 	id: string
 	principalId: string
-	/** How the human proved who they were; `local_dev` is IAM's `LOCAL_DEV_LOGIN` bypass. */
-	authenticationMethod: 'oidc' | 'password' | 'local_dev'
+	/**
+	 * How the human proved who they were; `local_dev` is IAM's `LOCAL_DEV_LOGIN` bypass, `terminal_assertion` an
+	 * application's word about who stands at an enrolled terminal.
+	 */
+	authenticationMethod: 'oidc' | 'password' | 'local_dev' | 'terminal_assertion'
 	/** The app this session is bound to (an ADR-0022 child); null = the IAM session itself. */
 	app: string | null
 	/** The IAM session this was derived from; null on an IAM session. Revoking that one revokes this. */
@@ -225,6 +229,8 @@ export interface AppSchemaDto {
 	members?: { manage: string; list: string }
 	/** `labels` when the app's directory shows labels to `members.list` holders. */
 	directory?: 'labels'
+	/** The app's identification page at a terminal (ADR-0067); absent when the app declares none. */
+	terminal?: { identify: string }
 }
 
 // ── Policies (origin='custom' roles, admin-composed) ──────────────────────────
@@ -264,8 +270,9 @@ export interface ApiKeyDto {
 }
 
 /**
- * One API key with its live credential. Its permissions are its grants, edited with `grants.create` and
- * `grants.delete` by an installation administrator and read again at every token exchange.
+ * One API key with its live credential, as `apiKeys.get` and each row of `apiKeys.list` answer it. Its permissions are
+ * its grants, edited with `grants.create` and `grants.delete` by an installation administrator and read again at every
+ * token exchange. An IAM older than the list's credential answers list rows without `credential`.
  */
 export interface ApiKeyDetail extends ApiKeyDto {
 	/** The key's live credential, or null when none is live (a revoked key). */
@@ -508,6 +515,11 @@ export interface ListAuditInput {
 	/** The person affected by the change, distinct from `principalId` (the actor). */
 	subjectPrincipalId?: string
 	action?: string
+	/**
+	 * Leave out the admin reads (`iam.admin.access`), which IAM writes for every `/admin/*` request, so a feed of what
+	 * changed reads changes and not the reads that page through it. An IAM older than this field ignores it.
+	 */
+	changesOnly?: boolean
 	requestId?: string
 	before?: string
 	limit?: number
@@ -591,6 +603,45 @@ export interface IssueMembershipKeyResponse {
 	key: string
 	id: string
 	expiresAt: number
+}
+
+// ── Terminals (ADR-0067) ──────────────────────────────────────────────────────
+
+/** An application that may assert a person on a terminal, with the action patterns of the person that survive there. */
+export interface TerminalAsserterDto {
+	app: string
+	ceiling: string[]
+}
+
+/**
+ * An enrolled browser, as an operator sees it. Its own grants are ordinary grants on `terminalId`, which is its service
+ * principal; the cookie is never shown.
+ */
+export interface TerminalDto {
+	terminalId: string
+	label: string
+	/** The administrator who enrolled it; null once that principal is gone. */
+	enrolledBy: string | null
+	/** Seconds a person's session on it lasts. */
+	sessionTtl: number
+	asserters: TerminalAsserterDto[]
+	status: 'active' | 'revoked'
+	createdAt: number
+	lastSeenAt: number | null
+	revokedAt: number | null
+}
+
+export type ListTerminalsInput = PageInput
+
+export interface TerminalIdInput {
+	terminalId: string
+}
+
+/** Replace a terminal's whole profile. The ceiling is empty by default: the person brings only their identity. */
+export interface SetTerminalProfileRequest extends TerminalIdInput {
+	label: string
+	sessionTtl: number
+	asserters: TerminalAsserterDto[]
 }
 
 // ── An application's own people, administered by its own administrator ───────
@@ -715,7 +766,7 @@ export interface IamAdminRpcContract {
 		delete: RpcProcedure<PolicyIdInput, OkResponse>
 	}
 	apiKeys: {
-		list: RpcProcedure<ListApiKeysInput, CursorList<ApiKeyDto>>
+		list: RpcProcedure<ListApiKeysInput, CursorList<ApiKeyDetail>>
 		get: RpcProcedure<ApiKeyIdInput, ApiKeyDetail>
 		provision: RpcProcedure<ProvisionApiKeyRequest, ProvisionApiKeyResponse>
 		rotate: RpcProcedure<RotateApiKeyInput, RotateApiKeyResponse>
@@ -738,6 +789,15 @@ export interface IamAdminRpcContract {
 		listAuthLog: RpcProcedure<ListAuthLogInput, CursorList<AuthLogDto>>
 	}
 	/**
+	 * Enrolled terminals. A browser is enrolled at IAM's `/auth/terminals/enroll`, never here. Revoking a terminal ends
+	 * every session issued on it.
+	 */
+	terminals: {
+		list: RpcProcedure<ListTerminalsInput, CursorList<TerminalDto>>
+		setProfile: RpcProcedure<SetTerminalProfileRequest, TerminalDto>
+		revoke: RpcProcedure<TerminalIdInput, OkResponse>
+	}
+	/**
 	 * An application's own people, administered by whoever holds the application's `members.manage` globally there: no
 	 * installation admin needed. Each change writes its audit row under the application.
 	 */
@@ -757,6 +817,15 @@ export interface IamAdminRpcContract {
 		set: RpcProcedure<SetInstallationBrandRequest, InstallationBrandDto>
 		clear: RpcProcedure<void, InstallationBrandDto>
 	}
+	/**
+	 * The installation's minimum password length (ADR-0020), an installation administrator's (`iam.admin`) to read and to
+	 * change. A change writes `iam.password_policy.update` in its own transaction and applies to the next password set,
+	 * reset or chosen at an invitation; stored passwords stay as they are.
+	 */
+	passwordPolicy: {
+		get: RpcProcedure<void, PasswordPolicyDto>
+		set: RpcProcedure<SetPasswordPolicyRequest, PasswordPolicyDto>
+	}
 }
 
 export interface UserConnectionDto {
@@ -773,3 +842,4 @@ export interface UserConnectionDto {
 export type { AppActionDef, AppMemberItem, AppSchema, AppScopeDef, PermissionEntry, PermissionSource, PrincipalAffiliation, PrincipalType, RoleDef }
 export * from './access'
 export * from './oauth'
+export * from './password-policy'

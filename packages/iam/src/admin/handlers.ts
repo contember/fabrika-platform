@@ -13,11 +13,13 @@ import { type AdminContext } from './context'
 import { createGrantUseCase, deleteGrantUseCase, updateGrantUseCase } from './grants'
 import { json, readJson } from './http'
 import { issueMembershipKeyUseCase } from './membership-keys'
+import { getPasswordPolicyUseCase, setPasswordPolicyUseCase } from './password-policy'
 import { disablePasswordUseCase, issuePasswordEnrollmentUseCase, issuePasswordResetUseCase } from './passwords'
 import { createPolicyUseCase, deletePolicyUseCase, listPoliciesUseCase, updatePolicyUseCase } from './policies'
 import { getPrincipalUseCase, invitePrincipalUseCase, listPrincipalsUseCase, me, promotePrincipalUseCase, updatePrincipalUseCase } from './principals'
 import { listSessionsUseCase, revokeSessionsForPrincipalUseCase, revokeSessionUseCase } from './sessions'
 import { createShareLinkUseCase, listShareLinksUseCase, revokeShareLinkUseCase } from './share-links'
+import { listTerminalsUseCase, revokeTerminalUseCase, setTerminalProfileUseCase } from './terminals'
 import { issueWorkloadKeyUseCase, revokeWorkloadKeysUseCase } from './workloads'
 
 /** Return the app's scopes, actions, and origin='app' roles (the reconciled vocabulary). */
@@ -89,6 +91,11 @@ export const adminUseCases = {
 	getInstallationBrand: getInstallationBrandUseCase,
 	setInstallationBrand: setInstallationBrandUseCase,
 	clearInstallationBrand: clearInstallationBrandUseCase,
+	getPasswordPolicy: getPasswordPolicyUseCase,
+	setPasswordPolicy: setPasswordPolicyUseCase,
+	listTerminals: listTerminalsUseCase,
+	setTerminalProfile: setTerminalProfileUseCase,
+	revokeTerminal: revokeTerminalUseCase,
 }
 
 export { putAppSchema } from './app-schema'
