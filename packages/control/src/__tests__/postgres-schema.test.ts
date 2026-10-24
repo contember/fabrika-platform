@@ -153,6 +153,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0011_public_workload_credentials.sql' },
 			{ bundle: 'control', name: '0012_token_keys.sql' },
 			{ bundle: 'control', name: '0013_mail_relay.sql' },
+			{ bundle: 'control', name: '0014_data_operations.sql' },
 		])
 	})
 
@@ -182,6 +183,8 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'github_source_setup_attempts',
 				'github_source_connections_keyed',
 				'builder_connection_receipts',
+				'app_env_data_operations',
+				'app_env_data_generations',
 			]
 		) {
 			expect(names).toContain(table)
