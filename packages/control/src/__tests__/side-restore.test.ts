@@ -1017,13 +1017,13 @@ for (const backend of backends) {
 	})
 }
 
-describe('migration 0022 (sqlite)', () => {
+describe('migration 0023 (sqlite)', () => {
 	test('rebuilding the operations table keeps every operation, backup and part, and their cascades', () => {
 		const dir = join(import.meta.dir, '..', '..', 'migrations')
 		const files = readdirSync(dir).filter((file) => file.endsWith('.sql')).sort()
 		const db = new Database(':memory:')
 		db.exec('PRAGMA foreign_keys = ON')
-		for (const file of files.filter((name) => name < '0022')) db.exec(readFileSync(join(dir, file), 'utf8'))
+		for (const file of files.filter((name) => name < '0023')) db.exec(readFileSync(join(dir, file), 'utf8'))
 		db.exec(`INSERT INTO apps (id, repo_url) VALUES ('crm', 'github.com/acme/crm')`)
 		db.exec(`INSERT INTO app_envs (app_id, env, provider, provider_target_json, provider_artifact_json) VALUES ('crm', 'prod', 'test', '{}', '{}')`)
 		db.exec(`INSERT INTO app_env_data_operations (id, app_id, env, kind, step, target_mode, generation, state, actor, created_at, updated_at)
@@ -1034,7 +1034,7 @@ describe('migration 0022 (sqlite)', () => {
 		db.exec(`INSERT INTO app_env_backups (id, app_id, env, operation_id, object, dump_id, state, created_at, rehearsal, pre_migration)
 			VALUES ('k', 'crm', 'prod', 'a', 'application', 'k', 'running', 1, 'pending', 1)`)
 		db.exec(`INSERT INTO app_env_backup_parts (backup_id, part, ack, linked) VALUES ('k', 1, '{}', 0)`)
-		db.exec(readFileSync(join(dir, '0022_side_restore.sql'), 'utf8'))
+		db.exec(readFileSync(join(dir, '0023_side_restore.sql'), 'utf8'))
 		expect(db.query('SELECT id, recovers_operation_id FROM app_env_data_operations ORDER BY id').all()).toEqual([
 			{ id: 'a', recovers_operation_id: null },
 			{ id: 'b', recovers_operation_id: 'a' },
