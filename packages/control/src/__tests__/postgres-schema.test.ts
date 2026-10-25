@@ -161,6 +161,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0019_ops_keys.sql' },
 			{ bundle: 'control', name: '0020_backups.sql' },
 			{ bundle: 'control', name: '0021_migration_phase.sql' },
+			{ bundle: 'control', name: '0022_side_restore.sql' },
 		])
 	})
 
@@ -197,6 +198,8 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'app_env_backups',
 				'app_env_backup_parts',
 				'app_env_backup_schedules',
+				'app_env_application_objects',
+				'app_env_restores',
 			]
 		) {
 			expect(names).toContain(table)
