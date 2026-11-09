@@ -29,8 +29,8 @@
 		"archiveSha256": "2040d69c8da442a88817c841359ece578e36fd25e1421cb4fdc7f781a95c9858"
 	},
 	"application": {
-		"commitSha": "e29b9f5b0c151f8d948882635bead2b77b3e5413",
-		"treeSha": "6148ad8ce611b21ddcf8a66d058a8c0a3dc09485",
+		"commitSha": "406e1ca59fbf0af5ec68a4b99e697e1bcb2b4529",
+		"treeSha": "7abe6fc7ce29aa8e3cdeeecbc5c4e44c2d8115eb",
 		"tree": [
 			{
 				"path": ".gitignore",
@@ -40,7 +40,7 @@
 			},
 			{
 				"path": "AGENTS.md",
-				"sha": "2ff1297c9239da3213d789efed8e19e286f3f6eb",
+				"sha": "88b4930e9ef69ebd1565d6d525fdc7049f93cd02",
 				"type": "blob",
 				"mode": "100644"
 			},
@@ -317,12 +317,12 @@
 		],
 		"descriptorContents": "# The build descriptor Zerops reads from the repository root. A contract application authors only `setup`,\n# `build.base`, `build.os` and an SPA's `build.buildCommands`: the platform generates the rest of the build (install,\n# tests, the checker, the type check), the deploy gate and the whole run section: the init commands run\n# `fabrika db migrate`, `fabrika db codegen --verify` and `fabrika db test-isolation` before the server starts, and the\n# crontab runs `fabrika job run purge` (ADR-0043). Any other key is refused at build.\n#\n# `setup` is the runtime's hostname, which `zeropsSetup` in fabrika.config.ts selects. The SPA commands run first and\n# write `dist/web`, which the contract's `site` mount serves.\n\nzerops:\n  - setup: notesapi\n    build:\n      base: alpine/bun@1.3\n      buildCommands:\n        - bun install --frozen-lockfile\n        - bun run build:web\n",
 		"descriptorSha256": "a97e5c5d6c972ffb2f73a6cf54e03a328663edef7d70b05edecb002102752ae4",
-		"archiveBytes": 134138,
-		"archiveSha256": "89e401bd59f876b18c4e75097eb8d3b65debcbd2cc805342225b519d34284dc8"
+		"archiveBytes": 134203,
+		"archiveSha256": "35486a2f91044f8f11023f0181aa0f0c91fa4922ab1a3efd232fbbc63f94cd61"
 	},
 	"agentChange": {
-		"commitSha": "79c50d19939f62390898733ae94a8a8d1ff88ff1",
-		"treeSha": "4f08d6bdbde6da3c0dadba3f960446de2ae64b34",
+		"commitSha": "09bc101c60ec74dfd0b4f3c82a3f0bee87fe4018",
+		"treeSha": "c916b1aaa87fa9b7b7caa48912bbf0b1b78f5ce3",
 		"tree": [
 			{
 				"path": ".gitignore",
@@ -332,7 +332,7 @@
 			},
 			{
 				"path": "AGENTS.md",
-				"sha": "2ff1297c9239da3213d789efed8e19e286f3f6eb",
+				"sha": "88b4930e9ef69ebd1565d6d525fdc7049f93cd02",
 				"type": "blob",
 				"mode": "100644"
 			},
@@ -627,8 +627,8 @@
 		],
 		"descriptorContents": "# The build descriptor Zerops reads from the repository root. A contract application authors only `setup`,\n# `build.base`, `build.os` and an SPA's `build.buildCommands`: the platform generates the rest of the build (install,\n# tests, the checker, the type check), the deploy gate and the whole run section: the init commands run\n# `fabrika db migrate`, `fabrika db codegen --verify` and `fabrika db test-isolation` before the server starts, and the\n# crontab runs `fabrika job run purge` (ADR-0043). Any other key is refused at build.\n#\n# `setup` is the runtime's hostname, which `zeropsSetup` in fabrika.config.ts selects. The SPA commands run first and\n# write `dist/web`, which the contract's `site` mount serves.\n\nzerops:\n  - setup: notesapi\n    build:\n      base: alpine/bun@1.3\n      buildCommands:\n        - bun install --frozen-lockfile\n        - bun run build:web\n",
 		"descriptorSha256": "a97e5c5d6c972ffb2f73a6cf54e03a328663edef7d70b05edecb002102752ae4",
-		"archiveBytes": 134875,
-		"archiveSha256": "5d65e6c16166f42669cb8b9861c550601d19319585deaa099768dc3e8ddff653"
+		"archiveBytes": 134931,
+		"archiveSha256": "838c6c4fcac557c0b48d0dbd843079fa82c1ad4145053682ba14702bc4966d29"
 	},
 	"release060": {
 		"commitSha": "f00079d1c614e8e44320136e08283e7a019d8395",
