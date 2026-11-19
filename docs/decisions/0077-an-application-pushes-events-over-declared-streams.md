@@ -23,18 +23,19 @@ The first application that moves onto the platform uses server push in four plac
 1. **A conversation with an AI assistant.** A `POST` sends the user's message, and the answer streams back in the
    same request as `text/event-stream` frames (`delta`, then `done` or `error`). A WebSocket to a per-user Durable
    Object serves the same turn behind a feature flag. The assistant's tool calls act with the user's own access.
-2. **A second assistant surface** with the same streamed-answer shape (to be confirmed with its author, see Open
-   questions).
+2. **Regenerating a project's AI summary.** A `POST` streams the new summary token by token, in the same shape as
+   the chat answer, so the page renders it progressively instead of showing a spinner. It is the same form as use 1.
 3. **Processing status.** Background work (a queue that prepares an item, a task an agent works on) tells the open
-   tabs that an item is ready or that a task changed state.
+   tabs that an item is ready or that a task changed state. The "item ready" event, with its task and project ids, goes
+   to every connected user, not only to the actor or the project's owners.
 4. **Cache invalidation.** About a hundred mutation sites emit one of nine event kinds (`project.changed`,
    `task.changed`, `inbox.changed`, `chat.message`, …). Each event carries ids only. The client maps it to the queries
    it invalidates and refetches them. The audience is the actor alone, or the owners of a project or a company,
    resolved when the event is emitted. Delivery is best effort: a lost event costs staleness until the next refetch,
    never a wrong answer.
 
-Today the application runs one global hibernating WebSocket hub (a Durable Object). It broadcasts to the sockets of
-the listed user ids and ignores every client message.
+Today the application runs one global hibernating WebSocket hub (a Durable Object). It sends to the sockets of the
+listed user ids, or to every socket, and ignores every client message.
 
 The platform has no way to express any of these:
 
@@ -107,7 +108,8 @@ send: r.mutation({
   It writes one SSE frame and awaits the connection's buffer (the writer's `ready`), which gives the handler
   backpressure. After the client disconnects, `emit` returns at once and does nothing. The handler runs on to its end
   or its limit, so it still persists the full answer. `ctx.signal` aborts at the limit or on disconnect, for a handler
-  that wants to stop its upstream call.
+  that wants to stop its upstream call. `emit` inside `ctx.transaction` is refused: on a Durable Object the frame
+  would be held until the commit (§5), so a handler emits between its transactions.
 - The browser sends it with `fetch` and reads the body, because `EventSource` cannot send a `POST` body. The typed
   client yields the parsed events (`useStreamedMutation` in `@fabrika/app/react`).
 
@@ -123,17 +125,24 @@ status: r.subscription({
 
 - A subscription is served at `GET <mount>/<name>` with `Accept: text/event-stream`. Its input comes from the URL's
   flat parameters (§11 `GET` rules). It has no handler: the framework runs the access form, registers the connection
-  under its **key** and delivers what publishers send to that key. This passes ADR-0012 §9's test. The declaration
-  bounds who receives which events, and the delivery is platform work, like scheduling or signature verification. No
-  application data is read beyond the access form's own resolution.
+  under its **key** and delivers what publishers send to that key. **This is an exception to ADR-0012 §9's corollary,
+  "every request that touches application data runs a handler"**, and §7 lists it. The case for it: the declaration
+  bounds who receives which events, the delivery is platform work like scheduling or signature verification, and the
+  request reads no application data beyond the access form's own resolution. What it delivers was written by a
+  publisher's handler under that handler's own reach. A subscription with a handler (`.handle` filtering or reshaping
+  each event) is the alternative, at the cost of an invocation per event and subscriber.
 - **The key is what the access form authorized, never a string from the client:** `(subscription, dimension, value)`
-  for `on` and `in`, `(subscription, 'app')` for the `app` form, and `(subscription, principal)` for the caller's own
-  topic (`access: { member: true }, topic: 'caller'`). The `over` form is deferred. It needs a delivery check against
-  the `Within` resolved at subscribe time.
+  for `on` and `in`, `(subscription, 'app')` for the `app` form, and `(subscription, principal)` for the principal's
+  own topic (`access: { member: true }, topic: 'principal'`). The `over` form is deferred. It needs a delivery check
+  against the `Within` resolved at subscribe time.
+- **No key reaches every signed-in member.** The application's "item ready" event goes to every connected user today,
+  and with it the task and project ids of projects a user may not read. On the platform it moves to `in` the item's
+  project, or to `app` for holders of a global grant. That narrows the audience, and the application's author decides
+  which.
 - **A publisher declares what it publishes:** `publishes: ['<subscription>']` on a mutation, a job or a webhook, in the
   ADR-0012 §7 table beside `kicks`. `ctx.publish('<subscription>', ref, event)` takes a `Ref` of the subscription's
   dimension. That is `ctx.target`, or `ctx.ref(<action>, <dimension>, id)` in a job, which checks an action the job
-  holds. For the caller's topic it takes `ctx.caller` in a mutation, and a principal id in a job, which the approval
+  holds. For the principal's topic it takes `ctx.principal` in a mutation, and a principal id in a job, which the approval
   shows as "publishes to a principal the job names". The event goes through the subscription's schema.
 - **Delivery happens after the commit and at most once.** Inside a transaction `ctx.publish` only queues the event. The
   framework delivers it after the commit, as it sends a kick (ADR-0012 §12), and drops it on a rollback. On a Durable
@@ -191,10 +200,22 @@ A publisher never waits for a subscriber. A streamed answer waits for its one co
 - **No hibernation.** An object can hibernate only through the WebSocket Hibernation API. An open HTTP streaming
   answer keeps the object in memory and billable. Worst case: one environment with a tab always open keeps its object
   awake around the clock. That is 0.128 GB × 2,592,000 s ≈ 332,000 GB-s a month, about $4.15 at the list price of
-  $12.50 per million GB-s. It is also below the 400,000 GB-s that Workers Paid includes per account, if nothing else
-  uses them. During working hours an environment in use is awake anyway. Reconnects every ≤ 300 s cost about 12
-  requests an hour per stream (1000 streams ≈ 8.6 M a month, within or near the 10 M Workers requests included). These
-  figures come from list prices, not a bill. The first live run measures them (Consequences).
+  $12.50 per million GB-s, **per environment**. The 400,000 GB-s that Workers Paid includes are **per account**,
+  shared by every environment and every other Durable Object on it, so they cover at most one such environment.
+  During working hours an environment in use is awake anyway.
+- **Requests.** Every stream's open and each reconnect (every ≤ 300 s, about 12 an hour) is a Durable Object request
+  and a Workers request. 1000 streams around the clock make 1000 × 12 × 720 ≈ 8.64 M a month. On the Durable Object
+  meter that is 7.64 M above the 1 M included, × $0.15 per million ≈ $1.15 a month. On the Workers meter it is within
+  the 10 M included, if nothing else uses them, and $0.30 per further million. Events on an open stream are not
+  requests. These figures come from list prices, not a bill. The first live run measures them (Consequences).
+- **Unverified: streams may stall during every writing transaction.** ADR-0065 §2 records that while a transaction's
+  callback runs, the object's outgoing I/O started outside it is not sent until the transaction ends. If a frame
+  written to an open streaming answer counts as such I/O, every stream of the environment, token streams included,
+  pauses for the length of each writing mutation. On the paved road that is milliseconds. A handler that holds its
+  transaction for seconds would freeze every open stream for those seconds, and a transaction reset would drop them.
+  The live run measures the delay of a heartbeat across a deliberate 5 s writing transaction. If the stall is real and
+  matters, the remedy is to keep handlers' transactions short, which ADR-0065 already asks; a stream cannot avoid it
+  while it lives in the object that owns the database.
 - **One thread.** Fan-out and frame writes run on the object's thread, inside the budget of about a thousand small
   requests a second (ADR-0065). A token stream goes to one connection; a subscription event goes to the connections
   of one key.
@@ -219,6 +240,10 @@ ADR-0012 is rewritten in place, not superseded:
 - §2: "There is no slot for middleware, raw routes, `authenticate`, a custom server or a WebSocket upgrade. Server
   push is a declared stream (§17), answered over the same request the proxy admitted."
 - §7 table: a `publishes: ['<subscription>']` row (mutation, job, webhook → `ctx.publish`).
+- §9 corollary: "every request that touches application data runs a handler" gains its one exception, a
+  subscription, which runs only its access form and delivers what publishers' handlers sent (§2). "The framework
+  serves on its own only what the platform owns" adds "the delivery of published events to authorized
+  subscriptions".
 - §9 table: "What it carries" gains "a stream of events and its schema".
 - §11: `limits.streamSeconds` beside `timeoutMs`, and the stream bounds of §3 above.
 - A new §17 holds §1–§4 of this draft. This ADR then merges into ADR-0012 and is deleted, as `docs/CLAUDE.md`
@@ -231,7 +256,7 @@ ADR-0022 gains the stream row's answer treatment and the same-origin rule on `GE
 
 | Step | Covers                                     | Scope                                                                                                                                                                                                                                                                                                                             | Days  |
 | ---- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
-| 1    | chat (and the second assistant surface)    | `stream()` output on a credentialed mutation: kit, artifact, reader, digest, approval (0.5); runtime: SSE answer, job-like transactions, `emit`, limits, heartbeat (1); proxy row on both proxies + Caddy live test (0.5); typed client + `useStreamedMutation` (0.5); checker, generated deny cases, skill, migration note (0.5) | 3     |
+| 1    | chat and the streamed summary              | `stream()` output on a credentialed mutation: kit, artifact, reader, digest, approval (0.5); runtime: SSE answer, job-like transactions, `emit`, limits, heartbeat (1); proxy row on both proxies + Caddy live test (0.5); typed client + `useStreamedMutation` (0.5); checker, generated deny cases, skill, migration note (0.5) | 3     |
 | 1a   | processing status, by polling              | `useQuery(…, { refetchEveryMs })`, paused while the tab is hidden                                                                                                                                                                                                                                                                 | 0.5   |
 | 2    | processing status and invalidation, pushed | `r.subscription`, `publishes`, `ctx.publish`, registry, post-commit delivery on both engines, token-expiry close, limits, `useSubscription` with refetch on reconnect                                                                                                                                                             | 2.5   |
 | —    | live verification on Cloudflare            | streams through both Workers and the object, measured connections per object and the billed duration over a day                                                                                                                                                                                                                   | 0.5   |
@@ -244,7 +269,7 @@ backlog 213.
 
 **What could be dropped:**
 
-- The caller's topic. The application models per-user data as a per-user scope and subscribes with `in`.
+- The principal's topic. The application models per-user data as a per-user scope and subscribes with `in`.
 - Machine callers on streams (a CLI). Human only at first.
 - The per-principal cap. The per-environment cap alone bounds memory.
 - A replay buffer, which is already left out. A ring of recent events per object, served on `Last-Event-ID`, would
@@ -276,9 +301,10 @@ application replaces its invalidation hub with polling: a cheap "changed since" 
 - A subscriber learns of a change within the delivery latency. It learns of a revocation within 300 s, the same bound
   as every token.
 - A Cloudflare environment with an open tab never hibernates. Its cost is bounded by one object awake around the
-  clock, about $4 a month at list price.
+  clock, about $4.15 a month per environment at list price (the included GB-s are per account), plus about $1.15 a
+  month of Durable Object requests at 1000 streams.
 - The first live run measures: how many streams one object holds within 128 MB, the CPU per fan-out of 1000
-  connections, the billed duration with streams open, the intermediaries' idle timeouts (the Cloudflare edge, the
+  connections, the billed duration and requests with streams open, the stall of open streams during a writing transaction, the intermediaries' idle timeouts (the Cloudflare edge, the
   Zerops balancer), and that a Caddy 2.10.2 `reverse_proxy` flushes `text/event-stream` behind `forward_auth`. The
   1000-stream default stands until then.
 - **Protocol** ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)): the change is additive, a new
@@ -324,6 +350,4 @@ application replaces its invalidation hub with polling: a cheap "changed since" 
 1. Chat: the streamed answer under the caller's capabilities (recommended), or a job that publishes deltas, which
    survives a closed tab but runs with the application's reach?
 2. Processing status first by polling (0.5 day) or by subscriptions (2.5 days)?
-3. Is the second assistant surface a streamed answer like chat, or something else, such as a long-running job with
-   progress?
-4. Is step 3 (Zerops with several containers) needed for anything planned, or does it wait?
+3. Is step 3 (Zerops with several containers) needed for anything planned, or does it wait?
