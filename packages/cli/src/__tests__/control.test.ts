@@ -114,7 +114,9 @@ describe('control credential handling', () => {
 		)
 		await expect(runControlCli('auth', ['device', '--preset=deploy'], undefined, env)).rejects.toThrow('--preset=deploy needs --app=<application id>')
 		await expect(runControlCli('auth', ['device', '--preset=create', '--app=alpha'], undefined, env)).rejects.toThrow('takes no --app')
-		await expect(runControlCli('auth', ['device', '--preset=read', '--app=alpha'], undefined, { FABRIKA_CONTROL_URL: 'https://control.example' }))
+		const withoutHelper = { FABRIKA_CONTROL_URL: 'https://control.example' }
+		await expect(runControlCli('auth', ['device', '--preset=admin', '--app=alpha'], undefined, withoutHelper)).rejects.toThrow('takes no --app')
+		await expect(runControlCli('auth', ['device', '--preset=read', '--app=alpha'], undefined, withoutHelper))
 			.rejects.toThrow('FABRIKA_CONTROL_CREDENTIAL_HELPER is required: the refresh token is stored through it and never printed')
 		await expect(
 			runControlCli('auth', ['device', '--preset=read', '--app=alpha'], undefined, { ...env, FABRIKA_CONTROL_URL: 'http://control.example' }),
