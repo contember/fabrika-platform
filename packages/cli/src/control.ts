@@ -309,7 +309,8 @@ resolves inside the provider's project and nowhere else, so from here it only ev
 \`external-apps\` and \`oauth-clients\` manage the OAuth clients IAM serves (ADR-0089). They call IAM's admin API
 with two of the variables \`key issue\` reads, and nothing else: FABRIKA_IAM_RPC_URL (or --iam-url), IAM's PUBLIC origin,
 and FABRIKA_IAM_PROVISIONING_KEY, the bearer. Without the key, \`external-apps\` uses the \`auth device --preset=admin\`
-grant FABRIKA_CONTROL_CREDENTIAL_HELPER holds; \`oauth-clients\` takes the key alone. An external application is an application outside this installation that
+grant FABRIKA_CONTROL_CREDENTIAL_HELPER holds, and so does \`oauth-clients list\`; IAM takes only the key for
+\`oauth-clients put\` and \`delete\`. An external application is an application outside this installation that
 signs people in through IAM; \`put\` replaces it whole from a file (record, roles and clients) and is idempotent:
 
   {
@@ -668,21 +669,22 @@ const APP_ID = /^[a-z0-9][a-z0-9-]*$/
 const runAuthDevice = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
 	const origin = credentialOrigin(flags.values.get('url') ?? env['FABRIKA_CONTROL_URL'], CONTROL_ORIGIN)
 	const raw = required(flags, 'preset')
+	const app = optional(flags, 'app')
+	const admin = raw === IAM_ADMIN_OAUTH_SCOPE
+	const preset = admin ? null : parseControlCliPreset(raw)
+	if (!admin && preset === null) throw new Error(`--preset must be one of ${[...CONTROL_CLI_PRESETS, IAM_ADMIN_OAUTH_SCOPE].join(', ')}`)
+	if (admin && app !== undefined) throw new Error('--preset=admin administers the whole installation, and takes no --app')
+	if (preset === 'create' && app !== undefined) throw new Error('--preset=create holds its action wherever you may, and takes no --app')
+	if (preset !== null && preset !== 'create' && (app === undefined || !APP_ID.test(app))) {
+		throw new Error(`--preset=${preset} needs --app=<application id>`)
+	}
 	const helper = env[CREDENTIAL_HELPER_VARIABLE]?.trim()
 	if (helper === undefined || helper === '') {
 		throw new Error(`${CREDENTIAL_HELPER_VARIABLE} is required: the refresh token is stored through it and never printed`)
 	}
-	if (raw === IAM_ADMIN_OAUTH_SCOPE) {
-		if (optional(flags, 'app') !== undefined) throw new Error('--preset=admin administers the whole installation, and takes no --app')
-		await authorizeAdminDevice(origin, defaultControlOAuthDependencies(helper, env, fetch))
-		return
-	}
-	const preset = parseControlCliPreset(raw)
-	if (preset === null) throw new Error(`--preset must be one of ${[...CONTROL_CLI_PRESETS, IAM_ADMIN_OAUTH_SCOPE].join(', ')}`)
-	const app = optional(flags, 'app')
-	if (preset === 'create' && app !== undefined) throw new Error('--preset=create holds its action wherever you may, and takes no --app')
-	if (preset !== 'create' && (app === undefined || !APP_ID.test(app))) throw new Error(`--preset=${preset} needs --app=<application id>`)
-	await authorizeDevice({ origin, preset, ...(app === undefined ? {} : { app }) }, defaultControlOAuthDependencies(helper, env, fetch))
+	const deps = defaultControlOAuthDependencies(helper, env, fetch)
+	if (preset === null) return authorizeAdminDevice(origin, deps)
+	await authorizeDevice({ origin, preset, ...(app === undefined ? {} : { app }) }, deps)
 }
 
 const decodeIssueKeyResult = (value: unknown): IssueKeyResult => {
@@ -1267,6 +1269,7 @@ const runNamespaces = async (verb: string | undefined, flags: Flags, env: Readon
 // Control's own IAM provisioning client sends, or without it with a person's `admin` device grant (ADR-0049 rule 2).
 
 const PROVISIONING_KEY_LABEL = '[FABRIKA_IAM_PROVISIONING_KEY]'
+const ADMIN_GRANT_TOKEN_LABEL = "[the admin grant's access token]"
 
 /** `text` with the provisioning key cut out: every diagnostic of the registry verbs passes through it. */
 const withoutProvisioningKey = (text: string, env: Readonly<Record<string, string | undefined>>): string => {
@@ -1306,6 +1309,7 @@ export const iamAdminClient = (
 ): IamAdminClient => {
 	const origin = credentialOrigin(url ?? env['FABRIKA_IAM_RPC_URL'], IAM_ORIGIN)
 	const bearer = iamAdminBearer(origin, env, send, oauth)
+	const provisioned = (env['FABRIKA_IAM_PROVISIONING_KEY']?.trim() ?? '') !== ''
 	return createRpcClient<IamAdminRpcContract>({
 		baseUrl: `${origin}/admin/rpc`,
 		bounceOnAuth: false,
@@ -1328,7 +1332,7 @@ export const iamAdminClient = (
 				// The RPC client reads a rejected fetch as "Network request failed"; this answer keeps the reason.
 				return Response.json({ error: { type: 'transport', message: unreachableIam(origin, cause) } }, { status: 502 })
 			}
-			return await withoutEchoedKey(response, key, { service: 'IAM', label: PROVISIONING_KEY_LABEL })
+			return await withoutEchoedKey(response, key, { service: 'IAM', label: provisioned ? PROVISIONING_KEY_LABEL : ADMIN_GRANT_TOKEN_LABEL })
 		},
 	})
 }

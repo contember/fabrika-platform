@@ -35,7 +35,7 @@ label the envelope a registration carries.
   - neither a device code nor a refresh token is sent again after a lost answer;
   - IAM is found from Control's origin through RFC 9728 and RFC 8414 metadata, with no redirect followed, and every
     endpoint must sit on the issuer's https origin;
-  - a bearer never leaves Control's origin.
+  - a Control bearer never leaves Control's origin, and the `admin` grant's never leaves IAM's (`FABRIKA_IAM_RPC_URL`).
     `connect` uses the same grant for Control's RPC.
 - `connectControl` is the one Control client, shared with the `env` area. It parses the origin before the key goes
   anywhere: `https:`, or `http:` to `localhost`, `*.localhost` (RFC 6761 loopback), 127.0.0.0/8 or `[::1]` only, and scheme, host and port alone (no

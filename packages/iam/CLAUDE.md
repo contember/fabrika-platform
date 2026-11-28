@@ -151,7 +151,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   `<issuer>/admin/rpc`, which `withIamAdminResource` adds to every OAuth configuration) is checked live through
   `grantAuthority`, carries the person's live permissions narrowed to `iam.admin`, and resolves with `session: false`
   and `grant` set, so every session-only procedure refuses it and every record it causes names the grant as its actor
-  (`adminActor`). Such a grant lasts one hour at most: the device page offers and accepts nothing longer, and
+  (`adminActor`). The REST provisioning routes refuse it (401), and a grant whose person no longer holds `iam.admin`
+  is 403 at every procedure. Such a grant lasts one hour at most: the device page offers and accepts nothing longer, and
   `grantCeiling` refuses a longer one (ADR-0049 rule 2). The JWT must be a
   signed-in session's (`AccessTokenClaims.session`): one the proxy minted from a `px_` key is 403 before any permission
   is resolved, because the key's grants narrow it and the live IAM permissions would not. Device approval

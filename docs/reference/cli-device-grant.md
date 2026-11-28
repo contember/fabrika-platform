@@ -64,7 +64,8 @@ deciding a grant request, SCIM, a requested key) refuses it, as it refuses a `px
 
 The CLI finds IAM from the console's origin, as for the other presets, and keeps this refresh token under IAM's origin
 (`origin=<IAM's origin>` to the helper), beside a console grant. `fabrika control external-apps` uses it when
-`FABRIKA_IAM_PROVISIONING_KEY` is unset; `oauth-clients` takes the provisioning key alone.
+`FABRIKA_IAM_PROVISIONING_KEY` is unset, and so does `oauth-clients list`; IAM writes an authoring client only for the
+provisioning key, so `oauth-clients put` and `delete` need it.
 
 ## The credential helper
 

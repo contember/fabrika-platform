@@ -100,10 +100,10 @@ workspace its own running application, where one pinned service could show only 
 
      Why: an IAM administrator could hand an agent IAM's administration only as a `px_` key, which is long-lived and
      needs a secret channel. The person approves this grant in the browser, it ends within an hour or with their
-     sign-in, and the account page lists and revokes it. Before this rule, no device grant reached `/admin/rpc`.
+     sign-in, and the account page lists and revokes it.
 
-   **Each resource is served to one kind of client.** The two RPC resources go to `fabrika-cli`, through the device
-   grant. `/mcp` goes to the managed clients, through an authorization code. So an MCP client never holds an RPC
+   **Each resource is served to one kind of client.** The two RPC resources and IAM's administration resource go to
+   `fabrika-cli`, through the device grant. `/mcp` goes to the managed clients, through an authorization code. So an MCP client never holds an RPC
    token, and the CLI never holds an authoring one.
 
    Refresh tokens rotate, and a reused one revokes the grant. The CLI therefore keeps its refresh token in a credential

@@ -138,7 +138,7 @@ async function setup() {
 			)
 			.all()
 
-	return { harness, repositories, form, person, start, page, poll, adminGrant, rpc, audit }
+	return { harness, repositories, send, form, person, start, page, poll, adminGrant, rpc, audit }
 }
 
 describe('the admin device grant', () => {
@@ -220,11 +220,29 @@ describe('the admin device grant', () => {
 		expect((await f.rpc(access, 'scim.get', null)).status).toBe(403)
 	})
 
-	test('a person without iam.admin gets a token that administers nothing', async () => {
+	test('a person without iam.admin gets a token that reaches no procedure, not even their own grant requests', async () => {
 		const f = await setup()
 		const user = await f.person(false)
 		const { access } = await f.adminGrant(user.cookie)
 		expect((await f.rpc(access, 'externalApps.list', null)).status).toBe(403)
+		expect((await f.rpc(access, 'grantRequests.list', {})).status).toBe(403)
+	})
+
+	test('the grant reaches /admin/rpc alone, never the provisioning routes, and leaves no access row there', async () => {
+		const f = await setup()
+		const admin = await f.person(true)
+		const { access } = await f.adminGrant(admin.cookie)
+		const rest = (method: string, path: string, body?: unknown) =>
+			f.send(
+				new Request(`${ORIGIN}${path}`, {
+					method,
+					headers: { 'content-type': 'application/json', authorization: `Bearer ${access}` },
+					...(body === undefined ? {} : { body: JSON.stringify(body) }),
+				}),
+			)
+		expect((await rest('GET', '/admin/apps/notes%40prod/schema')).status).toBe(401)
+		expect((await rest('POST', '/admin/api-keys', { label: 'x' })).status).toBe(401)
+		expect(f.audit().filter((row) => row.action === 'iam.admin.access')).toEqual([])
 	})
 
 	test("another resource's token, a revoked grant and an ended sign-in are refused", async () => {

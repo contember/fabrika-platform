@@ -185,6 +185,8 @@ async function resolveAdminGrant(services: Services, signer: Signer, bearer: str
 	if (grant === null || grant.client_id !== OAUTH_CLI_CLIENT_ID || grant.principal_id !== claims.sub) return invalid
 	const authority = await grantAuthority(services, grant, unixNow(), resource)
 	if (authority === null) return invalid
+	// The grant exists only to administer: one that carries no `iam.admin` reaches no procedure at all.
+	if (!permits(authority.permissions, ADMIN_ACTION)) return { ok: false, status: 403, reason: 'not_allowed' }
 	const { principal } = authority
 	return {
 		ok: true,
@@ -223,6 +225,10 @@ export async function handleAdmin(
 		const resolution = await resolveAdmin(services, env, creds)
 		if (!resolution.ok) {
 			return error(resolution.status, resolution.reason)
+		}
+		// The admin grant's resource is `/admin/rpc`; the provisioning routes are not part of it.
+		if (resolution.admin.grant !== undefined) {
+			return error(401, 'invalid_token')
 		}
 		if (!permits(resolution.admin.permissions, ADMIN_ACTION)) {
 			return error(403, 'admin permission required')

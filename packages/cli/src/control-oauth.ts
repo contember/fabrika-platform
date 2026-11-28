@@ -320,7 +320,7 @@ export async function authorizeDevice(request: DeviceGrantRequest, deps: Control
 	const server = await discover(request.origin, deps)
 	const resources = controlCliPresetPaths(request.preset).map((path) => `${request.origin}${path}`)
 	const scope = request.app === undefined ? request.preset : `${request.preset}:${request.app}`
-	await runDeviceGrant(server, scope, resources, request.origin, deps)
+	await runDeviceGrant(server, scope, resources, request.origin, 'The person who approves picks how long the grant lasts.', deps)
 	deps.note(`Approved. The refresh token is stored through ${CREDENTIAL_HELPER_VARIABLE}; Control calls without FABRIKA_CONTROL_KEY use it.`)
 }
 
@@ -331,7 +331,14 @@ export async function authorizeDevice(request: DeviceGrantRequest, deps: Control
  */
 export async function authorizeAdminDevice(origin: string, deps: ControlOAuthDependencies): Promise<void> {
 	const server = await discover(origin, deps)
-	await runDeviceGrant(server, IAM_ADMIN_OAUTH_SCOPE, [`${server.issuer}${IAM_ADMIN_RPC_PATH}`], server.issuer, deps)
+	await runDeviceGrant(
+		server,
+		IAM_ADMIN_OAUTH_SCOPE,
+		[`${server.issuer}${IAM_ADMIN_RPC_PATH}`],
+		server.issuer,
+		'The grant lasts one hour at most.',
+		deps,
+	)
 	deps.note(
 		`Approved for one hour at most. The refresh token is stored through ${CREDENTIAL_HELPER_VARIABLE} under ${server.issuer}; `
 			+ '`control external-apps` uses it without FABRIKA_IAM_PROVISIONING_KEY.',
@@ -344,6 +351,7 @@ async function runDeviceGrant(
 	scope: string,
 	resources: readonly string[],
 	storeOrigin: string,
+	lifetime: string,
 	deps: ControlOAuthDependencies,
 ): Promise<void> {
 	const [first] = resources
@@ -368,7 +376,7 @@ async function runDeviceGrant(
 		? started.data.verification_uri_complete
 		: started.data.verification_uri
 	deps.note(`Open ${page} and confirm the code ${started.data.user_code}.`)
-	deps.note(`The person who approves picks how long the grant lasts. The code expires in ${Math.ceil(started.data.expires_in / 60)} minutes.`)
+	deps.note(`${lifetime} The code expires in ${Math.ceil(started.data.expires_in / 60)} minutes.`)
 	const refreshToken = await pollDevice(server, started.data, first, deps)
 	const release = await deps.lock(storeOrigin)
 	try {
