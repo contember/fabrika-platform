@@ -1,8 +1,8 @@
 import { ensureRuntimeDir, userRuntimeDir } from '@fabrika/daemon-kit'
 import { randomUUID } from 'crypto'
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
+import { mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { parse as parseMermaid } from 'mermaid-parser-bundle'
-import { join, resolve } from 'path'
+import { dirname, isAbsolute, join, resolve, sep } from 'path'
 import { type ComponentChildren, type ComponentType, Fragment, h, isValidElement, type Key } from 'preact'
 import renderToString from 'preact-render-to-string'
 import { assertCanvasFileReadable, type AssertReadable, CanvasFileAdmissionError, readCanvasFile } from './file-admission'
@@ -278,6 +278,32 @@ function nestedErrors(value: unknown): unknown[] {
 	return isObject(value) && 'errors' in value && Array.isArray(value.errors) ? value.errors : []
 }
 
+const RELATIVE_SPECIFIER = /^\.\.?[\\/]/
+const NODE_MODULES_SEGMENT = `${sep}node_modules${sep}`
+
+/**
+ * Resolves an absolute or relative import of an existing file from the disk. Bun 1.4.4 resolves a build queued behind
+ * another with that build's directory listings, which miss a file created in between. Package-internal imports, which a
+ * package's `browser` field may remap, and every other specifier stay with Bun's resolver. Admission is `onLoad`'s.
+ */
+const fileResolution: Bun.BunPlugin = {
+	name: 'canvas-file-resolution',
+	setup(build) {
+		build.onResolve({ filter: /.*/, namespace: 'file' }, ({ path, importer }) => {
+			const relative = RELATIVE_SPECIFIER.test(path)
+			if (!relative && !isAbsolute(path)) return undefined
+			if (relative && !isAbsolute(importer)) return undefined
+			const target = relative ? resolve(dirname(importer), path) : resolve(path)
+			if (importer.includes(NODE_MODULES_SEGMENT) || target.includes(NODE_MODULES_SEGMENT)) return undefined
+			try {
+				// The real path, as Bun's resolver gives it: a module's own relative imports resolve from where it is.
+				if (statSync(target).isFile()) return { path: realpathSync(target) }
+			} catch {}
+			return undefined
+		})
+	},
+}
+
 export async function compileJsx(jsx: string, options: CompileOptions = {}): Promise<CompileResult> {
 	const { projectRoot } = options
 	const components = options.components ? { ...KERNEL_COMPONENTS, ...options.components } : KERNEL_COMPONENTS
@@ -378,9 +404,9 @@ export async function compileJsx(jsx: string, options: CompileOptions = {}): Pro
 									return undefined
 								})
 							},
-						}],
+						}, fileResolution],
 					}
-					: {}),
+					: { plugins: [fileResolution] }),
 			}
 			const result = await Bun.build(buildOptions)
 			if (admissionFailed) return { ok: false, error: new CanvasFileAdmissionError().message }
