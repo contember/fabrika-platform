@@ -35,7 +35,7 @@ label the envelope a registration carries.
   - neither a device code nor a refresh token is sent again after a lost answer;
   - IAM is found from Control's origin through RFC 9728 and RFC 8414 metadata, with no redirect followed, and every
     endpoint must sit on the issuer's https origin;
-  - a bearer never leaves Control's origin.
+  - a Control bearer never leaves Control's origin, and the `admin` grant's never leaves IAM's (`FABRIKA_IAM_RPC_URL`).
     `connect` uses the same grant for Control's RPC.
 - `connectControl` is the one Control client, shared with the `env` area. It parses the origin before the key goes
   anywhere: `https:`, or `http:` to `localhost`, `*.localhost` (RFC 6761 loopback), 127.0.0.0/8 or `[::1]` only, and scheme, host and port alone (no
@@ -56,8 +56,10 @@ label the envelope a registration carries.
   bearer, the credential Control's own IAM provisioning client sends ([ADR-0089](../../docs/decisions/0089-oauth-clients-are-registered-in-iam-at-runtime.md)).
   The origin passes `credentialOrigin`, no redirect is followed, an answer that echoes the key is dropped and every
   error has the key cut out. `put` reads the whole record from `--file` and checks it with the contract's predicates
-  before anything is sent; `external-apps get` prints that same file. A person's device grant does not reach IAM's admin
-  API.
+  before anything is sent; `external-apps get` prints that same file. Without the key, `iamAdminClient` sends an access
+  token of the person's `admin` device grant (`auth device --preset=admin`, ADR-0049 rule 2), whose refresh token the
+  helper holds under IAM's origin and which is refreshed against IAM's own metadata (`iamAdminOAuthBearer`); the key
+  wins when both are set.
 - `namespaces create` commits the plan it just read, never a second derivation —
   the console's two-step form has the same rule for the same reason.
 - `apps variables` writes an app's operator-set values, and a name the app's
