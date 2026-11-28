@@ -1,8 +1,8 @@
 import { ensureRuntimeDir, userRuntimeDir } from '@fabrika/daemon-kit'
 import { randomUUID } from 'crypto'
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
+import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { parse as parseMermaid } from 'mermaid-parser-bundle'
-import { join, resolve } from 'path'
+import { dirname, isAbsolute, join, resolve, sep } from 'path'
 import { type ComponentChildren, type ComponentType, Fragment, h, isValidElement, type Key } from 'preact'
 import renderToString from 'preact-render-to-string'
 import { assertCanvasFileReadable, type AssertReadable, CanvasFileAdmissionError, readCanvasFile } from './file-admission'
@@ -278,6 +278,59 @@ function nestedErrors(value: unknown): unknown[] {
 	return isObject(value) && 'errors' in value && Array.isArray(value.errors) ? value.errors : []
 }
 
+const RELATIVE_SPECIFIER = /^\.\.?[\\/]/
+const NODE_MODULES_SEGMENT = `${sep}node_modules${sep}`
+
+/**
+ * Whether a package.json from `dir` up to the filesystem root may change where Bun resolves a path: one with a
+ * `browser` field, or one the guard refuses or that does not parse.
+ */
+function packageScopeMayRemap(dir: string, assertReadable: AssertReadable): boolean {
+	for (let current = dir;; current = dirname(current)) {
+		const manifest = join(current, 'package.json')
+		if (lstatSync(manifest, { throwIfNoEntry: false })) {
+			try {
+				const parsed: unknown = JSON.parse(readCanvasFile(manifest, assertReadable))
+				if (!isObject(parsed) || 'browser' in parsed) return true
+			} catch {
+				return true
+			}
+		}
+		if (dirname(current) === current) return false
+	}
+}
+
+/**
+ * Resolves an absolute or relative import of an existing file from the disk. Bun 1.4.4 resolves a build queued behind
+ * another with that build's directory listings, which miss a file created in between (oven-sh/bun#49710). Imports
+ * inside `node_modules` or a package scope that may remap them, and every other specifier, stay with Bun's resolver.
+ * Admission is `onLoad`'s.
+ */
+function fileResolution(assertReadable: AssertReadable): Bun.BunPlugin {
+	return {
+		name: 'canvas-file-resolution',
+		setup(build) {
+			build.onResolve({ filter: /.*/, namespace: 'file' }, ({ path, importer }) => {
+				const relative = RELATIVE_SPECIFIER.test(path)
+				if (!relative && !isAbsolute(path)) return undefined
+				if (relative && !isAbsolute(importer)) return undefined
+				const target = relative ? resolve(dirname(importer), path) : resolve(path)
+				if (importer.includes(NODE_MODULES_SEGMENT) || target.includes(NODE_MODULES_SEGMENT)) return undefined
+				try {
+					if (!statSync(target).isFile()) return undefined
+					// The real path, as Bun's resolver gives it: a module's own relative imports resolve from where it is.
+					const real = realpathSync(target)
+					const scopes = new Set([dirname(target), dirname(real), ...(importer ? [dirname(importer)] : [])])
+					for (const scope of scopes) if (packageScopeMayRemap(scope, assertReadable)) return undefined
+					return { path: real }
+				} catch {
+					return undefined
+				}
+			})
+		},
+	}
+}
+
 export async function compileJsx(jsx: string, options: CompileOptions = {}): Promise<CompileResult> {
 	const { projectRoot } = options
 	const components = options.components ? { ...KERNEL_COMPONENTS, ...options.components } : KERNEL_COMPONENTS
@@ -378,7 +431,7 @@ export async function compileJsx(jsx: string, options: CompileOptions = {}): Pro
 									return undefined
 								})
 							},
-						}],
+						}, fileResolution(options.assertReadable)],
 					}
 					: {}),
 			}
