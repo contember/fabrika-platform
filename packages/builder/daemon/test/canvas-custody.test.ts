@@ -139,45 +139,34 @@ if (process.env['FABRIKA_CANVAS_CUSTODY_CHILD'] !== '1') {
 		try {
 			const secret = join(f.keys, 'metadata.json')
 			writeFileSync(secret, '{ "name": custody-metadata-secret-marker }')
-			// A path import resolves without Bun reading package metadata; a bare one goes through Bun's resolver, which does.
-			const byPath = join(f.root, 'dependency')
-			const byName = join(f.root, 'node_modules', 'dependency')
-			for (const dir of [byPath, byName]) {
-				mkdirSync(dir, { recursive: true })
-				symlinkSync(secret, join(dir, 'package.json'))
-				writeFileSync(join(dir, 'index.js'), 'export default 1')
-			}
-			const bridge = join(f.root, 'bridge.js')
-			writeFileSync(bridge, `export { default } from 'dependency'`)
-			const cases: { module: string; expected: { ok: boolean; error?: string }; status: number }[] = [
-				{ module: join(byPath, 'index.js'), expected: { ok: true }, status: 200 },
-				{ module: bridge, expected: { ok: false, error: 'Canvas compilation failed' }, status: 400 },
-			]
-			for (const { module, expected, status } of cases) {
-				const jsx = `import value from ${JSON.stringify(module)}; export default function Plan() { return <div>{value}</div> }`
-				const code = `
-					import { compileJsx } from ${JSON.stringify(import.meta.resolve('@fabrika/canvas-kernel/server'))};
-					import { realpathSync } from 'node:fs';
-					const result = await compileJsx(${JSON.stringify(jsx)}, {
-						tempDir: ${JSON.stringify(f.options.tempDir)},
-						assertReadable(path) { if (realpathSync(path) === ${JSON.stringify(secret)}) throw new Error('refused'); }
-					});
-					console.log(JSON.stringify(result));
-				`
-				const child = Bun.spawn([process.execPath, '-e', code], { stdout: 'pipe', stderr: 'pipe' })
-				const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
-				expect(exitCode).toBe(0)
-				expect(stdout + stderr).not.toContain('custody-metadata-secret-marker')
-				expect(stdout + stderr).not.toContain(secret)
-				expect(JSON.parse(stdout)).toMatchObject(expected)
-				const view = join(f.root, 'view.jsx')
-				writeFileSync(view, jsx)
-				const response = await f.request('/api/session/test/plan', { view, projectRoot: f.root })
-				expect({ module, status: response.status }).toEqual({ module, status })
-				const body = await response.text()
-				expect(body).not.toContain('custody-metadata-secret-marker')
-				expect(body).not.toContain(secret)
-			}
+			const dependency = join(f.root, 'dependency')
+			mkdirSync(dependency)
+			symlinkSync(secret, join(dependency, 'package.json'))
+			const module = join(dependency, 'index.js')
+			writeFileSync(module, 'export default 1')
+			const jsx = `import value from ${JSON.stringify(module)}; export default function Plan() { return <div>{value}</div> }`
+			const code = `
+				import { compileJsx } from ${JSON.stringify(import.meta.resolve('@fabrika/canvas-kernel/server'))};
+				import { realpathSync } from 'node:fs';
+				const result = await compileJsx(${JSON.stringify(jsx)}, {
+					tempDir: ${JSON.stringify(f.options.tempDir)},
+					assertReadable(path) { if (realpathSync(path) === ${JSON.stringify(secret)}) throw new Error('refused'); }
+				});
+				console.log(JSON.stringify(result));
+			`
+			const child = Bun.spawn([process.execPath, '-e', code], { stdout: 'pipe', stderr: 'pipe' })
+			const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+			expect(exitCode).toBe(0)
+			expect(stdout + stderr).not.toContain('custody-metadata-secret-marker')
+			expect(stdout + stderr).not.toContain(secret)
+			expect(JSON.parse(stdout)).toEqual({ ok: false, error: 'Canvas compilation failed' })
+			const view = join(f.root, 'view.jsx')
+			writeFileSync(view, jsx)
+			const response = await f.request('/api/session/test/plan', { view, projectRoot: f.root })
+			expect(response.status).toBe(400)
+			const body = await response.text()
+			expect(body).not.toContain('custody-metadata-secret-marker')
+			expect(body).not.toContain(secret)
 		} finally {
 			f.close()
 		}

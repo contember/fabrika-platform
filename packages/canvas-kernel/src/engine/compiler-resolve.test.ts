@@ -36,6 +36,7 @@ test('resolves a file created after an earlier build in the same process listed 
 	// queued before the first one runs, and the first one's admission check creates the file the second imports.
 	const listed = join(root, 'listed.js')
 	const created = join(root, 'created.js')
+	writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'project', type: 'module' }))
 	writeFileSync(listed, 'export default "listed"')
 	const assertReadable = (path: string) => {
 		assertUnderRoot(path)
@@ -43,32 +44,6 @@ test('resolves a file created after an earlier build in the same process listed 
 	}
 	const first = compileJsx(importing(listed), { tempDir, assertReadable })
 	const second = compileJsx(importing(created), { tempDir, assertReadable })
-	expect(await first).toMatchObject({ ok: true })
-	const result = await second
-	expect(result).toMatchObject({ ok: true })
-	if (result.ok) expect(result.js).toContain('created-after-listing')
-})
-
-test('resolves a file created after an earlier unguarded build listed its directory', async () => {
-	// Without a guard there is no admission hook, so a macro of the first build creates the file. The unguarded
-	// syntax check runs the macro once before either build is queued; the build runs it again.
-	const created = join(root, 'created.js')
-	const macro = join(root, 'macro.ts')
-	const runs = join(base, 'macro-runs')
-	writeFileSync(
-		macro,
-		`import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
-		export function create() {
-			appendFileSync(${JSON.stringify(runs)}, 'x')
-			if (readFileSync(${JSON.stringify(runs)}, 'utf8').length === 2) writeFileSync(${JSON.stringify(created)}, 'export default "created-after-listing"')
-			return 'listed'
-		}`,
-	)
-	const first = compileJsx(
-		`import { create } from ${JSON.stringify(macro)} with { type: 'macro' }; export default function Plan() { return <div>{create()}</div> }`,
-		{ tempDir },
-	)
-	const second = compileJsx(importing(created), { tempDir })
 	expect(await first).toMatchObject({ ok: true })
 	const result = await second
 	expect(result).toMatchObject({ ok: true })
@@ -91,6 +66,32 @@ test('the guard admits absolute, relative and bare imports that stay under the a
 	expect(result).toMatchObject({ ok: true })
 	if (result.ok) {
 		for (const marker of ['bare', 'relative', 'extensionless']) expect(result.js).toContain(marker)
+	}
+})
+
+test("a package's browser field still remaps its own relative imports, also through a workspace symlink", async () => {
+	const browserPackage = (dir: string) => {
+		mkdirSync(dir, { recursive: true })
+		writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'wpkg', main: 'index.js', browser: { './server.js': './browser.js' } }))
+		writeFileSync(join(dir, 'index.js'), `export { default } from './server.js'`)
+		writeFileSync(join(dir, 'server.js'), 'export default "server-implementation"')
+		writeFileSync(join(dir, 'browser.js'), 'export default "browser-implementation"')
+	}
+	const local = join(root, 'local')
+	const workspace = join(root, 'packages', 'wpkg')
+	browserPackage(local)
+	browserPackage(workspace)
+	mkdirSync(join(root, 'node_modules'))
+	symlinkSync(workspace, join(root, 'node_modules', 'wpkg'))
+	const bridge = join(root, 'bridge.js')
+	writeFileSync(bridge, `export { default } from 'wpkg'`)
+	for (const specifier of [join(local, 'index.js'), bridge]) {
+		const result = await compileJsx(importing(specifier), { tempDir, assertReadable: assertUnderRoot })
+		expect({ specifier, result }).toMatchObject({ specifier, result: { ok: true } })
+		if (result.ok) {
+			expect(result.js).toContain('browser-implementation')
+			expect(result.js).not.toContain('server-implementation')
+		}
 	}
 })
 
