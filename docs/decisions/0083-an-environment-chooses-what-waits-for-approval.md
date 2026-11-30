@@ -184,13 +184,16 @@ until `planTtlDays` after the approval. A subject whose fragment the commit leav
 with no entry to make waits for a person at its deploy, as `person` does.
 
 A server module's SQL statement is a subject of its own (`sql-statement:<file>@<digest>`), matched by file and text,
-never by line, as the diff matches it. Its fragment is how many times the file holds that text and the raw SQL every
-site declares (`declared[site].sql`): nothing ties a statement to a site, and that reach decides whether `ctx.sql` runs
-it, from which callers and whether it may write. So a plan of a statement holds while other statements, the statement's
-line or any other subject change, and stops covering it when its text or any site's `sql` changes. A statement line
-carries its file, digest and direction (`AccessChangeDto.statement`), and its identity leaves out its words, which name
-its line. A plan stored before statements were subjects bound them to the whole snapshot under the application's
-entry: such a line has no subject now, no entry covers it, and the plan page marks it superseded, to be planned again.
+never by line, as the diff matches it. Its fragment is how many times the file holds that text, the raw SQL every
+site declares (`declared[site].sql`), and the contract's tables and dimensions. Nothing ties a statement to a site or a
+table: the declared reach decides whether `ctx.sql` runs it, from which callers and whether it may write, and the
+table policies and the dimensions' containment decide what a `ctx.sql.scope` in it renders. So a plan of a statement
+holds while other statements, the statement's line, roles, endpoints or migrations change. It stops covering the
+statement when its text, any site's `sql`, a table or a dimension changes. A statement line carries its file, digest
+and direction (`AccessChangeDto.statement`), and a changed one also carries the digest of the statement it replaces,
+since the diff shows that removal only through it. Its identity leaves out its words, which name its line. A plan
+stored before statements were subjects bound them to the whole snapshot under the application's entry: such a line
+has no subject now, no entry covers it, and the plan page marks it superseded, to be planned again.
 
 ### 4. A console grant waits as a grant request
 

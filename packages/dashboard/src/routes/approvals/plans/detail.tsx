@@ -94,7 +94,7 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 								</Link>
 							)} · asked {fmtDate(plan.createdAt)}
 					</p>
-					<PlanTimes plan={plan} now={now} />
+					<PlanTimes plan={plan} now={now} covers={lines.covered.length > 0} />
 				</div>
 			</section>
 			{lines.covered.length > 0 && (
@@ -170,13 +170,13 @@ function PlanSentence({ plan, lines, person }: { plan: ApprovalPlanDto; lines: n
 }
 
 /** The deadline of a pending plan, the expiry of an approved one, and who decided it. */
-function PlanTimes({ plan, now }: { plan: ApprovalPlanDto; now: number }) {
+function PlanTimes({ plan, now, covers }: { plan: ApprovalPlanDto; now: number; covers: boolean }) {
 	return (
 		<>
 			{plan.state === 'pending' && plan.deadline > now && (
 				<p className="muted small">Decide by {fmtDate(plan.deadline)}; after that the plan expires and approves nothing.</p>
 			)}
-			{plan.state === 'approved' && plan.expiresAt !== undefined && activeEntries(plan) > 0 && (
+			{plan.state === 'approved' && plan.expiresAt !== undefined && covers && activeEntries(plan) > 0 && (
 				<p className="muted small">Its entries cover a deploy until {fmtDate(plan.expiresAt)}, each one deploy only.</p>
 			)}
 			{plan.decision !== undefined && (

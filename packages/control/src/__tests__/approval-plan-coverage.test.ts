@@ -1,7 +1,7 @@
 // What a plan entry binds to (ADR-0050 §5): a subject's content before and after, and the lines the approver read for
 // it. Entries chain: `A → B` and `B → C` cover a deploy `A → C`, but only the lines some entry of the chain showed.
 
-import type { AccessChangeDto } from '@fabrika/control-contract'
+import type { AccessChangeDto, PlanBinding } from '@fabrika/control-contract'
 import { describe, expect, test } from 'bun:test'
 import { classifyAccess } from '../approval/diff'
 import { type CoveringEntry, fragmentSource, planCoverage, plannedEntries, subjectFragmentHash, subjectKeyOf } from '../approval/plans/coverage'
@@ -111,6 +111,17 @@ const ENDPOINTS = 'src/notes/endpoints.ts'
 const QUERIES = 'src/notes/queries.ts'
 const queries = (statement: string): Record<string, string> => ({ [QUERIES]: `export const count = (sql) => sql(Count)\`${statement}\`\n` })
 
+/** A kit file with `from` replaced by `to`; a missing `from` is a mistake in the test. */
+function editedKit(file: string, from: string, to: string): Record<string, string> {
+	const text = kitFiles()[file]
+	if (text === undefined || !text.includes(from)) throw new Error(`${file} holds no ${from}`)
+	return { [file]: text.replace(from, to) }
+}
+/** `audit` is read with `notes.write`: a table policy no statement names. */
+const AUDIT_POLICY = editedKit('src/db/tables.ts', "actions: { read: 'notes.read' } }", "actions: { read: 'notes.write' } }")
+/** The vocabulary gains an action: no statement depends on it. */
+const NEW_ACTION = editedKit('src/vocabulary.ts', "'notes.write': 'Write notes' }", "'notes.write': 'Write notes', 'notes.export': 'Export notes' }")
+
 async function kit(statement: string, options: { retitle?: string; moved?: boolean; extra?: Record<string, string> } = {}): Promise<AccessSnapshot> {
 	const files = {
 		...kitFiles({
@@ -129,6 +140,8 @@ async function kit(statement: string, options: { retitle?: string; moved?: boole
 	return readAccessSnapshot(commit, '', 'notes')
 }
 
+const BINDINGS: readonly PlanBinding[] = ['transition', 'after-state']
+
 const statementLines = (from: AccessSnapshot, to: AccessSnapshot): AccessChangeDto[] =>
 	classifyAccess(from, to).changes.filter((change) => change.rule === 'application.sql-statement')
 
@@ -138,7 +151,7 @@ function digestIn(snapshot: AccessSnapshot, file: string): string {
 	return entry.digest
 }
 
-describe('a SQL statement is bound by its file and text, and by the raw SQL the sites declare', () => {
+describe('a SQL statement is bound by its file and text, and by the raw SQL, tables and dimensions it may depend on', () => {
 	test('each statement is an entry of its own, by file and digest', async () => {
 		const [base, planned] = await Promise.all([kit(SCOPED), kit(UNSCOPED)])
 		const entries = entriesOf(base, planned, 'plan')
@@ -162,6 +175,13 @@ describe('a SQL statement is bound by its file and text, and by the raw SQL the 
 		expect(lines.every((line) => coverage.covers(line))).toBe(true)
 		expect(coverage.used()).toEqual(['plan-0'])
 
+		// An action is added on prod in between: no statement depends on it.
+		const [withAction, plannedWithAction] = await Promise.all([kit(SCOPED, { extra: NEW_ACTION }), kit(UNSCOPED, { extra: NEW_ACTION })])
+		expect(snapshotDigest(withAction)).not.toBe(snapshotDigest(base))
+		const [actionLine] = statementLines(withAction, plannedWithAction)
+		if (actionLine === undefined) throw new Error('no statement line')
+		expect(planCoverage(entries, fragmentSource(withAction), fragmentSource(plannedWithAction), 'transition').covers(actionLine)).toBe(true)
+
 		// The statement stands two lines further down: its words name another line, its file and text are the same.
 		const moved = await kit(UNSCOPED, { moved: true })
 		const [line] = statementLines(base, moved)
@@ -171,13 +191,13 @@ describe('a SQL statement is bound by its file and text, and by the raw SQL the 
 		expect(planCoverage(entries, fragmentSource(base), fragmentSource(moved), 'transition').covers(line)).toBe(true)
 	})
 
-	test("a change of the statement, or of a site's raw SQL on either side, is not covered", async () => {
+	test("a change of the statement, of a site's raw SQL or of a table policy, on either side, is not covered", async () => {
 		const [base, planned] = await Promise.all([kit(SCOPED), kit(UNSCOPED)])
 		const entries = entriesOf(base, planned, 'plan')
 		const uncovered = async (baseline: AccessSnapshot, candidate: AccessSnapshot): Promise<void> => {
 			const lines = statementLines(baseline, candidate)
 			expect(lines.length).toBe(1)
-			for (const binding of ['transition', 'after-state'] as const) {
+			for (const binding of BINDINGS) {
 				expect(lines.some((line) => planCoverage(entries, fragmentSource(baseline), fragmentSource(candidate), binding).covers(line))).toBe(false)
 			}
 		}
@@ -187,6 +207,38 @@ describe('a SQL statement is bound by its file and text, and by the raw SQL the 
 		const writes = "sql: 'write'"
 		await uncovered(base, await kit(UNSCOPED, { retitle: writes }))
 		await uncovered(await kit(SCOPED, { retitle: writes }), await kit(UNSCOPED, { retitle: writes }))
+		// A table policy changed on prod in between: what a `ctx.sql.scope` renders may differ from what the approver read.
+		await uncovered(await kit(SCOPED, { extra: AUDIT_POLICY }), await kit(UNSCOPED, { extra: AUDIT_POLICY }))
+	})
+
+	test('an approved new statement does not cover a deploy that puts it in place of another one', async () => {
+		const count = 'select count(*) from notes'
+		const guard = 'select 1 from notes where false'
+		const both = (first: string, second: string): Record<string, string> => ({
+			[QUERIES]: `export const first = (sql) => sql(First)\`${first}\`\nexport const second = (sql) => sql(Second)\`${second}\`\n`,
+		})
+		const [base, planned, replaced] = await Promise.all([
+			kit(SCOPED, { extra: queries(guard) }),
+			kit(SCOPED, { extra: both(guard, count) }),
+			kit(SCOPED, { extra: queries(count) }),
+		])
+		const entries = entriesOf(base, planned, 'plan')
+		expect(entries.map((entry) => entry.subject)).toEqual([`sql-statement:${QUERIES}@${digestIn(replaced, QUERIES)}`])
+		// The deploy drops the guard for the planned statement: one line, `changes`, which names the guard it replaces.
+		const lines = statementLines(base, replaced)
+		expect(lines.map((line) => line.statement)).toEqual([{
+			file: QUERIES,
+			digest: digestIn(replaced, QUERIES),
+			change: 'added',
+			replaces: digestIn(base, QUERIES),
+		}])
+		for (const binding of BINDINGS) {
+			expect(lines.some((line) => planCoverage(entries, fragmentSource(base), fragmentSource(replaced), binding).covers(line))).toBe(false)
+		}
+		// The replacement itself, once planned, covers exactly that deploy.
+		const [swap] = lines
+		if (swap === undefined) throw new Error('no statement line')
+		expect(planCoverage(entriesOf(base, replaced, 'swap'), fragmentSource(base), fragmentSource(replaced), 'transition').covers(swap)).toBe(true)
 	})
 
 	test('a SQL-statement line without its statement, as classified before lines carried it, has no subject and is never covered', async () => {

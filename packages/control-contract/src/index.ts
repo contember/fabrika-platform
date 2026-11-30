@@ -778,12 +778,15 @@ export interface AccessChangeDto {
 /**
  * A server module's SQL statement a line is about, matched by file and text, never by line: its file, the SHA-256 of its
  * text (the candidate's for a new or changed statement, the baseline's for a removed one), and which way it changes. A
- * plan binds the line by it (ADR-0050 §5).
+ * changed statement also names the baseline statement it replaces, whose removal the line stands for. A plan binds the
+ * line by all of it (ADR-0050 §5).
  */
 export interface ChangeStatementDto {
 	file: string
 	digest: string
 	change: 'added' | 'removed'
+	/** The digest of the baseline statement a changed one replaces; absent on a new or removed one. */
+	replaces?: string
 }
 
 /** A run's access change against its environment's active snapshot (ADR-0050 §3). */

@@ -16,8 +16,8 @@ const SQL_STATEMENT_RULE = 'application.sql-statement'
 
 /**
  * A line's identity: every field the approver read, so a line that says anything else is another line. A SQL statement
- * is matched by file and text, never by line (as `diff.ts` matches it), so its words, which name its line and how the
- * file's other statements paired up, are left out; its `statement` holds its file, digest and direction.
+ * is matched by file and text, never by line (as `diff.ts` matches it), so its words, which name its line, are left out;
+ * its `statement` holds its file, digest, direction and the statement a changed one replaces.
  */
 export function lineDigest(change: AccessChangeDto): string {
 	if (change.statement === undefined) return digestOf(change)
@@ -42,10 +42,11 @@ export function subjectKeyOf(change: Pick<AccessChangeDto, 'rule' | 'subject' | 
 
 /**
  * The SHA-256 of what one SQL statement's line depends on in `snapshot`: how many times the file holds the statement's
- * text, and the raw SQL every site declares (`declared[site].sql`). Nothing ties a statement to a site, and that reach is
- * what decides whether `ctx.sql` runs it at all, from which callers, and whether it may write; so a change of any site's
- * `sql` binds every statement again. Any other change (another statement, the statement's line, a role, a migration,
- * which is an entry of its own) leaves the fragment as it was.
+ * text, the raw SQL every site declares (`declared[site].sql`), and the tables and dimensions. Nothing ties a statement
+ * to a site or a table: the declared reach decides whether `ctx.sql` runs it, from which callers and whether it may
+ * write, and the tables' policies and the dimensions' containment decide what a `ctx.sql.scope` in it renders. So a
+ * change of any of them binds every statement again. Any other change (another statement, the statement's line, a role,
+ * an endpoint, a migration, which is an entry of its own) leaves the fragment as it was.
  */
 export function statementFragmentHash(
 	snapshot: AccessSnapshot,
@@ -56,7 +57,7 @@ export function statementFragmentHash(
 	const sql = Object.entries(contract?.declared ?? {})
 		.flatMap(([site, reach]) => (reach.sql === null ? [] : [{ site, sql: reach.sql }]))
 		.sort((a, b) => compareText(a.site, b.site))
-	return digestOf({ count: held.length, sql })
+	return digestOf({ count: held.length, sql, tables: contract?.tables ?? null, dimensions: contract?.dimensions ?? null })
 }
 
 /**

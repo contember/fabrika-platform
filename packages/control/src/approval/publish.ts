@@ -124,7 +124,12 @@ const changeSchema: z.ZodType<AccessChangeDto, z.ZodTypeDef, unknown> = z.union(
 		consequence: z.object({ kind: z.literal('starts-job'), job: z.string() }).strict().optional(),
 		inRow: z.string().optional(),
 		states: z.array(z.enum(SURFACE_NOTE_TOPICS)).optional(),
-		statement: z.object({ file: z.string().min(1), digest: z.string().min(1), change: z.enum(['added', 'removed']) }).strict().optional(),
+		statement: z.object({
+			file: z.string().min(1),
+			digest: z.string().min(1),
+			change: z.enum(['added', 'removed']),
+			replaces: z.string().min(1).optional(),
+		}).strict().optional(),
 	}).strict(),
 	z.object({ widens: z.boolean(), line: z.string(), review }).strict().transform(({ widens, line, review }): AccessChangeDto => ({
 		effect: widens ? 'widens' : isJobStartLine(line) ? 'neutral' : 'narrows',

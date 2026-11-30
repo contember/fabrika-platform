@@ -115,6 +115,7 @@ describe('the approval plan page', () => {
 		const superseded: ApprovalPlanDto = {
 			...PLAN,
 			state: 'approved',
+			expiresAt: NOW + 86_400,
 			lines: [{ change: older, mode: 'plan', held: false, superseded: true }],
 			entries: [{ subject: 'application:intake', state: 'active' }],
 		}
@@ -123,6 +124,7 @@ describe('the approval plan page', () => {
 		expect(page).toContain('Planned before SQL statements had entries of their own')
 		expect(page).toContain('Plan the commit again to approve them ahead.')
 		expect(page).toContain('It holds no line a deploy can use, so it lets nothing through. 1 line still waits for a person at the deploy.')
+		expect(page).not.toContain('Its entries cover a deploy until')
 	})
 
 	test('a held line stays under what the plan approves after the policy changed, and says what it waits for now', () => {
