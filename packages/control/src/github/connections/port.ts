@@ -141,7 +141,7 @@ function installationVerification(installation: GitHubAppInstallation | null): S
  */
 export function checkRunsState(
 	app: { readonly appChecks: boolean; readonly appEvents: readonly GitHubSourceAppEvent[] },
-	installation: SourceInstallationVerification,
+	installation: { readonly status: 'missing' } | { readonly status: 'installed'; readonly checksWrite: boolean; readonly events: readonly string[] },
 ): GitHubCheckRunsState {
 	if (!app.appChecks || !app.appEvents.includes('pull_request')) return 'off'
 	if (installation.status === 'missing') return 'off'

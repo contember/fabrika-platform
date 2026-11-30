@@ -160,7 +160,7 @@ function checksClient(w: World): GitHubChecksClient {
 	}
 }
 
-function job(w: World, headSha: string) {
+function job(w: World, headSha: string, rerequested = false) {
 	const opened: ChecksOpenInput[] = []
 	return runPullRequestAccessJob({
 		repositories: w.db,
@@ -172,7 +172,7 @@ function job(w: World, headSha: string) {
 		},
 		consoleOrigin: CONSOLE,
 		log: (line) => w.logs.push(line),
-	}, message(headSha))
+	}, rerequested ? { ...message(headSha), rerequested: true } : message(headSha))
 }
 
 const message = (headSha: string): PullRequestAccessJobMessage => ({
@@ -294,6 +294,29 @@ describe('the access check of a pull request head', () => {
 		w.posted.length = 0
 		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
 		expect(w.posted.map((check) => check.input.name)).toEqual(['fabrika access (stage)'])
+	})
+
+	test('a re-run computes the head again and replaces its check run, at the same baseline or a new one', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+		const first = w.posted.splice(0)
+		const runOf = (name: string, posted: readonly PostedCheck[]) => posted.find((check) => check.input.name === name)
+
+		// Same baseline: a plain redelivery posts nothing, a re-run replaces both runs.
+		expect(await job(w, WIDENS)).toEqual({ status: 'skipped', posted: 0 })
+		expect(await job(w, WIDENS, true)).toEqual({ status: 'checked', posted: 2 })
+		expect(w.posted.every((check) => check.method === 'update')).toBe(true)
+		expect(runOf('fabrika access (stage)', w.posted)?.id).toBe(runOf('fabrika access (stage)', first)?.id)
+		w.posted.length = 0
+
+		// A new baseline on `stage`: the re-run reads it.
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+		expect(await job(w, WIDENS, true)).toEqual({ status: 'checked', posted: 2 })
+		expect(runOf('fabrika access (stage)', w.posted)).toMatchObject({
+			method: 'update',
+			id: runOf('fabrika access (stage)', first)?.id,
+			input: { conclusion: 'success', title: 'No access change on stage' },
+		})
 	})
 
 	test('a refused head whose files carry a secret-shaped string shows and logs only the code', async () => {

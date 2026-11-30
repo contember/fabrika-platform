@@ -33,13 +33,33 @@ export interface PullRequestEvent {
 	readonly fork: boolean
 }
 
+/** A person asked GitHub to re-run one access check run: the head and the pull request it was posted for. */
+export interface CheckRunRerequest {
+	readonly repoUrl: string
+	readonly installationId: number
+	/** The GitHub App that created the check run; only a run of the connection's own App is recomputed. */
+	readonly appId: string
+	readonly pullNumber: number
+	readonly headSha: string
+	readonly baseRef: string
+}
+
+/** The installation's owner accepted the App's new permissions; what the installation holds now. */
+export interface InstallationAcceptance {
+	readonly installationId: number
+	readonly checksWrite: boolean
+	readonly events: readonly string[]
+}
+
 /**
- * A verified delivery: a push, a pull request whose head Control checks, or another event (a `ping`, a closed pull
- * request) that Control acknowledges and ignores.
+ * A verified delivery: a push, a pull request whose head Control checks, a re-run of an access check, an installation
+ * that accepted new permissions, or another event (a `ping`, a closed pull request) that Control acknowledges and ignores.
  */
 export type VerifiedDelivery =
 	| { readonly kind: 'push'; readonly push: PushEvent }
 	| { readonly kind: 'pull_request'; readonly pullRequest: PullRequestEvent }
+	| { readonly kind: 'check_run'; readonly rerequest: CheckRunRerequest }
+	| { readonly kind: 'installation'; readonly acceptance: InstallationAcceptance }
 	| { readonly kind: 'ignored' }
 
 export interface PushWebhookVerifier {
@@ -228,13 +248,81 @@ const pullRequestPayloadSchema = z.object({
 	changes: z.object({ base: z.unknown().optional() }).optional().catch(undefined),
 })
 
+/** The access check runs Control names `fabrika access (<env>)` (`checkRunName`). */
+const ACCESS_CHECK_NAME = /^fabrika access \(.+\)$/
+
+/**
+ * Decode a verified `check_run` payload. Only `rerequested` on an access check run with a pull request is a re-run; GitHub
+ * lists no pull request for a fork's head, so a re-run there is `ignored`, as is every other action and check.
+ */
+export function decodeCheckRunRerequest(body: unknown): CheckRunRerequest | 'ignored' | null {
+	if (actionOf(body) !== 'rerequested') return 'ignored'
+	const parsed = checkRunPayloadSchema.safeParse(body)
+	if (!parsed.success) return null
+	const { check_run: checkRun, repository, installation } = parsed.data
+	if (!ACCESS_CHECK_NAME.test(checkRun.name) || installation === undefined) return 'ignored'
+	const repoUrl = repository.clone_url ?? repository.html_url
+	if (repoUrl === undefined) return null
+	const pullRequest = checkRun.pull_requests.find((candidate) => candidate.base.repo?.id === undefined || candidate.base.repo.id === repository.id)
+	if (pullRequest === undefined) return 'ignored'
+	return {
+		repoUrl,
+		installationId: installation.id,
+		appId: String(checkRun.app.id),
+		pullNumber: pullRequest.number,
+		headSha: checkRun.head_sha,
+		baseRef: pullRequest.base.ref,
+	}
+}
+
+const checkRunPayloadSchema = z.object({
+	check_run: z.object({
+		name: z.string(),
+		head_sha: z.string().regex(/^[0-9a-f]{40}$/),
+		app: z.object({ id: z.number().int().safe().positive() }),
+		pull_requests: z.array(z.object({
+			number: z.number().int().safe().positive(),
+			base: z.object({ ref: z.string().min(1).max(255), repo: z.object({ id: z.number().int() }).optional() }),
+		})),
+	}),
+	repository: z.object({
+		id: z.number().int(),
+		clone_url: z.string().optional().catch(undefined),
+		html_url: z.string().optional().catch(undefined),
+	}),
+	installation: z.object({ id: z.number().int().safe().positive() }).optional().catch(undefined),
+})
+
+/** Decode a verified `installation` payload; only `new_permissions_accepted` changes what Control records. */
+export function decodeInstallationAcceptance(body: unknown): InstallationAcceptance | 'ignored' | null {
+	if (actionOf(body) !== 'new_permissions_accepted') return 'ignored'
+	const parsed = installationPayloadSchema.safeParse(body)
+	if (!parsed.success) return null
+	const { installation } = parsed.data
+	return { installationId: installation.id, checksWrite: installation.permissions.checks === 'write', events: installation.events }
+}
+
+/** The action alone: an action Control does not act on is acknowledged whatever the rest of its payload holds. */
+function actionOf(body: unknown): string | null {
+	const parsed = z.object({ action: z.string() }).safeParse(body)
+	return parsed.success ? parsed.data.action : null
+}
+
+const installationPayloadSchema = z.object({
+	installation: z.object({
+		id: z.number().int().safe().positive(),
+		permissions: z.object({ checks: z.string().optional() }),
+		events: z.array(z.string()),
+	}),
+})
+
 const verifyPushWebhook = async (request: Request, secret: string): Promise<VerifiedDelivery | null> => {
 	const rawBody = await readWebhookBody(request)
 	if (rawBody === null || !(await verifyWebhookSignature(rawBody, request.headers.get('X-Hub-Signature-256'), secret))) {
 		return null
 	}
 	const event = request.headers.get('X-GitHub-Event')
-	if (event !== 'push' && event !== 'pull_request') return { kind: 'ignored' }
+	if (event !== 'push' && event !== 'pull_request' && event !== 'check_run' && event !== 'installation') return { kind: 'ignored' }
 	let body: unknown
 	try {
 		body = JSON.parse(rawBody)
@@ -245,6 +333,16 @@ const verifyPushWebhook = async (request: Request, secret: string): Promise<Veri
 		const pullRequest = decodePullRequestEvent(body)
 		if (pullRequest === 'ignored') return { kind: 'ignored' }
 		return pullRequest === null ? null : { kind: 'pull_request', pullRequest }
+	}
+	if (event === 'check_run') {
+		const rerequest = decodeCheckRunRerequest(body)
+		if (rerequest === 'ignored') return { kind: 'ignored' }
+		return rerequest === null ? null : { kind: 'check_run', rerequest }
+	}
+	if (event === 'installation') {
+		const acceptance = decodeInstallationAcceptance(body)
+		if (acceptance === 'ignored') return { kind: 'ignored' }
+		return acceptance === null ? null : { kind: 'installation', acceptance }
 	}
 	const push = decodePushEvent(body)
 	return push === null ? null : { kind: 'push', push }

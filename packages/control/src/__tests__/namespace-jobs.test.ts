@@ -455,6 +455,9 @@ describe('namespace provisioning outlives the request that asked for it', () => 
 			baseRef: 'main',
 		}
 		expect(decodeControlJobMessage(access)).toEqual(access)
+		const rerun: PullRequestAccessJobMessage = { ...access, rerequested: true }
+		expect(decodeControlJobMessage(rerun)).toEqual(rerun)
+		expect(() => decodeControlJobMessage({ ...access, rerequested: false })).toThrow('pull request access job payload is invalid')
 		expect(() => decodeControlJobMessage({ ...access, headSha: 'main' })).toThrow('pull request access job payload is invalid')
 		expect(() => decodeControlJobMessage({ ...access, extra: true })).toThrow('pull request access job payload is invalid')
 		expect(() => decodeControlJobMessage({ kind: 'sweep' })).toThrow('unknown kind')

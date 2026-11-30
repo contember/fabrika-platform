@@ -384,6 +384,14 @@ write only. A refused token means the owner has not accepted Checks yet: it reco
 nothing. `pull_request_access_checks` keeps one row per head, environment and baseline, so a repeated delivery posts
 nothing. A new baseline replaces the head's earlier check run.
 
+"Re-run" on one of these checks in GitHub (a `check_run` `rerequested` delivery for a run the connection's own App
+created, named `fabrika access (<env>)`) queues the head again as a re-run: it computes the head against the current
+baselines even where a row exists, and replaces the posted runs. GitHub lists no pull request for a check run on a
+fork's head, so a re-run there is acknowledged and does nothing; the next push to the pull request checks it. An
+`installation` `new_permissions_accepted` delivery records the check state from what the signed delivery says the
+installation holds, so a connection `awaiting_acceptance` turns `on` without a reconcile. The console's Source
+connections page shows the state on each connected account.
+
 Before the browser can observe success, Control stores GitHub's one-time App id
 and private key in its encrypted platform vault, in the same transaction as the setup checkpoint. The
 setup state stores only nonsecret phases, hashes, verified identities and vault references.

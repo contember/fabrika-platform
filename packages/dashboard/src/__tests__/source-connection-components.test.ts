@@ -84,6 +84,34 @@ describe('source connection collection components', () => {
 		expect(markup).toContain('Connected')
 	})
 
+	test("shows each connection's access check state", () => {
+		const markup = connectedMarkup([
+			{ ...connection('connection-1', 'acme'), checkRuns: 'on' },
+			{ ...connection('connection-2', 'beta'), checkRuns: 'awaiting_acceptance' },
+			connection('connection-3', 'gamma'),
+		])
+		expect(markup).toContain('Access check on pull requests')
+		expect(markup).toContain('Access check waits for the owner&#x27;s acceptance on GitHub')
+		expect(markup).toContain('No access check on pull requests')
+	})
+
+	test('an App in setup shows the permissions and events GitHub verified, not fixed words', () => {
+		const markup = workflowMarkup({
+			provider: 'zerops',
+			kind: 'github-app',
+			state: 'installation-required',
+			connectionId: 'connection-2',
+			app: {
+				...connection('connection-2', 'acme').app,
+				permissions: { contents: 'read', checks: 'write' },
+				events: ['push', 'pull_request', 'check_run'],
+			},
+			installationUrl: 'https://github.com/apps/acme-fabrika/installations/new',
+		}, 1)
+		expect(markup).toContain('contents: read, checks: write')
+		expect(markup).toContain('push, pull_request, check_run events')
+	})
+
 	test('distinguishes several organizations and offers an additive connection action', () => {
 		const markup = connectedMarkup([connection('connection-1', 'acme'), connection('connection-2', 'beta')])
 		expect(markup).toContain('GitHub source connection for acme')

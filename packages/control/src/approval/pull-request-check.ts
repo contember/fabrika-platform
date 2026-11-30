@@ -7,6 +7,7 @@ import type { GitHubCheckRunInput, GitHubChecksClient } from '@fabrika/github-ap
 import { uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import type { AppEnvRow, AppRow, ControlRepositories } from '../db'
+import type { PullRequestAccessCheckRow } from '../db/pull-request-checks'
 import type { OpenChecks } from '../github/connections/checks'
 import type { CommitFiles, CommitSource } from '../github/source/commit-files'
 import { SourceFailure } from '../github/source/failure'
@@ -59,9 +60,12 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 		const baselineDigest = snapshotDigest(active.snapshot)
 		const rows = await deps.repositories.pullRequestAccessChecks.listForHead(app.id, appEnv.env, message.headSha)
 		const checks = deps.repositories.pullRequestAccessChecks
-		if (rows.some((row) => row.baseline_digest === baselineDigest && checks.holds(row))) continue
-		const previous = rows.find((row) => row.check_run_id !== null)?.check_run_id ?? null
-		pending.push({ appEnv, active, baselineDigest, previous: previous === null ? null : Number(previous) })
+		const held = rows.find((row) => row.baseline_digest === baselineDigest && checks.holds(row))
+		// A re-run computes a posted check again and replaces its run; a claim still in flight is left to its job.
+		const rerun = message.rerequested === true && held !== undefined && held.check_run_id !== null ? held : null
+		if (held !== undefined && rerun === null) continue
+		const previous = (rerun ?? rows.find((row) => row.check_run_id !== null))?.check_run_id ?? null
+		pending.push({ appEnv, active, baselineDigest, previous: previous === null ? null : Number(previous), rerun })
 	}
 	if (pending.length === 0) return skipped
 
@@ -89,6 +93,11 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 			...(deps.consoleOrigin === undefined ? {} : { detailsUrl: accessPageUrl(deps.consoleOrigin, app.id, entry.appEnv.env) }),
 		}
 		log(`access check ${app.id}/${entry.appEnv.env} #${message.pullNumber}: ${output.conclusion} (${outcomeCode(result.result)})`)
+		if (entry.rerun !== null) {
+			await deps.repositories.pullRequestAccessChecks.recordCheckRun(entry.rerun.id, String(await postCheck(access.client, entry.previous, input)))
+			posted++
+			continue
+		}
 		// An unread head is posted without a row, so the next delivery of the same head reads it again.
 		if (result.result.kind === 'unreadable') {
 			await postCheck(access.client, entry.previous, input)
@@ -124,8 +133,10 @@ interface Pending {
 	readonly appEnv: AppEnvRow
 	readonly active: ActiveSnapshot
 	readonly baselineDigest: string
-	/** The check run this head already has on the environment, posted against an older baseline. */
+	/** The check run this head already has on the environment: posted against an older baseline, or the one re-run. */
 	readonly previous: number | null
+	/** The row of the posted check a person asked to re-run, at the same baseline; null for a first check. */
+	readonly rerun: PullRequestAccessCheckRow | null
 }
 
 /**

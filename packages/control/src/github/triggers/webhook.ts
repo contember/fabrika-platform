@@ -10,7 +10,16 @@ import type { ControlRepositories } from '../../db'
 import { error, json } from '../../http'
 import { refMatches } from '../../ref-match'
 import type { DeployJobMessage, PullRequestAccessJobMessage } from '../../run-lifecycle'
-import { normalizeRepoUrl, parseGitHubRepo, type PullRequestEvent, type PushWebhookVerifier, type VerifiedDelivery } from './push-event'
+import { checkRunsState } from '../connections/port'
+import {
+	type CheckRunRerequest,
+	type InstallationAcceptance,
+	normalizeRepoUrl,
+	parseGitHubRepo,
+	type PullRequestEvent,
+	type PushWebhookVerifier,
+	type VerifiedDelivery,
+} from './push-event'
 
 export interface WebhookDeps {
 	repositories: ControlRepositories
@@ -41,6 +50,8 @@ export async function handleWebhook(request: Request, deps: WebhookDeps): Promis
 	}
 	if (delivery.kind === 'ignored') return new Response(null, { status: 204 })
 	if (delivery.kind === 'pull_request') return enqueueAccessChecks(delivery.pullRequest, deps)
+	if (delivery.kind === 'check_run') return rerunAccessCheck(delivery.rerequest, deps)
+	if (delivery.kind === 'installation') return recordAcceptance(delivery.acceptance, deps)
 	const push = delivery.push
 	if (push.deleted || push.installationId === null) return new Response(null, { status: 204 })
 
@@ -84,7 +95,7 @@ export async function handleWebhook(request: Request, deps: WebhookDeps): Promis
  * One access check job per app the connection binds to the pull request's repository; 202 with their count. A
  * connection whose check state is `off` (an App without Checks write, or one its operator opted out) queues nothing.
  */
-async function enqueueAccessChecks(pullRequest: PullRequestEvent, deps: WebhookDeps): Promise<Response> {
+async function enqueueAccessChecks(pullRequest: PullRequestEvent | CheckRunRerequest, deps: WebhookDeps, rerequested = false): Promise<Response> {
 	const connection = await deps.repositories.githubConnections.getConnectionById(deps.connectionId)
 	if (connection === null || connection.checkRuns === 'off') return new Response(null, { status: 204 })
 	const apps = await getConnectionApps(normalizeRepoUrl(pullRequest.repoUrl), pullRequest.installationId, deps.connectionId, deps.repositories)
@@ -98,9 +109,33 @@ async function enqueueAccessChecks(pullRequest: PullRequestEvent, deps: WebhookD
 			pullNumber: pullRequest.pullNumber,
 			headSha: pullRequest.headSha,
 			baseRef: pullRequest.baseRef,
+			...(rerequested ? { rerequested: true as const } : {}),
 		})
 	}
 	return json({ queued: apps.length }, { status: 202 })
+}
+
+/** A re-run of a check run the connection's own App created computes the head again; any other App's run is not ours. */
+async function rerunAccessCheck(rerequest: CheckRunRerequest, deps: WebhookDeps): Promise<Response> {
+	const connection = await deps.repositories.githubConnections.getConnectionById(deps.connectionId)
+	if (connection === null || connection.appId !== rerequest.appId) return new Response(null, { status: 204 })
+	return enqueueAccessChecks(rerequest, deps, true)
+}
+
+/**
+ * The owner accepted the App's new permissions: the check state is recomputed from what the signed delivery says the
+ * installation holds now, so a connection `awaiting_acceptance` turns `on` without a reconcile.
+ */
+async function recordAcceptance(acceptance: InstallationAcceptance, deps: WebhookDeps): Promise<Response> {
+	const connections = deps.repositories.githubConnections
+	const connection = await connections.getConnectionById(deps.connectionId)
+	if (connection === null || connection.installationId !== acceptance.installationId) return new Response(null, { status: 204 })
+	await connections.recordAppAccess(connection.connectionId, {
+		appEvents: connection.appEvents,
+		appChecks: connection.appChecks,
+		checkRuns: checkRunsState(connection, { status: 'installed', checksWrite: acceptance.checksWrite, events: acceptance.events }),
+	})
+	return new Response(null, { status: 204 })
 }
 
 async function getConnectionApps(
