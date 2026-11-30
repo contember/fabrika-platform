@@ -208,7 +208,18 @@ function compile(app: SkillApp, files: ReadonlyMap<string, string>): string[] {
 	}
 	const roots = [...virtual.keys()].filter((path) => path.endsWith('.ts') || path.endsWith('.tsx'))
 	const program = ts.createProgram(roots, { ...options, noEmit: true }, host)
-	return ts.getPreEmitDiagnostics(program).flatMap((diagnostic) => {
+	// The application's own files only: the workspace packages resolve to their sources, which the repository's typecheck
+	// checks, and checking all of them again per program cost most of this file's time and memory.
+	const diagnostics = [
+		...program.getOptionsDiagnostics(),
+		...program.getGlobalDiagnostics(),
+		...roots.flatMap((root) => {
+			const source = program.getSourceFile(root)
+			if (source === undefined) throw new Error(`${root} did not load`)
+			return [...program.getSyntacticDiagnostics(source), ...program.getSemanticDiagnostics(source)]
+		}),
+	]
+	return diagnostics.flatMap((diagnostic) => {
 		const file = diagnostic.file?.fileName ?? ''
 		const relative = file.startsWith(`${app.root}/`) ? file.slice(app.root.length + 1) : file
 		const line = diagnostic.file === undefined || diagnostic.start === undefined
