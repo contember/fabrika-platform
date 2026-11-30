@@ -40,7 +40,7 @@ import { type ConsoleAdmission, isConsolePerson, requireHumanApprover, requireOt
 import { parseChanges } from '../publish'
 import { approvedSnapshot, snapshotDigest } from '../snapshot'
 import { issueStepUpChallenge, type PasskeyStepUpPort, planStepUpBinding, requireStepUp } from '../step-up'
-import { type CoveringEntry, coveringEntry, fragmentSource, heldLine, type LineHold, plannedEntries, subjectKeyOf } from './coverage'
+import { type CoveringEntry, coveringEntry, fragmentSource, heldLine, type LineHold, lineSubjectKeys, plannedEntries, subjectKeyOf } from './coverage'
 import type { PlanCommitReader } from './read'
 
 export interface ApprovalPlanContext {
@@ -372,8 +372,23 @@ function entryStateOf(entry: ApprovalPlanEntryRow, now: number): ApprovalPlanEnt
 	return entry.state === 'active' && entry.expires_at !== null && entry.expires_at <= now ? 'expired' : entry.state
 }
 
-function planLine(change: AccessChangeDto, mode: ApprovalPlanLineDto['mode'], held: LineHold): ApprovalPlanLineDto {
-	const entry = held === 'held' ? subjectKeyOf(change) : null
+/**
+ * A line of the plan as the page reads it. A held line stands under the entry of its own subject, or, when it binds
+ * another entry too (a changed SQL statement and the one it replaces) and that one no longer covers a deploy (used,
+ * revoked or expired), under that one: the line cannot be covered once any entry it needs is spent.
+ */
+function planLine(
+	change: AccessChangeDto,
+	mode: ApprovalPlanLineDto['mode'],
+	held: LineHold,
+	stateOf: (subject: string) => ApprovalPlanEntryState | undefined,
+): ApprovalPlanLineDto {
+	const own = held === 'held' ? subjectKeyOf(change) : null
+	const spent = own === null ? undefined : lineSubjectKeys(change).find((subject) => {
+		const state = stateOf(subject)
+		return state !== 'active' && state !== 'pending'
+	})
+	const entry = spent ?? own
 	return {
 		change,
 		mode,
@@ -390,6 +405,8 @@ export async function toApprovalPlanDto(c: ApprovalPlanContext, row: ApprovalPla
 	const entries = await c.repositories.approvalPlans.entries(row.id)
 	const held = heldEntries(entries)
 	const deciders = planDeciders(settings, changes, held)
+	const entryStates = new Map(entries.map((entry) => [entry.subject, entryStateOf(entry, now)]))
+	const entryState = (subject: string) => entryStates.get(subject)
 	const state = stateOf(row, now)
 	return {
 		id: row.id,
@@ -406,7 +423,7 @@ export async function toApprovalPlanDto(c: ApprovalPlanContext, row: ApprovalPla
 			personId: requesterOf(row).personId,
 		},
 		outcome: row.outcome,
-		lines: changes.map((change) => planLine(change, lineMode(change, policy), heldLine(held, change))),
+		lines: changes.map((change) => planLine(change, lineMode(change, policy), heldLine(held, change), entryState)),
 		candidateDigest: row.candidate_digest,
 		baselineDigest: row.baseline_digest,
 		baselineRunId: row.baseline_run_id,

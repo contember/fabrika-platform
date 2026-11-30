@@ -33,7 +33,7 @@ import { type ControlJobMessage, executeDeploy, type RunDeps } from '../run-life
 import { VaultSecretResolver } from '../secret-resolver'
 import { memoryCommits } from './helpers/commits'
 import { BASE, edited } from './helpers/contracts'
-import { createHarness } from './helpers/harness'
+import { createHarness, harnessDatabase } from './helpers/harness'
 import { kitFiles } from './helpers/kit-contract'
 import { makeFakeLock } from './helpers/lock'
 import { answerChallenge, consoleTokenHeaders, type FakePasskeyIam, fakePasskeyIam, protectAsConsole } from './helpers/passkeys'
@@ -677,6 +677,20 @@ describe('a SQL statement is planned by its file and text, not by the whole snap
 		expect((await getApprovalPlanUseCase(plans(w), made.id)).entries).toEqual(
 			made.entries.map((entry) => ({ subject: entry.subject, state: 'consumed', consumedByRunId: deployed.runId })),
 		)
+	})
+
+	test("a changed statement's line stands under the replaced statement's entry once that one is spent", async () => {
+		const w = await sqlWorld()
+		const approved = await decidePlan(w, (await plan(w)).id, 'approve')
+		const own = approved.lines.find((line) => line.held)?.entry
+		const replaced = approved.entries.find((entry) => entry.subject !== own)?.subject
+		if (own === undefined || replaced === undefined) throw new Error('a replacement binds two entries')
+		// Another plan's chain used the replaced statement's entry: the line cannot be covered any more.
+		await harnessDatabase(w.db).prepare("UPDATE approval_plan_entries SET state = 'consumed', consumed_by_run = ? WHERE subject = ?")
+			.bind('run-elsewhere', replaced).run()
+		const read = await getApprovalPlanUseCase(plans(w), approved.id)
+		expect(read.lines.filter((line) => line.held).map((line) => line.entry)).toEqual([replaced])
+		expect(read.entries.find((entry) => entry.subject === own)?.state).toBe('active')
 	})
 
 	test('a change of the statement, or of the raw SQL a site declares, waits for a person; the entry stays unconsumed', async () => {

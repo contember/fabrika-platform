@@ -192,6 +192,11 @@ export function plannedEntries(baseline: FragmentSource, candidate: FragmentSour
 
 export type LineHold = 'held' | 'superseded' | 'free'
 
+/** The entry subjects a line binds: its own, and for a changed SQL statement the replaced one's too. */
+export function lineSubjectKeys(change: AccessChangeDto): readonly string[] {
+	return (lineSubjects(change) ?? []).map((subject) => subject.key)
+}
+
 /**
  * Whether an entry of the plan holds a line: an entry of the line's own subject that holds its digest. A line an entry
  * holds by digest under another subject was planned under a binding Control no longer reads (a SQL statement planned
@@ -257,10 +262,11 @@ export function planCoverage(
 			const entry = held.find((candidateEntry) => candidateEntry.afterHash === after && candidateEntry.lines.has(digest))
 			return entry === undefined ? null : [entry]
 		}
-		const cached = chains.get(subject.key)
-		const path = cached !== undefined ? cached : chain(held, subject.fragment(baseline), after)
-		chains.set(subject.key, path)
-		return path !== null && path.some((entry) => entry.lines.has(digest)) ? path : null
+		const cacheKey = `${subject.key}\n${digest}`
+		const cached = chains.get(cacheKey)
+		const path = cached !== undefined ? cached : chain(held, subject.fragment(baseline), after, digest)
+		chains.set(cacheKey, path)
+		return path
 	}
 	return {
 		covers(line) {
@@ -280,21 +286,29 @@ export function planCoverage(
 	}
 }
 
-/** The shortest chain of entries from `before` to `after`, each entry's before hash the previous one's after hash. */
-function chain(entries: readonly CoveringEntry[], before: string, after: string): readonly CoveringEntry[] | null {
+/**
+ * The shortest chain of entries from `before` to `after`, each entry's before hash the previous one's after hash, that
+ * passes no hash twice and holds `digest` in some entry: a chain that does not hold the line never covers it, so a
+ * shorter one beside it must not hide one that does.
+ */
+function chain(entries: readonly CoveringEntry[], before: string, after: string, digest: string): readonly CoveringEntry[] | null {
 	if (before === after) return null
-	const reached = new Map<string, readonly CoveringEntry[]>([[before, []]])
-	let frontier = [before]
+	const stateOf = (hash: string, held: boolean): string => `${held ? 'held' : 'open'}:${hash}`
+	const reached = new Map<string, readonly CoveringEntry[]>([[stateOf(before, false), []]])
+	let frontier = [{ hash: before, held: false }]
 	while (frontier.length > 0) {
-		const next: string[] = []
-		for (const hash of frontier) {
-			const path = reached.get(hash) ?? []
+		const next: { hash: string; held: boolean }[] = []
+		for (const at of frontier) {
+			const path = reached.get(stateOf(at.hash, at.held)) ?? []
 			for (const entry of entries) {
-				if (entry.beforeHash !== hash || reached.has(entry.afterHash)) continue
+				if (entry.beforeHash !== at.hash || entry.afterHash === before || path.some((step) => step.afterHash === entry.afterHash)) continue
+				const held = at.held || entry.lines.has(digest)
+				const state = stateOf(entry.afterHash, held)
+				if (reached.has(state)) continue
 				const extended = [...path, entry]
-				if (entry.afterHash === after) return extended
-				reached.set(entry.afterHash, extended)
-				next.push(entry.afterHash)
+				if (entry.afterHash === after && held) return extended
+				reached.set(state, extended)
+				next.push({ hash: entry.afterHash, held })
 			}
 		}
 		frontier = next

@@ -284,6 +284,24 @@ describe('a SQL statement is bound by its file and text, and by the raw SQL, tab
 		}
 	})
 
+	test("an approved removal of a statement does not hide another plan's replacement of it, whichever was approved first", async () => {
+		const guard = 'select 1 from notes where false'
+		const count = 'select count(*) from notes'
+		const [withGuard, without, withCount] = await Promise.all([
+			kit(SCOPED, { extra: queries(guard) }),
+			kit(SCOPED),
+			kit(SCOPED, { extra: queries(count) }),
+		])
+		const removal = entriesOf(withGuard, without, 'removal')
+		const replacement = entriesOf(withGuard, withCount, 'replacement')
+		const lines = statementLines(withGuard, withCount)
+		for (const entries of [[...removal, ...replacement], [...replacement, ...removal]]) {
+			const coverage = planCoverage(entries, fragmentSource(withGuard), fragmentSource(withCount), 'transition')
+			expect(lines.every((line) => coverage.covers(line))).toBe(true)
+			expect(coverage.used()).toEqual(['replacement-0', 'replacement-1'])
+		}
+	})
+
 	test('a SQL-statement line without its statement, as classified before lines carried it, has no subject and is never covered', async () => {
 		const [base, planned] = await Promise.all([kit(SCOPED), kit(UNSCOPED)])
 		const [line] = statementLines(base, planned)

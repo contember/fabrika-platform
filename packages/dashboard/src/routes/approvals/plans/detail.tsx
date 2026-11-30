@@ -7,7 +7,7 @@ import { PasskeyCheckPrompt } from '../../../components/PasskeyCheckPrompt'
 import { Chip, Status } from '../../../components/Status'
 import { Table } from '../../../components/Table'
 import { api, type ApprovalPlanDto, type ApprovalPlanEntryDto } from '../../../lib/api'
-import { activeEntries, PLAN_STATE_TEXT, planLamp, planLines, type PlannedSubject, subjectLabel } from '../../../lib/approval-plans'
+import { activeEntries, liveSubjects, PLAN_STATE_TEXT, planLamp, planLines, type PlannedSubject, subjectLabel } from '../../../lib/approval-plans'
 import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision } from '../../../lib/decision-step-up'
 import { requesterBlocks, requesterBlockText } from '../../../lib/environment-protection'
 import { fmtDate, shortSha } from '../../../lib/format'
@@ -69,6 +69,7 @@ const REQUESTER_VIA: Record<ApprovalPlanDto['requester']['credential'], string> 
 export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) {
 	const { requester } = plan
 	const lines = planLines(plan)
+	const live = liveSubjects(lines.covered)
 	return (
 		<>
 			<section className="card deploy-request">
@@ -83,7 +84,7 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 						</p>
 					)}
 					<p>
-						<PlanSentence plan={plan} lines={lines.covered.length} person={lines.person.length + lines.superseded.length} />
+						<PlanSentence plan={plan} lines={lines.covered.length} live={live} person={lines.person.length + lines.superseded.length} />
 					</p>
 					<p className="small">
 						Commit <code>{plan.commitSha}</code> · compared with {plan.baselineRunId === null
@@ -94,7 +95,7 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 								</Link>
 							)} · asked {fmtDate(plan.createdAt)}
 					</p>
-					<PlanTimes plan={plan} now={now} covers={lines.covered.length > 0} />
+					<PlanTimes plan={plan} now={now} covers={live > 0} />
 				</div>
 			</section>
 			{lines.covered.length > 0 && (
@@ -146,7 +147,7 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 }
 
 /** What approving does, in one sentence, or what the plan did. */
-function PlanSentence({ plan, lines, person }: { plan: ApprovalPlanDto; lines: number; person: number }) {
+function PlanSentence({ plan, lines, live, person }: { plan: ApprovalPlanDto; lines: number; live: number; person: number }) {
 	const subjects = `${lines} ${lines === 1 ? 'subject' : 'subjects'}`
 	const rest = person === 0
 		? ''
@@ -158,8 +159,8 @@ function PlanSentence({ plan, lines, person }: { plan: ApprovalPlanDto; lines: n
 		case 'pending':
 			return <>Approving lets the next deploy of this change through on {subjects} without a second decision.{rest}</>
 		case 'approved':
-			if (activeEntries(plan) === 0) return <>Its entries were used or have expired; it lets nothing more through.</>
-			return <>It lets a deploy of this change through on {subjects} without a second decision.{rest}</>
+			if (live === 0) return <>Its entries were used or have expired; it lets nothing more through.</>
+			return <>It lets a deploy of this change through on {live} {live === 1 ? 'subject' : 'subjects'} without a second decision.{rest}</>
 		case 'rejected':
 			return <>It was refused and lets nothing through.</>
 		case 'expired':
@@ -176,7 +177,7 @@ function PlanTimes({ plan, now, covers }: { plan: ApprovalPlanDto; now: number; 
 			{plan.state === 'pending' && plan.deadline > now && (
 				<p className="muted small">Decide by {fmtDate(plan.deadline)}; after that the plan expires and approves nothing.</p>
 			)}
-			{plan.state === 'approved' && plan.expiresAt !== undefined && covers && activeEntries(plan) > 0 && (
+			{plan.state === 'approved' && plan.expiresAt !== undefined && covers && (
 				<p className="muted small">Its entries cover a deploy until {fmtDate(plan.expiresAt)}, each one deploy only.</p>
 			)}
 			{plan.decision !== undefined && (

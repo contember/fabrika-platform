@@ -95,6 +95,11 @@ export function subjectLabel(subject: string): string {
 	return statement?.[1] === undefined ? subject : `${statement[1]}…`
 }
 
+/** How many of the plan's subjects an approved plan still lets a deploy through on: those whose entry is active. */
+export function liveSubjects(covered: readonly PlannedSubject[]): number {
+	return covered.filter((subject) => subject.entry?.state === 'active').length
+}
+
 /** How many entries of an approved plan still cover a deploy. */
 export function activeEntries(plan: Pick<ApprovalPlanDto, 'entries'>): number {
 	return plan.entries.filter((entry) => entry.state === 'active').length

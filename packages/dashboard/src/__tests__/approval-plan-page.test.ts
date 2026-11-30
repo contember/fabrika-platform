@@ -127,6 +127,25 @@ describe('the approval plan page', () => {
 		expect(page).not.toContain('Its entries cover a deploy until')
 	})
 
+	test('an approved plan whose only held line stands under a spent entry lets nothing more through', () => {
+		const html = render(createElement(PlanView, {
+			plan: {
+				...PLAN,
+				state: 'approved',
+				expiresAt: NOW + 86_400,
+				lines: [{ change: TRIGGER, mode: 'plan', held: true, entry: 'migration:0002_titles.sql' }],
+				entries: [
+					{ subject: 'migration:0002_titles.sql', state: 'consumed', consumedByRunId: '01a15abc-0000-7000-8000-0000000000bb' },
+					{ subject: 'migration:0003_more.sql', state: 'active' },
+				],
+			},
+			now: NOW,
+		}))
+		expect(html).toContain('Its entries were used or have expired; it lets nothing more through.')
+		expect(html).not.toContain('Its entries cover a deploy until')
+		expect(html).toContain('used by')
+	})
+
 	test('a held line stays under what the plan approves after the policy changed, and says what it waits for now', () => {
 		const relaxed: ApprovalPlanDto = { ...PLAN, lines: [{ change: TRIGGER, mode: 'off', held: true, entry: 'migration:0002_titles.sql' }] }
 		expect(planLines(relaxed).covered.map((subject) => subject.mode)).toEqual(['off'])
