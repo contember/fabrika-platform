@@ -1,10 +1,10 @@
 ---
-id: 308
+id: 322
 title: Control's environment keys get lifecycle tests, and an environment's deletion removes their vault rows
 blocked-by: []
 ---
 
-# 308 — Control's environment keys get lifecycle tests, and an environment's deletion removes their vault rows
+# 322: Control's environment keys get lifecycle tests, and an environment's deletion removes their vault rows
 
 **Summary.** The keys a deploy hands an environment (token keys, push keys, ops keys) are tested only through their ports,
 never through a deploy; and deleting an environment leaves their vault rows behind. Small effort, no user-facing change.
