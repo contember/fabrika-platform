@@ -652,3 +652,71 @@ describe('GitHubAppClient validation and redaction', () => {
 		}
 	})
 })
+
+describe('GitHubAppClient check runs', () => {
+	const HEAD = 'a'.repeat(40)
+	const run = {
+		name: 'fabrika access (stage)',
+		headSha: HEAD,
+		conclusion: 'neutral',
+		title: 'Widens access on stage: applies at deploy (1 line)',
+		summary: 'Compared with nothing.',
+		text: '### Narrows access',
+		detailsUrl: 'https://console.example.test/apps/notes/access/stage',
+	} as const
+	const tokenResponse = () => Response.json({ token: SECRET_TOKEN, expires_at: EXPIRES_AT })
+
+	test('mints a Checks-only token and posts a completed run without following a redirect', async () => {
+		const capture = capturingFetch([tokenResponse(), Response.json({ id: 5_000_000_001, head_sha: HEAD })])
+		const checks = await (await client(capture.fetch)).openChecks(tokenInput())
+
+		expect(await checks.createCheckRun(run)).toEqual({ id: 5_000_000_001 })
+
+		expect(requestAt(capture.requests, 0).init?.body).toBe(JSON.stringify({ repositories: ['fabrika'], permissions: { checks: 'write' } }))
+		const post = requestAt(capture.requests, 1)
+		expect(post.url).toBe('https://github.example/api/v3/repos/contember/fabrika/check-runs')
+		expect(post.init?.method).toBe('POST')
+		expect(post.init?.redirect).toBe('manual')
+		expect(new Headers(post.init?.headers).get('authorization')).toBe(`Bearer ${SECRET_TOKEN}`)
+		expect(JSON.parse(String(post.init?.body))).toEqual({
+			name: run.name,
+			status: 'completed',
+			conclusion: 'neutral',
+			completed_at: new Date(NOW).toISOString(),
+			details_url: run.detailsUrl,
+			output: { title: run.title, summary: run.summary, text: run.text },
+			head_sha: HEAD,
+		})
+	})
+
+	test('updates a run by id; a run GitHub lost is null, so the caller creates it again', async () => {
+		const capture = capturingFetch([tokenResponse(), Response.json({ id: 9, head_sha: HEAD }), new Response(SECRET_BODY, { status: 404 })])
+		const checks = await (await client(capture.fetch)).openChecks(tokenInput())
+
+		expect(await checks.updateCheckRun(9, run)).toEqual({ id: 9 })
+		expect(await checks.updateCheckRun(9, run)).toBeNull()
+		const patch = requestAt(capture.requests, 1)
+		expect(patch.url).toBe('https://github.example/api/v3/repos/contember/fabrika/check-runs/9')
+		expect(patch.init?.method).toBe('PATCH')
+		expect(JSON.parse(String(patch.init?.body))).not.toHaveProperty('head_sha')
+	})
+
+	test('a refused mint is a status error; a redirect, another head or an oversized field fails without GitHub text', async () => {
+		const refused = capturingFetch([new Response(SECRET_BODY, { status: 422 })])
+		const mintError = await errorOf((await client(refused.fetch)).openChecks(tokenInput()))
+		expect(mintError).toBeInstanceOf(GitHubRequestError)
+		expect(mintError.message).not.toContain(SECRET_BODY)
+
+		const capture = capturingFetch([
+			tokenResponse(),
+			new Response(null, { status: 302, headers: { location: 'https://elsewhere.example' } }),
+			Response.json({ id: 1, head_sha: 'b'.repeat(40) }),
+		])
+		const checks = await (await client(capture.fetch)).openChecks(tokenInput())
+		expect(await errorOf(checks.createCheckRun(run))).toBeInstanceOf(GitHubRequestError)
+		expect((await errorOf(checks.createCheckRun(run))).message).toBe('GitHub App response is invalid')
+		await expect(checks.createCheckRun({ ...run, summary: 'x'.repeat(65_536) })).rejects.toThrow('GitHub App configuration is invalid')
+		await expect(checks.createCheckRun({ ...run, headSha: 'main' })).rejects.toThrow('GitHub App configuration is invalid')
+		expect(capture.requests).toHaveLength(3)
+	})
+})

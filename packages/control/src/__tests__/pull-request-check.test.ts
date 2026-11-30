@@ -1,0 +1,307 @@
+// The access check of a pull request head (the spec `docs/specs/access-diff-as-a-github-check.md`, slice 2): the head
+// is classified against each compared environment's published snapshot and posted as one check run per environment,
+// once per head and baseline. Runs on the in-memory harness with a fake GitHub Checks API.
+
+import type { GitHubCheckRunInput, GitHubChecksClient } from '@fabrika/github-app'
+import { type BlobStore, uuidv7 } from '@fabrika/platform'
+import type { ControlProvider } from '@fabrika/provider-contract'
+import { describe, expect, test } from 'bun:test'
+import { runPullRequestAccessJob } from '../approval/pull-request-check'
+import type { ControlRepositories } from '../db'
+import type { ChecksAccess, ChecksOpenInput } from '../github/connections/checks'
+import type { CommitSource } from '../github/source/commit-files'
+import { SourceFailure } from '../github/source/failure'
+import { executeDeploy, type PullRequestAccessJobMessage } from '../run-lifecycle'
+import { VaultSecretResolver } from '../secret-resolver'
+import { memoryCommits } from './helpers/commits'
+import { BASE, edited, WITH_EXPORT } from './helpers/contracts'
+import { createHarness } from './helpers/harness'
+import { makeFakeLock } from './helpers/lock'
+
+const ENVELOPE = JSON.stringify({ provider: 'harbor', version: 1, payload: {} })
+const CONSOLE = 'https://console.example.test'
+const UNCHANGED = 'a'.repeat(40)
+const WIDENS = 'b'.repeat(40)
+const NO_CONTRACT = 'c'.repeat(40)
+const LEAKS = 'd'.repeat(40)
+const EXPORTS = 'e'.repeat(40)
+const SECRET = 'ghp_0123456789abcdefLEAKEDTOKEN'
+
+const MEMBER_SPA = "app: c.spa('/', { dir: 'dist/app', access: { member: true } }),"
+/** `BASE` with a public page: a widening the default categories hold for a person on a protected environment. */
+const WITH_PUBLIC_SITE = edited(MEMBER_SPA, `${MEMBER_SPA}\n\tsite: c.spa('/site', { dir: 'dist/site', access: { public: true } }),`)
+
+/** A contract that names a secret-shaped string where the reader refuses it: the refusal must carry only its code. */
+const LEAKING = edited("app: 'notes',", `app: 'notes', token: '${SECRET}',`)
+
+interface PostedCheck {
+	readonly method: 'create' | 'update'
+	readonly id: number
+	readonly input: GitHubCheckRunInput
+}
+
+interface World {
+	readonly db: ControlRepositories
+	readonly sqlite: ReturnType<typeof createHarness>['sqlite']
+	/** The contract each commit holds; null: the commit holds none. */
+	readonly contracts: Map<string, string | null>
+	readonly posted: PostedCheck[]
+	readonly logs: string[]
+	accepted: boolean
+	unreadable: boolean
+	nextCheckRunId: number
+}
+
+async function world(): Promise<World> {
+	const { db, sqlite } = createHarness()
+	const w: World = {
+		db,
+		sqlite,
+		contracts: new Map<string, string | null>([[UNCHANGED, BASE], [WIDENS, WITH_PUBLIC_SITE], [EXPORTS, WITH_EXPORT], [NO_CONTRACT, null], [
+			LEAKS,
+			LEAKING,
+		]]),
+		posted: [],
+		logs: [],
+		accepted: true,
+		unreadable: false,
+		nextCheckRunId: 5_000_000_001,
+	}
+	sqlite.query(`INSERT INTO github_source_connections_keyed (
+		connection_id, app_id, app_slug, app_html_url, app_owner, app_name, app_public,
+		app_credential_ref, webhook_url, webhook_secret_ref, installation_id,
+		installation_account_login, installation_selection, verified_repositories_json,
+		requested_repositories_json, connected_by, connected_at, verified_at, version,
+		app_events_json, app_checks, check_runs
+	) VALUES ('connection-a', '11', 'acme-fabrika', 'https://github.com/apps/acme-fabrika', 'acme', 'acme-fabrika', 0,
+		'vault:credential', 'https://control.test/webhooks/github/connection-a', 'vault:webhook', 42,
+		'acme', 'all', '[]', '[]', 'test', 1, 1, 1, '["push","pull_request","check_run"]', 1, 'awaiting_acceptance')`).run()
+	await db.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes', githubConnectionId: 'connection-a', githubInstallationId: 42 })
+	const envs: readonly (readonly [string, string | null])[] = [
+		['stage', 'refs/heads/main'],
+		['live', 'refs/tags/v*'],
+		['preview', 'refs/heads/preview'],
+	]
+	for (const [env, triggerRef] of envs) {
+		await db.registry.upsertAppEnv({
+			appId: 'notes',
+			env,
+			triggerRef,
+			namespaceId: null,
+			provider: 'harbor',
+			providerTargetJson: ENVELOPE,
+			providerArtifactJson: ENVELOPE,
+		})
+	}
+	// Every environment runs `BASE`, published before `live` became protected.
+	for (const env of ['stage', 'live', 'preview']) expect(await deploy(w, env, UNCHANGED)).toBe('succeeded')
+	sqlite.query(`UPDATE app_envs SET protected = 1 WHERE app_id = 'notes' AND env = 'live'`).run()
+	return w
+}
+
+function commits(w: World): CommitSource {
+	return {
+		...memoryCommits(),
+		open: (input) => {
+			if (w.unreadable) return Promise.reject(new SourceFailure('ref_not_found', 'archive'))
+			const contract = w.contracts.get(input.commitSha)
+			return memoryCommits(contract === null || contract === undefined ? {} : { 'fabrika.contract.ts': contract }).open(input)
+		},
+	}
+}
+
+const provider = (sha: string): ControlProvider => ({
+	id: 'harbor',
+	source: { binding: 'connection' },
+	normalizeRegistration: (input) => input,
+	applicationRoot: () => '',
+	resolveSource: () => Promise.resolve({ commitSha: sha }),
+	deploy: () => Promise.resolve({ state: 'succeeded' }),
+})
+
+async function deploy(w: World, env: string, sha: string): Promise<string> {
+	const run = await w.db.runs.createRun({ id: uuidv7(), appId: 'notes', env, ref: sha, trigger: 'webhook', actor: 'github' })
+	const logs: Pick<BlobStore, 'put'> = { put: () => Promise.resolve() }
+	const result = await executeDeploy({
+		repositories: w.db,
+		provider: provider(sha),
+		secrets: new VaultSecretResolver({}),
+		lock: makeFakeLock(w.db),
+		queue: { send: () => Promise.resolve() },
+		logs,
+		runLogs: { put: logs.put, get: () => Promise.resolve(null) },
+		commits: commits(w),
+	}, { runId: run.id })
+	return result.status
+}
+
+function checksClient(w: World): GitHubChecksClient {
+	return {
+		createCheckRun: (input) => {
+			const id = w.nextCheckRunId++
+			w.posted.push({ method: 'create', id, input })
+			return Promise.resolve({ id })
+		},
+		updateCheckRun: (id, input) => {
+			w.posted.push({ method: 'update', id, input })
+			return Promise.resolve({ id })
+		},
+	}
+}
+
+function job(w: World, headSha: string) {
+	const opened: ChecksOpenInput[] = []
+	return runPullRequestAccessJob({
+		repositories: w.db,
+		provider: provider(headSha),
+		commits: commits(w),
+		openChecks: (input): Promise<ChecksAccess> => {
+			opened.push(input)
+			return Promise.resolve(w.accepted ? { kind: 'open', client: checksClient(w) } : { kind: 'not_accepted' })
+		},
+		consoleOrigin: CONSOLE,
+		log: (line) => w.logs.push(line),
+	}, message(headSha))
+}
+
+const message = (headSha: string): PullRequestAccessJobMessage => ({
+	kind: 'pull_request_access',
+	connectionId: 'connection-a',
+	installationId: 42,
+	appId: 'notes',
+	pullNumber: 7,
+	headSha,
+	baseRef: 'main',
+})
+
+const checkRuns = async (w: World) => (await w.db.githubConnections.getConnectionById('connection-a'))?.checkRuns
+
+describe('the access check of a pull request head', () => {
+	test('a widening head is neutral on the environment the merge deploys and on the protected one, with its line', async () => {
+		const w = await world()
+
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 2 })
+
+		const byName = new Map(w.posted.map((check) => [check.input.name, check]))
+		// `preview` is neither deployed by a merge to `main` nor protected.
+		expect([...byName.keys()].sort()).toEqual(['fabrika access (live)', 'fabrika access (stage)'])
+		const stage = byName.get('fabrika access (stage)')
+		expect(stage).toMatchObject({
+			method: 'create',
+			input: { headSha: WIDENS, conclusion: 'neutral', detailsUrl: `${CONSOLE}/apps/notes/access/stage` },
+		})
+		expect(stage?.input.title).toStartWith('Widens access on stage: applies at deploy (')
+		expect(stage?.input.summary).toContain('/site')
+		const live = byName.get('fabrika access (live)')
+		expect(live?.input.conclusion).toBe('neutral')
+		expect(live?.input.title).toBe('Widens access on live: needs approval at deploy (compared with what live runs now)')
+		expect(live?.input.summary).toContain('This merge does not deploy `live`')
+		// The first Checks token proves the installation accepted them.
+		expect(await checkRuns(w)).toBe('on')
+		expect(await w.db.runs.listRuns({ limit: 10 })).toHaveLength(3)
+	})
+
+	test('a widening the protected environment lets through without a person applies at deploy there too', async () => {
+		const w = await world()
+
+		await job(w, EXPORTS)
+
+		const live = w.posted.find((check) => check.input.name === 'fabrika access (live)')
+		expect(live?.input.conclusion).toBe('neutral')
+		expect(live?.input.title).toStartWith('Widens access on live: applies at deploy (')
+		expect(live?.input.summary).toContain('api.export')
+	})
+
+	test('an unchanged head is a success on each compared environment', async () => {
+		const w = await world()
+
+		expect(await job(w, UNCHANGED)).toEqual({ status: 'checked', posted: 2 })
+
+		expect(w.posted.map((check) => [check.input.conclusion, check.input.title]).sort()).toEqual([
+			['success', 'No access change on live (compared with what live runs now)'],
+			['success', 'No access change on stage'],
+		])
+	})
+
+	test('a head without fabrika.contract.ts is a failure with the fixed line', async () => {
+		const w = await world()
+
+		await job(w, NO_CONTRACT)
+
+		expect(w.posted).toHaveLength(2)
+		for (const check of w.posted) {
+			expect(check.input).toMatchObject({ conclusion: 'failure', title: 'The deploy would refuse this commit' })
+			expect(check.input.summary).toContain('fabrika.contract.ts')
+		}
+	})
+
+	test('a second delivery of the same head posts nothing; a new baseline replaces the check run the head has', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+		const first = w.posted.splice(0)
+
+		expect(await job(w, WIDENS)).toEqual({ status: 'skipped', posted: 0 })
+		expect(w.posted).toEqual([])
+
+		// `stage` publishes the widening: the head now compares with a new baseline there, and only there.
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
+		const stageBefore = first.find((check) => check.input.name === 'fabrika access (stage)')
+		expect(w.posted).toMatchObject([{ method: 'update', id: stageBefore?.id, input: { conclusion: 'success', title: 'No access change on stage' } }])
+	})
+
+	test('a refused head whose files carry a secret-shaped string shows and logs only the code', async () => {
+		const w = await world()
+
+		await job(w, LEAKS)
+
+		expect(w.posted.length).toBeGreaterThan(0)
+		for (const check of w.posted) {
+			expect(check.input.conclusion).toBe('failure')
+			expect(JSON.stringify(check.input)).not.toContain(SECRET)
+		}
+		expect(w.logs.join('\n')).not.toContain(SECRET)
+	})
+
+	test('a head that cannot be read is neutral "not checked", and the next delivery reads it again', async () => {
+		const w = await world()
+		w.unreadable = true
+
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 2 })
+		for (const check of w.posted) {
+			expect(check.input).toMatchObject({ conclusion: 'neutral', title: 'Access not checked: the commit could not be read' })
+		}
+		const unread = w.posted.splice(0)
+
+		w.unreadable = false
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 2 })
+		// No row was kept for an unread head, so it is created again rather than replaced.
+		expect(w.posted.map((check) => check.input.conclusion)).toEqual(['neutral', 'neutral'])
+		expect(w.posted.every((check) => check.method === 'create' && !unread.some((before) => before.id === check.id))).toBe(true)
+	})
+
+	test('a Checks token GitHub refuses records awaiting acceptance and posts nothing; the deploy still succeeds', async () => {
+		const w = await world()
+		w.sqlite.query(`UPDATE github_source_connections_keyed SET check_runs = 'on'`).run()
+		w.accepted = false
+
+		expect(await job(w, WIDENS)).toEqual({ status: 'not_accepted', posted: 0 })
+
+		expect(w.posted).toEqual([])
+		expect(await checkRuns(w)).toBe('awaiting_acceptance')
+		expect(await w.db.pullRequestAccessChecks.listForHead('notes', 'stage', WIDENS)).toEqual([])
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+	})
+
+	test('a connection turned off, or an app bound elsewhere since the delivery, is skipped without a token', async () => {
+		const w = await world()
+		w.sqlite.query(`UPDATE github_source_connections_keyed SET check_runs = 'off'`).run()
+		expect(await job(w, WIDENS)).toEqual({ status: 'skipped', posted: 0 })
+		expect(await checkRuns(w)).toBe('off')
+
+		w.sqlite.query(`UPDATE github_source_connections_keyed SET check_runs = 'on'`).run()
+		w.sqlite.query(`UPDATE apps SET github_installation_id = 43 WHERE id = 'notes'`).run()
+		expect(await job(w, WIDENS)).toEqual({ status: 'skipped', posted: 0 })
+		expect(w.posted).toEqual([])
+	})
+})

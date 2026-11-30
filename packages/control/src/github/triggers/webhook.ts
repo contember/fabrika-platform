@@ -1,20 +1,21 @@
 // The GitHub webhook handler — the ONE unauthenticated route. It authenticates by HMAC instead: the route's
 // connection secret verifies the `X-Hub-Signature-256` over the raw body before anything touches the
 // database. On a verified push it maps repo+ref → (app, env) through the connection's bound apps, creates
-// a `pending` run, and enqueues the deploy. A push that no env subscribes to, a ref deletion, and any event other than
-// `push` (GitHub's `ping` among them) are a 204 no-op.
+// a `pending` run, and enqueues the deploy. On a verified pull request it enqueues one access check per bound app,
+// reading no code. A push that no env subscribes to, a ref deletion, a pull request action that changes no head or base,
+// and any other event (GitHub's `ping` among them) are a 204 no-op.
 
 import { type JobQueue, uuidv7 } from '@fabrika/platform'
 import type { ControlRepositories } from '../../db'
 import { error, json } from '../../http'
 import { refMatches } from '../../ref-match'
-import type { DeployJobMessage } from '../../run-lifecycle'
-import { normalizeRepoUrl, parseGitHubRepo, type PushWebhookVerifier, type VerifiedDelivery } from './push-event'
+import type { DeployJobMessage, PullRequestAccessJobMessage } from '../../run-lifecycle'
+import { normalizeRepoUrl, parseGitHubRepo, type PullRequestEvent, type PushWebhookVerifier, type VerifiedDelivery } from './push-event'
 
 export interface WebhookDeps {
 	repositories: ControlRepositories
 	verifier: PushWebhookVerifier
-	queue: JobQueue<DeployJobMessage>
+	queue: JobQueue<DeployJobMessage | PullRequestAccessJobMessage>
 	/** The connection the route names; only apps bound to it and its installation are triggered. */
 	connectionId: string
 }
@@ -39,6 +40,7 @@ export async function handleWebhook(request: Request, deps: WebhookDeps): Promis
 		return error(401, 'invalid webhook signature')
 	}
 	if (delivery.kind === 'ignored') return new Response(null, { status: 204 })
+	if (delivery.kind === 'pull_request') return enqueueAccessChecks(delivery.pullRequest, deps)
 	const push = delivery.push
 	if (push.deleted || push.installationId === null) return new Response(null, { status: 204 })
 
@@ -76,6 +78,29 @@ export async function handleWebhook(request: Request, deps: WebhookDeps): Promis
 		return new Response(null, { status: 204 })
 	}
 	return json({ triggered })
+}
+
+/**
+ * One access check job per app the connection binds to the pull request's repository; 202 with their count. A
+ * connection whose check state is `off` (an App without Checks write, or one its operator opted out) queues nothing.
+ */
+async function enqueueAccessChecks(pullRequest: PullRequestEvent, deps: WebhookDeps): Promise<Response> {
+	const connection = await deps.repositories.githubConnections.getConnectionById(deps.connectionId)
+	if (connection === null || connection.checkRuns === 'off') return new Response(null, { status: 204 })
+	const apps = await getConnectionApps(normalizeRepoUrl(pullRequest.repoUrl), pullRequest.installationId, deps.connectionId, deps.repositories)
+	if (apps.length === 0) return new Response(null, { status: 204 })
+	for (const app of apps) {
+		await deps.queue.send({
+			kind: 'pull_request_access',
+			connectionId: deps.connectionId,
+			installationId: pullRequest.installationId,
+			appId: app.id,
+			pullNumber: pullRequest.pullNumber,
+			headSha: pullRequest.headSha,
+			baseRef: pullRequest.baseRef,
+		})
+	}
+	return json({ queued: apps.length }, { status: 202 })
 }
 
 async function getConnectionApps(

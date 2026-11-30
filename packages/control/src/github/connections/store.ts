@@ -628,6 +628,17 @@ export class GitHubConnectionStore {
 		return row === null ? null : decodeConnection(row)
 	}
 
+	/**
+	 * What a check job learned from minting a Checks token: `on` once it succeeds, `awaiting_acceptance` once GitHub
+	 * refuses it. Never moves a connection out of `off`, which only a connect or a reconcile decides from the App.
+	 */
+	async setCheckRuns(connectionId: string, state: 'on' | 'awaiting_acceptance'): Promise<void> {
+		await this.db.prepare(`UPDATE github_source_connections_keyed SET check_runs = ?
+			WHERE connection_id = ? AND check_runs <> 'off' AND check_runs <> ?`)
+			.bind(state, connectionId, state)
+			.run()
+	}
+
 	private async markTerminalLike(
 		id: string,
 		expectedVersion: number,

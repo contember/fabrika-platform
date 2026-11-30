@@ -1,0 +1,70 @@
+import type { SqlDatabase } from '@fabrika/platform'
+
+/** The access check posted on one pull request head for one environment and baseline. */
+export interface PullRequestAccessCheckRow {
+	id: string
+	app_id: string
+	env: string
+	head_sha: string
+	baseline_digest: string
+	/** Null for a commit the deploy would refuse: it has no snapshot. */
+	candidate_digest: string | null
+	outcome: 'none' | 'no-widening' | 'widening' | 'refused'
+	pull_number: number
+	/** GitHub's check run id; null while the job that claimed the row has not posted it. */
+	check_run_id: string | null
+	created_at: number
+}
+
+/** Longer than one job's reads and posts take. */
+const STALE_CLAIM_SECONDS = 15 * 60
+
+export type PullRequestAccessClaim = Omit<PullRequestAccessCheckRow, 'check_run_id' | 'created_at'>
+
+export class PullRequestAccessCheckRepository {
+	constructor(private readonly d1: SqlDatabase, private readonly now: () => number = () => Math.floor(Date.now() / 1000)) {}
+
+	/** The rows of one head and environment, the newest first: the one for the current baseline, and older ones. */
+	async listForHead(appId: string, env: string, headSha: string): Promise<PullRequestAccessCheckRow[]> {
+		const { results } = await this.d1
+			.prepare('SELECT * FROM pull_request_access_checks WHERE app_id = ? AND env = ? AND head_sha = ? ORDER BY created_at DESC, id DESC')
+			.bind(appId, env, headSha)
+			.all<PullRequestAccessCheckRow>()
+		return results
+	}
+
+	/**
+	 * Claim the check of one head against one baseline before posting it; false when another job holds or posted it. The
+	 * unique key is the dedupe: two deliveries of one head race here, never on GitHub.
+	 */
+	async claim(row: PullRequestAccessClaim): Promise<boolean> {
+		// A claim its job never posted (the process died between the two) is taken over once it is this old.
+		await this.d1
+			.prepare(
+				`DELETE FROM pull_request_access_checks
+				WHERE app_id = ? AND env = ? AND head_sha = ? AND baseline_digest = ? AND check_run_id IS NULL AND created_at < ?`,
+			)
+			.bind(row.app_id, row.env, row.head_sha, row.baseline_digest, this.now() - STALE_CLAIM_SECONDS)
+			.run()
+		const inserted = await this.d1
+			.prepare(
+				`INSERT INTO pull_request_access_checks
+					(id, app_id, env, head_sha, baseline_digest, candidate_digest, outcome, pull_number, check_run_id, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+				ON CONFLICT (app_id, env, head_sha, baseline_digest) DO NOTHING
+				RETURNING id`,
+			)
+			.bind(row.id, row.app_id, row.env, row.head_sha, row.baseline_digest, row.candidate_digest, row.outcome, row.pull_number, this.now())
+			.first<{ id: string }>()
+		return inserted !== null
+	}
+
+	async recordCheckRun(id: string, checkRunId: string): Promise<void> {
+		await this.d1.prepare('UPDATE pull_request_access_checks SET check_run_id = ? WHERE id = ?').bind(checkRunId, id).run()
+	}
+
+	/** Give up a claim whose check could not be posted, so a retry of the job claims it again. */
+	async release(id: string): Promise<void> {
+		await this.d1.prepare('DELETE FROM pull_request_access_checks WHERE id = ? AND check_run_id IS NULL').bind(id).run()
+	}
+}

@@ -113,6 +113,25 @@ export interface ApprovalView {
 	readonly unsorted: readonly AccessChangeDto[]
 }
 
+/**
+ * Who a caller group's endpoints are reached by, as its heading says it: the console's approval page and the access
+ * check on a pull request word a group alike. `people`: machines and signed-in people both reach them.
+ */
+export function callerGroupTitle(reach: SurfaceReach, mount?: string, people?: true): string {
+	switch (reach) {
+		case 'anyone':
+			return 'Anyone, without signing in'
+		case 'link':
+			return mount === undefined ? 'Share links' : `Share links of \`${mount}\``
+		case 'app':
+			return 'Other applications'
+		case 'machine':
+			return people === true ? 'Machines and signed-in people' : 'Machines'
+		case 'human':
+			return 'Signed-in people'
+	}
+}
+
 /** Quiet subjects that changed alike fold from this many on. */
 export const FOLD_AT = 3
 

@@ -13,7 +13,7 @@ import { describe, expect, test } from 'bun:test'
 import { type NamespaceJobDeps, republishNamespace, runNamespaceJob } from '../api/namespaces'
 import { decodeControlJobMessage, runControlJob } from '../consumer'
 import type { Env } from '../env'
-import type { ControlJobMessage, NamespaceJobMessage } from '../run-lifecycle'
+import type { ControlJobMessage, NamespaceJobMessage, PullRequestAccessJobMessage } from '../run-lifecycle'
 import type { ControlRpcDeps } from '../services'
 import { createHarness, type Harness } from './helpers/harness'
 import { heldLeases, makeFakeLock } from './helpers/lock'
@@ -445,6 +445,18 @@ describe('namespace provisioning outlives the request that asked for it', () => 
 			namespaceId: 'apps-prod',
 			mutation: 'reconcile',
 		})
+		const access: PullRequestAccessJobMessage = {
+			kind: 'pull_request_access',
+			connectionId: 'connection-a',
+			installationId: 42,
+			appId: 'notes',
+			pullNumber: 7,
+			headSha: 'a'.repeat(40),
+			baseRef: 'main',
+		}
+		expect(decodeControlJobMessage(access)).toEqual(access)
+		expect(() => decodeControlJobMessage({ ...access, headSha: 'main' })).toThrow('pull request access job payload is invalid')
+		expect(() => decodeControlJobMessage({ ...access, extra: true })).toThrow('pull request access job payload is invalid')
 		expect(() => decodeControlJobMessage({ kind: 'sweep' })).toThrow('unknown kind')
 		expect(() => decodeControlJobMessage({ kind: 'namespace', mutation: 'provision' })).toThrow('no namespaceId')
 		expect(() => decodeControlJobMessage({ kind: 'namespace', namespaceId: '', mutation: 'reconcile' })).toThrow('no namespaceId')

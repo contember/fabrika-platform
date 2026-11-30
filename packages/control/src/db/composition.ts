@@ -15,6 +15,7 @@ import { OperationsReleaseRepository } from './operations-releases'
 import { OpsKeyRepository } from './ops-keys'
 import { PlatformTransportKeyRepository } from './platform-transport-keys'
 import { RepoPollingRepository } from './polling'
+import { PullRequestAccessCheckRepository } from './pull-request-checks'
 import { PushKeyRepository } from './push-keys'
 import { ControlRegistryRepository } from './registry'
 import { ApplicationObjectsRepository, RestoreRepository } from './restores'
@@ -41,6 +42,7 @@ export interface ControlRepositories {
 	membershipKeys: MembershipKeyRepository
 	tokenKeys: TokenKeyRepository
 	pushKeys: PushKeyRepository
+	pullRequestAccessChecks: PullRequestAccessCheckRepository
 	opsKeys: OpsKeyRepository
 	platformTransportKeys: PlatformTransportKeyRepository
 	mailMessages: MailMessageRepository
@@ -79,6 +81,7 @@ export function createControlRepositories(db: SqlDatabase, options: ControlRepos
 		membershipKeys: new MembershipKeyRepository(db),
 		tokenKeys: new TokenKeyRepository(db),
 		pushKeys: new PushKeyRepository(db),
+		pullRequestAccessChecks: new PullRequestAccessCheckRepository(db, now),
 		opsKeys: new OpsKeyRepository(db),
 		platformTransportKeys: new PlatformTransportKeyRepository(db),
 		mailMessages: new MailMessageRepository(db, options.mailContent ?? null),

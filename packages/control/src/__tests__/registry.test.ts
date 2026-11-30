@@ -16,7 +16,7 @@ import { AppEnvTriggerRefConflictError } from '../db'
 import type { AnonymousReadability, CommitSource } from '../github/source/commit-files'
 import { ConnectionWebhookVerifier } from '../github/triggers/push-event'
 import { handleWebhook } from '../github/triggers/webhook'
-import { type ControlJobMessage, type DeployJobMessage, logsKey } from '../run-lifecycle'
+import { type ControlJobMessage, type DeployJobMessage, logsKey, type PullRequestAccessJobMessage } from '../run-lifecycle'
 import type { ControlRpcDeps } from '../services'
 import { parseVaultRef, Vault } from '../vault'
 import { memoryCommits } from './helpers/commits'
@@ -1594,7 +1594,7 @@ describe('trigger refs are stored in their full form', () => {
 			githubInstallationId: 42,
 		})
 		expect((await put(deps, 'prod', 'deploy/prod')).status).toBe(200)
-		const sent: DeployJobMessage[] = []
+		const sent: (DeployJobMessage | PullRequestAccessJobMessage)[] = []
 
 		const response = await handleWebhook(
 			await pushWebhookRequest({
@@ -1620,7 +1620,7 @@ describe('trigger refs are stored in their full form', () => {
 		expect(response.status).toBe(200)
 		expect(sent).toHaveLength(1)
 		const [message] = sent
-		if (message === undefined) throw new Error('no deploy was enqueued')
+		if (message === undefined || message.kind !== undefined) throw new Error('no deploy was enqueued')
 		expect(await deps.repositories.runs.getRun(message.runId)).toMatchObject({ env: 'prod', ref: 'refs/heads/deploy/prod', trigger: 'webhook' })
 	})
 })
