@@ -517,16 +517,22 @@ export function DataSections(
 				reachable={view.kind !== 'no-channel'}
 				onChanged={onChanged}
 			/>
-			{/* Without a data channel no operation runs: a history there holds only what ran before, else it is left out. */}
-			{(view.kind !== 'no-channel' || (operations.kind === 'ok' && operations.value.items.length > 0)) && (
-				<section>
-					<div className="section-head">
-						<h2>Operations</h2>
-					</div>
-					<p className="section-note">Maintenance, backups, migrations, restores and recoveries the platform ran on this environment, newest first.</p>
-					{operations.kind === 'ok' ? <OperationsTable page={operations.value} /> : <ReadProblem read={operations} />}
-				</section>
-			)}
+			<section>
+				<div className="section-head">
+					<h2>Operations</h2>
+				</div>
+				{/* Without a data channel no operation runs: a history there holds only what ran before, never an empty table. */}
+				{view.kind === 'no-channel' && (operations.kind !== 'ok' || operations.value.items.length === 0)
+					? <p className="section-note">No operation runs here while the console cannot reach the data.</p>
+					: (
+						<>
+							<p className="section-note">
+								Maintenance, backups, migrations, restores and recoveries the platform ran on this environment, newest first.
+							</p>
+							{operations.kind === 'ok' ? <OperationsTable page={operations.value} /> : <ReadProblem read={operations} />}
+						</>
+					)}
+			</section>
 			{view.kind === 'ok' && <ContentsSections view={view.value} />}
 		</>
 	)

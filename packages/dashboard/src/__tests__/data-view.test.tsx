@@ -236,8 +236,9 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 		expect(html).toContain('maintenance, restore and recovery are not available here')
 		expect(html).toContain('ask its developers to deploy it with a current fabrika version, at a public address')
 		expect(html).not.toContain('framework release')
-		// The operations history cannot fill there, so neither it nor a second copy of the notice shows.
-		expect(html).not.toContain('<h2>Operations</h2>')
+		// The operations history cannot fill there: one line says so, with no empty table and no second copy of the notice.
+		expect(html).toContain('No operation runs here while the console cannot reach the data.')
+		expect(html).not.toContain('Maintenance, backups, migrations, restores and recoveries')
 		expect(html.split('The console cannot reach').length).toBe(2)
 	})
 
