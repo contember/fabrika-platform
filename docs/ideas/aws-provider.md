@@ -721,8 +721,8 @@ the RDS bundle; N5's credential source reads the container credentials endpoint
          alone (`/fabrika/platform/<task>/*`, a service's database URL among them, which the command derives from the
          service's password). A secret two services share is written once per reader, under each one's path. The
          setup alone reads the database's path: the master's password and the services'.
-       - **Task roles.** Control's is the access stack's. Operations' reaches its blob bucket alone. IAM, the proxy
-         and the setup take none.
+       - **Task roles.** Control's is the access stack's. Operations' reaches its blob bucket alone. IAM's holds
+         nothing but, with an SES identity, sending mail as it. The proxy and the setup take none.
        - **One security group per task, the rules exact.** The proxy admits the platform balancer's group alone and
          dials the three services. IAM admits the proxy, Control and Operations (their RPC). Control admits the proxy
          and IAM (the mail relay). Operations admits the proxy and Control (the catalog sync). Each group's default

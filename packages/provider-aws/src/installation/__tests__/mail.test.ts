@@ -1,5 +1,5 @@
-// The installation's SES grant: `ses:SendEmail` on the one identity the operator names, held by IAM's task role (made
-// for it alone) and Control's, recorded with the installation's choices, absent without an identity.
+// The installation's SES grant: `ses:SendEmail` on the one identity the operator names, held by IAM's task role (always
+// there, holding nothing else) and Control's, recorded with the installation's choices, absent without an identity.
 
 import { describe, expect, test } from 'bun:test'
 import { AWS_CONTROL_MAIL_POLICY, type AwsAccessInput, awsAccessStack } from '../access'
@@ -72,11 +72,14 @@ describe("the installation's SES grant", () => {
 		expect(() => awsSesSendStatement(ACCOUNT, '*')).toThrow('aws: the SES identity is not a lower-case domain or address')
 	})
 
-	test("without an identity IAM's task has no role and Control's no mail policy, as before", () => {
-		expect(resourcesOf(awsRuntimeStack(runtimeInput).template)['IamTaskRole']).toBeUndefined()
+	test("without an identity IAM's role is there with no policy, its task still names it, and Control has no mail policy", () => {
+		// The role outlives the grant: removing the identity never leaves IAM's task definition naming a role that is gone.
+		const role = resourcesOf(awsRuntimeStack(runtimeInput).template)['IamTaskRole']
+		expect(role?.Properties['RoleName']).toBe(AWS_IAM_TASK_ROLE)
+		expect(role?.Properties['Policies']).toBeUndefined()
 		expect(resourcesOf(awsAccessStack(accessInput).template)['ControlMailPolicy']).toBeUndefined()
 		const iam = resourcesOf(awsServicesStack(servicesInput).template)['IamTaskDefinition']
-		expect(iam?.Properties['TaskRoleArn']).toBeUndefined()
+		expect(iam?.Properties['TaskRoleArn']).toBe(`arn:aws:iam::${ACCOUNT}:role/fabrika/platform/${AWS_IAM_TASK_ROLE}`)
 	})
 
 	test("with one, IAM's own role and a policy on Control's role send as it, and nothing else", () => {
@@ -96,9 +99,6 @@ describe("the installation's SES grant", () => {
 			Roles: [{ Ref: 'ControlRole' }],
 			PolicyDocument: { Version: '2012-10-17', Statement: [SEND] },
 		})
-
-		const iam = resourcesOf(awsServicesStack({ ...servicesInput, iamTaskRole: true }).template)['IamTaskDefinition']
-		expect(iam?.Properties['TaskRoleArn']).toBe(`arn:aws:iam::${ACCOUNT}:role/fabrika/platform/${AWS_IAM_TASK_ROLE}`)
 	})
 })
 

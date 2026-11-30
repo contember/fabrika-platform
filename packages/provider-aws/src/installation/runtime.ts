@@ -9,7 +9,7 @@
 //   command derives from the service's password under the database's path and is the only writer of. The setup alone
 //   reads the database's path: the master's password, and the services' passwords, which it sets.
 // - **The task roles.** Control's is the access stack's (`fabrika-control`); Operations' reaches its blob bucket alone;
-//   IAM's exists only with an SES identity and may only send mail as it (`mail.ts`); the proxy and the setup call no
+//   IAM's holds nothing but, with an SES identity, sending mail as it (`mail.ts`); the proxy and the setup call no
 //   AWS API and take none.
 // - **One security group per task, rules exact.** The platform proxy admits only the platform balancer's group, on its
 //   request and health ports, and dials the three services on their port. Each service admits only who calls it: IAM
@@ -81,7 +81,7 @@ export function awsPlatformExecutionRole(task: AwsPlatformTask): string {
 
 /** Operations' task role. */
 export const AWS_OPERATIONS_TASK_ROLE = 'fabrika-platform-operations'
-/** IAM's task role, created only with an SES identity: its one grant is sending mail as it. */
+/** IAM's task role: with an SES identity its one grant is sending mail as it, without one it holds none. */
 export const AWS_IAM_TASK_ROLE = 'fabrika-platform-iam'
 
 /** Operations' blob bucket. */
@@ -96,7 +96,7 @@ export interface AwsRuntimeInput {
 	readonly platform: AwsNetworkOutputs
 	/** The balancers' outputs: the platform balancer's group, the only one the platform proxy admits. */
 	readonly balancers: Pick<AwsBalancersOutputs, 'platformBalancerGroupId'>
-	/** The SES identity IAM may send as (`mail.ts`): with one, IAM's task gets a role that holds that grant alone. */
+	/** The SES identity IAM may send as (`mail.ts`): with one, IAM's task role holds that grant alone. */
 	readonly sesIdentity?: string
 }
 
@@ -282,17 +282,17 @@ export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 		},
 	}
 
-	if (input.sesIdentity !== undefined) {
-		resources['IamTaskRole'] = {
-			Type: 'AWS::IAM::Role',
-			Properties: {
-				RoleName: AWS_IAM_TASK_ROLE,
-				Path: AWS_PLATFORM_PATH,
-				PermissionsBoundary: awsPlatformBoundaryArn(a),
-				AssumeRolePolicyDocument: trust('ecs-tasks.amazonaws.com', a, { like: `arn:aws:ecs:${r}:${a}:*` }),
-				Policies: [policy('mail', [awsSesSendStatement(a, input.sesIdentity)])],
-			},
-		}
+	// Always there, so IAM's task definition always names a role that exists: removing the mail grant drops the policy
+	// alone, and an IAM task ECS starts meanwhile still gets its role, whatever stack of the run comes between.
+	resources['IamTaskRole'] = {
+		Type: 'AWS::IAM::Role',
+		Properties: {
+			RoleName: AWS_IAM_TASK_ROLE,
+			Path: AWS_PLATFORM_PATH,
+			PermissionsBoundary: awsPlatformBoundaryArn(a),
+			AssumeRolePolicyDocument: trust('ecs-tasks.amazonaws.com', a, { like: `arn:aws:ecs:${r}:${a}:*` }),
+			...(input.sesIdentity === undefined ? {} : { Policies: [policy('mail', [awsSesSendStatement(a, input.sesIdentity)])] }),
+		},
 	}
 
 	const outputs: Record<string, JsonValue> = { NamespaceArn: { Value: { 'Fn::GetAtt': ['Namespace', 'Arn'] } } }

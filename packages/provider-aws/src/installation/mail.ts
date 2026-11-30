@@ -7,7 +7,8 @@
 //   (`FABRIKA_EMAIL_SES_REGION`), not necessarily the installation's. The identity's ARN names this account alone.
 // - **Configuration sets.** A message that names a configuration set (`FABRIKA_EMAIL_SES_CONFIGURATION_SET`) is
 //   authorized against it too, so the grant reaches this account's configuration sets; a set holds no mail of its own.
-// - **Without an identity no grant**, and IAM's task carries no role, as before.
+// - **Without an identity no grant.** IAM's task role (`runtime.ts`) is there either way and holds nothing then, so
+//   removing the identity drops a policy and never a role IAM's task definition still names.
 //
 // UNVERIFIED: that SES v2's `SendEmail` is authorized as `ses:SendEmail` on the identity and the configuration set
 // follows the Service Authorization Reference; it was not checked against an account.

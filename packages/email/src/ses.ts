@@ -1,6 +1,6 @@
 // Amazon SES's API v2 `SendEmail` (https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html), a
 // `Simple` message, built from AWS's documentation in November 2026 and checked only against a stubbed `fetch` (backlog
-// 300). It has no idempotency key; a 200 means SES took the message, which it may still not send (a recipient on the
+// 308). It has no idempotency key; a 200 means SES took the message, which it may still not send (a recipient on the
 // account's suppression list is accepted and dropped). Every request is signed with Signature Version 4 by
 // `@fabrika/aws-signing`, the AWS provider's own signer (ADR-0081): no AWS SDK.
 //
@@ -28,7 +28,15 @@ import { z } from 'zod'
 import { type EmailProvider, parseProviderVariables } from './config.js'
 import { base64Of } from './content.js'
 import { EmailDeliveryError, type EmailMessage, type EmailSenderCapabilities, oneClickUnsubscribeHeaders } from './email.js'
-import { type HttpEmailRequest, HttpEmailSender, type HttpEmailSenderOptions, isChannelName, isCredential, optionalVariable } from './http-sender.js'
+import {
+	formatMailbox,
+	type HttpEmailRequest,
+	HttpEmailSender,
+	type HttpEmailSenderOptions,
+	isChannelName,
+	isCredential,
+	optionalVariable,
+} from './http-sender.js'
 import type { ProviderResponse } from './http.js'
 
 /** The service a SES request is signed for. */
@@ -222,8 +230,7 @@ function sesErrorType(response: ProviderResponse): string | undefined {
  * encoded words; an ASCII name with a special is a quoted string, which validation keeps quotable.
  */
 export function sesMailbox(address: string, name: string | undefined): string {
-	if (name === undefined) return address
-	if (/^[\x20-\x7e]*$/.test(name)) return /[()[\]:;@,.]/.test(name) ? `"${name}" <${address}>` : `${name} <${address}>`
+	if (name === undefined || /^[\x20-\x7e]*$/.test(name)) return formatMailbox(address, name)
 	return `${encodedWords(name)} <${address}>`
 }
 

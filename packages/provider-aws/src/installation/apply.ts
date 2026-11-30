@@ -220,19 +220,7 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 	await runDatabaseSetup(input, definition, awsDatabaseSetupRun({ platform, runtime, database }).network, newToken())
 
 	const variables = await input.parameters(state)
-	await apply(
-		awsServicesStack({
-			accountId: plan.accountId,
-			region: plan.region,
-			platform,
-			runtime,
-			database,
-			balancers,
-			images,
-			variables,
-			iamTaskRole: plan.sesIdentity !== undefined,
-		}),
-	)
+	await apply(awsServicesStack({ accountId: plan.accountId, region: plan.region, platform, runtime, database, balancers, images, variables }))
 	await connectServices(input)
 	log(
 		`aws: the platform serves; point ${AWS_PLATFORM_SERVICES.map((service) => plan.hosts[service]).join(', ')} at ${balancers.platformBalancerDnsName}`,

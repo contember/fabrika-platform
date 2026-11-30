@@ -160,8 +160,6 @@ export interface AwsServicesInput extends AwsPlace {
 	 * command writes. None may be one the template or the image sets itself.
 	 */
 	readonly variables: Readonly<Record<'iam' | 'control' | 'operations' | 'proxy', readonly string[]>>
-	/** Whether IAM's task takes its role (`runtime.ts`'s `AWS_IAM_TASK_ROLE`), which exists only with an SES identity. */
-	readonly iamTaskRole?: boolean
 }
 
 function checkPlace(place: AwsPlace): void {
@@ -303,7 +301,7 @@ export function awsServicesStack(input: AwsServicesInput): AwsStack {
 	const taskRole = (task: AwsPlatformServiceTask): string | undefined => {
 		if (task === 'control') return parts.role(AWS_CONTROL_ROLE)
 		if (task === 'operations') return parts.role(AWS_OPERATIONS_TASK_ROLE)
-		return input.iamTaskRole === true ? parts.role(AWS_IAM_TASK_ROLE) : undefined
+		return parts.role(AWS_IAM_TASK_ROLE)
 	}
 	const resources: Record<string, JsonValue> = {}
 	for (const task of AWS_PLATFORM_SERVICE_TASKS) {
