@@ -105,11 +105,13 @@ export type EcsRolloutState = 'in_progress' | 'completed' | 'failed'
 export interface EcsDeployment {
 	readonly id: string
 	/**
-	 * `primary` is the deployment the service moves to; `active` an older one still running tasks; `inactive` one whose
-	 * tasks are all stopped. ECS drops a replaced deployment from the list once it is done, so a deployment missing here
-	 * is not a verdict on it (B8 reads the verdict from the service deployment instead).
+	 * `primary` is the deployment the service moves to; `active` an older one still running tasks; `draining` an older
+	 * one whose tasks are being stopped; `inactive` one whose tasks are all stopped. ECS drops a replaced deployment from
+	 * the list once it is done, so a deployment missing here is not a verdict on it (B8 reads the verdict from the
+	 * service deployment instead). `draining` is not in ECS's API reference (which lists the other three); a live
+	 * account answered it for the deployment a redeploy replaced (2026-11-30), and an answer naming it was refused whole.
 	 */
-	readonly status: 'primary' | 'active' | 'inactive'
+	readonly status: 'primary' | 'active' | 'draining' | 'inactive'
 	readonly taskDefinitionArn: string
 	readonly rolloutState: EcsRolloutState | null
 	readonly runningCount: number
@@ -344,7 +346,12 @@ const TASK_STATUSES: Readonly<Record<string, EcsTaskRun['status']>> = {
 	DELETED: 'stopped',
 }
 
-const DEPLOYMENT_STATUSES: Readonly<Record<string, EcsDeployment['status']>> = { PRIMARY: 'primary', ACTIVE: 'active', INACTIVE: 'inactive' }
+const DEPLOYMENT_STATUSES: Readonly<Record<string, EcsDeployment['status']>> = {
+	PRIMARY: 'primary',
+	ACTIVE: 'active',
+	DRAINING: 'draining',
+	INACTIVE: 'inactive',
+}
 const ROLLOUT_STATES: Readonly<Record<string, EcsRolloutState>> = { IN_PROGRESS: 'in_progress', COMPLETED: 'completed', FAILED: 'failed' }
 const SERVICE_STATUSES: Readonly<Record<string, EcsService['status']>> = { ACTIVE: 'active', DRAINING: 'draining', INACTIVE: 'inactive' }
 
