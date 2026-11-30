@@ -294,7 +294,11 @@ for (const backend of backends) {
 				republished: [],
 				interruptRepublish: false,
 				provider: shape === 'object' ? fakeControlProvider : keepingProvider(store, prepared),
-				deploys: { servesDataOperations: () => Promise.resolve(true), run: () => Promise.resolve(), finishRun: () => Promise.resolve() },
+				deploys: {
+					servesDataOperations: () => Promise.resolve(true),
+					run: () => Promise.resolve({ replacedRunning: false }),
+					finishRun: () => Promise.resolve(),
+				},
 				get now() {
 					return clock.now
 				},

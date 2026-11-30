@@ -227,6 +227,12 @@ export interface ProviderTerminalOutcome {
 	 * Absent means unknown, and Control then assumes the run may have changed something.
 	 */
 	readonly untouched?: boolean
+	/**
+	 * Only on a succeeded `rollback` deploy: the provider confirmed that nothing runs the failed version any more
+	 * (Cloudflare: the deployment with the immediate code update was accepted). Absent means unconfirmed, and Control
+	 * waits for the deferred update.
+	 */
+	readonly replacedRunning?: true
 }
 
 /** Running means external settlement is unresolved, including an ambiguous submission response. */

@@ -633,6 +633,13 @@ export class RunInvocation {
 
 type DeployStatus = 'running' | 'awaiting_approval' | 'succeeded' | 'failed' | 'skipped' | 'deferred'
 
+/** A deploy's status, and whether its provider confirmed that nothing runs the version it rolled back. */
+interface DeployResult {
+	readonly runId: string
+	readonly status: DeployStatus
+	readonly replacedRunning?: true
+}
+
 /**
  * Execute one queued deploy through the statically selected provider.
  *
@@ -665,7 +672,7 @@ export async function executeDeployUnderLease(
 	message: DeployJobMessage,
 	lease: Lease,
 	objects?: ApplicationObjects,
-): Promise<{ runId: string; status: DeployStatus }> {
+): Promise<DeployResult> {
 	const candidate = await deps.repositories.runs.getRun(message.runId)
 	if (candidate === null) {
 		return { runId: message.runId, status: 'skipped' }
@@ -689,10 +696,14 @@ export function operationDeploys(deps: RunDeps): OperationDeploys {
 			return access !== undefined && deps.provider.opsChannel?.(access) === true && deps.provider.dataOperations?.(access) === true
 		},
 		async run(lease, runId, objects) {
-			await executeDeployUnderLease(deps, { runId }, lease, objects)
+			const result = await executeDeployUnderLease(deps, { runId }, lease, objects)
 			lease.assertHeld()
 			const run = await deps.repositories.runs.getRun(runId)
-			if (run?.status === 'running') await settleUnderLease(deps, RunInvocation.underLease(deps, lease, run))
+			if (run?.status === 'running') {
+				await settleUnderLease(deps, RunInvocation.underLease(deps, lease, run))
+				return { replacedRunning: false }
+			}
+			return { replacedRunning: result.replacedRunning === true }
 		},
 		async finishRun(lease, runId, status) {
 			await finishMigrationRun(deps, lease, runId, status)
@@ -752,11 +763,12 @@ async function deployUnder(
 	invocation: RunInvocation,
 	operationDeploy: boolean,
 	objects?: ApplicationObjects,
-): Promise<{ runId: string; status: DeployStatus }> {
+): Promise<DeployResult> {
 	const runId = candidate.id
 	const dryRun = message.dryRun === true
 	const runs = deps.repositories.runs
 	let accepted = false
+	let replacedRunning = false
 	// Lock order is always app/env, then namespace: a namespace path never takes an app/env lease.
 	let namespaceLease: Lease | null = null
 	let logWriter: RunLogWriter | null = null
@@ -1244,12 +1256,16 @@ async function deployUnder(
 			}
 			const untouched = outcome.state === 'failed' && outcome.untouched === true
 			await invocation.write((fence) => runs.markRunFinished(runId, finished, exitCode, fence, untouched))
+			replacedRunning = finished === 'succeeded' && outcome.state === 'succeeded' && outcome.replacedRunning === true
 			if (finished === 'succeeded' && !dryRun) await retirePlatformKeys(deps, approvedRow, run)
 			await projectTerminalRun(deps, runId, dryRun, finished, outcome.artifactState)
 			return finished
 		}
 		const guarded = barrierInstalled ? await guardedMigrations(deps, approvedRow, invocation.work.signal) : null
-		if (guarded === null) return { runId, status: await deployRun() }
+		if (guarded === null) {
+			const status = await deployRun()
+			return replacedRunning ? { runId, status, replacedRunning: true } : { runId, status }
+		}
 		const pending = guarded.pending.length === 1 ? '1 application migration' : `${guarded.pending.length} application migrations`
 		// The candidate's object records a bookmark before it migrates, so nothing is restricted (ADR-0069 §3).
 		const recordsBookmark = approvedAccess !== undefined && deps.provider.migrationBookmark?.(approvedAccess) === true
