@@ -3,8 +3,8 @@ import { BuzolaProvider } from '@buzola/router/react'
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { SurfaceSection, surfaceSummary } from '../components/app-detail/SurfaceSection'
-import type { AppEnvDto, SurfaceEndpointDto } from '../lib/api'
+import { endpointFacts, SurfaceSection, surfaceSummary } from '../components/app-detail/SurfaceSection'
+import type { AppEnvDto, RunDto, SurfaceEndpointDto } from '../lib/api'
 
 const FORM: SurfaceEndpointDto = {
 	id: 'apply',
@@ -57,14 +57,14 @@ const environment = (env: string, surface: SurfaceEndpointDto[]): AppEnvDto => (
 })
 
 // The real route of a run, so the summary's link resolves to the path the console serves.
-const section = (env: AppEnvDto): string =>
+const section = (env: AppEnvDto, published: RunDto | null = null): string =>
 	renderToStaticMarkup(createElement(BuzolaProvider, {
 		router: new Router({
 			routes: buildRouteTree([{ path: '/', component: () => null, isIndex: true }]),
 			adapter: createMemoryNavigationAdapter(),
 			pageRegistry: { 'runs/detail': '/runs/:id' },
 		}),
-	}, createElement(SurfaceSection, { env })))
+	}, createElement(SurfaceSection, { env, published })))
 
 describe('the surface in the console', () => {
 	test('the summary counts the endpoints of each reach, most exposed first, and names only the reaches there are', () => {
@@ -90,11 +90,61 @@ describe('the surface in the console', () => {
 		expect(folded).not.toContain('anyone')
 		expect(markup).toContain(
 			'<p class="surface-summary"><code>prod.notes.example.test</code>'
-				+ '<span>1 for anyone · 1 for machines and signed-in people, published by <a href="/runs/01a144a6-prod">run <code>01a144a6</code></a></span></p>',
+				+ '<span>1 for anyone · 1 for machines and signed-in people, published by <a href="/runs/01a144a6-prod">its deploy</a></span></p>',
 		)
 		expect(markup).toContain('<span class="chip chip-accent">anyone</span>')
 		expect(markup).toContain('<td><span class="muted">nothing</span></td><td><span>no rate limit and no challenge</span></td>')
 		expect(markup).toContain('<td><span class="muted small">human, machine</span> with <code>notes.read</code> (on <code>note</code>)</td>')
+	})
+
+	test('the deploy that published the endpoints is named by its commit, not by a run id', () => {
+		const env = environment('prod', [FORM])
+		const run: RunDto = {
+			id: env.publishedRunId ?? '',
+			appId: 'notes',
+			env: 'prod',
+			ref: 'refs/heads/main',
+			commitSha: 'd439edf'.padEnd(40, '0'),
+			trigger: 'webhook',
+			actor: null,
+			status: 'succeeded',
+			exitCode: 0,
+			externalRunId: null,
+			logKey: null,
+			createdAt: 1,
+			startedAt: 1,
+			finishedAt: 2,
+			cancelRequestedAt: null,
+		}
+		const markup = section(env, run)
+		expect(markup).toContain('published by <a href="/runs/01a144a6-prod">the deploy of <code>d439edf</code></a>')
+		expect(markup).not.toContain('01a144a6</code>')
+	})
+
+	test('a column lists only what widens an endpoint; what stands in front sits under its requirement, default limits said once', () => {
+		const limits = 'waits at most 30 s for a body of at most 65536 bytes, then runs at most 10 s'
+		const root = 'takes any `workspace` value under an application-wide grant: an opaque root, unchecked'
+		const endpoint: SurfaceEndpointDto = {
+			...GET,
+			reach: 'anyone',
+			notes: [root, 'no rate limit and no challenge', limits],
+			noteFacts: [
+				{ topic: 'opaque-root', text: root },
+				{ topic: 'guards', text: 'no rate limit and no challenge' },
+				{ topic: 'limits', text: limits, default: true },
+			],
+		}
+		expect(endpointFacts(endpoint)).toEqual({
+			widens: [{ topic: 'opaque-root', text: root }],
+			inFront: [{ topic: 'guards', text: 'no rate limit and no challenge' }],
+			defaultLimits: { topic: 'limits', text: limits, default: true },
+		})
+		const markup = section(environment('prod', [endpoint, { ...endpoint, id: 'api.other', path: '/api/other' }]))
+		expect(markup).toContain('<th class="grow">Also allows</th>')
+		expect(markup).not.toContain('Opens it further')
+		// The default limits are said once, in the section's note, not on every row.
+		expect(markup.split('at most 10 s')).toHaveLength(2)
+		expect(markup).toContain('<span class="warn-text">takes any <code>workspace</code> value')
 	})
 
 	test('an environment with nothing published says so; a published release without endpoints to list says that instead', () => {

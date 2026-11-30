@@ -6,6 +6,7 @@ import { DeviationsSection } from '../../components/app-detail/DeviationsSection
 import { SurfaceSection } from '../../components/app-detail/SurfaceSection'
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
 import { EmptyState } from '../../components/Table'
+import { api } from '../../lib/api'
 import { readRoleHolders, roleHoldersTarget } from '../../lib/role-holders'
 import { readSelfAdmin } from '../../lib/self-admin'
 import { consoleSession } from '../../lib/session'
@@ -18,15 +19,18 @@ export default createPage()
 		const envs = frame.envs.map((env) => env.env)
 		// One IAM read per environment opened, which IAM records.
 		const counted = roleHoldersTarget({ appId: params.id, env: params.env, envs, iam: session.iam, peopleApps })
-		const [selfAdmin, holders] = await Promise.all([
+		const publishedRunId = frame.envs.find((env) => env.env === params.env)?.publishedRunId ?? null
+		const [selfAdmin, holders, published] = await Promise.all([
 			readSelfAdmin(params.id, envs, session),
 			counted === null ? null : readRoleHolders(counted),
+			// Names the deploy by its commit; a caller who may not read runs gets the link alone.
+			publishedRunId === null ? null : api.runs.get({ runId: publishedRunId }).catch(() => null),
 		])
-		return { ...frame, selfAdmin, peopleApps, holders }
+		return { ...frame, selfAdmin, peopleApps, holders, published }
 	})
 	.route('/apps/:id/access/:env')
 	.render(({ data, params, invalidate }) => {
-		const { app, envs, selfAdmin, peopleApps, holders } = data
+		const { app, envs, selfAdmin, peopleApps, holders, published } = data
 		const states = useEnvironmentStates(envs)
 		const env = envs.find((candidate) => candidate.env === params.env)
 		return (
@@ -52,7 +56,7 @@ export default createPage()
 						: <EmptyState icon="shield" title={`No environment ${params.env}`} body="Choose one of the application's environments above." />
 					: (
 						<>
-							<SurfaceSection env={env} />
+							<SurfaceSection env={env} published={published?.id === env.publishedRunId ? published : null} />
 							<AccessMapSection env={env} people={peopleApps.includes(appEnvironmentId(env.appId, env.env))} holders={holders} />
 							<DeviationsSection env={env} />
 						</>
