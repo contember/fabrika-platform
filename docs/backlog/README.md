@@ -177,4 +177,6 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [305](305-deploy-request-looser-than-credentials.md): A deploy hands out workload and connector keys with the provisioning key, so a `credentials` mode stricter than `deploy-request` does not hold against whoever may deploy.
 - [306](306-an-iam-policy-edit-can-restore-an-issuers-cover.md): A machine's edit of an IAM-level policy that gives an issuer `iam.admin` again restores what the issuer's keys hold, past the `credentials` mode.
 - [307](307-security-alert-privileged-list-can-stall.md): 500 or more privileged sign-ins within 15 minutes stall the security alerts' mark, so newer privileged sign-ins go unalerted for up to a day.
+- [308](308-verify-the-ses-email-adapter-on-a-live-account.md): The SES email adapter and the AWS installation's SES grant follow AWS's documentation and are checked against a stubbed `fetch` only; confirm them on a live account.
+- [309](309-ses-bounces-and-complaints-reach-the-platform.md): SES reports bounces and complaints to an event destination or the Return-Path, which Fabrika reads neither of, so a bounced sign-in mail shows as `sent`.
 - [10](10-app-scope-secrets-on-zerops.md) — Control refuses an `app`-scoped secret on Zerops today; record that as the decision, or replicate per service.

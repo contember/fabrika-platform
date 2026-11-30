@@ -115,7 +115,7 @@ describe('the IAM Bun runtime environment', () => {
 		await expect(createRuntime({ ...source, FABRIKA_EMAIL_FROM: '' })).rejects.toThrow('FABRIKA_EMAIL_FROM is missing')
 		await expect(createRuntime({ ...source, FABRIKA_EMAIL_RESEND_API_KEY: '' })).rejects.toThrow('FABRIKA_EMAIL_RESEND_API_KEY is missing')
 		await expect(createRuntime({ ...source, FABRIKA_EMAIL_PROVIDER: 'smtp' })).rejects.toThrow(
-			'FABRIKA_EMAIL_PROVIDER must be none or one of: ahasend, brevo, cloudflare, lettermint, postmark, resend, smartemailing',
+			'FABRIKA_EMAIL_PROVIDER must be none or one of: ahasend, brevo, cloudflare, lettermint, postmark, resend, ses, smartemailing',
 		)
 	})
 
@@ -129,7 +129,7 @@ describe('the IAM Bun runtime environment', () => {
 			await runtime.shutdown()
 		}
 		await expect(createRuntime(source)).rejects.toThrow(
-			'FABRIKA_EMAIL_PROVIDER must be none or one of: ahasend, brevo, cloudflare, lettermint, postmark, resend, smartemailing',
+			'FABRIKA_EMAIL_PROVIDER must be none or one of: ahasend, brevo, cloudflare, lettermint, postmark, resend, ses, smartemailing',
 		)
 	})
 

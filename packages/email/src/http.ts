@@ -17,6 +17,8 @@ export interface ProviderRequest {
 export interface ProviderResponse {
 	readonly ok: boolean
 	readonly status: number
+	/** The answer's headers, for a provider that names a refusal there (SES's `x-amzn-ErrorType`). Never put into an error. */
+	readonly headers: Headers
 	/** The parsed JSON body, or undefined when it is not JSON. Never put into an error. */
 	readonly body: unknown
 }
@@ -42,7 +44,7 @@ export async function postToProvider(request: ProviderRequest): Promise<Provider
 			throw redirectError(request.label, response.status)
 		}
 		const text = await untilAborted(response.text(), signal)
-		return { ok: response.ok, status: response.status, body: parseJson(text) }
+		return { ok: response.ok, status: response.status, headers: response.headers, body: parseJson(text) }
 	} catch (error) {
 		if (error instanceof EmailDeliveryError) throw error
 		if (request.signal.aborted) throw abortedError(request.label)
