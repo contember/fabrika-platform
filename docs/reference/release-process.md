@@ -101,7 +101,7 @@ A diagnostic that the ported release reports is fixed at its cause in the same c
 1. On an up-to-date `main`, run `bun run release:bump --tag=v1.2.3`, review the diff, and run `bun run format` and `bun run check:ci`.
 2. Commit the result as `chore: release v1.2.3` and land it on `main`.
 3. Tag that commit `v1.2.3` and push the tag. `.github/workflows/release.yml` verifies, validates, packs, smokes, publishes and runs the registry smoke.
-4. Upgrade an installation only once that run is green, so the release is on npm. A failed publish blocks every upgrade to the tag ([Deployment boundary](#deployment-boundary)).
+4. Upgrade an installation only once that run is green, so the release is on npm. Do not upgrade an installation to a tag whose publish failed ([Deployment boundary](#deployment-boundary)).
 
 ## Cutting a hotfix
 
@@ -233,7 +233,13 @@ The `example-mirror` job of `release.yml` refreshes the mirror after every relea
 
 The upstream repository verifies and distributes Fabrika. It does not deploy customer accounts.
 
-Publish first, then upgrade. An installation runs the git checkout of its tag, but every application deploy it runs needs that release on npm too. Control checks an application of its own minor with its own release ([The source version](#the-source-version)), so the `check` step of a Cloudflare deploy installs `@fabrika/check` at the installation's version from npm. On a tag whose publish failed, the platform deploys cleanly, and then every application deploy fails at `check` before anything deploys, until the release is published. Zerops refuses such a checkout already ([`zerops-platform.md`](zerops-platform.md#the-checker-version)). A run that failed at `check` is not retried: deploy it again once the release is on npm.
+Publish first, then upgrade. An installation runs the git checkout of its tag, but its application deploys need the release on npm too.
+
+- The `check` step of a Cloudflare deploy installs `@fabrika/check` from npm, at the release of the reader that read the application.
+- For an application on the installation's own minor, that release is the installation's own ([The framework window](#the-framework-window)). An application on an older minor uses its bundled reader's release, which is already on npm.
+- On a tag whose checker is missing from npm, the platform deploys cleanly. Every deploy of an application on its minor then fails at `check` before anything deploys, until the release is published.
+
+Zerops refuses such a checkout already ([`zerops-platform.md`](zerops-platform.md#the-checker-version)). A run that failed at `check` is not retried: deploy it again once the release is on npm.
 
 Cloudflare installation creates a per-account repository whose workflow checks out the exact `fabrika.ref`. That workflow builds the runner image into the target account's own registry, then deploys IAM, Operations, the runner, and control. Active runner containers receive a 20-minute rollout grace before they become eligible for replacement.
 
