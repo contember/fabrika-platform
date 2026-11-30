@@ -878,11 +878,28 @@ function mountConfigs(
 	environment: CapturedEnvironment,
 	operations: OperationsSettings | null,
 	problems: string[],
+	pushKey: string | null,
 ): ReadonlyMap<string, BrowserConfig> {
-	return browserConfigs(artifact, environment, {
-		dsn: operations === null ? null : (environment.framework['FABRIKA_OPERATIONS_DSN'] ?? '').trim(),
-		release: environment.framework['FABRIKA_RELEASE']?.trim() || null,
-	}, problems)
+	return browserConfigs(
+		artifact,
+		environment,
+		{
+			dsn: operations === null ? null : (environment.framework['FABRIKA_OPERATIONS_DSN'] ?? '').trim(),
+			release: environment.framework['FABRIKA_RELEASE']?.trim() || null,
+		},
+		problems,
+		pushKey,
+	)
+}
+
+/**
+ * The environment's current VAPID public key (ADR-0088 §9), for a notifying contract only: the one a runtime adapter or
+ * the test kit passes, else the first of `FABRIKA_PUSH_KEYS`. The object's runtime and the Worker's static answers both
+ * read it here, so the page's config is the same whichever answers it.
+ */
+function currentPushKey(artifact: ContractArtifact, environment: CapturedEnvironment, given: string | undefined, problems: string[]): string | null {
+	if (artifact.notifications !== true) return null
+	return given ?? readPushKeys(environment.framework[FABRIKA_PUSH_KEYS], problems)[0]?.publicKey ?? null
 }
 
 /**
@@ -932,7 +949,13 @@ export function bootStatics(options: StaticsOptions): StaticRuntime | null {
 		return null
 	}
 	const variables = readFramework(options.environment.framework, artifact.app, problems)
-	const configs = mountConfigs(artifact, options.environment, operationsSettings(options.environment.framework, problems), problems)
+	const configs = mountConfigs(
+		artifact,
+		options.environment,
+		operationsSettings(options.environment.framework, problems),
+		problems,
+		currentPushKey(artifact, options.environment, undefined, problems),
+	)
 	if (problems.length > 0) {
 		return null
 	}
@@ -1023,7 +1046,9 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		),
 		fallback: (request) => platformCall(() => fetch(request)),
 	}, problems)
-	const configs = mountConfigs(artifact, options.environment, operations, problems)
+	// The subscription row records only subscriptions made with the current key, and every SPA mount's config hands it on.
+	const pushKey = currentPushKey(artifact, options.environment, options.pushKey, problems)
+	const configs = mountConfigs(artifact, options.environment, operations, problems, pushKey)
 	// A token of a deployed IAM never carries a loopback issuer, so a deployed application is never local.
 	const local = variables.issuer !== '' && isLoopbackHost(new URL(variables.issuer).hostname)
 	const providers = options.emailProviders ?? builtinEmailProviders
@@ -1257,7 +1282,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const pushSubscription = rows.get(PUSH_SUBSCRIPTION_ROW_ID)
 	if (isCredentialed(pushSubscription) && pushSubscription.source.kind === 'push') {
 		const admission = procedureAdmission(pushSubscription.id, artifact, admissionOptions(options), problems)
-		const key = options.pushKey ?? readPushKeys(options.environment.framework[FABRIKA_PUSH_KEYS], problems)[0]?.publicKey ?? null
+		const key = pushKey
 		if (key !== null && !isVapidPublicKey(key)) {
 			problems.push('the VAPID public key the runtime adapter passes is no unpadded base64url P-256 point')
 		}

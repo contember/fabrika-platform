@@ -15,6 +15,11 @@ export interface BrowserConfig {
 	 * there is none, so the file of an application without them holds the three Operations values only.
 	 */
 	readonly public?: Readonly<Record<string, string>>
+	/**
+	 * The environment's current VAPID public key (ADR-0088 §9), which the page subscribes with. Present only where the
+	 * contract notifies and the environment holds a key; a public key, which the push services see anyway.
+	 */
+	readonly push?: string
 }
 
 /**
@@ -26,6 +31,7 @@ export function browserConfigs(
 	environment: CapturedEnvironment,
 	operations: Pick<BrowserConfig, 'dsn' | 'release'>,
 	problems: string[],
+	pushKey: string | null = null,
 ): ReadonlyMap<string, BrowserConfig> {
 	// A value is served as the environment holds it; only a blank one counts as unset.
 	const valueOf = (name: string): string | null => {
@@ -51,7 +57,11 @@ export function browserConfigs(
 			else own[variable] = value
 		}
 		const served = { ...siteKeys, ...own }
-		const reporting = { ...operations, environment: environment.framework['FABRIKA_ENVIRONMENT']?.trim() || null }
+		const reporting = {
+			...operations,
+			environment: environment.framework['FABRIKA_ENVIRONMENT']?.trim() || null,
+			...(pushKey === null ? {} : { push: pushKey }),
+		}
 		configs.set(name, Object.freeze(Object.keys(served).length === 0 ? reporting : { ...reporting, public: Object.freeze(served) }))
 	}
 	return configs
