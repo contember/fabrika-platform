@@ -11,7 +11,7 @@ import { Icon } from '../../../components/Icon'
 import { QuerySearch } from '../../../components/QuerySearch'
 import { EmptyState, Table } from '../../../components/Table'
 import { fmtDate } from '../../../lib/format'
-import { AUDIT_READ_ACTIONS } from '../../../lib/iam'
+import { filtersReadAction, includesReads, READS_INCLUDED } from '../../../lib/iam'
 import type { QueryLanguage } from '../../../lib/query-search'
 
 const LIMIT = 50
@@ -103,11 +103,13 @@ export default createPage()
 					filters={current}
 					onApply={(filters) => applyFilters(filters)}
 					placeholder="action:iam.grant.create resource:…"
-					aside={
-						<Link to="access/audit" params={{ ...current, reads: reads ? undefined : READS_INCLUDED }}>
-							{reads ? 'Leave out reads' : 'Include reads'}
-						</Link>
-					}
+					aside={filtersReadAction(current.action)
+						? undefined
+						: (
+							<Link to="access/audit" params={{ ...current, reads: reads ? undefined : READS_INCLUDED }}>
+								{reads ? 'Leave out reads' : 'Include reads'}
+							</Link>
+						)}
 				/>
 
 				<Table
@@ -137,14 +139,6 @@ export default createPage()
 			</>
 		)
 	})
-
-/** The one value of the `reads` filter: IAM's record of each administrator request, reads included. */
-const READS_INCLUDED = 'include'
-
-/** Reads are listed when asked for, and when the filter names the read action itself. */
-function includesReads(params: { reads?: string; action?: string }): boolean {
-	return params.reads === READS_INCLUDED || (params.action !== undefined && AUDIT_READ_ACTIONS.has(params.action.trim()))
-}
 
 /** IAM's audit filters as the search field's qualifiers, and whether reads are listed; the log has no text search. */
 const AUDIT_QUERY: QueryLanguage<keyof FilterParams> = {

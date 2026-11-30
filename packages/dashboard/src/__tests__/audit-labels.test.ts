@@ -1,10 +1,11 @@
 // Control's audit events read as what happened, in the console's words, on the overview and the audit pages.
 
 import { STRICT_POLICY, STRICT_SETTINGS } from '@fabrika/control-contract'
-import type { PrincipalListItem } from '@fabrika/iam-contract'
+import { IAM_APP_ID, type PrincipalListItem } from '@fabrika/iam-contract'
 import { describe, expect, test } from 'bun:test'
 import { auditActionLabel, auditSubject, controlAuditSubject, grantHolderIds, protectionChanges } from '../access/lib/audit-labels'
 import { categoryLabel, modeLabel } from '../lib/environment-protection'
+import { filtersReadAction, includesReads } from '../lib/iam'
 
 describe("Control's audit events", () => {
 	test('each action Control audits has a label, not its code', () => {
@@ -91,13 +92,13 @@ describe("Control's audit events", () => {
 
 describe("IAM's grant changes and Control's approval rules, in words", () => {
 	const people = new Map<string, PrincipalListItem>([['p-alice', principal('p-alice', 'alice@example.test')]])
-	const grant = (action: string, metadata: unknown) => ({
+	const grant = (action: string, metadata: unknown, app = IAM_APP_ID) => ({
 		id: 'e1',
 		requestId: 'r1',
 		principalId: 'p-admin',
 		principalLabel: 'p-admin',
 		credentialId: null,
-		app: 'notes@prod',
+		app,
 		action,
 		resourceType: 'grant',
 		resourceId: '01a21e61-d433-7060-bc17-66a2eabe9274',
@@ -109,12 +110,23 @@ describe("IAM's grant changes and Control's approval rules, in words", () => {
 	test('a grant names its role, place and holder, never its id', () => {
 		const added = grant('iam.grant.create', { principalId: 'p-alice', roleKey: 'admin', scopeType: null, scopeValue: null, app: 'notes@prod' })
 		expect(auditSubject(added, people)).toBe('Admin at notes / prod for alice@example.test')
-		const scoped = grant('iam.grant.revoke', { principalId: 'p-bob', roleKey: 'editor', scopeType: 'project', scopeValue: 'p1' })
-		// A holder the page could not read keeps its id; the place comes from the event when the record names none.
+		const scoped = grant('iam.grant.revoke', { principalId: 'p-bob', roleKey: 'editor', scopeType: 'project', scopeValue: 'p1', app: 'notes@prod' })
+		// A holder the page could not read keeps its id.
 		expect(auditSubject(scoped, people)).toBe('editor in project p1 at notes / prod for p-bob')
+		expect(grantHolderIds([added, scoped, grant('iam.principal.disable', { principalId: 'p-carol' })])).toEqual(['p-alice', 'p-bob'])
+	})
+
+	test("a revoke that names no application takes the event's, unless the event is IAM's own", () => {
+		const delegated = grant('iam.grant.revoke', { principalId: 'p-alice', roleKey: 'editor', delegated: true }, 'notes@prod')
+		expect(auditSubject(delegated, people)).toBe('editor at notes / prod for alice@example.test')
+		// An administrator's revoke recorded before IAM named the grant's application: no place is better than IAM's id.
+		const older = grant('iam.grant.revoke', { principalId: 'p-alice', roleKey: 'admin', scopeType: null, scopeValue: null })
+		expect(auditSubject(older, people)).toBe('Admin for alice@example.test')
+		expect(auditSubject(grant('iam.grant.revoke', { principalId: 'p-alice', roleKey: 'admin', app: null }), people)).toBe(
+			'Admin at every application for alice@example.test',
+		)
 		const inline = grant('iam.grant.create', { principalId: 'p-alice', roleKey: null, permissions: [{ action: 'notes.read' }], app: null })
 		expect(auditSubject(inline, people)).toBe('custom permissions at every application for alice@example.test')
-		expect(grantHolderIds([added, scoped, grant('iam.principal.disable', { principalId: 'p-carol' })])).toEqual(['p-alice', 'p-bob'])
 	})
 
 	test('every action IAM audits reads as words', () => {
@@ -163,3 +175,15 @@ function principal(id: string, label: string): PrincipalListItem {
 		createdAt: 0,
 	}
 }
+
+describe("the audit page's reads", () => {
+	test('are left out by default, and listed when asked for or when the action filter names a read', () => {
+		expect(includesReads({})).toBe(false)
+		expect(includesReads({ reads: 'include' })).toBe(true)
+		expect(includesReads({ action: ' iam.admin.access ' })).toBe(true)
+		expect(includesReads({ action: 'iam.grant.create' })).toBe(false)
+		// With a read named in the action filter, a toggle of `reads` would change nothing, so the page offers none.
+		expect(filtersReadAction('iam.admin.access')).toBe(true)
+		expect(filtersReadAction(undefined)).toBe(false)
+	})
+})

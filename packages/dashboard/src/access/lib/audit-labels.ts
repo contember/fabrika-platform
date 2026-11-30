@@ -1,6 +1,6 @@
 import { parseAppEnvironmentId } from '@fabrika/auth-core'
 import { ALL_ENVIRONMENTS, APPROVAL_MODES, type ApprovalMode, POLICY_CATEGORIES } from '@fabrika/control-contract'
-import type { AuditEventDto, PrincipalListItem } from '@fabrika/iam-contract'
+import { type AuditEventDto, IAM_APP_ID, type PrincipalListItem } from '@fabrika/iam-contract'
 import { z } from 'zod'
 import { categoryLabel, modeLabel } from '../../lib/environment-protection'
 
@@ -307,8 +307,15 @@ export function grantSubject(event: GrantEvent, people: ReadonlyMap<string, Prin
 	if (role === null && holder === null) return null
 	const values = metadata.scopeValues ?? (typeof metadata.scopeValue === 'string' ? [metadata.scopeValue] : [])
 	const scope = typeof metadata.scopeType === 'string' && values.length > 0 ? ` in ${metadata.scopeType} ${values.join(', ')}` : ''
-	const app = metadata.app === null ? 'every application' : iamAppText(metadata.app ?? event.app)
-	return `${role ?? 'Access'}${scope} at ${app}${holder === null ? '' : ` for ${holder}`}`
+	// A delegated change records under its application; an administrator's under IAM's own id, which names no place.
+	const app = metadata.app === null
+		? 'every application'
+		: metadata.app !== undefined
+		? iamAppText(metadata.app)
+		: event.app === IAM_APP_ID
+		? null
+		: iamAppText(event.app)
+	return `${role ?? 'Access'}${scope}${app === null ? '' : ` at ${app}`}${holder === null ? '' : ` for ${holder}`}`
 }
 
 /** An approval-rules change records the whole policy and settings before and after (`access.protect`). */

@@ -185,6 +185,7 @@ export async function deleteGrantUseCase(c: AdminContext, input: { id: string })
 			resourceId: id,
 			metadata: {
 				principalId: grant.principal_id,
+				app: grant.app,
 				roleKey: grant.role_key,
 				scopeType: grant.scope_type,
 				scopeValue: scopeValues?.[0] ?? null,
