@@ -230,11 +230,21 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 		for (const text of [...MANAGE_ONLY_TEXT, 'Show the error message']) expect(html).not.toContain(text)
 	})
 
-	test('an environment without an ops channel says what the console cannot do there and when a deploy opens it', () => {
-		const html = markup(holding(['data.read']), { kind: 'no-channel' })
+	test('an environment without an ops channel says once what the console cannot do there, why, and what to do', () => {
+		const html = markup(holding(['data.read']), { kind: 'no-channel' }, { kind: 'no-channel' }, backupPage([]))
 		expect(html).toContain('The console cannot reach this environment')
-		expect(html).toContain('Maintenance, restore and recovery are not available here')
-		expect(html).toContain('a deploy at a current framework release makes them available')
+		expect(html).toContain('maintenance, restore and recovery are not available here')
+		expect(html).toContain('ask its developers to deploy it with a current fabrika version, at a public address')
+		expect(html).not.toContain('framework release')
+		// The operations history cannot fill there, so neither it nor a second copy of the notice shows.
+		expect(html).not.toContain('<h2>Operations</h2>')
+		expect(html.split('The console cannot reach').length).toBe(2)
+	})
+
+	test('an environment without an ops channel still lists the operations that ran before', () => {
+		const html = markup(holding(['data.read']), { kind: 'no-channel' }, page([operation('op-2')]))
+		expect(html).toContain('<h2>Operations</h2>')
+		expect(html).toContain('<code>op-2</code>')
 	})
 
 	test('the loader reads the view, the operations, the backups and their schedule, and maps 404 and 403 to not-allowed, 409 to no channel', async () => {

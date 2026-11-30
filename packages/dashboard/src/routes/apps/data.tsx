@@ -408,7 +408,7 @@ export function DataPage(
 				<h1>
 					Data <Chip>{env}</Chip>
 				</h1>
-				<p className="hint">What this environment's application object holds and admits, and the operations Control ran on it.</p>
+				<p className="hint">What this environment's data holds and admits, and the operations the platform ran on it.</p>
 			</div>
 			{/* Buzola reuses the page across params: nothing fetched, selected or refused may carry into another environment. */}
 			<DataView
@@ -517,13 +517,16 @@ export function DataSections(
 				reachable={view.kind !== 'no-channel'}
 				onChanged={onChanged}
 			/>
-			<section>
-				<div className="section-head">
-					<h2>Operations</h2>
-				</div>
-				<p className="section-note">Maintenance, backups, migrations, restores and recoveries Control ran on this environment, newest first.</p>
-				{operations.kind === 'ok' ? <OperationsTable page={operations.value} /> : <ReadProblem read={operations} />}
-			</section>
+			{/* Without a data channel no operation runs: a history there holds only what ran before, else it is left out. */}
+			{(view.kind !== 'no-channel' || (operations.kind === 'ok' && operations.value.items.length > 0)) && (
+				<section>
+					<div className="section-head">
+						<h2>Operations</h2>
+					</div>
+					<p className="section-note">Maintenance, backups, migrations, restores and recoveries the platform ran on this environment, newest first.</p>
+					{operations.kind === 'ok' ? <OperationsTable page={operations.value} /> : <ReadProblem read={operations} />}
+				</section>
+			)}
 			{view.kind === 'ok' && <ContentsSections view={view.value} />}
 		</>
 	)
@@ -1196,8 +1199,8 @@ export function BackupsSection(
 			{reachable
 				? (
 					<p className="section-note">
-						Control backs up this environment's data before each migration and, unless turned off, once a day. A backup counts only after a trial import of
-						it passed. Each is kept for {RESTORE_WINDOW_DAYS} days, the reach of a restore.
+						The platform backs up this environment's data before each migration and, unless turned off, once a day. A backup counts once a trial import of
+						it passed. Each is kept for {RESTORE_WINDOW_DAYS} days, as far back as a restore reaches.
 					</p>
 				)
 				: (
@@ -1352,11 +1355,13 @@ function ReadProblem({ read }: { read: Exclude<DataRead<unknown>, { kind: 'ok' }
 			return (
 				<EmptyState
 					title="The console cannot reach this environment's data."
-					body="Maintenance, restore and recovery are not available here: the environment's hosting does not offer them, or it runs a framework release older than they need. Deploys, secrets and errors work as usual. Where the hosting offers them, a deploy at a current framework release makes them available."
+					body="So maintenance, restore and recovery are not available here; deploys, secrets and errors work as usual. The application was built with a fabrika version that predates them, or its hosting does not offer them. To get them, ask its developers to deploy it with a current fabrika version, at a public address."
 				/>
 			)
 		case 'unavailable':
-			return <EmptyState title="Control could not read this environment's data." body="The environment did not give a usable answer. Try again later." />
+			return (
+				<EmptyState title="The platform could not read this environment's data." body="The environment did not give a usable answer. Try again later." />
+			)
 	}
 }
 
