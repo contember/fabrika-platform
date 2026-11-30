@@ -14,7 +14,7 @@ interface ConfirmDialogProps {
 	describeError?: (cause: unknown) => ReactNode
 }
 
-/** A small confirm dialog for revoke / disable / destructive actions. */
+/** A small confirm dialog for revoke / disable / destructive actions. It opens with focus on Cancel, so Enter does not confirm. */
 export function ConfirmDialog({ title, body, confirmLabel = 'Confirm', onConfirm, onClose, describeError = rpcErrorMessage }: ConfirmDialogProps) {
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<ReactNode>(null)
@@ -36,7 +36,7 @@ export function ConfirmDialog({ title, body, confirmLabel = 'Confirm', onConfirm
 			<div className="confirm-body">{body}</div>
 			{error !== null && <p className="error-text" role="alert">{error}</p>}
 			<div className="modal-actions">
-				<button type="button" onClick={onClose} disabled={busy}>Cancel</button>
+				<button type="button" onClick={onClose} disabled={busy} data-autofocus>Cancel</button>
 				<button type="button" className="danger strong" onClick={confirm} disabled={busy}>
 					{busy ? 'Working…' : confirmLabel}
 				</button>
