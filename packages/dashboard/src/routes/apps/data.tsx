@@ -73,14 +73,14 @@ const OPERATION_POLL_MS = 5_000
 
 /** A side restore's steps on its way to a serving clone (ADR-0070 §9), in Control's order. */
 const RESTORE_STEPS: readonly { readonly step: DataOperationStep; readonly effect: string }[] = [
-	{ step: 'list', effect: 'A deploy lists the clone object, so Control can reach it.' },
+	{ step: 'list', effect: 'A deploy lists the clone object, so the platform can reach it.' },
 	{ step: 'restrict', effect: 'The serving object is frozen read-only.' },
 	{ step: 'backup', effect: 'A consistent backup of it is taken.' },
 	{ step: 'verify', effect: 'The backup is rehearsed.' },
 	{ step: 'import', effect: 'The backup is imported into the clone.' },
 	{ step: 'promote', effect: 'The clone is opened; the original is set to inspect.' },
 	{ step: 'point', effect: 'A deploy points ordinary traffic at the clone.' },
-	{ step: 'serve', effect: 'Control waits until the clone serves.' },
+	{ step: 'serve', effect: 'The platform waits until the clone serves.' },
 	{ step: 'rewind', effect: 'The original is rewound to the restore time.' },
 	{ step: 'check', effect: "The rewound original's schema is checked." },
 ]
@@ -94,14 +94,14 @@ const RESTORE_BACK_STEPS: readonly { readonly step: DataOperationStep; readonly 
 /** A migration without a read-only window (ADR-0069 §3): the environment stays open throughout. */
 const MIGRATE_STEPS: readonly { readonly step: DataOperationStep; readonly effect: string }[] = [
 	{ step: 'deploy', effect: 'A deploy of the new version.' },
-	{ step: 'migrate', effect: 'Control waits until the new version answers that it migrated.' },
+	{ step: 'migrate', effect: 'The platform waits until the new version answers that it migrated.' },
 ]
 
 /** The way back after the new version's migration failed; `rewind` only for a committed migration it rewinds. */
 const MIGRATE_BACK_STEPS: readonly { readonly step: DataOperationStep; readonly effect: string }[] = [
 	{ step: 'rewind', effect: 'The object is set to inspect and its data rewound to just before the migration.' },
 	{ step: 'revert', effect: 'A rollback deploy of the last succeeded commit.' },
-	{ step: 'check', effect: 'Control waits until the rolled-back version answers.' },
+	{ step: 'check', effect: 'The platform waits until the rolled-back version answers.' },
 	{ step: 'restrict', effect: 'The environment is closed for an operator.' },
 ]
 
@@ -118,7 +118,7 @@ const CLONE_SERVING_CODES: readonly string[] = ['bookmark_unavailable', 'rewind_
 const MAINTENANCE_MODES: readonly { readonly mode: MaintenanceMode; readonly label: string; readonly effect: string; readonly offered: boolean }[] = [
 	{ mode: 'open', label: 'Open', effect: 'everything, as usual', offered: true },
 	{ mode: 'read-only', label: 'Read-only', effect: 'reads only: a writing endpoint answers 503, and no job runs', offered: true },
-	{ mode: 'closed', label: 'Closed', effect: "nothing but Control's ops requests", offered: true },
+	{ mode: 'closed', label: 'Closed', effect: "nothing but the platform's ops requests", offered: true },
 	{ mode: 'inspect', label: 'Inspect', effect: 'nothing: a restore keeps it for inspection', offered: false },
 ]
 
@@ -408,7 +408,7 @@ export function DataPage(
 				<h1>
 					Data <Chip>{env}</Chip>
 				</h1>
-				<p className="hint">What this environment's application object holds and admits, and the operations Control ran on it.</p>
+				<p className="hint">What this environment's data holds and admits, and the operations the platform ran on it.</p>
 			</div>
 			{/* Buzola reuses the page across params: nothing fetched, selected or refused may carry into another environment. */}
 			<DataView
@@ -521,8 +521,17 @@ export function DataSections(
 				<div className="section-head">
 					<h2>Operations</h2>
 				</div>
-				<p className="section-note">Maintenance, backups, migrations, restores and recoveries Control ran on this environment, newest first.</p>
-				{operations.kind === 'ok' ? <OperationsTable page={operations.value} /> : <ReadProblem read={operations} />}
+				{/* Without a data channel no operation runs: an empty history says so instead of an empty table; a failed read still says it failed. */}
+				{view.kind === 'no-channel' && operations.kind === 'ok' && operations.value.items.length === 0
+					? <p className="section-note">No operation runs here while the console cannot reach the data.</p>
+					: (
+						<>
+							<p className="section-note">
+								Maintenance, backups, migrations, restores and recoveries the platform ran on this environment, newest first.
+							</p>
+							{operations.kind === 'ok' ? <OperationsTable page={operations.value} /> : <ReadProblem read={operations} />}
+						</>
+					)}
 			</section>
 			{view.kind === 'ok' && <ContentsSections view={view.value} />}
 		</>
@@ -810,9 +819,10 @@ export function RecoveryEffect({ operation, resolution }: { operation: DataOpera
 						</strong>
 					</p>
 					<p>
-						Control first fences the environment at a fresh generation in{' '}
-						<code>inspect</code>: the application boots nothing and answers nothing but Control's ops requests. If the rewind of the data is unconfirmed,
-						Control verifies it there; when the data still holds the migration, the recovery stops and the environment stays in <code>inspect</code>.
+						The platform first fences the environment at a fresh generation in{' '}
+						<code>inspect</code>: the application boots nothing and answers nothing but the platform's ops requests. If the rewind of the data is
+						unconfirmed, the platform verifies it there; when the data still holds the migration, the recovery stops and the environment stays in{' '}
+						<code>inspect</code>.
 					</p>
 					<p>
 						It then deploys the last succeeded commit again, as a new run, and keeps the environment in <code>inspect</code>{' '}
@@ -859,7 +869,7 @@ function openOutcome(operation: DataOperationDto): string {
 	if (operation.kind !== 'migrate') {
 		return `Afterwards the environment serves requests again, on its data as the stopped ${operation.kind} operation left it.`
 	}
-	return 'Afterwards the environment admits every request again, with the version and data the migration left in place. Control refuses the open while '
+	return 'Afterwards the environment admits every request again, with the version and data the migration left in place. The platform refuses the open while '
 		+ 'the data was rewound and no rollback has settled, because the failed version would migrate it again.'
 }
 
@@ -870,7 +880,8 @@ function modeEffect(mode: MaintenanceMode): string {
 function ClosedFence() {
 	return (
 		<p>
-			Control first fences the environment at a fresh generation in <code>closed</code>: the application answers nothing but Control's ops requests.
+			The platform first fences the environment at a fresh generation in{' '}
+			<code>closed</code>: the application answers nothing but the platform's ops requests.
 		</p>
 	)
 }
@@ -882,7 +893,7 @@ export function RestoreSituation({ operation }: { operation: DataOperationDto })
 		return (
 			<p>
 				{operation.state === 'running'
-					? 'The restore failed before the clone served: Control is putting the original back.'
+					? 'The restore failed before the clone served: the platform is putting the original back.'
 					: 'The restore failed before the clone served, on its way back to the original.'}
 			</p>
 		)
@@ -913,7 +924,7 @@ export function MigrationSituation({ operation }: { operation: DataOperationDto 
 					The new version answered <code>{failure}</code>. {MIGRATION_FAILURES[failure]}
 				</p>
 			)}
-			{operation.rewound && <p>Control rewound the data to just before the migration, so the last succeeded commit meets its own schema.</p>}
+			{operation.rewound && <p>The platform rewound the data to just before the migration, so the last succeeded commit meets its own schema.</p>}
 			{operation.rewindRefusal !== null && (
 				<p>
 					The object refused to rewind the migration (<code>{operation.rewindRefusal}</code>), so nothing was rewound.
@@ -926,13 +937,13 @@ export function MigrationSituation({ operation }: { operation: DataOperationDto 
 
 function migrationEffect(operation: DataOperationDto): string {
 	if (operation.state === 'running') {
-		if (operation.step === 'rewind') return 'Control is rewinding the data; the environment is in inspect, so nothing reads or writes it.'
+		if (operation.step === 'rewind') return 'The platform is rewinding the data; the environment is in inspect, so nothing reads or writes it.'
 		if (operation.step !== 'revert' && operation.step !== 'check') {
 			return 'The environment stays open while the new version migrates: there is no read-only window and no backup.'
 		}
 		return operation.rewound || operation.rewindRefusal !== null
-			? 'Control is deploying the last succeeded commit back; the environment opens once that version answers.'
-			: 'Control is deploying the last succeeded commit back; the environment stays open.'
+			? 'The platform is deploying the last succeeded commit back; the environment opens once that version answers.'
+			: 'The platform is deploying the last succeeded commit back; the environment stays open.'
 	}
 	switch (operation.errorCode) {
 		case 'migration_unconfirmed':
@@ -943,7 +954,7 @@ function migrationEffect(operation: DataOperationDto): string {
 			if (operation.rewound) {
 				return 'A later verify confirmed the rewind. The environment stays in inspect until a recovery rolls back and opens it: the failed version would migrate again on its next boot.'
 			}
-			return 'The rewind is unconfirmed: it may not have taken, or may still take at the next restart. The environment stays in inspect, so nothing writes over the data; Control verifies the rewind before anything opens it. An operator decides what follows.'
+			return 'The rewind is unconfirmed: it may not have taken, or may still take at the next restart. The environment stays in inspect, so nothing writes over the data; the platform verifies the rewind before anything opens it. An operator decides what follows.'
 		case 'migration_failed':
 			return operation.candidateRecovered
 				? 'The failed version booted after all while the rollback deployed, so either version may serve. The environment is closed: an operator decides what follows.'
@@ -1152,7 +1163,7 @@ export function RestoreEffect({ time }: { time: RestoreInstant }) {
 	return (
 		<>
 			<p>
-				Control makes the data as it was at <strong>{time.local}</strong> ({time.timeZone}, UTC{time.offset}), the instant{' '}
+				The platform makes the data as it was at <strong>{time.local}</strong> ({time.timeZone}, UTC{time.offset}), the instant{' '}
 				<code>{time.at}</code>, available in a side restore, in this order:
 			</p>
 			<ol>
@@ -1196,8 +1207,8 @@ export function BackupsSection(
 			{reachable
 				? (
 					<p className="section-note">
-						Control backs up this environment's data before each migration and, unless turned off, once a day. A backup counts only after a trial import of
-						it passed. Each is kept for {RESTORE_WINDOW_DAYS} days, the reach of a restore.
+						The platform backs up this environment's data before each migration and, unless turned off, once a day. A backup counts once a trial import of
+						it passed. Each is kept for {RESTORE_WINDOW_DAYS} days, as far back as a restore reaches.
 					</p>
 				)
 				: (
@@ -1352,11 +1363,13 @@ function ReadProblem({ read }: { read: Exclude<DataRead<unknown>, { kind: 'ok' }
 			return (
 				<EmptyState
 					title="The console cannot reach this environment's data."
-					body="Maintenance, restore and recovery are not available here: the environment's hosting does not offer them, or it runs a framework release older than they need. Deploys, secrets and errors work as usual. Where the hosting offers them, a deploy at a current framework release makes them available."
+					body="So maintenance, restore and recovery are not available here; deploys, secrets and errors work as usual. The application was built with a fabrika version that predates them, or its hosting does not offer them. Where its hosting offers them, ask its developers to deploy it with a current fabrika version, at a public address."
 				/>
 			)
 		case 'unavailable':
-			return <EmptyState title="Control could not read this environment's data." body="The environment did not give a usable answer. Try again later." />
+			return (
+				<EmptyState title="The platform could not read this environment's data." body="The environment did not give a usable answer. Try again later." />
+			)
 	}
 }
 

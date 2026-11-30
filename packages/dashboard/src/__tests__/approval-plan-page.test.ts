@@ -174,7 +174,7 @@ describe('the approval plan page', () => {
 	test('the Approvals list links each plan and says until when it holds', () => {
 		const html = render(createElement(ApprovalPlansSection, { plans: [PLAN] }))
 		expect(html).toContain(`/approvals/plans/${PLAN.id}`)
-		expect(html).toContain('1 subject · 3 widening')
+		expect(html).toContain('1 subject · more access in 3 places')
 		expect(html).toContain('Waiting for a decision')
 	})
 })

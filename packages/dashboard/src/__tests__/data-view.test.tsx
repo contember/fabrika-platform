@@ -230,11 +230,29 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 		for (const text of [...MANAGE_ONLY_TEXT, 'Show the error message']) expect(html).not.toContain(text)
 	})
 
-	test('an environment without an ops channel says what the console cannot do there and when a deploy opens it', () => {
-		const html = markup(holding(['data.read']), { kind: 'no-channel' })
+	test('an environment without an ops channel says once what the console cannot do there, why, and what to do', () => {
+		const html = markup(holding(['data.read']), { kind: 'no-channel' }, page([]), backupPage([]))
 		expect(html).toContain('The console cannot reach this environment')
-		expect(html).toContain('Maintenance, restore and recovery are not available here')
-		expect(html).toContain('a deploy at a current framework release makes them available')
+		expect(html).toContain('maintenance, restore and recovery are not available here')
+		expect(html).toContain('Where its hosting offers them, ask its developers to deploy it with a current fabrika version, at a public address')
+		expect(html).not.toContain('framework release')
+		// The operations history cannot fill there: one line says so, with no empty table and no second copy of the notice.
+		expect(html).toContain('No operation runs here while the console cannot reach the data.')
+		expect(html).not.toContain('Maintenance, backups, migrations, restores and recoveries')
+		expect(html.split('The console cannot reach').length).toBe(2)
+	})
+
+	test('an environment without an ops channel still says that its operations could not be read', () => {
+		const html = markup(holding(['data.read']), { kind: 'no-channel' }, { kind: 'unavailable' }, backupPage([]))
+		expect(html).toContain('<h2>Operations</h2>')
+		expect(html).toContain('The platform could not read this environment')
+		expect(html).not.toContain('No operation runs here')
+	})
+
+	test('an environment without an ops channel still lists the operations that ran before', () => {
+		const html = markup(holding(['data.read']), { kind: 'no-channel' }, page([operation('op-2')]))
+		expect(html).toContain('<h2>Operations</h2>')
+		expect(html).toContain('<code>op-2</code>')
 	})
 
 	test('the loader reads the view, the operations, the backups and their schedule, and maps 404 and 403 to not-allowed, 409 to no channel', async () => {
@@ -421,7 +439,7 @@ describe('recovery', () => {
 		const stuck = operation('0192f1aa-stuck', { kind: 'maintenance', step: 'restrict', targetMode: 'closed' })
 		const resume = renderToStaticMarkup(<RecoveryEffect operation={stuck} resolution="resume" />)
 		expect(resume).toContain(
-			'Afterwards the maintenance carries on where it stopped, and the environment ends up serving nothing but Control&#x27;s ops requests.',
+			'Afterwards the maintenance carries on where it stopped, and the environment ends up serving nothing but the platform&#x27;s ops requests.',
 		)
 		expect(resume).toContain('<code>closed</code>')
 		expect(resume).toContain('resumes')
@@ -445,7 +463,7 @@ describe('recovery', () => {
 
 		const openPastMigration = renderToStaticMarkup(<RecoveryEffect operation={failed} resolution="open" />)
 		expect(openPastMigration).toContain('admits every request again, with the version and data the migration left in place')
-		expect(openPastMigration).toContain('Control refuses the open while the data was rewound and no rollback has settled')
+		expect(openPastMigration).toContain('The platform refuses the open while the data was rewound and no rollback has settled')
 		const resumeRestore = renderToStaticMarkup(<RecoveryEffect operation={{ ...stuck, kind: 'restore' }} resolution="resume" />)
 		expect(resumeRestore).toContain('the environment ends as that operation leaves it')
 	})

@@ -1218,6 +1218,18 @@ a.app-env-state:hover {
 	border-color: var(--ink-3);
 }
 
+.app-env-states > li {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s-2);
+}
+
+.app-env-waiting {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+
 .filter-group {
 	display: flex;
 	flex-wrap: wrap;

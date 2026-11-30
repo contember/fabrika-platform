@@ -65,3 +65,19 @@ export function needsMonitoringAttention(source: OperationsSourceHealthDto, now 
 	const health = runtimeHealth([source], now)
 	return unhealthyTelemetry(source) || (health.monitored && health.state !== 'healthy')
 }
+
+/**
+ * An environment's open errors as one value and its caveat. A count Operations recorded stays a count, qualified when
+ * telemetry is not current (it may be short); none recorded where nothing could arrive is not known to be none.
+ * `sources` (the environment's enabled ones) and `open` are null when the caller may not read them or nothing answered.
+ */
+export type OpenErrors =
+	| { readonly kind: 'unknown'; readonly note: string | null }
+	| { readonly kind: 'count'; readonly open: number; readonly note: string | null }
+
+export function openErrors(sources: readonly OperationsSourceHealthDto[] | null, open: number | null): OpenErrors {
+	if (sources === null || open === null) return { kind: 'unknown', note: null }
+	const note = sources.length === 0 ? 'No telemetry source' : sources.some(unhealthyTelemetry) ? 'Telemetry not current' : null
+	if (open === 0 && note !== null) return { kind: 'unknown', note }
+	return { kind: 'count', open, note }
+}

@@ -1,15 +1,17 @@
 import { createPage, Link } from '@buzola/router'
+import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { useEffect, useMemo, useState } from 'react'
 import { environmentStateOf, EnvironmentStates, readableEnvironments, useEnvironmentStatesAcross } from '../../components/app/AppFrame'
 import { Icon } from '../../components/Icon'
 import { SearchField } from '../../components/SearchField'
 import { Chip } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
-import { api, ApiError, type AppDto, type AppEnvDto } from '../../lib/api'
-import { mayOpen } from '../../lib/console-access'
+import { api, ApiError, type AppDto, type AppEnvDto, type ApprovalDto } from '../../lib/api'
+import { mayDo, mayOpen } from '../../lib/console-access'
 import { useConsoleAccess } from '../../lib/console-caller'
 import type { EnvironmentState } from '../../lib/environment-state'
 import { fmtAgo, fmtDate, shortRef } from '../../lib/format'
+import { overviewRead } from '../../lib/overview'
 import { consoleSession } from '../../lib/session'
 
 // Apps: every registered app, with each environment's state. The detail page (apps/:id) holds its envs, secrets, and per-env Deploy.
@@ -19,7 +21,9 @@ import { consoleSession } from '../../lib/session'
 export default createPage()
 	.loader(async () => {
 		const [apps, session] = await Promise.all([api.apps.list(), consoleSession()])
-		return { apps: apps.items, external: mayOpen(session, 'access/external-apps') }
+		// One read for every application: the deploys that wait for a decision the caller may take.
+		const approvals = await overviewRead(mayDo(session.access, CONTROL_ACTIONS.ACCESS_APPROVE), () => api.approvals.list())
+		return { apps: apps.items, external: mayOpen(session, 'access/external-apps'), waiting: waitingByApp(approvals.data?.items ?? []) }
 	})
 	.route('/apps')
 	.render(({ data }) => {
@@ -97,7 +101,12 @@ export default createPage()
 								</Link>
 							</td>
 							<td>
-								<ApplicationStates appId={app.id} read={environments.get(app.id) ?? { kind: 'reading' }} states={states} />
+								<ApplicationStates
+									appId={app.id}
+									read={environments.get(app.id) ?? { kind: 'reading' }}
+									states={states}
+									waiting={data.waiting.get(app.id)}
+								/>
 							</td>
 							<td>
 								<code className="small">{app.repoUrl.replace(/^https?:\/\//, '')}</code>
@@ -147,11 +156,26 @@ function useApplicationEnvironments(apps: readonly AppDto[]): ReadonlyMap<string
 	return reads
 }
 
-/** An application's State cell: each environment with its lamp, linked to its Data tab where the caller reads its data. */
-export function ApplicationStates({ appId, read, states }: {
+/** The waiting deploys by application, then by environment: the run each one's review opens. */
+export function waitingByApp(approvals: readonly Pick<ApprovalDto, 'run'>[]): ReadonlyMap<string, ReadonlyMap<string, string>> {
+	const byApp = new Map<string, Map<string, string>>()
+	for (const { run } of approvals) {
+		const envs = byApp.get(run.appId) ?? new Map<string, string>()
+		if (!envs.has(run.env)) envs.set(run.env, run.id)
+		byApp.set(run.appId, envs)
+	}
+	return byApp
+}
+
+/**
+ * An application's State cell: each environment with its lamp, linked to its Data tab where the caller reads its data,
+ * and a link to the deploy that waits for a decision there.
+ */
+export function ApplicationStates({ appId, read, states, waiting }: {
 	appId: string
 	read: EnvironmentsRead
 	states: ReadonlyMap<string, EnvironmentState>
+	waiting?: ReadonlyMap<string, string>
 }) {
 	const access = useConsoleAccess()
 	if (read.kind === 'reading') return <span className="muted small">Reading…</span>
@@ -166,6 +190,7 @@ export function ApplicationStates({ appId, read, states }: {
 			readable={readableEnvironments(access, read.items)}
 			states={new Map(read.items.map((env) => [env.env, environmentStateOf(states, env)]))}
 			label={`Environments of ${appId}`}
+			waiting={waiting}
 		/>
 	)
 }

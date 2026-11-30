@@ -123,18 +123,23 @@ export function forgetEnvironmentState(appId: string, env: string) {
 	stateReads.delete(environmentKey(appId, env))
 }
 
-/** Each environment's name and state lamp, linked to its Data tab where the caller reads its data; `states` by name. */
-export function EnvironmentStates({ appId, envs, readable, states, label }: {
+/**
+ * Each environment's name and state lamp, linked to its Data tab where the caller reads its data; `states` by name.
+ * `waiting` names, by environment, the run of a deploy that waits for a decision, which gets a link of its own.
+ */
+export function EnvironmentStates({ appId, envs, readable, states, label, waiting }: {
 	appId: string
 	envs: readonly AppEnvDto[]
 	readable: readonly AppEnvDto[]
 	states: ReadonlyMap<string, EnvironmentState>
 	label: string
+	waiting?: ReadonlyMap<string, string>
 }) {
 	return (
 		<ul className="app-env-states" aria-label={label}>
 			{envs.map((env) => {
 				const state = states.get(env.env) ?? { kind: 'reading' }
+				const waitingRun = waiting?.get(env.env)
 				const content = (
 					<>
 						<strong>{env.env}</strong>
@@ -151,6 +156,12 @@ export function EnvironmentStates({ appId, envs, readable, states, label }: {
 								</Link>
 							)
 							: <span className="app-env-state">{content}</span>}
+						{waitingRun !== undefined && (
+							<Link to="approvals/detail" params={{ id: waitingRun }} className="app-env-waiting small">
+								<StatusLamp lamp="run" />
+								Decision waits<span className="sr-only">: review the deploy of {env.env}</span>
+							</Link>
+						)}
 					</li>
 				)
 			})}

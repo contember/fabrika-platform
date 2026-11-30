@@ -24,8 +24,10 @@ const render = (crossOrigins?: readonly string[]) =>
 
 describe('access changes in the console', () => {
 	test('the approvals list counts each effect a change has, and leaves out the rest', () => {
-		expect(effectCounts([OPENED, ROLE, { effect: 'neutral', line: 'Mount `interest` is removed: …' }])).toBe('2 widening, 1 unchanged')
-		expect(effectCounts([{ effect: 'narrows', line: 'Role `editor` loses `notes.delete`' }])).toBe('1 narrowing')
+		expect(effectCounts([OPENED, ROLE, { effect: 'neutral', line: 'Mount `interest` is removed: …' }])).toBe(
+			'more access in 2 places, access unchanged in 1 place',
+		)
+		expect(effectCounts([{ effect: 'narrows', line: 'Role `editor` loses `notes.delete`' }])).toBe('less access in 1 place')
 	})
 
 	test("the environment's cross-origin list stands beside the line that opens an endpoint to it, and only there", () => {
