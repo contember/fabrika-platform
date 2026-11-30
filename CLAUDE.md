@@ -54,7 +54,7 @@ On a machine with `cpu-lease`, CPU-heavy runs (full typecheck, full test suite, 
 `cpu-lease run -n 4 -- …`; without it, run them directly. No script depends on it.
 
 Run `bun run check:ci` before a push to `main`: `release.yml` verifies a tag with the same workflow, so a red `main`
-blocks a release. It runs CI's jobs at once, one test job per core, and takes about 9 minutes on 2 cores. It starts
+blocks a release. It runs CI's jobs at once, one test job per CPU, and takes about 7 minutes on a 4-vCPU lease. It starts
 each backend it needs with docker unless `FABRIKA_TEST_POSTGRES_URL` or `FABRIKA_TEST_S3_ENDPOINT` already names one,
 and its summary lists everything it could not run. A test that fails without a code change is made deterministic or
 deleted the same day; CI never retries it.

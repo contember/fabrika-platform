@@ -3,7 +3,6 @@
 // `scripts/__tests__/check-ci.test.ts` fails when these steps and `ci.yml` drift apart.
 
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { resolve } from 'node:path'
 
@@ -400,34 +399,10 @@ const runTestJob = async (
 }
 
 /**
- * The physical cores among the CPUs this process may run on: SMT siblings share one core, so they count once. Undefined
- * where Linux's `/proc` and `/sys` do not say.
+ * One test job per CPU the run may use (`availableParallelism` honours the process's CPU affinity, so a lease's CPUs):
+ * a job waits on its PostgreSQL much of the time, which runs outside the lease.
  */
-export const availableCores = (): number | undefined => {
-	try {
-		const allowed = /^Cpus_allowed_list:\s*([\d,-]+)$/m.exec(readFileSync('/proc/self/status', 'utf8'))?.[1]
-		if (allowed === undefined) return undefined
-		const cores = new Set<string>()
-		for (const range of allowed.split(',')) {
-			const bounds = /^(\d+)(?:-(\d+))?$/.exec(range)
-			if (bounds?.[1] === undefined) return undefined
-			const first = Number(bounds[1])
-			const last = bounds[2] === undefined ? first : Number(bounds[2])
-			for (let cpu = first; cpu <= last; cpu += 1) {
-				cores.add(readFileSync(`/sys/devices/system/cpu/cpu${cpu}/topology/thread_siblings_list`, 'utf8').trim())
-			}
-		}
-		return cores.size
-	} catch {
-		return undefined
-	}
-}
-
-/**
- * One test job per core the run may use: on 4 vCPU (2 cores), 4 jobs at once pushed tests past their 5 s timeouts. Without
- * a topology to read, a core is taken to be two CPUs.
- */
-export const testJobWorkers = (jobs: number): number => Math.max(1, Math.min(availableCores() ?? Math.floor(availableParallelism() / 2), jobs))
+export const testJobWorkers = (jobs: number): number => Math.max(1, Math.min(availableParallelism(), jobs))
 
 const runTestMatrix = async (env: Record<string, string | undefined>, backends: TestBackends, results: StepResult[]): Promise<void> => {
 	const jobs = backends.postgres.flatMap((postgres) =>

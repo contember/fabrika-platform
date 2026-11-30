@@ -11,6 +11,7 @@ import { FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
 import { testDatabase } from '@fabrika/db/testing'
 import { classifyMigrations } from '@fabrika/platform-node/sql'
 import { describe, expect, test } from 'bun:test'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -208,7 +209,18 @@ function compile(app: SkillApp, files: ReadonlyMap<string, string>): string[] {
 	}
 	const roots = [...virtual.keys()].filter((path) => path.endsWith('.ts') || path.endsWith('.tsx'))
 	const program = ts.createProgram(roots, { ...options, noEmit: true }, host)
-	return ts.getPreEmitDiagnostics(program).flatMap((diagnostic) => {
+	// The application's own files only: the workspace packages resolve to their sources, which the repository's typecheck
+	// checks, and checking all of them again per program cost most of this file's time and memory.
+	const diagnostics = [
+		...program.getOptionsDiagnostics(),
+		...program.getGlobalDiagnostics(),
+		...roots.flatMap((root) => {
+			const source = program.getSourceFile(root)
+			if (source === undefined) throw new Error(`${root} did not load`)
+			return [...program.getSyntacticDiagnostics(source), ...program.getSemanticDiagnostics(source)]
+		}),
+	]
+	return diagnostics.flatMap((diagnostic) => {
 		const file = diagnostic.file?.fileName ?? ''
 		const relative = file.startsWith(`${app.root}/`) ? file.slice(app.root.length + 1) : file
 		const line = diagnostic.file === undefined || diagnostic.start === undefined
@@ -285,7 +297,9 @@ describe('the code blocks of the agent skill', () => {
 				console.warn(`skill-code.test.ts did not run the tests of ${app.name}: set FABRIKA_TEST_POSTGRES_URL`)
 				return
 			}
-			const directory = mkdtempSync(join(templateDir, '.skill-run-'))
+			// `*.local` is the template's uncommitted name: its .gitignore and the local stack's fixture walk skip it.
+			const directory = join(templateDir, `.skill-run-${randomUUID()}.local`)
+			mkdirSync(directory)
 			try {
 				const shared = [...base].filter(([path]) => app.shared.includes(path))
 				for (const [path, code] of [...generatedFiles(app), ...shared, ...filesOf(app.sources)]) {
