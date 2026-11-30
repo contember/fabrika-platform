@@ -61,6 +61,7 @@ import {
 import {
 	type ChangeAudienceDto,
 	type ChangeConsequenceDto,
+	type ChangeStatementDto,
 	type ChangeSubjectDto,
 	type ChangeSubjectKind,
 	type DeviationSubjectDto,
@@ -95,6 +96,8 @@ type Line =
 		readonly inRow?: string
 		/** The surface notes of the endpoint the line already says (`AccessChangeDto.states`). */
 		readonly states?: SurfaceNoteTopic[]
+		/** The SQL statement the line is about (`AccessChangeDto.statement`). */
+		readonly statement?: ChangeStatementDto
 	}
 	& ({ readonly review?: undefined; readonly reason?: undefined } | { readonly review: 'closer'; readonly reason: ReviewReason })
 
@@ -938,11 +941,15 @@ function compareSqlStatements(changes: Changes, baseline: AccessSnapshot, candid
 			else unmatched.splice(index, 1)
 		}
 		const lines = [
-			...added.map((entry, index) => closer('off-road', `${statementPlace(file, entry)} ${index < unmatched.length ? 'changes' : 'is new'}`)),
-			...unmatched.slice(added.length).map((entry) => closer('off-road', `${statementPlace(file, entry)} is removed`)),
+			...added.map((entry, index) => statementLine(file, entry, 'added', index < unmatched.length ? 'changes' : 'is new')),
+			...unmatched.slice(added.length).map((entry) => statementLine(file, entry, 'removed', 'is removed')),
 		]
 		changes.add(subjectOf('application', app), ...ruled('application.sql-statement', lines))
 	}
+}
+
+function statementLine(file: string, entry: SqlStatementEntry, change: ChangeStatementDto['change'], words: string): Line {
+	return { ...closer('off-road', `${statementPlace(file, entry)} ${words}`), statement: { file, digest: entry.digest, change } }
 }
 
 function statementPlace(file: string, entry: SqlStatementEntry): string {

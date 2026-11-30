@@ -1,34 +1,70 @@
 // What an approved plan entry binds to and what it covers (ADR-0050 §5). An entry is one subject of the access snapshot
-// (`role:sales`, `endpoint:notes.create`, `migration:0042_add_index.sql`): the SHA-256 of the subject's fragment in the
-// baseline the approver saw and in the candidate, and the digests of the lines the approver read for it. A later
-// deploy's line is covered only when its own digest is among them and the subject's content leads from the deploy's
+// (`role:sales`, `endpoint:notes.create`, `migration:0042_add_index.sql`, one SQL statement): the SHA-256 of the subject's
+// fragment in the baseline the approver saw and in the candidate, and the digests of the lines the approver read for it. A
+// later deploy's line is covered only when its own digest is among them and the subject's content leads from the deploy's
 // baseline to its candidate through approved entries, so nothing the approver did not read rides in on an entry.
 
 import { canonicalizeArtifact, canonicalJson, type ContractArtifact, sha256Hex } from '@fabrika/auth-core'
-import type { AccessChangeDto, ApprovalPlan, ChangeSubjectDto, PlanBinding } from '@fabrika/control-contract'
+import type { AccessChangeDto, ApprovalPlan, ChangeStatementDto, ChangeSubjectDto, PlanBinding } from '@fabrika/control-contract'
 import { z } from 'zod'
 import type { ApprovalPlanEntryRow } from '../../db'
-import { type AccessSnapshot, snapshotDigest } from '../snapshot'
+import { type AccessSnapshot, compareText, snapshotDigest } from '../snapshot'
 
 const digestOf = (value: unknown): string => `sha256:${sha256Hex(canonicalJson(value ?? null))}`
 
-/** A line's identity: every field the approver read, so a line that says anything else is another line. */
+const SQL_STATEMENT_RULE = 'application.sql-statement'
+
+/**
+ * A line's identity: every field the approver read, so a line that says anything else is another line. A SQL statement
+ * is matched by file and text, never by line (as `diff.ts` matches it), so its words, which name its line and how the
+ * file's other statements paired up, are left out; its `statement` holds its file, digest and direction.
+ */
 export function lineDigest(change: AccessChangeDto): string {
-	return digestOf(change)
+	if (change.statement === undefined) return digestOf(change)
+	const { line: _, inRow: __, ...identity } = change
+	return digestOf(identity)
 }
 
-/** The subject a line is about, as `<kind>:<name>`; null for a line classified before lines carried one. */
-export function subjectKeyOf(change: Pick<AccessChangeDto, 'rule' | 'subject'>): string | null {
+/** The entry subject of one SQL statement: its file and the SHA-256 of its text, which is 64 hex digits at the end. */
+function statementKey(statement: Pick<ChangeStatementDto, 'file' | 'digest'>): string {
+	return `sql-statement:${statement.file}@${statement.digest}`
+}
+
+/**
+ * The subject a line is about, as `<kind>:<name>`, or `sql-statement:<file>@<digest>` for a SQL statement; null for a
+ * line classified before lines carried one, and for a SQL-statement line classified before it carried its statement.
+ */
+export function subjectKeyOf(change: Pick<AccessChangeDto, 'rule' | 'subject' | 'statement'>): string | null {
 	if (change.rule === undefined || change.subject === undefined) return null
+	if (change.rule === SQL_STATEMENT_RULE) return change.statement === undefined ? null : statementKey(change.statement)
 	return `${change.subject.kind}:${change.subject.name}`
+}
+
+/**
+ * The SHA-256 of what one SQL statement's line depends on in `snapshot`: how many times the file holds the statement's
+ * text, and the raw SQL every site declares (`declared[site].sql`). Nothing ties a statement to a site, and that reach is
+ * what decides whether `ctx.sql` runs it at all, from which callers, and whether it may write; so a change of any site's
+ * `sql` binds every statement again. Any other change (another statement, the statement's line, a role, a migration,
+ * which is an entry of its own) leaves the fragment as it was.
+ */
+export function statementFragmentHash(
+	snapshot: AccessSnapshot,
+	statement: Pick<ChangeStatementDto, 'file' | 'digest'>,
+	contract: ContractArtifact | null,
+): string {
+	const held = (snapshot.sqlStatements ?? []).filter((entry) => entry.file === statement.file && entry.digest === statement.digest)
+	const sql = Object.entries(contract?.declared ?? {})
+		.flatMap(([site, reach]) => (reach.sql === null ? [] : [{ site, sql: reach.sql }]))
+		.sort((a, b) => compareText(a.site, b.site))
+	return digestOf({ count: held.length, sql })
 }
 
 /**
  * The SHA-256 of what a subject's lines are computed from in `snapshot`: the subject's own entry of the contract, and for
  * a migration file its checksum with what the classifier read from it and the table access entries that name a view it
- * declares, whose SQL then decides access (ADR-0076). An `application` line reads the whole snapshot
- * (the staged kit, every SQL statement, the directory), so its fragment is the snapshot's digest: such a line is covered
- * only when nothing else changed either.
+ * declares, whose SQL then decides access (ADR-0076). Any other `application` line reads the whole snapshot (the
+ * staged kit, the directory), so its fragment is the snapshot's digest: such a line is covered only when nothing else
+ * changed either. A SQL statement's line has a fragment of its own (`statementFragmentHash`).
  */
 export function subjectFragmentHash(snapshot: AccessSnapshot, subject: ChangeSubjectDto, contract: ContractArtifact | null): string {
 	const name = subject.name
@@ -99,6 +135,13 @@ export function fragmentSource(snapshot: AccessSnapshot): FragmentSource {
 	return { snapshot, contract: snapshot.contract === null ? null : canonicalizeArtifact(snapshot.contract) }
 }
 
+/** The fragment hash of what a keyed line depends on in `source`. */
+function lineFragmentHash(source: FragmentSource, change: AccessChangeDto & { readonly subject: ChangeSubjectDto }): string {
+	return change.rule === SQL_STATEMENT_RULE && change.statement !== undefined
+		? statementFragmentHash(source.snapshot, change.statement, source.contract)
+		: subjectFragmentHash(source.snapshot, change.subject, source.contract)
+}
+
 /** One entry a plan records per subject of its change. */
 export interface PlannedEntry {
 	readonly subject: string
@@ -113,19 +156,34 @@ export interface PlannedEntry {
  * could bind the change it shows: it gets none, and its lines wait for a person at the deploy.
  */
 export function plannedEntries(baseline: FragmentSource, candidate: FragmentSource, changes: readonly AccessChangeDto[]): PlannedEntry[] {
-	const bySubject = new Map<string, { subject: ChangeSubjectDto; lines: string[] }>()
+	const bySubject = new Map<string, { change: AccessChangeDto & { readonly subject: ChangeSubjectDto }; lines: string[] }>()
 	for (const change of changes) {
 		const key = subjectKeyOf(change)
-		if (key === null || change.subject === undefined) continue
-		const held = bySubject.get(key) ?? { subject: change.subject, lines: [] }
+		const subject = change.subject
+		if (key === null || subject === undefined) continue
+		const held = bySubject.get(key) ?? { change: { ...change, subject }, lines: [] }
 		held.lines.push(lineDigest(change))
 		bySubject.set(key, held)
 	}
 	return [...bySubject.entries()].flatMap(([subject, held]) => {
-		const beforeHash = subjectFragmentHash(baseline.snapshot, held.subject, baseline.contract)
-		const afterHash = subjectFragmentHash(candidate.snapshot, held.subject, candidate.contract)
+		const beforeHash = lineFragmentHash(baseline, held.change)
+		const afterHash = lineFragmentHash(candidate, held.change)
 		return beforeHash === afterHash ? [] : [{ subject, beforeHash, afterHash, lines: [...new Set(held.lines)].sort() }]
 	})
+}
+
+export type LineHold = 'held' | 'superseded' | 'free'
+
+/**
+ * Whether an entry of the plan holds a line: an entry of the line's own subject that holds its digest. A line an entry
+ * holds by digest under another subject was planned under a binding Control no longer reads (a SQL statement planned
+ * before each had an entry of its own): it is `superseded`, and no entry covers it.
+ */
+export function heldLine(entries: readonly CoveringEntry[], change: AccessChangeDto): LineHold {
+	const digest = lineDigest(change)
+	const key = subjectKeyOf(change)
+	if (entries.some((entry) => entry.subject === key && entry.lines.has(digest))) return 'held'
+	return entries.some((entry) => entry.lines.has(digest)) ? 'superseded' : 'free'
 }
 
 /** An active entry as coverage reads it. */
@@ -175,16 +233,17 @@ export function planCoverage(
 	return {
 		covers(line) {
 			const key = subjectKeyOf(line)
-			if (key === null || line.subject === undefined) return false
+			const subject = line.subject
+			if (key === null || subject === undefined) return false
 			const held = bySubject.get(key) ?? []
-			const after = subjectFragmentHash(candidate.snapshot, line.subject, candidate.contract)
+			const after = lineFragmentHash(candidate, { ...line, subject })
 			const digest = lineDigest(line)
 			let path: readonly CoveringEntry[] | null
 			if (binding === 'after-state') {
 				const entry = held.find((candidateEntry) => candidateEntry.afterHash === after && candidateEntry.lines.has(digest))
 				path = entry === undefined ? null : [entry]
 			} else {
-				const before = subjectFragmentHash(baseline.snapshot, line.subject, baseline.contract)
+				const before = lineFragmentHash(baseline, { ...line, subject })
 				const cached = chains.get(key)
 				path = cached !== undefined ? cached : chain(held, before, after)
 				chains.set(key, path)

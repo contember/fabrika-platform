@@ -10,6 +10,7 @@ import {
 	type ApprovalPlanChallengeInput,
 	type ApprovalPlanDto,
 	type ApprovalPlanEntryState,
+	type ApprovalPlanLineDto,
 	type ApprovalPlanListResponse,
 	type ApprovalPlanState,
 	type ApprovalPolicy,
@@ -39,7 +40,7 @@ import { type ConsoleAdmission, isConsolePerson, requireHumanApprover, requireOt
 import { parseChanges } from '../publish'
 import { approvedSnapshot, snapshotDigest } from '../snapshot'
 import { issueStepUpChallenge, type PasskeyStepUpPort, planStepUpBinding, requireStepUp } from '../step-up'
-import { coveringEntry, fragmentSource, lineDigest, plannedEntries } from './coverage'
+import { type CoveringEntry, coveringEntry, fragmentSource, heldLine, type LineHold, plannedEntries, subjectKeyOf } from './coverage'
 import type { PlanCommitReader } from './read'
 
 export interface ApprovalPlanContext {
@@ -87,10 +88,10 @@ export function lineMode(change: AccessChangeDto, policy: ApprovalPolicy): Exclu
  * The categories of the lines a plan's entries hold: they decide who approves it and how, whatever the environment's
  * policy says of them now, because approving activates exactly those entries.
  */
-function planCategories(changes: readonly AccessChangeDto[], held: ReadonlySet<string>): LineCategory[] {
+function planCategories(changes: readonly AccessChangeDto[], entries: readonly CoveringEntry[]): LineCategory[] {
 	const categories = new Set<LineCategory>()
 	for (const change of changes) {
-		if (!held.has(lineDigest(change))) continue
+		if (heldLine(entries, change) !== 'held') continue
 		for (const category of changeCategories(change)) {
 			if (category !== 'grants') categories.add(category)
 		}
@@ -98,9 +99,9 @@ function planCategories(changes: readonly AccessChangeDto[], held: ReadonlySet<s
 	return [...categories]
 }
 
-/** The digests of the lines a plan's entries hold. */
-function heldLines(entries: readonly ApprovalPlanEntryRow[]): ReadonlySet<string> {
-	return new Set(entries.flatMap((entry) => [...coveringEntry(entry).lines]))
+/** A plan's entries, read for which of its lines they hold. */
+function heldEntries(entries: readonly ApprovalPlanEntryRow[]): CoveringEntry[] {
+	return entries.map(coveringEntry)
 }
 
 /**
@@ -234,7 +235,7 @@ async function pendingPlanDecision(c: ApprovalPlanContext, input: ApprovalPlanCh
 		fail(409, 'the plan is not the one the page showed; reload it and decide again')
 	}
 	const { settings } = await planRules(c.repositories, row)
-	const deciders = planDeciders(settings, changesOf(row), heldLines(await c.repositories.approvalPlans.entries(row.id)))
+	const deciders = planDeciders(settings, changesOf(row), heldEntries(await c.repositories.approvalPlans.entries(row.id)))
 	return { approver, row, deciders, settings }
 }
 
@@ -354,7 +355,7 @@ async function planRules(repositories: Pick<ControlRepositories, 'registry'>, ro
 		: { appEnv, policy: appEnvPolicy(appEnv), settings: appEnvSettings(appEnv) }
 }
 
-function planDeciders(settings: ApprovalSettings, changes: readonly AccessChangeDto[], held: ReadonlySet<string>): PlanDeciders {
+function planDeciders(settings: ApprovalSettings, changes: readonly AccessChangeDto[], held: readonly CoveringEntry[]): PlanDeciders {
 	const categories: PolicyCategory[] = planCategories(changes, held)
 	return {
 		approvers: requiredApprovers(settings, categories),
@@ -371,12 +372,23 @@ function entryStateOf(entry: ApprovalPlanEntryRow, now: number): ApprovalPlanEnt
 	return entry.state === 'active' && entry.expires_at !== null && entry.expires_at <= now ? 'expired' : entry.state
 }
 
+function planLine(change: AccessChangeDto, mode: ApprovalPlanLineDto['mode'], held: LineHold): ApprovalPlanLineDto {
+	const entry = held === 'held' ? subjectKeyOf(change) : null
+	return {
+		change,
+		mode,
+		held: entry !== null,
+		...(entry === null ? {} : { entry }),
+		...(held === 'superseded' ? { superseded: true } : {}),
+	}
+}
+
 export async function toApprovalPlanDto(c: ApprovalPlanContext, row: ApprovalPlanRow): Promise<ApprovalPlanDto> {
 	const now = nowOf(c)
 	const changes = changesOf(row)
 	const { policy, settings } = await planRules(c.repositories, row)
 	const entries = await c.repositories.approvalPlans.entries(row.id)
-	const held = heldLines(entries)
+	const held = heldEntries(entries)
 	const deciders = planDeciders(settings, changes, held)
 	const state = stateOf(row, now)
 	return {
@@ -394,7 +406,7 @@ export async function toApprovalPlanDto(c: ApprovalPlanContext, row: ApprovalPla
 			personId: requesterOf(row).personId,
 		},
 		outcome: row.outcome,
-		lines: changes.map((change) => ({ change, mode: lineMode(change, policy), held: held.has(lineDigest(change)) })),
+		lines: changes.map((change) => planLine(change, lineMode(change, policy), heldLine(held, change))),
 		candidateDigest: row.candidate_digest,
 		baselineDigest: row.baseline_digest,
 		baselineRunId: row.baseline_run_id,

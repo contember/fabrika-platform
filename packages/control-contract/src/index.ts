@@ -771,6 +771,19 @@ export interface AccessChangeDto {
 	inRow?: string
 	/** The surface notes of its endpoint the line already says, so its row does not say them again. */
 	states?: SurfaceNoteTopic[]
+	/** The statement an `application.sql-statement` line is about; absent on a line classified before lines carried it. */
+	statement?: ChangeStatementDto
+}
+
+/**
+ * A server module's SQL statement a line is about, matched by file and text, never by line: its file, the SHA-256 of its
+ * text (the candidate's for a new or changed statement, the baseline's for a removed one), and which way it changes. A
+ * plan binds the line by it (ADR-0050 §5).
+ */
+export interface ChangeStatementDto {
+	file: string
+	digest: string
+	change: 'added' | 'removed'
 }
 
 /** A run's access change against its environment's active snapshot (ADR-0050 §3). */

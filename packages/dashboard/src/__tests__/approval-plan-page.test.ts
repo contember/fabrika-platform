@@ -47,7 +47,11 @@ const PLAN: ApprovalPlanDto = {
 		personId: 'user-ana',
 	},
 	outcome: 'widening',
-	lines: [{ change: TRIGGER, mode: 'plan', held: true }, { change: ROLE, mode: 'person', held: false }, { change: TABLE, mode: 'off', held: false }],
+	lines: [{ change: TRIGGER, mode: 'plan', held: true, entry: 'migration:0002_titles.sql' }, { change: ROLE, mode: 'person', held: false }, {
+		change: TABLE,
+		mode: 'off',
+		held: false,
+	}],
 	candidateDigest: `sha256:${'c'.repeat(64)}`,
 	baselineDigest: `sha256:${'b'.repeat(64)}`,
 	baselineRunId: '01a15abc-0000-7000-8000-0000000000aa',
@@ -87,14 +91,53 @@ describe('the approval plan page', () => {
 		expect(planLines({ ...PLAN, lines: [{ change: TRIGGER, mode: 'plan', held: false }] }).person).toEqual([TRIGGER])
 	})
 
+	test('a SQL statement is an entry by its file and digest, cut short on the page; a superseded line says to plan again', () => {
+		const subject = `sql-statement:src/notes/queries.ts@${'d'.repeat(64)}`
+		const statement: AccessChangeDto = {
+			effect: 'widens',
+			line: 'The tagged template at `src/notes/queries.ts:3`, which may run SQL, is new',
+			rule: 'application.sql-statement',
+			subject: { kind: 'application', name: 'intake' },
+			review: 'closer',
+			reason: 'off-road',
+			statement: { file: 'src/notes/queries.ts', digest: 'd'.repeat(64), change: 'added' },
+		}
+		const held: ApprovalPlanDto = {
+			...PLAN,
+			lines: [{ change: statement, mode: 'plan', held: true, entry: subject }],
+			entries: [{ subject, state: 'pending' }],
+		}
+		expect(planLines(held).covered.map((covered) => covered.subject)).toEqual([subject])
+		const html = render(createElement(PlanView, { plan: held, now: NOW }))
+		expect(html).toContain(`<code title="${subject}">sql-statement:src/notes/queries.ts@${'d'.repeat(12)}…</code>`)
+
+		const { statement: _, ...older } = statement
+		const superseded: ApprovalPlanDto = {
+			...PLAN,
+			state: 'approved',
+			lines: [{ change: older, mode: 'plan', held: false, superseded: true }],
+			entries: [{ subject: 'application:intake', state: 'active' }],
+		}
+		expect(planLines(superseded)).toMatchObject({ covered: [], superseded: [older], person: [] })
+		const page = render(createElement(PlanView, { plan: superseded, now: NOW }))
+		expect(page).toContain('Planned before SQL statements had entries of their own')
+		expect(page).toContain('Plan the commit again to approve them ahead.')
+		expect(page).toContain('It holds no line a deploy can use, so it lets nothing through. 1 line still waits for a person at the deploy.')
+	})
+
 	test('a held line stays under what the plan approves after the policy changed, and says what it waits for now', () => {
-		const relaxed: ApprovalPlanDto = { ...PLAN, lines: [{ change: TRIGGER, mode: 'off', held: true }] }
+		const relaxed: ApprovalPlanDto = { ...PLAN, lines: [{ change: TRIGGER, mode: 'off', held: true, entry: 'migration:0002_titles.sql' }] }
 		expect(planLines(relaxed).covered.map((subject) => subject.mode)).toEqual(['off'])
 		expect(planLines(relaxed).off).toEqual([])
 		const html = render(createElement(PlanView, { plan: relaxed, now: NOW }))
 		expect(html).toContain('What the plan approves')
 		expect(html).toContain('the plan lets them through if it asks for a plan again')
-		const stricter = render(createElement(PlanView, { plan: { ...PLAN, lines: [{ change: TRIGGER, mode: 'person', held: true }] }, now: NOW }))
+		const stricter = render(
+			createElement(PlanView, {
+				plan: { ...PLAN, lines: [{ change: TRIGGER, mode: 'person', held: true, entry: 'migration:0002_titles.sql' }] },
+				now: NOW,
+			}),
+		)
 		expect(stricter).toContain('the plan does not let them through')
 	})
 

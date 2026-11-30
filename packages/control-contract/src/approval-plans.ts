@@ -17,7 +17,7 @@ export const APPROVAL_PLAN_STATES = ['pending', 'approved', 'rejected', 'expired
 export type ApprovalPlanState = (typeof APPROVAL_PLAN_STATES)[number]
 
 /**
- * One entry of a plan: a subject of the access snapshot (a role, an endpoint, a migration file) and the lines the
+ * One entry of a plan: a subject of the access snapshot (a role, an endpoint, a migration file, a SQL statement) and the lines the
  * approver saw for it. `pending` until the plan is approved; `active` covers a deploy; `consumed` names the run that
  * published under it; `revoked` and `expired` cover nothing.
  */
@@ -26,7 +26,10 @@ export const APPROVAL_PLAN_ENTRY_STATES = ['pending', 'active', 'consumed', 'rev
 export type ApprovalPlanEntryState = (typeof APPROVAL_PLAN_ENTRY_STATES)[number]
 
 export interface ApprovalPlanEntryDto {
-	/** The subject as a change line names it, `<kind>:<name>` (`role:sales`, `migration:0042_add_index.sql`). */
+	/**
+	 * The subject as a change line names it, `<kind>:<name>` (`role:sales`, `migration:0042_add_index.sql`), or a SQL
+	 * statement by its file and the SHA-256 of its text, `sql-statement:<file>@<digest>`.
+	 */
 	subject: string
 	state: ApprovalPlanEntryState
 	/** The run that published under it, once it is consumed. */
@@ -41,6 +44,14 @@ export interface ApprovalPlanLineDto {
 	 * Fixed when the plan is made; the approval's rules come from the categories of these lines.
 	 */
 	held: boolean
+	/** The subject of the entry that holds the line, as `ApprovalPlanEntryDto.subject`; absent when none holds it. */
+	entry?: string
+	/**
+	 * An entry held the line under a binding Control no longer reads: a SQL statement planned before each statement had an
+	 * entry of its own (by file and text). No entry holds it now, so a deploy of it waits for a person unless the commit is
+	 * planned again.
+	 */
+	superseded?: true
 	/**
 	 * The strictest mode among the line's categories under the environment's policy now: `plan` lets a held line through,
 	 * `person` waits for a person at the deploy whatever the plan holds, `off` waits for nothing.

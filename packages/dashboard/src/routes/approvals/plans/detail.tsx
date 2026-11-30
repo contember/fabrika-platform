@@ -7,7 +7,7 @@ import { PasskeyCheckPrompt } from '../../../components/PasskeyCheckPrompt'
 import { Chip, Status } from '../../../components/Status'
 import { Table } from '../../../components/Table'
 import { api, type ApprovalPlanDto, type ApprovalPlanEntryDto } from '../../../lib/api'
-import { activeEntries, PLAN_STATE_TEXT, planLamp, planLines, type PlannedSubject } from '../../../lib/approval-plans'
+import { activeEntries, PLAN_STATE_TEXT, planLamp, planLines, type PlannedSubject, subjectLabel } from '../../../lib/approval-plans'
 import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision } from '../../../lib/decision-step-up'
 import { requesterBlocks, requesterBlockText } from '../../../lib/environment-protection'
 import { fmtDate, shortSha } from '../../../lib/format'
@@ -83,7 +83,7 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 						</p>
 					)}
 					<p>
-						<PlanSentence plan={plan} lines={lines.covered.length} person={lines.person.length} />
+						<PlanSentence plan={plan} lines={lines.covered.length} person={lines.person.length + lines.superseded.length} />
 					</p>
 					<p className="small">
 						Commit <code>{plan.commitSha}</code> · compared with {plan.baselineRunId === null
@@ -122,6 +122,12 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 				</section>
 			)}
 			<ChangeList
+				title="Planned before SQL statements had entries of their own"
+				icon="alert"
+				hint="This plan was made before each SQL statement was bound by its file and text, so it does not let these lines through: a deploy of them waits for a person. Plan the commit again to approve them ahead."
+				changes={lines.superseded}
+			/>
+			<ChangeList
 				title="Still waits for a person at the deploy"
 				icon="alert"
 				hint="A plan never counts for these: the environment wants a person to approve the deploy itself."
@@ -145,6 +151,9 @@ function PlanSentence({ plan, lines, person }: { plan: ApprovalPlanDto; lines: n
 	const rest = person === 0
 		? ''
 		: ` ${person === 1 ? '1 line still waits' : `${person} lines still wait`} for a person at the deploy.`
+	if ((plan.state === 'pending' || plan.state === 'approved') && lines === 0) {
+		return <>It holds no line a deploy can use, so it lets nothing through.{rest}</>
+	}
 	switch (plan.state) {
 		case 'pending':
 			return <>Approving lets the next deploy of this change through on {subjects} without a second decision.{rest}</>
@@ -188,10 +197,11 @@ const DECIDED: Record<ApprovalPlanDto['state'], string> = {
 }
 
 function SubjectRow({ subject }: { subject: PlannedSubject }) {
+	const label = subjectLabel(subject.subject)
 	return (
 		<tr>
 			<td>
-				<code>{subject.subject}</code>
+				<code title={label === subject.subject ? undefined : subject.subject}>{label}</code>
 			</td>
 			<td>
 				<ChangeLines changes={subject.changes} crossOrigins={undefined} inRow={false} />

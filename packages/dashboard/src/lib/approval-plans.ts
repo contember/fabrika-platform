@@ -53,29 +53,29 @@ export interface PlannedSubject {
 	readonly mode: ApprovalPlanLineDto['mode']
 }
 
-/** The plan's lines: held by an entry, not held but waiting for a person at the deploy, or waiting for nothing. */
+/**
+ * The plan's lines: held by an entry, held under a binding Control no longer reads, not held but waiting for a person at
+ * the deploy, or waiting for nothing.
+ */
 export interface PlanLines {
 	readonly covered: readonly PlannedSubject[]
+	readonly superseded: readonly AccessChangeDto[]
 	readonly person: readonly AccessChangeDto[]
 	readonly off: readonly AccessChangeDto[]
 }
 
-/** The subject key a change line names, as Control keys an entry: `<kind>:<name>`; a line without a rule has none. */
-export function subjectKey(change: AccessChangeDto): string | null {
-	return change.rule === undefined || change.subject === undefined ? null : `${change.subject.kind}:${change.subject.name}`
-}
-
 /**
- * Split the lines as Control marks them: a held line goes under its subject's entry, whatever the policy says of it now;
- * any other line waits for a person at the deploy, or for nothing.
+ * Split the lines as Control marks them: a held line goes under its entry's subject, whatever the policy says of it now;
+ * a superseded line on its own; any other line waits for a person at the deploy, or for nothing.
  */
 export function planLines(plan: Pick<ApprovalPlanDto, 'lines' | 'entries'>): PlanLines {
 	const subjects = new Map<string, ApprovalPlanLineDto[]>()
+	const superseded: AccessChangeDto[] = []
 	const person: AccessChangeDto[] = []
 	const off: AccessChangeDto[] = []
 	for (const line of plan.lines) {
-		const key = subjectKey(line.change)
-		if (line.held && key !== null) subjects.set(key, [...(subjects.get(key) ?? []), line])
+		if (line.entry !== undefined) subjects.set(line.entry, [...(subjects.get(line.entry) ?? []), line])
+		else if (line.superseded === true && line.mode !== 'off') superseded.push(line.change)
 		else if (line.mode === 'off') off.push(line.change)
 		else person.push(line.change)
 	}
@@ -86,7 +86,13 @@ export function planLines(plan: Pick<ApprovalPlanDto, 'lines' | 'entries'>): Pla
 		changes: lines.map((line) => line.change),
 		mode: lines.reduce<ApprovalPlanLineDto['mode']>((strictest, line) => (rank[line.mode] > rank[strictest] ? line.mode : strictest), 'off'),
 	}))
-	return { covered, person, off }
+	return { covered, superseded, person, off }
+}
+
+/** An entry's subject as the page shows it: a SQL statement's 64-hex digest cut to its first 12 digits. */
+export function subjectLabel(subject: string): string {
+	const statement = /^(sql-statement:.*@[0-9a-f]{12})[0-9a-f]{52}$/.exec(subject)
+	return statement?.[1] === undefined ? subject : `${statement[1]}…`
 }
 
 /** How many entries of an approved plan still cover a deploy. */

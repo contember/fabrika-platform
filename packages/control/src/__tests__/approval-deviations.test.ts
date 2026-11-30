@@ -310,6 +310,7 @@ describe('SQL statements in the reviewed snapshot', () => {
 				reason: 'off-road',
 				rule: 'application.sql-statement',
 				subject: { kind: 'application', name: 'notes' },
+				statement: { file: 'src/notes/endpoints.ts', digest: expect.stringMatching(/^[0-9a-f]{64}$/), change: 'added' },
 			},
 		])
 		expect(waitsForApproval(classified(prod).changes, DEFAULT_APPROVAL_CATEGORIES)).toBe(true)
