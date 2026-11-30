@@ -246,14 +246,15 @@ export class OAuthRepository {
 	/**
 	 * Approve a pending attempt under the approver's IAM session. `scopes`, when given, replaces the requested scope tokens
 	 * with the ones the person approved. False when it was decided, or expired, meanwhile, or when the confirming passkey
-	 * is no longer the approver's: a reset between the check and this write leaves no approval it would have denied.
+	 * is no longer the approver's: a reset between the check and this write leaves no approval it would have denied. On
+	 * Postgres the passkey row is held `FOR SHARE` first, so a removal or reset that has not committed is waited for.
 	 */
 	async approveDeviceAuthorization(
 		userCodeHash: string,
 		approval: { principalId: string; sessionId: string; grantExpiresAt: number; scopes?: string; passkey?: PasskeyConfirmation },
 		now: number,
 	): Promise<boolean> {
-		const row = await this.db.prepare(
+		const update = this.db.prepare(
 			`UPDATE oauth_device_authorizations SET status = 'approved', principal_id = ?, session_id = ?, grant_expires_at = ?,
 			scopes = COALESCE(?, scopes), passkey_confirmed_at = ?, passkey_credential_id = ?
 			WHERE user_code_hash = ? AND status = 'pending' AND expires_at > ?
@@ -273,8 +274,15 @@ export class OAuthRepository {
 				approval.principalId,
 				approval.passkey?.credentialId ?? null,
 			)
-			.first<{ device_code_hash: string }>()
-		return row !== null
+		const passkey = approval.passkey
+		if (passkey === undefined || this.writer.dialect !== 'postgres') {
+			return (await update.first<{ device_code_hash: string }>()) !== null
+		}
+		// Read committed: the UPDATE's snapshot is taken after the lock is granted, so it sees a removal that held the row.
+		const lock = this.db.prepare('SELECT id FROM passkeys WHERE principal_id = ? AND credential_id = ? FOR SHARE')
+			.bind(approval.principalId, passkey.credentialId)
+		const [, approved] = await this.db.batch<{ device_code_hash: string }>([lock, update])
+		return (approved?.results.length ?? 0) > 0
 	}
 
 	async denyDeviceAuthorization(userCodeHash: string, now: number): Promise<boolean> {

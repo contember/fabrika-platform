@@ -8,12 +8,12 @@
 // FABRIKA_TEST_POSTGRES_URL is unset.
 
 import { PostgresDatabase } from '@fabrika/platform-node'
-import { SQL } from 'bun'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { type AuditEventInput, createPostgresIamRepositories, ExternalGrantError, type IamRepositories } from '../db'
 import { createHarness } from './helpers/harness'
 import { inviterCheck } from './helpers/membership'
 import { createPostgres, hasPostgres, type PostgresFixture, postgresUrl, skipReason } from './helpers/postgres'
+import { audited, pauseAt, type PausePoint } from './helpers/postgres-pause'
 
 if (!hasPostgres) {
 	console.warn(`external-principals-postgres.test.ts ${skipReason}`)
@@ -36,68 +36,12 @@ function event(action: string, principalId: string): AuditEventInput {
 	return { requestId: `req-${action}`, principalId, principalLabel: principalId, app: APP, action, resourceType: 'test' }
 }
 
-interface Pause {
-	/** Resolves once a transaction is held at the pause. */
-	reached(): Promise<void>
-	/** Resolves once a transaction other than the paused one waits on a row lock. */
-	blocked(): Promise<void>
-	release(): Promise<void>
-}
-
-/** Where a transaction pauses: a row written to `table` for which `when` holds. */
-interface PausePoint {
-	readonly table: string
-	readonly when: string
-}
-
-/** The audit row of `action`, the last write of a change before its commit. */
-const audited = (action: string): PausePoint => ({ table: 'audit_events', when: `NEW.action = '${action}'` })
-
 /** A `password_accounts` write of a transaction on the fixture's own connection, which `pauseHere` marks. */
 const ACCOUNT_WRITE: PausePoint = { table: 'password_accounts', when: `current_setting('race.pause', true) = 'on'` }
 
 /** Mark the fixture's connection (a pool of one), so `ACCOUNT_WRITE` pauses its transactions and no other's. */
 async function pauseHere(fixture: PostgresFixture): Promise<void> {
 	await fixture.db.prepare(`SELECT set_config('race.pause', 'on', false)`).run()
-}
-
-/** Pause the transaction that writes at `point` before its commit: the trigger waits on an advisory lock this holds. */
-async function pauseAt(fixture: PostgresFixture, point: PausePoint, lock: number): Promise<Pause> {
-	if (postgresUrl === null) throw new Error('Postgres is required')
-	const gate = new SQL({ url: postgresUrl, adapter: 'postgres', max: 1 })
-	await gate.unsafe('SELECT pg_advisory_lock($1)', [lock])
-	await fixture.db.prepare(`CREATE OR REPLACE FUNCTION race_pause() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN IF ${point.when} THEN PERFORM pg_advisory_xact_lock(${lock}); END IF; RETURN NEW; END $$`).run()
-	await fixture.db.prepare(`CREATE TRIGGER race_pause AFTER INSERT OR UPDATE ON ${point.table} FOR EACH ROW EXECUTE FUNCTION race_pause()`).run()
-	const until = async (sql: string, args: unknown[], what: string) => {
-		for (let attempt = 0; attempt < 500; attempt += 1) {
-			const rows = await gate.unsafe<{ found: boolean }[]>(sql, args)
-			if (rows[0]?.found === true) return
-			await Bun.sleep(10)
-		}
-		throw new Error(`timed out waiting for ${what}`)
-	}
-	let released = false
-	return {
-		reached: () =>
-			until(
-				`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = $1 AND NOT granted) AS found`,
-				[lock],
-				'the pause',
-			),
-		blocked: () =>
-			until(
-				`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype IN ('transactionid', 'tuple') AND NOT granted) AS found`,
-				[],
-				'a blocked writer',
-			),
-		async release() {
-			if (released) return
-			released = true
-			await gate.unsafe('SELECT pg_advisory_unlock($1)', [lock])
-			await gate.close()
-		},
-	}
 }
 
 interface Race {
