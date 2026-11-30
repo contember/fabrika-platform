@@ -9,6 +9,11 @@
 			"types": "./src/index.ts",
 			"default": "./src/index.ts"
 		},
+		"./cli": {
+			"bun": "./src/cli.ts",
+			"types": "./src/cli.ts",
+			"default": "./src/cli.ts"
+		},
 		"./installation": {
 			"bun": "./src/installation/index.ts",
 			"types": "./src/installation/index.ts",
@@ -27,6 +32,7 @@
 		"@fabrika/auth": "workspace:*",
 		"@fabrika/auth-core": "workspace:*",
 		"@fabrika/aws-signing": "workspace:*",
+		"@fabrika/check": "workspace:*",
 		"@fabrika/email": "workspace:*",
 		"@fabrika/iam-contract": "workspace:*",
 		"@fabrika/installation-init": "workspace:*",

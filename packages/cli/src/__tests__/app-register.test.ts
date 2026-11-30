@@ -102,6 +102,28 @@ describe('app register', () => {
 		})
 	}
 
+	test('an AWS application with no config registers its contract digest and health path under --provider=aws', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'fabrika-app-register-aws-'))
+		roots.push(root)
+		await writeFile(
+			join(root, 'fabrika.contract.ts'),
+			"import { defineContract } from '@fabrika/app/contract'\n\nexport const contract = defineContract({ app: 'notes', dimensions: {}, actions: {}, roles: {} }, (c) => ({\n\thealth: c.health('/healthz'),\n}))\n",
+		)
+		process.chdir(root)
+		useControlEnv()
+		silenceStdout()
+		const bodies = captureRawBodies(REGISTERED)
+
+		await runCli(['app', 'register', '--provider=aws', ...registrationFlags])
+
+		// The namespace lookup for the public origin, then the registration.
+		expect(bodies).toHaveLength(2)
+		expect(bodies[1]).toContain('"provider":"aws"')
+		expect(bodies[1]).toMatch(/"contractDigest":"sha256:[0-9a-f]{64}"/)
+		expect(bodies[1]).toContain('"healthPath":"/healthz"')
+		expect(await readdir(root)).toEqual(['fabrika.contract.ts'])
+	})
+
 	test('a compile failure names the compile phase, registers nothing and writes nothing', async () => {
 		const root = await appRepository({ descriptor: false })
 		useControlEnv()

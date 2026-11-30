@@ -4,6 +4,7 @@
 
 export { type AwsAppConfig, type AwsAuthoredAppConfig, defineApp, isAwsAppConfig } from './authoring'
 export {
+	AWS_APP_ARTIFACT_VERSION,
 	AWS_PROVIDER,
 	type AwsAppArtifact,
 	awsAppArtifactCodec,

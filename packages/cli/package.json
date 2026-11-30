@@ -61,6 +61,7 @@
 	"devDependencies": {
 		"@types/bun": "^1.4.3",
 		"@fabrika/builder": "workspace:*",
+		"@fabrika/provider-aws": "workspace:*",
 		"@fabrika/provider-cloudflare": "workspace:*",
 		"@fabrika/provider-zerops": "workspace:*"
 	}
