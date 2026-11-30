@@ -73,16 +73,33 @@ describe('acmClient', () => {
 				// Another name beside the host, a wildcard, or no names said: never exactly one host.
 				{ SubjectAlternativeNames: [HOST, 'control.example.com'] },
 				{ SubjectAlternativeNames: ['*.example.com'] },
-				{ SubjectAlternativeNames: undefined },
+				{ SubjectAlternativeNames: undefined, Status: 'ISSUED' },
+				{ DomainName: undefined, Status: 'ISSUED' },
+				// Filled in, of another form: refused even while pending.
+				{ DomainName: 'Not A Host' },
 				// Imported or private: no validation options say what it covers, and nothing here requested it.
 				{ Type: 'IMPORTED', SubjectAlternativeNames: [HOST, 'control.example.com'], DomainValidationOptions: undefined, Status: 'ISSUED' },
 				{ Type: 'IMPORTED', DomainValidationOptions: undefined, Status: 'ISSUED' },
 				{ Type: 'PRIVATE', DomainValidationOptions: undefined, Status: 'ISSUED' },
-				{ Type: undefined },
+				{ Type: undefined, Status: 'ISSUED' },
 			]
 		) {
 			const { options } = fakeAws(ACM, { DescribeCertificate: () => described(change) })
 			await expect(acmClient(options).describeCertificate(ARN)).rejects.toMatchObject({ code: 'invalid_answer' })
+		}
+	})
+
+	test('a pending certificate ACM has not filled in yet is an incomplete answer, to read again, never taken', async () => {
+		for (
+			const change of [
+				{ DomainName: undefined },
+				{ SubjectAlternativeNames: undefined },
+				{ Type: undefined },
+				{ DomainName: undefined, SubjectAlternativeNames: undefined, Type: undefined, DomainValidationOptions: undefined },
+			]
+		) {
+			const { options } = fakeAws(ACM, { DescribeCertificate: () => described(change) })
+			await expect(acmClient(options).describeCertificate(ARN)).rejects.toMatchObject({ code: 'incomplete_answer', retryable: true })
 		}
 	})
 

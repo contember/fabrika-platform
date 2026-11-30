@@ -86,6 +86,57 @@ describe("the installation's certificates", () => {
 		expect(slept).toEqual([5_000, 5_000])
 	})
 
+	test('a fresh request ACM has not filled in yet is read again, through the client, and taken only whole', async () => {
+		// As on a live account: the read in the request's second names neither the host, its names nor its type.
+		let reads = 0
+		const acm = fakeAws(ACM, {
+			DescribeCertificate: () => ({
+				Certificate: ++reads < 3
+					? { CertificateArn: ARN, Status: 'PENDING_VALIDATION' }
+					: {
+						CertificateArn: ARN,
+						DomainName: HOST,
+						SubjectAlternativeNames: [HOST],
+						Type: 'AMAZON_ISSUED',
+						Status: 'PENDING_VALIDATION',
+						DomainValidationOptions: [{ DomainName: HOST, ResourceRecord: { Name: RECORD.name, Type: 'CNAME', Value: RECORD.value } }],
+					},
+			}),
+		})
+		const slept: number[] = []
+		const requested = await requestAwsCertificates(
+			{
+				...where(async () => null),
+				acm: { ...acmPlatformCertificates(acm.options), requestCertificate: async () => ARN },
+				sleep: async (ms) => {
+					slept.push(ms)
+				},
+				log: () => {},
+			},
+			[{ slot: 'iam', host: HOST, certificate: null }],
+		)
+		expect(requested.map((entry) => entry.certificate)).toEqual([{
+			arn: ARN,
+			host: HOST,
+			status: 'PENDING_VALIDATION',
+			validation: RECORD,
+			inUseBy: [],
+		}])
+		expect(slept).toEqual([5_000, 5_000])
+		// One ACM never finishes is refused after the reads, naming the rerun that takes the same request.
+		const never = await requestAwsCertificates(
+			{
+				...where(async () => {
+					throw new AwsError('DescribeCertificate', 'incomplete_answer', 200, null, true)
+				}),
+				sleep: async () => {},
+				log: () => {},
+			},
+			[{ slot: 'iam', host: HOST, certificate: null }],
+		).then(() => 'taken', (error: unknown) => (error instanceof Error ? error.message : 'thrown'))
+		expect(never).toContain('run the same command again, which takes this request')
+	})
+
 	test('issued goes on; pending names its record and waits; any other status is refused by its flag', () => {
 		const lines: string[] = []
 		const certificate = (status: Certificate['status'], validation: Certificate['validation'] = null): Certificate => ({

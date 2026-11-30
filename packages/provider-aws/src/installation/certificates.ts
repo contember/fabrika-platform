@@ -161,10 +161,28 @@ export async function requestAwsCertificates(
 		}
 		const arn = await where.acm.requestCertificate({ host: entry.host, token: awsCertificateToken(entry.host) }, where.signal)
 		where.log(`aws: requested a certificate for ${entry.host}: ${arn}`)
-		let certificate = await checkedAwsCertificate(where, entry.slot, entry.host, arn)
-		for (let read = 1; read < RECORD_READS && certificate.validation === null && certificate.status === 'PENDING_VALIDATION'; read++) {
+		// Read again while ACM is still filling it in (`incomplete_answer`) or names no record yet: both settle in moments.
+		const read = async (): Promise<Certificate | null> => {
+			try {
+				return await checkedAwsCertificate(where, entry.slot, entry.host, arn)
+			} catch (error) {
+				if (error instanceof AwsError && error.code === 'incomplete_answer') return null
+				throw error
+			}
+		}
+		let certificate = await read()
+		for (
+			let reads = 1;
+			reads < RECORD_READS && (certificate === null || certificate.validation === null && certificate.status === 'PENDING_VALIDATION');
+			reads++
+		) {
 			await where.sleep(RECORD_READ_INTERVAL_MS, where.signal)
-			certificate = await checkedAwsCertificate(where, entry.slot, entry.host, arn)
+			certificate = await read()
+		}
+		if (certificate === null) {
+			throw new Error(
+				`aws: ACM has not yet said what the certificate requested for ${entry.host} (${arn}) covers; run the same command again, which takes this request`,
+			)
 		}
 		answered.push({ slot: entry.slot, host: entry.host, certificate })
 	}
