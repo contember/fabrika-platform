@@ -85,6 +85,7 @@ class FakeSourceConnection implements SourceConnectionPort {
 	githubOwner = 'acme'
 	githubOwnerType: 'Organization' | 'User' = 'Organization'
 	readonly installationScopes: SourceInstallationScope[] = []
+	readInstallationFails = false
 	githubAppId = 123
 	githubAppSlug = 'fabrika-source'
 	verifyFails = false
@@ -121,6 +122,7 @@ class FakeSourceConnection implements SourceConnectionPort {
 
 	readInstallation(input: SourceInstallationReadInput): Promise<SourceInstallationVerification> {
 		this.calls.push('read-installation')
+		if (this.readInstallationFails) return Promise.reject(new Error('installation owned by another account'))
 		return Promise.resolve(
 			this.installation.status === 'installed' && this.installation.installationId === input.installationId
 				&& this.installation.accountLogin.toLowerCase() === input.accountLogin.toLowerCase()
@@ -936,6 +938,19 @@ describe('GitHub source connection workflow', () => {
 		// An operator who opts out removes Checks write from the App again.
 		source.appChecks = false
 		expect(await reconcile()).toMatchObject({ checkRuns: 'off' })
+	})
+
+	test('an unreadable installation keeps the check-run state and still repairs the webhook', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source)
+		source.appChecks = true
+		source.appEvents = ['push', 'pull_request', 'check_run']
+		source.readInstallationFails = true
+		source.calls.length = 0
+		expect(await reconcileSourceConnection(deps(env, source, mutationRequest('/api/rpc')), connectionId)).toMatchObject({ checkRuns: 'off' })
+		expect(source.calls).toEqual(['verify', 'read-installation', 'webhook'])
+		expect(await env.REPOSITORIES.githubConnections.getConnectionById(connectionId)).toMatchObject({ appChecks: false, checkRuns: 'off' })
 	})
 
 	test('refuses to recover a stable connection from a different GitHub App', async () => {

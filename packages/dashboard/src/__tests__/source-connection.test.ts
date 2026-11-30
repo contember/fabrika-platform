@@ -34,6 +34,7 @@ const connection = (connectionId: string, owner: string): GitHubSourceConnection
 		events: ['push'],
 	},
 	installation: { id: connectionId.length, accountLogin: owner, repositorySelection: 'all', verifiedRepositories: [] },
+	checkRuns: 'off',
 })
 
 const page = (

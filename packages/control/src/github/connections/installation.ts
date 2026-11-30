@@ -189,23 +189,26 @@ export async function reconcileSourceConnection(deps: SourceConnectionWorkflowDe
 		if (!matchesConnectionIdentity(connection, app)) {
 			throw new SourceConnectionWorkflowError(409, 'the vault-held key belongs to a different GitHub App')
 		}
-		let installation: SourceInstallationVerification
+		let installation: SourceInstallationVerification | null = null
 		try {
 			installation = await deps.source.readInstallation({
 				...credential,
 				installationId: connection.installationId,
 				accountLogin: connection.installationAccountLogin,
 			})
-		} catch (error) {
+		} catch {
 			throwIfAborted(deps.request.signal)
-			throw reconcileUnavailable('verify', error)
+			// The check state is extra; an unreadable installation (a renamed account among them) never blocks the webhook repair.
+			console.warn(`GitHub connection ${connection.connectionId}: installation unreadable; check-run state kept`)
 		}
-		const appChecks = app.permissions.checks === 'write'
-		reconciled = await deps.env.REPOSITORIES.githubConnections.recordAppAccess(connection.connectionId, {
-			appEvents: app.events,
-			appChecks,
-			checkRuns: checkRunsState({ appChecks, appEvents: app.events }, installation),
-		}) ?? connection
+		if (installation !== null) {
+			const appChecks = app.permissions.checks === 'write'
+			reconciled = await deps.env.REPOSITORIES.githubConnections.recordAppAccess(connection.connectionId, {
+				appEvents: app.events,
+				appChecks,
+				checkRuns: checkRunsState({ appChecks, appEvents: app.events }, installation),
+			}) ?? connection
+		}
 		const secretVault = await vault(deps.env)
 		const webhookSecret = await secretVault.getSecretForPurpose(connection.webhookSecretRef, {
 			scope: 'platform',

@@ -61,7 +61,7 @@ export interface SourceConnectionPort {
 	/** Applies the webhook and proves URL, JSON content type and TLS verification by readback; GitHub masks the secret. */
 	configureWebhook(input: SourceWebhookConfigurationInput): Promise<void>
 	verifyInstallations(input: SourceInstallationVerificationInput): Promise<SourceInstallationVerification>
-	/** One installation by id, as GitHub holds it now; `missing` once it is gone or owned by another account. */
+	/** One installation by id, as GitHub holds it now: `missing` once it is gone; a throw when another account owns it. */
 	readInstallation(input: SourceInstallationReadInput): Promise<SourceInstallationVerification>
 }
 
