@@ -1,5 +1,6 @@
 import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
-import { type AuditEventInput, AuditWriter } from './audit'
+import { type AuditedChanges, type AuditEventInput, AuditWriter, type SqlGuard } from './audit'
+import type { OAuthGrantRow } from './oauth'
 import { principalLockStatements } from './principals'
 
 /** A row of `passkeys` (migration 0039). `sign_count` is a BIGINT on Postgres, which the driver may answer as text. */
@@ -54,6 +55,9 @@ export interface NewPasskey {
 
 /** Why a registration wrote nothing. */
 export type PasskeyInsertRefusal = 'duplicate' | 'limit' | 'step_up_required'
+
+/** How often a passkey's removal or reset reads its grants again after a redemption in between rolled it back. */
+const REVOCATION_ATTEMPTS = 3
 
 /**
  * A person's passkeys and the challenges of their ceremonies. A challenge is consumed by the DELETE that reads it, so it
@@ -200,61 +204,117 @@ export class PasskeyRepository {
 
 	/**
 	 * Remove one of the principal's passkeys with its `removal` record, and end what that passkey confirmed (ADR-0090 §5):
-	 * its live agent grants, with one `revocation` record, and its approved attempts not yet redeemed. A grant confirmed
-	 * before IAM recorded which passkey answered names none and stays. False when the principal has no such passkey.
+	 * its live agent grants, each with its own `revocation` record, and its approved attempts not yet redeemed. A grant
+	 * confirmed before IAM recorded which passkey answered names none and stays. False when the principal has no such
+	 * passkey. On Postgres the passkey row is locked first, so an approval it confirms commits before or not at all.
 	 */
 	async remove(
 		principalId: string,
 		passkeyId: string,
-		audit: { removal: AuditEventInput; revocation: AuditEventInput },
+		audit: { removal: AuditEventInput; revocation: (grant: OAuthGrantRow) => AuditEventInput },
 		now: number,
 	): Promise<boolean> {
 		const confirmedByRemoved = 'passkey_credential_id = (SELECT credential_id FROM passkeys WHERE id = ? AND principal_id = ?)'
-		const attempts = this.db
-			.prepare(`UPDATE oauth_device_authorizations SET status = 'denied' WHERE principal_id = ? AND status = 'approved' AND ${confirmedByRemoved}`)
-			.bind(principalId, passkeyId, principalId)
-		const revocation = this.writer.changed([{
-			sql:
-				`UPDATE oauth_grants SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL AND expires_at > ? AND ${confirmedByRemoved} RETURNING id`,
-			binds: [now, principalId, now, passkeyId, principalId],
-		}], audit.revocation)
-		const removal = this.writer.changed([{
-			sql: 'DELETE FROM passkeys WHERE id = ? AND principal_id = ? RETURNING id',
-			binds: [passkeyId, principalId],
-		}], audit.removal)
-		// The grants are matched against the passkey before the removal, so it runs last.
-		const results = await this.db.batch([attempts, ...revocation.statements, ...removal.statements])
-		return removal.rows(results, 1 + revocation.statements.length).length > 0
+		const live: SqlGuard = {
+			sql: `principal_id = ? AND revoked_at IS NULL AND expires_at > ? AND ${confirmedByRemoved}`,
+			binds: [principalId, now, passkeyId, principalId],
+		}
+		return this.overLiveGrants(live, async (grants) => {
+			const lock = this.writer.dialect === 'postgres'
+				? [this.db.prepare('SELECT id FROM passkeys WHERE id = ? AND principal_id = ? FOR UPDATE').bind(passkeyId, principalId)]
+				: []
+			const attempts = this.db
+				.prepare(`UPDATE oauth_device_authorizations SET status = 'denied' WHERE principal_id = ? AND status = 'approved' AND ${confirmedByRemoved}`)
+				.bind(principalId, passkeyId, principalId)
+			const revocations = this.revocations(principalId, grants, live, now, audit.revocation)
+			const removal = this.writer.changed([{
+				sql: 'DELETE FROM passkeys WHERE id = ? AND principal_id = ? RETURNING id',
+				binds: [passkeyId, principalId],
+			}], audit.removal)
+			// The grants are matched against the passkey before the removal, so it runs last.
+			const leading = [...lock, attempts, ...revocations.statements]
+			const results = await this.db.batch([...leading, ...removal.statements])
+			return removal.rows(results, leading.length).length > 0
+		})
 	}
 
 	/**
 	 * Remove every passkey and open challenge of the principal, with one record when a passkey was removed, and end what
-	 * those passkeys confirmed (ADR-0090 §5): the live agent grants, with one `revocation` record, and the approved
-	 * attempts not yet redeemed, which a poll then finds denied. A grant confirmed before IAM recorded which passkey
-	 * answered (no credential id) ends too when the principal still holds a passkey. Answers how many passkeys it removed
-	 * and how many grants it revoked.
+	 * those passkeys confirmed (ADR-0090 §5): the live agent grants, each with its own `revocation` record, and the
+	 * approved attempts not yet redeemed, which a poll then finds denied. A grant confirmed before IAM recorded which
+	 * passkey answered (no credential id) ends too when the principal still holds a passkey. On Postgres the principal and
+	 * its passkeys are locked first, so an approval one of them confirms commits before or not at all, and no passkey is
+	 * registered meanwhile. Answers how many passkeys it removed and how many grants it revoked.
 	 */
 	async reset(
 		principalId: string,
-		audit: { reset: AuditEventInput; revocation: AuditEventInput },
+		audit: { reset: AuditEventInput; revocation: (grant: OAuthGrantRow) => AuditEventInput },
 		now: number,
 	): Promise<{ removed: number; revoked: number }> {
 		const confirmedByHeld =
 			'passkey_confirmed_at IS NOT NULL AND EXISTS (SELECT 1 FROM passkeys p WHERE p.principal_id = ? AND (passkey_credential_id IS NULL OR p.credential_id = passkey_credential_id))'
-		const challenges = this.db.prepare('DELETE FROM passkey_challenges WHERE principal_id = ?').bind(principalId)
-		const attempts = this.db
-			.prepare(`UPDATE oauth_device_authorizations SET status = 'denied' WHERE principal_id = ? AND status = 'approved' AND ${confirmedByHeld}`)
-			.bind(principalId, principalId)
-		const revocation = this.writer.changed([{
-			sql: `UPDATE oauth_grants SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL AND expires_at > ? AND ${confirmedByHeld} RETURNING id`,
-			binds: [now, principalId, now, principalId],
-		}], audit.revocation)
-		const removal = this.writer.changed([{ sql: 'DELETE FROM passkeys WHERE principal_id = ? RETURNING id', binds: [principalId] }], audit.reset)
-		// The grants are matched against the passkeys before the removal, so it runs last.
-		const results = await this.db.batch([challenges, attempts, ...revocation.statements, ...removal.statements])
-		return {
-			revoked: revocation.rows(results, 2).length,
-			removed: removal.rows(results, 2 + revocation.statements.length).length,
+		const live: SqlGuard = {
+			sql: `principal_id = ? AND revoked_at IS NULL AND expires_at > ? AND ${confirmedByHeld}`,
+			binds: [principalId, now, principalId],
+		}
+		return this.overLiveGrants(live, async (grants) => {
+			const lock = this.writer.dialect === 'postgres'
+				? [
+					...principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [principalId] }),
+					this.db.prepare('SELECT id FROM passkeys WHERE principal_id = ? FOR UPDATE').bind(principalId),
+				]
+				: []
+			const challenges = this.db.prepare('DELETE FROM passkey_challenges WHERE principal_id = ?').bind(principalId)
+			const attempts = this.db
+				.prepare(`UPDATE oauth_device_authorizations SET status = 'denied' WHERE principal_id = ? AND status = 'approved' AND ${confirmedByHeld}`)
+				.bind(principalId, principalId)
+			const revocations = this.revocations(principalId, grants, live, now, audit.revocation)
+			const removal = this.writer.changed([{ sql: 'DELETE FROM passkeys WHERE principal_id = ? RETURNING id', binds: [principalId] }], audit.reset)
+			// The grants are matched against the passkeys before the removal, so it runs last.
+			const leading = [...lock, challenges, attempts, ...revocations.statements]
+			const results = await this.db.batch([...leading, ...removal.statements])
+			return { revoked: revocations.rows(results, lock.length + 2).length, removed: removal.rows(results, leading.length).length }
+		})
+	}
+
+	/**
+	 * The revocation of each grant in `grants` that `live` still matches, with its own record, then a guard whose NOT NULL
+	 * violation rolls the batch back when a grant `live` matches is left: one redeemed after `grants` was read.
+	 */
+	private revocations(
+		principalId: string,
+		grants: readonly OAuthGrantRow[],
+		live: SqlGuard,
+		now: number,
+		revocation: (grant: OAuthGrantRow) => AuditEventInput,
+	): AuditedChanges {
+		const each = this.writer.changedEach(
+			grants,
+			(grant) => ({ sql: `UPDATE oauth_grants SET revoked_at = ? WHERE id = ? AND ${live.sql} RETURNING id`, binds: [now, grant.id, ...live.binds] }),
+			revocation,
+		)
+		const complete = this.db
+			.prepare(`INSERT INTO contract_apps (app, created_at) SELECT ?, NULL WHERE EXISTS (SELECT 1 FROM oauth_grants WHERE ${live.sql})`)
+			.bind(`${principalId}#passkey-grant-left-live`, ...live.binds)
+		return { statements: [...each.statements, complete], rows: each.rows }
+	}
+
+	/**
+	 * Run `revoke` over the live grants `live` matches, read first because each one's record needs its own id. When its
+	 * batch fails and a matching grant appeared since the read, it runs again over a fresh read.
+	 */
+	private async overLiveGrants<T>(live: SqlGuard, revoke: (grants: OAuthGrantRow[]) => Promise<T>): Promise<T> {
+		const read = async () =>
+			(await this.db.prepare(`SELECT * FROM oauth_grants WHERE ${live.sql} ORDER BY id`).bind(...live.binds).all<OAuthGrantRow>()).results
+		for (let attempt = 1;; attempt += 1) {
+			const grants = await read()
+			try {
+				return await revoke(grants)
+			} catch (cause) {
+				const known = new Set(grants.map((grant) => grant.id))
+				const appeared = (await read()).some((grant) => !known.has(grant.id))
+				if (!appeared || attempt === REVOCATION_ATTEMPTS) throw cause
+			}
 		}
 	}
 

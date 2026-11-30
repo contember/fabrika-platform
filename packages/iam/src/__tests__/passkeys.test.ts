@@ -433,10 +433,26 @@ for (const { name, engine, skip } of engines) {
 				for (const id of stays) expect((await i.repositories.oauth.grant(id))?.revoked_at).toBeNull()
 				expect((await i.repositories.oauth.deviceAuthorization(denied))?.status).toBe('denied')
 				expect((await i.repositories.oauth.deviceAuthorization(pending))?.status).toBe('approved')
-				const revocations = await i.repositories.audit.listAuditEvents({ action: 'iam.oauth.grant.revoke', resourceId: person, limit: 5 })
-				expect(revocations.map((event) => [event.principal_id, JSON.parse(event.metadata ?? 'null')])).toEqual([
-					[person, { reason: 'passkey_removed', passkeyId: removed.id }],
-				])
+				// Each ended grant's own history shows the removal that ended it, under the removal's request id.
+				const [removal] = await i.repositories.audit.listAuditEvents({ action: 'iam.passkey.remove', principalId: person, limit: 5 })
+				for (const id of ended) {
+					const history = await i.repositories.audit.listAuditEvents({
+						resourceType: 'oauth_grant',
+						resourceId: id,
+						action: 'iam.oauth.grant.revoke',
+						limit: 5,
+					})
+					expect(history.map((event) => [event.principal_id, event.request_id, prop(JSON.parse(event.metadata ?? 'null'), 'reason')])).toEqual([
+						[person, removal?.request_id, 'passkey_removed'],
+					])
+					expect(prop(JSON.parse(history[0]?.metadata ?? 'null'), 'passkeyId')).toBe(removed.id)
+				}
+				const revocations = await i.repositories.audit.listAuditEvents({
+					requestId: removal?.request_id ?? '',
+					action: 'iam.oauth.grant.revoke',
+					limit: 5,
+				})
+				expect(revocations.map((event) => event.resource_id).sort()).toEqual([...ended].sort())
 			})
 
 			test('a POST from another origin changes nothing, and a browser without a login is sent to sign in', async () => {
@@ -650,8 +666,15 @@ for (const { name, engine, skip } of engines) {
 				expect(await i.labels(person)).toEqual([])
 				// The agent grant the passkey confirmed ended with it, recorded under the administrator.
 				expect((await i.repositories.oauth.grant(confirmed))?.revoked_at).toBeNumber()
-				const revocations = await i.repositories.audit.listAuditEvents({ action: 'iam.oauth.grant.revoke', resourceId: person, limit: 5 })
-				expect(revocations.map((event) => [event.principal_id, JSON.parse(event.metadata ?? 'null')])).toEqual([[admin, { reason: 'passkey_reset' }]])
+				const revocations = await i.repositories.audit.listAuditEvents({
+					resourceType: 'oauth_grant',
+					resourceId: confirmed,
+					action: 'iam.oauth.grant.revoke',
+					limit: 5,
+				})
+				expect(revocations.map((event) => [event.principal_id, prop(JSON.parse(event.metadata ?? 'null'), 'reason')])).toEqual([[admin, 'passkey_reset']])
+				const [reset] = await i.repositories.audit.listAuditEvents({ action: 'iam.passkey.reset', principalId: admin, limit: 5 })
+				expect(revocations[0]?.request_id).toBe(reset?.request_id ?? 'none')
 				// Its open challenges went with it.
 				const url = new URL(pending.url)
 				expect((await i.get(person, `${url.pathname}${url.search}`)).status).toBe(410)

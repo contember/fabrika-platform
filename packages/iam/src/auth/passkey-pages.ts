@@ -10,6 +10,7 @@ import { type Catalog, catalogFor } from '../catalog'
 import { type AuditEventInput, auditLabelOf } from '../db'
 import { escapeHtml } from '../html'
 import { installationBrand } from '../installation-brand'
+import { grantRecord } from '../oauth'
 import {
 	answerStepUp,
 	assertionSchema,
@@ -272,7 +273,12 @@ async function finishRemoving(p: Page, form: URLSearchParams): Promise<Response>
 		passkeyId,
 		{
 			removal: personEvent(p, 'iam.passkey.remove', passkeyId),
-			revocation: { ...personEvent(p, 'iam.oauth.grant.revoke', passkeyId), metadata: { reason: 'passkey_removed', passkeyId } },
+			revocation: (grant) => ({
+				...personEvent(p, 'iam.oauth.grant.revoke', passkeyId),
+				resourceType: 'oauth_grant',
+				resourceId: grant.id,
+				metadata: { ...grantRecord(grant), reason: 'passkey_removed', passkeyId },
+			}),
 		},
 		unixNow(),
 	)

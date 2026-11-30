@@ -203,12 +203,18 @@ async function agentFixture(repositories: IamRepositories) {
 	return { f, repositories, app, origin, start, page, poll, started, approved, directGrant, fiveMinuteToken, exchange, gate }
 }
 
-/** The records an administrator's passkey reset of `principalId` writes. */
-function resetRecords(principalId: string): { reset: AuditEventInput; revocation: AuditEventInput } {
-	const by = { requestId: 'req-reset', principalId: null, principalLabel: 'admin', app: IAM_APP, resourceType: 'principal', resourceId: principalId }
+/** The records an administrator's passkey reset of `principalId` writes: the reset's, and one per grant it revokes. */
+function resetRecords(principalId: string): { reset: AuditEventInput; revocation: (grant: OAuthGrantRow) => AuditEventInput } {
+	const by = { requestId: 'req-reset', principalId: null, principalLabel: 'admin', app: IAM_APP }
 	return {
-		reset: { ...by, action: 'iam.passkey.reset' },
-		revocation: { ...by, action: 'iam.oauth.grant.revoke', metadata: { reason: 'passkey_reset' } },
+		reset: { ...by, action: 'iam.passkey.reset', resourceType: 'principal', resourceId: principalId },
+		revocation: (grant) => ({
+			...by,
+			action: 'iam.oauth.grant.revoke',
+			resourceType: 'oauth_grant',
+			resourceId: grant.id,
+			metadata: { reason: 'passkey_reset' },
+		}),
 	}
 }
 
@@ -567,14 +573,24 @@ for (const engine of engines) {
 			}
 			expect(await a.exchange(access)).toEqual({ ok: false, reason: 'invalid_grant' })
 			expect(field(await json(await a.poll(unredeemed)), 'error')).toBe('access_denied')
-			const records = await a.repositories.audit.listAuditEvents({ action: 'iam.oauth.grant.revoke', resourceId: a.f.principal.id, limit: 5 })
-			expect(records.map((record) => JSON.parse(record.metadata ?? 'null'))).toEqual([{ reason: 'passkey_reset' }])
+			// Each revoked grant's own history shows the reset that ended it, and the reset reads as one operation.
+			for (const id of [confirmed, unrecorded.grant.id]) {
+				const records = await a.repositories.audit.listAuditEvents({
+					resourceType: 'oauth_grant',
+					resourceId: id,
+					action: 'iam.oauth.grant.revoke',
+					limit: 5,
+				})
+				expect(records.map((record) => [record.request_id, JSON.parse(record.metadata ?? 'null')])).toEqual([['req-reset', { reason: 'passkey_reset' }]])
+			}
+			const revocations = () => a.repositories.audit.listAuditEvents({ requestId: 'req-reset', action: 'iam.oauth.grant.revoke', limit: 10 })
+			expect((await revocations()).map((record) => record.resource_id).sort()).toEqual([confirmed, unrecorded.grant.id].sort())
 
 			// A reset of a person with no passkey left ends nothing, not even a grant that names no passkey, and records nothing.
 			const afterwards = await a.directGrant('write', { passkey: { at: now - 60, credentialId: null } })
 			expect(await a.repositories.passkeys.reset(a.f.principal.id, resetRecords(a.f.principal.id), unixNow())).toEqual({ removed: 0, revoked: 0 })
 			expect((await a.repositories.oauth.grant(afterwards.grant.id))?.revoked_at).toBeNull()
-			expect(await a.repositories.audit.listAuditEvents({ action: 'iam.oauth.grant.revoke', resourceId: a.f.principal.id, limit: 5 })).toHaveLength(1)
+			expect(await revocations()).toHaveLength(2)
 		})
 
 		test('the exchange refuses another resource or app, another client, a write grant, and a grant that no longer holds', async () => {

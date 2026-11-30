@@ -18,6 +18,7 @@ import {
 } from '@fabrika/iam-contract'
 import type { IamAppContext } from '../app'
 import { stepUpUrl } from '../auth/passkey-pages'
+import { grantRecord } from '../oauth'
 import { consumeStepUp, issueAssertionChallenge, passkeyDto, type PasskeyRefusal, relyingParty } from '../passkeys'
 import { unixNow } from '../repositories/sql'
 import { type AdminContext, adminEvent, fail } from './context'
@@ -77,7 +78,8 @@ export async function listPasskeysOf(c: AdminContext, input: PrincipalIdInput): 
 
 /**
  * Remove every passkey of the person, recorded as `iam.passkey.reset`; a person without one records nothing. The agent
- * grants those passkeys confirmed end with them, recorded as one `iam.oauth.grant.revoke` (`reason: 'passkey_reset'`).
+ * grants those passkeys confirmed end with them, each recorded as its own `iam.oauth.grant.revoke`
+ * (`reason: 'passkey_reset'`) under the reset's request id.
  */
 export async function resetPasskeys(c: AdminContext, input: PrincipalIdInput): Promise<PasskeyResetResponse> {
 	await requireInstallationPrincipal(c, input.principalId)
@@ -85,12 +87,13 @@ export async function resetPasskeys(c: AdminContext, input: PrincipalIdInput): P
 		input.principalId,
 		{
 			reset: adminEvent(c, { action: 'iam.passkey.reset', resourceType: 'principal', resourceId: input.principalId }),
-			revocation: adminEvent(c, {
-				action: 'iam.oauth.grant.revoke',
-				resourceType: 'principal',
-				resourceId: input.principalId,
-				metadata: { reason: 'passkey_reset' },
-			}),
+			revocation: (grant) =>
+				adminEvent(c, {
+					action: 'iam.oauth.grant.revoke',
+					resourceType: 'oauth_grant',
+					resourceId: grant.id,
+					metadata: { ...grantRecord(grant), reason: 'passkey_reset' },
+				}),
 		},
 		unixNow(),
 	)

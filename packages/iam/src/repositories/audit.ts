@@ -159,6 +159,13 @@ export interface AuditedChange {
 	readonly recordId: string | null
 }
 
+/** Several audited changes, one record each, as batch statements, and where their `RETURNING` rows land. */
+export interface AuditedChanges {
+	readonly statements: SqlStatement[]
+	/** The rows every change returned, in order, read from the results of a batch whose statements start at `offset`. */
+	rows<T>(results: SqlQueryResult<T>[], offset?: number): T[]
+}
+
 /**
  * Writes the record of a guarded change exactly when the change changed a row, decided by the change itself and never
  * by an earlier existence check another writer can invalidate.
@@ -209,6 +216,26 @@ export class AuditWriter {
 		])
 		const last = (changes.length - 1) * 2
 		return { statements, rows: (results, offset = 0) => results[offset + last]?.results ?? [], recordId: id }
+	}
+
+	/**
+	 * One guarded change per row a read found, each with its own record, written exactly when that change changed its row:
+	 * a bulk change recorded per row it reached. Each record has its own caller-side id, so the rows are read first.
+	 */
+	changedEach<R>(rows: readonly R[], change: (row: R) => SqlChange, event: (row: R) => AuditEventInput): AuditedChanges {
+		const groups = rows.map((row) => this.changed([change(row)], event(row)))
+		return {
+			statements: groups.flatMap((group) => group.statements),
+			rows<T>(results: SqlQueryResult<T>[], offset = 0): T[] {
+				const changed: T[] = []
+				let at = offset
+				for (const group of groups) {
+					changed.push(...group.rows(results, at))
+					at += group.statements.length
+				}
+				return changed
+			},
+		}
 	}
 
 	/** Run one audited group as its own batch and answer the rows its last change returned. */
