@@ -2,6 +2,7 @@ import { buildRouteTree, createMemoryNavigationAdapter, Router } from '@buzola/r
 import { BuzolaProvider } from '@buzola/router/react'
 import { RpcError } from '@fabrika/app'
 import {
+	type ApprovalPolicy,
 	type ApprovalStepUpChallenge,
 	PERMISSIVE_POLICY,
 	PERMISSIVE_SETTINGS,
@@ -20,7 +21,9 @@ import { planTtl } from '../lib/approval-plans'
 import { ConsoleAccessContext } from '../lib/console-caller'
 import {
 	APPROVAL_CATEGORY_GROUPS,
+	approvalByGroup,
 	decidingText,
+	groupApprovalText,
 	loosened,
 	loosenedSettings,
 	nearestPreset,
@@ -261,7 +264,7 @@ describe('approval modes', () => {
 	test('a group whose rules follow the preset is folded and says so; one with a change opens, names the count and offers a reset', () => {
 		const markup = editor({ ...environment('prod', true), approvalPolicy: { ...STRICT_POLICY, secrets: 'off' } })
 		expect(markup).toContain(
-			'<details class="rule-group"><summary><span class="disclosure-title">Closer review</span><span class="muted">7 rules, all as Strict</span>',
+			'<details class="rule-group"><summary><span class="disclosure-title">What a deploy changes in the code</span><span class="muted">7 rules, all as Strict</span>',
 		)
 		expect(markup).toContain(
 			'<details class="rule-group" open=""><summary><span class="disclosure-title">What an agent or a key does</span><span class="muted">8 rules, 1 changed from Strict</span>',
@@ -286,9 +289,10 @@ describe('approval modes', () => {
 		expect(presetOf({ ...STRICT_POLICY, csp: 'plan' }, STRICT_SETTINGS)).toBeNull()
 	})
 
-	test('an action no request routes yet is marked and says what applies today', () => {
+	test('every rule is enforced as stored: Control routes secrets, variables, data and registry writes through requests', () => {
 		const markup = editor(environment('prod', true))
-		expect(markup).toContain('<span class="chip">not enforced yet</span> <span class="muted">Today it applies at once.</span>')
+		expect(markup).not.toContain('not enforced yet')
+		expect(markup).not.toContain('Today it applies at once')
 	})
 
 	test('the ceiling of a key an agent asks for is a setting, the agent’s own by default', () => {
@@ -374,11 +378,9 @@ describe('approval modes', () => {
 		expect(html).toContain('<dt>A key an agent asks for</dt><dd>A person approves<span class="muted"> · 1 person · passkey</span></dd>')
 		// Under no approval nobody decides, so no one is named.
 		expect(html).toContain('<dt>A new role</dt><dd>No approval</dd>')
-		// A rule no request routes yet says what applies today.
-		expect(html).toContain(
-			'<dt>Variables</dt><dd>A person approves<span class="muted"> · 1 person</span> <span class="chip">not enforced yet</span> <span class="muted">Today it applies at once.</span></dd>',
-		)
-		expect(html).toContain('<dt>Hours a request waits for a decision</dt><dd>24 h</dd>')
+		expect(html).toContain('<dt>Variables</dt><dd>A person approves<span class="muted"> · 1 person</span></dd>')
+		// The deadline says what happens when it passes.
+		expect(html).toContain('<dt>Time a deploy or request waits for a decision</dt><dd>24 h, then it expires and nothing changes</dd>')
 	})
 
 	test('the protection call sends the policy and settings only when given', async () => {
@@ -535,8 +537,13 @@ describe("an environment's rules at a glance", () => {
 				value: 'A person approves · 2 people',
 				other: 'A person approves · 1 person',
 			},
-			{ key: 'secrets', label: 'Secrets', value: 'No approval', other: 'A person approves', pending: 'Today it applies at once.' },
-			{ key: 'requestTtlHours', label: 'Hours a request waits for a decision', value: '48 h', other: '24 h' },
+			{ key: 'secrets', label: 'Secrets', value: 'No approval', other: 'A person approves' },
+			{
+				key: 'requestTtlHours',
+				label: 'Time a deploy or request waits for a decision',
+				value: '48 h, then it expires and nothing changes',
+				other: '24 h',
+			},
 		])
 	})
 
@@ -569,20 +576,27 @@ describe("an environment's rules at a glance", () => {
 		expect(nearestPreset(halfway).preset.name).toBe('strict')
 	})
 
-	test('the summary leads with the preset and lists only what differs; every rule is one disclosure', () => {
+	test('a group reads as all, nothing, or the rules that wait and those refused', () => {
+		const text = (policy: ApprovalPolicy) => approvalByGroup(policy).map(groupApprovalText)
+		expect(text(PERMISSIVE_POLICY)).toEqual(['Nothing waits', 'Nothing waits', 'Nothing waits', 'Nothing waits'])
+		const agent = text({ ...PERMISSIVE_POLICY, secrets: 'person', data: 'refuse' })[3]
+		expect(agent).toBe('Wait for approval: Secrets. Refused to an agent or a key: Data operations')
+	})
+
+	test('the summary says what waits for approval, then the preset and what differs; every rule is one disclosure', () => {
 		const html = renderToStaticMarkup(
 			createElement(PolicySummary, { env: { env: 'prod', approvalPolicy: { ...STRICT_POLICY, secrets: 'off' }, approvalSettings: STRICT_SETTINGS } }),
 		)
+		// Which kinds wait is answered from the policy itself, without opening the full list.
+		expect(html).toContain('<dt>What a deploy changes in the code</dt><dd>All wait for approval</dd>')
+		expect(html).toContain(
+			'<dt>Public pages</dt><dd>All wait for approval</dd>',
+		)
+		expect(html).toContain('<dt>Roles and grants</dt><dd>Wait for approval: A role opened to external people</dd>')
 		expect(html).toContain('<strong>Strict</strong><span class="muted">, 1 change</span>')
-		// A rule no request routes yet says so where it differs, not only in the editor.
-		expect(html).toContain(
-			'<dt>Secrets</dt><dd>No approval <span class="muted">(Strict: A person approves)</span> <span class="chip">not enforced yet</span> <span class="muted">Today it applies at once.</span></dd>',
-		)
+		expect(html).toContain('<dt>Secrets</dt><dd>No approval <span class="muted">(Strict: A person approves)</span></dd>')
 		expect(html).toContain('<details class="disclosure"><summary><span class="disclosure-title">Every rule on prod</span>')
-		// Rules Strict asks a person for but no request routes yet are named, not left to read as protection.
-		expect(html).toContain(
-			'<span class="chip">not enforced yet</span> <span class="muted">Variables, Data operations, Where a deploy points: stored, but no request routes them yet; the editor says what applies today.</span>',
-		)
+		expect(html).not.toContain('not enforced yet')
 		expect(
 			renderToStaticMarkup(createElement(PolicySummary, { env: { env: 'prod', approvalPolicy: STRICT_POLICY, approvalSettings: STRICT_SETTINGS } })),
 		)

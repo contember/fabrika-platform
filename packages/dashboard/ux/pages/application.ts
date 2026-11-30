@@ -114,7 +114,7 @@ export const applicationApprovals: PageSpec = {
 		},
 		{
 			id: 'policy',
-			label: 'What lets a change through',
+			label: 'Approval rules',
 			kind: 'section',
 			usedBy: ['t06-approvals'],
 			consequence: 2,
@@ -130,7 +130,7 @@ export const applicationApprovalsEdit: PageSpec = {
 	path: '/apps/notes/approvals/prod/edit',
 	elements: [
 		...frame,
-		{ id: 'rules', label: 'What lets a change through on prod', kind: 'section', usedBy: [], consequence: 1, audience: 'role', placement: 'primary' },
+		{ id: 'rules', label: 'Approval rules on prod', kind: 'section', usedBy: [], consequence: 1, audience: 'role', placement: 'primary' },
 		{ id: 'presets', label: 'Start from a preset', kind: 'region', usedBy: [], consequence: 1, audience: 'role', placement: 'primary' },
 		{ id: 'save', label: 'Save approvals', kind: 'action', usedBy: [], consequence: 1, audience: 'role', placement: 'primary' },
 	],

@@ -21,17 +21,18 @@ import { useConsoleAccess } from '../../lib/console-caller'
 import type { DecisionFailure, PasskeyCheck, StartedDecision } from '../../lib/decision-step-up'
 import {
 	APPROVAL_CATEGORY_GROUPS,
+	approvalByGroup,
 	categoryLabel,
 	type CategoryOption,
 	ceilingLabel,
 	commitsLabel,
 	decidingApplies,
 	decidingText,
+	groupApprovalText,
 	loosened,
 	loosenedSettings,
 	modeLabel,
 	nearestPreset,
-	notEnforcedYet,
 	parkedRunsAt,
 	policyChange,
 	type PolicyChoice,
@@ -41,7 +42,9 @@ import {
 	protectionChangeFailure,
 	protectionStepUp,
 	protectionToggle,
+	REQUEST_TTL_LABEL,
 	requestTtl,
+	requestTtlText,
 	saveStatus,
 	setEnvironmentProtection,
 } from '../../lib/environment-protection'
@@ -49,7 +52,7 @@ import { ConfirmDialog } from '../ConfirmDialog'
 import { DecisionFailureText } from '../DecisionFailureNotice'
 import { Icon } from '../Icon'
 import { PasskeyCheckPrompt } from '../PasskeyCheckPrompt'
-import { Chip, Status } from '../Status'
+import { Status } from '../Status'
 import { Table } from '../Table'
 import { PlanSettings } from './PlanSettings'
 import { PresetValue } from './PresetValue'
@@ -63,11 +66,10 @@ export function ApprovalsSection({ appId, envs, onDone }: { appId: string; envs:
 	return (
 		<section>
 			<div className="section-head">
-				<h2>What lets a change through</h2>
+				<h2>Approval rules</h2>
 			</div>
 			<p className="section-note">
-				On an environment with approval on, a change that needs closer review, a new permission or what an agent or a key does waits for a person who may
-				approve on that environment, as its rules say. The audit log records each change of these rules.
+				With approval on, the changes its rules name wait until someone who may approve on that environment decides. <ModeLegend />
 			</p>
 			<Table
 				colSpan={4}
@@ -189,14 +191,23 @@ export function ProtectionRow({ appId, env, onDone }: { appId: string; env: AppE
 	)
 }
 
-/** An environment's rules as its nearest preset and what differs from it; every rule behind one disclosure. */
+/**
+ * An environment's rules: what waits for approval, group by group, then its nearest preset and what differs from it;
+ * every rule behind one disclosure.
+ */
 export function PolicySummary({ env }: { env: Pick<AppEnvDto, 'env' | 'approvalPolicy' | 'approvalSettings'> }) {
 	const choice = { policy: env.approvalPolicy, settings: env.approvalSettings }
 	const { preset, differences } = nearestPreset(choice)
-	// A difference already carries its own mark; the rest of what is not enforced yet would otherwise read as protection.
-	const unenforced = notEnforcedYet(choice.policy).filter((option) => !differences.some((difference) => difference.key === option.category))
 	return (
 		<div className="policy-summary">
+			<dl className="policy-differences">
+				{approvalByGroup(choice.policy).map((group) => (
+					<div key={group.title}>
+						<dt>{group.title}</dt>
+						<dd>{groupApprovalText(group)}</dd>
+					</div>
+				))}
+			</dl>
 			<div>
 				<strong>{preset.label}</strong>
 				<span className="muted">
@@ -210,24 +221,10 @@ export function PolicySummary({ env }: { env: Pick<AppEnvDto, 'env' | 'approvalP
 							<dt>{difference.label}</dt>
 							<dd>
 								{difference.value} <span className="muted">({preset.label}: {difference.other})</span>
-								{difference.pending !== undefined && (
-									<>
-										{' '}
-										<Chip>not enforced yet</Chip> <span className="muted">{difference.pending}</span>
-									</>
-								)}
 							</dd>
 						</div>
 					))}
 				</dl>
-			)}
-			{unenforced.length > 0 && (
-				<div className="small">
-					<Chip>not enforced yet</Chip>{' '}
-					<span className="muted">
-						{unenforced.map((option) => option.label).join(', ')}: stored, but no request routes them yet; the editor says what applies today.
-					</span>
-				</div>
 			)}
 			<details className="disclosure">
 				<summary>
@@ -252,12 +249,6 @@ function AllRules({ choice }: { choice: PolicyChoice }) {
 						<dd>
 							{modeLabel(mode)}
 							{deciding !== null && decidingApplies(option.category, mode) && <span className="muted">{` · ${deciding}`}</span>}
-							{option.pending !== undefined && (
-								<>
-									{' '}
-									<Chip>not enforced yet</Chip> <span className="muted">{option.pending}</span>
-								</>
-							)}
 						</dd>
 					</div>
 				)
@@ -271,8 +262,8 @@ function AllRules({ choice }: { choice: PolicyChoice }) {
 				<dd>{ceilingLabel(choice.settings)}</dd>
 			</div>
 			<div>
-				<dt>Hours a request waits for a decision</dt>
-				<dd>{choice.settings.requestTtlHours} h</dd>
+				<dt>{REQUEST_TTL_LABEL}</dt>
+				<dd>{requestTtlText(choice.settings.requestTtlHours)}</dd>
 			</div>
 			<div>
 				<dt>What an approved plan binds to</dt>
@@ -408,10 +399,7 @@ export function PolicyEditor({ appId, env, onDone, onCancel }: { appId: string; 
 				<span className="muted small" aria-hidden="true">• marks {preset.label}'s choice</span>
 			</div>
 			<p className="section-note">
-				<strong>No approval</strong>: applies at once and is recorded.{' '}
-				<strong>A plan or a person</strong>: an approved plan entry that covers the change lets it through; what the plan does not cover waits for a
-				person. <strong>A person approves</strong>: only a person's decision; a plan never counts.{' '}
-				<strong>Refused</strong>: an agent or a key may not do it at all.
+				<ModeLegend />
 			</p>
 			{APPROVAL_CATEGORY_GROUPS.map((group) => (
 				<RuleGroup
@@ -565,11 +553,6 @@ function RuleGroup(
 									<th scope="row">
 										{option.label}
 										<div className="muted small">{option.hint}</div>
-										{option.pending !== undefined && (
-											<div className="small">
-												<Chip>not enforced yet</Chip> <span className="muted">{option.pending}</span>
-											</div>
-										)}
 										{differs(category) && (
 											<button type="button" className="ghost small" disabled={locked} onClick={() => onReset(category)}>
 												Reset to {preset.label}
@@ -765,7 +748,7 @@ function RequestSettings(
 				</div>
 				<div className={ttlChanged ? 'request-setting changed' : 'request-setting'}>
 					<label>
-						Hours a request waits for a decision
+						{REQUEST_TTL_LABEL}, in hours
 						<input
 							type="number"
 							min={REQUEST_TTL_HOURS.min}
@@ -776,7 +759,7 @@ function RequestSettings(
 							onChange={(event) => onTtl(event.target.value)}
 						/>
 						<span className="hint">
-							{`${REQUEST_TTL_HOURS.min}–${REQUEST_TTL_HOURS.max}, ${REQUEST_TTL_HOURS.default} by default; past it, the request expires.`}
+							{`${REQUEST_TTL_HOURS.min}–${REQUEST_TTL_HOURS.max}, ${REQUEST_TTL_HOURS.default} by default. Past it, a waiting deploy fails without deploying and a request or plan expires: nothing changes.`}
 						</span>
 						{!ttlValid && <span className="error-text small">A whole number of hours from {REQUEST_TTL_HOURS.min} to {REQUEST_TTL_HOURS.max}.</span>}
 					</label>
@@ -784,7 +767,7 @@ function RequestSettings(
 						<PresetValue
 							preset={preset}
 							text={`${preset.settings.requestTtlHours} h`}
-							label="Hours a request waits for a decision"
+							label={REQUEST_TTL_LABEL}
 							locked={locked}
 							onReset={() => onTtl(String(preset.settings.requestTtlHours))}
 						/>
@@ -792,6 +775,17 @@ function RequestSettings(
 				</div>
 			</div>
 		</details>
+	)
+}
+
+/** What each mode means, named once where the modes first appear. */
+function ModeLegend() {
+	return (
+		<>
+			<strong>{modeLabel('off')}</strong>: nothing waits for a person, and the change is recorded.{' '}
+			<strong>{modeLabel('plan')}</strong>: a plan a person approved beforehand lets a change it covers through; anything else waits for a person.{' '}
+			<strong>{modeLabel('person')}</strong>: only a person's decision. <strong>{modeLabel('refuse')}</strong>: an agent or a key may not do it at all.
+		</>
 	)
 }
 

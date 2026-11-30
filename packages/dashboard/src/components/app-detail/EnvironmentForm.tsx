@@ -5,11 +5,24 @@ import { cloudflareArtifactWithConfigPath, cloudflareConfigPath } from '../../li
 import { compatibleNamespaces } from '../../lib/namespaces'
 import { type FormProvider, type ProviderRegistrationPayload, providerRegistrationPayload } from '../../lib/provider-registration'
 
+/**
+ * Why an environment's placement can no longer change, or null when it still may. Control refuses a change after a
+ * succeeded deploy and while the environment is suspended. `deployed` is whether it has a succeeded run, null when the
+ * runs could not be read; a published run is no proof, because a run is published before its deploy finishes.
+ */
+export function placementFixed(env: Pick<AppEnvDto, 'suspendedAt'>, deployed: boolean | null): string | null {
+	if (deployed === true) return 'Fixed: it changes only before the first successful deploy, and this environment has one.'
+	if (env.suspendedAt !== undefined) return 'Fixed while the environment is offline: bring it back online first.'
+	return null
+}
+
 /** A single editor for the environment's addresses, cross-origin pages and deployment settings. */
 export function EnvironmentForm(
-	{ appId, initial, existing, provider, namespaces, onDone, onCancel, onDelete }: {
+	{ appId, initial, deployed = null, existing, provider, namespaces, onDone, onCancel, onDelete }: {
 		appId: string
 		initial: AppEnvDto | null
+		/** Whether `initial` has a succeeded deploy; null when unknown, and Control decides on save. */
+		deployed?: boolean | null
 		existing: AppEnvDto[]
 		/** New environments use the installation's provider; edits preserve their stored envelopes. */
 		provider: FormProvider | null
@@ -190,7 +203,16 @@ export function EnvironmentForm(
 								deploys only.
 							</p>
 						</div>
-						{(initial !== null || addingZerops) && (
+						{initial !== null && placementFixed(initial, deployed) !== null && (
+							<div>
+								<label htmlFor={`${id}-placement`}>Placement</label>
+								<output id={`${id}-placement`} aria-describedby={`${id}-placement-hint`}>
+									{initial.namespaceId === null ? 'Unassigned' : <code>{initial.namespaceId}</code>}
+								</output>
+								<p className="hint" id={`${id}-placement-hint`}>{placementFixed(initial, deployed)}</p>
+							</div>
+						)}
+						{(addingZerops || (initial !== null && placementFixed(initial, deployed) === null)) && (
 							<div>
 								<label htmlFor={`${id}-placement`}>Placement</label>
 								<select
@@ -236,9 +258,14 @@ export function EnvironmentForm(
 						)
 						: initial !== null && initialConfigPath === null
 						? (
-							<p className="hint">
-								Provider configuration: {initial.provider}, artifact version {initial.artifact.version}. Managed by the app's deployment manifest.
-							</p>
+							<details className="disclosure">
+								<summary>
+									<span className="disclosure-title">Technical details</span>
+								</summary>
+								<p className="hint">
+									Provider configuration: {initial.provider}, artifact version {initial.artifact.version}. Managed by the app's deployment manifest.
+								</p>
+							</details>
 						)
 						: (
 							<div>

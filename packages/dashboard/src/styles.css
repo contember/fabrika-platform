@@ -4573,6 +4573,11 @@ th.numeric {
 	box-shadow: var(--lift);
 }
 
+/* The dialog itself holds focus only when nothing inside asked for it; it is no control, so it draws no ring. */
+.modal:focus {
+	outline: none;
+}
+
 .modal-head {
 	display: flex;
 	align-items: center;

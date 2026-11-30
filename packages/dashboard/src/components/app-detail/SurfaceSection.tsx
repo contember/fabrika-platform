@@ -1,6 +1,8 @@
 import { Link } from '@buzola/router'
-import { SURFACE_REACHES, type SurfaceReach } from '@fabrika/control-contract'
-import type { AppEnvDto, SurfaceEndpointDto } from '../../lib/api'
+import { SURFACE_REACHES, type SurfaceNoteTopic, type SurfaceReach } from '@fabrika/control-contract'
+import { type ShownNote, surfaceNotes } from '../../lib/access-changes'
+import type { AppEnvDto, RunDto, SurfaceEndpointDto } from '../../lib/api'
+import { fmtAgo, fmtDate, shortSha } from '../../lib/format'
 import { Chip } from '../Status'
 import { Table } from '../Table'
 import { Words } from '../Words'
@@ -13,16 +15,36 @@ const REACH_LABELS: Record<SurfaceReach, string> = {
 	human: 'signed-in people',
 }
 
-/** What one environment's published access serves to the outside, most exposed first. */
-export function SurfaceSection({ env }: { env: AppEnvDto }) {
+/** Notes that open an endpoint wider than its caller and requirement say; the rest stand in front of it. */
+const WIDENING_TOPICS: readonly SurfaceNoteTopic[] = ['opaque-root', 'cross-origin', 'answers-file', 'takes-files']
+
+/** One endpoint's notes, split: what widens its exposure, and what stands in front of it without the framework's default limits. */
+export function endpointFacts(endpoint: SurfaceEndpointDto): { widens: ShownNote[]; inFront: ShownNote[]; defaultLimits: ShownNote | null } {
+	const notes = surfaceNotes(endpoint)
+	// A Control that sent text alone gives no topic: such a note stays in view, where it was.
+	const widens = notes.filter((note) => note.topic === undefined || WIDENING_TOPICS.includes(note.topic))
+	const inFront = notes.filter((note) => note.topic !== undefined && !WIDENING_TOPICS.includes(note.topic) && note.default !== true)
+	return { widens, inFront, defaultLimits: notes.find((note) => note.default === true) ?? null }
+}
+
+/** What one environment's published access serves to the outside, most exposed first. `published` names its deploy. */
+export function SurfaceSection({ env, published = null }: { env: AppEnvDto; published?: RunDto | null }) {
+	const defaults = env.surface.map((endpoint) => endpointFacts(endpoint).defaultLimits).find((note) => note !== null)
 	return (
 		<section>
 			<div className="section-head">
 				<h2>Endpoints</h2>
 			</div>
-			<p className="section-note">What {env.env} serves, by the most exposed caller that reaches each endpoint. The proxy refuses every other path.</p>
+			<p className="section-note">
+				What {env.env} serves, by the most exposed caller that reaches each endpoint. The proxy refuses every other path.
+				{defaults !== undefined && (
+					<>
+						{' '}Unless its row says otherwise, a procedure <Words text={defaults.text} />.
+					</>
+				)}
+			</p>
 			{env.surface.length > 0
-				? <EnvironmentSurface env={env} />
+				? <EnvironmentSurface env={env} published={published} />
 				: env.publishedRunId === null
 				? <p className="muted">Nothing is published on {env.env} yet.</p>
 				: <p className="muted">The release published on {env.env} declares no endpoints the console can list.</p>}
@@ -59,7 +81,7 @@ function reachersInWords(endpoints: readonly SurfaceEndpointDto[]): string {
 /** The reaches open to the public; their endpoints stay in view, the rest fold under a count. */
 const PUBLIC_REACHES: readonly SurfaceReach[] = ['anyone', 'link']
 
-function EnvironmentSurface({ env }: { env: AppEnvDto }) {
+function EnvironmentSurface({ env, published }: { env: AppEnvDto; published: RunDto | null }) {
 	const open = env.surface.filter((endpoint) => PUBLIC_REACHES.includes(endpoint.reach))
 	const rest = env.surface.filter((endpoint) => !PUBLIC_REACHES.includes(endpoint.reach))
 	return (
@@ -72,8 +94,13 @@ function EnvironmentSurface({ env }: { env: AppEnvDto }) {
 						<>
 							{', published by '}
 							<Link to="runs/detail" params={{ id: env.publishedRunId }}>
-								run <code>{env.publishedRunId.slice(0, 8)}</code>
+								{published === null ? 'its deploy' : (
+									<>
+										the deploy of <code>{shortSha(published.commitSha)}</code>
+									</>
+								)}
 							</Link>
+							{published?.finishedAt != null && <span title={fmtDate(published.finishedAt)}>{`, ${fmtAgo(published.finishedAt)}`}</span>}
 						</>
 					)}
 				</span>
@@ -105,7 +132,7 @@ function SurfaceTable({ endpoints }: { endpoints: readonly SurfaceEndpointDto[] 
 					<th>Reached by</th>
 					<th>Endpoint</th>
 					<th>Requires</th>
-					<th className="grow">Opens it further</th>
+					<th className="grow">Also allows</th>
 				</tr>
 			}
 		>
@@ -114,7 +141,18 @@ function SurfaceTable({ endpoints }: { endpoints: readonly SurfaceEndpointDto[] 
 	)
 }
 
+/** Notes in a row, one after another. */
+function NoteList({ notes }: { notes: readonly ShownNote[] }) {
+	return notes.map((note, index) => (
+		<span key={`${index}:${note.text}`} className={note.topic === 'opaque-root' ? 'warn-text' : undefined}>
+			{index > 0 && ' · '}
+			<Words text={note.text} />
+		</span>
+	))
+}
+
 function SurfaceRow({ endpoint }: { endpoint: SurfaceEndpointDto }) {
+	const { widens, inFront } = endpointFacts(endpoint)
 	return (
 		<tr>
 			<td>
@@ -132,16 +170,14 @@ function SurfaceRow({ endpoint }: { endpoint: SurfaceEndpointDto }) {
 						<span className="muted small">{endpoint.callers.join(', ')}</span> <Words text={endpoint.requirement} />
 					</>
 				)}
+				{inFront.length > 0 && (
+					<div className="muted small">
+						<NoteList notes={inFront} />
+					</div>
+				)}
 			</td>
 			<td>
-				{endpoint.notes.length === 0
-					? <span className="muted">—</span>
-					: endpoint.notes.map((note, index) => (
-						<span key={`${index}:${note}`}>
-							{index > 0 && ' · '}
-							<Words text={note} />
-						</span>
-					))}
+				{widens.length === 0 ? <span className="muted">—</span> : <NoteList notes={widens} />}
 			</td>
 		</tr>
 	)
