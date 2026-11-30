@@ -1,6 +1,6 @@
 import { Link } from '@buzola/router'
 import { type ReactNode, useId } from 'react'
-import type { DeploymentNamespaceDto } from '../../lib/api'
+import type { DeploymentNamespaceDto, DeploymentNamespaceListResponse, DeploymentNamespaceOperatorDto } from '../../lib/api'
 import { BrandMark, Icon } from '../Icon'
 import { StatusLamp } from '../Status'
 
@@ -16,13 +16,43 @@ export interface WelcomeStep {
 
 /**
  * The getting-started path of an installation with no application: what is done, what is next, and the one constructive
- * step. `namespaces` is null when they could not be read; the path then offers the namespaces page, not a guess.
+ * step. `namespaces` is null when they could not be read; the path then offers the namespaces page, not a guess. A
+ * provider without operator-managed namespaces (Cloudflare: `operator` null) places an application without one, so its
+ * path has no namespace step and onboarding is next.
  */
-export function welcomeSteps(namespaces: readonly DeploymentNamespaceDto[] | null): WelcomeStep[] {
-	const ready = namespaces?.filter((namespace) => namespace.state === 'ready') ?? []
-	const underway = namespaces?.find((namespace) => namespace.state === 'pending' || namespace.state === 'provisioning')
-	const failed = namespaces?.find((namespace) => namespace.state === 'failed')
-	const namespace: WelcomeStep = namespaces === null
+export function welcomeSteps(namespaces: Pick<DeploymentNamespaceListResponse, 'items' | 'operator'> | null): WelcomeStep[] {
+	const items = namespaces?.items ?? null
+	const namespace = namespaces !== null && namespaces.operator === null && namespaces.items.length === 0
+		? null
+		: namespaceStep(items, namespaces?.operator ?? null)
+	const appReady = namespace === null || namespace.state === 'done'
+	return [
+		{ title: 'Install fabrika', state: 'done', note: 'The console, sign-in and the deploy pipeline are running.' },
+		...(namespace === null ? [] : [namespace]),
+		{
+			title: 'Onboard an application',
+			state: appReady ? 'current' : 'later',
+			note: namespace === null
+				? 'Point fabrika at a GitHub repository and register the application.'
+				: 'Point fabrika at a GitHub repository and choose the namespace it deploys into.',
+			action: appReady
+				? (
+					<Link to="apps/new" className="btn primary">
+						<Icon name="plus" />New application
+					</Link>
+				)
+				: undefined,
+		},
+		{ title: 'Ship the first release', state: 'later', note: 'A push to its branch deploys it. Deploys, errors and health then fill this page.' },
+	]
+}
+
+/** The namespace step, from the namespaces and what the provider offers to provision; `items` null when unread. */
+function namespaceStep(items: readonly DeploymentNamespaceDto[] | null, operator: DeploymentNamespaceOperatorDto | null): WelcomeStep {
+	const ready = items?.filter((namespace) => namespace.state === 'ready') ?? []
+	const underway = items?.find((namespace) => namespace.state === 'pending' || namespace.state === 'provisioning')
+	const failed = items?.find((namespace) => namespace.state === 'failed')
+	return items === null
 		? {
 			title: 'Provision a namespace',
 			state: 'current',
@@ -64,6 +94,14 @@ export function welcomeSteps(namespaces: readonly DeploymentNamespaceDto[] | nul
 			),
 			action: <Link to="namespaces/detail" params={{ id: failed.id }} className="btn">View namespace</Link>,
 		}
+		: operator === null || operator.presets.length === 0
+		// No preset to provision from: the namespaces page says why, rather than a create form that cannot be used.
+		? {
+			title: 'Provision a namespace',
+			state: 'current',
+			note: 'This installation offers no namespace to provision yet.',
+			action: <Link to="namespaces" className="btn">See namespaces</Link>,
+		}
 		: {
 			title: 'Provision a namespace',
 			state: 'current',
@@ -74,24 +112,6 @@ export function welcomeSteps(namespaces: readonly DeploymentNamespaceDto[] | nul
 				</Link>
 			),
 		}
-	const appReady = namespace.state === 'done'
-	return [
-		{ title: 'Install fabrika', state: 'done', note: 'The console, sign-in and the deploy pipeline are running.' },
-		namespace,
-		{
-			title: 'Onboard an application',
-			state: appReady ? 'current' : 'later',
-			note: 'Point fabrika at a GitHub repository and choose the namespace it deploys into.',
-			action: appReady
-				? (
-					<Link to="apps/new" className="btn primary">
-						<Icon name="plus" />New application
-					</Link>
-				)
-				: undefined,
-		},
-		{ title: 'Ship the first release', state: 'later', note: 'A push to its branch deploys it. Deploys, errors and health then fill this page.' },
-	]
 }
 
 const STATE_LABEL: Record<StepState, string> = {
@@ -109,7 +129,7 @@ function StepMark({ state, index }: { state: StepState; index: number }) {
 	return <>{index + 1}</>
 }
 
-export function Welcome({ namespaces }: { namespaces: readonly DeploymentNamespaceDto[] | null }) {
+export function Welcome({ namespaces }: { namespaces: Pick<DeploymentNamespaceListResponse, 'items' | 'operator'> | null }) {
 	const titleId = useId()
 	const steps = welcomeSteps(namespaces)
 	const done = steps.filter((step) => step.state === 'done').length

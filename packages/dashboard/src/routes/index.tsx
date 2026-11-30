@@ -64,7 +64,7 @@ export function Overview({ data, refresh }: { data: OverviewData; refresh: () =>
 				<div>
 					<h1>Overview</h1>
 					<p className="hint">
-						{fresh ? 'Set up this installation: a namespace, then your first application.' : 'The state of your applications, and what needs you next.'}
+						{fresh ? 'Set up this installation and put your first application live.' : 'The state of your applications, and what needs you next.'}
 					</p>
 				</div>
 				<div className="ov-head-actions">
@@ -135,7 +135,7 @@ export function Overview({ data, refresh }: { data: OverviewData; refresh: () =>
 function FreshInstallation({ data, states }: { data: OverviewData; states: ReadonlyMap<string, EnvironmentState> }) {
 	return (
 		<>
-			<Welcome namespaces={data.namespaces.data?.items ?? null} />
+			<Welcome namespaces={data.namespaces.data} />
 			{attentionItems(data, states).length > 0 && <Attention data={data} states={states} />}
 			{(data.activeRuns.data?.items.length ?? 0) > 0 && <InFlight data={data} />}
 		</>
