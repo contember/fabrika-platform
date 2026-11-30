@@ -189,6 +189,12 @@ function deny(actions: readonly string[], resources: readonly string[]): JsonVal
 
 /** One managed policy of Control's role: its name and its statements. */
 export interface AwsManagedPolicy {
+	/**
+	 * Its logical id in the access stack, fixed for good: an installation holds the policy under it, so a new id for the
+	 * same name would replace it, and CloudFormation creates the replacement before it deletes the old one, a name
+	 * conflict it refuses (a live upgrade hit this when ids were list positions, 2026-11-30). A new policy takes a new id.
+	 */
+	readonly logicalId: string
 	readonly name: string
 	readonly statements: readonly JsonValue[]
 }
@@ -272,6 +278,7 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 
 	return [
 		{
+			logicalId: 'ControlPolicy0',
 			name: 'fabrika-control-runtime',
 			statements: [
 				// A service in the applications' task subnets alone: named on its create (its key present, every value one
@@ -313,6 +320,7 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 			],
 		},
 		{
+			logicalId: 'ControlPolicy1',
 			name: 'fabrika-control-roles',
 			statements: [
 				// A role Control's stacks create, or a policy they write on one, carries the boundary: nothing past it.
@@ -344,6 +352,7 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 			],
 		},
 		{
+			logicalId: 'ControlPolicy2',
 			name: 'fabrika-control-network',
 			statements: [
 				// An environment's or a namespace proxy's group: created tagged in the installation's VPC, written only while tagged.
@@ -378,6 +387,7 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 			],
 		},
 		{
+			logicalId: 'ControlPolicy3',
 			name: 'fabrika-control-balancer',
 			statements: [
 				// A namespace proxy's target group: created tagged, tagged only as it is created, written only while tagged.
@@ -405,6 +415,7 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 			],
 		},
 		{
+			logicalId: 'ControlPolicy4',
 			name: 'fabrika-control-guards',
 			statements: [
 				// The boundary stays on every role, and no policy under `fabrika/` changes: Control can neither lift nor widen it.
@@ -452,10 +463,9 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 				},
 			],
 		},
-		// Appended, never inserted: a policy's logical id in the access stack is its position (`ControlPolicy<index>`), so a
-		// policy inserted before another would hand that one's id a name an existing policy holds, which CloudFormation
-		// refuses (a live upgrade did, 2026-11-30). `AWS_CONTROL_POLICY_ORDER` pins the order.
+		// Each policy names its own logical id (`AwsManagedPolicy.logicalId`), never taken from its place in this list.
 		{
+			logicalId: 'ControlPolicy5',
 			name: 'fabrika-control-secrets',
 			statements: [
 				// An application environment's secret (ADR-0004): created, described, written a version per run, its labels
@@ -489,19 +499,6 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 		},
 	]
 }
-
-/**
- * The order of Control's policies, each at the position that is its logical id in the access stack: append a new one,
- * never insert, reorder or remove one (a removed one's successors would shift onto names their predecessors hold).
- */
-export const AWS_CONTROL_POLICY_ORDER: readonly string[] = [
-	'fabrika-control-runtime',
-	'fabrika-control-roles',
-	'fabrika-control-network',
-	'fabrika-control-balancer',
-	'fabrika-control-guards',
-	'fabrika-control-secrets',
-]
 
 /** The access stack: the boundary, Control's role and its policies, the applications' cluster and the sources bucket. */
 export function awsAccessStack(input: AwsAccessInput): AwsStack {
@@ -684,8 +681,8 @@ export function awsAccessStack(input: AwsAccessInput): AwsStack {
 			Environment: { Variables: { CLUSTER: AWS_APPS_CLUSTER, SUBNETS: input.taskSubnetIds.join(',') } },
 		},
 	}
-	for (const [index, managed] of awsControlPolicies(input).entries()) {
-		resources[`ControlPolicy${index}`] = {
+	for (const managed of awsControlPolicies(input)) {
+		resources[managed.logicalId] = {
 			Type: 'AWS::IAM::ManagedPolicy',
 			Properties: {
 				ManagedPolicyName: managed.name,
