@@ -1165,6 +1165,7 @@ async function deployUnder(
 					managedEnvironment: handed,
 					applicationObjects: pointer,
 					...(backupBeforeMigrations === null ? {} : { backupBeforeMigrations }),
+					...(reverting === null ? {} : { rollback: true }),
 					dryRun,
 					...(sourceBinding === undefined ? {} : { sourceBinding }),
 					...(sandbox === null || sandboxKey === null
@@ -1919,12 +1920,14 @@ export async function settleUnfinishedRun(deps: RunSettleDeps, invocation: RunIn
 		const appEnv = await deps.repositories.registry.getAppEnv(run.app_id, run.env)
 		if (appEnv === null || appEnv.provider !== deps.provider.id) throw new Error('provider environment disappeared or changed owner')
 		const environment = await providerEnvironment(deps.repositories, appEnv)
+		const reverting = await deps.repositories.dataOperations.revertedBy(run.app_id, run.env, run.id)
 		await invocation.boundary()
 		const outcome = await reconcile({
 			runId: run.id,
 			externalId: run.external_run_id,
 			environment,
 			signal: invocation.work.signal,
+			...(reverting === null ? {} : { rollback: true }),
 			...(run.provider_state_json === null ? {} : { providerState: parseProviderJson(run.provider_state_json, 'provider state') }),
 			startedAtMs: (run.started_at ?? run.created_at) * 1000,
 			log: (line) => logSettlement(deps, run, line),

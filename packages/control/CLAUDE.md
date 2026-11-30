@@ -585,7 +585,8 @@ other environment, before the provider prepares anything, and the write maps a r
   `data_loss`, go to `revert`, the rollback deploy of `getLatestDeployedRun` (a succeeded run that recorded its
   migration barrier, so never a dry run, and not the operation's own), through `OperationDeploys.run` under the same
   lease. `revert_run_id` is named before the run is created, and `deployUnder` exempts that run from the `deploy-request`
-  decision as it does a restore's deploys; its publication returns to the snapshot the redeployed run published
+  decision as it does a restore's deploys, and hands its provider `rollback: true` (`revertedBy`; `settleUnfinishedRun`
+  hands it to `reconcile` too), so the failed version's instance is replaced at once rather than by the deferred update; its publication returns to the snapshot the redeployed run published
   (`rollbackReturn`, `PublicationInput.returnTo`), which needs no new approval even where it widens. Nothing returns to
   `rewind` once `revert` started. After a rewind, `check` first keeps the object `inspect` to the deadline counted from
   the rollback's success, because the failed version's instance would migrate again on its next boot, then publishes

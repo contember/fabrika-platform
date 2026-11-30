@@ -180,6 +180,12 @@ export interface ProviderDeployInput {
 	 * and never to a dry run or a dev bootstrap.
 	 */
 	readonly backupBeforeMigrations?: { readonly migrations: readonly string[] }
+	/**
+	 * Present on the rollback deploy of a failed migration (ADR-0069 §3): what still runs the failed version is replaced as
+	 * soon as the deploy succeeds, where the provider would otherwise let it finish first (a Durable Object's deferred code
+	 * update). A provider whose deploy already replaces every instance ignores it. Absent on every other deploy.
+	 */
+	readonly rollback?: true
 	readonly dryRun: boolean
 	readonly sourceBinding?: ProviderSourceBinding
 	/**
@@ -282,6 +288,8 @@ export interface ProviderCancelInput extends ProviderRunReference {
 
 export interface ProviderReconcileInput extends ProviderRunReference {
 	readonly signal: AbortSignal
+	/** See `ProviderDeployInput.rollback`: a successor settling the rollback deploy replaces the failed version too. */
+	readonly rollback?: true
 	/** Append a line to the run's log. */
 	log?(line: string): Promise<void>
 }
