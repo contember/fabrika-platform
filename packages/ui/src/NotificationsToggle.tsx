@@ -6,7 +6,7 @@
 // The kit depends on nothing of `@fabrika/app`, as `Challenge` takes its URL: the page passes the functions of
 // `@fabrika/app/client` (`push={{ pushKeyOf, pushState, enablePush, disablePush, refreshPush }}`), whose shapes these
 // types repeat.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from './Button'
 
 /** Where this browser stands, as `@fabrika/app/client`'s `pushState` answers it. */
@@ -35,6 +35,8 @@ export interface NotificationsToggleStrings {
 	readonly unsupported: string
 	readonly installFirst: string
 	readonly denied: string
+	/** After a click that did not end where it asked to: the record failed, the session ran out, the prompt was dismissed. */
+	readonly failed: string
 }
 
 const ENGLISH: NotificationsToggleStrings = {
@@ -43,6 +45,7 @@ const ENGLISH: NotificationsToggleStrings = {
 	unsupported: 'This browser cannot show notifications.',
 	installFirst: 'Add this application to the Home Screen to get notifications.',
 	denied: 'Notifications are blocked in this browser’s settings.',
+	failed: 'Notifications could not be changed. Try again.',
 }
 
 export interface NotificationsToggleProps {
@@ -61,6 +64,10 @@ export function NotificationsToggle({ push, prefix, words, strings }: Notificati
 	const [key, setKey] = useState<string | null>(null)
 	const [state, setState] = useState<PushState | null>(null)
 	const [busy, setBusy] = useState(false)
+	const [failed, setFailed] = useState(false)
+	// After a click ends in a message instead of the button, focus moves to it, so it is not lost to the body.
+	const [clicked, setClicked] = useState(false)
+	const message = useRef<HTMLParagraphElement>(null)
 
 	useEffect(() => {
 		let live = true
@@ -70,33 +77,55 @@ export function NotificationsToggle({ push, prefix, words, strings }: Notificati
 			const known = await pushState().catch((): PushState => 'off')
 			if (!live) return
 			setKey(found)
-			setState(found === null && known !== 'install-first' ? 'unsupported' : known)
+			setState(known)
 		})()
 		return () => {
 			live = false
 		}
 	}, [prefix])
 
-	if (state === null) return null
+	useEffect(() => {
+		if (clicked) message.current?.focus()
+	}, [clicked, state, failed])
+
+	// Without a key the environment cannot notify at all: nothing to offer, and nothing about the browser to say.
+	if (state === null || key === null) return null
 	if (state === 'unsupported' || state === 'install-first' || state === 'denied') {
-		const message = state === 'unsupported' ? text.unsupported : state === 'install-first' ? text.installFirst : text.denied
-		return <p className="fui-notifications">{message}</p>
+		const why = state === 'unsupported' ? text.unsupported : state === 'install-first' ? text.installFirst : text.denied
+		return (
+			<p className="fui-notifications" role="status" tabIndex={-1} ref={message}>
+				{why}
+			</p>
+		)
 	}
 	const on = state === 'on'
 	const toggle = async () => {
-		if (key === null) return
 		setBusy(true)
+		setFailed(false)
+		const wanted: PushState = on ? 'off' : 'on'
+		let reached: PushState
 		try {
-			setState(on ? await disablePush() : await enablePush(key, words))
+			reached = on ? await disablePush() : await enablePush(key, words)
 		} catch {
-			setState(await pushState().catch((): PushState => 'off'))
-		} finally {
-			setBusy(false)
+			reached = await pushState().catch((): PushState => 'off')
 		}
+		setState(reached)
+		setFailed(reached !== wanted && reached !== 'denied' && reached !== 'install-first' && reached !== 'unsupported')
+		setClicked(true)
+		setBusy(false)
 	}
 	return (
-		<Button className="fui-notifications" variant="secondary" disabled={busy} onClick={() => void toggle()}>
-			{on ? text.turnOff : text.turnOn}
-		</Button>
+		<div className="fui-notifications">
+			<Button variant="secondary" loading={busy} onClick={() => void toggle()}>
+				{on ? text.turnOff : text.turnOn}
+			</Button>
+			{failed
+				? (
+					<p role="status" tabIndex={-1} ref={message}>
+						{text.failed}
+					</p>
+				)
+				: null}
+		</div>
 	)
 }
