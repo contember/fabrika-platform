@@ -33,6 +33,12 @@ const RUNS_QUERY: QueryLanguage<keyof RunFilter> = {
 	freeText: false,
 }
 
+/** An example the reader can run as is: the newest listed run's application and environment, else the syntax alone. */
+export function runsSearchPlaceholder(runs: readonly Pick<RunDto, 'appId' | 'env'>[]): string {
+	const [newest] = runs
+	return newest === undefined ? 'app:<name> env:<name>' : `app:${newest.appId} env:${newest.env}`
+}
+
 export default createPage()
 	.params({ app: '?string', env: '?string' })
 	.loader(async ({ params }) => {
@@ -102,7 +108,7 @@ export default createPage()
 			<>
 				<div className="page-head">
 					<h1>Deploy runs</h1>
-					<p className="hint">Release history, newest first. Every run records its env, ref and commit, its timings, and its exit code.</p>
+					<p className="hint">Every deploy, newest first: what it deployed, where, and how it ended.</p>
 				</div>
 
 				<QuerySearch
@@ -112,7 +118,7 @@ export default createPage()
 					label="Search deploy runs"
 					filters={current}
 					onApply={(filters) => applyFilters(filters)}
-					placeholder="app:storefront env:prod"
+					placeholder={runsSearchPlaceholder(data.initialRuns.items)}
 				/>
 
 				{data.refused !== null && <p className="error-text" role="alert">{data.refused}</p>}
