@@ -10,6 +10,7 @@ import { awsNamespaceStack } from '../../namespace'
 import {
 	AWS_ACCESS_STACK,
 	AWS_APPS_CLUSTER,
+	AWS_CONTROL_POLICY_ORDER,
 	AWS_MAX_MANAGED_POLICY,
 	AWS_PLATFORM_CLUSTER,
 	AWS_PLATFORM_FAMILY_PREFIX,
@@ -481,6 +482,23 @@ describe("the installation's access", () => {
 		expect(groups.some((resource) => resource.endsWith(':vpc/*'))).toBe(false)
 		const passRole = allows.find((statement) => statement.Action.includes('iam:PassRole'))
 		expect(passRole?.Resource).toEqual(['arn:aws:iam::123456789012:role/fabrika/apps/*', 'arn:aws:iam::123456789012:role/fabrika/namespaces/*'])
+	})
+
+	test("Control's policies keep their positions, which are their logical ids: a new one is appended, never inserted", () => {
+		// The names an installation already holds, each at the id it was created under. Inserting one before another would
+		// hand that one's id a name an existing policy holds, and CloudFormation refuses the update (as it did live).
+		expect(awsControlPolicies(input).map((policy) => policy.name)).toEqual([...AWS_CONTROL_POLICY_ORDER])
+		expect(AWS_CONTROL_POLICY_ORDER.slice(0, 5)).toEqual([
+			'fabrika-control-runtime',
+			'fabrika-control-roles',
+			'fabrika-control-network',
+			'fabrika-control-balancer',
+			'fabrika-control-guards',
+		])
+		const resources = JSON.parse(JSON.stringify(awsAccessStack(input).template)).Resources
+		AWS_CONTROL_POLICY_ORDER.forEach((name, index) => {
+			expect({ index, name: resources[`ControlPolicy${index}`]?.Properties.ManagedPolicyName }).toEqual({ index, name })
+		})
 	})
 
 	test("each of Control's policies, and the boundary, fits IAM's bound on a managed policy", () => {

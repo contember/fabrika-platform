@@ -344,38 +344,6 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 			],
 		},
 		{
-			name: 'fabrika-control-secrets',
-			statements: [
-				// An application environment's secret (ADR-0004): created, described, written a version per run, its labels moved.
-				// Nothing that reads a value, changes who may read one, or copies it elsewhere; no tag, which Secrets Manager
-				// holds to no creating call.
-				allow(
-					[
-						'secretsmanager:CreateSecret',
-						'secretsmanager:DescribeSecret',
-						'secretsmanager:PutSecretValue',
-						'secretsmanager:ListSecretVersionIds',
-						'secretsmanager:UpdateSecretVersionStage',
-					],
-					[appSecrets],
-				),
-				// Control writes an application's values and never reads one back, whatever else is granted; no resource policy
-				// hands one to another principal, and no replica copies it out of the region.
-				deny(
-					[
-						'secretsmanager:GetSecretValue',
-						'secretsmanager:BatchGetSecretValue',
-						'secretsmanager:PutResourcePolicy',
-						'secretsmanager:DeleteResourcePolicy',
-						'secretsmanager:ReplicateSecretToRegion',
-						'secretsmanager:UpdateSecret',
-						'secretsmanager:RotateSecret',
-					],
-					['*'],
-				),
-			],
-		},
-		{
 			name: 'fabrika-control-network',
 			statements: [
 				// An environment's or a namespace proxy's group: created tagged in the installation's VPC, written only while tagged.
@@ -484,8 +452,56 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 				},
 			],
 		},
+		// Appended, never inserted: a policy's logical id in the access stack is its position (`ControlPolicy<index>`), so a
+		// policy inserted before another would hand that one's id a name an existing policy holds, which CloudFormation
+		// refuses (a live upgrade did, 2026-11-30). `AWS_CONTROL_POLICY_ORDER` pins the order.
+		{
+			name: 'fabrika-control-secrets',
+			statements: [
+				// An application environment's secret (ADR-0004): created, described, written a version per run, its labels
+				// moved. Nothing that reads a value, changes who may read one, or copies it elsewhere; no tag, which Secrets
+				// Manager holds to no creating call.
+				allow(
+					[
+						'secretsmanager:CreateSecret',
+						'secretsmanager:DescribeSecret',
+						'secretsmanager:PutSecretValue',
+						'secretsmanager:ListSecretVersionIds',
+						'secretsmanager:UpdateSecretVersionStage',
+					],
+					[appSecrets],
+				),
+				// Control writes an application's values and never reads one back, whatever else is granted; no resource
+				// policy hands one to another principal, and no replica copies it out of the region.
+				deny(
+					[
+						'secretsmanager:GetSecretValue',
+						'secretsmanager:BatchGetSecretValue',
+						'secretsmanager:PutResourcePolicy',
+						'secretsmanager:DeleteResourcePolicy',
+						'secretsmanager:ReplicateSecretToRegion',
+						'secretsmanager:UpdateSecret',
+						'secretsmanager:RotateSecret',
+					],
+					['*'],
+				),
+			],
+		},
 	]
 }
+
+/**
+ * The order of Control's policies, each at the position that is its logical id in the access stack: append a new one,
+ * never insert, reorder or remove one (a removed one's successors would shift onto names their predecessors hold).
+ */
+export const AWS_CONTROL_POLICY_ORDER: readonly string[] = [
+	'fabrika-control-runtime',
+	'fabrika-control-roles',
+	'fabrika-control-network',
+	'fabrika-control-balancer',
+	'fabrika-control-guards',
+	'fabrika-control-secrets',
+]
 
 /** The access stack: the boundary, Control's role and its policies, the applications' cluster and the sources bucket. */
 export function awsAccessStack(input: AwsAccessInput): AwsStack {
