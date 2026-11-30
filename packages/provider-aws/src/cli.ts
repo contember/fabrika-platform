@@ -5,7 +5,8 @@
 //
 // - **No config needed.** An AWS config declares the app id alone (`authoring.ts`). When `fabrika.config.ts` is there, it
 //   must be an AWS config of the contract's application. Without one, the command takes `--provider=aws`. That is the way
-//   for an application outside this repository while `@fabrika/provider-aws` is unpublished.
+//   for an application outside this repository while `@fabrika/provider-aws` is unpublished. A path named by `--config`
+//   must exist.
 // - **A health endpoint is required**: the task's health check requests it, and the deploy waits on it.
 
 import { contractDigest } from '@fabrika/auth-core'
@@ -41,6 +42,9 @@ export function readAwsAppArtifact(root: string): AwsAppArtifact & { readonly ap
 	return { app: contract.app, ...awsAppArtifactCodec.decode({ contractDigest: contractDigest(contract), healthPath: health.path }) }
 }
 
+/** The path `fabrika` takes when no `--config` is given. Any other path was named, so it must exist. */
+const DEFAULT_CONFIG = './fabrika.config.ts'
+
 /** The config at `path`, when there is one, must be an AWS application's, of the contract's application. */
 async function checkConfig(path: string, app: string): Promise<void> {
 	if (!isFile(path)) return
@@ -56,6 +60,9 @@ async function checkConfig(path: string, app: string): Promise<void> {
  */
 export async function awsRegistrationManifest(options: { readonly config: string; readonly env: string }): Promise<string> {
 	const config = resolve(process.cwd(), options.config)
+	// The default path may be absent; one named by `--config` may not, or a typo would register whatever contract sits in
+	// its directory without the config the caller meant ever being read.
+	if (!isFile(config) && options.config !== DEFAULT_CONFIG) throw new Error(`aws: the config ${config} is not a file`)
 	const { app, contractDigest: digest, healthPath } = readAwsAppArtifact(dirname(config))
 	await checkConfig(config, app)
 	return `${JSON.stringify({ manifestVersion: AWS_APP_ARTIFACT_VERSION, contractDigest: digest, healthPath }, null, '\t')}\n`

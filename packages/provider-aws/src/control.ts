@@ -562,11 +562,14 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 				},
 			},
 		),
-		// The target a registrant submits is replaced by the installation's; nothing in it is theirs to choose.
+		// The target a registrant submits is replaced by the installation's; nothing in it is theirs to choose. The artifact is
+		// stored as this release encodes it: a malformed one is refused here, not at its first deploy, and the
+		// `manifestVersion` that `fabrika app register` sends is dropped, so Control never stores it.
 		normalizeRegistration: ({ app, environment }) => {
 			if (app.id !== environment.appId) throw new Error('aws: the environment belongs to another application')
 			awsEnvironmentResources(environment.appId, environment.env, installation.accountId)
-			return { app, environment: { ...environment, target: installationTarget } }
+			const artifact = { provider: AWS_PROVIDER, version: awsAppArtifactCodec.version, payload: awsAppArtifactCodec.encode(artifactOf(environment)) }
+			return { app, environment: { ...environment, target: installationTarget, artifact } }
 		},
 		// Before Control publishes the snapshot: a contract this version cannot deploy never becomes the approved one.
 		validateAccess: ({ environment, access }) => {

@@ -204,7 +204,8 @@ const appTargetSchema = z.object({
 export const AWS_APP_ARTIFACT_VERSION = 1
 
 const appArtifactSchema = z.object({
-	// The sent manifest's label, the envelope's version again: read, never stored.
+	// The sent manifest's label, the envelope's version again: read, and dropped by the registration's re-encode
+	// (`control.ts`, `normalizeRegistration`), so Control never stores it.
 	manifestVersion: z.literal(AWS_APP_ARTIFACT_VERSION).optional(),
 	contractDigest: z.string().regex(CONTRACT_DIGEST),
 	healthPath: z.string().refine(isHealthPath),
@@ -334,7 +335,10 @@ const parseNamespaceTarget = strictParse('namespace target', namespaceTargetSche
 
 export const awsAppTargetCodec: ProviderCodec<AwsAppTarget> = strictCodec('target', appTargetSchema)
 const parseAppArtifact = strictParse('artifact', appArtifactSchema)
-/** Flat as the others; the manifest's `manifestVersion` is read and dropped, so a stored artifact never holds it. */
+/**
+ * Flat as the others; the manifest's `manifestVersion` is read and dropped. Control stores a registration's artifact
+ * as `normalizeRegistration` re-encodes it, so a stored artifact never holds it.
+ */
 export const awsAppArtifactCodec: ProviderCodec<AwsAppArtifact> = {
 	version: AWS_APP_ARTIFACT_VERSION,
 	encode: (value): JsonValue => {

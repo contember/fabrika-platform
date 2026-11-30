@@ -684,6 +684,32 @@ describe('the AWS control provider', () => {
 		}
 	})
 
+	test("a registered artifact is stored as this release encodes it: the sent manifest's version dropped, a malformed one refused", () => {
+		const provider = new Fake().provider()
+		const sent = { manifestVersion: 1, contractDigest: contractDigest(contract), healthPath: '/healthz' }
+		const normalized = provider.normalizeRegistration?.({
+			app: deployInput().app,
+			environment: environmentOf({ artifact: { provider: 'aws', version: 1, payload: sent } }),
+		})
+		expect(normalized?.environment.artifact).toEqual({
+			provider: 'aws',
+			version: 1,
+			payload: { contractDigest: contractDigest(contract), healthPath: '/healthz' },
+		})
+		// Refused at registration, not at the first deploy; the message names the field, never its value.
+		for (
+			const [payload, field] of [[{ ...sent, healthPath: 'healthz' }, 'healthPath'], [
+				{ ...sent, contractDigest: 'sha256:short' },
+				'contractDigest',
+			]] as const
+		) {
+			expect(() =>
+				provider.normalizeRegistration?.({ app: deployInput().app, environment: environmentOf({ artifact: { provider: 'aws', version: 1, payload } }) })
+			)
+				.toThrow(`(${field})`)
+		}
+	})
+
 	test('a dry run writes no secret and calls nothing, the secret included', async () => {
 		const fake = new Fake()
 		expect((await fake.provider().deploy(deployInput({ dryRun: true }))).state).toBe('succeeded')

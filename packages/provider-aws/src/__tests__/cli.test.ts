@@ -25,17 +25,23 @@ export const contract = defineContract({ app: 'hello', dimensions: {}, actions: 
 const hello = defineContract({ app: 'hello', dimensions: {}, actions: {}, roles: {} }, (c) => ({ health: c.health('/healthz') }))
 
 const roots: string[] = []
+const realCwd = process.cwd()
 
 afterEach(async () => {
+	process.chdir(realCwd)
 	await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
 
-/** An application root holding `files`, and the config path the command would be given there. */
+/**
+ * An application root holding `files`, made the working directory, and the config path `fabrika` takes there when no
+ * `--config` is given.
+ */
 async function application(files: Readonly<Record<string, string>>): Promise<string> {
 	const root = await mkdtemp(join(tmpdir(), 'fabrika-aws-cli-'))
 	roots.push(root)
 	for (const [path, text] of Object.entries(files)) await writeFile(join(root, path), text)
-	return join(root, 'fabrika.config.ts')
+	process.chdir(root)
+	return './fabrika.config.ts'
 }
 
 /** The message `awsRegistrationManifest` fails with for `config`. */
@@ -82,6 +88,12 @@ describe('fabrika app register on AWS', () => {
 			"import { defineContract } from '@fabrika/app/contract'\n\nexport const contract = defineContract({ app: 'hello', dimensions: {}, actions: {}, roles: {} }, (c) => ({}))\n"
 		expect(await refusal(await application({ 'fabrika.contract.ts': unhealthy }))).toContain('needs a health endpoint')
 		expect(await refusal(await application({}))).toContain('fabrika.contract.ts is missing')
+	})
+
+	test('a config named by --config must exist; only the default path may be absent', async () => {
+		await application({ 'fabrika.contract.ts': HELLO_CONTRACT })
+		expect(await refusal('./fabrika.config.tsx')).toContain('fabrika.config.tsx is not a file')
+		expect(JSON.parse(await awsRegistrationManifest({ config: './fabrika.config.ts', env: 'prod' }))).toMatchObject({ healthPath: '/healthz' })
 	})
 
 	test('the module is an app CLI for the aws provider, with registration only', () => {
