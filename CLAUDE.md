@@ -50,8 +50,9 @@ bun run release:validate   # publishability + dependency direction + tag = sourc
 bun run release:pack --local --artifacts=<dir>   # unreleased tarballs for an app outside the repo (app-setup.md)
 ```
 
-On a machine with `cpu-lease`, CPU-heavy runs (full typecheck, full test suite, docker builds, `check:ci`) go through
-`cpu-lease run -n 4 -- …`; without it, run them directly. No script depends on it.
+On a machine with `cpu-lease`, CPU-heavy runs (full typecheck, full test suite, docker builds) go through
+`cpu-lease run -n 4 -- …`, and `check:ci` through `cpu-lease run -n 2 -- bun run check:ci`: it uses about 1.3 cores, so a
+wider lease only idles. Without `cpu-lease`, run them directly. No script depends on it.
 
 Run `bun run check:ci` before a push to `main`: `release.yml` verifies a tag with the same workflow, so a red `main`
 blocks a release. It runs CI's jobs at once, one test job per core, and takes about 9 minutes on 2 cores. It starts

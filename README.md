@@ -95,7 +95,10 @@ bun run typecheck
 bun run test
 bun run lint          # oxlint
 bun run format        # dprint
+bun run check:ci      # every step of CI at once, with throwaway Postgres + SeaweedFS (docker); run before pushing to main
 ```
+
+On a machine with `cpu-lease`, run it as `cpu-lease run -n 2 -- bun run check:ci`.
 
 ## Documentation
 
