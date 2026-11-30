@@ -31,13 +31,6 @@ jobs:
         with:
           bun-version-file: .bun-version
 
-      # A warm cache installs without the network: registry stalls cost up to 5 min of a 10-min job.
-      - uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('.bun-version', 'bun.lock') }}
-          restore-keys: bun-install-${{ runner.os }}-
-
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -93,12 +86,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-
-      - uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('.bun-version', 'bun.lock') }}
-          restore-keys: bun-install-${{ runner.os }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -163,12 +150,6 @@ jobs:
         with:
           bun-version-file: .bun-version
 
-      - uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('.bun-version', 'bun.lock') }}
-          restore-keys: bun-install-${{ runner.os }}-
-
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -191,12 +172,6 @@ jobs:
         with:
           bun-version-file: .bun-version
 
-      - uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('.bun-version', 'bun.lock') }}
-          restore-keys: bun-install-${{ runner.os }}-
-
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -213,12 +188,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-
-      - uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('.bun-version', 'bun.lock') }}
-          restore-keys: bun-install-${{ runner.os }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -240,12 +209,6 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-
-      - uses: actions/cache@v6
-        with:
-          path: ~/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('.bun-version', 'bun.lock') }}
-          restore-keys: bun-install-${{ runner.os }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
