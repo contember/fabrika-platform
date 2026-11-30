@@ -130,11 +130,11 @@ async function recordAcceptance(acceptance: InstallationAcceptance, deps: Webhoo
 	const connections = deps.repositories.githubConnections
 	const connection = await connections.getConnectionById(deps.connectionId)
 	if (connection === null || connection.installationId !== acceptance.installationId) return new Response(null, { status: 204 })
-	await connections.recordAppAccess(connection.connectionId, {
-		appEvents: connection.appEvents,
-		appChecks: connection.appChecks,
-		checkRuns: checkRunsState(connection, { status: 'installed', checksWrite: acceptance.checksWrite, events: acceptance.events }),
-	})
+	await connections.recordAcceptedCheckRuns(
+		connection.connectionId,
+		connection,
+		checkRunsState(connection, { status: 'installed', checksWrite: acceptance.checksWrite, events: acceptance.events }),
+	)
 	return new Response(null, { status: 204 })
 }
 

@@ -655,5 +655,17 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 			expect((await handleWebhook(await signed('installation', accepted()), deps)).status).toBe(204)
 			expect(await state()).toBe('off')
 		})
+
+		test('an acceptance computed from an App a reconcile has since replaced writes nothing', async () => {
+			const { harness } = await withApp('awaiting_acceptance')
+			const connections = harness.db.githubConnections
+
+			expect(await connections.recordAcceptedCheckRuns(CONNECTION_ID, { appEvents: ['push'], appChecks: false }, 'off')).toBe(false)
+			expect((await connections.getConnectionById(CONNECTION_ID))?.checkRuns).toBe('awaiting_acceptance')
+			expect(
+				await connections.recordAcceptedCheckRuns(CONNECTION_ID, { appEvents: ['push', 'pull_request', 'check_run'], appChecks: true }, 'on'),
+			).toBe(true)
+			expect((await connections.getConnectionById(CONNECTION_ID))?.checkRuns).toBe('on')
+		})
 	})
 })

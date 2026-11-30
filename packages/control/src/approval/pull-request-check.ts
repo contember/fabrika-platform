@@ -92,12 +92,23 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 			headSha: message.headSha,
 			...(deps.consoleOrigin === undefined ? {} : { detailsUrl: accessPageUrl(deps.consoleOrigin, app.id, entry.appEnv.env) }),
 		}
-		log(`access check ${app.id}/${entry.appEnv.env} #${message.pullNumber}: ${output.conclusion} (${outcomeCode(result.result)})`)
+		const logged = `access check ${app.id}/${entry.appEnv.env} #${message.pullNumber}`
 		if (entry.rerun !== null) {
-			await deps.repositories.pullRequestAccessChecks.recordCheckRun(entry.rerun.id, String(await postCheck(access.client, entry.previous, input)))
+			// A re-run of a head that cannot be read now keeps the check it has; a later re-run or push reads it again.
+			if (result.result.kind === 'unreadable') {
+				log(`${logged}: kept (${outcomeCode(result.result)})`)
+				continue
+			}
+			log(`${logged}: ${output.conclusion} (${outcomeCode(result.result)})`)
+			const checkRunId = await postCheck(access.client, entry.previous, input)
+			await deps.repositories.pullRequestAccessChecks.recordRerun(entry.rerun.id, String(checkRunId), {
+				candidate_digest: result.candidateDigest,
+				outcome: result.result.kind === 'refused' ? 'refused' : result.result.outcome,
+			})
 			posted++
 			continue
 		}
+		log(`${logged}: ${output.conclusion} (${outcomeCode(result.result)})`)
 		// An unread head is posted without a row, so the next delivery of the same head reads it again.
 		if (result.result.kind === 'unreadable') {
 			await postCheck(access.client, entry.previous, input)

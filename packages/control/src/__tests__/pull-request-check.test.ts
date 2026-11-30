@@ -319,6 +319,50 @@ describe('the access check of a pull request head', () => {
 		})
 	})
 
+	test('a re-run of a head that cannot be read now keeps the check it has and its row', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+		w.posted.length = 0
+		const before = await w.db.pullRequestAccessChecks.listForHead('notes', 'stage', WIDENS)
+
+		w.unreadable = true
+		expect(await job(w, WIDENS, true)).toEqual({ status: 'checked', posted: 0 })
+		expect(w.posted).toEqual([])
+		expect(await w.db.pullRequestAccessChecks.listForHead('notes', 'stage', WIDENS)).toEqual(before)
+	})
+
+	test('a re-run records what it computed again on the row it replaces', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+		const [row] = await w.db.pullRequestAccessChecks.listForHead('notes', 'stage', WIDENS)
+		if (row === undefined) throw new Error('no row')
+		w.sqlite.query(`UPDATE pull_request_access_checks SET outcome = 'none', candidate_digest = 'sha256:old' WHERE id = ?`).run(row.id)
+
+		await job(w, WIDENS, true)
+		expect(await w.db.pullRequestAccessChecks.listForHead('notes', 'stage', WIDENS)).toEqual([
+			{ ...row, outcome: 'widening', candidate_digest: row.candidate_digest },
+		])
+	})
+
+	test('a re-run while a claim is in flight leaves that environment to the claiming job', async () => {
+		const w = await world()
+		const stage = await w.db.registry.getAppEnv('notes', 'stage')
+		if (stage === null) throw new Error('no stage')
+		await w.db.pullRequestAccessChecks.claim({
+			id: 'claim-1',
+			app_id: 'notes',
+			env: 'stage',
+			head_sha: WIDENS,
+			baseline_digest: snapshotDigest(approvedSnapshot(stage).snapshot),
+			candidate_digest: null,
+			outcome: 'widening',
+			pull_number: 7,
+		})
+
+		expect(await job(w, WIDENS, true)).toEqual({ status: 'checked', posted: 1 })
+		expect(w.posted.map((check) => check.input.name)).toEqual(['fabrika access (live)'])
+	})
+
 	test('a refused head whose files carry a secret-shaped string shows and logs only the code', async () => {
 		const w = await world()
 
