@@ -137,6 +137,14 @@ describe("IAM's grant changes and Control's approval rules, in words", () => {
 		}
 	})
 
+	test('a grant revoked with the passkey that confirmed it names why; another reason reads as a plain disconnect', () => {
+		expect(auditActionLabel('iam.oauth.grant.revoke', { reason: 'passkey_reset' })).toBe('Connected client disconnected: passkeys reset')
+		expect(auditActionLabel('iam.oauth.grant.revoke', { reason: 'passkey_removed', passkeyId: 'pk-1' })).toBe(
+			'Connected client disconnected: passkey removed',
+		)
+		expect(auditActionLabel('iam.oauth.grant.revoke', { reason: 'administrator' })).toBe('Connected client disconnected')
+	})
+
 	test('an approval-rules change names each rule it moved and the settings beside them', () => {
 		const event = {
 			action: 'access.protect',
