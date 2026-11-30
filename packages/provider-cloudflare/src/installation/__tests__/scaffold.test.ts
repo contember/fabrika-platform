@@ -37,6 +37,7 @@ const workflowStepsSchema = z.object({
 					uses: z.string().optional(),
 					run: z.string().optional(),
 					with: z.record(z.unknown()).optional(),
+					'working-directory': z.string().optional(),
 				}),
 			),
 		}),
@@ -75,8 +76,9 @@ async function resolveBunVersion(workflow: string, bunVersionFile: string | unde
 const NPM_GUARD_STEP = 'Refuse a release that is not on npm yet'
 
 /**
- * Run the workflow's npm guard as Actions would, in a stand-in for the pinned checkout whose `packages/check` carries
- * `checkVersion`, with a stub `npm` that answers `npmView` (stdout and exit code) and records its arguments.
+ * Run the workflow's npm guard as Actions would, from its own `working-directory` in a stand-in workspace whose pinned
+ * checkout (`fabrika-platform/`) has a `packages/check` at `checkVersion`, with a stub `npm` that answers `npmView`
+ * (stdout and exit code) and records its arguments.
  */
 async function runNpmGuard(
 	workflow: string,
@@ -89,7 +91,8 @@ async function runNpmGuard(
 	}
 	const root = await mkdtemp(join(tmpdir(), 'fabrika-npm-guard-'))
 	try {
-		const checkout = join(root, 'checkout')
+		const workspace = join(root, 'workspace')
+		const checkout = join(workspace, 'fabrika-platform')
 		if (checkVersion !== undefined) {
 			await Bun.write(join(checkout, 'packages/check/package.json'), JSON.stringify({ name: '@fabrika/check', version: checkVersion }))
 		} else {
@@ -104,7 +107,7 @@ async function runNpmGuard(
 		)
 		await chmod(npm, 0o755)
 		const child = Bun.spawn(['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
-			cwd: checkout,
+			cwd: join(workspace, step['working-directory'] ?? '.'),
 			env: { PATH: `${join(root, 'bin')}:${process.env['PATH'] ?? ''}`, PINNED_REF: 'v0.9.0' },
 			stdout: 'ignore',
 			stderr: 'pipe',
@@ -253,7 +256,9 @@ describe('platform scaffold', () => {
 
 			const steps = stepsOf(workflow)
 			const guard = steps.findIndex((step) => step.name === NPM_GUARD_STEP)
-			expect(guard).toBeGreaterThan(steps.findIndex((step) => step.with?.['path'] === 'fabrika-platform'))
+			const checkout = steps.findIndex((step) => step.with?.['path'] === 'fabrika-platform')
+			expect(checkout).toBeGreaterThanOrEqual(0)
+			expect(guard).toBeGreaterThan(checkout)
 			expect(guard).toBeLessThan(steps.findIndex((step) => step.name === 'Install fabrika'))
 
 			const published = await runNpmGuard(workflow, '0.9.0', { stdout: '0.9.0\n', exitCode: 0 })
