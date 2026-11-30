@@ -183,6 +183,19 @@ commit (`approvals.plans.create`) and decided in the console under a parked run'
 until `planTtlDays` after the approval. A subject whose fragment the commit leaves unchanged gets no entry, and a commit
 with no entry to make waits for a person at its deploy, as `person` does.
 
+A server module's SQL statement is a subject of its own (`sql-statement:<file>@<digest>`), matched by file and text,
+never by line, as the diff matches it. Its fragment is how many times the file holds that text, the raw SQL every
+site declares (`declared[site].sql`), and the contract's tables and dimensions. Nothing ties a statement to a site or a
+table: the declared reach decides whether `ctx.sql` runs it, from which callers and whether it may write, and the
+table policies and the dimensions' containment decide what a `ctx.sql.scope` in it renders. So a plan of a statement
+holds while other statements, the statement's line, roles, endpoints or migrations change. It stops covering the
+statement when its text, any site's `sql`, a table or a dimension changes. A statement line carries its file, digest
+and direction (`AccessChangeDto.statement`), and a changed one also carries the digest of the statement it replaces,
+since the diff shows that removal only through it. Such a line binds both statements: it is covered only when the plan
+approved the new statement's count and the replaced one's, so a copy the plan kept cannot ride out with it. Its identity leaves out its words, which name its line. A plan
+stored before statements were subjects bound them to the whole snapshot under the application's entry: such a line
+has no subject now, no entry covers it, and the plan page marks it superseded, to be planned again.
+
 ### 4. A console grant waits as a grant request
 
 IAM keeps three gates per IAM application id `<app>@<env>` (`app_grant_approvals`): whether the environment's grants

@@ -981,7 +981,11 @@ other environment, before the provider prepares anything, and the write maps a r
 - **An approval plan approves a commit's access change ahead of its deploy (ADR-0050 §5, `src/approval/plans/`).**
   `approvals.plans.create` (`deploy.trigger` at the coordinates of a protected environment) reads the commit as a run
   reads it (`planCommitReader`) and stores one `approval_plan_entries` row per subject its `plan`-mode lines touch: the
-  subject's fragment hash before and after (`subjectFragmentHash`) and the digests of those lines. A person decides it
+  subject's fragment hash before and after (`subjectFragmentHash`) and the digests of those lines. A SQL statement is
+  its own subject, `sql-statement:<file>@<digest>`, whose fragment is its count in the file, every site's declared
+  `sql`, the tables and the dimensions (`statementFragmentHash`); a changed statement's line names the one it replaces and binds both
+  statements' entries (`lineSubjects`); a stored statement line without `statement` (planned before) has no subject, covers
+  nothing and reads `superseded`. A person decides it
   under a parked run's rules (`requireHumanApprover`, `access.approve`, the shown digests, the deadline,
   `requesterMayApprove`, `approvers`, `planStepUpBinding`); approval makes its entries `active` until `planTtlDays`.
   At publication, only when the run would otherwise park, `planCoverage` covers a `plan` line by a chain of entries

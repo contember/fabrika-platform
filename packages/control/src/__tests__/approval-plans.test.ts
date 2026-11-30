@@ -6,12 +6,13 @@
 import type { AuthContext } from '@fabrika/auth'
 import { permits } from '@fabrika/auth-core'
 import { type ApprovalPolicy, type ApprovalSettings, STRICT_POLICY, STRICT_SETTINGS } from '@fabrika/control-contract'
-import type { BlobStore } from '@fabrika/platform'
+import { type BlobStore, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { ControlApiError } from '../api/domain'
 import { type RunsUseCaseContext, triggerDeployUseCase } from '../api/runs'
 import { type ApprovalUseCaseContext, completeApprovalUseCase, getApprovalUseCase } from '../approval/api'
+import { classifyAccess } from '../approval/diff'
 import {
 	type ApprovalPlanContext,
 	challengeApprovalPlanUseCase,
@@ -21,8 +22,10 @@ import {
 	listApprovalPlansUseCase,
 	revokeApprovalPlanUseCase,
 } from '../approval/plans/api'
+import { lineDigest } from '../approval/plans/coverage'
 import { planCommitReader } from '../approval/plans/read'
 import { parseClassification } from '../approval/publish'
+import { approvedSnapshot, snapshotDigest } from '../approval/snapshot'
 import { iamPasskeyStepUp } from '../approval/step-up'
 import type { ControlRepositories } from '../db'
 import type { CommitSource } from '../github/source/commit-files'
@@ -30,7 +33,8 @@ import { type ControlJobMessage, executeDeploy, type RunDeps } from '../run-life
 import { VaultSecretResolver } from '../secret-resolver'
 import { memoryCommits } from './helpers/commits'
 import { BASE, edited } from './helpers/contracts'
-import { createHarness } from './helpers/harness'
+import { createHarness, harnessDatabase } from './helpers/harness'
+import { kitFiles } from './helpers/kit-contract'
 import { makeFakeLock } from './helpers/lock'
 import { answerChallenge, consoleTokenHeaders, type FakePasskeyIam, fakePasskeyIam, protectAsConsole } from './helpers/passkeys'
 
@@ -56,6 +60,8 @@ interface World {
 	readonly db: ControlRepositories
 	/** The contract each commit holds; an unknown commit holds `BASE`. */
 	readonly contracts: Map<string, string>
+	/** The whole tree of a commit, where it holds more than its contract. */
+	readonly files: Map<string, Record<string, string>>
 	readonly queued: string[]
 	readonly iam: FakePasskeyIam
 	deploys: number
@@ -68,6 +74,7 @@ async function world(policy: ApprovalPolicy = PLAN_ROLES, settings: ApprovalSett
 	const w: World = {
 		db,
 		contracts: new Map([[PLANNED, EDITOR_DELETES]]),
+		files: new Map(),
 		queued: [],
 		iam: fakePasskeyIam(['p-ada', 'p-bob']),
 		deploys: 0,
@@ -98,7 +105,7 @@ async function world(policy: ApprovalPolicy = PLAN_ROLES, settings: ApprovalSett
 function commits(w: World): CommitSource {
 	return {
 		...memoryCommits(),
-		open: (input) => memoryCommits({ 'fabrika.contract.ts': w.contracts.get(input.commitSha) ?? BASE }).open(input),
+		open: (input) => memoryCommits(w.files.get(input.commitSha) ?? { 'fabrika.contract.ts': w.contracts.get(input.commitSha) ?? BASE }).open(input),
 		requestedCommit: () => Promise.resolve({ message: 'Change', merged: true }),
 	}
 }
@@ -626,5 +633,119 @@ describe('a parked run shows what an approved plan covers of it, read when the r
 		expect((await executeDeploy(deps(w, PLANNED), { runId: asked.id })).status).toBe('awaiting_approval')
 		expect((await w.db.runs.getRun(asked.id))?.park_reason).toBe('requested')
 		expect((await getApprovalUseCase(approvals(w), asked.id)).planCoverage).toBeUndefined()
+	})
+})
+
+describe('a SQL statement is planned by its file and text, not by the whole snapshot', () => {
+	/** Raw SQL waits for a plan; nothing else changes the strict preset. */
+	const PLAN_SQL: ApprovalPolicy = { ...STRICT_POLICY, 'off-road': 'plan' }
+	const SCOPED = "select title from notes where ${ctx.sql.scope(ctx.target, 'notes')}"
+	/** `notes.summary` reads raw SQL with `statement`, beside the files in `extra`. */
+	const sqlCommit = (statement: string, extra: Record<string, string> = {}): Record<string, string> => ({
+		...kitFiles({ summary: "sql: 'read'", summaryBody: `async ({ ctx }) => ({ title: (await ctx.sql(Summary)\`${statement}\`)[0]?.title ?? '' })` }),
+		...extra,
+	})
+	const COUNT = { 'src/notes/queries.ts': 'export const count = (sql) => sql(Count)`select count(*) from notes`\n' }
+	const RUNNING = 'c'.repeat(40)
+
+	/** `prod` runs the scoped statement, and `PLANNED` drops its scope. */
+	async function sqlWorld(): Promise<World> {
+		const w = await world(PLAN_SQL)
+		w.files.set(RUNNING, sqlCommit(SCOPED))
+		w.files.set(PLANNED, sqlCommit('select title from notes'))
+		await published(w)
+		return w
+	}
+
+	test('a statement published in between leaves the plan valid: the planned statement deploys without waiting', async () => {
+		const w = await sqlWorld()
+		const made = await plan(w)
+		// The changed statement, and the scoped one it replaces, each by its file and digest.
+		const statement = expect.stringMatching(/^sql-statement:src\/notes\/endpoints\.ts@[0-9a-f]{64}$/)
+		expect(made.entries).toEqual([{ subject: statement, state: 'pending' }, { subject: statement, state: 'pending' }])
+		const held = made.lines.find((line) => line.held)?.entry
+		if (held === undefined) throw new Error('no held line')
+		expect(made.entries.map((entry) => entry.subject)).toContain(held)
+		await decidePlan(w, made.id, 'approve')
+
+		// Someone adds another statement on prod, approved by a person: the snapshot the plan saw is no longer what runs.
+		w.files.set('d'.repeat(40), sqlCommit(SCOPED, COUNT))
+		expect((await deploy(w, 'd'.repeat(40), true)).status).toBe('succeeded')
+		w.files.set('e'.repeat(40), sqlCommit('select title from notes', COUNT))
+		const deployed = await deploy(w, 'e'.repeat(40))
+		expect(deployed.status).toBe('succeeded')
+		expect((await getApprovalPlanUseCase(plans(w), made.id)).entries).toEqual(
+			made.entries.map((entry) => ({ subject: entry.subject, state: 'consumed', consumedByRunId: deployed.runId })),
+		)
+	})
+
+	test("a changed statement's line stands under the replaced statement's entry once that one is spent", async () => {
+		const w = await sqlWorld()
+		const approved = await decidePlan(w, (await plan(w)).id, 'approve')
+		const own = approved.lines.find((line) => line.held)?.entry
+		const replaced = approved.entries.find((entry) => entry.subject !== own)?.subject
+		if (own === undefined || replaced === undefined) throw new Error('a replacement binds two entries')
+		// Another plan's chain used the replaced statement's entry: the line cannot be covered any more.
+		await harnessDatabase(w.db).prepare("UPDATE approval_plan_entries SET state = 'consumed', consumed_by_run = ? WHERE subject = ?")
+			.bind('run-elsewhere', replaced).run()
+		const read = await getApprovalPlanUseCase(plans(w), approved.id)
+		expect(read.lines.filter((line) => line.held).map((line) => line.entry)).toEqual([replaced])
+		expect(read.entries.find((entry) => entry.subject === own)?.state).toBe('active')
+	})
+
+	test('a change of the statement, or of the raw SQL a site declares, waits for a person; the entry stays unconsumed', async () => {
+		const w = await sqlWorld()
+		const approved = await decidePlan(w, (await plan(w)).id, 'approve')
+		w.files.set('d'.repeat(40), sqlCommit('select title, id from notes'))
+		expect((await deploy(w, 'd'.repeat(40))).status).toBe('awaiting_approval')
+		w.files.set('e'.repeat(40), {
+			...sqlCommit('select title from notes'),
+			...kitFiles({
+				summary: "sql: 'read'",
+				summaryBody: "async ({ ctx }) => ({ title: (await ctx.sql(Summary)`select title from notes`)[0]?.title ?? '' })",
+				retitle: "sql: 'write'",
+			}),
+		})
+		expect((await deploy(w, 'e'.repeat(40))).status).toBe('awaiting_approval')
+		expect((await getApprovalPlanUseCase(plans(w), approved.id)).entries[0]?.state).toBe('active')
+	})
+
+	test('a plan approved before statements had entries of their own covers none: its statement lines read superseded and the deploy waits', async () => {
+		const w = await sqlWorld()
+		// The plan as Control stored it before: the statement line without its statement, held by the application's entry,
+		// whose fragment is the whole snapshot.
+		const app = await w.db.registry.getApp('notes')
+		const appEnv = await w.db.registry.getAppEnv('notes', 'prod')
+		if (app === null || appEnv === null) throw new Error('no notes@prod')
+		const baseline = approvedSnapshot(appEnv)
+		const candidate = await planCommitReader({ repositories: w.db, provider: provider(w, { sha: PLANNED }), commits: commits(w) })(app, appEnv, PLANNED)
+		const changes = classifyAccess(baseline.snapshot, candidate).changes.map(({ statement: _, ...line }) => line)
+		expect(changes.map((change) => change.rule)).toEqual(['application.sql-statement'])
+		const stored = await w.db.approvalPlans.create({
+			id: uuidv7(),
+			appId: 'notes',
+			env: 'prod',
+			commitSha: PLANNED,
+			requester: { id: 'p-ada', type: 'user', label: 'p-ada@example.test', credential: 'console', clientId: null, grantId: null },
+			outcome: 'widening',
+			changesJson: JSON.stringify(changes),
+			candidateDigest: snapshotDigest(candidate),
+			baselineDigest: snapshotDigest(baseline.snapshot),
+			baselineRunId: baseline.runId,
+			ttlSeconds: DAY,
+			entries: [{
+				id: uuidv7(),
+				subject: 'application:notes',
+				beforeHash: snapshotDigest(baseline.snapshot),
+				afterHash: snapshotDigest(candidate),
+				lines: changes.map(lineDigest),
+			}],
+		})
+		const approved = await decidePlan(w, stored.id, 'approve', person('p-bob'))
+		expect(approved.state).toBe('approved')
+		expect(approved.lines).toEqual([{ change: changes[0], mode: 'plan', held: false, superseded: true }])
+		// The deploy of exactly the planned change, which the whole-snapshot entry used to cover.
+		expect((await deploy(w, PLANNED)).status).toBe('awaiting_approval')
+		expect((await getApprovalPlanUseCase(plans(w), stored.id)).entries).toEqual([{ subject: 'application:notes', state: 'active' }])
 	})
 })

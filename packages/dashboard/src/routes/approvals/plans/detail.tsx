@@ -7,7 +7,7 @@ import { PasskeyCheckPrompt } from '../../../components/PasskeyCheckPrompt'
 import { Chip, Status } from '../../../components/Status'
 import { Table } from '../../../components/Table'
 import { api, type ApprovalPlanDto, type ApprovalPlanEntryDto } from '../../../lib/api'
-import { activeEntries, PLAN_STATE_TEXT, planLamp, planLines, type PlannedSubject } from '../../../lib/approval-plans'
+import { activeEntries, liveSubjects, PLAN_STATE_TEXT, planLamp, planLines, type PlannedSubject, subjectLabel } from '../../../lib/approval-plans'
 import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision } from '../../../lib/decision-step-up'
 import { requesterBlocks, requesterBlockText } from '../../../lib/environment-protection'
 import { fmtDate, shortSha } from '../../../lib/format'
@@ -69,6 +69,7 @@ const REQUESTER_VIA: Record<ApprovalPlanDto['requester']['credential'], string> 
 export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) {
 	const { requester } = plan
 	const lines = planLines(plan)
+	const live = liveSubjects(lines.covered)
 	return (
 		<>
 			<section className="card deploy-request">
@@ -83,7 +84,7 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 						</p>
 					)}
 					<p>
-						<PlanSentence plan={plan} lines={lines.covered.length} person={lines.person.length} />
+						<PlanSentence plan={plan} lines={lines.covered.length} live={live} person={lines.person.length + lines.superseded.length} />
 					</p>
 					<p className="small">
 						Commit <code>{plan.commitSha}</code> · compared with {plan.baselineRunId === null
@@ -94,7 +95,7 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 								</Link>
 							)} · asked {fmtDate(plan.createdAt)}
 					</p>
-					<PlanTimes plan={plan} now={now} />
+					<PlanTimes plan={plan} now={now} covers={live > 0} />
 				</div>
 			</section>
 			{lines.covered.length > 0 && (
@@ -122,6 +123,12 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 				</section>
 			)}
 			<ChangeList
+				title="Planned before SQL statements had entries of their own"
+				icon="alert"
+				hint="This plan was made before each SQL statement was bound by its file and text, so it does not let these lines through: a deploy of them waits for a person. Plan the commit again to approve them ahead."
+				changes={lines.superseded}
+			/>
+			<ChangeList
 				title="Still waits for a person at the deploy"
 				icon="alert"
 				hint="A plan never counts for these: the environment wants a person to approve the deploy itself."
@@ -140,17 +147,20 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 }
 
 /** What approving does, in one sentence, or what the plan did. */
-function PlanSentence({ plan, lines, person }: { plan: ApprovalPlanDto; lines: number; person: number }) {
+function PlanSentence({ plan, lines, live, person }: { plan: ApprovalPlanDto; lines: number; live: number; person: number }) {
 	const subjects = `${lines} ${lines === 1 ? 'subject' : 'subjects'}`
 	const rest = person === 0
 		? ''
 		: ` ${person === 1 ? '1 line still waits' : `${person} lines still wait`} for a person at the deploy.`
+	if ((plan.state === 'pending' || plan.state === 'approved') && lines === 0) {
+		return <>It holds no line a deploy can use, so it lets nothing through.{rest}</>
+	}
 	switch (plan.state) {
 		case 'pending':
 			return <>Approving lets the next deploy of this change through on {subjects} without a second decision.{rest}</>
 		case 'approved':
-			if (activeEntries(plan) === 0) return <>Its entries were used or have expired; it lets nothing more through.</>
-			return <>It lets a deploy of this change through on {subjects} without a second decision.{rest}</>
+			if (live === 0) return <>Its entries were used or have expired; it lets nothing more through.</>
+			return <>It lets a deploy of this change through on {live} {live === 1 ? 'subject' : 'subjects'} without a second decision.{rest}</>
 		case 'rejected':
 			return <>It was refused and lets nothing through.</>
 		case 'expired':
@@ -161,13 +171,13 @@ function PlanSentence({ plan, lines, person }: { plan: ApprovalPlanDto; lines: n
 }
 
 /** The deadline of a pending plan, the expiry of an approved one, and who decided it. */
-function PlanTimes({ plan, now }: { plan: ApprovalPlanDto; now: number }) {
+function PlanTimes({ plan, now, covers }: { plan: ApprovalPlanDto; now: number; covers: boolean }) {
 	return (
 		<>
 			{plan.state === 'pending' && plan.deadline > now && (
 				<p className="muted small">Decide by {fmtDate(plan.deadline)}; after that the plan expires and approves nothing.</p>
 			)}
-			{plan.state === 'approved' && plan.expiresAt !== undefined && activeEntries(plan) > 0 && (
+			{plan.state === 'approved' && plan.expiresAt !== undefined && covers && (
 				<p className="muted small">Its entries cover a deploy until {fmtDate(plan.expiresAt)}, each one deploy only.</p>
 			)}
 			{plan.decision !== undefined && (
@@ -188,10 +198,11 @@ const DECIDED: Record<ApprovalPlanDto['state'], string> = {
 }
 
 function SubjectRow({ subject }: { subject: PlannedSubject }) {
+	const label = subjectLabel(subject.subject)
 	return (
 		<tr>
 			<td>
-				<code>{subject.subject}</code>
+				<code title={label === subject.subject ? undefined : subject.subject}>{label}</code>
 			</td>
 			<td>
 				<ChangeLines changes={subject.changes} crossOrigins={undefined} inRow={false} />

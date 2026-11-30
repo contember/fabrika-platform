@@ -1,34 +1,71 @@
 // What an approved plan entry binds to and what it covers (ADR-0050 §5). An entry is one subject of the access snapshot
-// (`role:sales`, `endpoint:notes.create`, `migration:0042_add_index.sql`): the SHA-256 of the subject's fragment in the
-// baseline the approver saw and in the candidate, and the digests of the lines the approver read for it. A later
-// deploy's line is covered only when its own digest is among them and the subject's content leads from the deploy's
+// (`role:sales`, `endpoint:notes.create`, `migration:0042_add_index.sql`, one SQL statement): the SHA-256 of the subject's
+// fragment in the baseline the approver saw and in the candidate, and the digests of the lines the approver read for it. A
+// later deploy's line is covered only when its own digest is among them and the subject's content leads from the deploy's
 // baseline to its candidate through approved entries, so nothing the approver did not read rides in on an entry.
 
 import { canonicalizeArtifact, canonicalJson, type ContractArtifact, sha256Hex } from '@fabrika/auth-core'
-import type { AccessChangeDto, ApprovalPlan, ChangeSubjectDto, PlanBinding } from '@fabrika/control-contract'
+import type { AccessChangeDto, ApprovalPlan, ChangeStatementDto, ChangeSubjectDto, PlanBinding } from '@fabrika/control-contract'
 import { z } from 'zod'
 import type { ApprovalPlanEntryRow } from '../../db'
-import { type AccessSnapshot, snapshotDigest } from '../snapshot'
+import { type AccessSnapshot, compareText, snapshotDigest } from '../snapshot'
 
 const digestOf = (value: unknown): string => `sha256:${sha256Hex(canonicalJson(value ?? null))}`
 
-/** A line's identity: every field the approver read, so a line that says anything else is another line. */
+const SQL_STATEMENT_RULE = 'application.sql-statement'
+
+/**
+ * A line's identity: every field the approver read, so a line that says anything else is another line. A SQL statement
+ * is matched by file and text, never by line (as `diff.ts` matches it), so its words, which name its line, are left out;
+ * its `statement` holds its file, digest, direction and the statement a changed one replaces.
+ */
 export function lineDigest(change: AccessChangeDto): string {
-	return digestOf(change)
+	if (change.statement === undefined) return digestOf(change)
+	const { line: _, inRow: __, ...identity } = change
+	return digestOf(identity)
 }
 
-/** The subject a line is about, as `<kind>:<name>`; null for a line classified before lines carried one. */
-export function subjectKeyOf(change: Pick<AccessChangeDto, 'rule' | 'subject'>): string | null {
+/** The entry subject of one SQL statement: its file and the SHA-256 of its text, which is 64 hex digits at the end. */
+function statementKey(statement: Pick<ChangeStatementDto, 'file' | 'digest'>): string {
+	return `sql-statement:${statement.file}@${statement.digest}`
+}
+
+/**
+ * The subject a line is about, as `<kind>:<name>`, or `sql-statement:<file>@<digest>` for a SQL statement; null for a
+ * line classified before lines carried one, and for a SQL-statement line classified before it carried its statement.
+ */
+export function subjectKeyOf(change: Pick<AccessChangeDto, 'rule' | 'subject' | 'statement'>): string | null {
 	if (change.rule === undefined || change.subject === undefined) return null
+	if (change.rule === SQL_STATEMENT_RULE) return change.statement === undefined ? null : statementKey(change.statement)
 	return `${change.subject.kind}:${change.subject.name}`
+}
+
+/**
+ * The SHA-256 of what one SQL statement's line depends on in `snapshot`: how many times the file holds the statement's
+ * text, the raw SQL every site declares (`declared[site].sql`), and the tables and dimensions. Nothing ties a statement
+ * to a site or a table: the declared reach decides whether `ctx.sql` runs it, from which callers and whether it may
+ * write, and the tables' policies and the dimensions' containment decide what a `ctx.sql.scope` in it renders. So a
+ * change of any of them binds every statement again. Any other change (another statement, the statement's line, a role,
+ * an endpoint, a migration, which is an entry of its own) leaves the fragment as it was.
+ */
+export function statementFragmentHash(
+	snapshot: AccessSnapshot,
+	statement: Pick<ChangeStatementDto, 'file' | 'digest'>,
+	contract: ContractArtifact | null,
+): string {
+	const held = (snapshot.sqlStatements ?? []).filter((entry) => entry.file === statement.file && entry.digest === statement.digest)
+	const sql = Object.entries(contract?.declared ?? {})
+		.flatMap(([site, reach]) => (reach.sql === null ? [] : [{ site, sql: reach.sql }]))
+		.sort((a, b) => compareText(a.site, b.site))
+	return digestOf({ count: held.length, sql, tables: contract?.tables ?? null, dimensions: contract?.dimensions ?? null })
 }
 
 /**
  * The SHA-256 of what a subject's lines are computed from in `snapshot`: the subject's own entry of the contract, and for
  * a migration file its checksum with what the classifier read from it and the table access entries that name a view it
- * declares, whose SQL then decides access (ADR-0076). An `application` line reads the whole snapshot
- * (the staged kit, every SQL statement, the directory), so its fragment is the snapshot's digest: such a line is covered
- * only when nothing else changed either.
+ * declares, whose SQL then decides access (ADR-0076). Any other `application` line reads the whole snapshot (the
+ * staged kit, the directory), so its fragment is the snapshot's digest: such a line is covered only when nothing else
+ * changed either. A SQL statement's line has a fragment of its own (`statementFragmentHash`).
  */
 export function subjectFragmentHash(snapshot: AccessSnapshot, subject: ChangeSubjectDto, contract: ContractArtifact | null): string {
 	const name = subject.name
@@ -99,6 +136,31 @@ export function fragmentSource(snapshot: AccessSnapshot): FragmentSource {
 	return { snapshot, contract: snapshot.contract === null ? null : canonicalizeArtifact(snapshot.contract) }
 }
 
+/** One subject a line binds: its entry's key and the fragment of what the line depends on there. */
+interface LineSubject {
+	readonly key: string
+	fragment(source: FragmentSource): string
+}
+
+/**
+ * The subjects a line binds. A line binds its own subject. A changed SQL statement's line also binds the statement it
+ * replaces: the diff shows that removal only through this line, so the plan must have approved the replaced
+ * statement's count as well, or an approved addition would let a removal of a copy the plan kept ride in. Null for a
+ * line that has no subject.
+ */
+function lineSubjects(change: AccessChangeDto): readonly LineSubject[] | null {
+	const key = subjectKeyOf(change)
+	const subject = change.subject
+	if (key === null || subject === undefined) return null
+	const statement = change.rule === SQL_STATEMENT_RULE ? change.statement : undefined
+	if (statement === undefined) return [{ key, fragment: (source) => subjectFragmentHash(source.snapshot, subject, source.contract) }]
+	const ofStatement = (digest: string): LineSubject => ({
+		key: statementKey({ file: statement.file, digest }),
+		fragment: (source) => statementFragmentHash(source.snapshot, { file: statement.file, digest }, source.contract),
+	})
+	return statement.replaces === undefined ? [ofStatement(statement.digest)] : [ofStatement(statement.digest), ofStatement(statement.replaces)]
+}
+
 /** One entry a plan records per subject of its change. */
 export interface PlannedEntry {
 	readonly subject: string
@@ -113,19 +175,39 @@ export interface PlannedEntry {
  * could bind the change it shows: it gets none, and its lines wait for a person at the deploy.
  */
 export function plannedEntries(baseline: FragmentSource, candidate: FragmentSource, changes: readonly AccessChangeDto[]): PlannedEntry[] {
-	const bySubject = new Map<string, { subject: ChangeSubjectDto; lines: string[] }>()
+	const bySubject = new Map<string, { subject: LineSubject; lines: string[] }>()
 	for (const change of changes) {
-		const key = subjectKeyOf(change)
-		if (key === null || change.subject === undefined) continue
-		const held = bySubject.get(key) ?? { subject: change.subject, lines: [] }
-		held.lines.push(lineDigest(change))
-		bySubject.set(key, held)
+		for (const subject of lineSubjects(change) ?? []) {
+			const held = bySubject.get(subject.key) ?? { subject, lines: [] }
+			held.lines.push(lineDigest(change))
+			bySubject.set(subject.key, held)
+		}
 	}
 	return [...bySubject.entries()].flatMap(([subject, held]) => {
-		const beforeHash = subjectFragmentHash(baseline.snapshot, held.subject, baseline.contract)
-		const afterHash = subjectFragmentHash(candidate.snapshot, held.subject, candidate.contract)
+		const beforeHash = held.subject.fragment(baseline)
+		const afterHash = held.subject.fragment(candidate)
 		return beforeHash === afterHash ? [] : [{ subject, beforeHash, afterHash, lines: [...new Set(held.lines)].sort() }]
 	})
+}
+
+export type LineHold = 'held' | 'superseded' | 'free'
+
+/** The entry subjects a line binds: its own, and for a changed SQL statement the replaced one's too. */
+export function lineSubjectKeys(change: AccessChangeDto): readonly string[] {
+	return (lineSubjects(change) ?? []).map((subject) => subject.key)
+}
+
+/**
+ * Whether an entry of the plan holds a line: an entry of the line's own subject that holds its digest. A line an entry
+ * holds by digest under another subject was planned under a binding Control no longer reads (a SQL statement planned
+ * before each had an entry of its own): it is `superseded`, and no entry covers it.
+ */
+export function heldLine(entries: readonly CoveringEntry[], change: AccessChangeDto): LineHold {
+	const digest = lineDigest(change)
+	const subjects = lineSubjects(change) ?? []
+	const holds = (key: string) => entries.some((entry) => entry.subject === key && entry.lines.has(digest))
+	if (subjects.length > 0 && subjects.every((subject) => holds(subject.key))) return 'held'
+	return entries.some((entry) => entry.lines.has(digest)) ? 'superseded' : 'free'
 }
 
 /** An active entry as coverage reads it. */
@@ -172,47 +254,61 @@ export function planCoverage(
 	const bySubject = new Map<string, CoveringEntry[]>()
 	for (const entry of entries) bySubject.set(entry.subject, [...bySubject.get(entry.subject) ?? [], entry])
 	const chains = new Map<string, readonly CoveringEntry[] | null>()
+	/** The entries of one subject that cover a line of `digest` from the baseline's fragment to the candidate's. */
+	const pathOf = (subject: LineSubject, digest: string): readonly CoveringEntry[] | null => {
+		const held = bySubject.get(subject.key) ?? []
+		const after = subject.fragment(candidate)
+		if (binding === 'after-state') {
+			const entry = held.find((candidateEntry) => candidateEntry.afterHash === after && candidateEntry.lines.has(digest))
+			return entry === undefined ? null : [entry]
+		}
+		const cacheKey = `${subject.key}\n${digest}`
+		const cached = chains.get(cacheKey)
+		const path = cached !== undefined ? cached : chain(held, subject.fragment(baseline), after, digest)
+		chains.set(cacheKey, path)
+		return path
+	}
 	return {
 		covers(line) {
-			const key = subjectKeyOf(line)
-			if (key === null || line.subject === undefined) return false
-			const held = bySubject.get(key) ?? []
-			const after = subjectFragmentHash(candidate.snapshot, line.subject, candidate.contract)
+			const subjects = lineSubjects(line)
+			if (subjects === null) return false
 			const digest = lineDigest(line)
-			let path: readonly CoveringEntry[] | null
-			if (binding === 'after-state') {
-				const entry = held.find((candidateEntry) => candidateEntry.afterHash === after && candidateEntry.lines.has(digest))
-				path = entry === undefined ? null : [entry]
-			} else {
-				const before = subjectFragmentHash(baseline.snapshot, line.subject, baseline.contract)
-				const cached = chains.get(key)
-				path = cached !== undefined ? cached : chain(held, before, after)
-				chains.set(key, path)
-				if (path !== null && !path.some((entry) => entry.lines.has(digest))) path = null
+			const paths: CoveringEntry[] = []
+			for (const subject of subjects) {
+				const path = pathOf(subject, digest)
+				if (path === null) return false
+				paths.push(...path)
 			}
-			if (path === null) return false
-			for (const entry of path) used.add(entry.id)
+			for (const entry of paths) used.add(entry.id)
 			return true
 		},
 		used: () => [...used].sort(),
 	}
 }
 
-/** The shortest chain of entries from `before` to `after`, each entry's before hash the previous one's after hash. */
-function chain(entries: readonly CoveringEntry[], before: string, after: string): readonly CoveringEntry[] | null {
+/**
+ * The shortest chain of entries from `before` to `after`, each entry's before hash the previous one's after hash, that
+ * passes no hash twice and holds `digest` in some entry: a chain that does not hold the line never covers it, so a
+ * shorter one beside it must not hide one that does.
+ */
+function chain(entries: readonly CoveringEntry[], before: string, after: string, digest: string): readonly CoveringEntry[] | null {
 	if (before === after) return null
-	const reached = new Map<string, readonly CoveringEntry[]>([[before, []]])
-	let frontier = [before]
+	const stateOf = (hash: string, held: boolean): string => `${held ? 'held' : 'open'}:${hash}`
+	const reached = new Map<string, readonly CoveringEntry[]>([[stateOf(before, false), []]])
+	let frontier = [{ hash: before, held: false }]
 	while (frontier.length > 0) {
-		const next: string[] = []
-		for (const hash of frontier) {
-			const path = reached.get(hash) ?? []
+		const next: { hash: string; held: boolean }[] = []
+		for (const at of frontier) {
+			const path = reached.get(stateOf(at.hash, at.held)) ?? []
 			for (const entry of entries) {
-				if (entry.beforeHash !== hash || reached.has(entry.afterHash)) continue
+				if (entry.beforeHash !== at.hash || entry.afterHash === before || path.some((step) => step.afterHash === entry.afterHash)) continue
+				const held = at.held || entry.lines.has(digest)
+				const state = stateOf(entry.afterHash, held)
+				if (reached.has(state)) continue
 				const extended = [...path, entry]
-				if (entry.afterHash === after) return extended
-				reached.set(entry.afterHash, extended)
-				next.push(entry.afterHash)
+				if (entry.afterHash === after && held) return extended
+				reached.set(state, extended)
+				next.push({ hash: entry.afterHash, held })
 			}
 		}
 		frontier = next
