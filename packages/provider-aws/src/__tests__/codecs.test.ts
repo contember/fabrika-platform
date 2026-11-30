@@ -4,6 +4,7 @@
 import { authoredAppProvider, decodeEnvelope, type JsonValue, MAX_PROVIDER_STATE_BYTES, type ProviderCodec } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import {
+	AWS_APP_ARTIFACT_VERSION,
 	AWS_PROVIDER,
 	type AwsAppArtifact,
 	awsAppArtifactCodec,
@@ -80,6 +81,14 @@ describe('the AWS codecs', () => {
 			expect(refused(awsAppTargetCodec, { ...target, [field]: 'other' })).toContain(`(${field})`)
 		}
 		expect(refused(awsRunCheckpointCodec, { buildId: checkpoint.buildId ?? '', appVersionId: 'zerops' })).toContain('(appVersionId)')
+	})
+
+	test("an artifact as `fabrika app register` sends it, with its manifest's version, decodes without it", () => {
+		expect(awsAppArtifactCodec.decode({ manifestVersion: AWS_APP_ARTIFACT_VERSION, ...artifact })).toEqual(artifact)
+		expect(awsAppArtifactCodec.encode({ ...artifact })).toEqual({ ...artifact })
+		expect(awsAppArtifactCodec.version).toBe(AWS_APP_ARTIFACT_VERSION)
+		// Another version's manifest is not read as this one.
+		expect(refused(awsAppArtifactCodec, { manifestVersion: 2, ...artifact })).toContain('(manifestVersion)')
 	})
 
 	test('the markers recorded before each submitting call round-trip, and take only their one form', () => {

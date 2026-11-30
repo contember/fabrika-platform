@@ -197,7 +197,15 @@ const appTargetSchema = z.object({
 	sourcesBucket: z.string().regex(BUCKET),
 }).strict()
 
+/**
+ * The artifact's version: the envelope's, and the `manifestVersion` of the manifest `fabrika app register` sends, which
+ * labels the envelope with it as for every provider (`cli.ts`).
+ */
+export const AWS_APP_ARTIFACT_VERSION = 1
+
 const appArtifactSchema = z.object({
+	// The sent manifest's label, the envelope's version again: read, never stored.
+	manifestVersion: z.literal(AWS_APP_ARTIFACT_VERSION).optional(),
 	contractDigest: z.string().regex(CONTRACT_DIGEST),
 	healthPath: z.string().refine(isHealthPath),
 }).strict()
@@ -325,7 +333,19 @@ function strictParse<T>(kind: string, schema: z.ZodType<T>): (value: unknown) =>
 const parseNamespaceTarget = strictParse('namespace target', namespaceTargetSchema)
 
 export const awsAppTargetCodec: ProviderCodec<AwsAppTarget> = strictCodec('target', appTargetSchema)
-export const awsAppArtifactCodec: ProviderCodec<AwsAppArtifact> = strictCodec('artifact', appArtifactSchema)
+const parseAppArtifact = strictParse('artifact', appArtifactSchema)
+/** Flat as the others; the manifest's `manifestVersion` is read and dropped, so a stored artifact never holds it. */
+export const awsAppArtifactCodec: ProviderCodec<AwsAppArtifact> = {
+	version: AWS_APP_ARTIFACT_VERSION,
+	encode: (value): JsonValue => {
+		const { contractDigest, healthPath } = parseAppArtifact(value)
+		return { contractDigest, healthPath }
+	},
+	decode: (payload) => {
+		const { contractDigest, healthPath } = parseAppArtifact(payload)
+		return { contractDigest, healthPath }
+	},
+}
 /** Flat as the others, but for its list of certificates, each a flat record. */
 export const awsNamespaceTargetCodec: ProviderCodec<AwsNamespaceTarget> = {
 	version: 1,
