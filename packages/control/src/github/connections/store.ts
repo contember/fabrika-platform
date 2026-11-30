@@ -19,6 +19,7 @@ import {
 } from './decoding'
 import {
 	type BeginGitHubSetupInput,
+	type GitHubConnectionAppAccess,
 	GitHubConnectionCasError,
 	type GitHubSetupAttempt,
 	type GitHubSetupAttemptRow,
@@ -420,11 +421,13 @@ export class GitHubConnectionStore {
 				patch.appId === undefined || !/^[1-9][0-9]*$/.test(patch.appId)
 				|| patch.appSlug === undefined || !/^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/.test(patch.appSlug)
 				|| patch.appHtmlUrl !== `https://github.com/apps/${patch.appSlug}`
+				|| patch.appEvents === undefined || !patch.appEvents.includes('push') || patch.appChecks === undefined
 			)
 		) throw new Error('App verification checkpoint requires verified App identity')
 		const row = await this.db.prepare(`UPDATE github_source_setup_attempts SET
 			phase = ?, version = version + 1, updated_at = ?, expires_at = ?,
 			app_id = COALESCE(?, app_id), app_slug = COALESCE(?, app_slug), app_html_url = COALESCE(?, app_html_url),
+			app_events_json = COALESCE(?, app_events_json), app_checks = COALESCE(?, app_checks),
 			last_error_code = COALESCE(?, last_error_code)
 			WHERE id = ? AND version = ? AND status = 'active' AND phase = ? RETURNING *`)
 			.bind(
@@ -434,6 +437,8 @@ export class GitHubConnectionStore {
 				patch.appId ?? null,
 				patch.appSlug ?? null,
 				patch.appHtmlUrl ?? null,
+				patch.appEvents === undefined ? null : JSON.stringify(patch.appEvents),
+				patch.appChecks === undefined ? null : patch.appChecks ? 1 : 0,
 				patch.lastErrorCode ?? null,
 				id,
 				expectedVersion,
@@ -560,11 +565,13 @@ export class GitHubConnectionStore {
 		// When the attempt did not complete, the sentinel row breaks the `app_credential_ref` CHECK and rolls the batch back.
 		const connectionInsert = this.db.prepare(`INSERT INTO github_source_connections_keyed (
 			connection_id, app_id, app_slug, app_html_url, app_owner, app_owner_type, app_name, app_public,
+			app_events_json, app_checks, check_runs,
 			app_credential_ref, webhook_url, webhook_secret_ref, installation_id,
 			installation_account_login, installation_selection, verified_repositories_json,
 			requested_repositories_json, connected_by, connected_at, verified_at, version
 		) SELECT id,
 			app_id, app_slug, app_html_url, desired_owner, desired_owner_type, desired_app_name, desired_public,
+			app_events_json, app_checks, ?,
 			app_credential_ref, ?, webhook_secret_ref, ?, ?, ?, ?, requested_repositories_json,
 			initiated_by, ?, ?, 1 FROM github_source_setup_attempts
 			WHERE id = ? AND version = ? AND status = 'completed' AND phase = 'connected'
@@ -573,6 +580,7 @@ export class GitHubConnectionStore {
 				AND EXISTS (SELECT 1 FROM vault WHERE id = ? AND scope = 'platform' AND label = ?)
 			UNION ALL SELECT
 				'invalid', '1', 'invalid', 'https://github.com/apps/invalid', 'invalid', 'Organization', 'invalid', 0,
+				'["push"]', 0, 'off',
 				'invalid', 'https://invalid.example/webhooks/github', 'vault:invalid', 1, 'invalid', 'selected', '[]', '[]', 'invalid', 0, 0, 1
 			WHERE (
 				SELECT COUNT(*) FROM github_source_setup_attempts
@@ -582,6 +590,7 @@ export class GitHubConnectionStore {
 			) <> 1
 			RETURNING *`)
 			.bind(
+				input.checkRuns,
 				input.webhookUrl,
 				input.installationId,
 				input.installationAccountLogin,
@@ -606,6 +615,17 @@ export class GitHubConnectionStore {
 		const row = results[1]?.results[0]
 		if (results[0]?.results.length !== 1 || results[1]?.results.length !== 1 || row === undefined) throw new GitHubConnectionCasError()
 		return decodeConnection(row)
+	}
+
+	/** Record what a reconcile verified of the connection's App and installation; null when the connection is gone. */
+	async recordAppAccess(connectionId: string, access: GitHubConnectionAppAccess): Promise<GitHubSourceConnection | null> {
+		if (!access.appEvents.includes('push')) throw new Error('a connection App always subscribes to push')
+		const row = await this.db.prepare(`UPDATE github_source_connections_keyed SET
+			app_events_json = ?, app_checks = ?, check_runs = ?
+			WHERE connection_id = ? RETURNING *`)
+			.bind(JSON.stringify(access.appEvents), access.appChecks ? 1 : 0, access.checkRuns, connectionId)
+			.first<GitHubSourceConnectionRow>()
+		return row === null ? null : decodeConnection(row)
 	}
 
 	private async markTerminalLike(

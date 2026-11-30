@@ -4,7 +4,7 @@ import { createHarness } from '../../../__tests__/helpers/harness'
 import { Vault } from '../../../vault'
 import { SourceRateLimited } from '../../source/failure'
 import { encodeGitHubAppCredential, type GitHubAppCredential, type SourceGitHubClient } from '../credentials'
-import { createSourceConnections, type SourceConnectionPort } from '../port'
+import { checkRunsState, createSourceConnections, type SourceConnectionPort } from '../port'
 import { githubAppCredentialSecretLabel } from '../secrets'
 
 const PEM = '-----BEGIN PRIVATE KEY-----\nMAMCAQE=\n-----END PRIVATE KEY-----\n'
@@ -32,6 +32,8 @@ const installation = (id: number, accountLogin = 'contember'): GitHubAppInstalla
 	accountLogin,
 	accountType: 'Organization',
 	repositorySelection: 'selected',
+	checksWrite: false,
+	events: ['push'],
 })
 
 function client(overrides: Partial<SourceGitHubClient> = {}): SourceGitHubClient {
@@ -46,6 +48,7 @@ function client(overrides: Partial<SourceGitHubClient> = {}): SourceGitHubClient
 		resolveOrganizationInstallation: async () => installation(41),
 		resolveUserInstallation: async () => ({ ...installation(44, 'octocat'), accountType: 'User' }),
 		resolveRepositoryInstallation: async () => installation(42),
+		getInstallation: async (id) => installation(id),
 		mintRepositoryToken: async () => ({ token: 'ghs_unused', expiresAt: Date.now() + 60_000 }),
 		...overrides,
 	}
@@ -89,8 +92,23 @@ describe('GitHub App administration over vault-held keys', () => {
 	})
 
 	test.each([
+		{ events: ['push'], checks: undefined, expected: { permissions: { contents: 'read' }, events: ['push'] } },
+		{
+			events: ['check_run', 'push', 'pull_request', 'push'],
+			checks: 'write' as const,
+			expected: { permissions: { contents: 'read', checks: 'write' }, events: ['push', 'pull_request', 'check_run'] },
+		},
+		{ events: ['push', 'pull_request'], checks: 'read' as const, expected: { permissions: { contents: 'read' }, events: ['push', 'pull_request'] } },
+	])('verifies an App subscribed to $events with Checks $checks', async ({ events, checks, expected }) => {
+		const permissions = checks === undefined ? { contents: 'write' as const } : { contents: 'write' as const, checks }
+		const f = await fixture(client({ getAuthenticatedApp: async () => identity({ events, permissions }) }))
+		expect(await f.port.verifyApp({ credentialRef: f.credentialRef, connectionId: 'connection-1', signal: signal() })).toMatchObject(expected)
+	})
+
+	test.each([
 		{ name: 'another App id', app: identity({ id: 456 }) },
-		{ name: 'extra events', app: identity({ events: ['push', 'pull_request'] }) },
+		{ name: 'an event the check does not use', app: identity({ events: ['push', 'pull_request', 'issues'] }) },
+		{ name: 'an App without push', app: identity({ events: ['pull_request', 'check_run'] }) },
 	])('refuses $name', async ({ app }) => {
 		const f = await fixture(client({ getAuthenticatedApp: async () => app }))
 		await expect(f.port.verifyApp({ credentialRef: f.credentialRef, connectionId: 'connection-1', signal: signal() })).rejects.toMatchObject({
@@ -195,6 +213,8 @@ describe('GitHub App administration over vault-held keys', () => {
 			installationId: 41,
 			accountLogin: 'contember',
 			repositorySelection: 'selected',
+			checksWrite: false,
+			events: ['push'],
 		})
 		expect(await verify(f.port, { kind: 'repositories', repositories: [{ owner: 'contember', name: 'one' }, { owner: 'contember', name: 'two' }] }))
 			.toMatchObject({ status: 'installed', installationId: 42 })
@@ -237,7 +257,68 @@ describe('GitHub App administration over vault-held keys', () => {
 				scope: { kind: 'account', owner: 'octocat', ownerType: 'User' },
 				signal: signal(),
 			}),
-		).toEqual({ status: 'installed', installationId: 44, accountLogin: 'octocat', repositorySelection: 'selected' })
+		).toEqual({
+			status: 'installed',
+			installationId: 44,
+			accountLogin: 'octocat',
+			repositorySelection: 'selected',
+			checksWrite: false,
+			events: ['push'],
+		})
 		expect(users).toEqual(['octocat'])
+	})
+
+	test('reads one installation by id, bound to its account', async () => {
+		const asked: [number, string][] = []
+		const f = await fixture(client({
+			getInstallation: async (id, login) => {
+				asked.push([id, login])
+				return id === 41 ? { ...installation(41), checksWrite: true, events: ['push', 'pull_request', 'check_run'] } : null
+			},
+		}))
+		const read = (installationId: number) =>
+			f.port.readInstallation({
+				credentialRef: f.credentialRef,
+				connectionId: 'connection-1',
+				installationId,
+				accountLogin: 'contember',
+				signal: signal(),
+			})
+		expect(await read(41)).toMatchObject({ status: 'installed', installationId: 41, checksWrite: true })
+		expect(await read(99)).toEqual({ status: 'missing' })
+		expect(asked).toEqual([[41, 'contember'], [99, 'contember']])
+	})
+})
+
+describe('the check-run state of a connection', () => {
+	const installed = (checksWrite: boolean, events: string[]) => ({
+		status: 'installed' as const,
+		installationId: 41,
+		accountLogin: 'contember',
+		repositorySelection: 'selected' as const,
+		checksWrite,
+		events,
+	})
+	const full = { appChecks: true, appEvents: ['push' as const, 'pull_request' as const, 'check_run' as const] }
+
+	test.each([
+		{ name: 'an App with push only', app: { appChecks: false, appEvents: ['push' as const] }, installation: installed(false, ['push']), state: 'off' },
+		{
+			name: 'an App with Checks but no pull_request',
+			app: { appChecks: true, appEvents: ['push' as const] },
+			installation: installed(true, ['push']),
+			state: 'off',
+		},
+		{
+			name: 'an App with pull_request but no Checks',
+			app: { ...full, appChecks: false },
+			installation: installed(true, ['push', 'pull_request']),
+			state: 'off',
+		},
+		{ name: 'an installation that has not accepted', app: full, installation: installed(false, ['push']), state: 'awaiting_acceptance' },
+		{ name: 'an installation that accepted', app: full, installation: installed(true, ['push', 'pull_request', 'check_run']), state: 'on' },
+		{ name: 'a missing installation', app: full, installation: { status: 'missing' as const }, state: 'off' },
+	])('is $state for $name', ({ app, installation, state }) => {
+		expect(checkRunsState(app, installation)).toBe(state)
 	})
 })

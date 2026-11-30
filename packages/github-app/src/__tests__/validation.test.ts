@@ -31,6 +31,10 @@ describe('GitHub response projection compatibility', () => {
 		{ permissions: { contents: 'write', pull_requests: 'write', metadata: 'read' }, expected: { contents: 'write', pull_requests: 'write' } },
 		{ permissions: { contents: 'write' }, expected: { contents: 'write' } },
 		{ permissions: { contents: 'read', pull_requests: 'read' }, expected: { contents: 'read', pull_requests: 'read' } },
+		{
+			permissions: { contents: 'write', pull_requests: 'write', checks: 'write', metadata: 'read' },
+			expected: { contents: 'write', pull_requests: 'write', checks: 'write' },
+		},
 	])('accepts repository write authority $permissions', ({ permissions, expected }) => {
 		expect(decodeAppIdentity({ ...identity, permissions })?.permissions).toEqual(expected)
 	})
@@ -40,6 +44,7 @@ describe('GitHub response projection compatibility', () => {
 		{ permissions: { contents: 'write', administration: 'write' } },
 		{ permissions: { contents: 'write', workflows: 'write' } },
 		{ permissions: { contents: 'admin' } },
+		{ permissions: { contents: 'read', checks: 'admin' } },
 		{ permissions: { contents: 'read', unknown: undefined } },
 		{ id: Number.MAX_SAFE_INTEGER + 1 },
 		{ events: ['push', null] },

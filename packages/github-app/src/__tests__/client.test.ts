@@ -179,8 +179,35 @@ describe('GitHubAppClient requests', () => {
 			accountLogin: 'CONTEMBER',
 			accountType: 'Organization',
 			repositorySelection: 'selected',
+			checksWrite: false,
+			events: [],
 		})
 		expect(await github.mintRepositoryToken(tokenInput())).toEqual({ token: SECRET_TOKEN, expiresAt: Date.parse(EXPIRES_AT) })
+	})
+
+	test('reads one installation by id with what it accepted, and refuses an answer for another owner or id', async () => {
+		const accepted = { ...installation(77), permissions: { contents: 'write', checks: 'write' }, events: ['push', 'pull_request'] }
+		const capture = capturingFetch([
+			Response.json(accepted),
+			Response.json({ ...installation(77), permissions: { checks: 'read' } }),
+			new Response(SECRET_BODY, { status: 404 }),
+			Response.json(installation(77, 'other')),
+			Response.json(installation(78)),
+		])
+		const github = await client(capture.fetch)
+		expect(await github.getInstallation(77, 'Contember')).toEqual({
+			id: 77,
+			accountLogin: 'contember',
+			accountType: 'Organization',
+			repositorySelection: 'selected',
+			checksWrite: true,
+			events: ['push', 'pull_request'],
+		})
+		expect(requestAt(capture.requests, 0).url).toBe('https://github.example/api/v3/app/installations/77')
+		expect((await github.getInstallation(77, 'contember'))?.checksWrite).toBe(false)
+		expect(await github.getInstallation(77, 'contember')).toBeNull()
+		expect((await errorOf(github.getInstallation(77, 'contember'))).message).not.toContain(SECRET_BODY)
+		expect(await errorOf(github.getInstallation(77, 'contember'))).toBeInstanceOf(Error)
 	})
 
 	test('uses exact lookup path and a repository-scoped read-only token request', async () => {
@@ -395,6 +422,8 @@ describe('GitHubAppClient operator verification', () => {
 			accountLogin: 'Contember',
 			accountType: 'Organization',
 			repositorySelection: 'selected',
+			checksWrite: false,
+			events: [],
 		})
 		expect(await github.resolveInstallationId('contember', 'fabrika')).toBe(72)
 		expect(await github.resolveRepositoryInstallation('contember', 'fabrika')).toEqual({
@@ -402,6 +431,8 @@ describe('GitHubAppClient operator verification', () => {
 			accountLogin: 'Contember',
 			accountType: 'User',
 			repositorySelection: 'selected',
+			checksWrite: false,
+			events: [],
 		})
 		expect(capture.requests.map((request) => request.url)).toEqual([
 			'https://github.example/api/v3/orgs/contember/installation',
@@ -424,6 +455,8 @@ describe('GitHubAppClient operator verification', () => {
 			accountLogin: 'Octocat',
 			accountType: 'User',
 			repositorySelection: 'selected',
+			checksWrite: false,
+			events: [],
 		})
 		await expect(github.resolveUserInstallation('octocat')).rejects.toThrow('GitHub App response is invalid')
 		expect(await github.resolveUserInstallation('octocat')).toBeNull()

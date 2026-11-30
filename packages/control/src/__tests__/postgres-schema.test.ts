@@ -195,6 +195,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0049_migration_rewind.sql' },
 			{ bundle: 'control', name: '0050_approval_plans.sql' },
 			{ bundle: 'control', name: '0051_push_keys.sql' },
+			{ bundle: 'control', name: '0052_github_check_runs.sql' },
 		])
 	})
 
@@ -1237,6 +1238,8 @@ describe.skipIf(!hasPostgres)('GitHub source connection persistence on Postgres'
 				appId: '123',
 				appSlug: 'fabrika-source',
 				appHtmlUrl: 'https://github.com/apps/fabrika-source',
+				appEvents: ['push'],
+				appChecks: false,
 			})
 			if (verified === null) throw new Error('App verification checkpoint failed')
 			const webhook = await vault.prepareSecret('platform', githubWebhookSecretLabel(started.id), 'webhook')
@@ -1266,6 +1269,7 @@ describe.skipIf(!hasPostgres)('GitHub source connection persistence on Postgres'
 				installationSelection: 'selected',
 				verifiedRepositories: ['acme/app'],
 				verifiedAt: now(),
+				checkRuns: 'off',
 			}
 			const outcomes = await Promise.allSettled([left.publishConnection(input), right.publishConnection(input)])
 			expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1)

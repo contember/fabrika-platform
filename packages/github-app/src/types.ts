@@ -29,6 +29,10 @@ export interface GitHubAppInstallation {
 	readonly accountLogin: string
 	readonly accountType: 'Organization' | 'User'
 	readonly repositorySelection: 'all' | 'selected'
+	/** The installation accepted Checks write: what lets a token minted for it create check runs. */
+	readonly checksWrite: boolean
+	/** The events the installation accepted, which lag the App's own until its owner accepts a change. */
+	readonly events: readonly string[]
 }
 
 export interface GitHubAppIdentity {
@@ -39,6 +43,7 @@ export interface GitHubAppIdentity {
 	readonly permissions: {
 		readonly contents: 'read' | 'write'
 		readonly pull_requests?: 'read' | 'write'
+		readonly checks?: 'read' | 'write'
 	}
 	readonly events: readonly string[]
 	readonly owner: {
