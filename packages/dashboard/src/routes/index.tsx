@@ -4,12 +4,13 @@ import { useEnvironmentStatesAcross } from '../components/app/AppFrame'
 import { Icon } from '../components/Icon'
 import { InFlight, RecentChanges } from '../components/overview/Activity'
 import { Applications } from '../components/overview/Applications'
-import { Attention } from '../components/overview/Attention'
+import { Attention, attentionItems } from '../components/overview/Attention'
 import { Trends } from '../components/overview/Trends'
 import { Welcome } from '../components/overview/Welcome'
 import { Reading } from '../components/Reading'
 import { Status } from '../components/Status'
 import { mayOpen } from '../lib/console-access'
+import type { EnvironmentState } from '../lib/environment-state'
 import {
 	boundedCount,
 	loadOverview,
@@ -55,12 +56,16 @@ export function Overview({ data, refresh }: { data: OverviewData; refresh: () =>
 	// Each environment's data state is read after the page, on its own, and shared with the application's page.
 	const envs = useMemo(() => overviewEnvironments(data), [data])
 	const states = useEnvironmentStatesAcross(envs)
+	// An installation with no application yet leads with its getting-started path; a refused or failed list does not.
+	const fresh = data.apps.data?.items.length === 0
 	return (
 		<div className="overview">
 			<header className="ov-page-head">
 				<div>
 					<h1>Overview</h1>
-					<p className="hint">The state of your applications, and what needs you next.</p>
+					<p className="hint">
+						{fresh ? 'Set up this installation: a namespace, then your first application.' : 'The state of your applications, and what needs you next.'}
+					</p>
 				</div>
 				<div className="ov-head-actions">
 					<span className="ov-updated" role="status">
@@ -89,29 +94,51 @@ export function Overview({ data, refresh }: { data: OverviewData; refresh: () =>
 				</div>
 			</header>
 			{notices.length > 0 && <p className="ov-read-notices" role="status">{notices.join(' · ')}. Other sections show their available data.</p>}
-			<Readings data={data} />
-			<Attention data={data} states={states} />
-			{data.apps.data?.items.length === 0
-				? <Welcome hasNamespace={(data.namespaces.data?.items.length ?? 0) > 0} />
-				: <Applications data={data} states={states} />}
-			<div className="ov-pair">
-				<InFlight data={data} />
-				<RecentChanges data={data} />
-			</div>
-			<Trends data={data} />
+			{fresh
+				? <FreshInstallation data={data} states={states} />
+				: (
+					<>
+						<Readings data={data} />
+						<Attention data={data} states={states} />
+						<Applications data={data} states={states} />
+						<div className="ov-pair">
+							<InFlight data={data} />
+							<RecentChanges data={data} />
+						</div>
+						<Trends data={data} />
+					</>
+				)}
 			<footer className="ov-page-foot">
-				<Link to="namespaces">
-					{data.namespaces.data === null
-						? 'Namespaces not readable'
-						: `${
-							data.namespaces.data.items.filter((namespace) => namespace.state === 'ready').length
-						} of ${data.namespaces.data.items.length} namespaces ready`}
-				</Link>
+				<span className="ov-foot-links">
+					<Link to="namespaces">
+						{data.namespaces.data === null
+							? 'Namespaces not readable'
+							: `${
+								data.namespaces.data.items.filter((namespace) => namespace.state === 'ready').length
+							} of ${data.namespaces.data.items.length} namespaces ready`}
+					</Link>
+					{/* The setup's own events (schema reconciled, origins set, a password set) are the audit's, not the first view's. */}
+					{fresh && mayOpen(data.caller, 'access/audit') && <Link to="access/audit">Setup activity in the access audit →</Link>}
+				</span>
 				<span>
 					Refreshes every minute while visible, access every {OVERVIEW_ACCESS_REFRESH_MS / 60_000} minutes · Times are local
 				</span>
 			</footer>
 		</div>
+	)
+}
+
+/**
+ * An installation with no application: the getting-started path, and only the panels that hold something. Zero tiles,
+ * an empty attention list and an empty in-flight list say nothing yet; a failed namespace or a running deploy still shows.
+ */
+function FreshInstallation({ data, states }: { data: OverviewData; states: ReadonlyMap<string, EnvironmentState> }) {
+	return (
+		<>
+			<Welcome namespaces={data.namespaces.data?.items ?? null} />
+			{attentionItems(data, states).length > 0 && <Attention data={data} states={states} />}
+			{(data.activeRuns.data?.items.length ?? 0) > 0 && <InFlight data={data} />}
+		</>
 	)
 }
 

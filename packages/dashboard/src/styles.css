@@ -1948,6 +1948,12 @@ a.instrument:hover .instrument-label {
 	font-size: 10px;
 }
 
+.ov-foot-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 16px;
+}
+
 .ov-empty {
 	padding-block: 16px;
 	color: var(--ink-3);
@@ -2089,15 +2095,14 @@ td a.external-url code {
 	color: inherit;
 }
 
-/* The welcome on a fresh installation: the one place the console speaks as the brand. Dark in both
-   themes, with the mark drawn large on a blueprint grid. */
+/* The getting-started path of a fresh installation: the one place the console speaks as the brand. Dark in both
+   themes, its steps on the left and the mark on a blueprint grid on the right. */
 .welcome {
 	display: grid;
-	grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
-	align-items: center;
+	grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
 	gap: var(--s-6);
-	margin: 0 0 var(--s-5);
-	padding: var(--s-7) var(--s-7) var(--s-7);
+	margin: 0 0 16px;
+	padding: var(--s-6);
 	border-radius: var(--r-2);
 	background: var(--rail);
 	color: var(--rail-ink-2);
@@ -2106,7 +2111,7 @@ td a.external-url code {
 }
 
 .welcome-eyebrow {
-	margin: 0 0 var(--s-4);
+	margin: 0 0 var(--s-3);
 	font-family: var(--font-mono);
 	font-size: var(--t-xxs);
 	font-weight: 500;
@@ -2115,25 +2120,95 @@ td a.external-url code {
 	color: var(--rail-ink-3);
 }
 
-.welcome h1 {
-	margin: 0 0 var(--s-4);
-	font-size: clamp(2.5rem, 5vw, 3.75rem);
+.welcome-title {
+	margin: 0 0 var(--s-3);
+	font-size: clamp(1.75rem, 3vw, 2.5rem);
 	font-weight: 700;
-	line-height: 1;
-	letter-spacing: -0.04em;
+	line-height: 1.05;
+	letter-spacing: -0.035em;
 	color: var(--rail-ink);
 }
 
-.welcome-copy > p:not(.welcome-eyebrow) {
-	max-width: 34rem;
+.welcome-lede {
+	max-width: 36rem;
+	margin: 0;
 	font-size: var(--t-md);
 	line-height: 1.6;
 }
 
-.welcome-actions {
-	display: flex;
-	gap: var(--s-3);
-	margin-top: var(--s-5);
+/* One row per step, divided by hairlines: the mark (a number, a check, a lamp), the words, the step's own action. */
+.welcome-steps {
+	list-style: none;
+	margin: var(--s-5) 0 0;
+	padding: 0;
+	border-top: 1px solid var(--rail-rule);
+}
+
+.welcome-step {
+	display: grid;
+	grid-template-columns: 28px minmax(0, 1fr) auto;
+	align-items: center;
+	gap: var(--s-4);
+	padding: var(--s-4) 0;
+	border-bottom: 1px solid var(--rail-rule);
+}
+
+.welcome-step-mark {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	border: 1px solid var(--rail-rule);
+	border-radius: 50%;
+	font: 500 var(--t-xs) var(--font-mono);
+	color: var(--rail-ink-3);
+}
+
+.welcome-step.is-done .welcome-step-mark {
+	color: var(--lamp-ok);
+	border-color: color-mix(in srgb, var(--lamp-ok) 45%, transparent);
+	background: color-mix(in srgb, var(--lamp-ok) 12%, transparent);
+}
+
+.welcome-step.is-current .welcome-step-mark {
+	color: var(--brand-on);
+	border-color: var(--brand);
+	background: var(--brand);
+}
+
+.welcome-step-text h3 {
+	margin: 0 0 2px;
+	font-size: var(--t-md);
+	font-weight: 500;
+	color: var(--rail-ink);
+}
+
+.welcome-step-text p {
+	margin: 0;
+	font-size: var(--t-sm);
+	line-height: 1.5;
+	color: var(--rail-ink-3);
+}
+
+.welcome-step.is-current .welcome-step-text p,
+.welcome-step.is-running .welcome-step-text p,
+.welcome-step.is-failed .welcome-step-text p {
+	color: var(--rail-ink-2);
+}
+
+.welcome-step.is-done .welcome-step-text h3,
+.welcome-step.is-later .welcome-step-text h3 {
+	color: var(--rail-ink-2);
+	font-weight: 400;
+}
+
+.welcome-step-text code {
+	color: var(--rail-ink);
+}
+
+.welcome-step-action {
+	font-size: var(--t-sm);
+	white-space: nowrap;
 }
 
 .welcome-art {
@@ -2153,16 +2228,6 @@ td a.external-url code {
 .welcome-art .brand-glyph {
 	width: min(100%, 13.75rem);
 	height: auto;
-}
-
-.welcome-steps {
-	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: var(--s-4);
-}
-
-.welcome-steps > section {
-	margin: 0;
 }
 
 /* ── Feed: a list of runs / placements, denser and more legible than a table ─ */
@@ -4714,8 +4779,7 @@ th.numeric {
 
 @media (max-width: 1080px) {
 	.board,
-	.welcome,
-	.welcome-steps {
+	.welcome {
 		grid-template-columns: minmax(0, 1fr);
 	}
 
@@ -4725,6 +4789,19 @@ th.numeric {
 
 	.welcome-art {
 		display: none;
+	}
+}
+
+@media (max-width: 600px) {
+	/* The step's action moves under its words, so a long note keeps the row's width. */
+	.welcome-step {
+		grid-template-columns: 28px minmax(0, 1fr);
+		align-items: start;
+		gap: var(--s-2) var(--s-3);
+	}
+
+	.welcome-step-action {
+		grid-column: 2;
 	}
 }
 

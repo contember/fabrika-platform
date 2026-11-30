@@ -1,66 +1,147 @@
 import { Link } from '@buzola/router'
+import { type ReactNode, useId } from 'react'
+import type { DeploymentNamespaceDto } from '../../lib/api'
 import { BrandMark, Icon } from '../Icon'
+import { StatusLamp } from '../Status'
 
-export function Welcome({ hasNamespace }: { hasNamespace: boolean }) {
+/** Where a step of the getting-started path stands: settled, the one to take now, under way, failed, or still ahead. */
+export type StepState = 'done' | 'current' | 'running' | 'failed' | 'later'
+
+export interface WelcomeStep {
+	title: string
+	state: StepState
+	note: ReactNode
+	action?: ReactNode
+}
+
+/**
+ * The getting-started path of an installation with no application: what is done, what is next, and the one constructive
+ * step. `namespaces` is null when they could not be read; the path then offers the namespaces page, not a guess.
+ */
+export function welcomeSteps(namespaces: readonly DeploymentNamespaceDto[] | null): WelcomeStep[] {
+	const ready = namespaces?.filter((namespace) => namespace.state === 'ready') ?? []
+	const underway = namespaces?.find((namespace) => namespace.state === 'pending' || namespace.state === 'provisioning')
+	const failed = namespaces?.find((namespace) => namespace.state === 'failed')
+	const namespace: WelcomeStep = namespaces === null
+		? {
+			title: 'Provision a namespace',
+			state: 'current',
+			note: 'Namespaces could not be read. Check them before onboarding an application.',
+			action: <Link to="namespaces" className="btn">See namespaces</Link>,
+		}
+		: ready.length > 0
+		? {
+			title: 'Provision a namespace',
+			state: 'done',
+			note: ready.length === 1
+				? (
+					<>
+						<code>{ready[0]?.id}</code> is ready for applications.
+					</>
+				)
+				: `${ready.length} namespaces are ready for applications.`,
+			action: <Link to="namespaces">Namespaces</Link>,
+		}
+		: underway !== undefined
+		? {
+			title: 'Provision a namespace',
+			state: 'running',
+			note: (
+				<>
+					<code>{underway.id}</code> is being provisioned. The next step opens when it is ready.
+				</>
+			),
+			action: <Link to="namespaces/detail" params={{ id: underway.id }} className="btn">View progress</Link>,
+		}
+		: failed !== undefined
+		? {
+			title: 'Provision a namespace',
+			state: 'failed',
+			note: (
+				<>
+					<code>{failed.id}</code> failed to provision and needs repair.
+				</>
+			),
+			action: <Link to="namespaces/detail" params={{ id: failed.id }} className="btn">View namespace</Link>,
+		}
+		: {
+			title: 'Provision a namespace',
+			state: 'current',
+			note: 'A namespace is the area on the provider where applications run. Start with one for production.',
+			action: (
+				<Link to="namespaces/create" className="btn primary">
+					<Icon name="plus" />Provision a namespace
+				</Link>
+			),
+		}
+	const appReady = namespace.state === 'done'
+	return [
+		{ title: 'Install fabrika', state: 'done', note: 'The console, sign-in and the deploy pipeline are running.' },
+		namespace,
+		{
+			title: 'Onboard an application',
+			state: appReady ? 'current' : 'later',
+			note: 'Point fabrika at a GitHub repository and choose the namespace it deploys into.',
+			action: appReady
+				? (
+					<Link to="apps/new" className="btn primary">
+						<Icon name="plus" />New application
+					</Link>
+				)
+				: undefined,
+		},
+		{ title: 'Ship the first release', state: 'later', note: 'A push to its branch deploys it. Deploys, errors and health then fill this page.' },
+	]
+}
+
+const STATE_LABEL: Record<StepState, string> = {
+	done: 'Done',
+	current: 'Next',
+	running: 'In progress',
+	failed: 'Failed',
+	later: 'Not started',
+}
+
+function StepMark({ state, index }: { state: StepState; index: number }) {
+	if (state === 'done') return <Icon name="check" size={15} />
+	if (state === 'running') return <StatusLamp lamp="run" />
+	if (state === 'failed') return <StatusLamp lamp="stop" />
+	return <>{index + 1}</>
+}
+
+export function Welcome({ namespaces }: { namespaces: readonly DeploymentNamespaceDto[] | null }) {
+	const titleId = useId()
+	const steps = welcomeSteps(namespaces)
+	const done = steps.filter((step) => step.state === 'done').length
 	return (
-		<>
-			<section className="welcome">
-				<div className="welcome-copy">
-					<p className="welcome-eyebrow">fabrika console</p>
-					<h1>
-						Build.<br />Run.<br />Scale.
-					</h1>
-					<p>
-						fabrika takes an application from a git push to a running service behind one gate, and keeps watch on it afterwards. Two steps put the first
-						release through it.
-					</p>
-					<div className="welcome-actions">
-						{hasNamespace
-							? (
-								<Link to="apps/new" className="btn primary">
-									<Icon name="plus" />New application
-								</Link>
-							)
-							: (
-								<Link to="namespaces/create" className="btn primary">
-									<Icon name="plus" />Provision a namespace
-								</Link>
-							)}
-					</div>
-				</div>
-				<div className="welcome-art" aria-hidden="true">
-					<BrandMark size={220} />
-				</div>
-			</section>
-			<div className="welcome-steps">
-				<section className="card">
-					<div className="card-head">
-						<Icon name="bay" size={18} />
-						<h2>1 · Open a namespace</h2>
-					</div>
-					<div className="card-body">
-						<p className="hint">
-							A deployment namespace is the bounded area on the provider where apps get placed. Provision one per environment before onboarding anything into
-							it.
-						</p>
-						<div className="form-actions">
-							<Link to="namespaces" className="btn">See namespaces</Link>
-						</div>
-					</div>
-				</section>
-				<section className="card">
-					<div className="card-head">
-						<Icon name="app" size={18} />
-						<h2>2 · Onboard an app</h2>
-					</div>
-					<div className="card-body">
-						<p className="hint">Point fabrika at a GitHub repo, pick the namespace it deploys into, and let its first push deploy it.</p>
-						<div className="form-actions">
-							<Link to="apps/new" className="btn">Onboard an app</Link>
-						</div>
-					</div>
-				</section>
+		<section className="welcome" aria-labelledby={titleId}>
+			<div className="welcome-copy">
+				<p className="welcome-eyebrow">Getting started · {done} of {steps.length} done</p>
+				<h2 id={titleId} className="welcome-title">Build. Run. Scale.</h2>
+				<p className="welcome-lede">
+					fabrika takes an application from a git push to a running service behind one gate, and keeps watch on it afterwards.
+				</p>
+				<ol className="welcome-steps">
+					{steps.map((step, index) => (
+						<li key={step.title} className={`welcome-step is-${step.state}`}>
+							<span className="welcome-step-mark">
+								<StepMark state={step.state} index={index} />
+							</span>
+							<div className="welcome-step-text">
+								<h3>
+									{step.title}
+									<span className="sr-only">:{STATE_LABEL[step.state]}</span>
+								</h3>
+								<p>{step.note}</p>
+							</div>
+							{step.action !== undefined && <div className="welcome-step-action">{step.action}</div>}
+						</li>
+					))}
+				</ol>
 			</div>
-		</>
+			<div className="welcome-art" aria-hidden="true">
+				<BrandMark size={220} />
+			</div>
+		</section>
 	)
 }
