@@ -197,6 +197,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0051_push_keys.sql' },
 			{ bundle: 'control', name: '0052_github_check_runs.sql' },
 			{ bundle: 'control', name: '0053_pull_request_access_checks.sql' },
+			{ bundle: 'control', name: '0054_pull_request_access_results.sql' },
 		])
 	})
 

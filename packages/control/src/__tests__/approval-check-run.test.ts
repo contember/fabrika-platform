@@ -17,11 +17,13 @@ function snapshot(contract = BASE): AccessSnapshot {
 const MEMBER_SPA = "app: c.spa('/', { dir: 'dist/app', access: { member: true } }),"
 const PUBLIC_SITE = edited(MEMBER_SPA, `${MEMBER_SPA}\n\tsite: c.spa('/site', { dir: 'dist/site', access: { public: true } }),`)
 
+const CANDIDATE = `sha256:${'c'.repeat(64)}`
+
 const stage: CheckRunEnvironment = { env: 'stage', deployedByMerge: true, protected: false, publishedAt: Date.UTC(2026, 10, 2) / 1000 }
 
 function classified(candidate: string, waits = false) {
 	const { outcome, changes } = classifyAccess(snapshot(), snapshot(candidate))
-	return { kind: 'classified' as const, outcome, changes, waits }
+	return { kind: 'classified' as const, outcome, changes, waits, candidateDigest: CANDIDATE }
 }
 
 describe('the access check run', () => {
@@ -60,7 +62,7 @@ describe('the access check run', () => {
 
 	test('a closer-review line is marked', () => {
 		const closer: AccessChangeDto = { effect: 'neutral', line: 'Migration `0002_x.sql` declares database code', review: 'closer', reason: 'off-road' }
-		const output = renderAccessCheck(stage, { kind: 'classified', outcome: 'no-widening', changes: [closer], waits: false })
+		const output = renderAccessCheck(stage, { kind: 'classified', outcome: 'no-widening', changes: [closer], waits: false, candidateDigest: CANDIDATE })
 
 		expect(output.summary).toContain(`- **Closer review:** ${closer.line}`)
 	})
@@ -80,7 +82,7 @@ describe('the access check run', () => {
 			effect: 'widens',
 			line: `Table \`t${index}\` is readable by ${'everyone '.repeat(8)}`,
 		}))
-		const output = renderAccessCheck(stage, { kind: 'classified', outcome: 'widening', changes, waits: false })
+		const output = renderAccessCheck(stage, { kind: 'classified', outcome: 'widening', changes, waits: false, candidateDigest: CANDIDATE })
 
 		expect(output.summary.length).toBeLessThanOrEqual(CHECK_RUN_LIMITS.summary)
 		expect(output.summary.length).toBeLessThan(CHECK_RUN_OUTPUT_CHARS + 200)

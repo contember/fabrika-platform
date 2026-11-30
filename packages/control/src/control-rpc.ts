@@ -104,6 +104,7 @@ import {
 	revokeApprovalPlanUseCase,
 } from './approval/plans/api'
 import { type PlanCommitReader, planCommitReader } from './approval/plans/read'
+import { getPullRequestAccessUseCase } from './approval/pull-request-access'
 import {
 	type ApprovalRequestContext,
 	challengeApprovalRequestUseCase,
@@ -222,6 +223,7 @@ const approvalRequestId = z.object({ id: nonEmpty }).strict()
 const approvalRequestChallengeInput = z.object({ id: nonEmpty, decision: approvalDecision, inputDigest: accessDigest }).strict()
 const decideApprovalRequestInput = approvalRequestChallengeInput.extend({ stepUp: stepUpAssertionSchema.optional() }).strict()
 const createApprovalPlanInput = z.object({ appId: nonEmpty, env: nonEmpty, commitSha: z.string().regex(/^[0-9a-f]{40}$/) }).strict()
+const pullRequestAccessInput = z.object({ appId: nonEmpty, env: nonEmpty, headSha: z.string().regex(/^[0-9a-f]{40}$/) }).strict()
 const approvalPlanId = z.object({ id: nonEmpty }).strict()
 const approvalPlanChallengeInput = z.object({
 	id: nonEmpty,
@@ -438,6 +440,12 @@ export function createControlRpcRouter(
 						)
 					)
 				),
+				// `deploy.read` at the coordinates, checked in the use case, so a denial is the 404 of an absent check.
+				pullRequestAccess: rpc.router({
+					get: rpc.procedure.input(pullRequestAccessInput).query(({ ctx, input }) =>
+						controlCall(() => getPullRequestAccessUseCase({ repositories: buildDeps(ctx.env, ctx.provider, ctx.auth).repositories, auth: ctx.auth }, input))
+					),
+				}),
 			}),
 			secrets: rpc.router({
 				list: rpc.procedure.input(appId).require(CONTROL_ACTIONS.SECRET_MANAGE, ({ appId }) => appScope(appId)).query(({ ctx, input }) =>

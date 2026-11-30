@@ -95,7 +95,7 @@ webhook (`src/github/triggers/webhook.ts`, private repos, scoped to one connecti
 `X-GitHub-Event` other than `push`, `pull_request`, `check_run` and `installation`, a `ping` among them, and a ref deletion are a 204 no-op, and an annotated tag
 records `head_commit.id`, the commit it tags, not the tag object in `after`; a `pull_request` that changes the head or the
 base queues a `pull_request_access` job per bound app, never a run, which posts the head's access diff as a GitHub
-check run per compared environment, `src/approval/pull-request-check.ts`; a `check_run` `rerequested` of the connection's own
+check run per compared environment, `src/approval/pull-request-check.ts`, and keeps its result for the console page behind `deploy.read` at the coordinates, `src/approval/pull-request-access.ts`; a `check_run` `rerequested` of the connection's own
 App's access check queues it again as a re-run, and an `installation` `new_permissions_accepted` records the check state from
 the signed payload); (2) the manual Deploy button (`triggerDeploy`); (3) the cron
 poller (`src/github/triggers/poll.ts`, wired in `scheduled`) for PUBLIC repos with no App install — it conditional-

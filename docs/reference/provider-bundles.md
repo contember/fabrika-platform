@@ -384,6 +384,14 @@ write only. A refused token means the owner has not accepted Checks yet: it reco
 nothing. `pull_request_access_checks` keeps one row per head, environment and baseline, so a repeated delivery posts
 nothing. A new baseline replaces the head's earlier check run.
 
+Each row also keeps the result it posted: the classification in the approval page's shape, or the refusal. On the
+Worker it is an object under `access/` in `RUN_LOGS`, as a run's classification is. A check run's details link opens
+`/access-checks/<app>/<env>/<head sha>` in the console, which reads it through `apps.environments.pullRequestAccess.get`.
+That procedure needs `deploy.read` at the coordinates, and anything else is the same 404 as a head with no posted
+check. The page shows the lines with the approval page's components. The head's surface is not kept, so the page does
+not say what stands in front of an endpoint. A check posted before the result was kept links to the environment's
+Access tab, and its page asks for a re-run.
+
 "Re-run" on one of these checks in GitHub (a `check_run` `rerequested` delivery for a run the connection's own App
 created, named `fabrika access (<env>)`) queues the head again as a re-run: it computes the head against the current
 baselines even where a row exists, and replaces the posted runs and what their rows record; a head it cannot read now

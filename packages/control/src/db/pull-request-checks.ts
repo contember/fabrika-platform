@@ -1,4 +1,5 @@
-import type { SqlDatabase } from '@fabrika/platform'
+import type { BlobStore, SqlDatabase } from '@fabrika/platform'
+import { readAccessDocument, storeAccessDocument } from './runs'
 
 /** The access check posted on one pull request head for one environment and baseline. */
 export interface PullRequestAccessCheckRow {
@@ -14,15 +15,24 @@ export interface PullRequestAccessCheckRow {
 	/** GitHub's check run id; null while the job that claimed the row has not posted it. */
 	check_run_id: string | null
 	created_at: number
+	/** The posted result (`PullRequestAccessResultDto` as JSON), or its `sha256:` reference; NULL before 0054. */
+	result_json: string | null
 }
 
 /** Longer than one job's reads and posts take. */
 const STALE_CLAIM_SECONDS = 15 * 60
 
-export type PullRequestAccessClaim = Omit<PullRequestAccessCheckRow, 'check_run_id' | 'created_at'>
+export type PullRequestAccessClaim = Omit<PullRequestAccessCheckRow, 'check_run_id' | 'created_at' | 'result_json'> & {
+	/** The result as JSON text; stored as its object's reference where the rows sit in D1. */
+	readonly result: string
+}
 
 export class PullRequestAccessCheckRepository {
-	constructor(private readonly d1: SqlDatabase, private readonly now: () => number = () => Math.floor(Date.now() / 1000)) {}
+	constructor(
+		private readonly d1: SqlDatabase,
+		private readonly now: () => number = () => Math.floor(Date.now() / 1000),
+		private readonly documents: BlobStore | null = null,
+	) {}
 
 	/** The rows of one head and environment, the newest first: the one for the current baseline, and older ones. */
 	async listForHead(appId: string, env: string, headSha: string): Promise<PullRequestAccessCheckRow[]> {
@@ -51,27 +61,52 @@ export class PullRequestAccessCheckRepository {
 			)
 			.bind(row.app_id, row.env, row.head_sha, row.baseline_digest, this.now() - STALE_CLAIM_SECONDS)
 			.run()
+		const result = await storeAccessDocument(this.documents, row.result)
 		const inserted = await this.d1
 			.prepare(
 				`INSERT INTO pull_request_access_checks
-					(id, app_id, env, head_sha, baseline_digest, candidate_digest, outcome, pull_number, check_run_id, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+					(id, app_id, env, head_sha, baseline_digest, candidate_digest, outcome, pull_number, check_run_id, created_at, result_json)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
 				ON CONFLICT (app_id, env, head_sha, baseline_digest) DO NOTHING
 				RETURNING id`,
 			)
-			.bind(row.id, row.app_id, row.env, row.head_sha, row.baseline_digest, row.candidate_digest, row.outcome, row.pull_number, this.now())
+			.bind(row.id, row.app_id, row.env, row.head_sha, row.baseline_digest, row.candidate_digest, row.outcome, row.pull_number, this.now(), result)
 			.first<{ id: string }>()
 		return inserted !== null
 	}
 
+	/** The check run posted for a claim. */
 	async recordCheckRun(id: string, checkRunId: string): Promise<void> {
 		await this.d1.prepare('UPDATE pull_request_access_checks SET check_run_id = ? WHERE id = ?').bind(checkRunId, id).run()
 	}
 
-	/** A re-run's check run and what it computed again: the reader or the applied migrations may have moved since. */
-	async recordRerun(id: string, checkRunId: string, result: Pick<PullRequestAccessCheckRow, 'candidate_digest' | 'outcome'>): Promise<void> {
-		await this.d1.prepare('UPDATE pull_request_access_checks SET check_run_id = ?, candidate_digest = ?, outcome = ? WHERE id = ?')
-			.bind(checkRunId, result.candidate_digest, result.outcome, id)
+	/** The newest check posted on one head for one environment, whatever baseline it read: the one GitHub shows. */
+	async latestPosted(appId: string, env: string, headSha: string): Promise<PullRequestAccessCheckRow | null> {
+		return this.d1
+			.prepare(`SELECT * FROM pull_request_access_checks WHERE app_id = ? AND env = ? AND head_sha = ? AND check_run_id IS NOT NULL
+				ORDER BY created_at DESC, id DESC LIMIT 1`)
+			.bind(appId, env, headSha)
+			.first<PullRequestAccessCheckRow>()
+	}
+
+	/** The text of a row's result, from its object when the row names one. */
+	async result(row: PullRequestAccessCheckRow): Promise<string | null> {
+		return row.result_json === null ? null : readAccessDocument(this.documents, row.result_json)
+	}
+
+	/**
+	 * A re-run's check run and what it computed again: the reader or the applied migrations may have moved since. The row's
+	 * time becomes the re-run's, which the console page shows as when the check was computed.
+	 */
+	async recordRerun(
+		id: string,
+		checkRunId: string,
+		rerun: Pick<PullRequestAccessCheckRow, 'candidate_digest' | 'outcome'> & Pick<PullRequestAccessClaim, 'result'>,
+	): Promise<void> {
+		const result = await storeAccessDocument(this.documents, rerun.result)
+		await this.d1
+			.prepare('UPDATE pull_request_access_checks SET check_run_id = ?, candidate_digest = ?, outcome = ?, result_json = ?, created_at = ? WHERE id = ?')
+			.bind(checkRunId, rerun.candidate_digest, rerun.outcome, result, this.now(), id)
 			.run()
 	}
 
