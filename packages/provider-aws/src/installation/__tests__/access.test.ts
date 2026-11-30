@@ -483,6 +483,28 @@ describe("the installation's access", () => {
 		expect(passRole?.Resource).toEqual(['arn:aws:iam::123456789012:role/fabrika/apps/*', 'arn:aws:iam::123456789012:role/fabrika/namespaces/*'])
 	})
 
+	test("each of Control's policies keeps the logical id it was created under, whatever its place in the list", () => {
+		// Written out, never derived: an installation holds each policy under this id, and a new id for the same name would
+		// make CloudFormation create a policy of a name that exists, which it refuses (a live upgrade did, 2026-11-30). A new
+		// policy is added here with a new id; an existing line never changes.
+		const held: Readonly<Record<string, string>> = {
+			ControlPolicy0: 'fabrika-control-runtime',
+			ControlPolicy1: 'fabrika-control-roles',
+			ControlPolicy2: 'fabrika-control-network',
+			ControlPolicy3: 'fabrika-control-balancer',
+			ControlPolicy4: 'fabrika-control-guards',
+			ControlPolicy5: 'fabrika-control-secrets',
+		}
+		const policies = awsControlPolicies(input)
+		expect(Object.fromEntries(policies.map((policy) => [policy.logicalId, policy.name]))).toEqual(held)
+		expect(new Set(policies.map((policy) => policy.logicalId)).size).toBe(policies.length)
+		// The stack takes each policy's own id.
+		const resources = JSON.parse(JSON.stringify(awsAccessStack(input).template)).Resources
+		for (const [logicalId, name] of Object.entries(held)) {
+			expect({ logicalId, name: resources[logicalId]?.Properties.ManagedPolicyName }).toEqual({ logicalId, name })
+		}
+	})
+
 	test("each of Control's policies, and the boundary, fits IAM's bound on a managed policy", () => {
 		for (const managed of awsControlPolicies(input)) {
 			const length = JSON.stringify({ Version: '2012-10-17', Statement: managed.statements }).length

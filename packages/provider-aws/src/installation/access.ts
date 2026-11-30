@@ -194,6 +194,12 @@ function deny(actions: readonly string[], resources: readonly string[]): JsonVal
 
 /** One managed policy of Control's role: its name and its statements. */
 export interface AwsManagedPolicy {
+	/**
+	 * Its logical id in the access stack, fixed for good: an installation holds the policy under it, so a new id for the
+	 * same name would replace it, and CloudFormation creates the replacement before it deletes the old one, a name
+	 * conflict it refuses (a live upgrade hit this when ids were list positions, 2026-11-30). A new policy takes a new id.
+	 */
+	readonly logicalId: string
 	readonly name: string
 	readonly statements: readonly JsonValue[]
 }
@@ -277,6 +283,7 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 
 	return [
 		{
+			logicalId: 'ControlPolicy0',
 			name: 'fabrika-control-runtime',
 			statements: [
 				// A service in the applications' task subnets alone: named on its create (its key present, every value one
@@ -318,6 +325,7 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 			],
 		},
 		{
+			logicalId: 'ControlPolicy1',
 			name: 'fabrika-control-roles',
 			statements: [
 				// A role Control's stacks create, or a policy they write on one, carries the boundary: nothing past it.
@@ -349,38 +357,7 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 			],
 		},
 		{
-			name: 'fabrika-control-secrets',
-			statements: [
-				// An application environment's secret (ADR-0004): created, described, written a version per run, its labels moved.
-				// Nothing that reads a value, changes who may read one, or copies it elsewhere; no tag, which Secrets Manager
-				// holds to no creating call.
-				allow(
-					[
-						'secretsmanager:CreateSecret',
-						'secretsmanager:DescribeSecret',
-						'secretsmanager:PutSecretValue',
-						'secretsmanager:ListSecretVersionIds',
-						'secretsmanager:UpdateSecretVersionStage',
-					],
-					[appSecrets],
-				),
-				// Control writes an application's values and never reads one back, whatever else is granted; no resource policy
-				// hands one to another principal, and no replica copies it out of the region.
-				deny(
-					[
-						'secretsmanager:GetSecretValue',
-						'secretsmanager:BatchGetSecretValue',
-						'secretsmanager:PutResourcePolicy',
-						'secretsmanager:DeleteResourcePolicy',
-						'secretsmanager:ReplicateSecretToRegion',
-						'secretsmanager:UpdateSecret',
-						'secretsmanager:RotateSecret',
-					],
-					['*'],
-				),
-			],
-		},
-		{
+			logicalId: 'ControlPolicy2',
 			name: 'fabrika-control-network',
 			statements: [
 				// An environment's or a namespace proxy's group: created tagged in the installation's VPC, written only while tagged.
@@ -415,6 +392,7 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 			],
 		},
 		{
+			logicalId: 'ControlPolicy3',
 			name: 'fabrika-control-balancer',
 			statements: [
 				// A namespace proxy's target group: created tagged, tagged only as it is created, written only while tagged.
@@ -442,6 +420,7 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 			],
 		},
 		{
+			logicalId: 'ControlPolicy4',
 			name: 'fabrika-control-guards',
 			statements: [
 				// The boundary stays on every role, and no policy under `fabrika/` changes: Control can neither lift nor widen it.
@@ -487,6 +466,40 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 					// application's or namespace proxy's task joins the platform's services.
 					Condition: { StringLike: { 'ecs:namespace': [input.platformNamespaceArn, AWS_PLATFORM_NAMESPACE] } },
 				},
+			],
+		},
+		// Each policy names its own logical id (`AwsManagedPolicy.logicalId`), never taken from its place in this list.
+		{
+			logicalId: 'ControlPolicy5',
+			name: 'fabrika-control-secrets',
+			statements: [
+				// An application environment's secret (ADR-0004): created, described, written a version per run, its labels
+				// moved. Nothing that reads a value, changes who may read one, or copies it elsewhere; no tag, which Secrets
+				// Manager holds to no creating call.
+				allow(
+					[
+						'secretsmanager:CreateSecret',
+						'secretsmanager:DescribeSecret',
+						'secretsmanager:PutSecretValue',
+						'secretsmanager:ListSecretVersionIds',
+						'secretsmanager:UpdateSecretVersionStage',
+					],
+					[appSecrets],
+				),
+				// Control writes an application's values and never reads one back, whatever else is granted; no resource
+				// policy hands one to another principal, and no replica copies it out of the region.
+				deny(
+					[
+						'secretsmanager:GetSecretValue',
+						'secretsmanager:BatchGetSecretValue',
+						'secretsmanager:PutResourcePolicy',
+						'secretsmanager:DeleteResourcePolicy',
+						'secretsmanager:ReplicateSecretToRegion',
+						'secretsmanager:UpdateSecret',
+						'secretsmanager:RotateSecret',
+					],
+					['*'],
+				),
 			],
 		},
 	]
@@ -673,8 +686,8 @@ export function awsAccessStack(input: AwsAccessInput): AwsStack {
 			Environment: { Variables: { CLUSTER: AWS_APPS_CLUSTER, SUBNETS: input.taskSubnetIds.join(',') } },
 		},
 	}
-	for (const [index, managed] of awsControlPolicies(input).entries()) {
-		resources[`ControlPolicy${index}`] = {
+	for (const managed of awsControlPolicies(input)) {
+		resources[managed.logicalId] = {
 			Type: 'AWS::IAM::ManagedPolicy',
 			Properties: {
 				ManagedPolicyName: managed.name,
