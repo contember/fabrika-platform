@@ -311,6 +311,16 @@ describe('ecsClient', () => {
 		const found = fakeAws(ECS, { DescribeServices: () => ({ services: [service], failures: [] }) })
 		expect(await ecsClient(found.options).describeService(address)).toEqual(read)
 		expect(found.calls[0]?.body).toEqual({ cluster: 'fabrika-apps', services: ['notes-prod'] })
+		// An application's service mid-deploy: the deployment it replaces is DRAINING (as a live account answered).
+		const replacing = {
+			...service,
+			deployments: [
+				...service.deployments,
+				{ id: 'ecs-svc/0', status: 'DRAINING', taskDefinition: TASK_DEFINITION, rolloutState: 'COMPLETED', runningCount: 0, desiredCount: 0 },
+			],
+		}
+		const draining = fakeAws(ECS, { DescribeServices: () => ({ services: [replacing] }) })
+		expect((await ecsClient(draining.options).describeService(address))?.deployments.map((deployment) => deployment.status)).toContain('draining')
 		const missing = fakeAws(ECS, { DescribeServices: () => ({ services: [], failures: [{ arn: 'x', reason: 'MISSING' }] }) })
 		expect(await ecsClient(missing.options).describeService(address)).toBeNull()
 		const empty = fakeAws(ECS, { DescribeServices: () => ({ services: [], failures: [] }) })
@@ -606,6 +616,24 @@ describe("ecsPlatformTasks, the operator's own", () => {
 		})
 		await tasks.redeployService('fabrika-platform', 'fabrika-platform-iam')
 		expect(calls[1]?.body).toEqual({ cluster: 'fabrika-platform', service: 'fabrika-platform-iam', forceNewDeployment: true })
+		// As a live account answered mid-redeploy: the deployment it replaces is DRAINING, which ECS's reference does not list.
+		const draining = fakeAws(ECS, {
+			DescribeServices: () => ({
+				services: [{
+					serviceName: 'fabrika-platform-iam',
+					status: 'ACTIVE',
+					createdAt: 1_790_000_000,
+					deployments: [
+						{ id: 'ecs-svc/2', status: 'PRIMARY', createdAt: 1_790_000_200, rolloutState: 'IN_PROGRESS' },
+						{ id: 'ecs-svc/1', status: 'DRAINING', createdAt: 1_790_000_060, rolloutState: 'COMPLETED' },
+					],
+				}],
+			}),
+		})
+		expect((await ecsPlatformTasks(draining.options).describeService('fabrika-platform', 'fabrika-platform-iam'))?.deployments).toEqual([
+			{ id: 'ecs-svc/2', status: 'primary', createdAt: new Date(1_790_000_200_000), rolloutState: 'in_progress' },
+			{ id: 'ecs-svc/1', status: 'draining', createdAt: new Date(1_790_000_060_000), rolloutState: 'completed' },
+		])
 		const missing = fakeAws(ECS, { DescribeServices: () => ({ services: [], failures: [{ reason: 'MISSING' }] }) })
 		expect(await ecsPlatformTasks(missing.options).describeService('fabrika-platform', 'fabrika-platform-iam')).toBeNull()
 		const odd = fakeAws(ECS, {
