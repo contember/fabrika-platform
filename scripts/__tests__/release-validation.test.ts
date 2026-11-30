@@ -385,6 +385,7 @@ describe('the packages a Zerops application installs', () => {
 			'@fabrika/app',
 			'@fabrika/auth',
 			'@fabrika/auth-core',
+			'@fabrika/aws-signing',
 			'@fabrika/check',
 			'@fabrika/cli',
 			'@fabrika/control-contract',

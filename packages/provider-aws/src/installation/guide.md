@@ -45,7 +45,53 @@ is finished by running the same command again, with the same choices. One that s
 created is finished by `platform upgrade` instead (below), which the install's refusal says.
 
 People sign in with a password unless you name `--auth-methods`. OIDC takes `--oidc-issuer`, `--oidc-client-id` and
-`FABRIKA_IAM_OIDC_CLIENT_SECRET` in the environment. Mail takes `--email-provider` and its variables.
+`FABRIKA_IAM_OIDC_CLIENT_SECRET` in the environment. Mail takes `--email-provider` and its variables; to keep it in
+the account, send it through SES (next section).
+
+## Send mail through Amazon SES
+
+IAM's sign-in mail and the applications' mail (through Control's relay) can go through SES in the installation's own
+account, signed with the services' task roles: no key is stored anywhere.
+
+1. **Verify the sending domain in SES**, in the region you send from (any region SES runs in; it need not be the
+   installation's):
+
+   ```bash
+   aws sesv2 create-email-identity --region <ses region> --email-identity <domain>
+   ```
+
+   It answers three DKIM tokens (`DkimAttributes.Tokens`, also on the identity's page in the SES console). Publish
+   one CNAME per token, `<token>._domainkey.<domain>` pointing at `<token>.dkim.amazonses.com`, and keep them: SES
+   signs every message with them. The identity is verified once SES sees them (`aws sesv2 get-email-identity`,
+   `VerifiedForSendingStatus: true`). A domain that publishes DMARC passes it through these DKIM signatures.
+   Optionally give it a custom MAIL FROM domain (a subdomain, `aws sesv2 put-email-identity-mail-from-attributes`) with
+   exactly one MX record `10 feedback-smtp.<ses region>.amazonses.com` and a TXT record
+   `"v=spf1 include:amazonses.com ~all"`, so SPF aligns too.
+2. **Leave the sandbox.** A new account's SES sends only to verified addresses, 200 messages a day. Request production
+   access for that region (the SES console's Account dashboard, or `aws sesv2 put-account-details`) before people
+   rely on it.
+3. **Keep bad addresses out.** Turn on the account's suppression list for bounces and complaints:
+   `aws sesv2 put-account-suppression-attributes --region <ses region> --suppressed-reasons BOUNCE COMPLAINT`. SES
+   then accepts a message to a suppressed address and drops it, which keeps the account's bounce rate down. Fabrika
+   does not read SES's bounce and complaint events yet; without event destinations SES mails them to the sender's
+   address (its Return-Path), so that address should be one somebody reads.
+4. **Install with SES** on the task role:
+
+   ```bash
+   FABRIKA_EMAIL_SES_REGION=<ses region> FABRIKA_EMAIL_SES_CREDENTIALS=task-role \
+   fabrika platform install --provider=aws ... --email-provider=ses --email-from=<address at the domain>
+   ```
+
+   The install grants IAM's and Control's task roles `ses:SendEmail` on that domain's identity alone (and on the
+   account's configuration sets, which a message names only when `FABRIKA_EMAIL_SES_CONFIGURATION_SET` is set). It is
+   one of the installation's choices, `--ses-identity`: the sender's domain unless you name another identity (a
+   verified address, or a parent domain). An existing installation gets the grant from an upgrade that names it
+   (`platform upgrade ... --ses-identity=<domain>`); `--ses-identity=none` removes it. The mail transport itself is
+   set once, at install, like any other; an upgrade does not change it.
+
+A configuration set (`FABRIKA_EMAIL_SES_CONFIGURATION_SET`) is where SES's event destinations and per-set suppression
+live; a second one for newsletters (`FABRIKA_EMAIL_SES_BROADCAST_CONFIGURATION_SET`) lets the installation send
+broadcast mail, kept apart from sign-in mail's reputation. Without it SES sends no broadcast.
 
 ## Point the hosts
 
@@ -96,11 +142,12 @@ change it. An upgrade that finishes an install whose hosts point nowhere yet can
 `platform admin`, which registers both once they do. An answer from IAM that refuses fails the run.
 
 The record (`/fabrika/platform/installation/record`) is in the keys' backup above. If it is lost, restore it from
-there, or run the upgrade naming every choice the install named, `--mcp-authoring` included: it writes the record
+there, or run the upgrade naming every choice the install named, `--mcp-authoring` and `--ses-identity` (or `none`)
+included: it writes the record
 back. The ranges must be the networks' own, and the hosts and the environment's name the ones the installation holds,
 or it refuses. A sign-in method or a mailer you changed by hand stays as you set it.
-Name a certificate (`--control-certificate=<ARN>`, after renewing it under a new ARN) or `--mcp-authoring` to change
-it; the run names the change before it asks. A changed network range, host or environment name is refused: those
+Name a certificate (`--control-certificate=<ARN>`, after renewing it under a new ARN), `--mcp-authoring` or
+`--ses-identity` to change it; the run names the change before it asks. A changed network range, host or environment name is refused: those
 would replace the networks or rewrite what every service derives. An upgrade requests no certificate: each one, the
 record's or the one named, must be issued, so one that expired or was revoked is refused until you name another.
 

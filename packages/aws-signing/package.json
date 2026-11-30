@@ -1,0 +1,31 @@
+{
+	"name": "@fabrika/aws-signing",
+	"version": "0.9.0-dev.55",
+	"type": "module",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/contember/fabrika-platform.git",
+		"directory": "packages/aws-signing"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"files": [
+		"src",
+		"!src/**/__tests__/**"
+	],
+	"exports": {
+		".": {
+			"bun": "./src/index.ts",
+			"types": "./src/index.ts",
+			"default": "./src/index.ts"
+		}
+	},
+	"scripts": {
+		"typecheck": "tsrs --build tsconfig.test.json",
+		"test": "bun test src/__tests__"
+	},
+	"devDependencies": {
+		"@types/bun": "^1.4.3"
+	}
+}

@@ -10,6 +10,8 @@
 		{ "path": "./packages/auth/tsconfig.test.json" },
 		{ "path": "./packages/auth-core/tsconfig.lib.json" },
 		{ "path": "./packages/auth-core/tsconfig.test.json" },
+		{ "path": "./packages/aws-signing/tsconfig.lib.json" },
+		{ "path": "./packages/aws-signing/tsconfig.test.json" },
 		{ "path": "./packages/builder/tsconfig.lib.json" },
 		{ "path": "./packages/builder/tsconfig.test.json" },
 		{ "path": "./packages/canvas-kernel/tsconfig.lib.json" },

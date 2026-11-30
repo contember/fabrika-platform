@@ -336,8 +336,10 @@ describe("the AWS installation's commands", () => {
 		await expect(partial.result).rejects.toThrow("restore it from the keys' backup, or name every choice to write it back (missing: --apps-vpc-cidr")
 		// MCP authoring is a choice like the rest: never defaulted to off on the way back.
 		const withoutMcp = [...INSTALL, '--apps-vpc-cidr=10.80.0.0/16', '--platform-vpc-cidr=10.81.0.0/16']
-		await expect(run('upgrade', withoutMcp, account).result).rejects.toThrow('(missing: --mcp-authoring)')
-		const everything = [...withoutMcp, '--mcp-authoring=off']
+		await expect(run('upgrade', withoutMcp, account).result).rejects.toThrow('(missing: --mcp-authoring, --ses-identity)')
+		// So is the SES identity: `none` names that there is none.
+		await expect(run('upgrade', [...withoutMcp, '--mcp-authoring=off'], account).result).rejects.toThrow('(missing: --ses-identity)')
+		const everything = [...withoutMcp, '--mcp-authoring=off', '--ses-identity=none']
 		const swap = (flag: string, value: string) => everything.map((arg) => (arg.startsWith(`${flag}=`) ? `${flag}=${value}` : arg))
 		// A range the network does not hold is refused, even with the record gone.
 		const wrong = run('upgrade', swap('--platform-vpc-cidr', '10.90.0.0/16'), account)

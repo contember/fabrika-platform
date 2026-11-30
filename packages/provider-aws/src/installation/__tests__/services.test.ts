@@ -162,7 +162,9 @@ describe("the platform's services", () => {
 		expect(resources['OperationsTaskDefinition']?.Properties['TaskRoleArn']).toBe(
 			'arn:aws:iam::123456789012:role/fabrika/platform/fabrika-platform-operations',
 		)
-		for (const task of ['Iam', 'Proxy', 'Setup']) expect(resources[`${task}TaskDefinition`]?.Properties['TaskRoleArn']).toBeUndefined()
+		// IAM's role always: it holds the mail grant only with an SES identity, so removing the grant never removes the role.
+		expect(resources['IamTaskDefinition']?.Properties['TaskRoleArn']).toBe('arn:aws:iam::123456789012:role/fabrika/platform/fabrika-platform-iam')
+		for (const task of ['Proxy', 'Setup']) expect(resources[`${task}TaskDefinition`]?.Properties['TaskRoleArn']).toBeUndefined()
 	})
 
 	test("in the platform's cluster and network, each task its own group, the database's client group beside the services'", () => {

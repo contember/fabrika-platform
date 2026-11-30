@@ -1,10 +1,10 @@
 // The JSON protocol client against a fake at the HTTP level: what a call sends, how it reads an answer, and that a
 // failure names the service's code, the status and the request id, never a message, the input or a credential.
 
+import type { SigningCredentials } from '@fabrika/aws-signing'
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
 import { AwsError, awsJsonClient, type AwsJsonClientOptions, awsServiceOrigin, ECS } from '../aws/json'
-import type { SigningCredentials } from '../aws/sigv4'
 
 const SECRET = 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY'
 const TOKEN = 'session-token-not-to-be-quoted'

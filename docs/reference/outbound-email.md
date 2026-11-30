@@ -83,7 +83,7 @@ name, the subject, the body and the idempotency key before any provider I/O.
 
 A composition hands the package a provider registry, a name-to-factory map. The
 registry is open: a composition can add its own provider. `@fabrika/email/providers`
-exports `builtinEmailProviders` (`ahasend`, `brevo`, `cloudflare`, `lettermint`, `postmark`, `resend`, `smartemailing`), sorted by name, the
+exports `builtinEmailProviders` (`ahasend`, `brevo`, `cloudflare`, `lettermint`, `postmark`, `resend`, `ses`, `smartemailing`), sorted by name, the
 order every help text and refusal lists them in. Memory is never
 selected by a variable. Directory is a composition input of IAM, and a `directory`
 provider that only a local composition registers (below).
@@ -97,25 +97,31 @@ one `invalid_configuration` error that lists every missing or invalid variable
 by name, never by value. To check the values, the parser builds the provider's
 sender, which does no I/O.
 
-| variable                                   | secret | rule                                                                                                                          |
-| ------------------------------------------ | ------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `FABRIKA_EMAIL_PROVIDER`                   | no     | absent or `none`: no transport. Otherwise a registry key.                                                                     |
-| `FABRIKA_EMAIL_FROM`                       | no     | required with a provider. A bare address, or the legacy `Name <address>`, which is split.                                     |
-| `FABRIKA_EMAIL_FROM_NAME`                  | no     | optional display name; refused when `FABRIKA_EMAIL_FROM` already carries one                                                  |
-| `FABRIKA_EMAIL_AHASEND_API_KEY`            | yes    | required for `ahasend`; an API key v2 scoped to `messages:send:{domain}` at least                                             |
-| `FABRIKA_EMAIL_AHASEND_ACCOUNT_ID`         | no     | required for `ahasend`; `[A-Za-z0-9-]{1,64}`                                                                                  |
-| `FABRIKA_EMAIL_AHASEND_BROADCAST_FROM`     | no     | optional, the address a `broadcast` message is sent from, on the account's Marketing domain; without it, `ahasend` sends none |
-| `FABRIKA_EMAIL_BREVO_API_KEY`              | yes    | required for `brevo`; an API key (v3) of the account                                                                          |
-| `FABRIKA_EMAIL_CLOUDFLARE_API_TOKEN`       | yes    | required for `cloudflare`; an account API token with only the Email Sending Write permission                                  |
-| `FABRIKA_EMAIL_CLOUDFLARE_ACCOUNT_ID`      | no     | required for `cloudflare`; the account's ID, 32 hexadecimal digits                                                            |
-| `FABRIKA_EMAIL_LETTERMINT_PROJECT_TOKEN`   | yes    | required for `lettermint`; a project API token                                                                                |
-| `FABRIKA_EMAIL_LETTERMINT_BROADCAST_ROUTE` | no     | optional, the project's broadcast route slug (`[A-Za-z0-9_-]{1,64}`), default `broadcast`                                     |
-| `FABRIKA_EMAIL_POSTMARK_SERVER_TOKEN`      | yes    | required for `postmark`; a server token                                                                                       |
-| `FABRIKA_EMAIL_POSTMARK_BROADCAST_STREAM`  | no     | optional, the server's broadcast stream ID (`[A-Za-z0-9_-]{1,64}`), default `broadcast`                                       |
-| `FABRIKA_EMAIL_RESEND_API_KEY`             | yes    | required for `resend`                                                                                                         |
-| `FABRIKA_EMAIL_SMARTEMAILING_USERNAME`     | yes    | required for `smartemailing`; visible ASCII, no `:`                                                                           |
-| `FABRIKA_EMAIL_SMARTEMAILING_API_KEY`      | yes    | required for `smartemailing`; visible ASCII                                                                                   |
-| `FABRIKA_EMAIL_SMARTEMAILING_TAG`          | no     | optional, `[A-Za-z0-9_-]{1,64}`, default `fabrika`                                                                            |
+| variable                                        | secret | rule                                                                                                                          |
+| ----------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `FABRIKA_EMAIL_PROVIDER`                        | no     | absent or `none`: no transport. Otherwise a registry key.                                                                     |
+| `FABRIKA_EMAIL_FROM`                            | no     | required with a provider. A bare address, or the legacy `Name <address>`, which is split.                                     |
+| `FABRIKA_EMAIL_FROM_NAME`                       | no     | optional display name; refused when `FABRIKA_EMAIL_FROM` already carries one                                                  |
+| `FABRIKA_EMAIL_AHASEND_API_KEY`                 | yes    | required for `ahasend`; an API key v2 scoped to `messages:send:{domain}` at least                                             |
+| `FABRIKA_EMAIL_AHASEND_ACCOUNT_ID`              | no     | required for `ahasend`; `[A-Za-z0-9-]{1,64}`                                                                                  |
+| `FABRIKA_EMAIL_AHASEND_BROADCAST_FROM`          | no     | optional, the address a `broadcast` message is sent from, on the account's Marketing domain; without it, `ahasend` sends none |
+| `FABRIKA_EMAIL_BREVO_API_KEY`                   | yes    | required for `brevo`; an API key (v3) of the account                                                                          |
+| `FABRIKA_EMAIL_CLOUDFLARE_API_TOKEN`            | yes    | required for `cloudflare`; an account API token with only the Email Sending Write permission                                  |
+| `FABRIKA_EMAIL_CLOUDFLARE_ACCOUNT_ID`           | no     | required for `cloudflare`; the account's ID, 32 hexadecimal digits                                                            |
+| `FABRIKA_EMAIL_LETTERMINT_PROJECT_TOKEN`        | yes    | required for `lettermint`; a project API token                                                                                |
+| `FABRIKA_EMAIL_LETTERMINT_BROADCAST_ROUTE`      | no     | optional, the project's broadcast route slug (`[A-Za-z0-9_-]{1,64}`), default `broadcast`                                     |
+| `FABRIKA_EMAIL_POSTMARK_SERVER_TOKEN`           | yes    | required for `postmark`; a server token                                                                                       |
+| `FABRIKA_EMAIL_POSTMARK_BROADCAST_STREAM`       | no     | optional, the server's broadcast stream ID (`[A-Za-z0-9_-]{1,64}`), default `broadcast`                                       |
+| `FABRIKA_EMAIL_RESEND_API_KEY`                  | yes    | required for `resend`                                                                                                         |
+| `FABRIKA_EMAIL_SES_REGION`                      | no     | required for `ses`; the region of the SES identity, `eu-central-1`                                                            |
+| `FABRIKA_EMAIL_SES_CREDENTIALS`                 | no     | required for `ses`; `task-role` (the ECS task role, no key) or `keys` (the two variables below)                               |
+| `FABRIKA_EMAIL_SES_ACCESS_KEY_ID`               | yes    | required for `ses` with `keys`, refused with `task-role`; an IAM user's access key id                                         |
+| `FABRIKA_EMAIL_SES_SECRET_ACCESS_KEY`           | yes    | required for `ses` with `keys`, refused with `task-role`                                                                      |
+| `FABRIKA_EMAIL_SES_CONFIGURATION_SET`           | no     | optional, the configuration set every message names (`[A-Za-z0-9_-]{1,64}`)                                                   |
+| `FABRIKA_EMAIL_SES_BROADCAST_CONFIGURATION_SET` | no     | optional, the configuration set a `broadcast` message names; without it, `ses` sends none                                     |
+| `FABRIKA_EMAIL_SMARTEMAILING_USERNAME`          | yes    | required for `smartemailing`; visible ASCII, no `:`                                                                           |
+| `FABRIKA_EMAIL_SMARTEMAILING_API_KEY`           | yes    | required for `smartemailing`; visible ASCII                                                                                   |
+| `FABRIKA_EMAIL_SMARTEMAILING_TAG`               | no     | optional, `[A-Za-z0-9_-]{1,64}`, default `fabrika`                                                                            |
 
 Each provider declares its own variables with their secret flag, so deploy
 tooling knows which go to secret storage.
@@ -134,6 +140,7 @@ conformance kit against a stubbed `fetch`.
 | `lettermint`    | yes        | `sync`       | yes         | 15 MiB      | its broadcast route, unchecked       | live, 2026-10-22                                                                                                                            |
 | `postmark`      | no         | `sync`       | yes         | 10 MiB      | its broadcast stream                 | live, 2026-10-22                                                                                                                            |
 | `resend`        | yes        | `sync`       | yes         | 25 MiB      | tagged `category: broadcast`         | live, 2026-10-22                                                                                                                            |
+| `ses`           | no         | `sync`       | yes         | 24 MiB      | its broadcast configuration set      | stubbed ([backlog 308](../backlog/308-verify-the-ses-email-adapter-on-a-live-account.md))                                                   |
 | `smartemailing` | no         | `queued`     | no          | none        | no                                   | stubbed ([backlog 180](../backlog/180-verify-the-smartemailing-adapter-on-a-live-account.md))                                               |
 
 A provider that is not idempotent leaves a message whose outcome is unknown (a timeout, a lost answer, a 5xx) to a
@@ -342,6 +349,54 @@ to Email Sending, or sending disabled or paused a 403, `provider_unauthorized`; 
 `provider_unauthorized`; a 429 `rate_limited`; a 500 or 503 `provider_unavailable`. A repeated request is delivered
 again. Only the accepted answer is checked live; the refusals follow the documentation
 ([backlog 241](../backlog/241-verify-the-cloudflare-email-adapter-on-a-live-account.md)).
+
+## SES adapter
+
+`SesEmailSender` (`@fabrika/email/ses`) calls Amazon SES's API v2, `POST https://email.<region>.amazonaws.com/v2/email/outbound-emails`
+(`SendEmail`), with a `Simple` message: the sender `FromEmailAddress` (`Name <address>`; a name outside ASCII as RFC
+2047 encoded words, which SES asks for), the recipient `Destination.ToAddresses`, `ReplyToAddresses`, the subject and
+both bodies as UTF-8 `Data`, the unsubscribe URL as the two `Headers`, and an attachment `FileName`, `ContentType`,
+`ContentDisposition: ATTACHMENT`, `ContentTransferEncoding: BASE64` and base64 `RawContent`. Every request is signed
+with Signature Version 4 for the service `ses` by `@fabrika/aws-signing`, the AWS provider's own signer
+([ADR-0081](../decisions/0081-the-aws-provider-calls-aws-without-the-sdk.md)): there is no AWS SDK. It signs the very
+text it sends, so the body's digest matches.
+
+Credentials (`FABRIKA_EMAIL_SES_CREDENTIALS`):
+
+- **`task-role`**: the ECS task role's short-lived credentials, from the container credentials endpoint ECS names in
+  `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, refreshed before they expire, the session token sent as
+  `x-amz-security-token`. No key is stored anywhere. The ECS variable is read at the first send, not when the transport
+  is configured, because the installers check the configuration on the operator's machine, where no task runs. A send
+  without it (no task role, or not on ECS), or one whose credentials cannot be read, is `provider_unauthorized`,
+  `not_sent`, before any request to SES: the contract has no retryable code for a missing credential, so a person
+  requeues the message. The AWS installation grants the role `ses:SendEmail` on one identity
+  ([its guide](../../packages/provider-aws/src/installation/guide.md#send-mail-through-amazon-ses)).
+- **`keys`**: an IAM user's access key pair, for an installation off AWS (Zerops, Cloudflare). Give the user only
+  `ses:SendEmail` on the sending identity.
+
+SES has no idempotency key. Capabilities: not idempotent, `sync`, `listUnsubscribe`, and `maxAttachmentBytes` of
+24 MiB: SES bounds a message at 40 MB once base64-encoded, attachments included, and 24 MiB of files are about 33.6 MB
+of base64. SES bounds a header's name and value together at 996 characters, so an unsubscribe URL longer than 978
+(the value is `<url>`) is `invalid_message` before any request. A `broadcast` message names
+`FABRIKA_EMAIL_SES_BROADCAST_CONFIGURATION_SET` instead of `FABRIKA_EMAIL_SES_CONFIGURATION_SET`, which keeps its
+events and reputation apart; without it the sender has no `broadcast` capability.
+
+A 200 carries `MessageId`. A refusal's type is read from `x-amzn-ErrorType` (its part before `:`), else the body's
+`__type` (its part after `#`) or `code`, and repeated only in AWS's form: `AccountSuspendedException`,
+`SendingPausedException` and `MailFromDomainNotVerifiedException` (400) are `provider_unauthorized`,
+`LimitExceededException` (400) `quota_exceeded`, `ThrottlingException` (400) `rate_limited`; every other answer by its
+status: 403 (`AccessDeniedException`, a bad signature, an expired token) `provider_unauthorized`, 429
+(`TooManyRequestsException`) `rate_limited`, 5xx `provider_unavailable`, and any other 4xx (`MessageRejected`,
+`BadRequestException`, a configuration set that does not exist) `provider_rejected`. A repeated request is delivered
+again.
+
+SES accepts a message to an address on the account's suppression list and drops it, so `accepted` does not mean
+delivered. A new account is in SES's sandbox, which sends only to verified addresses. Bounces and complaints reach SES's
+event destinations or, without one, the sender's Return-Path address; the adapter reads neither
+([backlog 309](../backlog/309-ses-bounces-and-complaints-reach-the-platform.md)). Not checked live: the request and
+every answer follow AWS's API reference, and how SES carries an error's type, which error a spent daily quota answers,
+and how large a request it takes are unverified
+([backlog 308](../backlog/308-verify-the-ses-email-adapter-on-a-live-account.md)).
 
 ## SmartEmailing adapter
 

@@ -50,6 +50,11 @@
 			"types": "./src/lettermint.ts",
 			"default": "./src/lettermint.ts"
 		},
+		"./ses": {
+			"bun": "./src/ses.ts",
+			"types": "./src/ses.ts",
+			"default": "./src/ses.ts"
+		},
 		"./directory": {
 			"bun": "./src/directory.ts",
 			"types": "./src/directory.ts",
@@ -89,6 +94,7 @@
 		"@types/bun": "^1.4.3"
 	},
 	"dependencies": {
+		"@fabrika/aws-signing": "workspace:*",
 		"zod": "^3.25.76"
 	}
 }

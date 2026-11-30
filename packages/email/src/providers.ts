@@ -5,6 +5,7 @@ import type { EmailProviderRegistry, EmailProviderVariable } from './config.js'
 import { lettermintEmailProvider } from './lettermint.js'
 import { postmarkEmailProvider } from './postmark.js'
 import { resendEmailProvider } from './resend.js'
+import { sesEmailProvider } from './ses.js'
 import { smartEmailingEmailProvider } from './smartemailing.js'
 
 /**
@@ -18,6 +19,7 @@ export const builtinEmailProviders = {
 	lettermint: lettermintEmailProvider,
 	postmark: postmarkEmailProvider,
 	resend: resendEmailProvider,
+	ses: sesEmailProvider,
 	smartemailing: smartEmailingEmailProvider,
 } satisfies EmailProviderRegistry
 
@@ -39,5 +41,6 @@ export const builtinEmailProviderSince = {
 	lettermint: '0.8.2',
 	postmark: '0.8.2',
 	resend: null,
+	ses: '0.9.0-dev.56',
 	smartemailing: null,
 } as const satisfies Record<keyof typeof builtinEmailProviders, string | null>

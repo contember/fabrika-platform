@@ -16,6 +16,7 @@
 	],
 	"exclude": [],
 	"references": [
-		{ "path": "./tsconfig.lib.json" }
+		{ "path": "./tsconfig.lib.json" },
+		{ "path": "../aws-signing/tsconfig.lib.json" }
 	]
 }

@@ -84,9 +84,9 @@ as `dropped`: an operator's decision, never a silent loss.
   closed switch. Each provider declares its variables and parses them; the common ones are `FABRIKA_EMAIL_PROVIDER`,
   `FABRIKA_EMAIL_FROM` and `FABRIKA_EMAIL_FROM_NAME`.
 - The built-in, env-selectable providers are **AhaSend**, **Brevo**, **Cloudflare** (Email Service's Email Sending),
-  **Lettermint**, **Postmark**, **Resend** and **SmartEmailing**, all over `fetch` and all on one HTTP adapter base, so
-  a provider is its own mapping and nothing more. Resend, AhaSend and Lettermint are idempotent and synchronous.
-  Postmark and Cloudflare are synchronous with no idempotency key. Brevo is synchronous and keeps a key for 30 minutes
+  **Lettermint**, **Postmark**, **Resend**, **SES** (Amazon SES's API v2) and **SmartEmailing**, all over `fetch` and
+  all on one HTTP adapter base, so a provider is its own mapping and nothing more. Resend, AhaSend and Lettermint are
+  idempotent and synchronous. Postmark, Cloudflare and SES are synchronous with no idempotency key. Brevo is synchronous and keeps a key for 30 minutes
   only, so it counts as not idempotent. SmartEmailing is neither. What each offers and what it has been checked against
   is the [reference's table](../reference/outbound-email.md#built-in-providers).
 - **Broadcast mail is marked, not inferred.** A message of a send to many recipients carries `broadcast: true` and
@@ -356,6 +356,16 @@ with 404. Its senders reach it over the platform transport
   take no standard one), so it sends no broadcast mail. It is checked only against a stubbed `fetch`
   ([backlog 290](../backlog/290-verify-the-brevo-email-adapter-on-a-live-account.md)). A capability that states how long a
   transport keeps a key, so that a retry inside the window may go, was not added for one provider.
+- **SES's limits.** It has no idempotency either, so an unknown outcome over it needs a person. It signs every request
+  with SigV4 through `@fabrika/aws-signing`, the AWS provider's signer made a public package of its own because
+  `@fabrika/email` is public ([ADR-0081](0081-the-aws-provider-calls-aws-without-the-sdk.md)): no AWS SDK. On AWS it
+  signs with the ECS task role (`FABRIKA_EMAIL_SES_CREDENTIALS=task-role`), so no key is stored; the role's credentials
+  are found at the first send, and a send that finds none fails `provider_unauthorized`, which a person requeues, since
+  the contract has no retryable code for a missing credential. Off AWS it takes an IAM user's keys. It sends broadcast
+  mail only through a configuration set of its own. SES accepts and drops a message to a suppressed address, and its
+  bounces and complaints reach nothing of Fabrika's yet
+  ([backlog 309](../backlog/309-ses-bounces-and-complaints-reach-the-platform.md)). It is checked only against a stubbed
+  `fetch` ([backlog 308](../backlog/308-verify-the-ses-email-adapter-on-a-live-account.md)).
 - Every adapter sends one message per call (`maxBatch: 1`); batches are
   [backlog 186](../backlog/186-send-email-in-batches.md).
 - SMTP-only installations need a future adapter or an HTTP mail gateway. SMTP is not emulated through runtime-specific code in IAM.

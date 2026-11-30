@@ -11,5 +11,7 @@
 		"**/*.test.ts",
 		"**/*.test.tsx"
 	],
-	"references": []
+	"references": [
+		{ "path": "../aws-signing/tsconfig.lib.json" }
+	]
 }

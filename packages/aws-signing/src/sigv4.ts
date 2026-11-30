@@ -1,6 +1,6 @@
-// AWS Signature Version 4 for the requests this package's clients send (ADR-0081): header signing of a request to one
-// regional service endpoint, over Web Crypto so it runs on Bun and on Workers alike. It signs only what those clients
-// need and refuses the rest: a path of unreserved characters (the JSON and query protocols post to `/`), no duplicate
+// AWS Signature Version 4 for the requests fabrika sends to AWS (ADR-0081): the AWS provider's clients and the SES email
+// adapter. Header signing of a request to one regional service endpoint, over Web Crypto so it runs on Bun and on
+// Workers alike. It signs only what those clients need and refuses the rest: a path of unreserved characters (the JSON and query protocols post to `/`), no duplicate
 // header, no line break in a value, no header the signer owns, and `http:` only where the caller allows it (a local
 // emulator). `presignGet` signs S3's presigned read in the query, on the same path rules (`Bun.S3Client`'s presign is
 // not used: on Bun 1.4.4 a virtual-hosted client with a bucketless endpoint drops the bucket from the URL).

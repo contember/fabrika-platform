@@ -200,6 +200,13 @@
       "name": "@fabrika/auth-core",
       "version": "0.9.0-dev.55",
     },
+    "packages/aws-signing": {
+      "name": "@fabrika/aws-signing",
+      "version": "0.9.0-dev.55",
+      "devDependencies": {
+        "@types/bun": "^1.4.3",
+      },
+    },
     "packages/builder": {
       "name": "@fabrika/builder",
       "version": "0.9.0-dev.55",
@@ -445,6 +452,7 @@
       "name": "@fabrika/email",
       "version": "0.9.0-dev.55",
       "dependencies": {
+        "@fabrika/aws-signing": "workspace:*",
         "zod": "^3.25.76",
       },
       "devDependencies": {
@@ -619,6 +627,7 @@
       "name": "@fabrika/platform-node",
       "version": "0.9.0-dev.55",
       "dependencies": {
+        "@fabrika/aws-signing": "workspace:*",
         "@fabrika/platform": "workspace:*",
       },
       "devDependencies": {
@@ -632,6 +641,7 @@
         "@fabrika/app": "workspace:*",
         "@fabrika/auth": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
+        "@fabrika/aws-signing": "workspace:*",
         "@fabrika/email": "workspace:*",
         "@fabrika/iam-contract": "workspace:*",
         "@fabrika/installation-init": "workspace:*",
@@ -950,6 +960,8 @@
     "@fabrika/auth-core-0.7": ["@fabrika/auth-core@0.7.0", "", {}, "sha512-6w6eEfQVl9epNrO24bUAcIHx2KnAquZVbM8IJuQ5I/nYYeO6Atmc7eqcnWvoFyBCVzW/giyuMGVgQqWEecszOQ=="],
 
     "@fabrika/auth-core-0.8": ["@fabrika/auth-core@0.8.2", "", {}, "sha512-EEH9QdjPcWWV3y1SEPYYqxDdcyUUp3ogrfTYpMfT4aOAOeqcVA6lh7TYusjmm4kikhJJln9nERqay2BEbpzV4Q=="],
+
+    "@fabrika/aws-signing": ["@fabrika/aws-signing@workspace:packages/aws-signing"],
 
     "@fabrika/builder": ["@fabrika/builder@workspace:packages/builder"],
 

@@ -4,7 +4,7 @@
 // request: a 3xx is not ok), the answer read up to a bound. An error carries the service's error code, the HTTP status
 // and AWS's request id, never the request, the answer's message or a credential: AWS's messages can quote the input.
 
-import { type SigningCredentials, signRequest } from './sigv4'
+import { type SigningCredentials, signRequest } from '@fabrika/aws-signing'
 
 /** Where the credentials of the next request come from; `@fabrika/platform-node`'s `CredentialProvider` is one. */
 export interface AwsCredentialSource {

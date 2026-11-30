@@ -53,6 +53,7 @@ import { awsInstallationModel, awsJobInterval } from './model'
 import type { AwsNetworkOutputs } from './network'
 import {
 	AWS_ACCOUNT_ID_FORM,
+	AWS_IAM_TASK_ROLE,
 	AWS_OPERATIONS_TASK_ROLE,
 	AWS_PLATFORM_PROXY_HEALTH_PORT,
 	AWS_PLATFORM_PROXY_PORT,
@@ -297,6 +298,11 @@ export function awsServicesStack(input: AwsServicesInput): AwsStack {
 		},
 	})
 
+	const taskRole = (task: AwsPlatformServiceTask): string | undefined => {
+		if (task === 'control') return parts.role(AWS_CONTROL_ROLE)
+		if (task === 'operations') return parts.role(AWS_OPERATIONS_TASK_ROLE)
+		return parts.role(AWS_IAM_TASK_ROLE)
+	}
 	const resources: Record<string, JsonValue> = {}
 	for (const task of AWS_PLATFORM_SERVICE_TASKS) {
 		const commands = serviceCommands(task)
@@ -333,7 +339,7 @@ export function awsServicesStack(input: AwsServicesInput): AwsStack {
 				DependsOn: [{ ContainerName: 'server', Condition: 'HEALTHY' }],
 				LogConfiguration: parts.logs(task, 'job'),
 			},
-		], task === 'control' ? parts.role(AWS_CONTROL_ROLE) : task === 'operations' ? parts.role(AWS_OPERATIONS_TASK_ROLE) : undefined)
+		], taskRole(task))
 		resources[`${logical}Service`] = service(task, `${logical}TaskDefinition`, {
 			NetworkConfiguration: network(task, [input.database.clientGroupId]),
 			ServiceConnectConfiguration: {

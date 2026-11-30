@@ -60,6 +60,9 @@ The installation's choices (an install names each but the certificates; an upgra
                                     an install's 10.80.0.0/16 and 10.81.0.0/16 unless named
   --environment=<name>              FABRIKA_PLATFORM_ENVIRONMENT
   --mcp-authoring=<on|off>          an install's off unless named
+  --ses-identity=<domain|address|none>
+                                    the SES identity IAM and Control may send as (FABRIKA_AWS_SES_IDENTITY); an
+                                    install's the sender's domain with --email-provider=ses on the task role
 
 Install only: --auth-methods=<oidc|password|oidc,password> (password unless named), --oidc-issuer and
 --oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET in the environment, and --email-provider,
