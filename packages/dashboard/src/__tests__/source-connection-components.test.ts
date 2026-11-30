@@ -31,6 +31,7 @@ const connection = (
 		repositorySelection: 'selected',
 		verifiedRepositories: [{ owner, name: 'api' }],
 	},
+	checkRuns: 'off',
 })
 
 // The setup form reaches for the router to hand the GitHub handoff to the browser, so it needs a

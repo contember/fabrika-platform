@@ -1,4 +1,4 @@
-import type { GitHubSourceOwnerType } from '@fabrika/control-contract'
+import { GITHUB_SOURCE_APP_EVENTS, type GitHubCheckRunsState, type GitHubSourceAppEvent, type GitHubSourceOwnerType } from '@fabrika/control-contract'
 import { type GitHubAppIdentity, type GitHubAppInstallation, GitHubRateLimitError } from '@fabrika/github-app'
 import type { Vault } from '../../vault'
 import { cancelled, SourceFailure, SourceRateLimited, throwIfAborted } from '../source/failure'
@@ -10,8 +10,9 @@ export interface SourceGitHubAppIdentity {
 	readonly htmlUrl: string
 	readonly public: boolean
 	readonly owner: { readonly login: string; readonly type: GitHubSourceOwnerType }
-	readonly permissions: { readonly contents: 'read' }
-	readonly events: readonly string[]
+	readonly permissions: { readonly contents: 'read'; readonly checks?: 'write' }
+	/** In `GITHUB_SOURCE_APP_EVENTS` order, without duplicates; always holds `push`. */
+	readonly events: readonly GitHubSourceAppEvent[]
 }
 
 export type SourceInstallationScope =
@@ -26,6 +27,9 @@ export type SourceInstallationVerification =
 		readonly installationId: number
 		readonly accountLogin: string
 		readonly repositorySelection: 'all' | 'selected'
+		/** What the installation accepted, which lags the App until its owner accepts a change. */
+		readonly checksWrite: boolean
+		readonly events: readonly string[]
 	}
 
 /** One connection's vault-held App credential, named by its ref and the connection it was sealed for. */
@@ -44,6 +48,12 @@ export interface SourceInstallationVerificationInput extends SourceConnectionCre
 	readonly scope: SourceInstallationScope
 }
 
+export interface SourceInstallationReadInput extends SourceConnectionCredential {
+	readonly installationId: number
+	/** The account that must own the installation. */
+	readonly accountLogin: string
+}
+
 /** Privileged GitHub App administration for the authenticated setup and recovery workflows. */
 export interface SourceConnectionPort {
 	readonly provider: string
@@ -51,6 +61,8 @@ export interface SourceConnectionPort {
 	/** Applies the webhook and proves URL, JSON content type and TLS verification by readback; GitHub masks the secret. */
 	configureWebhook(input: SourceWebhookConfigurationInput): Promise<void>
 	verifyInstallations(input: SourceInstallationVerificationInput): Promise<SourceInstallationVerification>
+	/** One installation by id, as GitHub holds it now: `missing` once it is gone; a throw when another account owns it. */
+	readInstallation(input: SourceInstallationReadInput): Promise<SourceInstallationVerification>
 }
 
 export interface SourceConnectionsOptions {
@@ -100,15 +112,50 @@ export function createSourceConnections(options: SourceConnectionsOptions): Sour
 							: client.resolveOrganizationInstallation(input.scope.owner, input.signal),
 						input.signal,
 					)
-				if (installation === null) return { status: 'missing' }
-				return {
-					status: 'installed',
-					installationId: installation.id,
-					accountLogin: installation.accountLogin,
-					repositorySelection: installation.repositorySelection,
-				}
+				return installationVerification(installation)
 			}),
+		readInstallation: (input) =>
+			withClient(
+				input,
+				async (client) =>
+					installationVerification(await abortable(client.getInstallation(input.installationId, input.accountLogin, input.signal), input.signal)),
+			),
 	}
+}
+
+function installationVerification(installation: GitHubAppInstallation | null): SourceInstallationVerification {
+	if (installation === null) return { status: 'missing' }
+	return {
+		status: 'installed',
+		installationId: installation.id,
+		accountLogin: installation.accountLogin,
+		repositorySelection: installation.repositorySelection,
+		checksWrite: installation.checksWrite,
+		events: installation.events,
+	}
+}
+
+/**
+ * Whether the access check runs on a connection: the App must hold Checks write and `pull_request`, and the
+ * installation must have accepted both. A missing installation reads as `off`.
+ */
+export function checkRunsState(
+	app: { readonly appChecks: boolean; readonly appEvents: readonly GitHubSourceAppEvent[] },
+	installation: SourceInstallationVerification,
+): GitHubCheckRunsState {
+	if (!app.appChecks || !app.appEvents.includes('pull_request')) return 'off'
+	if (installation.status === 'missing') return 'off'
+	return installation.checksWrite && installation.events.includes('pull_request') ? 'on' : 'awaiting_acceptance'
+}
+
+/**
+ * The App's events in canonical order, or null for a set Control refuses: one without `push`, or with an event Control
+ * does not act on (a wider subscription would deliver data nothing here reads).
+ */
+export function acceptedAppEvents(events: readonly string[]): GitHubSourceAppEvent[] | null {
+	if (!events.includes('push')) return null
+	const accepted = GITHUB_SOURCE_APP_EVENTS.filter((event) => events.includes(event))
+	return events.every((event) => accepted.some((known) => known === event)) ? accepted : null
 }
 
 async function resolveRepositoryInstallations(
@@ -131,15 +178,13 @@ async function resolveRepositoryInstallations(
 }
 
 /**
- * The App the vault key authenticates as must be the stored App, subscribed to `push` only. Whether its owner is the one
- * the setup asked for is the caller's check: it alone knows which owner that was.
+ * The App the vault key authenticates as must be the stored App, subscribed to `push` and at most the events of the
+ * access check (`acceptedAppEvents`). Whether its owner is the one the setup asked for is the caller's check: it alone
+ * knows which owner that was.
  */
 function verifiedIdentity(identity: GitHubAppIdentity, expectedAppId: string): SourceGitHubAppIdentity {
-	if (
-		String(identity.id) !== expectedAppId
-		|| identity.events.length !== 1
-		|| identity.events[0] !== 'push'
-	) {
+	const events = acceptedAppEvents(identity.events)
+	if (String(identity.id) !== expectedAppId || events === null) {
 		throw new SourceFailure('credentials_invalid', 'credentials')
 	}
 	return {
@@ -148,8 +193,8 @@ function verifiedIdentity(identity: GitHubAppIdentity, expectedAppId: string): S
 		htmlUrl: identity.htmlUrl,
 		public: identity.public,
 		owner: { login: identity.owner.login, type: identity.owner.type },
-		permissions: { contents: 'read' },
-		events: ['push'],
+		permissions: identity.permissions.checks === 'write' ? { contents: 'read', checks: 'write' } : { contents: 'read' },
+		events,
 	}
 }
 

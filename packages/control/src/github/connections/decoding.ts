@@ -1,3 +1,4 @@
+import { GITHUB_SOURCE_APP_EVENTS, type GitHubSourceAppEvent } from '@fabrika/control-contract'
 import { z } from 'zod'
 import {
 	type GitHubSetupAttempt,
@@ -26,6 +27,18 @@ const storedDigest = z.string().regex(/^[0-9a-f]{64}$/)
 const storedVaultRef = z.string().startsWith('vault:').min(7)
 const storedOwnerType = z.enum(['Organization', 'User'])
 const storedBoolean = z.union([z.literal(0), z.literal(1)]).transform(value => value === 1)
+const storedEvents = z.string().transform((value, context): GitHubSourceAppEvent[] => {
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(value)
+	} catch {
+		parsed = undefined
+	}
+	const events = z.array(z.enum(GITHUB_SOURCE_APP_EVENTS)).safeParse(parsed)
+	if (events.success && events.data.includes('push')) return events.data
+	context.addIssue({ code: 'custom' })
+	return z.NEVER
+})
 const attemptFieldsSchema = z.object({
 	id: storedText,
 	state_hash: storedDigest.nullable(),
@@ -40,6 +53,8 @@ const attemptFieldsSchema = z.object({
 	app_id: storedText.nullable(),
 	app_slug: storedText.nullable(),
 	app_html_url: storedText.nullable(),
+	app_events_json: storedEvents,
+	app_checks: storedBoolean,
 	app_credential_ref: storedVaultRef.nullable(),
 	webhook_secret_ref: storedVaultRef.nullable(),
 })
@@ -52,6 +67,9 @@ const connectionFieldsSchema = z.object({
 	app_owner_type: storedOwnerType,
 	app_name: storedText,
 	app_public: storedBoolean,
+	app_events_json: storedEvents,
+	app_checks: storedBoolean,
+	check_runs: z.enum(['on', 'off', 'awaiting_acceptance']),
 	app_credential_ref: storedVaultRef,
 	webhook_url: storedText,
 	webhook_secret_ref: storedVaultRef,
@@ -78,6 +96,9 @@ const storedFieldLabels: Readonly<Record<string, string>> = {
 	connection_id: 'connection id',
 	app_owner: 'app owner',
 	app_owner_type: 'app owner type',
+	app_events_json: 'app events',
+	app_checks: 'app checks',
+	check_runs: 'check runs',
 	app_name: 'app name',
 	app_public: 'app public',
 	webhook_url: 'webhook URL',
@@ -121,6 +142,8 @@ export function decodeAttempt(row: GitHubSetupAttemptRow): GitHubSetupAttempt {
 		appId: fields.app_id,
 		appSlug: fields.app_slug,
 		appHtmlUrl: fields.app_html_url,
+		appEvents: fields.app_events_json,
+		appChecks: fields.app_checks,
 		appCredentialRef: fields.app_credential_ref,
 		webhookSecretRef: fields.webhook_secret_ref,
 		lastErrorCode: parseOptionalErrorCode(row.last_error_code),
@@ -167,6 +190,9 @@ export function decodeConnection(row: GitHubSourceConnectionRow): GitHubSourceCo
 		appOwnerType: fields.app_owner_type,
 		appName: fields.app_name,
 		appPublic: fields.app_public,
+		appEvents: fields.app_events_json,
+		appChecks: fields.app_checks,
+		checkRuns: fields.check_runs,
 		appCredentialRef: fields.app_credential_ref,
 		webhookUrl: fields.webhook_url,
 		webhookSecretRef: fields.webhook_secret_ref,

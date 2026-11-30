@@ -60,6 +60,21 @@ export interface GitHubSourceRepositoryDto {
 /** Who owns a connection's GitHub App: an organization, or a personal account. */
 export type GitHubSourceOwnerType = 'Organization' | 'User'
 
+/**
+ * The webhook events a source connection's App may subscribe to. `push` triggers deploys and is required;
+ * `pull_request` and `check_run` drive the access check on a pull request. Control refuses an App subscribed to any other.
+ */
+export const GITHUB_SOURCE_APP_EVENTS = ['push', 'pull_request', 'check_run'] as const
+
+export type GitHubSourceAppEvent = (typeof GITHUB_SOURCE_APP_EVENTS)[number]
+
+/**
+ * Whether Control posts the access check on the pull requests of a connection's repositories: `on`; `off`, the App
+ * lacks Checks write or the `pull_request` event (an App made before the check, or one its operator opted out by
+ * removing them); `awaiting_acceptance`, the App asks for them and the installation's owner has not accepted yet.
+ */
+export type GitHubCheckRunsState = 'on' | 'off' | 'awaiting_acceptance'
+
 export interface GitHubSourceConnectionAppDto {
 	readonly id: number
 	readonly slug: string
@@ -69,10 +84,13 @@ export interface GitHubSourceConnectionAppDto {
 		readonly login: string
 		readonly type: GitHubSourceOwnerType
 	}
+	/** What Control uses of the App: deploy tokens read contents; Checks write is reported when the App holds it. */
 	readonly permissions: {
 		readonly contents: 'read'
+		readonly checks?: 'write'
 	}
-	readonly events: readonly ['push']
+	/** The events the App was verified subscribed to. */
+	readonly events: readonly GitHubSourceAppEvent[]
 }
 
 export interface GitHubSourceConnectionInstallationDto {
@@ -125,6 +143,7 @@ export interface GitHubSourceConnectionConnectedDto extends GitHubSourceConnecti
 	readonly connectionId: string
 	readonly app: GitHubSourceConnectionAppDto
 	readonly installation: GitHubSourceConnectionInstallationDto
+	readonly checkRuns: GitHubCheckRunsState
 }
 
 export type GitHubSourceConnectionWorkflowDto = Exclude<GitHubSourceConnectionStatusDto, GitHubSourceConnectionConnectedDto>

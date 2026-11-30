@@ -76,6 +76,8 @@ async function attemptAtAppVerified(
 		appId: options.appId ?? '123',
 		appSlug,
 		appHtmlUrl: `https://github.com/apps/${appSlug}`,
+		appEvents: ['push'],
+		appChecks: false,
 	})
 	if (verified === null) throw new Error('App verification checkpoint failed')
 	return verified
@@ -167,6 +169,8 @@ async function configuredAttempt() {
 		appId: '123',
 		appSlug: 'fabrika-source',
 		appHtmlUrl: 'https://github.com/apps/fabrika-source',
+		appEvents: ['push'],
+		appChecks: false,
 	})
 	if (verified === null) throw new Error('App verification checkpoint failed')
 	const webhook = await vault.prepareSecret('platform', githubWebhookSecretLabel(started.id), 'webhook-value')
@@ -490,6 +494,7 @@ describe('GitHubConnectionStore', () => {
 			installationSelection: 'selected',
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
+			checkRuns: 'off',
 		})
 		expect(connection).toMatchObject({ appOwner: 'acme', appCredentialRef: flow.credential.ref })
 		expect(await flow.store.getAttempt(flow.started.id)).toMatchObject({ status: 'completed', appCredentialRef: flow.credential.ref })
@@ -572,6 +577,7 @@ describe('GitHubConnectionStore', () => {
 			installationSelection: 'selected',
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
+			checkRuns: 'off',
 		}
 		expect(await flow.store.publishConnection({ ...base, webhookUrl: 'https://evil.example/webhooks/github' })).toBeNull()
 		expect(await flow.store.publishConnection({ ...base, installationAccountLogin: 'other' })).toBeNull()
@@ -643,6 +649,7 @@ describe('GitHubConnectionStore', () => {
 			installationSelection: 'selected',
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
+			checkRuns: 'off',
 		}
 		const outcomes = await Promise.allSettled([left.publishConnection(input), right.publishConnection(input)])
 		expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1)
@@ -680,6 +687,7 @@ describe('GitHubConnectionStore', () => {
 			installationSelection: 'selected',
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
+			checkRuns: 'off',
 		})
 		gate.release()
 		await expect(start).rejects.toThrow('could not be started')
@@ -702,6 +710,7 @@ describe('GitHubConnectionStore', () => {
 			installationSelection: 'selected',
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
+			checkRuns: 'off',
 		})).rejects.toBeInstanceOf(GitHubConnectionCasError)
 		expect((await flow.store.getAttempt(flow.started.id))?.phase).toBe('installation_required')
 		expect((await flow.store.listConnections({ limit: 1 })).items).toEqual([])
@@ -727,6 +736,7 @@ describe('GitHubConnectionStore', () => {
 			installationSelection: 'selected',
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
+			checkRuns: 'off',
 		})
 		const controller = new AbortController()
 		controller.abort()
@@ -748,6 +758,7 @@ describe('GitHubConnectionStore', () => {
 			installationSelection: 'selected',
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
+			checkRuns: 'off',
 		})
 		expect(await provider.getSecret()).toBe('webhook-value')
 	})
@@ -764,6 +775,7 @@ describe('GitHubConnectionStore', () => {
 			installationSelection: 'selected',
 			verifiedRepositories: ['acme/a', 'acme/z'],
 			verifiedAt: 1_000,
+			checkRuns: 'off',
 		})
 		await flow.vault.delete(flow.webhook.ref)
 		const connected = new GitHubConnectionWebhookSecretProvider(flow.store, flow.vault, flow.started.id)

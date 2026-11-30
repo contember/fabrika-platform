@@ -1,4 +1,5 @@
 import type {
+	GitHubSourceAppEvent,
 	GitHubSourceConnectionAppDto,
 	GitHubSourceConnectionConnectedDto,
 	GitHubSourceConnectionListInput,
@@ -120,6 +121,7 @@ export function connectionDto(provider: string, connection: GitHubSourceConnecti
 			repositorySelection: connection.installationSelection,
 			verifiedRepositories: connection.verifiedRepositories.map(splitRepository),
 		},
+		checkRuns: connection.checkRuns,
 	}
 }
 
@@ -136,6 +138,8 @@ function attemptAppDto(attempt: GitHubSetupAttempt): GitHubSourceConnectionAppDt
 		appPublic: attempt.desiredPublic,
 		appOwner: attempt.desiredOwner,
 		appOwnerType: attempt.desiredOwnerType,
+		appEvents: attempt.appEvents,
+		appChecks: attempt.appChecks,
 	})
 }
 
@@ -146,6 +150,8 @@ function appDto(state: {
 	readonly appPublic: boolean
 	readonly appOwner: string
 	readonly appOwnerType: GitHubSourceOwnerType
+	readonly appEvents: readonly GitHubSourceAppEvent[]
+	readonly appChecks: boolean
 }): GitHubSourceConnectionAppDto {
 	const id = Number(state.appId)
 	if (!Number.isSafeInteger(id) || id <= 0) throw new SourceConnectionWorkflowError(500)
@@ -155,8 +161,8 @@ function appDto(state: {
 		htmlUrl: state.appHtmlUrl,
 		public: state.appPublic,
 		owner: { login: state.appOwner, type: state.appOwnerType },
-		permissions: { contents: 'read' },
-		events: ['push'],
+		permissions: state.appChecks ? { contents: 'read', checks: 'write' } : { contents: 'read' },
+		events: state.appEvents,
 	}
 }
 

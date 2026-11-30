@@ -68,11 +68,20 @@ A user principal with `source.connection.manage` (service tokens are refused) cr
    Control origin, the owner, its type and the requested repositories. Only one nonterminal setup may
    exist at a time; connected rows do not block a new one.
 2. The browser runs GitHub's manifest flow. `@fabrika/github-app` builds the manifest: private App,
-   Contents and Pull requests write, the `push` event only, fixed `github.com`. No personal access token
-   is ever asked for. Deploys need only Contents read; the write permissions serve MCP authoring
-   ([ADR-0049](0049-author-applications-through-mcp-in-control.md)), which commits to workspace branches and
-   opens pull requests. Each token is narrower than the App: a deploy mints a repository-scoped token with
-   Contents read only, and only a workspace operation mints one with both write permissions.
+   Contents, Pull requests and Checks write, the events `push`, `pull_request` and `check_run`, fixed `github.com`.
+   No personal access token is ever asked for. Deploys need only Contents read and `push`; Contents and Pull
+   requests write serve MCP authoring ([ADR-0049](0049-author-applications-through-mcp-in-control.md)), which
+   commits to workspace branches and opens pull requests; Checks write and the two other events serve the access
+   check on a pull request ([spec](../specs/access-diff-as-a-github-check.md)). Each token is narrower than the App:
+   a deploy mints a repository-scoped token with Contents read only, and only a workspace operation mints one with
+   both write permissions. Control accepts an App subscribed to `push` alone or with any of `pull_request` and
+   `check_run`, and refuses any other event, since a wider subscription delivers data nothing here reads. The
+   connection records the App's verified events and Checks write, and its check state: `on` when the App holds
+   Checks write and `pull_request` and the installation accepted them, `awaiting_acceptance` when the installation
+   has not yet, `off` otherwise. An App made before the check stays `off` and keeps deploying. An operator who
+   does not want the check on a connection (it shows every reader of the repository what the environments
+   publish) removes Checks write from that connection's App: each connection has its own App, so that is the
+   per-connection opt-out, and no Control setting duplicates it.
 3. The console's callback requires the principal that started the setup; the handoff callback below requires a
    minted link instead. Either consumes the state once, exchanges the code, and writes the App id and private key
    into the vault **in the same transaction as the setup checkpoint, before it reports success**.
@@ -118,8 +127,9 @@ A user principal with `source.connection.manage` (service tokens are refused) cr
 
 **Recovery.** Every setup step resumes from its durable checkpoint, so an interrupted setup is
 repaired by re-running the remaining steps. A stable connection can be reconciled: Control
-re-verifies the App identity with the vault key and reapplies the webhook configuration. Neither
-operation changes the connection id, the App, the installation or the application bindings.
+re-verifies the App identity with the vault key, reads the installation by id, records the App's events,
+Checks write and the check state, and reapplies the webhook configuration. Neither operation changes the
+connection id, the App, the installation or the application bindings.
 
 **Binding.** A private application binds the pair `(connectionId, installationId)` at registration,
 chosen from the repository owner's connection. Every private operation names both. An installation

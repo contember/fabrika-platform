@@ -359,6 +359,21 @@ the page posts it back, and the answer is a manifest whose callback and setup UR
 refusal on the handoff routes, tell the owner the outcome instead of sending them to the console. The administrator's
 page follows the setup as usual ([ADR-0029](../decisions/0029-github-app-sources.md)).
 
+**The access check on pull requests.** An App created from the console asks for Checks write and the events
+`pull_request` and `check_run` besides `push`; the connection reports its check state (`checkRuns`: `on`, `off`,
+`awaiting_acceptance`) beside the App's verified permissions and events. An App created before that subscribes to
+`push` alone and stays `off`. To turn the check on for such a connection:
+
+1. Upgrade the installation first. A Control release before this one refuses an App subscribed to any event but
+   `push`, so a reconcile would answer 409 once the App is edited.
+2. In the App's settings on GitHub, add Checks: read and write, and subscribe to the Pull request and Check run events.
+3. GitHub asks the owner of each installation (the organization owner, or the personal account itself) to accept the
+   new permissions; the App keeps its old ones until they do.
+4. Reconcile the connection (`sourceConnection.reconcile`, the console's reconcile action): it records `on`, or
+   `awaiting_acceptance` while the owner has not accepted.
+
+To opt a connection out, remove Checks write from its App and reconcile; deploys never depend on it.
+
 Before the browser can observe success, Control stores GitHub's one-time App id
 and private key in its encrypted platform vault, in the same transaction as the setup checkpoint. The
 setup state stores only nonsecret phases, hashes, verified identities and vault references.

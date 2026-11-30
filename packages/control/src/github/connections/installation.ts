@@ -6,7 +6,7 @@ import { advanceWithDeadline, CONFIGURATION_DEADLINE_MS, matchesConnectionIdenti
 import { audit, linkedDeadline, requireHuman, type SourceConnectionRequestDeps, type SourceConnectionWorkflowDeps, throwIfAborted } from './context'
 import { appOwnerFailed, reconcileUnavailable, repairFailed, SourceConnectionWorkflowError, sourceUnavailable } from './errors'
 import { type GitHubSetupAttempt, type GitHubSetupPhase, type GitHubSourceConnection } from './model'
-import type { SourceGitHubAppIdentity, SourceInstallationScope, SourceInstallationVerification } from './port'
+import { checkRunsState, type SourceGitHubAppIdentity, type SourceInstallationScope, type SourceInstallationVerification } from './port'
 import { githubWebhookSecretLabel } from './secrets'
 import { connectionDto, splitRepository, workflowDto } from './status'
 
@@ -132,6 +132,7 @@ async function publishVerifiedInstallation(
 		installationSelection: verification.repositorySelection,
 		verifiedRepositories: attempt.requestedRepositories,
 		verifiedAt: deps.now?.() ?? Math.floor(Date.now() / 1000),
+		checkRuns: checkRunsState({ appChecks: attempt.appChecks, appEvents: attempt.appEvents }, verification),
 	})
 	if (published === null) throw new SourceConnectionWorkflowError(409)
 	if (caller !== null) await audit(caller, 'source.connection.connected', attempt.id)
@@ -175,6 +176,7 @@ export async function reconcileSourceConnection(deps: SourceConnectionWorkflowDe
 	const connection = await deps.env.REPOSITORIES.githubConnections.getConnectionById(connectionId)
 	if (connection === null) throw new SourceConnectionWorkflowError(404)
 	const deadline = linkedDeadline(deps.request.signal, CONFIGURATION_DEADLINE_MS)
+	let reconciled = connection
 	try {
 		const credential = { credentialRef: connection.appCredentialRef, connectionId: connection.connectionId, signal: deadline.signal }
 		let app: SourceGitHubAppIdentity
@@ -186,6 +188,26 @@ export async function reconcileSourceConnection(deps: SourceConnectionWorkflowDe
 		}
 		if (!matchesConnectionIdentity(connection, app)) {
 			throw new SourceConnectionWorkflowError(409, 'the vault-held key belongs to a different GitHub App')
+		}
+		let installation: SourceInstallationVerification | null = null
+		try {
+			installation = await deps.source.readInstallation({
+				...credential,
+				installationId: connection.installationId,
+				accountLogin: connection.installationAccountLogin,
+			})
+		} catch {
+			throwIfAborted(deps.request.signal)
+			// The check state is extra; an unreadable installation (a renamed account among them) never blocks the webhook repair.
+			console.warn(`GitHub connection ${connection.connectionId}: installation unreadable; check-run state kept`)
+		}
+		if (installation !== null) {
+			const appChecks = app.permissions.checks === 'write'
+			reconciled = await deps.env.REPOSITORIES.githubConnections.recordAppAccess(connection.connectionId, {
+				appEvents: app.events,
+				appChecks,
+				checkRuns: checkRunsState({ appChecks, appEvents: app.events }, installation),
+			}) ?? connection
 		}
 		const secretVault = await vault(deps.env)
 		const webhookSecret = await secretVault.getSecretForPurpose(connection.webhookSecretRef, {
@@ -202,7 +224,7 @@ export async function reconcileSourceConnection(deps: SourceConnectionWorkflowDe
 		deadline.dispose()
 	}
 	await audit(deps.auth, 'source.connection.reconcile', connection.connectionId)
-	return connectionDto(deps.source.provider, connection)
+	return connectionDto(deps.source.provider, reconciled)
 }
 
 function installationScope(attempt: GitHubSetupAttempt): SourceInstallationScope {

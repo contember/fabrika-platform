@@ -1,4 +1,5 @@
 import type { AuthContext, DomainEvent } from '@fabrika/auth'
+import type { GitHubSourceAppEvent } from '@fabrika/control-contract'
 import { describe, expect, test } from 'bun:test'
 import type { Env } from '../env'
 import { handoffRefusal } from '../github/connections/browser'
@@ -30,6 +31,7 @@ import type {
 	SourceConnectionCredential,
 	SourceConnectionPort,
 	SourceGitHubAppIdentity,
+	SourceInstallationReadInput,
 	SourceInstallationScope,
 	SourceInstallationVerification,
 	SourceInstallationVerificationInput,
@@ -73,12 +75,17 @@ class FakeSourceConnection implements SourceConnectionPort {
 		installationId: 456,
 		accountLogin: 'acme',
 		repositorySelection: 'selected',
+		checksWrite: false,
+		events: ['push'],
 	}
 	readonly calls: string[] = []
+	appChecks = false
+	appEvents: GitHubSourceAppEvent[] = ['push']
 	readonly credentialRefs: string[] = []
 	githubOwner = 'acme'
 	githubOwnerType: 'Organization' | 'User' = 'Organization'
 	readonly installationScopes: SourceInstallationScope[] = []
+	readInstallationFails = false
 	githubAppId = 123
 	githubAppSlug = 'fabrika-source'
 	verifyFails = false
@@ -93,7 +100,8 @@ class FakeSourceConnection implements SourceConnectionPort {
 		if (this.verifyFails) return Promise.reject(new Error('verify failed with private material'))
 		if (this.verifyFailure !== undefined) return Promise.reject(this.verifyFailure)
 		this.credentialRefs.push(input.credentialRef)
-		return Promise.resolve(identity(this.githubOwner, this.githubAppId, this.githubAppSlug, this.githubOwnerType))
+		const app = identity(this.githubOwner, this.githubAppId, this.githubAppSlug, this.githubOwnerType)
+		return Promise.resolve({ ...app, permissions: this.appChecks ? { contents: 'read', checks: 'write' } : app.permissions, events: this.appEvents })
 	}
 
 	configureWebhook(input: SourceWebhookConfigurationInput): Promise<void> {
@@ -110,6 +118,17 @@ class FakeSourceConnection implements SourceConnectionPort {
 		this.calls.push('installation')
 		this.installationScopes.push(input.scope)
 		return Promise.resolve(this.installation)
+	}
+
+	readInstallation(input: SourceInstallationReadInput): Promise<SourceInstallationVerification> {
+		this.calls.push('read-installation')
+		if (this.readInstallationFails) return Promise.reject(new Error('installation owned by another account'))
+		return Promise.resolve(
+			this.installation.status === 'installed' && this.installation.installationId === input.installationId
+				&& this.installation.accountLogin.toLowerCase() === input.accountLogin.toLowerCase()
+				? this.installation
+				: { status: 'missing' },
+		)
 	}
 }
 
@@ -513,7 +532,14 @@ describe('GitHub source connection workflow', () => {
 		const source = new FakeSourceConnection()
 		source.githubOwner = 'octocat'
 		source.githubOwnerType = 'User'
-		source.installation = { status: 'installed', installationId: 789, accountLogin: 'Octocat', repositorySelection: 'all' }
+		source.installation = {
+			status: 'installed',
+			installationId: 789,
+			accountLogin: 'Octocat',
+			repositorySelection: 'all',
+			checksWrite: false,
+			events: ['push'],
+		}
 		const started = await startSourceConnection(
 			deps(env, source, mutationRequest('/api/rpc')),
 			{ organization: 'Octocat', ownerType: 'User', appName: 'fabrika-source', visibility: 'private', repositories: [] },
@@ -670,7 +696,14 @@ describe('GitHub source connection workflow', () => {
 			...deps(env, source, new Request(`${ORIGIN}/api/source/github/callback?code=created&state=${token(32)}`)),
 			exchangeManifest: () => Promise.resolve(createdApp()),
 		})
-		source.installation = { status: 'installed', installationId: 456, accountLogin: 'other', repositorySelection: 'all' }
+		source.installation = {
+			status: 'installed',
+			installationId: 456,
+			accountLogin: 'other',
+			repositorySelection: 'all',
+			checksWrite: false,
+			events: ['push'],
+		}
 		await expect(verifySourceInstallation(deps(env, source, mutationRequest('/api/rpc')), started.connectionId)).rejects.toMatchObject({
 			httpStatus: 409,
 		})
@@ -694,6 +727,8 @@ describe('GitHub source connection workflow', () => {
 			installationId: 789,
 			accountLogin: 'beta',
 			repositorySelection: 'selected',
+			checksWrite: false,
+			events: ['push'],
 		}
 
 		const started = await startSourceConnection(
@@ -835,7 +870,7 @@ describe('GitHub source connection workflow', () => {
 		const reconciled = await reconcileSourceConnection(deps(env, source, mutationRequest('/api/rpc'), caller), connectionId)
 
 		expect(reconciled).toMatchObject({ state: 'connected', connectionId })
-		expect(source.calls).toEqual(['verify', 'webhook'])
+		expect(source.calls).toEqual(['verify', 'read-installation', 'webhook'])
 		expect(source.webhookSecrets).toEqual([setupSecret])
 		expect(source.webhookUrls).toEqual([`${ORIGIN}/webhooks/github/${connectionId}`])
 		expect(source.credentialRefs).toEqual([before.appCredentialRef, before.appCredentialRef])
@@ -845,6 +880,77 @@ describe('GitHub source connection workflow', () => {
 			resourceType: 'source_connection',
 			resourceId: connectionId,
 		})
+	})
+
+	test('connects an App with the access check and reports what it holds, the check on once the installation accepted it', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		source.appChecks = true
+		source.appEvents = ['push', 'pull_request', 'check_run']
+		source.installation = {
+			status: 'installed',
+			installationId: 456,
+			accountLogin: 'acme',
+			repositorySelection: 'selected',
+			checksWrite: true,
+			events: ['push', 'pull_request', 'check_run'],
+		}
+		const connectionId = await connectKeyed(env, source)
+		const connection = await env.REPOSITORIES.githubConnections.getConnectionById(connectionId)
+		expect(connection).toMatchObject({ appChecks: true, appEvents: ['push', 'pull_request', 'check_run'], checkRuns: 'on' })
+		const listed = await sourceConnectionList(deps(env, source, new Request(`${ORIGIN}/api/rpc`)), {})
+		expect(listed.items[0]).toMatchObject({
+			app: { permissions: { contents: 'read', checks: 'write' }, events: ['push', 'pull_request', 'check_run'] },
+			checkRuns: 'on',
+		})
+	})
+
+	test('a reconcile records an App edited to ask for the check: awaiting acceptance, then on once the owner accepts', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source)
+		expect(await env.REPOSITORIES.githubConnections.getConnectionById(connectionId)).toMatchObject({
+			appChecks: false,
+			appEvents: ['push'],
+			checkRuns: 'off',
+		})
+		const reconcile = () => reconcileSourceConnection(deps(env, source, mutationRequest('/api/rpc')), connectionId)
+		expect(await reconcile()).toMatchObject({ app: { permissions: { contents: 'read' }, events: ['push'] }, checkRuns: 'off' })
+
+		source.appChecks = true
+		source.appEvents = ['push', 'pull_request', 'check_run']
+		expect(await reconcile()).toMatchObject({
+			app: { permissions: { contents: 'read', checks: 'write' }, events: ['push', 'pull_request', 'check_run'] },
+			checkRuns: 'awaiting_acceptance',
+		})
+
+		source.installation = {
+			status: 'installed',
+			installationId: 456,
+			accountLogin: 'acme',
+			repositorySelection: 'selected',
+			checksWrite: true,
+			events: ['push', 'pull_request', 'check_run'],
+		}
+		expect(await reconcile()).toMatchObject({ checkRuns: 'on' })
+		expect(await env.REPOSITORIES.githubConnections.getConnectionById(connectionId)).toMatchObject({ checkRuns: 'on' })
+
+		// An operator who opts out removes Checks write from the App again.
+		source.appChecks = false
+		expect(await reconcile()).toMatchObject({ checkRuns: 'off' })
+	})
+
+	test('an unreadable installation keeps the check-run state and still repairs the webhook', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source)
+		source.appChecks = true
+		source.appEvents = ['push', 'pull_request', 'check_run']
+		source.readInstallationFails = true
+		source.calls.length = 0
+		expect(await reconcileSourceConnection(deps(env, source, mutationRequest('/api/rpc')), connectionId)).toMatchObject({ checkRuns: 'off' })
+		expect(source.calls).toEqual(['verify', 'read-installation', 'webhook'])
+		expect(await env.REPOSITORIES.githubConnections.getConnectionById(connectionId)).toMatchObject({ appChecks: false, checkRuns: 'off' })
 	})
 
 	test('refuses to recover a stable connection from a different GitHub App', async () => {
@@ -986,7 +1092,14 @@ describe("GitHub's return to the App's setup URL", () => {
 		expect((await setup(env, source, connectionId, '?installation_id=456&setup_action=install')).headers.get('location')).toBe(
 			'/settings/source?github-setup=unverified',
 		)
-		source.installation = { status: 'installed', installationId: 456, accountLogin: 'other', repositorySelection: 'all' }
+		source.installation = {
+			status: 'installed',
+			installationId: 456,
+			accountLogin: 'other',
+			repositorySelection: 'all',
+			checksWrite: false,
+			events: ['push'],
+		}
 		expect((await setup(env, source, connectionId, '?installation_id=456&setup_action=install')).headers.get('location')).toBe(
 			'/settings/source?github-setup=unverified',
 		)
@@ -1338,7 +1451,14 @@ describe('a handoff link for an organization owner', () => {
 		const source = new FakeSourceConnection()
 		source.githubOwner = 'octocat'
 		source.githubOwnerType = 'User'
-		source.installation = { status: 'installed', installationId: 789, accountLogin: 'octocat', repositorySelection: 'all' }
+		source.installation = {
+			status: 'installed',
+			installationId: 789,
+			accountLogin: 'octocat',
+			repositorySelection: 'all',
+			checksWrite: false,
+			events: ['push'],
+		}
 		const { connectionId } = await startSourceConnection(
 			deps(env, source, mutationRequest('/api/rpc')),
 			{ organization: 'octocat', ownerType: 'User', appName: 'fabrika-source', visibility: 'private', repositories: [] },

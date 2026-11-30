@@ -2,7 +2,7 @@ import { vault } from '../../services'
 import { SourceFailure } from '../source/failure'
 import { linkedDeadline, randomToken, type SourceConnectionRequestDeps } from './context'
 import { type GitHubSetupAttempt, type GitHubSetupErrorCode, type GitHubSetupPhase, type GitHubSourceConnection } from './model'
-import type { SourceGitHubAppIdentity } from './port'
+import { acceptedAppEvents, type SourceGitHubAppIdentity } from './port'
 import { githubWebhookSecretLabel } from './secrets'
 
 /** Bounds every request-driven run of GitHub App calls, so a stalled GitHub cannot hold a request open. */
@@ -22,7 +22,7 @@ async function advanceConfiguration(deps: SourceConnectionRequestDeps, initial: 
 				attempt.version,
 				'credential_stored',
 				'app_verified',
-				{ appId: String(app.id), appSlug: app.slug, appHtmlUrl: app.htmlUrl },
+				{ appId: String(app.id), appSlug: app.slug, appHtmlUrl: app.htmlUrl, appEvents: app.events, appChecks: app.permissions.checks === 'write' },
 			),
 		)
 	}
@@ -93,7 +93,7 @@ function validateIdentity(attempt: GitHubSetupAttempt, app: SourceGitHubAppIdent
 	if (
 		app.owner.login.toLowerCase() !== attempt.desiredOwner.toLowerCase()
 		|| app.public !== attempt.desiredPublic || app.permissions.contents !== 'read'
-		|| app.events.length !== 1 || app.events[0] !== 'push'
+		|| acceptedAppEvents(app.events) === null
 	) throw new Error('verified App identity does not match setup')
 }
 
@@ -102,7 +102,7 @@ export function matchesConnectionIdentity(connection: GitHubSourceConnection, ap
 		&& app.id === Number(connection.appId) && app.slug === connection.appSlug && app.htmlUrl === connection.appHtmlUrl
 		&& app.public === connection.appPublic && app.owner.type === connection.appOwnerType
 		&& app.owner.login.toLowerCase() === connection.appOwner.toLowerCase()
-		&& app.permissions.contents === 'read' && app.events.length === 1 && app.events[0] === 'push'
+		&& app.permissions.contents === 'read' && acceptedAppEvents(app.events) !== null
 }
 
 function validRemoteIdentity(app: SourceGitHubAppIdentity): boolean {

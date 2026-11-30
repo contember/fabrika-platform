@@ -1,4 +1,4 @@
-import type { GitHubSourceOwnerType } from '@fabrika/control-contract'
+import type { GitHubCheckRunsState, GitHubSourceAppEvent, GitHubSourceOwnerType } from '@fabrika/control-contract'
 
 export type GitHubSetupStatus = 'active' | 'repair_required' | 'completed' | 'failed'
 
@@ -49,6 +49,9 @@ export interface GitHubSetupAttempt {
 	appId: string | null
 	appSlug: string | null
 	appHtmlUrl: string | null
+	/** The verified App's events and Checks write; `push` alone and false before `app_verified`. */
+	appEvents: GitHubSourceAppEvent[]
+	appChecks: boolean
 	appCredentialRef: string | null
 	webhookSecretRef: string | null
 	lastErrorCode: GitHubSetupErrorCode | null
@@ -67,6 +70,10 @@ export interface GitHubSourceConnection {
 	appOwnerType: GitHubSourceOwnerType
 	appName: string
 	appPublic: boolean
+	/** The App's events and Checks write, as last verified (at connection, or a reconcile). */
+	appEvents: GitHubSourceAppEvent[]
+	appChecks: boolean
+	checkRuns: GitHubCheckRunsState
 	appCredentialRef: string
 	webhookUrl: string
 	webhookSecretRef: string
@@ -104,6 +111,8 @@ export interface GitHubSetupAttemptRow {
 	app_id: string | null
 	app_slug: string | null
 	app_html_url: string | null
+	app_events_json: string
+	app_checks: number
 	app_credential_ref: string | null
 	webhook_secret_ref: string | null
 	last_error_code: string | null
@@ -122,6 +131,9 @@ export interface GitHubSourceConnectionRow {
 	app_owner_type: string
 	app_name: string
 	app_public: number
+	app_events_json: string
+	app_checks: number
+	check_runs: string
 	app_credential_ref: string
 	webhook_url: string
 	webhook_secret_ref: string
@@ -163,6 +175,8 @@ export interface GitHubSetupPatch {
 	appId?: string
 	appSlug?: string
 	appHtmlUrl?: string
+	appEvents?: readonly GitHubSourceAppEvent[]
+	appChecks?: boolean
 	lastErrorCode?: GitHubSetupErrorCode
 }
 
@@ -175,6 +189,14 @@ export interface PublishGitHubConnectionInput {
 	installationSelection: 'all' | 'selected'
 	verifiedRepositories: readonly string[]
 	verifiedAt: number
+	checkRuns: GitHubCheckRunsState
+}
+
+/** What a reconcile learned of a connection's App and installation. */
+export interface GitHubConnectionAppAccess {
+	appEvents: readonly GitHubSourceAppEvent[]
+	appChecks: boolean
+	checkRuns: GitHubCheckRunsState
 }
 
 export type GitHubSetupSecretKind = 'app-credential' | 'webhook'

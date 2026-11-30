@@ -17,7 +17,8 @@ const manifestConversionSchema = appReferenceSchema.extend({
 
 /**
  * Build the one App manifest used by Fabrika repository source and MCP authoring. The write permissions serve
- * MCP authoring's branches and pull requests (`openRepository`); deploy tokens are minted with Contents read only.
+ * MCP authoring's branches and pull requests (`openRepository`), Checks write Control's access check on a pull request;
+ * deploy tokens are minted with Contents read only.
  */
 export function buildGitHubAppManifest(input: GitHubAppManifestInput): Readonly<Record<string, unknown>> {
 	validateManifestInput(input)
@@ -28,8 +29,8 @@ export function buildGitHubAppManifest(input: GitHubAppManifestInput): Readonly<
 		...(input.redirectUrl === undefined ? {} : { redirect_url: input.redirectUrl }),
 		...(input.setupUrl === undefined ? {} : { setup_url: input.setupUrl, setup_on_update: true }),
 		public: input.public,
-		default_permissions: { contents: 'write', pull_requests: 'write', metadata: 'read' },
-		default_events: ['push'],
+		default_permissions: { contents: 'write', pull_requests: 'write', checks: 'write', metadata: 'read' },
+		default_events: ['push', 'pull_request', 'check_run'],
 	}
 }
 

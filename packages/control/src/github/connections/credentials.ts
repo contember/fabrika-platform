@@ -68,6 +68,7 @@ export interface SourceGitHubClient {
 	resolveOrganizationInstallation(organization: string, signal?: AbortSignal): Promise<GitHubAppInstallation | null>
 	resolveUserInstallation(user: string, signal?: AbortSignal): Promise<GitHubAppInstallation | null>
 	resolveRepositoryInstallation(owner: string, repository: string, signal?: AbortSignal): Promise<GitHubAppInstallation | null>
+	getInstallation(installationId: number, accountLogin: string, signal?: AbortSignal): Promise<GitHubAppInstallation | null>
 	mintRepositoryToken(input: GitHubRepositoryTokenRequest): Promise<GitHubInstallationToken>
 }
 

@@ -181,6 +181,17 @@ export class GitHubAppClient {
 		return this.decodeInstallation(body, owner)
 	}
 
+	/** Read one installation of this App by id, bound to the account that must own it. A 404 is an expected miss. */
+	async getInstallation(installationId: number, accountLogin: string, signal?: AbortSignal): Promise<GitHubAppInstallation | null> {
+		if (!isPositiveSafeInteger(installationId)) throw configurationError()
+		validateRepositoryComponent(accountLogin)
+		const body = await this.requestJson(`/app/installations/${installationId}`, {}, signal, true)
+		if (body === NOT_FOUND) return null
+		const installation = this.decodeInstallation(body, accountLogin)
+		if (installation.id !== installationId) throw responseError()
+		return installation
+	}
+
 	/** Mint a read-only token restricted to one repository in the selected installation. */
 	async mintRepositoryToken(input: GitHubRepositoryTokenRequest): Promise<GitHubInstallationToken> {
 		return this.mintToken(input, { contents: 'read' })
@@ -290,7 +301,15 @@ export class GitHubAppClient {
 	private decodeInstallation(body: unknown, accountLogin: string, requiredType?: 'Organization' | 'User'): GitHubAppInstallation {
 		const result = installationSchema.safeParse(body)
 		if (!result.success) throw responseError()
-		const { id, app_id: appId, target_type: targetType, account: { login, type: accountType }, repository_selection: repositorySelection } = result.data
+		const {
+			id,
+			app_id: appId,
+			target_type: targetType,
+			account: { login, type: accountType },
+			repository_selection: repositorySelection,
+			permissions,
+			events,
+		} = result.data
 		if (
 			String(appId) !== this.appId || accountType !== targetType
 			|| (requiredType !== undefined && targetType !== requiredType)
@@ -298,7 +317,7 @@ export class GitHubAppClient {
 		) {
 			throw responseError()
 		}
-		return { id, accountLogin: login, accountType: targetType, repositorySelection }
+		return { id, accountLogin: login, accountType: targetType, repositorySelection, checksWrite: permissions?.checks === 'write', events: events ?? [] }
 	}
 
 	private now(): number {
