@@ -19,7 +19,14 @@ export interface CheckRunEnvironment {
 
 export type CheckRunResult =
 	/** `waits`: on a protected environment, a deploy of this change would wait for a person (`gate` of its lines). */
-	| { readonly kind: 'classified'; readonly outcome: AccessOutcome; readonly changes: readonly AccessChangeDto[]; readonly waits: boolean }
+	| {
+		readonly kind: 'classified'
+		readonly outcome: AccessOutcome
+		readonly changes: readonly AccessChangeDto[]
+		readonly waits: boolean
+		/** The digest of the head's snapshot. */
+		readonly candidateDigest: string
+	}
 	/** The deploy would refuse the commit, for this reason: a fixed line that names no checkout text but file names. */
 	| { readonly kind: 'refused'; readonly reason: string }
 	/** The commit's files could not be read: a fixed code. */

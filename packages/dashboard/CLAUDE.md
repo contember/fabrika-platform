@@ -94,6 +94,9 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   opens prod, else the first environment. Its roles show how many hold each one (`lib/role-holders.ts`) to an IAM
   administration that manages the environment or a caller who administers its people: one `appPeople.holders` read per environment
   opened, which IAM records.
+- **A pull request's access check opens at `/access-checks/:id/:env/:sha`** (`routes/access-checks/detail.tsx`), outside
+  `/apps/:id`, so a caller with only `deploy.read` there reaches it. It renders the stored classification with the
+  approval page's `ChangeSummary` and `ChangeBody`, without the surface column (`endpoints={null}`).
 - **An application's page offers an IAM administrator "Grant me Admin" per environment** (`lib/self-admin.ts`,
   `components/app-detail/AdminAccessSection.tsx`): an ordinary `grants.create` of the built-in `admin` to the caller,
   no expiry by default (8 hours or 7 days selectable). A held Admin is revoked in place: `grants.delete` of its one

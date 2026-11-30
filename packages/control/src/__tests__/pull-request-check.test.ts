@@ -6,17 +6,20 @@ import type { GitHubCheckRunInput, GitHubChecksClient } from '@fabrika/github-ap
 import { type BlobStore, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
+import { getPullRequestAccessUseCase } from '../approval/pull-request-access'
 import { runPullRequestAccessJob } from '../approval/pull-request-check'
 import { approvedSnapshot, snapshotDigest } from '../approval/snapshot'
 import type { ControlRepositories } from '../db'
 import type { ChecksAccess, ChecksOpenInput } from '../github/connections/checks'
 import type { CommitSource } from '../github/source/commit-files'
 import { SourceFailure } from '../github/source/failure'
+import { appScope, envScope } from '../iam'
 import { executeDeploy, type PullRequestAccessJobMessage } from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
 import { memoryCommits } from './helpers/commits'
 import { BASE, edited, WITH_EXPORT } from './helpers/contracts'
 import { createHarness } from './helpers/harness'
+import { authWithPermissions } from './helpers/iam'
 import { makeFakeLock } from './helpers/lock'
 
 const ENVELOPE = JSON.stringify({ provider: 'harbor', version: 1, payload: {} })
@@ -175,6 +178,9 @@ function job(w: World, headSha: string, rerequested = false) {
 	}, rerequested ? { ...message(headSha), rerequested: true } : message(headSha))
 }
 
+/** A claim's result, never read: its job has not posted the check. */
+const IN_FLIGHT = JSON.stringify({ kind: 'refused', reason: 'in flight' })
+
 const message = (headSha: string): PullRequestAccessJobMessage => ({
 	kind: 'pull_request_access',
 	connectionId: 'connection-a',
@@ -199,7 +205,7 @@ describe('the access check of a pull request head', () => {
 		const stage = byName.get('fabrika access (stage)')
 		expect(stage).toMatchObject({
 			method: 'create',
-			input: { headSha: WIDENS, conclusion: 'neutral', detailsUrl: `${CONSOLE}/apps/notes/access/stage` },
+			input: { headSha: WIDENS, conclusion: 'neutral', detailsUrl: `${CONSOLE}/access-checks/notes/stage/${WIDENS}` },
 		})
 		expect(stage?.input.title).toStartWith('Widens access on stage: applies at deploy (')
 		expect(stage?.input.summary).toContain('/site')
@@ -284,6 +290,7 @@ describe('the access check of a pull request head', () => {
 				candidate_digest: null,
 				outcome: 'widening',
 				pull_number: 7,
+				result: IN_FLIGHT,
 			}),
 		).toBe(true)
 
@@ -357,6 +364,7 @@ describe('the access check of a pull request head', () => {
 			candidate_digest: null,
 			outcome: 'widening',
 			pull_number: 7,
+			result: IN_FLIGHT,
 		})
 
 		expect(await job(w, WIDENS, true)).toEqual({ status: 'checked', posted: 1 })
@@ -416,5 +424,53 @@ describe('the access check of a pull request head', () => {
 		w.sqlite.query(`UPDATE apps SET github_installation_id = 43 WHERE id = 'notes'`).run()
 		expect(await job(w, WIDENS)).toEqual({ status: 'skipped', posted: 0 })
 		expect(w.posted).toEqual([])
+	})
+})
+
+describe('the console page of an access check', () => {
+	const readerOf = (scope: ReturnType<typeof appScope>) => authWithPermissions([{ action: 'deploy.read', scope }])
+	const page = (w: World, env: string, headSha: string, auth = readerOf(appScope('notes'))) =>
+		getPullRequestAccessUseCase({ repositories: w.db, auth }, { appId: 'notes', env, headSha })
+
+	test('answers the classification the check posted, on each compared environment', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+
+		const stage = await page(w, 'stage', WIDENS)
+		expect(stage).toMatchObject({ appId: 'notes', env: 'stage', headSha: WIDENS, pullNumber: 7 })
+		expect(stage.result).toMatchObject({ kind: 'classified', outcome: 'widening', protected: false, waits: false, deployedByMerge: true })
+		expect(stage.result?.kind === 'classified' ? stage.result.changes.map((change) => change.line) : []).toContain(
+			'New endpoint `site` (GET /site/*) for anyone, without signing in',
+		)
+		const live = await page(w, 'live', WIDENS, readerOf(envScope('live')))
+		expect(live.result).toMatchObject({ kind: 'classified', outcome: 'widening', protected: true, deployedByMerge: false })
+	})
+
+	test('a refused head reads as its refusal; a re-run replaces what the page reads', async () => {
+		const w = await world()
+		await job(w, NO_CONTRACT)
+		expect((await page(w, 'stage', NO_CONTRACT)).result).toMatchObject({ kind: 'refused' })
+
+		await job(w, WIDENS)
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+		await job(w, WIDENS, true)
+		expect((await page(w, 'stage', WIDENS)).result).toMatchObject({ kind: 'classified', outcome: 'none', changes: [] })
+	})
+
+	test('is the same 404 without deploy.read at the coordinates, and for a head with no posted check', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+
+		for (
+			const auth of [
+				readerOf(appScope('other')),
+				readerOf(envScope('preview')),
+				authWithPermissions([{ action: 'app.manage', scope: appScope('notes') }]),
+			]
+		) {
+			await expect(page(w, 'stage', WIDENS, auth)).rejects.toMatchObject({ httpStatus: 404, message: 'access check not found' })
+		}
+		await expect(page(w, 'stage', UNCHANGED)).rejects.toMatchObject({ httpStatus: 404, message: 'access check not found' })
+		await expect(page(w, 'preview', WIDENS)).rejects.toMatchObject({ httpStatus: 404, message: 'access check not found' })
 	})
 })

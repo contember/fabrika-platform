@@ -141,13 +141,29 @@ export default createPage()
  * one step away. A run classified before lines carried facts shows its lines in their effect sections.
  */
 export function AccessChangeView({ view, approval, covered = 0 }: { view: ApprovalView; approval: ApprovalDto; covered?: number }) {
-	const endpoints = new Map(approval.endpoints.map((endpoint) => [endpoint.id, endpoint]))
-	const crossOrigins = approval.crossOrigins
-	// The framework's default limits, said once: a row says only the limits of its own.
-	const defaults = approval.endpoints.flatMap(surfaceNotes).find((note) => note.default === true)
 	return (
 		<>
-			{approval.changes.length > 0 && <Summary view={view} approval={approval} covered={covered} />}
+			{approval.changes.length > 0 && <ChangeSummary view={view} outcome={outcomeSentence(approval)} covered={covered} />}
+			<ChangeBody view={view} changes={approval.changes} endpoints={approval.endpoints} crossOrigins={approval.crossOrigins} />
+		</>
+	)
+}
+
+/**
+ * Who gains access, what changes in data and runtime, and every line. Without the candidate's `endpoints` (null) a
+ * caller group says nothing of what stands in front of each endpoint.
+ */
+export function ChangeBody({ view, changes, endpoints, crossOrigins }: {
+	view: ApprovalView
+	changes: readonly AccessChangeDto[]
+	endpoints: readonly SurfaceEndpointDto[] | null
+	crossOrigins: readonly string[] | undefined
+}) {
+	const surface = endpoints === null ? null : new Map(endpoints.map((endpoint) => [endpoint.id, endpoint]))
+	// The framework's default limits, said once: a row says only the limits of its own.
+	const defaults = (endpoints ?? []).flatMap(surfaceNotes).find((note) => note.default === true)
+	return (
+		<>
 			{view.callers.length > 0 && (
 				<section>
 					<div className="section-head">
@@ -163,7 +179,7 @@ export function AccessChangeView({ view, approval, covered = 0 }: { view: Approv
 							</>
 						)}
 					</p>
-					{view.callers.map((group) => <GroupCard key={group.key} group={group} endpoints={endpoints} crossOrigins={crossOrigins} />)}
+					{view.callers.map((group) => <GroupCard key={group.key} group={group} endpoints={surface} crossOrigins={crossOrigins} />)}
 				</section>
 			)}
 			{view.data.length > 0 && (
@@ -172,12 +188,12 @@ export function AccessChangeView({ view, approval, covered = 0 }: { view: Approv
 						<Icon name="schema" size={15} />
 						<h2>Data and runtime</h2>
 					</div>
-					{view.data.map((group) => <GroupCard key={group.key} group={group} endpoints={endpoints} crossOrigins={crossOrigins} />)}
+					{view.data.map((group) => <GroupCard key={group.key} group={group} endpoints={surface} crossOrigins={crossOrigins} />)}
 				</section>
 			)}
 			{view.unsorted.length > 0
 				? <EffectSections changes={view.unsorted} crossOrigins={crossOrigins} />
-				: <EveryLine changes={approval.changes} crossOrigins={crossOrigins} />}
+				: <EveryLine changes={changes} crossOrigins={crossOrigins} />}
 		</>
 	)
 }
@@ -257,7 +273,7 @@ const REACH_ICONS: Record<string, IconName> = { anyone: 'globe', link: 'link', a
  * The head of the page, in plain words: what the change does to endpoints and to whom, what else it changes, whether it
  * waits, and the lines to check first, each with the reason it needs a closer look.
  */
-function Summary({ view, approval, covered }: { view: ApprovalView; approval: ApprovalDto; covered: number }) {
+export function ChangeSummary({ view, outcome, covered = 0 }: { view: ApprovalView; outcome: string; covered?: number }) {
 	const { summary, impact } = view
 	const reached = impact.callers.map((entry) => {
 		const count = entry.endpoints + entry.removedEndpoints + entry.removedMounts
@@ -289,7 +305,7 @@ function Summary({ view, approval, covered }: { view: ApprovalView; approval: Ap
 						Who reaches the endpoints: <Words text={reached.join(', ')} />.
 					</p>
 				)}
-				<p className="muted">{outcomeSentence(approval)}</p>
+				<p className="muted">{outcome}</p>
 				{summary.check.length > 0 && (
 					<div className="change-summary-check">
 						<h3>Check first</h3>
@@ -366,11 +382,14 @@ function andList(items: readonly string[]): string {
 export function GroupCard(
 	{ group, endpoints, crossOrigins }: {
 		group: ChangeGroup
-		endpoints: ReadonlyMap<string, SurfaceEndpointDto>
+		/** Null: the candidate's surface is not known, so the column of what stands in front of each endpoint is left out. */
+		endpoints: ReadonlyMap<string, SurfaceEndpointDto> | null
 		crossOrigins: readonly string[] | undefined
 	},
 ) {
 	const callers = group.kind === 'caller'
+	const inFront = callers && endpoints !== null
+	const columns = callers ? (inFront ? 4 : 3) : 2
 	const title = callers ? callerGroupTitle(group.reach, group.mount, group.people) : SUBJECT_TITLES[group.subject]
 	const { closer } = group.standing
 	return (
@@ -389,17 +408,19 @@ export function GroupCard(
 			</summary>
 			<div className="card-body flush">
 				<Table
-					colSpan={callers ? 4 : 2}
+					colSpan={columns}
 					head={
 						<tr>
 							<th>{callers ? 'Endpoint' : 'Subject'}</th>
 							{callers && <th>Requires</th>}
 							<th className="grow">Change</th>
-							{callers && <th>In front of it</th>}
+							{inFront && <th>In front of it</th>}
 						</tr>
 					}
 				>
-					{group.rows.map((row) => <GroupRow key={rowKey(row)} row={row} callers={callers} endpoints={endpoints} crossOrigins={crossOrigins} />)}
+					{group.rows.map((row) => (
+						<GroupRow key={rowKey(row)} row={row} callers={callers} columns={columns} endpoints={endpoints} crossOrigins={crossOrigins} />
+					))}
 				</Table>
 			</div>
 		</details>
@@ -407,17 +428,18 @@ export function GroupCard(
 }
 
 function GroupRow(
-	{ row, callers, endpoints, crossOrigins }: {
+	{ row, callers, columns, endpoints, crossOrigins }: {
 		row: ChangeRow
 		callers: boolean
-		endpoints: ReadonlyMap<string, SurfaceEndpointDto>
+		columns: number
+		endpoints: ReadonlyMap<string, SurfaceEndpointDto> | null
 		crossOrigins: readonly string[] | undefined
 	},
 ) {
 	if (row.kind === 'folded') {
 		return (
 			<tr>
-				<td colSpan={callers ? 4 : 2}>
+				<td colSpan={columns}>
 					<details className="folded-row">
 						<summary>
 							<strong>{row.subjects.length}</strong> {callers ? 'endpoints' : 'subjects'} {foldedEffect(row)}:{' '}
@@ -437,7 +459,7 @@ function GroupRow(
 		)
 	}
 	// A removed mount may share an endpoint's name; only an endpoint has a surface row.
-	const surface = row.subject.kind === 'endpoint' ? endpoints.get(row.subject.name) : undefined
+	const surface = row.subject.kind === 'endpoint' ? endpoints?.get(row.subject.name) : undefined
 	const requirement = row.audience?.requirement ?? null
 	return (
 		<tr>
@@ -448,7 +470,7 @@ function GroupRow(
 			<td>
 				<ChangeLines changes={row.changes} crossOrigins={crossOrigins} inRow={callers} />
 			</td>
-			{callers && (
+			{callers && endpoints !== null && (
 				<td>
 					<InFrontOf surface={surface} changes={row.changes} />
 				</td>

@@ -789,6 +789,40 @@ export interface ChangeStatementDto {
 	replaces?: string
 }
 
+/**
+ * The access check Control posted on one pull request head for one environment: the page its GitHub check run links to.
+ * Information about a head, never a decision: the deploy of the merge is still classified and approved on its own.
+ */
+export interface PullRequestAccessDto {
+	appId: string
+	env: string
+	headSha: string
+	pullNumber: number
+	/** When the check was computed, unix seconds. */
+	checkedAt: number
+	/** The digest of the environment's published snapshot the head was compared with. */
+	baselineDigest: string
+	/** The result the check posted; null for a check posted before Control kept its result. */
+	result: PullRequestAccessResultDto | null
+}
+
+export type PullRequestAccessResultDto =
+	| {
+		kind: 'classified'
+		outcome: 'none' | 'no-widening' | 'widening'
+		changes: AccessChangeDto[]
+		candidateDigest: string
+		/** The published run the head was compared with; null for an environment that has published nothing. */
+		baselineRunId: string | null
+		protected: boolean
+		/** On a protected environment, a deploy of this change would wait for a person. */
+		waits: boolean
+		/** The merge deploys to the environment; otherwise it is compared with what the environment runs now. */
+		deployedByMerge: boolean
+	}
+	/** The deploy would refuse the commit: a fixed line of codes and file names. */
+	| { kind: 'refused'; reason: string }
+
 /** A run's access change against its environment's active snapshot (ADR-0050 §3). */
 export interface ApprovalDto {
 	run: RunDto
@@ -940,6 +974,7 @@ export type {
 	GitHubSourceConnectionRpcContract,
 	NamespaceIdInput,
 	OkResponse,
+	PullRequestAccessInput,
 	PutAppEnvironmentInput,
 	PutAppSecretInput,
 	PutAppVarInput,

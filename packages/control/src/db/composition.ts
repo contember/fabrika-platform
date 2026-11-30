@@ -81,7 +81,7 @@ export function createControlRepositories(db: SqlDatabase, options: ControlRepos
 		membershipKeys: new MembershipKeyRepository(db),
 		tokenKeys: new TokenKeyRepository(db),
 		pushKeys: new PushKeyRepository(db),
-		pullRequestAccessChecks: new PullRequestAccessCheckRepository(db, now),
+		pullRequestAccessChecks: new PullRequestAccessCheckRepository(db, now, options.runDocuments ?? null),
 		opsKeys: new OpsKeyRepository(db),
 		platformTransportKeys: new PlatformTransportKeyRepository(db),
 		mailMessages: new MailMessageRepository(db, options.mailContent ?? null),

@@ -2,7 +2,7 @@
 // deploy reads its commit, classified against each compared environment's published snapshot, and posted as one GitHub
 // check run per environment. It writes nothing to `runs` or `app_envs`; information only, never the gate (ADR-0022).
 
-import { gate } from '@fabrika/control-contract'
+import { gate, type PullRequestAccessResultDto } from '@fabrika/control-contract'
 import type { GitHubCheckRunInput, GitHubChecksClient } from '@fabrika/github-app'
 import { uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
@@ -85,33 +85,36 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 	const head = await openHead(deps, app, message.headSha, AbortSignal.timeout(READ_TIMEOUT_MS))
 	let posted = 0
 	for (const entry of pending) {
-		const result = head.kind === 'open' ? await classifyHead(deps, head, app.id, entry) : { result: head, candidateDigest: null }
-		const output = renderAccessCheck(await checkEnvironment(deps, entry, message.baseRef), result.result)
+		const result = head.kind === 'open' ? await classifyHead(deps, head, app.id, entry) : head
+		const environment = await checkEnvironment(deps, entry, message.baseRef)
+		const output = renderAccessCheck(environment, result)
 		const input: GitHubCheckRunInput = {
 			...output,
 			headSha: message.headSha,
-			...(deps.consoleOrigin === undefined ? {} : { detailsUrl: accessPageUrl(deps.consoleOrigin, app.id, entry.appEnv.env) }),
+			...(deps.consoleOrigin === undefined ? {} : { detailsUrl: accessCheckUrl(deps.consoleOrigin, app.id, entry.appEnv.env, message.headSha) }),
 		}
 		const logged = `access check ${app.id}/${entry.appEnv.env} #${message.pullNumber}`
-		if (entry.rerun !== null) {
-			// A re-run of a head that cannot be read now keeps the check it has; a later re-run or push reads it again.
-			if (result.result.kind === 'unreadable') {
-				log(`${logged}: kept (${outcomeCode(result.result)})`)
+		if (result.kind === 'unreadable') {
+			// A re-run keeps the check it has; a later re-run or push reads the head again.
+			if (entry.rerun !== null) {
+				log(`${logged}: kept (${outcomeCode(result)})`)
 				continue
 			}
-			log(`${logged}: ${output.conclusion} (${outcomeCode(result.result)})`)
-			const checkRunId = await postCheck(access.client, entry.previous, input)
-			await deps.repositories.pullRequestAccessChecks.recordRerun(entry.rerun.id, String(checkRunId), {
-				candidate_digest: result.candidateDigest,
-				outcome: result.result.kind === 'refused' ? 'refused' : result.result.outcome,
-			})
+			log(`${logged}: ${output.conclusion} (${outcomeCode(result)})`)
+			// Posted without a row, so the next delivery of the same head reads it again.
+			await postCheck(access.client, entry.previous, input)
 			posted++
 			continue
 		}
-		log(`${logged}: ${output.conclusion} (${outcomeCode(result.result)})`)
-		// An unread head is posted without a row, so the next delivery of the same head reads it again.
-		if (result.result.kind === 'unreadable') {
-			await postCheck(access.client, entry.previous, input)
+		log(`${logged}: ${output.conclusion} (${outcomeCode(result)})`)
+		const computed = {
+			candidate_digest: result.kind === 'classified' ? result.candidateDigest : null,
+			outcome: result.kind === 'refused' ? 'refused' as const : result.outcome,
+			result: JSON.stringify(storedResult(result, entry, environment)),
+		}
+		if (entry.rerun !== null) {
+			const checkRunId = await postCheck(access.client, entry.previous, input)
+			await deps.repositories.pullRequestAccessChecks.recordRerun(entry.rerun.id, String(checkRunId), computed)
 			posted++
 			continue
 		}
@@ -122,9 +125,8 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 			env: entry.appEnv.env,
 			head_sha: message.headSha,
 			baseline_digest: entry.baselineDigest,
-			candidate_digest: result.candidateDigest,
-			outcome: result.result.kind === 'refused' ? 'refused' : result.result.outcome,
 			pull_number: message.pullNumber,
+			...computed,
 		})
 		if (!claimed) continue
 		let checkRunId: number
@@ -194,7 +196,7 @@ async function classifyHead(
 	head: Extract<Head, { kind: 'open' }>,
 	appId: string,
 	entry: Pending,
-): Promise<{ readonly result: CheckRunResult; readonly candidateDigest: string | null }> {
+): Promise<CheckRunResult> {
 	const { appEnv, active } = entry
 	try {
 		const running = await deps.repositories.runs.getLatestSucceededRunWithSnapshot({ appId: appEnv.app_id, env: appEnv.env })
@@ -206,15 +208,12 @@ async function classifyHead(
 		})
 		const classification = classifyAccess(active.snapshot, candidate)
 		const waits = appEnv.protected === 1 && gate({ lines: classification.changes }, appEnvPolicy(appEnv)).kind !== 'pass'
-		return {
-			result: { kind: 'classified', outcome: classification.outcome, changes: classification.changes, waits },
-			candidateDigest: snapshotDigest(candidate),
-		}
+		return { kind: 'classified', outcome: classification.outcome, changes: classification.changes, waits, candidateDigest: snapshotDigest(candidate) }
 	} catch (error) {
-		if (error instanceof SourceFailure) return { result: { kind: 'unreadable', code: error.code }, candidateDigest: null }
+		if (error instanceof SourceFailure) return { kind: 'unreadable', code: error.code }
 		const reason = refusal(error)
 		if (reason === null) throw error
-		return { result: { kind: 'refused', reason }, candidateDigest: null }
+		return { kind: 'refused', reason }
 	}
 }
 
@@ -249,8 +248,28 @@ async function postCheck(client: GitHubChecksClient, previous: number | null, in
 	return (await client.createCheckRun({ ...input, signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) })).id
 }
 
-function accessPageUrl(origin: string, appId: string, env: string): string {
-	return `${origin}/apps/${encodeURIComponent(appId)}/access/${encodeURIComponent(env)}`
+/** The console page of the check (`pullRequestAccess.get`), which `deploy.read` at the coordinates opens. */
+function accessCheckUrl(origin: string, appId: string, env: string, headSha: string): string {
+	return `${origin}/access-checks/${encodeURIComponent(appId)}/${encodeURIComponent(env)}/${headSha}`
+}
+
+/** What the console page shows: the classification as the approval page reads it, or the refusal. */
+function storedResult(
+	result: Exclude<CheckRunResult, { kind: 'unreadable' }>,
+	entry: Pending,
+	environment: CheckRunEnvironment,
+): PullRequestAccessResultDto {
+	if (result.kind === 'refused') return { kind: 'refused', reason: result.reason }
+	return {
+		kind: 'classified',
+		outcome: result.outcome,
+		changes: [...result.changes],
+		candidateDigest: result.candidateDigest,
+		baselineRunId: entry.active.runId,
+		protected: environment.protected,
+		waits: result.waits,
+		deployedByMerge: environment.deployedByMerge,
+	}
 }
 
 function outcomeCode(result: CheckRunResult): string {

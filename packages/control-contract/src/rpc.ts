@@ -53,6 +53,7 @@ import type {
 	ListResponse,
 	PlanDeploymentNamespaceRequest,
 	PlanDeploymentNamespaceResponse,
+	PullRequestAccessDto,
 	PutAppEnvRequest,
 	PutAppSecretRequest,
 	PutAppVarRequest,
@@ -95,6 +96,11 @@ export interface RotateTokenKeyResponse {
 
 export interface AppEnvironmentInput extends AppIdInput {
 	readonly env: string
+}
+
+/** One environment's access check of one pull request head. */
+export interface PullRequestAccessInput extends AppEnvironmentInput {
+	readonly headSha: string
 }
 
 export interface AppNamedValueInput extends AppIdInput {
@@ -221,6 +227,10 @@ export interface ControlRpcContract {
 			suspend: RpcProcedure<AppEnvironmentInput, AppEnvDto>
 			/** Undo `suspend`: the proxy routes the environment again, or the object returns to the mode it was in. */
 			resume: RpcProcedure<AppEnvironmentInput, AppEnvDto>
+			pullRequestAccess: {
+				/** `deploy.read` at the coordinates; 404 for a head with no check, or a caller without it. */
+				get: RpcProcedure<PullRequestAccessInput, PullRequestAccessDto>
+			}
 		}
 		secrets: {
 			list: RpcProcedure<AppIdInput, ListResponse<AppSecretDto>>

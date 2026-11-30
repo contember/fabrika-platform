@@ -111,7 +111,7 @@ const audienceSchema = z.object({
 	callers: z.array(z.string()).optional(),
 }).strict()
 
-const changeSchema: z.ZodType<AccessChangeDto, z.ZodTypeDef, unknown> = z.union([
+export const changeSchema: z.ZodType<AccessChangeDto, z.ZodTypeDef, unknown> = z.union([
 	z.object({
 		effect: z.enum(['widens', 'narrows', 'neutral']),
 		line: z.string(),
