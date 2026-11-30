@@ -91,7 +91,7 @@ function dataAttentionTime(state: EnvironmentState): number | null {
 	return null
 }
 
-function attentionItems(data: OverviewData, states: ReadonlyMap<string, EnvironmentState>): AttentionItem[] {
+export function attentionItems(data: OverviewData, states: ReadonlyMap<string, EnvironmentState>): AttentionItem[] {
 	const items: AttentionItem[] = []
 	for (const env of overviewEnvironments(data)) {
 		const state = environmentStateOf(states, env)

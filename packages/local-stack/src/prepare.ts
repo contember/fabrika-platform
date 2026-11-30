@@ -32,6 +32,7 @@ import { prepareLocalSourceFixtures } from './local-source-fixtures/fixture'
 import { applicationFixtureRoot } from './local-source-fixtures/generate'
 import { MAIL_DIRECTORY } from './mail-capture'
 import { IAM_ORIGIN, LOCAL_PORT_BASE_VARIABLE, LOCAL_PORTS, OPERATIONS_ORIGIN, readRecordedPortBase, refuseMovedBase } from './ports'
+import { COMPOSE_PROJECT, COMPOSE_PROJECT_FILE, COMPOSE_PROJECT_VARIABLE, readRecordedComposeProject, refuseRenamedProject } from './project'
 import { ensureLocalGitHubApps } from './source-connection-fixture'
 
 export const REPO_ROOT = resolve(import.meta.dir, '..', '..', '..')
@@ -400,10 +401,12 @@ const generateProxyConfigs = async (mcp: boolean): Promise<void> => {
 	])
 }
 
-/** Records the base, so this checkout's later commands find its stack without the variable. */
+/** Records the base and the compose project, so this checkout's later commands find its stack without the variables. */
 const recordLocalPorts = async (): Promise<void> => {
 	refuseMovedBase(readRecordedPortBase())
+	refuseRenamedProject(readRecordedComposeProject(), COMPOSE_PROJECT)
 	await writeEnv(STATE_DIR, 'ports.env', { [LOCAL_PORT_BASE_VARIABLE]: String(LOCAL_PORTS.platform) })
+	await writeEnv(STATE_DIR, COMPOSE_PROJECT_FILE, { [COMPOSE_PROJECT_VARIABLE]: COMPOSE_PROJECT })
 }
 
 const run = async (command: string[]): Promise<void> => {

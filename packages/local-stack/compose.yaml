@@ -1,4 +1,4 @@
-# The project name comes from `src/compose.ts` (`COMPOSE_PROJECT`), one per checkout; run this file through `local:*`.
+# The project name comes from `src/project.ts` (`COMPOSE_PROJECT`), one per checkout; run this file through `local:*`.
 # So do the two host ports, FABRIKA_LOCAL_PLATFORM_PORT and FABRIKA_LOCAL_APPS_PORT (`src/ports.ts`): every container
 # listens on them too, because each public origin carries its port and reaches the container's loopback.
 
