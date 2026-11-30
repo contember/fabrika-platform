@@ -103,17 +103,6 @@ async function enqueueAccessChecks(pullRequest: PullRequestEvent | CheckRunRereq
 	const repoUrl = normalizeRepoUrl(pullRequest.repoUrl)
 	const apps = await getConnectionApps(repoUrl, pullRequest.installationId, deps.connectionId, deps.repositories)
 	if (apps.length === 0) return new Response(null, { status: 204 })
-	if (!rerequested) {
-		// Remembered so that a later publication can check the head again (`queuePullRequestRefresh`).
-		await deps.repositories.openPullRequests.record({
-			connection_id: deps.connectionId,
-			repo_url: repoUrl,
-			pull_number: pullRequest.pullNumber,
-			installation_id: pullRequest.installationId,
-			head_sha: pullRequest.headSha,
-			base_ref: pullRequest.baseRef,
-		})
-	}
 	for (const app of apps) {
 		await deps.queue.send({
 			kind: 'pull_request_access',
@@ -126,7 +115,27 @@ async function enqueueAccessChecks(pullRequest: PullRequestEvent | CheckRunRereq
 			...(rerequested ? { rerequested: true as const } : {}),
 		})
 	}
+	if (!rerequested) await rememberPullRequest(pullRequest, repoUrl, deps)
 	return json({ queued: apps.length }, { status: 202 })
+}
+
+/**
+ * Remembered so that a later publication checks the head again (`queuePullRequestRefresh`). Best-effort, after the
+ * checks are queued: a failed write costs a refresh, never the check of this delivery.
+ */
+async function rememberPullRequest(pullRequest: PullRequestEvent | CheckRunRerequest, repoUrl: string, deps: WebhookDeps): Promise<void> {
+	try {
+		await deps.repositories.openPullRequests.record({
+			connection_id: deps.connectionId,
+			repo_url: repoUrl,
+			pull_number: pullRequest.pullNumber,
+			installation_id: pullRequest.installationId,
+			head_sha: pullRequest.headSha,
+			base_ref: pullRequest.baseRef,
+		})
+	} catch {
+		console.warn(`webhook ${deps.connectionId}: could not remember pull request #${pullRequest.pullNumber}; a publication will not refresh it`)
+	}
 }
 
 /** A closed pull request is forgotten, whatever the connection's check state, so no publication checks it again. */

@@ -544,6 +544,14 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 			expect(await remembered()).toEqual([])
 		})
 
+		test('a pull request that cannot be remembered is still checked', async () => {
+			const { harness, queue, deps } = await seeded()
+			harness.sqlite.query('DROP TABLE open_pull_requests').run()
+
+			expect((await handleWebhook(await pullRequestRequest({ action: 'opened' }), deps)).status).toBe(202)
+			expect(queue.sent).toEqual([job])
+		})
+
 		test('a pull request of a connection whose check state is off is not remembered', async () => {
 			const { harness, deps } = await seeded('off')
 

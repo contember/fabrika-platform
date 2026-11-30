@@ -395,7 +395,11 @@ pull requests whose compared set holds that environment, the most recently moved
 
 The App needs no pull request permission for this. A pull request opened before an installation upgraded to this
 release, or while the connection's check was `off`, is not remembered until its next delivery, so a publication
-refreshes it only after that. A refresh that cannot be queued is one line in the run's log, and never fails the deploy.
+refreshes it only after that. The 20 are chosen from the 200 most recently moved, so an older pull request into the
+branch is not refreshed while 200 newer ones are open. The last delivery wins. So a lost `closed` delivery, or one
+GitHub sends before a late `synchronize`, leaves a row behind. A publication can then post a check on that commit, which
+the closed pull request no longer shows. Remembering is best-effort: a failed write costs the refresh, never the check
+of the delivery. A refresh that cannot be queued is one line in the run's log, and never fails the deploy.
 
 Each row also keeps the result it posted: the classification in the approval page's shape, or the refusal. On the
 Worker it is an object under `access/` in `RUN_LOGS`, as a run's classification is. A check run's details link opens
