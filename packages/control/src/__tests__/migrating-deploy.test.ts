@@ -109,8 +109,11 @@ interface ProviderState {
 	outcome: ProviderDeployOutcome
 	rollbackOutcome: ProviderDeployOutcome
 	settlement: 'succeeded' | 'failed' | 'running'
-	/** Where in the object's requests each deploy happened, the run it deployed, and whether it was a rollback. */
-	deploys: { at: number; runId: string; migrations: readonly string[]; rollback: boolean }[]
+	/**
+	 * Where in the object's requests each deploy happened, the run it deployed, whether it was a rollback, and whether
+	 * Control asked the provider to replace the running version at once (`ProviderDeployInput.rollback`).
+	 */
+	deploys: { at: number; runId: string; migrations: readonly string[]; rollback: boolean; immediate: boolean }[]
 	/** Called at each rollback deploy, before it returns. */
 	onRollback: () => Promise<void>
 	/** The contract the next resolved commit holds. */
@@ -225,7 +228,7 @@ for (const backend of backends) {
 					const sha = (await b.repositories.runs.getRun(input.runId))?.commit_sha ?? null
 					const migrations = (sha === null ? undefined : commitMigrations.get(sha)) ?? []
 					const rollback = candidate !== null && input.runId !== candidate
-					state.deploys.push({ at: fake.requests().length, runId: input.runId, migrations, rollback })
+					state.deploys.push({ at: fake.requests().length, runId: input.runId, migrations, rollback, immediate: input.rollback === true })
 					await input.events.externalId(`${input.runId}-external`)
 					if (rollback) {
 						fake.deployVersion(migrations, null, state.rollbackPreviousAnswers)
@@ -464,6 +467,8 @@ for (const backend of backends) {
 				const rollback = await b.repositories.runs.getRun(operation?.revert_run_id ?? '')
 				expect(rollback).toMatchObject({ status: 'succeeded', commit_sha: (await b.repositories.runs.getRun(first))?.commit_sha })
 				expect(state.deploys.map((deploy) => deploy.migrations)).toEqual([[FIRST, SECOND], [FIRST]])
+				// Only the rollback replaces the failed version at once; the candidate's own deploy keeps the deferred update.
+				expect(state.deploys.map((deploy) => deploy.immediate)).toEqual([false, true])
 				// The rollback is what the environment runs now, and the record leaves it open; the candidate's run failed.
 				expect((await b.repositories.runs.getLatestSucceededRun(TARGET))?.id).toBe(rollback?.id)
 				expect((await b.repositories.runs.getRun(second))?.status).toBe('failed')
@@ -534,6 +539,7 @@ for (const backend of backends) {
 				)
 				const rollback = await b.repositories.runs.getRun(operation?.revert_run_id ?? '')
 				expect(rollback).toMatchObject({ status: 'succeeded', commit_sha: (await b.repositories.runs.getRun(first))?.commit_sha })
+				expect(state.deploys.map((deploy) => deploy.immediate)).toEqual([false, true])
 				expect((await b.repositories.runs.getRun(second))?.status).toBe('failed')
 				expect(await recordedMaintenance(b, TARGET)).toBe('open')
 				expect(log(second)).toContain(`failed at check (${MIGRATION_REVERTED_CODE}`)
@@ -902,7 +908,7 @@ for (const backend of backends) {
 			expect(timeline()).toEqual(['inspect', 'state application inspect @7', 'rollback deploy', 'state application open @8'])
 			const rollback = rolled.operation.revert_run_id ?? ''
 			expect(await runStatus(rollback)).toBe('succeeded')
-			expect(state.deploys.map((deploy) => deploy.runId)).toEqual([rollback])
+			expect(state.deploys.map((deploy) => ({ runId: deploy.runId, immediate: deploy.immediate }))).toEqual([{ runId: rollback, immediate: true }])
 			expect(await b.repositories.dataOperations.get(failed?.id ?? '')).toMatchObject({
 				state: 'failed',
 				error_code: REWIND_FAILED_CODE,

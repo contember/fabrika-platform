@@ -79,6 +79,11 @@ it to fact without a probe.
   after the deploy finished, then from a new instance on the new code, with no failed request between; an object idle
   for 40 s answered on the new code 30 s after the deploy; a request in flight for 200 s across the deploy finished on
   the old code, and its write succeeded. Not probed: an event still running when its instance is replaced.
+- **A deployment can update an active object's code at once.** Documented, not probed live: a deployment created with
+  `code_update_strategy: { mode: 'immediate' }` (the deployments API, or wrangler's `--durable-objects-code-update-mode`
+  from 4.141) resets every active object of the Worker onto the version it deploys, without waiting for it to hibernate.
+  The strategy belongs to that deployment alone; a later deployment without it is deferred again. A rollback deploy
+  uses it (ADR-0069 §3).
 - **Every upload is a new Worker version.** Documented, not verified live: a deploy, and also a secret or settings
   change (`wrangler secret put`, the settings `PATCH` Control's key write sends), creates a new version with its own id,
   which the version metadata binding (`version_metadata`) exposes to the Worker. `wrangler deploy` deploys the new

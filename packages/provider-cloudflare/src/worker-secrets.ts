@@ -43,19 +43,7 @@ export async function writeApplicationSecrets(options: WorkerSecretsOptions, inp
 	if (environment.kind === 'dev') throw new Error('Cloudflare runs no dev environment (ADR-0049)')
 	const names = Object.keys(values)
 	if (names.length === 0) return
-	const own = `${environment.env}-${environment.appId}`
-	const proxy = proxyScriptName(environment.appId, environment.env)
-	const proxySettings = await readSettings(options, proxy, signal)
-	const application = proxySettings.bindings
-		.map((binding) => serviceBindingSchema.safeParse(binding))
-		.flatMap((parsed) => parsed.success && parsed.data.name === APPLICATION_BINDING ? [parsed.data.service] : [])
-	const script = application[0]
-	if (application.length !== 1 || script === undefined) {
-		throw new Error(`cloudflare: the proxy Worker ${proxy} binds no single application Worker as ${APPLICATION_BINDING}; deploy the environment`)
-	}
-	if (!isWorkerName(script) || script === proxy || (script !== own && !script.startsWith(`${own}-`))) {
-		throw new Error(`cloudflare: the proxy Worker ${proxy} binds ${APPLICATION_BINDING} to a Worker outside ${own}; deploy the environment`)
-	}
+	const script = await applicationScript(options, environment, signal)
 	const current = await readSettings(options, script, signal)
 	// Every binding but the secrets written here is inherited from the version that runs, by its type and name.
 	const inherited = current.bindings
@@ -71,8 +59,35 @@ export async function writeApplicationSecrets(options: WorkerSecretsOptions, inp
 	})
 }
 
-const settingsUrl = (options: WorkerSecretsOptions, script: string): string =>
-	`${CF_API}/accounts/${encodeURIComponent(options.accountId)}/workers/scripts/${encodeURIComponent(script)}/settings`
+/**
+ * The remote name of the environment's application Worker: the one its platform proxy binds as `APP`, and only a name of
+ * the environment's own (`<env>-<app>` or below it).
+ */
+export async function applicationScript(
+	options: WorkerSecretsOptions,
+	environment: { readonly appId: string; readonly env: string },
+	signal: AbortSignal,
+): Promise<string> {
+	const own = `${environment.env}-${environment.appId}`
+	const proxy = proxyScriptName(environment.appId, environment.env)
+	const proxySettings = await readSettings(options, proxy, signal)
+	const application = proxySettings.bindings
+		.map((binding) => serviceBindingSchema.safeParse(binding))
+		.flatMap((parsed) => parsed.success && parsed.data.name === APPLICATION_BINDING ? [parsed.data.service] : [])
+	const script = application[0]
+	if (application.length !== 1 || script === undefined) {
+		throw new Error(`cloudflare: the proxy Worker ${proxy} binds no single application Worker as ${APPLICATION_BINDING}; deploy the environment`)
+	}
+	if (!isWorkerName(script) || script === proxy || (script !== own && !script.startsWith(`${own}-`))) {
+		throw new Error(`cloudflare: the proxy Worker ${proxy} binds ${APPLICATION_BINDING} to a Worker outside ${own}; deploy the environment`)
+	}
+	return script
+}
+
+export const scriptUrl = (options: WorkerSecretsOptions, script: string): string =>
+	`${CF_API}/accounts/${encodeURIComponent(options.accountId)}/workers/scripts/${encodeURIComponent(script)}`
+
+const settingsUrl = (options: WorkerSecretsOptions, script: string): string => `${scriptUrl(options, script)}/settings`
 
 async function readSettings(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<z.infer<typeof settingsSchema>> {
 	const result = await cloudflareResult(options, `reading the settings of ${script}`, settingsUrl(options, script), { method: 'GET', signal })
@@ -82,16 +97,20 @@ async function readSettings(options: WorkerSecretsOptions, script: string, signa
 }
 
 /** One API call with the account token, no redirect followed; the envelope's `result`, or a refusal naming `what`. */
-async function cloudflareResult(
+export async function cloudflareResult(
 	options: WorkerSecretsOptions,
 	what: string,
 	url: string,
-	init: { readonly method: string; readonly body?: FormData; readonly signal: AbortSignal },
+	init: { readonly method: string; readonly body?: FormData; readonly json?: unknown; readonly signal: AbortSignal },
 ): Promise<unknown> {
 	const response = await options.fetch(url, {
 		method: init.method,
-		headers: { authorization: `Bearer ${options.apiToken}` },
+		headers: {
+			authorization: `Bearer ${options.apiToken}`,
+			...(init.json === undefined ? {} : { 'content-type': 'application/json' }),
+		},
 		...(init.body === undefined ? {} : { body: init.body }),
+		...(init.json === undefined ? {} : { body: JSON.stringify(init.json) }),
 		redirect: 'manual',
 		signal: init.signal,
 	})

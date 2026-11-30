@@ -276,8 +276,12 @@ It is never a rollback. Control asks again until an answer holds every candidate
 `max_delay` plus a margin has passed. Only the new version answers `migration_failed` (422), with its record's outcome
 (`rolled_back`, or `committed` without `booted`) or `record_unwritable`, and only that answer is a failure.
 Past the deadline with no answer from the new version, the run fails as `migration_unconfirmed`, with nothing
-restricted, and the console says to read the view. A recovery's redeploy is a deferred code update too: Control waits,
-to the same deadline, for an `ok` answer from another Worker version than the failing one. Both `migrate` answers name
+restricted, and the console says to read the view. A rollback deploy (below) is not left to the deferred update: the
+failed version's instance answers every request with an error until it is replaced, so Control marks the deploy as a
+rollback (`ProviderDeployInput.rollback`) and, once the runner succeeded, deploys the version the application Worker
+serves again with `code_update_strategy: immediate`, which resets its objects onto it at once. That call is best
+effort; when it fails the deferred update still arrives within `max_delay`. Either way Control waits, to the same
+deadline, for an `ok` answer from another Worker version than the failing one. Both `migrate` answers name
 the version that answers (`version`, optional on the wire), because the failing version retries its boot and may still
 succeed, a `record_unwritable` once the bucket recovers. An `ok` from the failing version itself means it served after
 all while the redeploy ran: Control publishes `closed` for an operator. Without a known version it waits to the
@@ -448,6 +452,7 @@ accepts.
 - **The old version applies the new migrations before the deploy**, sent over the ops channel. The old version would
   serve while the schema changes. Rejected: every migration would have to suit the old code, which a `dataLoss`
   migration never does, and the protocol would be new.
-- **`code_update_strategy: immediate`**, so the new version takes over at once and Control waits for nothing. Rejected:
-  it resets an active object with requests in flight; the deferred default gives them time to finish, and the wait is
-  bounded.
+- **`code_update_strategy: immediate` on every deploy**, so the new version takes over at once and Control waits for
+  nothing. Rejected: it resets an active object with requests in flight; the deferred default gives them time to
+  finish, and the wait is bounded. A rollback deploy takes it: the failed version it replaces serves no request, so
+  the reset interrupts nothing that would succeed, and the deferred wait is minutes of errors.

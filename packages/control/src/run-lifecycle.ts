@@ -1165,6 +1165,7 @@ async function deployUnder(
 					managedEnvironment: handed,
 					applicationObjects: pointer,
 					...(backupBeforeMigrations === null ? {} : { backupBeforeMigrations }),
+					...(reverting === null ? {} : { rollback: true }),
 					dryRun,
 					...(sourceBinding === undefined ? {} : { sourceBinding }),
 					...(sandbox === null || sandboxKey === null

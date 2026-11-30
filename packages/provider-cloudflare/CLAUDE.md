@@ -143,6 +143,12 @@ this one import.
   new version with the named secrets replaced and every other binding inherited by type and name. Cloudflare deploys it
   at once; the object takes the values up when it restarts on the new version, minutes later, which Control's overlap
   covers. The account token goes only to Cloudflare's API, with no redirect followed, and no value reaches an error.
+- **A rollback deploy resets the application's objects at once** (`ProviderDeployInput.rollback`, `src/code-update.ts`,
+  ADR-0069 §3). Once the runner reports success, the control-side `deploy` finds the application Worker through its
+  proxy's `APP` binding, as the secret write does, and deploys the version its serving deployment runs at 100% again
+  with `code_update_strategy: immediate`. A split is refused. A failure is one run-log line and the run still succeeds:
+  the rollback is deployed, and the deferred update reaches the objects within 300 s. A run settled by `reconcile` (a
+  Control restart) makes no such call. Every other deploy keeps the deferred default.
 - **Control issues a proxy secret per environment** because the provider declares `applicationHopSecret`
   (`createCloudflareControlProvider`): the application Worker forwards every request to its object with it, and the
   object refuses a request without it.
