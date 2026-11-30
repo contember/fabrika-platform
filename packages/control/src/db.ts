@@ -86,6 +86,7 @@ export { OperationsReleaseRepository, type OperationsReleaseSyncRow, type Termin
 export { type OpsKeyRecord, OpsKeyRepository, type OpsKeyRow } from './db/ops-keys'
 export { type PlatformTransportKeyInsert, PlatformTransportKeyRepository, type PlatformTransportKeyRow } from './db/platform-transport-keys'
 export { RepoPollingRepository, type RepoPollStateRow } from './db/polling'
+export { PushKeyRepository, type PushKeyRow } from './db/push-keys'
 export { ControlRegistryRepository, isUnconfirmedNamespaceUpdate } from './db/registry'
 export {
 	AppEnvChangedError,
@@ -110,7 +111,6 @@ export {
 } from './db/registry-types'
 export { ApplicationObjectsRepository, type ApplicationObjectsRow, type RestoreDeploy, RestoreRepository, type RestoreRow } from './db/restores'
 export { parseProviderJson, RunRepository, type RunRow, type RunStatus, type RunTrigger, serializeProviderJson } from './db/runs'
-export { PushKeyRepository, type PushKeyRow } from './db/push-keys'
 export { TokenKeyRepository, type TokenKeyRow } from './db/token-keys'
 export { WorkloadCredentialRepository, type WorkloadCredentialRow } from './db/workload-credentials'
 export { type WorkspaceInput, WorkspaceRepository, type WorkspaceRow } from './db/workspaces'

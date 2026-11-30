@@ -18,11 +18,11 @@ import {
 	FABRIKA_CONTRACT_DIGEST,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_PROXY_SECRET,
+	FABRIKA_PUSH_KEYS,
 	type IamMembershipRpc,
 	type IamTerminalRpc,
 	isLoopbackHost,
 	type Jwks,
-	FABRIKA_PUSH_KEYS,
 	parseAppEnvironmentId,
 	planEndpoint,
 } from '@fabrika/auth-core'

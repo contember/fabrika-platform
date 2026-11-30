@@ -125,10 +125,10 @@ import { type OperationsReleaseProjectionDeps, projectOperationsRun } from './op
 import { type OpsKeysPort, reconcileOpsKey } from './ops-key'
 import type { PlatformTransportPort } from './platform-transport'
 import type { ProxySecrets } from './proxy-secret'
+import { declaresNotifications, type PushKeysPort } from './push-keys'
 import { isWorkspaceRef } from './ref-match'
 import { projectedReturnOrigins } from './return-origins'
 import { appSecretPurpose, providerKeepsSecrets, type SecretResolver } from './secret-resolver'
-import { declaresNotifications, type PushKeysPort } from './push-keys'
 import { longestTokenLifetime, type TokenKeysPort } from './token-keys'
 import type { Vault } from './vault'
 import {
