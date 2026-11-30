@@ -325,9 +325,42 @@ describe("the installation's access", () => {
 			expect(statements.length).toBeGreaterThan(0)
 			for (const statement of statements) expect(Object.keys(statement.Condition?.['StringEquals'] ?? {})).toEqual([key])
 		}
-		for (const action of ['acm:AddTagsToCertificate', 'servicediscovery:TagResource', 'elasticloadbalancing:RemoveTags']) {
+		for (
+			const action of ['acm:AddTagsToCertificate', 'servicediscovery:TagResource', 'elasticloadbalancing:RemoveTags', 'secretsmanager:TagResource']
+		) {
 			expect(allows.some((statement) => statement.Action.includes(action))).toBe(false)
 		}
+	})
+
+	test("an application's secret: Control creates it and writes versions, never reads a value, shares one or copies it out", () => {
+		const appSecrets = 'arn:aws:secretsmanager:eu-central-1:123456789012:secret:fabrika/apps/*'
+		const granted = allows.filter((statement) => statement.Action.some((action) => action.startsWith('secretsmanager:')))
+		expect(granted).toEqual([{
+			Effect: 'Allow',
+			Action: [
+				'secretsmanager:CreateSecret',
+				'secretsmanager:DescribeSecret',
+				'secretsmanager:PutSecretValue',
+				'secretsmanager:ListSecretVersionIds',
+				'secretsmanager:UpdateSecretVersionStage',
+			],
+			Resource: [appSecrets],
+		}])
+		const denies = control.filter((statement) => statement.Effect === 'Deny')
+		const guard = denies.find((statement) => statement.Action.includes('secretsmanager:GetSecretValue'))
+		expect(guard?.Resource).toEqual(['*'])
+		for (const action of ['secretsmanager:BatchGetSecretValue', 'secretsmanager:PutResourcePolicy', 'secretsmanager:ReplicateSecretToRegion']) {
+			expect(guard?.Action).toContain(action)
+		}
+		// The applications' ceiling lets an execution role read an application's or a namespace's secret, nothing else.
+		const ceiling = statementsOf(awsAppsBoundaryStatements(input)).filter((statement) =>
+			statement.Action.some((action) => action.startsWith('secretsmanager:'))
+		)
+		expect(ceiling).toEqual([{
+			Effect: 'Allow',
+			Action: ['secretsmanager:GetSecretValue'],
+			Resource: [appSecrets, 'arn:aws:secretsmanager:eu-central-1:123456789012:secret:fabrika/namespaces/*'],
+		}])
 	})
 
 	test('a grant on `*` is an action that takes no resource, or one held by a condition', () => {

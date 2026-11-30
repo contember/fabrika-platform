@@ -15,6 +15,7 @@
 import { z } from 'zod'
 import { AwsError, awsJsonClient, type AwsJsonClientOptions, ECS } from './json'
 import type { AwsFunction } from './lambda'
+import { SECRET_REFERENCE } from './secrets-manager'
 
 /** A cluster's, a service's, a task family's or a container's name. */
 const ECS_NAME = /^[A-Za-z0-9_-]{1,255}$/
@@ -448,7 +449,9 @@ function containerOf(container: EcsContainer, names: ReadonlySet<string>): Recor
 		if (!VARIABLE_NAME.test(name) || variableNames.has(name)) refuse('a variable name')
 		variableNames.add(name)
 	}
-	for (const [, valueFrom] of secrets) if (!PARAMETER_ARN.test(valueFrom)) refuse('a secret reference')
+	// A parameter (the platform's services, a namespace proxy) or one value of one version of an application
+	// environment's secret (`secrets-manager.ts`); nothing else, so no secret is named by a stage that can move.
+	for (const [, valueFrom] of secrets) if (!PARAMETER_ARN.test(valueFrom) && !SECRET_REFERENCE.test(valueFrom)) refuse('a secret reference')
 	for (const dependency of container.dependsOn ?? []) {
 		if (!names.has(dependency.container) || dependency.container === container.name) refuse('a dependency')
 	}

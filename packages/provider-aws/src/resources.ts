@@ -17,6 +17,11 @@ export interface AwsEnvironmentResources {
 	readonly service: string
 	readonly repository: string
 	readonly parameterPath: string
+	/**
+	 * The Secrets Manager secret holding the environment's secrets as one JSON object, a version per run
+	 * (`secrets-manager.ts`). Named here; its full ARN, which ends in six characters AWS chooses, is the stack's output.
+	 */
+	readonly secretName: string
 	readonly logGroup: string
 	readonly taskRoleArn: string
 	readonly executionRoleArn: string
@@ -35,8 +40,8 @@ export interface AwsEnvironmentResources {
 
 /**
  * The names of an environment's resources, under the prefixes the installation's policy for Control's role is scoped
- * to (`fabrika/apps/`): an ECS service `<app>_<env>`, a repository `fabrika/apps/<app>/<env>`, the parameter path and
- * log group `/fabrika/apps/<app>/<env>` (the build's log group below it, `…/build`), the roles
+ * to (`fabrika/apps/`): an ECS service `<app>_<env>`, a repository and a secret `fabrika/apps/<app>/<env>`, the parameter
+ * path and log group `/fabrika/apps/<app>/<env>` (the build's log group below it, `…/build`), the roles
  * `fabrika/apps/<app>_<env>_task`, `…_execution` and `…_build` (ADR-0004's AWS invariant: two roles, never one; the
  * build's a third), the build project `fabrika_<app>_<env>` and the stack `fabrika-app-<length of app>-<app>-<env>`,
  * whose length keeps a hyphen in the id apart from the one that joins it. An id or name outside `NAME_PART`, or a role
@@ -48,6 +53,7 @@ export function awsEnvironmentResources(appId: string, env: string, accountId: s
 		service: role,
 		repository: `fabrika/apps/${appId}/${env}`,
 		parameterPath: `/fabrika/apps/${appId}/${env}`,
+		secretName: `fabrika/apps/${appId}/${env}`,
 		logGroup: `/fabrika/apps/${appId}/${env}`,
 		taskRoleArn: `arn:aws:iam::${accountId}:role/fabrika/apps/${role}_task`,
 		executionRoleArn: `arn:aws:iam::${accountId}:role/fabrika/apps/${role}_execution`,

@@ -77,7 +77,7 @@ In AWS:
 | Deploy and activation                     | `build-and-deploy`, readiness check gates activation         | Register a task definition, update the service, health check gates, circuit breaker rolls back |                                                   |
 | Migrations                                | `run.initCommands` on every container start                  | One `RunTask` per init command before the service update; later perhaps a pause hook           | An init container in every task                   |
 | Run checkpoint and recovery (ADR-0044)    | `{ appVersionId, triggered }`                                | `{ buildId, taskDefinitionArn, deploymentArn }`, each recorded before the call that needs it   |                                                   |
-| Secrets (ADR-0004)                        | Sensitive service variables                                  | SSM Parameter Store standard `SecureString`, injected by the task definition's `secrets`       | Secrets Manager ($0.40 a secret, rotation unused) |
+| Secrets (ADR-0004)                        | Sensitive service variables                                  | One Secrets Manager secret per environment: a JSON version per run, named by key and version   | A parameter per secret and run (the first design) |
 | Managed environment                       | Service variables plus literals in the descriptor            | Task definition `environment` and `secrets`, written per run                                   |                                                   |
 | Deployment namespace (ADR-0014)           | One Zerops project with its own proxy                        | One CloudFormation stack: security groups, a Service Connect namespace, its proxy service      | Cloud Control API per resource                    |
 | Private network trust (ADR-0022 rule 5)   | Everything in a project reaches every port                   | Security groups: only the namespace proxy's group reaches an application's port                | VPC Lattice ($0.0325 a service-hour)              |
@@ -189,14 +189,67 @@ does not have. S3 supports `If-None-Match` and `If-Match` on writes
 credentials come from the container credentials endpoint and rotate, so the store needs the credential source of
 shared prerequisite N5, and the application's storage must stop assuming `us-east-1` and path-style.
 
-### Secrets: Parameter Store
+### Secrets: one Secrets Manager secret per application environment
 
-Control writes an application's secrets as standard `SecureString` parameters under
-`/fabrika/<installation>/<namespace>/<app>/<env>/`, and the task definition references them, so ECS injects them at
-start; a changed secret takes effect on the next deploy, as on Zerops. Standard parameters cost nothing (10,000 of up to
-4 KB; [tiers](https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html)) and
-the default 40 TPS is far above what deploys need. Secrets Manager ($0.40 a secret a month) adds rotation that
-Fabrika does not use. The Control vault's key-encryption key can live in KMS ($1 a month) and never leave it.
+Each application environment has one secret, `fabrika/apps/<app>/<env>`, holding its secrets and managed credentials as
+one JSON object (`src/aws/secrets-manager.ts`, `src/control.ts`). Every run writes its **whole set** as a version of its
+own, whose id is the run's id, and its task definition names each value by key and that version
+(`arn:…:secret:fabrika/apps/<app>/<env>-AbCdEf:<KEY>::<run id>`), so ECS injects exactly the run's values at a task's
+start; a changed secret takes effect on the next deploy, as on Zerops.
+
+- **No read-modify-write.** A run never merges into an earlier version: Control hands a deploy every secret, so the run
+  writes all of them. Two concurrent deploys each write their own version and each task definition reads its own, so
+  neither writes over the other. A repeat of the run (a retry, a reconcile) writes the same version: the run id is the
+  request token, and the same values under it do nothing.
+- **What keeps a version.** Each run's version carries the label `fabrika-run-<run id>`. Secrets Manager removes
+  unlabeled versions once a secret holds more than 100 (never one younger than 24 hours). A successful run removes the
+  labels of every earlier run but the newest `AWS_KEPT_SECRET_RUNS` (2), which a rollback may return to; a run that
+  never asked for the update removes its own. An unlabeled version stays readable by its id until Secrets Manager
+  removes it: a value an operator replaced can be read back, by the environment's execution role (ECS) and by an
+  administrator, until then. No call deletes one version.
+- **`AWSCURRENT`** marks the newest successful run's version, for an operator reading the console; no task reads by it. A
+  successful run moves it by compare-and-swap: the move names the version it read holding the label, and AWS refuses it
+  when another deploy moved it meanwhile, so the run reads again (three times at most) and leaves it on a newer run's.
+  UNVERIFIED until the live check: that `UpdateSecretVersionStage` refuses a `RemoveFromVersionId` that no longer holds
+  the label.
+- **Who reads.** The environment's execution role, granted `secretsmanager:GetSecretValue` on its own secret alone
+  (`…:secret:fabrika/apps/<app>/<env>-??????`), within the applications' ceiling (`…:secret:fabrika/apps/*`).
+  Control creates the secret (holding `{}`), writes versions and moves labels, and is denied `GetSecretValue`,
+  `BatchGetSecretValue`, resource policies, replication, `UpdateSecret` and rotation outright: it writes an
+  application's values and never reads one back. The secret is Control's to create, not the environment stack's,
+  because CloudFormation applies that stack with Control's credentials and may read a secret's value to apply it. It
+  is untagged: Secrets Manager holds no tag write to the call that creates the secret, so Control's role is granted
+  none. The default `aws/secretsmanager` key needs no `kms:Decrypt` grant; KMS separates no application from another,
+  the role's resource scope does (ADR-0004's AWS invariant).
+- **No value in a log.** A value travels only in `PutSecretValue`'s body, which CloudTrail does not record; no error,
+  log line, checkpoint or answer of the provider holds one, and a refusal names a field or a size, never the text.
+- **Cost and limits.** AWS publishes $0.40 a secret a month and $0.05 per 10,000 calls (not re-read against the price
+  list for this change), so an environment costs about $0.40 a month: ECS reads once per task start, and a deploy makes
+  about six calls. One secret value holds at most 65,536 characters of JSON, refused before it is sent. A secret holds
+  at most 100 versions, and 20 labels across them; this design keeps about five (`AWSCURRENT`, `AWSPREVIOUS` and the
+  kept runs' labels). Writes share 50 a second per region. AWS asks not to write a secret more than once every ten
+  minutes sustained: deploys of one environment are far rarer, and an environment deployed more than 100 times within
+  24 hours would be refused its next version.
+- **The platform's own secrets stay in Parameter Store.** The install writes them once with the operator's credentials
+  (`ssm.ts`'s `ssmPlatformSecrets`: the vault key, the database passwords, the generated keys), each read by one
+  service's execution role through its own parameter, and several must never change once written (`putSecretOnce`).
+  None is written per run, so the versioning that motivates one JSON secret buys nothing there, and one secret per
+  service would cost money for no reader's benefit. A namespace proxy's per-member values stay there too, for now.
+
+The Control vault's key-encryption key can live in KMS ($1 a month) and never leave it.
+
+**An installation that already exists.** No installation runs application environments on AWS yet, but the move needs
+no step of its own either way:
+
+1. The upgrade changes Control's role (the new `fabrika-control-secrets` policy) and the applications' ceiling. The
+   ceilings stack changes only with the operator's own credentials, so this upgrade is one the operator runs once
+   themselves, as any ceilings change is.
+2. Each environment moves at its next deploy. The stack update keeps the execution role's read of `<path>/env/*`
+   beside the new secret grant, so a running revision, and a rollback to one, still reads the parameters an earlier
+   release wrote.
+3. That deploy writes the secret. Its prune counts the parameters' runs with the secret's, so the two newest earlier
+   runs' parameters stay for a rollback and older ones go; two successful deploys after the upgrade leave none. The
+   parameter grant can then go in a later release.
 
 ### Networking and TLS
 
@@ -281,11 +334,12 @@ the RDS bundle; N5's credential source reads the container credentials endpoint
    check on the contract's health endpoint, log configuration), and a one-off init definition for the init commands of
    `containerImage` (N3, built), which step 8 runs once per command (`RunTask` with a command override, in order) before
    the service update, never in every service task: the schema check would fail an older revision's tasks against a
-   newer schema. The environment and `secrets` by parameter ARN, a framework credential never plain; the task and
-   execution roles. Assembling the managed environment is the deploy step's (step 8). Both roles are the application environment's own and never the same role (ADR-0004's AWS
-   invariant): the execution role may read only its parameter path (`ssm:GetParameters`), write only its log group
-   and pull only its repository, because with the `aws/ssm` key that scope is the only boundary between two
-   applications' secrets. Whoever provisions the roles (the namespace stack, step 10) creates them per application
+   newer schema. The environment, and `secrets` by reference (an application's: one key of one version of its secret;
+   a platform service's: a parameter's ARN), a framework credential never plain; the task and execution roles.
+   Assembling the managed environment is the deploy step's (step 8). Both roles are the application environment's own and never the same role (ADR-0004's AWS
+   invariant): the execution role may read only its own secret (`secretsmanager:GetSecretValue`, and the parameters an
+   earlier release wrote under its path), write only its log group and pull only its repository, because with the
+   AWS-managed keys that scope is the only boundary between two applications' secrets. Whoever provisions the roles (the namespace stack, step 10) creates them per application
    environment, never one shared execution role.
 8. **`src/deploy.ts`** (built): the run's steps (repository, upload, build, register, the init tasks, update the
    service, wait for the deployment) over the shared run's `runDeploy` and `awaitSettlement`, each external id recorded in the checkpoint before the call that needs it; `succeeded` only when the
@@ -323,24 +377,24 @@ the RDS bundle; N5's credential source reads the container credentials endpoint
      environments derive one name. In the shared bucket an environment's archives live under `sources/<app>/<env>/`;
      a build start overrides only the buildspec, its variables (the derived repository, the run's URL parameter under
      the environment's path) and the timeouts, never the project's role, image or source.
-   - **Secrets.** The secrets and managed credentials are the run's own parameters (`<path>/env/<runId>.<NAME>`),
-     written before the steps, so no write touches a parameter a live revision reads. A run that did not ask for the
-     update deletes its own, also when it throws or is cancelled (a `finally`, under its own bound), and a discard
-     after a crash deletes them too; one that asked keeps them, because the update may still land. A successful run
-     deletes those of every earlier run but the newest `AWS_KEPT_SECRET_RUNS` (2), which a rollback's revision may
-     read. Run ids are UUIDv7, whose text order is their time order. UNVERIFIED: AWS documents a quota of 10,000
-     standard parameters per account and region. An environment holds up to four runs' copies (this one, two kept, one
-     whose update was asked and may still land), so with `s` secrets and managed credentials each it takes up to `4s`
-     parameters, and an account fits about `2500 / s` environments. Step 10 sizes against that, or moves to the
-     advanced tier.
+   - **Secrets.** The secrets and managed credentials are the run's own version of the environment's secret (see
+     "Secrets: one Secrets Manager secret per application environment"), written before the steps, so no write touches
+     a version a live revision reads. A run that did not ask for the update removes its own version's label, also when
+     it throws or is cancelled (a `finally`, under its own bound), and a discard after a crash does too, finding the
+     secret without creating it; one that asked keeps it, because the update may still land. A successful run moves
+     `AWSCURRENT` onto its version and removes the labels of every earlier run but the newest `AWS_KEPT_SECRET_RUNS`
+     (2), which a rollback's revision may read. Run ids are UUIDv7, whose text order is their time order. The
+     parameters an earlier release wrote (`<path>/env/<runId>.<NAME>`) are pruned by the same rule, counted with the
+     secret's runs.
    - **Limits.** Tasks get fixed sizes (`AWS_TASK_CPU`, `AWS_TASK_MEMORY`); the build has no SPA commands, no source
      maps and no runtime packages. The build's URL is signed with a fresh read of the container credentials, and a set
      that expires before it fails the run before the build.
-   - **Not yet:** `secrets` (`PutParameter`, `DeleteParameter` per request), `declaredVariables`, `lockfileRefusal`, the `backupBeforeMigrations` snapshot. No `devSandboxes`,
+   - **Not yet:** `secrets` (writing or deleting one secret between deploys), `declaredVariables`, `lockfileRefusal`, the `backupBeforeMigrations` snapshot. No `devSandboxes`,
      `dataOperations` or `authoring` in the first version.
 10. **`src/environment-stack.ts`** (built, the template): each application environment's own stack,
     `awsEnvironmentStack`: its repository, its two log groups, its task role (no permission yet), its execution role
-    (pull its images, write its log group, read its `env/` parameters) and its own build project with a build role
+    (pull its images, write its log group, read its own secret, and the `env/` parameters an earlier release wrote) and
+    its own build project with a build role
     (push to its repository, read its `builds/` parameters, write its build log group). Every trust policy names its
     service, the account (`aws:SourceAccount`) and who may take it (`aws:SourceArn`: the environment's own project for
     the build role, ECS in this account and region for the other two). Every role carries the installation's
@@ -800,7 +854,12 @@ the RDS bundle; N5's credential source reads the container credentials endpoint
       `iam:PassedToService = ecs-tasks.amazonaws.com`. `CreateService` passes no role: the account's ECS service-linked
       role, which the commands ensure (`run.ts`, `src/aws/iam.ts`), places the tasks.
     - ECR: the repository calls on `repository/fabrika/apps/*`.
-    - SSM: `PutParameter`, `DeleteParameter`, `DescribeParameters` on `parameter/fabrika/apps/*`.
+    - SSM: `PutParameter`, `DeleteParameter`, `DescribeParameters` on `parameter/fabrika/apps/*` (a build's source URL,
+      and pruning the secret parameters an earlier release wrote).
+    - Secrets Manager (`fabrika-control-secrets`): `CreateSecret`, `DescribeSecret`, `PutSecretValue`,
+      `ListSecretVersionIds`, `UpdateSecretVersionStage` on `secret:fabrika/apps/*`; and a deny of `GetSecretValue`,
+      `BatchGetSecretValue`, `PutResourcePolicy`, `DeleteResourcePolicy`, `ReplicateSecretToRegion`, `UpdateSecret` and
+      `RotateSecret` on every secret. No tag write: Secrets Manager holds none to the creating call.
     - CodeBuild: `StartBuild`, `BatchGetBuilds`, `StopBuild`, `ListBuildsForProject` on `project/fabrika_*`.
     - CloudWatch Logs: the reads on `log-group:/fabrika/apps/*` (the build log groups are below it).
     - S3: `PutObject`, the multipart calls and `GetObject` (the presigned read) on `<bucket>/sources/*`.
@@ -994,7 +1053,13 @@ the RDS bundle; N5's credential source reads the container credentials endpoint
     without the Environment or Environment is refused, and that the boundary refuses each of its denials (IAM Access
     Analyzer's policy checks and a refused call apiece) while an upgrade run through it completes. For `init`: that
     GitHub's `actions/oidc/customization/sub` takes the three claims and the token then carries
-    `repository_owner_id:<id>:repository_id:<id>:environment:<name>`, and that the sidecar's first run completes.
+    `repository_owner_id:<id>:repository_id:<id>:environment:<name>`, and that the sidecar's first run completes
+    (with `bun install --ignore-scripts`, which esbuild, sharp and workerd must survive). For an application's secret:
+    that ECS on Fargate injects a `valueFrom` naming a JSON key and a version id; that `UpdateSecretVersionStage`
+    refuses a `RemoveFromVersionId` that no longer holds the label, and with which code (the compare-and-swap of
+    `AWSCURRENT` rests on it); that `PutSecretValue` under an existing version id with the same values does nothing;
+    that Control's role creates and writes the secret and is refused `GetSecretValue`; and that an execution role
+    granted `…:secret:<name>-??????` reads its own secret and not another's.
 14. **Docs**: `docs/reference/aws-platform.md` for the facts a live account settles, an ADR for the provider's shape,
     `provider-bundles.md` and `installing-on-aws.md`.
 

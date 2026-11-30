@@ -211,6 +211,8 @@ export function awsAppsBoundaryStatements(installation: { readonly accountId: st
 		),
 		allow(['logs:CreateLogStream', 'logs:PutLogEvents'], both((prefix) => `arn:aws:logs:${r}:${a}:log-group:/fabrika/${prefix}/*`)),
 		allow(['ssm:GetParameters'], both((prefix) => `arn:aws:ssm:${r}:${a}:parameter/fabrika/${prefix}/*`)),
+		// An application environment's secret, read by ECS through the environment's execution role (ADR-0004).
+		allow(['secretsmanager:GetSecretValue'], both((prefix) => `arn:aws:secretsmanager:${r}:${a}:secret:fabrika/${prefix}/*`)),
 	]
 }
 
@@ -230,6 +232,7 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 	const projects = [`arn:aws:codebuild:${r}:${a}:project/fabrika_*`]
 	const repositories = both((prefix) => `arn:aws:ecr:${r}:${a}:repository/fabrika/${prefix}/*`)
 	const logGroups = both((prefix) => `arn:aws:logs:${r}:${a}:log-group:/fabrika/${prefix}/*`)
+	const appSecrets = `arn:aws:secretsmanager:${r}:${a}:secret:fabrika/apps/*`
 	const stacks = ['fabrika-app-*', 'fabrika-ns-*', 'fabrika-nh-*'].map((name) => `arn:aws:cloudformation:${r}:${a}:stack/${name}/*`)
 	// The listener's rules: `listener-rule/app/<balancer>/<id>/<id>/<rule id>`.
 	const listenerRules = `${appsListenerArn.replace(':listener/', ':listener-rule/')}/*`
@@ -309,6 +312,38 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 					logGroups,
 				),
 				allow(['logs:DescribeLogGroups'], ['*']),
+			],
+		},
+		{
+			name: 'fabrika-control-secrets',
+			statements: [
+				// An application environment's secret (ADR-0004): created, described, written a version per run, its labels moved.
+				// Nothing that reads a value, changes who may read one, or copies it elsewhere; no tag, which Secrets Manager
+				// holds to no creating call.
+				allow(
+					[
+						'secretsmanager:CreateSecret',
+						'secretsmanager:DescribeSecret',
+						'secretsmanager:PutSecretValue',
+						'secretsmanager:ListSecretVersionIds',
+						'secretsmanager:UpdateSecretVersionStage',
+					],
+					[appSecrets],
+				),
+				// Control writes an application's values and never reads one back, whatever else is granted; no resource policy
+				// hands one to another principal, and no replica copies it out of the region.
+				deny(
+					[
+						'secretsmanager:GetSecretValue',
+						'secretsmanager:BatchGetSecretValue',
+						'secretsmanager:PutResourcePolicy',
+						'secretsmanager:DeleteResourcePolicy',
+						'secretsmanager:ReplicateSecretToRegion',
+						'secretsmanager:UpdateSecret',
+						'secretsmanager:RotateSecret',
+					],
+					['*'],
+				),
 			],
 		},
 		{

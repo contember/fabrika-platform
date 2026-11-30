@@ -53,16 +53,27 @@ holds many apps — a project-level write would hand app A's credentials to app 
 **Service-level only.** No exceptions, no "just this one shared value".
 
 On AWS (the provider under construction, [ADR-0081](0081-the-aws-provider-calls-aws-without-the-sdk.md)) the platform
-holds the values too: standard `SecureString` parameters in Parameter Store under one path per application environment,
-which ECS reads at a task's start through the task definition's execution role. They are encrypted with the
-AWS-managed `aws/ssm` key, so KMS separates no application from another; the role's resource scope is the only
-boundary.
+holds the values too: **one Secrets Manager secret per application environment**, holding its secrets and managed
+credentials as one JSON object. Every deploy writes the run's whole set as a version of its own (its id the run's), and
+the run's task definition names each value by JSON key and that version, so ECS injects exactly the run's values at a
+task's start. Nothing is merged into an earlier version, so two concurrent deploys write over nothing; `AWSCURRENT`
+marks the newest successful run's version for an operator and moves by compare-and-swap. Control creates the secret,
+writes versions and moves labels, and is denied every read of a value. The secret is encrypted with the AWS-managed
+`aws/secretsmanager` key, so KMS separates no application from another; the role's resource scope is the only
+boundary. The design, its limits and its cost are in [the AWS provider's design](../ideas/aws-provider.md) ("Secrets:
+one Secrets Manager secret per application environment").
 
-**Invariant: on AWS every application environment has its own execution role, scoped to its own parameter path, its
-own log group and its own image repository, and its own task role, which is never the execution role.** One execution
-role shared by the applications would hand any application's secrets to a mistake in any other's task definition, the
-AWS form of the project-level write above. The provider's ECS client refuses a task role that is the execution role
-(`packages/provider-aws/src/aws/ecs.ts`); the step that provisions the roles holds the rest.
+The first AWS design wrote one standard `SecureString` parameter in Parameter Store per secret and run. One secret per
+environment keeps an environment's values together, versioned by run, and readable in the console as one object; it
+costs about $0.40 an environment a month where parameters cost nothing. The platform's own secrets, written once by the
+install and each read by one service, stay in Parameter Store.
+
+**Invariant: on AWS every application environment has its own execution role, scoped to its own secret (and the
+parameters an earlier release wrote under its own path), its own log group and its own image repository, and its own
+task role, which is never the execution role.** One execution role shared by the applications would hand any
+application's secrets to a mistake in any other's task definition, the AWS form of the project-level write above. The
+provider's ECS client refuses a task role that is the execution role, and a Secrets Manager reference to anything but
+one key of one version (`packages/provider-aws/src/aws/ecs.ts`); the step that provisions the roles holds the rest.
 
 ## Consequences
 

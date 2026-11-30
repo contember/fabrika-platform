@@ -99,6 +99,8 @@ describe('awsEnvironmentStack', () => {
 			'arn:aws:logs:eu-central-1:123456789012:log-group:/fabrika/apps/notes/prod/build:*',
 			'arn:aws:ssm:eu-central-1:123456789012:parameter/fabrika/apps/notes/prod/env/*',
 			'arn:aws:ssm:eu-central-1:123456789012:parameter/fabrika/apps/notes/prod/builds/*',
+			// The environment's secret: its name, and one `?` for each of the six characters AWS appends.
+			'arn:aws:secretsmanager:eu-central-1:123456789012:secret:fabrika/apps/notes/prod-??????',
 		]
 		const all = grants(stack.template)
 		expect(all.length).toBeGreaterThan(0)
@@ -113,6 +115,13 @@ describe('awsEnvironmentStack', () => {
 			all.filter((grant) => grant.role === role && grant.actions.includes('ssm:GetParameters')).flatMap((grant) => grant.resources)
 		expect(reads('ExecutionRole')).toEqual(['arn:aws:ssm:eu-central-1:123456789012:parameter/fabrika/apps/notes/prod/env/*'])
 		expect(reads('BuildRole')).toEqual(['arn:aws:ssm:eu-central-1:123456789012:parameter/fabrika/apps/notes/prod/builds/*'])
+		// The environment's secret, by the execution role alone: ECS reads each value of the version a task names.
+		const secretReaders = all.filter((grant) => grant.actions.includes('secretsmanager:GetSecretValue'))
+		expect(secretReaders).toEqual([{
+			role: 'ExecutionRole',
+			actions: ['secretsmanager:GetSecretValue'],
+			resources: ['arn:aws:secretsmanager:eu-central-1:123456789012:secret:fabrika/apps/notes/prod-??????'],
+		}])
 		const pushes = all.filter((grant) => grant.actions.includes('ecr:PutImage'))
 		expect(pushes.map((grant) => grant.role)).toEqual(['BuildRole'])
 	})

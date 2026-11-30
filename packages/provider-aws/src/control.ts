@@ -13,11 +13,16 @@
 //   derived from its application id and environment (`awsEnvironmentResources`), so a registration cannot point a
 //   deploy, which Control signs with its own role, at another environment's resources. The environment's stack
 //   (`awsEnvironmentStack`) declares them; the deploy still ensures the repository until the stack is applied.
-// - The application's secrets and the managed credentials go to Parameter Store as the run's own parameters
-//   (`<parameterPath>/env/<runId>.<NAME>`), written before the steps and read by ECS when a task starts: no write
-//   touches a parameter a live revision reads. A run that does not succeed deletes its own; a successful one deletes
-//   the parameters of all but the newest `AWS_KEPT_SECRET_RUNS` earlier runs, which a rollback may still need. A dry
-//   run writes nothing.
+// - The application's secrets and the managed credentials go to the environment's secret (Secrets Manager, ADR-0004)
+//   as one JSON object: the run's whole set as a version of its own (its id the run's), written before the steps, and
+//   named by its task definition by key and that version, so ECS injects exactly the run's values when a task starts.
+//   Nothing is merged into another version, so two concurrent deploys write over nothing: there is no read-modify-write.
+//   The version carries the run's label (`fabrika-run-<runId>`), which keeps Secrets Manager from removing it. A run
+//   that does not succeed removes its own label; a successful one moves `AWSCURRENT` onto its version unless a newer
+//   run's holds it (a compare-and-swap), and removes the labels of all but the newest `AWS_KEPT_SECRET_RUNS` earlier
+//   runs, which a rollback may still need. A dry run writes nothing, and no value reaches a log, an error or a state.
+// - Parameters an earlier release wrote (`<parameterPath>/env/<runId>.<NAME>`, one per secret and run) are pruned by the
+//   same rule, counted with the secret's runs: two successful deploys after the upgrade leave none.
 // - Every environment is placed in a namespace (`namespace.ts`): a deploy reads its namespace's stack and admits its
 //   proxy's group into the environment's own.
 // - No dev environment, no workspace sandbox, no managed secrets capability: Control refuses what a provider does not
@@ -46,13 +51,14 @@ import { codeBuildClient } from './aws/codebuild'
 import { ecrClient } from './aws/ecr'
 import { ecsClient } from './aws/ecs'
 import { ELB, type ElbClient, elbClient } from './aws/elb'
-import { CODEBUILD, ECR, ECS, LOGS, SSM } from './aws/json'
+import { AwsError, CODEBUILD, ECR, ECS, LOGS, SECRETS_MANAGER, SSM } from './aws/json'
 import { LAMBDA, lambdaFunction } from './aws/lambda'
 import { logsClient } from './aws/logs'
 import { CLOUDFORMATION } from './aws/query'
 import { s3BucketOrigin, type S3PartWriter, s3PartWriter } from './aws/s3'
+import { secretReference, type SecretsManagerClient, secretsManagerClient } from './aws/secrets-manager'
 import type { SigningCredentials } from './aws/sigv4'
-import { parameterArn, type SsmClient, ssmClient } from './aws/ssm'
+import { type SsmClient, ssmClient } from './aws/ssm'
 import { type AwsClientOptions, awsServiceOrigin } from './aws/transport'
 import { AWS_PROVIDER, type AwsAppArtifact, awsAppArtifactCodec, type AwsAppTarget, awsAppTargetCodec } from './codecs'
 import { awsDeploy, type AwsDeployClients, awsSourceUrlParameter } from './deploy'
@@ -130,6 +136,8 @@ export interface AwsSourcePort {
 /** The calls of one target: the deploy's, and the listing that deletes a secret no longer handed. */
 export type AwsControlClients = Omit<AwsDeployClients, 'credentials' | 'ssm'> & {
 	readonly ssm: Pick<SsmClient, 'putSecret' | 'deleteSecret' | 'listNames'>
+	/** The environment's secret: a version per run, its labels moved; never a value read (`secrets-manager.ts`). */
+	readonly secretsManager: Pick<SecretsManagerClient, 'findSecret' | 'ensureSecret' | 'putVersion' | 'labelledVersions' | 'moveLabel'>
 	/** The stacks' calls: an environment's (`ensureEnvironmentStack`) and a namespace's (`namespace.ts`). */
 	readonly cloudFormation: Pick<CloudFormationClient, 'findStack' | 'describeStack' | 'getTemplate' | 'createStack' | 'updateStack'>
 	/** A namespace proxy's certificates (`proxy-certificates.ts`). */
@@ -243,16 +251,29 @@ export function checkProxyIam(iam: AwsProxyIam): AwsProxyIam {
 const bindingOf = (binding: ProviderSourceBinding | undefined): { readonly privateBinding?: ProviderSourceBinding } =>
 	binding === undefined ? {} : { privateBinding: { connectionId: binding.connectionId, installationId: binding.installationId } }
 
-/** The directory of an environment's secret parameters, one level deep, so `listNames` reads every run's. */
+/**
+ * The directory of the secret parameters an earlier release wrote, one per secret and run, one level deep, so
+ * `listNames` reads every run's. Read only to prune them.
+ */
 const secretsPath = (resources: AwsEnvironmentResources): string => `${resources.parameterPath}/env`
 
-/**
- * The parameter one run stores a secret or managed credential under: its own, so writing it changes nothing a live
- * revision reads.
- */
+/** The parameter an earlier release stored one run's secret under. */
 export function awsSecretParameter(resources: AwsEnvironmentResources, runId: string, name: string): string {
 	if (!RUN_ID.test(runId)) throw new Error('aws: the run id is not one a parameter name carries')
 	return `${secretsPath(resources)}/${runId}.${name}`
+}
+
+/** The label that keeps one run's version of the environment's secret from removal. */
+const RUN_LABEL_PREFIX = 'fabrika-run-'
+export function awsSecretRunLabel(runId: string): string {
+	if (!RUN_ID.test(runId)) throw new Error('aws: the run id is not one a label carries')
+	return `${RUN_LABEL_PREFIX}${runId}`
+}
+
+/** The run a label keeps, or null for a label of another form (`AWSCURRENT`, `AWSPREVIOUS`, an operator's). */
+function runOfLabel(label: string): string | null {
+	const runId = label.startsWith(RUN_LABEL_PREFIX) ? label.slice(RUN_LABEL_PREFIX.length) : ''
+	return RUN_ID.test(runId) ? runId : null
 }
 
 /** The run a secret parameter belongs to, or null for a name of another form. */
@@ -339,6 +360,7 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 			ecs: ecsClient(at(ECS), lambdaFunction(at(LAMBDA), AWS_TASK_RUNNER)),
 			logs: logsClient(at(LOGS)),
 			ssm: ssmClient(at(SSM)),
+			secretsManager: secretsManagerClient(at(SECRETS_MANAGER)),
 			cloudFormation: cloudFormationClient(at(CLOUDFORMATION)),
 			acm: acmClient(at(ACM)),
 			elb: elbClient(at(ELB)),
@@ -368,32 +390,79 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 	const resourcesOf = (environment: ProviderEnvironment, target: AwsAppTarget): AwsEnvironmentResources =>
 		awsEnvironmentResources(environment.appId, environment.env, target.accountId)
 	const urlParameterPath = (resources: AwsEnvironmentResources): string => `${resources.parameterPath}/builds`
+	const secretLocation = (target: AwsAppTarget) => ({ region: target.region, accountId: target.accountId })
 	/**
-	 * Deletes secret parameters no live revision may read, best effort, within its own bound (a cancelled run's signal has
+	 * Lets go of the secrets no live revision may read, best effort, within its own bound (a cancelled run's signal has
 	 * already aborted): after a success, those of every run but this one, any later one and the newest
-	 * `AWS_KEPT_SECRET_RUNS` earlier ones; for a run that never asked for the update, its own. A name left behind is read
-	 * by no task, and the next successful deploy tries again.
+	 * `AWS_KEPT_SECRET_RUNS` earlier ones; for a run that never asked for the update, its own. A run's version loses its
+	 * label (Secrets Manager removes unlabeled versions past 100); a parameter an earlier release wrote is deleted. Both
+	 * stores count as one: the kept runs are the newest of either. Whatever is left behind is read by no task, and the next
+	 * successful deploy tries again.
 	 */
 	const pruneSecrets = async (
-		clients: Pick<AwsControlClients, 'ssm'>,
+		clients: Pick<AwsControlClients, 'ssm' | 'secretsManager'>,
 		resources: AwsEnvironmentResources,
+		secretArn: string | null,
 		runId: string,
 		mode: 'after_success' | 'own',
 		log: (line: string) => void,
 	): Promise<void> => {
 		const signal = AbortSignal.timeout(PRUNE_TIMEOUT_MS)
 		try {
-			const names = await clients.ssm.listNames(secretsPath(resources), signal)
-			const earlier = [...new Set(names.map((name) => runOfParameter(resources, name)).filter((run) => run !== null && run < runId))].sort().reverse()
-			const kept = new Set(earlier.slice(0, AWS_KEPT_SECRET_RUNS))
-			for (const name of names) {
+			const labelled = secretArn === null
+				? []
+				: (await clients.secretsManager.labelledVersions(secretArn, signal)).flatMap((version) =>
+					version.labels.flatMap((label) => {
+						const run = runOfLabel(label)
+						return run === null ? [] : [{ run, label, versionId: version.versionId }]
+					})
+				)
+			const legacy = (await clients.ssm.listNames(secretsPath(resources), signal)).flatMap((name) => {
 				const run = runOfParameter(resources, name)
-				if (run === null) continue
-				const drop = mode === 'after_success' ? run < runId && !kept.has(run) : run === runId
-				if (drop) await clients.ssm.deleteSecret(name, signal)
+				return run === null ? [] : [{ run, name }]
+			})
+			const earlier = [...new Set([...labelled, ...legacy].map((entry) => entry.run).filter((run) => run < runId))].sort().reverse()
+			const kept = new Set(earlier.slice(0, AWS_KEPT_SECRET_RUNS))
+			const drop = (run: string): boolean => (mode === 'after_success' ? run < runId && !kept.has(run) : run === runId)
+			for (const entry of labelled) {
+				if (secretArn !== null && drop(entry.run)) {
+					await clients.secretsManager.moveLabel({ secretArn, label: entry.label, to: null, from: entry.versionId }, signal)
+				}
 			}
+			for (const entry of legacy) if (drop(entry.run)) await clients.ssm.deleteSecret(entry.name, signal)
 		} catch {
-			log('warning: aws: some secret parameters no revision reads could not be deleted; the next deploy tries again')
+			log('warning: aws: some secrets no revision reads could not be let go; the next deploy tries again')
+		}
+	}
+	/**
+	 * Moves `AWSCURRENT` onto a successful run's version, so the console shows the live set, unless a newer run's version
+	 * holds it. A compare-and-swap: the move names the version it read holding the label, and AWS refuses it when another
+	 * deploy moved it meanwhile; then it reads again. Best effort: no task reads by `AWSCURRENT`.
+	 */
+	const markCurrent = async (
+		clients: Pick<AwsControlClients, 'secretsManager'>,
+		secretArn: string,
+		runId: string,
+		log: (line: string) => void,
+	): Promise<void> => {
+		const signal = AbortSignal.timeout(PRUNE_TIMEOUT_MS)
+		try {
+			for (let attempt = 0; attempt < CURRENT_ATTEMPTS; attempt++) {
+				const versions = await clients.secretsManager.labelledVersions(secretArn, signal)
+				const holder = versions.find((version) => version.labels.includes('AWSCURRENT'))?.versionId ?? null
+				// A run's version id is its run id, whose text order is its time order; the secret's first version is no run's.
+				if (holder === runId || (holder !== null && RUN_ID.test(holder) && holder > runId)) return
+				try {
+					await clients.secretsManager.moveLabel({ secretArn, label: 'AWSCURRENT', to: runId, from: holder }, signal)
+					return
+				} catch (error) {
+					// The label sits on another version than the one read: another deploy moved it first, so read again.
+					if (!(error instanceof AwsError) || !(error.code === 'InvalidParameterException' || error.code === 'InvalidRequestException')) throw error
+				}
+			}
+			log("warning: aws: the secret's current version stays an earlier run's; other deploys kept moving it")
+		} catch {
+			log("warning: aws: the secret's current version could not be moved to this run's; no task reads by it")
 		}
 	}
 
@@ -408,10 +477,15 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 			service: { cluster: target.cluster, service: resources.service },
 			sourceUrl: { ssm: clients.ssm, parameter: (token) => awsSourceUrlParameter(urlParameterPath(resources), token) },
 		})
-		// A discarded run never asked for the update, so no revision reads its secret parameters either.
+		// A discarded run never asked for the update, so no revision reads its secrets either. Its secret is found, never
+		// created: a run discarded before it wrote one leaves nothing to let go of.
 		const discard: typeof attempt.discard = async (checkpoint, signal) => {
 			await attempt.discard(checkpoint, signal)
-			if (RUN_ID.test(runId)) await pruneSecrets(clients, resources, runId, 'own', log)
+			if (!RUN_ID.test(runId)) return
+			const secretArn = await clients.secretsManager.findSecret({ name: resources.secretName, location: secretLocation(target) }, signal).catch(() =>
+				null
+			)
+			await pruneSecrets(clients, resources, secretArn, runId, 'own', log)
 		}
 		return { ...attempt, discard }
 	}
@@ -526,19 +600,15 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 				runtimeUser: RUNTIME_USER,
 			})
 			const clients = clientsOf(target)
-			const location = { partition: 'aws', region: target.region, accountId: target.accountId }
 			const secretNames = Object.keys(values.secret).sort()
-			const secrets: Record<string, string> = {}
-			for (const name of secretNames) {
-				if (values.secret[name] === '') throw new Error(`aws: the secret \`${name}\` is empty; Parameter Store holds no empty value`)
-				secrets[name] = parameterArn(location, awsSecretParameter(resources, input.runId, name))
-			}
 			const tags = { 'fabrika:app': input.app.id, 'fabrika:env': input.environment.env }
 			const deployClients: AwsDeployClients = { ...clients, credentials: lastingCredentials() }
 			const commitSha = input.app.source.ref
+			// `secrets`: each secret's reference, one value of the run's version; none for a dry run, which renders no task.
 			const deployRun = (
 				events: ProviderRunEvents | undefined,
 				placement: { readonly securityGroupId: string; readonly serviceConnectNamespaceArn: string } | null,
+				secrets: Readonly<Record<string, string>>,
 			) =>
 				awsDeploy({
 					appId: input.app.id,
@@ -590,7 +660,7 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 					sleep: options.sleep ?? pause,
 				})
 			const log = (line: string): void => input.events.log(line)
-			if (input.dryRun) return { state: (await deployRun(undefined, null)).status, artifactState: 'not_applicable' }
+			if (input.dryRun) return { state: (await deployRun(undefined, null, {})).status, artifactState: 'not_applicable' }
 			// The namespace's proxy group, which the environment's group admits: its stack must serve before any deploy into it.
 			const proxy = await readNamespaceOutputs(clients.cloudFormation, namespace, installation, proxySource, input.signal)
 			// The environment's own resources next: its repository, log groups, roles, build project and security group.
@@ -604,7 +674,17 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 				sleep: options.sleep ?? pause,
 				log,
 			})
-			// Whether the run recorded the update's marker: from then on its revision may run and read its parameters.
+			// The environment's secret, created by Control rather than the stack (`secrets-manager.ts`): before the run's
+			// version, so a secret that cannot be made fails the run with nothing to clean up.
+			const secretArn = await clients.secretsManager.ensureSecret(
+				{
+					name: resources.secretName,
+					location: secretLocation(target),
+					description: `fabrika: the secrets of ${input.environment.appId}/${input.environment.env}, a version per run`,
+				},
+				input.signal,
+			)
+			// Whether the run recorded the update's marker: from then on its revision may run and read its version.
 			let submitted = false
 			const sees = (state: JsonValue | undefined): void => {
 				if (parseAwsCheckpoint(state)?.serviceUpdateRequested === true) submitted = true
@@ -623,18 +703,28 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 			}
 			let succeeded = false
 			try {
-				for (const name of secretNames) {
-					await clients.ssm.putSecret(awsSecretParameter(resources, input.runId, name), values.secret[name] ?? '', input.signal)
-				}
-				const result = await deployRun(events, { securityGroupId: stack.securityGroupId, serviceConnectNamespaceArn: proxy.serviceConnectNamespaceArn })
+				// The run's whole set as its own version, labelled with the run: written again by a repeat of the run, it is the
+				// same version; nothing earlier is merged in.
+				await clients.secretsManager.putVersion(
+					{ secretArn, versionId: input.runId, label: awsSecretRunLabel(input.runId), values: values.secret },
+					input.signal,
+				)
+				const secrets = Object.fromEntries(secretNames.map((name) => [name, secretReference(secretArn, name, input.runId)]))
+				const result = await deployRun(
+					events,
+					{ securityGroupId: stack.securityGroupId, serviceConnectNamespaceArn: proxy.serviceConnectNamespaceArn },
+					secrets,
+				)
 				succeeded = result.status === 'succeeded'
 				input.signal.throwIfAborted()
 				return { state: result.status, artifactState: 'not_applicable' }
 			} finally {
-				// A run that did not ask for the update (failed, cancelled, or thrown, its writes perhaps partial) deletes its
-				// own; one that did keeps them, because the update may still land and its tasks read them.
-				if (succeeded) await pruneSecrets(clients, resources, input.runId, 'after_success', log)
-				else if (!submitted) await pruneSecrets(clients, resources, input.runId, 'own', log)
+				// A run that did not ask for the update (failed, cancelled, or thrown, its write perhaps lost) lets go of its own
+				// version; one that did keeps it, because the update may still land and its tasks read it.
+				if (succeeded) {
+					await markCurrent(clients, secretArn, input.runId, log)
+					await pruneSecrets(clients, resources, secretArn, input.runId, 'after_success', log)
+				} else if (!submitted) await pruneSecrets(clients, resources, secretArn, input.runId, 'own', log)
 			}
 		},
 		cancel: async (input) => {
@@ -651,5 +741,7 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 
 /** The fields of the target, each the installation's own. */
 const AWS_TARGET_FIELDS: readonly (keyof AwsAppTarget)[] = ['accountId', 'region', 'cluster', 'sourcesBucket']
-/** How long pruning a run's secret parameters may take, apart from the run's own signal. */
+/** How long pruning a run's secrets, or moving the secret's current version, may take, apart from the run's own signal. */
 const PRUNE_TIMEOUT_MS = 15_000
+/** How often a successful run reads again when another deploy moved the secret's current version first. */
+const CURRENT_ATTEMPTS = 3
