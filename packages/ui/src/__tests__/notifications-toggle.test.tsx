@@ -99,7 +99,8 @@ describe('NotificationsToggle', () => {
 		await mounted.render(node)
 		const status = query(mounted.container, '[role="status"]', HTMLParagraphElement)
 		expect(status.textContent).toBe('Nepovedlo se, zkuste to znovu.')
-		expect(document.activeElement).toBe(status)
+		// The button is still there, so the focus is not taken from it; the status announces itself.
+		expect(document.activeElement).not.toBe(status)
 		expect(button(mounted).textContent).toBe('Turn on notifications')
 	})
 })
