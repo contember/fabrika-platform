@@ -11,6 +11,7 @@ import { FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
 import { testDatabase } from '@fabrika/db/testing'
 import { classifyMigrations } from '@fabrika/platform-node/sql'
 import { describe, expect, test } from 'bun:test'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -296,7 +297,9 @@ describe('the code blocks of the agent skill', () => {
 				console.warn(`skill-code.test.ts did not run the tests of ${app.name}: set FABRIKA_TEST_POSTGRES_URL`)
 				return
 			}
-			const directory = mkdtempSync(join(templateDir, '.skill-run-'))
+			// `*.local` is the template's uncommitted name: its .gitignore and the local stack's fixture walk skip it.
+			const directory = join(templateDir, `.skill-run-${randomUUID()}.local`)
+			mkdirSync(directory)
 			try {
 				const shared = [...base].filter(([path]) => app.shared.includes(path))
 				for (const [path, code] of [...generatedFiles(app), ...shared, ...filesOf(app.sources)]) {
