@@ -237,8 +237,23 @@ export interface NamespaceJobMessage {
 	mutation: NamespaceJobMutation
 }
 
+/**
+ * The access check of one app on one pull request head: what a webhook enqueues, read and posted by
+ * `runPullRequestAccessJob` (`src/approval/pull-request-check.ts`). The route reads no code.
+ */
+export interface PullRequestAccessJobMessage {
+	kind: 'pull_request_access'
+	connectionId: string
+	installationId: number
+	appId: string
+	pullNumber: number
+	headSha: string
+	/** The branch the pull request merges into, without `refs/heads/`. */
+	baseRef: string
+}
+
 /** Everything the ONE control queue carries. A payload without `kind` is a deploy job. */
-export type ControlJobMessage = DeployJobMessage | NamespaceJobMessage
+export type ControlJobMessage = DeployJobMessage | NamespaceJobMessage | PullRequestAccessJobMessage
 
 export const logsKey = (runId: string): string => `runs/${runId}/logs.ndjson`
 

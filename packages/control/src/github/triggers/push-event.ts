@@ -1,6 +1,6 @@
-// GitHub push webhooks: HMAC verification against one connection's secret, payload decoding, and the
-// repository URL normalization both the webhook and the registry match on. Public repositories have no
-// webhook; their trigger is pulled by `src/github/triggers/poll.ts`.
+// GitHub webhooks: HMAC verification against one connection's secret, decoding of the `push` and `pull_request`
+// payloads, and the repository URL normalization both the webhook and the registry match on. Public repositories have
+// no webhook; their trigger is pulled by `src/github/triggers/poll.ts`.
 
 import { z } from 'zod'
 
@@ -20,8 +20,27 @@ export interface PushEvent {
 	installationId: number | null
 }
 
-/** A verified delivery: a push, or another event (a `ping`, say) that Control acknowledges and ignores. */
-export type VerifiedDelivery = { readonly kind: 'push'; readonly push: PushEvent } | { readonly kind: 'ignored' }
+/** The decoded, verified payload of a `pull_request` delivery whose head Control checks the access of. */
+export interface PullRequestEvent {
+	/** The base repository's clone URL: the repository the pull request merges into, which an app is registered for. */
+	readonly repoUrl: string
+	readonly installationId: number
+	readonly pullNumber: number
+	readonly headSha: string
+	/** The branch the pull request merges into, without `refs/heads/`. */
+	readonly baseRef: string
+	/** The head lives in another repository (a fork); its commit is still read through the base repository by sha. */
+	readonly fork: boolean
+}
+
+/**
+ * A verified delivery: a push, a pull request whose head Control checks, or another event (a `ping`, a closed pull
+ * request) that Control acknowledges and ignores.
+ */
+export type VerifiedDelivery =
+	| { readonly kind: 'push'; readonly push: PushEvent }
+	| { readonly kind: 'pull_request'; readonly pullRequest: PullRequestEvent }
+	| { readonly kind: 'ignored' }
 
 export interface PushWebhookVerifier {
 	/** `null` when the signature or the body does not verify. */
@@ -165,17 +184,67 @@ const pushPayloadSchema = z.object({
 	installation: z.object({ id: z.number().int().safe().positive().optional().catch(undefined) }).optional().catch(undefined),
 })
 
+/** The actions after which the head, or the base it merges into, may differ from what was checked last. */
+const CHECKED_ACTIONS = new Set(['opened', 'synchronize', 'reopened', 'edited'])
+
+/**
+ * Decode a verified `pull_request` payload. `ignored` for an action that changes neither the head nor the base (a
+ * close, a label, a title edit); null for a payload that does not decode.
+ */
+export function decodePullRequestEvent(body: unknown): PullRequestEvent | 'ignored' | null {
+	const parsed = pullRequestPayloadSchema.safeParse(body)
+	if (!parsed.success) return null
+	const { action, number, pull_request: pullRequest, repository, installation, changes } = parsed.data
+	if (!CHECKED_ACTIONS.has(action) || (action === 'edited' && changes?.base === undefined)) return 'ignored'
+	const repoUrl = repository.clone_url ?? repository.html_url
+	if (repoUrl === undefined) return null
+	// As a push without one: no installation can be matched to a connection's apps.
+	if (installation === undefined) return 'ignored'
+	const headRepository = pullRequest.head.repo?.id
+	return {
+		repoUrl,
+		installationId: installation.id,
+		pullNumber: number,
+		headSha: pullRequest.head.sha,
+		baseRef: pullRequest.base.ref,
+		// A deleted fork leaves the head without a repository.
+		fork: headRepository !== repository.id,
+	}
+}
+
+const pullRequestPayloadSchema = z.object({
+	action: z.string(),
+	number: z.number().int().safe().positive(),
+	pull_request: z.object({
+		head: z.object({ sha: z.string().regex(/^[0-9a-f]{40}$/), repo: z.object({ id: z.number().int() }).nullable().optional() }),
+		base: z.object({ ref: z.string().min(1).max(255) }),
+	}),
+	repository: z.object({
+		id: z.number().int(),
+		clone_url: z.string().optional().catch(undefined),
+		html_url: z.string().optional().catch(undefined),
+	}),
+	installation: z.object({ id: z.number().int().safe().positive() }).optional().catch(undefined),
+	changes: z.object({ base: z.unknown().optional() }).optional().catch(undefined),
+})
+
 const verifyPushWebhook = async (request: Request, secret: string): Promise<VerifiedDelivery | null> => {
 	const rawBody = await readWebhookBody(request)
 	if (rawBody === null || !(await verifyWebhookSignature(rawBody, request.headers.get('X-Hub-Signature-256'), secret))) {
 		return null
 	}
-	if (request.headers.get('X-GitHub-Event') !== 'push') return { kind: 'ignored' }
+	const event = request.headers.get('X-GitHub-Event')
+	if (event !== 'push' && event !== 'pull_request') return { kind: 'ignored' }
 	let body: unknown
 	try {
 		body = JSON.parse(rawBody)
 	} catch {
 		return null
+	}
+	if (event === 'pull_request') {
+		const pullRequest = decodePullRequestEvent(body)
+		if (pullRequest === 'ignored') return { kind: 'ignored' }
+		return pullRequest === null ? null : { kind: 'pull_request', pullRequest }
 	}
 	const push = decodePushEvent(body)
 	return push === null ? null : { kind: 'push', push }

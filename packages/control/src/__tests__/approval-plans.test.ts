@@ -133,7 +133,7 @@ function deps(w: World, sha: string): RunDeps {
 function queue(w: World): { send: (message: ControlJobMessage) => Promise<void> } {
 	return {
 		send: (message) => {
-			if (message.kind !== 'namespace') w.queued.push(message.runId)
+			if (message.kind === undefined) w.queued.push(message.runId)
 			return Promise.resolve()
 		},
 	}

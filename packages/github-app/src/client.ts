@@ -1,3 +1,4 @@
+import { createChecksClient, type GitHubChecksClient, type GitHubChecksOpenRequest } from './checks'
 import { configurationError, GitHubRateLimitError, requestStatusError, responseError } from './errors'
 import { createRepositoryClient } from './repository'
 import type { GitHubRepositoryClient, GitHubRepositoryOpenRequest } from './repository-types'
@@ -204,6 +205,23 @@ export class GitHubAppClient {
 	async openRepository(input: GitHubRepositoryOpenRequest): Promise<GitHubRepositoryClient> {
 		const token = await this.mintToken(input, { contents: 'write', pull_requests: 'write' })
 		return createRepositoryClient({
+			owner: input.owner,
+			repository: input.repository,
+			token,
+			now: () => this.now(),
+			apiBaseUrl: this.apiBaseUrl,
+			fetch: this.fetchImplementation,
+			timeoutMs: this.timeoutMs,
+		})
+	}
+
+	/**
+	 * Mint a token restricted to one repository with `checks: write` only, and return a client bound to it that creates
+	 * and updates check runs and nothing else. GitHub refuses the mint while the installation has not accepted Checks.
+	 */
+	async openChecks(input: GitHubChecksOpenRequest): Promise<GitHubChecksClient> {
+		const token = await this.mintToken(input, { checks: 'write' })
+		return createChecksClient({
 			owner: input.owner,
 			repository: input.repository,
 			token,

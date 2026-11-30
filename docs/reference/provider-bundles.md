@@ -374,6 +374,16 @@ page follows the setup as usual ([ADR-0029](../decisions/0029-github-app-sources
 
 To opt a connection out, remove Checks write from its App and reconcile; deploys never depend on it.
 
+While the state is not `off`, a signed `pull_request` delivery (opened, synchronize, reopened, or edited with a new
+base) queues one `pull_request_access` job per app the connection binds to the repository, and the route answers 202.
+The job reads the head once, as a deploy reads its commit, and compares it with each non-`dev` environment the merge
+deploys to (its trigger ref matches the base branch) and each protected one. It posts one completed check run per
+environment, `fabrika access (<env>)`: `success` for no change or a narrowing, `neutral` for a widening (information,
+not the gate) or a head it could not read, and `failure` for a commit the deploy would refuse. The token has Checks
+write only. A refused token means the owner has not accepted Checks yet: it records `awaiting_acceptance` and posts
+nothing. `pull_request_access_checks` keeps one row per head, environment and baseline, so a repeated delivery posts
+nothing. A new baseline replaces the head's earlier check run.
+
 Before the browser can observe success, Control stores GitHub's one-time App id
 and private key in its encrypted platform vault, in the same transaction as the setup checkpoint. The
 setup state stores only nonsecret phases, hashes, verified identities and vault references.

@@ -1,0 +1,237 @@
+// The access check of a pull request head (the spec `docs/specs/access-diff-as-a-github-check.md`): the head read as a
+// deploy reads its commit, classified against each compared environment's published snapshot, and posted as one GitHub
+// check run per environment. It writes nothing to `runs` or `app_envs`; information only, never the gate (ADR-0022).
+
+import { gate } from '@fabrika/control-contract'
+import type { GitHubCheckRunInput, GitHubChecksClient } from '@fabrika/github-app'
+import { uuidv7 } from '@fabrika/platform'
+import type { ControlProvider } from '@fabrika/provider-contract'
+import type { AppEnvRow, AppRow, ControlRepositories } from '../db'
+import type { OpenChecks } from '../github/connections/checks'
+import type { CommitFiles, CommitSource } from '../github/source/commit-files'
+import { SourceFailure } from '../github/source/failure'
+import { parseGitHubRepo } from '../github/triggers/push-event'
+import { refMatches } from '../ref-match'
+import type { PullRequestAccessJobMessage } from '../run-lifecycle'
+import { appEnvPolicy } from './categories'
+import { type CheckRunEnvironment, type CheckRunResult, renderAccessCheck } from './check-run'
+import { classifyAccess } from './diff'
+import { runningSnapshot } from './publish'
+import { AppliedMigrationsChanged, ContractMissing, readAccessSnapshot, snapshotReads, SnapshotRefused } from './read'
+import { FrameworkReleaseRefused } from './readers'
+import { type ActiveSnapshot, approvedSnapshot, snapshotDigest } from './snapshot'
+
+export interface PullRequestCheckDeps {
+	readonly repositories: ControlRepositories
+	readonly provider: Pick<ControlProvider, 'applicationRoot' | 'applicationDialect' | 'source'>
+	readonly commits: CommitSource
+	readonly openChecks: OpenChecks
+	/** The console's public origin: each check links to its environment's access page there. */
+	readonly consoleOrigin?: string
+	readonly log?: (line: string) => void
+}
+
+export interface PullRequestCheckResult {
+	/** `not_accepted`: GitHub refused the Checks token, and the connection now reads `awaiting_acceptance`. */
+	readonly status: 'checked' | 'skipped' | 'not_accepted'
+	readonly posted: number
+}
+
+const READ_TIMEOUT_MS = 60_000
+/** Each GitHub call (the token, each post) has its own deadline, so a slow read never leaves a post without time. */
+const GITHUB_TIMEOUT_MS = 15_000
+
+/** Compare one app's environments with the head and post a check run for each that has none for its baseline yet. */
+export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, message: PullRequestAccessJobMessage): Promise<PullRequestCheckResult> {
+	const log = deps.log ?? ((line: string) => console.info(line))
+	const skipped: PullRequestCheckResult = { status: 'skipped', posted: 0 }
+	const connection = await deps.repositories.githubConnections.getConnectionByBinding(message.connectionId, message.installationId)
+	if (connection === null || connection.checkRuns === 'off') return skipped
+	// The app may have been rebound or deleted since the delivery; it is checked only under the connection that sent it.
+	const app = await deps.repositories.registry.getApp(message.appId)
+	if (app === null || app.github_connection_id !== message.connectionId || app.github_installation_id !== message.installationId) return skipped
+	const repository = parseGitHubRepo(app.repo_url)
+	if (repository === null) return skipped
+
+	const pending: Pending[] = []
+	for (const appEnv of comparedEnvironments(await deps.repositories.registry.listAppEnvs(app.id), message.baseRef)) {
+		const active = approvedSnapshot(appEnv)
+		const baselineDigest = snapshotDigest(active.snapshot)
+		const rows = await deps.repositories.pullRequestAccessChecks.listForHead(app.id, appEnv.env, message.headSha)
+		const checks = deps.repositories.pullRequestAccessChecks
+		if (rows.some((row) => row.baseline_digest === baselineDigest && checks.holds(row))) continue
+		const previous = rows.find((row) => row.check_run_id !== null)?.check_run_id ?? null
+		pending.push({ appEnv, active, baselineDigest, previous: previous === null ? null : Number(previous) })
+	}
+	if (pending.length === 0) return skipped
+
+	const access = await deps.openChecks({
+		connectionId: message.connectionId,
+		installationId: message.installationId,
+		repository: { owner: repository.owner, name: repository.repo },
+		signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+	})
+	if (access.kind === 'not_accepted') {
+		await deps.repositories.githubConnections.setCheckRuns(message.connectionId, 'awaiting_acceptance')
+		log(`access check ${app.id} #${message.pullNumber}: Checks not accepted by the installation`)
+		return { status: 'not_accepted', posted: 0 }
+	}
+	if (connection.checkRuns !== 'on') await deps.repositories.githubConnections.setCheckRuns(message.connectionId, 'on')
+
+	const head = await openHead(deps, app, message.headSha, AbortSignal.timeout(READ_TIMEOUT_MS))
+	let posted = 0
+	for (const entry of pending) {
+		const result = head.kind === 'open' ? await classifyHead(deps, head, app.id, entry) : { result: head, candidateDigest: null }
+		const output = renderAccessCheck(await checkEnvironment(deps, entry, message.baseRef), result.result)
+		const input: GitHubCheckRunInput = {
+			...output,
+			headSha: message.headSha,
+			...(deps.consoleOrigin === undefined ? {} : { detailsUrl: accessPageUrl(deps.consoleOrigin, app.id, entry.appEnv.env) }),
+		}
+		log(`access check ${app.id}/${entry.appEnv.env} #${message.pullNumber}: ${output.conclusion} (${outcomeCode(result.result)})`)
+		// An unread head is posted without a row, so the next delivery of the same head reads it again.
+		if (result.result.kind === 'unreadable') {
+			await postCheck(access.client, entry.previous, input)
+			posted++
+			continue
+		}
+		const id = uuidv7()
+		const claimed = await deps.repositories.pullRequestAccessChecks.claim({
+			id,
+			app_id: app.id,
+			env: entry.appEnv.env,
+			head_sha: message.headSha,
+			baseline_digest: entry.baselineDigest,
+			candidate_digest: result.candidateDigest,
+			outcome: result.result.kind === 'refused' ? 'refused' : result.result.outcome,
+			pull_number: message.pullNumber,
+		})
+		if (!claimed) continue
+		let checkRunId: number
+		try {
+			checkRunId = await postCheck(access.client, entry.previous, input)
+		} catch (error) {
+			await deps.repositories.pullRequestAccessChecks.release(id)
+			throw error
+		}
+		await deps.repositories.pullRequestAccessChecks.recordCheckRun(id, String(checkRunId))
+		posted++
+	}
+	return { status: 'checked', posted }
+}
+
+interface Pending {
+	readonly appEnv: AppEnvRow
+	readonly active: ActiveSnapshot
+	readonly baselineDigest: string
+	/** The check run this head already has on the environment, posted against an older baseline. */
+	readonly previous: number | null
+}
+
+/**
+ * Every non-`dev` environment the merge deploys to (its trigger ref matches the base branch, the push rule), and every
+ * protected one, which is compared with what it runs now. A `dev` environment runs unreviewed heads and is never protected.
+ */
+export function comparedEnvironments(envs: readonly AppEnvRow[], baseRef: string): AppEnvRow[] {
+	const ref = `refs/heads/${baseRef}`
+	return envs.filter((appEnv) =>
+		appEnv.kind !== 'dev' && ((appEnv.trigger_ref !== null && refMatches(appEnv.trigger_ref, ref)) || appEnv.protected === 1)
+	)
+}
+
+type Head = { readonly kind: 'open'; readonly commit: CommitFiles; readonly root: string } | Exclude<CheckRunResult, { kind: 'classified' }>
+
+/** The head's files, opened once for every environment, at the root the deploy executes from (as `planCommitReader`). */
+async function openHead(deps: PullRequestCheckDeps, app: AppRow, headSha: string, signal: AbortSignal): Promise<Head> {
+	const root = deps.provider.applicationRoot === undefined ? '' : deps.provider.applicationRoot({
+		repoUrl: app.repo_url,
+		ref: headSha,
+		...(app.worker_dir === null ? {} : { workerDir: app.worker_dir }),
+		...(app.build_cmd === null ? {} : { buildCommand: app.build_cmd }),
+		...(app.config_path === null ? {} : { configPath: app.config_path }),
+	})
+	if (root === null) return { kind: 'refused', reason: snapshotRefusal(new SnapshotRefused('root-invalid')) }
+	const binding = deps.provider.source === undefined ? null : await deps.repositories.registry.getSourceBinding(app.id)
+	try {
+		const commit = await deps.commits.open({
+			repoUrl: app.repo_url,
+			commitSha: headSha,
+			wanted: snapshotReads(root),
+			...(binding === null ? {} : { sourceBinding: binding }),
+			signal,
+		})
+		return { kind: 'open', commit, root }
+	} catch (error) {
+		if (error instanceof SourceFailure) return { kind: 'unreadable', code: error.code }
+		throw error
+	}
+}
+
+async function classifyHead(
+	deps: PullRequestCheckDeps,
+	head: Extract<Head, { kind: 'open' }>,
+	appId: string,
+	entry: Pending,
+): Promise<{ readonly result: CheckRunResult; readonly candidateDigest: string | null }> {
+	const { appEnv, active } = entry
+	try {
+		const running = await deps.repositories.runs.getLatestSucceededRunWithSnapshot({ appId: appEnv.app_id, env: appEnv.env })
+		const applied = running === null ? [] : (await runningSnapshot(deps.repositories.runs, running))?.migrations ?? []
+		const candidate = await readAccessSnapshot(head.commit, head.root, appId, {
+			settled: active.snapshot.migrations,
+			applied,
+			dialect: deps.provider.applicationDialect ?? 'postgres',
+		})
+		const classification = classifyAccess(active.snapshot, candidate)
+		const waits = appEnv.protected === 1 && gate({ lines: classification.changes }, appEnvPolicy(appEnv)).kind !== 'pass'
+		return {
+			result: { kind: 'classified', outcome: classification.outcome, changes: classification.changes, waits },
+			candidateDigest: snapshotDigest(candidate),
+		}
+	} catch (error) {
+		if (error instanceof SourceFailure) return { result: { kind: 'unreadable', code: error.code }, candidateDigest: null }
+		const reason = refusal(error)
+		if (reason === null) throw error
+		return { result: { kind: 'refused', reason }, candidateDigest: null }
+	}
+}
+
+/** A refusal in the words a deploy logs: codes, counts and fixed names, never the checkout's text (as `planCommitReader`). */
+function refusal(error: unknown): string | null {
+	if (error instanceof ContractMissing || error instanceof FrameworkReleaseRefused) return error.message
+	if (error instanceof SnapshotRefused) return snapshotRefusal(error)
+	if (error instanceof AppliedMigrationsChanged) return error.lines.join('; ')
+	return null
+}
+
+function snapshotRefusal(error: SnapshotRefused): string {
+	return `${error.message}; \`fabrika-check\` names the problems`
+}
+
+async function checkEnvironment(deps: PullRequestCheckDeps, entry: Pending, baseRef: string): Promise<CheckRunEnvironment> {
+	const published = entry.active.runId === null ? null : await deps.repositories.runs.getRun(entry.active.runId)
+	return {
+		env: entry.appEnv.env,
+		deployedByMerge: entry.appEnv.trigger_ref !== null && refMatches(entry.appEnv.trigger_ref, `refs/heads/${baseRef}`),
+		protected: entry.appEnv.protected === 1,
+		publishedAt: published === null ? null : published.started_at ?? published.created_at,
+	}
+}
+
+/** Replace the head's earlier check run on the environment, or create one when there is none or GitHub lost it. */
+async function postCheck(client: GitHubChecksClient, previous: number | null, input: GitHubCheckRunInput): Promise<number> {
+	if (previous !== null) {
+		const updated = await client.updateCheckRun(previous, { ...input, signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) })
+		if (updated !== null) return updated.id
+	}
+	return (await client.createCheckRun({ ...input, signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) })).id
+}
+
+function accessPageUrl(origin: string, appId: string, env: string): string {
+	return `${origin}/apps/${encodeURIComponent(appId)}/access/${encodeURIComponent(env)}`
+}
+
+function outcomeCode(result: CheckRunResult): string {
+	if (result.kind === 'classified') return `${result.outcome}, ${result.changes.length} lines`
+	return result.kind === 'refused' ? 'refused' : `unreadable: ${result.code}`
+}

@@ -1,5 +1,13 @@
 import { createPage, Link } from '@buzola/router'
-import { type ApprovalView, approvalView, type ChangeGroup, type ChangeRow, requesterPersonId, type SubjectRow } from '@fabrika/control-contract'
+import {
+	type ApprovalView,
+	approvalView,
+	callerGroupTitle,
+	type ChangeGroup,
+	type ChangeRow,
+	requesterPersonId,
+	type SubjectRow,
+} from '@fabrika/control-contract'
 import { useState } from 'react'
 import { AccessMapView } from '../../components/AccessMap'
 import { CloserReview } from '../../components/CloserReview'
@@ -14,7 +22,6 @@ import { Words } from '../../components/Words'
 import {
 	approvalStage,
 	callerGroupPhrase,
-	callerGroupTitle,
 	changesWith,
 	EFFECT_SECTIONS,
 	type EffectSection,

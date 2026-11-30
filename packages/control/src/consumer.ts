@@ -6,10 +6,11 @@
 // `@fabrika/platform-node`'s `job-queue-postgres.ts` for why the port models only `send()`). What is
 // identical is everything below.
 //
-// ONE QUEUE CARRIES TWO KINDS OF WORK. A deploy job points at a run; a namespace job points at a
+// ONE QUEUE CARRIES THREE KINDS OF WORK. A deploy job points at a run; a namespace job points at a
 // deployment namespace whose provider mutation takes minutes and therefore cannot run inside the
-// request that asked for it (backlog 74). A payload WITHOUT `kind` is a deploy job, which is what keeps
-// messages enqueued before namespace jobs existed working across the upgrade.
+// request that asked for it (backlog 74); a pull request access job reads a pull request head and posts
+// its access check. A payload WITHOUT `kind` is a deploy job, which is what keeps messages enqueued
+// before namespace jobs existed working across the upgrade.
 //
 // THE CONTRACT WITH THE CALLER, and both callers keep it:
 //   * a NORMAL return means the message is handled — ACK it. That includes `failed`: `executeDeploy`
@@ -23,8 +24,17 @@
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { type NamespaceJobDeps, type NamespaceJobResult, runNamespaceJob } from './api/namespaces'
+import { type PullRequestCheckResult, runPullRequestAccessJob } from './approval/pull-request-check'
 import type { Env } from './env'
-import { type ControlJobMessage, type DeployJobMessage, executeDeploy, type NamespaceJobMessage } from './run-lifecycle'
+import { vaultChecks } from './github/connections/checks'
+import { controlPublicOrigin } from './iam'
+import {
+	type ControlJobMessage,
+	type DeployJobMessage,
+	executeDeploy,
+	type NamespaceJobMessage,
+	type PullRequestAccessJobMessage,
+} from './run-lifecycle'
 import { buildRunDeps, DEPLOY_LOCK_REQUEUE_DELAY_S, installationBrandDeps, locks, proxySecretDeps, repositories } from './services'
 
 /** The lifecycle's terminal answer for one message — what the caller logs, and nothing it must act on. */
@@ -34,6 +44,7 @@ export type DeployJobResult = Awaited<ReturnType<typeof executeDeploy>>
 export type ControlJobResult =
 	| ({ kind: 'deploy' } & DeployJobResult)
 	| ({ kind: 'namespace' } & NamespaceJobResult)
+	| ({ kind: 'pull_request_access'; readonly appId: string; readonly pullNumber: number } & PullRequestCheckResult)
 
 /** Namespace jobs take the same generic lease deploys do, keyed by namespace instead of by app-env. */
 export function namespaceJobDeps(env: Env, provider: ControlProvider): NamespaceJobDeps {
@@ -56,12 +67,30 @@ export async function runControlJob(env: Env, provider: ControlProvider, message
 		}
 		return { kind: 'namespace', ...result }
 	}
+	if (message.kind === 'pull_request_access') {
+		return { kind: 'pull_request_access', appId: message.appId, pullNumber: message.pullNumber, ...(await runPullRequestJob(env, provider, message)) }
+	}
 	return { kind: 'deploy', ...(await runDeployJob(env, provider, message)) }
+}
+
+/** Without a commit source there is nothing to read the head with; the check is skipped, as on a connection that is off. */
+async function runPullRequestJob(env: Env, provider: ControlProvider, message: PullRequestAccessJobMessage): Promise<PullRequestCheckResult> {
+	if (env.COMMITS === undefined) return { status: 'skipped', posted: 0 }
+	const consoleOrigin = controlPublicOrigin(env)
+	return await runPullRequestAccessJob({
+		repositories: repositories(env),
+		provider,
+		commits: env.COMMITS,
+		openChecks: vaultChecks(env),
+		...(consoleOrigin === undefined ? {} : { consoleOrigin }),
+	}, message)
 }
 
 /** One line an operator can read, identical on both entrypoints. */
 export function controlJobLogLine(result: ControlJobResult): string {
-	return result.kind === 'namespace' ? `namespace ${result.namespaceId}: ${result.status}` : `deploy run ${result.runId}: ${result.status}`
+	if (result.kind === 'namespace') return `namespace ${result.namespaceId}: ${result.status}`
+	if (result.kind === 'pull_request_access') return `access check ${result.appId} #${result.pullNumber}: ${result.status}, ${result.posted} posted`
+	return `deploy run ${result.runId}: ${result.status}`
 }
 
 /** Execute one queued DEPLOY message end to end. */
@@ -94,6 +123,11 @@ export function decodeControlJobMessage(payload: unknown): ControlJobMessage {
 	if (kind === undefined) {
 		return decodeDeployJobMessage(payload)
 	}
+	if (kind === 'pull_request_access') {
+		const parsed = pullRequestAccessJobSchema.safeParse(payload)
+		if (!parsed.success) throw new Error('pull request access job payload is invalid')
+		return parsed.data
+	}
 	if (kind !== 'namespace') {
 		throw new Error('control job payload has an unknown kind')
 	}
@@ -121,6 +155,16 @@ const namespaceJobSchema = z.object({
 	namespaceId: z.string().min(1),
 	mutation: z.enum(['provision', 'reconcile']),
 }).transform((value): NamespaceJobMessage => ({ kind: 'namespace', ...value }))
+
+const pullRequestAccessJobSchema = z.object({
+	kind: z.literal('pull_request_access'),
+	connectionId: z.string().min(1),
+	installationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+	appId: z.string().min(1),
+	pullNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+	headSha: z.string().regex(/^[0-9a-f]{40}$/),
+	baseRef: z.string().min(1).max(255),
+}).strict()
 
 function decodeNamespaceJobMessage(payload: object): NamespaceJobMessage {
 	const parsed = namespaceJobSchema.safeParse(payload)

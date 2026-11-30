@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { ConnectionWebhookVerifier, normalizeRepoUrl } from '../github/triggers/push-event'
 import { handleWebhook, type WebhookDeps } from '../github/triggers/webhook'
-import type { DeployJobMessage } from '../run-lifecycle'
+import type { DeployJobMessage, PullRequestAccessJobMessage } from '../run-lifecycle'
 import { createHarness, pushWebhookRequest, signWebhook } from './helpers/harness'
 import { providerEnvironment } from './helpers/provider'
 
@@ -14,11 +14,13 @@ const CONNECTION_ID = 'connection-a'
 const verifier = new ConnectionWebhookVerifier({ getSecret: () => Promise.resolve(SECRET) })
 
 /** A tiny in-memory queue capturing enqueued messages. */
-function makeQueue(): { sent: DeployJobMessage[]; send(message: DeployJobMessage): Promise<void> } {
-	const sent: DeployJobMessage[] = []
+type QueuedMessage = DeployJobMessage | PullRequestAccessJobMessage
+
+function makeQueue(): { sent: QueuedMessage[]; send(message: QueuedMessage): Promise<void> } {
+	const sent: QueuedMessage[] = []
 	return {
 		sent,
-		send(m: DeployJobMessage): Promise<void> {
+		send(m: QueuedMessage): Promise<void> {
 			sent.push(m)
 			return Promise.resolve()
 		},
@@ -359,7 +361,7 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 		expect(queue.sent).toHaveLength(1)
 	})
 
-	test.each(['ping', 'installation', 'pull_request'])('a verified %s delivery is a 204 no-op, never a run', async (event) => {
+	test.each(['ping', 'installation', 'check_suite'])('a verified %s delivery is a 204 no-op, never a run', async (event) => {
 		const harness = createHarness()
 		const cloneUrl = 'https://github.com/acme/app.git'
 		await seedRegistry(harness, cloneUrl)
@@ -450,5 +452,119 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 			queue: { send: () => Promise.reject(new Error('queue unavailable')) },
 			connectionId: CONNECTION_ID,
 		})).rejects.toThrow('queue unavailable')
+	})
+
+	describe('pull_request', () => {
+		const HEAD = 'a'.repeat(40)
+
+		async function pullRequestRequest(options: {
+			action: string
+			repoUrl?: string
+			installationId?: number | null
+			fork?: boolean
+			baseChanged?: boolean
+			secret?: string
+			signatureOverride?: string
+		}): Promise<Request> {
+			const body = JSON.stringify({
+				action: options.action,
+				number: 7,
+				pull_request: {
+					head: { sha: HEAD, repo: { id: options.fork === true ? 2 : 1 } },
+					base: { ref: 'main' },
+				},
+				repository: { id: 1, clone_url: options.repoUrl ?? 'https://github.com/acme/app.git' },
+				...(options.installationId === null ? {} : { installation: { id: options.installationId ?? 42 } }),
+				...(options.baseChanged === true ? { changes: { base: { ref: { from: 'develop' } } } } : {}),
+			})
+			const signature = options.signatureOverride ?? (await signWebhook(body, options.secret ?? SECRET))
+			return new Request('https://control.example/webhooks/github', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', 'X-Hub-Signature-256': signature, 'X-GitHub-Event': 'pull_request' },
+				body,
+			})
+		}
+
+		async function seeded(checkRuns: 'on' | 'off' | 'awaiting_acceptance' = 'on') {
+			const harness = createHarness()
+			await seedRegistry(harness, 'https://github.com/acme/app.git')
+			harness.sqlite.query('UPDATE github_source_connections_keyed SET check_runs = ? WHERE connection_id = ?').run(checkRuns, CONNECTION_ID)
+			const queue = makeQueue()
+			const deps: WebhookDeps = { repositories: harness.db, verifier, queue, connectionId: CONNECTION_ID }
+			return { harness, queue, deps }
+		}
+
+		const job: PullRequestAccessJobMessage = {
+			kind: 'pull_request_access',
+			connectionId: CONNECTION_ID,
+			installationId: 42,
+			appId: 'app',
+			pullNumber: 7,
+			headSha: HEAD,
+			baseRef: 'main',
+		}
+
+		test.each(['opened', 'synchronize', 'reopened'])('a signed %s delivery queues one access check per app, 202, and no run', async (action) => {
+			const { harness, queue, deps } = await seeded()
+
+			const response = await handleWebhook(await pullRequestRequest({ action }), deps)
+
+			expect(response.status).toBe(202)
+			expect(await response.json()).toEqual({ queued: 1 })
+			expect(queue.sent).toEqual([job])
+			expect(await harness.db.runs.listRuns({ limit: 10 })).toEqual([])
+		})
+
+		test('an edit queues a check only when it changed the base', async () => {
+			const { queue, deps } = await seeded()
+
+			expect((await handleWebhook(await pullRequestRequest({ action: 'edited' }), deps)).status).toBe(204)
+			expect(queue.sent).toEqual([])
+			expect((await handleWebhook(await pullRequestRequest({ action: 'edited', baseChanged: true }), deps)).status).toBe(202)
+			expect(queue.sent).toEqual([job])
+		})
+
+		test('a fork head is checked through the base repository like any other head', async () => {
+			const { queue, deps } = await seeded()
+
+			expect((await handleWebhook(await pullRequestRequest({ action: 'opened', fork: true }), deps)).status).toBe(202)
+			expect(queue.sent).toEqual([job])
+		})
+
+		test.each(['closed', 'labeled', 'assigned'])('a %s delivery is a 204 no-op', async (action) => {
+			const { queue, deps } = await seeded()
+
+			expect((await handleWebhook(await pullRequestRequest({ action }), deps)).status).toBe(204)
+			expect(queue.sent).toEqual([])
+		})
+
+		test('an unsigned or wrongly signed delivery is refused (401) before anything is queued', async () => {
+			const { queue, deps } = await seeded()
+
+			expect((await handleWebhook(await pullRequestRequest({ action: 'opened', signatureOverride: '' }), deps)).status).toBe(401)
+			expect((await handleWebhook(await pullRequestRequest({ action: 'opened', secret: 'another-secret' }), deps)).status).toBe(401)
+			expect(queue.sent).toEqual([])
+		})
+
+		test('a repository bound to another connection, or another installation, queues nothing (204)', async () => {
+			const { harness, queue, deps } = await seeded()
+			insertConnection(harness.sqlite, 'connection-b', 'beta', 43)
+			await seedZeropsApp(harness.db, { id: 'app-b', repoUrl: 'github.com/beta/app', connectionId: 'connection-b', installationId: 43 })
+
+			expect((await handleWebhook(await pullRequestRequest({ action: 'opened', repoUrl: 'https://github.com/beta/app.git' }), deps)).status).toBe(204)
+			expect((await handleWebhook(await pullRequestRequest({ action: 'opened', installationId: 43 }), deps)).status).toBe(204)
+			expect((await handleWebhook(await pullRequestRequest({ action: 'opened', installationId: null }), deps)).status).toBe(204)
+			expect(queue.sent).toEqual([])
+		})
+
+		test('a connection whose check state is off queues nothing; one awaiting acceptance still queues', async () => {
+			const off = await seeded('off')
+			expect((await handleWebhook(await pullRequestRequest({ action: 'opened' }), off.deps)).status).toBe(204)
+			expect(off.queue.sent).toEqual([])
+
+			const awaiting = await seeded('awaiting_acceptance')
+			expect((await handleWebhook(await pullRequestRequest({ action: 'opened' }), awaiting.deps)).status).toBe(202)
+			expect(awaiting.queue.sent).toEqual([job])
+		})
 	})
 })

@@ -1,3 +1,11 @@
+export {
+	CHECK_RUN_LIMITS,
+	type GitHubCheckRun,
+	type GitHubCheckRunConclusion,
+	type GitHubCheckRunInput,
+	type GitHubChecksClient,
+	type GitHubChecksOpenRequest,
+} from './checks'
 export { GitHubAppClient } from './client'
 export { GitHubBranchConflictError, GitHubNotFoundError, GitHubRateLimitError, GitHubRequestError, GitHubStaleHeadError } from './errors'
 export { buildGitHubAppManifest, exchangeGitHubAppManifestCode } from './manifest'

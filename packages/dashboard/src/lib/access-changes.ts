@@ -4,6 +4,7 @@
 import {
 	type AccessChangeDto,
 	type ApprovalDto,
+	callerGroupTitle,
 	type ChangeSubjectKind,
 	type SurfaceEndpointDto,
 	type SurfaceNoteDto,
@@ -62,25 +63,6 @@ export type ShownNote = Pick<SurfaceNoteDto, 'text'> & Partial<Pick<SurfaceNoteD
 /** An endpoint's notes with what each is about, or as text alone when Control sent no facts. */
 export function surfaceNotes(endpoint: SurfaceEndpointDto): ShownNote[] {
 	return endpoint.noteFacts ?? endpoint.notes.map((text) => ({ text }))
-}
-
-/**
- * Who a caller group's endpoints are reached by, as its heading says it. `people`: machines and signed-in people both
- * reach them.
- */
-export function callerGroupTitle(reach: SurfaceReach, mount?: string, people?: true): string {
-	switch (reach) {
-		case 'anyone':
-			return 'Anyone, without signing in'
-		case 'link':
-			return mount === undefined ? 'Share links' : `Share links of \`${mount}\``
-		case 'app':
-			return 'Other applications'
-		case 'machine':
-			return people === true ? 'Machines and signed-in people' : 'Machines'
-		case 'human':
-			return 'Signed-in people'
-	}
 }
 
 /** The same, inside a sentence: `reached by machines and signed-in people`. */
