@@ -29,11 +29,12 @@ const test_: AppEnvDto = {
 	createdAt: 0,
 }
 
-const form = (initial: AppEnvDto) =>
+const form = (initial: AppEnvDto, deployed: boolean | null = false) =>
 	renderToStaticMarkup(
 		<EnvironmentForm
 			appId="notes"
 			initial={initial}
+			deployed={deployed}
 			existing={[initial]}
 			provider="zerops"
 			namespaces={[] satisfies DeploymentNamespaceDto[]}
@@ -44,20 +45,26 @@ const form = (initial: AppEnvDto) =>
 
 describe('environment placement', () => {
 	test('an environment that never deployed offers the placement to change', () => {
-		expect(placementFixed(test_)).toBeNull()
+		expect(placementFixed(test_, false)).toBeNull()
 		expect(form(test_)).toMatch(/<select[^>]*id="[^"]*-placement"/)
 	})
 
-	test('after a successful deploy the placement is shown, not offered, with why', () => {
-		const deployed = { ...test_, publishedRunId: '01a21e2a-0000-7000-8000-000000000000' }
-		const html = form(deployed)
+	test('after a succeeded deploy the placement is shown, not offered, with why', () => {
+		const html = form(test_, true)
 		expect(html).not.toMatch(/<select[^>]*id="[^"]*-placement"/)
 		expect(html).toMatch(/<output id="[^"]*-placement"[^>]*><code>apps-test<\/code><\/output>/)
-		expect(html).toContain(placementFixed(deployed) ?? 'a reason')
+		expect(html).toContain(placementFixed(test_, true) ?? 'a reason')
+	})
+
+	test('a published run whose deploy failed, or runs that cannot be read, still offer the placement', () => {
+		// Control publishes a run before its deploy finishes, so only a succeeded run fixes the placement.
+		const published = { ...test_, publishedRunId: '01a21e2a-0000-7000-8000-000000000000' }
+		expect(form(published, false)).toMatch(/<select[^>]*id="[^"]*-placement"/)
+		expect(form(published, null)).toMatch(/<select[^>]*id="[^"]*-placement"/)
 	})
 
 	test('an offline environment keeps its placement until it is back online', () => {
-		expect(placementFixed({ ...test_, suspendedAt: 1 })).not.toBeNull()
+		expect(placementFixed({ ...test_, suspendedAt: 1 }, null)).not.toBeNull()
 	})
 
 	test('the provider configuration is a technical detail, folded', () => {

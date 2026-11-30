@@ -39,7 +39,7 @@ export function SurfaceSection({ env, published = null }: { env: AppEnvDto; publ
 				What {env.env} serves, by the most exposed caller that reaches each endpoint. The proxy refuses every other path.
 				{defaults !== undefined && (
 					<>
-						{' '}Unless its limits say otherwise, an endpoint <Words text={defaults.text} />.
+						{' '}Unless its row says otherwise, a procedure <Words text={defaults.text} />.
 					</>
 				)}
 			</p>

@@ -8,9 +8,11 @@ import { EmptyState, Table } from '../Table'
 import { EnvironmentForm } from './EnvironmentForm'
 
 export function EnvironmentsSection(
-	{ appId, envs, namespaces, providerId, onDone }: {
+	{ appId, envs, deployed, namespaces, providerId, onDone }: {
 		appId: string
 		envs: AppEnvDto[]
+		/** Per environment, whether it has a succeeded deploy; null when its runs could not be read. */
+		deployed: ReadonlyMap<string, boolean | null>
 		namespaces: DeploymentNamespaceDto[]
 		/** The installation's provider; it decides what a new environment's form collects. */
 		providerId: string
@@ -55,7 +57,9 @@ export function EnvironmentsSection(
 						</tr>
 					}
 				>
-					{envs.map((env) => <EnvironmentRow key={env.env} appId={appId} env={env} namespaces={namespaces} onDone={onDone} />)}
+					{envs.map((env) => (
+						<EnvironmentRow key={env.env} appId={appId} env={env} deployed={deployed.get(env.env) ?? null} namespaces={namespaces} onDone={onDone} />
+					))}
 				</Table>
 			</div>
 			{adding && provider !== null && (
@@ -87,9 +91,10 @@ export function EnvironmentsSection(
 }
 
 function EnvironmentRow(
-	{ appId, env, namespaces, onDone }: {
+	{ appId, env, deployed, namespaces, onDone }: {
 		appId: string
 		env: AppEnvDto
+		deployed: boolean | null
 		namespaces: DeploymentNamespaceDto[]
 		onDone: () => void
 	},
@@ -192,6 +197,7 @@ function EnvironmentRow(
 							<EnvironmentForm
 								appId={appId}
 								initial={env}
+								deployed={deployed}
 								existing={[]}
 								provider={null}
 								namespaces={namespaces}

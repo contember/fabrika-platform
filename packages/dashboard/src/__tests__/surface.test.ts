@@ -144,6 +144,8 @@ describe('the surface in the console', () => {
 		expect(markup).not.toContain('Opens it further')
 		// The default limits are said once, in the section's note, not on every row.
 		expect(markup.split('at most 10 s')).toHaveLength(2)
+		// Only procedures carry limits, so the note claims them for procedures, not for pages or downloads.
+		expect(markup).toContain('Unless its row says otherwise, a procedure ')
 		expect(markup).toContain('<span class="warn-text">takes any <code>workspace</code> value')
 	})
 

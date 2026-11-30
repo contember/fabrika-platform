@@ -782,7 +782,7 @@ function RequestSettings(
 function ModeLegend() {
 	return (
 		<>
-			<strong>{modeLabel('off')}</strong>: applies at once and is recorded.{' '}
+			<strong>{modeLabel('off')}</strong>: nothing waits for a person, and the change is recorded.{' '}
 			<strong>{modeLabel('plan')}</strong>: a plan a person approved beforehand lets a change it covers through; anything else waits for a person.{' '}
 			<strong>{modeLabel('person')}</strong>: only a person's decision. <strong>{modeLabel('refuse')}</strong>: an agent or a key may not do it at all.
 		</>

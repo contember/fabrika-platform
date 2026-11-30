@@ -19,11 +19,14 @@ export default createPage()
 			api.namespaces.list().then((list) => list.items, refusedAsNone),
 			api.installation(),
 		])
-		return { ...frame, namespaces, providerId: installation.provider }
+		const deployed = new Map(
+			await Promise.all(frame.envs.map(async (env): Promise<[string, boolean | null]> => [env.env, await deployedOnce(params.id, env.env)])),
+		)
+		return { ...frame, namespaces, deployed, providerId: installation.provider }
 	})
 	.route('/apps/:id/settings')
 	.render(({ data, invalidate }) => {
-		const { app, envs, namespaces, providerId } = data
+		const { app, envs, deployed, namespaces, providerId } = data
 		const states = useEnvironmentStates(envs)
 		const [confirming, setConfirming] = useState(false)
 		const navigate = useNavigate()
@@ -35,7 +38,7 @@ export default createPage()
 
 		return (
 			<AppFrame app={app} envs={envs} tab="settings" states={states}>
-				<EnvironmentsSection appId={app.id} envs={envs} namespaces={namespaces} providerId={providerId} onDone={invalidate} />
+				<EnvironmentsSection appId={app.id} envs={envs} deployed={deployed} namespaces={namespaces} providerId={providerId} onDone={invalidate} />
 				<BuildConfigSection app={app} providerId={providerId} onDone={invalidate} />
 				<section>
 					<div className="section-head">
@@ -73,6 +76,11 @@ export default createPage()
 			</AppFrame>
 		)
 	})
+
+/** Whether an environment has a succeeded deploy, which fixes its placement; null when its runs cannot be read. */
+function deployedOnce(appId: string, env: string): Promise<boolean | null> {
+	return api.runs.list({ appId, env, statuses: ['succeeded'], limit: 1 }).then((page) => page.items.length > 0, () => null)
+}
 
 /** What deleting an application removes and what it leaves, read before it happens (`DeleteEnvironmentConsequences`). */
 export function DeleteAppConsequences({ appId, envs }: { appId: string; envs: readonly Pick<AppEnvDto, 'env' | 'namespaceId'>[] }) {
