@@ -40,6 +40,9 @@ const server: EcsContainer = {
 	log,
 }
 const migrate: EcsContainer = { name: 'migrate', image: IMAGE, essential: false, command: ['sh', 'fabrika/migrate.generated.sh'], log }
+/** An application environment's secret, and a run's version of it. */
+const SECRET = 'arn:aws:secretsmanager:eu-central-1:123456789012:secret:fabrika/apps/notes/prod-AbC123'
+const VERSION = '01900000-0000-7000-8000-000000000009'
 const definition: EcsTaskDefinition = {
 	family: 'notes-prod',
 	taskRoleArn: 'arn:aws:iam::123456789012:role/fabrika-apps-notes-prod',
@@ -178,6 +181,15 @@ describe('ecsClient', () => {
 				},
 			},
 		])
+	})
+
+	test("an application's secret is named by one key of one version, sent as written", async () => {
+		const { options, calls } = fakeAws(ECS, {
+			RegisterTaskDefinition: () => ({ taskDefinition: { taskDefinitionArn: TASK_DEFINITION, family: 'notes-prod', revision: 42 } }),
+		})
+		const reference = `${SECRET}:API_TOKEN::${VERSION}`
+		await ecsClient(options).registerTaskDefinition({ ...definition, containers: [migrate, { ...server, secrets: { API_TOKEN: reference } }] })
+		expect(calls[0]?.body).toMatchObject({ containerDefinitions: [{ name: 'migrate' }, { secrets: [{ name: 'API_TOKEN', valueFrom: reference }] }] })
 	})
 
 	test('a registration answered for another family is an invalid answer', async () => {
@@ -515,6 +527,11 @@ describe('ecsClient', () => {
 			[{ containers: [{ ...migrate, essential: false }] }, 'the containers'],
 			[{ containers: [{ ...server, image: IMAGE.replace(/@sha256:.*/, ':latest') }, migrate] }, 'an image (by digest)'],
 			[{ containers: [{ ...server, secrets: { KEY: 'plain-value' } }, migrate] }, 'a secret reference'],
+			// A secret only by one key of one version: not the whole secret, not a staging label (which moves), not a partial ARN.
+			[{ containers: [{ ...server, secrets: { KEY: SECRET } }, migrate] }, 'a secret reference'],
+			[{ containers: [{ ...server, secrets: { KEY: `${SECRET}:KEY:AWSCURRENT:` } }, migrate] }, 'a secret reference'],
+			[{ containers: [{ ...server, secrets: { KEY: `${SECRET.slice(0, -7)}:KEY::${VERSION}` } }, migrate] }, 'a secret reference'],
+			[{ containers: [{ ...server, secrets: { KEY: `${SECRET}:KEY::` } }, migrate] }, 'a secret reference'],
 			[
 				{ containers: [{ ...server, environment: { KEY: 'a' }, secrets: { KEY: server.secrets?.['FABRIKA_TOKEN_KEYS'] ?? '' } }, migrate] },
 				'a variable name',

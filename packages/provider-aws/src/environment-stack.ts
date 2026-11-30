@@ -2,8 +2,12 @@
 // the names `awsEnvironmentResources` derives, each role scoped to that environment's resources alone.
 //
 // - The image repository (immutable tags, AES-256) and the two log groups: the server's and the build's.
+// - Not the environment's secret (Secrets Manager, ADR-0004): Control creates it (`secrets-manager.ts`), because
+//   CloudFormation would apply it with Control's credentials and may read a secret's value to do so, which Control's
+//   role must never be able to do. The execution role's grant names it by its name and the six characters AWS appends.
 // - The task role (the application's own; no permission yet) and the execution role: it pulls this environment's
-//   images, writes this environment's log group and reads this environment's secret parameters, nothing else.
+//   images, writes this environment's log group and reads this environment's secret, nothing else. It still reads the
+//   parameters under `<path>/env/` that runs before the secret wrote, until the deploys after it prune them (`control.ts`).
 // - The build project and its role: the build pushes to this environment's repository only, reads only this
 //   environment's source URL parameters and writes only its own log group. An application's own build steps run with
 //   that role, so no application's build reaches another's images or sources (the risk of one shared project).
@@ -27,7 +31,8 @@
 //
 // UNVERIFIED: the resource types, their properties, the build image and the IAM actions below follow AWS's published
 // references (CloudFormation's resource reference, the service authorization reference); none was checked against an
-// account. SecureString parameters under the account's default `aws/ssm` key need no `kms:Decrypt` grant of their own.
+// account. SecureString parameters under the account's default `aws/ssm` key, and a secret under the default
+// `aws/secretsmanager` key, need no `kms:Decrypt` grant of their own.
 
 import type { JsonValue } from '@fabrika/provider-contract'
 import { ecrLifecyclePolicy } from './aws/ecr'
@@ -197,6 +202,9 @@ export function awsEnvironmentStack(
 							login,
 							allow(['ecr:BatchCheckLayerAvailability', 'ecr:GetDownloadUrlForLayer', 'ecr:BatchGetImage'], [repositoryArn]),
 							allow(['logs:CreateLogStream', 'logs:PutLogEvents'], [logGroupArn(resources.logGroup)]),
+							// This environment's secret alone: its name and the six characters AWS appends (`??????`, one each).
+							allow(['secretsmanager:GetSecretValue'], [`arn:aws:secretsmanager:${region}:${accountId}:secret:${resources.secretName}-??????`]),
+							// The parameters runs before the secret wrote, which a rollback to one of them still reads until pruned.
 							allow(['ssm:GetParameters'], [parameters('env')]),
 						]),
 					],

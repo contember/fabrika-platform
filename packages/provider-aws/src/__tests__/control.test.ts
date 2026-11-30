@@ -1,7 +1,9 @@
 // The AWS `ControlProvider` over fakes of its AWS calls and of Control's source: a deploy derives every resource of the
-// environment from its application id and environment, writes the secrets as the run's own parameters and names them
-// by ARN in the task, uploads the run's commit in parts, prunes the parameters no revision reads, and refuses before
-// any call (and before publication) what this version does not deploy. A cancel goes to the shared run.
+// environment from its application id and environment, writes the secrets as the run's own version of the environment's
+// secret and names each by key and that version in the task, uploads the run's commit in parts, moves the secret's
+// current version by compare-and-swap, lets go of what no revision reads (an earlier release's parameters included),
+// never lets a value reach a log, and refuses before any call (and before publication) what this version does not
+// deploy. A cancel goes to the shared run.
 
 import { contractDigest } from '@fabrika/auth-core'
 import type {
@@ -41,7 +43,13 @@ const OLDEST = '01900000-0000-7000-8000-000000000001'
 const OLDER = '01900000-0000-7000-8000-000000000002'
 const PREVIOUS = '01900000-0000-7000-8000-000000000003'
 const RUN = '01900000-0000-7000-8000-000000000009'
+/** A run after the deploy's own, which a concurrent deploy may be. */
+const LATER = '01900000-0000-7000-8000-00000000000a'
 const ENV_PATH = '/fabrika/apps/notes/prod/env'
+/** The environment's secret, and its first version, which `ensureSecret` created holding `{}`: no run's. */
+const SECRET_ARN = 'arn:aws:secretsmanager:eu-central-1:123456789012:secret:fabrika/apps/notes/prod-AbC123'
+const INITIAL = 'initial-0f1e2d3c-4b5a-4968-8776-655443322110'
+const label = (runId: string): string => `fabrika-run-${runId}`
 
 const target: AwsAppTarget = {
 	accountId: '123456789012',
@@ -97,7 +105,10 @@ class Recorder implements ProviderRunEvents {
 	async boundary(): Promise<void> {}
 }
 
-/** Fakes of every call, each recorded; the parameters Parameter Store holds, three earlier runs' and one of another form. */
+/**
+ * Fakes of every call, each recorded; the parameters an earlier release left in Parameter Store, three earlier runs'
+ * and one of another form; and the environment's secret, its first version current.
+ */
 class Fake {
 	readonly calls: string[] = []
 	readonly networks: EcsNetwork[] = []
@@ -119,6 +130,21 @@ class Fake {
 	rolloutStatus: 'successful' | 'rollback_successful' = 'successful'
 	/** A parameter whose write fails, by the secret's name. */
 	failPut: string | null = null
+	/** The secret's versions, each with its labels and its JSON text. */
+	readonly versions = new Map<string, { labels: Set<string>; text: string }>([[INITIAL, { labels: new Set(['AWSCURRENT']), text: '{}' }]])
+	/** The secret does not exist yet: `ensureSecret` creates it. */
+	secretAbsent = false
+	/** The run's version write fails. */
+	failVersion = false
+	/** How many moves of `AWSCURRENT` another deploy wins: each moves it onto `racer`'s version just before this one's. */
+	racedMoves = 0
+	/** Which version a concurrent deploy moves `AWSCURRENT` onto when it wins a race. */
+	racer: string = INITIAL
+
+	/** The versions that carry `label`. */
+	holders(label: string): string[] {
+		return [...this.versions].filter(([, version]) => version.labels.has(label)).map(([id]) => id)
+	}
 
 	readonly source: AwsSourcePort = {
 		resolve: async (input) => {
@@ -222,6 +248,46 @@ class Fake {
 			},
 			listNames: async (path) => [...this.parameters.keys()].filter((name) => name.startsWith(`${path}/`)).sort(),
 		},
+		secretsManager: {
+			findSecret: async ({ name }) => {
+				this.calls.push(`findSecret ${name}`)
+				return this.secretAbsent ? null : SECRET_ARN
+			},
+			ensureSecret: async ({ name }) => {
+				this.calls.push(`ensureSecret ${name}`)
+				this.secretAbsent = false
+				return SECRET_ARN
+			},
+			putVersion: async ({ secretArn, versionId, label: stage, values }) => {
+				if (secretArn !== SECRET_ARN) throw new Error('another secret')
+				if (this.failVersion) throw new AwsError('PutSecretValue', 'InternalServiceError', 500, null, true)
+				// Secrets Manager's bound: 20 labels across a secret's versions, the new one's included.
+				const labels = [...this.versions.values()].reduce((count, version) => count + version.labels.size, 0)
+				if (labels + 1 > 20) throw new AwsError('PutSecretValue', 'LimitExceededException', 400, null, false)
+				this.calls.push(`putVersion ${versionId} ${stage}`)
+				// A repeat under an existing id with the same text does nothing at all, its labels included (as AWS documents).
+				if (this.versions.get(versionId)?.text === JSON.stringify(values)) return
+				for (const version of this.versions.values()) version.labels.delete(stage)
+				this.versions.set(versionId, { labels: new Set([stage]), text: JSON.stringify(values) })
+			},
+			labelledVersions: async () =>
+				[...this.versions]
+					.filter(([, version]) => version.labels.size > 0)
+					.map(([versionId, version]) => ({ versionId, labels: [...version.labels].sort() })),
+			moveLabel: async ({ label: stage, to, from }) => {
+				this.calls.push(`moveLabel ${stage} ${from ?? '-'} ${to ?? '-'}`)
+				if (stage === 'AWSCURRENT' && this.racedMoves > 0) {
+					// Another deploy moves it first, onto another version than the one this move names, so this move is refused.
+					this.racedMoves--
+					for (const version of this.versions.values()) version.labels.delete('AWSCURRENT')
+					this.versions.get(this.racer === from ? INITIAL : this.racer)?.labels.add('AWSCURRENT')
+				}
+				const holder = this.holders(stage)[0] ?? null
+				if (holder !== from) throw new AwsError('UpdateSecretVersionStage', 'InvalidParameterException', 400, null, false)
+				if (from !== null) this.versions.get(from)?.labels.delete(stage)
+				if (to !== null) this.versions.get(to)?.labels.add(stage)
+			},
+		},
 		s3PartWriter: () => ({ partBytes: 8 * 1024 * 1024, writePart: async () => {}, complete: async () => {}, abort: async () => {} }),
 		// The environment's stack exists and holds the rendered template: the deploy reads it and changes nothing.
 		cloudFormation: {
@@ -306,7 +372,7 @@ const deployInput = (change: Partial<ProviderDeployInput> = {}): ProviderDeployI
 })
 
 describe('the AWS control provider', () => {
-	test("a deploy writes the run's own parameters, names them by ARN, uploads the commit and keeps the rollback's", async () => {
+	test("a deploy writes the run's whole set as its own version, names each value by key and version, and keeps the rollback's", async () => {
 		const fake = new Fake()
 		const events = new Recorder()
 		const outcome = await fake.provider().deploy(deployInput({ events }))
@@ -314,44 +380,103 @@ describe('the AWS control provider', () => {
 			outcome: { state: 'succeeded', artifactState: 'not_applicable' },
 			log: [],
 		})
-		expect(fake.calls.filter((call) => call.startsWith(`putSecret ${ENV_PATH}/`))).toEqual([
-			`putSecret ${ENV_PATH}/${RUN}.API_TOKEN`,
-			`putSecret ${ENV_PATH}/${RUN}.FABRIKA_IAM_RPC_KEY`,
-		])
-		// Written before the build starts; the oldest earlier run's pruned only after the rollout.
-		expect(fake.calls.indexOf(`putSecret ${ENV_PATH}/${RUN}.API_TOKEN`)).toBeLessThan(fake.calls.indexOf('startBuild'))
-		expect(fake.calls.indexOf(`deleteSecret ${ENV_PATH}/${OLDEST}.API_TOKEN`)).toBeGreaterThan(
-			fake.calls.indexOf('updateService fabrika-apps/notes_prod'),
-		)
-		// This run's, the two newest earlier runs' (a rollback's revision reads them) and a name of another form stay.
-		expect(fake.envParameters()).toEqual([
-			`${ENV_PATH}/${OLDER}.API_TOKEN`,
-			`${ENV_PATH}/${PREVIOUS}.API_TOKEN`,
-			`${ENV_PATH}/${RUN}.API_TOKEN`,
-			`${ENV_PATH}/${RUN}.FABRIKA_IAM_RPC_KEY`,
-			`${ENV_PATH}/LEGACY`,
-		])
+		// One version, the run's own, holding every secret and managed credential; written before the build starts.
+		expect(fake.calls.filter((call) => call.startsWith('putVersion'))).toEqual([`putVersion ${RUN} ${label(RUN)}`])
+		expect(fake.versions.get(RUN)?.text).toBe(JSON.stringify({ API_TOKEN: 'token-value', FABRIKA_IAM_RPC_KEY: 'rpc-key' }))
+		expect(fake.calls.indexOf('ensureSecret fabrika/apps/notes/prod')).toBeLessThan(fake.calls.indexOf(`putVersion ${RUN} ${label(RUN)}`))
+		expect(fake.calls.indexOf(`putVersion ${RUN} ${label(RUN)}`)).toBeLessThan(fake.calls.indexOf('startBuild'))
+		// The task names each value of exactly that version, so another run's write changes nothing it reads.
 		expect(fake.registered).toEqual([{
 			family: 'notes_prod',
 			environment: { FABRIKA_APP_ID: 'notes', GREETING: 'hello' },
-			secrets: {
-				API_TOKEN: `arn:aws:ssm:eu-central-1:123456789012:parameter${ENV_PATH}/${RUN}.API_TOKEN`,
-				FABRIKA_IAM_RPC_KEY: `arn:aws:ssm:eu-central-1:123456789012:parameter${ENV_PATH}/${RUN}.FABRIKA_IAM_RPC_KEY`,
-			},
+			secrets: { API_TOKEN: `${SECRET_ARN}:API_TOKEN::${RUN}`, FABRIKA_IAM_RPC_KEY: `${SECRET_ARN}:FABRIKA_IAM_RPC_KEY::${RUN}` },
 		}])
+		// After the rollout: the secret's current version is the run's, moved from the version that held it.
+		expect(fake.holders('AWSCURRENT')).toEqual([RUN])
+		expect(fake.calls).toContain(`moveLabel AWSCURRENT ${INITIAL} ${RUN}`)
+		expect(fake.calls.indexOf(`moveLabel AWSCURRENT ${INITIAL} ${RUN}`)).toBeGreaterThan(fake.calls.indexOf('updateService fabrika-apps/notes_prod'))
+		// An earlier release's parameters count with the secret's runs: the two newest earlier runs' stay (a rollback's revision
+		// reads them), the oldest goes, and a name of another form is left alone.
+		expect(fake.envParameters()).toEqual([`${ENV_PATH}/${OLDER}.API_TOKEN`, `${ENV_PATH}/${PREVIOUS}.API_TOKEN`, `${ENV_PATH}/LEGACY`])
 		expect(fake.uploads).toEqual([`example/notes@${COMMIT} application`])
 		expect(fake.calls).toContain('ensureRepository fabrika/apps/notes/prod')
 		// The environment's own build project, never one another environment shares.
 		expect(fake.calls).toContain('project fabrika_notes_prod')
 		// Its namespace's stack, then its own, are checked before anything of the run is written.
 		expect(fake.calls.slice(0, 2)).toEqual(['findStack fabrika-ns-6-shared-prod', 'findStack fabrika-app-5-notes-prod'])
+		// No value reaches a call record, a log line or a registered task.
+		const seen = JSON.stringify([fake.calls, events.lines, fake.registered])
+		for (const value of ['token-value', 'rpc-key']) expect(seen).not.toContain(value)
 	})
 
-	test('a run that fails before the update deletes its own parameters and leaves every earlier one', async () => {
+	test("the secret's runs and an earlier release's parameters are pruned as one: the newest two earlier runs of either stay", async () => {
+		const fake = new Fake()
+		// Two runs already wrote the secret; the parameters are older still.
+		const OLDER_SECRET = '01900000-0000-7000-8000-000000000004'
+		const NEWER_SECRET = '01900000-0000-7000-8000-000000000005'
+		for (const run of [OLDER_SECRET, NEWER_SECRET]) fake.versions.set(run, { labels: new Set([label(run)]), text: '{}' })
+		expect((await fake.provider().deploy(deployInput())).state).toBe('succeeded')
+		expect(fake.holders(label(NEWER_SECRET))).toEqual([NEWER_SECRET])
+		expect(fake.holders(label(OLDER_SECRET))).toEqual([OLDER_SECRET])
+		expect(fake.holders(label(RUN))).toEqual([RUN])
+		// Every parameter of a run is gone; the name of another form stays.
+		expect(fake.envParameters()).toEqual([`${ENV_PATH}/LEGACY`])
+		// With a third secret run newer than both, the oldest secret run's label goes.
+		const NEWEST_SECRET = '01900000-0000-7000-8000-000000000006'
+		const third = new Fake()
+		for (const run of [OLDER_SECRET, NEWER_SECRET, NEWEST_SECRET]) third.versions.set(run, { labels: new Set([label(run)]), text: '{}' })
+		expect((await third.provider().deploy(deployInput())).state).toBe('succeeded')
+		expect(third.holders(label(OLDER_SECRET))).toEqual([])
+		expect(third.holders(label(NEWER_SECRET))).toEqual([NEWER_SECRET])
+		expect(third.calls).toContain(`moveLabel ${label(OLDER_SECRET)} ${OLDER_SECRET} -`)
+	})
+
+	test('the current version moves by compare-and-swap: a concurrent move is read again, a newer run keeps it', async () => {
+		// Another deploy moves it first, onto an older run's version: the move is refused, read again, and made.
+		const raced = new Fake()
+		raced.versions.set(PREVIOUS, { labels: new Set([label(PREVIOUS)]), text: '{}' })
+		raced.racedMoves = 1
+		raced.racer = PREVIOUS
+		expect((await raced.provider().deploy(deployInput())).state).toBe('succeeded')
+		expect(raced.calls.filter((call) => call.startsWith('moveLabel AWSCURRENT'))).toEqual([
+			`moveLabel AWSCURRENT ${INITIAL} ${RUN}`,
+			`moveLabel AWSCURRENT ${PREVIOUS} ${RUN}`,
+		])
+		expect(raced.holders('AWSCURRENT')).toEqual([RUN])
+		// A later run's version holds it: this run's success leaves it there.
+		const newer = new Fake()
+		newer.versions.set(LATER, { labels: new Set([label(LATER), 'AWSCURRENT']), text: '{}' })
+		newer.versions.get(INITIAL)?.labels.delete('AWSCURRENT')
+		expect((await newer.provider().deploy(deployInput())).state).toBe('succeeded')
+		expect(newer.holders('AWSCURRENT')).toEqual([LATER])
+		expect(newer.calls.filter((call) => call.startsWith('moveLabel AWSCURRENT'))).toEqual([])
+		// Moves that keep losing give up with a warning: the run has succeeded, and no task reads by the label.
+		const lost = new Fake()
+		lost.versions.set(PREVIOUS, { labels: new Set([label(PREVIOUS)]), text: '{}' })
+		lost.racedMoves = 5
+		lost.racer = PREVIOUS
+		const events = new Recorder()
+		expect((await lost.provider().deploy(deployInput({ events }))).state).toBe('succeeded')
+		expect(events.lines.join('\n')).toContain("the secret's current version stays an earlier run's")
+	})
+
+	test('a first deploy creates the secret before it writes the version', async () => {
+		const fake = new Fake()
+		fake.secretAbsent = true
+		expect((await fake.provider().deploy(deployInput())).state).toBe('succeeded')
+		expect(fake.calls.filter((call) => call.startsWith('ensureSecret') || call.startsWith('putVersion'))).toEqual([
+			'ensureSecret fabrika/apps/notes/prod',
+			`putVersion ${RUN} ${label(RUN)}`,
+		])
+	})
+
+	test('a run that fails before the update lets go of its own version and leaves every earlier one', async () => {
 		const fake = new Fake()
 		fake.buildStatus = 'failed'
 		expect((await fake.provider().deploy(deployInput())).state).toBe('failed')
 		expect(fake.calls).not.toContain('updateService fabrika-apps/notes_prod')
+		expect(fake.holders(label(RUN))).toEqual([])
+		expect(fake.holders('AWSCURRENT')).toEqual([INITIAL])
 		expect(fake.envParameters()).toEqual([
 			`${ENV_PATH}/${OLDEST}.API_TOKEN`,
 			`${ENV_PATH}/${OLDER}.API_TOKEN`,
@@ -460,21 +585,87 @@ describe('the AWS control provider', () => {
 		)
 	})
 
-	test('a run that throws while writing its secrets deletes what it wrote', async () => {
+	test('a run whose version write fails stops before the build, its error naming no value', async () => {
 		const fake = new Fake()
-		fake.failPut = 'FABRIKA_IAM_RPC_KEY'
-		await expect(fake.provider().deploy(deployInput())).rejects.toThrow('the write failed')
-		expect(fake.calls).toContain(`deleteSecret ${ENV_PATH}/${RUN}.API_TOKEN`)
-		expect(fake.envParameters()).not.toContain(`${ENV_PATH}/${RUN}.API_TOKEN`)
+		fake.failVersion = true
+		const events = new Recorder()
+		const thrown = await fake.provider().deploy(deployInput({ events })).then(() => null, (error: unknown) => error)
+		expect(thrown).toMatchObject({ code: 'InternalServiceError' })
+		expect(fake.calls).not.toContain('startBuild')
+		expect(fake.holders(label(RUN))).toEqual([])
+		const seen = JSON.stringify([thrown instanceof Error ? thrown.message : '', events.lines, fake.calls])
+		for (const value of ['token-value', 'rpc-key']) expect(seen).not.toContain(value)
 	})
 
-	test('a run that failed after asking for the update keeps its parameters: the update may still land', async () => {
+	test('a run that failed after asking for the update keeps its version: the update may still land', async () => {
 		const fake = new Fake()
 		fake.rolloutStatus = 'rollback_successful'
 		expect((await fake.provider().deploy(deployInput())).state).toBe('failed')
 		expect(fake.calls).toContain('updateService fabrika-apps/notes_prod')
-		expect(fake.envParameters()).toContain(`${ENV_PATH}/${RUN}.API_TOKEN`)
-		expect(fake.calls.filter((call) => call.startsWith(`deleteSecret ${ENV_PATH}/`))).toEqual([])
+		expect(fake.holders(label(RUN))).toEqual([RUN])
+		// Not current: it never served.
+		expect(fake.holders('AWSCURRENT')).toEqual([INITIAL])
+		expect(fake.calls.filter((call) => call.startsWith('moveLabel') || call.startsWith(`deleteSecret ${ENV_PATH}/`))).toEqual([])
+	})
+
+	test("runs that fail after asking for the update never fill the secret's 20 labels: each next run trims them", async () => {
+		const fake = new Fake()
+		fake.rolloutStatus = 'rollback_successful'
+		const provider = fake.provider()
+		// Thirty failures in a row, as an application that never passes its health check would make.
+		const runs = Array.from({ length: 30 }, (_, index) => `01900000-0000-7000-8000-${String(100 + index).padStart(12, '0')}`)
+		for (const runId of runs) expect((await provider.deploy(deployInput({ runId }))).state).toBe('failed')
+		expect(fake.calls.filter((call) => call.startsWith('putVersion'))).toHaveLength(30)
+		const labels = [...fake.versions.values()].reduce((count, version) => count + version.labels.size, 0)
+		// The current version's label, and the last run's with the two runs before it (each one's update may still land).
+		expect(labels).toBe(4)
+		expect(fake.holders('AWSCURRENT')).toEqual([INITIAL])
+		for (const runId of runs.slice(-3)) expect(fake.holders(label(runId))).toEqual([runId])
+		// The live revision's version keeps its label however many runs fail after it.
+		const live = new Fake()
+		live.rolloutStatus = 'rollback_successful'
+		live.versions.set(PREVIOUS, { labels: new Set([label(PREVIOUS), 'AWSCURRENT']), text: '{}' })
+		live.versions.get(INITIAL)?.labels.delete('AWSCURRENT')
+		for (const runId of runs.slice(0, 10)) await live.provider().deploy(deployInput({ runId }))
+		expect(live.holders(label(PREVIOUS))).toEqual([PREVIOUS])
+		expect(live.holders('AWSCURRENT')).toEqual([PREVIOUS])
+	})
+
+	test('a run found succeeded by a reconcile finishes as a success does: its version current, the earlier ones let go', async () => {
+		const fake = new Fake()
+		fake.versions.set(RUN, { labels: new Set([label(RUN)]), text: '{}' })
+		for (const run of [OLDEST, OLDER, PREVIOUS]) fake.versions.set(run, { labels: new Set([label(run)]), text: '{}' })
+		const providerState: JsonValue = {
+			buildToken: TOKEN,
+			buildId: BUILD_ID,
+			taskDefinitionArn: REVISION,
+			serviceUpdateRequested: true,
+			deploymentArn: DEPLOYMENT,
+		}
+		const outcome = await fake.provider().reconcile?.({
+			runId: RUN,
+			externalId: TOKEN,
+			environment: environmentOf(),
+			providerState,
+			startedAtMs: Date.now(),
+			signal: new AbortController().signal,
+		})
+		expect(outcome).toMatchObject({ state: 'succeeded' })
+		expect(fake.holders('AWSCURRENT')).toEqual([RUN])
+		expect(fake.holders(label(OLDEST))).toEqual([])
+		expect(fake.holders(label(PREVIOUS))).toEqual([PREVIOUS])
+		// Found, never created.
+		expect(fake.calls).toContain('findSecret fabrika/apps/notes/prod')
+		expect(fake.calls).not.toContain('ensureSecret fabrika/apps/notes/prod')
+	})
+
+	test("the run's version written again keeps the run's label: a repeat with the same values puts it back", async () => {
+		const fake = new Fake()
+		// A first attempt of the run wrote its version, and a prune took its label.
+		fake.versions.set(RUN, { labels: new Set(), text: JSON.stringify({ API_TOKEN: 'token-value', FABRIKA_IAM_RPC_KEY: 'rpc-key' }) })
+		expect((await fake.provider().deploy(deployInput())).state).toBe('succeeded')
+		expect(fake.calls).toContain(`moveLabel ${label(RUN)} - ${RUN}`)
+		expect(fake.holders(label(RUN))).toEqual([RUN])
 	})
 
 	test("the installation's coordinates replace a registrant's, and a stored target that differs is refused", async () => {
@@ -493,7 +684,7 @@ describe('the AWS control provider', () => {
 		}
 	})
 
-	test('a dry run writes no secret and calls nothing', async () => {
+	test('a dry run writes no secret and calls nothing, the secret included', async () => {
 		const fake = new Fake()
 		expect((await fake.provider().deploy(deployInput({ dryRun: true }))).state).toBe('succeeded')
 		expect(fake.calls).toEqual([])
@@ -505,6 +696,7 @@ describe('the AWS control provider', () => {
 			service: 'notes_prod',
 			repository: 'fabrika/apps/notes/prod',
 			parameterPath: '/fabrika/apps/notes/prod',
+			secretName: 'fabrika/apps/notes/prod',
 			logGroup: '/fabrika/apps/notes/prod',
 			taskRoleArn: 'arn:aws:iam::123456789012:role/fabrika/apps/notes_prod_task',
 			executionRoleArn: 'arn:aws:iam::123456789012:role/fabrika/apps/notes_prod_execution',
@@ -521,6 +713,7 @@ describe('the AWS control provider', () => {
 			'service',
 			'repository',
 			'parameterPath',
+			'secretName',
 			'logGroup',
 			'taskRoleArn',
 			'executionRoleArn',
@@ -552,7 +745,6 @@ describe('the AWS control provider', () => {
 			{ input: deployInput({ runId: 'run-1' }), message: 'run id' },
 			{ input: deployInput({ vars: { FABRIKA_APP_ID: 'other' } }), message: 'the platform manages' },
 			{ input: deployInput({ vars: { API_TOKEN: 'plain' } }), message: 'both a variable and a secret' },
-			{ input: deployInput({ secrets: { API_TOKEN: '' } }), message: 'empty' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'main' } } }), message: 'exact commit' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://gitlab.com/example/notes', ref: COMMIT } } }), message: 'GitHub' },
 		]
@@ -590,9 +782,10 @@ describe('the AWS control provider', () => {
 		await expect(provider.resolveSource?.({ ...input, expectedCommitSha: 'd'.repeat(40) })).rejects.toThrow('another commit')
 	})
 
-	test("a cancel of an unsubmitted run stops its build and deletes its source URL's parameter", async () => {
+	test("a cancel of an unsubmitted run stops its build, deletes its source URL's parameter and lets go of its version", async () => {
 		const fake = new Fake()
-		fake.parameters.set(`${ENV_PATH}/${RUN}.API_TOKEN`, 'left by a crash')
+		fake.versions.set(RUN, { labels: new Set([label(RUN)]), text: '{}' })
+		fake.parameters.set(`${ENV_PATH}/${RUN}.API_TOKEN`, 'left by an earlier release')
 		const providerState: JsonValue = { buildToken: TOKEN, buildId: BUILD_ID }
 		const outcome = await fake.provider().cancel?.({
 			runId: RUN,
@@ -605,7 +798,11 @@ describe('the AWS control provider', () => {
 		expect(outcome).toEqual({ state: 'settled', outcome: 'failed' })
 		expect(fake.calls).toContain(`stopBuild ${BUILD_ID}`)
 		expect(fake.calls).toContain(`deleteSecret /fabrika/apps/notes/prod/builds/${TOKEN}/source-url`)
-		// The discard also deletes the run's own secret parameters, which a crash left behind.
+		// The discard also lets go of the run's own version, which a crash left labelled, finding the secret without
+		// creating it, and of a parameter of the run's.
+		expect(fake.calls).toContain('findSecret fabrika/apps/notes/prod')
+		expect(fake.calls).not.toContain('ensureSecret fabrika/apps/notes/prod')
+		expect(fake.holders(label(RUN))).toEqual([])
 		expect(fake.calls).toContain(`deleteSecret ${ENV_PATH}/${RUN}.API_TOKEN`)
 	})
 

@@ -23,6 +23,7 @@ export const ECS: AwsJsonService = { service: 'ecs', targetPrefix: 'AmazonEC2Con
 export const CODEBUILD: AwsJsonService = { service: 'codebuild', targetPrefix: 'CodeBuild_20161006', jsonVersion: '1.1' }
 export const ECR: AwsJsonService = { service: 'ecr', targetPrefix: 'AmazonEC2ContainerRegistry_V20150921', jsonVersion: '1.1' }
 export const SSM: AwsJsonService = { service: 'ssm', targetPrefix: 'AmazonSSM', jsonVersion: '1.1' }
+export const SECRETS_MANAGER: AwsJsonService = { service: 'secretsmanager', targetPrefix: 'secretsmanager', jsonVersion: '1.1' }
 export const LOGS: AwsJsonService = { service: 'logs', targetPrefix: 'Logs_20140328', jsonVersion: '1.1' }
 
 /** How a JSON client reaches its service: the transport's options. */
