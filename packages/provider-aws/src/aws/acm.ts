@@ -14,6 +14,10 @@
 // - A status ACM may add later is `invalid_answer`, never a guess. So is a certificate naming anything but its one host
 //   (`SubjectAlternativeNames`), or one ACM did not issue (`Type`): imported and private ones carry no validation
 //   options to say what they cover.
+// - A pending certificate whose host, names or type ACM has not filled in yet is `incomplete_answer`, which a repeat
+//   may settle: on a live account (2026-11-30) the read in the same second as the request was refused, and the same
+//   certificate read whole moments later. Which of the three ACM left out then is not known. An incomplete answer is
+//   never taken; a field ACM did fill in is held to its form as before.
 // - The operator's command alone (`acmPlatformCertificates`) also lists the account's certificates, to find one it
 //   requested for an installation's host on an earlier run. Control's client has no listing.
 //
@@ -77,7 +81,9 @@ const requestedSchema = z.object({ CertificateArn: z.string().regex(CERTIFICATE_
 const describedSchema = z.object({
 	Certificate: z.object({
 		CertificateArn: z.string(),
-		DomainName: z.string(),
+		// Optional only while ACM is still filling in a certificate just requested: `describe` reads its absence as an
+		// incomplete answer.
+		DomainName: z.string().optional(),
 		Status: z.string(),
 		// Both read, and required below: `DomainValidationOptions` is ACM's only for a certificate it issued, so it
 		// alone does not say what an imported or private certificate covers.
@@ -205,24 +211,38 @@ async function describe(json: AwsJsonClient, arn: string, signal?: AbortSignal):
 		throw error
 	}
 	const certificate = described.Certificate
-	const invalid = (): never => {
-		throw new AwsError('DescribeCertificate', 'invalid_answer', 200, null, false)
+	// Each refusal names its check (a field, never a value), so a live run says which one an answer failed.
+	const invalid = (check: string): never => {
+		throw new AwsError('DescribeCertificate', 'invalid_answer', 200, null, false, check)
 	}
 	// An answer about another certificate, or one of another form, is no answer about this one.
-	if (certificate.CertificateArn !== arn || !CERTIFICATE_HOST.test(certificate.DomainName) || !isStatus(certificate.Status)) invalid()
+	if (certificate.CertificateArn !== arn) return invalid('CertificateArn')
+	if (!isStatus(certificate.Status)) return invalid('Status')
+	const host = certificate.DomainName
+	const names = certificate.SubjectAlternativeNames
+	// Just requested, ACM may not have said yet what the certificate covers: read it again, never take it as it is.
+	if (certificate.Status === 'PENDING_VALIDATION') {
+		const absent = [
+			...(host === undefined ? ['DomainName'] : []),
+			...(names === undefined ? ['SubjectAlternativeNames'] : []),
+			...(certificate.Type === undefined ? ['Type'] : []),
+		]
+		if (absent.length > 0) throw new AwsError('DescribeCertificate', 'incomplete_answer', 200, null, true, `absent: ${absent.join(', ')}`)
+	}
+	if (host === undefined || !CERTIFICATE_HOST.test(host)) return invalid('DomainName')
 	// One host per certificate, and one ACM issued: its names exactly its host (a wildcard or another name would be served
 	// for that name too), never an imported or private one, whose names nothing here requested and ACM never renews.
-	const names = certificate.SubjectAlternativeNames
-	if (names === undefined || names.length !== 1 || names[0] !== certificate.DomainName || certificate.Type !== 'AMAZON_ISSUED') invalid()
+	if (names === undefined || names.length !== 1 || names[0] !== host) invalid('SubjectAlternativeNames')
+	if (certificate.Type !== 'AMAZON_ISSUED') invalid('Type')
 	const options = certificate.DomainValidationOptions ?? []
 	// A record for another host is no record for this one.
-	if (options.length > 1 || options.some((option) => option.DomainName !== certificate.DomainName)) invalid()
+	if (options.length > 1 || options.some((option) => option.DomainName !== host)) invalid('DomainValidationOptions')
 	const record = options[0]?.ResourceRecord
-	if (record !== undefined && (record.Type !== 'CNAME' || !RECORD_NAME.test(record.Name) || !RECORD_NAME.test(record.Value))) invalid()
+	if (record !== undefined && (record.Type !== 'CNAME' || !RECORD_NAME.test(record.Name) || !RECORD_NAME.test(record.Value))) invalid('ResourceRecord')
 	return {
 		arn,
-		host: certificate.DomainName,
-		status: isStatus(certificate.Status) ? certificate.Status : invalid(),
+		host,
+		status: certificate.Status,
 		validation: record === undefined ? null : { name: record.Name, value: record.Value },
 		inUseBy: certificate.InUseBy ?? [],
 	}

@@ -4,6 +4,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { ACM, acmClient, acmPlatformCertificates } from '../aws/acm'
+import { AwsError } from '../aws/json'
 import { awsError, fakeAws } from './helpers/fake-aws'
 
 const ARN = 'arn:aws:acm:eu-central-1:123456789012:certificate/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b'
@@ -73,16 +74,60 @@ describe('acmClient', () => {
 				// Another name beside the host, a wildcard, or no names said: never exactly one host.
 				{ SubjectAlternativeNames: [HOST, 'control.example.com'] },
 				{ SubjectAlternativeNames: ['*.example.com'] },
-				{ SubjectAlternativeNames: undefined },
+				{ SubjectAlternativeNames: undefined, Status: 'ISSUED' },
+				{ DomainName: undefined, Status: 'ISSUED' },
+				// Filled in, of another form: refused even while pending.
+				{ DomainName: 'Not A Host' },
 				// Imported or private: no validation options say what it covers, and nothing here requested it.
 				{ Type: 'IMPORTED', SubjectAlternativeNames: [HOST, 'control.example.com'], DomainValidationOptions: undefined, Status: 'ISSUED' },
 				{ Type: 'IMPORTED', DomainValidationOptions: undefined, Status: 'ISSUED' },
 				{ Type: 'PRIVATE', DomainValidationOptions: undefined, Status: 'ISSUED' },
-				{ Type: undefined },
+				{ Type: undefined, Status: 'ISSUED' },
 			]
 		) {
 			const { options } = fakeAws(ACM, { DescribeCertificate: () => described(change) })
 			await expect(acmClient(options).describeCertificate(ARN)).rejects.toMatchObject({ code: 'invalid_answer' })
+		}
+	})
+
+	test('a pending certificate ACM has not filled in yet is an incomplete answer, to read again, never taken', async () => {
+		for (
+			const change of [
+				{ DomainName: undefined },
+				{ SubjectAlternativeNames: undefined },
+				{ Type: undefined },
+				{ DomainName: undefined, SubjectAlternativeNames: undefined, Type: undefined, DomainValidationOptions: undefined },
+			]
+		) {
+			const { options } = fakeAws(ACM, { DescribeCertificate: () => described(change) })
+			await expect(acmClient(options).describeCertificate(ARN)).rejects.toMatchObject({ code: 'incomplete_answer', retryable: true })
+		}
+	})
+
+	test('a refusal names the check it failed, by field and never by value, the schema included', async () => {
+		const cases: readonly (readonly [Record<string, unknown>, string])[] = [
+			[{ CertificateArn: ARN.replace('0f1e', '1f1e') }, 'CertificateArn'],
+			[{ Status: 'SOMETHING_NEW' }, 'Status'],
+			[{ DomainName: 'other.example.com' }, 'SubjectAlternativeNames'],
+			[{ SubjectAlternativeNames: ['*.example.com'] }, 'SubjectAlternativeNames'],
+			[{ Type: 'IMPORTED', Status: 'ISSUED' }, 'Type'],
+			[{ DomainValidationOptions: [{ DomainName: 'other.example.com', ResourceRecord: RECORD }] }, 'DomainValidationOptions'],
+			[{ DomainValidationOptions: [{ DomainName: HOST, ResourceRecord: { ...RECORD, Value: 'evil value <script>' } }] }, 'ResourceRecord'],
+			[{ Type: undefined, SubjectAlternativeNames: undefined }, 'absent: SubjectAlternativeNames, Type'],
+			// The schema's own refusal names the field path it refused: a record missing its value, a missing status.
+			[
+				{ DomainValidationOptions: [{ DomainName: HOST, ResourceRecord: { Name: RECORD.Name, Type: 'CNAME' } }] },
+				'schema: Certificate.DomainValidationOptions.0.ResourceRecord.Value',
+			],
+			[{ Status: undefined }, 'schema: Certificate.Status'],
+		]
+		for (const [change, detail] of cases) {
+			const { options } = fakeAws(ACM, { DescribeCertificate: () => described(change) })
+			const refused = await acmClient(options).describeCertificate(ARN).then(
+				() => 'taken',
+				(error: unknown) => (error instanceof AwsError ? error.detail : 'other'),
+			)
+			expect({ change, refused }).toEqual({ change, refused: detail })
 		}
 	})
 

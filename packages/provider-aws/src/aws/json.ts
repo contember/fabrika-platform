@@ -6,7 +6,7 @@
 // checked against an account.
 
 import type { z } from 'zod'
-import { type AwsClientOptions, AwsError, awsExchange, ERROR_CODE, OPERATION, retryable } from './transport'
+import { answerPath, type AwsClientOptions, AwsError, awsExchange, ERROR_CODE, OPERATION, retryable } from './transport'
 
 export { AWS_CALL_TIMEOUT_MS, AWS_MAX_ANSWER_BYTES, type AwsCredentialSource, AwsError, awsServiceOrigin } from './transport'
 
@@ -94,9 +94,13 @@ export function awsJsonClient(service: AwsJsonService, options: AwsJsonClientOpt
 			}
 			// An empty answer is an empty object; anything else must be JSON before the schema sees it.
 			const content = text === '' ? EMPTY_ANSWER : parsed(text)
-			if (!content.valid) throw fail('invalid_answer', status, requestId, false)
+			if (!content.valid) throw new AwsError(operation, 'invalid_answer', status, requestId, false, 'not JSON')
 			const read = answer.safeParse(content.value)
-			if (!read.success) throw fail('invalid_answer', status, requestId, false)
+			// The fields the schema refused, by name: which one an answer lacked is what a live run has to tell.
+			if (!read.success) {
+				const fields = [...new Set(read.error.issues.map((issue) => answerPath(issue.path)))].slice(0, 5)
+				throw new AwsError(operation, 'invalid_answer', status, requestId, false, `schema: ${fields.join(', ')}`)
+			}
 			return read.data
 		},
 	}
