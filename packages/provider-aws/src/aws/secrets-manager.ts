@@ -48,8 +48,8 @@ const ACCOUNT_ID = /^\d{12}$/
 export const SECRET_REFERENCE = new RegExp(
 	`^${SECRET_ARN.source.slice(1, -1)}:${SECRET_KEY.source.slice(1, -1)}::${SECRET_VERSION_ID.source.slice(1, -1)}$`,
 )
-/** The largest secret value Secrets Manager holds, in characters of the JSON text. */
-export const MAX_SECRET_CHARACTERS = 65_536
+/** The largest secret value Secrets Manager holds (65,536), counted here in bytes of the JSON text's UTF-8. */
+export const MAX_SECRET_BYTES = 65_536
 /** The most pages `labelledVersions` reads: a secret holds at most 100 versions. */
 const MAX_VERSION_PAGES = 5
 
@@ -80,7 +80,9 @@ export interface SecretsManagerClient {
 	findSecret(input: { readonly name: string; readonly location: SecretLocation }, signal?: AbortSignal): Promise<string | null>
 	/**
 	 * Writes `values` as the JSON of a new version `versionId` of `secretArn`, labelled `label` alone, so `AWSCURRENT`
-	 * stays where it is. Writing the same values again under the same id does nothing; other values under it are refused.
+	 * stays where it is. The same values again under the same id (in any key order: the text is written in the keys'
+	 * order) do nothing at all, labels included, so a caller that needs the label puts it back itself; other values
+	 * under it are refused.
 	 */
 	putVersion(
 		input: {
@@ -195,9 +197,12 @@ export function secretsManagerClient(options: AwsJsonClientOptions): SecretsMana
 			if (!SECRET_VERSION_ID.test(versionId)) refuse('the version id')
 			if (!SECRET_LABEL.test(label) || label === 'AWSCURRENT' || label === 'AWSPREVIOUS') refuse('the label')
 			for (const key of Object.keys(values)) if (!SECRET_KEY.test(key)) refuse('a key')
-			const text = JSON.stringify(values)
-			// Named by size only: the text itself never reaches an error.
-			if (text.length > MAX_SECRET_CHARACTERS) refuse(`the value (${text.length} characters, at most ${MAX_SECRET_CHARACTERS})`)
+			// In the keys' order, so the same values always make the same text: AWS takes a repeat under the same version id
+			// only when the text is the same.
+			const text = JSON.stringify(Object.fromEntries(Object.keys(values).sort().map((key) => [key, values[key]])))
+			// Counted in bytes, never looser than AWS's 64 KB in either reading; named by size only, never by the text.
+			const bytes = new TextEncoder().encode(text).byteLength
+			if (bytes > MAX_SECRET_BYTES) refuse(`the value (${bytes} bytes, at most ${MAX_SECRET_BYTES})`)
 			let put: z.infer<typeof putSchema>
 			try {
 				put = await json.call(

@@ -199,24 +199,33 @@ start; a changed secret takes effect on the next deploy, as on Zerops.
 
 - **No read-modify-write.** A run never merges into an earlier version: Control hands a deploy every secret, so the run
   writes all of them. Two concurrent deploys each write their own version and each task definition reads its own, so
-  neither writes over the other. A repeat of the run (a retry, a reconcile) writes the same version: the run id is the
-  request token, and the same values under it do nothing.
+  neither writes over the other. The run's version written again under the run's id (the request token) with the same
+  values, written in the keys' order, does nothing, its labels included, so the run puts its label back if a prune took
+  it. A reconcile writes nothing.
 - **What keeps a version.** Each run's version carries the label `fabrika-run-<run id>`. Secrets Manager removes
-  unlabeled versions once a secret holds more than 100 (never one younger than 24 hours). A successful run removes the
-  labels of every earlier run but the newest `AWS_KEPT_SECRET_RUNS` (2), which a rollback may return to; a run that
-  never asked for the update removes its own. An unlabeled version stays readable by its id until Secrets Manager
+  unlabeled versions once a secret holds more than 100 (never one younger than 24 hours). Before a run writes its
+  version it removes the labels of every earlier run but the newest `AWS_KEPT_SECRET_RUNS` (2) and the current
+  version's, so runs that fail after asking for the update (they keep their label, since the update may still land) never
+  fill the secret's 20 labels, whether or not anything has succeeded since. A successful run, or a run a reconcile or a
+  cancel finds succeeded, removes those of every earlier run but the newest two, which a rollback may return to; a run
+  that never asked for the update removes its own. An unlabeled version stays readable by its id until Secrets Manager
   removes it: a value an operator replaced can be read back, by the environment's execution role (ECS) and by an
   administrator, until then. No call deletes one version.
 - **`AWSCURRENT`** marks the newest successful run's version, for an operator reading the console; no task reads by it. A
-  successful run moves it by compare-and-swap: the move names the version it read holding the label, and AWS refuses it
+  successful run (its own deploy, or a reconcile or a cancel that finds it succeeded) moves it by compare-and-swap: the move names the version it read holding the label, and AWS refuses it
   when another deploy moved it meanwhile, so the run reads again (three times at most) and leaves it on a newer run's.
   UNVERIFIED until the live check: that `UpdateSecretVersionStage` refuses a `RemoveFromVersionId` that no longer holds
   the label.
 - **Who reads.** The environment's execution role, granted `secretsmanager:GetSecretValue` on its own secret alone
-  (`…:secret:fabrika/apps/<app>/<env>-??????`), within the applications' ceiling (`…:secret:fabrika/apps/*`).
-  Control creates the secret (holding `{}`), writes versions and moves labels, and is denied `GetSecretValue`,
-  `BatchGetSecretValue`, resource policies, replication, `UpdateSecret` and rotation outright: it writes an
-  application's values and never reads one back. The secret is Control's to create, not the environment stack's,
+  (`…:secret:fabrika/apps/<app>/<env>-??????`). The applications' ceiling allows that read on `…:secret:fabrika/apps/*`
+  to an execution role alone (`aws:PrincipalArn` `role/fabrika/apps/*_execution`), as it allows a parameter's read only
+  to an execution role (`…/env/*`) or a build role (`…/builds/*`, its source URL). Control creates the secret (holding
+  `{}`), writes versions and moves labels, and is denied every direct read (`GetSecretValue`, `BatchGetSecretValue`),
+  resource policies, replication, `UpdateSecret` and rotation outright, and passing an execution role to anything but
+  ECS tasks. So a policy Control writes on a task or a build role, or a build whose buildspec Control names and whose
+  log it reads, reaches no value. The path that stays: a container Control deploys with an environment's execution
+  role receives that environment's values, as deploying an application does; Control is its deployer. And a role it
+  names `…_execution` and lets another account take (the trust residual of Control's role, step 11) reads them too. The secret is Control's to create, not the environment stack's,
   because CloudFormation applies that stack with Control's credentials and may read a secret's value to apply it. It
   is untagged: Secrets Manager holds no tag write to the call that creates the secret, so Control's role is granted
   none. The default `aws/secretsmanager` key needs no `kms:Decrypt` grant; KMS separates no application from another,
@@ -225,7 +234,8 @@ start; a changed secret takes effect on the next deploy, as on Zerops.
   log line, checkpoint or answer of the provider holds one, and a refusal names a field or a size, never the text.
 - **Cost and limits.** AWS publishes $0.40 a secret a month and $0.05 per 10,000 calls (not re-read against the price
   list for this change), so an environment costs about $0.40 a month: ECS reads once per task start, and a deploy makes
-  about six calls. One secret value holds at most 65,536 characters of JSON, refused before it is sent. A secret holds
+  about seven calls. One secret value holds at most 65,536 bytes of JSON (counted in UTF-8 bytes, never looser than
+  AWS's bound), refused before it is sent. A secret holds
   at most 100 versions, and 20 labels across them; this design keeps about five (`AWSCURRENT`, `AWSPREVIOUS` and the
   kept runs' labels). Writes share 50 a second per region. AWS asks not to write a secret more than once every ten
   minutes sustained: deploys of one environment are far rarer, and an environment deployed more than 100 times within
@@ -859,7 +869,9 @@ the RDS bundle; N5's credential source reads the container credentials endpoint
     - Secrets Manager (`fabrika-control-secrets`): `CreateSecret`, `DescribeSecret`, `PutSecretValue`,
       `ListSecretVersionIds`, `UpdateSecretVersionStage` on `secret:fabrika/apps/*`; and a deny of `GetSecretValue`,
       `BatchGetSecretValue`, `PutResourcePolicy`, `DeleteResourcePolicy`, `ReplicateSecretToRegion`, `UpdateSecret` and
-      `RotateSecret` on every secret. No tag write: Secrets Manager holds none to the creating call.
+      `RotateSecret` on every secret. No tag write: Secrets Manager holds none to the creating call. A deny of
+      `iam:PassRole` on `role/fabrika/{apps,namespaces}/*_execution` to any service but `ecs-tasks.amazonaws.com`: an
+      execution role, the one role the applications' ceiling lets read a value, never becomes a build's role.
     - CodeBuild: `StartBuild`, `BatchGetBuilds`, `StopBuild`, `ListBuildsForProject` on `project/fabrika_*`.
     - CloudWatch Logs: the reads on `log-group:/fabrika/apps/*` (the build log groups are below it).
     - S3: `PutObject`, the multipart calls and `GetObject` (the presigned read) on `<bucket>/sources/*`.

@@ -91,6 +91,27 @@ function roleGrants(template: JsonValue): readonly Statement[] {
 	return grants
 }
 
+/** Every grant of the IAM roles in rendered templates, with the ARN of the role it is on (its path and its name). */
+function namedRoleGrants(templates: readonly JsonValue[]): readonly { readonly roleArn: string; readonly grant: Statement }[] {
+	const named: { roleArn: string; grant: Statement }[] = []
+	for (const template of templates) {
+		const parsed = JSON.parse(JSON.stringify(template))
+		for (
+			const resource of Object.values<{
+				Type: string
+				Properties: { RoleName?: string; Path?: string; Policies?: { PolicyDocument: { Statement: Statement[] } }[] }
+			}>(parsed.Resources)
+		) {
+			if (resource.Type !== 'AWS::IAM::Role') continue
+			const roleArn = `arn:aws:iam::123456789012:role${resource.Properties.Path ?? '/'}${resource.Properties.RoleName ?? ''}`
+			for (const inline of resource.Properties.Policies ?? []) {
+				for (const grant of inline.PolicyDocument.Statement) named.push({ roleArn, grant: { ...grant, Action: [grant.Action].flat() } })
+			}
+		}
+	}
+	return named
+}
+
 const control = awsControlPolicies(input).flatMap((managed) => statementsOf(managed.statements))
 const allows = control.filter((statement) => statement.Effect === 'Allow')
 
@@ -352,15 +373,77 @@ describe("the installation's access", () => {
 		for (const action of ['secretsmanager:BatchGetSecretValue', 'secretsmanager:PutResourcePolicy', 'secretsmanager:ReplicateSecretToRegion']) {
 			expect(guard?.Action).toContain(action)
 		}
-		// The applications' ceiling lets an execution role read an application's or a namespace's secret, nothing else.
+		// The applications' ceiling lets an application environment's execution role alone read its secret; a namespace has none.
 		const ceiling = statementsOf(awsAppsBoundaryStatements(input)).filter((statement) =>
 			statement.Action.some((action) => action.startsWith('secretsmanager:'))
 		)
 		expect(ceiling).toEqual([{
 			Effect: 'Allow',
 			Action: ['secretsmanager:GetSecretValue'],
-			Resource: [appSecrets, 'arn:aws:secretsmanager:eu-central-1:123456789012:secret:fabrika/namespaces/*'],
+			Resource: [appSecrets],
+			Condition: { ArnLike: { 'aws:PrincipalArn': ['arn:aws:iam::123456789012:role/fabrika/apps/*_execution'] } },
 		}])
+		// An execution role is passed to ECS tasks alone, never made a build's role, whose buildspec and log are Control's.
+		const passes = denies.find((statement) => statement.Action.includes('iam:PassRole') && JSON.stringify(statement.Resource).includes('_execution'))
+		expect(passes).toMatchObject({
+			Resource: ['arn:aws:iam::123456789012:role/fabrika/apps/*_execution', 'arn:aws:iam::123456789012:role/fabrika/namespaces/*_execution'],
+			Condition: { StringNotEquals: { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' } },
+		})
+	})
+
+	test('a value is read through the ceiling only by the role that needs it: an execution role its values, a build role its URL', () => {
+		const boundary = statementsOf(awsAppsBoundaryStatements(input))
+		const reads = boundary.filter((statement) =>
+			statement.Action.includes('ssm:GetParameters') || statement.Action.includes('secretsmanager:GetSecretValue')
+		)
+		// Every read is held to a role by name; none is open to every role the boundary bounds.
+		expect(reads.length).toBe(3)
+		for (const statement of reads) expect(Object.keys(statement.Condition?.['ArnLike'] ?? {})).toEqual(['aws:PrincipalArn'])
+		// Each role of a rendered stack that reads a value is one the condition names; its other roles are not.
+		const environment = awsEnvironmentStack('notes', 'prod', installation, { vpcId: input.vpcId }, { securityGroupId: 'sg-0123456789abcdef1' })
+		const namespace = awsNamespaceStack({ id: 'shared', env: 'prod' }, installation, { vpcId: input.vpcId }, {
+			securityGroupId: 'sg-0123456789abcdef1',
+			vpcCidr: '10.80.0.0/16',
+			listenerArn: LISTENER,
+			installationHosts: ['iam.example.com'],
+			balancerSubnetCidrs: ['10.80.240.0/24', '10.80.241.0/24'],
+		})
+		const readable = (roleArn: string, action: string, resource: string): boolean =>
+			reads.some((statement) => {
+				const allowed = [statement.Condition?.['ArnLike']?.['aws:PrincipalArn'] ?? []].flat()
+				return statement.Action.includes(action) && statement.Resource.some((pattern) => matches(pattern, resource))
+					&& allowed.some((pattern) => matches(pattern, roleArn))
+			})
+		let checked = 0
+		for (const { roleArn, grant } of namedRoleGrants([environment.template, namespace.template])) {
+			for (const action of grant.Action.filter((candidate) => candidate === 'ssm:GetParameters' || candidate === 'secretsmanager:GetSecretValue')) {
+				for (const resource of grant.Resource) {
+					checked++
+					expect({ roleArn, action, resource, readable: readable(roleArn, action, resource) }).toEqual({ roleArn, action, resource, readable: true })
+				}
+			}
+		}
+		expect(checked).toBeGreaterThan(3)
+		// A task role and a build role read no value; a build role reads its URL and nothing under `env/`.
+		const app = 'arn:aws:iam::123456789012:role/fabrika/apps/notes_prod'
+		expect(
+			readable(`${app}_task`, 'secretsmanager:GetSecretValue', 'arn:aws:secretsmanager:eu-central-1:123456789012:secret:fabrika/apps/notes/prod-AbC123'),
+		)
+			.toBe(false)
+		expect(
+			readable(
+				`${app}_build`,
+				'secretsmanager:GetSecretValue',
+				'arn:aws:secretsmanager:eu-central-1:123456789012:secret:fabrika/apps/notes/prod-AbC123',
+			),
+		)
+			.toBe(false)
+		expect(
+			readable(`${app}_build`, 'ssm:GetParameters', 'arn:aws:ssm:eu-central-1:123456789012:parameter/fabrika/apps/notes/prod/env/01900000.API_TOKEN'),
+		)
+			.toBe(false)
+		expect(readable(`${app}_task`, 'ssm:GetParameters', 'arn:aws:ssm:eu-central-1:123456789012:parameter/fabrika/apps/notes/prod/builds/x/source-url'))
+			.toBe(false)
 	})
 
 	test('a grant on `*` is an action that takes no resource, or one held by a condition', () => {

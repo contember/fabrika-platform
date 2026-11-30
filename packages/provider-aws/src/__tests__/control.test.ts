@@ -261,7 +261,12 @@ class Fake {
 			putVersion: async ({ secretArn, versionId, label: stage, values }) => {
 				if (secretArn !== SECRET_ARN) throw new Error('another secret')
 				if (this.failVersion) throw new AwsError('PutSecretValue', 'InternalServiceError', 500, null, true)
+				// Secrets Manager's bound: 20 labels across a secret's versions, the new one's included.
+				const labels = [...this.versions.values()].reduce((count, version) => count + version.labels.size, 0)
+				if (labels + 1 > 20) throw new AwsError('PutSecretValue', 'LimitExceededException', 400, null, false)
 				this.calls.push(`putVersion ${versionId} ${stage}`)
+				// A repeat under an existing id with the same text does nothing at all, its labels included (as AWS documents).
+				if (this.versions.get(versionId)?.text === JSON.stringify(values)) return
 				for (const version of this.versions.values()) version.labels.delete(stage)
 				this.versions.set(versionId, { labels: new Set([stage]), text: JSON.stringify(values) })
 			},
@@ -601,6 +606,66 @@ describe('the AWS control provider', () => {
 		// Not current: it never served.
 		expect(fake.holders('AWSCURRENT')).toEqual([INITIAL])
 		expect(fake.calls.filter((call) => call.startsWith('moveLabel') || call.startsWith(`deleteSecret ${ENV_PATH}/`))).toEqual([])
+	})
+
+	test("runs that fail after asking for the update never fill the secret's 20 labels: each next run trims them", async () => {
+		const fake = new Fake()
+		fake.rolloutStatus = 'rollback_successful'
+		const provider = fake.provider()
+		// Thirty failures in a row, as an application that never passes its health check would make.
+		const runs = Array.from({ length: 30 }, (_, index) => `01900000-0000-7000-8000-${String(100 + index).padStart(12, '0')}`)
+		for (const runId of runs) expect((await provider.deploy(deployInput({ runId }))).state).toBe('failed')
+		expect(fake.calls.filter((call) => call.startsWith('putVersion'))).toHaveLength(30)
+		const labels = [...fake.versions.values()].reduce((count, version) => count + version.labels.size, 0)
+		// The current version's label, and the last run's with the two runs before it (each one's update may still land).
+		expect(labels).toBe(4)
+		expect(fake.holders('AWSCURRENT')).toEqual([INITIAL])
+		for (const runId of runs.slice(-3)) expect(fake.holders(label(runId))).toEqual([runId])
+		// The live revision's version keeps its label however many runs fail after it.
+		const live = new Fake()
+		live.rolloutStatus = 'rollback_successful'
+		live.versions.set(PREVIOUS, { labels: new Set([label(PREVIOUS), 'AWSCURRENT']), text: '{}' })
+		live.versions.get(INITIAL)?.labels.delete('AWSCURRENT')
+		for (const runId of runs.slice(0, 10)) await live.provider().deploy(deployInput({ runId }))
+		expect(live.holders(label(PREVIOUS))).toEqual([PREVIOUS])
+		expect(live.holders('AWSCURRENT')).toEqual([PREVIOUS])
+	})
+
+	test('a run found succeeded by a reconcile finishes as a success does: its version current, the earlier ones let go', async () => {
+		const fake = new Fake()
+		fake.versions.set(RUN, { labels: new Set([label(RUN)]), text: '{}' })
+		for (const run of [OLDEST, OLDER, PREVIOUS]) fake.versions.set(run, { labels: new Set([label(run)]), text: '{}' })
+		const providerState: JsonValue = {
+			buildToken: TOKEN,
+			buildId: BUILD_ID,
+			taskDefinitionArn: REVISION,
+			serviceUpdateRequested: true,
+			deploymentArn: DEPLOYMENT,
+		}
+		const outcome = await fake.provider().reconcile?.({
+			runId: RUN,
+			externalId: TOKEN,
+			environment: environmentOf(),
+			providerState,
+			startedAtMs: Date.now(),
+			signal: new AbortController().signal,
+		})
+		expect(outcome).toMatchObject({ state: 'succeeded' })
+		expect(fake.holders('AWSCURRENT')).toEqual([RUN])
+		expect(fake.holders(label(OLDEST))).toEqual([])
+		expect(fake.holders(label(PREVIOUS))).toEqual([PREVIOUS])
+		// Found, never created.
+		expect(fake.calls).toContain('findSecret fabrika/apps/notes/prod')
+		expect(fake.calls).not.toContain('ensureSecret fabrika/apps/notes/prod')
+	})
+
+	test("the run's version written again keeps the run's label: a repeat with the same values puts it back", async () => {
+		const fake = new Fake()
+		// A first attempt of the run wrote its version, and a prune took its label.
+		fake.versions.set(RUN, { labels: new Set(), text: JSON.stringify({ API_TOKEN: 'token-value', FABRIKA_IAM_RPC_KEY: 'rpc-key' }) })
+		expect((await fake.provider().deploy(deployInput())).state).toBe('succeeded')
+		expect(fake.calls).toContain(`moveLabel ${label(RUN)} - ${RUN}`)
+		expect(fake.holders(label(RUN))).toEqual([RUN])
 	})
 
 	test("the installation's coordinates replace a registrant's, and a stored target that differs is refused", async () => {

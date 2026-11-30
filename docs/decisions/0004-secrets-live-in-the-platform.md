@@ -58,7 +58,10 @@ credentials as one JSON object. Every deploy writes the run's whole set as a ver
 the run's task definition names each value by JSON key and that version, so ECS injects exactly the run's values at a
 task's start. Nothing is merged into an earlier version, so two concurrent deploys write over nothing; `AWSCURRENT`
 marks the newest successful run's version for an operator and moves by compare-and-swap. Control creates the secret,
-writes versions and moves labels, and is denied every read of a value. The secret is encrypted with the AWS-managed
+writes versions and moves labels, and is denied every direct read of a value. No role Control writes reads one either,
+but an environment's execution role (the applications' ceiling holds the read to `…_execution` by `aws:PrincipalArn`,
+and Control may pass such a role to ECS tasks alone); a container Control deploys with that role still receives the
+environment's values, as deploying an application does. The secret is encrypted with the AWS-managed
 `aws/secretsmanager` key, so KMS separates no application from another; the role's resource scope is the only
 boundary. The design, its limits and its cost are in [the AWS provider's design](../ideas/aws-provider.md) ("Secrets:
 one Secrets Manager secret per application environment").

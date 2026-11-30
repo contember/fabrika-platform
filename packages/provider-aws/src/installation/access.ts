@@ -27,9 +27,16 @@
 //   to a policy under `fabrika/`, so it can neither lift the boundary nor widen it. What the boundary does not hold is
 //   who may take such a role: no condition key reads a trust policy, and the stacks need `CreateRole` and
 //   `UpdateAssumeRolePolicy`. A misused Control could so write a bounded role another account may take, which outlives
-//   its own credentials; within the boundary that reaches every application's parameters and repositories. Step 13
-//   names the detection: IAM Access Analyzer's external access findings on `role/fabrika/apps/*` and
-//   `role/fabrika/namespaces/*`.
+//   its own credentials; within the boundary that reaches every application's repositories, and, if it names the role
+//   `…_execution`, their secrets and parameters. Step 13 names the detection: IAM Access Analyzer's external access
+//   findings on `role/fabrika/apps/*` and `role/fabrika/namespaces/*`.
+// - **No value read through a role Control writes, but one path.** Control is denied every direct read of an
+//   application's secret (`fabrika-control-secrets`). The boundary lets a role read a value only as an execution role
+//   (`…_execution`, by `aws:PrincipalArn`: its `env/` parameters and its environment's secret) or a build role
+//   (`…_build`: its `builds/` source URL), and Control is denied passing an execution role to anything but ECS tasks.
+//   So a policy Control writes on a task or a build role, or a build whose buildspec Control names and whose log it
+//   reads, reaches no value. The path that stays: a container Control deploys with an environment's execution role
+//   receives that environment's values, as deploying an application does; Control is that environment's deployer.
 // - **No tag written into its reach.** A grant reads a tag of ECS, EC2, Elastic Load Balancing and Cloud Map
 //   resources alone, and a tag write of those is granted only in the call that creates the resource
 //   (`ecs:CreateAction`, `ec2:CreateAction`, `elasticloadbalancing:CreateAction`); Cloud Map and ACM get none. IAM, ECR
@@ -210,10 +217,32 @@ export function awsAppsBoundaryStatements(installation: { readonly accountId: st
 			both((prefix) => `arn:aws:ecr:${r}:${a}:repository/fabrika/${prefix}/*`),
 		),
 		allow(['logs:CreateLogStream', 'logs:PutLogEvents'], both((prefix) => `arn:aws:logs:${r}:${a}:log-group:/fabrika/${prefix}/*`)),
-		allow(['ssm:GetParameters'], both((prefix) => `arn:aws:ssm:${r}:${a}:parameter/fabrika/${prefix}/*`)),
-		// An application environment's secret, read by ECS through the environment's execution role (ADR-0004).
-		allow(['secretsmanager:GetSecretValue'], both((prefix) => `arn:aws:secretsmanager:${r}:${a}:secret:fabrika/${prefix}/*`)),
+		// Each read held to the role that needs it, by its name (`aws:PrincipalArn`), so a policy Control writes on another
+		// role of the boundary reaches no value: an execution role reads its `env/` parameters and its environment's
+		// secret, as ECS starts a task; a build role reads its `builds/` source URL. A task role, which the application's
+		// own code holds, and a build, whose buildspec Control names and whose log Control reads, read no value.
+		allowIf(
+			['ssm:GetParameters'],
+			both((prefix) => `arn:aws:ssm:${r}:${a}:parameter/fabrika/${prefix}/*/env/*`),
+			principals(both((prefix) => `arn:aws:iam::${a}:role/fabrika/${prefix}/*_execution`)),
+		),
+		allowIf(
+			['ssm:GetParameters'],
+			both((prefix) => `arn:aws:ssm:${r}:${a}:parameter/fabrika/${prefix}/*/builds/*`),
+			principals(both((prefix) => `arn:aws:iam::${a}:role/fabrika/${prefix}/*_build`)),
+		),
+		// An application environment's secret (ADR-0004), by its execution role alone. A namespace has none.
+		allowIf(
+			['secretsmanager:GetSecretValue'],
+			[`arn:aws:secretsmanager:${r}:${a}:secret:fabrika/apps/*`],
+			principals([`arn:aws:iam::${a}:role/fabrika/apps/*_execution`]),
+		),
 	]
+}
+
+/** A condition that the caller is one of `roles` (IAM patterns): the role a session was taken from. */
+function principals(roles: readonly string[]): JsonValue {
+	return { ArnLike: { 'aws:PrincipalArn': [...roles] } }
 }
 
 /**
@@ -419,6 +448,14 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 				// The platform's own roles, Control's among them, whatever else is granted.
 				deny(['iam:*'], [`arn:aws:iam::${a}:role${AWS_PLATFORM_PATH}*`]),
 				deny(['iam:PassRole'], [`arn:aws:iam::${a}:role${AWS_PLATFORM_PATH}*`]),
+				// An execution role, the one role the ceiling lets read a value, goes to ECS tasks alone: never a build's role,
+				// whose buildspec and log are Control's.
+				{
+					Effect: 'Deny',
+					Action: ['iam:PassRole'],
+					Resource: both((prefix) => `arn:aws:iam::${a}:role/fabrika/${prefix}/*_execution`),
+					Condition: { StringNotEquals: { 'iam:PassedToService': 'ecs-tasks.amazonaws.com' } },
+				},
 				// The broker: invoked, nothing else (its code, its configuration, its permissions stay the operator's).
 				{ Effect: 'Deny', NotAction: ['lambda:InvokeFunction'], Resource: [awsCertificateBrokerArn(appsListenerArn)] },
 				// No listener certificate, whatever else is granted: only the broker attaches one.

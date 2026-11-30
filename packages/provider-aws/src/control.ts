@@ -393,37 +393,45 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 	const secretLocation = (target: AwsAppTarget) => ({ region: target.region, accountId: target.accountId })
 	/**
 	 * Lets go of the secrets no live revision may read, best effort, within its own bound (a cancelled run's signal has
-	 * already aborted): after a success, those of every run but this one, any later one and the newest
-	 * `AWS_KEPT_SECRET_RUNS` earlier ones; for a run that never asked for the update, its own. A run's version loses its
-	 * label (Secrets Manager removes unlabeled versions past 100); a parameter an earlier release wrote is deleted. Both
-	 * stores count as one: the kept runs are the newest of either. Whatever is left behind is read by no task, and the next
-	 * successful deploy tries again.
+	 * already aborted). A run's version loses its label (Secrets Manager removes unlabeled versions past 100); a parameter
+	 * an earlier release wrote is deleted. Both stores count as one: the kept runs are the newest of either.
+	 * - `before_write`: before a run writes its version, the labels of every earlier run but the newest
+	 *   `AWS_KEPT_SECRET_RUNS` and the one whose version is current (the live revision's). So runs that fail after asking
+	 *   for the update (their update may land, so they keep their label) never pile up to Secrets Manager's 20 labels: the
+	 *   next run trims them, whether or not anything has succeeded since. Labels alone; the parameters wait for a success.
+	 * - `after_success`: those of every run but this one, any later one and the newest `AWS_KEPT_SECRET_RUNS` earlier ones.
+	 * - `own`: a run that never asked for the update, its own.
+	 * Whatever is left behind is read by no task, and the next deploy tries again.
 	 */
 	const pruneSecrets = async (
 		clients: Pick<AwsControlClients, 'ssm' | 'secretsManager'>,
 		resources: AwsEnvironmentResources,
 		secretArn: string | null,
 		runId: string,
-		mode: 'after_success' | 'own',
+		mode: 'before_write' | 'after_success' | 'own',
 		log: (line: string) => void,
 	): Promise<void> => {
 		const signal = AbortSignal.timeout(PRUNE_TIMEOUT_MS)
 		try {
-			const labelled = secretArn === null
-				? []
-				: (await clients.secretsManager.labelledVersions(secretArn, signal)).flatMap((version) =>
-					version.labels.flatMap((label) => {
-						const run = runOfLabel(label)
-						return run === null ? [] : [{ run, label, versionId: version.versionId }]
-					})
-				)
-			const legacy = (await clients.ssm.listNames(secretsPath(resources), signal)).flatMap((name) => {
+			const versions = secretArn === null ? [] : await clients.secretsManager.labelledVersions(secretArn, signal)
+			const labelled = versions.flatMap((version) =>
+				version.labels.flatMap((label) => {
+					const run = runOfLabel(label)
+					return run === null ? [] : [{ run, label, versionId: version.versionId }]
+				})
+			)
+			const current = versions.find((version) => version.labels.includes('AWSCURRENT'))?.versionId ?? null
+			const legacy = mode === 'before_write' ? [] : (await clients.ssm.listNames(secretsPath(resources), signal)).flatMap((name) => {
 				const run = runOfParameter(resources, name)
 				return run === null ? [] : [{ run, name }]
 			})
 			const earlier = [...new Set([...labelled, ...legacy].map((entry) => entry.run).filter((run) => run < runId))].sort().reverse()
 			const kept = new Set(earlier.slice(0, AWS_KEPT_SECRET_RUNS))
-			const drop = (run: string): boolean => (mode === 'after_success' ? run < runId && !kept.has(run) : run === runId)
+			const drop = (run: string): boolean => {
+				if (mode === 'own') return run === runId
+				if (mode === 'before_write' && run === current) return false
+				return run < runId && !kept.has(run)
+			}
 			for (const entry of labelled) {
 				if (secretArn !== null && drop(entry.run)) {
 					await clients.secretsManager.moveLabel({ secretArn, label: entry.label, to: null, from: entry.versionId }, signal)
@@ -489,6 +497,26 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 		}
 		return { ...attempt, discard }
 	}
+	/**
+	 * A run found succeeded after the fact (reconciled after a crash, or cancelled once its rollout had landed): the same
+	 * finish a deploy's own success makes, so its version becomes current and the earlier runs' are let go. The secret is
+	 * found, never created; both steps are best effort and idempotent.
+	 */
+	const finishSucceeded = async (environment: ProviderEnvironment, runId: string, log: (line: string) => void): Promise<void> => {
+		if (!RUN_ID.test(runId)) return
+		const target = targetOf(environment)
+		const resources = resourcesOf(environment, target)
+		const clients = clientsOf(target)
+		const secretArn = await clients.secretsManager
+			.findSecret({ name: resources.secretName, location: secretLocation(target) }, AbortSignal.timeout(PRUNE_TIMEOUT_MS))
+			.catch(() => null)
+		if (secretArn === null) return
+		await markCurrent(clients, secretArn, runId, log)
+		await pruneSecrets(clients, resources, secretArn, runId, 'after_success', log)
+	}
+	/** Whether a reconcile (`succeeded`) or a cancel (`settled`, `succeeded`) found the run succeeded. */
+	const settledSucceeded = (outcome: { readonly state: string; readonly outcome?: string }): boolean =>
+		outcome.state === 'succeeded' || (outcome.state === 'settled' && outcome.outcome === 'succeeded')
 
 	/** A set for the presigned read that outlives the URL, or the run fails here, before the build. */
 	const lastingCredentials = (): AwsExpiringCredentialSource => {
@@ -703,12 +731,16 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 			}
 			let succeeded = false
 			try {
-				// The run's whole set as its own version, labelled with the run: written again by a repeat of the run, it is the
-				// same version; nothing earlier is merged in.
-				await clients.secretsManager.putVersion(
-					{ secretArn, versionId: input.runId, label: awsSecretRunLabel(input.runId), values: values.secret },
-					input.signal,
-				)
+				// Earlier runs' labels first, so failures after an update never fill the secret's 20 (`pruneSecrets`).
+				await pruneSecrets(clients, resources, secretArn, input.runId, 'before_write', log)
+				// The run's whole set as its own version, labelled with the run; nothing earlier is merged in. The same values
+				// written again under the run's id do nothing, labels included, so the run's label is put back if a prune took it.
+				const runLabel = awsSecretRunLabel(input.runId)
+				await clients.secretsManager.putVersion({ secretArn, versionId: input.runId, label: runLabel, values: values.secret }, input.signal)
+				const labelled = await clients.secretsManager.labelledVersions(secretArn, input.signal)
+				if (!labelled.some((version) => version.versionId === input.runId && version.labels.includes(runLabel))) {
+					await clients.secretsManager.moveLabel({ secretArn, label: runLabel, to: input.runId, from: null }, input.signal)
+				}
 				const secrets = Object.fromEntries(secretNames.map((name) => [name, secretReference(secretArn, name, input.runId)]))
 				const result = await deployRun(
 					events,
@@ -729,12 +761,17 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 		},
 		cancel: async (input) => {
 			input.signal.throwIfAborted()
-			return cancelRun(attemptOf(input.environment, input.runId, () => {}), input)
+			const outcome = await cancelRun(attemptOf(input.environment, input.runId, () => {}), input)
+			// Too late to cancel: the rollout had landed, so the run finishes as a success does.
+			if (settledSucceeded(outcome)) await finishSucceeded(input.environment, input.runId, () => {})
+			return outcome
 		},
 		reconcile: async (input) => {
 			input.signal.throwIfAborted()
 			const log = (line: string): void => void input.log?.(line).catch(() => {})
-			return reconcileRun(attemptOf(input.environment, input.runId, log), input)
+			const outcome = await reconcileRun(attemptOf(input.environment, input.runId, log), input)
+			if (settledSucceeded(outcome)) await finishSucceeded(input.environment, input.runId, log)
+			return outcome
 		},
 	}
 }

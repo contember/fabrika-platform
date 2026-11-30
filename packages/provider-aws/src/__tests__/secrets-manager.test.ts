@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { AwsError, SECRETS_MANAGER } from '../aws/json'
-import { MAX_SECRET_CHARACTERS, SECRET_REFERENCE, secretReference, secretsManagerClient } from '../aws/secrets-manager'
+import { MAX_SECRET_BYTES, SECRET_REFERENCE, secretReference, secretsManagerClient } from '../aws/secrets-manager'
 import { awsError, fakeAws } from './helpers/fake-aws'
 
 const NAME = 'fabrika/apps/notes/prod'
@@ -74,6 +74,15 @@ describe('secretsManagerClient', () => {
 			// The run's label alone, so `AWSCURRENT` stays where it is; the run id is the version's id.
 			body: { SecretId: ARN, ClientRequestToken: RUN, SecretString: JSON.stringify(VALUES), VersionStages: [LABEL] },
 		}])
+		// The same values in another key order make the same text, so a repeat under the run's id is the same version.
+		const reordered = fakeAws(SECRETS_MANAGER, { PutSecretValue: () => ({ ARN, Name: NAME, VersionId: RUN }) })
+		await secretsManagerClient(reordered.options).putVersion({
+			secretArn: ARN,
+			versionId: RUN,
+			label: LABEL,
+			values: { FABRIKA_IAM_RPC_KEY: 'rpc-key', API_TOKEN: 'token-value' },
+		})
+		expect(reordered.calls[0]?.body).toMatchObject({ SecretString: JSON.stringify(VALUES) })
 		// The run's version exists with other values: refused, naming no value.
 		const other = fakeAws(SECRETS_MANAGER, { PutSecretValue: () => awsError('ResourceExistsException') })
 		const thrown = await secretsManagerClient(other.options).putVersion({ secretArn: ARN, versionId: RUN, label: LABEL, values: VALUES }).then(
@@ -132,13 +141,16 @@ describe('secretsManagerClient', () => {
 		await expect(client.putVersion({ secretArn: ARN, versionId: RUN, label: 'AWSCURRENT', values: VALUES })).rejects.toThrow('the label')
 		await expect(client.putVersion({ secretArn: ARN, versionId: RUN, label: LABEL, values: { 'NOT A KEY': 'x' } })).rejects.toThrow('a key')
 		// Too large for one secret: named by its size, never by its text.
-		const large = { BIG: 'v'.repeat(MAX_SECRET_CHARACTERS) }
+		const large = { BIG: 'v'.repeat(MAX_SECRET_BYTES) }
 		const refused = await client.putVersion({ secretArn: ARN, versionId: RUN, label: LABEL, values: large }).then(
 			() => '',
 			(error: unknown) => String(error),
 		)
-		expect(refused).toContain('characters, at most 65536')
+		expect(refused).toContain('bytes, at most 65536')
 		expect(refused).not.toContain('vvvv')
+		// Counted in bytes: fewer characters than the bound, but more bytes, is refused before AWS would refuse it.
+		const wide = { WIDE: 'ž'.repeat(MAX_SECRET_BYTES / 2) }
+		await expect(client.putVersion({ secretArn: ARN, versionId: RUN, label: LABEL, values: wide })).rejects.toThrow('bytes, at most 65536')
 		await expect(client.findSecret({ name: 'other/apps/notes', location: LOCATION })).rejects.toThrow('the secret name')
 		await expect(client.moveLabel({ secretArn: ARN, label: LABEL, to: null, from: null })).rejects.toThrow('the move')
 		expect(calls).toEqual([])
