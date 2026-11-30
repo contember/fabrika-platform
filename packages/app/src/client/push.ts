@@ -179,13 +179,16 @@ export async function refreshPush(key: string): Promise<void> {
 			const held = 'key' in pending && typeof pending.key === 'string' ? pending.key : key
 			const answer = await post({ ...pending, key: held })
 			// Done, or refused for good (a 4xx: taken, not replaceable, an older key): either way it is not tried again.
-			// A network failure or a 5xx keeps it for the next load.
-			if (answer.ok || (answer.code >= 400 && answer.code < 500)) {
+			// A network failure, a 5xx, an expired session (401) or a full bucket (429) keeps it for the next load.
+			const final = answer.code >= 400 && answer.code < 500 && answer.code !== 401 && answer.code !== 429
+			if (answer.ok || final) {
 				await kept('readwrite', (state) => state.delete('replacement'))
 			}
 		}
 		const subscription = await current()
-		if (subscription === null || base64Url(subscription.options.applicationServerKey) === key) return
+		const made = subscription === null ? null : base64Url(subscription.options.applicationServerKey)
+		// A browser that does not say which key it subscribed with is left alone: replacing it at every load would churn.
+		if (subscription === null || made === null || made === key) return
 		const registered = await registration()
 		const old = subscription.endpoint
 		await subscription.unsubscribe()

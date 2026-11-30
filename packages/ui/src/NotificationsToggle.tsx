@@ -84,9 +84,11 @@ export function NotificationsToggle({ push, prefix, words, strings }: Notificati
 		}
 	}, [prefix])
 
+	// Only when the button is gone: after a failure the button stays, keeps the focus, and the status is announced.
+	const buttonGone = state === 'unsupported' || state === 'install-first' || state === 'denied'
 	useEffect(() => {
-		if (clicked) message.current?.focus()
-	}, [clicked, state, failed])
+		if (clicked && buttonGone) message.current?.focus()
+	}, [clicked, buttonGone])
 
 	// Without a key the environment cannot notify at all: nothing to offer, and nothing about the browser to say.
 	if (state === null || key === null) return null

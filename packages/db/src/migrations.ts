@@ -21,6 +21,8 @@ export const REQUEST_RECEIPTS_TABLE = 'fabrika_request_receipts'
 export const LIST_CURSOR_KEY_TABLE = 'fabrika_list_cursor_key'
 export const PUSH_SUBSCRIPTIONS_TABLE = 'fabrika_push_subscriptions'
 export const NOTIFICATIONS_TABLE = 'fabrika_notifications'
+/** The pushes each principal got in each hour (ADR-0088 §8), which bound the sender. */
+export const PUSH_SENDS_TABLE = 'fabrika_push_sends'
 /** The function an application's last adoption migration calls with the name of a file collection it adopted. */
 export const FILES_RELEASE_FUNCTION = 'fabrika_files_release'
 /**
@@ -378,6 +380,20 @@ CREATE TABLE ${NOTIFICATIONS_TABLE} (
 );
 CREATE INDEX ${NOTIFICATIONS_TABLE}_principal ON ${NOTIFICATIONS_TABLE} (principal, id);
 CREATE INDEX ${NOTIFICATIONS_TABLE}_created_at ON ${NOTIFICATIONS_TABLE} (created_at);
+`,
+	}),
+	Object.freeze({
+		name: '0017_push_sender.sql',
+		sql: `-- The sender (ADR-0088 §5, §8): the newest notification a subscription was pushed for, so a notification is pushed
+-- once, not at every run until the inbox reads it; and how many pushes each principal got in each hour, for the bound
+-- of 30 an hour across a person's devices.
+ALTER TABLE ${PUSH_SUBSCRIPTIONS_TABLE} ADD COLUMN pushed TEXT;
+CREATE TABLE ${PUSH_SENDS_TABLE} (
+	principal TEXT NOT NULL,
+	hour BIGINT NOT NULL,
+	sent INTEGER NOT NULL,
+	PRIMARY KEY (principal, hour)
+);
 `,
 	}),
 ])
