@@ -25,6 +25,7 @@ export type { JobLeases, JobLeaseState, JobOutcome, LeaseChange, LeaseProjection
 export type { FinishWakes, JobWakes, NewWake, ScheduledFire, Wake, WakeReason } from './job-wakes'
 export type { NewNotification, NotificationAbout, Notifications, StoredNotification } from './notifications'
 export type { DataAccess, DataHandles, DataSite } from './orm'
+export type { DuePush, PushSender } from './push-sender'
 export type { PushBinding, PushInboxSubscription, PushRecordOutcome, PushSubscriptionKeys, PushSubscriptions } from './push-subscriptions'
 export type { FrameworkTables, Locator, MemberRevealCheck, PathCheck, ProvisionalBinding, RelationCheck, RevealCheck } from './registry'
 export type { RequestReceipt, RequestReceipts } from './request-receipts'

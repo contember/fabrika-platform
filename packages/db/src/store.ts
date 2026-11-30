@@ -156,6 +156,7 @@ import {
 	visibleFor,
 	visibleThrough,
 } from './policy'
+import { pushSender } from './push-sender'
 import { pushSubscriptions } from './push-subscriptions'
 import { frameworkSideOf, type ProvisionalBinding, register } from './registry'
 import { requestReceipts } from './request-receipts'
@@ -3487,6 +3488,7 @@ export function scoped<DB, P>(tables: Tables<DB, P>): ScopedDatabase<DB, P> {
 			receipts: requestReceipts(),
 			push: pushSubscriptions(),
 			notifications: notifications(),
+			pushSender: pushSender(),
 		}),
 		data: dataAccess({
 			models,

@@ -15,6 +15,7 @@ import {
 	endpointDirectory,
 	endpointMembers,
 	type EndpointRow,
+	FABRIKA_APP_ORIGIN,
 	FABRIKA_CONTRACT_DIGEST,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_PROXY_SECRET,
@@ -57,7 +58,7 @@ import { FILE_SWEEP_JOB, FILE_SWEEP_SCHEDULE, FILE_SWEEP_TIMEOUT_MS, storedFileK
 import { FILE_SCAN_JOB, FILE_SCAN_SCHEDULE, type FileScanner, SCAN_LIMITS } from '../files/scan'
 import { type MailStandIn, resolveMailTransports } from '../jobs/mail'
 import { logReporter, type OperationsReporter, operationsReporter, operationsSettings, type ReportSource } from '../jobs/report'
-import { bindJobs, type ContractJobs, type ProcessSchedule } from '../jobs/runner'
+import { bindJobs, type ContractJobs, type FrameworkJob, type ProcessSchedule } from '../jobs/runner'
 import { environmentScrubber } from '../jobs/scrub'
 import { hasShape } from './approved'
 import { browserConfigs } from './browser-config'
@@ -86,6 +87,7 @@ import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration
 import type { ReadDirectory } from './membership'
 import type { NotifyRules } from './notify'
 import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedureAdmission, publicShareOf } from './public'
+import { PUSH_SEND_LIMITS, PUSH_SENDER_JOB, PUSH_SENDER_SCHEDULE, runPushSender } from './push-send'
 import { isVapidPublicKey, readPushKeys } from './push-subscription'
 import { readTokenKeys, type RuntimePurpose, SignedTokens } from './tokens'
 import { appUrl, readAppOrigin } from './urls'
@@ -1087,6 +1089,34 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		locate: (dimension: string, key: string, using: Session) =>
 			database === null || !owned.has(dimension) ? null : database.locate(dimension, key, using),
 	})
+	// The file kinds' own jobs: the scan of a `scan: true` kind, and the sweep.
+	const fileJobs = (kinds: NonNullable<typeof fileKinds>): FrameworkJob[] => [
+		...(kinds.scans
+			? [{
+				name: FILE_SCAN_JOB,
+				schedule: FILE_SCAN_SCHEDULE,
+				timeoutMs: SCAN_LIMITS.jobTimeoutMs,
+				run: (reporter: OperationsReporter, signal: AbortSignal) => kinds.scanPass(options.scanner ?? null, reporter, signal),
+			}]
+			: []),
+		{ name: FILE_SWEEP_JOB, schedule: FILE_SWEEP_SCHEDULE, timeoutMs: FILE_SWEEP_TIMEOUT_MS, run: (_reporter, signal) => kinds.sweep(signal) },
+	]
+	// The push sender (ADR-0088 §8): a notifying contract's framework job, over the framework's own tables only.
+	const pushData = bound?.data ?? null
+	const pushSender: FrameworkJob | null = artifact.notifications !== true || framework === null || pushData === null ? null : {
+		name: PUSH_SENDER_JOB,
+		schedule: PUSH_SENDER_SCHEDULE,
+		timeoutMs: PUSH_SEND_LIMITS.jobTimeoutMs,
+		run: (_reporter, signal) =>
+			runPushSender({
+				tables: framework,
+				session: () => pushData.direct(),
+				keys: readPushKeys(options.environment.framework[FABRIKA_PUSH_KEYS], []),
+				subject: options.environment.framework[FABRIKA_APP_ORIGIN]?.trim() || null,
+				fetch: (request) => platformCall(() => fetch(request)),
+				log: (line) => console.warn(line),
+			}, signal),
+	}
 	const jobs = bindJobs({
 		artifact,
 		handlers,
@@ -1099,21 +1129,9 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		mint: issuer.mint,
 		data: bound?.data ?? null,
 		fileKinds,
-		frameworkJobs: fileKinds === null ? [] : [
-			...(fileKinds.scans
-				? [{
-					name: FILE_SCAN_JOB,
-					schedule: FILE_SCAN_SCHEDULE,
-					timeoutMs: SCAN_LIMITS.jobTimeoutMs,
-					run: (reporter: OperationsReporter, signal: AbortSignal) => fileKinds.scanPass(options.scanner ?? null, reporter, signal),
-				}]
-				: []),
-			{
-				name: FILE_SWEEP_JOB,
-				schedule: FILE_SWEEP_SCHEDULE,
-				timeoutMs: FILE_SWEEP_TIMEOUT_MS,
-				run: (_reporter, signal) => fileKinds.sweep(signal),
-			},
+		frameworkJobs: [
+			...(pushSender === null ? [] : [pushSender]),
+			...(fileKinds === null ? [] : fileJobs(fileKinds)),
 		],
 		membership,
 		capabilities: issuer.authority,
