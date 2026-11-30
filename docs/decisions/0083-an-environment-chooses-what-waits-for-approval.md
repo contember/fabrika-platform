@@ -257,8 +257,9 @@ than executed with the requester's authority (§3).
 
 ### 5. The console
 
-The application's Approvals tab, under "What lets a change through", reads each protected environment as its nearest
-preset and the rules and settings that differ from it, every rule one disclosure away. A holder of `access.approve` edits
+The application's Approvals tab, under "Approval rules", reads each protected environment as what waits for approval in
+each group of categories, then its nearest preset and the rules and settings that differ from it, every rule one
+disclosure away. A holder of `access.approve` edits
 an environment's rules on their own page, a matrix of modes per category that starts from the strict or permissive preset,
 with one save. Loosening a category asks for a confirmation, as turning approvals off does. Everyone else reads them. The Approvals page lists the
 parked deploys, the open requests and the open grant requests the viewer may decide, and every item opens on its own

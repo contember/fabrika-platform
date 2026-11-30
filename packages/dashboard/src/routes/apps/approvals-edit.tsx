@@ -27,7 +27,7 @@ export default createPage()
 						<Icon name="chevron-left" size={14} />
 						Approvals
 					</Link>
-					<h2>What lets a change through on {params.env}</h2>
+					<h2>Approval rules on {params.env}</h2>
 				</div>
 				{env === undefined
 					? <EmptyState title={`${app.id} has no environment ${params.env}.`} />

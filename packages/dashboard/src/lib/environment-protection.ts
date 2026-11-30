@@ -86,30 +86,28 @@ export interface CategoryOption {
 	readonly category: PolicyCategory
 	readonly label: string
 	readonly hint: string
-	/** An action no request routes yet: its mode is stored, and today's rule applies until its release (ADR-0083, Rollout). */
-	readonly pending?: string
 }
 
-/** Every approval category, grouped as the console lists them, each with its words (ADR-0083 §1). */
+/** Every approval category, grouped as the console lists them, each named by the change it gates (ADR-0083 §1). */
 export const APPROVAL_CATEGORY_GROUPS: readonly { readonly title: string; readonly options: readonly CategoryOption[] }[] = [
 	{
-		title: 'Closer review',
+		title: 'What a deploy changes in the code',
 		options: [
 			{
 				category: 'off-road',
-				label: 'Steps off the paved road',
+				label: 'Code outside the safe building blocks',
 				hint: 'raw or unscoped SQL, connectors, share-link issuing, a contract outside the staged kit, access views, database code',
 			},
-			{ category: 'anyone-calls', label: 'Something anyone sets off', hint: 'a public procedure, the actions it holds, a job it starts' },
-			{ category: 'get-mutation', label: 'A change of state on GET', hint: 'link scanners may trigger it' },
+			{ category: 'anyone-calls', label: 'Actions anyone can start', hint: 'a public procedure, the actions it holds, a job it starts' },
+			{ category: 'get-mutation', label: 'A link that changes data when opened', hint: 'link scanners and previews may open it' },
 			{ category: 'people', label: 'People becoming visible', hint: "who holds the application's roles, or labels that spell addresses" },
 			{ category: 'adoption', label: 'Files adopted or released', hint: 'a file collection adopted into a table, or released' },
-			{ category: 'terminal', label: 'Terminal sign-in', hint: 'the application names who signs in at an enrolled terminal' },
+			{ category: 'terminal', label: 'Who signs in at a shared device', hint: 'the application names who signs in at an enrolled terminal' },
 			{ category: 'deletes-data', label: 'Migrations that may change stored data', hint: 'a statement not known to keep every stored value' },
 		],
 	},
 	{
-		title: 'Permissions',
+		title: 'Roles and grants',
 		options: [
 			{ category: 'role-actions', label: 'A role gains an action', hint: 'directly, or through a relation' },
 			{ category: 'role-external', label: 'A role opened to external people', hint: 'people from outside the organization may hold it' },
@@ -118,10 +116,10 @@ export const APPROVAL_CATEGORY_GROUPS: readonly { readonly title: string; readon
 		],
 	},
 	{
-		title: 'Pages',
+		title: 'Public pages',
 		options: [
 			{ category: 'public', label: 'A page or endpoint anyone opens', hint: 'a new one, or one that becomes public' },
-			{ category: 'csp', label: 'A new origin in the CSP', hint: 'a page may load from or connect to another origin' },
+			{ category: 'csp', label: 'Pages loading from another site', hint: 'a page may load from or connect to an origin it did not use before' },
 		],
 	},
 	{
@@ -132,29 +130,13 @@ export const APPROVAL_CATEGORY_GROUPS: readonly { readonly title: string; readon
 				label: 'A deploy started by an agent or a key',
 				hint: 'a manual run by anyone but a person in the console, of a commit it names by SHA',
 			},
-			{
-				category: 'secrets',
-				label: 'Secrets',
-				hint: 'setting, rotating or deleting a secret, the all-environments layer included',
-				pending: 'Today it applies at once.',
-			},
-			{
-				category: 'variables',
-				label: 'Variables',
-				hint: 'setting or deleting a variable, the all-environments layer included',
-				pending: 'Today it applies at once.',
-			},
-			{
-				category: 'data',
-				label: 'Data operations',
-				hint: 'maintenance, a restore, a recovery, suspend and resume, the backup schedule',
-				pending: 'Today it applies at once.',
-			},
+			{ category: 'secrets', label: 'Secrets', hint: 'setting, rotating or deleting a secret, the all-environments layer included' },
+			{ category: 'variables', label: 'Variables', hint: 'setting or deleting a variable, the all-environments layer included' },
+			{ category: 'data', label: 'Data operations', hint: 'maintenance, a restore, a recovery, suspend and resume, the backup schedule' },
 			{
 				category: 'registry',
 				label: 'Where a deploy points',
 				hint: 'the trigger ref, domain, public origin, source and build, cross-origins, target, artifact and namespace',
-				pending: 'Today the trigger ref, domain, public origin and source are refused, and the rest applies at once.',
 			},
 			{
 				category: 'agent-grants',
@@ -192,7 +174,7 @@ export function modeLabel(mode: ApprovalMode): string {
 		case 'off':
 			return 'No approval'
 		case 'plan':
-			return 'A plan or a person'
+			return 'Approved plan or a person'
 		case 'person':
 			return 'A person approves'
 		case 'refuse':
@@ -302,9 +284,48 @@ export function decidingApplies(category: PolicyCategory, mode: ApprovalMode): b
 	return category === 'agent-write' ? mode === 'off' : mode === 'plan' || mode === 'person'
 }
 
-/** The rules whose stored mode asks for more than today's rule does: no request routes them yet (ADR-0083, Rollout). */
-export function notEnforcedYet(policy: ApprovalPolicy): readonly CategoryOption[] {
-	return ORDERED_OPTIONS.filter((option) => option.pending !== undefined && policy[option.category] !== 'off')
+/** What one group of rules lets through under a policy: the rules that wait for approval and those refused outright. */
+export interface GroupApproval {
+	readonly title: string
+	readonly waiting: readonly string[]
+	readonly refused: readonly string[]
+	readonly total: number
+}
+
+/**
+ * Which kinds of change wait for approval, group by group, from the policy itself rather than from its preset, so the
+ * summary answers "what needs approval here" without the full list. `agent-write` waits for nobody: under `off` the
+ * agent's own person confirms it on IAM's page.
+ */
+export function approvalByGroup(policy: ApprovalPolicy): GroupApproval[] {
+	return APPROVAL_CATEGORY_GROUPS.map((group) => ({
+		title: group.title,
+		waiting: group.options.filter((option) => policy[option.category] === 'plan' || policy[option.category] === 'person').map((option) => option.label),
+		refused: group.options.filter((option) => policy[option.category] === 'refuse').map((option) => option.label),
+		total: group.options.length,
+	}))
+}
+
+/** One group's line of `approvalByGroup`, in the console's words. */
+export function groupApprovalText(group: GroupApproval): string {
+	if (group.waiting.length === group.total) return 'All wait for approval'
+	if (group.refused.length === group.total) return 'All refused to an agent or a key'
+	const parts = [
+		...(group.waiting.length > 0 ? [`Wait for approval: ${group.waiting.join('; ')}`] : []),
+		...(group.refused.length > 0 ? [`Refused to an agent or a key: ${group.refused.join('; ')}`] : []),
+	]
+	return parts.length === 0 ? 'Nothing waits' : parts.join('. ')
+}
+
+/** The label of the request deadline, wherever the console names it. */
+export const REQUEST_TTL_LABEL = 'Time a deploy or request waits for a decision'
+
+/**
+ * The request deadline and what happens at it: a parked deploy fails without deploying (`sweepParkedRuns`), a request
+ * or a plan expires and changes nothing.
+ */
+export function requestTtlText(hours: number): string {
+	return `${hours} h, then it expires and nothing changes`
 }
 
 /** One rule or setting that differs between two choices, in the console's words. */
@@ -313,13 +334,11 @@ export interface PolicyDifference {
 	readonly label: string
 	readonly value: string
 	readonly other: string
-	/** What applies today to a category no request routes yet, whatever its stored mode says. */
-	readonly pending?: string
 }
 
 /** What `choice` says differently from `base`: each category whose mode or deciding differs, then each request setting. */
 export function policyDifferences(choice: PolicyChoice, base: PolicyChoice): PolicyDifference[] {
-	const rules = ORDERED_OPTIONS.flatMap(({ category, pending }): PolicyDifference[] => {
+	const rules = ORDERED_OPTIONS.flatMap(({ category }): PolicyDifference[] => {
 		const mode = choice.policy[category]
 		const baseMode = base.policy[category]
 		const deciding = decidingText(category, choice.settings)
@@ -330,8 +349,7 @@ export function policyDifferences(choice: PolicyChoice, base: PolicyChoice): Pol
 			text !== null && deciding !== baseDeciding && (decidingApplies(category, ruleMode) || mode === baseMode)
 				? `${modeLabel(ruleMode)} · ${text}`
 				: modeLabel(ruleMode)
-		const difference = { key: category, label: categoryLabel(category), value: named(deciding, mode), other: named(baseDeciding, baseMode) }
-		return [pending === undefined ? difference : { ...difference, pending }]
+		return [{ key: category, label: categoryLabel(category), value: named(deciding, mode), other: named(baseDeciding, baseMode) }]
 	})
 	const settings: PolicyDifference[] = [
 		...(choice.settings.deployRequestCommits === base.settings.deployRequestCommits ? [] : [{
@@ -348,8 +366,8 @@ export function policyDifferences(choice: PolicyChoice, base: PolicyChoice): Pol
 		}]),
 		...(choice.settings.requestTtlHours === base.settings.requestTtlHours ? [] : [{
 			key: 'requestTtlHours',
-			label: 'Hours a request waits for a decision',
-			value: `${choice.settings.requestTtlHours} h`,
+			label: REQUEST_TTL_LABEL,
+			value: requestTtlText(choice.settings.requestTtlHours),
 			other: `${base.settings.requestTtlHours} h`,
 		}]),
 		...(choice.settings.planBinding === base.settings.planBinding ? [] : [{
