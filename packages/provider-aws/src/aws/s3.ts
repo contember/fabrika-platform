@@ -21,7 +21,7 @@
 // UNVERIFIED: the operations' query parameters and headers, the answers' element names, S3's part bounds and that a
 // slow completion sends whitespace before its answer follow S3's API reference; none was checked against an account.
 
-import { presignGet } from './sigv4'
+import { presignGet } from '@fabrika/aws-signing'
 import {
 	type AwsClientOptions,
 	type AwsCredentialSource,

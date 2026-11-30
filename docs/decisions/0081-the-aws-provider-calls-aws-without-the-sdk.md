@@ -20,10 +20,14 @@ HTTP: Zerops through its own REST client (ADR-0003), and S3 everywhere through B
 
 ## Decision
 
-We will call AWS with code of our own, inside `@fabrika/provider-aws`:
+We will call AWS with code of our own, inside `@fabrika/provider-aws` and, for what another public package needs too,
+`@fabrika/aws-signing`:
 
 1. **A SigV4 signer of our own**, pinned with known-answer tests, AWS's published Signature Version 4 test vectors
-   where they apply.
+   where they apply. It lives in `@fabrika/aws-signing`, a public package with no dependency, beside the ECS task
+   role's credential reader: `@fabrika/email`'s SES adapter signs with it, and a public package depends on no private
+   one, so it could not stay in the private provider. The provider, `@fabrika/platform-node` and the email package
+   import the same signer; there is one copy.
 2. **Small JSON clients** for the calls the provider makes to ECS, CodeBuild, ECR, SSM and CloudWatch Logs, each
    answer read with a strict schema.
 3. **S3 through `Bun.S3Client`**, as today: the source upload's multipart writer and the presigned read the build
@@ -42,6 +46,8 @@ error carries a request, a signature or a body. The fakes the tests run against 
 ## Consequences
 
 - The package adds no dependency beyond the workspace and `zod`; an application on AWS installs no SDK.
+- `@fabrika/aws-signing` is published with every release, so the signer's code is public and versioned with the rest;
+  a new public package name needed one interactive first publish on npm before trusted publishing could release it.
 - The signer is security-critical code we own. It needs the known-answer tests before any client uses it, and a change
   to it is reviewed as one.
 - Each AWS call the provider needs is written and tested by hand, a few days more than with the SDK in total, and a call

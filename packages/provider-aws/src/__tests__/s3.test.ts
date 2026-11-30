@@ -3,9 +3,9 @@
 // again, the abort in order and only over an object a call may have made, every call signed with its body's digest and
 // naming the bucket's owner, and the calls Control would never make refused.
 
+import { sha256Hex } from '@fabrika/aws-signing'
 import { describe, expect, test } from 'bun:test'
 import { awsSourceKey, S3_PART_ATTEMPTS, S3_PART_BYTES, s3BucketOrigin, type S3ObjectAddress, s3PartWriter, s3PresignedGet } from '../aws/s3'
-import { sha256Hex } from '../aws/sigv4'
 import type { AwsClientOptions } from '../aws/transport'
 
 const BUCKET = 'fabrika-apps-sources'

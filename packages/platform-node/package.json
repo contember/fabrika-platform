@@ -42,6 +42,7 @@
 		"test": "bun test"
 	},
 	"dependencies": {
+		"@fabrika/aws-signing": "workspace:*",
 		"@fabrika/platform": "workspace:*"
 	},
 	"devDependencies": {

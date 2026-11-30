@@ -7,15 +7,7 @@
 // this signer refuses such a path instead (see the refusals below).
 
 import { describe, expect, test } from 'bun:test'
-import {
-	canonicalRequest,
-	presignGet,
-	type SignableRequest,
-	type SigningCredentials,
-	type SigningScope,
-	signRequest,
-	stringToSign,
-} from '../aws/sigv4'
+import { canonicalRequest, presignGet, type SignableRequest, type SigningCredentials, type SigningScope, signRequest, stringToSign } from '../sigv4'
 
 const credentials: SigningCredentials = { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY' }
 const scope: SigningScope = { region: 'us-east-1', service: 'service' }

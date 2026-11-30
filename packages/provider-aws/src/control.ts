@@ -33,6 +33,7 @@
 
 import { containerImage } from '@fabrika/app/build'
 import { isManagedCredential, isManagedVariableName } from '@fabrika/auth-core'
+import type { SigningCredentials } from '@fabrika/aws-signing'
 import {
 	cancelRun,
 	type ControlProvider,
@@ -57,7 +58,6 @@ import { logsClient } from './aws/logs'
 import { CLOUDFORMATION } from './aws/query'
 import { s3BucketOrigin, type S3PartWriter, s3PartWriter } from './aws/s3'
 import { secretReference, type SecretsManagerClient, secretsManagerClient } from './aws/secrets-manager'
-import type { SigningCredentials } from './aws/sigv4'
 import { type SsmClient, ssmClient } from './aws/ssm'
 import { type AwsClientOptions, awsServiceOrigin } from './aws/transport'
 import { AWS_PROVIDER, type AwsAppArtifact, awsAppArtifactCodec, type AwsAppTarget, awsAppTargetCodec } from './codecs'

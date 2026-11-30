@@ -26,6 +26,7 @@
 		"@fabrika/app": "workspace:*",
 		"@fabrika/auth": "workspace:*",
 		"@fabrika/auth-core": "workspace:*",
+		"@fabrika/aws-signing": "workspace:*",
 		"@fabrika/email": "workspace:*",
 		"@fabrika/iam-contract": "workspace:*",
 		"@fabrika/installation-init": "workspace:*",

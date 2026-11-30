@@ -123,6 +123,7 @@ packages/
   github-app                      # the shared GitHub App client
   proxy-core proxy                # the auth enforcement decision and its `/manifest` wire contract · its Caddy deployment
   cli email local-stack           # the `fabrika` command · outbound email · the Docker dev stack
+  aws-signing                     # SigV4 and the ECS task role's credentials: AWS without an SDK (ADR-0081)
   check                           # the application checker (`fabrika-check`), for applications, not this repo
   ui                              # the paved road's React component kit, router and theme for application SPAs (ADR-0052)
   db                              # the scoped data layer applications use: Postgres (Bun.SQL), or a Durable Object's SQLite (ADR-0065)

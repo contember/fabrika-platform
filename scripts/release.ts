@@ -18,6 +18,7 @@ const EXPECTED_PUBLIC_PACKAGES = [
 	'@fabrika/app',
 	'@fabrika/auth',
 	'@fabrika/auth-core',
+	'@fabrika/aws-signing',
 	'@fabrika/builder',
 	'@fabrika/canvas-kernel',
 	'@fabrika/check',
