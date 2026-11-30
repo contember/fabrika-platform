@@ -251,11 +251,12 @@ for (const backend of backends) {
 								crash = null
 								throw new Crash()
 							}
-							await real.run(lease, runId, objects)
+							const result = await real.run(lease, runId, objects)
 							if (planned !== null && planned.deploy === deploy && planned.when === 'after') {
 								crash = null
 								throw new Crash()
 							}
+							return result
 						},
 					},
 				}

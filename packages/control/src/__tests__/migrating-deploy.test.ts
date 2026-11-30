@@ -20,6 +20,7 @@ import {
 	NOT_REWOUND_CODE,
 	type OpsTarget,
 	recordedMaintenance,
+	REPLACED_VERSION_DEADLINE_S,
 	REWIND_FAILED_CODE,
 	REWIND_UNRESOLVED_CODE,
 	REWOUND_BEFORE_ROLLBACK_CODE,
@@ -552,6 +553,82 @@ for (const backend of backends) {
 			})
 		}
 
+		test('committed, rewound: a rollback whose provider confirmed the replacement keeps the object inspect only for the margin', async () => {
+			const { fake, state, deps, deployFirst, candidateRun, operations, clock, timeline } = await open()
+			await deployFirst()
+			fake.rewoundLedger = [...fake.ledger]
+			state.failure = 'committed'
+			state.rollbackOutcome = { state: 'succeeded', replacedRunning: true }
+			const second = await candidateRun([FIRST, SECOND])
+			let deployedAt = 0
+			state.onRollback = () => {
+				deployedAt = clock()
+				return Promise.resolve()
+			}
+			let openedAt = 0
+			fake.fault = (sent) => {
+				if (sent.op === 'state' && sent.mode === 'open' && sent.generation === 3) openedAt = clock()
+				return undefined
+			}
+			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
+			expect(timeline().slice(-3)).toEqual(['rollback deploy', 'state application open @3', 'migrate @3'])
+			expect(openedAt - deployedAt).toBeGreaterThanOrEqual(REPLACED_VERSION_DEADLINE_S * 1000 - 1000)
+			expect(openedAt - deployedAt).toBeLessThan((NEW_VERSION_DEADLINE_S - 60) * 1000)
+			expect((await operations())[0]).toMatchObject({ state: 'failed', error_code: MIGRATION_REVERTED_CODE, rewind_outcome: 'rewound' })
+		})
+
+		test('committed, rewound: a rollback its provider left running is settled by a successor, unconfirmed: the full wait in inspect', async () => {
+			const { fake, state, deps, deployFirst, candidateRun, operations, clock, pass } = await open()
+			await deployFirst()
+			fake.rewoundLedger = [...fake.ledger]
+			state.failure = 'committed'
+			// The provider would confirm, but the run is settled by reconcile, which confirms nothing.
+			state.rollbackOutcome = { state: 'running' }
+			state.settlement = 'running'
+			const second = await candidateRun([FIRST, SECOND])
+			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
+			expect((await operations())[0]).toMatchObject({ state: 'running', step: 'revert', target_mode: 'inspect' })
+			let openedAt = 0
+			fake.fault = (sent) => {
+				if (sent.op === 'state' && sent.mode === 'open') openedAt = clock()
+				return undefined
+			}
+			state.settlement = 'succeeded'
+			const settledAt = clock()
+			await pass()
+			if (openedAt === 0) await pass()
+			expect(openedAt - settledAt).toBeGreaterThanOrEqual(NEW_VERSION_DEADLINE_S * 1000 - 1000)
+		})
+
+		test('rolled_back: a confirmed replacement does not cut short the wait for the ok of another version', async () => {
+			const { state, deps, deployFirst, candidateRun, operations, timeline } = await open()
+			await deployFirst()
+			state.failure = 'rolled_back'
+			// The other version's ok arrives 50 s after the rollback deploy, past the confirmed 30 s.
+			const previousAnswers = 5
+			expect(previousAnswers * POLL_MS).toBeGreaterThan(REPLACED_VERSION_DEADLINE_S * 1000)
+			state.rollbackPreviousAnswers = previousAnswers
+			state.rollbackOutcome = { state: 'succeeded', replacedRunning: true }
+			const second = await candidateRun([FIRST, SECOND])
+			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
+			expect(timeline().slice(-(previousAnswers + 2))).toEqual(['rollback deploy', ...Array.from({ length: previousAnswers + 1 }, () => 'migrate @1')])
+			expect((await operations())[0]).toMatchObject({ state: 'failed', error_code: MIGRATION_REVERTED_CODE, target_mode: 'open' })
+		})
+
+		test('rolled_back: a confirmed replacement whose version never answers ok waits the full deadline before it closes', async () => {
+			const { b, state, deps, deployFirst, candidateRun, timeline, operations } = await open()
+			await deployFirst()
+			state.failure = 'rolled_back'
+			state.rollbackPreviousAnswers = 1_000
+			state.rollbackOutcome = { state: 'succeeded', replacedRunning: true }
+			const second = await candidateRun([FIRST, SECOND])
+			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
+			expect(timeline().slice(-2)).toEqual(['migrate @1', 'state application closed @2'])
+			expect(timeline().filter((request) => request === 'migrate @1')).toHaveLength(1 + ASKS_TO_DEADLINE)
+			expect(await operations()).toMatchObject([{ state: 'failed', error_code: MIGRATION_FAILED_CODE, step: 'restrict', target_mode: 'closed' }])
+			expect(await recordedMaintenance(b, TARGET)).toBe('unsettled')
+		})
+
 		test("a lost answer to arm is the reset's: verify decides, and nothing arms again", async () => {
 			const { fake, state, deps, deployFirst, candidateRun, timeline, operations } = await open()
 			await deployFirst()
@@ -881,54 +958,59 @@ for (const backend of backends) {
 			})
 		}
 
-		test('a rewind_failed whose rewind a later verify confirms: a roll back and open of the refused open deploys afresh, waits, opens', async () => {
-			const { b, fake, state, deps, deployFirst, candidateRun, operations, dataDeps, timeline, clock, runStatus } = await open()
-			await deployFirst()
-			state.failure = 'committed'
-			fake.resets = false
-			const second = await candidateRun([FIRST, SECOND])
-			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
-			const [failed] = await operations()
-			expect(failed).toMatchObject({ state: 'failed', error_code: REWIND_FAILED_CODE, step: 'rewind' })
-			// The last arm restored at the reset after all: an operator's open finds the sentinel gone and is refused.
-			fake.rewinds.get('application')?.sentinels.delete(failed?.id ?? '')
-			const refused = await startMaintenance(dataDeps(), { ...TARGET, mode: 'open', actor: 'user:ada' })
-			expect(refused).toMatchObject({ kind: 'driven', operation: { state: 'failed', error_code: REWOUND_BEFORE_ROLLBACK_CODE } })
-			const openPast = await startRecovery(dataDeps(), { ...TARGET, operationId: failed?.id ?? '', resolution: 'open', actor: 'user:ops' })
-			if (openPast.kind !== 'driven') throw new Error(`recovery not driven: ${openPast.kind}`)
-			expect(openPast.operation).toMatchObject({ state: 'failed', error_code: REWOUND_BEFORE_ROLLBACK_CODE })
-			// Nothing resumes a failed migration; the refused recovery leads to the migration under it, which rolls back.
-			expect(await startRecovery(dataDeps(), { ...TARGET, operationId: failed?.id ?? '', resolution: 'resume', actor: 'user:ops' })).toEqual({
-				kind: 'refused',
-				reason: 'not_recoverable',
+		for (const confirmed of [false, true]) {
+			test(`a rewind_failed whose rewind a later verify confirms: a roll back and open of the refused open deploys afresh, waits${confirmed ? ' only the margin of a confirmed replacement' : ''}, opens`, async () => {
+				const { b, fake, state, deps, deployFirst, candidateRun, operations, dataDeps, timeline, clock, runStatus } = await open()
+				await deployFirst()
+				state.failure = 'committed'
+				fake.resets = false
+				const second = await candidateRun([FIRST, SECOND])
+				expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
+				const [failed] = await operations()
+				expect(failed).toMatchObject({ state: 'failed', error_code: REWIND_FAILED_CODE, step: 'rewind' })
+				// The last arm restored at the reset after all: an operator's open finds the sentinel gone and is refused.
+				fake.rewinds.get('application')?.sentinels.delete(failed?.id ?? '')
+				const refused = await startMaintenance(dataDeps(), { ...TARGET, mode: 'open', actor: 'user:ada' })
+				expect(refused).toMatchObject({ kind: 'driven', operation: { state: 'failed', error_code: REWOUND_BEFORE_ROLLBACK_CODE } })
+				const openPast = await startRecovery(dataDeps(), { ...TARGET, operationId: failed?.id ?? '', resolution: 'open', actor: 'user:ops' })
+				if (openPast.kind !== 'driven') throw new Error(`recovery not driven: ${openPast.kind}`)
+				expect(openPast.operation).toMatchObject({ state: 'failed', error_code: REWOUND_BEFORE_ROLLBACK_CODE })
+				// Nothing resumes a failed migration; the refused recovery leads to the migration under it, which rolls back.
+				expect(await startRecovery(dataDeps(), { ...TARGET, operationId: failed?.id ?? '', resolution: 'resume', actor: 'user:ops' })).toEqual({
+					kind: 'refused',
+					reason: 'not_recoverable',
+				})
+				fake.sent.length = 0
+				state.deploys.length = 0
+				state.rollbackOutcome = confirmed ? { state: 'succeeded', replacedRunning: true } : { state: 'succeeded' }
+				const before = clock()
+				const rolled = await startRecovery(dataDeps(), { ...TARGET, operationId: openPast.operation.id, resolution: 'rollback', actor: 'user:ops' })
+				if (rolled.kind !== 'driven') throw new Error(`recovery not driven: ${rolled.kind}`)
+				expect(rolled.operation).toMatchObject({ kind: 'recovery', state: 'succeeded', recovers_operation_id: failed?.id, recovery_rollback: 1 })
+				// The wait in inspect: the deferred update's, or only the margin once the provider confirmed the replacement.
+				expect(clock() - before).toBeGreaterThanOrEqual((confirmed ? REPLACED_VERSION_DEADLINE_S : NEW_VERSION_DEADLINE_S) * 1000 - 1000)
+				expect(clock() - before).toBeLessThan((confirmed ? NEW_VERSION_DEADLINE_S - 60 : NEW_VERSION_DEADLINE_S * 2) * 1000)
+				expect(fake.requests().filter((request) => request.startsWith('restore'))).toEqual([])
+				// The recovery's fence in inspect, a fresh rollback deploy, the wait in inspect, and the open.
+				expect(timeline()).toEqual(['inspect', 'state application inspect @7', 'rollback deploy', 'state application open @8'])
+				const rollback = rolled.operation.revert_run_id ?? ''
+				expect(await runStatus(rollback)).toBe('succeeded')
+				expect(state.deploys.map((deploy) => ({ runId: deploy.runId, immediate: deploy.immediate }))).toEqual([{ runId: rollback, immediate: true }])
+				expect(await b.repositories.dataOperations.get(failed?.id ?? '')).toMatchObject({
+					state: 'failed',
+					error_code: REWIND_FAILED_CODE,
+					rewind_outcome: 'rewound',
+					revert_run_id: null,
+				})
+				expect(fake.published.get(`${APP}/${ENV}/application`)).toEqual({ generation: 8, mode: 'open' })
+				expect(await recordedMaintenance(b, TARGET)).toBe('open')
+				// The settled rollback is the recovery's: a later open of the environment passes the gate too.
+				const restricted = await startMaintenance(dataDeps(), { ...TARGET, mode: 'read-only', actor: 'user:ada' })
+				expect(restricted).toMatchObject({ kind: 'driven', operation: { state: 'succeeded' } })
+				const reopened = await startMaintenance(dataDeps(), { ...TARGET, mode: 'open', actor: 'user:ada' })
+				expect(reopened).toMatchObject({ kind: 'driven', operation: { state: 'succeeded' } })
 			})
-			fake.sent.length = 0
-			state.deploys.length = 0
-			const before = clock()
-			const rolled = await startRecovery(dataDeps(), { ...TARGET, operationId: openPast.operation.id, resolution: 'rollback', actor: 'user:ops' })
-			if (rolled.kind !== 'driven') throw new Error(`recovery not driven: ${rolled.kind}`)
-			expect(rolled.operation).toMatchObject({ kind: 'recovery', state: 'succeeded', recovers_operation_id: failed?.id, recovery_rollback: 1 })
-			expect(clock() - before).toBeGreaterThanOrEqual(NEW_VERSION_DEADLINE_S * 1000 - 1000)
-			expect(fake.requests().filter((request) => request.startsWith('restore'))).toEqual([])
-			// The recovery's fence in inspect, a fresh rollback deploy, the wait in inspect, and the open.
-			expect(timeline()).toEqual(['inspect', 'state application inspect @7', 'rollback deploy', 'state application open @8'])
-			const rollback = rolled.operation.revert_run_id ?? ''
-			expect(await runStatus(rollback)).toBe('succeeded')
-			expect(state.deploys.map((deploy) => ({ runId: deploy.runId, immediate: deploy.immediate }))).toEqual([{ runId: rollback, immediate: true }])
-			expect(await b.repositories.dataOperations.get(failed?.id ?? '')).toMatchObject({
-				state: 'failed',
-				error_code: REWIND_FAILED_CODE,
-				rewind_outcome: 'rewound',
-				revert_run_id: null,
-			})
-			expect(fake.published.get(`${APP}/${ENV}/application`)).toEqual({ generation: 8, mode: 'open' })
-			expect(await recordedMaintenance(b, TARGET)).toBe('open')
-			// The settled rollback is the recovery's: a later open of the environment passes the gate too.
-			const restricted = await startMaintenance(dataDeps(), { ...TARGET, mode: 'read-only', actor: 'user:ada' })
-			expect(restricted).toMatchObject({ kind: 'driven', operation: { state: 'succeeded' } })
-			const reopened = await startMaintenance(dataDeps(), { ...TARGET, mode: 'open', actor: 'user:ada' })
-			expect(reopened).toMatchObject({ kind: 'driven', operation: { state: 'succeeded' } })
-		})
+		}
 
 		test('a roll back and open past an outstanding arm verifies first: a present sentinel fails it as not_rewound, and open opens', async () => {
 			const { b, fake, state, deps, deployFirst, candidateRun, operations, dataDeps } = await open()

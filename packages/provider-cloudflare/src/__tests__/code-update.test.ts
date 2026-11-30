@@ -123,7 +123,7 @@ const deployInput = (logs: string[]): ProviderDeployInput => ({
 describe("a rollback deploy updates the application's Durable Object code at once", () => {
 	test('deploys the serving version again with an immediate code update, with the token, no redirect followed', async () => {
 		const api = cloudflare()
-		expect(await api.deploy({ rollback: true })).toEqual({ state: 'succeeded' })
+		expect(await api.deploy({ rollback: true })).toEqual({ state: 'succeeded', replacedRunning: true })
 		expect(api.sent.map((sent) => `${sent.method} ${sent.url}`)).toEqual([
 			`GET ${API}/prod-notes-proxy/settings`,
 			`GET ${API}/prod-notes/deployments`,

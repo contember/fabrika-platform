@@ -149,7 +149,9 @@ this one import.
   with `code_update_strategy: immediate`; `reconcile` does the same for a rollback run a successor settles
   (`ProviderReconcileInput.rollback`). A split is refused. The call is bounded at 30 s (`CODE_UPDATE_TIMEOUT_MS`); a
   failure or a timeout is one run-log line and the run still succeeds: the rollback is deployed, and the deferred update
-  reaches the objects within 300 s. Every other deploy keeps the deferred default.
+  reaches the objects within 300 s. Only an accepted update returns `replacedRunning: true` from `deploy`, which lets
+  Control open a rewound object after 30 s instead of 360 s; `reconcile` never returns it. Every other deploy keeps the
+  deferred default.
 - **Control issues a proxy secret per environment** because the provider declares `applicationHopSecret`
   (`createCloudflareControlProvider`): the application Worker forwards every request to its object with it, and the
   object refuses a request without it.

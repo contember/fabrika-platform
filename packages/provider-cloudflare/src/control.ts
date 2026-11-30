@@ -415,23 +415,25 @@ const CODE_UPDATE_TIMEOUT_MS = 30_000
 
 /**
  * After a rollback deploy succeeded, reset the application's objects onto it at once, so the failed version's instance
- * stops answering now rather than up to 300 s later. A failure or a timeout leaves the deferred update, which still
- * arrives; the rollback itself succeeded, so the run does too.
+ * stops answering now rather than up to 300 s later. Answers whether Cloudflare accepted it. A failure or a timeout
+ * leaves the deferred update, which still arrives; the rollback itself succeeded, so the run does too.
  */
 const rollbackCodeUpdate = async (
 	options: CloudflareControlOptions,
 	environment: ProviderEnvironment,
 	signal: AbortSignal,
 	log: (line: string) => void | Promise<void>,
-): Promise<void> => {
+): Promise<boolean> => {
 	try {
 		const bounded = AbortSignal.any([signal, AbortSignal.timeout(options.codeUpdateTimeoutMs ?? CODE_UPDATE_TIMEOUT_MS)])
 		const version = await updateObjectsNow(cloudflareApi(options), environment, bounded)
 		await log(`rollback: deployed version ${version} again with an immediate Durable Object code update`)
+		return true
 	} catch (error) {
 		signal.throwIfAborted()
 		const reason = error instanceof Error ? error.message : 'unknown error'
 		await log(`rollback: the immediate Durable Object code update failed (${reason}); the objects take the rollback up within 300 s`)
+		return false
 	}
 }
 
@@ -490,10 +492,9 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 		input.signal.throwIfAborted()
 		if (input.dryRun) return outcome
 		const settled = await settleOutcome(input.environment.access, outcome, async (line) => input.events.log(line))
-		if (settled.state === 'succeeded' && input.rollback === true) {
-			await rollbackCodeUpdate(options, input.environment, input.signal, (line) => input.events.log(line))
-		}
-		return settled
+		if (settled.state !== 'succeeded' || input.rollback !== true) return settled
+		const replaced = await rollbackCodeUpdate(options, input.environment, input.signal, (line) => input.events.log(line))
+		return replaced ? { ...settled, replacedRunning: true } : settled
 	},
 	reconcile: async (input) => {
 		input.signal.throwIfAborted()

@@ -151,8 +151,12 @@ export interface OpsTransport {
 export interface OperationDeploys {
 	/** Whether the environment has a domain and its approved release is one the provider serves the data operations at. */
 	servesDataOperations(target: OpsTarget): Promise<boolean>
-	/** Runs the pending run `runId` under `lease` with `objects` as its pointer, and settles it as far as it can. */
-	run(lease: Lease, runId: string, objects: ApplicationObjects): Promise<void>
+	/**
+	 * Runs the pending run `runId` under `lease` with `objects` as its pointer, and settles it as far as it can. Answers
+	 * whether this deploy's provider confirmed that nothing runs the version it rolled back (`replacedRunning`); a run
+	 * settled any other way is unconfirmed.
+	 */
+	run(lease: Lease, runId: string, objects: ApplicationObjects): Promise<{ readonly replacedRunning: boolean }>
 	/**
 	 * Ends a bookmark migration's own run as the migration ended (ADR-0069 §3): its provider's success alone leaves it
 	 * running. Nothing changes once it ended.
@@ -311,6 +315,11 @@ function bookmarkMigrationStep(step: DataOperationStep): BookmarkMigrationStep {
  * during which the old instance of an active object keeps answering, and a margin.
  */
 export const NEW_VERSION_DEADLINE_S = 300 + 60
+/**
+ * How long the object stays `inspect` after a rollback deploy whose provider confirmed that nothing runs the failed
+ * version any more: the time Cloudflare's immediate code update takes to reach the object, with a margin.
+ */
+export const REPLACED_VERSION_DEADLINE_S = 30
 /** The pause between `migrate` requests while the old version still answers. */
 const NEW_VERSION_POLL_MS = 10_000
 
@@ -967,8 +976,8 @@ class OperationDriver {
 				// A fresh run each time: a rollback run that failed is never resumed.
 				const reverted = await this.revertDeploy(row)
 				if (reverted === 'unsettled') return { kind: 'done', result: 'interrupted' }
-				if (reverted !== 'succeeded') return await this.failed(row, ROLLBACK_FAILED_CODE)
-				return { kind: 'next', row: await this.advance(row, { step: 'check', deadlineAt: this.deadline() }) }
+				if (reverted !== 'succeeded' && reverted !== 'replaced') return await this.failed(row, ROLLBACK_FAILED_CODE)
+				return { kind: 'next', row: await this.advance(row, { step: 'check', deadlineAt: this.replacedDeadline(reverted) }) }
 			}
 			case 'check': {
 				if ((await this.until(row.deadline_at)) === 'paused') return { kind: 'done', result: 'paused' }
@@ -1217,8 +1226,10 @@ class OperationDriver {
 				await this.finishRun(row, 'failed')
 				const reverted = await this.revertDeploy(row)
 				if (reverted === 'unsettled') return { kind: 'done', result: 'interrupted' }
-				if (reverted !== 'succeeded') return await close(row)
-				return { kind: 'next', row: await this.advance(row, { step: 'check', deadlineAt: this.deadline() }) }
+				if (reverted !== 'succeeded' && reverted !== 'replaced') return await close(row)
+				// A rewound object waits in `inspect` for the failed instance to go; otherwise `check` waits for an `ok`.
+				const deadlineAt = row.target_mode === 'inspect' ? this.replacedDeadline(reverted) : this.deadline()
+				return { kind: 'next', row: await this.advance(row, { step: 'check', deadlineAt }) }
 			}
 			case 'check': {
 				// A rewound object stays `inspect` until the failed version's instance is gone, whose next boot would migrate again.
@@ -1313,6 +1324,14 @@ class OperationDriver {
 		return Math.ceil(this.now() / 1000) + NEW_VERSION_DEADLINE_S
 	}
 
+	/**
+	 * Unix seconds: when the failed version's instance is gone after a rollback deploy, counted from now. Only a confirmed
+	 * replacement (`replaced`, from the invocation that deployed) shortens it; anything else waits for the deferred update.
+	 */
+	private replacedDeadline(reverted: 'succeeded' | 'replaced'): number {
+		return reverted === 'replaced' ? Math.ceil(this.now() / 1000) + REPLACED_VERSION_DEADLINE_S : this.deadline()
+	}
+
 	private now(): number {
 		return (this.deps.clock ?? Date.now)()
 	}
@@ -1323,7 +1342,7 @@ class OperationDriver {
 	 * restore's deploy: `not_started` when no provider accepted it or there is nothing to redeploy, `unsettled` while no
 	 * outcome is known.
 	 */
-	private async revertDeploy(row: DataOperationRow): Promise<'succeeded' | 'failed' | 'not_started' | 'unsettled'> {
+	private async revertDeploy(row: DataOperationRow): Promise<'succeeded' | 'replaced' | 'failed' | 'not_started' | 'unsettled'> {
 		const deploys = this.deps.deploys
 		if (deploys === undefined) return 'unsettled'
 		let runId = row.revert_run_id
@@ -1339,14 +1358,16 @@ class OperationDriver {
 			if (source === null) return 'not_started'
 			run = await this.deps.repositories.runs.createRun({ id: runId, appId: row.app_id, env: row.env, ...source, trigger: 'manual', actor: row.actor })
 		}
+		// Only this invocation's own deploy can confirm the replacement; a run found settled is unconfirmed.
+		let replaced = false
 		if (run.status === 'pending' || run.status === 'running') {
-			await deploys.run(this.lease, runId, await this.objects())
+			replaced = (await deploys.run(this.lease, runId, await this.objects())).replacedRunning
 			this.lease.assertHeld()
 			run = await this.deps.repositories.runs.getRun(runId)
 			this.lease.assertHeld()
 			if (run === null) throw new Error("a migration's rollback run vanished")
 		}
-		if (run.status === 'succeeded') return 'succeeded'
+		if (run.status === 'succeeded') return replaced ? 'replaced' : 'succeeded'
 		if (run.status === 'awaiting_approval' || (run.status === 'failed' && run.external_run_id === null)) return 'not_started'
 		return run.status === 'failed' ? 'failed' : 'unsettled'
 	}
