@@ -925,10 +925,21 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		),
 		fallback: (request) => platformCall(() => fetch(request)),
 	}, problems)
-	const configs = browserConfigs(artifact, options.environment, {
-		dsn: operations === null ? null : (options.environment.framework['FABRIKA_OPERATIONS_DSN'] ?? '').trim(),
-		release: options.environment.framework['FABRIKA_RELEASE']?.trim() || null,
-	}, problems)
+	// The current VAPID public key (ADR-0088 §9): the subscription row records only subscriptions made with it, and every
+	// SPA mount's config hands it to the page, which subscribes with it.
+	const pushKey = artifact.notifications === true
+		? (options.pushKey ?? readPushKeys(options.environment.framework[FABRIKA_PUSH_KEYS], problems)[0]?.publicKey ?? null)
+		: null
+	const configs = browserConfigs(
+		artifact,
+		options.environment,
+		{
+			dsn: operations === null ? null : (options.environment.framework['FABRIKA_OPERATIONS_DSN'] ?? '').trim(),
+			release: options.environment.framework['FABRIKA_RELEASE']?.trim() || null,
+		},
+		problems,
+		pushKey,
+	)
 	// A token of a deployed IAM never carries a loopback issuer, so a deployed application is never local.
 	const local = variables.issuer !== '' && isLoopbackHost(new URL(variables.issuer).hostname)
 	const providers = options.emailProviders ?? builtinEmailProviders
@@ -1160,7 +1171,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const pushSubscription = rows.get(PUSH_SUBSCRIPTION_ROW_ID)
 	if (isCredentialed(pushSubscription) && pushSubscription.source.kind === 'push') {
 		const admission = procedureAdmission(pushSubscription.id, artifact, admissionOptions(options), problems)
-		const key = options.pushKey ?? readPushKeys(options.environment.framework[FABRIKA_PUSH_KEYS], problems)[0]?.publicKey ?? null
+		const key = pushKey
 		if (key !== null && !isVapidPublicKey(key)) {
 			problems.push('the VAPID public key the runtime adapter passes is no unpadded base64url P-256 point')
 		}
