@@ -84,7 +84,7 @@ In AWS:
 | Public entry and TLS                      | Project L7 balancer, Zerops subdomain or custom domain       | One Application Load Balancer per installation, ACM certificates, host rules per proxy         | A balancer per namespace; Express's own ALB       |
 | PostgreSQL                                | Managed `postgresql:single@18` / `ha@18` service             | RDS for PostgreSQL 18, `db.t4g.small` Single-AZ (Multi-AZ for HA), PITR up to 35 days          | Aurora (Serverless v2 or provisioned)             |
 | Object storage                            | Zerops object storage (MinIO), static keys                   | S3, Block Public Access (default), SSE-S3 (default), versioning, task-role credentials         |                                                   |
-| Outbound email (ADR-0019)                 | An adapter (Postmark, Resend, …) or Control's relay          | The same adapters unchanged; an SES adapter only when mail must stay in AWS                    |                                                   |
+| Outbound email (ADR-0019)                 | An adapter (Postmark, Resend, …) or Control's relay          | The same adapters unchanged, or the SES adapter on the task role (built)                       |                                                   |
 | Cron (`run.crontab`)                      | Zerops crontab in the container                              | The serving process keeps cron wakes (shared prerequisite N7)                                  | EventBridge Scheduler per job (fallback)          |
 | Service logs                              | Zerops project log service                                   | CloudWatch Logs (`awslogs`), retention set per log group                                       |                                                   |
 | Installation tooling (ADR-0025, ADR-0027) | `platform install/deploy/upgrade --provider=zerops`          | The same commands, rendering one CloudFormation template and applying it by change set         | CDK, Terraform (a toolchain in Control)           |
@@ -284,10 +284,12 @@ the resource types it cannot check as `NOT_CHECKED`, so it is a report, not a ga
 
 ### Email, cron, logs, identity
 
-- **Email.** The existing adapters work unchanged (ADR-0019). An SES adapter (SES API v2 over HTTPS, $0.10 per 1,000
-  recipients) needs a verified domain and production access (new accounts start in a sandbox of 200 messages a day,
-  [production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)); bounces arrive as
-  SNS or EventBridge events. Build it only when mail must stay in AWS.
+- **Email.** The existing adapters work unchanged (ADR-0019). The SES adapter (built, `@fabrika/email`'s `ses`: SES API
+  v2 over HTTPS, signed by `@fabrika/aws-signing` with the task role or an IAM user's keys) needs a verified domain and
+  production access (new accounts start in a sandbox of 200 messages a day,
+  [production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)). The installation
+  grants IAM's and Control's task roles `ses:SendEmail` on one identity (`--ses-identity`, `installation/mail.ts`).
+  Bounces arrive as SNS or EventBridge events, which nothing reads yet (backlog 309).
 - **Cron.** The serving process keeps cron wakes under the job leases (shared prerequisite N7). EventBridge Scheduler
   ($1.15 per million after 14 million free, 60-second precision, ECS `RunTask` as a target) is the fallback; it adds a
   role and a cold start per run.

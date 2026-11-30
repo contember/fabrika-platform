@@ -86,6 +86,8 @@ export interface AwsPlatformPlan {
 	readonly hosts: AwsPlatformRecord<string>
 	readonly certificates: AwsPlatformRecord<string>
 	readonly appsDefault: AwsBalancersInput['appsDefault']
+	/** The SES identity IAM's and Control's task roles may send as (`mail.ts`); absent: no SES grant. */
+	readonly sesIdentity?: string
 }
 
 /** What the platform's stacks answered, as far as the run got: what the images and the parameters are made from. */
@@ -136,6 +138,7 @@ export function awsPlatformAccessInput(state: Pick<AwsPlatformState, 'plan' | 'a
 		taskSubnetIds: state.apps.taskSubnetIds,
 		installationHosts: [...AWS_PLATFORM_SERVICES.map((service) => plan.hosts[service]), plan.appsDefault.host],
 		platformNamespaceArn: state.runtime.namespaceArn,
+		...(plan.sesIdentity === undefined ? {} : { sesIdentity: plan.sesIdentity }),
 	}
 }
 
@@ -202,6 +205,7 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 				region: plan.region,
 				platform,
 				balancers: { platformBalancerGroupId: balancers.platformBalancerGroupId },
+				...(plan.sesIdentity === undefined ? {} : { sesIdentity: plan.sesIdentity }),
 			}),
 		),
 	)
@@ -216,7 +220,19 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 	await runDatabaseSetup(input, definition, awsDatabaseSetupRun({ platform, runtime, database }).network, newToken())
 
 	const variables = await input.parameters(state)
-	await apply(awsServicesStack({ accountId: plan.accountId, region: plan.region, platform, runtime, database, balancers, images, variables }))
+	await apply(
+		awsServicesStack({
+			accountId: plan.accountId,
+			region: plan.region,
+			platform,
+			runtime,
+			database,
+			balancers,
+			images,
+			variables,
+			iamTaskRole: plan.sesIdentity !== undefined,
+		}),
+	)
 	await connectServices(input)
 	log(
 		`aws: the platform serves; point ${AWS_PLATFORM_SERVICES.map((service) => plan.hosts[service]).join(', ')} at ${balancers.platformBalancerDnsName}`,

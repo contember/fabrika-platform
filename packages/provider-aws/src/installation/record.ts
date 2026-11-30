@@ -7,8 +7,8 @@
 //   name from it, and compares the ones the operator names.
 // - **What may change, and what may not.** A network's range is refused: CloudFormation replaces a VPC whose range
 //   changes, and everything in it after. A host or the environment's name is refused too: either rewrites what the
-//   services derive and the balancers route, which an upgrade does not do by the way. A certificate and MCP authoring
-//   may change on purpose, and the run names each change before it asks.
+//   services derive and the balancers route, which an upgrade does not do by the way. A certificate, MCP authoring and
+//   the SES identity may change on purpose, and the run names each change before it asks.
 // - **Not a secret, and no task's.** It sits under `/fabrika/platform/installation/`, which no task's execution role
 //   and no grant of Control's names.
 
@@ -34,6 +34,8 @@ const record = z.object({
 		hosts: z.object({ iam: z.string(), control: z.string(), operations: z.string() }),
 		certificates: z.object({ iam: z.string(), control: z.string(), operations: z.string() }),
 		appsDefault: z.object({ host: z.string(), certificate: z.string() }),
+		// Absent in a record an earlier release wrote: that installation sends no mail through SES with its roles.
+		sesIdentity: z.string().optional(),
 	}),
 	environment: z.string(),
 	mcpAuthoring: z.boolean(),
@@ -54,8 +56,8 @@ export function parseAwsInstallationRecord(text: string): AwsInstallationChoices
 	}
 	const read = record.safeParse(parsed)
 	if (!read.success) throw new Error(`aws: ${AWS_INSTALLATION_RECORD} is not an installation record this release reads`)
-	const { plan, environment, mcpAuthoring } = read.data
-	return { plan, environment, mcpAuthoring }
+	const { plan: { sesIdentity, ...held }, environment, mcpAuthoring } = read.data
+	return { plan: { ...held, ...(sesIdentity === undefined ? {} : { sesIdentity }) }, environment, mcpAuthoring }
 }
 
 /** One choice as the operator names it, and how a difference from the record is taken. */
@@ -79,6 +81,7 @@ const FIELDS: readonly ChoiceField[] = [
 	{ name: "Operations' certificate", of: (c) => c.plan.certificates.operations, change: 'named' },
 	{ name: "the applications' default certificate", of: (c) => c.plan.appsDefault.certificate, change: 'named' },
 	{ name: 'MCP authoring', of: (c) => (c.mcpAuthoring ? 'on' : 'off'), change: 'named' },
+	{ name: 'the SES identity', of: (c) => c.plan.sesIdentity ?? 'none', change: 'named' },
 ]
 
 /**

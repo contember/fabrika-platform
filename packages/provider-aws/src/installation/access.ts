@@ -87,6 +87,7 @@ import {
 	AWS_MAX_INLINE_SOURCE,
 	awsCertificateBrokerArn,
 } from './certificate-broker'
+import { awsSesSendStatement } from './mail'
 import { AWS_TASK_RUNNER, AWS_TASK_RUNNER_SOURCE, awsTaskRunnerArn } from './task-runner'
 
 /** The access stack's name: under `fabrika-platform-`, which no grant of Control's role names. */
@@ -97,6 +98,8 @@ export const AWS_APPS_CLUSTER = 'fabrika-apps'
 export const AWS_PLATFORM_CLUSTER = 'fabrika-platform'
 /** Control's role, under the platform's path, which no grant of its own names. */
 export const AWS_CONTROL_ROLE = 'fabrika-control'
+/** Control's grant to send mail through SES, a managed policy of its own present only with an SES identity. */
+export const AWS_CONTROL_MAIL_POLICY = 'fabrika-control-mail'
 /** The platform's IAM path: its roles and policies, out of Control's reach. */
 export const AWS_PLATFORM_PATH = '/fabrika/platform/'
 /**
@@ -149,6 +152,8 @@ export interface AwsAccessInput {
 	readonly installationHosts: readonly string[]
 	/** The platform's Service Connect namespace (`runtime.ts`'s output), which Control's role is denied naming. */
 	readonly platformNamespaceArn: string
+	/** The SES identity Control may send the relay's mail as (`mail.ts`); absent: no SES grant. */
+	readonly sesIdentity?: string
 }
 
 const ACCOUNT_ID = /^\d{12}$/
@@ -676,6 +681,18 @@ export function awsAccessStack(input: AwsAccessInput): AwsStack {
 				Path: AWS_PLATFORM_PATH,
 				Roles: [{ Ref: 'ControlRole' }],
 				PolicyDocument: { Version: '2012-10-17', Statement: [...managed.statements] },
+			},
+		}
+	}
+	// The relay's dispatcher sends with Control's own transport: with an SES identity, as it and nothing else.
+	if (input.sesIdentity !== undefined) {
+		resources['ControlMailPolicy'] = {
+			Type: 'AWS::IAM::ManagedPolicy',
+			Properties: {
+				ManagedPolicyName: AWS_CONTROL_MAIL_POLICY,
+				Path: AWS_PLATFORM_PATH,
+				Roles: [{ Ref: 'ControlRole' }],
+				PolicyDocument: { Version: '2012-10-17', Statement: [awsSesSendStatement(input.accountId, input.sesIdentity)] },
 			},
 		}
 	}

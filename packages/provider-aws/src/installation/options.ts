@@ -5,8 +5,9 @@
 // - **Both** name the account and the region (checked here, before any call) and the release: its commit, its
 //   repository, the applications' base image.
 // - **An install** names every choice of the installation (`record.ts`): its two networks' ranges, its hosts, its
-//   environment's name, MCP authoring; and how people sign in and the outbound mail. A certificate left out is the
-//   run's to find or request for exactly its host (`certificates.ts`).
+//   environment's name, MCP authoring, the SES identity its roles may send as (`mail.ts`; by default the sender's
+//   domain when the mail goes through SES with the task role); and how people sign in and the outbound mail. A
+//   certificate left out is the run's to find or request for exactly its host (`certificates.ts`).
 // - **An upgrade** names only what it changes: every choice it leaves out is the installation's own, read from its
 //   record. It takes no sign-in method and no mailer, which stay as the install or an operator set them.
 
@@ -34,6 +35,7 @@ import {
 	UNATTENDED_FLAG,
 } from '@fabrika/installation-init'
 import { AWS_CERTIFICATE_SLOTS, type AwsCertificateSlot } from './certificates'
+import { AWS_SES_IDENTITY_FLAG, AWS_SES_IDENTITY_NONE, AWS_SES_IDENTITY_VARIABLE, isAwsSesIdentity } from './mail'
 import { AWS_DEFAULT_PLATFORM_VPC_CIDR, AWS_DEFAULT_VPC_CIDR } from './network'
 import type { AwsInstallationChoices } from './record'
 import { AWS_ACCOUNT_ID_FORM, AWS_REGION_FORM } from './runtime'
@@ -65,6 +67,7 @@ const CHOICE_FLAGS = {
 	appsCertificate: ['--apps-certificate', 'FABRIKA_AWS_APPS_CERTIFICATE'],
 	environment: ['--environment', 'FABRIKA_PLATFORM_ENVIRONMENT'],
 	mcpAuthoring: ['--mcp-authoring', MCP_AUTHORING_VARIABLE],
+	sesIdentity: [AWS_SES_IDENTITY_FLAG, AWS_SES_IDENTITY_VARIABLE],
 } satisfies Record<string, readonly [string, string]>
 type CommonKey = keyof typeof COMMON_FLAGS
 type ChoiceKey = keyof typeof CHOICE_FLAGS
@@ -175,6 +178,12 @@ function readNamedChoices(argv: readonly string[], env: Env): Partial<Record<Cho
 		if (key.endsWith('Host')) value = value.toLowerCase()
 		if (key === 'environment') checked(value, ENVIRONMENT, flag, 'an environment name (a-z, 0-9, -)')
 		if (key === 'mcpAuthoring') parseMcpAuthoring(value, flag)
+		if (key === 'sesIdentity') {
+			value = value.toLowerCase()
+			if (value !== AWS_SES_IDENTITY_NONE && !isAwsSesIdentity(value)) {
+				throw new Error(`${flag} is not an SES identity (a domain or an address), or ${AWS_SES_IDENTITY_NONE}`)
+			}
+		}
 		named[key] = value
 	}
 	return named
@@ -192,6 +201,7 @@ export function awsChoicesFrom(
 		return value
 	}
 	const held = base?.plan
+	const sesIdentity = named.sesIdentity === undefined ? held?.sesIdentity : named.sesIdentity === AWS_SES_IDENTITY_NONE ? undefined : named.sesIdentity
 	return {
 		plan: {
 			accountId: common.accountId,
@@ -211,6 +221,7 @@ export function awsChoicesFrom(
 				operations: pick('operationsCertificate', held?.certificates.operations),
 			},
 			appsDefault: { host: pick('appsHost', held?.appsDefault.host), certificate: pick('appsCertificate', held?.appsDefault.certificate) },
+			...(sesIdentity === undefined ? {} : { sesIdentity }),
 		},
 		environment: pick('environment', base?.environment),
 		mcpAuthoring: parseMcpAuthoring(named.mcpAuthoring, CHOICE_FLAGS.mcpAuthoring[0]) ?? base?.mcpAuthoring ?? false,
@@ -259,16 +270,29 @@ export function parseAwsInstallArgs(argv: readonly string[], env: Env): AwsInsta
 		const arn = named[SLOT_KEYS[slot].certificate]
 		if (arn !== undefined) certificates[slot] = arn
 	}
+	const email = readInstallationEmail(argv, env, { registry: builtinEmailProviders, required: false })
+	const sesIdentity = named.sesIdentity ?? taskRoleSesIdentity(email)
 	return {
 		...common,
-		named,
+		named: { ...named, ...(sesIdentity === undefined ? {} : { sesIdentity }) },
 		hosts,
 		certificates,
-		bringUp: {
-			authentication: readAuthentication(argv, env),
-			email: readInstallationEmail(argv, env, { registry: builtinEmailProviders, required: false }),
-		},
+		bringUp: { authentication: readAuthentication(argv, env), email },
 	}
+}
+
+/**
+ * The SES identity an install grants when it names none: the sender's domain, when the mail goes through SES with the
+ * task role, which can send nothing without the grant. With keys, the key's own user holds the grant.
+ */
+function taskRoleSesIdentity(email: InstallationEmail): string | undefined {
+	if (email.kind !== 'provider') return undefined
+	if (email.variables.get('FABRIKA_EMAIL_PROVIDER') !== 'ses' || email.variables.get('FABRIKA_EMAIL_SES_CREDENTIALS') !== 'task-role') return undefined
+	// The transport was already read whole, so the sender is an address or `Name <address>`.
+	const from = email.variables.get('FABRIKA_EMAIL_FROM') ?? ''
+	const address = (/<([^<>]+)>$/.exec(from)?.[1] ?? from).toLowerCase()
+	const domain = address.slice(address.lastIndexOf('@') + 1)
+	return isAwsSesIdentity(domain) ? domain : undefined
 }
 
 /** `upgrade`'s: the choices it names alone; the run takes every other from the installation's record. */
