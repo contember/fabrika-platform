@@ -86,6 +86,7 @@ export { OperationsReleaseRepository, type OperationsReleaseSyncRow, type Termin
 export { type OpsKeyRecord, OpsKeyRepository, type OpsKeyRow } from './db/ops-keys'
 export { type PlatformTransportKeyInsert, PlatformTransportKeyRepository, type PlatformTransportKeyRow } from './db/platform-transport-keys'
 export { RepoPollingRepository, type RepoPollStateRow } from './db/polling'
+export { PushKeyRepository, type PushKeyRow } from './db/push-keys'
 export { ControlRegistryRepository, isUnconfirmedNamespaceUpdate } from './db/registry'
 export {
 	AppEnvChangedError,

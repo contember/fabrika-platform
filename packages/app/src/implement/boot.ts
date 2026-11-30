@@ -18,6 +18,7 @@ import {
 	FABRIKA_CONTRACT_DIGEST,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_PROXY_SECRET,
+	FABRIKA_PUSH_KEYS,
 	type IamMembershipRpc,
 	type IamTerminalRpc,
 	isLoopbackHost,
@@ -85,7 +86,7 @@ import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration
 import type { ReadDirectory } from './membership'
 import type { NotifyRules } from './notify'
 import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedureAdmission, publicShareOf } from './public'
-import { isVapidPublicKey } from './push-subscription'
+import { isVapidPublicKey, readPushKeys } from './push-subscription'
 import { readTokenKeys, type RuntimePurpose, SignedTokens } from './tokens'
 import { appUrl, readAppOrigin } from './urls'
 import type { BindableWebhook } from './webhook'
@@ -180,8 +181,8 @@ export interface BootOptions {
 	readonly challengeWork?: ChallengeWork
 	/**
 	 * The environment's current VAPID public key (ADR-0088 §9), unpadded base64url: the key a subscription must have
-	 * been made with to be recorded. Control's key handoff, a later slice, supplies it; until then a runtime adapter
-	 * passes none, and the subscription row records nothing (503). The test kit passes one.
+	 * been made with to be recorded. Without it, boot reads the first key of `FABRIKA_PUSH_KEYS`, which Control hands a
+	 * notifying environment; with neither the subscription row records nothing (503). The test kit passes one.
 	 */
 	readonly pushKey?: string
 	/**
@@ -1159,7 +1160,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const pushSubscription = rows.get(PUSH_SUBSCRIPTION_ROW_ID)
 	if (isCredentialed(pushSubscription) && pushSubscription.source.kind === 'push') {
 		const admission = procedureAdmission(pushSubscription.id, artifact, admissionOptions(options), problems)
-		const key = options.pushKey ?? null
+		const key = options.pushKey ?? readPushKeys(options.environment.framework[FABRIKA_PUSH_KEYS], problems)[0]?.publicKey ?? null
 		if (key !== null && !isVapidPublicKey(key)) {
 			problems.push('the VAPID public key the runtime adapter passes is no unpadded base64url P-256 point')
 		}

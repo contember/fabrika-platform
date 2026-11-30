@@ -958,6 +958,7 @@ describe('provider-neutral run lifecycle', () => {
 			// The environment's public origin is the canonical origin `ctx.url` builds links on.
 			FABRIKA_APP_ORIGIN: 'https://public.example.com',
 			FABRIKA_TOKEN_KEYS: null,
+			FABRIKA_PUSH_KEYS: null,
 			FABRIKA_OPS_KEY_DIGESTS: null,
 			FABRIKA_EGRESS_REFUSED_HOSTS: null,
 		})
@@ -968,6 +969,7 @@ describe('provider-neutral run lifecycle', () => {
 			FABRIKA_SERVICE_KEY,
 			'FABRIKA_IAM_RPC_KEY',
 			'FABRIKA_TOKEN_KEYS',
+			'FABRIKA_PUSH_KEYS',
 		].sort())
 		expect(input.dryRun).toBe(true)
 
@@ -1154,6 +1156,7 @@ describe('provider-neutral run lifecycle', () => {
 			FABRIKA_IAM_RPC_KEY: null,
 			FABRIKA_APP_ORIGIN: 'https://public.example.com',
 			FABRIKA_TOKEN_KEYS: null,
+			FABRIKA_PUSH_KEYS: null,
 			FABRIKA_OPS_KEY_DIGESTS: null,
 			FABRIKA_EGRESS_REFUSED_HOSTS: null,
 		})
@@ -1187,6 +1190,7 @@ describe('provider-neutral run lifecycle', () => {
 			FABRIKA_IAM_RPC_KEY: null,
 			FABRIKA_APP_ORIGIN: 'https://public.example.com',
 			FABRIKA_TOKEN_KEYS: null,
+			FABRIKA_PUSH_KEYS: null,
 			FABRIKA_OPS_KEY_DIGESTS: null,
 			FABRIKA_EGRESS_REFUSED_HOSTS: null,
 		})

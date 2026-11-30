@@ -386,6 +386,12 @@ other environment, before the provider prepares anything, and the write maps a r
   only when the approved contract declares a token purpose; `apps.environments.rotateTokenKey` asks the next deploy to
   rotate, and a retired key verifies until its retirement plus the largest `maxDays` the contract had while it signed.
   Every deploy writes `FABRIKA_APP_ORIGIN` (the environment's public origin, or `null`, which removes it).
+- **Web Push keys are Control's too (migration `0051_push_keys`, ADR-0088 §9).** A deploy of a contract that declares
+  `notifications: true` hands `FABRIKA_PUSH_KEYS` (`push-keys.ts`): one P-256 pair per environment, generated through
+  WebCrypto, its private key sealed in the vault (`platform:push-key:<app>@<env>:<key id>`), its public key in
+  `app_env_push_keys`; the current key first, then each retired one for 30 days (nothing retires one yet). The value is
+  redacted from the run's log, pair and private key alike. A contract that stops notifying gets `null` and keeps its
+  key. Without a vault a notifying contract does not deploy.
 - **The installation's hosts go to a job with public egress (`src/egress-hosts.ts`, ADR-0075).** A deploy whose approved
   contract has a cron job with `egress: 'public'` hands `FABRIKA_EGRESS_REFUSED_HOSTS`: the hosts of Control's origin,
   IAM's issuer, the environment's Operations ingest and every environment of the provider (domain and public origin),
