@@ -250,6 +250,8 @@ export interface PullRequestAccessJobMessage {
 	headSha: string
 	/** The branch the pull request merges into, without `refs/heads/`. */
 	baseRef: string
+	/** A person asked to re-run the check: it is computed again even where this head's row for the baseline exists. */
+	rerequested?: true
 }
 
 /** Everything the ONE control queue carries. A payload without `kind` is a deploy job. */

@@ -566,5 +566,106 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 			expect((await handleWebhook(await pullRequestRequest({ action: 'opened' }), awaiting.deps)).status).toBe(202)
 			expect(awaiting.queue.sent).toEqual([job])
 		})
+
+		async function signed(event: string, payload: unknown, signature?: string): Promise<Request> {
+			const body = JSON.stringify(payload)
+			return new Request('https://control.example/webhooks/github', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', 'X-Hub-Signature-256': signature ?? (await signWebhook(body, SECRET)), 'X-GitHub-Event': event },
+				body,
+			})
+		}
+
+		const rerequest = (overrides: { action?: string; appId?: number; name?: string; pullRequests?: unknown[] } = {}) => ({
+			action: overrides.action ?? 'rerequested',
+			check_run: {
+				name: overrides.name ?? 'fabrika access (stage)',
+				head_sha: HEAD,
+				app: { id: overrides.appId ?? 11 },
+				pull_requests: overrides.pullRequests ?? [{ number: 7, base: { ref: 'main', repo: { id: 1 } } }],
+			},
+			repository: { id: 1, clone_url: 'https://github.com/acme/app.git' },
+			installation: { id: 42 },
+		})
+
+		async function withApp(checkRuns: 'on' | 'off' | 'awaiting_acceptance' = 'on') {
+			const world = await seeded(checkRuns)
+			world.harness.sqlite.query(
+				`UPDATE github_source_connections_keyed SET app_id = '11', app_events_json = '["push","pull_request","check_run"]', app_checks = 1
+				WHERE connection_id = ?`,
+			).run(CONNECTION_ID)
+			return world
+		}
+
+		test('a re-run of an access check this App posted queues the head again, marked as a re-run', async () => {
+			const { queue, deps } = await withApp()
+
+			const response = await handleWebhook(await signed('check_run', rerequest()), deps)
+
+			expect(response.status).toBe(202)
+			const rerun: PullRequestAccessJobMessage = { ...job, rerequested: true }
+			expect(queue.sent).toEqual([rerun])
+		})
+
+		test("a re-run of another App's run, of another check, of a fork's head, or another action queues nothing", async () => {
+			const { queue, deps } = await withApp()
+
+			for (
+				const payload of [
+					rerequest({ appId: 99 }),
+					rerequest({ name: 'ci / test' }),
+					rerequest({ pullRequests: [] }),
+					rerequest({ action: 'created' }),
+					rerequest({ action: 'requested_action' }),
+				]
+			) {
+				expect((await handleWebhook(await signed('check_run', payload), deps)).status).toBe(204)
+			}
+			expect(queue.sent).toEqual([])
+			expect((await handleWebhook(await signed('check_run', rerequest(), 'sha256=00'), deps)).status).toBe(401)
+		})
+
+		const accepted = (installationId = 42, action = 'new_permissions_accepted') => ({
+			action,
+			installation: {
+				id: installationId,
+				account: { login: 'acme' },
+				permissions: { contents: 'write', checks: 'write', metadata: 'read' },
+				events: ['push', 'pull_request', 'check_run'],
+			},
+		})
+
+		test("an owner's acceptance of the new permissions turns a connection awaiting acceptance on", async () => {
+			const { harness, deps } = await withApp('awaiting_acceptance')
+
+			expect((await handleWebhook(await signed('installation', accepted()), deps)).status).toBe(204)
+
+			expect(await harness.db.githubConnections.getConnectionById(CONNECTION_ID)).toMatchObject({ checkRuns: 'on' })
+		})
+
+		test("another installation's acceptance, another action, or an App without the check changes nothing", async () => {
+			const { harness, deps } = await withApp('awaiting_acceptance')
+			const state = async () => (await harness.db.githubConnections.getConnectionById(CONNECTION_ID))?.checkRuns
+
+			expect((await handleWebhook(await signed('installation', accepted(43)), deps)).status).toBe(204)
+			expect((await handleWebhook(await signed('installation', accepted(42, 'suspend')), deps)).status).toBe(204)
+			expect(await state()).toBe('awaiting_acceptance')
+
+			harness.sqlite.query(`UPDATE github_source_connections_keyed SET app_checks = 0 WHERE connection_id = ?`).run(CONNECTION_ID)
+			expect((await handleWebhook(await signed('installation', accepted()), deps)).status).toBe(204)
+			expect(await state()).toBe('off')
+		})
+
+		test('an acceptance computed from an App a reconcile has since replaced writes nothing', async () => {
+			const { harness } = await withApp('awaiting_acceptance')
+			const connections = harness.db.githubConnections
+
+			expect(await connections.recordAcceptedCheckRuns(CONNECTION_ID, { appEvents: ['push'], appChecks: false }, 'off')).toBe(false)
+			expect((await connections.getConnectionById(CONNECTION_ID))?.checkRuns).toBe('awaiting_acceptance')
+			expect(
+				await connections.recordAcceptedCheckRuns(CONNECTION_ID, { appEvents: ['push', 'pull_request', 'check_run'], appChecks: true }, 'on'),
+			).toBe(true)
+			expect((await connections.getConnectionById(CONNECTION_ID))?.checkRuns).toBe('on')
+		})
 	})
 })

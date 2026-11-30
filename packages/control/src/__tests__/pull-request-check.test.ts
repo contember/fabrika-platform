@@ -160,7 +160,7 @@ function checksClient(w: World): GitHubChecksClient {
 	}
 }
 
-function job(w: World, headSha: string) {
+function job(w: World, headSha: string, rerequested = false) {
 	const opened: ChecksOpenInput[] = []
 	return runPullRequestAccessJob({
 		repositories: w.db,
@@ -172,7 +172,7 @@ function job(w: World, headSha: string) {
 		},
 		consoleOrigin: CONSOLE,
 		log: (line) => w.logs.push(line),
-	}, message(headSha))
+	}, rerequested ? { ...message(headSha), rerequested: true } : message(headSha))
 }
 
 const message = (headSha: string): PullRequestAccessJobMessage => ({
@@ -294,6 +294,73 @@ describe('the access check of a pull request head', () => {
 		w.posted.length = 0
 		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
 		expect(w.posted.map((check) => check.input.name)).toEqual(['fabrika access (stage)'])
+	})
+
+	test('a re-run computes the head again and replaces its check run, at the same baseline or a new one', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+		const first = w.posted.splice(0)
+		const runOf = (name: string, posted: readonly PostedCheck[]) => posted.find((check) => check.input.name === name)
+
+		// Same baseline: a plain redelivery posts nothing, a re-run replaces both runs.
+		expect(await job(w, WIDENS)).toEqual({ status: 'skipped', posted: 0 })
+		expect(await job(w, WIDENS, true)).toEqual({ status: 'checked', posted: 2 })
+		expect(w.posted.every((check) => check.method === 'update')).toBe(true)
+		expect(runOf('fabrika access (stage)', w.posted)?.id).toBe(runOf('fabrika access (stage)', first)?.id)
+		w.posted.length = 0
+
+		// A new baseline on `stage`: the re-run reads it.
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+		expect(await job(w, WIDENS, true)).toEqual({ status: 'checked', posted: 2 })
+		expect(runOf('fabrika access (stage)', w.posted)).toMatchObject({
+			method: 'update',
+			id: runOf('fabrika access (stage)', first)?.id,
+			input: { conclusion: 'success', title: 'No access change on stage' },
+		})
+	})
+
+	test('a re-run of a head that cannot be read now keeps the check it has and its row', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+		w.posted.length = 0
+		const before = await w.db.pullRequestAccessChecks.listForHead('notes', 'stage', WIDENS)
+
+		w.unreadable = true
+		expect(await job(w, WIDENS, true)).toEqual({ status: 'checked', posted: 0 })
+		expect(w.posted).toEqual([])
+		expect(await w.db.pullRequestAccessChecks.listForHead('notes', 'stage', WIDENS)).toEqual(before)
+	})
+
+	test('a re-run records what it computed again on the row it replaces', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+		const [row] = await w.db.pullRequestAccessChecks.listForHead('notes', 'stage', WIDENS)
+		if (row === undefined) throw new Error('no row')
+		w.sqlite.query(`UPDATE pull_request_access_checks SET outcome = 'none', candidate_digest = 'sha256:old' WHERE id = ?`).run(row.id)
+
+		await job(w, WIDENS, true)
+		expect(await w.db.pullRequestAccessChecks.listForHead('notes', 'stage', WIDENS)).toEqual([
+			{ ...row, outcome: 'widening', candidate_digest: row.candidate_digest },
+		])
+	})
+
+	test('a re-run while a claim is in flight leaves that environment to the claiming job', async () => {
+		const w = await world()
+		const stage = await w.db.registry.getAppEnv('notes', 'stage')
+		if (stage === null) throw new Error('no stage')
+		await w.db.pullRequestAccessChecks.claim({
+			id: 'claim-1',
+			app_id: 'notes',
+			env: 'stage',
+			head_sha: WIDENS,
+			baseline_digest: snapshotDigest(approvedSnapshot(stage).snapshot),
+			candidate_digest: null,
+			outcome: 'widening',
+			pull_number: 7,
+		})
+
+		expect(await job(w, WIDENS, true)).toEqual({ status: 'checked', posted: 1 })
+		expect(w.posted.map((check) => check.input.name)).toEqual(['fabrika access (live)'])
 	})
 
 	test('a refused head whose files carry a secret-shaped string shows and logs only the code', async () => {

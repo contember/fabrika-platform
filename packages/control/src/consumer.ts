@@ -164,6 +164,7 @@ const pullRequestAccessJobSchema = z.object({
 	pullNumber: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 	headSha: z.string().regex(/^[0-9a-f]{40}$/),
 	baseRef: z.string().min(1).max(255),
+	rerequested: z.literal(true).optional(),
 }).strict()
 
 function decodeNamespaceJobMessage(payload: object): NamespaceJobMessage {

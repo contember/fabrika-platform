@@ -2,6 +2,7 @@ import {
 	GITHUB_SOURCE_CONNECTION_DEFAULT_PAGE_SIZE,
 	GITHUB_SOURCE_CONNECTION_MAX_PAGE_SIZE,
 	GITHUB_SOURCE_CONNECTION_PAGE_CURSOR_MAX_LENGTH,
+	type GitHubCheckRunsState,
 } from '@fabrika/control-contract'
 import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
 import { type PreparedVaultSecret, vaultRef } from '../../vault'
@@ -626,6 +627,22 @@ export class GitHubConnectionStore {
 			.bind(JSON.stringify(access.appEvents), access.appChecks ? 1 : 0, access.checkRuns, connectionId)
 			.first<GitHubSourceConnectionRow>()
 		return row === null ? null : decodeConnection(row)
+	}
+
+	/**
+	 * The check state an installation's acceptance implies, written only while the App's events and Checks are still those
+	 * it was computed from: a reconcile that recorded another App in between keeps its own state.
+	 */
+	async recordAcceptedCheckRuns(
+		connectionId: string,
+		app: Pick<GitHubConnectionAppAccess, 'appEvents' | 'appChecks'>,
+		state: GitHubCheckRunsState,
+	): Promise<boolean> {
+		const row = await this.db.prepare(`UPDATE github_source_connections_keyed SET check_runs = ?
+			WHERE connection_id = ? AND app_events_json = ? AND app_checks = ? RETURNING connection_id`)
+			.bind(state, connectionId, JSON.stringify(app.appEvents), app.appChecks ? 1 : 0)
+			.first<{ connection_id: string }>()
+		return row !== null
 	}
 
 	/**

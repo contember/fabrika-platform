@@ -68,6 +68,13 @@ export class PullRequestAccessCheckRepository {
 		await this.d1.prepare('UPDATE pull_request_access_checks SET check_run_id = ? WHERE id = ?').bind(checkRunId, id).run()
 	}
 
+	/** A re-run's check run and what it computed again: the reader or the applied migrations may have moved since. */
+	async recordRerun(id: string, checkRunId: string, result: Pick<PullRequestAccessCheckRow, 'candidate_digest' | 'outcome'>): Promise<void> {
+		await this.d1.prepare('UPDATE pull_request_access_checks SET check_run_id = ?, candidate_digest = ?, outcome = ? WHERE id = ?')
+			.bind(checkRunId, result.candidate_digest, result.outcome, id)
+			.run()
+	}
+
 	/** Give up a claim whose check could not be posted, so a retry of the job claims it again. */
 	async release(id: string): Promise<void> {
 		await this.d1.prepare('DELETE FROM pull_request_access_checks WHERE id = ? AND check_run_id IS NULL').bind(id).run()

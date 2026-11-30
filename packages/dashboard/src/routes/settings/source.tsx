@@ -149,6 +149,7 @@ export function ConnectedConnections(
 						</td>
 						<td className="nowrap">
 							<Status lamp="ok">Connected</Status>
+							<div className="muted small">{checkRunsCopy(connection.checkRuns)}</div>
 						</td>
 						<td className="row-actions">
 							<ConnectionMutation
@@ -579,10 +580,17 @@ function AppFacts({ app }: { app: GitHubSourceConnectionAppDto }) {
 			</a>
 			<span>{app.owner.login} · {sourceOwnerNoun(app.owner.type)}</span>
 			<span>{app.public ? 'public App' : 'private App'}</span>
-			<span>contents: read</span>
-			<span>push events</span>
+			<span>contents: {app.permissions.contents}{app.permissions.checks === undefined ? '' : `, checks: ${app.permissions.checks}`}</span>
+			<span>{app.events.join(', ')} events</span>
 		</div>
 	)
+}
+
+/** Whether pull requests get the access check (`docs/reference/provider-bundles.md`, "The access check on pull requests"). */
+export function checkRunsCopy(state: GitHubSourceConnectionConnectedDto['checkRuns']): string {
+	if (state === 'on') return 'Access check on pull requests'
+	if (state === 'awaiting_acceptance') return "Access check waits for the owner's acceptance on GitHub"
+	return 'No access check on pull requests'
 }
 
 function verifiedRepositoryCopy(connection: GitHubSourceConnectionConnectedDto): string {
