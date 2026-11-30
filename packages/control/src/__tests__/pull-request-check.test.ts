@@ -7,6 +7,7 @@ import { type BlobStore, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { runPullRequestAccessJob } from '../approval/pull-request-check'
+import { approvedSnapshot, snapshotDigest } from '../approval/snapshot'
 import type { ControlRepositories } from '../db'
 import type { ChecksAccess, ChecksOpenInput } from '../github/connections/checks'
 import type { CommitSource } from '../github/source/commit-files'
@@ -50,10 +51,14 @@ interface World {
 	accepted: boolean
 	unreadable: boolean
 	nextCheckRunId: number
+	/** The next create fails, as a GitHub that does not answer. */
+	failNextPost: boolean
+	readonly clock: { now: number }
 }
 
 async function world(): Promise<World> {
-	const { db, sqlite } = createHarness()
+	const clock = { now: Math.floor(Date.now() / 1000) }
+	const { db, sqlite } = createHarness(() => clock.now)
 	const w: World = {
 		db,
 		sqlite,
@@ -66,6 +71,8 @@ async function world(): Promise<World> {
 		accepted: true,
 		unreadable: false,
 		nextCheckRunId: 5_000_000_001,
+		failNextPost: false,
+		clock,
 	}
 	sqlite.query(`INSERT INTO github_source_connections_keyed (
 		connection_id, app_id, app_slug, app_html_url, app_owner, app_name, app_public,
@@ -138,6 +145,10 @@ async function deploy(w: World, env: string, sha: string): Promise<string> {
 function checksClient(w: World): GitHubChecksClient {
 	return {
 		createCheckRun: (input) => {
+			if (w.failNextPost) {
+				w.failNextPost = false
+				return Promise.reject(new Error('GitHub App request failed'))
+			}
 			const id = w.nextCheckRunId++
 			w.posted.push({ method: 'create', id, input })
 			return Promise.resolve({ id })
@@ -248,6 +259,41 @@ describe('the access check of a pull request head', () => {
 		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
 		const stageBefore = first.find((check) => check.input.name === 'fabrika access (stage)')
 		expect(w.posted).toMatchObject([{ method: 'update', id: stageBefore?.id, input: { conclusion: 'success', title: 'No access change on stage' } }])
+	})
+
+	test('a post that fails releases its claim, so the retried job posts it', async () => {
+		const w = await world()
+		w.failNextPost = true
+
+		await expect(job(w, WIDENS)).rejects.toThrow('GitHub App request failed')
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 2 })
+		expect(w.posted.map((check) => check.input.name).sort()).toEqual(['fabrika access (live)', 'fabrika access (stage)'])
+	})
+
+	test('a claim its job never posted is taken over once it is stale, not before', async () => {
+		const w = await world()
+		const stage = await w.db.registry.getAppEnv('notes', 'stage')
+		if (stage === null) throw new Error('no stage')
+		expect(
+			await w.db.pullRequestAccessChecks.claim({
+				id: 'claim-1',
+				app_id: 'notes',
+				env: 'stage',
+				head_sha: WIDENS,
+				baseline_digest: snapshotDigest(approvedSnapshot(stage).snapshot),
+				candidate_digest: null,
+				outcome: 'widening',
+				pull_number: 7,
+			}),
+		).toBe(true)
+
+		await job(w, WIDENS)
+		expect(w.posted.map((check) => check.input.name)).toEqual(['fabrika access (live)'])
+
+		w.clock.now += 16 * 60
+		w.posted.length = 0
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
+		expect(w.posted.map((check) => check.input.name)).toEqual(['fabrika access (stage)'])
 	})
 
 	test('a refused head whose files carry a secret-shaped string shows and logs only the code', async () => {

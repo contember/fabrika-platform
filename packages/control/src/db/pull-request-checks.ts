@@ -33,6 +33,11 @@ export class PullRequestAccessCheckRepository {
 		return results
 	}
 
+	/** Whether a row stands for its baseline: posted, or claimed by a job that may still post it. */
+	holds(row: PullRequestAccessCheckRow): boolean {
+		return row.check_run_id !== null || row.created_at >= this.now() - STALE_CLAIM_SECONDS
+	}
+
 	/**
 	 * Claim the check of one head against one baseline before posting it; false when another job holds or posted it. The
 	 * unique key is the dedupe: two deliveries of one head race here, never on GitHub.

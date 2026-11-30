@@ -38,6 +38,8 @@ export interface PullRequestCheckResult {
 }
 
 const READ_TIMEOUT_MS = 60_000
+/** Each GitHub call (the token, each post) has its own deadline, so a slow read never leaves a post without time. */
+const GITHUB_TIMEOUT_MS = 15_000
 
 /** Compare one app's environments with the head and post a check run for each that has none for its baseline yet. */
 export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, message: PullRequestAccessJobMessage): Promise<PullRequestCheckResult> {
@@ -56,18 +58,18 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 		const active = approvedSnapshot(appEnv)
 		const baselineDigest = snapshotDigest(active.snapshot)
 		const rows = await deps.repositories.pullRequestAccessChecks.listForHead(app.id, appEnv.env, message.headSha)
-		if (rows.some((row) => row.baseline_digest === baselineDigest)) continue
+		const checks = deps.repositories.pullRequestAccessChecks
+		if (rows.some((row) => row.baseline_digest === baselineDigest && checks.holds(row))) continue
 		const previous = rows.find((row) => row.check_run_id !== null)?.check_run_id ?? null
 		pending.push({ appEnv, active, baselineDigest, previous: previous === null ? null : Number(previous) })
 	}
 	if (pending.length === 0) return skipped
 
-	const signal = AbortSignal.timeout(READ_TIMEOUT_MS)
 	const access = await deps.openChecks({
 		connectionId: message.connectionId,
 		installationId: message.installationId,
 		repository: { owner: repository.owner, name: repository.repo },
-		signal,
+		signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
 	})
 	if (access.kind === 'not_accepted') {
 		await deps.repositories.githubConnections.setCheckRuns(message.connectionId, 'awaiting_acceptance')
@@ -76,7 +78,7 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 	}
 	if (connection.checkRuns !== 'on') await deps.repositories.githubConnections.setCheckRuns(message.connectionId, 'on')
 
-	const head = await openHead(deps, app, message.headSha, signal)
+	const head = await openHead(deps, app, message.headSha, AbortSignal.timeout(READ_TIMEOUT_MS))
 	let posted = 0
 	for (const entry of pending) {
 		const result = head.kind === 'open' ? await classifyHead(deps, head, app.id, entry) : { result: head, candidateDigest: null }
@@ -85,7 +87,6 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 			...output,
 			headSha: message.headSha,
 			...(deps.consoleOrigin === undefined ? {} : { detailsUrl: accessPageUrl(deps.consoleOrigin, app.id, entry.appEnv.env) }),
-			signal,
 		}
 		log(`access check ${app.id}/${entry.appEnv.env} #${message.pullNumber}: ${output.conclusion} (${outcomeCode(result.result)})`)
 		// An unread head is posted without a row, so the next delivery of the same head reads it again.
@@ -220,10 +221,10 @@ async function checkEnvironment(deps: PullRequestCheckDeps, entry: Pending, base
 /** Replace the head's earlier check run on the environment, or create one when there is none or GitHub lost it. */
 async function postCheck(client: GitHubChecksClient, previous: number | null, input: GitHubCheckRunInput): Promise<number> {
 	if (previous !== null) {
-		const updated = await client.updateCheckRun(previous, input)
+		const updated = await client.updateCheckRun(previous, { ...input, signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) })
 		if (updated !== null) return updated.id
 	}
-	return (await client.createCheckRun(input)).id
+	return (await client.createCheckRun({ ...input, signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) })).id
 }
 
 function accessPageUrl(origin: string, appId: string, env: string): string {
