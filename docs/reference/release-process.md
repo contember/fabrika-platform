@@ -239,7 +239,7 @@ Publish first, then upgrade. An installation runs the git checkout of its tag, b
 - For an application on the installation's own minor, that release is the installation's own ([The framework window](#the-framework-window)). An application on an older minor uses its bundled reader's release, which is already on npm.
 - On a tag whose checker is missing from npm, the platform deploys cleanly. Every deploy of an application on its minor then fails at `check` before anything deploys, until the release is published.
 
-Zerops refuses such a checkout already ([`zerops-platform.md`](zerops-platform.md#the-checker-version)). A run that failed at `check` is not retried: deploy it again once the release is on npm.
+Zerops refuses such a checkout ([`zerops-platform.md`](zerops-platform.md#the-checker-version)). The Cloudflare installation's `platform.yml` refuses it too, before it deploys anything: its `Refuse a release that is not on npm yet` step asks `npm view @fabrika/check@<version>` for the checkout's `packages/check` version. A workflow generated before that step has none until its operator re-runs `init`, as described below. A run that failed at `check` is not retried: deploy it again once the release is on npm.
 
 Cloudflare installation creates a per-account repository whose workflow checks out the exact `fabrika.ref`. That workflow builds the runner image into the target account's own registry, then deploys IAM, Operations, the runner, and control. Active runner containers receive a 20-minute rollout grace before they become eligible for replacement.
 

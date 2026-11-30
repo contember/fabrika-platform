@@ -1,6 +1,6 @@
 import { builtinEmailProviders, builtinEmailProviderVariables } from '@fabrika/email/providers'
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -31,7 +31,14 @@ const workflowStepsSchema = z.object({
 	jobs: z.object({
 		deploy: z.object({
 			steps: z.array(
-				z.object({ id: z.string().optional(), uses: z.string().optional(), run: z.string().optional(), with: z.record(z.unknown()).optional() }),
+				z.object({
+					id: z.string().optional(),
+					name: z.string().optional(),
+					uses: z.string().optional(),
+					run: z.string().optional(),
+					with: z.record(z.unknown()).optional(),
+					'working-directory': z.string().optional(),
+				}),
 			),
 		}),
 	}),
@@ -63,6 +70,52 @@ async function resolveBunVersion(workflow: string, bunVersionFile: string | unde
 		return { exitCode, version }
 	} finally {
 		await rm(checkout, { recursive: true, force: true })
+	}
+}
+
+const NPM_GUARD_STEP = 'Refuse a release that is not on npm yet'
+
+/**
+ * Run the workflow's npm guard as Actions would, from its own `working-directory` in a stand-in workspace whose pinned
+ * checkout (`fabrika-platform/`) has a `packages/check` at `checkVersion`, with a stub `npm` that answers `npmView`
+ * (stdout and exit code) and records its arguments.
+ */
+async function runNpmGuard(
+	workflow: string,
+	checkVersion: string | undefined,
+	npmView: { readonly stdout: string; readonly exitCode: number },
+): Promise<{ exitCode: number; stderr: string; npmCalls: string }> {
+	const step = stepsOf(workflow).find((candidate) => candidate.name === NPM_GUARD_STEP)
+	if (step?.run === undefined) {
+		throw new Error('the workflow has no npm guard step')
+	}
+	const root = await mkdtemp(join(tmpdir(), 'fabrika-npm-guard-'))
+	try {
+		const workspace = join(root, 'workspace')
+		const checkout = join(workspace, 'fabrika-platform')
+		if (checkVersion !== undefined) {
+			await Bun.write(join(checkout, 'packages/check/package.json'), JSON.stringify({ name: '@fabrika/check', version: checkVersion }))
+		} else {
+			await Bun.write(join(checkout, 'package.json'), '{}')
+		}
+		const calls = join(root, 'npm-calls')
+		await Bun.write(calls, '')
+		const npm = join(root, 'bin/npm')
+		await Bun.write(
+			npm,
+			`#!/bin/sh\necho "$*" >> '${calls}'\nprintf '%s' '${npmView.stdout}'\n[ ${npmView.exitCode} -eq 0 ] || echo 'npm error code E404' >&2\nexit ${npmView.exitCode}\n`,
+		)
+		await chmod(npm, 0o755)
+		const child = Bun.spawn(['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+			cwd: join(workspace, step['working-directory'] ?? '.'),
+			env: { PATH: `${join(root, 'bin')}:${process.env['PATH'] ?? ''}`, PINNED_REF: 'v0.9.0' },
+			stdout: 'ignore',
+			stderr: 'pipe',
+		})
+		const exitCode = await child.exited
+		return { exitCode, stderr: await new Response(child.stderr).text(), npmCalls: await Bun.file(calls).text() }
+	} finally {
+		await rm(root, { recursive: true, force: true })
 	}
 }
 
@@ -193,6 +246,35 @@ describe('platform scaffold', () => {
 			// A tag up to v0.4.3 carries no `.bun-version`; every one of them was released with 1.3.14.
 			expect(await resolveBunVersion(workflow, undefined)).toEqual({ exitCode: 0, version: '1.3.14' })
 			expect((await resolveBunVersion(workflow, 'latest\n')).exitCode).not.toBe(0)
+		})
+	})
+
+	test('the pipeline refuses a release whose checker npm does not have, before anything deploys', async () => {
+		await withTempDir(async (dir) => {
+			await materializePlatformScaffold(dir, 'acme')
+			const workflow = await Bun.file(join(dir, '.github/workflows/platform.yml')).text()
+
+			const steps = stepsOf(workflow)
+			const guard = steps.findIndex((step) => step.name === NPM_GUARD_STEP)
+			const checkout = steps.findIndex((step) => step.with?.['path'] === 'fabrika-platform')
+			expect(checkout).toBeGreaterThanOrEqual(0)
+			expect(guard).toBeGreaterThan(checkout)
+			expect(guard).toBeLessThan(steps.findIndex((step) => step.name === 'Install fabrika'))
+
+			const published = await runNpmGuard(workflow, '0.9.0', { stdout: '0.9.0\n', exitCode: 0 })
+			expect(published.exitCode).toBe(0)
+			expect(published.npmCalls).toBe('view @fabrika/check@0.9.0 version\n')
+
+			const missing = await runNpmGuard(workflow, '0.9.0', { stdout: '', exitCode: 1 })
+			expect(missing.exitCode).not.toBe(0)
+			expect(missing.stderr).toContain('fabrika-platform@v0.9.0 is version 0.9.0, and npm has no @fabrika/check@0.9.0.')
+			// An npm that answers a missing version with nothing and success refuses too.
+			expect((await runNpmGuard(workflow, '0.9.0', { stdout: '', exitCode: 0 })).exitCode).not.toBe(0)
+
+			// A tag without the checker package fetches no checker, so npm is not asked.
+			const noChecker = await runNpmGuard(workflow, undefined, { stdout: '', exitCode: 1 })
+			expect(noChecker.exitCode).toBe(0)
+			expect(noChecker.npmCalls).toBe('')
 		})
 	})
 

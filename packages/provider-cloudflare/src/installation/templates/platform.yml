@@ -89,6 +89,25 @@ jobs:
         with:
           node-version: '24'
 
+      # Every application deploy fetches `@fabrika/check` from npm at this checkout's version: on a release whose publish
+      # failed, the platform would deploy cleanly and every application deploy would then fail at `check`.
+      - name: Refuse a release that is not on npm yet
+        working-directory: fabrika-platform
+        env:
+          PINNED_REF: ${{ steps.ref.outputs.fabrika }}
+        # A tag without packages/check has no checker to fetch. Any failure of `npm view` refuses, never passes.
+        run: |
+          if [ ! -f packages/check/package.json ]; then
+            exit 0
+          fi
+          version="$(node -p "require('./packages/check/package.json').version")"
+          if ! published="$(npm view "@fabrika/check@$version" version)" || [ "$published" != "$version" ]; then
+            echo "fabrika-platform@$PINNED_REF is version $version, and npm has no @fabrika/check@$version." >&2
+            echo "Every application deploy of this installation fetches it, so none could deploy after this upgrade." >&2
+            echo "Wait until the release workflow of $PINNED_REF has published it to npm, then run this workflow again." >&2
+            exit 1
+          fi
+
       - name: Install fabrika
         working-directory: fabrika-platform
         run: bun install --frozen-lockfile
