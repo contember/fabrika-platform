@@ -218,13 +218,16 @@ function subject(appId: string, env?: string, name?: string): string {
 	return name === undefined ? where : `${where} · ${name}`
 }
 
-/** Why IAM revoked OAuth grants in bulk: a change to the client registry (ADR-0089), or the passkey that confirmed them gone. */
+/**
+ * Why IAM revoked OAuth grants: a change to the client registry (ADR-0089), one record per change; or the passkey that
+ * confirmed an agent grant gone, one record per grant.
+ */
 const REVOCATION_LABELS = new Map<string, string>([
 	['client_removed', 'Sign-ins revoked: client removed'],
 	['resource_changed', 'Sign-ins revoked: resource changed'],
 	['application_removed', 'Sign-ins revoked: application deleted'],
-	['passkey_reset', 'Sign-ins revoked: passkeys reset'],
-	['passkey_removed', 'Sign-ins revoked: passkey removed'],
+	['passkey_reset', 'Connected client disconnected: passkeys reset'],
+	['passkey_removed', 'Connected client disconnected: passkey removed'],
 ])
 
 function metadataReason(metadata: unknown): string | null {

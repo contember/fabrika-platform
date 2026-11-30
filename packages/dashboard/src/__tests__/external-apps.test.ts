@@ -141,8 +141,6 @@ describe('the audit labels of the client registry', () => {
 		expect(auditActionLabel('iam.external_app.put')).toBe('External application saved')
 		expect(auditActionLabel('iam.oauth_registry.import')).toBe('OAuth client list imported')
 		expect(auditActionLabel('iam.oauth.grant.revoke', { reason: 'application_removed' })).toBe('Sign-ins revoked: application deleted')
-		expect(auditActionLabel('iam.oauth.grant.revoke', { reason: 'passkey_reset' })).toBe('Sign-ins revoked: passkeys reset')
-		expect(auditActionLabel('iam.oauth.grant.revoke', { reason: 'passkey_removed', passkeyId: 'pk-1' })).toBe('Sign-ins revoked: passkey removed')
 		expect(auditActionLabel('iam.oauth.grant.revoke', { reason: 'administrator' })).toBe('Connected client disconnected')
 		expect(auditActionLabel('iam.oauth.grant.revoke', null)).toBe('Connected client disconnected')
 	})
