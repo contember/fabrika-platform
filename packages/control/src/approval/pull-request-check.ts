@@ -91,7 +91,7 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 		const input: GitHubCheckRunInput = {
 			...output,
 			headSha: message.headSha,
-			...(deps.consoleOrigin === undefined ? {} : { detailsUrl: accessCheckUrl(deps.consoleOrigin, app.id, entry.appEnv.env, message.headSha) }),
+			...(deps.consoleOrigin === undefined ? {} : { detailsUrl: detailsUrl(deps.consoleOrigin, app.id, entry.appEnv.env, message.headSha, result) }),
 		}
 		const logged = `access check ${app.id}/${entry.appEnv.env} #${message.pullNumber}`
 		if (result.kind === 'unreadable') {
@@ -248,9 +248,15 @@ async function postCheck(client: GitHubChecksClient, previous: number | null, in
 	return (await client.createCheckRun({ ...input, signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) })).id
 }
 
-/** The console page of the check (`pullRequestAccess.get`), which `deploy.read` at the coordinates opens. */
-function accessCheckUrl(origin: string, appId: string, env: string, headSha: string): string {
-	return `${origin}/access-checks/${encodeURIComponent(appId)}/${encodeURIComponent(env)}/${headSha}`
+/**
+ * The console page of the check (`pullRequestAccess.get`), which `deploy.read` at the coordinates opens. An unread head
+ * keeps no result to show there, so its check links to the environment's access instead.
+ */
+function detailsUrl(origin: string, appId: string, env: string, headSha: string, result: CheckRunResult): string {
+	const app = encodeURIComponent(appId)
+	const environment = encodeURIComponent(env)
+	if (result.kind === 'unreadable') return `${origin}/apps/${app}/access/${environment}`
+	return `${origin}/access-checks/${app}/${environment}/${headSha}`
 }
 
 /** What the console page shows: the classification as the approval page reads it, or the refusal. */

@@ -391,6 +391,8 @@ describe('the access check of a pull request head', () => {
 		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 2 })
 		for (const check of w.posted) {
 			expect(check.input).toMatchObject({ conclusion: 'neutral', title: 'Access not checked: the commit could not be read' })
+			// No result is kept for an unread head, so its link opens the environment's access rather than an empty page.
+			expect(check.input.detailsUrl).toStartWith(`${CONSOLE}/apps/notes/access/`)
 		}
 		const unread = w.posted.splice(0)
 

@@ -1,10 +1,12 @@
 import { createPage, Link } from '@buzola/router'
-import { approvalView } from '@fabrika/control-contract'
+import { approvalView, CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { Icon } from '../../components/Icon'
 import { Chip, type Lamp, Status } from '../../components/Status'
 import { Words } from '../../components/Words'
 import { api, type PullRequestAccessDto, type PullRequestAccessResultDto } from '../../lib/api'
+import { holdsAtApp } from '../../lib/console-access'
 import { fmtDate, shortSha } from '../../lib/format'
+import { consoleSession } from '../../lib/session'
 import { ChangeBody, ChangeSummary } from '../approvals/detail'
 
 // The page a pull request's access check links to from GitHub: what the head would change in an environment's access,
@@ -12,22 +14,36 @@ import { ChangeBody, ChangeSummary } from '../approvals/detail'
 
 export default createPage()
 	.params({ id: 'string', env: 'string', sha: 'string' })
-	.loader(async ({ params }) => ({
-		check: await api.apps.environments.pullRequestAccess.get({ appId: params.id, env: params.env, headSha: params.sha }),
-	}))
+	.loader(async ({ params }) => {
+		const [check, { access }] = await Promise.all([
+			api.apps.environments.pullRequestAccess.get({ appId: params.id, env: params.env, headSha: params.sha }),
+			consoleSession(),
+		])
+		// A deploy reader may manage no application: then the way back is the deploy runs, not the Access tab.
+		return { check, managesApp: access === null || holdsAtApp(access, CONTROL_ACTIONS.APP_MANAGE, params.id) }
+	})
 	.route('/access-checks/:id/:env/:sha')
-	.render(({ data }) => <AccessCheckView check={data.check} />)
+	.render(({ data }) => <AccessCheckView check={data.check} managesApp={data.managesApp} />)
 
-export function AccessCheckView({ check }: { check: PullRequestAccessDto }) {
+export function AccessCheckView({ check, managesApp }: { check: PullRequestAccessDto; managesApp: boolean }) {
 	const { result } = check
 	const state = checkState(result)
 	return (
 		<>
 			<div className="page-head">
-				<Link to="apps/access" params={{ id: check.appId, env: check.env }} className="back-link">
-					<Icon name="chevron-left" size={14} />
-					Access of {check.appId}
-				</Link>
+				{managesApp
+					? (
+						<Link to="apps/access" params={{ id: check.appId, env: check.env }} className="back-link">
+							<Icon name="chevron-left" size={14} />
+							Access of {check.appId}
+						</Link>
+					)
+					: (
+						<Link to="runs" className="back-link">
+							<Icon name="chevron-left" size={14} />
+							Deploy runs
+						</Link>
+					)}
 				<div className="page-head-row">
 					<div>
 						<h1>Access check of pull request #{check.pullNumber}</h1>

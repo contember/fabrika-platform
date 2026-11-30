@@ -11,8 +11,14 @@ import { workspaceGate } from '../routes/_layout'
 import accessCheckPage, { AccessCheckView } from '../routes/access-checks/detail'
 import accessPage from '../routes/apps/access'
 import runPage from '../routes/runs/detail'
+import runsPage from '../routes/runs/index'
 
-const pageRegistry = { 'apps/access': accessPage.route, 'runs/detail': runPage.route, 'access-checks/detail': accessCheckPage.route }
+const pageRegistry = {
+	'apps/access': accessPage.route,
+	'runs/detail': runPage.route,
+	runs: runsPage.route,
+	'access-checks/detail': accessCheckPage.route,
+}
 
 const HEAD = 'b'.repeat(40)
 const BASELINE_RUN = '01a22d78-1d99-704b-b543-c5a70f065cac'
@@ -43,7 +49,7 @@ function check(result: PullRequestAccessResultDto | null): PullRequestAccessDto 
 	return { appId: 'notes', env: 'live', headSha: HEAD, pullNumber: 7, checkedAt: 1_795_000_000, baselineDigest: `sha256:${'a'.repeat(64)}`, result }
 }
 
-const render = (dto: PullRequestAccessDto): string =>
+const render = (dto: PullRequestAccessDto, managesApp = true): string =>
 	renderToStaticMarkup(
 		<BuzolaProvider
 			router={new Router({
@@ -52,7 +58,7 @@ const render = (dto: PullRequestAccessDto): string =>
 				pageRegistry,
 			})}
 		>
-			<AccessCheckView check={dto} />
+			<AccessCheckView check={dto} managesApp={managesApp} />
 		</BuzolaProvider>,
 	)
 
@@ -73,6 +79,12 @@ describe('the access check page', () => {
 		// The check keeps no surface of the head, so no row claims what stands in front of an endpoint.
 		expect(words).not.toContain('In front of it')
 		expect(words).not.toContain('removed')
+	})
+
+	test('leads a caller who does not manage the application back to the deploy runs', () => {
+		const html = render(check(widening), false)
+		expect(text(html)).toContain('Deploy runs')
+		expect(html).not.toContain('/apps/notes/access/live')
 	})
 
 	test('a head that changes nothing says so', () => {
