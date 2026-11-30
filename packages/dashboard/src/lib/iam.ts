@@ -33,6 +33,19 @@ export function quietIamClient(fetcher: RpcFetch) {
  */
 export const AUDIT_READ_ACTIONS: ReadonlySet<string> = new Set(['iam.admin.access'])
 
+/** The one value of the audit page's `reads` filter: IAM's record of each administrator request, reads included. */
+export const READS_INCLUDED = 'include'
+
+/** An action filter that names a read lists reads whatever the `reads` filter says. */
+export function filtersReadAction(action: string | undefined): boolean {
+	return action !== undefined && AUDIT_READ_ACTIONS.has(action.trim())
+}
+
+/** Reads are listed when asked for, and when the filter names the read action itself. */
+export function includesReads(params: { reads?: string; action?: string }): boolean {
+	return params.reads === READS_INCLUDED || filtersReadAction(params.action)
+}
+
 /** The rows one call asks for: the feed shows a few, and the reads an older IAM still returns come out of these. */
 const AUDIT_PAGE = 50
 

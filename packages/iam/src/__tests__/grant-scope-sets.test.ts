@@ -166,7 +166,10 @@ function suite(label: string, backend: () => Backend) {
 			expect(await f.writes('alpha')).toBe(false)
 			expect(await f.writes('gamma')).toBe(false)
 			expect(await f.repositories.grants.listGrants(f.user.id)).toEqual([])
-			expect(await f.records('iam.grant.revoke')).toHaveLength(1)
+			const revokes = await f.records('iam.grant.revoke')
+			expect(revokes).toHaveLength(1)
+			// The record names the grant's application, as every other grant record does: the event's own app is IAM's.
+			expect(revokes[0]?.metadata).toMatchObject({ app: APP, roleKey: 'editor', scopeValues: ['alpha', 'beta', 'gamma'] })
 		})
 
 		test('refuses a value the principal already holds the role in, naming that grant and writing nothing', async () => {

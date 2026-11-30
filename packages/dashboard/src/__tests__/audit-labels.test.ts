@@ -1,7 +1,11 @@
 // Control's audit events read as what happened, in the console's words, on the overview and the audit pages.
 
+import { STRICT_POLICY, STRICT_SETTINGS } from '@fabrika/control-contract'
+import { IAM_APP_ID, type PrincipalListItem } from '@fabrika/iam-contract'
 import { describe, expect, test } from 'bun:test'
-import { auditActionLabel, controlAuditSubject } from '../access/lib/audit-labels'
+import { auditActionLabel, auditSubject, controlAuditSubject, grantHolderIds, protectionChanges } from '../access/lib/audit-labels'
+import { categoryLabel, modeLabel } from '../lib/environment-protection'
+import { filtersReadAction, includesReads } from '../lib/iam'
 
 describe("Control's audit events", () => {
 	test('each action Control audits has a label, not its code', () => {
@@ -83,5 +87,103 @@ describe("Control's audit events", () => {
 		// An id of another shape is not guessed at.
 		expect(controlAuditSubject(event('app_secret', 'notes/prod'))).toBeNull()
 		expect(controlAuditSubject(event('run', 'run-1', null))).toBeNull()
+	})
+})
+
+describe("IAM's grant changes and Control's approval rules, in words", () => {
+	const people = new Map<string, PrincipalListItem>([['p-alice', principal('p-alice', 'alice@example.test')]])
+	const grant = (action: string, metadata: unknown, app = IAM_APP_ID) => ({
+		id: 'e1',
+		requestId: 'r1',
+		principalId: 'p-admin',
+		principalLabel: 'p-admin',
+		credentialId: null,
+		app,
+		action,
+		resourceType: 'grant',
+		resourceId: '01a21e61-d433-7060-bc17-66a2eabe9274',
+		diff: null,
+		metadata,
+		createdAt: 0,
+	})
+
+	test('a grant names its role, place and holder, never its id', () => {
+		const added = grant('iam.grant.create', { principalId: 'p-alice', roleKey: 'admin', scopeType: null, scopeValue: null, app: 'notes@prod' })
+		expect(auditSubject(added, people)).toBe('Admin at notes / prod for alice@example.test')
+		const scoped = grant('iam.grant.revoke', { principalId: 'p-bob', roleKey: 'editor', scopeType: 'project', scopeValue: 'p1', app: 'notes@prod' })
+		// A holder the page could not read keeps its id.
+		expect(auditSubject(scoped, people)).toBe('editor in project p1 at notes / prod for p-bob')
+		expect(grantHolderIds([added, scoped, grant('iam.principal.disable', { principalId: 'p-carol' })])).toEqual(['p-alice', 'p-bob'])
+	})
+
+	test("a revoke that names no application takes the event's, unless the event is IAM's own", () => {
+		const delegated = grant('iam.grant.revoke', { principalId: 'p-alice', roleKey: 'editor', delegated: true }, 'notes@prod')
+		expect(auditSubject(delegated, people)).toBe('editor at notes / prod for alice@example.test')
+		// An administrator's revoke recorded before IAM named the grant's application: no place is better than IAM's id.
+		const older = grant('iam.grant.revoke', { principalId: 'p-alice', roleKey: 'admin', scopeType: null, scopeValue: null })
+		expect(auditSubject(older, people)).toBe('Admin for alice@example.test')
+		expect(auditSubject(grant('iam.grant.revoke', { principalId: 'p-alice', roleKey: 'admin', app: null }), people)).toBe(
+			'Admin at every application for alice@example.test',
+		)
+		const inline = grant('iam.grant.create', { principalId: 'p-alice', roleKey: null, permissions: [{ action: 'notes.read' }], app: null })
+		expect(auditSubject(inline, people)).toBe('custom permissions at every application for alice@example.test')
+	})
+
+	test('every action IAM audits reads as words', () => {
+		for (
+			const action of ['iam.grant.request', 'iam.grant.request.reject', 'iam.passkey.register', 'iam.terminal.enrol', 'iam.password_policy.update']
+		) {
+			expect(auditActionLabel(action)).not.toBe(action)
+		}
+	})
+
+	test('an approval-rules change names each rule it moved and the settings beside them', () => {
+		const event = {
+			action: 'access.protect',
+			metadata: {
+				appId: 'notes',
+				env: 'prod',
+				from: true,
+				to: true,
+				policyFrom: { ...STRICT_POLICY },
+				policyTo: { ...STRICT_POLICY, secrets: 'off' },
+				settingsFrom: { ...STRICT_SETTINGS },
+				settingsTo: { ...STRICT_SETTINGS, requestTtlHours: 72 },
+			},
+		}
+		const changes = protectionChanges(event)
+		expect(changes).toEqual([
+			`${categoryLabel('secrets')}: ${modeLabel(STRICT_POLICY.secrets)} → ${modeLabel('off')}`,
+			`Hours a request waits for a decision: ${STRICT_SETTINGS.requestTtlHours} h → 72 h`,
+		])
+		const feed = auditSubject({ ...grant('access.protect', event.metadata), resourceType: 'app_env', resourceId: 'notes/prod' }, people)
+		expect(feed).toBe(`notes / prod · ${changes[0]} (and 1 more)`)
+		// A record from before Control wrote the policy says only where.
+		expect(protectionChanges({ action: 'access.protect', metadata: { from: false, to: true } })).toEqual([])
+	})
+})
+
+function principal(id: string, label: string): PrincipalListItem {
+	return {
+		id,
+		label,
+		type: 'user',
+		email: null,
+		externalId: null,
+		status: 'active',
+		affiliation: 'internal',
+		createdAt: 0,
+	}
+}
+
+describe("the audit page's reads", () => {
+	test('are left out by default, and listed when asked for or when the action filter names a read', () => {
+		expect(includesReads({})).toBe(false)
+		expect(includesReads({ reads: 'include' })).toBe(true)
+		expect(includesReads({ action: ' iam.admin.access ' })).toBe(true)
+		expect(includesReads({ action: 'iam.grant.create' })).toBe(false)
+		// With a read named in the action filter, a toggle of `reads` would change nothing, so the page offers none.
+		expect(filtersReadAction('iam.admin.access')).toBe(true)
+		expect(filtersReadAction(undefined)).toBe(false)
 	})
 })
