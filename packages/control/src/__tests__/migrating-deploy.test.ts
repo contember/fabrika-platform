@@ -114,6 +114,8 @@ interface ProviderState {
 	 * Control asked the provider to replace the running version at once (`ProviderDeployInput.rollback`).
 	 */
 	deploys: { at: number; runId: string; migrations: readonly string[]; rollback: boolean; immediate: boolean }[]
+	/** Each run a successor asked the provider to settle, and whether it was marked as a rollback. */
+	reconciled: { runId: string; immediate: boolean }[]
 	/** Called at each rollback deploy, before it returns. */
 	onRollback: () => Promise<void>
 	/** The contract the next resolved commit holds. */
@@ -212,6 +214,7 @@ for (const backend of backends) {
 				rollbackOutcome: { state: 'succeeded' },
 				settlement: 'succeeded',
 				deploys: [],
+				reconciled: [],
 				onRollback: () => Promise.resolve(),
 				contract: healthOnly(APP),
 			}
@@ -240,7 +243,10 @@ for (const backend of backends) {
 					fake.bootFails = state.bootFails
 					return state.outcome
 				},
-				reconcile: () => Promise.resolve({ state: state.settlement }),
+				reconcile: (input) => {
+					state.reconciled.push({ runId: input.runId, immediate: input.rollback === true })
+					return Promise.resolve({ state: state.settlement })
+				},
 			}
 			// The deadline's clock: each wait between two `migrate` requests moves it, and nothing else does.
 			let clock = 1_800_000_000_000
@@ -1128,8 +1134,12 @@ for (const backend of backends) {
 			fake.sent.length = 0
 			state.settlement = 'succeeded'
 			expect(await pass()).toMatchObject({ resumed: 1, failed: 1 })
-			// No second rollback run: the successor settled the one the record names.
+			// No second rollback run: the successor settled the one the record names, as a rollback.
 			expect(state.deploys.filter((deploy) => deploy.rollback)).toHaveLength(1)
+			const settled = state.reconciled.filter((reconciled) => reconciled.runId === rollback)
+			expect(settled.length).toBeGreaterThan(0)
+			expect(settled.every((reconciled) => reconciled.immediate)).toBe(true)
+			expect(state.reconciled.filter((reconciled) => reconciled.runId !== rollback && reconciled.immediate)).toEqual([])
 			expect((await b.repositories.runs.getRun(rollback))?.status).toBe('succeeded')
 			expect(fake.requests().slice(0, 2)).toEqual(['state application open @2', 'migrate @2'])
 			expect(await b.repositories.dataOperations.get(stuck?.id ?? '')).toMatchObject({ state: 'failed', error_code: MIGRATION_REVERTED_CODE })

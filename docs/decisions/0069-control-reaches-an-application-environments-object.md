@@ -258,8 +258,11 @@ comes back to an earlier version id through any deployment that names one: a rol
 dashboard), `wrangler versions deploy <id>`, or the steps of a gradual deployment, which assigns each object one of
 its versions and may move it between them as the split changes. A version before the gate could serve writes in
 between without writing `booted`. The rule therefore rests on the platform's own deploys: every one uploads a new
-version and deploys it alone (`wrangler deploy`), and the platform never deploys an existing version or a split. An
-application Worker is never deployed gradually. A deployment made outside the platform while an operation runs is
+version and deploys it alone (`wrangler deploy`), and the platform never deploys an earlier version or a split. The one
+deployment of an existing version is a rollback deploy's immediate code update (below): it deploys again, alone, the
+version that deploy uploaded, which already serves all traffic, before anything else may deploy the environment (the
+lease, or an unsettled run, excludes every other deploy and key write). No object returns to an earlier version
+through it. An application Worker is never deployed gradually. A deployment made outside the platform while an operation runs is
 outside this guarantee.
 
 **The migrating deploy.** A deploy that brings a pending migration to a candidate that records the bookmark runs as a
@@ -279,8 +282,9 @@ Past the deadline with no answer from the new version, the run fails as `migrati
 restricted, and the console says to read the view. A rollback deploy (below) is not left to the deferred update: the
 failed version's instance answers every request with an error until it is replaced, so Control marks the deploy as a
 rollback (`ProviderDeployInput.rollback`) and, once the runner succeeded, deploys the version the application Worker
-serves again with `code_update_strategy: immediate`, which resets its objects onto it at once. That call is best
-effort; when it fails the deferred update still arrives within `max_delay`. Either way Control waits, to the same
+serves again with `code_update_strategy: immediate`, which resets its objects onto it at once; a successor that
+settles the rollback's run makes the same call. That call is best effort and bounded at 30 s; when it fails, times out
+or is never made (a run settled with no provider answer), the deferred update still arrives within `max_delay`. Either way Control waits, to the same
 deadline, for an `ok` answer from another Worker version than the failing one. Both `migrate` answers name
 the version that answers (`version`, optional on the wire), because the failing version retries its boot and may still
 succeed, a `record_unwritable` once the bucket recovers. An `ok` from the failing version itself means it served after

@@ -288,6 +288,8 @@ export interface ProviderCancelInput extends ProviderRunReference {
 
 export interface ProviderReconcileInput extends ProviderRunReference {
 	readonly signal: AbortSignal
+	/** See `ProviderDeployInput.rollback`: a successor settling the rollback deploy replaces the failed version too. */
+	readonly rollback?: true
 	/** Append a line to the run's log. */
 	log?(line: string): Promise<void>
 }

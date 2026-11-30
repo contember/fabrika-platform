@@ -28,7 +28,11 @@ interface Sent {
 const SERVING_ONE = { deployments: [{ id: 'd2', versions: [{ version_id: ROLLBACK_VERSION, percentage: 100 }] }, { id: 'd1', versions: [] }] }
 
 function cloudflare(
-	options: { deployments?: unknown; answer?: (url: string, method: string) => Response | null; outcome?: CloudflareRunOutcome } = {},
+	options: {
+		deployments?: unknown
+		answer?: (url: string, method: string, signal: AbortSignal | null | undefined) => Response | Promise<Response> | null
+		outcome?: CloudflareRunOutcome
+	} = {},
 ) {
 	const sent: Sent[] = []
 	const results: Record<string, unknown> = {
@@ -44,7 +48,7 @@ function cloudflare(
 			redirect: init.redirect,
 			body: typeof init.body === 'string' ? JSON.parse(init.body) : null,
 		})
-		const answered = options.answer?.(url, method) ?? null
+		const answered = (await options.answer?.(url, method, init.signal)) ?? null
 		if (answered !== null) return answered
 		if (method === 'POST') return Response.json({ success: true, result: { id: 'd3' }, errors: [] })
 		const result = results[url]
@@ -60,11 +64,26 @@ function cloudflare(
 		prepareClone: async (source) => ({ repoUrl: source.repoUrl }),
 		startRun: async () => options.outcome ?? { state: 'succeeded' },
 		cancelRun: async () => {},
+		recoverRun: async () => options.outcome ?? { state: 'succeeded' },
 		cloudflareFetch: fetch,
+		codeUpdateTimeoutMs: 50,
 	})
 	const logs: string[] = []
 	const deploy = (overrides: Partial<ProviderDeployInput> = {}) => provider.deploy({ ...deployInput(logs), ...overrides })
-	return { sent, logs, deploy }
+	const reconcile = (rollback: boolean) => {
+		if (provider.reconcile === undefined) throw new Error('the Cloudflare provider reconciles runs')
+		return provider.reconcile({
+			runId: RUN_ID,
+			externalId: RUN_ID,
+			environment: deployInput(logs).environment,
+			signal: new AbortController().signal,
+			log: async (line) => {
+				logs.push(line)
+			},
+			...(rollback ? { rollback: true } : {}),
+		})
+	}
+	return { sent, logs, deploy, reconcile }
 }
 
 const deployInput = (logs: string[]): ProviderDeployInput => ({
@@ -161,5 +180,29 @@ describe("a rollback deploy updates the application's Durable Object code at onc
 			'rollback: the immediate Durable Object code update failed (cloudflare: deploying prod-notes with an immediate code update failed: 10000 Authentication error); the objects take the rollback up within 300 s',
 		])
 		expect(api.logs.join('\n')).not.toContain(TOKEN)
+	})
+
+	test('a successor that settles the rollback through reconcile updates the objects too; an ordinary run does not', async () => {
+		const rollback = cloudflare()
+		expect(await rollback.reconcile(true)).toEqual({ state: 'succeeded' })
+		expect(rollback.sent.map((sent) => sent.method)).toEqual(['GET', 'GET', 'POST'])
+		expect(rollback.logs).toEqual([`rollback: deployed version ${ROLLBACK_VERSION} again with an immediate Durable Object code update`])
+
+		const ordinary = cloudflare()
+		expect(await ordinary.reconcile(false)).toEqual({ state: 'succeeded' })
+		expect(ordinary.sent).toEqual([])
+	})
+
+	test('a code update that never answers is abandoned at its timeout; the rollback still succeeds', async () => {
+		const api = cloudflare({
+			answer: (_url, method, signal) =>
+				method === 'POST'
+					? new Promise<Response>((_resolve, reject) => signal?.addEventListener('abort', () => reject(signal.reason), { once: true }))
+					: null,
+		})
+		expect(await api.deploy({ rollback: true })).toEqual({ state: 'succeeded' })
+		expect(api.sent.map((sent) => sent.method)).toEqual(['GET', 'GET', 'POST'])
+		expect(api.logs).toHaveLength(1)
+		expect(api.logs[0]).toStartWith('rollback: the immediate Durable Object code update failed (')
 	})
 })

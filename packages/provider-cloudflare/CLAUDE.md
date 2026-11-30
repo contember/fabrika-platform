@@ -146,9 +146,10 @@ this one import.
 - **A rollback deploy resets the application's objects at once** (`ProviderDeployInput.rollback`, `src/code-update.ts`,
   ADR-0069 §3). Once the runner reports success, the control-side `deploy` finds the application Worker through its
   proxy's `APP` binding, as the secret write does, and deploys the version its serving deployment runs at 100% again
-  with `code_update_strategy: immediate`. A split is refused. A failure is one run-log line and the run still succeeds:
-  the rollback is deployed, and the deferred update reaches the objects within 300 s. A run settled by `reconcile` (a
-  Control restart) makes no such call. Every other deploy keeps the deferred default.
+  with `code_update_strategy: immediate`; `reconcile` does the same for a rollback run a successor settles
+  (`ProviderReconcileInput.rollback`). A split is refused. The call is bounded at 30 s (`CODE_UPDATE_TIMEOUT_MS`); a
+  failure or a timeout is one run-log line and the run still succeeds: the rollback is deployed, and the deferred update
+  reaches the objects within 300 s. Every other deploy keeps the deferred default.
 - **Control issues a proxy secret per environment** because the provider declares `applicationHopSecret`
   (`createCloudflareControlProvider`): the application Worker forwards every request to its object with it, and the
   object refuses a request without it.
