@@ -19,19 +19,19 @@ export interface EffectSection {
 	readonly effect: AccessEffect
 	/** The approval page's section heading. */
 	readonly title: string
-	/** The approvals list's count word: `2 widening`. */
-	readonly count: string
+	/** How a summary says the effect to a person who has not opened the approval: `more access in 2 places`. */
+	readonly words: string
 	readonly icon: 'alert' | 'check' | 'arrow-right'
 	readonly hint?: string
 }
 
 export const EFFECT_SECTIONS: readonly EffectSection[] = [
-	{ effect: 'widens', title: 'Widens access', count: 'widening', icon: 'alert' },
-	{ effect: 'narrows', title: 'Narrows access', count: 'narrowing', icon: 'check' },
+	{ effect: 'widens', title: 'Widens access', words: 'more access', icon: 'alert' },
+	{ effect: 'narrows', title: 'Narrows access', words: 'less access', icon: 'check' },
 	{
 		effect: 'neutral',
 		title: 'Access unchanged',
-		count: 'unchanged',
+		words: 'access unchanged',
 		icon: 'arrow-right',
 		hint: 'These lines admit no one new and take nothing away, for example a path another endpoint now answers for the same callers.',
 	},
@@ -41,28 +41,19 @@ export function changesWith(changes: readonly AccessChangeDto[], effect: AccessE
 	return changes.filter((change) => change.effect === effect)
 }
 
-/** `2 widening, 1 narrowing, 1 unchanged`, leaving out an effect no line has. */
+/** `more access in 2 places, access unchanged in 1 place`, leaving out an effect no line has; the same on every page. */
 export function effectCounts(changes: readonly AccessChangeDto[]): string {
 	return EFFECT_SECTIONS
-		.map((section) => ({ count: changesWith(changes, section.effect).length, word: section.count }))
+		.map((section) => ({ count: changesWith(changes, section.effect).length, words: section.words }))
 		.filter(({ count }) => count > 0)
-		.map(({ count, word }) => `${count} ${word}`)
+		.map(({ count, words }) => `${words} in ${count} ${count === 1 ? 'place' : 'places'}`)
 		.join(', ')
 }
 
-/** How a summary for a person who has not opened the approval says each effect; the approval page's sections, in words. */
-const SUMMARY_WORDS: Readonly<Record<AccessEffect, string>> = { widens: 'more access', narrows: 'less access', neutral: 'no difference' }
-
-/**
- * One waiting deploy in one line, the same on every page that lists it, in plain words:
- * `Deploy of 35d7f69: more access in 2 places, less access in 1 place`.
- */
+/** One waiting deploy in one line: `Deploy of 35d7f69: more access in 2 places, less access in 1 place`. */
 export function waitingDeploySummary(approval: Pick<ApprovalDto, 'run' | 'changes'>): string {
-	const parts = EFFECT_SECTIONS
-		.map((section) => ({ count: changesWith(approval.changes, section.effect).length, words: SUMMARY_WORDS[section.effect] }))
-		.filter(({ count }) => count > 0)
-		.map(({ count, words }) => `${words} in ${count} ${count === 1 ? 'place' : 'places'}`)
-	return `Deploy of ${shortSha(approval.run.commitSha)}: ${parts.length === 0 ? 'no access change' : parts.join(', ')}`
+	const counts = effectCounts(approval.changes)
+	return `Deploy of ${shortSha(approval.run.commitSha)}: ${counts === '' ? 'no access change' : counts}`
 }
 
 /** A note of what stands in front of an endpoint; one from a Control that sent text alone has no topic. */

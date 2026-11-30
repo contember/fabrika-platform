@@ -217,7 +217,7 @@ export function EnvironmentRow({ env, state, published, last, errors, missingSec
 					{shown.kind === 'unknown'
 						? <span className="muted">Unknown</span>
 						: shown.open === 0
-						? <span className="muted">None</span>
+						? <span className="muted">0 open</span>
 						: errorFilter === null
 						? <span>{shown.open} open</span>
 						: <Link to="operations/errors" params={errorFilter}>{shown.open} open</Link>}

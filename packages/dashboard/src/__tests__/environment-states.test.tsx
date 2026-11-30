@@ -486,12 +486,12 @@ describe("the application overview's environment row", () => {
 		expect(row({ errors: { sources: null, open: null } })).toContain('Health is not readable')
 	})
 
-	test('Errors is "None" only when the count is known to be zero', () => {
+	test('Errors says 0 open only when the count is known to be zero, as the console overview does', () => {
 		// The row's cells: environment, state, health, running, last run, errors, deploy.
 		const errors = (html: string) => html.split('<td>')[6] ?? ''
-		expect(errors(row({ errors: { sources: [source('notes', 'test', 'healthy')], open: 0 } }))).toContain('None')
+		expect(errors(row({ errors: { sources: [source('notes', 'test', 'healthy')], open: 0 } }))).toContain('0 open')
 		const stale = errors(row({ errors: { sources: [source('notes', 'test', 'stale')], open: 0 } }))
-		expect(stale).not.toContain('None')
+		expect(stale).not.toContain('0 open')
 		expect(stale).toContain('Unknown')
 		expect(stale).toContain('Telemetry not current')
 		expect(errors(row({ errors: { sources: [source('notes', 'test', 'stale')], open: 2 } }))).toContain('2 open')
