@@ -70,7 +70,7 @@ function keyBytes(key: string): Uint8Array<ArrayBuffer> {
 	return bytes
 }
 
-async function post(body: unknown): Promise<{ readonly ok: boolean; readonly status?: string }> {
+async function post(body: unknown): Promise<{ readonly ok: boolean; readonly code: number; readonly status?: string }> {
 	const response = await fetch(PUSH_SUBSCRIPTION_PATH, {
 		method: 'POST',
 		credentials: 'same-origin',
@@ -78,10 +78,10 @@ async function post(body: unknown): Promise<{ readonly ok: boolean; readonly sta
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify(body),
 	})
-	if (!response.ok) return { ok: false }
+	if (!response.ok) return { ok: false, code: response.status }
 	const answer: unknown = await response.json().catch(() => null)
 	const status = typeof answer === 'object' && answer !== null && 'status' in answer && typeof answer.status === 'string' ? answer.status : undefined
-	return status === undefined ? { ok: true } : { ok: true, status }
+	return status === undefined ? { ok: true, code: response.status } : { ok: true, code: response.status, status }
 }
 
 /** The platform's worker, registered once; resolves once it is active, so it can be subscribed. */
@@ -89,9 +89,11 @@ async function registration(): Promise<ServiceWorkerRegistration> {
 	const registered = await navigator.serviceWorker.register(PUSH_WORKER_PATH, { scope: PUSH_WORKER_SCOPE })
 	const worker = registered.installing ?? registered.waiting
 	if (worker !== null && registered.active === null) {
-		await new Promise<void>((resolve) => {
+		await new Promise<void>((resolve, reject) => {
 			worker.addEventListener('statechange', () => {
 				if (worker.state === 'activated') resolve()
+				// Its install failed, or another registration superseded it: it will never activate.
+				if (worker.state === 'redundant') reject(new Error('the push worker did not activate'))
 			})
 		})
 	}
@@ -132,10 +134,16 @@ export async function enablePush(key: string, words: PushWords): Promise<PushSta
 	const registered = await registration()
 	await kept('readwrite', (state) => state.put({ name: words.name, notice: words.notice, more: words.more }, 'presentation'))
 	let subscription = await registered.pushManager.getSubscription()
-	const replaced = subscription !== null && base64Url(subscription.options.applicationServerKey) !== key ? subscription.endpoint : null
-	if (replaced !== null) {
-		await subscription?.unsubscribe()
-		subscription = null
+	let replaced: string | null = null
+	if (subscription !== null) {
+		const mine = (await post({ op: 'status', endpoint: subscription.endpoint })).status === 'mine'
+		// Another person's subscription (a shared browser) is dropped, and this person gets a fresh one: recording it
+		// again would be refused as taken. The caller's own of an older key is replaced, which the row accepts.
+		if (!mine || base64Url(subscription.options.applicationServerKey) !== key) {
+			replaced = mine ? subscription.endpoint : null
+			await subscription.unsubscribe()
+			subscription = null
+		}
 	}
 	subscription ??= await registered.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) })
 	const recorded = await post({ op: 'record', subscription: subscription.toJSON(), key, ...(replaced === null ? {} : { replace: replaced }) })
@@ -166,8 +174,15 @@ export async function refreshPush(key: string): Promise<void> {
 	try {
 		if (!supported() || Notification.permission !== 'granted') return
 		const pending: unknown = await kept('readonly', (state) => state.get('replacement'))
-		if (typeof pending === 'object' && pending !== null && (await post(pending)).ok) {
-			await kept('readwrite', (state) => state.delete('replacement'))
+		if (typeof pending === 'object' && pending !== null) {
+			// The worker stores `key: null` when the browser did not say which key it subscribed with: the page adds it.
+			const held = 'key' in pending && typeof pending.key === 'string' ? pending.key : key
+			const answer = await post({ ...pending, key: held })
+			// Done, or refused for good (a 4xx: taken, not replaceable, an older key): either way it is not tried again.
+			// A network failure or a 5xx keeps it for the next load.
+			if (answer.ok || (answer.code >= 400 && answer.code < 500)) {
+				await kept('readwrite', (state) => state.delete('replacement'))
+			}
 		}
 		const subscription = await current()
 		if (subscription === null || base64Url(subscription.options.applicationServerKey) === key) return

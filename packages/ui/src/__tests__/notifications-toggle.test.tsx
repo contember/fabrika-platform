@@ -83,12 +83,23 @@ describe('NotificationsToggle', () => {
 		expect(mounted.container.querySelector('button')).toBeNull()
 	})
 
-	test('an environment without a key cannot notify, and its texts can be replaced', async () => {
+	test('an environment without a key offers nothing, and says nothing about the browser', async () => {
 		const { client, calls } = stub('off', null)
-		mounted = await shown(
-			<NotificationsToggle push={client} prefix="/admin" words={words} strings={{ unsupported: 'Upozornění tu nejdou zapnout.' }} />,
-		)
+		mounted = await shown(<NotificationsToggle push={client} prefix="/admin" words={words} />)
 		expect(calls).toEqual(['key /admin'])
-		expect(mounted.container.textContent).toBe('Upozornění tu nejdou zapnout.')
+		expect(mounted.container.textContent).toBe('')
+	})
+
+	test('a click that does not end where it asked says so, as a status, in the texts the page gives', async () => {
+		const { client } = stub('off')
+		const failing: typeof client = { ...client, enablePush: async () => 'off' }
+		const node = <NotificationsToggle push={failing} prefix="/" words={words} strings={{ failed: 'Nepovedlo se, zkuste to znovu.' }} />
+		mounted = await shown(node)
+		await click(button(mounted))
+		await mounted.render(node)
+		const status = query(mounted.container, '[role="status"]', HTMLParagraphElement)
+		expect(status.textContent).toBe('Nepovedlo se, zkuste to znovu.')
+		expect(document.activeElement).toBe(status)
+		expect(button(mounted).textContent).toBe('Turn on notifications')
 	})
 })
