@@ -1,7 +1,7 @@
 import { Link } from '@buzola/router'
 import { type ReactNode } from 'react'
 import { auditActorLabel } from '../../access/lib/audit-actors'
-import { auditActionLabel, controlAuditSubject } from '../../access/lib/audit-labels'
+import { auditActionLabel, auditSubject } from '../../access/lib/audit-labels'
 import { mayOpen } from '../../lib/console-access'
 import { fmtAgo, fmtDuration, shortRef, shortSha } from '../../lib/format'
 import { boundedCount, OVERVIEW_CHANGE_LIMIT, type OverviewData } from '../../lib/overview'
@@ -87,7 +87,7 @@ export function RecentChanges({ data }: { data: OverviewData }) {
 			title: (
 				<Link to="access/audit" params={{ requestId: event.requestId }} title={event.action}>{auditActionLabel(event.action, event.metadata)}</Link>
 			),
-			note: `${auditActorLabel(event, data.auditActors)} · ${controlAuditSubject(event) ?? event.resourceId ?? event.resourceType}`,
+			note: `${auditActorLabel(event, data.auditActors)} · ${auditSubject(event, data.auditActors) ?? event.resourceId ?? event.resourceType}`,
 		})
 	}
 	changes.sort((a, b) => b.time - a.time)

@@ -4,6 +4,7 @@ import type { ApiKeyDetail, IamAdminRpcContract } from '@fabrika/iam-contract'
 import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
 import type { OperationsSourceHealthDto } from '@fabrika/operations-contract/operator-api'
 import { actorIdsToResolve, resolveActors } from '../access/lib/audit-actors'
+import { grantHolderIds } from '../access/lib/audit-labels'
 import { createOperationsClient } from '../operations/client'
 import { createControlClient } from './api'
 import { cellAt, layersByName } from './config-layers'
@@ -50,7 +51,12 @@ async function readAccess(allowed: boolean, fetcher: RpcFetch) {
 			return { items: page.items.filter((key) => key.status === 'active'), limited: page.nextCursor !== null }
 		}),
 		auditPromise,
-		auditPromise.then((read) => resolveActors(actorIdsToResolve(read.data?.items ?? []), (principalId) => iam.principals.get({ principalId }))),
+		auditPromise.then((read) => {
+			// The actors and the holders of the grants the feed names: one audited read per distinct person.
+			const items = read.data?.items ?? []
+			const ids = [...new Set([...actorIdsToResolve(items), ...grantHolderIds(items)])]
+			return resolveActors(ids, (principalId) => iam.principals.get({ principalId }))
+		}),
 	])
 	return { keys, audit, auditActors, readAt: Date.now() }
 }

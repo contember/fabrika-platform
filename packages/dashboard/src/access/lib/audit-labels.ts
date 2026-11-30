@@ -1,5 +1,8 @@
-import { ALL_ENVIRONMENTS } from '@fabrika/control-contract'
+import { parseAppEnvironmentId } from '@fabrika/auth-core'
+import { ALL_ENVIRONMENTS, APPROVAL_MODES, type ApprovalMode, POLICY_CATEGORIES } from '@fabrika/control-contract'
+import type { AuditEventDto, PrincipalListItem } from '@fabrika/iam-contract'
 import { z } from 'zod'
+import { categoryLabel, modeLabel } from '../../lib/environment-protection'
 
 const ACTION_LABELS = new Map<string, string>([
 	['iam.admin.access', 'Administration request'],
@@ -14,6 +17,9 @@ const ACTION_LABELS = new Map<string, string>([
 	['iam.grant.create', 'Access added'],
 	['iam.grant.update', 'Access updated'],
 	['iam.grant.revoke', 'Access removed'],
+	['iam.grant.request', 'Access change requested'],
+	['iam.grant.request.reject', 'Access change request rejected'],
+	['iam.grant_approval.set', 'Grant approvals mirrored from Control'],
 	['iam.policy.create', 'Policy created'],
 	['iam.policy.update', 'Policy updated'],
 	['iam.policy.delete', 'Policy deleted'],
@@ -44,6 +50,14 @@ const ACTION_LABELS = new Map<string, string>([
 	['iam.second_factor.recovery_code.use', 'Recovery code used to sign in'],
 	['iam.second_factor.throttle', 'Two-step sign-in blocked after wrong codes'],
 	['iam.second_factor.reset', 'Two-step sign-in reset'],
+	['iam.passkey.register', 'Passkey added'],
+	['iam.passkey.remove', 'Passkey removed'],
+	['iam.passkey.reset', 'Passkeys reset'],
+	['iam.password_policy.update', 'Minimum password length changed'],
+	['iam.terminal.enrol', 'Terminal enrolled'],
+	['iam.terminal.profile.update', 'Terminal settings changed'],
+	['iam.terminal.revoke', 'Terminal revoked'],
+	['iam.scope_values.read', 'Scope values read from the application'],
 	['iam.session.revoke', 'Browser session ended'],
 	['iam.session.revoke_all', 'All browser sign-ins ended'],
 	['iam.oauth.grant.create', 'Client authorized'],
@@ -227,4 +241,129 @@ export function auditActionLabel(action: string, metadata?: unknown): string {
 	const control = CONTROL_ACTION_LABELS.get(action) ?? APPROVED_REQUEST_LABELS.get(action)
 	if (control !== undefined) return controlOutcomeLabel(action, control, parseControlMetadata(metadata)) ?? control
 	return ACTION_LABELS.get(action) ?? action
+}
+
+/**
+ * A grant change's record names its holder, role, application and scope (IAM's `iam.grant.*`, ADR-0085: `scopeValues`
+ * when the grant has several). Each field is parsed on its own, so one of another type does not drop the rest.
+ */
+const grantMetadata = z.object({
+	principalId: z.string().optional().catch(undefined),
+	roleKey: z.string().nullable().optional().catch(undefined),
+	permissions: z.array(z.unknown()).nullable().optional().catch(undefined),
+	scopeType: z.string().nullable().optional().catch(undefined),
+	scopeValue: z.string().nullable().optional().catch(undefined),
+	scopeValues: z.array(z.string()).optional().catch(undefined),
+	app: z.string().nullable().optional().catch(undefined),
+})
+
+const GRANT_ACTIONS: ReadonlySet<string> = new Set([
+	'iam.grant.create',
+	'iam.grant.update',
+	'iam.grant.revoke',
+	'iam.grant.request',
+	'iam.grant.request.reject',
+])
+
+type GrantEvent = Pick<AuditEventDto, 'action' | 'app' | 'metadata'>
+
+function parseGrantMetadata(event: GrantEvent) {
+	if (!GRANT_ACTIONS.has(event.action)) return null
+	const parsed = grantMetadata.safeParse(event.metadata)
+	return parsed.success ? parsed.data : null
+}
+
+/** The people grant changes name as their holder, for the page to look up beside its actors. */
+export function grantHolderIds(events: readonly GrantEvent[]): string[] {
+	const ids = new Set<string>()
+	for (const event of events) {
+		const holder = parseGrantMetadata(event)?.principalId
+		if (holder !== undefined) ids.add(holder)
+	}
+	return [...ids]
+}
+
+/** `notes@prod` as `notes / prod`; an installation service keeps its id. */
+export function iamAppText(app: string): string {
+	const parsed = parseAppEnvironmentId(app)
+	return parsed === null ? app : `${parsed.app} / ${parsed.env}`
+}
+
+/**
+ * What a grant change was about, in words: `Admin at notes / prod for Alice`, `editor in project p1 at notes / prod for
+ * Alice`. Null for any other event, and for a grant record that names neither a role nor a holder.
+ */
+export function grantSubject(event: GrantEvent, people: ReadonlyMap<string, PrincipalListItem>): string | null {
+	const metadata = parseGrantMetadata(event)
+	if (metadata === null) return null
+	const role = metadata.roleKey === 'admin'
+		? 'Admin'
+		: typeof metadata.roleKey === 'string'
+		? metadata.roleKey
+		: metadata.permissions != null
+		? 'custom permissions'
+		: null
+	const holder = metadata.principalId === undefined ? null : people.get(metadata.principalId)?.label ?? metadata.principalId
+	if (role === null && holder === null) return null
+	const values = metadata.scopeValues ?? (typeof metadata.scopeValue === 'string' ? [metadata.scopeValue] : [])
+	const scope = typeof metadata.scopeType === 'string' && values.length > 0 ? ` in ${metadata.scopeType} ${values.join(', ')}` : ''
+	const app = metadata.app === null ? 'every application' : iamAppText(metadata.app ?? event.app)
+	return `${role ?? 'Access'}${scope} at ${app}${holder === null ? '' : ` for ${holder}`}`
+}
+
+/** An approval-rules change records the whole policy and settings before and after (`access.protect`). */
+const protectionMetadata = z.object({
+	policyFrom: z.record(z.string(), z.unknown()).optional().catch(undefined),
+	policyTo: z.record(z.string(), z.unknown()).optional().catch(undefined),
+	settingsFrom: z.record(z.string(), z.unknown()).optional().catch(undefined),
+	settingsTo: z.record(z.string(), z.unknown()).optional().catch(undefined),
+})
+
+function approvalMode(value: unknown): ApprovalMode | null {
+	return APPROVAL_MODES.find((mode) => mode === value) ?? null
+}
+
+/**
+ * Which rules an approval-rules change changed: one line per category whose mode moved, then one for the settings
+ * beside them. Empty for any other event, and for a record from before Control wrote the policy into it.
+ */
+export function protectionChanges(event: Pick<AuditEventDto, 'action' | 'metadata'>): string[] {
+	if (event.action !== 'access.protect') return []
+	const parsed = protectionMetadata.safeParse(event.metadata)
+	if (!parsed.success) return []
+	const { policyFrom, policyTo, settingsFrom, settingsTo } = parsed.data
+	const lines: string[] = []
+	if (policyFrom !== undefined && policyTo !== undefined) {
+		for (const category of POLICY_CATEGORIES) {
+			const from = approvalMode(policyFrom[category])
+			const to = approvalMode(policyTo[category])
+			if (from !== null && to !== null && from !== to) lines.push(`${categoryLabel(category)}: ${modeLabel(from)} → ${modeLabel(to)}`)
+		}
+	}
+	if (settingsFrom !== undefined && settingsTo !== undefined && JSON.stringify(settingsFrom) !== JSON.stringify(settingsTo)) {
+		const hoursFrom = settingsFrom['requestTtlHours']
+		const hoursTo = settingsTo['requestTtlHours']
+		const otherFrom = JSON.stringify({ ...settingsFrom, requestTtlHours: null })
+		const otherTo = JSON.stringify({ ...settingsTo, requestTtlHours: null })
+		if (typeof hoursFrom === 'number' && typeof hoursTo === 'number' && hoursFrom !== hoursTo) {
+			lines.push(`Hours a request waits for a decision: ${hoursFrom} h → ${hoursTo} h`)
+		}
+		if (otherFrom !== otherTo) lines.push('Other approval settings')
+	}
+	return lines
+}
+
+/**
+ * What an event was about, in words, for a feed: a Control event's application and environment (with the first rule an
+ * approval-rules change changed), or a grant change's role, place and holder. Null when the event names neither, and
+ * the caller shows what it has.
+ */
+export function auditSubject(event: AuditEventDto, people: ReadonlyMap<string, PrincipalListItem>): string | null {
+	const grant = grantSubject(event, people)
+	if (grant !== null) return grant
+	const where = controlAuditSubject(event)
+	const [first, ...rest] = protectionChanges(event)
+	if (first === undefined) return where
+	const change = rest.length === 0 ? first : `${first} (and ${rest.length} more)`
+	return where === null ? change : `${where} · ${change}`
 }
