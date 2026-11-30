@@ -90,7 +90,7 @@ This command removes only this checkout's Compose volumes and
 `packages/local-stack/.state/`. It then creates and starts a fresh stack.
 
 Each checkout is its own Compose project, `fabrika-local-<directory>-<hash of the
-checkout's path>` (`COMPOSE_PROJECT` in `src/compose.ts`), so a worktree's
+checkout's path>` (`COMPOSE_PROJECT` in `src/project.ts`), so a worktree's
 volumes, networks and containers never meet another worktree's credentials;
 `docker ps` names the project in each container's name.
 
@@ -109,6 +109,15 @@ scenario) find their stack without the variable. A stack keeps its base: `up` wi
 another base is refused, and a reset with the new base moves it
 (`FABRIKA_LOCAL_PORT_BASE=18100 bun run local:reset`). A base is a port from 1024
 to 65534, and two stacks need bases at least 2 apart.
+
+`FABRIKA_LOCAL_COMPOSE_PROJECT` names the compose project instead of the derived
+name, for tooling on the machine that expects a project name of its own
+(`packages/local-stack/src/project.ts`). It is recorded the same way, in
+`.state/compose-project.env`, and a stack keeps its name the same way: `up` with
+another name is refused, and a reset with the new name takes the recorded project
+down with its volumes and prepares the new one
+(`FABRIKA_LOCAL_COMPOSE_PROJECT=me_local bun run local:reset`). A name is
+lowercase letters, digits, `-` and `_`.
 
 A stack started before this naming is the project `fabrika-local`, which
 `local:down` no longer reaches: stop it, and once no checkout needs its data

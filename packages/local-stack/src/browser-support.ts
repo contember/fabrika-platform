@@ -9,6 +9,7 @@ import { BROWSER_COMPOSE_ENV, compose } from './compose'
 import { seedNotesAgentChange } from './notes-agent-change'
 import { CONTROL_ORIGIN, IAM_ORIGIN, OPERATIONS_ORIGIN } from './ports'
 import { STATE_DIR, writeEnv } from './prepare'
+import { RECORDED_COMPOSE_PROJECT } from './project'
 import {
 	alertChannelFixtureSchema,
 	alertsFixtureSchema,
@@ -74,7 +75,8 @@ export async function startBrowserStack(): Promise<void> {
 }
 
 export async function resetBrowserStack(): Promise<void> {
-	await compose(['down', '--volumes', '--remove-orphans'], { browser: true, showOutput: false })
+	// The project the stack was prepared as: a reset that names a new one moves the stack, so the old volumes go.
+	await compose(['down', '--volumes', '--remove-orphans'], { browser: true, showOutput: false, project: RECORDED_COMPOSE_PROJECT })
 	rmSync(STATE_DIR, { recursive: true, force: true })
 	await startBrowserStack()
 }
