@@ -1,12 +1,11 @@
 import { Link } from '@buzola/router'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
-import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
 import { useState } from 'react'
 import type { AppEnvDto } from '../../lib/api'
 import { mayDo, mayOpen } from '../../lib/console-access'
-import { type EnvironmentState, stateLabel, stateLamp } from '../../lib/environment-state'
+import { type EnvironmentState, stateLabel, stateLamp, stateNote } from '../../lib/environment-state'
 import { fmtAgo, shortSha } from '../../lib/format'
-import { runtimeHealth, unhealthyTelemetry } from '../../lib/health'
+import { openErrors, runtimeHealth } from '../../lib/health'
 import { boundedCount, environmentSources, isProduction, OVERVIEW_APP_LIMIT, type OverviewData, overviewEnvironments } from '../../lib/overview'
 import { environmentStateOf } from '../app/AppFrame'
 import { FilterGroup } from '../FilterGroup'
@@ -97,10 +96,11 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 function Environment({ env, data, state }: { env: AppEnvDto; data: OverviewData; state: EnvironmentState }) {
 	const sources = environmentSources(data, env.appId, env.env)
 	const health = runtimeHealth(sources, data.loadedAt)
-	const telemetryUnknown = sources === null || sources.length === 0 || sources.some(unhealthyTelemetry)
-	const readable = mayDo(data.caller.access, OPERATIONS_ACTIONS.READ, { app: env.appId, env: env.env })
 	const issues = data.issues.data?.items.filter((issue) => issue.source.appId === env.appId && issue.source.environment === env.env) ?? []
+	const errors = openErrors(sources, data.issues.data === null ? null : issues.length)
+	const limited = data.issues.data?.nextCursor != null
 	const regressions = issues.filter((issue) => issue.regressedAt !== null).length
+	const note = stateNote(state)
 	// The Errors page narrows to one source; an environment with several has no page of its own errors, so its count is
 	// no link (an unfiltered one would list every application's errors).
 	const errorFilter = sources?.length === 1 && sources[0] !== undefined ? { window: 'all', source: sources[0].source.id } : null
@@ -123,6 +123,7 @@ function Environment({ env, data, state }: { env: AppEnvDto; data: OverviewData;
 						</Link>
 					)
 					: <Status lamp={stateLamp(state)}>{stateLabel(state)}</Status>}
+				{note !== null && <small className="ov-cell-note">{note}</small>}
 			</td>
 			<td>
 				<Status lamp={health.lamp}>{health.label}</Status>
@@ -139,28 +140,15 @@ function Environment({ env, data, state }: { env: AppEnvDto; data: OverviewData;
 				)}
 			</td>
 			<td>
-				{!readable || data.issues.data === null || telemetryUnknown
-					? (
-						<>
-							<span className="muted">Unknown</span>
-							{readable && issues.length > 0 && (
-								<small className="ov-cell-note">
-									{errorFilter === null
-										? `${issues.length} recorded open`
-										: <Link to="operations/errors" params={errorFilter}>{issues.length} recorded open</Link>}
-								</small>
-							)}
-						</>
-					)
-					: (
-						<>
-							{errorFilter === null
-								? <span>{boundedCount(issues.length, data.issues.data.nextCursor !== null)} open</span>
-								: <Link to="operations/errors" params={errorFilter}>{boundedCount(issues.length, data.issues.data.nextCursor !== null)} open</Link>}
-							{regressions > 0 && <small className="ov-cell-note">{regressions} {regressions === 1 ? 'regression' : 'regressions'}</small>}
-						</>
-					)}
-				{telemetryUnknown && <small className="ov-cell-note">{sources?.length === 0 ? 'No telemetry source' : 'Telemetry not current'}</small>}
+				{errors.kind === 'unknown'
+					? <span className="muted">Unknown</span>
+					: errorFilter === null
+					? <span>{boundedCount(errors.open, limited)} open</span>
+					: <Link to="operations/errors" params={errorFilter}>{boundedCount(errors.open, limited)} open</Link>}
+				{errors.kind === 'count' && regressions > 0 && (
+					<small className="ov-cell-note">{regressions} {regressions === 1 ? 'regression' : 'regressions'}</small>
+				)}
+				{errors.note !== null && <small className="ov-cell-note">{errors.note}</small>}
 			</td>
 		</tr>
 	)

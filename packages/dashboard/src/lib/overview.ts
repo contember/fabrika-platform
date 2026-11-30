@@ -165,12 +165,23 @@ export function missingSecrets(data: Pick<OverviewData, 'environments' | 'secret
 	for (const env of overviewEnvironments(data)) {
 		const secrets = data.secrets.get(env.appId)?.data
 		if (secrets === undefined || secrets === null) continue
-		const live = new Set(overviewEnvironments(data).filter((other) => other.appId === env.appId).map((other) => other.env))
+		const names = secretGaps(overviewEnvironments(data).filter((other) => other.appId === env.appId), secrets).get(env.env)
+		if (names !== undefined) gaps.push({ env, names })
+	}
+	return gaps
+}
+
+/** The same gaps within one application: its current environments and its secrets, by environment name. */
+export function secretGaps(envs: readonly Pick<AppEnvDto, 'env'>[], secrets: readonly AppSecretDto[]): Map<string, string[]> {
+	const live = new Set(envs.map((env) => env.env))
+	const rows = layersByName(secrets)
+	const gaps = new Map<string, string[]>()
+	for (const env of envs) {
 		// A deleted environment's own secrets outlive it; only one a current environment holds makes a gap on another.
-		const names = layersByName(secrets)
+		const names = rows
 			.filter((row) => [...row.byEnv.keys()].some((holder) => live.has(holder)) && cellAt(row, env.env).kind === 'missing')
 			.map((row) => row.name)
-		if (names.length > 0) gaps.push({ env, names })
+		if (names.length > 0) gaps.set(env.env, names)
 	}
 	return gaps
 }

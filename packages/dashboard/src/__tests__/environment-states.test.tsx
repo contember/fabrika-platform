@@ -5,6 +5,7 @@ import { buildRouteTree, createMemoryNavigationAdapter, Router } from '@buzola/r
 import { BuzolaProvider } from '@buzola/router/react'
 import type { RpcFetch } from '@fabrika/app'
 import type { AppDto, AppEnvDto, AppSecretDto, ConsoleAccessDto, DataOperationDto } from '@fabrika/control-contract'
+import type { OperationsHealthState, OperationsIssueSummaryDto, OperationsSourceHealthDto } from '@fabrika/operations-contract/operator-api'
 import { describe, expect, test } from 'bun:test'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -18,12 +19,13 @@ import { ApiError } from '../lib/api'
 import type { ConsoleCaller } from '../lib/console-access'
 import { ConsoleAccessContext } from '../lib/console-caller'
 import type { EnvironmentState } from '../lib/environment-state'
-import { loadOverview, type OverviewData } from '../lib/overview'
+import { loadOverview, type OverviewData, type OverviewRead } from '../lib/overview'
 import approvalPage from '../routes/approvals/detail'
 import dataPage from '../routes/apps/data'
-import appPage from '../routes/apps/detail'
-import appsPage, { ApplicationStates, environmentsFailure, type EnvironmentsRead } from '../routes/apps/index'
+import appPage, { EnvironmentRow } from '../routes/apps/detail'
+import appsPage, { ApplicationStates, environmentsFailure, type EnvironmentsRead, waitingByApp } from '../routes/apps/index'
 import secretsPage from '../routes/apps/secrets'
+import errorsPage from '../routes/operations/errors/index'
 import healthPage from '../routes/operations/health/index'
 import runsPage from '../routes/runs/index'
 
@@ -35,6 +37,7 @@ const pageRegistry = {
 	'approvals/detail': approvalPage.route,
 	runs: runsPage.route,
 	'operations/health': healthPage.route,
+	'operations/errors': errorsPage.route,
 }
 
 const render = (node: ReactNode, access: ConsoleAccessDto | null = null): string =>
@@ -76,8 +79,13 @@ const readingAt = (appId: string, actions: string[]): ConsoleAccessDto => ({
 	scopes: [{ type: 'app', value: appId, actions }],
 })
 
-const cell = (appId: string, read: EnvironmentsRead, states: ReadonlyMap<string, EnvironmentState>, access: ConsoleAccessDto | null = null) =>
-	render(<ApplicationStates appId={appId} read={read} states={states} />, access)
+const cell = (
+	appId: string,
+	read: EnvironmentsRead,
+	states: ReadonlyMap<string, EnvironmentState>,
+	access: ConsoleAccessDto | null = null,
+	waiting?: ReadonlyMap<string, string>,
+) => render(<ApplicationStates appId={appId} read={read} states={states} waiting={waiting} />, access)
 
 describe("the Applications list's State column", () => {
 	const envs = [environment('notes', 'prod'), environment('notes', 'test')]
@@ -352,16 +360,158 @@ const withWaiting: RpcFetch = async (url, init) => {
 }
 
 describe("the overview's waiting deploy", () => {
-	test('is summarized as the application page summarizes it, without a raw change line', async () => {
+	test('is summarized in plain words, as the application page summarizes it, without a raw change line', async () => {
 		const data = await loadOverview(caller, withWaiting)
 		const html = attention(data, new Map())
-		expect(html).toContain('crm / prod · Deploy of 35d7f69: 1 widening, 1 narrowing')
+		expect(html).toContain('crm / prod · Deploy of 35d7f69: more access in 1 place, less access in 1 place')
 		expect(html).not.toContain('Migration')
-		expect(render(<WaitingApprovals waiting={data.approvals.data?.items ?? []} />)).toContain('Deploy of 35d7f69: 1 widening, 1 narrowing')
+		expect(html).not.toContain('widening')
+		expect(render(<WaitingApprovals waiting={data.approvals.data?.items ?? []} />)).toContain(
+			'Deploy of 35d7f69: more access in 1 place, less access in 1 place',
+		)
 	})
 
 	test('is not repeated under In flight', async () => {
 		const data = await loadOverview(caller, withWaiting)
 		expect(render(<InFlight data={data} />)).not.toContain('approval')
+	})
+})
+
+const source = (appId: string, env: string, telemetryState: OperationsHealthState): OperationsSourceHealthDto => ({
+	source: { id: `src-${appId}-${env}`, appId, environment: env, serviceKey: 'app', displayName: appId, publicOrigin: null, enabled: true },
+	httpChecks: [],
+	telemetryState,
+})
+
+const issue = (appId: string, env: string): OperationsIssueSummaryDto => ({
+	id: `issue-${appId}-${env}`,
+	source: source(appId, env, 'healthy').source,
+	title: 'TypeError',
+	culprit: null,
+	level: 'error',
+	status: 'open',
+	assignedTo: null,
+	regressedAt: null,
+	firstSeen: 1,
+	lastSeen: 1,
+	count: 1,
+	trend: [],
+})
+
+/** `fetchOverview` whose Operations knows these sources and open issues. */
+const withTelemetry = (sources: OperationsSourceHealthDto[], issues: OperationsIssueSummaryDto[]): RpcFetch => async (url, init) => {
+	const body = requestBody.parse(JSON.parse(String(init?.body)))
+	if (body.method === 'health') return Response.json({ result: { sources } })
+	if (body.method === 'issues') {
+		return Response.json({ result: { items: issues, nextCursor: null, summary: { total: 0, open: 0, resolved: 0, ignored: 0 } } })
+	}
+	return fetchOverview(url, init)
+}
+
+/** One environment's Errors cell of the console overview: the text between its row's last two cells. */
+const errorsCell = (html: string, appId: string, env: string): string => {
+	const row = html.split('<tr>').find((candidate) => candidate.includes(`href="/apps/${appId}"`) && candidate.includes(`>${env}<`)) ?? ''
+	return row.slice(row.lastIndexOf('<td>'))
+}
+
+describe("the console overview's State and Errors", () => {
+	test('a published environment the console cannot reach the data of says so under its state', async () => {
+		const data = await loadOverview(caller, fetchOverview)
+		const html = render(
+			<Applications data={data} states={new Map([[environmentKey('crm', 'prod'), { kind: 'serving', published: true, source: 'control' }]])} />,
+		)
+		expect(html).toContain('Published')
+		expect(html).toContain('The console cannot read its data state')
+		expect(render(<Applications data={data} states={STATES} />)).not.toContain('cannot read its data state')
+	})
+
+	test('recorded errors under stale telemetry are a count with its caveat, not "Unknown"', async () => {
+		const data = await loadOverview(caller, withTelemetry([source('crm', 'prod', 'stale')], [issue('crm', 'prod')]))
+		const cell = errorsCell(render(<Applications data={data} states={new Map()} />), 'crm', 'prod')
+		expect(cell).toContain('1 open')
+		expect(cell).toContain('Telemetry not current')
+		expect(cell).not.toContain('Unknown')
+	})
+
+	test('none recorded is "Unknown" while telemetry is not current or absent, and none only while it is', async () => {
+		const data = await loadOverview(caller, withTelemetry([source('crm', 'prod', 'stale'), source('crm', 'test', 'healthy')], []))
+		const html = render(<Applications data={data} states={new Map()} />)
+		expect(errorsCell(html, 'crm', 'prod')).toContain('Unknown')
+		expect(errorsCell(html, 'crm', 'prod')).toContain('Telemetry not current')
+		expect(errorsCell(html, 'crm', 'test')).toContain('0 open')
+		expect(errorsCell(html, 'notes', 'prod')).toContain('Unknown')
+		expect(errorsCell(html, 'notes', 'prod')).toContain('No telemetry source')
+	})
+})
+
+const notRead: OverviewRead<null> = { data: null, problem: null }
+
+const row = (props: Partial<Parameters<typeof EnvironmentRow>[0]> = {}) =>
+	render(
+		<table>
+			<tbody>
+				<EnvironmentRow
+					env={environment('notes', 'test')}
+					state={{ kind: 'serving', published: true, source: 'control' }}
+					published={null}
+					last={notRead}
+					errors={{ sources: [], open: 0 }}
+					missingSecrets={[]}
+					secretsUnavailable={false}
+					loadedAt={1_790_000_000_000}
+					{...props}
+				/>
+			</tbody>
+		</table>,
+	)
+
+describe("the application overview's environment row", () => {
+	test('names a missing secret and links to Secrets, as the console overview does', () => {
+		const html = row({ missingSecrets: ['PAYMENT_API_KEY'] })
+		expect(html).toContain('<code>PAYMENT_API_KEY</code> missing here')
+		expect(html).toContain('href="/apps/notes/secrets"')
+		expect(row()).not.toContain('missing here')
+		expect(row({ secretsUnavailable: true })).toContain('Missing secrets could not be checked.')
+	})
+
+	test('says the console cannot read the data state of a published environment, and links Data', () => {
+		const html = row()
+		expect(html).toContain('Published')
+		expect(html).toContain('The console cannot read its data state')
+		expect(html).toContain('href="/apps/notes/data/test"')
+	})
+
+	test('shows runtime health beside the state', () => {
+		expect(row()).toContain('Not monitored')
+		expect(row({ errors: { sources: null, open: null } })).toContain('Health is not readable')
+	})
+
+	test('Errors is "None" only when the count is known to be zero', () => {
+		// The row's cells: environment, state, health, running, last run, errors, deploy.
+		const errors = (html: string) => html.split('<td>')[6] ?? ''
+		expect(errors(row({ errors: { sources: [source('notes', 'test', 'healthy')], open: 0 } }))).toContain('None')
+		const stale = errors(row({ errors: { sources: [source('notes', 'test', 'stale')], open: 0 } }))
+		expect(stale).not.toContain('None')
+		expect(stale).toContain('Unknown')
+		expect(stale).toContain('Telemetry not current')
+		expect(errors(row({ errors: { sources: [source('notes', 'test', 'stale')], open: 2 } }))).toContain('2 open')
+		expect(errors(row({ errors: { sources: [], open: 0 } }))).toContain('No telemetry source')
+	})
+
+	test('does not repeat the waiting decision, which "Waiting for a decision" lists', () => {
+		expect(row()).not.toContain('waits for a decision')
+	})
+})
+
+describe("the Applications list's waiting decisions", () => {
+	test('an environment with a deploy waiting for a decision links to its review', () => {
+		const byApp = waitingByApp([waiting('crm', 'prod')])
+		const html = cell('crm', { kind: 'read', items: [environment('crm', 'prod'), environment('crm', 'test')] }, new Map(), null, byApp.get('crm'))
+		expect(html).toContain('href="/approvals/run-crm-prod"')
+		expect(html).toContain('Decision waits')
+		expect(html.split('Decision waits').length).toBe(2)
+		expect(cell('notes', { kind: 'read', items: [environment('notes', 'prod')] }, new Map(), null, byApp.get('notes'))).not.toContain(
+			'Decision waits',
+		)
 	})
 })

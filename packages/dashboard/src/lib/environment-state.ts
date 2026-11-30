@@ -103,6 +103,14 @@ export function stateLabel(state: EnvironmentState): string {
 	}
 }
 
+/**
+ * What the label leaves out, or null. Without an ops channel only publication is known: whether the data admits
+ * requests, and in which mode, the console cannot read.
+ */
+export function stateNote(state: EnvironmentState): string | null {
+	return state.kind === 'serving' && state.published && state.source === 'control' ? 'The console cannot read its data state' : null
+}
+
 /** Whether the state asks a person to act on the environment's data: the Data tab carries a lamp for it. */
 export function needsDataAttention(state: EnvironmentState): boolean {
 	return state.kind === 'operation' || state.kind === 'boot-failure' || state.kind === 'mode'

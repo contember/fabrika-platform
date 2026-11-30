@@ -50,12 +50,19 @@ export function effectCounts(changes: readonly AccessChangeDto[]): string {
 		.join(', ')
 }
 
+/** How a summary for a person who has not opened the approval says each effect; the approval page's sections, in words. */
+const SUMMARY_WORDS: Readonly<Record<AccessEffect, string>> = { widens: 'more access', narrows: 'less access', neutral: 'no difference' }
+
 /**
- * One waiting deploy in one line, the same on every page that lists it: `Deploy of 35d7f69: 2 widening, 1 narrowing`.
+ * One waiting deploy in one line, the same on every page that lists it, in plain words:
+ * `Deploy of 35d7f69: more access in 2 places, less access in 1 place`.
  */
 export function waitingDeploySummary(approval: Pick<ApprovalDto, 'run' | 'changes'>): string {
-	const counts = effectCounts(approval.changes)
-	return `Deploy of ${shortSha(approval.run.commitSha)}: ${counts === '' ? 'no access change' : counts}`
+	const parts = EFFECT_SECTIONS
+		.map((section) => ({ count: changesWith(approval.changes, section.effect).length, words: SUMMARY_WORDS[section.effect] }))
+		.filter(({ count }) => count > 0)
+		.map(({ count, words }) => `${words} in ${count} ${count === 1 ? 'place' : 'places'}`)
+	return `Deploy of ${shortSha(approval.run.commitSha)}: ${parts.length === 0 ? 'no access change' : parts.join(', ')}`
 }
 
 /** A note of what stands in front of an endpoint; one from a Control that sent text alone has no topic. */
