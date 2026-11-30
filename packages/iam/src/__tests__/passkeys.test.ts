@@ -386,7 +386,7 @@ for (const { name, engine, skip } of engines) {
 				expect(actions).toEqual(['iam.passkey.register', 'iam.passkey.remove'])
 			})
 
-			test('removing a passkey ends exactly what it confirmed, recorded once under the person', async () => {
+			test('removing a passkey ends exactly what it confirmed, one record per ended grant under the person', async () => {
 				const i = await installation(engine())
 				const person = await i.person()
 				const laptop = await TestAuthenticator.create()
@@ -648,7 +648,7 @@ for (const { name, engine, skip } of engines) {
 		})
 
 		describe('the administrator’s reset', () => {
-			test('an installation administrator lists and removes every passkey of a person, recorded once', async () => {
+			test('an installation administrator lists and removes every passkey of a person, the reset recorded once and each ended grant once', async () => {
 				const i = await installation(engine())
 				const admin = await i.person()
 				await i.repositories.grants.createGrant({ principalId: admin, roleKey: 'admin' })
