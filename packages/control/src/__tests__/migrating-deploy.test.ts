@@ -604,12 +604,29 @@ for (const backend of backends) {
 			const { state, deps, deployFirst, candidateRun, operations, timeline } = await open()
 			await deployFirst()
 			state.failure = 'rolled_back'
-			state.rollbackPreviousAnswers = 2
+			// The other version's ok arrives 50 s after the rollback deploy, past the confirmed 30 s.
+			const previousAnswers = 5
+			expect(previousAnswers * POLL_MS).toBeGreaterThan(REPLACED_VERSION_DEADLINE_S * 1000)
+			state.rollbackPreviousAnswers = previousAnswers
 			state.rollbackOutcome = { state: 'succeeded', replacedRunning: true }
 			const second = await candidateRun([FIRST, SECOND])
 			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
-			expect(timeline().slice(-4)).toEqual(['rollback deploy', 'migrate @1', 'migrate @1', 'migrate @1'])
+			expect(timeline().slice(-(previousAnswers + 2))).toEqual(['rollback deploy', ...Array.from({ length: previousAnswers + 1 }, () => 'migrate @1')])
 			expect((await operations())[0]).toMatchObject({ state: 'failed', error_code: MIGRATION_REVERTED_CODE, target_mode: 'open' })
+		})
+
+		test('rolled_back: a confirmed replacement whose version never answers ok waits the full deadline before it closes', async () => {
+			const { b, state, deps, deployFirst, candidateRun, timeline, operations } = await open()
+			await deployFirst()
+			state.failure = 'rolled_back'
+			state.rollbackPreviousAnswers = 1_000
+			state.rollbackOutcome = { state: 'succeeded', replacedRunning: true }
+			const second = await candidateRun([FIRST, SECOND])
+			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
+			expect(timeline().slice(-2)).toEqual(['migrate @1', 'state application closed @2'])
+			expect(timeline().filter((request) => request === 'migrate @1')).toHaveLength(1 + ASKS_TO_DEADLINE)
+			expect(await operations()).toMatchObject([{ state: 'failed', error_code: MIGRATION_FAILED_CODE, step: 'restrict', target_mode: 'closed' }])
+			expect(await recordedMaintenance(b, TARGET)).toBe('unsettled')
 		})
 
 		test("a lost answer to arm is the reset's: verify decides, and nothing arms again", async () => {
