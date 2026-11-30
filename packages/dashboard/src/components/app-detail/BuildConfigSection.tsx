@@ -17,10 +17,18 @@ export function BuildConfigSection({ app, providerId, onDone }: { app: AppDto; p
 			</div>
 			<div className="detail-grid">
 				<SourceFields app={app} readsWorkerDir={readsWorkerDir} onDone={onDone} />
-				{!readsWorkerDir && <Field label="Worker dir" value={app.workerDir} mono />}
 				<Field label="Build command" value={app.buildCmd} mono />
-				<InstallationIdField app={app} onDone={onDone} />
 			</div>
+			{/* Identifiers no main task reads: the GitHub binding a deploy clones with, and a directory this provider ignores. */}
+			<details className="disclosure">
+				<summary>
+					<span className="disclosure-title">Technical details</span>
+				</summary>
+				<div className="detail-grid">
+					{!readsWorkerDir && <Field label="Worker dir" value={app.workerDir} mono />}
+					<InstallationIdField app={app} onDone={onDone} />
+				</div>
+			</details>
 		</section>
 	)
 }

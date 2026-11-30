@@ -5,6 +5,17 @@ import { cloudflareArtifactWithConfigPath, cloudflareConfigPath } from '../../li
 import { compatibleNamespaces } from '../../lib/namespaces'
 import { type FormProvider, type ProviderRegistrationPayload, providerRegistrationPayload } from '../../lib/provider-registration'
 
+/**
+ * Why an environment's placement can no longer change, or null when it still may. Control refuses a change after a
+ * successful deploy and while the environment is suspended; a published run proves the first. Control still decides
+ * on save, also for a deploy in progress.
+ */
+export function placementFixed(env: Pick<AppEnvDto, 'publishedRunId' | 'suspendedAt'>): string | null {
+	if (env.publishedRunId !== null) return 'Fixed: it changes only before the first successful deploy, and this environment has one.'
+	if (env.suspendedAt !== undefined) return 'Fixed while the environment is offline: bring it back online first.'
+	return null
+}
+
 /** A single editor for the environment's addresses, cross-origin pages and deployment settings. */
 export function EnvironmentForm(
 	{ appId, initial, existing, provider, namespaces, onDone, onCancel, onDelete }: {
@@ -190,7 +201,16 @@ export function EnvironmentForm(
 								deploys only.
 							</p>
 						</div>
-						{(initial !== null || addingZerops) && (
+						{initial !== null && placementFixed(initial) !== null && (
+							<div>
+								<label htmlFor={`${id}-placement`}>Placement</label>
+								<output id={`${id}-placement`} aria-describedby={`${id}-placement-hint`}>
+									{initial.namespaceId === null ? 'Unassigned' : <code>{initial.namespaceId}</code>}
+								</output>
+								<p className="hint" id={`${id}-placement-hint`}>{placementFixed(initial)}</p>
+							</div>
+						)}
+						{(addingZerops || (initial !== null && placementFixed(initial) === null)) && (
 							<div>
 								<label htmlFor={`${id}-placement`}>Placement</label>
 								<select
@@ -236,9 +256,14 @@ export function EnvironmentForm(
 						)
 						: initial !== null && initialConfigPath === null
 						? (
-							<p className="hint">
-								Provider configuration: {initial.provider}, artifact version {initial.artifact.version}. Managed by the app's deployment manifest.
-							</p>
+							<details className="disclosure">
+								<summary>
+									<span className="disclosure-title">Technical details</span>
+								</summary>
+								<p className="hint">
+									Provider configuration: {initial.provider}, artifact version {initial.artifact.version}. Managed by the app's deployment manifest.
+								</p>
+							</details>
 						)
 						: (
 							<div>

@@ -35,8 +35,8 @@ export default createPage()
 
 		return (
 			<AppFrame app={app} envs={envs} tab="settings" states={states}>
-				<BuildConfigSection app={app} providerId={providerId} onDone={invalidate} />
 				<EnvironmentsSection appId={app.id} envs={envs} namespaces={namespaces} providerId={providerId} onDone={invalidate} />
+				<BuildConfigSection app={app} providerId={providerId} onDone={invalidate} />
 				<section>
 					<div className="section-head">
 						<h2>Work locally with the builder</h2>
