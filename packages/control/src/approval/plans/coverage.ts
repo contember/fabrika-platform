@@ -136,11 +136,29 @@ export function fragmentSource(snapshot: AccessSnapshot): FragmentSource {
 	return { snapshot, contract: snapshot.contract === null ? null : canonicalizeArtifact(snapshot.contract) }
 }
 
-/** The fragment hash of what a keyed line depends on in `source`. */
-function lineFragmentHash(source: FragmentSource, change: AccessChangeDto & { readonly subject: ChangeSubjectDto }): string {
-	return change.rule === SQL_STATEMENT_RULE && change.statement !== undefined
-		? statementFragmentHash(source.snapshot, change.statement, source.contract)
-		: subjectFragmentHash(source.snapshot, change.subject, source.contract)
+/** One subject a line binds: its entry's key and the fragment of what the line depends on there. */
+interface LineSubject {
+	readonly key: string
+	fragment(source: FragmentSource): string
+}
+
+/**
+ * The subjects a line binds. A line binds its own subject. A changed SQL statement's line also binds the statement it
+ * replaces: the diff shows that removal only through this line, so the plan must have approved the replaced
+ * statement's count as well, or an approved addition would let a removal of a copy the plan kept ride in. Null for a
+ * line that has no subject.
+ */
+function lineSubjects(change: AccessChangeDto): readonly LineSubject[] | null {
+	const key = subjectKeyOf(change)
+	const subject = change.subject
+	if (key === null || subject === undefined) return null
+	const statement = change.rule === SQL_STATEMENT_RULE ? change.statement : undefined
+	if (statement === undefined) return [{ key, fragment: (source) => subjectFragmentHash(source.snapshot, subject, source.contract) }]
+	const ofStatement = (digest: string): LineSubject => ({
+		key: statementKey({ file: statement.file, digest }),
+		fragment: (source) => statementFragmentHash(source.snapshot, { file: statement.file, digest }, source.contract),
+	})
+	return statement.replaces === undefined ? [ofStatement(statement.digest)] : [ofStatement(statement.digest), ofStatement(statement.replaces)]
 }
 
 /** One entry a plan records per subject of its change. */
@@ -157,18 +175,17 @@ export interface PlannedEntry {
  * could bind the change it shows: it gets none, and its lines wait for a person at the deploy.
  */
 export function plannedEntries(baseline: FragmentSource, candidate: FragmentSource, changes: readonly AccessChangeDto[]): PlannedEntry[] {
-	const bySubject = new Map<string, { change: AccessChangeDto & { readonly subject: ChangeSubjectDto }; lines: string[] }>()
+	const bySubject = new Map<string, { subject: LineSubject; lines: string[] }>()
 	for (const change of changes) {
-		const key = subjectKeyOf(change)
-		const subject = change.subject
-		if (key === null || subject === undefined) continue
-		const held = bySubject.get(key) ?? { change: { ...change, subject }, lines: [] }
-		held.lines.push(lineDigest(change))
-		bySubject.set(key, held)
+		for (const subject of lineSubjects(change) ?? []) {
+			const held = bySubject.get(subject.key) ?? { subject, lines: [] }
+			held.lines.push(lineDigest(change))
+			bySubject.set(subject.key, held)
+		}
 	}
 	return [...bySubject.entries()].flatMap(([subject, held]) => {
-		const beforeHash = lineFragmentHash(baseline, held.change)
-		const afterHash = lineFragmentHash(candidate, held.change)
+		const beforeHash = held.subject.fragment(baseline)
+		const afterHash = held.subject.fragment(candidate)
 		return beforeHash === afterHash ? [] : [{ subject, beforeHash, afterHash, lines: [...new Set(held.lines)].sort() }]
 	})
 }
@@ -182,8 +199,9 @@ export type LineHold = 'held' | 'superseded' | 'free'
  */
 export function heldLine(entries: readonly CoveringEntry[], change: AccessChangeDto): LineHold {
 	const digest = lineDigest(change)
-	const key = subjectKeyOf(change)
-	if (entries.some((entry) => entry.subject === key && entry.lines.has(digest))) return 'held'
+	const subjects = lineSubjects(change) ?? []
+	const holds = (key: string) => entries.some((entry) => entry.subject === key && entry.lines.has(digest))
+	if (subjects.length > 0 && subjects.every((subject) => holds(subject.key))) return 'held'
 	return entries.some((entry) => entry.lines.has(digest)) ? 'superseded' : 'free'
 }
 
@@ -231,27 +249,31 @@ export function planCoverage(
 	const bySubject = new Map<string, CoveringEntry[]>()
 	for (const entry of entries) bySubject.set(entry.subject, [...bySubject.get(entry.subject) ?? [], entry])
 	const chains = new Map<string, readonly CoveringEntry[] | null>()
+	/** The entries of one subject that cover a line of `digest` from the baseline's fragment to the candidate's. */
+	const pathOf = (subject: LineSubject, digest: string): readonly CoveringEntry[] | null => {
+		const held = bySubject.get(subject.key) ?? []
+		const after = subject.fragment(candidate)
+		if (binding === 'after-state') {
+			const entry = held.find((candidateEntry) => candidateEntry.afterHash === after && candidateEntry.lines.has(digest))
+			return entry === undefined ? null : [entry]
+		}
+		const cached = chains.get(subject.key)
+		const path = cached !== undefined ? cached : chain(held, subject.fragment(baseline), after)
+		chains.set(subject.key, path)
+		return path !== null && path.some((entry) => entry.lines.has(digest)) ? path : null
+	}
 	return {
 		covers(line) {
-			const key = subjectKeyOf(line)
-			const subject = line.subject
-			if (key === null || subject === undefined) return false
-			const held = bySubject.get(key) ?? []
-			const after = lineFragmentHash(candidate, { ...line, subject })
+			const subjects = lineSubjects(line)
+			if (subjects === null) return false
 			const digest = lineDigest(line)
-			let path: readonly CoveringEntry[] | null
-			if (binding === 'after-state') {
-				const entry = held.find((candidateEntry) => candidateEntry.afterHash === after && candidateEntry.lines.has(digest))
-				path = entry === undefined ? null : [entry]
-			} else {
-				const before = lineFragmentHash(baseline, { ...line, subject })
-				const cached = chains.get(key)
-				path = cached !== undefined ? cached : chain(held, before, after)
-				chains.set(key, path)
-				if (path !== null && !path.some((entry) => entry.lines.has(digest))) path = null
+			const paths: CoveringEntry[] = []
+			for (const subject of subjects) {
+				const path = pathOf(subject, digest)
+				if (path === null) return false
+				paths.push(...path)
 			}
-			if (path === null) return false
-			for (const entry of path) used.add(entry.id)
+			for (const entry of paths) used.add(entry.id)
 			return true
 		},
 		used: () => [...used].sort(),

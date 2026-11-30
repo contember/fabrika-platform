@@ -660,8 +660,12 @@ describe('a SQL statement is planned by its file and text, not by the whole snap
 	test('a statement published in between leaves the plan valid: the planned statement deploys without waiting', async () => {
 		const w = await sqlWorld()
 		const made = await plan(w)
-		expect(made.entries).toEqual([{ subject: expect.stringMatching(/^sql-statement:src\/notes\/endpoints\.ts@[0-9a-f]{64}$/), state: 'pending' }])
-		expect(made.lines.filter((line) => line.held).map((line) => line.entry)).toEqual([made.entries[0]?.subject])
+		// The changed statement, and the scoped one it replaces, each by its file and digest.
+		const statement = expect.stringMatching(/^sql-statement:src\/notes\/endpoints\.ts@[0-9a-f]{64}$/)
+		expect(made.entries).toEqual([{ subject: statement, state: 'pending' }, { subject: statement, state: 'pending' }])
+		const held = made.lines.find((line) => line.held)?.entry
+		if (held === undefined) throw new Error('no held line')
+		expect(made.entries.map((entry) => entry.subject)).toContain(held)
 		await decidePlan(w, made.id, 'approve')
 
 		// Someone adds another statement on prod, approved by a person: the snapshot the plan saw is no longer what runs.
@@ -670,9 +674,9 @@ describe('a SQL statement is planned by its file and text, not by the whole snap
 		w.files.set('e'.repeat(40), sqlCommit('select title from notes', COUNT))
 		const deployed = await deploy(w, 'e'.repeat(40))
 		expect(deployed.status).toBe('succeeded')
-		expect((await getApprovalPlanUseCase(plans(w), made.id)).entries).toEqual([
-			{ subject: made.entries[0]?.subject, state: 'consumed', consumedByRunId: deployed.runId },
-		])
+		expect((await getApprovalPlanUseCase(plans(w), made.id)).entries).toEqual(
+			made.entries.map((entry) => ({ subject: entry.subject, state: 'consumed', consumedByRunId: deployed.runId })),
+		)
 	})
 
 	test('a change of the statement, or of the raw SQL a site declares, waits for a person; the entry stays unconsumed', async () => {

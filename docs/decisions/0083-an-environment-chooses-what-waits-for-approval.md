@@ -191,7 +191,8 @@ table policies and the dimensions' containment decide what a `ctx.sql.scope` in 
 holds while other statements, the statement's line, roles, endpoints or migrations change. It stops covering the
 statement when its text, any site's `sql`, a table or a dimension changes. A statement line carries its file, digest
 and direction (`AccessChangeDto.statement`), and a changed one also carries the digest of the statement it replaces,
-since the diff shows that removal only through it. Its identity leaves out its words, which name its line. A plan
+since the diff shows that removal only through it. Such a line binds both statements: it is covered only when the plan
+approved the new statement's count and the replaced one's, so a copy the plan kept cannot ride out with it. Its identity leaves out its words, which name its line. A plan
 stored before statements were subjects bound them to the whole snapshot under the application's entry: such a line
 has no subject now, no entry covers it, and the plan page marks it superseded, to be planned again.
 

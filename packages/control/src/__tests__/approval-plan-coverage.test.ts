@@ -155,7 +155,10 @@ describe('a SQL statement is bound by its file and text, and by the raw SQL, tab
 	test('each statement is an entry of its own, by file and digest', async () => {
 		const [base, planned] = await Promise.all([kit(SCOPED), kit(UNSCOPED)])
 		const entries = entriesOf(base, planned, 'plan')
-		expect(entries.map((entry) => entry.subject)).toEqual([`sql-statement:${ENDPOINTS}@${digestIn(planned, ENDPOINTS)}`])
+		// A changed statement binds the statement it replaces too.
+		expect(entries.map((entry) => entry.subject).sort()).toEqual(
+			[`sql-statement:${ENDPOINTS}@${digestIn(planned, ENDPOINTS)}`, `sql-statement:${ENDPOINTS}@${digestIn(base, ENDPOINTS)}`].sort(),
+		)
 		// A removed statement is bound by the digest it had.
 		const withQuery = await kit(SCOPED, { extra: queries('select count(*) from notes') })
 		expect(entriesOf(withQuery, base, 'removal').map((entry) => entry.subject)).toEqual([`sql-statement:${QUERIES}@${digestIn(withQuery, QUERIES)}`])
@@ -173,7 +176,7 @@ describe('a SQL statement is bound by its file and text, and by the raw SQL, tab
 		expect(lines.length).toBe(1)
 		const coverage = planCoverage(entries, fragmentSource(baseline), fragmentSource(candidate), 'transition')
 		expect(lines.every((line) => coverage.covers(line))).toBe(true)
-		expect(coverage.used()).toEqual(['plan-0'])
+		expect(coverage.used()).toEqual(['plan-0', 'plan-1'])
 
 		// An action is added on prod in between: no statement depends on it.
 		const [withAction, plannedWithAction] = await Promise.all([kit(SCOPED, { extra: NEW_ACTION }), kit(UNSCOPED, { extra: NEW_ACTION })])
@@ -239,6 +242,46 @@ describe('a SQL statement is bound by its file and text, and by the raw SQL, tab
 		const [swap] = lines
 		if (swap === undefined) throw new Error('no statement line')
 		expect(planCoverage(entriesOf(base, replaced, 'swap'), fragmentSource(base), fragmentSource(replaced), 'transition').covers(swap)).toBe(true)
+	})
+
+	test('a replaced statement is bound by its own count: copies the plan kept never ride out with an approved replacement', async () => {
+		const guard = 'select 1 from notes where false'
+		const count = 'select count(*) from notes'
+		/** `src/notes/queries.ts` holding these statements, in order. */
+		const holding = (...statements: readonly string[]): Promise<AccessSnapshot> =>
+			kit(SCOPED, {
+				extra: { [QUERIES]: statements.map((statement, index) => `export const q${index} = (sql) => sql(Q${index})\`${statement}\`\n`).join('') },
+			})
+		const [twoGuards, guardAndTwoCounts, twoCounts, guardAndCount, oneGuard, oneCount] = await Promise.all([
+			holding(guard, guard),
+			holding(guard, count, count),
+			holding(count, count),
+			holding(guard, count),
+			holding(guard),
+			holding(count),
+		])
+		const uncovered = (entries: CoveringEntry[], from: AccessSnapshot, to: AccessSnapshot): void => {
+			const lines = statementLines(from, to)
+			expect(lines.length).toBeGreaterThan(0)
+			for (const binding of BINDINGS) {
+				const coverage = planCoverage(entries, fragmentSource(from), fragmentSource(to), binding)
+				expect(lines.every((line) => coverage.covers(line))).toBe(false)
+			}
+		}
+		// Approved: one guard of two replaced, one count new. Deployed from the same baseline: both guards replaced.
+		uncovered(entriesOf(twoGuards, guardAndTwoCounts, 'plan'), twoGuards, twoCounts)
+		// Approved: one guard of two replaced. Deployed after a guard went: the last guard replaced.
+		uncovered(entriesOf(twoGuards, guardAndCount, 'plan'), oneGuard, oneCount)
+		// The approved replacement itself is covered under both bindings, and uses the entries of both statements.
+		const exact = entriesOf(twoGuards, guardAndCount, 'plan')
+		expect(exact.map((entry) => entry.subject).sort()).toEqual(
+			[`sql-statement:${QUERIES}@${digestIn(oneCount, QUERIES)}`, `sql-statement:${QUERIES}@${digestIn(oneGuard, QUERIES)}`].sort(),
+		)
+		for (const binding of BINDINGS) {
+			const coverage = planCoverage(exact, fragmentSource(twoGuards), fragmentSource(guardAndCount), binding)
+			expect(statementLines(twoGuards, guardAndCount).every((line) => coverage.covers(line))).toBe(true)
+			expect(coverage.used()).toEqual(['plan-0', 'plan-1'])
+		}
 	})
 
 	test('a SQL-statement line without its statement, as classified before lines carried it, has no subject and is never covered', async () => {
