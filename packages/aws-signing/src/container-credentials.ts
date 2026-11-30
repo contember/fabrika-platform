@@ -59,17 +59,26 @@ export function containerCredentials(relativeUri: string, options: ContainerCred
 	const valid = (set: AwsCredentials | undefined, time: number): set is AwsCredentials =>
 		set !== undefined && (set.expiresAt === undefined || time < set.expiresAt)
 	const fetchSet = async (): Promise<AwsCredentials> => {
-		const response = await fetcher(url, { redirect: 'manual', signal: AbortSignal.timeout(CREDENTIAL_FETCH_TIMEOUT_MS) })
-		if (!response.ok) {
-			await response.body?.cancel()
-			throw new Error(`the container credentials endpoint answered ${response.status}`)
+		// A deadline cleared once the answer is read, not `AbortSignal.timeout`: on workerd an uncleared timer keeps a
+		// Durable Object awake until it fires, and this module reaches a Cloudflare application's bundle through
+		// `@fabrika/email`.
+		const deadline = new AbortController()
+		const timer = setTimeout(() => deadline.abort(), CREDENTIAL_FETCH_TIMEOUT_MS)
+		try {
+			const response = await fetcher(url, { redirect: 'manual', signal: deadline.signal })
+			if (!response.ok) {
+				await response.body?.cancel()
+				throw new Error(`the container credentials endpoint answered ${response.status}`)
+			}
+			const text = await boundedText(response)
+			const parsed = text === null ? null : parseContainerCredentials(text)
+			if (parsed === null) {
+				throw new Error('the container credentials endpoint answered no credentials')
+			}
+			return parsed
+		} finally {
+			clearTimeout(timer)
 		}
-		const text = await boundedText(response)
-		const parsed = text === null ? null : parseContainerCredentials(text)
-		if (parsed === null) {
-			throw new Error('the container credentials endpoint answered no credentials')
-		}
-		return parsed
 	}
 	const refresh = (): Promise<void> => {
 		refreshing ??= fetchSet()

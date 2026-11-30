@@ -46,6 +46,7 @@ WORKDIR /opt/fabrika
 COPY packages/runner-container/docker/package.json ./package.json
 COPY packages/app ./packages/app
 COPY packages/auth-core ./packages/auth-core
+COPY packages/aws-signing ./packages/aws-signing
 COPY packages/check ./packages/check
 COPY packages/email ./packages/email
 COPY packages/jwks ./packages/jwks
