@@ -57,6 +57,7 @@ import {
 	rereadDataLoss,
 	runningSnapshot,
 } from './approval/publish'
+import { queuePullRequestRefresh } from './approval/pull-request-check'
 import { assertManualCommitReachable } from './approval/request'
 import {
 	type AccessSnapshot,
@@ -641,6 +642,23 @@ interface DeployResult {
 }
 
 /**
+ * The checks of open pull requests name the baseline a publication replaced, so they are queued again. Information
+ * only: a failure is one log line and never fails the deploy.
+ */
+async function refreshPullRequestChecks(
+	deps: Pick<RunDeps, 'repositories'> & { readonly queue: Pick<JobQueue<ControlJobMessage>, 'send'> },
+	appEnv: Pick<AppEnvRow, 'app_id' | 'env'>,
+	log: (line: string) => void,
+): Promise<void> {
+	try {
+		const queued = await queuePullRequestRefresh(deps, appEnv.app_id, appEnv.env)
+		if (queued > 0) log(`access: queued the access check of ${queued} open pull request${queued === 1 ? '' : 's'} against the new baseline`)
+	} catch {
+		log('access: could not queue the access checks of open pull requests; their next push or re-run checks them')
+	}
+}
+
+/**
  * Execute one queued deploy through the statically selected provider.
  *
  * Core owns locking and terminal database transitions. The provider owns source delivery, deploy
@@ -956,6 +974,9 @@ async function deployUnder(
 			if (publication.kind === 'parked') {
 				await runLogs.flush()
 				return { runId, status: 'awaiting_approval' }
+			}
+			if (deps.queue !== undefined && sandbox === null) {
+				await refreshPullRequestChecks({ ...deps, queue: deps.queue }, appEnv, (line) => runLogs.log(line))
 			}
 			published = {
 				candidate: publication.candidate,

@@ -10,6 +10,7 @@ import { DevSandboxRepository } from './dev-sandboxes'
 import { MailMessageRepository } from './mail-messages'
 import { MailRuleRepository } from './mail-rules'
 import { MembershipKeyRepository } from './membership-keys'
+import { OpenPullRequestRepository } from './open-pull-requests'
 import { OperationsCatalogRepository } from './operations-catalog'
 import { OperationsReleaseRepository } from './operations-releases'
 import { OpsKeyRepository } from './ops-keys'
@@ -43,6 +44,7 @@ export interface ControlRepositories {
 	tokenKeys: TokenKeyRepository
 	pushKeys: PushKeyRepository
 	pullRequestAccessChecks: PullRequestAccessCheckRepository
+	openPullRequests: OpenPullRequestRepository
 	opsKeys: OpsKeyRepository
 	platformTransportKeys: PlatformTransportKeyRepository
 	mailMessages: MailMessageRepository
@@ -82,6 +84,7 @@ export function createControlRepositories(db: SqlDatabase, options: ControlRepos
 		tokenKeys: new TokenKeyRepository(db),
 		pushKeys: new PushKeyRepository(db),
 		pullRequestAccessChecks: new PullRequestAccessCheckRepository(db, now, options.runDocuments ?? null),
+		openPullRequests: new OpenPullRequestRepository(db, now),
 		opsKeys: new OpsKeyRepository(db),
 		platformTransportKeys: new PlatformTransportKeyRepository(db),
 		mailMessages: new MailMessageRepository(db, options.mailContent ?? null),

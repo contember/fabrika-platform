@@ -227,7 +227,10 @@ digest pair that a later run consumes when its digests match. That rewrites ADR-
    (bounded) whose compared set, by the selection rule of "Which environments are compared", includes that
    environment: those whose base its trigger matches and, for a protected environment, every open pull request of the
    app's repository. Witness: a publication re-posts a stale check, including a `prod` publication triggered by a
-   `refs/tags/v*` tag (`webhook.ts:58`, `poll.ts:145`), which refreshes a pull request to `main`.
+   `refs/tags/v*` tag (`webhook.ts:58`, `poll.ts:145`), which refreshes a pull request to `main`. Decided at build
+   time: Control remembers open pull requests from their deliveries (`open_pull_requests`, migration `0055`) rather
+   than listing them, which would need the App's "Pull requests: read"; at most 20 per publication, the newest first, and
+   a pull request opened before the upgrade is refreshed after its next delivery.
 
 ## Open questions
 
