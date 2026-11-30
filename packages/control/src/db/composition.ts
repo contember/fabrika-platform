@@ -18,6 +18,7 @@ import { RepoPollingRepository } from './polling'
 import { ControlRegistryRepository } from './registry'
 import { ApplicationObjectsRepository, RestoreRepository } from './restores'
 import { RunRepository } from './runs'
+import { PushKeyRepository } from './push-keys'
 import { TokenKeyRepository } from './token-keys'
 import { WorkloadCredentialRepository } from './workload-credentials'
 import { WorkspaceRepository } from './workspaces'
@@ -39,6 +40,7 @@ export interface ControlRepositories {
 	workloadCredentials: WorkloadCredentialRepository
 	membershipKeys: MembershipKeyRepository
 	tokenKeys: TokenKeyRepository
+	pushKeys: PushKeyRepository
 	opsKeys: OpsKeyRepository
 	platformTransportKeys: PlatformTransportKeyRepository
 	mailMessages: MailMessageRepository
@@ -76,6 +78,7 @@ export function createControlRepositories(db: SqlDatabase, options: ControlRepos
 		workloadCredentials: new WorkloadCredentialRepository(db),
 		membershipKeys: new MembershipKeyRepository(db),
 		tokenKeys: new TokenKeyRepository(db),
+		pushKeys: new PushKeyRepository(db),
 		opsKeys: new OpsKeyRepository(db),
 		platformTransportKeys: new PlatformTransportKeyRepository(db),
 		mailMessages: new MailMessageRepository(db, options.mailContent ?? null),

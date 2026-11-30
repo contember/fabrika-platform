@@ -133,3 +133,33 @@ export function pushInboxRequest(body: Uint8Array): { readonly endpoint: string 
 export function isVapidPublicKey(key: string): boolean {
 	return p256Point.safeParse(key).data === key
 }
+
+/** A P-256 private scalar: 32 bytes, unpadded base64url. */
+const PRIVATE_SCALAR = /^[A-Za-z0-9_-]{43}$/
+
+/** One VAPID key pair of `FABRIKA_PUSH_KEYS`. */
+export interface VapidKeyPair {
+	readonly publicKey: string
+	readonly privateKey: string
+}
+
+/**
+ * The pairs of `FABRIKA_PUSH_KEYS` (ADR-0088 §9): `<public key>:<private key>` entries joined by `,`, the current key
+ * first. Absent or empty is no key, and the subscription row records nothing; a malformed value is a boot refusal.
+ */
+export function readPushKeys(value: string | undefined, problems: string[]): readonly VapidKeyPair[] {
+	const text = value?.trim() ?? ''
+	if (text === '') {
+		return []
+	}
+	const pairs = text.split(',').map((entry) => {
+		const [publicKey = '', privateKey = '', ...rest] = entry.split(':')
+		return rest.length === 0 && isVapidPublicKey(publicKey) && PRIVATE_SCALAR.test(privateKey) ? { publicKey, privateKey } : null
+	})
+	const valid = pairs.filter((pair): pair is VapidKeyPair => pair !== null)
+	if (valid.length !== pairs.length || new Set(valid.map((pair) => pair.publicKey)).size !== valid.length) {
+		problems.push('FABRIKA_PUSH_KEYS is not a list of <public key>:<private key> entries of P-256 keys, each key once')
+		return []
+	}
+	return valid
+}

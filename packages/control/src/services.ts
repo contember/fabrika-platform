@@ -33,6 +33,7 @@ import { type PlatformTransportPort, VaultPlatformTransport } from './platform-t
 import { type ProxySecrets, VaultProxySecrets } from './proxy-secret'
 import { cancelDeploy, type RunDeps } from './run-lifecycle'
 import { VaultSecretResolver } from './secret-resolver'
+import { type PushKeysPort, VaultPushKeys } from './push-keys'
 import { type TokenKeysPort, VaultTokenKeys } from './token-keys'
 import { Vault } from './vault'
 import { iamWorkloadKeyIssuer, VaultWorkloadCredentials, type WorkloadCredentialsPort } from './workload-credentials'
@@ -119,6 +120,7 @@ export async function buildRunDeps(env: Env, provider: ControlProvider): Promise
 		...membershipTransportDeps(env),
 		...platformTransportDeps(env),
 		...tokenKeyDeps(env),
+		...pushKeyDeps(env),
 		...opsKeyDeps(env),
 		// A deploy that brings a migration asks the object first (ADR-0069 §3); without the channel it never deploys.
 		...(opsTransport === undefined ? {} : { ops: opsTransport }),
@@ -136,6 +138,11 @@ export function iamSchemaDeps(env: Env): { iamSchema?: IamSchemaPort } {
 /** The token keys live in the vault, so an installation without one keeps none, and a contract with a purpose does not deploy. */
 export function tokenKeyDeps(env: Env): { tokenKeys?: TokenKeysPort } {
 	return env.FABRIKA_CONTROL_VAULT_KEY === undefined ? {} : { tokenKeys: new VaultTokenKeys(repositories(env).tokenKeys, () => vault(env)) }
+}
+
+/** The push keys live in the vault too, so a contract that notifies does not deploy on an installation without one. */
+export function pushKeyDeps(env: Env): { pushKeys?: PushKeysPort } {
+	return env.FABRIKA_CONTROL_VAULT_KEY === undefined ? {} : { pushKeys: new VaultPushKeys(repositories(env).pushKeys, () => vault(env)) }
 }
 
 /** The ops keys live in the vault, so an installation without one keeps none, and a deploy at a gated release fails. */

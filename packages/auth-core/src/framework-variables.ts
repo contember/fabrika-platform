@@ -14,6 +14,12 @@ export const FABRIKA_SOURCE_MAP_UPLOAD_KEY = 'FABRIKA_SOURCE_MAP_UPLOAD_KEY'
  * the signing key first, then each retired key still verifying. Written only for a contract that declares token purposes.
  */
 export const FABRIKA_TOKEN_KEYS = 'FABRIKA_TOKEN_KEYS'
+/**
+ * The environment's Web Push (VAPID) keys, ADR-0088 §9: `<public key>:<private key>` entries joined by `,`, each part an
+ * unpadded base64url P-256 key (the uncompressed point, the scalar), the current key first, then each retired one the
+ * sender still signs older subscriptions with. Written only for a contract that declares notifications.
+ */
+export const FABRIKA_PUSH_KEYS = 'FABRIKA_PUSH_KEYS'
 /** The environment's canonical origin (`https://crm.example`), which `ctx.url` builds absolute links on. */
 export const FABRIKA_APP_ORIGIN = 'FABRIKA_APP_ORIGIN'
 /** The digests of the environment's ops keys, which the object checks Control's key against (`parseOpsKeyDigests`, ADR-0069). */
@@ -65,6 +71,7 @@ export const FRAMEWORK_VARIABLE_NAMES = [
 	FABRIKA_SOURCE_MAP_UPLOAD,
 	FABRIKA_SOURCE_MAP_UPLOAD_KEY,
 	FABRIKA_TOKEN_KEYS,
+	FABRIKA_PUSH_KEYS,
 	FABRIKA_APP_ORIGIN,
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_EGRESS_REFUSED_HOSTS,

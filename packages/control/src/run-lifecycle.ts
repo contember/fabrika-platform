@@ -8,6 +8,7 @@ import {
 	FABRIKA_IAM_ISSUER,
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_PROXY_SECRET,
+	FABRIKA_PUSH_KEYS,
 	FABRIKA_TOKEN_KEYS,
 	isFrameworkVariableName,
 	MANAGED_VARIABLE_NAMES,
@@ -127,6 +128,7 @@ import type { ProxySecrets } from './proxy-secret'
 import { isWorkspaceRef } from './ref-match'
 import { projectedReturnOrigins } from './return-origins'
 import { appSecretPurpose, providerKeepsSecrets, type SecretResolver } from './secret-resolver'
+import { declaresNotifications, type PushKeysPort } from './push-keys'
 import { longestTokenLifetime, type TokenKeysPort } from './token-keys'
 import type { Vault } from './vault'
 import {
@@ -186,6 +188,11 @@ export interface RunDeps {
 	 * declares a token purpose does not deploy.
 	 */
 	tokenKeys?: TokenKeysPort
+	/**
+	 * Each environment's Web Push keys, sealed in the vault (ADR-0088 §9); absent without a vault, and then a contract that
+	 * declares notifications does not deploy.
+	 */
+	pushKeys?: PushKeysPort
 	/** Each environment's ops key, sealed in the vault (ADR-0069); absent without a vault, and then a gated deploy fails. */
 	opsKeys?: OpsKeysPort
 	/**
@@ -1047,6 +1054,8 @@ async function deployUnder(
 			: null
 		const tokenKeys = dryRun ? null : await reconcileTokenKeys(deps.tokenKeys, app.id, appEnv.env, approvedContract)
 		managedEnvironment[FABRIKA_TOKEN_KEYS] = tokenKeys
+		// `null` removes the keys from an environment whose contract no longer notifies; Control keeps them for its return.
+		managedEnvironment[FABRIKA_PUSH_KEYS] = dryRun ? null : await reconcilePushKeys(deps.pushKeys, app.id, appEnv.env, approvedContract)
 		// Only an environment with a domain, at a release the provider serves the ops channel at, gets the digests (ADR-0069);
 		// `null` removes them after a downgrade.
 		const approvedAccess = registration.environment.access
@@ -1599,6 +1608,21 @@ async function reconcileWorkloadKeys(
 const NO_WORKLOAD_KEYS: HandedWorkloadKeys = { variables: {}, expiresAt: null }
 
 /** The signing and verifying keys of the contract's token purposes; `null` for a contract that declares none. */
+async function reconcilePushKeys(
+	keys: PushKeysPort | undefined,
+	appId: string,
+	env: string,
+	contract: ContractArtifact | null,
+): Promise<string | null> {
+	if (keys !== undefined) {
+		return keys.reconcile(appId, env, contract)
+	}
+	if (declaresNotifications(contract)) {
+		throw new Error('the contract declares notifications, and this installation cannot keep their keys (it needs FABRIKA_CONTROL_VAULT_KEY)')
+	}
+	return null
+}
+
 async function reconcileTokenKeys(
 	keys: TokenKeysPort | undefined,
 	appId: string,
