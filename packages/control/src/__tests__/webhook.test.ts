@@ -531,7 +531,27 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 			expect(queue.sent).toEqual([job])
 		})
 
-		test.each(['closed', 'labeled', 'assigned'])('a %s delivery is a 204 no-op', async (action) => {
+		test('an open pull request is remembered with its head and base; a close from its installation forgets it', async () => {
+			const { harness, deps } = await seeded()
+			const remembered = () => harness.db.openPullRequests.newest(CONNECTION_ID, normalizeRepoUrl('https://github.com/acme/app.git'), 10)
+
+			expect((await handleWebhook(await pullRequestRequest({ action: 'opened' }), deps)).status).toBe(202)
+			expect(await remembered()).toMatchObject([{ connection_id: CONNECTION_ID, pull_number: 7, installation_id: 42, head_sha: HEAD, base_ref: 'main' }])
+
+			expect((await handleWebhook(await pullRequestRequest({ action: 'closed', installationId: 43 }), deps)).status).toBe(204)
+			expect(await remembered()).toHaveLength(1)
+			expect((await handleWebhook(await pullRequestRequest({ action: 'closed' }), deps)).status).toBe(204)
+			expect(await remembered()).toEqual([])
+		})
+
+		test('a pull request of a connection whose check state is off is not remembered', async () => {
+			const { harness, deps } = await seeded('off')
+
+			await handleWebhook(await pullRequestRequest({ action: 'opened' }), deps)
+			expect(await harness.db.openPullRequests.newest(CONNECTION_ID, normalizeRepoUrl('https://github.com/acme/app.git'), 10)).toEqual([])
+		})
+
+		test.each(['closed', 'labeled', 'assigned'])('a %s delivery queues nothing (204)', async (action) => {
 			const { queue, deps } = await seeded()
 
 			expect((await handleWebhook(await pullRequestRequest({ action }), deps)).status).toBe(204)

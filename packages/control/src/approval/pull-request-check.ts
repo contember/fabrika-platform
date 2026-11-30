@@ -4,14 +4,14 @@
 
 import { gate, type PullRequestAccessResultDto } from '@fabrika/control-contract'
 import type { GitHubCheckRunInput, GitHubChecksClient } from '@fabrika/github-app'
-import { uuidv7 } from '@fabrika/platform'
+import { type JobQueue, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import type { AppEnvRow, AppRow, ControlRepositories } from '../db'
 import type { PullRequestAccessCheckRow } from '../db/pull-request-checks'
 import type { OpenChecks } from '../github/connections/checks'
 import type { CommitFiles, CommitSource } from '../github/source/commit-files'
 import { SourceFailure } from '../github/source/failure'
-import { parseGitHubRepo } from '../github/triggers/push-event'
+import { normalizeRepoUrl, parseGitHubRepo } from '../github/triggers/push-event'
 import { refMatches } from '../ref-match'
 import type { PullRequestAccessJobMessage } from '../run-lifecycle'
 import { appEnvPolicy } from './categories'
@@ -150,6 +150,46 @@ interface Pending {
 	readonly previous: number | null
 	/** The row of the posted check a person asked to re-run, at the same baseline; null for a first check. */
 	readonly rerun: PullRequestAccessCheckRow | null
+}
+
+/** At most this many open pull requests are checked again after one publication, the most recently moved first. */
+export const REFRESHED_PULL_REQUESTS = 20
+/** How many of a repository's open pull requests one publication reads to find those. */
+const OPEN_PULL_REQUEST_SCAN = 200
+
+/**
+ * After an environment publishes, the checks of open pull requests name the baseline it replaced: queue the check again
+ * for those whose compared set holds the environment. Control knows a pull request only from its deliveries
+ * (`open_pull_requests`), so one opened before it remembered them is refreshed after its next delivery.
+ */
+export async function queuePullRequestRefresh(
+	deps: { readonly repositories: ControlRepositories; readonly queue: Pick<JobQueue<PullRequestAccessJobMessage>, 'send'> },
+	appId: string,
+	env: string,
+): Promise<number> {
+	const app = await deps.repositories.registry.getApp(appId)
+	if (app === null || app.github_connection_id === null || app.github_installation_id === null) return 0
+	const connectionId = app.github_connection_id
+	const installationId = app.github_installation_id
+	const connection = await deps.repositories.githubConnections.getConnectionByBinding(connectionId, installationId)
+	if (connection === null || connection.checkRuns === 'off') return 0
+	const envs = await deps.repositories.registry.listAppEnvs(app.id)
+	const open = await deps.repositories.openPullRequests.newest(connectionId, normalizeRepoUrl(app.repo_url), OPEN_PULL_REQUEST_SCAN)
+	const stale = open
+		.filter((pull) => pull.installation_id === installationId && comparedEnvironments(envs, pull.base_ref).some((compared) => compared.env === env))
+		.slice(0, REFRESHED_PULL_REQUESTS)
+	for (const pull of stale) {
+		await deps.queue.send({
+			kind: 'pull_request_access',
+			connectionId,
+			installationId,
+			appId: app.id,
+			pullNumber: pull.pull_number,
+			headSha: pull.head_sha,
+			baseRef: pull.base_ref,
+		})
+	}
+	return stale.length
 }
 
 /**

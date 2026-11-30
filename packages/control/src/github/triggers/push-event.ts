@@ -33,6 +33,13 @@ export interface PullRequestEvent {
 	readonly fork: boolean
 }
 
+/** A closed pull request: Control forgets it, so no publication refreshes its check again. */
+export interface PullRequestClosed {
+	readonly repoUrl: string
+	readonly installationId: number
+	readonly pullNumber: number
+}
+
 /** A person asked GitHub to re-run one access check run: the head and the pull request it was posted for. */
 export interface CheckRunRerequest {
 	readonly repoUrl: string
@@ -52,12 +59,13 @@ export interface InstallationAcceptance {
 }
 
 /**
- * A verified delivery: a push, a pull request whose head Control checks, a re-run of an access check, an installation
- * that accepted new permissions, or another event (a `ping`, a closed pull request) that Control acknowledges and ignores.
+ * A verified delivery: a push, a pull request whose head Control checks or that was closed, a re-run of an access check,
+ * an installation that accepted new permissions, or another event (a `ping`, a label) that Control acknowledges and ignores.
  */
 export type VerifiedDelivery =
 	| { readonly kind: 'push'; readonly push: PushEvent }
 	| { readonly kind: 'pull_request'; readonly pullRequest: PullRequestEvent }
+	| { readonly kind: 'pull_request_closed'; readonly closed: PullRequestClosed }
 	| { readonly kind: 'check_run'; readonly rerequest: CheckRunRerequest }
 	| { readonly kind: 'installation'; readonly acceptance: InstallationAcceptance }
 	| { readonly kind: 'ignored' }
@@ -208,27 +216,34 @@ const pushPayloadSchema = z.object({
 const CHECKED_ACTIONS = new Set(['opened', 'synchronize', 'reopened', 'edited'])
 
 /**
- * Decode a verified `pull_request` payload. `ignored` for an action that changes neither the head nor the base (a
- * close, a label, a title edit); null for a payload that does not decode.
+ * Decode a verified `pull_request` payload: a delivery that may change what was checked, or a close. `ignored` for an
+ * action that changes neither the head nor the base (a label, a title edit); null for a payload that does not decode.
  */
-export function decodePullRequestEvent(body: unknown): PullRequestEvent | 'ignored' | null {
+export function decodePullRequestEvent(
+	body: unknown,
+): Extract<VerifiedDelivery, { kind: 'pull_request' | 'pull_request_closed' }> | 'ignored' | null {
 	const parsed = pullRequestPayloadSchema.safeParse(body)
 	if (!parsed.success) return null
 	const { action, number, pull_request: pullRequest, repository, installation, changes } = parsed.data
-	if (!CHECKED_ACTIONS.has(action) || (action === 'edited' && changes?.base === undefined)) return 'ignored'
+	const closed = action === 'closed'
+	if (!closed && (!CHECKED_ACTIONS.has(action) || (action === 'edited' && changes?.base === undefined))) return 'ignored'
 	const repoUrl = repository.clone_url ?? repository.html_url
 	if (repoUrl === undefined) return null
 	// As a push without one: no installation can be matched to a connection's apps.
 	if (installation === undefined) return 'ignored'
+	if (closed) return { kind: 'pull_request_closed', closed: { repoUrl, installationId: installation.id, pullNumber: number } }
 	const headRepository = pullRequest.head.repo?.id
 	return {
-		repoUrl,
-		installationId: installation.id,
-		pullNumber: number,
-		headSha: pullRequest.head.sha,
-		baseRef: pullRequest.base.ref,
-		// A deleted fork leaves the head without a repository.
-		fork: headRepository !== repository.id,
+		kind: 'pull_request',
+		pullRequest: {
+			repoUrl,
+			installationId: installation.id,
+			pullNumber: number,
+			headSha: pullRequest.head.sha,
+			baseRef: pullRequest.base.ref,
+			// A deleted fork leaves the head without a repository.
+			fork: headRepository !== repository.id,
+		},
 	}
 }
 
@@ -331,8 +346,7 @@ const verifyPushWebhook = async (request: Request, secret: string): Promise<Veri
 	}
 	if (event === 'pull_request') {
 		const pullRequest = decodePullRequestEvent(body)
-		if (pullRequest === 'ignored') return { kind: 'ignored' }
-		return pullRequest === null ? null : { kind: 'pull_request', pullRequest }
+		return pullRequest === 'ignored' ? { kind: 'ignored' } : pullRequest
 	}
 	if (event === 'check_run') {
 		const rerequest = decodeCheckRunRerequest(body)

@@ -7,14 +7,14 @@ import { type BlobStore, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { getPullRequestAccessUseCase } from '../approval/pull-request-access'
-import { runPullRequestAccessJob } from '../approval/pull-request-check'
+import { REFRESHED_PULL_REQUESTS, runPullRequestAccessJob } from '../approval/pull-request-check'
 import { approvedSnapshot, snapshotDigest } from '../approval/snapshot'
 import type { ControlRepositories } from '../db'
 import type { ChecksAccess, ChecksOpenInput } from '../github/connections/checks'
 import type { CommitSource } from '../github/source/commit-files'
 import { SourceFailure } from '../github/source/failure'
 import { appScope, envScope } from '../iam'
-import { executeDeploy, type PullRequestAccessJobMessage } from '../run-lifecycle'
+import { type ControlJobMessage, executeDeploy, type PullRequestAccessJobMessage } from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
 import { memoryCommits } from './helpers/commits'
 import { BASE, edited, WITH_EXPORT } from './helpers/contracts'
@@ -57,6 +57,10 @@ interface World {
 	/** The next create fails, as a GitHub that does not answer. */
 	failNextPost: boolean
 	readonly clock: { now: number }
+	/** What deploys queued: the access checks a publication refreshes. */
+	readonly queued: ControlJobMessage[]
+	/** The queue refuses every message. */
+	queueDown: boolean
 }
 
 async function world(): Promise<World> {
@@ -76,6 +80,8 @@ async function world(): Promise<World> {
 		nextCheckRunId: 5_000_000_001,
 		failNextPost: false,
 		clock,
+		queued: [],
+		queueDown: false,
 	}
 	sqlite.query(`INSERT INTO github_source_connections_keyed (
 		connection_id, app_id, app_slug, app_html_url, app_owner, app_name, app_public,
@@ -137,7 +143,13 @@ async function deploy(w: World, env: string, sha: string): Promise<string> {
 		provider: provider(sha),
 		secrets: new VaultSecretResolver({}),
 		lock: makeFakeLock(w.db),
-		queue: { send: () => Promise.resolve() },
+		queue: {
+			send: (message) => {
+				if (w.queueDown) return Promise.reject(new Error('queue unavailable'))
+				w.queued.push(message)
+				return Promise.resolve()
+			},
+		},
 		logs,
 		runLogs: { put: logs.put, get: () => Promise.resolve(null) },
 		commits: commits(w),
@@ -474,5 +486,71 @@ describe('the console page of an access check', () => {
 		}
 		await expect(page(w, 'stage', UNCHANGED)).rejects.toMatchObject({ httpStatus: 404, message: 'access check not found' })
 		await expect(page(w, 'preview', WIDENS)).rejects.toMatchObject({ httpStatus: 404, message: 'access check not found' })
+	})
+})
+
+describe('the access checks a publication refreshes', () => {
+	const open = async (w: World, pullNumber: number, baseRef: string, headSha = WIDENS) => {
+		w.clock.now += 1
+		await w.db.openPullRequests.record({
+			connection_id: 'connection-a',
+			repo_url: 'github.com/acme/notes',
+			pull_number: pullNumber,
+			installation_id: 42,
+			head_sha: headSha,
+			base_ref: baseRef,
+		})
+	}
+	const refreshed = (w: World) => w.queued.flatMap((queued) => ('kind' in queued && queued.kind === 'pull_request_access' ? [queued] : []))
+
+	test('a publication of the environment a merge deploys re-posts the stale check of a pull request into its branch', async () => {
+		const w = await world()
+		await open(w, 7, 'main')
+		await open(w, 8, 'preview', UNCHANGED)
+		await job(w, WIDENS)
+		const stale = w.posted.find((check) => check.input.name === 'fabrika access (stage)')
+		w.posted.length = 0
+
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+
+		// #8 merges into `preview`, whose environment did not publish, and `stage` is not protected.
+		expect(refreshed(w)).toEqual([message(WIDENS)])
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
+		expect(w.posted).toMatchObject([{ method: 'update', id: stale?.id, input: { name: 'fabrika access (stage)', conclusion: 'success' } }])
+	})
+
+	test('a tag publication of the protected environment refreshes every open pull request, the newest first, at most 20', async () => {
+		const w = await world()
+		for (let pullNumber = 1; pullNumber <= REFRESHED_PULL_REQUESTS + 5; pullNumber++) {
+			await open(w, pullNumber, pullNumber % 2 === 0 ? 'main' : 'feature')
+		}
+
+		// `live` deploys on `refs/tags/v*`: a pull request into `main` is compared with it only because it is protected.
+		expect(await deploy(w, 'live', UNCHANGED)).toBe('succeeded')
+
+		const numbers = refreshed(w).map((queued) => queued.pullNumber)
+		expect(numbers).toHaveLength(REFRESHED_PULL_REQUESTS)
+		expect(numbers).toEqual(Array.from({ length: REFRESHED_PULL_REQUESTS }, (_, index) => REFRESHED_PULL_REQUESTS + 5 - index))
+	})
+
+	test('a closed pull request, or a connection whose check is off, is not refreshed', async () => {
+		const w = await world()
+		await open(w, 7, 'main')
+		await w.db.openPullRequests.close('connection-a', 'github.com/acme/notes', 7)
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+		expect(refreshed(w)).toEqual([])
+
+		await open(w, 9, 'main')
+		w.sqlite.query(`UPDATE github_source_connections_keyed SET check_runs = 'off' WHERE connection_id = 'connection-a'`).run()
+		expect(await deploy(w, 'stage', UNCHANGED)).toBe('succeeded')
+		expect(refreshed(w)).toEqual([])
+	})
+
+	test('a queue that refuses the refresh does not fail the deploy', async () => {
+		const w = await world()
+		await open(w, 7, 'main')
+		w.queueDown = true
+
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
 	})
 })

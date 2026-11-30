@@ -16,6 +16,7 @@ import {
 	type InstallationAcceptance,
 	normalizeRepoUrl,
 	parseGitHubRepo,
+	type PullRequestClosed,
 	type PullRequestEvent,
 	type PushWebhookVerifier,
 	type VerifiedDelivery,
@@ -50,6 +51,7 @@ export async function handleWebhook(request: Request, deps: WebhookDeps): Promis
 	}
 	if (delivery.kind === 'ignored') return new Response(null, { status: 204 })
 	if (delivery.kind === 'pull_request') return enqueueAccessChecks(delivery.pullRequest, deps)
+	if (delivery.kind === 'pull_request_closed') return forgetPullRequest(delivery.closed, deps)
 	if (delivery.kind === 'check_run') return rerunAccessCheck(delivery.rerequest, deps)
 	if (delivery.kind === 'installation') return recordAcceptance(delivery.acceptance, deps)
 	const push = delivery.push
@@ -98,8 +100,20 @@ export async function handleWebhook(request: Request, deps: WebhookDeps): Promis
 async function enqueueAccessChecks(pullRequest: PullRequestEvent | CheckRunRerequest, deps: WebhookDeps, rerequested = false): Promise<Response> {
 	const connection = await deps.repositories.githubConnections.getConnectionById(deps.connectionId)
 	if (connection === null || connection.checkRuns === 'off') return new Response(null, { status: 204 })
-	const apps = await getConnectionApps(normalizeRepoUrl(pullRequest.repoUrl), pullRequest.installationId, deps.connectionId, deps.repositories)
+	const repoUrl = normalizeRepoUrl(pullRequest.repoUrl)
+	const apps = await getConnectionApps(repoUrl, pullRequest.installationId, deps.connectionId, deps.repositories)
 	if (apps.length === 0) return new Response(null, { status: 204 })
+	if (!rerequested) {
+		// Remembered so that a later publication can check the head again (`queuePullRequestRefresh`).
+		await deps.repositories.openPullRequests.record({
+			connection_id: deps.connectionId,
+			repo_url: repoUrl,
+			pull_number: pullRequest.pullNumber,
+			installation_id: pullRequest.installationId,
+			head_sha: pullRequest.headSha,
+			base_ref: pullRequest.baseRef,
+		})
+	}
 	for (const app of apps) {
 		await deps.queue.send({
 			kind: 'pull_request_access',
@@ -113,6 +127,14 @@ async function enqueueAccessChecks(pullRequest: PullRequestEvent | CheckRunRereq
 		})
 	}
 	return json({ queued: apps.length }, { status: 202 })
+}
+
+/** A closed pull request is forgotten, whatever the connection's check state, so no publication checks it again. */
+async function forgetPullRequest(closed: PullRequestClosed, deps: WebhookDeps): Promise<Response> {
+	const connection = await deps.repositories.githubConnections.getConnectionById(deps.connectionId)
+	if (connection === null || connection.installationId !== closed.installationId) return new Response(null, { status: 204 })
+	await deps.repositories.openPullRequests.close(deps.connectionId, normalizeRepoUrl(closed.repoUrl), closed.pullNumber)
+	return new Response(null, { status: 204 })
 }
 
 /** A re-run of a check run the connection's own App created computes the head again; any other App's run is not ours. */

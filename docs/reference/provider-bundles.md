@@ -384,6 +384,19 @@ write only. A refused token means the owner has not accepted Checks yet: it reco
 nothing. `pull_request_access_checks` keeps one row per head, environment and baseline, so a repeated delivery posts
 nothing. A new baseline replaces the head's earlier check run.
 
+A publication refreshes the checks it made stale. Control remembers each open pull request of a connection's
+repositories from its deliveries (`open_pull_requests`: the head and the base). opened, synchronize, reopened and a
+base edit write the row, and closed deletes it. When an environment publishes, the check is queued again for the open
+pull requests whose compared set holds that environment, the most recently moved first, at most 20
+(`queuePullRequestRefresh`, `REFRESHED_PULL_REQUESTS`):
+
+- for an environment the merge deploys, those into its branch;
+- for a protected one, all of them, so a production that deploys on a version tag refreshes a pull request into `main`.
+
+The App needs no pull request permission for this. A pull request opened before an installation upgraded to this
+release, or while the connection's check was `off`, is not remembered until its next delivery, so a publication
+refreshes it only after that. A refresh that cannot be queued is one line in the run's log, and never fails the deploy.
+
 Each row also keeps the result it posted: the classification in the approval page's shape, or the refusal. On the
 Worker it is an object under `access/` in `RUN_LOGS`, as a run's classification is. A check run's details link opens
 `/access-checks/<app>/<env>/<head sha>` in the console, which reads it through `apps.environments.pullRequestAccess.get`.
