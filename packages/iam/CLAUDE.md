@@ -778,10 +778,14 @@ fails if that stops being true — it is the guard, not documentation of one.
   `px_` key refused; they write no token claim. The counter is stored by compare-and-set. Each change writes
   `iam.passkey.register`/`remove` in its own statement; `passkeys.reset` (`iam.admin`) writes `iam.passkey.reset` and, in
   the same batch, revokes the person's live grants and denies the approved attempts that a reset passkey confirmed (one
-  `iam.oauth.grant.revoke`, `reason: 'passkey_reset'`; a grant confirmed before migration 0049 names no passkey and ends
-  too when a passkey is reset); a person's own removal does the same for what the removed passkey confirmed
-  (`reason: 'passkey_removed'`, recorded under the person; a grant naming no passkey stays); an approval is written only
-  while its confirming passkey is still held, and
+  `iam.oauth.grant.revoke` per grant, filed under the grant with the reset's request id, `reason: 'passkey_reset'`; a
+  grant confirmed before migration 0049 names no passkey and ends too when a passkey is reset); a person's own removal
+  does the same for what the removed passkey confirmed (`reason: 'passkey_removed'`, recorded under the person; a grant
+  naming no passkey stays). Each grant's record needs its own id, so the grants are read first and revoked one guarded
+  change each (`AuditWriter.changedEach`); a guard rolls the batch back when a grant redeemed after the read is left
+  live, and the operation reads again. An approval is written only while its confirming passkey is still held: on
+  Postgres it holds the passkey row `FOR SHARE`, and a removal or a reset locks the passkey rows (a reset the principal
+  too) before anything else, so an approval and a removal never both commit unseen by each other; and
   the maintenance pass writes one per passkey migration 0047 removed (`rp_moved`). Never log a challenge, a credential,
   a key or a verifier's message (it quotes the challenge).
 - **THE LOGIN COOKIE BELONGS TO IAM'S HOST AND NOWHERE ELSE (ADR-0023).** There is no

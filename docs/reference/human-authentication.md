@@ -182,8 +182,10 @@ confirmed that the agent has not redeemed yet. A person who removes one of their
 same way what that passkey confirmed; a grant confirmed before IAM recorded which passkey answered names none and stays.
 
 **Records.** `iam.passkey.register` and `iam.passkey.remove` are filed under the person, `iam.passkey.remove` with one
-`iam.oauth.grant.revoke` (`reason: passkey_removed`) when the removal revoked a grant, and `iam.passkey.reset`
-under the administrator, with one `iam.oauth.grant.revoke` (`reason: passkey_reset`) when the reset revoked a grant. Each is written in its change's own transaction. A verified assertion records only its use,
+`iam.oauth.grant.revoke` (`reason: passkey_removed`) per grant the removal revoked, and `iam.passkey.reset`
+under the administrator, with one `iam.oauth.grant.revoke` (`reason: passkey_reset`) per grant the reset revoked. A
+grant's revocation is filed under that grant and shares the operation's request id, so the grant's own history names
+the passkey change that ended it. Each is written in its change's own transaction. A verified assertion records only its use,
 as the passkey's last-used time.
 
 **The step-up seam** is `passkeys.challenge` and `passkeys.verify` of IAM's `/admin/rpc`, for a person in a signed-in
