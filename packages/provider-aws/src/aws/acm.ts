@@ -211,30 +211,38 @@ async function describe(json: AwsJsonClient, arn: string, signal?: AbortSignal):
 		throw error
 	}
 	const certificate = described.Certificate
-	const invalid = (): never => {
-		throw new AwsError('DescribeCertificate', 'invalid_answer', 200, null, false)
+	// Each refusal names its check (a field, never a value), so a live run says which one an answer failed.
+	const invalid = (check: string): never => {
+		throw new AwsError('DescribeCertificate', 'invalid_answer', 200, null, false, check)
 	}
 	// An answer about another certificate, or one of another form, is no answer about this one.
-	if (certificate.CertificateArn !== arn || !isStatus(certificate.Status)) return invalid()
+	if (certificate.CertificateArn !== arn) return invalid('CertificateArn')
+	if (!isStatus(certificate.Status)) return invalid('Status')
 	const host = certificate.DomainName
 	const names = certificate.SubjectAlternativeNames
 	// Just requested, ACM may not have said yet what the certificate covers: read it again, never take it as it is.
-	if (certificate.Status === 'PENDING_VALIDATION' && (host === undefined || names === undefined || certificate.Type === undefined)) {
-		throw new AwsError('DescribeCertificate', 'incomplete_answer', 200, null, true)
+	if (certificate.Status === 'PENDING_VALIDATION') {
+		const absent = [
+			...(host === undefined ? ['DomainName'] : []),
+			...(names === undefined ? ['SubjectAlternativeNames'] : []),
+			...(certificate.Type === undefined ? ['Type'] : []),
+		]
+		if (absent.length > 0) throw new AwsError('DescribeCertificate', 'incomplete_answer', 200, null, true, `absent: ${absent.join(', ')}`)
 	}
-	if (host === undefined || !CERTIFICATE_HOST.test(host)) return invalid()
+	if (host === undefined || !CERTIFICATE_HOST.test(host)) return invalid('DomainName')
 	// One host per certificate, and one ACM issued: its names exactly its host (a wildcard or another name would be served
 	// for that name too), never an imported or private one, whose names nothing here requested and ACM never renews.
-	if (names === undefined || names.length !== 1 || names[0] !== host || certificate.Type !== 'AMAZON_ISSUED') invalid()
+	if (names === undefined || names.length !== 1 || names[0] !== host) invalid('SubjectAlternativeNames')
+	if (certificate.Type !== 'AMAZON_ISSUED') invalid('Type')
 	const options = certificate.DomainValidationOptions ?? []
 	// A record for another host is no record for this one.
-	if (options.length > 1 || options.some((option) => option.DomainName !== host)) invalid()
+	if (options.length > 1 || options.some((option) => option.DomainName !== host)) invalid('DomainValidationOptions')
 	const record = options[0]?.ResourceRecord
-	if (record !== undefined && (record.Type !== 'CNAME' || !RECORD_NAME.test(record.Name) || !RECORD_NAME.test(record.Value))) invalid()
+	if (record !== undefined && (record.Type !== 'CNAME' || !RECORD_NAME.test(record.Name) || !RECORD_NAME.test(record.Value))) invalid('ResourceRecord')
 	return {
 		arn,
 		host,
-		status: isStatus(certificate.Status) ? certificate.Status : invalid(),
+		status: certificate.Status,
 		validation: record === undefined ? null : { name: record.Name, value: record.Value },
 		inUseBy: certificate.InUseBy ?? [],
 	}

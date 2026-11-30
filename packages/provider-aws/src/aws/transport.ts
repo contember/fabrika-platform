@@ -54,9 +54,26 @@ export class AwsError extends Error {
 		readonly status: number,
 		readonly requestId: string | null,
 		readonly retryable: boolean,
+		/**
+		 * Which check of an answer failed, for `invalid_answer` and `incomplete_answer`: field names and check names only,
+		 * never a value from the answer, so it may be shown and logged.
+		 */
+		readonly detail?: string,
 	) {
-		super(`AWS ${operation} failed: ${code}${status === 0 ? '' : ` (HTTP ${status})`}${requestId === null ? '' : `, request ${requestId}`}`)
+		super(
+			`AWS ${operation} failed: ${code}${status === 0 ? '' : ` (HTTP ${status})`}${requestId === null ? '' : `, request ${requestId}`}${
+				detail === undefined ? '' : ` [${detail}]`
+			}`,
+		)
 	}
+}
+
+/** A field path of a schema's refusal as a detail: its names and indices, any segment of another form shown as `?`. */
+export function answerPath(path: readonly PropertyKey[]): string {
+	const shown = path.map((
+		segment,
+	) => (typeof segment === 'number' || (typeof segment === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(segment)) ? String(segment) : '?'))
+	return shown.length === 0 ? '(answer)' : shown.join('.')
 }
 
 /** An error code as AWS writes it, and the only form a client repeats. */

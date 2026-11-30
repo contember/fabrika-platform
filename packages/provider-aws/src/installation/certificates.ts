@@ -55,6 +55,18 @@ export interface AwsCertificatesWhere {
 	readonly signal: AbortSignal
 }
 
+/** A certificate ACM has not finished describing yet: what it left out, and the rerun that reads it again. */
+export class AwsCertificateIncompleteError extends Error {
+	override readonly name = 'AwsCertificateIncompleteError'
+	constructor(flag: string, arn: string, host: string, readonly absent: string | undefined) {
+		super(
+			`aws: ACM has not yet said what ${flag} ${arn} covers (${
+				absent ?? 'incomplete'
+			}); it was requested for ${host} moments ago, so run the same command again in a minute`,
+		)
+	}
+}
+
 /**
  * `arn` read back as `slot`'s certificate for `host`, refused when it is another account's or region's, when ACM has
  * none, or when it names anything but `host` alone. Its status is the caller's to judge.
@@ -70,12 +82,17 @@ export async function checkedAwsCertificate(where: AwsCertificatesWhere, slot: A
 	try {
 		certificate = await where.acm.describeCertificate(arn, where.signal)
 	} catch (error) {
-		// ACM's answer names several hosts, a wildcard, or one of another form: never exactly one host.
+		// ACM's answer names several hosts, a wildcard, or one of another form: never exactly one host. The check it
+		// failed is named (a field, never a value), so a refusal says which.
 		if (error instanceof AwsError && error.code === 'invalid_answer') {
 			throw new Error(
-				`aws: ${flag} ${arn} is not a certificate ACM issued for exactly ${host}; each names its own host alone, and none is imported or private`,
+				`aws: ${flag} ${arn} is not a certificate ACM issued for exactly ${host} (failed: ${
+					error.detail ?? 'the answer'
+				}); each names its own host alone, and none is imported or private`,
 			)
 		}
+		// Just requested, and ACM has not said yet what it covers: moments later it will.
+		if (error instanceof AwsError && error.code === 'incomplete_answer') throw new AwsCertificateIncompleteError(flag, arn, host, error.detail)
 		throw error
 	}
 	if (certificate === null) throw new Error(`aws: ${flag} ${arn} is no certificate in account ${where.accountId}, ${where.region}`)
@@ -166,8 +183,10 @@ export async function requestAwsCertificates(
 			try {
 				return await checkedAwsCertificate(where, entry.slot, entry.host, arn)
 			} catch (error) {
-				if (error instanceof AwsError && error.code === 'incomplete_answer') return null
-				throw error
+				if (!(error instanceof AwsCertificateIncompleteError)) throw error
+				// What ACM left out, by field: the one fact a live run has to settle.
+				where.log(`aws: ACM has not yet described the certificate for ${entry.host} (${error.absent ?? 'incomplete'}); reading it again`)
+				return null
 			}
 		}
 		let certificate = await read()
