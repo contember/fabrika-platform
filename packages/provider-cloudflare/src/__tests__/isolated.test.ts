@@ -19,6 +19,7 @@ import { buildCloudflareBundle, parseBuildValues } from '../isolated-build'
 import { openPrebuiltApplication, rebuildApplicationWorker, RecordedBinding } from '../isolated-deploy'
 import { createCloudflareDeployer } from '../provider'
 import { APPROVED_ACCESS_FILE_ENV, buildValuesOf, DEPLOY_VALUES_FILE_ENV, type RunnerApprovedAccess } from '../runner-protocol'
+import { fakeCloudflareApi } from './helpers/cloudflare-api'
 
 // The two halves of an isolated deploy (ADR-0086): the build runs the checkout's config and bundles it; the deploy
 // rebuilds the config from the manifest and never imports, evaluates or bundles anything the build produced.
@@ -152,6 +153,8 @@ const runBuild = async (fx: Fixture, options: { readonly approved?: RunnerApprov
 interface DeployRecord {
 	readonly commands: CommandSpec[]
 	readonly provisions: ProvisionInput[]
+	/** Every Cloudflare API URL the deployer read itself, when the test looks. */
+	readonly cloudflareApi?: string[]
 }
 
 /** The deploy's collaborators: no config loader of its own, the commands recorded, oblaka's own processor for the configs. */
@@ -169,11 +172,13 @@ const deployCollaborators = (rec: DeployRecord, prebuilt: Awaited<ReturnType<typ
 		return { wranglerConfigs: [...configs], wranglerConfig: configs[0]?.config ?? {} }
 	},
 	writeOutcome: async () => {},
+	// An account where the environment's domain is free: the deploy reads it before any resource.
+	cloudflareApi: fakeCloudflareApi(rec.cloudflareApi === undefined ? {} : { seen: rec.cloudflareApi }),
 })
 
 const runDeploy = async (fx: Fixture, access: RunnerApprovedAccess = approved, installationApps?: readonly AppEnvironment[]) => {
 	const prebuilt = await openPrebuiltApplication(fx.out, 'stage')
-	const rec: DeployRecord = { commands: [], provisions: [] }
+	const rec: DeployRecord = { commands: [], provisions: [], cloudflareApi: [] }
 	const result = await createCloudflareDeployer({
 		accountId: 'acc-1',
 		apiToken: 'tok-deploy',
@@ -341,6 +346,24 @@ describe('the deploy of a build', () => {
 		expect(app?.main).toBe('bundle/entry.generated.js')
 		expect(app?.assets).toMatchObject({ directory: 'fabrika/assets', binding: 'ASSETS' })
 		expect(prebuilt.main).toBe(join(prebuilt.appDir, 'bundle', 'entry.generated.js'))
+	})
+
+	test("a release that records a migration bookmark gets the platform's version metadata, and the domain is checked first", async () => {
+		const fx = await fixture()
+		await linkCli(fx.app)
+		for (const mount of ['app', 'share']) await writeFile(join(fx.app, 'dist', mount, 'index.html'), `<title>${mount}</title>`)
+		const access: RunnerApprovedAccess = { ...approved, framework: '0.9.0-dev.49' }
+		await runBuild(fx, { approved: access })
+		const { rec, result } = await runDeploy(fx, access)
+		expect(result.status).toBe('succeeded')
+		const { configs } = await generateWranglerConfigs(
+			rec.provisions[0]?.definition ?? new Worker({ dir: '.', name: 'x', compatibility_flags: [], bindings: {} }),
+			'stage',
+		)
+		const app = configs.find((generated) => generated.config.name === 'stage-demo')?.config
+		expect(app?.version_metadata).toEqual({ binding: 'FABRIKA_VERSION' })
+		// Who holds the domain is read with the deploy's credential before any resource, as for every application deploy.
+		expect(rec.cloudflareApi?.some((url) => url.includes('/workers/domains?hostname=stage.example.com'))).toBe(true)
 	})
 
 	test('refuses an output that holds anything wrangler or a runtime would read in the application directory', async () => {

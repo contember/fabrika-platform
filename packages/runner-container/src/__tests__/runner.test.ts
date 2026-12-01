@@ -584,7 +584,7 @@ describe('Runner pipeline', () => {
 		const executorEnv = async (job: CloudflareRunnerJob) => {
 			rec.length = 0
 			await new Runner(job, makeEnv(spawn)).run()
-			return rec.find((r) => r.spec.command === 'fabrika-cloudflare-executor')?.spec.env
+			return rec.find((r) => isDeploy(r.spec))?.spec.env
 		}
 
 		const sent = await executorEnv(baseJob({ traceSampling: 0.05, secrets: { FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '1' } }))
@@ -1267,10 +1267,10 @@ describe('build sandbox', () => {
 		expect((await failing.run()).error).toBe('fetching the check tools failed (exit 3)')
 	})
 
-	test('a failed build stops the run before the deploy', async () => {
+	test('a failed build stops the run before the deploy, and reports that it changed nothing', async () => {
 		const rec: RecordedSpawn[] = []
 		const status = await new Runner(baseJob(), withSandbox(makeSpawner(rec, (spec) => ({ exitCode: isBuild(spec) ? 2 : 0 })))).run()
-		expect(status).toMatchObject({ state: 'failed', exitCode: 2, error: 'the build failed (exit 2)' })
+		expect(status).toMatchObject({ state: 'failed', exitCode: 2, error: 'the build failed (exit 2)', untouched: true })
 		expect(rec.some(({ spec }) => isDeploy(spec))).toBe(false)
 	})
 

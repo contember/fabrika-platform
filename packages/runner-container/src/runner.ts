@@ -698,6 +698,8 @@ export class Runner {
 		this.emit('meta', `Running in the build sandbox: ${EXECUTOR} ${buildArgs.join(' ')}`)
 		const built = await this.sandboxStep({ command: EXECUTOR, args: buildArgs, cwd: dir, network: false })
 		if (built.exitCode !== 0) {
+			// The build holds no credential, so a failed one changed nothing.
+			this.untouched = true
 			this.finish('failed', { exitCode: built.exitCode, error: `the build failed (exit ${built.exitCode})` })
 			this.emit('meta', `Build failed (exit ${built.exitCode})`)
 			return this.status()

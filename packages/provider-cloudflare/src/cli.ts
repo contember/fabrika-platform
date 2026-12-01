@@ -105,12 +105,12 @@ export const runCloudflareCli = async (argv: readonly string[]): Promise<void> =
 		result = args.bundle !== undefined
 			? await deployCloudflareBundle({ env, bundleDir: args.bundle, dryRun: args.dryRun, managedVarNames: args.managedVarNames, stateNamespace })
 			: await deployCloudflareConfig({
-			env,
-			configPath: args.config,
-			dryRun: args.dryRun,
-			managedVarNames: args.managedVarNames,
-			stateNamespace,
-		})
+				env,
+				configPath: args.config,
+				dryRun: args.dryRun,
+				managedVarNames: args.managedVarNames,
+				stateNamespace,
+			})
 	} catch (error) {
 		if (!args.dryRun) await reportOutcome(failedDeployOutcome('threw'))
 		throw error
