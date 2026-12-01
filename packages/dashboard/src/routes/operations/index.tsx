@@ -6,15 +6,15 @@ import { PageHead } from '../../operations/components/PageHead'
 
 export default createPage()
 	.loader(async () => {
-		const [issues, sources, releases, health] = await Promise.all([
+		const [issues, releases, health] = await Promise.all([
 			operationsClient.issues({ limit: 1 }),
-			operationsClient.sources(),
 			operationsClient.releases({ limit: 1 }),
 			operationsClient.health(),
 		])
-		return { issues, sources, releases, health, loadedAt: Date.now() }
+		return { issues, releases, health, loadedAt: Date.now() }
 	})
 	.route('/operations')
+	// Leads with what needs a person: open errors, then failing signals. Telemetry sources are set up under Settings.
 	.render(({ data }) => {
 		const unhealthy = data.health.sources.filter((source) => needsMonitoringAttention(source, data.loadedAt)).length
 		const hasSources = data.health.sources.some((source) => source.source.enabled)
@@ -24,7 +24,7 @@ export default createPage()
 					title="Operations overview"
 					description="Investigate failures, connect them to releases, and watch the runtime signals that explain impact."
 				/>
-				<div className="ops-capabilities">
+				<div className="tiles">
 					<Capability
 						to="operations/errors"
 						title="Errors"
@@ -33,11 +33,11 @@ export default createPage()
 						lamp={data.issues.summary.open > 0 ? 'stop' : 'ok'}
 					/>
 					<Capability
-						to="operations/sources"
-						title="Sources"
-						body="The applications, environments and services that send telemetry."
-						state={`${data.sources.items.length} configured`}
-						lamp="idle"
+						to="operations/health"
+						title="Health"
+						body="Service signals and telemetry pipeline delivery."
+						state={!hasSources ? 'No active sources' : unhealthy === 0 ? 'No monitoring alerts' : `${unhealthy} need attention`}
+						lamp={!hasSources ? 'idle' : unhealthy === 0 ? 'ok' : 'stop'}
 					/>
 					<Capability
 						to="operations/releases"
@@ -46,13 +46,6 @@ export default createPage()
 						state={data.releases.items.length === 0 ? 'No releases' : `Latest ${data.releases.items[0]?.releaseName ?? ''}`}
 						lamp={data.releases.items.length === 0 ? 'idle' : 'ok'}
 					/>
-					<Capability
-						to="operations/health"
-						title="Health"
-						body="Service signals and telemetry pipeline delivery."
-						state={!hasSources ? 'No active sources' : unhealthy === 0 ? 'No monitoring alerts' : `${unhealthy} need attention`}
-						lamp={!hasSources ? 'idle' : unhealthy === 0 ? 'ok' : 'stop'}
-					/>
 				</div>
 			</>
 		)
@@ -60,7 +53,7 @@ export default createPage()
 
 function Capability(
 	{ to, title, body, state, lamp }: {
-		to: 'operations/errors' | 'operations/sources' | 'operations/releases' | 'operations/health'
+		to: 'operations/errors' | 'operations/releases' | 'operations/health'
 		title: string
 		body: string
 		state: string
@@ -68,7 +61,7 @@ function Capability(
 	},
 ) {
 	return (
-		<Link to={to} className="card ops-capability">
+		<Link to={to} className="card tile">
 			<div className="card-head">
 				<h2>{title}</h2>
 				<span className="spacer" />

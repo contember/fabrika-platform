@@ -1,8 +1,9 @@
 import { type ConsoleAccessDto, CONTROL_ACTIONS } from '@fabrika/control-contract'
 import type { IamAdministrationScope } from '@fabrika/iam-contract'
 import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
+import { SETTINGS_GROUPS, SETTINGS_PAGES, type SettingsGroup } from './settings'
 
-/** Every page the navigation links to. */
+/** Every page the rail or the Settings page links to. */
 export type NavPage =
 	| 'index'
 	| 'apps'
@@ -10,6 +11,7 @@ export type NavPage =
 	| 'runs'
 	| 'approvals'
 	| 'mail'
+	| 'settings'
 	| 'settings/source'
 	| 'settings/branding'
 	| 'settings/passwords'
@@ -103,6 +105,9 @@ export function mayOpen(caller: ConsoleCaller, page: NavPage): boolean {
 				|| caller.administersPeople === true
 		case 'mail':
 			return control(caller, (access) => holdsAnywhere(access, MAIL_READ))
+		// Settings holds no data of its own: it opens when one of its tiles does.
+		case 'settings':
+			return SETTINGS_PAGES.some((setting) => mayOpen(caller, setting.to))
 		case 'settings/source':
 			return control(caller, (access) => holdsGlobally(access, SOURCE_CONNECTION_MANAGE))
 		// IAM keeps the logo and lets only an installation administrator change it (ADR-0066).
@@ -130,6 +135,13 @@ export function mayOpen(caller: ConsoleCaller, page: NavPage): boolean {
 		case 'people':
 			return caller.administersPeople !== false
 	}
+}
+
+/** The Settings page's tiles this caller may open, group by group; a group with none is left out. */
+export function visibleSettings(caller: ConsoleCaller): SettingsGroup[] {
+	return SETTINGS_GROUPS
+		.map((group) => ({ ...group, pages: group.pages.filter((page) => mayOpen(caller, page.to)) }))
+		.filter((group) => group.pages.length > 0)
 }
 
 /**

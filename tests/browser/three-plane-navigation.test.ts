@@ -60,9 +60,32 @@ browserTest(
 
 			const main = getPage().locator('main')
 			await expect(main.getByRole('link', { name: /^Errors\b/ })).toBeVisible()
-			await expect(main.getByRole('link', { name: /^Sources\b/ })).toBeVisible()
 			await expect(main.getByRole('link', { name: /^Releases\b/ })).toBeVisible()
 			await expect(main.getByRole('link', { name: /^Health\b/ })).toBeVisible()
+			await expectConsoleShell()
+		})
+
+		await step('Settings gathers the pages set once, and a moved page keeps its address', {
+			intent: 'configuration pages are reached from one Settings page of large tiles, not from the rail',
+			manual:
+				'Select "Settings" at the foot of the rail. Verify the Mail, Source connection, Branding, Password policy and Provisioning tiles. Open Mail, verify its address is /mail, and return with "Settings".',
+		}, async () => {
+			const navigation = byRole('navigation', 'Console navigation')
+			await expect(navigation.getByRole('link', { name: 'Mail', exact: true })).toHaveCount(0)
+			await navigation.getByRole('link', { name: 'Settings', exact: true }).click()
+			await expect(getPage()).toHaveURL(`${BASE_URL}/settings`)
+			await expect(byRole('heading', 'Settings', { exact: true, level: 1 })).toBeVisible()
+
+			const main = getPage().locator('main')
+			for (const tile of ['Namespaces', 'Source connection', 'Mail', 'Branding', 'Password policy', 'Provisioning', 'External applications', 'Telemetry sources']) {
+				await expect(main.getByRole('link', { name: new RegExp(`^${tile}\\b`) })).toBeVisible()
+			}
+			await main.getByRole('link', { name: /^Mail\b/ }).click()
+			await expect(getPage()).toHaveURL(`${BASE_URL}/mail`)
+			await expect(byRole('heading', 'Mail', { exact: true, level: 1 })).toBeVisible()
+			await expect(navigation.getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'page')
+			await main.getByRole('link', { name: 'Settings', exact: true }).click()
+			await expect(getPage()).toHaveURL(`${BASE_URL}/settings`)
 			await expectConsoleShell()
 		})
 

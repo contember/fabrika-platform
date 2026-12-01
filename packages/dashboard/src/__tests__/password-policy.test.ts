@@ -2,7 +2,7 @@ import type { PasswordPolicyDto } from '@fabrika/iam-contract'
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { type ConsoleCaller, mayOpen } from '../lib/console-access'
+import { type ConsoleCaller, mayOpen, visibleSettings } from '../lib/console-access'
 import { minLengthRisk, typedMinLength } from '../lib/password-policy'
 import { visibleNav } from '../routes/_layout'
 import { PasswordPolicyEditor } from '../routes/settings/passwords'
@@ -49,13 +49,14 @@ describe('the Passwords page', () => {
 		expect(render({ ...DEFAULT, minLengthFloor: 15 })).toContain('hashes passwords too cheaply for a shorter minimum')
 	})
 
-	test("is an installation administrator's, after Branding in the rail", () => {
+	test("is an installation administrator's Settings tile, not a rail item", () => {
 		const admin: ConsoleCaller = { access: null, iam: { kind: 'installation' }, administersPeople: false }
 		const userAdmin: ConsoleCaller = { access: null, iam: { kind: 'users', apps: null }, administersPeople: false }
 		expect(mayOpen(admin, 'settings/passwords')).toBe(true)
 		expect(mayOpen(userAdmin, 'settings/passwords')).toBe(false)
 		expect(mayOpen({ ...admin, iam: false }, 'settings/passwords')).toBe(false)
-		const delivery = visibleNav(admin).sections.find((section) => section.label === 'Delivery')?.items.map((item) => item.label) ?? []
-		expect(delivery.slice(delivery.indexOf('Branding'), delivery.indexOf('Branding') + 2)).toEqual(['Branding', 'Passwords'])
+		const rail = visibleNav(admin).sections.flatMap((section) => section.items.map((item) => item.label))
+		expect(rail).not.toContain('Password policy')
+		expect(visibleSettings(admin).flatMap((group) => group.pages.map((page) => page.title))).toContain('Password policy')
 	})
 })

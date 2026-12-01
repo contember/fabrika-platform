@@ -4,7 +4,7 @@ import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { chosenImage, draftImages, UNCHANGED_BRAND } from '../lib/branding'
-import { type ConsoleCaller, mayOpen } from '../lib/console-access'
+import { type ConsoleCaller, mayOpen, visibleSettings } from '../lib/console-access'
 import { visibleNav } from '../routes/_layout'
 import { BrandingEditor } from '../routes/settings/branding'
 
@@ -66,13 +66,14 @@ describe('the Branding page', () => {
 		expect(branded).toMatch(/<\/form>[\s\S]*class="danger-zone"[\s\S]*Remove logo/)
 	})
 
-	test("is an installation administrator's, beside Source connection in the rail", () => {
+	test("is an installation administrator's Settings tile, not a rail item", () => {
 		const admin: ConsoleCaller = { access: null, iam: { kind: 'installation' }, administersPeople: false }
 		const userAdmin: ConsoleCaller = { access: null, iam: { kind: 'users', apps: null }, administersPeople: false }
 		expect(mayOpen(admin, 'settings/branding')).toBe(true)
 		expect(mayOpen(userAdmin, 'settings/branding')).toBe(false)
 		expect(mayOpen({ ...admin, iam: false }, 'settings/branding')).toBe(false)
-		const delivery = visibleNav(admin).sections.find((section) => section.label === 'Delivery')?.items.map((item) => item.label) ?? []
-		expect(delivery.slice(delivery.indexOf('Source connection'), delivery.indexOf('Source connection') + 2)).toEqual(['Source connection', 'Branding'])
+		const rail = visibleNav(admin).sections.flatMap((section) => section.items.map((item) => item.label))
+		expect(rail).not.toContain('Branding')
+		expect(visibleSettings(admin).flatMap((group) => group.pages.map((page) => page.title))).toContain('Branding')
 	})
 })

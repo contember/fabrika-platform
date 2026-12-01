@@ -2,6 +2,7 @@ import { createPage } from '@buzola/router'
 import type { PasswordPolicyDto } from '@fabrika/iam-contract'
 import { useState } from 'react'
 import { api as iam } from '../../access/lib/api'
+import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { ApiError } from '../../lib/api'
 import { fmtDate } from '../../lib/format'
 import { type MinLengthRisk, minLengthRisk, typedMinLength } from '../../lib/password-policy'
@@ -16,7 +17,8 @@ export default createPage()
 	.render(({ data, invalidate }) => (
 		<>
 			<div className="page-head">
-				<h1>Passwords</h1>
+				<SettingsBackLink />
+				<h1>Password policy</h1>
 				<p className="hint">
 					The shortest password anyone of this installation may choose; passwords already set stay as they are.
 				</p>

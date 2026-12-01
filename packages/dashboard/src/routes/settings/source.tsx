@@ -2,6 +2,7 @@ import { createPage, useRouter, useSearchParams } from '@buzola/router'
 import { useEffect, useState } from 'react'
 import { CopyField } from '../../access/components/CopyField'
 import { Icon } from '../../components/Icon'
+import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { type Lamp, Status } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import {
@@ -77,6 +78,7 @@ export default createPage()
 		return (
 			<>
 				<div className="page-head">
+					<SettingsBackLink />
 					<h1>Source connection</h1>
 					<p className="hint">Connect one private GitHub App per organization or personal account without placing App credentials in this browser.</p>
 				</div>

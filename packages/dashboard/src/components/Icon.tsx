@@ -17,6 +17,7 @@ export type IconName =
 	| 'medal'
 	| 'schema'
 	| 'history'
+	| 'sliders'
 	// Actions & affordances
 	| 'plus'
 	| 'search'
@@ -120,6 +121,13 @@ const GLYPHS: Record<IconName, ReactNode> = {
 			<path d="M3.6 12a8.4 8.4 0 1 0 2.6-6.05" />
 			<path d="M3.6 4.1v4.2h4.2" />
 			<path d="M12 7.7V12l3.1 1.85" />
+		</>
+	),
+	sliders: (
+		<>
+			<path d="M3.75 6.5h9.5M17.25 6.5h3M3.75 17.5h3M10.75 17.5h9.5" />
+			<circle cx="15.25" cy="6.5" r="2" />
+			<circle cx="8.75" cy="17.5" r="2" />
 		</>
 	),
 	plus: <path d="M12 5.25v13.5M5.25 12h13.5" />,

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
 import { QuerySearch } from '../../components/QuerySearch'
+import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { Chip, type Lamp, Status } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import { api, ApiError, type CursorList, type MailMessageDto, type MailMessageState, type MailRuleAction, type MailRuleDto } from '../../lib/api'
@@ -100,6 +101,7 @@ export default createPage()
 		return (
 			<>
 				<div className="page-head">
+					<SettingsBackLink />
 					<h1>Mail</h1>
 					<p className="hint">Mail the relay accepted from applications and installation services, newest first. A held message waits for a person.</p>
 				</div>

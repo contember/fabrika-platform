@@ -1,6 +1,6 @@
 import { createPage } from '@buzola/router'
+import { SettingsBackLink } from '../../../components/SettingsBackLink'
 import { operationsClient } from '../../../operations/client'
-import { PageHead } from '../../../operations/components/PageHead'
 import { SourcesView } from '../../../operations/views/Sources'
 
 export default createPage()
@@ -8,7 +8,11 @@ export default createPage()
 	.route('/operations/sources')
 	.render(({ data }) => (
 		<>
-			<PageHead title="Telemetry sources" description="Applications, environments and services known to Operations." />
+			<div className="page-head">
+				<SettingsBackLink />
+				<h1>Telemetry sources</h1>
+				<p className="hint">Applications, environments and services known to Operations.</p>
+			</div>
 			<SourcesView sources={data.sources.items} />
 		</>
 	))
