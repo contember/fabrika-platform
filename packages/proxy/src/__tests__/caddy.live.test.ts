@@ -528,7 +528,7 @@ describe.skipIf(CADDY === '')('an installation entry beside an application in a 
 		endpoints: [PROTOCOL],
 		reservedPrefixes: [],
 	}
-	// The entry the composition names as IAM's session owner: the one installation route that carries a secret.
+	// The entry the composition names as IAM's session owner. Beside it every installation route carries IAM's secret.
 	const owner: InstallationProxyApp = { ...entry, id: 'iam', hosts: ['login.example.com'] }
 	const application: ContractProxyApp = {
 		id: 'notes@prod',
@@ -581,14 +581,15 @@ describe.skipIf(CADDY === '')('an installation entry beside an application in a 
 		rmSync(dir, { recursive: true, force: true })
 	})
 
-	test('a protocol row reaches the service with its Authorization, the endpoint and no proxy secret', async () => {
+	test("a protocol row reaches the service with its Authorization, the endpoint and IAM's secret, which a gateway relays to IAM", async () => {
 		const answer = await rawRequest(port, { Connection: 'close', Authorization: 'Bearer px_provisioning' }, '/admin/apps', 'iam.example.com')
 		expect(answer.status).toBe(200)
 		const [seen] = seenByApp.splice(0)
 		expect(seen?.headers.get('Authorization')).toBe('Bearer px_provisioning')
 		expect(seen?.headers.get('X-Fabrika-Endpoint')).toBe(PROTOCOL_ENDPOINT)
 		expect(seen?.headers.get('X-Fabrika-Token')).toBeNull()
-		expect(seen?.headers.get('X-Fabrika-Proxy-Secret')).toBeNull()
+		expect(seen?.headers.get('X-Fabrika-Proxy-Secret')).toBe(IAM_SECRET)
+		expect(seen?.headers.get('X-Fabrika-Client-Ip')).toBe('127.0.0.1')
 	})
 
 	test("IAM's session owner gets the installation secret in place of a client's, with the proxy's client address", async () => {
@@ -640,5 +641,83 @@ describe.skipIf(CADDY === '')('an installation entry beside an application in a 
 		expect(seen?.headers.get('Authorization')).toBeNull()
 		expect(seen?.headers.get('X-Fabrika-Proxy-Secret')).toBe(SECRET)
 		expect(answer.headers.get('Content-Security-Policy')).not.toBe(SERVICE_CSP)
+	})
+})
+
+describe.skipIf(CADDY === '')('behind a trusted balancer in a running Caddy', () => {
+	const seen: Headers[] = []
+	const auth = Bun.serve({
+		hostname: '127.0.0.1',
+		port: 0,
+		fetch: () => new Response(null, { status: 200, headers: { 'X-Request-Id': 'proxy-request', 'X-Fabrika-Endpoint': ENDPOINT } }),
+	})
+	const upstream = Bun.serve({
+		hostname: '127.0.0.1',
+		port: 0,
+		fetch(request) {
+			seen.push(request.headers)
+			return new Response('ok', { headers: { Connection: 'close' } })
+		},
+	})
+	const port = freePort()
+	const iam: InstallationProxyApp = {
+		id: 'iam',
+		hosts: ['login.example.com'],
+		upstream: `127.0.0.1:${upstream.port}`,
+		scheme: 'https',
+		installation: true,
+		endpoints: [
+			installationRow({ id: 'admin', kind: 'protocol', method: '*', path: '/admin/*', callers: [], requirement: null, admission: null, oauth: null }),
+		],
+		reservedPrefixes: [],
+	}
+	const dir = mkdtempSync(join(tmpdir(), 'fabrika-caddy-'))
+	let caddy: ReturnType<typeof Bun.spawn> | undefined
+
+	beforeAll(async () => {
+		// The test's own connection comes from 127.0.0.1, which plays the balancer here, as the balancer subnets do on AWS.
+		const config = buildCaddyConfig({ apps: [iam] }, {
+			authUpstream: `127.0.0.1:${auth.port}`,
+			listen: [`127.0.0.1:${port}`],
+			healthListen: [`127.0.0.1:${freePort()}`],
+			iamSessionOwner: { issuer: 'https://login.example.com', upstream: iam.upstream },
+			trustedProxies: ['127.0.0.1/32'],
+		})
+		writeFileSync(join(dir, 'caddy.json'), JSON.stringify(config))
+		caddy = Bun.spawn([CADDY, 'run', '--config', join(dir, 'caddy.json')], {
+			env: { ...process.env, HOME: dir, XDG_DATA_HOME: dir, XDG_CONFIG_HOME: dir, [IAM_PROXY_SECRET_VARIABLE]: IAM_SECRET },
+			stdout: 'ignore',
+			stderr: 'pipe',
+		})
+		for (let attempt = 0; attempt < 100; attempt++) {
+			try {
+				await rawRequest(port, { Connection: 'close' }, '/admin/x', 'login.example.com')
+				break
+			} catch {
+				await Bun.sleep(50)
+			}
+		}
+		seen.length = 0
+	}, 15_000)
+
+	afterAll(() => {
+		caddy?.kill()
+		void auth.stop(true)
+		void upstream.stop(true)
+		rmSync(dir, { recursive: true, force: true })
+	})
+
+	test('the client address is the entry the balancer appended, never the prefix a client forged', async () => {
+		// A balancer appends the address it saw to whatever `X-Forwarded-For` the client sent.
+		const forged = { Connection: 'close', 'X-Forwarded-For': '203.0.113.99, 198.51.100.7', 'X-Fabrika-Client-Ip': '203.0.113.98' }
+		expect((await rawRequest(port, forged, '/admin/apps', 'login.example.com')).status).toBe(200)
+		const [atIam] = seen.splice(0)
+		expect(atIam?.get('X-Fabrika-Client-Ip')).toBe('198.51.100.7')
+		expect(atIam?.get('X-Fabrika-Proxy-Secret')).toBe(IAM_SECRET)
+	})
+
+	test('a request without a forwarded address is attributed to its peer', async () => {
+		expect((await rawRequest(port, { Connection: 'close' }, '/admin/apps', 'login.example.com')).status).toBe(200)
+		expect(seen.splice(0)[0]?.get('X-Fabrika-Client-Ip')).toBe('127.0.0.1')
 	})
 })

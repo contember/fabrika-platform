@@ -78,9 +78,19 @@ fails if that stops being true — it is the guard, not documentation of one.
   Worker holds its own Custom Domain, so the hop in front of it is Cloudflare's edge) — and shared code reads
   that one and nothing else, through `clientAddressKey` (`@fabrika/auth-core`: an IPv6 client by its /64, the
   application runtime's rule). **Naming none is supported and means no per-client bucket at all**, never a
-  guess. `src/node/server.ts` names none: behind the Zerops balancer the proxy's `X-Fabrika-Client-Ip` is the
-  balancer for every client, and a bucket keyed on it is one installation-wide bucket. Never name a header the
-  ingress does not overwrite with the client's own address.
+  guess. `src/node/server.ts` names what `FABRIKA_IAM_CLIENT_ADDRESS_HEADER` names (`IAM_CLIENT_ADDRESS_HEADER_VARIABLE`):
+  the proxy's `X-Fabrika-Client-Ip` or nothing, any other name fails the boot. AWS sets it (its platform proxy trusts
+  the balancer's subnets, so the proxy resolves the client), the local stack sets it (no balancer), Zerops does not:
+  behind the Zerops balancer that header is the balancer for every client, and a bucket keyed on it is one
+  installation-wide bucket. Never name a header the ingress does not overwrite with the client's own address.
+- **`auth_log` AND `audit_events` STORE WHERE THE REQUEST CAME FROM** (`client_ip`, `user_agent`, migration 0050;
+  `readRequestClient`, `RequestClient`). The address is the same header's, exact (an IPv6 address whole, RFC 5952
+  text, `clientIpAddress`), never the /64 the bucket counts, and only for a request that is attributed (the proxy's
+  secret, below); null wherever the composition names no header. The user agent is the caller's own word, control
+  characters removed, at most `MAX_USER_AGENT_LENGTH` (512). The context computes it once (`IamAppContext.client`) and
+  every sign-in, refusal, sign-out, terminal row and administrator record (`AdminContext.client`, `adminEvent`, the
+  access row, `appPeople`) carries it; a row no client's request caused (a mint over a binding, a deploy's reconcile, a
+  cron) has none. `audit.list` and `audit.listAuthLog` answer `clientIp` and `userAgent`.
 - **THE AUDIT CORRELATION ID FOLLOWS THE SAME RULE** (`src/request-id.ts`). The root names the header:
   `cf-ray` in `src/index.ts` (no proxy strips a caller's `X-Request-Id` in front of the Worker),
   `X-Request-Id` in `src/node/server.ts` (the proxy deletes and re-injects it). Naming none means a
@@ -94,9 +104,11 @@ fails if that stops being true — it is the guard, not documentation of one.
   (digests compared in constant time) keys its client bucket on the one shared `UNPROVEN_CLIENT_ADDRESS` and gets
   a generated request id. **It is attribution, not an enforcement decision: a missing secret is never a refusal by
   itself**, though the shared bucket refuses once exhausted. An unset variable turns the check off, so the Worker
-  root, the local stack before a reset and an installation before the deploy that writes the secret behave as before. The console's admin hop through
-  Control carries no secret, so its audit rows get a generated id. A short value fails the boot like the
-  transport keys. The Zerops deploy derives the value from `FABRIKA_IAM_PROVISIONING_KEY` (ADR-0022 rule 5).
+  root, the local stack before a reset and an installation before the deploy that writes the secret behave as before. The platform
+  proxy sends the same secret on every installation service's route, and Control's console gateway relays the
+  console's request to `/admin/*` with its headers, so an administrator's records carry the proxy's request id and
+  client address; a hop Control makes on its own (an approval's step-up) carries none and gets a generated id. A short
+  value fails the boot like the transport keys. The Zerops deploy derives the value from `FABRIKA_IAM_PROVISIONING_KEY` (ADR-0022 rule 5).
 - **The per-client bucket decides admission from the RETURNING of the statement that increments it.**
   The account and deployment-wide buckets read first and record afterwards, which a concurrent burst
   walks straight through; that is tolerable for a key an attacker cannot pick, not for the one bucket

@@ -125,10 +125,12 @@ describe("the platform's services", () => {
 			{ Name: 'FABRIKA_IAM_RPC_URL', Value: 'http://iam:3000' },
 			{ Name: 'FABRIKA_OPERATIONS_URL', Value: 'http://operations:3000' },
 		])
-		expect(containersOf('IamTaskDefinition')[0]?.Environment).toEqual([{ Name: 'PORT', Value: '3000' }, {
-			Name: 'FABRIKA_CONTROL_URL',
-			Value: 'http://control:3000',
-		}])
+		// IAM reads the client's address from the platform proxy, whose image trusts the balancer's subnets.
+		expect(containersOf('IamTaskDefinition')[0]?.Environment).toEqual([
+			{ Name: 'PORT', Value: '3000' },
+			{ Name: 'FABRIKA_CONTROL_URL', Value: 'http://control:3000' },
+			{ Name: 'FABRIKA_IAM_CLIENT_ADDRESS_HEADER', Value: 'X-Fabrika-Client-Ip' },
+		])
 		// A variable the template sets itself, one twice, or a digest of another form is refused.
 		expect(() => checkAwsServicesInput({ ...input, variables: { ...input.variables, control: ['FABRIKA_IAM_RPC_URL'] } })).toThrow("template's own")
 		expect(() => checkAwsServicesInput({ ...input, variables: { ...input.variables, iam: ['ISSUER', 'ISSUER'] } })).toThrow('one twice')

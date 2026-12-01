@@ -1,4 +1,4 @@
-import { auditLabelOf } from '../db'
+import { auditLabelOf, type RequestClient } from '../db'
 import { prop } from '../json'
 import type { Services } from '../services'
 import { adminActor } from './context'
@@ -22,9 +22,15 @@ const PROCEDURE_NAME = /^[A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*){0,3}$/
  * the audience the admin's credential was verified for — the console gateway, or IAM itself for a `px_` key. A request
  * whose access cannot be recorded does not run.
  */
-export async function recordAdminAccess(services: Services, admin: ResolvedAdmin, requestId: string, access: AdminAccess): Promise<void> {
+export async function recordAdminAccess(
+	services: Services,
+	admin: ResolvedAdmin,
+	trace: { readonly requestId: string; readonly client: RequestClient },
+	access: AdminAccess,
+): Promise<void> {
 	await services.repositories.audit.writeAuditEvent({
-		requestId,
+		requestId: trace.requestId,
+		client: trace.client,
 		principalId: admin.id,
 		principalLabel: auditLabelOf(admin),
 		app: admin.audience,

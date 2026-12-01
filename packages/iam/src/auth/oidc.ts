@@ -2,6 +2,7 @@ import { AUTH_HANDOFF_CHALLENGE_PARAM, AUTH_HANDOFF_STATE_PARAM } from '@fabrika
 import { type RequestContext } from '../env'
 import { admitted } from '../human-admission'
 import { generatePkce, randomToken } from '../oidc'
+import type { RequestClient } from '../repositories/audit'
 import { resolveUserPrincipal } from '../resolve'
 import { type Services } from '../services'
 
@@ -66,6 +67,7 @@ export async function handleCallback(
 	env: AuthEnv,
 	ctx: RequestContext,
 	requestId: string,
+	client: RequestClient,
 ): Promise<Response> {
 	const url = new URL(request.url)
 	const code = url.searchParams.get('code')
@@ -80,7 +82,7 @@ export async function handleCallback(
 	// state nonce; leaving it behind on a failure kept both replayable for the rest of their 600s.
 	// Every refusal is a refused login, logged before the answer.
 	const refuse = (reason: LoginRefusal, failure: AuthFailure, status: number): Promise<Response> =>
-		refuseLogin(services, request, { requestId, principalId: null, reason }, () => authFailureEndingFlight(presentation, failure, status))
+		refuseLogin(services, request, { requestId, client, principalId: null, reason }, () => authFailureEndingFlight(presentation, failure, status))
 
 	// CSRF: the state echoed by the IdP must match the one in the flight WE signed.
 	if (!code || !state || !flight || flight.state !== state) {
@@ -111,7 +113,7 @@ export async function handleCallback(
 
 	// Resolve (or claim/lazy-create) the principal from the verified OIDC identity — the 3-step flow
 	// keyed on the IdP `sub` and verified email.
-	const resolved = await resolveUserPrincipal(services.repositories.principals, identity.sub, identity.email, requestId)
+	const resolved = await resolveUserPrincipal(services.repositories.principals, identity.sub, identity.email, requestId, client)
 	if (!resolved.ok) {
 		// The answer does not say an external principal holds the address.
 		const failure: AuthFailure = resolved.reason === 'external_principal'
@@ -142,6 +144,7 @@ export async function handleCallback(
 		redirect: safeRedirect(flight.redirect ?? null, services.config),
 		reason: 'login',
 		requestId,
+		client,
 		clearOidc: true,
 		handoff: handoffOf(reading),
 	})

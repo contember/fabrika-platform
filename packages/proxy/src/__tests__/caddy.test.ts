@@ -449,11 +449,16 @@ describe('IAM login cookie ownership', () => {
 		expect(upstreamSet(iam, owner)).toEqual({ [PROXY_SECRET_HEADER]: [`{env.${IAM_PROXY_SECRET_VARIABLE}}`] })
 	})
 
-	test('no secret reaches IAM without a configured owner, or any installation service that is not the owner', () => {
-		expect(upstreamSet(iam)).toBeUndefined()
+	test("on the platform proxy every installation service carries IAM's proof, which Control's console gateway relays to IAM", () => {
+		const console: ProxyApp = { ...iam, id: 'vozka', hosts: ['console.example.com'], upstream: 'control:3000' }
+		expect(upstreamSet(console, owner)).toEqual({ [PROXY_SECRET_HEADER]: [`{env.${IAM_PROXY_SECRET_VARIABLE}}`] })
 		for (const { app } of nonOwners) {
-			expect(upstreamSet(app, owner)).toBeUndefined()
+			expect(upstreamSet(app, owner)).toEqual({ [PROXY_SECRET_HEADER]: [`{env.${IAM_PROXY_SECRET_VARIABLE}}`] })
 		}
+	})
+
+	test('no secret reaches an installation service on a proxy that owns no IAM session', () => {
+		expect(upstreamSet(iam)).toBeUndefined()
 	})
 
 	test('accepts the local HTTP issuer with a non-default port', () => {

@@ -24,6 +24,8 @@ function toAuditEventDto(row: AuditEventRow): AuditEventDto {
 		diff: row.diff === null ? null : parseJsonOrNull(row.diff),
 		metadata: row.metadata === null ? null : parseJsonOrNull(row.metadata),
 		createdAt: row.created_at,
+		clientIp: row.client_ip,
+		userAgent: row.user_agent,
 	}
 }
 
@@ -42,6 +44,8 @@ function toAuthLogDto(row: AuthLogRow): AuthLogDto {
 		reason: row.reason,
 		privileged: row.privileged === 1,
 		createdAt: row.created_at,
+		clientIp: row.client_ip,
+		userAgent: row.user_agent,
 	}
 }
 

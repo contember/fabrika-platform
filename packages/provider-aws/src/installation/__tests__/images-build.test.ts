@@ -15,7 +15,14 @@ const COMMIT = 'c'.repeat(40)
 const REGISTRY = '123456789012.dkr.ecr.eu-central-1.amazonaws.com'
 const manifest = awsPlatformManifest(platformState().plan, { mcp: false })
 const SERVICES_TAG = COMMIT
-const PROXY_TAG = awsPlatformImageTag(COMMIT, { kind: 'proxy', manifestSha256: manifest.sha256, trustedProxies: '10.81.240.0/24,10.81.241.0/24' })
+/** IAM's route, as the proxy task's own parameter names it: its public issuer, its Service Connect upstream. */
+const OWNER = { issuer: `https://${platformState().plan.hosts.iam}`, upstream: 'iam:3000' }
+const PROXY_TAG = awsPlatformImageTag(COMMIT, {
+	kind: 'proxy',
+	manifestSha256: manifest.sha256,
+	trustedProxies: '10.81.240.0/24,10.81.241.0/24',
+	sessionOwner: OWNER,
+})
 
 interface FakeAccountState {
 	/** What each started build ends as, in order of starts; `succeeded` past the list. */
@@ -133,6 +140,8 @@ describe("the release's two images", () => {
 		// The proxy's build trusts the platform balancer's subnets alone, which its tag carries too.
 		const proxyBuild = [...account.builds.values()].find((entry) => entry.repository === AWS_PLATFORM_PROXY_REPOSITORY)
 		expect(proxyBuild?.start.variables[IMAGES_VARIABLES.trustedProxies]).toEqual({ value: '10.81.240.0/24,10.81.241.0/24' })
+		// It names IAM's route, so the Caddy config baked into it keeps IAM's login cookie and sends IAM's proxy secret.
+		expect(proxyBuild?.start.variables[IMAGES_VARIABLES.sessionOwner]).toEqual({ value: JSON.stringify(OWNER) })
 		expect(proxyBuild?.tag).toBe(PROXY_TAG)
 	})
 

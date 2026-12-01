@@ -5,7 +5,7 @@ import { type AuditEventInput, AuditWriter, type AuthLogInput, authLogStatement,
 import { unixNow } from './sql'
 
 /** The logout row of a session: its principal comes from the session itself. */
-export type LogoutLogInput = Pick<AuthLogInput, 'requestId' | 'app' | 'reason'>
+export type LogoutLogInput = Pick<AuthLogInput, 'requestId' | 'app' | 'reason' | 'client'>
 
 /**
  * How a session's holder proved who they were. `local_dev` is the `LOCAL_DEV_LOGIN` bypass — it has a
@@ -227,12 +227,13 @@ export class SessionRepository {
 		if (log === undefined) {
 			return (await this.writer.run([revoke], undefined)).length > 0
 		}
-		const values = [log.requestId, log.app, log.reason ?? null, now]
-		const columns = '(request_id, app, kind, principal_id, credential_id, decision, reason, privileged, created_at, terminal_id, asserted_by)'
+		const values = [log.requestId, log.app, log.reason ?? null, now, log.client?.ip ?? null, log.client?.userAgent ?? null]
+		const columns =
+			'(request_id, app, kind, principal_id, credential_id, decision, reason, privileged, created_at, client_ip, user_agent, terminal_id, asserted_by)'
 		if (this.writer.dialect === 'postgres') {
 			const { results } = await this.db
 				.prepare(`WITH changed AS (${revoke.sql}), logged AS (
-					INSERT INTO auth_log ${columns} SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, terminal_id, asserted_by FROM changed
+					INSERT INTO auth_log ${columns} SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, ?, ?, terminal_id, asserted_by FROM changed
 				) SELECT id FROM changed`)
 				.bind(...revoke.binds, ...values)
 				.all()
@@ -242,7 +243,7 @@ export class SessionRepository {
 			this.db.prepare(revoke.sql).bind(...revoke.binds),
 			this.db
 				.prepare(`INSERT INTO auth_log ${columns}
-					SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, terminal_id, asserted_by FROM sessions
+					SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, ?, ?, terminal_id, asserted_by FROM sessions
 					WHERE token_hash = ? AND changes() > 0`)
 				.bind(...values, tokenHash),
 		])

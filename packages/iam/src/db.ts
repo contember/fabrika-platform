@@ -43,6 +43,7 @@ export {
 	type AuthLogKind,
 	type AuthLogRow,
 	authLogStatement,
+	type RequestClient,
 	type SqlChange,
 	type SqlDialect,
 } from './repositories/audit'

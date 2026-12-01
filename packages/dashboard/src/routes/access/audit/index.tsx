@@ -272,6 +272,13 @@ function AuditRow({ event, people, current }: { event: AuditEventDto; people: Re
 									<code className="small">{event.requestId}</code>
 								</Link>
 							</div>
+							<div>
+								<h4>Client</h4>
+								<div className="cell-stack">
+									{event.clientIp !== null ? <code className="small">{event.clientIp}</code> : <span className="muted">Address not seen</span>}
+									{event.userAgent !== null && <span className="muted small">{event.userAgent}</span>}
+								</div>
+							</div>
 							{event.diff != null && (
 								<div className="wide">
 									<h4>Recorded change</h4>

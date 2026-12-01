@@ -51,7 +51,7 @@ async function failedLoginRequestId(
 	const handler = createFetchHandler({
 		env: env(h),
 		ctx,
-		config: { port: 0, rpcKey: '', proxyKey: '', proxySecret: proof.configured },
+		config: { port: 0, rpcKey: '', proxyKey: '', proxySecret: proof.configured, clientAddressHeader: undefined },
 		shutdown: () => Promise.resolve(),
 	})
 	const response = await handler(

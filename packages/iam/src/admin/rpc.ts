@@ -424,7 +424,7 @@ export const adminRpcAuth = async (request: Request, ctx: IamAppContext, next: (
 		if (administrationOf(resolution.admin) !== null) {
 			const access = { method: request.method, route: '/admin/rpc', procedure: await rpcProcedureOf(request) }
 			try {
-				await recordAdminAccess(ctx.services, resolution.admin, ctx.requestId, access)
+				await recordAdminAccess(ctx.services, resolution.admin, ctx, access)
 			} catch (err) {
 				logError('admin access could not be recorded', err)
 				return Response.json({ error: { type: 'unavailable', message: 'admin access could not be recorded' } }, { status: 503 })
@@ -513,7 +513,7 @@ function authContext(admin: NonNullable<IamAppContext['admin']>): AuthContext {
 /** A caller with no IAM administration reaches only the grant requests it made itself (ADR-0083); null otherwise. */
 function ownRequester(ctx: IamAppContext): GrantRequester | null {
 	if (ctx.admin === null) throw new UnauthorizedError()
-	return administrationOf(ctx.admin) === null ? { services: ctx.services, requestId: ctx.requestId, admin: ctx.admin } : null
+	return administrationOf(ctx.admin) === null ? { services: ctx.services, requestId: ctx.requestId, client: ctx.client, admin: ctx.admin } : null
 }
 
 function context(ctx: IamAppContext): AdminContext {
@@ -528,6 +528,7 @@ function context(ctx: IamAppContext): AdminContext {
 		administration,
 		app: IAM_APP,
 		requestId: ctx.requestId,
+		client: ctx.client,
 		ctx: ctx.exec,
 	}
 }

@@ -42,6 +42,7 @@ import {
 	type InstallationSecrets,
 	installationServiceEnvironment,
 	platformOrigin,
+	platformProxySessionOwner,
 	type PlatformService,
 } from '@fabrika/installation-init'
 import type { SsmPlatformSecrets } from '../aws/ssm'
@@ -59,6 +60,14 @@ import type { AwsServicesInput } from './services'
 const SCHEME = 'https'
 /** Where the platform proxy dials IAM, which owns the session: IAM's Service Connect name. */
 const IAM_UPSTREAM = `iam:${AWS_PLATFORM_SERVICE_PORT}`
+/**
+ * The platform proxy's session owner, IAM's route: its parameter here, and its build argument, because the proxy's
+ * Caddy configuration is generated when its image is built (`images.ts`).
+ */
+export function awsProxySessionOwner(plan: Pick<AwsPlatformState['plan'], 'hosts'>): { issuer: string; upstream: string } {
+	return platformProxySessionOwner({ scheme: SCHEME, hosts: plan.hosts, iamUpstream: IAM_UPSTREAM })
+}
+
 /** The four tasks whose parameters this writes. */
 const TASKS: readonly PlatformService[] = ['iam', 'control', 'operations', 'proxy']
 

@@ -127,6 +127,7 @@ export {
 	OPERATIONS_OAUTH_RESOURCE_VARIABLE,
 	type PlatformData,
 	type PlatformPlacementInput,
+	platformProxySessionOwner,
 	type PlatformService,
 	type PlatformServiceEnvironment,
 	type PlatformStorage,

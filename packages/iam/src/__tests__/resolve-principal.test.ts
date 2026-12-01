@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { PrincipalRow } from '../db'
 import { resolveUserPrincipal, type UserPrincipalStore } from '../resolve'
-import { createHarness, seedUser } from './helpers/harness'
+import { createHarness, NO_CLIENT, seedUser } from './helpers/harness'
 
 // Minimal in-memory stand-in for the store resolveUserPrincipal touches. Keeps the
 // test pure (no D1) while exercising the real 3-step claim-then-lazy logic. Declared
@@ -90,7 +90,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			grant_revision: 0,
 			locale: null,
 		})
-		const res = await resolveUserPrincipal(db, 'sub-1', 'a@x.com', 'req-resolve')
+		const res = await resolveUserPrincipal(db, 'sub-1', 'a@x.com', 'req-resolve', NO_CLIENT)
 		expect(res.ok).toBe(true)
 		if (res.ok) {
 			expect(res.principal.id).toBe('p1')
@@ -112,7 +112,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			grant_revision: 0,
 			locale: null,
 		})
-		const res = await resolveUserPrincipal(db, 'sub-1', 'new@x.com', 'req-resolve')
+		const res = await resolveUserPrincipal(db, 'sub-1', 'new@x.com', 'req-resolve', NO_CLIENT)
 		expect(res.ok).toBe(true)
 		if (res.ok) {
 			expect(res.principal.id).toBe('p1')
@@ -137,14 +137,14 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			grant_revision: 0,
 			locale: null,
 		})
-		const res = await resolveUserPrincipal(db, 'sub-1', 'a@x.com', 'req-resolve')
+		const res = await resolveUserPrincipal(db, 'sub-1', 'a@x.com', 'req-resolve', NO_CLIENT)
 		expect(res).toEqual({ ok: false, reason: 'disabled' })
 	})
 
 	test('2. claims an invited row by verified email and binds the sub', async () => {
 		const db = new FakeStore()
 		db.rows.push(invited('invitee@x.com'))
-		const res = await resolveUserPrincipal(db, 'sub-new', 'invitee@x.com', 'req-resolve')
+		const res = await resolveUserPrincipal(db, 'sub-new', 'invitee@x.com', 'req-resolve', NO_CLIENT)
 		expect(res.ok).toBe(true)
 		if (res.ok) {
 			expect(res.principal.external_id).toBe('sub-new')
@@ -154,7 +154,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 
 	test('3. lazy-creates when neither sub nor email match', async () => {
 		const db = new FakeStore()
-		const res = await resolveUserPrincipal(db, 'sub-x', 'fresh@x.com', 'req-resolve')
+		const res = await resolveUserPrincipal(db, 'sub-x', 'fresh@x.com', 'req-resolve', NO_CLIENT)
 		expect(res.ok).toBe(true)
 		if (res.ok) {
 			expect(res.principal.external_id).toBe('sub-x')
@@ -178,7 +178,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			grant_revision: 0,
 			locale: null,
 		})
-		const res = await resolveUserPrincipal(db, 'sub-other', 'shared@x.com', 'req-resolve')
+		const res = await resolveUserPrincipal(db, 'sub-other', 'shared@x.com', 'req-resolve', NO_CLIENT)
 		expect(res).toEqual({ ok: false, reason: 'unknown_principal' })
 		// No second user was created.
 		expect(db.rows).toHaveLength(1)

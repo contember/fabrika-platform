@@ -3,12 +3,14 @@
  * is intercepted upstream by `src/app.ts` for the proxy. Admin admission belongs to `admin/router.ts`.
  */
 import { installationConsole } from '../app-presentation'
+import { readRequestClient } from '../client-address'
 import type { RequestContext } from '../env'
 import { TERMINAL_COMPLETE_PATH } from '../identification'
 import { installationBrand } from '../installation-brand'
 import { INVITATION_ACCEPT_PATH } from '../membership'
 import { ACCOUNT_CHOICE_PATH, logoutPage, TERMINAL_ENROL_PATH } from '../password-pages'
 import { readerLocale } from '../person-locale'
+import type { RequestClient } from '../repositories/audit'
 import { generateRequestId } from '../request-id'
 import { SECOND_FACTOR_ENROL_PATH, SECOND_FACTOR_PATH } from '../second-factor-pages'
 import type { Services } from '../services'
@@ -33,7 +35,8 @@ import { handleTerminalCompletion, handleTerminalEnrolment, handleTerminalReleas
  * alone, which is what existed before, rather than one keyed on a guess.
  *
  * `requestId` is the correlation id the composition root allowed (`src/request-id.ts`); a caller that
- * supplies none gets a generated one, never a header read here.
+ * supplies none gets a generated one, never a header read here. `client` is where the request came from, for its
+ * `auth_log` rows (`readRequestClient`); a caller that supplies none gets no address.
  */
 export async function handleAuth(
 	request: Request,
@@ -42,6 +45,7 @@ export async function handleAuth(
 	ctx: RequestContext,
 	clientAddress: string | null = null,
 	requestId: string = generateRequestId(),
+	client: RequestClient = readRequestClient(request, undefined, false),
 ): Promise<Response> {
 	const url = new URL(request.url)
 
@@ -49,42 +53,42 @@ export async function handleAuth(
 		return handleJwks(env)
 	}
 	if (url.pathname === '/auth/login') {
-		if (request.method === 'POST') return handlePasswordLogin(request, services, env, ctx, clientAddress, requestId)
-		if (request.method === 'GET') return handleLogin(request, services, env, ctx, requestId)
+		if (request.method === 'POST') return handlePasswordLogin(request, services, env, ctx, clientAddress, requestId, client)
+		if (request.method === 'GET') return handleLogin(request, services, env, ctx, requestId, client)
 		return methodNotAllowed()
 	}
 	if (url.pathname === ACCOUNT_CHOICE_PATH) {
-		return request.method === 'POST' ? handleAccountChoice(request, services, requestId) : methodNotAllowed()
+		return request.method === 'POST' ? handleAccountChoice(request, services, requestId, client) : methodNotAllowed()
 	}
 	if (url.pathname === '/auth/oidc/start') {
 		return request.method === 'GET' ? handleOidcStart(request, services, env) : methodNotAllowed()
 	}
 	if (url.pathname === '/auth/callback') {
-		return request.method === 'GET' ? handleCallback(request, services, env, ctx, requestId) : methodNotAllowed()
+		return request.method === 'GET' ? handleCallback(request, services, env, ctx, requestId, client) : methodNotAllowed()
 	}
 	if (url.pathname === '/auth/forgot-password') {
 		return handleForgotPassword(request, services, ctx, clientAddress, requestId)
 	}
 	if (url.pathname === '/auth/password/enroll') {
-		return handlePasswordAction(request, services, env, ctx, 'enrollment', requestId)
+		return handlePasswordAction(request, services, env, ctx, 'enrollment', requestId, client)
 	}
 	if (url.pathname === '/auth/password/reset') {
-		return handlePasswordAction(request, services, env, ctx, 'reset', requestId)
+		return handlePasswordAction(request, services, env, ctx, 'reset', requestId, client)
 	}
 	if (url.pathname === INVITATION_ACCEPT_PATH) {
-		return handleInvitation(request, services, env, ctx, requestId)
+		return handleInvitation(request, services, env, ctx, requestId, client)
 	}
 	if (url.pathname === TERMINAL_ENROL_PATH) {
-		return request.method === 'GET' || request.method === 'POST' ? handleTerminalEnrolment(request, services, requestId) : methodNotAllowed()
+		return request.method === 'GET' || request.method === 'POST' ? handleTerminalEnrolment(request, services, requestId, client) : methodNotAllowed()
 	}
 	if (url.pathname === TERMINAL_COMPLETE_PATH) {
 		return request.method === 'GET' ? handleTerminalCompletion(request, services, requestId) : methodNotAllowed()
 	}
 	if (url.pathname === TERMINAL_RELEASE_PATH) {
-		return request.method === 'GET' ? handleTerminalRelease(request, services, requestId) : methodNotAllowed()
+		return request.method === 'GET' ? handleTerminalRelease(request, services, requestId, client) : methodNotAllowed()
 	}
 	if (url.pathname === SECOND_FACTOR_PATH) {
-		return request.method === 'POST' ? handleSecondFactor(request, services, env, ctx, requestId) : methodNotAllowed()
+		return request.method === 'POST' ? handleSecondFactor(request, services, env, ctx, requestId, client) : methodNotAllowed()
 	}
 	if (url.pathname === SECOND_FACTOR_ENROL_PATH) {
 		return request.method === 'GET' || request.method === 'POST' ? handleSecondFactorEnrolment(request, services, requestId) : methodNotAllowed()
@@ -102,7 +106,7 @@ export async function handleAuth(
 		// Logging out is a state change, so it needs a method that can carry an origin check. A GET
 		// stays usable — it renders the same-origin form that posts — because a cross-site
 		// `location = '…/auth/logout'` used to revoke the login and every app session under it.
-		if (request.method === 'POST') return handleLogout(request, services, requestId)
+		if (request.method === 'POST') return handleLogout(request, services, requestId, client)
 		if (request.method === 'GET') {
 			const redirect = safeRedirect(url.searchParams.get('redirect'), services.config)
 			return logoutPage({

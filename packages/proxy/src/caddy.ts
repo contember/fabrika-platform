@@ -292,7 +292,9 @@ export function buildCaddyConfig(manifest: ProxyManifest, options: CaddyBuildOpt
 			&& app.hosts[0] === iamOwner.hostname
 			&& app.scheme === iamOwner.scheme
 			&& app.upstream === iamOwner.upstream
-		return isApplicationEntry(app) && app.suspended === true ? suspendedRoute(app) : appRoute(app, options.authUpstream, ownsIamSession)
+		return isApplicationEntry(app) && app.suspended === true
+			? suspendedRoute(app)
+			: appRoute(app, options.authUpstream, ownsIamSession, iamOwner !== undefined)
 	})
 	// Nothing falls off the end: an unmatched Host is a 404, never a pass-through to anything.
 	routes.push({ handle: [refusal(404, 'not found', BASE_HEADER_POLICY)] })
@@ -347,10 +349,16 @@ export function buildCaddyConfig(manifest: ProxyManifest, options: CaddyBuildOpt
 	}
 }
 
-/** The variable whose value the upstream hop sends as `PROXY_SECRET_HEADER`, or `null` for an entry that gets none. */
-function proxySecretVariableOf(app: ProxyApp, ownsIamSession: boolean): string | null {
+/**
+ * The variable whose value the upstream hop sends as `PROXY_SECRET_HEADER`, or `null` for an entry that gets none. On
+ * the platform proxy (the one that owns IAM's session) every installation service gets IAM's: Control's console gateway
+ * relays the request to IAM's `/admin/*` with its headers, so IAM can attribute an administrator's records to the
+ * client this proxy saw (`packages/iam/src/proxy-proof.ts`). It proves who wrote the request id and the client address,
+ * and grants nothing.
+ */
+function proxySecretVariableOf(app: ProxyApp, platformProxy: boolean): string | null {
 	if (isApplicationEntry(app)) return proxySecretVariable(app.id)
-	return ownsIamSession ? IAM_PROXY_SECRET_VARIABLE : null
+	return platformProxy ? IAM_PROXY_SECRET_VARIABLE : null
 }
 
 /**
@@ -387,17 +395,18 @@ function proxySecretVariableOf(app: ProxyApp, ownsIamSession: boolean): string |
  *      contract app it sets the proxy secret from the variable `proxySecretVariable(app.id)`, read at
  *      request time through `{env.…}`, so the secret is in no generated file (ADR-0022 rule 5). An unset
  *      variable sends an empty secret, which the application refuses. An entry with `upstreamHost` sends it as `Host`
- *      in place of the client's (a dev sandbox, which the Box router routes by `Host`). IAM's own route sets the secret from
- *      `IAM_PROXY_SECRET_VARIABLE`, which proves only who wrote the request id; IAM refuses
- *      nothing without it (`packages/iam/src/proxy-proof.ts`). A contract app's answer then gets
+ *      in place of the client's (a dev sandbox, which the Box router routes by `Host`). On the platform proxy every
+ *      installation service's route sets the secret from `IAM_PROXY_SECRET_VARIABLE`, which proves only who wrote the
+ *      request id and the client address; Control's console gateway relays it to IAM, and IAM refuses nothing without
+ *      it (`packages/iam/src/proxy-proof.ts`). A contract app's answer then gets
  *      the header policy, replacing whatever the app set; a download endpoint's gets the file treatment
  *      instead (`contractUpstream`).
  *
  * A contract app's own refusal in step 1 carries its policy too; step 2's denials carry the one
  * `@fabrika/proxy-core` set, because Caddy returns a non-2xx auth answer to the client as-is.
  */
-function appRoute(app: ProxyApp, authUpstream: string, ownsIamSession: boolean): CaddyRoute {
-	const secretVariable = proxySecretVariableOf(app, ownsIamSession)
+function appRoute(app: ProxyApp, authUpstream: string, ownsIamSession: boolean, platformProxy: boolean): CaddyRoute {
+	const secretVariable = proxySecretVariableOf(app, platformProxy)
 	const fabrikaCookiePattern = `(?:^|;[ \\t]*)${escapeRe2(FABRIKA_COOKIE_PREFIX)}[^=;]*=[^;]*`
 	// RE2 has no lookahead: the first alternative retains the exact login cookie, including its separator.
 	const cookiePattern = ownsIamSession

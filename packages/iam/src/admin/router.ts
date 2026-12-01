@@ -22,6 +22,8 @@
  * `extractCredentials` and `resolveAdmin` live here and are SHARED with `admin/rpc.ts`, so the
  * caller is resolved in one place for both.
  */
+import { readRequestClient } from '../client-address'
+import type { RequestClient } from '../db'
 
 import { API_KEY_PREFIX, isWorkloadKind, OAUTH_CLI_CLIENT_ID, type PermissionEntry, permits, type PrincipalType } from '@fabrika/auth-core'
 import { IAM_ACTIONS, IAM_ADMIN_RPC_PATH, IAM_APP_ID } from '@fabrika/iam-contract'
@@ -214,6 +216,7 @@ export async function handleAdmin(
 	env: Pick<Env, 'FABRIKA_IAM_SIGNING_KEYS' | 'FABRIKA_IAM_PROVISIONING_KEY' | 'ENVIRONMENT'>,
 	ctx: RequestContext,
 	requestId: string = generateRequestId(),
+	client: RequestClient = readRequestClient(request, undefined, false),
 ): Promise<Response> {
 	const url = new URL(request.url)
 	const creds = extractCredentials(request, requestId)
@@ -244,10 +247,11 @@ export async function handleAdmin(
 			administration: { kind: 'installation' },
 			app: IAM_APP,
 			requestId: creds.requestId,
+			client,
 			ctx,
 		}
 		try {
-			await recordAdminAccess(services, resolution.admin, creds.requestId, { method: request.method, route: operation.route })
+			await recordAdminAccess(services, resolution.admin, { requestId: creds.requestId, client }, { method: request.method, route: operation.route })
 		} catch (err) {
 			logError('admin access could not be recorded', err)
 			return error(503, 'admin access could not be recorded')

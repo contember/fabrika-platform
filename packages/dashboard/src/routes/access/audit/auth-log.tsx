@@ -78,7 +78,7 @@ export default createPage()
 				/>
 
 				<Table
-					colSpan={6}
+					colSpan={7}
 					isEmpty={rows.length === 0}
 					empty={<EmptyState title="No auth-log rows match" body="Clear the filters, or widen the principal and decision you are looking for." />}
 					head={
@@ -89,6 +89,7 @@ export default createPage()
 							<th>Principal / credential</th>
 							<th>Decision</th>
 							<th className="grow">Reason</th>
+							<th>Client</th>
 						</tr>
 					}
 				>
@@ -125,6 +126,9 @@ export default createPage()
 								</Link>
 							</td>
 							<td>{row.reason ? <code className="small">{row.reason}</code> : <span className="muted">none</span>}</td>
+							<td>
+								<ClientAddress ip={row.clientIp} userAgent={row.userAgent} />
+							</td>
 						</tr>
 					))}
 				</Table>
@@ -139,6 +143,16 @@ export default createPage()
 			</>
 		)
 	})
+
+/** Where the request came from: the address the ingress saw, then the user agent, cut to one line. */
+function ClientAddress({ ip, userAgent }: { ip: string | null; userAgent: string | null }) {
+	return (
+		<div className="cell-stack">
+			{ip !== null ? <code className="small">{ip}</code> : <span className="muted">Address not seen</span>}
+			{userAgent !== null && <span className="muted small truncate client-agent" title={userAgent}>{userAgent}</span>}
+		</div>
+	)
+}
 
 interface AuthFilterParams {
 	principalId?: string

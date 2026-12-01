@@ -93,6 +93,7 @@ function directContext(h: Harness, services: Services, adminId: string): AdminCo
 		administration: { kind: 'installation' },
 		app: 'fabrika-iam',
 		requestId: 'request-password-admin',
+		client: { ip: null, userAgent: null },
 		ctx: exec,
 	}
 }

@@ -195,9 +195,10 @@ export class TerminalRepository {
 			const results = await this.db.batch([...before, this.db.prepare(revoke.sql).bind(...revoke.binds)])
 			return results[before.length]?.results.length ?? 0
 		}
-		const values = [log.requestId, log.app, log.reason ?? null, now]
-		const columns = '(request_id, app, kind, principal_id, credential_id, decision, reason, privileged, created_at, terminal_id, asserted_by)'
-		const logged = "SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, terminal_id, asserted_by"
+		const values = [log.requestId, log.app, log.reason ?? null, now, log.client?.ip ?? null, log.client?.userAgent ?? null]
+		const columns =
+			'(request_id, app, kind, principal_id, credential_id, decision, reason, privileged, created_at, client_ip, user_agent, terminal_id, asserted_by)'
+		const logged = "SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, ?, ?, terminal_id, asserted_by"
 		if (this.writer.dialect === 'postgres') {
 			const results = await this.db.batch([
 				...before,

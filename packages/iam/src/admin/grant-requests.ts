@@ -15,7 +15,15 @@ import {
 import { uuidv7 } from '@fabrika/platform'
 import { PROVISIONING_ADMIN_ID } from '../auth'
 import { contractGrantProblem, externalGrantProblem } from '../contract-rules'
-import { type AuditEventInput, auditLabelOf, type CreateGrantRequestInput, ExternalGrantError, type GrantRequestRow, type GrantSetRead } from '../db'
+import {
+	type AuditEventInput,
+	auditLabelOf,
+	type CreateGrantRequestInput,
+	ExternalGrantError,
+	type GrantRequestRow,
+	type GrantSetRead,
+	type RequestClient,
+} from '../db'
 import { requestScopeValues } from '../repositories/grants'
 import { unixNow } from '../repositories/sql'
 import type { Services } from '../services'
@@ -137,6 +145,7 @@ export async function decideGrantRequestUseCase(c: AdminContext, person: boolean
 export interface GrantRequester {
 	readonly services: Services
 	readonly requestId: string
+	readonly client: RequestClient
 	readonly admin: ResolvedAdmin
 }
 
@@ -161,6 +170,7 @@ export async function withdrawOwnGrantRequestUseCase(c: GrantRequester, input: D
 	const now = unixNow()
 	const rejected = await requests.reject(request.id, c.admin.id, now, {
 		requestId: c.requestId,
+		client: c.client,
 		principalId: c.admin.id,
 		principalLabel: auditLabelOf(c.admin),
 		app: request.app,

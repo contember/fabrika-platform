@@ -8,6 +8,7 @@ import { type RequestContext } from '../env'
 import { logError } from '../log'
 import { randomToken } from '../oidc'
 import { parseLocale, signInLocaleCookie } from '../person-locale'
+import type { RequestClient } from '../repositories/audit'
 import { resolvePermissionsAt } from '../resolve'
 import { hashToken } from '../secret'
 import { type Services } from '../services'
@@ -68,6 +69,8 @@ export interface LoginInput {
 	reason: string
 	/** The correlation id the composition root allowed; see `src/request-id.ts`. */
 	requestId: string
+	/** Where the request came from (`src/client-address.ts`), for the login's `auth_log` row. */
+	client: RequestClient
 	clearOidc?: boolean
 	/** When set, land on the app's callback with a code instead of on `redirect` (ADR-0022). */
 	handoff?: Handoff | null
@@ -134,6 +137,7 @@ export async function issueSession(
 			expiresAt,
 		}, {
 			requestId: input.requestId,
+			client: input.client,
 			app: IAM_APP,
 			kind: 'authenticate',
 			principalId: input.principalId,
@@ -206,12 +210,13 @@ export type LoginRefusal =
 export async function refuseLogin(
 	services: Services,
 	request: Request,
-	entry: { requestId: string; principalId: string | null; reason: LoginRefusal },
+	entry: { requestId: string; client: RequestClient; principalId: string | null; reason: LoginRefusal },
 	answer: () => Response | Promise<Response>,
 ): Promise<Response> {
 	try {
 		await services.repositories.audit.writeAuthLog({
 			requestId: entry.requestId,
+			client: entry.client,
 			app: IAM_APP,
 			kind: 'authenticate',
 			principalId: entry.principalId,
@@ -239,12 +244,12 @@ export async function administersIam(services: Services, principalId: string): P
  * The revocation and its `logout` row in `auth_log` are one batch; one that cannot be written answers 503
  * and leaves the session as it was.
  */
-export async function handleLogout(request: Request, services: Services, requestId: string): Promise<Response> {
+export async function handleLogout(request: Request, services: Services, requestId: string, client: RequestClient): Promise<Response> {
 	// Logout names no application, like its confirmation page: these answers speak the reader's language.
 	if (!sameOrigin(request, services.config)) {
 		return authFailurePage(await installationPresentation(services, { request }), { kind: 'cross_origin' }, 403)
 	}
-	if (!await endLogin(request, services, requestId)) {
+	if (!await endLogin(request, services, requestId, client)) {
 		return authFailurePage(await installationPresentation(services, { request }), { kind: 'logout_unavailable' }, 503)
 	}
 	const url = new URL(request.url)
@@ -255,11 +260,11 @@ export async function handleLogout(request: Request, services: Services, request
  * End the browser's IAM login, and with it every app session derived from it. The revocation and its `logout` row are
  * one batch; false when that batch could not be written, and the login stands. The caller checks `sameOrigin` first.
  */
-export async function endLogin(request: Request, services: Services, requestId: string): Promise<boolean> {
+export async function endLogin(request: Request, services: Services, requestId: string, client: RequestClient): Promise<boolean> {
 	const cookie = readCookie(request.headers.get('Cookie'), SESSION_COOKIE)
 	if (!cookie) return true
 	try {
-		await services.repositories.sessions.revokeSessionByHash(await hashToken(cookie), { requestId, app: IAM_APP, reason: 'logout' })
+		await services.repositories.sessions.revokeSessionByHash(await hashToken(cookie), { requestId, client, app: IAM_APP, reason: 'logout' })
 	} catch (err) {
 		logError(`logout could not be recorded for request '${requestId}'`, err)
 		return false

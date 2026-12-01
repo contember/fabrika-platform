@@ -1,5 +1,5 @@
 // The client a per-client abuse bucket counts, derived from the address an ingress wrote. IAM and the application
-// runtime both key on it, so one client is one bucket on either side.
+// runtime both key on it, so one client is one bucket on either side. IAM's audit records store the exact address.
 
 /** Longest header value read; an IPv6 address with a zone id fits with room to spare. */
 const MAX_ADDRESS_LENGTH = 64
@@ -47,19 +47,20 @@ function ipv6Groups(text: string): number[] | null {
 	return missing < 1 ? null : [...head, ...Array.from({ length: missing }, () => 0), ...tail]
 }
 
+/** An address read from a client-address header value: an IPv4 address, or an IPv6 address's eight groups. */
+type ParsedAddress = { readonly v4: string } | { readonly v6: readonly number[] }
+
 /**
- * The client a client-address header value counts as: an IPv4 address, or an IPv6 address's /64 (one subscriber's
- * prefix, of which it may hold every address); an IPv4-mapped IPv6 address counts as its IPv4 address. Only the first
- * value counts, so a caller that appends a second copy cannot change the key. `null` when the value is absent or no
- * IP address.
+ * The first value of a client-address header, parsed; an IPv4-mapped IPv6 address is its IPv4 address. Only the first
+ * value counts, so a caller that appends a second copy cannot change it. `null` when the value is absent or no IP address.
  */
-export function clientAddressKey(header: string | null): string | null {
+function parseClientAddress(header: string | null): ParsedAddress | null {
 	const value = (header ?? '').split(',')[0]?.trim().toLowerCase() ?? ''
 	if (value === '' || value.length > MAX_ADDRESS_LENGTH) {
 		return null
 	}
 	if (IPV4.test(value)) {
-		return value
+		return { v4: value }
 	}
 	const groups = ipv6Groups(value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value)
 	if (groups === null) {
@@ -68,7 +69,62 @@ export function clientAddressKey(header: string | null): string | null {
 	const mapped = groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff
 	if (mapped) {
 		const [high = 0, low = 0] = groups.slice(6)
-		return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.')
+		return { v4: [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.') }
 	}
-	return `${groups.slice(0, 4).map((group) => group.toString(16)).join(':')}::/64`
+	return { v6: groups }
+}
+
+/**
+ * The client a client-address header value counts as: an IPv4 address, or an IPv6 address's /64 (one subscriber's
+ * prefix, of which it may hold every address); an IPv4-mapped IPv6 address counts as its IPv4 address. Only the first
+ * value counts, so a caller that appends a second copy cannot change the key. `null` when the value is absent or no
+ * IP address.
+ */
+export function clientAddressKey(header: string | null): string | null {
+	const address = parseClientAddress(header)
+	if (address === null) {
+		return null
+	}
+	if ('v4' in address) {
+		return address.v4
+	}
+	return `${address.v6.slice(0, 4).map((group) => group.toString(16)).join(':')}::/64`
+}
+
+/**
+ * The client's own address, as an audit record names it: an IPv4 address, or an IPv6 address in its canonical text
+ * form (RFC 5952: lower case, no leading zeros, the longest run of two or more zero groups as `::`, a zone id dropped);
+ * an IPv4-mapped IPv6 address is its IPv4 address. Only the first value counts, as for `clientAddressKey`. `null` when
+ * the value is absent or no IP address.
+ */
+export function clientIpAddress(header: string | null): string | null {
+	const address = parseClientAddress(header)
+	if (address === null) {
+		return null
+	}
+	return 'v4' in address ? address.v4 : canonicalIpv6(address.v6)
+}
+
+/** RFC 5952 section 4: the first longest run of at least two zero groups becomes `::`. */
+function canonicalIpv6(groups: readonly number[]): string {
+	let runStart = -1
+	let runLength = 0
+	for (let index = 0; index < groups.length;) {
+		if (groups[index] !== 0) {
+			index++
+			continue
+		}
+		let end = index
+		while (end < groups.length && groups[end] === 0) end++
+		if (end - index > runLength) {
+			runStart = index
+			runLength = end - index
+		}
+		index = end
+	}
+	const hex = groups.map((group) => group.toString(16))
+	if (runLength < 2) {
+		return hex.join(':')
+	}
+	return `${hex.slice(0, runStart).join(':')}::${hex.slice(runStart + runLength).join(':')}`
 }

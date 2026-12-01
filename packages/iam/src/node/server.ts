@@ -27,11 +27,13 @@ export function createFetchHandler(runtime: Runtime): (request: Request) => Prom
 		// An application on Zerops has no IAM binding; its membership operations arrive here, each with its own key.
 		membershipTransport: true,
 		health: true,
-		// No `clientAddressHeader`: behind the Zerops balancer the proxy's client address is the balancer for every
-		// client, so a per-client bucket would be one installation-wide bucket (`src/client-address.ts`).
+		// Named only where the provider says the platform proxy resolves the client itself (AWS, whose proxy trusts its
+		// balancer's ranges). Behind the Zerops balancer the proxy's client address is the balancer for every client, so
+		// Zerops names none: a per-client bucket would be one installation-wide bucket (`src/client-address.ts`).
+		clientAddressHeader: runtime.config.clientAddressHeader,
 		// `REQUEST_ID_HEADER` in `@fabrika/proxy-core`: the proxy deletes a caller's copy at ingress and injects its own.
 		requestIdHeader: 'X-Request-Id',
-		// The private network reaches this port too, so the header above counts only beside the proxy's secret.
+		// The private network reaches this port too, so the headers above count only beside the proxy's secret.
 		proxySecret: runtime.config.proxySecret,
 	})
 	return createBunHandler(app, runtime.env, { executionContext: runtime.ctx }).fetch

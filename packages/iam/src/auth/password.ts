@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { actionLandingOrigin, type AppPresentation, installationPresentation, landingUrl, presentationFor } from '../app-presentation'
 import { type AuditEventInput } from '../db'
 import { normalizeEmailIdentity } from '../email-identity'
+import type { RequestClient } from '../repositories/audit'
 
 import { type RequestContext } from '../env'
 import { type PasswordActionPurpose } from '../password-db'
@@ -97,6 +98,7 @@ export async function handlePasswordLogin(
 	ctx: RequestContext,
 	clientAddress: string | null,
 	requestId: string,
+	client: RequestClient,
 ): Promise<Response> {
 	if (!services.config.authentication.password.enabled) {
 		return authFailurePage(await installationPresentation(services, { request }), { kind: 'password_disabled' }, 404)
@@ -106,7 +108,7 @@ export async function handlePasswordLogin(
 		refuseLogin(
 			services,
 			request,
-			{ requestId, principalId: null, reason },
+			{ requestId, client, principalId: null, reason },
 			async () => authFailurePage(await installationPresentation(services, { request }), failure, status),
 		)
 	if (!sameOrigin(request, services.config)) return refused('login_cross_origin', { kind: 'cross_origin' }, 403)
@@ -127,7 +129,7 @@ export async function handlePasswordLogin(
 		return refuseLogin(
 			services,
 			request,
-			{ requestId, principalId: null, reason: 'handoff_refused' },
+			{ requestId, client, principalId: null, reason: 'handoff_refused' },
 			() => authFailurePage(presentation, reading.failure, 400),
 		)
 	}
@@ -144,7 +146,7 @@ export async function handlePasswordLogin(
 		return refuseLogin(
 			services,
 			request,
-			{ requestId, principalId: null, reason: 'password_malformed' },
+			{ requestId, client, principalId: null, reason: 'password_malformed' },
 			() => loginPage({ ...retry, invalidCredentials: true }),
 		)
 	}
@@ -210,6 +212,7 @@ export async function handlePasswordLogin(
 			redirect,
 			reason: 'password_login',
 			requestId,
+			client,
 			handoff,
 			rememberDevice: true,
 		})
@@ -227,6 +230,7 @@ export async function handlePasswordLogin(
 		request,
 		{
 			requestId,
+			client,
 			principalId: lookup.status === 'found' ? lookup.principal.id : null,
 			reason: blocked ? 'password_throttled' : 'password_invalid',
 		},
@@ -338,6 +342,7 @@ export async function handlePasswordAction(
 	ctx: RequestContext,
 	purpose: PasswordActionPurpose,
 	requestId: string,
+	client: RequestClient,
 ): Promise<Response> {
 	// The link's `?app=` is a hint for the page's words and its `form-action`; the stored action decides where it lands.
 	const linked = await presentationFor(services, new URL(request.url).searchParams.get('app'), { request })
@@ -388,6 +393,7 @@ export async function handlePasswordAction(
 		redirect: landingUrl(presentation),
 		reason: purpose === 'enrollment' ? 'password_enrollment' : 'password_reset',
 		requestId,
+		client,
 	})
 }
 

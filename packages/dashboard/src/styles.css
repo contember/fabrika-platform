@@ -3152,6 +3152,12 @@ tr:has(> td > .policy-summary) > :is(th, td) {
 	gap: var(--s-2);
 }
 
+/* A user agent under the address it came from: one line, its whole text in the DOM and in the tooltip. */
+.client-agent {
+	display: block;
+	max-width: 16rem;
+}
+
 /* Column headings over no rows are noise: an empty table is its one line. */
 table:has(> tbody > tr > td.empty) > thead {
 	display: none;

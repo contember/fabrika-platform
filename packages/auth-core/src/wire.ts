@@ -71,6 +71,13 @@ export function proxySecretVariable(id: string): string {
 export const IAM_PROXY_SECRET_VARIABLE = 'FABRIKA_INSTALLATION_PROXY_SECRET_IAM'
 
 /**
+ * The variable a provider sets on IAM's process to name `CLIENT_ADDRESS_HEADER` as the client's address: only where the
+ * platform proxy in front of IAM resolves the client itself (its balancer's ranges trusted), never where it sees a
+ * balancer. Unset, the Bun IAM sees no client: no per-client bucket and no address in its audit rows.
+ */
+export const IAM_CLIENT_ADDRESS_HEADER_VARIABLE = 'FABRIKA_IAM_CLIENT_ADDRESS_HEADER'
+
+/**
  * Every `X-Fabrika-*` name a proxy hop carries to an application. Caddy's first step and the Cloudflare proxy Worker
  * delete each of them from the client's request before anything else, then set only what the decision asserts. A new
  * header the proxy sets joins this list in the same change. The Operations upload headers are not hop headers: a

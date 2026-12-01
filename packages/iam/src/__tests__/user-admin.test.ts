@@ -91,7 +91,17 @@ async function installation(repositories: IamRepositories, email: CapturingEmail
 			const administration = administrationOf({ ...admin, audience: CONSOLE_APP })
 			if (administration === null) throw new Error('not an administrator')
 			const url = new URL(`${ORIGIN}/admin/rpc`)
-			return { services: f.services, request: new Request(url), url, admin, administration, app: IAM_APP_ID, requestId: unique('req'), ctx: f.ctx }
+			return {
+				services: f.services,
+				request: new Request(url),
+				url,
+				admin,
+				administration,
+				app: IAM_APP_ID,
+				requestId: unique('req'),
+				client: { ip: null, userAgent: null },
+				ctx: f.ctx,
+			}
 		},
 	}
 }
@@ -397,6 +407,7 @@ function userAdministrationSuite(label: string, repositories: () => IamRepositor
 			const admin = await i.userAdmin([CRM])
 			const requestId = unique('login')
 			await issueSession(new Request(`${ORIGIN}/auth/login`), i.f.services, TEST_SIGNING_ENV, i.f.ctx, {
+				client: { ip: null, userAgent: null },
 				principalId: admin.id,
 				authenticationMethod: 'password',
 				redirect: null,
