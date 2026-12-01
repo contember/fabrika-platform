@@ -29,7 +29,12 @@ const EVENT_OVERHEAD = 26
 const MAX_EVENT_BYTES = 256 * 1024
 const MAX_REQUEST_BYTES = 1024 * 1024
 const MAX_BATCH_LINES = 1_000
-const REQUEST_TIMEOUT_MS = 30_000
+const REQUEST_TIMEOUT_SECONDS = 30
+/**
+ * Events read back at once. Each task stamps its events by its own clock, so the newest by timestamp need not carry
+ * the highest `seq`; the highest among the last few does, unless the clocks disagree by more than that many appends.
+ */
+const READ_BACK_EVENTS = 50
 /** Pages `GetLogEvents` may answer empty before it reaches the stream's last event. */
 const MAX_EMPTY_PAGES = 50
 
@@ -48,6 +53,7 @@ export class CloudWatchAuditSink implements AuditSink {
 	readonly maxLineBytes = MAX_EVENT_BYTES - EVENT_OVERHEAD
 	readonly maxBatchLines = MAX_BATCH_LINES
 	readonly maxBatchBytes = MAX_REQUEST_BYTES - MAX_BATCH_LINES * EVENT_OVERHEAD
+	readonly callTimeoutSeconds = REQUEST_TIMEOUT_SECONDS
 	readonly #options: CloudWatchSinkOptions
 	readonly #fetch: (input: string, init: RequestInit) => Promise<Response>
 	readonly #now: () => Date
@@ -67,12 +73,11 @@ export class CloudWatchAuditSink implements AuditSink {
 					logGroupName: this.#options.logGroup,
 					logStreamName: this.#options.logStream,
 					startFromHead: false,
-					limit: 1,
+					limit: READ_BACK_EVENTS,
 					...(token === undefined ? {} : { nextToken: token }),
 				}, signal),
 			)
-			const event = answer.events[answer.events.length - 1]
-			if (event !== undefined) return lineSequence(event.message)
+			if (answer.events.length > 0) return Math.max(...answer.events.map((event) => lineSequence(event.message)))
 			// The same token again: nothing older is left, so the stream is empty.
 			if (answer.nextBackwardToken === undefined || answer.nextBackwardToken === token) return 0
 			token = answer.nextBackwardToken
@@ -115,7 +120,7 @@ export class CloudWatchAuditSink implements AuditSink {
 			headers: signed.headers,
 			body,
 			redirect: 'manual',
-			signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+			signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_SECONDS * 1000)]),
 		})
 		const text = await response.text()
 		if (response.status !== 200) {

@@ -70,7 +70,11 @@ describe('the CloudWatch sink', () => {
 		const last = sinkAnswering(json({ events: [{ message: '{"seq":41,"source":"auth_log"}' }], nextBackwardToken: 'b/1' }))
 		expect(await last.sink.lastSequence(signal)).toBe(41)
 		expect(last.sent[0]?.headers.get('x-amz-target')).toBe('Logs_20140328.GetLogEvents')
-		expect(last.sent[0]?.body).toMatchObject({ startFromHead: false, limit: 1 })
+		expect(last.sent[0]?.body).toMatchObject({ startFromHead: false, limit: 50 })
+
+		// Two tasks' clocks disagree: the newest event by timestamp is not the highest place.
+		const skewed = sinkAnswering(json({ events: [{ message: '{"seq":43}' }, { message: '{"seq":41}' }], nextBackwardToken: 'b/1' }))
+		expect(await skewed.sink.lastSequence(signal)).toBe(43)
 
 		const paged = sinkAnswering(json({ events: [], nextBackwardToken: 'b/2' }), json({ events: [{ message: '{"seq":7}' }], nextBackwardToken: 'b/3' }))
 		expect(await paged.sink.lastSequence(signal)).toBe(7)

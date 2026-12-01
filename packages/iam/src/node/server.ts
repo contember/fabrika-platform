@@ -19,7 +19,7 @@
 
 import { createBunHandler } from '@fabrika/app/bun'
 import { createIamApp } from '../app'
-import { AuditExporter, runAuditExport } from '../audit-export/exporter'
+import { AuditExporter, runAuditExport, sleep } from '../audit-export/exporter'
 import { AuditExportRepository } from '../repositories/audit-export'
 import { auditSinkOf } from './audit-export/config'
 import { createRuntime, type Runtime } from './runtime'
@@ -102,22 +102,29 @@ export function startIamServer(runtime: Runtime): void {
 
 /**
  * Record the configured sink, or none, and export to it until stopped (`src/audit-export/exporter.ts`). Every process
- * records it, so removing the sink also lifts its hold on retention. A failure to record it is logged and retried by
- * the next boot; it never stops the server.
+ * records it, so removing the sink also lifts its hold on retention. Recording it is retried until it succeeds; it never
+ * stops the server.
  */
 function startAuditExport(runtime: Runtime): { stop(): Promise<void> } {
 	const repository = new AuditExportRepository(runtime.env.DB)
 	const config = runtime.config.auditExport
 	const controller = new AbortController()
 	const sink = config === null ? null : auditSinkOf(config)
-	const running = repository.configure(sink?.identity ?? null).then(() => {
-		if (sink === null) return
+	const running = (async (): Promise<void> => {
+		for (let attempt = 1; !controller.signal.aborted; attempt++) {
+			try {
+				await repository.configure(sink?.identity ?? null)
+				break
+			} catch (err) {
+				console.error(`audit export: recording the sink failed (attempt ${attempt}):`, err instanceof Error ? err.message : 'unknown error')
+				await sleep(Math.min(5_000 * 2 ** (attempt - 1), 300_000), controller.signal)
+			}
+		}
+		if (sink === null || controller.signal.aborted) return
 		console.info(`iam audit export to ${sink.identity}`)
 		const exporter = new AuditExporter({ repository, sink, holder: crypto.randomUUID() })
-		return runAuditExport({ exporter, signal: controller.signal })
-	}).catch((err: unknown) => {
-		console.error('audit export did not start:', err instanceof Error ? err.message : 'unknown error')
-	})
+		await runAuditExport({ exporter, signal: controller.signal })
+	})()
 	return {
 		async stop(): Promise<void> {
 			controller.abort()

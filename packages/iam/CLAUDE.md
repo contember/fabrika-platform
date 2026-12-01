@@ -95,7 +95,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   (ADR-0094, `src/audit-export/`, `src/repositories/audit-export.ts`, `src/node/audit-export/`, migration 0051). A row's
   place (`export_seq`) is given after it committed, by the one process holding the lease in `audit_export_state`, and
   every exporter write names the holder, so a fenced-out process writes nothing. After each takeover and each failed
-  append the exporter reads the sink's last `seq` back before appending: no gap, no duplicate. While a sink is
+  append the exporter reads the sink's last `seq` back before appending, and it renews the lease right before each
+  append, which ends within half the lease: no gap, and a repeat only where the adapter's read-back lags (each line
+  carries its `seq`). While a sink is
   configured, `pruneAuthLog`/`pruneAuditEvents` delete only rows the sink holds. A new column of either table reaches
   the export only when `src/audit-export/record.ts` names it. The Worker never exports.
 - **THE AUDIT CORRELATION ID FOLLOWS THE SAME RULE** (`src/request-id.ts`). The root names the header:

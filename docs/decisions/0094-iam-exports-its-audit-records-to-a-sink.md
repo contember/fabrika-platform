@@ -36,13 +36,16 @@ an order IAM assigns, from IAM's long-running process.
    rows is fenced on the state's compare-and-set, so a process whose lease another took writes nothing. It is not a
    scheduled job: an installation service has one, and a minute between passes would leave a sign-in unexported for
    that long.
-3. **No gap, no duplicate.** The database records how far the sink holds the rows. After each takeover of the lease,
-   and after any append that failed, the exporter first asks the sink for the last place it holds and takes that as
-   its position. A crash between an append and the database's record of it is then read back, not sent again.
+3. **No gap; a repeat only where the sink's read-back lags.** The database records how far the sink holds the rows.
+   After each takeover of the lease, its own lapsed lease included, and after any append that failed, the exporter
+   first asks the sink for the last place it holds and takes that as its position. A crash between an append and the
+   database's record of it is then read back, not sent again. The lease is renewed right before each append, which a
+   sink ends within half the lease (`callTimeoutSeconds`), so no second process appends meanwhile. A sink whose
+   read-back can lag says so; each line's `seq` identifies a repeat.
 4. **Retention waits for the export.** While a sink is configured, IAM's prune deletes only rows the sink holds. A
    process that boots without a sink records none, which lifts the hold. A new or changed sink starts from nothing and
    receives every row the database still keeps.
-5. **The sink is an interface** (`AuditSink`: an identity, its size limits, `lastSequence`, `append`) chosen by
+5. **The sink is an interface** (`AuditSink`: an identity, its size and time limits, `lastSequence`, `append`) chosen by
    `FABRIKA_IAM_AUDIT_EXPORT`, a JSON value parsed once at boot. Each line carries `seq` and `source`; an audit event
    too large for its sink keeps every field but `diff` and `metadata` and says `truncated`.
 

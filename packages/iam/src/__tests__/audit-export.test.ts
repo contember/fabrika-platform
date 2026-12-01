@@ -19,6 +19,9 @@ class MemorySink implements AuditSink {
 	readonly maxLineBytes = 4096
 	readonly maxBatchLines = 3
 	readonly maxBatchBytes = 64 * 1024
+	readonly callTimeoutSeconds = 10
+	/** Runs inside the next read-back, as time passing while the sink answers. */
+	duringReadBack: (() => void) | undefined
 	readonly lines: ExportLine[] = []
 	landThenFail = false
 	failBefore = false
@@ -26,6 +29,8 @@ class MemorySink implements AuditSink {
 	constructor(readonly identity: string = 'memory:one') {}
 
 	lastSequence(): Promise<number> {
+		this.duringReadBack?.()
+		this.duringReadBack = undefined
 		const last = this.lines[this.lines.length - 1]
 		return Promise.resolve(last === undefined ? 0 : lineSequence(last.text))
 	}
@@ -215,6 +220,26 @@ function suite(name: string, open: () => Promise<Backend>): void {
 			expect(await repository.advance('a', sink.identity, 4, 99)).toBe(false)
 			await drain(b)
 			expect(requestIds(sink)).toEqual(['r1', 'r2', 'r3', 'r4', 'r5'])
+		})
+
+		test('a lease that runs out while a pass works stops it before the append, and the next pass reads the sink back', async () => {
+			const sink = new MemorySink()
+			await reset(sink)
+			await signIn(backend.db, 'r1')
+			const target = exporter(repository, sink, 'a')
+			sink.duringReadBack = () => {
+				clock += 61
+			}
+			expect(await target.pass(signal)).toBe('not-holder')
+			expect(sink.lines).toEqual([])
+			let readBacks = 0
+			sink.duringReadBack = () => {
+				readBacks++
+			}
+			await drain(target)
+			expect(readBacks).toBe(1)
+			expect(requestIds(sink)).toEqual(['r1'])
+			expect(() => new AuditExporter({ repository, sink, holder: 'c', leaseSeconds: 19 })).toThrow('outlast two of the sink')
 		})
 
 		test('a new sink receives every row the database still keeps', async () => {
