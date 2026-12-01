@@ -232,6 +232,8 @@ describe('the ceilings stack', () => {
 				platform: state.platform,
 				balancers: { platformBalancerGroupId: state.balancers.platformBalancerGroupId },
 				logRetentionDays: 30,
+				bucketVersioning: 'off',
+				noncurrentVersionDays: 7,
 			}).template,
 			awsDeployerStack({ accountId: A, repository: 'acme/fabrika-aws', repositoryOwnerId: '1', repositoryId: '2', environment: 'production' })
 				.template,

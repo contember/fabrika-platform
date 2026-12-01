@@ -139,6 +139,7 @@ describe("each platform task's parameters", () => {
 				balancers: state.balancers,
 				images: { services: `sha256:${'a'.repeat(64)}`, proxy: `sha256:${'b'.repeat(64)}` },
 				variables: names,
+				tasks: 1,
 			})
 		).not.toThrow()
 		// Names only, never a value: no line holds any value the store holds (a short one like `true` aside).

@@ -42,6 +42,8 @@ function stacks(days: number): Readonly<Record<string, JsonValue>> {
 			platform: state.platform,
 			balancers: { platformBalancerGroupId: state.balancers.platformBalancerGroupId },
 			logRetentionDays: days,
+			bucketVersioning: 'off',
+			noncurrentVersionDays: 7,
 		}).template,
 		images: awsImagesStack(installation, days).template,
 		access: awsAccessStack(awsPlatformAccessInput(state), days).template,

@@ -8,7 +8,7 @@ import { awsSesSendStatement, isAwsSesIdentity } from '../mail'
 import { awsNetworkOutputs } from '../network'
 import { awsChoicesFrom, awsInstallChoices, parseAwsInstallArgs, parseAwsUpgradeArgs } from '../options'
 import { awsChoiceChanges, encodeAwsInstallationRecord, parseAwsInstallationRecord } from '../record'
-import { AWS_IAM_TASK_ROLE, awsRuntimeOutputs, awsRuntimeStack } from '../runtime'
+import { AWS_IAM_TASK_ROLE, type AwsRuntimeInput, awsRuntimeOutputs, awsRuntimeStack } from '../runtime'
 import { type AwsServicesInput, awsServicesStack } from '../services'
 
 const ACCOUNT = '123456789012'
@@ -20,12 +20,14 @@ const platform = awsNetworkOutputs({
 	BalancerSubnetIds: 'subnet-0123456789abcdef6,subnet-0123456789abcdef7',
 	BalancerSubnetCidrs: '10.81.240.0/24,10.81.241.0/24',
 })
-const runtimeInput = {
+const runtimeInput: AwsRuntimeInput = {
 	accountId: ACCOUNT,
 	region: 'eu-central-1',
 	platform,
 	balancers: { platformBalancerGroupId: 'sg-0123456789abcdef9' },
 	logRetentionDays: 30,
+	bucketVersioning: 'off',
+	noncurrentVersionDays: 7,
 }
 const accessInput: AwsAccessInput = {
 	accountId: ACCOUNT,
@@ -58,6 +60,7 @@ const servicesInput: AwsServicesInput = {
 	},
 	images: { services: `sha256:${'a'.repeat(64)}`, proxy: `sha256:${'b'.repeat(64)}` },
 	variables: { iam: ['ISSUER'], control: ['FABRIKA_AWS_REGION'], operations: ['OPERATIONS_SYNC_KEY'], proxy: ['FABRIKA_IAM_KEY'] },
+	tasks: 1,
 }
 
 type Resources = Record<string, { Type: string; Properties: Record<string, unknown> }>
