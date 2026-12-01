@@ -20,6 +20,7 @@ import {
 	type CloudflareRunOutcome,
 	type CloudflareRunRecovery,
 	createCloudflareControlProvider,
+	parseTraceSampling,
 } from '@fabrika/provider-cloudflare/runner'
 import type { ControlProvider, ProviderSourceBinding } from '@fabrika/provider-contract'
 import { type RelayResult, type RunnerStatus, runnerStatusSchema, type VozkaRunner } from '@fabrika/runner-cloudflare'
@@ -66,6 +67,8 @@ export interface WorkerBindings
 	CLOUDFLARE_API_TOKEN?: string
 	/** IAM's Worker by its remote name, which every application deploy binds (`fabrika.config.ts` writes it). */
 	FABRIKA_IAM_SERVICE?: string
+	/** The installation's trace head sampling rate, sent with every application deploy (`fabrika.config.ts` writes it). */
+	FABRIKA_CLOUDFLARE_TRACE_SAMPLING?: string
 	/** The digest of the console table the proxy in front publishes (`fabrika.config.ts` writes it beside the proxy's table). */
 	FABRIKA_SERVICE_TABLE_DIGEST?: string
 	/**
@@ -341,11 +344,13 @@ export async function cloudflareDeployments(repositories: Pick<ControlRepositori
 /** Compose the only provider available in the Cloudflare installation. */
 export function cloudflareControlProvider(bindings: WorkerBindings, env: Env, seams: CloudflareSourceSeams = {}): ControlProvider {
 	const source = cloudflareGitHubSource(env, seams)
+	const traceSampling = parseTraceSampling(bindings.FABRIKA_CLOUDFLARE_TRACE_SAMPLING)
 	return createCloudflareControlProvider({
 		accountId: bindings.CLOUDFLARE_ACCOUNT_ID ?? '',
 		apiToken: bindings.CLOUDFLARE_API_TOKEN ?? '',
 		runnerKey: env.FABRIKA_RUNNER_KEY ?? '',
 		...(bindings.FABRIKA_IAM_SERVICE === undefined ? {} : { iamService: bindings.FABRIKA_IAM_SERVICE }),
+		...(traceSampling === undefined ? {} : { traceSampling }),
 		installationApps: () => cloudflareDeployments(env.REPOSITORIES),
 		resolveSource: source.resolveSource,
 		prepareClone: async (selected, signal, sourceBinding) => {

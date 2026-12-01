@@ -16,9 +16,12 @@ import {
 	defineApp,
 	NO_IMPORTABLE_ENV_FLAG,
 	NO_PROCESS_ENV_FLAG,
+	parseTraceSampling,
 	platformNames,
 	type ResourceContext,
+	TRACE_SAMPLING_ENV,
 	Worker,
+	workerTraces,
 } from '@fabrika/provider-cloudflare'
 import { assertCloudflareMcpAuthoringOff, MCP_CLIENTS_VARIABLE, refuseMcpClientsVariable } from '@fabrika/provider-cloudflare/installation'
 import { parseOAuthConfig } from './src/oauth-config'
@@ -303,6 +306,7 @@ export const buildIamWorker = (ctx: ResourceContext, source: EnvironmentSource =
 	const runtimeConfig: RemoteConfig | 'local' = env === 'local' ? 'local' : remoteConfig(env, ctx.domain, source)
 	const domain = runtimeConfig === 'local' ? undefined : runtimeConfig.domain
 	const names = platformNames(source)
+	const traceSampling = runtimeConfig === 'local' ? undefined : parseTraceSampling(source[TRACE_SAMPLING_ENV])
 
 	return new Worker({
 		dir: '.',
@@ -315,7 +319,8 @@ export const buildIamWorker = (ctx: ResourceContext, source: EnvironmentSource =
 		compatibility_date: '2025-10-01',
 		// This is the public auth surface. Control reaches admin APIs over a service binding.
 		routes: domain === undefined ? [] : [{ pattern: domain, custom_domain: true }],
-		observability: { enabled: true },
+		// Unset, no `traces`: Cloudflare keeps them off. A trace records each D1 statement's text; Cloudflare lists no bound values.
+		observability: { enabled: true, ...(traceSampling === undefined ? {} : { traces: workerTraces(traceSampling) }) },
 		// Daily prune of auth_log; see scheduled() in src/index.ts.
 		triggers: { crons: ['0 3 * * *'] },
 		bindings: {

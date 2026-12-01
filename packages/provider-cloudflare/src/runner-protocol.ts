@@ -37,6 +37,33 @@ export const OPERATIONS_ORIGIN_ENV = 'FABRIKA_OPERATIONS_ORIGIN'
 /** The executor's copy of `CloudflareRunnerJob.iamService`: IAM's Worker by its remote name, which every application binds. */
 export const IAM_SERVICE_ENV = 'FABRIKA_IAM_SERVICE'
 
+/**
+ * The installation's Workers trace head sampling rate: a variable of its GitHub Environment, Control's Worker var, and
+ * the executor's copy of `CloudflareRunnerJob.traceSampling`. Unset writes no `traces`, which Cloudflare reads as off.
+ */
+export const TRACE_SAMPLING_ENV = 'FABRIKA_CLOUDFLARE_TRACE_SAMPLING'
+
+/** A head sampling rate as Cloudflare accepts one: from 0 to 1. */
+export const isTraceSampling = (rate: number): boolean => Number.isFinite(rate) && rate >= 0 && rate <= 1
+
+/**
+ * Decode the trace sampling rate. Undefined when unset or empty; anything but a decimal from 0 to 1 with at most six
+ * places fails, so the rate's `String` (the runner's copy) never takes exponent form.
+ */
+export const parseTraceSampling = (raw: string | undefined): number | undefined => {
+	const value = raw?.trim() ?? ''
+	if (value === '') return undefined
+	const rate = /^\d+(\.\d{1,6})?$/.test(value) ? Number(value) : Number.NaN
+	if (!isTraceSampling(rate)) throw new Error(`${TRACE_SAMPLING_ENV} must be a decimal from 0 to 1 with at most six places, for example 0.1`)
+	return rate
+}
+
+/** A Worker's `observability.traces` at `rate`; 0 turns traces off. */
+export const workerTraces = (rate: number): { readonly enabled: boolean; readonly head_sampling_rate: number } => ({
+	enabled: rate > 0,
+	head_sampling_rate: rate,
+})
+
 /** A Worker's remote name as Cloudflare accepts one: lowercase letters, digits and dashes, at most 63, no leading dash. */
 export const isWorkerName = (value: string): boolean => /^[a-z0-9][a-z0-9-]{0,62}$/.test(value)
 

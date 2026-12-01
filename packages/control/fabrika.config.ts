@@ -25,11 +25,13 @@ import {
 	defineApp,
 	NO_IMPORTABLE_ENV_FLAG,
 	NO_PROCESS_ENV_FLAG,
+	parseTraceSampling,
 	platformNames,
 	Queue,
 	R2Bucket,
 	type ResourceContext,
 	ServiceReference,
+	TRACE_SAMPLING_ENV,
 	Worker,
 } from '@fabrika/provider-cloudflare'
 import { serviceProxyTable } from '@fabrika/proxy-core/manifest'
@@ -145,6 +147,8 @@ export const buildControlApplicationWorker = (ctx: ResourceContext): Worker => {
 	const bootstrapAdmins = process.env['FABRIKA_CONTROL_BOOTSTRAP_ADMINS'] ?? '[]'
 	const iamUrl = resolveIamUrl(isLocal)
 	const names = platformNames(process.env)
+	// Parsed here, so a malformed rate fails the deploy instead of every application deploy after it.
+	const traceSampling = isLocal ? undefined : parseTraceSampling(process.env[TRACE_SAMPLING_ENV])
 
 	return new Worker({
 		dir: '.',
@@ -190,6 +194,8 @@ export const buildControlApplicationWorker = (ctx: ResourceContext): Worker => {
 			FABRIKA_IAM_ISSUER: iamUrl,
 			// IAM's Worker by its remote name: an application deploy binds it exactly, whatever env the application is in.
 			...(isLocal ? {} : { FABRIKA_IAM_SERVICE: `${env}-${names.iamWorker}` }),
+			// The installation's trace sampling rate, which every application deploy writes on its Worker and proxy.
+			...(traceSampling === undefined ? {} : { [TRACE_SAMPLING_ENV]: String(traceSampling) }),
 			...(operationsArtifactOrigin === undefined || operationsArtifactOrigin === ''
 				? {}
 				: { OPERATIONS_ARTIFACT_ORIGIN: operationsArtifactOrigin }),

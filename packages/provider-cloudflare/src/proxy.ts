@@ -9,6 +9,7 @@ import {
 	type ProxyManifest,
 } from '@fabrika/proxy-core/manifest'
 import { ServiceReference, Worker } from 'oblaka-iac'
+import { workerTraces } from './runner-protocol'
 
 /** A binding as oblaka configures it into a Worker's generated config. */
 type Binding = Pick<ServiceReference, 'configureBinding'>
@@ -33,6 +34,11 @@ interface CloudflareProxyWorkerBase {
 	readonly iamRemoteService?: string
 	/** IAM origin used for login redirects and token issuer validation. */
 	readonly iamUrl?: string
+	/**
+	 * The installation's trace head sampling rate; absent, no `traces`. A trace records the request's `url.full`, so the
+	 * reserved callback's one-time code reaches it: single-use, and useless without the browser's verifier cookie.
+	 */
+	readonly traceSampling?: number
 }
 
 interface CloudflareContractProxyOptions {
@@ -183,7 +189,10 @@ export function createCloudflareProxyWorker(options: CloudflareProxyWorkerOption
 		compatibility_flags: ['nodejs_compat', ...CLOSED_ENVIRONMENT_FLAGS.map(({ closed }) => closed)],
 		compatibility_date: '2025-05-25',
 		routes: domain === undefined || domain === '' ? [] : [{ pattern: domain, custom_domain: true }],
-		observability: { logs: { enabled: true, invocation_logs: false } },
+		observability: {
+			logs: { enabled: true, invocation_logs: false },
+			...(options.traceSampling === undefined ? {} : { traces: workerTraces(options.traceSampling) }),
+		},
 		define: { [PROXY_MANIFEST_DEFINE]: JSON.stringify(encodeProxyManifestJson(manifest)) },
 		vars: { FABRIKA_IAM_ISSUER: options.iamUrl ?? '' },
 		bindings: {

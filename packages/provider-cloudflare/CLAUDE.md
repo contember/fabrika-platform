@@ -367,6 +367,14 @@ this one import.
 - **Proxy invocation logs stay disabled.** The reserved handoff callback carries a one-time code in
   its query string, and Cloudflare's automatic invocation metadata is outside the proxy's redaction
   layer. Structured application logs remain enabled and redact request queries.
+- **Traces are the installation's choice, written by the platform** (`FABRIKA_CLOUDFLARE_TRACE_SAMPLING`,
+  `parseTraceSampling` and `workerTraces` in `src/runner-protocol.ts`). Control sends the rate as
+  `CloudflareRunnerJob.traceSampling`, the runner hands it to the executor under the same name, and the deployer writes
+  `observability.traces` on the proxy (`createCloudflareProxyWorker`'s `traceSampling`) and on the application Worker
+  (`withTraces`), replacing an authored `traces`. Without a rate neither config carries `traces`, which Cloudflare reads
+  as off. A trace records `url.full`, so an installation that turns traces on stores the callback's code there: it is
+  single-use and redeemed only with the browser's verifier cookie. It also stores every object SQL statement's bound
+  values; `docs/reference/provider-bundles.md` lists what an operator accepts.
 - **Never log credentials or secret values** — including an error object from a failed `wrangler`
   invocation, whose output can quote a clone URL with an embedded token.
 

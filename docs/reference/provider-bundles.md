@@ -696,6 +696,17 @@ another, because oblaka adopts resources by name and a renamed resource starts e
 the IAM of its own installation whatever the scheme
 ([ADR-0024](../decisions/0024-canonical-environment-names.md); moving an existing installation is backlog 291).
 
+A Cloudflare installation turns on Workers traces with `FABRIKA_CLOUDFLARE_TRACE_SAMPLING`, a variable of its GitHub
+Environment: a head sampling rate from 0 to 1 with at most six decimal places (`0` turns traces off). IAM's Worker
+writes it into its own `observability.traces`; Control carries it as a Worker var and sends it with every application
+deploy, which writes it on the application Worker (and so its Durable Object) and on its proxy, over anything the
+application authored. Unset, no Worker gets `traces` and Cloudflare keeps them off; logs are unchanged either way. A
+malformed value fails the IAM and Control stages. What a trace stores is Cloudflare's, kept seven days and counted as
+observability usage: the request's full URL (the proxy's sign-in callback with its single-use code included), each D1
+statement's text, and each object SQL statement with its bound values (`cloudflare.durable_object.query.bindings`), so
+the application's data. An existing installation picks the variable up after `init` is re-run (the workflow passes it)
+and an application deploy after the Control stage that follows.
+
 The CLI maps the official `cloudflare` and `zerops` ids to
 `@fabrika/provider-<cloud>/installation` and treats any other provider value as an importable package
 specifier.
