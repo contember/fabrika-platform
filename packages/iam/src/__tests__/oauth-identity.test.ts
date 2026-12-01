@@ -126,7 +126,7 @@ describe('an identity-only external client', () => {
 		const token = (await tokenBody(await f.exchange(await identityCode(f), { resource: IDENTITY.resource }))).access_token
 		const request = new Request('https://console.example.test/api/rpc', { headers: { [PROXY_TOKEN_HEADER]: token } })
 		const verifiers = await Promise.all([
-			// Control's `/mcp` (`control/src/bun/mcp.ts`) and its RPC with the command-line client's resource.
+			// Control's `/mcp` (`control/src/mcp/route.ts`) and its RPC with the command-line client's resource.
 			platformVerifier({ appId: 'vozka', tokenAudience: { kind: 'resource', app: 'vozka', resource: RESOURCE } }),
 			platformVerifier({ appId: 'vozka', oauthResource: 'https://console.example.test/api/rpc' }),
 			// Operations (`createOperationsIam`): the console's audience beside its OAuth resource.
