@@ -4,7 +4,7 @@
 
 import { gate, type PullRequestAccessResultDto } from '@fabrika/control-contract'
 import type { GitHubCheckRunInput, GitHubChecksClient } from '@fabrika/github-app'
-import { type JobQueue, uuidv7 } from '@fabrika/platform'
+import { type DeployLocks, type JobQueue, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import type { AppEnvRow, AppRow, ControlRepositories } from '../db'
 import type { PullRequestAccessCheckRow } from '../db/pull-request-checks'
@@ -29,14 +29,40 @@ export interface PullRequestCheckDeps {
 	readonly openChecks: OpenChecks
 	/** The console's public origin: each check links to its environment's access page there. */
 	readonly consoleOrigin?: string
+	/** The connection's check slots, leases in the deploy lock table: a check reads its head only while holding one. */
+	readonly slots: DeployLocks
 	readonly log?: (line: string) => void
 }
 
 export interface PullRequestCheckResult {
-	/** `not_accepted`: GitHub refused the Checks token, and the connection now reads `awaiting_acceptance`. */
-	readonly status: 'checked' | 'skipped' | 'not_accepted'
+	/**
+	 * `not_accepted`: GitHub refused the Checks token, and the connection now reads `awaiting_acceptance`.
+	 * `deferred`: the connection's check slot is taken; the caller queues the job again.
+	 * `dropped`: the slot was taken and the job has already been deferred `CHECK_MAX_DEFERRALS` times.
+	 */
+	readonly status: 'checked' | 'skipped' | 'not_accepted' | 'deferred' | 'dropped'
 	readonly posted: number
 }
+
+/**
+ * One access check of a GitHub connection reads its head at a time: it holds the connection's slot, which stays taken
+ * for `CHECK_SLOT_COOLDOWN_MS` after the check ends, however long the check took. So a consumer that runs one job at a
+ * time (the Bun process) defers the rest of a burst to the queue's tail, behind the deploys queued meanwhile, and a
+ * deploy waits for at most one check per connection. The cool-down outlasts a retry's delay (at most 8 s on Bun,
+ * the queue's 30 s `retry_delay` on Cloudflare), so a check that threw is retried in its own slot, not deferred.
+ */
+export const CHECK_SLOT_COOLDOWN_MS = 45_000
+/** Frees the slot of a check whose process died mid-run; well past the read and post deadlines. */
+const CHECK_SLOT_TTL_MS = 10 * 60_000
+/** A deferred check is queued again after this long. */
+export const CHECK_SLOT_WAIT_S = 30
+/**
+ * A check deferred this many times, a day of waiting, is dropped: the backstop against a check that never gets the slot.
+ * The job decoder refuses a larger count, so lowering it drops the checks queued above the new value.
+ */
+export const CHECK_MAX_DEFERRALS = 2880
+
+export const checkSlotKey = (connectionId: string): string => `pull-request-check:${connectionId}`
 
 const READ_TIMEOUT_MS = 60_000
 /** Each GitHub call (the token, each post) has its own deadline, so a slow read never leaves a post without time. */
@@ -69,6 +95,36 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 	}
 	if (pending.length === 0) return skipped
 
+	const slot = await takeCheckSlot(deps.slots, message)
+	if (slot === null) {
+		const deferrals = message.deferrals ?? 0
+		if (deferrals >= CHECK_MAX_DEFERRALS) {
+			log(`access check ${app.id} #${message.pullNumber}: dropped after ${deferrals} deferrals; the next delivery checks the head`)
+			return { status: 'dropped', posted: 0 }
+		}
+		log(`access check ${app.id} #${message.pullNumber}: deferred, the connection's check slot is taken`)
+		return { status: 'deferred', posted: 0 }
+	}
+	try {
+		return await checkPending(deps, message, { app, repository, checksOn: connection.checkRuns === 'on', pending }, log)
+	} finally {
+		await slot.free(log)
+	}
+}
+
+/** The posting half of a check, run inside its connection's slot. */
+async function checkPending(
+	deps: PullRequestCheckDeps,
+	message: PullRequestAccessJobMessage,
+	target: {
+		readonly app: AppRow
+		readonly repository: { readonly owner: string; readonly repo: string }
+		readonly checksOn: boolean
+		readonly pending: readonly Pending[]
+	},
+	log: (line: string) => void,
+): Promise<PullRequestCheckResult> {
+	const { app, repository, pending } = target
 	const access = await deps.openChecks({
 		connectionId: message.connectionId,
 		installationId: message.installationId,
@@ -80,7 +136,7 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 		log(`access check ${app.id} #${message.pullNumber}: Checks not accepted by the installation`)
 		return { status: 'not_accepted', posted: 0 }
 	}
-	if (connection.checkRuns !== 'on') await deps.repositories.githubConnections.setCheckRuns(message.connectionId, 'on')
+	if (!target.checksOn) await deps.repositories.githubConnections.setCheckRuns(message.connectionId, 'on')
 
 	const head = await openHead(deps, app, message.headSha, AbortSignal.timeout(READ_TIMEOUT_MS))
 	let posted = 0
@@ -140,6 +196,34 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 		posted++
 	}
 	return { status: 'checked', posted }
+}
+
+/** Take a free slot of the connection, or `null` when all are taken. */
+/**
+ * Take the connection's slot, or `null` while another check holds it. The holder is the check itself, so its retry after a
+ * throw takes back the slot its failed attempt left cooling: a retry spends the queue's retry budget, never a deferral.
+ * Two queued copies of one check (a redelivery, a double re-run) share the holder, so they may run side by side.
+ */
+async function takeCheckSlot(
+	slots: DeployLocks,
+	message: PullRequestAccessJobMessage,
+): Promise<{ free(log: (line: string) => void): Promise<void> } | null> {
+	const key = checkSlotKey(message.connectionId)
+	const holder = `${message.appId}:${message.pullNumber}:${message.headSha}${message.rerequested === true ? ':rerun' : ''}`
+	const taken = await slots.acquire(key, holder, CHECK_SLOT_TTL_MS) || await slots.renew(key, holder, CHECK_SLOT_TTL_MS)
+	if (!taken) return null
+	const connectionId = message.connectionId
+	return {
+		free: async (log) => {
+			try {
+				// A check that outran its TTL takes the slot again for the cool-down, unless another check holds it now.
+				if (!(await slots.renew(key, holder, CHECK_SLOT_COOLDOWN_MS))) await slots.acquire(key, holder, CHECK_SLOT_COOLDOWN_MS)
+			} catch {
+				// Never thrown over the check's own outcome; the slot then frees at its TTL.
+				log(`access check slot of ${connectionId}: cool-down not recorded`)
+			}
+		},
+	}
 }
 
 interface Pending {

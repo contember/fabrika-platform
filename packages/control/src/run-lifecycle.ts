@@ -253,6 +253,8 @@ export interface PullRequestAccessJobMessage {
 	baseRef: string
 	/** A person asked to re-run the check: it is computed again even where this head's row for the baseline exists. */
 	rerequested?: true
+	/** How often the job was queued again because its connection's check slot was taken; absent before the first time. */
+	deferrals?: number
 }
 
 /** Everything the ONE control queue carries. A payload without `kind` is a deploy job. */
