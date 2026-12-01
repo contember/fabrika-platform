@@ -13,6 +13,7 @@ import { parseClassification } from '../approval/publish'
 import { type AppEnvRow, type AppRow, type ControlRepositories, SourceBindingError, type WorkspaceRow } from '../db'
 import { logFailure } from '../error-label'
 import { parseGitHubRepo } from '../github/triggers/push-event'
+import { compileGlob, GLOB_MAX_ALTERNATIVES } from '../glob'
 import { isWorkspaceRef, WORKSPACE_BRANCH_PREFIX } from '../ref-match'
 import {
 	type WorkspaceChangedFile,
@@ -392,7 +393,7 @@ export interface WorkspaceSearchInput {
 	workspaceId: string
 	commitSha?: string
 	directory?: string
-	/** Matched against the whole repository path with `Bun.Glob`; `**` crosses directories, `*` does not. */
+	/** Matched against the whole repository path (`compileGlob`, `Bun.Glob`'s syntax); `**` crosses directories, `*` does not. */
 	glob?: string
 	/** A literal string, never a pattern: a regular expression could hold Control's event loop. */
 	text?: string
@@ -418,8 +419,9 @@ export async function searchFilesUseCase(c: WorkspaceUseCaseContext, input: Work
 	const owned = await requireWorkspace(c, input.workspaceId, CONTROL_ACTIONS.SOURCE_WORKSPACE_READ)
 	if (input.glob === undefined && input.text === undefined) fail(400, 'name a glob, a text, or both')
 	const commitSha = input.commitSha ?? await requireHead(c, owned)
-	const glob = input.glob === undefined ? null : new Bun.Glob(input.glob)
-	const include = (path: string) => glob === null || glob.match(path)
+	const include = input.glob === undefined
+		? () => true
+		: (compileGlob(input.glob) ?? fail(400, `the glob expands to more than ${GLOB_MAX_ALTERNATIVES} alternatives; use fewer braces`))
 	const directory = input.directory === undefined ? {} : { directory: input.directory }
 	const incomplete: string[] = []
 	if (input.text === undefined) {

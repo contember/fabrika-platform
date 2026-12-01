@@ -132,6 +132,15 @@ describe('entrypoint isolation', () => {
 		expect(packagesOf(graph)).not.toContain('@fabrika/provider-aws')
 	})
 
+	test('no module of the Worker graph reaches for the Bun global, which workerd does not define', () => {
+		// The specifier rule cannot see a global; a `Bun.X` named in backticks is a comment's reference.
+		const usesBun = /(?<![`\w])Bun\.\w/
+		const offenders = walk('index.ts').files.filter((file) => usesBun.test(readFileSync(join(SRC, file), 'utf8')))
+		expect(offenders).toEqual([])
+		// Not vacuous: the pattern sees a real use.
+		expect(usesBun.test('const glob = new Bun.Glob(pattern)')).toBe(true)
+	})
+
 	test('the Bun host names no provider: the composition root passes it in', () => {
 		for (const entry of ['bun/server.ts', 'bun/cron.ts', 'bun/migrate.ts']) {
 			const graph = walk(entry)

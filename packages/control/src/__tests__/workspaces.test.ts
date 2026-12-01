@@ -451,6 +451,15 @@ for (const backend of backends) {
 				expect(w.source.calls.at(-1)).toEqual({ kind: 'list-tree', commitSha: sha('a') })
 			})
 
+			test('a glob whose braces expand past the bound is refused before the tree is read', async () => {
+				const w = await world()
+				const created = await workspace(w)
+				const calls = w.source.calls.length
+				const refused = searchFilesUseCase(w.context(author), { workspaceId: created.id, glob: '{a,b}'.repeat(9), maxResults: 10 })
+				await expect(refused).rejects.toMatchObject({ httpStatus: 400 })
+				expect(w.source.calls.slice(calls).map((call) => call.kind)).not.toContain('list-tree')
+			})
+
 			test('a text search returns the matching lines of the admitted files, literally', async () => {
 				const w = await world()
 				const created = await workspace(w)

@@ -1,0 +1,113 @@
+import { describe, expect, test } from 'bun:test'
+import { compileGlob, GLOB_MAX_ALTERNATIVES } from '../glob'
+
+/** What `Bun.Glob`, the matcher the Bun console used before, answers; the oracle this one must agree with. */
+const bunMatch = (pattern: string, path: string): boolean => new Bun.Glob(pattern).match(path)
+
+function match(pattern: string, path: string): boolean {
+	const glob = compileGlob(pattern)
+	if (glob === null) throw new Error(`${pattern} expands past the bound`)
+	return glob(path)
+}
+
+const EDGES: readonly (readonly [string, string])[] = [
+	['*', '.env'],
+	['*', 'a/b'],
+	['**', '.env'],
+	['**', 'a/.b/c'],
+	['src/**/*.ts', 'src/a.ts'],
+	['src/**/*.ts', 'src/x/y/a.ts'],
+	['src/**/*.ts', 'src/x/y/a.tsx'],
+	['src/**', 'src'],
+	['src/**', 'src/a/b'],
+	['**/a', 'a'],
+	['**/a', 'x/y/a'],
+	['**/a', 'xa'],
+	['a**b', 'axxb'],
+	['a**b', 'ax/xb'],
+	['a/**b', 'a/x/xb'],
+	['**.ts', 'a/b.ts'],
+	['?', 'a'],
+	['?', '/'],
+	['[ab]', 'a'],
+	['[!ab]', 'c'],
+	['[^ab]', 'a'],
+	['[a-c]', 'b'],
+	['[a-]', '-'],
+	['[]a]', ']'],
+	['[!]a]', 'b'],
+	['[\\]]', ']'],
+	['[/]', '/'],
+	['[]', ''],
+	['[', '['],
+	['{a,b}', 'b'],
+	['{a,b/c}', 'b/c'],
+	['{a,{b,c}}', 'c'],
+	['*.{ts,tsx}', 'x.tsx'],
+	['a{,b}', 'a'],
+	['{}', ''],
+	['{a}', 'a'],
+	['{a,b', '{a,b'],
+	['\\{a,b}', '{a,b}'],
+	['!*.ts', 'a.js'],
+	['!*.ts', 'a.ts'],
+	['!!a', 'a'],
+	['\\*', '*'],
+	['\\*', 'a'],
+	['a', 'A'],
+	['/a', 'a'],
+	['a/', 'a'],
+	['a//b', 'a/b'],
+	['src/**/**/a', 'src/a'],
+	['**/', 'a/'],
+]
+
+/** A seeded generator, so a disagreement names a case that reproduces. */
+function prng(seed: number): () => number {
+	let state = seed
+	return () => {
+		state = (state * 1103515245 + 12345) % 2147483648
+		return state / 2147483648
+	}
+}
+
+describe('compileGlob', () => {
+	test("agrees with Bun.Glob on the syntax's edge cases", () => {
+		for (const [pattern, path] of EDGES) {
+			expect({ pattern, path, match: match(pattern, path) }).toEqual({ pattern, path, match: bunMatch(pattern, path) })
+		}
+	})
+
+	test('agrees with Bun.Glob on generated patterns and paths', () => {
+		const random = prng(20261201)
+		const pick = <T>(items: readonly T[]): T => {
+			const item = items[Math.floor(random() * items.length)]
+			if (item === undefined) throw new Error('empty choice')
+			return item
+		}
+		const count = (low: number, high: number) => low + Math.floor(random() * (high - low + 1))
+		const parts = ['a', 'b', '.', '.a', '*', '?', '[ab]', '[!a]', '[a-b]', '{a,b}', '{a,b/a}', '{,a}', '\\*']
+		// Patterns as a person writes them: `/`-separated segments, each `**` or a run of the other forms.
+		const segment = () => random() < 0.2 ? '**' : Array.from({ length: count(1, 3) }, () => pick(parts)).join('')
+		const name = () => Array.from({ length: count(0, 3) }, () => pick(['a', 'b', '.', '*'])).join('')
+		for (let round = 0; round < 20_000; round++) {
+			const pattern = `${random() < 0.1 ? '!' : ''}${Array.from({ length: count(1, 4) }, segment).join('/')}`
+			const path = Array.from({ length: count(1, 4) }, name).join('/')
+			expect({ pattern, path, match: match(pattern, path) }).toEqual({ pattern, path, match: bunMatch(pattern, path) })
+		}
+	})
+
+	test('refuses a glob whose braces expand past the bound', () => {
+		expect(compileGlob('{a,b}'.repeat(8))).not.toBeNull()
+		expect(compileGlob('{a,b}'.repeat(9))).toBeNull()
+		expect(2 ** 9).toBeGreaterThan(GLOB_MAX_ALTERNATIVES)
+	})
+
+	test('stays linear where a regular expression would backtrack', () => {
+		const glob = compileGlob(`${'*a'.repeat(40)}b`)
+		if (glob === null) throw new Error('expected a glob')
+		const started = performance.now()
+		expect(glob('a'.repeat(5_000))).toBe(false)
+		expect(performance.now() - started).toBeLessThan(1_000)
+	})
+})
