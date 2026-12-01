@@ -849,9 +849,8 @@ class ArtifactBuilder {
 			const example = provider === 'altcha' ? 'ALTCHA_HMAC_KEY' : 'TURNSTILE_SECRET'
 			this.#problem(
 				where,
-				`challenge secret ${
-					JSON.stringify(secret)
-				} is not the name of an application variable (allowed: '${example}'; never the secret itself, never FABRIKA_*)`,
+				// Never the rejected value: it may be the secret itself, pasted where its variable's name belongs.
+				`challenge secret is not the name of an application variable (allowed: '${example}'; never the secret itself, never FABRIKA_*)`,
 			)
 			return undefined
 		}

@@ -86,7 +86,14 @@ describe('the build and the artifact', () => {
 	})
 
 	test('refuses a value where a variable name belongs, a FABRIKA_ variable, one variable twice, and a key no log would scrub', () => {
-		expect(refused([PARTNER], { [PARTNER]: { ...VARIABLES, key: KEY } })).toContain('which is not the name of an application variable')
+		// The refusal never repeats the value: a key or passphrase pasted inline must not reach the build's output.
+		const pastedKey = refused([PARTNER], { [PARTNER]: { ...VARIABLES, key: KEY } })
+		expect(pastedKey).toContain("gives the key of 'https://partner.example.com' something that is not the name of an application variable")
+		expect(pastedKey).not.toContain('MIIBkey')
+		expect(pastedKey).not.toContain('BEGIN')
+		const pastedPassphrase = refused([PARTNER], { [PARTNER]: { ...VARIABLES, passphrase: 'correct horse battery' } })
+		expect(pastedPassphrase).toContain("gives the passphrase of 'https://partner.example.com' something")
+		expect(pastedPassphrase).not.toContain('correct horse battery')
 		expect(refused([PARTNER], { [PARTNER]: { ...VARIABLES, key: 'FABRIKA_TOKEN_KEYS' } })).toContain('never FABRIKA_*')
 		expect(refused([PARTNER], { [PARTNER]: { cert: 'PARTNER_TLS_KEY', key: 'PARTNER_TLS_KEY' } })).toContain('one application variable for two fields')
 		expect(refused([PARTNER], { [PARTNER]: { cert: 'PARTNER_TLS_CERT', key: 'PARTNER_PEM' } })).toContain('a name the runtime does not scrub')

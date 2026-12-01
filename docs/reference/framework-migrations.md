@@ -261,8 +261,9 @@ request fails when it runs. Since `0.9.0-dev.14` the guard dropped these fields 
 went straight to its URL and `tls` was ignored. Look for:
 
 - `tls: { rejectUnauthorized: false }` (or `checkServerIdentity`, `serverName`) left from development against a
-  self-signed server: delete it. The server's certificate is always checked; a partner with its own CA is declared as
-  below, with its `ca`.
+  self-signed server: delete it. The server's certificate is always checked. A partner's own CA is declared only with
+  the client certificate it requires (below, `ca`); a CA alone, for a partner that requires none, cannot be declared
+  yet (ADR-0093).
 - a library that forwards `proxy` from `HTTPS_PROXY` or its own options: configure it without a proxy. An application's
   egress goes out directly.
 - `tls: { cert, key }` for a partner that requires a client certificate: declare it beside `egress` instead, and set

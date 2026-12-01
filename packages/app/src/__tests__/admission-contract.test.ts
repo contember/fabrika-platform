@@ -118,7 +118,8 @@ describe('compileContract refuses', () => {
 				}).handle(() => ({})),
 			}))
 			expect(problemsOf(() => compiled(app.contract((c) => ({ api: c.rpc('/api', { join }) }))))).toEqual([
-				`procedure 'api.join.apply': challenge secret "${secret}" is not the name of an application variable (allowed: 'TURNSTILE_SECRET'; never the secret itself, never FABRIKA_*)`,
+				// The problem never repeats the rejected value, which may be the secret itself.
+				"procedure 'api.join.apply': challenge secret is not the name of an application variable (allowed: 'TURNSTILE_SECRET'; never the secret itself, never FABRIKA_*)",
 			])
 		}
 	})

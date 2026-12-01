@@ -98,9 +98,8 @@ export function clientCertificateProblem(egress: DeclaredEgress | undefined, ori
 	})
 	for (const { field, variable } of named) {
 		if (!isApplicationVariableName(variable)) {
-			return `names ${
-				JSON.stringify(variable)
-			} as the ${field} of '${origin}', which is not the name of an application variable (allowed: 'PARTNER_TLS_${field.toUpperCase()}'; never the value itself, never FABRIKA_*)`
+			// Never the rejected value: it may be the key itself, pasted where its variable's name belongs.
+			return `gives the ${field} of '${origin}' something that is not the name of an application variable (allowed: 'PARTNER_TLS_${field.toUpperCase()}'; never the value itself, never FABRIKA_*)`
 		}
 	}
 	if (new Set(named.map(({ variable }) => variable)).size !== named.length) {
