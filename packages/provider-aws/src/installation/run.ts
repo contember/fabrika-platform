@@ -18,6 +18,9 @@
 // - **The account's ECS service-linked role** (`../aws/iam.ts`) is ensured after the confirmation and before any
 //   stack, on install and upgrade alike: ECS places every service's tasks with it, and no stack may own it.
 // - **One confirmation**, before any stack or parameter is written; `--yes` answers it for a run nobody watches.
+// - **The database's availability and backups, the task count and the buckets' versioning** are the stacks' own
+//   (`database.ts`, `services.ts`, `runtime.ts`): every run applies them, so an upgrade that names a new value changes
+//   it, and one that names none renders the same templates as the run before.
 // - **The log retention on Control's groups** (`log-retention.ts`): once the stacks are applied, every application
 //   environment's and namespace proxy's log group takes the installation's retention, on install and upgrade alike.
 // - **The operator's credentials** from the standard variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
@@ -27,6 +30,7 @@
 
 import type { Confirmations } from '@fabrika/installation-init'
 import type { SchemaReconciler } from '@fabrika/provider-contract'
+import { z } from 'zod'
 import { ACM, type AcmPlatformCertificates, acmPlatformCertificates } from '../aws/acm'
 import { type CloudFormationClient, cloudFormationClient } from '../aws/cloudformation'
 import { codeBuildClient } from '../aws/codebuild'
@@ -52,7 +56,7 @@ import { type AwsClientOptions, type AwsCredentialSource, awsServiceOrigin } fro
 import { readStackOutputs } from '../stack'
 import { awsSourcesBucket } from './access'
 import { AwsIamUnreachableError, awsProvisioningKey, awsSchemaReconciler, registerAwsPlatformApps } from './admin'
-import { applyAwsPlatform, type AwsPlatformApplied, type AwsPlatformApplyInput } from './apply'
+import { applyAwsPlatform, type AwsPlatformApplied, type AwsPlatformApplyInput, type AwsPlatformPlan } from './apply'
 import { awsInstallationHosts } from './balancers'
 import {
 	awsCertificatesIssued,
@@ -65,6 +69,7 @@ import {
 	requestAwsCertificates,
 	settleAwsCertificates,
 } from './certificates'
+import { AWS_DATABASE_STACK } from './database'
 import { type AwsImagesBuildRun, buildAwsPlatformImages } from './images-build'
 import { convergeAwsLogRetention } from './log-retention'
 import { AWS_NETWORK_STACKS, type AwsNetworkSide } from './network'
@@ -86,7 +91,7 @@ import {
 	encodeAwsInstallationRecord,
 	parseAwsInstallationRecord,
 } from './record'
-import { awsPlatformParameters } from './runtime'
+import { AWS_RUNTIME_STACK, awsPlatformParameters } from './runtime'
 import { AWS_SERVICES_STACK } from './services'
 
 /** The operator's credentials from the environment, read per call; refused, by name, when a key is missing. */
@@ -186,10 +191,69 @@ const HELD_AUTH_LOG_PARAMETER = `${awsPlatformParameters('iam')}FABRIKA_IAM_AUTH
 const HELD_AUDIT_PARAMETER = `${awsPlatformParameters('iam')}FABRIKA_IAM_AUDIT_RETENTION_DAYS`
 const HELD_LOG_RETENTION_PARAMETER = `${awsPlatformParameters('control')}FABRIKA_AWS_LOG_RETENTION_DAYS`
 
+/** The parts of the templates the last run applied that hold the choices no parameter records. */
+const HELD_TEMPLATES = {
+	database: z.object({
+		Resources: z.object({
+			Database: z.object({
+				Properties: z.object({ MultiAZ: z.boolean(), BackupRetentionPeriod: z.number(), AutomaticBackupReplicationRegion: z.string().optional() }),
+			}),
+		}),
+	}),
+	runtime: z.object({
+		Resources: z.object({
+			OperationsBucket: z.object({
+				Properties: z.object({ VersioningConfiguration: z.object({ Status: z.enum(['Enabled', 'Suspended']) }).optional() }),
+			}),
+		}),
+	}),
+	services: z.object({ Resources: z.object({ IamService: z.object({ Properties: z.object({ DesiredCount: z.number() }) }) }) }),
+}
+
+/** The template `stack` was last applied with, read through `schema`, or an error naming the stack. */
+async function heldTemplate<T>(
+	cloudFormation: AwsPlatformClients['cloudFormation'],
+	stack: string,
+	schema: z.ZodType<T>,
+	signal: AbortSignal,
+): Promise<T> {
+	const body = await cloudFormation.getTemplate(stack, signal)
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(body)
+	} catch {
+		parsed = null
+	}
+	const read = schema.safeParse(parsed)
+	if (!read.success) throw new Error(`aws: the template of ${stack} is not one this release reads, so what it holds cannot be checked`)
+	return read.data
+}
+
+/** The database's settings, the task count and the buckets' versioning, as the stacks the last run applied hold them. */
+async function heldStackChoices(
+	clients: AwsPlatformClients,
+	signal: AbortSignal,
+): Promise<Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning'>> {
+	const database = (await heldTemplate(clients.cloudFormation, AWS_DATABASE_STACK, HELD_TEMPLATES.database, signal)).Resources.Database.Properties
+	const bucket = (await heldTemplate(clients.cloudFormation, AWS_RUNTIME_STACK, HELD_TEMPLATES.runtime, signal)).Resources.OperationsBucket.Properties
+	const services = (await heldTemplate(clients.cloudFormation, AWS_SERVICES_STACK, HELD_TEMPLATES.services, signal)).Resources.IamService.Properties
+	const status = bucket.VersioningConfiguration?.Status
+	return {
+		database: {
+			multiAz: database.MultiAZ,
+			backupDays: database.BackupRetentionPeriod,
+			backupCopyRegion: database.AutomaticBackupReplicationRegion ?? null,
+		},
+		platformTasks: services.DesiredCount,
+		bucketVersioning: status === undefined ? 'off' : status === 'Enabled' ? 'on' : 'suspended',
+	}
+}
+
 /**
  * An upgrade's choices when the record is gone: every one named, none defaulted (MCP authoring too), and each one the
  * record refuses to change compared against what the installation holds: the two ranges against the network stacks,
- * the hosts, the environment's name and the retentions against the parameters the last run wrote. A lost record is never written back
+ * the hosts, the environment's name and the retentions against the parameters the last run wrote, the database's
+ * settings, the task count and the buckets' versioning against the templates it applied. A lost record is never written back
  * with a value the installation does not have, which every later upgrade would then refuse to correct.
  */
 async function rebuiltChoices(input: AwsPlatformRunInput & { readonly kind: 'upgrade' }): Promise<AwsInstallationChoices> {
@@ -236,7 +300,27 @@ async function rebuiltChoices(input: AwsPlatformRunInput & { readonly kind: 'upg
 		const holds = (await clients.secrets.readSecret(parameter, signal)) ?? absent
 		if (holds !== value) throw new Error(`aws: the installation holds ${holds} as ${what} (${parameter}), not the ${value} named; name what it holds`)
 	}
-	return choices
+	// Fewer backup days or no copy region named by mistake would delete backups; the others are checked alike.
+	const stacks = await heldStackChoices(clients, signal)
+	const versioning = (state: AwsPlatformPlan['bucketVersioning']) => (state === 'on' ? 'on' : 'off')
+	const settings = [
+		{ what: "the database's Multi-AZ standby", holds: stacks.database.multiAz ? 'on' : 'off', value: choices.plan.database.multiAz ? 'on' : 'off' },
+		{ what: "the database's backup days", holds: String(stacks.database.backupDays), value: String(choices.plan.database.backupDays) },
+		{
+			what: "the database's backup copy region",
+			holds: stacks.database.backupCopyRegion ?? 'none',
+			value: choices.plan.database.backupCopyRegion ?? 'none',
+		},
+		{ what: "the platform's task count", holds: String(stacks.platformTasks), value: String(choices.plan.platformTasks) },
+		{ what: "the buckets' versioning", holds: versioning(stacks.bucketVersioning), value: versioning(choices.plan.bucketVersioning) },
+	]
+	for (const { what, holds, value } of settings) {
+		if (holds !== value) {
+			throw new Error(`aws: the installation holds ${holds} as ${what} (its stacks' templates), not the ${value} named; name what it holds`)
+		}
+	}
+	// A bucket versioned once and turned off is suspended, which `off` names too.
+	return { ...choices, plan: { ...choices.plan, bucketVersioning: stacks.bucketVersioning } }
 }
 
 /** Each slot's certificate ARN. */
@@ -358,6 +442,12 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 		`aws: IAM keeps sign-ins ${authLogDays} days and audit events ${
 			auditDays === null ? 'forever' : `${auditDays} days`
 		}; log groups keep events ${plan.logRetentionDays} days`,
+	)
+	const { multiAz, backupDays, backupCopyRegion } = plan.database
+	log(
+		`aws: the database runs ${multiAz ? 'with a standby in a second zone' : 'in one zone'} and keeps backups ${backupDays} days${
+			backupCopyRegion === null ? '' : `, copied to ${backupCopyRegion}`
+		}; ${plan.platformTasks} task(s) per service; buckets ${plan.bucketVersioning === 'on' ? 'versioned' : 'unversioned'}`,
 	)
 	for (const change of named) log(`aws: changing ${change}`)
 	const agreed = await input.confirmations.confirm(

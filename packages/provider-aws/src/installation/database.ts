@@ -9,6 +9,11 @@
 //   operator's command, which runs `awsDatabaseSetupSteps` as a one-off task in the platform's network on install and
 //   on every upgrade (idempotent: it creates what is missing and sets each password to its parameter's). RDS backs the
 //   instance up daily with point-in-time recovery, so one instance serves the three.
+// - **Availability and backups are the installation's choices** (`AwsDatabaseSettings`): a standby in a second zone
+//   (Multi-AZ), how many days of backups RDS keeps (1 to 35; never 0, which turns backups and point-in-time recovery
+//   off), and a second region RDS replicates those backups to, kept as long. The defaults are what every installation
+//   had before they were choices, so an upgrade that names none changes nothing. Turning Multi-AZ on or off and changing
+//   the backup days are updates RDS makes in place, with a short interruption at most.
 // - **In the platform's network** (`network.ts`), which no route joins to the applications': nothing an application or
 //   Control places can reach it, whatever group it carries.
 // - **Private subnets of its own.** Two /24s of the platform VPC's range, one per zone, apart from its tasks' and its
@@ -25,7 +30,8 @@
 //
 // UNVERIFIED: the resources' properties, that `{{resolve:ssm-secure:…}}` is accepted for `MasterUserPassword`, the
 // engine version's availability and that RDS enforces TLS by default for PostgreSQL 15 and later follow the RDS and
-// CloudFormation references. That the master may grant itself `SET` and `INHERIT` on a role it created, and so create
+// CloudFormation references. So do the replication's: that RDS takes the region's AWS-managed `aws/rds` key by its
+// alias ARN for an encrypted instance's replicated backups, and that it replicates between the two regions named. That the master may grant itself `SET` and `INHERIT` on a role it created, and so create
 // a database that role owns and revoke `PUBLIC`'s privileges on it, follows PostgreSQL 16's rules for `CREATEROLE`, and
 // a test runs the setup as a `CREATEROLE CREATEDB` non-superuser on a real PostgreSQL; RDS's `rds_superuser` was not
 // checked against an account, which is why the setup's checks assert the result.
@@ -75,8 +81,40 @@ function checkPassword(password: string, whose: string): string {
 export const AWS_DATABASE_ENGINE_VERSION = '17'
 /** A small installation's instance: burstable, two vCPUs, 1 GiB. */
 export const AWS_DATABASE_CLASS = 'db.t4g.micro'
-/** Daily backups kept this long, with point-in-time recovery within it. */
+/** Daily backups kept this long, with point-in-time recovery within it, unless the installation chose another. */
 export const AWS_DATABASE_BACKUP_DAYS = 7
+/** The most days of backups RDS keeps. */
+export const AWS_DATABASE_MAX_BACKUP_DAYS = 35
+
+/** The database's availability and backups, as the installation chose them. */
+export interface AwsDatabaseSettings {
+	/** A synchronous standby in a second zone, which RDS fails over to. */
+	readonly multiAz: boolean
+	/** How many days of daily backups RDS keeps, with point-in-time recovery within them: 1 to 35. */
+	readonly backupDays: number
+	/** The region RDS replicates the backups to, kept as many days; `null` keeps them in the installation's alone. */
+	readonly backupCopyRegion: string | null
+}
+
+/** What every installation had before these were choices. */
+export const AWS_DEFAULT_DATABASE_SETTINGS: AwsDatabaseSettings = { multiAz: false, backupDays: AWS_DATABASE_BACKUP_DAYS, backupCopyRegion: null }
+
+/** A region's name as AWS writes it (`eu-central-1`). */
+const REGION = /^[a-z]{2}(?:-[a-z]+)+-\d$/
+
+/** Whether `days` is a backup retention RDS takes that keeps backups at all: a whole number from 1 to 35. */
+export function isAwsDatabaseBackupDays(days: number): boolean {
+	return Number.isInteger(days) && days >= 1 && days <= AWS_DATABASE_MAX_BACKUP_DAYS
+}
+
+/** `settings` once checked against the installation's region, or an error naming what is of another form. */
+export function checkAwsDatabaseSettings(settings: AwsDatabaseSettings, region: string): AwsDatabaseSettings {
+	if (!isAwsDatabaseBackupDays(settings.backupDays)) throw new Error("aws: the database's backup days are not a whole number from 1 to 35")
+	const copy = settings.backupCopyRegion
+	if (copy !== null && !REGION.test(copy)) throw new Error("aws: the database's backup copy region is not a region name")
+	if (copy === region) throw new Error("aws: the database's backup copy region is the installation's own; name another, or none")
+	return settings
+}
 
 /** The database's subnets, one per zone: two /24s at a fixed place of the VPC's range, apart from every other subnet. */
 export function awsDatabaseSubnetCidrs(network: Pick<AwsNetworkOutputs, 'vpcCidr' | 'taskSubnetCidrs' | 'balancerSubnetCidrs'>): readonly string[] {
@@ -91,9 +129,23 @@ export function awsDatabaseSubnetCidrs(network: Pick<AwsNetworkOutputs, 'vpcCidr
 
 const name = (value: string): JsonValue => [{ Key: 'Name', Value: value }]
 
+/** Where the database is: its account, for the replicated backups' key, and its region. */
+export interface AwsDatabaseWhere {
+	readonly accountId: string
+	readonly region: string
+}
+
 /** The database's stack: its subnets and subnet group, its group and the clients' group, and the instance. */
-export function awsDatabaseStack(network: AwsNetworkOutputs): AwsStack {
+export function awsDatabaseStack(network: AwsNetworkOutputs, where: AwsDatabaseWhere, chosen: AwsDatabaseSettings): AwsStack {
 	const cidrs = awsDatabaseSubnetCidrs(network)
+	if (!/^\d{12}$/.test(where.accountId)) throw new Error('aws: the account id is of another form')
+	const settings = checkAwsDatabaseSettings(chosen, where.region)
+	const copy = settings.backupCopyRegion
+	// The instance is encrypted, so its replicated backups need a key in the region they go to: the AWS-managed one.
+	const replication: Record<string, JsonValue> = copy === null ? {} : {
+		AutomaticBackupReplicationRegion: copy,
+		AutomaticBackupReplicationKmsKeyId: `arn:aws:kms:${copy}:${where.accountId}:alias/aws/rds`,
+	}
 	const resources: Record<string, JsonValue> = {}
 	cidrs.forEach((cidr, index) => {
 		resources[`DatabaseSubnet${index}`] = {
@@ -165,8 +217,9 @@ export function awsDatabaseStack(network: AwsNetworkOutputs): AwsStack {
 			DBSubnetGroupName: { Ref: 'DatabaseSubnets' },
 			VPCSecurityGroups: [{ 'Fn::GetAtt': ['DatabaseGroup', 'GroupId'] }],
 			PubliclyAccessible: false,
-			MultiAZ: false,
-			BackupRetentionPeriod: AWS_DATABASE_BACKUP_DAYS,
+			MultiAZ: settings.multiAz,
+			BackupRetentionPeriod: settings.backupDays,
+			...replication,
 			CopyTagsToSnapshot: true,
 			DeletionProtection: true,
 			AutoMinorVersionUpgrade: true,

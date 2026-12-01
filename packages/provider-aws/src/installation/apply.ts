@@ -58,12 +58,13 @@ import {
 	type AwsDatabaseOutputs,
 	awsDatabaseOutputs,
 	awsDatabasePasswordParameter,
+	type AwsDatabaseSettings,
 	awsDatabaseStack,
 } from './database'
 import { awsImagesStack } from './images'
 import { type AwsNetworkLayout, awsNetworkLayout, type AwsNetworkOutputs, awsNetworkOutputs, awsNetworkStack, checkAwsNetworksApart } from './network'
 import type { AwsParametersWritten } from './parameters'
-import { AWS_PLATFORM_SERVICE_TASKS, type AwsRuntimeOutputs, awsRuntimeOutputs, awsRuntimeStack } from './runtime'
+import { AWS_PLATFORM_SERVICE_TASKS, type AwsBucketVersioning, type AwsRuntimeOutputs, awsRuntimeOutputs, awsRuntimeStack } from './runtime'
 import { awsDatabaseSetupRun, awsPlatformServiceName, type AwsServicesInput, awsServicesStack, awsSetupStack } from './services'
 
 /** How long a stack that creates or modifies the database instance is waited for. */
@@ -97,6 +98,12 @@ export interface AwsPlatformPlan {
 	readonly sesIdentity?: string
 	/** How long every log group of the installation keeps its events, in days: one of CloudWatch Logs' retentions. */
 	readonly logRetentionDays: number
+	/** The database's availability and backups (`database.ts`). */
+	readonly database: AwsDatabaseSettings
+	/** How many tasks each platform service and the platform proxy run (`services.ts`). */
+	readonly platformTasks: number
+	/** The platform's buckets' versioning (`runtime.ts`). */
+	readonly bucketVersioning: AwsBucketVersioning
 }
 
 /** What the platform's stacks answered, as far as the run got: what the images and the parameters are made from. */
@@ -206,7 +213,7 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 	for (const name of [AWS_DATABASE_ADMIN_PASSWORD_PARAMETER, ...AWS_DATABASE_SERVICES.map(awsDatabasePasswordParameter)]) {
 		if (await input.secrets.putSecretOnce(name, newPassword(), signal)) log(`aws: wrote the database password ${name}`)
 	}
-	const database = awsDatabaseOutputs(await apply(awsDatabaseStack(platform), AWS_DATABASE_STACK_TIMEOUT_MS))
+	const database = awsDatabaseOutputs(await apply(awsDatabaseStack(platform, plan, plan.database), AWS_DATABASE_STACK_TIMEOUT_MS))
 	const runtime = awsRuntimeOutputs(
 		await apply(
 			awsRuntimeStack({
@@ -215,6 +222,8 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 				platform,
 				balancers: { platformBalancerGroupId: balancers.platformBalancerGroupId },
 				logRetentionDays: plan.logRetentionDays,
+				bucketVersioning: plan.bucketVersioning,
+				noncurrentVersionDays: plan.database.backupDays,
 				...(plan.sesIdentity === undefined ? {} : { sesIdentity: plan.sesIdentity }),
 			}),
 		),
@@ -231,7 +240,19 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 
 	const parameters = await input.parameters(state)
 	const { variables } = parameters
-	await apply(awsServicesStack({ accountId: plan.accountId, region: plan.region, platform, runtime, database, balancers, images, variables }))
+	await apply(
+		awsServicesStack({
+			accountId: plan.accountId,
+			region: plan.region,
+			platform,
+			runtime,
+			database,
+			balancers,
+			images,
+			variables,
+			tasks: plan.platformTasks,
+		}),
+	)
 	for (const name of parameters.withdrawn) {
 		if (await input.secrets.deleteSecret(name, signal)) log(`aws: deleted ${name}, which no task names any more`)
 	}

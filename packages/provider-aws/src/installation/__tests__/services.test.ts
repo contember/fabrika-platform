@@ -61,6 +61,7 @@ const input: AwsServicesInput = {
 		operations: ['FABRIKA_OPERATIONS_DATABASE_URL', 'OPERATIONS_SYNC_KEY'],
 		proxy: ['FABRIKA_IAM_ISSUER', 'FABRIKA_IAM_KEY'],
 	},
+	tasks: 1,
 }
 
 interface Container {
@@ -182,6 +183,14 @@ describe("the platform's services", () => {
 			cluster: 'fabrika-platform',
 			network: { subnets: platform.taskSubnetIds, securityGroups: [runtime.groupIds.setup, database.clientGroupId], publicIp: true },
 		})
+	})
+
+	test('as many tasks as the installation chose for each service and the proxy, one by default, at most four', () => {
+		const services = ['IamService', 'ControlService', 'OperationsService', 'ProxyService']
+		for (const service of services) expect(resources[service]?.Properties['DesiredCount']).toBe(1)
+		const chosen = JSON.parse(JSON.stringify(awsServicesStack({ ...input, tasks: 3 }).template)).Resources
+		for (const service of services) expect(chosen[service].Properties.DesiredCount).toBe(3)
+		for (const tasks of [0, 5, 1.5]) expect(() => awsServicesStack({ ...input, tasks })).toThrow('not a whole number from 1 to 4')
 	})
 
 	test("Service Connect: the services publish their names in the platform's namespace, the proxy dials them behind the balancer", () => {

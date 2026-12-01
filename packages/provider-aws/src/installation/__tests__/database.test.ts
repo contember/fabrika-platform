@@ -10,6 +10,7 @@ import {
 	AWS_DATABASE_ADMIN_PASSWORD_PARAMETER,
 	AWS_DATABASE_SERVICES,
 	AWS_DATABASE_STACK,
+	AWS_DEFAULT_DATABASE_SETTINGS,
 	awsDatabaseAdminUrl,
 	awsDatabaseOutputs,
 	awsDatabasePasswordParameter,
@@ -39,7 +40,8 @@ const OUTPUTS = {
 }
 
 describe("the installation's database", () => {
-	const stack = awsDatabaseStack(network)
+	const where = { accountId: '123456789012', region: 'eu-central-1' }
+	const stack = awsDatabaseStack(network, where, AWS_DEFAULT_DATABASE_SETTINGS)
 	const resources = JSON.parse(JSON.stringify(stack.template)).Resources
 
 	test("its two subnets lie apart from the tasks' and the balancers', with no route of their own", () => {
@@ -99,6 +101,35 @@ describe("the installation's database", () => {
 			}).map((managed) => managed.statements.filter((statement) => JSON.stringify(statement).includes('"Allow"'))),
 		)
 		expect(grants).not.toContain('parameter/fabrika/platform')
+	})
+
+	test("by default the instance an earlier release made: one zone, 7 days of backups, in the installation's region alone", () => {
+		expect(resources.Database.Properties).toMatchObject({ MultiAZ: false, BackupRetentionPeriod: 7 })
+		expect(Object.keys(resources.Database.Properties).filter((key) => key.startsWith('AutomaticBackupReplication'))).toEqual([])
+	})
+
+	test('the chosen availability and backups: a standby, the days kept, and the backups replicated under the region key', () => {
+		const chosen = awsDatabaseStack(network, where, { multiAz: true, backupDays: 35, backupCopyRegion: 'eu-west-1' })
+		const properties = JSON.parse(JSON.stringify(chosen.template)).Resources.Database.Properties
+		expect(properties).toMatchObject({
+			MultiAZ: true,
+			BackupRetentionPeriod: 35,
+			AutomaticBackupReplicationRegion: 'eu-west-1',
+			// The instance is encrypted: its replicated backups take the AWS-managed key of the region they go to.
+			AutomaticBackupReplicationKmsKeyId: 'arn:aws:kms:eu-west-1:123456789012:alias/aws/rds',
+		})
+		// The replicated backups are kept as many days as the installation's own.
+		expect(properties.AutomaticBackupReplicationRetentionPeriod).toBeUndefined()
+	})
+
+	test('backup days RDS would read as no backups or refuse, and a copy region that is no other region, are refused', () => {
+		const settings = AWS_DEFAULT_DATABASE_SETTINGS
+		for (const backupDays of [0, 36, 7.5]) {
+			expect(() => awsDatabaseStack(network, where, { ...settings, backupDays })).toThrow('not a whole number from 1 to 35')
+		}
+		expect(() => awsDatabaseStack(network, where, { ...settings, backupCopyRegion: 'eu-central-1' })).toThrow("the installation's own")
+		expect(() => awsDatabaseStack(network, where, { ...settings, backupCopyRegion: 'Europe' })).toThrow('not a region name')
+		expect(() => awsDatabaseStack(network, { ...where, accountId: '1234' }, settings)).toThrow('account id')
 	})
 
 	test('the outputs are read back, one of another form refused, and each URL names its own user and database over TLS', () => {

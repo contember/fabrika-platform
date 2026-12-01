@@ -157,12 +157,12 @@ change it. An upgrade that finishes an install whose hosts point nowhere yet can
 `platform admin`, which registers both once they do. An answer from IAM that refuses fails the run.
 
 The record (`/fabrika/platform/installation/record`) is in the keys' backup above. If it is lost, restore it from
-there, or run the upgrade naming every choice the install named, `--mcp-authoring`, `--ses-identity` (or `none`) and
-the three retentions included: it writes the record
-back. The ranges must be the networks' own, and the hosts and the environment's name the ones the installation holds,
-or it refuses. A sign-in method or a mailer you changed by hand stays as you set it.
+there, or run the upgrade naming every choice the install named, `--mcp-authoring`, `--ses-identity` (or `none`), the
+three retentions and the five settings of [Availability and backups](#availability-and-backups) included: it writes the
+record back. The ranges must be the networks' own, the hosts, the environment's name and the retentions the ones the
+installation holds, and the five settings the ones its stacks were last applied with, or it refuses. A sign-in method or a mailer you changed by hand stays as you set it.
 Name a certificate (`--control-certificate=<ARN>`, after renewing it under a new ARN), `--mcp-authoring`,
-`--ses-identity` or a retention to change it; the run names the change before it asks. A changed network range, host or environment name is refused: those
+`--ses-identity`, a retention or a setting of availability and backups to change it; the run names the change before it asks. A changed network range, host or environment name is refused: those
 would replace the networks or rewrite what every service derives. An upgrade requests no certificate: each one, the
 record's or the one named, must be issued, so one that expired or was revoked is refused until you name another.
 
@@ -184,6 +184,33 @@ A requirement of twelve months is `--iam-auth-log-retention-days=400 --iam-audit
 one writes it to IAM's and Control's parameters, restarts the services whose values changed, applies it to the
 platform's log groups through their stacks and sets it on every application's and namespace's existing log group.
 Control renders the new value into each of those stacks at its next deploy or reconcile.
+
+### Availability and backups
+
+How available the platform is and how its data is backed up is a choice of the install, and an upgrade may change it.
+Unless named, an installation has what every installation had before these were choices, and an upgrade that names
+none changes nothing:
+
+- `--database-multi-az=<on|off>` (`FABRIKA_AWS_DATABASE_MULTI_AZ`): a synchronous standby of the database in a second
+  zone, which RDS fails over to. Off unless named. It roughly doubles the instance's and its storage's cost.
+- `--database-backup-days=<1-35>` (`FABRIKA_AWS_DATABASE_BACKUP_DAYS`): how many days of daily backups RDS keeps, with
+  point-in-time recovery within them. 7 unless named. Fewer days delete the older backups.
+- `--database-backup-copy-region=<region|none>` (`FABRIKA_AWS_DATABASE_BACKUP_COPY_REGION`): a second region RDS
+  replicates the backups to, kept as many days, encrypted with that region's `aws/rds` key. None unless named; `none`
+  stops it. It costs the replicated storage and the transfer between the regions.
+- `--platform-tasks=<1-4>` (`FABRIKA_AWS_PLATFORM_TASKS`): how many tasks IAM, Control, Operations and the platform
+  proxy each run, spread over two zones. 1 unless named. Each task holds up to two database connection pools on a small
+  instance, which is the bound.
+- `--bucket-versioning=<on|off>` (`FABRIKA_AWS_BUCKET_VERSIONING`): versioning on the run logs' and Operations'
+  buckets, each earlier version of an object kept as many days as the database's backups. Off unless named. S3 never
+  takes a versioned bucket back to unversioned: `off` suspends it, and the earlier versions still expire.
+
+The run applies them through the database's, the runtime's and the services' stacks. RDS turns Multi-AZ on or off and
+changes the backup days in place, with a short interruption at most.
+
+The account itself can still delete the backups: an administrator can shorten the days or delete a snapshot. Backups
+that nobody can delete before their retention ends (AWS Backup with a compliance-mode Vault Lock) are not part of the
+installation.
 
 ## Upgrade from GitHub (the sidecar)
 

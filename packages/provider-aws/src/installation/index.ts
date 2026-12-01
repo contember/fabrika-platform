@@ -35,8 +35,8 @@ Commands:
 before its services were created; \`upgrade\` moves an existing one to a release, and finishes an install that
 stopped after. Both check first that the credentials are the named account's. An install names every choice
 below and records them in the account; an upgrade takes every choice it does not name from that record, refuses a
-changed network range, host or environment name, and names a changed certificate, MCP switch or retention before it
-asks. Each asks once before it writes anything; ${UNATTENDED_FLAG} answers yes for a run nobody watches.
+changed network range, host or environment name, and names a changed certificate, MCP switch, retention, database
+setting, task count or versioning before it asks. Each asks once before it writes anything; ${UNATTENDED_FLAG} answers yes for a run nobody watches.
 
 Certificates: an install takes, for a host it names no certificate for, the account's certificate of exactly that
 host, or asks and requests one (ACM, validated by DNS). Until every one is issued it prints the DNS records to add
@@ -71,6 +71,14 @@ The installation's choices (an install names each but the certificates; an upgra
                                     IAM's audit events (FABRIKA_IAM_AUDIT_RETENTION_DAYS); an install's forever unless named
   --log-retention-days=<days>       every CloudWatch log group, one of CloudWatch Logs' retentions
                                     (FABRIKA_AWS_LOG_RETENTION_DAYS); an install's 30 unless named
+  --database-multi-az=<on|off>      a standby in a second zone (FABRIKA_AWS_DATABASE_MULTI_AZ); an install's off unless named
+  --database-backup-days=<1-35>     the database's backups (FABRIKA_AWS_DATABASE_BACKUP_DAYS); an install's 7 unless named
+  --database-backup-copy-region=<region|none>
+                                    a second region the backups are replicated to
+                                    (FABRIKA_AWS_DATABASE_BACKUP_COPY_REGION); an install's none unless named
+  --platform-tasks=<1-4>            tasks per platform service (FABRIKA_AWS_PLATFORM_TASKS); an install's 1 unless named
+  --bucket-versioning=<on|off>      the run logs' and Operations' buckets (FABRIKA_AWS_BUCKET_VERSIONING); an install's
+                                    off unless named
 
 Install only: --auth-methods=<oidc|password|oidc,password> (password unless named), --oidc-issuer and
 --oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET in the environment, and --email-provider,

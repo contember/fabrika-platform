@@ -222,6 +222,8 @@ describe("the installation's access", () => {
 				platform: outputsOf('10.81', 4),
 				balancers: { platformBalancerGroupId: 'sg-0123456789abcdef9' },
 				logRetentionDays: 30,
+				bucketVersioning: 'off',
+				noncurrentVersionDays: 7,
 			}),
 		]
 		for (const stack of stacks) {

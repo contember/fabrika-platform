@@ -37,6 +37,12 @@
 //   created after the three; their own cycle (IAM dials Control, which dials IAM) the operator's command closes by
 //   redeploying, once, each whose tasks started before the last endpoint existed (`apply.ts`).
 //
+// - **As many tasks as the installation chose**, the same count for IAM, Control, Operations and the proxy (1 by
+//   default, at most `AWS_MAX_PLATFORM_TASKS`). ECS spreads a service's tasks over the task subnets' two zones. Every
+//   service already runs two tasks at once during a rolling deploy, and Zerops' full profile runs two or more of each:
+//   nothing of theirs is held in one task's memory alone. The bound is the database's: each task holds up to two
+//   connection pools (its server's and its job's), and the instance class is a small one.
+//
 // UNVERIFIED: the resources' properties follow the CloudFormation and ECS references, and that the services image's
 // Alpine base carries BusyBox's `wget` for the health checks; none was checked against an account.
 
@@ -73,6 +79,14 @@ import {
 export const AWS_SETUP_STACK = 'fabrika-platform-setup'
 /** The services' stack, applied last. */
 export const AWS_SERVICES_STACK = 'fabrika-platform-services'
+/** How many tasks each platform service runs unless the installation chose another count, and the most it may. */
+export const AWS_DEFAULT_PLATFORM_TASKS = 1
+export const AWS_MAX_PLATFORM_TASKS = 4
+
+/** Whether `count` is a task count the installation may choose: a whole number from 1 to `AWS_MAX_PLATFORM_TASKS`. */
+export function isAwsPlatformTaskCount(count: number): boolean {
+	return Number.isInteger(count) && count >= 1 && count <= AWS_MAX_PLATFORM_TASKS
+}
 /** A platform task's ECS service, in the platform's cluster. */
 export function awsPlatformServiceName(task: AwsPlatformTask): string {
 	return `fabrika-platform-${task}`
@@ -160,6 +174,8 @@ export interface AwsServicesInput extends AwsPlace {
 	 * command writes. None may be one the template or the image sets itself.
 	 */
 	readonly variables: Readonly<Record<'iam' | 'control' | 'operations' | 'proxy', readonly string[]>>
+	/** How many tasks each service and the proxy run. */
+	readonly tasks: number
 }
 
 function checkPlace(place: AwsPlace): void {
@@ -180,6 +196,7 @@ export function checkAwsServicesInput(input: AwsServicesInput): AwsServicesInput
 	checkPlace(input)
 	if (!IMAGE_DIGEST.test(input.images.services) || !IMAGE_DIGEST.test(input.images.proxy)) throw new Error("aws: an image's digest is of another form")
 	if (!TARGET_GROUP_ARN.test(input.balancers.platformProxyTargetGroupArn)) throw new Error("aws: the platform proxy's target group is of another form")
+	if (!isAwsPlatformTaskCount(input.tasks)) throw new Error(`aws: the platform's task count is not a whole number from 1 to ${AWS_MAX_PLATFORM_TASKS}`)
 	for (const task of ['iam', 'control', 'operations', 'proxy'] satisfies AwsPlatformTask[]) {
 		const names = input.variables[task]
 		if (!names.every((variable) => VARIABLE_NAME.test(variable)) || new Set(names).size !== names.length) {
@@ -291,7 +308,7 @@ export function awsServicesStack(input: AwsServicesInput): AwsStack {
 			LaunchType: 'FARGATE',
 			PlatformVersion: 'LATEST',
 			TaskDefinition: { Ref: logical },
-			DesiredCount: 1,
+			DesiredCount: input.tasks,
 			EnableExecuteCommand: false,
 			DeploymentConfiguration: { DeploymentCircuitBreaker: { Enable: true, Rollback: true }, MaximumPercent: 200, MinimumHealthyPercent: 100 },
 			...extra,

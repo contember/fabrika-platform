@@ -9,11 +9,13 @@ import {
 	AWS_PLATFORM_NAMESPACE,
 	AWS_PLATFORM_TASKS,
 	AWS_RUNTIME_STACK,
+	type AwsBucketVersioning,
 	awsPlatformExecutionRole,
 	awsPlatformLogGroup,
 	awsPlatformParameters,
 	type AwsPlatformTask,
 	awsPlatformTaskFamily,
+	type AwsRuntimeInput,
 	awsRuntimeOutputs,
 	awsRuntimeStack,
 } from '../runtime'
@@ -27,13 +29,16 @@ const platform = awsNetworkOutputs({
 	BalancerSubnetCidrs: '10.81.240.0/24,10.81.241.0/24',
 })
 const BALANCER_GROUP = 'sg-0123456789abcdef9'
-const stack = awsRuntimeStack({
+const input: AwsRuntimeInput = {
 	accountId: '123456789012',
 	region: 'eu-central-1',
 	platform,
 	balancers: { platformBalancerGroupId: BALANCER_GROUP },
 	logRetentionDays: 30,
-})
+	bucketVersioning: 'off',
+	noncurrentVersionDays: 7,
+}
+const stack = awsRuntimeStack(input)
 const resources: Record<string, { Type: string; Properties: Record<string, unknown> }> = JSON.parse(JSON.stringify(stack.template)).Resources
 
 interface Rule {
@@ -144,6 +149,30 @@ describe("the platform services' foundation", () => {
 			expect(JSON.parse(JSON.stringify(stack.template)).Resources[bucket]).toMatchObject({ DeletionPolicy: 'Retain', UpdateReplacePolicy: 'Retain' })
 		}
 		expect(resources['RunLogsBucket']?.Properties['BucketName']).toBe('fabrika-run-logs-123456789012')
+	})
+
+	test('by default the buckets an earlier release made: never versioned, no lifecycle rule', () => {
+		for (const bucket of ['RunLogsBucket', 'OperationsBucket']) {
+			expect(resources[bucket]?.Properties['VersioningConfiguration']).toBeUndefined()
+			expect(resources[bucket]?.Properties['LifecycleConfiguration']).toBeUndefined()
+		}
+	})
+
+	test("versioned, both buckets keep an earlier version as long as the database's backups; turned off, they are suspended", () => {
+		const bucketsOf = (bucketVersioning: AwsBucketVersioning) => {
+			const template = awsRuntimeStack({ ...input, bucketVersioning, noncurrentVersionDays: 14 }).template
+			const all: Record<string, { Properties: Record<string, unknown> }> = JSON.parse(JSON.stringify(template)).Resources
+			return ['RunLogsBucket', 'OperationsBucket'].map((bucket) => all[bucket]?.Properties)
+		}
+		const rule = { Id: 'versions', Status: 'Enabled', NoncurrentVersionExpiration: { NoncurrentDays: 14 }, ExpiredObjectDeleteMarker: true }
+		for (const properties of bucketsOf('on')) {
+			expect(properties).toMatchObject({ VersioningConfiguration: { Status: 'Enabled' }, LifecycleConfiguration: { Rules: [rule] } })
+		}
+		// The earlier versions a suspended bucket holds still expire.
+		for (const properties of bucketsOf('suspended')) {
+			expect(properties).toMatchObject({ VersioningConfiguration: { Status: 'Suspended' }, LifecycleConfiguration: { Rules: [rule] } })
+		}
+		expect(() => awsRuntimeStack({ ...input, bucketVersioning: 'on', noncurrentVersionDays: 0 })).toThrow('1 to 35 days')
 	})
 
 	test("Control's role reaches none of it but its run logs", () => {

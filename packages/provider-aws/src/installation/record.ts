@@ -8,10 +8,13 @@
 // - **What may change, and what may not.** A network's range is refused: CloudFormation replaces a VPC whose range
 //   changes, and everything in it after. A host or the environment's name is refused too: either rewrites what the
 //   services derive and the balancers route, which an upgrade does not do by the way. A certificate, MCP authoring,
-//   the SES identity and the retentions (IAM's sign-in and audit logs, the log groups') may change on purpose, and the
-//   run names each change before it asks.
-// - **A record an earlier release wrote** holds no retention: its installation kept the defaults then fixed, IAM's (30
-//   days of sign-ins, every audit event) and 30 days of log groups, which the record reads as its choice.
+//   the SES identity, the retentions (IAM's sign-in and audit logs, the log groups'), the database's availability and
+//   backups, the platform's task count and the buckets' versioning may change on purpose, and the run names each change
+//   before it asks.
+// - **A record an earlier release wrote** holds none of the later choices: its installation kept the defaults then
+//   fixed, which the record reads as its choice: IAM's retentions (30 days of sign-ins, every audit event), 30 days of
+//   log groups, a single-zone database with 7 days of backups in its own region, one task per service, and buckets
+//   never versioned.
 // - **Not a secret, and no task's.** It sits under `/fabrika/platform/installation/`, which no task's execution role
 //   and no grant of Control's names.
 
@@ -19,6 +22,8 @@ import { z } from 'zod'
 import { RETENTION_DAYS } from '../aws/logs'
 import { AWS_LOG_RETENTION_DAYS } from '../environment-stack'
 import type { AwsPlatformPlan } from './apply'
+import { AWS_DEFAULT_DATABASE_SETTINGS, isAwsDatabaseBackupDays } from './database'
+import { AWS_DEFAULT_PLATFORM_TASKS, isAwsPlatformTaskCount } from './services'
 
 /** Where the record lives, read and written with the operator's credentials alone. */
 export const AWS_INSTALLATION_RECORD = '/fabrika/platform/installation/record'
@@ -57,6 +62,14 @@ const record = z.object({
 		sesIdentity: z.string().optional(),
 		// Absent in a record an earlier release wrote: that installation kept its log groups 30 days.
 		logRetentionDays: z.number().refine((value) => RETENTION_DAYS.has(value)).optional(),
+		// Absent in a record an earlier release wrote: `AWS_DEFAULT_DATABASE_SETTINGS`, one task each, never versioned.
+		database: z.object({
+			multiAz: z.boolean(),
+			backupDays: z.number().refine(isAwsDatabaseBackupDays),
+			backupCopyRegion: z.string().nullable(),
+		}).optional(),
+		platformTasks: z.number().refine(isAwsPlatformTaskCount).optional(),
+		bucketVersioning: z.enum(['off', 'on', 'suspended']).optional(),
 	}),
 	environment: z.string(),
 	mcpAuthoring: z.boolean(),
@@ -85,9 +98,17 @@ export function parseAwsInstallationRecord(text: string): AwsInstallationChoices
 	}
 	const read = record.safeParse(parsed)
 	if (!read.success) throw new Error(`aws: ${AWS_INSTALLATION_RECORD} is not an installation record this release reads`)
-	const { plan: { sesIdentity, logRetentionDays, ...held }, environment, mcpAuthoring, iamRetention } = read.data
+	const { plan: { sesIdentity, logRetentionDays, database, platformTasks, bucketVersioning, ...held }, environment, mcpAuthoring, iamRetention } =
+		read.data
 	return {
-		plan: { ...held, ...(sesIdentity === undefined ? {} : { sesIdentity }), logRetentionDays: logRetentionDays ?? AWS_LOG_RETENTION_DAYS },
+		plan: {
+			...held,
+			...(sesIdentity === undefined ? {} : { sesIdentity }),
+			logRetentionDays: logRetentionDays ?? AWS_LOG_RETENTION_DAYS,
+			database: database ?? AWS_DEFAULT_DATABASE_SETTINGS,
+			platformTasks: platformTasks ?? AWS_DEFAULT_PLATFORM_TASKS,
+			bucketVersioning: bucketVersioning ?? 'off',
+		},
 		environment,
 		mcpAuthoring,
 		iamRetention: iamRetention ?? AWS_DEFAULT_IAM_RETENTION,
@@ -119,6 +140,12 @@ const FIELDS: readonly ChoiceField[] = [
 	{ name: "IAM's sign-in log retention", of: (c) => `${c.iamRetention.authLogDays} days`, change: 'named' },
 	{ name: "IAM's audit retention", of: (c) => (c.iamRetention.auditDays === null ? 'forever' : `${c.iamRetention.auditDays} days`), change: 'named' },
 	{ name: "the log groups' retention", of: (c) => `${c.plan.logRetentionDays} days`, change: 'named' },
+	{ name: "the database's Multi-AZ standby", of: (c) => (c.plan.database.multiAz ? 'on' : 'off'), change: 'named' },
+	{ name: "the database's backup days", of: (c) => `${c.plan.database.backupDays} days`, change: 'named' },
+	{ name: "the database's backup copy region", of: (c) => c.plan.database.backupCopyRegion ?? 'none', change: 'named' },
+	{ name: "the platform's task count", of: (c) => `${c.plan.platformTasks} per service`, change: 'named' },
+	// Suspended is off as the operator names it.
+	{ name: "the buckets' versioning", of: (c) => (c.plan.bucketVersioning === 'on' ? 'on' : 'off'), change: 'named' },
 ]
 
 /**

@@ -37,8 +37,12 @@ describe("the AWS installation's options", () => {
 			hosts: { iam: 'iam.example.com', control: 'control.example.com', operations: 'operations.example.com' },
 			certificates: { iam: certificate(1), control: certificate(2), operations: certificate(3) },
 			appsDefault: { host: 'apps.example.com', certificate: certificate(4) },
-			// Unless named: 30 days of log groups, as before the choice existed.
+			// Unless named: 30 days of log groups, a single-zone database with 7 days of backups in its own region, one task
+			// per service and unversioned buckets, as before the choices existed.
 			logRetentionDays: 30,
+			database: { multiAz: false, backupDays: 7, backupCopyRegion: null },
+			platformTasks: 1,
+			bucketVersioning: 'off',
 		})
 		// Unless named: IAM's own defaults, 30 days of sign-ins and every audit event.
 		expect(choices.iamRetention).toEqual({ authLogDays: 30, auditDays: null })
@@ -140,6 +144,40 @@ describe("the AWS installation's options", () => {
 			SETTLED,
 		)
 		expect([fromEnvironment.iamRetention, fromEnvironment.plan.logRetentionDays]).toEqual([{ authLogDays: 365, auditDays: null }, 3653])
+	})
+
+	test("the database's settings, the task count and the versioning come from their flags or variables, each checked", () => {
+		const named = awsInstallChoices(
+			parseAwsInstallArgs(
+				[...ARGV, '--database-multi-az=on', '--database-backup-days=35', '--database-backup-copy-region=eu-west-1', '--platform-tasks=4'],
+				{ FABRIKA_AWS_BUCKET_VERSIONING: 'on' },
+			),
+			SETTLED,
+		)
+		expect(named.plan).toMatchObject({
+			database: { multiAz: true, backupDays: 35, backupCopyRegion: 'eu-west-1' },
+			platformTasks: 4,
+			bucketVersioning: 'on',
+		})
+		const refused = (argv: readonly string[]): string => {
+			try {
+				parseAwsInstallArgs(argv, {})
+			} catch (error) {
+				return error instanceof Error ? error.message : String(error)
+			}
+			return 'accepted'
+		}
+		for (const value of ['0', '36', '7.5', '07d']) {
+			expect(refused([...ARGV, `--database-backup-days=${value}`])).toContain('--database-backup-days is not a whole number of days from 1 to 35')
+		}
+		for (const value of ['0', '5', 'two']) {
+			expect(refused([...ARGV, `--platform-tasks=${value}`])).toContain('--platform-tasks is not a whole number from 1 to 4')
+		}
+		for (const flag of ['--database-multi-az', '--bucket-versioning']) expect(refused([...ARGV, `${flag}=yes`])).toContain(`${flag} is not on or off`)
+		expect(refused([...ARGV, '--database-backup-copy-region=Europe'])).toContain('--database-backup-copy-region is not a region name')
+		// A copy in the installation's own region is no copy elsewhere.
+		const own = parseAwsInstallArgs([...ARGV, '--database-backup-copy-region=eu-central-1'], {})
+		expect(() => awsInstallChoices(own, SETTLED)).toThrow("--database-backup-copy-region is the installation's own region")
 	})
 
 	test('an upgrade names only what it changes; sign-in and mail are no arguments of it', () => {

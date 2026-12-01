@@ -7,9 +7,11 @@
 // - **An install** names every choice of the installation (`record.ts`): its two networks' ranges, its hosts, its
 //   environment's name, MCP authoring, the SES identity its roles may send as (`mail.ts`; by default the sender's
 //   domain when the mail goes through SES with the task role), the retentions (IAM's sign-in log and audit events, the
-//   log groups'); and how people sign in and the outbound mail. A certificate left out is the run's to find or request
-//   for exactly its host (`certificates.ts`); a retention left out is IAM's default (30 days of sign-ins, every audit
-//   event) or 30 days of log groups.
+//   log groups'), the database's availability and backups, the platform's task count and the buckets' versioning; and
+//   how people sign in and the outbound mail. A certificate left out is the run's to find or request for exactly its
+//   host (`certificates.ts`); a retention left out is IAM's default (30 days of sign-ins, every audit event) or 30 days
+//   of log groups; the database left out is a single-zone one with 7 days of backups in the installation's region alone,
+//   the task count one, the buckets unversioned.
 // - **An upgrade** names only what it changes: every choice it leaves out is the installation's own, read from its
 //   record. It takes no sign-in method and no mailer, which stay as the install or an operator set them.
 
@@ -39,10 +41,12 @@ import {
 import { parseLogRetentionDays } from '../aws/logs'
 import { AWS_LOG_RETENTION_DAYS } from '../environment-stack'
 import { AWS_CERTIFICATE_SLOTS, type AwsCertificateSlot } from './certificates'
+import { AWS_DATABASE_MAX_BACKUP_DAYS, AWS_DEFAULT_DATABASE_SETTINGS, isAwsDatabaseBackupDays } from './database'
 import { AWS_SES_IDENTITY_FLAG, AWS_SES_IDENTITY_NONE, AWS_SES_IDENTITY_VARIABLE, isAwsSesIdentity } from './mail'
 import { AWS_DEFAULT_PLATFORM_VPC_CIDR, AWS_DEFAULT_VPC_CIDR } from './network'
 import { AWS_DEFAULT_IAM_RETENTION, type AwsInstallationChoices } from './record'
 import { AWS_ACCOUNT_ID_FORM, AWS_REGION_FORM } from './runtime'
+import { AWS_DEFAULT_PLATFORM_TASKS, AWS_MAX_PLATFORM_TASKS, isAwsPlatformTaskCount } from './services'
 
 type Env = Readonly<Record<string, string | undefined>>
 
@@ -77,6 +81,11 @@ const CHOICE_FLAGS = {
 	iamAuditRetention: ['--iam-audit-retention-days', 'FABRIKA_IAM_AUDIT_RETENTION_DAYS'],
 	// Control's variable's name: the retention it renders every environment's and namespace's log groups with.
 	logRetention: ['--log-retention-days', 'FABRIKA_AWS_LOG_RETENTION_DAYS'],
+	databaseMultiAz: ['--database-multi-az', 'FABRIKA_AWS_DATABASE_MULTI_AZ'],
+	databaseBackupDays: ['--database-backup-days', 'FABRIKA_AWS_DATABASE_BACKUP_DAYS'],
+	databaseBackupCopyRegion: ['--database-backup-copy-region', 'FABRIKA_AWS_DATABASE_BACKUP_COPY_REGION'],
+	platformTasks: ['--platform-tasks', 'FABRIKA_AWS_PLATFORM_TASKS'],
+	bucketVersioning: ['--bucket-versioning', 'FABRIKA_AWS_BUCKET_VERSIONING'],
 } satisfies Record<string, readonly [string, string]>
 type CommonKey = keyof typeof COMMON_FLAGS
 type ChoiceKey = keyof typeof CHOICE_FLAGS
@@ -97,6 +106,10 @@ const ENVIRONMENT = /^[a-z][a-z0-9-]{0,31}$/
 const IAM_DAYS = /^[1-9]\d{0,4}$/
 /** The audit retention that keeps every audit event, IAM's default. */
 export const AWS_AUDIT_RETENTION_FOREVER = 'forever'
+/** A choice that is on or off. */
+const ON_OFF = /^(?:on|off)$/
+/** The backup copy region that keeps the backups in the installation's region alone. */
+export const AWS_BACKUP_COPY_NONE = 'none'
 const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/
 
 /** What both commands take. */
@@ -196,6 +209,16 @@ function readNamedChoices(argv: readonly string[], env: Env): Partial<Record<Cho
 			checked(value, IAM_DAYS, flag, `a whole number of days from 1 to 99999, or ${AWS_AUDIT_RETENTION_FOREVER}`)
 		}
 		if (key === 'logRetention') value = String(parseLogRetentionDays(value, flag))
+		if (key === 'databaseMultiAz' || key === 'bucketVersioning') checked(value, ON_OFF, flag, 'on or off')
+		if (key === 'databaseBackupDays' && !isAwsDatabaseBackupDays(wholeNumber(value))) {
+			throw new Error(`${flag} is not a whole number of days from 1 to ${AWS_DATABASE_MAX_BACKUP_DAYS}`)
+		}
+		if (key === 'databaseBackupCopyRegion' && value !== AWS_BACKUP_COPY_NONE) {
+			checked(value, AWS_REGION_FORM, flag, `a region name (eu-west-1), or ${AWS_BACKUP_COPY_NONE}`)
+		}
+		if (key === 'platformTasks' && !isAwsPlatformTaskCount(wholeNumber(value))) {
+			throw new Error(`${flag} is not a whole number from 1 to ${AWS_MAX_PLATFORM_TASKS}`)
+		}
 		if (key === 'sesIdentity') {
 			value = value.toLowerCase()
 			if (value !== AWS_SES_IDENTITY_NONE && !isAwsSesIdentity(value)) {
@@ -205,6 +228,11 @@ function readNamedChoices(argv: readonly string[], env: Env): Partial<Record<Cho
 		named[key] = value
 	}
 	return named
+}
+
+/** `raw` as a whole number written in decimal digits alone, or `NaN`. */
+function wholeNumber(raw: string): number {
+	return /^\d{1,6}$/.test(raw) ? Number(raw) : Number.NaN
 }
 
 /** The installation's choices: the operator's named ones over `base`, every one required where `base` has none. */
@@ -222,6 +250,21 @@ export function awsChoicesFrom(
 	const sesIdentity = named.sesIdentity === undefined ? held?.sesIdentity : named.sesIdentity === AWS_SES_IDENTITY_NONE ? undefined : named.sesIdentity
 	const heldIam = base?.iamRetention ?? AWS_DEFAULT_IAM_RETENTION
 	const audit = named.iamAuditRetention
+	const heldDatabase = held?.database ?? AWS_DEFAULT_DATABASE_SETTINGS
+	const copy = named.databaseBackupCopyRegion
+	const backupCopyRegion = copy === undefined ? heldDatabase.backupCopyRegion : copy === AWS_BACKUP_COPY_NONE ? null : copy
+	if (backupCopyRegion === common.region) {
+		throw new Error(`${CHOICE_FLAGS.databaseBackupCopyRegion[0]} is the installation's own region; name another, or ${AWS_BACKUP_COPY_NONE}`)
+	}
+	const heldVersioning = held?.bucketVersioning ?? 'off'
+	// A bucket once versioned is suspended, never unversioned again.
+	const bucketVersioning = named.bucketVersioning === undefined
+		? heldVersioning
+		: named.bucketVersioning === 'on'
+		? 'on'
+		: heldVersioning === 'off'
+		? 'off'
+		: 'suspended'
 	return {
 		plan: {
 			accountId: common.accountId,
@@ -243,6 +286,13 @@ export function awsChoicesFrom(
 			appsDefault: { host: pick('appsHost', held?.appsDefault.host), certificate: pick('appsCertificate', held?.appsDefault.certificate) },
 			...(sesIdentity === undefined ? {} : { sesIdentity }),
 			logRetentionDays: named.logRetention === undefined ? held?.logRetentionDays ?? AWS_LOG_RETENTION_DAYS : Number(named.logRetention),
+			database: {
+				multiAz: named.databaseMultiAz === undefined ? heldDatabase.multiAz : named.databaseMultiAz === 'on',
+				backupDays: named.databaseBackupDays === undefined ? heldDatabase.backupDays : Number(named.databaseBackupDays),
+				backupCopyRegion,
+			},
+			platformTasks: named.platformTasks === undefined ? held?.platformTasks ?? AWS_DEFAULT_PLATFORM_TASKS : Number(named.platformTasks),
+			bucketVersioning,
 		},
 		environment: pick('environment', base?.environment),
 		mcpAuthoring: parseMcpAuthoring(named.mcpAuthoring, CHOICE_FLAGS.mcpAuthoring[0]) ?? base?.mcpAuthoring ?? false,

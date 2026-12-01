@@ -61,6 +61,8 @@ describe('AWS renders the installation model', () => {
 			platform,
 			balancers: { platformBalancerGroupId: 'sg-0123456789abcdef9' },
 			logRetentionDays: 30,
+			bucketVersioning: 'off',
+			noncurrentVersionDays: 7,
 		})
 		const groupOf = (reference: unknown): string => {
 			const parsed: { 'Fn::GetAtt'?: [string, string] } = typeof reference === 'object' && reference !== null

@@ -21,12 +21,16 @@
 //   `operations:3000` in the `fabrika-platform` namespace, as on Zerops. Control's role is denied naming it on any
 //   service it creates or updates (`access.ts`, by its ARN, an output here), so no application's task joins it.
 // - **Two buckets**, private and TLS only: Control's run logs, which the access stack grants Control's role, and
-//   Operations' blobs.
+//   Operations' blobs. With versioning on (an installation's choice), an object overwritten or deleted keeps its earlier
+//   version as many days as the database keeps its backups, so the blobs can be recovered as far back as the database.
+//   No role holds `s3:DeleteObjectVersion`: a task's delete leaves a delete marker. S3 never takes a versioned bucket
+//   back to unversioned, so versioning turned off is suspended, and the earlier versions still expire.
 //
 // Everything is under `fabrika/platform/`, `fabrika-platform-` and `fabrika_platform_`, out of Control's reach, and no
 // resource carries a tag key Control's grants read.
 //
-// UNVERIFIED: the resources' properties follow the CloudFormation reference, and that the VPC's DNS resolver is
+// UNVERIFIED: the resources' properties follow the CloudFormation reference (the lifecycle rule's noncurrent expiration
+// beside `ExpiredObjectDeleteMarker` among them), and that the VPC's DNS resolver is
 // reached whatever a task's group allows follows the VPC documentation; none was checked against an account.
 
 import { PLATFORM_PROXY_HEALTH_PORT, PLATFORM_PROXY_PORT, PLATFORM_SERVICE_PORT } from '@fabrika/installation-init'
@@ -36,7 +40,7 @@ import { allow, policy, trust } from '../environment-stack'
 import type { AwsStack } from '../stack'
 import { AWS_PLATFORM_FAMILY_PREFIX, AWS_PLATFORM_NAMESPACE, AWS_PLATFORM_PATH, awsPlatformBoundaryArn, awsRunLogsBucket } from './access'
 import type { AwsBalancersOutputs } from './balancers'
-import { AWS_DATABASE_PARAMETERS, awsDatabaseSubnetCidrs } from './database'
+import { AWS_DATABASE_PARAMETERS, awsDatabaseSubnetCidrs, isAwsDatabaseBackupDays } from './database'
 import { AWS_PLATFORM_PROXY_REPOSITORY, AWS_SERVICES_REPOSITORY } from './images'
 import { awsSesSendStatement } from './mail'
 import type { AwsNetworkOutputs } from './network'
@@ -101,7 +105,17 @@ export interface AwsRuntimeInput {
 	readonly logRetentionDays: number
 	/** The SES identity IAM may send as (`mail.ts`): with one, IAM's task role holds that grant alone. */
 	readonly sesIdentity?: string
+	/** The two buckets' versioning. */
+	readonly bucketVersioning: AwsBucketVersioning
+	/** How many days an overwritten or deleted object's earlier version is kept: the database's backup days. */
+	readonly noncurrentVersionDays: number
 }
+
+/**
+ * The platform's buckets' versioning: never turned on, on, or turned off after it was on, which S3 keeps as suspended
+ * (a versioned bucket never returns to unversioned).
+ */
+export type AwsBucketVersioning = 'off' | 'on' | 'suspended'
 
 /** An account id and a region as AWS names them, the forms every stack of the platform checks. */
 export const AWS_ACCOUNT_ID_FORM = /^\d{12}$/
@@ -127,8 +141,19 @@ function ownBucket(actions: readonly string[], resources: readonly string[], acc
 	return { Effect: 'Allow', Action: [...actions], Resource: [...resources], Condition: { StringEquals: { 's3:ResourceAccount': accountId } } }
 }
 
+/** A bucket's versioning and the lifecycle rule that expires its earlier versions; nothing for a bucket never versioned. */
+function versioningProperties(versioning: AwsBucketVersioning, noncurrentDays: number): Record<string, JsonValue> {
+	if (versioning === 'off') return {}
+	return {
+		VersioningConfiguration: { Status: versioning === 'on' ? 'Enabled' : 'Suspended' },
+		LifecycleConfiguration: {
+			Rules: [{ Id: 'versions', Status: 'Enabled', NoncurrentVersionExpiration: { NoncurrentDays: noncurrentDays }, ExpiredObjectDeleteMarker: true }],
+		},
+	}
+}
+
 /** The private, TLS-only, encrypted bucket `bucket`. */
-function bucketResources(logical: string, bucket: string): Record<string, JsonValue> {
+function bucketResources(logical: string, bucket: string, versioning: Record<string, JsonValue>): Record<string, JsonValue> {
 	return {
 		[logical]: {
 			Type: 'AWS::S3::Bucket',
@@ -140,6 +165,7 @@ function bucketResources(logical: string, bucket: string): Record<string, JsonVa
 				PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true },
 				OwnershipControls: { Rules: [{ ObjectOwnership: 'BucketOwnerEnforced' }] },
 				BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: 'AES256' } }] },
+				...versioning,
 			},
 		},
 		[`${logical}Policy`]: {
@@ -168,6 +194,8 @@ export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 	if (!SECURITY_GROUP_ID.test(input.balancers.platformBalancerGroupId)) throw new Error("aws: the platform balancer's group id is of another form")
 	const databaseSubnets = awsDatabaseSubnetCidrs(platform)
 	const logRetentionDays = checkLogRetentionDays(input.logRetentionDays)
+	if (!isAwsDatabaseBackupDays(input.noncurrentVersionDays)) throw new Error("aws: the buckets' earlier versions are not kept 1 to 35 days")
+	const versioning = versioningProperties(input.bucketVersioning, input.noncurrentVersionDays)
 	const resources: Record<string, JsonValue> = {
 		Namespace: {
 			Type: 'AWS::ServiceDiscovery::HttpNamespace',
@@ -269,7 +297,11 @@ export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 		}
 	}
 
-	Object.assign(resources, bucketResources('RunLogsBucket', awsRunLogsBucket(a)), bucketResources('OperationsBucket', awsOperationsBucket(a)))
+	Object.assign(
+		resources,
+		bucketResources('RunLogsBucket', awsRunLogsBucket(a), versioning),
+		bucketResources('OperationsBucket', awsOperationsBucket(a), versioning),
+	)
 	resources['OperationsTaskRole'] = {
 		Type: 'AWS::IAM::Role',
 		Properties: {
