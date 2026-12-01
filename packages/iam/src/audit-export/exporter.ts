@@ -24,8 +24,11 @@ export interface AuditSink {
 	readonly maxBatchBytes: number
 	/** The longest one call may take before it fails; the lease is at least twice as long, so an append never outlives it. */
 	readonly callTimeoutSeconds: number
-	/** The highest `seq` the sink holds, 0 when it holds none. Throws when it cannot tell. */
-	lastSequence(signal: AbortSignal): Promise<number>
+	/**
+	 * The highest `seq` the sink holds, 0 when it holds none. Throws when it cannot tell. `known` is the position the
+	 * database records, from which a sink that cannot read its own end cheaply may look.
+	 */
+	lastSequence(known: number, signal: AbortSignal): Promise<number>
 	/** Append the lines, in their order. Resolves once the sink holds every one; throws otherwise. */
 	append(lines: readonly ExportLine[], signal: AbortSignal): Promise<void>
 }
@@ -75,7 +78,7 @@ export class AuditExporter {
 		if (!await this.#renew()) return this.#lost()
 		try {
 			if (!this.#readBack) {
-				const held = await this.#sink.lastSequence(signal)
+				const held = await this.#sink.lastSequence((await this.#repository.state()).exported, signal)
 				if (!await this.#repository.acknowledge(this.#holder, sink, held)) return this.#lost()
 				this.#readBack = true
 			}

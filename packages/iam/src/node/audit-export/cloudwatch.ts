@@ -65,7 +65,8 @@ export class CloudWatchAuditSink implements AuditSink {
 		this.#now = options.now ?? (() => new Date())
 	}
 
-	async lastSequence(signal: AbortSignal): Promise<number> {
+	/** Reads the stream's end itself, so the database's position is not needed. */
+	async lastSequence(_known: number, signal: AbortSignal): Promise<number> {
 		let token: string | undefined
 		for (let page = 0; page < MAX_EMPTY_PAGES; page++) {
 			const answer = getAnswer.parse(

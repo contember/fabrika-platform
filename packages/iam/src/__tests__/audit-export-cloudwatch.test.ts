@@ -68,25 +68,25 @@ describe('the CloudWatch sink', () => {
 
 	test("reads back the stream's last line, through empty pages, and an empty stream as 0", async () => {
 		const last = sinkAnswering(json({ events: [{ message: '{"seq":41,"source":"auth_log"}' }], nextBackwardToken: 'b/1' }))
-		expect(await last.sink.lastSequence(signal)).toBe(41)
+		expect(await last.sink.lastSequence(0, signal)).toBe(41)
 		expect(last.sent[0]?.headers.get('x-amz-target')).toBe('Logs_20140328.GetLogEvents')
 		expect(last.sent[0]?.body).toMatchObject({ startFromHead: false, limit: 50 })
 
 		// Two tasks' clocks disagree: the newest event by timestamp is not the highest place.
 		const skewed = sinkAnswering(json({ events: [{ message: '{"seq":43}' }, { message: '{"seq":41}' }], nextBackwardToken: 'b/1' }))
-		expect(await skewed.sink.lastSequence(signal)).toBe(43)
+		expect(await skewed.sink.lastSequence(0, signal)).toBe(43)
 
 		const paged = sinkAnswering(json({ events: [], nextBackwardToken: 'b/2' }), json({ events: [{ message: '{"seq":7}' }], nextBackwardToken: 'b/3' }))
-		expect(await paged.sink.lastSequence(signal)).toBe(7)
+		expect(await paged.sink.lastSequence(0, signal)).toBe(7)
 		expect(paged.sent[1]?.body).toMatchObject({ nextToken: 'b/2' })
 
 		const empty = sinkAnswering(json({ events: [], nextBackwardToken: 'b/9' }), json({ events: [], nextBackwardToken: 'b/9' }))
-		expect(await empty.sink.lastSequence(signal)).toBe(0)
+		expect(await empty.sink.lastSequence(0, signal)).toBe(0)
 	})
 
 	test('a stream holding a line this export did not write is refused, not overwritten or counted', async () => {
 		const foreign = sinkAnswering(json({ events: [{ message: 'hello' }] }))
-		await expect(foreign.sink.lastSequence(signal)).rejects.toThrow('did not write')
+		await expect(foreign.sink.lastSequence(0, signal)).rejects.toThrow('did not write')
 	})
 })
 
@@ -107,7 +107,7 @@ describe('FABRIKA_IAM_AUDIT_EXPORT', () => {
 	test('another form, an unknown kind, an extra field or no task role fails the boot without quoting the value', () => {
 		const parse = (raw: string, source: Record<string, string> = role) => () => parseAuditExportConfig({ ...source, FABRIKA_IAM_AUDIT_EXPORT: raw })
 		expect(parse('{secret')).toThrow('is not JSON')
-		expect(parse(JSON.stringify({ ...value, kind: 's3' }))).toThrow('of another form (kind)')
+		expect(parse(JSON.stringify({ ...value, kind: 'qldb' }))).toThrow('of another form (kind)')
 		expect(parse(JSON.stringify({ ...value, region: 'Mars' }))).toThrow('of another form (region)')
 		expect(parse(JSON.stringify({ ...value, logGroup: 'a b' }))).toThrow('of another form (logGroup)')
 		expect(parse(JSON.stringify({ ...value, accessKey: 'AKIA' }))).toThrow('of another form')

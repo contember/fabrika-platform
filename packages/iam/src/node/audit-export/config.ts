@@ -2,6 +2,7 @@
 // names it. Absent or empty: no export. Parsed once at boot; a value of another form fails the boot.
 //
 //   {"kind":"cloudwatch","region":"eu-central-1","logGroup":"/fabrika/audit/iam","logStream":"export"}
+//   {"kind":"s3","region":"eu-central-1","bucket":"fabrika-audit-123456789012","prefix":"iam/"}
 //
 // The credentials are the ECS task role's (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`); the sink names no key.
 
@@ -9,6 +10,7 @@ import { CONTAINER_CREDENTIALS_VARIABLE, containerCredentials, isContainerCreden
 import { z } from 'zod'
 import type { AuditSink } from '../../audit-export/exporter'
 import { CloudWatchAuditSink } from './cloudwatch'
+import { S3AuditSink } from './s3'
 
 export const IAM_AUDIT_EXPORT_VARIABLE = 'FABRIKA_IAM_AUDIT_EXPORT'
 
@@ -16,6 +18,10 @@ const REGION = /^[a-z]{2}(?:-[a-z]+)+-\d$/
 /** CloudWatch's own forms, narrowed to characters that need no escaping anywhere they are shown. */
 const LOG_GROUP = /^[A-Za-z0-9_\-/.]{1,512}$/
 const LOG_STREAM = /^[A-Za-z0-9_\-/.]{1,512}$/
+/** A bucket name that addresses as a virtual host under TLS: no dots. */
+const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/
+/** Up to four path segments, each ending with `/`; the key's characters are ones the signer takes unescaped. */
+const PREFIX = /^(?:[A-Za-z0-9_-]{1,64}\/){1,4}$/
 
 const exportConfig = z.discriminatedUnion('kind', [
 	z.object({
@@ -23,6 +29,12 @@ const exportConfig = z.discriminatedUnion('kind', [
 		region: z.string().regex(REGION),
 		logGroup: z.string().regex(LOG_GROUP),
 		logStream: z.string().regex(LOG_STREAM),
+	}).strict(),
+	z.object({
+		kind: z.literal('s3'),
+		region: z.string().regex(REGION),
+		bucket: z.string().regex(BUCKET),
+		prefix: z.string().regex(PREFIX),
 	}).strict(),
 ])
 
@@ -52,10 +64,11 @@ export function parseAuditExportConfig(source: Record<string, string | undefined
 
 /** The sink the configuration names. */
 export function auditSinkOf(config: AuditExportConfig): AuditSink {
-	return new CloudWatchAuditSink({
-		region: config.region,
-		logGroup: config.logGroup,
-		logStream: config.logStream,
-		credentials: containerCredentials(config.credentialsPath),
-	})
+	const credentials = containerCredentials(config.credentialsPath)
+	switch (config.kind) {
+		case 'cloudwatch':
+			return new CloudWatchAuditSink({ region: config.region, logGroup: config.logGroup, logStream: config.logStream, credentials })
+		case 's3':
+			return new S3AuditSink({ region: config.region, bucket: config.bucket, prefix: config.prefix, credentials })
+	}
 }
