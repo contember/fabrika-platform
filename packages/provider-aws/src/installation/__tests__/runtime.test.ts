@@ -187,7 +187,12 @@ describe("the platform services' foundation", () => {
 		})
 		// No retention: the group keeps what IAM's own retention prunes.
 		expect(template['IamAuditLogGroup'].Properties['RetentionInDays']).toBeUndefined()
-		expect(template['IamAuditLogStream']?.Properties).toEqual({ LogGroupName: { Ref: 'IamAuditLogGroup' }, LogStreamName: AWS_IAM_AUDIT_LOG_STREAM })
+		expect(template['IamAuditLogStream']).toEqual({
+			Type: 'AWS::Logs::LogStream',
+			DeletionPolicy: 'Retain',
+			UpdateReplacePolicy: 'Retain',
+			Properties: { LogGroupName: { Ref: 'IamAuditLogGroup' }, LogStreamName: AWS_IAM_AUDIT_LOG_STREAM },
+		})
 		expect(resources['IamTaskRole']?.Properties['Policies']).toEqual([{
 			PolicyName: 'audit-export',
 			PolicyDocument: {

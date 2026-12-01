@@ -333,6 +333,9 @@ export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 	}
 	resources['IamAuditLogStream'] = {
 		Type: 'AWS::Logs::LogStream',
+		// Its events are the copy: deleting the stream deletes them, whatever the group keeps.
+		DeletionPolicy: 'Retain',
+		UpdateReplacePolicy: 'Retain',
 		Properties: { LogGroupName: { Ref: 'IamAuditLogGroup' }, LogStreamName: AWS_IAM_AUDIT_LOG_STREAM },
 	}
 	// Always there, so IAM's task definition always names a role that exists: removing the mail grant drops that policy
