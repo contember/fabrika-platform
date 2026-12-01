@@ -451,13 +451,17 @@ for (const backend of backends) {
 				expect(w.source.calls.at(-1)).toEqual({ kind: 'list-tree', commitSha: sha('a') })
 			})
 
-			test('a glob whose braces expand past the bound is refused before the tree is read', async () => {
+			test('a glob too complex to test every path names the paths it left unmatched', async () => {
 				const w = await world()
 				const created = await workspace(w)
-				const calls = w.source.calls.length
-				const refused = searchFilesUseCase(w.context(author), { workspaceId: created.id, glob: '{a,b}'.repeat(9), maxResults: 10 })
-				await expect(refused).rejects.toMatchObject({ httpStatus: 400 })
-				expect(w.source.calls.slice(calls).map((call) => call.kind)).not.toContain('list-tree')
+				// Distinct a/b names, each needing new states of the pattern's automaton, until its budget runs out.
+				for (let index = 0; index < 2_000; index++) {
+					// The varying bits first, so the names share no long prefix.
+					const name = [...index.toString(2)].reverse().join('').padEnd(40, '0')
+					w.source.contents.set(name.replaceAll('0', 'a').replaceAll('1', 'b'), '')
+				}
+				const found = await searchFilesUseCase(w.context(author), { workspaceId: created.id, glob: `*a${'?'.repeat(24)}`, maxResults: 10 })
+				expect(found.incomplete).toContainEqual(expect.stringContaining('the glob is too complex to test every path'))
 			})
 
 			test('a text search returns the matching lines of the admitted files, literally', async () => {

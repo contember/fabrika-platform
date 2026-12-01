@@ -13,7 +13,7 @@ import { parseClassification } from '../approval/publish'
 import { type AppEnvRow, type AppRow, type ControlRepositories, SourceBindingError, type WorkspaceRow } from '../db'
 import { logFailure } from '../error-label'
 import { parseGitHubRepo } from '../github/triggers/push-event'
-import { compileGlob, GLOB_MAX_ALTERNATIVES } from '../glob'
+import { compileGlob } from '../glob'
 import { isWorkspaceRef, WORKSPACE_BRANCH_PREFIX } from '../ref-match'
 import {
 	type WorkspaceChangedFile,
@@ -419,15 +419,15 @@ export async function searchFilesUseCase(c: WorkspaceUseCaseContext, input: Work
 	const owned = await requireWorkspace(c, input.workspaceId, CONTROL_ACTIONS.SOURCE_WORKSPACE_READ)
 	if (input.glob === undefined && input.text === undefined) fail(400, 'name a glob, a text, or both')
 	const commitSha = input.commitSha ?? await requireHead(c, owned)
-	const include = input.glob === undefined
-		? () => true
-		: (compileGlob(input.glob) ?? fail(400, `the glob expands to more than ${GLOB_MAX_ALTERNATIVES} alternatives; use fewer braces`))
+	const glob = input.glob === undefined ? null : compileGlob(input.glob)
+	const include = glob === null ? () => true : glob.matches
 	const directory = input.directory === undefined ? {} : { directory: input.directory }
 	const incomplete: string[] = []
 	if (input.text === undefined) {
 		const tree = await sourceCall(() => c.source.listTree({ target: owned.source, commitSha, ...directory, signal: c.signal }))
 		const paths = tree.entries.filter((entry) => entry.kind === 'file' && include(entry.path)).map((entry) => entry.path)
 		if (tree.truncated) incomplete.push(TREE_TRUNCATED)
+		if (glob?.exhausted() === true) incomplete.push(GLOB_EXHAUSTED)
 		if (paths.length > input.maxResults) incomplete.push(`${paths.length} paths matched; only the first ${input.maxResults} are listed`)
 		return { commitSha: tree.commitSha, paths: paths.slice(0, input.maxResults), matches: [], incomplete }
 	}
@@ -435,6 +435,7 @@ export async function searchFilesUseCase(c: WorkspaceUseCaseContext, input: Work
 		c.source.scanFiles({ target: owned.source, commitSha, ...directory, include, maxFiles: SEARCH_MAX_FILES, signal: c.signal })
 	)
 	if (scan.treeTruncated) incomplete.push(TREE_TRUNCATED)
+	if (glob?.exhausted() === true) incomplete.push(GLOB_EXHAUSTED)
 	if (scan.candidates > scan.files.length) {
 		incomplete.push(`only the first ${scan.files.length} of ${scan.candidates} files were searched; narrow the glob or the directory`)
 	}
@@ -460,6 +461,7 @@ export async function searchFilesUseCase(c: WorkspaceUseCaseContext, input: Work
 }
 
 const TREE_TRUNCATED = 'the repository tree has more entries than one listing returns; name a directory'
+const GLOB_EXHAUSTED = 'the glob is too complex to test every path, so some were not matched; simplify the glob or name a directory'
 
 const UNSEARCHED: readonly [WorkspaceUnreadableReason, string][] = [
 	['too_large', 'they are over 512 KiB'],

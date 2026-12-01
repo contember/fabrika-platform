@@ -1,14 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { compileGlob, GLOB_MAX_ALTERNATIVES } from '../glob'
+import { compileGlob } from '../glob'
 
 /** What `Bun.Glob`, the matcher the Bun console used before, answers; the oracle this one must agree with. */
 const bunMatch = (pattern: string, path: string): boolean => new Bun.Glob(pattern).match(path)
 
-function match(pattern: string, path: string): boolean {
-	const glob = compileGlob(pattern)
-	if (glob === null) throw new Error(`${pattern} expands past the bound`)
-	return glob(path)
-}
+const match = (pattern: string, path: string): boolean => compileGlob(pattern).matches(path)
 
 const EDGES: readonly (readonly [string, string])[] = [
 	['*', '.env'],
@@ -34,6 +30,14 @@ const EDGES: readonly (readonly [string, string])[] = [
 	['[^ab]', 'a'],
 	['[a-c]', 'b'],
 	['[a-]', '-'],
+	['[a\\-c]', '-'],
+	['[a\\-c]', 'b'],
+	['😀', '😀'],
+	['*😀', 'a😀'],
+	['[😀]', '😀'],
+	['?', '😀'],
+	['!**/*.test.ts', 'src/a.test.ts'],
+	['!**/*.test.ts', 'src/a.ts'],
 	['[]a]', ']'],
 	['[!]a]', 'b'],
 	['[\\]]', ']'],
@@ -97,17 +101,49 @@ describe('compileGlob', () => {
 		}
 	})
 
-	test('refuses a glob whose braces expand past the bound', () => {
-		expect(compileGlob('{a,b}'.repeat(8))).not.toBeNull()
-		expect(compileGlob('{a,b}'.repeat(9))).toBeNull()
-		expect(2 ** 9).toBeGreaterThan(GLOB_MAX_ALTERNATIVES)
+	test('a pattern built to multiply its states stops matching and says so, instead of holding the CPU', () => {
+		const random = prng(7)
+		// Every path is a fresh string of a and b, so each character may need a new DFA state.
+		const paths = Array.from({ length: 5_000 }, () => Array.from({ length: 40 }, () => (random() < 0.5 ? 'a' : 'b')).join(''))
+		const glob = compileGlob(`*a${'?'.repeat(24)}`)
+		const started = performance.now()
+		for (const path of paths) {
+			const answered = !glob.exhausted()
+			const matched = glob.matches(path)
+			if (answered && !glob.exhausted()) expect(matched).toBe(bunMatch(`*a${'?'.repeat(24)}`, path))
+		}
+		expect(glob.exhausted()).toBe(true)
+		expect(performance.now() - started).toBeLessThan(2_000)
+	})
+
+	test('braces cost one automaton, not one per alternative', () => {
+		const pattern = `${'{**/*,**/?}'.repeat(8)}${'**/*?*?*?*?*?'.repeat(8)}`
+		const random = prng(11)
+		const name = () => Array.from({ length: 1 + Math.floor(random() * 10) }, () => 'abcdefghij.'[Math.floor(random() * 11)]).join('')
+		const paths = Array.from({ length: 20_000 }, () => Array.from({ length: 1 + Math.floor(random() * 6) }, name).join('/'))
+		const glob = compileGlob(pattern)
+		const started = performance.now()
+		const answers = paths.map((path) => glob.matches(path))
+		expect(performance.now() - started).toBeLessThan(2_000)
+		if (!glob.exhausted()) expect(answers).toEqual(paths.map((path) => bunMatch(pattern, path)))
+	})
+
+	test('an ordinary pattern over a large tree stays within its budget', () => {
+		const random = prng(13)
+		const segment = () => ['src', 'lib', 'test', 'components', 'utils', 'index', 'a.ts', 'b.tsx', 'README.md'][Math.floor(random() * 9)]
+		const paths = Array.from({ length: 100_000 }, () => Array.from({ length: 1 + Math.floor(random() * 6) }, segment).join('/'))
+		for (const pattern of ['src/**/*.{ts,tsx}', '**/README.md', '!**/test/**']) {
+			const glob = compileGlob(pattern)
+			const answers = paths.map((path) => glob.matches(path))
+			expect({ pattern, exhausted: glob.exhausted() }).toEqual({ pattern, exhausted: false })
+			expect(answers).toEqual(paths.map((path) => bunMatch(pattern, path)))
+		}
 	})
 
 	test('stays linear where a regular expression would backtrack', () => {
 		const glob = compileGlob(`${'*a'.repeat(40)}b`)
-		if (glob === null) throw new Error('expected a glob')
 		const started = performance.now()
-		expect(glob('a'.repeat(5_000))).toBe(false)
+		expect(glob.matches('a'.repeat(5_000))).toBe(false)
 		expect(performance.now() - started).toBeLessThan(1_000)
 	})
 })

@@ -133,7 +133,7 @@ describe('entrypoint isolation', () => {
 	})
 
 	test('no module of the Worker graph reaches for the Bun global, which workerd does not define', () => {
-		// The specifier rule cannot see a global; a `Bun.X` named in backticks is a comment's reference.
+		// The specifier rule cannot see a global. This package's files only; a `Bun.X` in backticks is a comment's reference.
 		const usesBun = /(?<![`\w])Bun\.\w/
 		const offenders = walk('index.ts').files.filter((file) => usesBun.test(readFileSync(join(SRC, file), 'utf8')))
 		expect(offenders).toEqual([])

@@ -1,53 +1,191 @@
 // A path glob both runtimes evaluate alike: workerd has no `Bun.Glob`, and a Zerops console and a Cloudflare one must
 // answer an agent's search the same way. The syntax is `Bun.Glob`'s, and `__tests__/glob.test.ts` checks this against
-// it on `/`-separated patterns; only contrived forms (`***`, `**` beside a brace) may differ. It runs as an NFA, so time
-// stays linear in the path for any pattern, where a regular expression built from a glob can backtrack.
+// it on `/`-separated patterns; only contrived forms (`***`, `**` beside a brace) may differ. The pattern compiles to one
+// NFA, braces included, and paths run through a DFA built lazily from it and shared by every path. A pattern whose DFA
+// needs more than `GLOB_MAX_TRANSITIONS` transitions stops matching and says so, so no pattern can hold the CPU.
 
-/** Brace alternatives a glob may expand to; `{a,b}` repeated multiplies them, and every one is matched. */
-export const GLOB_MAX_ALTERNATIVES = 256
+/** DFA transitions one glob may compute across all its paths; an ordinary pattern needs a few hundred. */
+export const GLOB_MAX_TRANSITIONS = 8_192
 
-type Step =
-	| { readonly kind: 'char'; readonly char: string }
-	| { readonly kind: 'any' }
-	| { readonly kind: 'star' }
-	/** `**` as a whole segment at the end: anything, `/` included. */
-	| { readonly kind: 'rest' }
-	/** `**` as a whole segment before a `/`: zero or more whole directories. */
-	| { readonly kind: 'directories' }
-	| { readonly kind: 'class'; readonly negated: boolean; readonly ranges: readonly (readonly [string, string])[] }
+export interface Glob {
+	/** Whether `path` matches; false for every later path once the glob is `exhausted`. */
+	readonly matches: (path: string) => boolean
+	/** Whether a path went unanswered because the glob ran out of transitions. */
+	readonly exhausted: () => boolean
+}
 
-/** A compiled glob, or null when its braces expand to more than `GLOB_MAX_ALTERNATIVES` alternatives. */
-export function compileGlob(pattern: string): ((path: string) => boolean) | null {
+interface NfaState {
+	readonly edges: { readonly test: (char: string) => boolean; readonly to: number }[]
+	readonly epsilon: number[]
+}
+
+interface DfaState {
+	readonly ids: readonly number[]
+	readonly accepting: boolean
+	readonly next: Map<string, DfaState>
+}
+
+const notSlash = (char: string): boolean => char !== '/'
+const anyChar = (): boolean => true
+const isSlash = (char: string): boolean => char === '/'
+
+export function compileGlob(pattern: string): Glob {
 	let negations = 0
 	while (pattern[negations] === '!') negations++
-	const alternatives = expandBraces(pattern.slice(negations))
-	if (alternatives === null) return null
-	const programs = alternatives.map(compileSteps)
 	const negated = negations % 2 === 1
-	return (path) => programs.some((steps) => run(steps, path)) !== negated
+	// Code points, as the path is read, so a character outside the BMP is one character in both.
+	const chars = [...pattern.slice(negations)]
+	const nfa: NfaState[] = []
+	const add = (): number => nfa.push({ edges: [], epsilon: [] }) - 1
+	const accept = add()
+	const start = compileSequence(chars, 0, chars.length, accept, nfa, add)
+
+	const closure = (seeds: readonly number[]): number[] => {
+		const reached = new Set(seeds)
+		const pending = [...seeds]
+		for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+			for (const next of nfa[id]?.epsilon ?? []) {
+				if (!reached.has(next)) {
+					reached.add(next)
+					pending.push(next)
+				}
+			}
+		}
+		return [...reached].sort((a, b) => a - b)
+	}
+	const states = new Map<string, DfaState>()
+	const intern = (ids: number[]): DfaState => {
+		const key = ids.join(',')
+		const existing = states.get(key)
+		if (existing !== undefined) return existing
+		const state = { ids, accepting: ids.includes(accept), next: new Map<string, DfaState>() }
+		states.set(key, state)
+		return state
+	}
+	const initial = intern(closure([start]))
+	let transitions = 0
+	let exhausted = false
+
+	const matches = (path: string): boolean => {
+		if (exhausted) return false
+		let state = initial
+		for (const char of path) {
+			let next = state.next.get(char)
+			if (next === undefined) {
+				if (transitions >= GLOB_MAX_TRANSITIONS) {
+					exhausted = true
+					return false
+				}
+				transitions++
+				const seeds: number[] = []
+				for (const id of state.ids) {
+					for (const edge of nfa[id]?.edges ?? []) if (edge.test(char)) seeds.push(edge.to)
+				}
+				next = intern(closure(seeds))
+				state.next.set(char, next)
+			}
+			state = next
+			if (state.ids.length === 0) break
+		}
+		return state.accepting !== negated
+	}
+	return { matches, exhausted: () => exhausted }
+}
+
+/** The NFA for `chars[from, to)` followed by state `next`; returns its entry state. */
+function compileSequence(chars: readonly string[], from: number, to: number, next: number, nfa: NfaState[], add: () => number): number {
+	const builders: ((continuation: number) => number)[] = []
+	const edge = (test: (char: string) => boolean) => (continuation: number): number => {
+		const state = add()
+		nfa[state]?.edges.push({ test, to: continuation })
+		return state
+	}
+	for (let index = from; index < to; index++) {
+		const char = chars[index] ?? ''
+		if (char === '\\' && index + 1 < to) {
+			index++
+			const literal = chars[index]
+			builders.push(edge((candidate) => candidate === literal))
+		} else if (char === '?') {
+			builders.push(edge(notSlash))
+		} else if (char === '*') {
+			let end = index
+			while (chars[end + 1] === '*' && end + 1 < to) end++
+			const globstar = end === index + 1 && (index === 0 || chars[index - 1] === '/') && (end + 1 === chars.length || chars[end + 1] === '/')
+			if (globstar && end + 1 === chars.length) {
+				builders.push(loop(anyChar, nfa, add))
+			} else if (globstar) {
+				builders.push((continuation) => {
+					// Zero or more whole directories: anything, then a `/` that ends them.
+					const inside = add()
+					nfa[inside]?.edges.push({ test: anyChar, to: inside }, { test: isSlash, to: continuation })
+					const entry = add()
+					nfa[entry]?.epsilon.push(continuation, inside)
+					return entry
+				})
+				end++
+			} else {
+				builders.push(loop(notSlash, nfa, add))
+			}
+			index = end
+		} else if (char === '[' && classEnd(chars, index, to) !== -1) {
+			const end = classEnd(chars, index, to)
+			builders.push(edge(bracketClass(chars.slice(index + 1, end))))
+			index = end
+		} else if (char === '{' && braceGroup(chars, index, to) !== null) {
+			const group = braceGroup(chars, index, to)
+			if (group === null) continue
+			const bounds = [index, ...group.commas, group.end]
+			builders.push((continuation) => {
+				const entry = add()
+				for (let option = 0; option + 1 < bounds.length; option++) {
+					const start = (bounds[option] ?? 0) + 1
+					const end = bounds[option + 1] ?? start
+					nfa[entry]?.epsilon.push(compileSequence(chars, start, end, continuation, nfa, add))
+				}
+				return entry
+			})
+			index = group.end
+		} else {
+			builders.push(edge((candidate) => candidate === char))
+		}
+	}
+	let entry = next
+	for (let index = builders.length - 1; index >= 0; index--) entry = builders[index]?.(entry) ?? entry
+	return entry
+}
+
+/** A state that consumes any number of characters passing `test`, then goes on. */
+function loop(test: (char: string) => boolean, nfa: NfaState[], add: () => number) {
+	return (continuation: number): number => {
+		const state = add()
+		nfa[state]?.edges.push({ test, to: state })
+		nfa[state]?.epsilon.push(continuation)
+		return state
+	}
 }
 
 /** The end of the bracket expression opening at `start`, or -1 when it is unterminated (then `[` is a literal). */
-function classEnd(pattern: string, start: number): number {
+function classEnd(chars: readonly string[], start: number, to: number): number {
 	let index = start + 1
-	if (pattern[index] === '!' || pattern[index] === '^') index++
-	if (pattern[index] === ']') index++
-	for (; index < pattern.length; index++) {
-		if (pattern[index] === '\\') index++
-		else if (pattern[index] === ']') return index
+	if (chars[index] === '!' || chars[index] === '^') index++
+	if (chars[index] === ']') index++
+	for (; index < to; index++) {
+		if (chars[index] === '\\') index++
+		else if (chars[index] === ']') return index
 	}
 	return -1
 }
 
-/** The end of the brace group opening at `start` and the offsets of its top-level commas, or null when unterminated. */
-function braceGroup(pattern: string, start: number): { readonly end: number; readonly commas: readonly number[] } | null {
+/** The end of the brace group opening at `start` and its top-level commas, or null when unterminated. */
+function braceGroup(chars: readonly string[], start: number, to: number): { readonly end: number; readonly commas: readonly number[] } | null {
 	const commas: number[] = []
 	let depth = 0
-	for (let index = start + 1; index < pattern.length; index++) {
-		const char = pattern[index]
+	for (let index = start + 1; index < to; index++) {
+		const char = chars[index]
 		if (char === '\\') index++
 		else if (char === '[') {
-			const end = classEnd(pattern, index)
+			const end = classEnd(chars, index, to)
 			if (end !== -1) index = end
 		} else if (char === '{') depth++
 		else if (char === '}') {
@@ -58,140 +196,24 @@ function braceGroup(pattern: string, start: number): { readonly end: number; rea
 	return null
 }
 
-/** Every pattern the first-level braces of `pattern` stand for, nested ones expanded too; null past the bound. */
-function expandBraces(pattern: string): string[] | null {
-	for (let index = 0; index < pattern.length; index++) {
-		const char = pattern[index]
-		if (char === '\\') {
-			index++
-			continue
-		}
-		if (char === '[') {
-			const end = classEnd(pattern, index)
-			if (end !== -1) index = end
-			continue
-		}
-		if (char !== '{') continue
-		const group = braceGroup(pattern, index)
-		if (group === null) continue
-		const head = pattern.slice(0, index)
-		const tail = pattern.slice(group.end + 1)
-		const bounds = [index, ...group.commas, group.end]
-		const expanded: string[] = []
-		for (let option = 0; option + 1 < bounds.length; option++) {
-			const from = bounds[option]
-			const to = bounds[option + 1]
-			if (from === undefined || to === undefined) continue
-			const rest = expandBraces(`${pattern.slice(from + 1, to)}${tail}`)
-			if (rest === null) return null
-			for (const alternative of rest) expanded.push(`${head}${alternative}`)
-			if (expanded.length > GLOB_MAX_ALTERNATIVES) return null
-		}
-		return expanded
-	}
-	return [pattern]
-}
-
-function compileSteps(pattern: string): Step[] {
-	const steps: Step[] = []
-	for (let index = 0; index < pattern.length; index++) {
-		const char = pattern[index]
-		if (char === '\\' && index + 1 < pattern.length) {
-			index++
-			steps.push({ kind: 'char', char: pattern[index] ?? '' })
-		} else if (char === '?') {
-			steps.push({ kind: 'any' })
-		} else if (char === '*') {
-			let end = index
-			while (pattern[end + 1] === '*') end++
-			const segmentStart = index === 0 || pattern[index - 1] === '/'
-			const next = pattern[end + 1]
-			if (end > index && segmentStart && next === undefined) steps.push({ kind: 'rest' })
-			else if (end > index && segmentStart && next === '/') {
-				steps.push({ kind: 'directories' })
-				end++
-			} else steps.push({ kind: 'star' })
-			index = end
-		} else if (char === '[' && classEnd(pattern, index) !== -1) {
-			const end = classEnd(pattern, index)
-			steps.push(bracketClass(pattern.slice(index + 1, end)))
-			index = end
-		} else {
-			steps.push({ kind: 'char', char: char ?? '' })
-		}
-	}
-	return steps
-}
-
-function bracketClass(body: string): Step {
-	const negated = body.startsWith('!') || body.startsWith('^')
-	const members: string[] = []
+/** A bracket expression's body: members, `a-z` ranges, a leading `!` or `^` negating; `\` makes the next a member. */
+function bracketClass(body: readonly string[]): (char: string) => boolean {
+	const negated = body[0] === '!' || body[0] === '^'
+	const members: { readonly char: string; readonly escaped: boolean }[] = []
 	for (let index = negated ? 1 : 0; index < body.length; index++) {
-		if (body[index] === '\\') index++
-		members.push(body[index] ?? '')
+		const escaped = body[index] === '\\' && index + 1 < body.length
+		if (escaped) index++
+		members.push({ char: body[index] ?? '', escaped })
 	}
-	const ranges: [string, string][] = []
+	const ranges: (readonly [string, string])[] = []
 	for (let index = 0; index < members.length; index++) {
-		const low = members[index] ?? ''
+		const low = members[index]?.char ?? ''
+		const dash = members[index + 1]
 		const high = members[index + 2]
-		if (members[index + 1] === '-' && high !== undefined) {
-			ranges.push([low, high])
+		if (dash !== undefined && dash.char === '-' && !dash.escaped && high !== undefined) {
+			ranges.push([low, high.char])
 			index += 2
 		} else ranges.push([low, low])
 	}
-	return { kind: 'class', negated, ranges }
-}
-
-/**
- * The NFA over `steps`: state `i` waits at step `i`, `steps.length` accepts. A `directories` step owns a second state,
- * `steps.length + 1 + i`, for being inside the directories it skips, so leaving them needs a `/`.
- */
-function run(steps: readonly Step[], path: string): boolean {
-	const accept = steps.length
-	const inside = (index: number) => accept + 1 + index
-	const close = (states: Set<number>): Set<number> => {
-		const pending = [...states]
-		for (let state = pending.pop(); state !== undefined; state = pending.pop()) {
-			const step = steps[state]
-			if (step === undefined) continue
-			const follow = step.kind === 'star' || step.kind === 'rest'
-				? [state + 1]
-				: step.kind === 'directories'
-				? [state + 1, inside(state)]
-				: []
-			for (const next of follow) {
-				if (!states.has(next)) {
-					states.add(next)
-					pending.push(next)
-				}
-			}
-		}
-		return states
-	}
-	let current = close(new Set([0]))
-	for (const char of path) {
-		const next = new Set<number>()
-		for (const state of current) {
-			if (state > accept) {
-				// Inside a `directories` step: any character stays, and a `/` may end the skipped directories.
-				next.add(state)
-				if (char === '/') next.add(state - accept)
-				continue
-			}
-			const step = steps[state]
-			if (step === undefined) continue
-			if (step.kind === 'char' ? step.char === char : step.kind === 'any' ? char !== '/' : step.kind === 'class' ? inClass(step, char) : false) {
-				next.add(state + 1)
-			} else if ((step.kind === 'star' && char !== '/') || step.kind === 'rest') {
-				next.add(state)
-			}
-		}
-		if (next.size === 0) return false
-		current = close(next)
-	}
-	return current.has(accept)
-}
-
-function inClass(step: Extract<Step, { kind: 'class' }>, char: string): boolean {
-	return step.ranges.some(([low, high]) => low <= char && char <= high) !== step.negated
+	return (char) => ranges.some(([low, high]) => low <= char && char <= high) !== negated
 }
