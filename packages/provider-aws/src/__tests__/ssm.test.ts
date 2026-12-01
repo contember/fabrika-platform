@@ -9,6 +9,8 @@ import { awsError, fakeAws } from './helpers/fake-aws'
 
 const PATH = '/fabrika/main/apps/notes/prod'
 const NAME = `${PATH}/STRIPE_KEY`
+/** When Parameter Store last wrote a listed parameter, in seconds since the epoch as it answers. */
+const MODIFIED = 1_764_600_000.5
 const VALUE = 'sk_live_not_to_be_quoted'
 
 describe('ssmClient', () => {
@@ -45,8 +47,8 @@ describe('ssmClient', () => {
 		const { options, calls } = fakeAws(SSM, {
 			DescribeParameters: (body) =>
 				JSON.stringify(body).includes('NextToken')
-					? { Parameters: [{ Name: `${PATH}/A_KEY` }] }
-					: { Parameters: [{ Name: `${PATH}/Z_KEY` }, { Name: NAME }], NextToken: 'page-2' },
+					? { Parameters: [{ Name: `${PATH}/A_KEY`, LastModifiedDate: MODIFIED }] }
+					: { Parameters: [{ Name: `${PATH}/Z_KEY`, LastModifiedDate: MODIFIED }, { Name: NAME, LastModifiedDate: MODIFIED }], NextToken: 'page-2' },
 		})
 		expect(await ssmClient(options).listNames(PATH)).toEqual([`${PATH}/A_KEY`, NAME, `${PATH}/Z_KEY`])
 		expect(calls.map((call) => call.body)).toEqual([
@@ -56,13 +58,18 @@ describe('ssmClient', () => {
 	})
 
 	test('a name outside the path, or more names than the bound, is no answer', async () => {
-		const outside = fakeAws(SSM, { DescribeParameters: () => ({ Parameters: [{ Name: '/fabrika/main/apps/other/prod/KEY' }] }) })
+		const outside = fakeAws(SSM, {
+			DescribeParameters: () => ({ Parameters: [{ Name: '/fabrika/main/apps/other/prod/KEY', LastModifiedDate: MODIFIED }] }),
+		})
 		await expect(ssmClient(outside.options).listNames(PATH)).rejects.toMatchObject({ code: 'invalid_answer' })
 		let page = 0
 		const endless = fakeAws(SSM, {
 			DescribeParameters: () => {
 				page += 1
-				return { Parameters: Array.from({ length: 50 }, (_, index) => ({ Name: `${PATH}/K${page}_${index}` })), NextToken: `page-${page + 1}` }
+				return {
+					Parameters: Array.from({ length: 50 }, (_, index) => ({ Name: `${PATH}/K${page}_${index}`, LastModifiedDate: MODIFIED })),
+					NextToken: `page-${page + 1}`,
+				}
 			},
 		})
 		await expect(ssmClient(endless.options).listNames(PATH)).rejects.toMatchObject({ code: 'too_many_parameters' })
@@ -70,7 +77,7 @@ describe('ssmClient', () => {
 	})
 
 	test('a name deeper than one level below the path is no answer', async () => {
-		const deeper = fakeAws(SSM, { DescribeParameters: () => ({ Parameters: [{ Name: `${PATH}/nested/KEY` }] }) })
+		const deeper = fakeAws(SSM, { DescribeParameters: () => ({ Parameters: [{ Name: `${PATH}/nested/KEY`, LastModifiedDate: MODIFIED }] }) })
 		await expect(ssmClient(deeper.options).listNames(PATH)).rejects.toMatchObject({ code: 'invalid_answer' })
 	})
 
@@ -79,7 +86,7 @@ describe('ssmClient', () => {
 		const sparse = fakeAws(SSM, {
 			DescribeParameters: () => {
 				page += 1
-				return page < 5 ? { Parameters: [], NextToken: `page-${page + 1}` } : { Parameters: [{ Name: NAME }] }
+				return page < 5 ? { Parameters: [], NextToken: `page-${page + 1}` } : { Parameters: [{ Name: NAME, LastModifiedDate: MODIFIED }] }
 			},
 		})
 		expect(await ssmClient(sparse.options).listNames(PATH)).toEqual([NAME])
@@ -179,12 +186,25 @@ describe("ssmPlatformSecrets, the operator's own", () => {
 
 	test("lists the names one level below a platform task's path", async () => {
 		const { options, calls } = fakeAws(SSM, {
-			DescribeParameters: () => ({ Parameters: [{ Name: '/fabrika/platform/iam/ISSUER' }, { Name: '/fabrika/platform/iam/ENVIRONMENT' }] }),
+			DescribeParameters: () => ({
+				Parameters: [{ Name: '/fabrika/platform/iam/ISSUER', LastModifiedDate: MODIFIED }, {
+					Name: '/fabrika/platform/iam/ENVIRONMENT',
+					LastModifiedDate: MODIFIED,
+				}],
+			}),
 		})
 		expect(await ssmPlatformSecrets(options).listNames('/fabrika/platform/iam')).toEqual([
 			'/fabrika/platform/iam/ENVIRONMENT',
 			'/fabrika/platform/iam/ISSUER',
 		])
 		expect(calls[0]?.body).toMatchObject({ ParameterFilters: [{ Key: 'Path', Option: 'OneLevel', Values: ['/fabrika/platform/iam'] }] })
+		// With when each was last written, by Parameter Store's clock; a listing without that date is no answer.
+		expect(await ssmPlatformSecrets(options).listParameters('/fabrika/platform/iam')).toEqual([
+			{ name: '/fabrika/platform/iam/ENVIRONMENT', modifiedAt: new Date(MODIFIED * 1000) },
+			{ name: '/fabrika/platform/iam/ISSUER', modifiedAt: new Date(MODIFIED * 1000) },
+		])
+		await expect(ssmPlatformSecrets(options).listParameters('/fabrika/platformer')).rejects.toThrow('not one of the platform')
+		const undated = fakeAws(SSM, { DescribeParameters: () => ({ Parameters: [{ Name: '/fabrika/platform/iam/ISSUER' }] }) })
+		await expect(ssmPlatformSecrets(undated.options).listParameters('/fabrika/platform/iam')).rejects.toThrow()
 	})
 })

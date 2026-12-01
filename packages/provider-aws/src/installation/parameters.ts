@@ -22,8 +22,9 @@
 //   withdrawn when the option is gone: left out of the names the services' stack takes, and deleted once that stack no
 //   longer names it (`apply.ts`), so a rolled-back services update never starts a task whose secret is gone.
 //
-// A task reads its parameters when it starts. A run that changes one names the task (`changed`), and `apply.ts`
-// redeploys it unless the services' update already started it again.
+// A task reads its parameters when it starts. The run answers when each task's parameters were last written, by
+// Parameter Store's clock (`modifiedAt`), and `apply.ts` redeploys a service whose tasks started before that: a run
+// interrupted after its writes, or a value an operator set by hand, still reaches the tasks on the next run.
 //
 // The storage of Control's run logs and Operations' blobs is the account's own S3: each task signs with its task role
 // (`_CREDENTIALS=container`), so no key is written. The proxy reaches IAM at `iam:3000` in the platform's Service
@@ -216,21 +217,21 @@ export async function desiredAwsParameters(input: AwsParametersInput): Promise<D
 export interface AwsParametersWritten {
 	/** The names under each task's path the services' stack names: every one there but the withdrawn. */
 	readonly variables: AwsServicesInput['variables']
-	/** The tasks whose parameters this run wrote or withdrew: until they start again they read the values before. */
-	readonly changed: readonly PlatformService[]
+	/** When each task's parameters were last written, by Parameter Store's clock: a task started before reads older values. */
+	readonly modifiedAt: Readonly<Partial<Record<PlatformService, Date>>>
 	/** The parameters no task may name any more, deleted once the services' stack names them no longer. */
 	readonly withdrawn: readonly string[]
 }
 
 /**
  * Writes each task's parameters (generated and bring-up values once, derived ones when they differ) and answers the
- * names under each task's path, which the services' stack names, with the tasks it changed and the parameters it
- * withdraws.
+ * names under each task's path, which the services' stack names, with when each task's were last written and the
+ * parameters it withdraws.
  */
 export async function writeAwsParameters(input: AwsParametersInput): Promise<AwsParametersWritten> {
 	const { secrets, signal, log } = input
 	const desired = await desiredAwsParameters(input)
-	const changed: PlatformService[] = []
+	const modifiedAt: Partial<Record<PlatformService, Date>> = {}
 	const withdrawn: string[] = []
 	const variables: Partial<Record<PlatformService, readonly string[]>> = {}
 	for (const task of TASKS) {
@@ -252,12 +253,18 @@ export async function writeAwsParameters(input: AwsParametersInput): Promise<Aws
 			written.push(name)
 		}
 		const path = awsPlatformParameters(task)
-		const listed = (await secrets.listNames(path.slice(0, -1), signal)).map((name) => name.slice(path.length))
+		const listed = (await secrets.listParameters(path.slice(0, -1), signal)).map((parameter) => ({
+			name: parameter.name.slice(path.length),
+			modifiedAt: parameter.modifiedAt,
+		}))
 		// A provider option's variable the run no longer derives: the option was taken back.
-		const gone = new Set(listed.filter((name) => isAwsOptionVariable(task, name) && !derived.has(name)))
+		const gone = new Set(listed.filter(({ name }) => isAwsOptionVariable(task, name) && !derived.has(name)).map(({ name }) => name))
 		for (const name of gone) withdrawn.push(parameterOf(task, name))
-		variables[task] = listed.filter((name) => !gone.has(name))
-		if (written.length > 0 || gone.size > 0) changed.push(task)
+		const kept = listed.filter(({ name }) => !gone.has(name))
+		variables[task] = kept.map(({ name }) => name)
+		// A withdrawn name leaves the services' template, so the services' update starts the task again by itself.
+		const newest = Math.max(...kept.map((parameter) => parameter.modifiedAt.getTime()))
+		if (Number.isFinite(newest)) modifiedAt[task] = new Date(newest)
 		const report = [
 			...(written.length === 0 ? [] : [`wrote the ${task} task's ${written.join(', ')}`]),
 			...(gone.size === 0 ? [] : [`withdraws the ${task} task's ${[...gone].join(', ')}`]),
@@ -266,7 +273,7 @@ export async function writeAwsParameters(input: AwsParametersInput): Promise<Aws
 	}
 	return {
 		variables: { iam: variables.iam ?? [], control: variables.control ?? [], operations: variables.operations ?? [], proxy: variables.proxy ?? [] },
-		changed,
+		modifiedAt,
 		withdrawn,
 	}
 }

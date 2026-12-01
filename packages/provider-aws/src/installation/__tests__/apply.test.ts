@@ -147,7 +147,6 @@ function run(
 		readonly cloudFormation?: ReturnType<typeof fakeCloudFormation>
 		readonly ecs?: ReturnType<typeof fakeEcs>
 		readonly parameters?: Partial<AwsParametersWritten>
-		readonly now?: () => number
 	},
 ) {
 	const { events } = options
@@ -190,7 +189,7 @@ function run(
 					operations: ['FABRIKA_OPERATIONS_DATABASE_URL'],
 					proxy: [],
 				},
-				changed: [],
+				modifiedAt: {},
 				withdrawn: [],
 				...options.parameters,
 			}
@@ -199,7 +198,6 @@ function run(
 		sleep: async () => {},
 		log: (line) => lines.push(line),
 		newPassword: () => 'A'.repeat(40),
-		...(options.now === undefined ? {} : { now: options.now }),
 	}
 	return { input, cloudFormation, ecs, started, lines, written }
 }
@@ -281,8 +279,9 @@ describe("the platform's stacks in order", () => {
 		const once = run({ events: first })
 		await applyAwsPlatform(once.input)
 		const AUDIT = '/fabrika/platform/iam/FABRIKA_IAM_AUDIT_RETENTION_DAYS'
-		// A minute on: an upgrade that changes a retention and no image. IAM's audit retention is withdrawn (its name leaves
-		// the services' stack), Control's log retention is rewritten; Control's tasks happen to have started since.
+		// A minute on: an upgrade that changes a retention and no image (or one rerun after an earlier run stopped past its
+		// writes: Parameter Store dates them either way). IAM's audit retention is withdrawn (its name leaves the services'
+		// stack) and its sign-in retention rewritten, Control's log retention too; Control's tasks happen to have started since.
 		const later = Date.now() + 60_000
 		const control = once.ecs.state.services.get('fabrika-platform-control')
 		if (control === undefined) throw new Error('no control')
@@ -297,10 +296,9 @@ describe("the platform's stacks in order", () => {
 			ecs: once.ecs,
 			parameters: {
 				variables: { iam: [], control: ['FABRIKA_CONTROL_DATABASE_URL'], operations: ['FABRIKA_OPERATIONS_DATABASE_URL'], proxy: [] },
-				changed: ['iam', 'control'],
+				modifiedAt: { iam: new Date(later), control: new Date(later), operations: new Date(0), proxy: new Date(0) },
 				withdrawn: [AUDIT],
 			},
-			now: () => later,
 		})
 		for (const name of once.written) again.written.add(name)
 		await applyAwsPlatform(again.input)

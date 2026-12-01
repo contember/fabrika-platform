@@ -167,11 +167,15 @@ async function readRecord(secrets: Pick<SsmPlatformSecrets, 'readSecret'>, signa
 /** Where the last run wrote the hosts and the environment's name, which a lost record's write-back is compared against. */
 const HELD_HOSTS_PARAMETER = `${awsPlatformParameters('control')}FABRIKA_AWS_INSTALLATION_HOSTS`
 const HELD_ENVIRONMENT_PARAMETER = `${awsPlatformParameters('iam')}ENVIRONMENT`
+/** Where the last run wrote the retentions; the audit one only when the installation keeps its events for a time. */
+const HELD_AUTH_LOG_PARAMETER = `${awsPlatformParameters('iam')}FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS`
+const HELD_AUDIT_PARAMETER = `${awsPlatformParameters('iam')}FABRIKA_IAM_AUDIT_RETENTION_DAYS`
+const HELD_LOG_RETENTION_PARAMETER = `${awsPlatformParameters('control')}FABRIKA_AWS_LOG_RETENTION_DAYS`
 
 /**
  * An upgrade's choices when the record is gone: every one named, none defaulted (MCP authoring too), and each one the
  * record refuses to change compared against what the installation holds: the two ranges against the network stacks,
- * the hosts and the environment's name against the parameters the last run wrote. A lost record is never written back
+ * the hosts, the environment's name and the retentions against the parameters the last run wrote. A lost record is never written back
  * with a value the installation does not have, which every later upgrade would then refuse to correct.
  */
 async function rebuiltChoices(input: AwsPlatformRunInput & { readonly kind: 'upgrade' }): Promise<AwsInstallationChoices> {
@@ -204,6 +208,18 @@ async function rebuiltChoices(input: AwsPlatformRunInput & { readonly kind: 'upg
 	for (const { what, parameter, named: value } of held) {
 		const holds = await clients.secrets.readSecret(parameter, signal)
 		if (holds === null) throw new Error(`aws: ${parameter} is missing, so ${what} cannot be checked; restore the record from the keys' backup`)
+		if (holds !== value) throw new Error(`aws: the installation holds ${holds} as ${what} (${parameter}), not the ${value} named; name what it holds`)
+	}
+	// A retention named by mistake would delete what the installation keeps. A parameter an earlier release never wrote
+	// holds the value that release ran with.
+	const { authLogDays, auditDays } = choices.iamRetention
+	const retentions = [
+		{ what: "IAM's sign-in log retention", parameter: HELD_AUTH_LOG_PARAMETER, named: String(authLogDays), absent: '30' },
+		{ what: "IAM's audit retention", parameter: HELD_AUDIT_PARAMETER, named: auditDays === null ? 'forever' : String(auditDays), absent: 'forever' },
+		{ what: "the log groups' retention", parameter: HELD_LOG_RETENTION_PARAMETER, named: String(choices.plan.logRetentionDays), absent: '30' },
+	]
+	for (const { what, parameter, named: value, absent } of retentions) {
+		const holds = (await clients.secrets.readSecret(parameter, signal)) ?? absent
 		if (holds !== value) throw new Error(`aws: the installation holds ${holds} as ${what} (${parameter}), not the ${value} named; name what it holds`)
 	}
 	return choices

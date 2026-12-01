@@ -109,6 +109,8 @@ function clientsOf(account: FakeAccount): AwsPlatformClients {
 		readSecret: async (name) => account.store.get(name) ?? null,
 		listNames: async (path) => [...account.store.keys()].filter((name) => name.startsWith(`${path}/`)).sort(),
 		deleteSecret: async (name) => account.store.delete(name),
+		listParameters: async (path) =>
+			[...account.store.keys()].filter((name) => name.startsWith(`${path}/`)).sort().map((name) => ({ name, modifiedAt: new Date(0) })),
 	}
 	return {
 		sts: {
@@ -317,7 +319,7 @@ describe("the AWS installation's commands", () => {
 		const changed = run('upgrade', [...WHERE, '--log-retention-days=731', '--iam-audit-retention-days=forever'], account)
 		await changed.result
 		expect(changed.lines).toContain("aws: changing IAM's audit retention from 400 days to forever")
-		expect(changed.lines).toContain('aws: changing the log groups retention from 400 days to 731 days')
+		expect(changed.lines).toContain("aws: changing the log groups' retention from 400 days to 731 days")
 		const after = parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '')
 		expect(after.iamRetention).toEqual({ authLogDays: 400, auditDays: null })
 		// Every group Control's stacks made, after the stacks, and nothing else: the platform's are its stacks', another's
@@ -432,6 +434,14 @@ describe("the AWS installation's commands", () => {
 		await expect(staging.result).rejects.toThrow("the installation holds production as the environment's name")
 		expect([...typo.applied, ...staging.applied]).toEqual([])
 		expect(account.store.has(AWS_INSTALLATION_RECORD)).toBe(false)
+		// So is a retention other than the one the last run wrote: naming 30 on a 400 installation would delete events.
+		account.store.set('/fabrika/platform/iam/FABRIKA_IAM_AUDIT_RETENTION_DAYS', '400')
+		const shorter = run('upgrade', everything, account)
+		await expect(shorter.result).rejects.toThrow(
+			"aws: the installation holds 400 as IAM's audit retention (/fabrika/platform/iam/FABRIKA_IAM_AUDIT_RETENTION_DAYS), not the forever named",
+		)
+		expect(shorter.applied).toEqual([])
+		account.store.delete('/fabrika/platform/iam/FABRIKA_IAM_AUDIT_RETENTION_DAYS')
 		const rebuilt = run('upgrade', everything, account)
 		await rebuilt.result
 		expect(rebuilt.lines).toContain('aws: changing the installation record, written back from the choices named')

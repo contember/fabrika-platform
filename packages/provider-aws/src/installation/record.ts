@@ -118,7 +118,7 @@ const FIELDS: readonly ChoiceField[] = [
 	{ name: 'the SES identity', of: (c) => c.plan.sesIdentity ?? 'none', change: 'named' },
 	{ name: "IAM's sign-in log retention", of: (c) => `${c.iamRetention.authLogDays} days`, change: 'named' },
 	{ name: "IAM's audit retention", of: (c) => (c.iamRetention.auditDays === null ? 'forever' : `${c.iamRetention.auditDays} days`), change: 'named' },
-	{ name: 'the log groups retention', of: (c) => `${c.plan.logRetentionDays} days`, change: 'named' },
+	{ name: "the log groups' retention", of: (c) => `${c.plan.logRetentionDays} days`, change: 'named' },
 ]
 
 /**

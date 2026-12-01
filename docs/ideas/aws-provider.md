@@ -1037,7 +1037,7 @@ the RDS bundle; N5's credential source reads the container credentials endpoint
     `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (set by ECS), `FABRIKA_AWS_BASE_IMAGE` (the pinned Bun image) and the
     four installation coordinates of step 9, the network of step 10 and the proxy source a namespace is pinned to
     (`FABRIKA_AWS_PROXY_REPOSITORY`, `FABRIKA_AWS_PROXY_COMMIT_SHA`), the proxies' IAM (`FABRIKA_AWS_PROXY_IAM_URL`,
-    `FABRIKA_AWS_PROXY_IAM_KEY`), and
+    `FABRIKA_AWS_PROXY_IAM_KEY`), the log groups' retention (`FABRIKA_AWS_LOG_RETENTION_DAYS`), and
     reads repositories through the unbound GitHub source. Nothing runs it until step 11 defines Control's task.
 13. **Tests**: the conformance suite over a fake AWS, renderer tests, and a live suite gated on
     `FABRIKA_LIVE_AWS_*` that creates and deletes a throwaway stack. The live check also settles: which actions

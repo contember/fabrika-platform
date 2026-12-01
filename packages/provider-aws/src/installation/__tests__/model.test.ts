@@ -99,6 +99,7 @@ describe('AWS renders the installation model', () => {
 			readSecret: async (name) => (name.startsWith('/fabrika/platform/database/') ? 'P'.repeat(40) : null),
 			listNames: async () => [],
 			deleteSecret: async () => false,
+			listParameters: async () => [],
 		}
 		const mail = new Map([['FABRIKA_EMAIL_PROVIDER', 'smtp']])
 		const desired = await desiredAwsParameters({

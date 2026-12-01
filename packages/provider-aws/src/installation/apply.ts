@@ -21,11 +21,12 @@
 //    parameter withdrawn is deleted only after the services' stack stopped naming it.
 // 7. The services' Service Connect names and parameters. A task resolves only the endpoints that existed when its
 //    service deployed, and the three services dial each other, so on a fresh install the ones created before the last
-//    cannot reach it. A task also reads its parameters only when it starts, so one whose parameters this run changed
-//    and that the services' update did not start again (an upgrade that changes a choice and no image) holds the old
-//    values. Every platform service whose current deployment started before the three all existed (and a minute's
-//    margin), or before its parameters were written, is redeployed once and awaited. An upgrade's services were
-//    created long before, so it redeploys only those whose parameters changed under them.
+//    cannot reach it. A task also reads its parameters only when it starts, so one whose parameters changed after it
+//    started (an upgrade that changes a choice and no image, an earlier run stopped after its writes, a value set by
+//    hand) holds the old values. Every platform service whose current deployment started before the three all existed
+//    (and a minute's margin), or before its parameters were last written (Parameter Store's clock against ECS's, both
+//    AWS's), is redeployed once and awaited. An upgrade's services were created long before, so it redeploys only
+//    those whose parameters changed under them.
 //
 // What the images are built from and what each task's parameters hold are this module's callers' (the release's
 // commit, `installation-init`'s environment): the order is this module's alone. A read refused for rate or with a
@@ -35,6 +36,7 @@
 // credentials places the setup in the platform's cluster as named, and that a task resolves only the endpoints its
 // service's deployment saw (ECS's Service Connect guide says so); none was checked against an account.
 
+import { PLATFORM_SERVICES } from '@fabrika/installation-init'
 import type { CloudFormationClient } from '../aws/cloudformation'
 import { type EcsPlatformService, type EcsPlatformTasks, type EcsTaskRun, TASK_DEFINITION_ARN } from '../aws/ecs'
 import type { SsmPlatformSecrets } from '../aws/ssm'
@@ -61,7 +63,7 @@ import {
 import { awsImagesStack } from './images'
 import { type AwsNetworkLayout, awsNetworkLayout, type AwsNetworkOutputs, awsNetworkOutputs, awsNetworkStack, checkAwsNetworksApart } from './network'
 import type { AwsParametersWritten } from './parameters'
-import { AWS_PLATFORM_SERVICE_TASKS, type AwsPlatformTask, type AwsRuntimeOutputs, awsRuntimeOutputs, awsRuntimeStack } from './runtime'
+import { AWS_PLATFORM_SERVICE_TASKS, type AwsRuntimeOutputs, awsRuntimeOutputs, awsRuntimeStack } from './runtime'
 import { awsDatabaseSetupRun, awsPlatformServiceName, type AwsServicesInput, awsServicesStack, awsSetupStack } from './services'
 
 /** How long a stack that creates or modifies the database instance is waited for. */
@@ -228,13 +230,12 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 	await runDatabaseSetup(input, definition, awsDatabaseSetupRun({ platform, runtime, database }).network, newToken())
 
 	const parameters = await input.parameters(state)
-	const writtenAt = (input.now ?? Date.now)()
 	const { variables } = parameters
 	await apply(awsServicesStack({ accountId: plan.accountId, region: plan.region, platform, runtime, database, balancers, images, variables }))
 	for (const name of parameters.withdrawn) {
 		if (await input.secrets.deleteSecret(name, signal)) log(`aws: deleted ${name}, which no task names any more`)
 	}
-	await connectServices(input, { tasks: parameters.changed, at: writtenAt })
+	await connectServices(input, parameters.modifiedAt)
 	log(
 		`aws: the platform serves; point ${AWS_PLATFORM_SERVICES.map((service) => plan.hosts[service]).join(', ')} at ${balancers.platformBalancerDnsName}`,
 	)
@@ -286,13 +287,10 @@ async function untilStopped(input: AwsPlatformApplyInput, run: EcsTaskRun): Prom
 }
 
 /**
- * Redeploys, once, each platform service whose current deployment may predate an endpoint it dials, or the parameters
- * `written` at that time (step 7 above), and waits until each rollout completes.
+ * Redeploys, once, each platform service whose current deployment may predate an endpoint it dials, or its task's
+ * parameters as `modifiedAt` dates them (step 7 above), and waits until each rollout completes.
  */
-async function connectServices(
-	input: AwsPlatformApplyInput,
-	written: { readonly tasks: readonly AwsPlatformTask[]; readonly at: number },
-): Promise<void> {
+async function connectServices(input: AwsPlatformApplyInput, modifiedAt: AwsParametersWritten['modifiedAt']): Promise<void> {
 	const { tasks, signal, log } = input
 	const now = input.now ?? Date.now
 	const read = async (name: string): Promise<EcsPlatformService> => {
@@ -310,12 +308,12 @@ async function connectServices(
 	const services = new Map<string, EcsPlatformService>()
 	for (const name of names) services.set(name, await read(name))
 	const lastCreated = Math.max(...published.map((name) => services.get(name)?.createdAt.getTime() ?? 0))
-	const rewritten = new Set(written.tasks.map(awsPlatformServiceName))
+	const written = new Map(PLATFORM_SERVICES.map((task) => [awsPlatformServiceName(task), modifiedAt[task]?.getTime() ?? 0]))
 	const stale = names.filter((name) => {
 		const service = services.get(name)
 		if (service === undefined) return false
 		const started = primaryOf(name, service).createdAt.getTime()
-		return started < lastCreated + ENDPOINT_MARGIN_MS || (rewritten.has(name) && started < written.at)
+		return started < lastCreated + ENDPOINT_MARGIN_MS || started < (written.get(name) ?? 0)
 	})
 	const before = new Map<string, string>()
 	for (const name of stale) {

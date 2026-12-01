@@ -15,25 +15,38 @@ const PASSWORD = (service: string) => `${service.padEnd(8, 'x')}${'P'.repeat(32)
 /** Parameter Store in memory, with the database's passwords the run wrote before the database. */
 function fakeStore() {
 	const store = new Map<string, string>()
-	for (const service of ['iam', 'control', 'operations']) store.set(`/fabrika/platform/database/${service}-password`, PASSWORD(service))
+	/** When each parameter was last written: a tick per write, as Parameter Store's clock moves on. */
+	const modified = new Map<string, number>()
+	let tick = 0
+	const write = (name: string, value: string) => {
+		store.set(name, value)
+		tick += 1
+		modified.set(name, tick * 1000)
+	}
+	for (const service of ['iam', 'control', 'operations']) write(`/fabrika/platform/database/${service}-password`, PASSWORD(service))
 	const replaced: string[] = []
 	/** What another run writes at the same moment, just before this one's write of `name`. */
 	const meanwhile = new Map<string, string>()
 	const secrets: SsmPlatformSecrets = {
 		putSecretOnce: async (name, value) => {
 			const other = meanwhile.get(name)
-			if (other !== undefined) store.set(name, other)
+			if (other !== undefined) write(name, other)
 			if (store.has(name)) return false
-			store.set(name, value)
+			write(name, value)
 			return true
 		},
 		putSecret: async (name, value) => {
-			store.set(name, value)
+			write(name, value)
 			replaced.push(name)
 		},
 		readSecret: async (name) => store.get(name) ?? null,
 		listNames: async (path) => [...store.keys()].filter((name) => name.startsWith(`${path}/`) && !name.slice(path.length + 1).includes('/')).sort(),
 		deleteSecret: async (name) => store.delete(name),
+		listParameters: async (path) =>
+			[...store.keys()].filter((name) => name.startsWith(`${path}/`) && !name.slice(path.length + 1).includes('/')).sort().map((name) => ({
+				name,
+				modifiedAt: new Date(modified.get(name) ?? 0),
+			})),
 	}
 	return { store, secrets, replaced, meanwhile }
 }
@@ -273,17 +286,19 @@ describe("each platform task's parameters", () => {
 		const chosen = await writeAwsParameters(input(secrets, [], { state: year, iamRetention: { authLogDays: 400, auditDays: 400 } }))
 		expect([at('iam', 'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS'), at('iam', 'FABRIKA_IAM_AUDIT_RETENTION_DAYS')]).toEqual(['400', '400'])
 		expect(at('control', 'FABRIKA_AWS_LOG_RETENTION_DAYS')).toBe('400')
-		expect(chosen.changed).toEqual(['iam', 'control'])
+		// Each task's newest write, by Parameter Store's clock: IAM's and Control's moved, Operations' did not.
+		expect(chosen.modifiedAt.iam?.getTime()).toBeGreaterThan(first.modifiedAt.iam?.getTime() ?? Number.POSITIVE_INFINITY)
+		expect(chosen.modifiedAt.control?.getTime()).toBeGreaterThan(first.modifiedAt.control?.getTime() ?? Number.POSITIVE_INFINITY)
+		expect(chosen.modifiedAt.operations).toEqual(first.modifiedAt.operations)
 		expect(chosen.variables.iam).toContain('FABRIKA_IAM_AUDIT_RETENTION_DAYS')
-		// The same choices again change nothing, so no task is named for a restart.
+		// The same choices again write nothing, so no task's parameters are newer than they were.
 		const again = await writeAwsParameters(input(secrets, [], { state: year, iamRetention: { authLogDays: 400, auditDays: 400 } }))
-		expect(again.changed).toEqual([])
+		expect(again.modifiedAt).toEqual(chosen.modifiedAt)
 		// Back to forever: the audit retention is withdrawn from the names, and stays in the store until `apply` deletes it.
 		const lines: string[] = []
 		const forever = await writeAwsParameters(input(secrets, lines, { state: year, iamRetention: { authLogDays: 400, auditDays: null } }))
 		expect(forever.withdrawn).toEqual(['/fabrika/platform/iam/FABRIKA_IAM_AUDIT_RETENTION_DAYS'])
 		expect(forever.variables.iam).not.toContain('FABRIKA_IAM_AUDIT_RETENTION_DAYS')
-		expect(forever.changed).toEqual(['iam'])
 		expect(at('iam', 'FABRIKA_IAM_AUDIT_RETENTION_DAYS')).toBe('400')
 		expect(lines).toContain("aws: withdraws the iam task's FABRIKA_IAM_AUDIT_RETENTION_DAYS")
 	})
