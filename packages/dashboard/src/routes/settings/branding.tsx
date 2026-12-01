@@ -5,6 +5,7 @@ import { type BrandImage, brandImageDataUri } from '@fabrika/proxy-core/brand'
 import { useRef, useState } from 'react'
 import { api as iam } from '../../access/lib/api'
 import { BrandMark } from '../../components/Icon'
+import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { api, ApiError } from '../../lib/api'
 import { type BrandDraft, chosenImage, draftImages, UNCHANGED_BRAND } from '../../lib/branding'
 import { mayDo } from '../../lib/console-access'
@@ -25,6 +26,7 @@ export default createPage()
 	.render(({ data, invalidate }) => (
 		<>
 			<div className="page-head">
+				<SettingsBackLink />
 				<h1>Branding</h1>
 				<p className="hint">
 					The client's logo on the sign-in pages and on the error pages of every application. The console keeps fabrika's.

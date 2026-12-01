@@ -2,6 +2,7 @@ import { createPage, Link } from '@buzola/router'
 import type { ExternalAppDto, OAuthClientDto } from '@fabrika/iam-contract'
 import { api } from '../../../access/lib/api'
 import { Icon } from '../../../components/Icon'
+import { SettingsBackLink } from '../../../components/SettingsBackLink'
 import { Chip } from '../../../components/Status'
 import { EmptyState, Table } from '../../../components/Table'
 import { fmtAgo, fmtDate } from '../../../lib/format'
@@ -19,6 +20,7 @@ export default createPage()
 	.render(({ data }) => (
 		<>
 			<div className="page-head">
+				<SettingsBackLink />
 				<div className="page-head-row">
 					<div>
 						<h1>External applications</h1>

@@ -1,5 +1,6 @@
 import { createPage, Link } from '@buzola/router'
 import { Icon } from '../../components/Icon'
+import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { Chip, NamespaceState } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import { api } from '../../lib/api'
@@ -15,6 +16,7 @@ export default createPage()
 		return (
 			<>
 				<div className="page-head">
+					<SettingsBackLink />
 					<div className="page-head-row">
 						<div>
 							<h1>Namespaces</h1>

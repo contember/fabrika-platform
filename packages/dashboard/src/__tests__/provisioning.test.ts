@@ -2,7 +2,7 @@ import type { ScimSettingsDto } from '@fabrika/iam-contract'
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { type ConsoleCaller, mayOpen } from '../lib/console-access'
+import { type ConsoleCaller, mayOpen, visibleSettings } from '../lib/console-access'
 import { visibleNav } from '../routes/_layout'
 import { ProvisioningEditor } from '../routes/settings/provisioning'
 
@@ -26,13 +26,14 @@ describe('the Provisioning page', () => {
 		expect(html).not.toContain('px_')
 	})
 
-	test("is an installation administrator's, after Passwords in the rail", () => {
+	test("is an installation administrator's Settings tile, not a rail item", () => {
 		const admin: ConsoleCaller = { access: null, iam: { kind: 'installation' }, administersPeople: false }
 		const userAdmin: ConsoleCaller = { access: null, iam: { kind: 'users', apps: null }, administersPeople: false }
 		expect(mayOpen(admin, 'settings/provisioning')).toBe(true)
 		expect(mayOpen(userAdmin, 'settings/provisioning')).toBe(false)
 		expect(mayOpen({ ...admin, iam: false }, 'settings/provisioning')).toBe(false)
-		const delivery = visibleNav(admin).sections.find((section) => section.label === 'Delivery')?.items.map((item) => item.label) ?? []
-		expect(delivery.slice(delivery.indexOf('Passwords'), delivery.indexOf('Passwords') + 2)).toEqual(['Passwords', 'Provisioning'])
+		const rail = visibleNav(admin).sections.flatMap((section) => section.items.map((item) => item.label))
+		expect(rail).not.toContain('Provisioning')
+		expect(visibleSettings(admin).flatMap((group) => group.pages.map((page) => page.title))).toContain('Provisioning')
 	})
 })

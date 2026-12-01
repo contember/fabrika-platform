@@ -89,7 +89,6 @@ async function expectOperationsOverview(): Promise<void> {
 	await expect(byRole('heading', 'Operations overview', { exact: true, level: 1 })).toBeVisible()
 	const main = getPage().locator('main')
 	await expect(main.getByRole('link', { name: /^Errors\b/ })).toBeVisible()
-	await expect(main.getByRole('link', { name: /^Sources\b/ })).toBeVisible()
 	await expect(main.getByRole('link', { name: /^Releases\b/ })).toBeVisible()
 	await expect(main.getByRole('link', { name: /^Health\b/ })).toBeVisible()
 }

@@ -5,6 +5,7 @@ import { CopyField } from '../../access/components/CopyField'
 import { SecretModal } from '../../access/components/SecretModal'
 import { api as iam } from '../../access/lib/api'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
+import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { fmtDate } from '../../lib/format'
 
 /**
@@ -17,6 +18,7 @@ export default createPage()
 	.render(({ data, invalidate }) => (
 		<>
 			<div className="page-head">
+				<SettingsBackLink />
 				<h1>Provisioning</h1>
 				<p className="hint">
 					Your identity provider creates, updates and removes people here over SCIM. A person it deactivates or deletes is signed out at once.

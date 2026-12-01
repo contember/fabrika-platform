@@ -4,9 +4,9 @@ import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { grantTargets } from '../access/lib/administration'
-import { type ConsoleCaller, holdsAt, mayDo, mayOpen, type NavPage, scopedRunReads } from '../lib/console-access'
+import { type ConsoleCaller, holdsAt, mayDo, mayOpen, type NavPage, scopedRunReads, visibleSettings } from '../lib/console-access'
 import { signOutUrl } from '../lib/session'
-import { NoAccess, visibleNav } from '../routes/_layout'
+import { NoAccess, visibleNav, workspaceGate } from '../routes/_layout'
 
 const DEPLOY = ['deploy.trigger', 'deploy.read']
 const OPERATIONS = ['operations.read', 'operations.triage', 'operations.manage']
@@ -39,11 +39,17 @@ function caller(
 
 /** The rail as labels, section by section, the way a person reads it. */
 function rail(of: ConsoleCaller): string[] {
-	const { lead, sections } = visibleNav(of)
+	const { lead, sections, settings } = visibleNav(of)
 	return [
 		...(lead === null ? [] : ['Overview']),
 		...sections.map((section) => `${section.label}: ${section.items.map((item) => item.label).join(', ')}`),
+		...(settings === null ? [] : ['Settings']),
 	]
+}
+
+/** The Settings page's tiles, group by group. */
+function tiles(of: ConsoleCaller): string[] {
+	return visibleSettings(of).map((group) => `${group.label}: ${group.pages.map((page) => page.title).join(', ')}`)
 }
 
 describe('the console shows what its caller may use', () => {
@@ -54,21 +60,28 @@ describe('the console shows what its caller may use', () => {
 	test('an admin of the console and of IAM sees every section', () => {
 		expect(rail(caller({ global: EVERYTHING }, { iam: { kind: 'installation' } }))).toEqual([
 			'Overview',
-			'Delivery: Applications, Namespaces, Deploy runs, Approvals, Mail, Source connection, Branding, Passwords, Provisioning',
-			'Access: Overview, Users, Credentials, Permissions, External applications, Audit',
-			'Operations: Overview, Errors, Sources, Releases, Health',
+			'Delivery: Applications, Deploy runs, Approvals, Mail',
+			'Access: Overview, Users, Credentials, Permissions, Audit',
+			'Operations: Overview, Errors, Releases, Health',
+			'Settings',
+		])
+		expect(tiles(caller({ global: EVERYTHING }, { iam: { kind: 'installation' } }))).toEqual([
+			'Delivery: Namespaces, Source connection',
+			'Access: Branding, Password policy, Provisioning, External applications',
+			'Operations: Telemetry sources',
 		])
 	})
 
 	test('an observer and a triager see only Operations', () => {
-		expect(rail(caller({ global: ['operations.read'] }))).toEqual(['Operations: Overview, Errors, Sources, Releases, Health'])
-		expect(rail(caller({ global: ['operations.read', 'operations.triage'] }))).toEqual(['Operations: Overview, Errors, Sources, Releases, Health'])
+		expect(rail(caller({ global: ['operations.read'] }))).toEqual(['Operations: Overview, Errors, Releases, Health', 'Settings'])
+		expect(rail(caller({ global: ['operations.read', 'operations.triage'] }))).toEqual(['Operations: Overview, Errors, Releases, Health', 'Settings'])
+		expect(tiles(caller({ global: ['operations.read'] }))).toEqual(['Operations: Telemetry sources'])
 	})
 
 	test('operations.read scoped to one app still opens Operations', () => {
 		const scoped = caller({ scopes: [{ type: 'app', value: 'notes', actions: ['operations.read'] }] })
 		expect(mayOpen(scoped, 'operations/errors')).toBe(true)
-		expect(rail(scoped)).toEqual(['Operations: Overview, Errors, Sources, Releases, Health'])
+		expect(rail(scoped)).toEqual(['Operations: Overview, Errors, Releases, Health', 'Settings'])
 	})
 
 	test('a deployer sees the deploy runs and no registry page', () => {
@@ -78,15 +91,18 @@ describe('the console shows what its caller may use', () => {
 	test('an operator sees deploy runs and Operations, and no overview, which needs the registry', () => {
 		expect(rail(caller({ global: [...DEPLOY, ...OPERATIONS] }))).toEqual([
 			'Delivery: Deploy runs',
-			'Operations: Overview, Errors, Sources, Releases, Health',
+			'Operations: Overview, Errors, Releases, Health',
+			'Settings',
 		])
 	})
 
-	test('an IAM administrator with no console role sees Access, Approvals (its grant requests), Branding, Passwords and Provisioning, and an application administrator sees People and Approvals (its own requests)', () => {
+	test('an IAM administrator with no console role sees Access, Approvals (its grant requests) and the IAM settings, and an application administrator sees People and Approvals (its own requests)', () => {
 		expect(rail(caller({}, { iam: { kind: 'installation' } }))).toEqual([
-			'Delivery: Approvals, Branding, Passwords, Provisioning',
-			'Access: Overview, Users, Credentials, Permissions, External applications, Audit',
+			'Delivery: Approvals',
+			'Access: Overview, Users, Credentials, Permissions, Audit',
+			'Settings',
 		])
+		expect(tiles(caller({}, { iam: { kind: 'installation' } }))).toEqual(['Access: Branding, Password policy, Provisioning, External applications'])
 		expect(rail(caller({}, { administersPeople: true }))).toEqual(['Delivery: Approvals', 'Your applications: People'])
 	})
 
@@ -100,13 +116,33 @@ describe('the console shows what its caller may use', () => {
 
 	test('Mail opens for mail.read in any scope, and only for it', () => {
 		expect(rail(caller({ global: ['mail.read'] }))).toEqual(['Delivery: Mail'])
+		expect(tiles(caller({ global: ['mail.read'] }))).toEqual([])
 		expect(mayOpen(caller({ scopes: [{ type: 'app', value: 'notes', actions: ['mail.read'] }] }), 'mail')).toBe(true)
 		expect(mayOpen(caller({ global: ['mail.manage', 'mail.content.read'] }), 'mail')).toBe(false)
 	})
 
+	test('a deployer or a mail reader has no Settings: no tile opens for them', () => {
+		for (const global of [DEPLOY, ['mail.read']]) {
+			expect(mayOpen(caller({ global }), 'settings')).toBe(false)
+			expect(workspaceGate(caller({ global }), '/settings')).toEqual({ kind: 'not-available' })
+		}
+	})
+
+	test('a page moved under Settings keeps its address and its own rule', () => {
+		const observer = caller({ global: ['operations.read'] })
+		expect(workspaceGate(observer, '/operations/sources')).toEqual({ kind: 'page' })
+		expect(workspaceGate(observer, '/settings')).toEqual({ kind: 'page' })
+		// Settings opens for them, but Namespaces is still refused: the gate reads the page's rule, not Settings'.
+		expect(workspaceGate(observer, '/namespaces')).toEqual({ kind: 'not-available' })
+		expect(workspaceGate(observer, '/settings/source')).toEqual({ kind: 'not-available' })
+		const iamAdmin = caller({}, { iam: { kind: 'installation' } })
+		expect(workspaceGate(iamAdmin, '/access/external-apps')).toEqual({ kind: 'page' })
+		expect(workspaceGate(iamAdmin, '/settings/source')).toEqual({ kind: 'not-available' })
+	})
+
 	test('a part nobody answered for is shown, so its own page reports the outage', () => {
 		const unknown: ConsoleCaller = { access: null, iam: null, administersPeople: null }
-		const pages: NavPage[] = ['index', 'apps', 'runs', 'mail', 'access/users', 'operations', 'people']
+		const pages: NavPage[] = ['index', 'apps', 'runs', 'mail', 'settings', 'access/users', 'operations', 'people']
 		expect(pages.every((page) => mayOpen(unknown, page))).toBe(true)
 	})
 })

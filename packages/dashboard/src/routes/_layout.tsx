@@ -13,6 +13,7 @@ import { type ConsoleCaller, holdsAtApp, mayOpen, type NavPage, opensDataView } 
 import { ConsoleAccessContext } from '../lib/console-caller'
 import { findPeople } from '../lib/iam'
 import { type ConsoleSession, consoleSession } from '../lib/session'
+import { SETTINGS_PAGES } from '../lib/settings'
 import { effectiveTheme, pinTheme, type Theme, THEME_CHANGE_EVENT } from '../lib/theme'
 import { operationsClient } from '../operations/client'
 
@@ -27,6 +28,8 @@ interface NavItem {
 	match: string
 	/** For a section's own landing page, whose path is a prefix of every page under it. */
 	exact?: boolean
+	/** Other paths under which this item stays lit. */
+	also?: readonly string[]
 }
 
 interface NavSection {
@@ -45,37 +48,15 @@ const LEAD: NavItem = {
 	exact: true,
 }
 
+/** Work done day to day. What is set once and rarely changed is on the Settings page (`lib/settings.ts`). */
 const NAV: NavSection[] = [
 	{
 		label: 'Delivery',
 		items: [
 			{ to: 'apps', label: 'Applications', description: 'Sources and targets', icon: 'app', match: '/apps' },
-			{ to: 'namespaces', label: 'Namespaces', description: 'Runtime boundaries', icon: 'bay', match: '/namespaces' },
 			{ to: 'runs', label: 'Deploy runs', description: 'Build and release log', icon: 'runs', match: '/runs' },
 			{ to: 'approvals', label: 'Approvals', description: 'Access changes waiting for a person', icon: 'shield', match: '/approvals' },
 			{ to: 'mail', label: 'Mail', description: 'Relayed mail and its gate', icon: 'globe', match: '/mail' },
-			{ to: 'settings/source', label: 'Source connection', description: 'GitHub source authority', icon: 'link', match: '/settings/source' },
-			{
-				to: 'settings/branding',
-				label: 'Branding',
-				description: "The client's logo on sign-in and error pages",
-				icon: 'medal',
-				match: '/settings/branding',
-			},
-			{
-				to: 'settings/passwords',
-				label: 'Passwords',
-				description: 'The minimum length of every password',
-				icon: 'key',
-				match: '/settings/passwords',
-			},
-			{
-				to: 'settings/provisioning',
-				label: 'Provisioning',
-				description: 'The identity provider that manages people',
-				icon: 'users',
-				match: '/settings/provisioning',
-			},
 		],
 	},
 	{
@@ -93,13 +74,6 @@ const NAV: NavSection[] = [
 			{ to: 'access/users', label: 'Users', description: 'People who can sign in', icon: 'users', match: '/access/users' },
 			{ to: 'access/credentials', label: 'Credentials', description: 'API keys and share links', icon: 'key', match: '/access/credentials' },
 			{ to: 'access/permissions', label: 'Permissions', description: 'Roles, actions and scopes', icon: 'schema', match: '/access/permissions' },
-			{
-				to: 'access/external-apps',
-				label: 'External applications',
-				description: 'Applications outside the installation that sign people in',
-				icon: 'external',
-				match: '/access/external-apps',
-			},
 			{ to: 'access/audit', label: 'Audit', description: 'Changes and sign-in decisions', icon: 'history', match: '/access/audit' },
 		],
 	},
@@ -116,7 +90,6 @@ const NAV: NavSection[] = [
 				exact: true,
 			},
 			{ to: 'operations/errors', label: 'Errors', description: 'Application failures and triage', icon: 'alert', match: '/operations/errors' },
-			{ to: 'operations/sources', label: 'Sources', description: 'Telemetry source catalog', icon: 'app', match: '/operations/sources' },
 			{ to: 'operations/releases', label: 'Releases', description: 'Release and regression context', icon: 'commit', match: '/operations/releases' },
 			{ to: 'operations/health', label: 'Health', description: 'Runtime and pipeline signals', icon: 'runs', match: '/operations/health' },
 		],
@@ -129,17 +102,39 @@ const NAV: NavSection[] = [
 	},
 ]
 
-function isActive(item: NavItem, pathname: string): boolean {
-	if (item.exact === true) return pathname === item.match
-	return pathname === item.match || pathname.startsWith(`${item.match}/`)
+/** The rail's last item; it stays lit on every page its tiles open. */
+const SETTINGS: NavItem = {
+	to: 'settings',
+	label: 'Settings',
+	description: 'How this installation is set up',
+	icon: 'sliders',
+	match: '/settings',
+	also: SETTINGS_PAGES.map((page) => page.match),
 }
 
-/** The rail as this caller may use it: a section with no usable page is left out. */
-export function visibleNav(caller: ConsoleCaller): { lead: NavItem | null; sections: NavSection[] } {
+/** Every page with a rule of its own, for a page reached by its address. Its own match first, before Settings'. */
+const PAGES: readonly NavItem[] = [
+	LEAD,
+	...NAV.flatMap((section) => section.items),
+	...SETTINGS_PAGES.map((page): NavItem => ({ to: page.to, label: page.title, description: page.description, icon: page.icon, match: page.match })),
+	{ ...SETTINGS, also: [], exact: true },
+]
+
+function under(match: string, pathname: string): boolean {
+	return pathname === match || pathname.startsWith(`${match}/`)
+}
+
+function isActive(item: NavItem, pathname: string): boolean {
+	if (item.exact === true) return pathname === item.match
+	return under(item.match, pathname) || (item.also ?? []).some((match) => under(match, pathname))
+}
+
+/** The rail as this caller may use it: a section with no usable page is left out, and Settings when no tile opens. */
+export function visibleNav(caller: ConsoleCaller): { lead: NavItem | null; sections: NavSection[]; settings: NavItem | null } {
 	const sections = NAV
 		.map((section) => ({ ...section, items: section.items.filter((item) => mayOpen(caller, item.to)) }))
 		.filter((section) => section.items.length > 0)
-	return { lead: mayOpen(caller, LEAD.to) ? LEAD : null, sections }
+	return { lead: mayOpen(caller, LEAD.to) ? LEAD : null, sections, settings: mayOpen(caller, SETTINGS.to) ? SETTINGS : null }
 }
 
 export default function RootLayout() {
@@ -278,20 +273,25 @@ function Palette({ session, onClose }: { session: ConsoleSession; onClose: () =>
 		}))
 	}, [may, navigate])
 
-	const { lead, sections } = visibleNav(session)
+	const { lead, sections, settings } = visibleNav(session)
+	const settingsPages = SETTINGS_PAGES.filter((page) => may(page.to))
+		.map((page) => ({ to: page.to, title: page.title, icon: page.icon, description: page.description, section: 'Settings' }))
 	const pages: Command[] = [
 		...(lead === null ? [] : [{ item: lead, section: '' }]),
 		...sections.flatMap((section) => section.items.map((item) => ({ item, section: section.label }))),
-	].map(({ item, section }) => ({
-		id: `page:${item.to}`,
-		group: 'Pages',
-		icon: item.icon,
-		title: item.accessibleLabel ?? item.label,
-		// The console's own overview belongs to no section, so it names none.
-		...(section === '' ? {} : { detail: section }),
-		keywords: [section, item.description],
-		run: () => navigate(item.to),
-	}))
+		...(settings === null ? [] : [{ item: settings, section: '' }]),
+	].map(({ item, section }) => ({ to: item.to, title: item.accessibleLabel ?? item.label, icon: item.icon, description: item.description, section }))
+		.concat(settingsPages)
+		.map((page) => ({
+			id: `page:${page.to}`,
+			group: 'Pages',
+			icon: page.icon,
+			title: page.title,
+			// The console's own overview and Settings belong to no section, so they name none.
+			...(page.section === '' ? {} : { detail: page.section }),
+			keywords: [page.section, page.description],
+			run: () => navigate(page.to),
+		}))
 
 	const theme = effectiveTheme() === 'dark' ? 'light' : 'dark'
 	const signOutUrl = session.signOutUrl
@@ -464,12 +464,14 @@ function useFoldedHead(pathname: string) {
 
 function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
 	const active = isActive(item, pathname)
+	// Lit for a page it leads to (Settings on Mail) without being that page.
+	const leadsHere = active && (item.also ?? []).some((match) => under(match, pathname))
 	return (
 		<Link
 			to={item.to}
 			className={`nav-item${active ? ' active' : ''}`}
 			aria-label={item.accessibleLabel}
-			aria-current={active ? 'page' : undefined}
+			aria-current={leadsHere ? 'true' : active ? 'page' : undefined}
 			title={item.description}
 		>
 			<Icon name={item.icon} />
@@ -496,7 +498,7 @@ function useConsoleSession(): ConsoleSession | null {
 }
 
 function Navigation({ caller, pathname }: { caller: ConsoleCaller; pathname: string }) {
-	const { lead, sections } = visibleNav(caller)
+	const { lead, sections, settings } = visibleNav(caller)
 	return (
 		<nav aria-label="Console navigation">
 			{lead !== null && (
@@ -510,6 +512,11 @@ function Navigation({ caller, pathname }: { caller: ConsoleCaller; pathname: str
 					{section.items.map((item) => <NavLink key={item.to} item={item} pathname={pathname} />)}
 				</div>
 			))}
+			{settings !== null && (
+				<div className="nav-section">
+					<NavLink item={settings} pathname={pathname} />
+				</div>
+			)}
 		</nav>
 	)
 }
@@ -546,14 +553,14 @@ export type WorkspaceGate =
  * overview needs the whole Delivery plane, so a caller without it starts on the first page they may use.
  */
 export function workspaceGate(caller: ConsoleCaller, pathname: string): WorkspaceGate {
-	const { lead, sections } = visibleNav(caller)
-	const first = lead ?? sections[0]?.items[0] ?? null
+	const { lead, sections, settings } = visibleNav(caller)
+	const first = lead ?? sections[0]?.items[0] ?? settings
 	const dataView = DATA_VIEW_PATH.test(pathname)
 	if (dataView && opensDataView(caller.access)) return { kind: 'page' }
 	if (!dataView && managesAppAt(caller, pathname)) return { kind: 'page' }
 	if (first === null) return { kind: 'no-access' }
 	if (pathname === '/' && lead === null) return { kind: 'redirect', to: first.to }
-	const here = [LEAD, ...NAV.flatMap((section) => section.items)].find((item) => isActive(item, pathname)) ?? null
+	const here = PAGES.find((item) => isActive(item, pathname)) ?? null
 	if (dataView || (here !== null && !mayOpen(caller, here.to))) return { kind: 'not-available' }
 	return { kind: 'page' }
 }
