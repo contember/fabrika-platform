@@ -109,6 +109,8 @@ export interface AwsPlatformPlan {
 	readonly bucketVersioning: AwsBucketVersioning
 	/** The database's AWS Backup with its locked vaults (`backup.ts`); `null`: none. */
 	readonly backup: AwsBackupSettings | null
+	/** The audit bucket's Object Lock retention in days, which IAM then exports to (`ceilings.ts`); null: none. */
+	readonly auditBucketDays: number | null
 }
 
 /** What the platform's stacks answered, as far as the run got: what the images and the parameters are made from. */
@@ -203,7 +205,10 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 
 	// The ceilings first: every platform role names the platform's. Under the sidecar workflow's role an unchanged stack
 	// is only read; a release that changes a ceiling is refused there, and the operator applies it.
-	await operatorOnly(AWS_CEILINGS_STACK, () => apply(awsCeilingsStack({ accountId: plan.accountId, region: plan.region })))
+	await operatorOnly(
+		AWS_CEILINGS_STACK,
+		() => apply(awsCeilingsStack({ accountId: plan.accountId, region: plan.region, auditBucketDays: plan.auditBucketDays })),
+	)
 	const apps = awsNetworkOutputs(await apply(awsNetworkStack(layouts.apps, 'apps')))
 	const platform = awsNetworkOutputs(await apply(awsNetworkStack(layouts.platform, 'platform')))
 	const balancers = awsBalancersOutputs(
@@ -230,6 +235,7 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 				logRetentionDays: plan.logRetentionDays,
 				bucketVersioning: plan.bucketVersioning,
 				noncurrentVersionDays: plan.database.backupDays,
+				auditBucket: plan.auditBucketDays !== null,
 				...(plan.sesIdentity === undefined ? {} : { sesIdentity: plan.sesIdentity }),
 			}),
 		),

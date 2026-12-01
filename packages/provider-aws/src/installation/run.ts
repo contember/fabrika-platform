@@ -63,6 +63,7 @@ import { AwsIamUnreachableError, awsProvisioningKey, awsSchemaReconciler, regist
 import { applyAwsPlatform, type AwsPlatformApplied, type AwsPlatformApplyInput, type AwsPlatformPlan } from './apply'
 import { AWS_BACKUP_COMPLIANCE_GRACE_DAYS, AWS_BACKUP_STACK } from './backup'
 import { awsInstallationHosts } from './balancers'
+import { AWS_CEILINGS_STACK } from './ceilings'
 import {
 	awsCertificatesIssued,
 	type AwsCertificateSlot,
@@ -231,6 +232,14 @@ const HELD_TEMPLATES = {
 			}),
 		}),
 	}),
+	// A ceilings template an earlier release applied has no audit bucket.
+	ceilings: z.object({
+		Resources: z.object({
+			AuditBucket: z.object({
+				Properties: z.object({ ObjectLockConfiguration: z.object({ Rule: z.object({ DefaultRetention: z.object({ Days: z.number() }) }) }) }),
+			}).optional(),
+		}),
+	}),
 }
 
 /** The template `stack` was last applied with, read through `schema`, or an error naming the stack. */
@@ -256,11 +265,12 @@ async function heldTemplate<T>(
 async function heldStackChoices(
 	clients: AwsPlatformClients,
 	signal: AbortSignal,
-): Promise<Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning' | 'backup'>> {
+): Promise<Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning' | 'backup' | 'auditBucketDays'>> {
 	const database = (await heldTemplate(clients.cloudFormation, AWS_DATABASE_STACK, HELD_TEMPLATES.database, signal)).Resources.Database.Properties
 	const bucket = (await heldTemplate(clients.cloudFormation, AWS_RUNTIME_STACK, HELD_TEMPLATES.runtime, signal)).Resources.OperationsBucket.Properties
 	const services = (await heldTemplate(clients.cloudFormation, AWS_SERVICES_STACK, HELD_TEMPLATES.services, signal)).Resources.IamService.Properties
 	const status = bucket.VersioningConfiguration?.Status
+	const audit = (await heldTemplate(clients.cloudFormation, AWS_CEILINGS_STACK, HELD_TEMPLATES.ceilings, signal)).Resources.AuditBucket
 	return {
 		backup: await heldBackup(clients, signal),
 		database: {
@@ -270,6 +280,7 @@ async function heldStackChoices(
 		},
 		platformTasks: services.DesiredCount,
 		bucketVersioning: status === undefined ? 'off' : status === 'Enabled' ? 'on' : 'suspended',
+		auditBucketDays: audit?.Properties.ObjectLockConfiguration.Rule.DefaultRetention.Days ?? null,
 	}
 }
 
@@ -354,6 +365,11 @@ async function rebuiltChoices(input: AwsPlatformRunInput & { readonly kind: 'upg
 		{ what: "the platform's task count", holds: String(stacks.platformTasks), value: String(choices.plan.platformTasks) },
 		{ what: "the buckets' versioning", holds: versioning(stacks.bucketVersioning), value: versioning(choices.plan.bucketVersioning) },
 		{ what: 'AWS Backup', holds: backupText(stacks.backup), value: backupText(choices.plan.backup) },
+		{
+			what: 'the audit bucket',
+			holds: stacks.auditBucketDays === null ? 'off' : String(stacks.auditBucketDays),
+			value: choices.plan.auditBucketDays === null ? 'off' : String(choices.plan.auditBucketDays),
+		},
 	]
 	for (const { what, holds, value } of settings) {
 		if (holds !== value) {
@@ -501,6 +517,11 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 		}`,
 	)
 	log(`aws: AWS Backup ${plan.backup === null ? 'off' : `on: daily, in vaults with ${backupText(plan.backup)}`}`)
+	log(
+		plan.auditBucketDays === null
+			? 'aws: IAM exports its audit records to the log group /fabrika/audit/iam'
+			: `aws: IAM exports its audit records to the audit bucket, which keeps each object ${plan.auditBucketDays} days under Object Lock`,
+	)
 	for (const change of named) log(`aws: changing ${change}`)
 	if (plan.backup?.lock === 'compliance' && appliedBackup?.lock !== 'compliance') {
 		log(

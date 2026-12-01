@@ -23,6 +23,7 @@ import { RETENTION_DAYS } from '../aws/logs'
 import { AWS_LOG_RETENTION_DAYS } from '../environment-stack'
 import type { AwsPlatformPlan } from './apply'
 import { isAwsBackupDays } from './backup'
+import { isAwsAuditBucketDays } from './ceilings'
 import { AWS_DEFAULT_DATABASE_SETTINGS, isAwsDatabaseBackupDays } from './database'
 import { AWS_REGION_FORM } from './runtime'
 import { AWS_DEFAULT_PLATFORM_TASKS, isAwsPlatformTaskCount } from './services'
@@ -78,6 +79,8 @@ const record = z.object({
 			days: z.number().refine(isAwsBackupDays),
 			copyRegion: z.string().regex(AWS_REGION_FORM),
 		}).nullable().optional(),
+		// Absent in a record an earlier release wrote: that installation has no audit bucket.
+		auditBucketDays: z.number().refine(isAwsAuditBucketDays).nullable().optional(),
 	}),
 	environment: z.string(),
 	mcpAuthoring: z.boolean(),
@@ -107,7 +110,7 @@ export function parseAwsInstallationRecord(text: string): AwsInstallationChoices
 	const read = record.safeParse(parsed)
 	if (!read.success) throw new Error(`aws: ${AWS_INSTALLATION_RECORD} is not an installation record this release reads`)
 	const {
-		plan: { sesIdentity, logRetentionDays, database, platformTasks, bucketVersioning, backup, ...held },
+		plan: { sesIdentity, logRetentionDays, database, platformTasks, bucketVersioning, backup, auditBucketDays, ...held },
 		environment,
 		mcpAuthoring,
 		iamRetention,
@@ -121,6 +124,7 @@ export function parseAwsInstallationRecord(text: string): AwsInstallationChoices
 			platformTasks: platformTasks ?? AWS_DEFAULT_PLATFORM_TASKS,
 			bucketVersioning: bucketVersioning ?? 'off',
 			backup: backup ?? null,
+			auditBucketDays: auditBucketDays ?? null,
 		},
 		environment,
 		mcpAuthoring,
@@ -162,6 +166,7 @@ const FIELDS: readonly ChoiceField[] = [
 	{ name: "AWS Backup's vault lock", of: (c) => (c.plan.backup === null ? 'off' : `${c.plan.backup.lock} mode`), change: 'named' },
 	{ name: "AWS Backup's days", of: (c) => (c.plan.backup === null ? 'none' : `${c.plan.backup.days} days`), change: 'named' },
 	{ name: "AWS Backup's copy region", of: (c) => c.plan.backup?.copyRegion ?? 'none', change: 'named' },
+	{ name: 'the audit bucket', of: (c) => (c.plan.auditBucketDays === null ? 'none' : `${c.plan.auditBucketDays} days`), change: 'named' },
 ]
 
 /**

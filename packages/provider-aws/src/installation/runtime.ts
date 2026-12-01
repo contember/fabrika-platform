@@ -94,6 +94,15 @@ export const AWS_IAM_TASK_ROLE = 'fabrika-platform-iam'
  */
 export const AWS_IAM_AUDIT_LOG_GROUP = '/fabrika/audit/iam'
 export const AWS_IAM_AUDIT_LOG_STREAM = 'export'
+/** The prefix of every log group the platform's boundary keeps from deletion and from a change of retention. */
+export const AWS_AUDIT_LOG_GROUP_PREFIX = '/fabrika/audit/'
+/** The prefix IAM exports under in the audit bucket (`awsAuditBucket`, the ceilings stack's, ADR-0094). */
+export const AWS_AUDIT_BUCKET_PREFIX = 'iam/'
+
+/** The audit bucket under Object Lock, which the ceilings stack makes where the operator chose one. */
+export function awsAuditBucket(accountId: string): string {
+	return `fabrika-audit-${accountId}`
+}
 
 /** Operations' blob bucket. */
 export function awsOperationsBucket(accountId: string): string {
@@ -115,6 +124,8 @@ export interface AwsRuntimeInput {
 	readonly bucketVersioning: AwsBucketVersioning
 	/** How many days an overwritten or deleted object's earlier version is kept: the database's backup days. */
 	readonly noncurrentVersionDays: number
+	/** Whether the ceilings stack holds the audit bucket, which IAM then exports to (`awsAuditBucket`). */
+	readonly auditBucket: boolean
 }
 
 /**
@@ -158,8 +169,13 @@ function versioningProperties(versioning: AwsBucketVersioning, noncurrentDays: n
 	}
 }
 
-/** The private, TLS-only, encrypted bucket `bucket`. */
-function bucketResources(logical: string, bucket: string, versioning: Record<string, JsonValue>): Record<string, JsonValue> {
+/** The private, TLS-only, encrypted bucket `bucket`, with `properties` and the bucket policy's `statements` beside its own. */
+export function awsPrivateBucketResources(
+	logical: string,
+	bucket: string,
+	properties: Record<string, JsonValue>,
+	statements: readonly JsonValue[] = [],
+): Record<string, JsonValue> {
 	return {
 		[logical]: {
 			Type: 'AWS::S3::Bucket',
@@ -171,7 +187,7 @@ function bucketResources(logical: string, bucket: string, versioning: Record<str
 				PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true },
 				OwnershipControls: { Rules: [{ ObjectOwnership: 'BucketOwnerEnforced' }] },
 				BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: 'AES256' } }] },
-				...versioning,
+				...properties,
 			},
 		},
 		[`${logical}Policy`]: {
@@ -186,7 +202,7 @@ function bucketResources(logical: string, bucket: string, versioning: Record<str
 						Action: 's3:*',
 						Resource: [`arn:aws:s3:::${bucket}`, `arn:aws:s3:::${bucket}/*`],
 						Condition: { Bool: { 'aws:SecureTransport': 'false' } },
-					}],
+					}, ...statements],
 				},
 			},
 		},
@@ -305,8 +321,8 @@ export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 
 	Object.assign(
 		resources,
-		bucketResources('RunLogsBucket', awsRunLogsBucket(a), versioning),
-		bucketResources('OperationsBucket', awsOperationsBucket(a), versioning),
+		awsPrivateBucketResources('RunLogsBucket', awsRunLogsBucket(a), versioning),
+		awsPrivateBucketResources('OperationsBucket', awsOperationsBucket(a), versioning),
 	)
 	resources['OperationsTaskRole'] = {
 		Type: 'AWS::IAM::Role',
@@ -329,7 +345,9 @@ export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 		Type: 'AWS::Logs::LogGroup',
 		DeletionPolicy: 'Retain',
 		UpdateReplacePolicy: 'Retain',
-		Properties: { LogGroupName: AWS_IAM_AUDIT_LOG_GROUP },
+		// Deletion protection refuses a deletion by anyone until it is turned off; the boundary keeps the platform's roles
+		// from deleting it at all (`ceilings.ts`).
+		Properties: { LogGroupName: AWS_IAM_AUDIT_LOG_GROUP, DeletionProtectionEnabled: true },
 	}
 	resources['IamAuditLogStream'] = {
 		Type: 'AWS::Logs::LogStream',
@@ -355,6 +373,18 @@ export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 						[`arn:aws:logs:${r}:${a}:log-group:${AWS_IAM_AUDIT_LOG_GROUP}:log-stream:${AWS_IAM_AUDIT_LOG_STREAM}`],
 					),
 				]),
+				// Writing and reading its own prefix of the audit bucket; Object Lock keeps every object, so it deletes nothing.
+				...(input.auditBucket
+					? [policy('audit-bucket', [
+						ownBucket(['s3:PutObject', 's3:GetObject'], [`arn:aws:s3:::${awsAuditBucket(a)}/${AWS_AUDIT_BUCKET_PREFIX}*`], a),
+						{
+							Effect: 'Allow',
+							Action: ['s3:ListBucket'],
+							Resource: [`arn:aws:s3:::${awsAuditBucket(a)}`],
+							Condition: { StringEquals: { 's3:ResourceAccount': a, 's3:prefix': AWS_AUDIT_BUCKET_PREFIX } },
+						},
+					])]
+					: []),
 				...(input.sesIdentity === undefined ? [] : [policy('mail', [awsSesSendStatement(a, input.sesIdentity)])]),
 			],
 		},

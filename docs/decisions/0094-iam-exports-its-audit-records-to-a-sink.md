@@ -51,11 +51,11 @@ an order IAM assigns, from IAM's long-running process.
 
 Adapters:
 
-| Adapter                                | State                                 | Guarantee                                                                                           | Notes                                                                                                                                                                           |
-| -------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| CloudWatch Logs (`kind: cloudwatch`)   | implemented; AWS installations use it | append-only to IAM's role (Put/Get only); deletion and retention changes are the boundary's to deny | `PutLogEvents` has no idempotency key: a restart inside CloudWatch's read-after-write delay may repeat a line, which its `seq` identifies                                       |
-| S3 with Object Lock, compliance mode   | designed, the next adapter            | write-once objects nobody, root included, deletes before the retention ends                         | one object per batch, keyed by its first `seq` (zero-padded), written with `If-None-Match: *`, so a retried batch cannot land twice; read back by listing the prefix's last key |
-| AWS CloudTrail Lake (`PutAuditEvents`) | designed only                         | an immutable event data store, queryable in SQL                                                     | each event's `id` is the line's `seq`; read back by a query of the store's highest `seq`, whose delay must be measured before it is relied on                                   |
+| Adapter                                | State                                                             | Guarantee                                                                                           | Notes                                                                                                                                                                                                                           |
+| -------------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CloudWatch Logs (`kind: cloudwatch`)   | implemented; AWS installations use it                             | append-only to IAM's role (Put/Get only); deletion and retention changes are the boundary's to deny | `PutLogEvents` has no idempotency key: a restart inside CloudWatch's read-after-write delay may repeat a line, which its `seq` identifies                                                                                       |
+| S3 with Object Lock (`kind: s3`)       | implemented; AWS, when the operator names the audit bucket's days | write-once objects nobody, root included, deletes before the retention ends                         | one object per batch, keyed by its first `seq` (zero-padded), written with `If-None-Match: *`, so a retried batch cannot land twice; read back by listing after the database's position and reading the last object's last line |
+| AWS CloudTrail Lake (`PutAuditEvents`) | designed only                                                     | an immutable event data store, queryable in SQL                                                     | each event's `id` is the line's `seq`; read back by a query of the store's highest `seq`, whose delay must be measured before it is relied on                                                                                   |
 
 QLDB is not an option: AWS ended it.
 
@@ -71,8 +71,20 @@ QLDB is not an option: AWS ended it.
 - A sink that keeps refusing holds back IAM's retention: the tables grow until the export recovers, and the failure is
   logged by IAM on every attempt.
 - Cloudflare and Zerops installations name no sink and behave as before; the columns stay NULL.
-- The guarantee against IAM's own operators lies in the sink and its account's policies, not here: the permissions
-  boundary's denies on the audit group and the S3 adapter's bucket are their own change.
+- The guarantee against IAM's own operators lies in the sink and its account's policies. On AWS the ceilings stack,
+  which only the operator's own credentials apply, holds them: a CloudTrail trail of every management event in every
+  region with log file validation, into its own versioned bucket; the audit bucket under Object Lock in compliance mode
+  where `--audit-bucket-retention-days` names its days; and the platform boundary's denies on deleting a log group under
+  `/fabrika/audit/` or changing its retention, on stopping, deleting or changing the trail, on changing either bucket's
+  policy, lock, versioning, lifecycle or ownership, and on deleting their objects. The audit log group has deletion
+  protection. The operator's own administrator and the account's root are outside the boundary; the operator's guide
+  recommends a service control policy for them.
+- The audit bucket replaces the log group as IAM's sink: naming it changes the sink's identity, so the export starts
+  over into the bucket with every row the database still keeps, and the log group keeps what it holds. Object Lock never
+  comes off a bucket, so the installation refuses to turn the bucket off once made.
+- On `fabrika platform upgrade` the ceilings stack gains the trail and its bucket. The sidecar workflow's role may not
+  change the ceilings, so an existing installation upgrades once with the operator's own credentials, as for any
+  ceilings change; the runtime stack sets the log group's deletion protection in place.
 
 ## Alternatives considered
 

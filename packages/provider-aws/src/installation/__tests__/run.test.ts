@@ -17,6 +17,7 @@ import type { SsmPlatformSecrets } from '../../aws/ssm'
 import { AWS_PROVISIONING_KEY_PARAMETER, AwsIamUnreachableError } from '../admin'
 import type { AwsPlatformApplied, AwsPlatformApplyInput, AwsPlatformPlan } from '../apply'
 import { AWS_BACKUP_STACK, type AwsBackupSettings, awsBackupStack } from '../backup'
+import { AWS_CEILINGS_STACK, awsCeilingsStack } from '../ceilings'
 import { AWS_DATABASE_STACK, AWS_DEFAULT_DATABASE_SETTINGS, awsDatabaseStack } from '../database'
 import { PLATFORM_PROXY_MANIFEST_TEMPLATE } from '../generated/platform-proxy-manifest'
 import { installationCli, readAwsInstallationGuide } from '../index'
@@ -65,8 +66,8 @@ interface FakeAccount {
 	readonly requested: string[]
 	/** Its log groups and their retentions. */
 	readonly logGroups: Map<string, number | null>
-	/** What the last run applied of the database's settings, the task count, the buckets' versioning and AWS Backup. */
-	applied: Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning' | 'backup'>
+	/** What the last run applied of the database's settings, the task count, the buckets' versioning, AWS Backup and the audit bucket. */
+	applied: Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning' | 'backup' | 'auditBucketDays'>
 }
 
 /** The database's, the runtime's, the services' and the backup's templates, as a run with `applied` renders them. */
@@ -74,6 +75,9 @@ function appliedTemplate(stack: string, applied: FakeAccount['applied']): string
 	const state = platformState()
 	const plan = { ...state.plan, ...applied }
 	if (stack === AWS_DATABASE_STACK) return JSON.stringify(awsDatabaseStack(state.platform, plan, plan.database).template)
+	if (stack === AWS_CEILINGS_STACK) {
+		return JSON.stringify(awsCeilingsStack({ accountId: plan.accountId, region: plan.region, auditBucketDays: plan.auditBucketDays }).template)
+	}
 	if (stack === AWS_RUNTIME_STACK) {
 		const runtime = awsRuntimeStack({
 			accountId: plan.accountId,
@@ -83,6 +87,7 @@ function appliedTemplate(stack: string, applied: FakeAccount['applied']): string
 			logRetentionDays: plan.logRetentionDays,
 			bucketVersioning: plan.bucketVersioning,
 			noncurrentVersionDays: plan.database.backupDays,
+			auditBucket: plan.auditBucketDays !== null,
 		})
 		return JSON.stringify(runtime.template)
 	}
@@ -123,7 +128,7 @@ function fakeAccount(): FakeAccount {
 		certificates,
 		requested: [],
 		logGroups: new Map(),
-		applied: { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'off', backup: null },
+		applied: { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'off', backup: null, auditBucketDays: null },
 	}
 }
 
@@ -403,7 +408,12 @@ describe("the AWS installation's commands", () => {
 		const install = run('install', [...INSTALL, ...chosen], account)
 		await install.result
 		const recorded = parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '').plan
-		const wanted = { database: { multiAz: true, backupDays: 35, backupCopyRegion: 'eu-west-1' }, platformTasks: 2, bucketVersioning: 'on' }
+		const wanted = {
+			database: { multiAz: true, backupDays: 35, backupCopyRegion: 'eu-west-1' },
+			platformTasks: 2,
+			bucketVersioning: 'on',
+			auditBucketDays: null,
+		}
 		expect(recorded).toMatchObject(wanted)
 		expect(install.applied[0]?.plan).toMatchObject(wanted)
 		expect(install.lines).toContain(
@@ -435,7 +445,12 @@ describe("the AWS installation's commands", () => {
 			'aws: the database runs in one zone and keeps backups 14 days; 1 task(s) per service; buckets with versioning suspended',
 		)
 		// A bucket once versioned is suspended, never unversioned.
-		const after = { database: { multiAz: false, backupDays: 14, backupCopyRegion: null }, platformTasks: 1, bucketVersioning: 'suspended' }
+		const after = {
+			database: { multiAz: false, backupDays: 14, backupCopyRegion: null },
+			platformTasks: 1,
+			bucketVersioning: 'suspended',
+			auditBucketDays: null,
+		}
 		expect(changed.applied[0]?.plan).toMatchObject(after)
 		expect(parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '').plan).toMatchObject(after)
 		// Named on again, it is versioned again.
@@ -601,7 +616,7 @@ describe("the AWS installation's commands", () => {
 		const withoutMcp = [...INSTALL, '--apps-vpc-cidr=10.80.0.0/16', '--platform-vpc-cidr=10.81.0.0/16']
 		const retentions = '--iam-auth-log-retention-days, --iam-audit-retention-days, --log-retention-days'
 		const stacks =
-			'--database-multi-az, --database-backup-days, --database-backup-copy-region, --platform-tasks, --bucket-versioning, --aws-backup, --aws-backup-lock, --aws-backup-days, --aws-backup-copy-region'
+			'--database-multi-az, --database-backup-days, --database-backup-copy-region, --platform-tasks, --bucket-versioning, --aws-backup, --aws-backup-lock, --aws-backup-days, --aws-backup-copy-region, --audit-bucket-retention-days'
 		await expect(run('upgrade', withoutMcp, account).result).rejects.toThrow(`(missing: --mcp-authoring, --ses-identity, ${retentions}, ${stacks})`)
 		// So is the SES identity: `none` names that there is none.
 		await expect(run('upgrade', [...withoutMcp, '--mcp-authoring=off'], account).result).rejects.toThrow(
@@ -625,6 +640,7 @@ describe("the AWS installation's commands", () => {
 			'--bucket-versioning=off',
 			// AWS Backup named off needs nothing more of it.
 			'--aws-backup=off',
+			'--audit-bucket-retention-days=off',
 		]
 		const swap = (flag: string, value: string) => everything.map((arg) => (arg.startsWith(`${flag}=`) ? `${flag}=${value}` : arg))
 		// A range the network does not hold is refused, even with the record gone.
@@ -654,6 +670,7 @@ describe("the AWS installation's commands", () => {
 			platformTasks: 2,
 			bucketVersioning: 'on',
 			backup: null,
+			auditBucketDays: null,
 		}
 		const fewer = run('upgrade', everything, account)
 		await expect(fewer.result).rejects.toThrow(
@@ -668,6 +685,7 @@ describe("the AWS installation's commands", () => {
 			platformTasks: 1,
 			bucketVersioning: 'off',
 			backup: { lock: 'compliance', days: 90, copyRegion: 'eu-west-1' },
+			auditBucketDays: null,
 		}
 		const unbacked = run('upgrade', everything, account)
 		await expect(unbacked.result).rejects.toThrow(
@@ -688,13 +706,18 @@ describe("the AWS installation's commands", () => {
 			copyRegion: 'eu-west-1',
 		})
 		account.store.delete(AWS_INSTALLATION_RECORD)
+		// So is the audit bucket, against the ceilings' template: `off` named over a bucket would point IAM away from it.
+		account.applied = { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'off', auditBucketDays: 2555, backup: null }
+		const unlocked = run('upgrade', everything, account)
+		await expect(unlocked.result).rejects.toThrow('the installation holds 2555 as the audit bucket')
+		expect(unlocked.applied).toEqual([])
 		// A bucket versioned once and turned off is suspended: `off` names it, and the record keeps it suspended.
-		account.applied = { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'suspended', backup: null }
+		account.applied = { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'suspended', backup: null, auditBucketDays: null }
 		const suspended = run('upgrade', everything, account)
 		await suspended.result
 		expect(parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '').plan.bucketVersioning).toBe('suspended')
 		account.store.delete(AWS_INSTALLATION_RECORD)
-		account.applied = { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'off', backup: null }
+		account.applied = { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'off', backup: null, auditBucketDays: null }
 		const rebuilt = run('upgrade', everything, account)
 		await rebuilt.result
 		expect(rebuilt.lines).toContain('aws: changing the installation record, written back from the choices named')

@@ -52,6 +52,7 @@ import {
 	type AwsBackupSettings,
 	isAwsBackupDays,
 } from './backup'
+import { AWS_MAX_AUDIT_BUCKET_DAYS, isAwsAuditBucketDays } from './ceilings'
 import { AWS_CERTIFICATE_SLOTS, type AwsCertificateSlot } from './certificates'
 import { AWS_DATABASE_MAX_BACKUP_DAYS, AWS_DEFAULT_DATABASE_SETTINGS, isAwsDatabaseBackupDays } from './database'
 import { AWS_SES_IDENTITY_FLAG, AWS_SES_IDENTITY_NONE, AWS_SES_IDENTITY_VARIABLE, isAwsSesIdentity } from './mail'
@@ -102,6 +103,7 @@ const CHOICE_FLAGS = {
 	awsBackupLock: ['--aws-backup-lock', 'FABRIKA_AWS_BACKUP_LOCK'],
 	awsBackupDays: ['--aws-backup-days', 'FABRIKA_AWS_BACKUP_DAYS'],
 	awsBackupCopyRegion: ['--aws-backup-copy-region', 'FABRIKA_AWS_BACKUP_COPY_REGION'],
+	auditBucket: ['--audit-bucket-retention-days', 'FABRIKA_AWS_AUDIT_BUCKET_RETENTION_DAYS'],
 } satisfies Record<string, readonly [string, string]>
 type CommonKey = keyof typeof COMMON_FLAGS
 type ChoiceKey = keyof typeof CHOICE_FLAGS
@@ -128,6 +130,8 @@ export const AWS_AUDIT_RETENTION_FOREVER = 'forever'
 const ON_OFF = /^(?:on|off)$/
 /** A Vault Lock's mode. */
 const BACKUP_LOCK = /^(?:governance|compliance)$/
+/** The audit bucket's choice that names none: an install's default. */
+export const AWS_AUDIT_BUCKET_OFF = 'off'
 /** The backup copy region that keeps the backups in the installation's region alone. */
 export const AWS_BACKUP_COPY_NONE = 'none'
 const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/
@@ -241,6 +245,9 @@ function readNamedChoices(argv: readonly string[], env: Env): Partial<Record<Cho
 		if (key === 'databaseBackupCopyRegion' && value !== AWS_BACKUP_COPY_NONE) {
 			checked(value, AWS_REGION_FORM, flag, `a region name (eu-west-1), or ${AWS_BACKUP_COPY_NONE}`)
 		}
+		if (key === 'auditBucket' && value !== AWS_AUDIT_BUCKET_OFF && !isAwsAuditBucketDays(wholeNumber(value))) {
+			throw new Error(`${flag} is not a whole number of days from 1 to ${AWS_MAX_AUDIT_BUCKET_DAYS}, or ${AWS_AUDIT_BUCKET_OFF}`)
+		}
 		if (key === 'platformTasks' && !isAwsPlatformTaskCount(wholeNumber(value))) {
 			throw new Error(`${flag} is not a whole number from 1 to ${AWS_MAX_PLATFORM_TASKS}`)
 		}
@@ -294,6 +301,12 @@ export function awsChoicesFrom(
 		: heldVersioning === 'off'
 		? 'off'
 		: 'suspended'
+	// Object Lock is never taken off a bucket, and its objects stay: an audit bucket once made is not turned off.
+	const heldAudit = held?.auditBucketDays ?? null
+	if (named.auditBucket === AWS_AUDIT_BUCKET_OFF && heldAudit !== null) {
+		throw new Error(`${CHOICE_FLAGS.auditBucket[0]}: the installation has an audit bucket, which stays; name its days instead`)
+	}
+	const auditBucketDays = named.auditBucket === undefined || named.auditBucket === AWS_AUDIT_BUCKET_OFF ? heldAudit : Number(named.auditBucket)
 	return {
 		plan: {
 			accountId: common.accountId,
@@ -323,6 +336,7 @@ export function awsChoicesFrom(
 			platformTasks: named.platformTasks === undefined ? held?.platformTasks ?? AWS_DEFAULT_PLATFORM_TASKS : Number(named.platformTasks),
 			bucketVersioning,
 			backup: backupFrom(common.region, named, held?.backup ?? null, appliedBackup),
+			auditBucketDays,
 		},
 		environment: pick('environment', base?.environment),
 		mcpAuthoring: parseMcpAuthoring(named.mcpAuthoring, CHOICE_FLAGS.mcpAuthoring[0]) ?? base?.mcpAuthoring ?? false,

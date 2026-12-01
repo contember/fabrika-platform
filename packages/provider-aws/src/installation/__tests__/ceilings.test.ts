@@ -235,6 +235,33 @@ describe("the platform's ceiling", () => {
 		}
 	})
 
+	test('the audit trail is out of reach: its log groups, the trail, its buckets and their objects; IAM still writes the export', () => {
+		const group = `arn:aws:logs:eu-central-1:${A}:log-group:/fabrika/audit/iam`
+		for (const action of ['logs:DeleteLogGroup', 'logs:PutRetentionPolicy', 'logs:DeleteRetentionPolicy']) {
+			expect({ action, denied: denied(action, group) }).toEqual({ action, denied: true })
+		}
+		expect(denied('logs:DeleteLogStream', `${group}:log-stream:export`)).toBe(true)
+		// The run's retention convergence and the platform's own groups are untouched.
+		expect(denied('logs:PutRetentionPolicy', `arn:aws:logs:eu-central-1:${A}:log-group:/fabrika/apps/notes/prod`)).toBe(false)
+		expect(denied('logs:DeleteLogGroup', `arn:aws:logs:eu-central-1:${A}:log-group:/fabrika/platform/iam`)).toBe(false)
+		expect(denied('logs:PutLogEvents', `${group}:log-stream:export`)).toBe(false)
+
+		const trail = `arn:aws:cloudtrail:eu-central-1:${A}:trail/fabrika-platform`
+		for (const action of ['cloudtrail:StopLogging', 'cloudtrail:DeleteTrail', 'cloudtrail:UpdateTrail', 'cloudtrail:PutEventSelectors']) {
+			expect({ action, denied: denied(action, trail) }).toEqual({ action, denied: true })
+		}
+		for (const bucket of [`fabrika-trail-${A}`, `fabrika-audit-${A}`]) {
+			for (const action of ['s3:DeleteBucket', 's3:PutBucketPolicy', 's3:PutBucketObjectLockConfiguration', 's3:PutLifecycleConfiguration']) {
+				expect({ bucket, action, denied: denied(action, `arn:aws:s3:::${bucket}`) }).toEqual({ bucket, action, denied: true })
+			}
+			for (const action of ['s3:DeleteObject', 's3:DeleteObjectVersion', 's3:PutObjectRetention', 's3:BypassGovernanceRetention']) {
+				expect({ bucket, action, denied: denied(action, `arn:aws:s3:::${bucket}/iam/1.jsonl`) }).toEqual({ bucket, action, denied: true })
+			}
+		}
+		expect(denied('s3:PutObject', `arn:aws:s3:::fabrika-audit-${A}/iam/00000000000000000001.jsonl`)).toBe(false)
+		expect(denied('s3:PutBucketPolicy', `arn:aws:s3:::fabrika-operations-${A}`)).toBe(false)
+	})
+
 	test("it fits IAM's bound on a managed policy", () => {
 		expect(JSON.stringify({ Version: '2012-10-17', Statement: awsPlatformBoundaryStatements(A) }).length).toBeLessThanOrEqual(AWS_MAX_MANAGED_POLICY)
 	})
@@ -251,13 +278,63 @@ describe("the applications' ceiling", () => {
 
 describe('the ceilings stack', () => {
 	test('both ceilings at the ARNs every role names', () => {
-		const resources = JSON.parse(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1' }).template)).Resources
+		const resources = JSON.parse(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: null }).template)).Resources
 		expect(resources.PlatformBoundary.Properties).toMatchObject({ ManagedPolicyName: 'fabrika-platform-boundary', Path: '/fabrika/platform/' })
 		expect(resources.AppsBoundary.Properties).toMatchObject({ ManagedPolicyName: 'fabrika-apps-boundary', Path: '/fabrika/' })
 		expect(resources.AppsBoundary.Properties.PolicyDocument.Statement).toEqual(
 			JSON.parse(JSON.stringify(awsAppsBoundaryStatements({ accountId: A, region: 'eu-central-1' }))),
 		)
-		expect(Object.keys(resources).sort()).toEqual(['AppsBoundary', 'PlatformBoundary'])
+		expect(Object.keys(resources).sort()).toEqual(['AppsBoundary', 'PlatformBoundary', 'Trail', 'TrailBucket', 'TrailBucketPolicy'])
+	})
+
+	test('a trail of every region with log file validation, into a kept, versioned bucket only that trail writes', () => {
+		const resources = JSON.parse(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: null }).template)).Resources
+		const trail = `arn:aws:cloudtrail:eu-central-1:${A}:trail/fabrika-platform`
+		expect(resources.Trail).toEqual({
+			Type: 'AWS::CloudTrail::Trail',
+			DependsOn: ['TrailBucketPolicy'],
+			Properties: {
+				TrailName: 'fabrika-platform',
+				S3BucketName: { Ref: 'TrailBucket' },
+				IsLogging: true,
+				IsMultiRegionTrail: true,
+				IncludeGlobalServiceEvents: true,
+				EnableLogFileValidation: true,
+			},
+		})
+		expect(resources.TrailBucket).toMatchObject({
+			DeletionPolicy: 'Retain',
+			UpdateReplacePolicy: 'Retain',
+			Properties: { BucketName: `fabrika-trail-${A}`, VersioningConfiguration: { Status: 'Enabled' } },
+		})
+		const statements: Statement[] = resources.TrailBucketPolicy.Properties.PolicyDocument.Statement
+		const grants = statements.filter((statement) => statement.Effect === 'Allow')
+		expect(grants.map((grant) => [grant.Action, grant.Condition?.['StringEquals']?.['aws:SourceArn']])).toEqual([
+			['s3:GetBucketAcl', trail],
+			['s3:PutObject', trail],
+		])
+		expect(grants[1]?.Resource).toBe(`arn:aws:s3:::fabrika-trail-${A}/AWSLogs/${A}/*`)
+		expect(JSON.stringify(statements)).toContain('"aws:SecureTransport":"false"')
+	})
+
+	test('an audit bucket only where chosen: Object Lock in compliance mode for its days, versioned, private and kept', () => {
+		expect(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: null }).template)).not.toContain('AuditBucket')
+		const resources = JSON.parse(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: 2555 }).template)).Resources
+		expect(resources.AuditBucket).toMatchObject({
+			DeletionPolicy: 'Retain',
+			UpdateReplacePolicy: 'Retain',
+			Properties: {
+				BucketName: `fabrika-audit-${A}`,
+				ObjectLockEnabled: true,
+				ObjectLockConfiguration: { ObjectLockEnabled: 'Enabled', Rule: { DefaultRetention: { Mode: 'COMPLIANCE', Days: 2555 } } },
+				VersioningConfiguration: { Status: 'Enabled' },
+				PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true },
+			},
+		})
+		expect(JSON.stringify(resources.AuditBucketPolicy)).toContain('"aws:SecureTransport":"false"')
+		for (const days of [0, 36_501, 1.5]) {
+			expect(() => awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: days })).toThrow('1 to 36500 days')
+		}
 	})
 
 	test('every platform role, and the deployer, carries the platform ceiling', () => {
@@ -273,6 +350,7 @@ describe('the ceilings stack', () => {
 				logRetentionDays: 30,
 				bucketVersioning: 'off',
 				noncurrentVersionDays: 7,
+				auditBucket: false,
 			}).template,
 			awsDeployerStack({ accountId: A, repository: 'acme/fabrika-aws', repositoryOwnerId: '1', repositoryId: '2', environment: 'production' })
 				.template,

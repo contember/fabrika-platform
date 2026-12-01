@@ -89,6 +89,10 @@ The installation's choices (an install names each but the certificates; an upgra
                                     IS IRREVERSIBLE: 7 days after it is set nobody, not the root user nor AWS, can lift
                                     it, delete a backup before its days end or change the days; you pay for every backup
                                     until then. The run asks before it sets it
+  --audit-bucket-retention-days=<1-36500|off>
+                                    an S3 bucket under Object Lock (compliance mode) IAM exports its audit records to,
+                                    keeping each object that many days (FABRIKA_AWS_AUDIT_BUCKET_RETENTION_DAYS); off
+                                    unless named, and never off again once made
 
 Install only: --auth-methods=<oidc|password|oidc,password> (password unless named), --oidc-issuer and
 --oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET in the environment, and --email-provider,

@@ -28,6 +28,7 @@ const runtimeInput: AwsRuntimeInput = {
 	logRetentionDays: 30,
 	bucketVersioning: 'off',
 	noncurrentVersionDays: 7,
+	auditBucket: false,
 }
 const accessInput: AwsAccessInput = {
 	accountId: ACCOUNT,

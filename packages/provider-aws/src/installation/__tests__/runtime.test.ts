@@ -39,6 +39,7 @@ const input: AwsRuntimeInput = {
 	logRetentionDays: 30,
 	bucketVersioning: 'off',
 	noncurrentVersionDays: 7,
+	auditBucket: false,
 }
 const stack = awsRuntimeStack(input)
 const resources: Record<string, { Type: string; Properties: Record<string, unknown> }> = JSON.parse(JSON.stringify(stack.template)).Resources
@@ -183,7 +184,7 @@ describe("the platform services' foundation", () => {
 			Type: 'AWS::Logs::LogGroup',
 			DeletionPolicy: 'Retain',
 			UpdateReplacePolicy: 'Retain',
-			Properties: { LogGroupName: AWS_IAM_AUDIT_LOG_GROUP },
+			Properties: { LogGroupName: AWS_IAM_AUDIT_LOG_GROUP, DeletionProtectionEnabled: true },
 		})
 		// No retention: the group keeps what IAM's own retention prunes.
 		expect(template['IamAuditLogGroup'].Properties['RetentionInDays']).toBeUndefined()
@@ -206,6 +207,32 @@ describe("the platform services' foundation", () => {
 		}])
 		const others = Object.entries(resources).filter(([name]) => name !== 'IamTaskRole' && name !== 'IamAuditLogGroup' && name !== 'IamAuditLogStream')
 		expect(JSON.stringify(others)).not.toContain(AWS_IAM_AUDIT_LOG_GROUP)
+	})
+
+	test("with the ceilings' audit bucket, IAM's task role also writes and reads its own prefix there, and lists only that prefix", () => {
+		const policies: unknown =
+			JSON.parse(JSON.stringify(awsRuntimeStack({ ...input, auditBucket: true }).template)).Resources.IamTaskRole.Properties.Policies
+		expect(policies).toContainEqual({
+			PolicyName: 'audit-bucket',
+			PolicyDocument: {
+				Version: '2012-10-17',
+				Statement: [
+					expect.objectContaining({
+						Effect: 'Allow',
+						Action: ['s3:PutObject', 's3:GetObject'],
+						Resource: ['arn:aws:s3:::fabrika-audit-123456789012/iam/*'],
+					}),
+					{
+						Effect: 'Allow',
+						Action: ['s3:ListBucket'],
+						Resource: ['arn:aws:s3:::fabrika-audit-123456789012'],
+						Condition: { StringEquals: { 's3:ResourceAccount': '123456789012', 's3:prefix': 'iam/' } },
+					},
+				],
+			},
+		})
+		// Object Lock keeps every object: the role is given no delete.
+		expect(JSON.stringify(policies)).not.toContain('Delete')
 	})
 
 	test("Control's role reaches none of it but its run logs", () => {
