@@ -244,23 +244,29 @@ What it costs (AWS's Price List API, read 2026-12-01; check the prices of your r
   "available at no additional charge").
 - Each backup is an RDS snapshot billed as RDS backup storage, in each of the two regions: USD 0.095 per GB-month in
   eu-west-1 (Ireland), 0.103 in eu-central-1 (Frankfurt) (`AmazonRDS`, usage types `EU-RDS:ChargedBackupUsage` and
-  `EUC1-RDS:ChargedBackupUsage`). What each daily snapshot adds depends on how much changed: check the bill after the
+  `EUC1-RDS:ChargedBackupUsage`; [RDS for PostgreSQL pricing](https://aws.amazon.com/rds/postgresql/pricing/), "Backup
+  storage"). What each daily snapshot adds depends on how much changed: check the bill after the
   first week.
 - Each copy crosses regions: USD 0.02 per GB from eu-central-1 to eu-west-1 or eu-west-2 (`AWSDataTransfer`, usage
-  types `EUC1-EU-AWS-Out-Bytes` and `EUC1-EUW2-AWS-Out-Bytes`). See also
+  types `EUC1-EU-AWS-Out-Bytes` and `EUC1-EUW2-AWS-Out-Bytes`;
+  [EC2 data transfer pricing](https://aws.amazon.com/ec2/pricing/on-demand/#Data_Transfer)). See also
   [AWS Backup pricing](https://aws.amazon.com/backup/pricing/).
 
 An upgrade keeps AWS Backup as it is unless it names a change: governance may become compliance, and governance's days
-may change. It never undoes it: an upgrade refuses `--aws-backup=off` (a locked vault keeps its backups anyway; stopping
-the daily plan is your own step, in the AWS Backup console), another copy region (the old one's vault keeps its
-backups), and, under compliance, another mode or other days.
+may change. It never undoes what the account holds: an upgrade refuses `--aws-backup=off` (a locked vault keeps its
+backups anyway), another copy region (the old one's vault keeps its backups), and, under compliance, another mode or
+other days. A run that stopped before it applied the backup stacks (a copy region not enabled in the account, say) has
+locked nothing yet: the next upgrade may name another copy region, or `--aws-backup=off`. Never delete either backup
+stack: its vault stays, and the next run cannot create the stack again over it.
 
 Its two stacks (`fabrika-platform-backup`, and `fabrika-platform-backup-copy` in the copy region) are yours alone, like
 the ceilings: the sidecar workflow may only read them, so the run that turns AWS Backup on or changes it is one you run
-with your own credentials. The workflow's later upgrades find them unchanged and go on.
+with your own credentials. The workflow's later upgrades find them unchanged and go on. A release that changes their
+template stops the workflow after the database stack, which it has already applied: run that upgrade once yourself.
 
 To restore, AWS Backup restores a backup into a new RDS instance (`aws backup start-restore-job`, or the console's
-"Restore"); `platform restore` does not read these backups.
+"Restore"), with your own credentials: a restore passes a role to AWS Backup, which no platform role may.
+`platform restore` does not read these backups.
 
 ### The audit export
 

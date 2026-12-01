@@ -223,7 +223,8 @@ describe("the AWS installation's options", () => {
 			parseAwsInstallArgs([...ARGV, '--aws-backup=on', '--aws-backup-copy-region=eu-west-1'], {}),
 			SETTLED,
 		)
-		const upgrade = (named: Readonly<Record<string, string>>, base = governance) => awsChoicesFrom(where, named, base)
+		// What the account's backup stack holds is what the run applied last: here, what the record says.
+		const upgrade = (named: Readonly<Record<string, string>>, base = governance) => awsChoicesFrom(where, named, base, base.plan.backup)
 		// Kept unless named; governance may change its days or become compliance.
 		expect(upgrade({}).plan.backup).toEqual(governance.plan.backup)
 		expect(upgrade({ awsBackupDays: '14' }).plan.backup).toEqual({ lock: 'governance', days: 14, copyRegion: 'eu-west-1' })
@@ -234,6 +235,13 @@ describe("the AWS installation's options", () => {
 		expect(() => upgrade({ awsBackupLock: 'governance' }, compliance)).toThrow('locked in compliance mode for 35 days')
 		expect(() => upgrade({ awsBackupDays: '60' }, compliance)).toThrow('locked in compliance mode for 35 days')
 		expect(upgrade({ awsBackupLock: 'compliance', awsBackupDays: '35' }, compliance).plan.backup).toEqual(compliance.plan.backup)
+		// A record ahead of the account (a run that stopped before the backup stack) locked nothing: each may change.
+		expect(awsChoicesFrom(where, { awsBackup: 'off' }, compliance, null).plan.backup).toBeNull()
+		expect(awsChoicesFrom(where, { awsBackupLock: 'governance', awsBackupCopyRegion: 'eu-north-1' }, compliance, null).plan.backup).toEqual({
+			lock: 'governance',
+			days: 35,
+			copyRegion: 'eu-north-1',
+		})
 	})
 
 	test('an upgrade names only what it changes; sign-in and mail are no arguments of it', () => {

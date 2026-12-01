@@ -7,8 +7,9 @@
 //   installation's region and `fabrika-platform-backup-copy` (the copy's vault) in the copy region. The platform's
 //   ceiling (`ceilings.ts`) lets the deployer and every platform role only read them, as it does the ceilings stack, and
 //   denies the AWS Backup calls that would undo them directly: removing or changing a vault's lock, deleting a vault, a
-//   recovery point, a plan or a selection, shortening a recovery point's lifecycle, a vault's access policy, the
-//   region's opt-in. So the sidecar workflow cannot loosen what the operator set, and the run applies these stacks
+//   recovery point, a plan or a selection, stopping a job, shortening a recovery point's lifecycle, a vault's access
+//   policy, the region's opt-in. Only the operator restores from them: a restore passes a role to AWS Backup, which the
+//   ceiling allows no platform role. So the sidecar workflow cannot loosen what the operator set, and the run applies these stacks
 //   with the operator's own credentials: an unchanged stack is only read, a changed one under the workflow's role is
 //   refused and names the operator's run.
 // - **Governance mode unless compliance is chosen.** Both vaults carry a Vault Lock whose minimum and maximum retention
@@ -163,7 +164,6 @@ export function awsBackupStack(where: AwsBackupWhere, database: Pick<AwsDatabase
 								Effect: 'Allow',
 								Principal: { Service: 'backup.amazonaws.com' },
 								Action: 'sts:AssumeRole',
-								Condition: { StringEquals: { 'aws:SourceAccount': where.accountId } },
 							}],
 						},
 						ManagedPolicyArns: [MANAGED_BACKUP_POLICY],

@@ -67,7 +67,7 @@ describe("AWS Backup's stacks", () => {
 				Resources: ['arn:aws:rds:eu-central-1:123456789012:db:fabrika-database-abcdefgh'],
 			},
 		})
-		// AWS Backup alone takes the role, for this account alone, under the platform's ceiling.
+		// AWS Backup alone takes the role, under the platform's ceiling.
 		expect(Role.Properties).toMatchObject({
 			RoleName: 'fabrika-platform-backup',
 			Path: '/fabrika/platform/',
@@ -78,7 +78,6 @@ describe("AWS Backup's stacks", () => {
 			Effect: 'Allow',
 			Principal: { Service: 'backup.amazonaws.com' },
 			Action: 'sts:AssumeRole',
-			Condition: { StringEquals: { 'aws:SourceAccount': '123456789012' } },
 		}])
 	})
 

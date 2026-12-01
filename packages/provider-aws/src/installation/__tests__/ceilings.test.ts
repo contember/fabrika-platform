@@ -155,13 +155,15 @@ describe("the platform's ceiling", () => {
 				'backup:DeleteBackupPlan',
 				'backup:UpdateBackupPlan',
 				'backup:DeleteBackupSelection',
+				'backup:StopBackupJob',
+				'backup:StopCopyJob',
 				'backup:UpdateRegionSettings',
 			]
 		) {
 			expect({ action, denied: denied(action, vault) }).toEqual({ action, denied: true })
 		}
-		// Reading them, and a restore from them, stay.
-		for (const action of ['backup:DescribeBackupVault', 'backup:ListRecoveryPointsByBackupVault', 'backup:StartRestoreJob']) {
+		// Reading them stays; so does the copy AWS Backup's role makes into the other region's vault.
+		for (const action of ['backup:DescribeBackupVault', 'backup:ListRecoveryPointsByBackupVault', 'backup:CopyIntoBackupVault']) {
 			expect({ action, denied: denied(action, vault) }).toEqual({ action, denied: false })
 		}
 	})

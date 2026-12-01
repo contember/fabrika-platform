@@ -22,8 +22,9 @@
 //   (`database.ts`, `services.ts`, `runtime.ts`): every run applies them, so an upgrade that names a new value changes
 //   it, and one that names none renders the same templates as the run before.
 // - **AWS Backup** (`backup.ts`), when chosen: its two stacks, the copy region's through CloudFormation in that region.
-//   A compliance-mode lock the installation does not hold yet takes a confirmation of its own, which says that nobody
-//   can lift it once its grace period ends.
+//   What an upgrade may not undo, and whether a compliance-mode lock is new, is read from the backup stack the account
+//   holds, never from the record alone. A new compliance-mode lock takes a confirmation of its own, which says that
+//   nobody can lift it once its grace period ends.
 // - **The log retention on Control's groups** (`log-retention.ts`): once the stacks are applied, every application
 //   environment's and namespace proxy's log group takes the installation's retention, on install and upgrade alike.
 // - **The operator's credentials** from the standard variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
@@ -427,6 +428,7 @@ async function settledChoices(
 	input: AwsPlatformRunInput,
 	held: AwsInstallationChoices | null,
 	certificates: Readonly<Record<AwsCertificateSlot, string>> | null,
+	appliedBackup: AwsPlatformPlan['backup'],
 ): Promise<{ readonly choices: AwsInstallationChoices; readonly named: readonly string[] }> {
 	const { options } = input
 	if (input.kind === 'install') {
@@ -438,7 +440,7 @@ async function settledChoices(
 		return { choices, named: changes.named }
 	}
 	if (held === null) return { choices: await rebuiltChoices(input), named: [`the installation record, written back from the choices named`] }
-	const choices = awsChoicesFrom(options, input.options.named, held)
+	const choices = awsChoicesFrom(options, input.options.named, held, appliedBackup)
 	const changes = awsChoiceChanges(held, choices)
 	if (changes.refused.length > 0) {
 		throw new Error(`aws: an upgrade does not change ${changes.refused.join('; ')}; leave those flags out to keep the installation's own`)
@@ -468,7 +470,9 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 		installed = await installCertificates(input, held, acm)
 		if (installed === null) return null
 	}
-	const { choices, named } = await settledChoices(input, held, installed)
+	// What the account's backup stack holds, not the record: a run may have stopped before applying it.
+	const appliedBackup = await heldBackup(clients, signal)
+	const { choices, named } = await settledChoices(input, held, installed, appliedBackup)
 	const { plan } = choices
 	if (input.kind === 'upgrade') {
 		// An upgrade requests nothing and waits for nothing: each certificate is the record's or the one named, issued.
@@ -498,9 +502,7 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 	)
 	log(`aws: AWS Backup ${plan.backup === null ? 'off' : `on: daily, in vaults with ${backupText(plan.backup)}`}`)
 	for (const change of named) log(`aws: changing ${change}`)
-	// A lost record's choices were checked against the backup stack: the lock they name is the one it holds.
-	const heldLock = held === null && kind === 'upgrade' ? plan.backup?.lock : held?.plan.backup?.lock
-	if (plan.backup?.lock === 'compliance' && heldLock !== 'compliance') {
+	if (plan.backup?.lock === 'compliance' && appliedBackup?.lock !== 'compliance') {
 		log(
 			`aws: WARNING: a compliance-mode Vault Lock. ${AWS_BACKUP_COMPLIANCE_GRACE_DAYS} days after it is set, nobody (no administrator, not the account's root user, not AWS)`,
 		)

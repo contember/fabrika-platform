@@ -255,6 +255,8 @@ function run(
 		apply: async (input: AwsPlatformApplyInput): Promise<AwsPlatformApplied> => {
 			applied.push(input)
 			account.calls.push('apply')
+			// The backup stack as the run applied it, which the next run reads back.
+			account.applied = { ...account.applied, backup: input.plan.backup }
 			return { ...platformState(), images: { services: `sha256:${'1'.repeat(64)}`, proxy: `sha256:${'2'.repeat(64)}` } }
 		},
 		reconcile: async (call: SchemaReconcileInput) => {
@@ -486,6 +488,32 @@ describe("the AWS installation's commands", () => {
 		expect(asked).toHaveLength(3)
 		await expect(run('upgrade', [...WHERE, '--aws-backup=off'], account).result).rejects.toThrow('an upgrade does not turn AWS Backup off')
 		await expect(run('upgrade', [...WHERE, '--aws-backup-days=7'], account).result).rejects.toThrow('locked in compliance mode for 35 days')
+	})
+
+	test('what an upgrade may not undo is read from the backup stack, not from a record a stopped run wrote ahead of it', async () => {
+		const account = fakeAccount()
+		// The install recorded AWS Backup with a copy region the account has not enabled; its copy stack failed, so no
+		// backup stack exists.
+		const install = run('install', [...INSTALL, '--aws-backup=on', '--aws-backup-copy-region=me-central-1', '--aws-backup-lock=compliance'], account)
+		await install.result
+		account.applied = { ...account.applied, backup: null }
+		account.services = 'CREATE_COMPLETE'
+		// Nothing is locked yet: another copy region is taken, the compliance question is asked again, governance allowed.
+		const asked: string[] = []
+		const agreeing: Confirmations = {
+			confirm: async (question) => {
+				asked.push(question)
+				return true
+			},
+		}
+		const moved = run('upgrade', [...WHERE, '--aws-backup-copy-region=eu-west-1'], account, agreeing)
+		await moved.result
+		expect(moved.applied[0]?.plan.backup).toEqual({ lock: 'compliance', days: 35, copyRegion: 'eu-west-1' })
+		expect(asked).toContain('Lock the backup vaults in compliance mode, for good once the grace period ends?')
+		account.applied = { ...account.applied, backup: null }
+		const off = run('upgrade', [...WHERE, '--aws-backup=off'], account)
+		await off.result
+		expect(parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '').plan.backup).toBeNull()
 	})
 
 	test('a record an earlier release wrote, without the later choices, reads as the defaults it kept', () => {

@@ -260,11 +260,15 @@ function wholeNumber(raw: string): number {
 	return /^\d{1,6}$/.test(raw) ? Number(raw) : Number.NaN
 }
 
-/** The installation's choices: the operator's named ones over `base`, every one required where `base` has none. */
+/**
+ * The installation's choices: the operator's named ones over `base`, every one required where `base` has none.
+ * `appliedBackup` is AWS Backup as the account's backup stack holds it, which an upgrade may not undo (`backupFrom`).
+ */
 export function awsChoicesFrom(
 	common: Pick<AwsCommonOptions, 'accountId' | 'region'>,
 	named: Readonly<Partial<Record<ChoiceKey, string>>>,
 	base?: AwsInstallationChoices,
+	appliedBackup: AwsBackupSettings | null = null,
 ): AwsInstallationChoices {
 	const pick = (key: ChoiceKey, held: string | undefined, fallback?: string): string => {
 		const value = named[key] ?? held ?? fallback
@@ -318,7 +322,7 @@ export function awsChoicesFrom(
 			},
 			platformTasks: named.platformTasks === undefined ? held?.platformTasks ?? AWS_DEFAULT_PLATFORM_TASKS : Number(named.platformTasks),
 			bucketVersioning,
-			backup: backupFrom(common.region, named, held?.backup ?? null),
+			backup: backupFrom(common.region, named, held?.backup ?? null, appliedBackup),
 		},
 		environment: pick('environment', base?.environment),
 		mcpAuthoring: parseMcpAuthoring(named.mcpAuthoring, CHOICE_FLAGS.mcpAuthoring[0]) ?? base?.mcpAuthoring ?? false,
@@ -329,16 +333,23 @@ export function awsChoicesFrom(
 	}
 }
 
-/** AWS Backup as named over what the installation `held`, refused where an upgrade would undo it (the header). */
-function backupFrom(region: string, named: Readonly<Partial<Record<ChoiceKey, string>>>, held: AwsBackupSettings | null): AwsBackupSettings | null {
+/**
+ * AWS Backup as named over the record's (`held`), refused where it would undo what the account's backup stack holds
+ * (`applied`, the header): a run that stopped before that stack leaves the record ahead of the account, and only what
+ * the account holds is locked.
+ */
+function backupFrom(
+	region: string,
+	named: Readonly<Partial<Record<ChoiceKey, string>>>,
+	held: AwsBackupSettings | null,
+	applied: AwsBackupSettings | null,
+): AwsBackupSettings | null {
 	const flag = (key: ChoiceKey) => CHOICE_FLAGS[key][0]
 	const on = named.awsBackup === undefined ? held !== null : named.awsBackup === 'on'
 	if (!on) {
-		if (held !== null) {
+		if (applied !== null) {
 			throw new Error(
-				`aws: ${
-					flag('awsBackup')
-				}=off: an upgrade does not turn AWS Backup off. Its locked vaults keep every recovery point until its days end; stopping the plan is the operator's own step`,
+				`aws: ${flag('awsBackup')}=off: an upgrade does not turn AWS Backup off; its locked vaults keep every recovery point until its days end`,
 			)
 		}
 		const stray = AWS_BACKUP_DETAIL_KEYS.filter((key) => named[key] !== undefined)
@@ -356,17 +367,17 @@ function backupFrom(region: string, named: Readonly<Partial<Record<ChoiceKey, st
 		throw new Error(`${flag('awsBackupCopyRegion')}=<region> or ${CHOICE_FLAGS.awsBackupCopyRegion[1]} is required with AWS Backup`)
 	}
 	if (copyRegion === region) throw new Error(`${flag('awsBackupCopyRegion')} is the installation's own region; name another`)
-	if (held !== null) {
-		if (copyRegion !== held.copyRegion) {
+	if (applied !== null) {
+		if (copyRegion !== applied.copyRegion) {
 			throw new Error(
-				`aws: an upgrade does not move AWS Backup's copy from ${held.copyRegion}, whose locked vault keeps its recovery points; leave ${
+				`aws: an upgrade does not move AWS Backup's copy from ${applied.copyRegion}, whose locked vault keeps its recovery points; leave ${
 					flag('awsBackupCopyRegion')
 				} out`,
 			)
 		}
-		if (held.lock === 'compliance' && (lock !== 'compliance' || days !== held.days)) {
+		if (applied.lock === 'compliance' && (lock !== 'compliance' || days !== applied.days)) {
 			throw new Error(
-				`aws: AWS Backup's vaults are locked in compliance mode for ${held.days} days, which AWS never loosens or changes once the grace period ends; leave ${
+				`aws: AWS Backup's vaults are locked in compliance mode for ${applied.days} days, which AWS never loosens or changes once the grace period ends; leave ${
 					flag('awsBackupLock')
 				} and ${flag('awsBackupDays')} out`,
 			)

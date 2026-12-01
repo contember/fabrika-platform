@@ -19,7 +19,8 @@
 //   reads on the ceilings' and the deployer's stacks.
 // - **The database's AWS Backup is the operator's** (`backup.ts`): nothing but reads on its two stacks, no IAM action on
 //   its role, and none of the AWS Backup calls that lift or change a vault's lock, delete a vault, a recovery point, the
-//   plan or its selection, shorten a lifecycle, set a vault's access policy or the region's opt-in.
+//   plan or its selection, stop a backup or copy job, shorten a lifecycle, set a vault's access policy or the region's
+//   opt-in.
 // - **No other way in.** No IAM user, group or long-lived credential (access keys, passwords, service credentials,
 //   signing certificates, SSH keys, an MFA device turned off); no identity provider made, changed or deleted (OIDC,
 //   SAML, IAM Roles Anywhere, IAM Identity Center and its identity store, Cognito identity pools).
@@ -124,6 +125,8 @@ export function awsPlatformBoundaryStatements(accountId: string): JsonValue[] {
 				'backup:UpdateBackupPlan',
 				'backup:DeleteBackupPlan',
 				'backup:DeleteBackupSelection',
+				'backup:StopBackupJob',
+				'backup:StopCopyJob',
 				'backup:UpdateRegionSettings',
 			],
 			['*'],
