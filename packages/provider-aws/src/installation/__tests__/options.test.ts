@@ -2,7 +2,7 @@
 // from the environment alone, and each value of another form refused by its flag, never quoting it.
 
 import { describe, expect, test } from 'bun:test'
-import { AWS_PLATFORM_REPOSITORY, awsInstallChoices, parseAwsInstallArgs, parseAwsUpgradeArgs } from '../options'
+import { AWS_PLATFORM_REPOSITORY, awsChoicesFrom, awsInstallChoices, parseAwsInstallArgs, parseAwsUpgradeArgs } from '../options'
 
 const certificate = (n: number) => `arn:aws:acm:eu-central-1:123456789012:certificate/00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 /** The certificates `ARGV` names, as the run settles them. */
@@ -43,6 +43,8 @@ describe("the AWS installation's options", () => {
 			database: { multiAz: false, backupDays: 7, backupCopyRegion: null },
 			platformTasks: 1,
 			bucketVersioning: 'off',
+			// Unless named: no AWS Backup.
+			backup: null,
 		})
 		// Unless named: IAM's own defaults, 30 days of sign-ins and every audit event.
 		expect(choices.iamRetention).toEqual({ authLogDays: 30, auditDays: null })
@@ -178,6 +180,60 @@ describe("the AWS installation's options", () => {
 		// A copy in the installation's own region is no copy elsewhere.
 		const own = parseAwsInstallArgs([...ARGV, '--database-backup-copy-region=eu-central-1'], {})
 		expect(() => awsInstallChoices(own, SETTLED)).toThrow("--database-backup-copy-region is the installation's own region")
+	})
+
+	test('AWS Backup: governance mode and 35 days unless named, a copy region required, compliance only when named', () => {
+		const refused = (argv: readonly string[], env: Readonly<Record<string, string>> = {}): string => {
+			try {
+				awsInstallChoices(parseAwsInstallArgs(argv, env), SETTLED)
+			} catch (error) {
+				return error instanceof Error ? error.message : String(error)
+			}
+			return 'accepted'
+		}
+		const on = awsInstallChoices(parseAwsInstallArgs([...ARGV, '--aws-backup=on', '--aws-backup-copy-region=eu-west-1'], {}), SETTLED)
+		expect(on.plan.backup).toEqual({ lock: 'governance', days: 35, copyRegion: 'eu-west-1' })
+		const compliance = awsInstallChoices(
+			parseAwsInstallArgs(ARGV, {
+				FABRIKA_AWS_BACKUP: 'on',
+				FABRIKA_AWS_BACKUP_LOCK: 'compliance',
+				FABRIKA_AWS_BACKUP_DAYS: '90',
+				FABRIKA_AWS_BACKUP_COPY_REGION: 'eu-west-1',
+			}),
+			SETTLED,
+		)
+		expect(compliance.plan.backup).toEqual({ lock: 'compliance', days: 90, copyRegion: 'eu-west-1' })
+		expect(refused([...ARGV, '--aws-backup=on'])).toBe(
+			'--aws-backup-copy-region=<region> or FABRIKA_AWS_BACKUP_COPY_REGION is required with AWS Backup',
+		)
+		expect(refused([...ARGV, '--aws-backup=on', '--aws-backup-copy-region=eu-central-1'])).toContain("the installation's own region")
+		expect(refused([...ARGV, '--aws-backup=on', '--aws-backup-copy-region=Europe'])).toContain('--aws-backup-copy-region is not a region name')
+		expect(refused([...ARGV, '--aws-backup=yes'])).toContain('--aws-backup is not on or off')
+		expect(refused([...ARGV, '--aws-backup=on', '--aws-backup-lock=legal-hold'])).toContain('--aws-backup-lock is not governance or compliance')
+		for (const value of ['0', '6', '3651', '30.5']) {
+			expect(refused([...ARGV, `--aws-backup-days=${value}`])).toContain('--aws-backup-days is not a whole number of days from 7 to 3650')
+		}
+		// A lock or a region named without AWS Backup on is a mistake, not a choice.
+		expect(refused([...ARGV, '--aws-backup-lock=compliance'])).toBe('aws: --aws-backup-lock named while AWS Backup is off; add --aws-backup=on')
+	})
+
+	test('an upgrade never undoes AWS Backup: not off, not another copy region, a compliance lock and its days kept', () => {
+		const where = { accountId: '123456789012', region: 'eu-central-1' }
+		const governance = awsInstallChoices(
+			parseAwsInstallArgs([...ARGV, '--aws-backup=on', '--aws-backup-copy-region=eu-west-1'], {}),
+			SETTLED,
+		)
+		const upgrade = (named: Readonly<Record<string, string>>, base = governance) => awsChoicesFrom(where, named, base)
+		// Kept unless named; governance may change its days or become compliance.
+		expect(upgrade({}).plan.backup).toEqual(governance.plan.backup)
+		expect(upgrade({ awsBackupDays: '14' }).plan.backup).toEqual({ lock: 'governance', days: 14, copyRegion: 'eu-west-1' })
+		const compliance = upgrade({ awsBackupLock: 'compliance' })
+		expect(compliance.plan.backup).toEqual({ lock: 'compliance', days: 35, copyRegion: 'eu-west-1' })
+		expect(() => upgrade({ awsBackup: 'off' })).toThrow('an upgrade does not turn AWS Backup off')
+		expect(() => upgrade({ awsBackupCopyRegion: 'eu-north-1' })).toThrow("an upgrade does not move AWS Backup's copy from eu-west-1")
+		expect(() => upgrade({ awsBackupLock: 'governance' }, compliance)).toThrow('locked in compliance mode for 35 days')
+		expect(() => upgrade({ awsBackupDays: '60' }, compliance)).toThrow('locked in compliance mode for 35 days')
+		expect(upgrade({ awsBackupLock: 'compliance', awsBackupDays: '35' }, compliance).plan.backup).toEqual(compliance.plan.backup)
 	})
 
 	test('an upgrade names only what it changes; sign-in and mail are no arguments of it', () => {

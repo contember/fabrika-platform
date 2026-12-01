@@ -79,6 +79,16 @@ The installation's choices (an install names each but the certificates; an upgra
   --platform-tasks=<1-4>            tasks per platform service (FABRIKA_AWS_PLATFORM_TASKS); an install's 1 unless named
   --bucket-versioning=<on|off>      the run logs' and Operations' buckets (FABRIKA_AWS_BUCKET_VERSIONING); an install's
                                     off unless named
+  --aws-backup=<on|off>             daily AWS Backup of the database into a locked vault, copied to a second region
+                                    (FABRIKA_AWS_BACKUP); off unless named; an upgrade never turns it off
+  --aws-backup-copy-region=<region> the copy's region, required with --aws-backup=on (FABRIKA_AWS_BACKUP_COPY_REGION)
+  --aws-backup-days=<7-3650>        each backup's and copy's retention, the lock's bounds (FABRIKA_AWS_BACKUP_DAYS); 35
+                                    unless named
+  --aws-backup-lock=<governance|compliance>
+                                    the Vault Lock's mode (FABRIKA_AWS_BACKUP_LOCK); governance unless named. COMPLIANCE
+                                    IS IRREVERSIBLE: 7 days after it is set nobody, not the root user nor AWS, can lift
+                                    it, delete a backup before its days end or change the days; you pay for every backup
+                                    until then. The run asks before it sets it
 
 Install only: --auth-methods=<oidc|password|oidc,password> (password unless named), --oidc-issuer and
 --oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET in the environment, and --email-provider,

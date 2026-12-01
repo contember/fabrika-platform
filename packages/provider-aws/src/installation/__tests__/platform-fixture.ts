@@ -21,6 +21,7 @@ export const PLAN: AwsPlatformPlan = {
 	database: { multiAz: false, backupDays: 7, backupCopyRegion: null },
 	platformTasks: 1,
 	bucketVersioning: 'off',
+	backup: null,
 }
 
 export const SETUP_DEFINITION = 'arn:aws:ecs:eu-central-1:123456789012:task-definition/fabrika_platform_setup:1'

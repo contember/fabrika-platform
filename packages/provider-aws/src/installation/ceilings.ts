@@ -17,6 +17,9 @@
 // - **The ceilings, the deployer and GitHub's provider are out of reach.** No new version or deletion of P or A; no
 //   policy made, versioned, set back to an older version or deleted outside `/fabrika/`; no IAM action on the deployer's role or GitHub's OIDC provider; nothing but
 //   reads on the ceilings' and the deployer's stacks.
+// - **The database's AWS Backup is the operator's** (`backup.ts`): nothing but reads on its two stacks, no IAM action on
+//   its role, and none of the AWS Backup calls that lift or change a vault's lock, delete a vault, a recovery point, the
+//   plan or its selection, shorten a lifecycle, set a vault's access policy or the region's opt-in.
 // - **No other way in.** No IAM user, group or long-lived credential (access keys, passwords, service credentials,
 //   signing certificates, SSH keys, an MFA device turned off); no identity provider made, changed or deleted (OIDC,
 //   SAML, IAM Roles Anywhere, IAM Identity Center and its identity store, Cognito identity pools).
@@ -44,6 +47,7 @@ import { githubOidcProviderArn } from '../aws/iam'
 import { awsAppsPermissionsBoundary } from '../environment-stack'
 import type { AwsStack } from '../stack'
 import { AWS_PLATFORM_BOUNDARY, AWS_PLATFORM_PATH, awsAppsBoundaryStatements, awsPlatformBoundaryArn } from './access'
+import { AWS_BACKUP_COPY_STACK, AWS_BACKUP_STACK, awsBackupRoleArn } from './backup'
 import { AWS_ACCOUNT_ID_FORM, AWS_REGION_FORM } from './runtime'
 
 export const AWS_CEILINGS_STACK = 'fabrika-platform-ceilings'
@@ -70,7 +74,9 @@ export function awsPlatformBoundaryStatements(accountId: string): JsonValue[] {
 	const a = accountId
 	const ceilings = [awsPlatformBoundaryArn(a), awsAppsPermissionsBoundary(a)]
 	const fabrikaRoles = `arn:aws:iam::${a}:role/fabrika/*`
-	const stacks = [AWS_CEILINGS_STACK, AWS_DEPLOYER_STACK].map((name) => `arn:aws:cloudformation:*:${a}:stack/${name}/*`)
+	const stacks = [AWS_CEILINGS_STACK, AWS_DEPLOYER_STACK, AWS_BACKUP_STACK, AWS_BACKUP_COPY_STACK].map((name) =>
+		`arn:aws:cloudformation:*:${a}:stack/${name}/*`
+	)
 	return [
 		{ Effect: 'Allow', Action: '*', Resource: '*' },
 		deny(
@@ -102,8 +108,26 @@ export function awsPlatformBoundaryStatements(accountId: string): JsonValue[] {
 			Action: ['iam:CreatePolicy', 'iam:CreatePolicyVersion', 'iam:SetDefaultPolicyVersion', 'iam:DeletePolicyVersion', 'iam:DeletePolicy'],
 			NotResource: [`arn:aws:iam::${a}:policy/fabrika/*`],
 		},
-		deny(['iam:*'], [awsDeployerRoleArn(a), githubOidcProviderArn(a)]),
+		deny(['iam:*'], [awsDeployerRoleArn(a), githubOidcProviderArn(a), awsBackupRoleArn(a)]),
 		{ Effect: 'Deny', NotAction: ['cloudformation:Describe*', 'cloudformation:Get*', 'cloudformation:List*'], Resource: stacks },
+		// What would undo the database's AWS Backup (`backup.ts`) without its stacks, on every vault of the account.
+		deny(
+			[
+				'backup:DeleteBackupVaultLockConfiguration',
+				'backup:PutBackupVaultLockConfiguration',
+				'backup:DeleteBackupVault',
+				'backup:PutBackupVaultAccessPolicy',
+				'backup:DeleteBackupVaultAccessPolicy',
+				'backup:DeleteRecoveryPoint',
+				'backup:UpdateRecoveryPointLifecycle',
+				'backup:DisassociateRecoveryPoint',
+				'backup:UpdateBackupPlan',
+				'backup:DeleteBackupPlan',
+				'backup:DeleteBackupSelection',
+				'backup:UpdateRegionSettings',
+			],
+			['*'],
+		),
 		deny(
 			[
 				'iam:CreateUser',

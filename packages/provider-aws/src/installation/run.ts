@@ -21,6 +21,9 @@
 // - **The database's availability and backups, the task count and the buckets' versioning** are the stacks' own
 //   (`database.ts`, `services.ts`, `runtime.ts`): every run applies them, so an upgrade that names a new value changes
 //   it, and one that names none renders the same templates as the run before.
+// - **AWS Backup** (`backup.ts`), when chosen: its two stacks, the copy region's through CloudFormation in that region.
+//   A compliance-mode lock the installation does not hold yet takes a confirmation of its own, which says that nobody
+//   can lift it once its grace period ends.
 // - **The log retention on Control's groups** (`log-retention.ts`): once the stacks are applied, every application
 //   environment's and namespace proxy's log group takes the installation's retention, on install and upgrade alike.
 // - **The operator's credentials** from the standard variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
@@ -57,6 +60,7 @@ import { readStackOutputs } from '../stack'
 import { awsSourcesBucket } from './access'
 import { AwsIamUnreachableError, awsProvisioningKey, awsSchemaReconciler, registerAwsPlatformApps } from './admin'
 import { applyAwsPlatform, type AwsPlatformApplied, type AwsPlatformApplyInput, type AwsPlatformPlan } from './apply'
+import { AWS_BACKUP_COMPLIANCE_GRACE_DAYS, AWS_BACKUP_STACK } from './backup'
 import { awsInstallationHosts } from './balancers'
 import {
 	awsCertificatesIssued,
@@ -74,6 +78,7 @@ import { type AwsImagesBuildRun, buildAwsPlatformImages } from './images-build'
 import { convergeAwsLogRetention } from './log-retention'
 import { AWS_NETWORK_STACKS, type AwsNetworkSide } from './network'
 import {
+	AWS_BACKUP_DETAIL_KEYS,
 	AWS_CHOICE_KEYS,
 	awsChoiceFlag,
 	awsChoicesFrom,
@@ -117,6 +122,8 @@ export interface AwsPlatformClients {
 	/** GitHub's OIDC provider, which `init` ensures for the deployer. */
 	readonly githubIdentity: IamGithubIdentity
 	readonly cloudFormation: AwsPlatformApplyInput['cloudFormation']
+	/** CloudFormation in another region: AWS Backup's copy region. */
+	readonly cloudFormationIn: AwsPlatformApplyInput['cloudFormationIn']
 	readonly tasks: AwsPlatformApplyInput['tasks']
 	readonly secrets: SsmPlatformSecrets
 	readonly codeBuild: AwsImagesBuildRun['codeBuild']
@@ -138,6 +145,7 @@ export function awsPlatformClients(where: Pick<AwsCommonOptions, 'accountId' | '
 		iam: iamServiceLinkedRoles({ origin: AWS_IAM_ORIGIN, region: AWS_IAM_SIGNING_REGION, credentials }),
 		githubIdentity: iamGithubIdentity({ origin: AWS_IAM_ORIGIN, region: AWS_IAM_SIGNING_REGION, credentials }),
 		cloudFormation: cloudFormationClient(options(CLOUDFORMATION)),
+		cloudFormationIn: (other) => cloudFormationClient({ origin: awsServiceOrigin(CLOUDFORMATION, other), region: other, credentials }),
 		tasks: ecsPlatformTasks(options(ECS)),
 		secrets: ssmPlatformSecrets(options(SSM)),
 		codeBuild: codeBuildClient(options(CODEBUILD)),
@@ -208,6 +216,20 @@ const HELD_TEMPLATES = {
 		}),
 	}),
 	services: z.object({ Resources: z.object({ IamService: z.object({ Properties: z.object({ DesiredCount: z.number() }) }) }) }),
+	backup: z.object({
+		Resources: z.object({
+			Vault: z.object({
+				Properties: z.object({ LockConfiguration: z.object({ MinRetentionDays: z.number(), ChangeableForDays: z.number().optional() }) }),
+			}),
+			Plan: z.object({
+				Properties: z.object({
+					BackupPlan: z.object({
+						BackupPlanRule: z.array(z.object({ CopyActions: z.array(z.object({ DestinationBackupVaultArn: z.string() })).length(1) })).length(1),
+					}),
+				}),
+			}),
+		}),
+	}),
 }
 
 /** The template `stack` was last applied with, read through `schema`, or an error naming the stack. */
@@ -233,12 +255,13 @@ async function heldTemplate<T>(
 async function heldStackChoices(
 	clients: AwsPlatformClients,
 	signal: AbortSignal,
-): Promise<Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning'>> {
+): Promise<Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning' | 'backup'>> {
 	const database = (await heldTemplate(clients.cloudFormation, AWS_DATABASE_STACK, HELD_TEMPLATES.database, signal)).Resources.Database.Properties
 	const bucket = (await heldTemplate(clients.cloudFormation, AWS_RUNTIME_STACK, HELD_TEMPLATES.runtime, signal)).Resources.OperationsBucket.Properties
 	const services = (await heldTemplate(clients.cloudFormation, AWS_SERVICES_STACK, HELD_TEMPLATES.services, signal)).Resources.IamService.Properties
 	const status = bucket.VersioningConfiguration?.Status
 	return {
+		backup: await heldBackup(clients, signal),
 		database: {
 			multiAz: database.MultiAZ,
 			backupDays: database.BackupRetentionPeriod,
@@ -246,6 +269,20 @@ async function heldStackChoices(
 		},
 		platformTasks: services.DesiredCount,
 		bucketVersioning: status === undefined ? 'off' : status === 'Enabled' ? 'on' : 'suspended',
+	}
+}
+
+/** AWS Backup as the backup stack the last run applied holds it; `null` when the installation has none. */
+async function heldBackup(clients: AwsPlatformClients, signal: AbortSignal): Promise<AwsPlatformPlan['backup']> {
+	if ((await clients.cloudFormation.findStack(AWS_BACKUP_STACK, signal)) === null) return null
+	const { Vault, Plan } = (await heldTemplate(clients.cloudFormation, AWS_BACKUP_STACK, HELD_TEMPLATES.backup, signal)).Resources
+	const copy = Plan.Properties.BackupPlan.BackupPlanRule[0]?.CopyActions[0]?.DestinationBackupVaultArn ?? ''
+	const lock = Vault.Properties.LockConfiguration
+	return {
+		lock: lock.ChangeableForDays === undefined ? 'governance' : 'compliance',
+		days: lock.MinRetentionDays,
+		// `arn:aws:backup:<region>:<account>:backup-vault:<name>`
+		copyRegion: copy.split(':')[3] ?? '',
 	}
 }
 
@@ -259,7 +296,9 @@ async function heldStackChoices(
 async function rebuiltChoices(input: AwsPlatformRunInput & { readonly kind: 'upgrade' }): Promise<AwsInstallationChoices> {
 	const { options, clients, signal } = input
 	const named = input.options.named
-	const missing = AWS_CHOICE_KEYS.filter((key) => named[key] === undefined)
+	// With AWS Backup named off, nothing more of it is named.
+	const unnamed = named.awsBackup === 'off' ? AWS_BACKUP_DETAIL_KEYS : []
+	const missing = AWS_CHOICE_KEYS.filter((key) => named[key] === undefined && !unnamed.includes(key))
 	if (missing.length > 0) {
 		throw new Error(
 			`aws: the installation in account ${options.accountId}, ${options.region} has no record at ${AWS_INSTALLATION_RECORD}; restore it from the keys' backup, or name every choice to write it back (missing: ${
@@ -313,6 +352,7 @@ async function rebuiltChoices(input: AwsPlatformRunInput & { readonly kind: 'upg
 		},
 		{ what: "the platform's task count", holds: String(stacks.platformTasks), value: String(choices.plan.platformTasks) },
 		{ what: "the buckets' versioning", holds: versioning(stacks.bucketVersioning), value: versioning(choices.plan.bucketVersioning) },
+		{ what: 'AWS Backup', holds: backupText(stacks.backup), value: backupText(choices.plan.backup) },
 	]
 	for (const { what, holds, value } of settings) {
 		if (holds !== value) {
@@ -321,6 +361,11 @@ async function rebuiltChoices(input: AwsPlatformRunInput & { readonly kind: 'upg
 	}
 	// A bucket versioned once and turned off is suspended, which `off` names too.
 	return { ...choices, plan: { ...choices.plan, bucketVersioning: stacks.bucketVersioning } }
+}
+
+/** AWS Backup in words, as a lost record's checks compare it and the run names it. */
+function backupText(backup: AwsPlatformPlan['backup']): string {
+	return backup === null ? 'off' : `a ${backup.lock}-mode lock of ${backup.days} days, copied to ${backup.copyRegion}`
 }
 
 /** Each slot's certificate ARN. */
@@ -451,7 +496,24 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 			plan.bucketVersioning === 'on' ? 'versioned' : plan.bucketVersioning === 'suspended' ? 'with versioning suspended' : 'unversioned'
 		}`,
 	)
+	log(`aws: AWS Backup ${plan.backup === null ? 'off' : `on: daily, in vaults with ${backupText(plan.backup)}`}`)
 	for (const change of named) log(`aws: changing ${change}`)
+	// A lost record's choices were checked against the backup stack: the lock they name is the one it holds.
+	const heldLock = held === null && kind === 'upgrade' ? plan.backup?.lock : held?.plan.backup?.lock
+	if (plan.backup?.lock === 'compliance' && heldLock !== 'compliance') {
+		log(
+			`aws: WARNING: a compliance-mode Vault Lock. ${AWS_BACKUP_COMPLIANCE_GRACE_DAYS} days after it is set, nobody (no administrator, not the account's root user, not AWS)`,
+		)
+		log(
+			`aws: can lift it, delete a backup before its ${plan.backup.days} days end, shorten those days, or delete either vault while it holds a backup;`,
+		)
+		log('aws: every backup is paid for until its days end, and an erasure request cannot reach the backups before then')
+		const locked = await input.confirmations.confirm('Lock the backup vaults in compliance mode, for good once the grace period ends?')
+		if (!locked) {
+			log('aws: nothing was changed')
+			return null
+		}
+	}
 	const agreed = await input.confirmations.confirm(
 		kind === 'install'
 			? 'Create the networks, balancers, database, images and services of a new installation in this account?'
@@ -474,6 +536,7 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 	const applied = await apply({
 		plan,
 		cloudFormation: clients.cloudFormation,
+		cloudFormationIn: clients.cloudFormationIn,
 		tasks: clients.tasks,
 		secrets: clients.secrets,
 		images: (state) =>
