@@ -6,8 +6,9 @@
 //   each started by its task definition's own command. Tagged by the commit.
 // - **The platform proxy's image** (`packages/proxy/Dockerfile`): the commit with the platform's proxy manifest beside
 //   it, trusting forwarding headers from the platform VPC's balancer subnets alone, as a namespace proxy trusts the
-//   applications' VPC's. Tagged by the commit, the manifest's digest and the trusted ranges' digest, so new hosts or
-//   ranges build a new image and an old one is never overwritten.
+//   applications' VPC's, and naming IAM's route as its session owner (`FABRIKA_PROXY_SESSION_OWNER_JSON`), which
+//   keeps IAM's login cookie and carries IAM's proxy secret. Tagged by the commit, the manifest's digest and the
+//   digest of the ranges and the owner, so new hosts or ranges build a new image and an old one is never overwritten.
 //
 // The source is fetched by the commit's full id inside the build, and checked to be that commit before anything is
 // built: no archive passes through another hand. The commit id is the one anchor. GitHub serves any commit of a
@@ -62,6 +63,7 @@ export const IMAGES_VARIABLES = {
 	manifestObject: 'FABRIKA_PROXY_MANIFEST_OBJECT',
 	manifestSha256: 'FABRIKA_PROXY_MANIFEST_SHA256',
 	trustedProxies: 'FABRIKA_PROXY_TRUSTED_PROXIES',
+	sessionOwner: 'FABRIKA_PROXY_SESSION_OWNER_JSON',
 } satisfies Readonly<Record<string, string>>
 
 /**
@@ -109,7 +111,7 @@ export const AWS_IMAGES_BUILDSPEC = [
 	} ${SOURCE}; fi`,
 	`      - if [ ${
 		v(IMAGES_VARIABLES.kind)
-	} = proxy ]; then DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --build-arg ${IMAGES_VARIABLES.trustedProxies} --file ${SOURCE}/packages/proxy/Dockerfile --tag ${
+	} = proxy ]; then DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --build-arg ${IMAGES_VARIABLES.trustedProxies} --build-arg ${IMAGES_VARIABLES.sessionOwner} --file ${SOURCE}/packages/proxy/Dockerfile --tag ${
 		v(IMAGES_VARIABLES.image)
 	} ${SOURCE}; fi`,
 	`      - docker push ${v(IMAGES_VARIABLES.image)}`,
@@ -217,6 +219,8 @@ export type AwsPlatformImage =
 		readonly manifestSha256: string
 		/** The platform VPC's balancer subnets, sorted and comma-joined (`awsTrustedProxies`). */
 		readonly trustedProxies: string
+		/** IAM's route: its public issuer and the private upstream the proxy dials (`awsProxySessionOwner`). */
+		readonly sessionOwner: { readonly issuer: string; readonly upstream: string }
 	}
 
 export interface AwsImagesBuildInput {
@@ -236,15 +240,23 @@ const COMMIT = /^[0-9a-f]{40}$/
 const SHA256 = /^[0-9a-f]{64}$/
 
 /**
- * The image's tag: the commit, and for the proxy the manifest's digest and the digest of the trusted ranges too, each
- * shortened. Everything the proxy's build bakes in is in its tag, so an image found by its tag is the one these inputs
- * build, never one built under other ranges.
+ * The image's tag: the commit, and for the proxy the manifest's digest and the digest of the trusted ranges and the
+ * session owner too, each shortened. Everything the proxy's build bakes in is in its tag, so an image found by its tag
+ * is the one these inputs build, never one built under other ranges or another owner.
  */
 export function awsPlatformImageTag(commitSha: string, image: AwsPlatformImage): string {
 	if (image.kind === 'services') return commitSha
-	const ranges = createHash('sha256').update(image.trustedProxies, 'utf8').digest('hex')
-	return `${commitSha.slice(0, 12)}-${image.manifestSha256.slice(0, 16)}-${ranges.slice(0, 8)}`
+	const baked = createHash('sha256').update(`${image.trustedProxies}\n${sessionOwnerJson(image.sessionOwner)}`, 'utf8').digest('hex')
+	return `${commitSha.slice(0, 12)}-${image.manifestSha256.slice(0, 16)}-${baked.slice(0, 8)}`
 }
+
+/** The owner as the proxy's config generator reads it: exactly these two fields, in this order. */
+function sessionOwnerJson(owner: { readonly issuer: string; readonly upstream: string }): string {
+	return JSON.stringify({ issuer: owner.issuer, upstream: owner.upstream })
+}
+
+const ISSUER = /^https:\/\/[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/
+const UPSTREAM = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?:[0-9]{1,5}$/
 
 /** Where the operator's command writes the platform proxy's manifest: under `platform/` of the sources bucket. */
 export function awsPlatformManifestKey(commitSha: string, manifestSha256: string): string {
@@ -259,6 +271,9 @@ export function awsImagesBuildStart(input: AwsImagesBuildInput): CodeBuildStart 
 	if (!COMMIT.test(input.commitSha)) throw new Error("aws: the platform's commit is not a full commit id")
 	if (image.kind === 'proxy' && (!SHA256.test(image.manifestSha256) || !IPV4_CIDR_LIST.test(image.trustedProxies))) {
 		throw new Error("aws: the platform proxy's manifest digest or trusted ranges are of another form")
+	}
+	if (image.kind === 'proxy' && (!ISSUER.test(image.sessionOwner.issuer) || !UPSTREAM.test(image.sessionOwner.upstream))) {
+		throw new Error("aws: the platform proxy's session owner is of another form")
 	}
 	const registry = `${accountId}.dkr.ecr.${region}.amazonaws.com`
 	const repository = image.kind === 'services' ? AWS_SERVICES_REPOSITORY : AWS_PLATFORM_PROXY_REPOSITORY
@@ -277,6 +292,7 @@ export function awsImagesBuildStart(input: AwsImagesBuildInput): CodeBuildStart 
 				[IMAGES_VARIABLES.manifestObject]: { value: `${awsSourcesBucket(accountId)}/${awsPlatformManifestKey(input.commitSha, image.manifestSha256)}` },
 				[IMAGES_VARIABLES.manifestSha256]: { value: image.manifestSha256 },
 				[IMAGES_VARIABLES.trustedProxies]: { value: image.trustedProxies },
+				[IMAGES_VARIABLES.sessionOwner]: { value: sessionOwnerJson(image.sessionOwner) },
 			}),
 		},
 		timeoutMinutes: AWS_IMAGES_TIMEOUT_MINUTES,

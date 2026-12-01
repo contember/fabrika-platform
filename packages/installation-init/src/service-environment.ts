@@ -91,9 +91,18 @@ const iamAuthentication = ({ passwordEnabled, oidc }: InstallationAuthentication
 	return [...switches, ['OIDC_ISSUER', oidc.issuer], ['OIDC_CLIENT_ID', oidc.clientId], [IAM_OIDC_CLIENT_SECRET_VARIABLE, oidc.clientSecret]]
 }
 
-/** Compared byte-for-byte against a token's `iss`, so it is the PUBLIC issuer, never the private upstream. */
-const proxySessionOwner = (input: PlatformPlacementInput): string =>
-	JSON.stringify({ issuer: platformOrigin(input.scheme, input.hosts.iam), upstream: input.iamUpstream })
+/**
+ * The platform proxy's `FABRIKA_PROXY_SESSION_OWNER_JSON`: IAM's route, whose login cookie the proxy keeps and whose hop
+ * carries IAM's proxy secret. The issuer is compared byte-for-byte against a token's `iss`, so it is the PUBLIC one,
+ * never the private upstream.
+ */
+export function platformProxySessionOwner(
+	input: Pick<PlatformPlacementInput, 'scheme' | 'hosts' | 'iamUpstream'>,
+): { issuer: string; upstream: string } {
+	return { issuer: platformOrigin(input.scheme, input.hosts.iam), upstream: input.iamUpstream }
+}
+
+const proxySessionOwner = (input: PlatformPlacementInput): string => JSON.stringify(platformProxySessionOwner(input))
 
 /**
  * EVERY fabrika variable a bring-up places, per service.
@@ -171,8 +180,8 @@ export const INSTALLATION_SECRET_VARIABLES: Readonly<Record<PlatformService, rea
 }
 
 /**
- * The secret the platform proxy sends IAM's route, so IAM honours the request id only from the proxy
- * (ADR-0022 rule 5). Derived from the provisioning key, which every deploy holds, so each deploy writes the same value
+ * The secret the platform proxy sends on every installation route (IAM's own and Control's, whose gateway relays it to
+ * IAM), so IAM honours the request id and the client address only from the proxy (ADR-0022 rule 5). Derived from the provisioning key, which every deploy holds, so each deploy writes the same value
  * and nothing stores or reads one back. Never from the proxy key: namespace proxies hold that one.
  */
 export const deriveIamProxySecret = (provisioningKey: string): string =>
@@ -225,7 +234,7 @@ export const deployedServiceEnvironment = (input: DeployedServiceInput): Platfor
 			['ENVIRONMENT', input.environment],
 			['FABRIKA_IAM_ISSUER', iamOrigin],
 			['FABRIKA_PROXY_SESSION_OWNER_JSON', proxySessionOwner(input)],
-			// Caddy sends it on the session owner's route.
+			// Caddy sends it on every installation route of the proxy that owns IAM's session.
 			[IAM_PROXY_SECRET_VARIABLE, iamProxySecret],
 		]),
 		control: new Map([

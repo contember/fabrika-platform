@@ -27,6 +27,8 @@ function matches(pattern: string, value: string): boolean {
 
 const COMMIT = '0123456789abcdef0123456789abcdef01234567'
 const MANIFEST = 'a'.repeat(64)
+const OWNER = { issuer: 'https://iam.example.com', upstream: 'iam:3000' }
+const OWNER_JSON = JSON.stringify(OWNER)
 const base = {
 	accountId: '123456789012',
 	region: 'eu-central-1',
@@ -108,7 +110,9 @@ describe("the platform's images", () => {
 		expect(check).toBeGreaterThan(spec.indexOf('aws s3 cp'))
 		expect(check).toBeLessThan(spec.indexOf('docker build'))
 		expect(spec).toContain('packages/provider-aws/platform.Dockerfile')
-		expect(spec).toContain(`--build-arg ${IMAGES_VARIABLES.trustedProxies} --file /tmp/fabrika-source/packages/proxy/Dockerfile`)
+		expect(spec).toContain(
+			`--build-arg ${IMAGES_VARIABLES.trustedProxies} --build-arg ${IMAGES_VARIABLES.sessionOwner} --file /tmp/fabrika-source/packages/proxy/Dockerfile`,
+		)
 		for (const value of [COMMIT, '123456789012', 'contember']) expect(spec).not.toContain(value)
 	})
 
@@ -125,19 +129,24 @@ describe("the platform's images", () => {
 		})
 	})
 
-	test("the proxy's build: tagged by the commit and the manifest, its manifest under the platform's prefix, the balancers' ranges", () => {
-		const image: AwsPlatformImage = { kind: 'proxy', manifestSha256: MANIFEST, trustedProxies: '10.80.240.0/24,10.80.241.0/24' }
+	test("the proxy's build: tagged by the commit and the manifest, its manifest under the platform's prefix, the balancers' ranges, IAM's route", () => {
+		const image: AwsPlatformImage = { kind: 'proxy', manifestSha256: MANIFEST, trustedProxies: '10.80.240.0/24,10.80.241.0/24', sessionOwner: OWNER }
 		const start = awsImagesBuildStart({ ...base, image })
-		const ranges = createHash('sha256').update('10.80.240.0/24,10.80.241.0/24').digest('hex').slice(0, 8)
-		expect(awsPlatformImageTag(COMMIT, image)).toBe(`${COMMIT.slice(0, 12)}-${MANIFEST.slice(0, 16)}-${ranges}`)
-		// Other trusted ranges are another image, never the one built under these.
+		const baked = createHash('sha256').update(`10.80.240.0/24,10.80.241.0/24\n${OWNER_JSON}`).digest('hex').slice(0, 8)
+		expect(awsPlatformImageTag(COMMIT, image)).toBe(`${COMMIT.slice(0, 12)}-${MANIFEST.slice(0, 16)}-${baked}`)
+		// Other trusted ranges or another owner are another image, never the one built under these.
 		expect(awsPlatformImageTag(COMMIT, { ...image, trustedProxies: '10.81.240.0/24,10.81.241.0/24' })).not.toBe(awsPlatformImageTag(COMMIT, image))
+		expect(awsPlatformImageTag(COMMIT, { ...image, sessionOwner: { ...OWNER, issuer: 'https://iam2.example.com' } })).not.toBe(
+			awsPlatformImageTag(COMMIT, image),
+		)
 		expect(start.variables).toMatchObject({
 			FABRIKA_PLATFORM_IMAGE_KIND: { value: 'proxy' },
 			FABRIKA_IMAGE: { value: `123456789012.dkr.ecr.eu-central-1.amazonaws.com/fabrika/platform/proxy:${awsPlatformImageTag(COMMIT, image)}` },
 			FABRIKA_PROXY_MANIFEST_OBJECT: { value: `fabrika-sources-123456789012/${awsPlatformManifestKey(COMMIT, MANIFEST)}` },
 			FABRIKA_PROXY_MANIFEST_SHA256: { value: MANIFEST },
 			FABRIKA_PROXY_TRUSTED_PROXIES: { value: '10.80.240.0/24,10.80.241.0/24' },
+			// What `packages/proxy/src/generate-config.ts` reads: without it the proxy sends IAM no proxy secret.
+			FABRIKA_PROXY_SESSION_OWNER_JSON: { value: OWNER_JSON },
 		})
 		expect(awsPlatformManifestKey(COMMIT, MANIFEST).startsWith('platform/')).toBe(true)
 	})
@@ -147,9 +156,17 @@ describe("the platform's images", () => {
 		expect(() => awsImagesBuildStart({ ...base, commitSha: 'main', image: services })).toThrow('commit')
 		expect(() => awsImagesBuildStart({ ...base, repository: 'https://github.com/contember/fabrika-platform', image: services })).toThrow('repository')
 		expect(() => awsImagesBuildStart({ ...base, accountId: '1', image: services })).toThrow('account')
-		expect(() => awsImagesBuildStart({ ...base, image: { kind: 'proxy', manifestSha256: 'x', trustedProxies: '10.80.240.0/24' } })).toThrow('manifest')
-		expect(() => awsImagesBuildStart({ ...base, image: { kind: 'proxy', manifestSha256: MANIFEST, trustedProxies: '10.80.240.0/24; id' } })).toThrow(
-			'trusted ranges',
+		const proxy: Extract<AwsPlatformImage, { kind: 'proxy' }> = {
+			kind: 'proxy',
+			manifestSha256: MANIFEST,
+			trustedProxies: '10.80.240.0/24',
+			sessionOwner: OWNER,
+		}
+		expect(() => awsImagesBuildStart({ ...base, image: { ...proxy, manifestSha256: 'x' } })).toThrow('manifest')
+		expect(() => awsImagesBuildStart({ ...base, image: { ...proxy, trustedProxies: '10.80.240.0/24; id' } })).toThrow('trusted ranges')
+		expect(() => awsImagesBuildStart({ ...base, image: { ...proxy, sessionOwner: { ...OWNER, issuer: 'http://iam.example.com' } } })).toThrow(
+			'session owner',
 		)
+		expect(() => awsImagesBuildStart({ ...base, image: { ...proxy, sessionOwner: { ...OWNER, upstream: 'iam:3000;id' } } })).toThrow('session owner')
 	})
 })

@@ -39,6 +39,7 @@ import {
 	awsPlatformManifestKey,
 	IMAGES_VARIABLES,
 } from './images'
+import { awsProxySessionOwner } from './parameters'
 import type { AwsPlatformManifest } from './platform-manifest'
 
 /** How often a build is read while it runs. */
@@ -74,7 +75,12 @@ export async function buildAwsPlatformImages(run: AwsImagesBuildRun): Promise<Aw
 	if (createHash('sha256').update(bytes).digest('hex') !== manifest.sha256) {
 		throw new Error("aws: the platform proxy's manifest is not the one its digest names")
 	}
-	const proxy: AwsPlatformImage = { kind: 'proxy', manifestSha256: manifest.sha256, trustedProxies: awsTrustedProxies(run.state.platform) }
+	const proxy: AwsPlatformImage = {
+		kind: 'proxy',
+		manifestSha256: manifest.sha256,
+		trustedProxies: awsTrustedProxies(run.state.platform),
+		sessionOwner: awsProxySessionOwner(run.state.plan),
+	}
 	if ((await run.ecr.findImage(AWS_PLATFORM_PROXY_REPOSITORY, { tag: awsPlatformImageTag(release.commitSha, proxy) }, run.signal)) === null) {
 		await run.manifestWriter(awsPlatformManifestKey(release.commitSha, manifest.sha256)).complete(
 			{ last: bytes, parts: 1, bytes: bytes.byteLength },

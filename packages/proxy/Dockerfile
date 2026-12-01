@@ -36,6 +36,8 @@ WORKDIR /src
 COPY . .
 RUN bun install --frozen-lockfile --filter './packages/*'
 ARG FABRIKA_PROXY_TRUSTED_PROXIES=""
+# IAM's route on the platform proxy (its login cookie kept, IAM's proxy secret sent); a namespace proxy has none.
+ARG FABRIKA_PROXY_SESSION_OWNER_JSON=null
 RUN bun run packages/proxy/src/generate-config.ts ./proxy.manifest.json ./caddy.json --auth-upstream 127.0.0.1:9000
 RUN bun build --compile --target=bun-linux-x64-musl ./packages/proxy/src/main.ts --outfile ./fabrika-proxy
 

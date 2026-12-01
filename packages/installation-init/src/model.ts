@@ -261,7 +261,7 @@ export const platformInstallationModel = (input: PlatformInstallationModelInput)
 					// IAM's proxy key, under the name the proxy reads.
 					generated('FABRIKA_IAM_KEY', 'proxyKey'),
 					derived('FABRIKA_PROXY_SESSION_OWNER_JSON'),
-					// Caddy sends it on the session owner's route.
+					// Caddy sends it on every installation route of the proxy that owns IAM's session.
 					{ kind: 'derived', name: IAM_PROXY_SECRET_VARIABLE, sensitive: true },
 				],
 				public: true,
