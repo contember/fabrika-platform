@@ -49,8 +49,10 @@ import {
 	type RunnerIamReconcile,
 } from './runner-protocol'
 import { type CloudflareApiFetch, type WorkerSecretsOptions, writeApplicationSecrets } from './worker-secrets'
+import { cloudflareAuthoring } from './workspace-authoring'
 
 export * from './runner-protocol'
+export { CLOUDFLARE_ISOLATED_BUILD, CLOUDFLARE_PROTECTED_FILES, CLOUDFLARE_STAGE_DEPLOY_REFUSAL, cloudflareAuthoring } from './workspace-authoring'
 
 /** Persisted Cloudflare target data. Installation credentials never enter this envelope. */
 export interface CloudflareStoredTarget {
@@ -247,6 +249,8 @@ export interface CloudflareControlOptions {
 	readonly cloudflareFetch?: CloudflareApiFetch
 	/** Overridable for tests; how long a rollback's code update may take (`CODE_UPDATE_TIMEOUT_MS`). */
 	readonly codeUpdateTimeoutMs?: number
+	/** Overridable for tests; whether the runner builds a workspace commit apart from the account token (`CLOUDFLARE_ISOLATED_BUILD`). */
+	readonly isolatedBuild?: boolean
 }
 
 const BOUNDARY_INTERVAL_MS = 10_000
@@ -463,6 +467,9 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	applicationRoot: (source) => checkoutRelativeDirectory(source.workerDir),
 	applicationDialect: 'sqlite',
 	source: { binding: 'connection' },
+	// MCP authoring (ADR-0049): a second, unprotected environment of the app is its stage. `deploy_stage` waits for the
+	// runner to build a workspace commit apart from the account token.
+	authoring: cloudflareAuthoring(options.isolatedBuild),
 	resolveSource: async (input) => {
 		input.signal.throwIfAborted()
 		const registration = normalizeRegistration(input)

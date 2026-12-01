@@ -25,7 +25,7 @@ export function controlMcpRoute(
 	rules: AppRules,
 ): (request: Request) => Promise<Response> {
 	if (provider.authoring === undefined) throw new Error(`MCP authoring is on, but the ${provider.id} provider supports no authoring target`)
-	const { protectedFiles } = provider.authoring
+	const { protectedFiles, stageDeployRefusal } = provider.authoring
 	const publicOrigin = controlPublicOrigin(env)
 	if (publicOrigin === undefined) throw new Error('MCP authoring is on, but FABRIKA_CONTROL_DOMAIN names no public origin to derive its resource from')
 	const resource = controlMcpResource(publicOrigin)
@@ -54,6 +54,7 @@ export function controlMcpRoute(
 			signal,
 			consoleOrigin: publicOrigin,
 			protectedFiles,
+			...(stageDeployRefusal === undefined ? {} : { stageDeployRefusal }),
 			...(sandboxes === undefined ? {} : { devSandboxRemoval: devSandboxRemoval(sandboxes) }),
 			dev: env.DEV_SOURCE === undefined || sandboxes === undefined ? undefined : {
 				signals: env.DEV_SOURCE.signals,
