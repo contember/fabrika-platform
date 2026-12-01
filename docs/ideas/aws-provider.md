@@ -305,7 +305,7 @@ the resource types it cannot check as `NOT_CHECKED`, so it is a report, not a ga
 | What                           | AWS                                                                                                                                                     |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | PostgreSQL                     | Automated backups, PITR to any second up to about five minutes ago, retention up to 35 days; free up to the provisioned storage, then $0.103 a GB-month |
-| A restore                      | Creates a new instance: Fabrika needs a repoint step (new endpoint into the secrets, redeploy)                                                          |
+| A restore                      | Creates a new instance, which takes the old one's identifier and so its endpoint: `platform restore` ([runbook](../reference/restoring-on-aws.md))      |
 | Before a destructive migration | `CreateDBSnapshot` from the provider's `backupBeforeMigrations` (shared prerequisite N11)                                                               |
 | Files                          | Bucket versioning with a 30-day noncurrent expiry; AWS Backup for longer retention or a copy to a second region                                         |
 | The backup view (backlog 212)  | `DescribeDBInstances` returns the retention and the latest restorable time                                                                              |

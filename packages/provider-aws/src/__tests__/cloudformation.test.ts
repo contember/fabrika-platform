@@ -133,4 +133,25 @@ describe('cloudFormationClient', () => {
 		})
 		expect(calls).toEqual([])
 	})
+
+	test('reads one resource of a stack by its logical id; an answer about another resource is invalid', async () => {
+		const detail = (logical: string, physical: string) =>
+			`<StackResourceDetail><LogicalResourceId>${logical}</LogicalResourceId><PhysicalResourceId>${physical}</PhysicalResourceId>`
+			+ '<ResourceType>AWS::RDS::DBInstance</ResourceType><ResourceStatus>CREATE_COMPLETE</ResourceStatus></StackResourceDetail>'
+		const { options, calls } = fakeAwsQuery(CLOUDFORMATION, {
+			DescribeStackResource: () => detail('Database', 'fabrika-platform-database-database-1a2b3c'),
+		})
+		expect(await cloudFormationClient(options).describeStackResource('fabrika-platform-database', 'Database')).toEqual({
+			physicalId: 'fabrika-platform-database-database-1a2b3c',
+			type: 'AWS::RDS::DBInstance',
+		})
+		expect(calls[0]?.parameters).toEqual({ StackName: 'fabrika-platform-database', LogicalResourceId: 'Database' })
+		const other = fakeAwsQuery(CLOUDFORMATION, { DescribeStackResource: () => detail('DatabaseGroup', 'sg-0123456789abcdef0') })
+		await expect(cloudFormationClient(other.options).describeStackResource('fabrika-platform-database', 'Database')).rejects.toMatchObject({
+			code: 'invalid_answer',
+		})
+		await expect(cloudFormationClient(other.options).describeStackResource('fabrika-platform-database', 'Data-base')).rejects.toMatchObject({
+			code: 'invalid_request',
+		})
+	})
 })

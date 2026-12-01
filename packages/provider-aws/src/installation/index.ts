@@ -15,7 +15,8 @@ import { fileURLToPath } from 'node:url'
 import { awsAdmitFirstAdministrator, awsSchemaReconciler, parseAwsAdminArgs, runAwsAdmin } from './admin'
 import { consoleAction, ghAwsInitGithub, parseAwsInitArgs, runAwsInit } from './init'
 import { parseAwsInstallArgs, parseAwsUpgradeArgs } from './options'
-import { awsPlatformClients, environmentCredentials, runAwsPlatform } from './run'
+import { parseAwsRestoreArgs, runAwsRestore } from './restore'
+import { awsPlatformClients, awsRestoreClients, environmentCredentials, runAwsPlatform } from './run'
 
 const USAGE = `AWS installation (under construction: not yet run against an account)
 
@@ -28,6 +29,7 @@ Commands:
   fabrika platform admin   --provider=aws --account-id=<12 digits> --region=<region> --email=<address> [--reissue]
   fabrika platform init    --provider=aws --account-id=<12 digits> --region=<region> --repo=<owner/name>
                            --tag=<published tag> --base-image=<image@sha256:...> [--checkout=<dir>] [--yes]
+  fabrika platform restore --provider=aws --account-id=<12 digits> --region=<region> --to=<latest|ISO 8601 time> [--yes]
 
 \`install\` makes an installation in an AWS account and region that holds none, or finishes one that stopped
 before its services were created; \`upgrade\` moves an existing one to a release, and finishes an install that
@@ -84,11 +86,18 @@ named after the installation's environment, with the role's ARN, the account, th
 needs \`gh\` signed in with rights to create the repository. Add a required reviewer to that Environment, so a person
 approves every upgrade: init prints the command. Each step asks first.
 
+\`restore\` brings the installation's database back to its state at --to (FABRIKA_AWS_RESTORE_TO: \`latest\`, or a
+time with its offset, 2026-12-01T10:15:00Z) and serves IAM, Control and Operations from it. RDS restores a copy, the
+copy takes the database instance's identifier (so no endpoint, stack output or parameter changes), and the three
+services are redeployed. The replaced instance is kept, deletion-protected, with everything written after that time.
+Run the same command again, with the same --to, to resume one that stopped. The procedure, the check and the times:
+docs/reference/restoring-on-aws.md in the release's repository.
+
 Credentials: the operator's own, as \`aws configure export-credentials --format env\` prints them
 (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN). They are never logged.
 `
 
-const COMMANDS: readonly InstallationCommand[] = ['install', 'upgrade', 'admin', 'init', 'guide']
+const COMMANDS: readonly InstallationCommand[] = ['install', 'upgrade', 'admin', 'init', 'restore', 'guide']
 
 /** The operator's guide of this release, shipped beside this module. */
 export const readAwsInstallationGuide = (): Promise<string> => Bun.file(fileURLToPath(new URL('./guide.md', import.meta.url))).text()
@@ -169,6 +178,23 @@ export const installationCli: InstallationCli = {
 				sleep,
 				log,
 				action: consoleAction,
+			})
+			return
+		}
+		if (command === 'restore') {
+			const options = parseAwsRestoreArgs(argv, process.env)
+			const credentials = environmentCredentials(process.env)
+			const clients = awsPlatformClients(options, credentials)
+			const log = (line: string): void => console.info(line)
+			await runAwsRestore({
+				options,
+				sts: clients.sts,
+				...awsRestoreClients(options, credentials),
+				tasks: clients.tasks,
+				confirmations: confirmations(options.unattended, process.stdin, log, "replaces the installation's database with a restored copy"),
+				signal: new AbortController().signal,
+				sleep,
+				log,
 			})
 			return
 		}

@@ -19,6 +19,8 @@ behaviour.
   approves an access change, and what is decided but not built.
 - [`security-guarantees.md`](security-guarantees.md) — for whoever chooses or audits an installation: what the design
   guarantees, what can go wrong scenario by scenario, and what stays with the organization.
+- [`restoring-on-aws.md`](restoring-on-aws.md) — bring an AWS installation's platform database back to a past time:
+  `fabrika platform restore --provider=aws`, its steps, the check, the clean-up and the same steps by hand.
 - [`installing-on-zerops.md`](installing-on-zerops.md) — the operator's procedure from an empty
   Zerops account to a serving application: prerequisites, the command order, and a check per step.
 - [`application-runtime.md`](application-runtime.md) — the `@fabrika/app` serving

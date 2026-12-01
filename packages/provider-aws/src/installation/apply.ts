@@ -286,27 +286,37 @@ async function untilStopped(input: AwsPlatformApplyInput, run: EcsTaskRun): Prom
 	return current
 }
 
+/** What a redeploy of platform services reads and writes with. */
+export interface AwsPlatformRedeployInput {
+	readonly tasks: Pick<EcsPlatformTasks, 'describeService' | 'redeployService'>
+	readonly signal: AbortSignal
+	readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
+	readonly log: (line: string) => void
+	readonly now?: () => number
+}
+
+/** The platform service `name` as ECS answers it; one no longer active is an error. */
+async function readPlatformService(input: AwsPlatformRedeployInput, name: string): Promise<EcsPlatformService> {
+	const service = await input.tasks.describeService(AWS_PLATFORM_CLUSTER, name, input.signal)
+	if (service === null) throw new Error(`aws: the platform service ${name} is not active`)
+	return service
+}
+
+function primaryOf(name: string, service: EcsPlatformService): EcsPlatformService['deployments'][number] {
+	const primary = service.deployments.find((deployment) => deployment.status === 'primary')
+	if (primary === undefined) throw new Error(`aws: the platform service ${name} has no primary deployment`)
+	return primary
+}
+
 /**
  * Redeploys, once, each platform service whose current deployment may predate an endpoint it dials, or its task's
  * parameters as `modifiedAt` dates them (step 7 above), and waits until each rollout completes.
  */
 async function connectServices(input: AwsPlatformApplyInput, modifiedAt: AwsParametersWritten['modifiedAt']): Promise<void> {
-	const { tasks, signal, log } = input
-	const now = input.now ?? Date.now
-	const read = async (name: string): Promise<EcsPlatformService> => {
-		const service = await tasks.describeService(AWS_PLATFORM_CLUSTER, name, signal)
-		if (service === null) throw new Error(`aws: the platform service ${name} is not active`)
-		return service
-	}
-	const primaryOf = (name: string, service: EcsPlatformService) => {
-		const primary = service.deployments.find((deployment) => deployment.status === 'primary')
-		if (primary === undefined) throw new Error(`aws: the platform service ${name} has no primary deployment`)
-		return primary
-	}
 	const published = AWS_PLATFORM_SERVICE_TASKS.map(awsPlatformServiceName)
 	const names = [...published, awsPlatformServiceName('proxy')]
 	const services = new Map<string, EcsPlatformService>()
-	for (const name of names) services.set(name, await read(name))
+	for (const name of names) services.set(name, await readPlatformService(input, name))
 	const lastCreated = Math.max(...published.map((name) => services.get(name)?.createdAt.getTime() ?? 0))
 	const written = new Map(PLATFORM_SERVICES.map((task) => [awsPlatformServiceName(task), modifiedAt[task]?.getTime() ?? 0]))
 	const stale = names.filter((name) => {
@@ -315,20 +325,29 @@ async function connectServices(input: AwsPlatformApplyInput, modifiedAt: AwsPara
 		const started = primaryOf(name, service).createdAt.getTime()
 		return started < lastCreated + ENDPOINT_MARGIN_MS || started < (written.get(name) ?? 0)
 	})
+	await redeployPlatformServices(input, stale, 'whose tasks started before every platform service existed or before its parameters changed')
+}
+
+/**
+ * Starts a new deployment of each platform service in `names` (its tasks start again on the revision they run) and
+ * waits until every rollout completes; a failed one stops the run. `why` ends each service's log line.
+ */
+export async function redeployPlatformServices(input: AwsPlatformRedeployInput, names: readonly string[], why: string): Promise<void> {
+	const { tasks, signal, log } = input
+	const now = input.now ?? Date.now
 	const before = new Map<string, string>()
-	for (const name of stale) {
-		const service = services.get(name)
-		if (service !== undefined) before.set(name, primaryOf(name, service).id)
+	for (const name of names) {
+		before.set(name, primaryOf(name, await readPlatformService(input, name)).id)
 		await tasks.redeployService(AWS_PLATFORM_CLUSTER, name, signal)
-		log(`aws: redeploying ${name}, whose tasks started before every platform service existed or before its parameters changed`)
+		log(`aws: redeploying ${name}, ${why}`)
 	}
 	const giveUpAt = now() + AWS_ROLLOUT_TIMEOUT_MS
-	const waiting = new Set(stale)
+	const waiting = new Set(names)
 	while (waiting.size > 0) {
 		if (now() >= giveUpAt) throw new Error(`aws: ${[...waiting].join(', ')} did not roll out within ${AWS_ROLLOUT_TIMEOUT_MS / 60_000} minutes`)
 		await input.sleep(AWS_ROLLOUT_POLL_MS, signal)
 		for (const name of [...waiting]) {
-			const service = await readAgainLater(() => read(name))
+			const service = await readAgainLater(() => readPlatformService(input, name))
 			if (service === UNREAD) continue
 			const primary = primaryOf(name, service)
 			// The redeploy's own deployment, once ECS made it the primary one.
