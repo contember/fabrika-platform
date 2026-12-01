@@ -117,6 +117,8 @@ services:
       HUMAN_EMAIL_DOMAINS: "[]"
       HUMAN_EMAILS: "[]"
       IAM_BOOTSTRAP_ADMINS: '["admin@local.test"]'
+      # No balancer stands in front of the local platform proxy, so the address it writes is the browser's own.
+      FABRIKA_IAM_CLIENT_ADDRESS_HEADER: X-Fabrika-Client-Ip
     networks:
       platform:
         aliases: [iam.fabrika.localhost]

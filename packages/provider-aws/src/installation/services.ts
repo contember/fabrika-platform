@@ -56,7 +56,7 @@ import type { AwsBalancersOutputs } from './balancers'
 import { AWS_DATABASE_ADMIN_PASSWORD_PARAMETER, AWS_DATABASE_SERVICES, type AwsDatabaseOutputs, awsDatabasePasswordParameter } from './database'
 import { AWS_DATABASE_SETUP_VARIABLES, awsDatabaseSetupPasswordVariable } from './database-setup-main'
 import { AWS_PLATFORM_PROXY_REPOSITORY, AWS_SERVICES_REPOSITORY } from './images'
-import { awsInstallationModel, awsJobInterval } from './model'
+import { AWS_PROVIDER_VARIABLES, awsInstallationModel, awsJobInterval } from './model'
 import type { AwsNetworkOutputs } from './network'
 import {
 	AWS_ACCOUNT_ID_FORM,
@@ -127,11 +127,18 @@ function serviceCommands(
  * installation model's `fixed` and `address` variables; a Service Connect name is the task's, as the model's host is.
  */
 const FIXED_VARIABLES: Readonly<Record<AwsPlatformTask, Readonly<Record<string, string>>>> = {
-	iam: Object.fromEntries(staticEnvironment(awsInstallationModel, 'iam')),
+	iam: Object.fromEntries([...staticEnvironment(awsInstallationModel, 'iam'), ...providerFixed('iam')]),
 	control: Object.fromEntries(staticEnvironment(awsInstallationModel, 'control')),
 	operations: Object.fromEntries(staticEnvironment(awsInstallationModel, 'operations')),
 	proxy: {},
 	setup: {},
+}
+
+/** A task's AWS variables of the `fixed` kind (`model.ts`), which the template sets like the model's. */
+function providerFixed(task: 'iam' | 'control' | 'operations'): Array<readonly [string, string]> {
+	return AWS_PROVIDER_VARIABLES[task].flatMap((variable): Array<readonly [string, string]> =>
+		variable.kind === 'fixed' ? [[variable.name, variable.value]] : []
+	)
 }
 
 /**

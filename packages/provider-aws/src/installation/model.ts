@@ -3,6 +3,7 @@
 // model's kinds. What stays AWS's own (task sizes, the images' fixed names, the security groups' wording, the stacks'
 // order) is in `services.ts`, `runtime.ts` and `apply.ts`.
 
+import { CLIENT_ADDRESS_HEADER, IAM_CLIENT_ADDRESS_HEADER_VARIABLE } from '@fabrika/auth-core'
 import {
 	checkProviderVariables,
 	type InstallationSecrets,
@@ -58,16 +59,21 @@ export const AWS_CONTROL_VARIABLES: readonly ModelVariable[] = checkProviderVari
 ])
 
 /**
- * IAM's retentions (`packages/iam/src/retention.ts`), the installation's choices, derived from its record so an upgrade
- * that changes one writes it. The audit retention is written only when the operator chose one: without it IAM keeps
- * every audit event, so a run that finds it after the choice went back to forever withdraws it.
+/**
+ * IAM's AWS variables. Its retentions (`packages/iam/src/retention.ts`), the installation's choices, derived from its
+ * record so an upgrade that changes one writes it; the audit retention is written only when the operator chose one:
+ * without it IAM keeps every audit event, so a run that finds it after the choice went back to forever withdraws it.
+ * And the client-address header: the platform proxy's image trusts the balancer's subnets (`awsTrustedProxies`), so the
+ * address it writes in `CLIENT_ADDRESS_HEADER` is the client's own, and IAM may key its per-client bucket and audit
+ * rows on it.
  */
 export const AWS_IAM_VARIABLES: readonly ModelVariable[] = checkProviderVariables(awsInstallationModel, 'iam', [
 	derived('FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS'),
 	{ kind: 'derived', name: 'FABRIKA_IAM_AUDIT_RETENTION_DAYS', sensitive: false, when: 'provider-option' },
+	{ kind: 'fixed', name: IAM_CLIENT_ADDRESS_HEADER_VARIABLE, value: CLIENT_ADDRESS_HEADER },
 ])
 
-/** Each task's AWS variables beside the model's: IAM's retentions and Control's. */
+/** Each task's AWS variables beside the model's: IAM's retentions and client-address header, and Control's. */
 export const AWS_PROVIDER_VARIABLES: Readonly<Record<PlatformService, readonly ModelVariable[]>> = {
 	iam: AWS_IAM_VARIABLES,
 	operations: [],

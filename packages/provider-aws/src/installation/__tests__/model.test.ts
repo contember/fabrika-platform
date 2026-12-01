@@ -132,12 +132,13 @@ describe('AWS renders the installation model', () => {
 		expect(control.filter((name) => name.startsWith('FABRIKA_AWS_')).sort()).toEqual(
 			AWS_CONTROL_VARIABLES.map((variable) => ('name' in variable ? variable.name : '')).sort(),
 		)
-		// IAM's AWS variables are its two retentions, each derived.
+		// IAM's AWS variables are its two retentions, each derived, and the fixed client-address header.
 		expect(desired.derived.get('iam')?.get('FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS')).toBe('30')
 		expect(desired.derived.get('iam')?.get('FABRIKA_IAM_AUDIT_RETENTION_DAYS')).toBe('365')
 		expect(AWS_PROVIDER_VARIABLES.iam.map((variable) => ('name' in variable ? variable.name : '')).sort()).toEqual([
 			'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 			'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS',
+			'FABRIKA_IAM_CLIENT_ADDRESS_HEADER',
 		])
 		// A derived one is replaced when it differs; the generated proxy key is written once.
 		expect(desired.derived.get('control')?.has('FABRIKA_AWS_SUBNETS')).toBe(true)
