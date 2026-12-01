@@ -1,4 +1,5 @@
 import { PROXY_TOKEN_HEADER } from '@fabrika/auth'
+import { CLIENT_ADDRESS_HEADER, PROXY_SECRET_HEADER } from '@fabrika/auth-core'
 import type { HttpService } from '@fabrika/platform'
 import { describe, expect, test } from 'bun:test'
 import { HttpIamAdminGateway } from '../bun/iam-admin'
@@ -115,6 +116,36 @@ describe('IAM admin gateway', () => {
 
 // Admission is the proxy's (ADR-0022): `console-admission.test.ts` drives cross-site, same-site and same-origin
 // sessions and bearers through the real proxy, so this gateway reads no origin at all.
+
+describe("the gateway relays what IAM attributes an administrator's record by", () => {
+	test("the proxy's secret, the client address, the request id and the user agent reach IAM unchanged", async () => {
+		let received: Headers | undefined
+		const server = Bun.serve({
+			port: 0,
+			fetch(request) {
+				received = request.headers
+				return Response.json({ ok: true })
+			},
+		})
+		try {
+			const attribution = {
+				[PROXY_SECRET_HEADER]: 'installation-proxy-secret',
+				[CLIENT_ADDRESS_HEADER]: '198.51.100.23',
+				'x-request-id': 'proxy-request',
+				'user-agent': 'Mozilla/5.0 Test',
+			}
+			const response = await forwardIamAdmin(
+				new Request('https://console.test/iam/admin/rpc', { method: 'POST', headers: { ...attribution, [PROXY_TOKEN_HEADER]: 'proxy-jwt' }, body: '{}' }),
+				{ gateway: new HttpIamAdminGateway(`http://127.0.0.1:${server.port}`), publicIamUrl: 'https://iam.test' },
+			)
+
+			expect(response.status).toBe(200)
+			for (const [name, value] of Object.entries(attribution)) expect(received?.get(name)).toBe(value)
+		} finally {
+			await server.stop(true)
+		}
+	})
+})
 
 describe('the gateway reads no origin', () => {
 	test('a state change is transported whatever its Origin, behind a balancer or not', async () => {
