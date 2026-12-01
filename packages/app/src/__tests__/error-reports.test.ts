@@ -80,6 +80,18 @@ describe('the scrubber', () => {
 		expect(values).not.toContain('https://notes.example')
 	})
 
+	test('a PEM key is scrubbed whole, escaped, with other line ends and line by line, its armor and headers aside', () => {
+		const lines = ['MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg', 'Zm9vYmFyYmF6cXV4cXV1eHF1dXhxdXV4cXV1eHF1dXg=']
+		const key = `-----BEGIN PRIVATE KEY-----\n${lines.join('\n')}\n-----END PRIVATE KEY-----\n`
+		const scrubber = environmentScrubber(environment({ PARTNER_TLS_KEY: key }))
+		const leaks = [key, JSON.stringify(key), key.replaceAll('\n', '\r\n'), `the key ends ${lines[1]}`]
+		for (const leak of leaks) {
+			const scrubbed = scrubber.scrub(leak)
+			for (const line of lines) expect(scrubbed).not.toContain(line)
+		}
+		expect(scrubber.scrub('-----BEGIN PRIVATE KEY-----')).toBe('-----BEGIN PRIVATE KEY-----')
+	})
+
 	test("the platform transport's provider and URL stay, and its key is removed", () => {
 		const platform = environmentScrubber(environment({
 			FABRIKA_EMAIL_PROVIDER: 'platform',

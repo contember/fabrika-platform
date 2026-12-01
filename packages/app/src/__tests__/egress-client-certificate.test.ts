@@ -277,6 +277,7 @@ describe.skipIf(openssl === null)('a real handshake against a server that requir
 		selfSigned('server', '/CN=localhost', 'subjectAltName=DNS:localhost', null)
 		selfSigned('client', '/CN=fabrika-client', 'extendedKeyUsage=clientAuth', PASSPHRASE)
 		selfSigned('stranger', '/CN=stranger', 'subjectAltName=DNS:localhost', null)
+		selfSigned('elsewhere', '/CN=elsewhere.example', 'subjectAltName=DNS:elsewhere.example', null)
 		server = Bun.serve({
 			hostname: 'localhost',
 			port: 0,
@@ -315,5 +316,33 @@ describe.skipIf(openssl === null)('a real handshake against a server that requir
 		installEgressGuard()
 		const certificate = { cert: files['client-cert'] ?? '', key: files['client-key'] ?? '', passphrase: PASSPHRASE, ca: files['stranger-cert'] ?? '' }
 		expect(await failure(() => runAsSite("procedure 'submit'", declared(certificate), () => fetch(`${origin}/`)))).not.toBeNull()
+	})
+
+	test("the server's name is checked even when the declared CA vouches for its certificate, issued for another host", async () => {
+		installEgressGuard()
+		// A partner's private CA usually signs many hosts: one it signed for another name answers on the declared origin.
+		const elsewhere = Bun.serve({
+			hostname: 'localhost',
+			port: 0,
+			tls: { cert: files['elsewhere-cert'], key: files['elsewhere-key'], ca: files['client-cert'], requestCert: true, rejectUnauthorized: true },
+			fetch: () => new Response('authenticated'),
+		})
+		try {
+			const target = `https://localhost:${elsewhere.port}`
+			const client = { cert: files['client-cert'] ?? '', key: files['client-key'] ?? '', passphrase: PASSPHRASE }
+			// The certificate and the CA are otherwise good: under the name the certificate was issued for, it passes.
+			const named = await fetch(`${target}/`, {
+				keepalive: false,
+				tls: { ...client, ca: files['elsewhere-cert'] ?? '', serverName: 'elsewhere.example' },
+			})
+			expect(await named.text()).toBe('authenticated')
+			const certificate = { ...client, ca: files['elsewhere-cert'] ?? '' }
+			const refusal = await failure(() =>
+				runAsSite("procedure 'submit'", { origins: [target], certificates: new Map([[target, certificate]]) }, () => fetch(`${target}/`))
+			)
+			expect(String(refusal)).toContain('ERR_TLS_CERT_ALTNAME_INVALID')
+		} finally {
+			await elsewhere.stop(true)
+		}
 	})
 })

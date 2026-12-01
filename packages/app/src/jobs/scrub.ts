@@ -86,7 +86,16 @@ function safeDecode(part: string): string {
 	}
 }
 
-/** Every value of `environment` that is a secret, with the user and password of a URL-shaped one. */
+/**
+ * The body lines of each PEM block in `value` (a client certificate's key, ADR-0093): a report that carries the block
+ * escaped (`\n`), with other line ends, or only in part, holds no copy of the whole value, but each of these lines.
+ */
+function pemLines(value: string): string[] {
+	if (!value.includes('-----BEGIN ')) return []
+	return value.split(/\r?\n|\r/).map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('-----') && !line.includes(':'))
+}
+
+/** Every value of `environment` that is a secret, with the user and password of a URL-shaped one, and a PEM block's lines. */
 export function secretValues(environment: CapturedEnvironment): string[] {
 	const values: string[] = []
 	for (const [name, value] of Object.entries(environment.framework)) {
@@ -96,7 +105,7 @@ export function secretValues(environment: CapturedEnvironment): string[] {
 	}
 	for (const [name, value] of Object.entries(environment.application)) {
 		if (typeof value === 'string' && SECRET_NAME.test(name)) {
-			values.push(value, ...urlCredentials(value))
+			values.push(value, ...urlCredentials(value), ...pemLines(value))
 		}
 	}
 	const kept = values.map((value) => value.trim()).filter((value) => value.length >= MIN_SECRET_LENGTH)

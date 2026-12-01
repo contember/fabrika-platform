@@ -90,6 +90,12 @@ application variables that hold it, and the guard alone will attach it.
   installation needs no step: no generated file, managed variable or provider state changes; the operator sets the new
   application variables only for an application that declares a certificate.
 - The refusal catalog gains `refused_transport`.
+- A declared `ca` exists only beside a `cert` and a `key`. A partner with a private CA that requires no client
+  certificate had `tls.ca` before the hardening and has no route now; declaring a CA alone for an origin is the
+  extension when one needs it.
+- Only a hop that presents a certificate sets `rejectUnauthorized: true` itself. A plain declared hop and a pinned
+  public egress hop still follow `NODE_TLS_REJECT_UNAUTHORIZED` from the process environment, as before this decision;
+  setting it on every hop is a follow-up of its own.
 
 ## Alternatives considered
 
