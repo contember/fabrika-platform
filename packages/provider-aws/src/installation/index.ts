@@ -90,8 +90,8 @@ approves every upgrade: init prints the command. Each step asks first.
 time with its offset, 2026-12-01T10:15:00Z) and serves IAM, Control and Operations from it. RDS restores a copy, the
 copy takes the database instance's identifier (so no endpoint, stack output or parameter changes), and the three
 services are redeployed. The replaced instance is kept, deletion-protected, with everything written after that time.
-Run the same command again, with the same --to, to resume one that stopped. The guide's "Restore the database" section
-has the procedure and its times.
+Run the same command again, with the same --to, to resume one that stopped. The procedure, the check and the times:
+docs/reference/restoring-on-aws.md in the release's repository.
 
 Credentials: the operator's own, as \`aws configure export-credentials --format env\` prints them
 (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN). They are never logged.

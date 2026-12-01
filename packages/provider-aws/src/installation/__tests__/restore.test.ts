@@ -41,9 +41,8 @@ const instance = (identifier: string, resourceId: string, fields: Partial<DbInst
 })
 
 /**
- * RDS in memory, one clock: a restore or a modification leaves its instance busy for `settleReads` reads of it, a
- * rename moves it to its new name at once (busy), and a restored copy keeps one day of backups, as a copy's retention
- * is not a parameter of the restore.
+ * RDS in memory: a restore leaves its copy busy for `settleReads` reads of it, a rename moves the instance to its new
+ * name at once (busy, `renaming`), and a rename of an instance that is not available is refused, as RDS does.
  */
 function fakeRds(initial: readonly DbInstance[], settleReads = 2) {
 	const instances = new Map(initial.map((entry) => [entry.identifier, { entry, busyReads: 0 }]))
@@ -65,7 +64,7 @@ function fakeRds(initial: readonly DbInstance[], settleReads = 2) {
 		restoreToPointInTime: async (restore) => {
 			restores.push(restore)
 			events.push(`restore ${restore.source} -> ${restore.target}`)
-			const copy = instance(restore.target, 'db-RESTOREDCOPY0000000000', { backupRetentionDays: 1, latestRestorableTime: null })
+			const copy = instance(restore.target, 'db-RESTOREDCOPY0000000000', { latestRestorableTime: null })
 			busy(restore.target, copy, 'creating')
 			return { ...copy, status: 'creating', state: 'busy' }
 		},
@@ -77,12 +76,6 @@ function fakeRds(initial: readonly DbInstance[], settleReads = 2) {
 			instances.delete(identifier)
 			busy(to, held.entry, 'renaming')
 			events.push(`rename ${identifier} -> ${to}`)
-		},
-		setBackupRetention: async (identifier, days) => {
-			const held = instances.get(identifier)
-			if (held === undefined) throw new Error(`no instance ${identifier}`)
-			busy(identifier, { ...held.entry, backupRetentionDays: days }, 'modifying')
-			events.push(`retention ${identifier} ${days}`)
 		},
 	}
 	return { rds, instances, events, restores }
@@ -129,7 +122,9 @@ function restoreRun(rds: ReturnType<typeof fakeRds>, overrides: Partial<AwsResto
 		sts: { callerAccount: async () => ACCOUNT },
 		cloudFormation: {
 			findStack: async (name) =>
-				name === AWS_SERVICES_STACK ? { stackId: `arn:aws:cloudformation:eu-central-1:${ACCOUNT}:stack/${name}/1`, status: 'CREATE_COMPLETE' } : null,
+				name === AWS_SERVICES_STACK || name === AWS_DATABASE_STACK
+					? { stackId: `arn:aws:cloudformation:eu-central-1:${ACCOUNT}:stack/${name}/1`, status: 'UPDATE_COMPLETE' }
+					: null,
 			describeStackResource: async (name, logicalId) => {
 				if (name !== AWS_DATABASE_STACK || logicalId !== 'Database') throw new Error(`no ${logicalId} in ${name}`)
 				return { physicalId: LIVE, type: 'AWS::RDS::DBInstance' }
@@ -157,7 +152,6 @@ describe('runAwsRestore', () => {
 		const result = await runAwsRestore(run)
 		expect(rds.events).toEqual([
 			`restore ${LIVE} -> ${NAMES.restored}`,
-			`retention ${NAMES.restored} 7`,
 			`rename ${LIVE} -> ${NAMES.replaced}`,
 			`rename ${NAMES.restored} -> ${LIVE}`,
 			...AWS_RESTORE_REDEPLOYED.map((name) => `redeploy ${name} on db-RESTOREDCOPY0000000000`),
@@ -235,6 +229,65 @@ describe('runAwsRestore', () => {
 		const lost = fakeRds([instance(NAMES.restored, 'db-RESTOREDCOPY0000000000')])
 		await expect(runAwsRestore(restoreRun(lost).run)).rejects.toThrow('in no state a restore')
 		for (const fake of [late, other, declined, lost]) expect(fake.events).toEqual([])
+	})
+
+	test('a rename an earlier run started is waited for, never sent again', async () => {
+		const outgoing = fakeRds([instance(NAMES.restored, 'db-RESTOREDCOPY0000000000')])
+		outgoing.instances.set(LIVE, { entry: instance(LIVE, 'db-ORIGINAL00000000000000', { status: 'renaming', state: 'busy' }), busyReads: 0 })
+		// RDS lists the instance under its old name while it renames; the new name appears once the rename completes, a few
+		// reads later.
+		const describe = outgoing.rds.describeInstance
+		let reads = 0
+		let moved = false
+		outgoing.rds.describeInstance = async (identifier) => {
+			if (!moved && outgoing.instances.get(LIVE)?.entry.status === 'renaming' && ++reads > 2) {
+				moved = true
+				const held = outgoing.instances.get(LIVE)
+				outgoing.instances.delete(LIVE)
+				if (held !== undefined) {
+					outgoing.instances.set(NAMES.replaced, {
+						entry: { ...held.entry, identifier: NAMES.replaced, status: 'available', state: 'available' },
+						busyReads: 0,
+					})
+				}
+			}
+			return describe(identifier)
+		}
+		await runAwsRestore(restoreRun(outgoing).run)
+		expect(outgoing.events.filter((event) => event.startsWith('rename'))).toEqual([`rename ${NAMES.restored} -> ${LIVE}`])
+		expect(outgoing.instances.get(LIVE)?.entry.resourceId).toBe('db-RESTOREDCOPY0000000000')
+	})
+
+	test('the stack instance is awaited before it is renamed aside: a backup started meanwhile is not refused', async () => {
+		const rds = fakeRds([instance(LIVE, 'db-ORIGINAL00000000000000')])
+		const restore = rds.rds.restoreToPointInTime
+		rds.rds.restoreToPointInTime = async (input) => {
+			const created = await restore(input)
+			const held = rds.instances.get(LIVE)
+			if (held !== undefined) rds.instances.set(LIVE, { entry: { ...held.entry, status: 'backing-up', state: 'busy' }, busyReads: 3 })
+			return created
+		}
+		await runAwsRestore(restoreRun(rds).run)
+		expect(rds.instances.get(LIVE)?.entry.resourceId).toBe('db-RESTOREDCOPY0000000000')
+	})
+
+	test('refuses while the database stack is being updated', async () => {
+		const rds = fakeRds([instance(LIVE, 'db-ORIGINAL00000000000000')])
+		const { run } = restoreRun(rds)
+		const findStack = run.cloudFormation.findStack
+		await expect(
+			runAwsRestore({
+				...run,
+				cloudFormation: {
+					...run.cloudFormation,
+					findStack: async (name) =>
+						name === AWS_DATABASE_STACK
+							? { stackId: `arn:aws:cloudformation:eu-central-1:${ACCOUNT}:stack/${name}/1`, status: 'UPDATE_IN_PROGRESS' }
+							: findStack(name),
+				},
+			}),
+		).rejects.toThrow('UPDATE_IN_PROGRESS')
+		expect(rds.events).toEqual([])
 	})
 
 	test('a copy RDS could not finish stops the run before the stack instance is renamed', async () => {

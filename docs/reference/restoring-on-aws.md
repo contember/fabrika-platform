@@ -61,26 +61,34 @@ fabrika platform restore --provider=aws --account-id=<12 digits> --region=<regio
 It names the database instance, the time and the steps left, asks once (`--yes` answers it), then:
 
 1. **Restores a copy** of the instance as of that time into `fabrika-restore-<yyyymmdd>-<hhmmss>`, made like the
-   instance: its class, subnet group, security groups, parameter group, storage, Multi-AZ, deletion protection, and
-   tagged `fabrika:restored-from`. It waits until the copy is available, then sets the copy's backup retention to the
-   instance's (a restore does not take it). The platform still serves from the instance meanwhile. This is most of
+   instance: its class, subnet group, security groups, parameter group, storage, Multi-AZ, deletion protection and
+   backup retention, and tagged `fabrika:restored-from`. It waits until the copy is available. The platform still
+   serves from the instance meanwhile. This is most of
    the run: RDS replays the logs from the last daily backup up to the time, so the time grows with the database and
    with how far past that backup the chosen time is.
-2. **Renames the instance aside** to `fabrika-replaced-<yyyymmdd>-<hhmmss>`. From here until step 4 ends, IAM,
-   Control and Operations fail requests: the instance's endpoint is gone.
+2. **Renames the instance aside** to `fabrika-replaced-<yyyymmdd>-<hhmmss>`, once it is available (a backup or
+   maintenance that started meanwhile is waited out). RDS reboots an instance it renames, deletes its old DNS name at
+   once and makes the new one effective in about ten minutes. From here until step 4 ends, IAM, Control and
+   Operations fail requests: the instance's endpoint is gone.
 3. **Renames the copy into the instance's identifier.** An RDS endpoint is the identifier under the account's and
    region's suffix, so the endpoint is the one the stack's outputs and every service's database URL already name.
    Nothing in Parameter Store and no stack changes, and the database stack keeps managing the instance under that
    identifier.
-4. **Redeploys IAM, Control and Operations** and waits until each rollout completes. A task's pool may still hold a
-   connection to the renamed instance, so only new tasks are sure to reach the copy. Each runs its migrations as it
-   starts. The platform proxy holds no database connection and is not redeployed.
+4. **Redeploys IAM, Control and Operations** and waits until each rollout completes. The rename's reboot closed every
+   connection, but a task may hold a stale DNS answer, and each new task runs its migrations as it starts. Until then,
+   after a restore to before an upgrade, the running tasks may reconnect to the copy and fail against its older
+   schema. The platform proxy holds no database connection and is not redeployed.
 
 It logs how long each step took and the whole. A run that stops part way (a timeout, a lost connection, Ctrl-C) is
 resumed by the same command with the same `--to`: the copy's and the replaced instance's names derive from the time
 alone, so it reads which step it reached from which instances exist. A run with `--to=latest` prints the time it
-resolved; resume it with that time. A state that no step of this restore makes (the copy gone, two instances missing)
-is refused, naming the three instances: finish it [by hand](#by-hand).
+resolved; resume it with that time. A rename an earlier run started is waited for, not sent again. A state that no
+step of this restore makes (the copy gone, two instances missing) is refused, naming the three instances: finish it
+[by hand](#by-hand).
+
+Do not run an upgrade, or let the sidecar workflow run one, during a restore: a change of the database stack between
+the two renames would find no instance under the identifier. The command refuses to start while that stack is being
+updated, but cannot stop an upgrade that starts after it.
 
 ## Check the result
 
@@ -100,12 +108,18 @@ is refused, naming the three instances: finish it [by hand](#by-hand).
 ## Clean up
 
 The replaced instance is billed as long as it exists (the instance's hourly price and its storage). Once the
-restore is checked and nothing in it is wanted, delete it, keeping a final snapshot:
+restore is checked and nothing in it is wanted, delete it, keeping a final snapshot and its automated backups:
 
 ```bash
 aws rds modify-db-instance --db-instance-identifier fabrika-replaced-<stamp> --no-deletion-protection --apply-immediately
-aws rds delete-db-instance --db-instance-identifier fabrika-replaced-<stamp> --final-db-snapshot-identifier fabrika-replaced-<stamp>-final
+aws rds delete-db-instance --db-instance-identifier fabrika-replaced-<stamp> --final-db-snapshot-identifier fabrika-replaced-<stamp>-final \
+  --no-delete-automated-backups
 ```
+
+The copy's own backups reach back only to its creation. The replaced instance's retained automated backups keep the
+time before the restore restorable until their retention ends (seven days), with `--source-dbi-resource-id` instead of
+an identifier; RDS deletes them by default, leaving only the final snapshot. Retained backups are billed as backup
+storage until then.
 
 To read something from it first, it is reachable from the platform's network only, like the instance it was.
 
@@ -132,16 +146,15 @@ aws cloudformation describe-stack-resource --stack-name fabrika-platform-databas
    aws rds restore-db-instance-to-point-in-time --source-db-instance-identifier <id> \
      --target-db-instance-identifier fabrika-restore-<stamp> --restore-time <time> \
      --db-instance-class <class> --db-subnet-group-name <subnet group> --vpc-security-group-ids <group> \
-     --no-publicly-accessible --no-multi-az --storage-type gp3 --max-allocated-storage 100 \
+     --no-publicly-accessible --no-multi-az --max-allocated-storage 100 --backup-retention-period 7 \
      --deletion-protection --copy-tags-to-snapshot
-   aws rds wait db-instance-available --db-instance-identifier fabrika-restore-<stamp>
-   aws rds modify-db-instance --db-instance-identifier fabrika-restore-<stamp> --backup-retention-period 7 --apply-immediately
    aws rds wait db-instance-available --db-instance-identifier fabrika-restore-<stamp>
    ```
 
-2. Rename the instance aside, and wait until its old identifier is free:
+2. Rename the instance aside once it is available, and wait until its old identifier is free:
 
    ```bash
+   aws rds wait db-instance-available --db-instance-identifier <id>
    aws rds modify-db-instance --db-instance-identifier <id> --new-db-instance-identifier fabrika-replaced-<stamp> --apply-immediately
    aws rds wait db-instance-available --db-instance-identifier fabrika-replaced-<stamp>
    ```
@@ -167,12 +180,13 @@ aws cloudformation describe-stack-resource --stack-name fabrika-platform-databas
 | Step                        | What decides it                                                        | Estimate, not measured           |
 | --------------------------- | ---------------------------------------------------------------------- | -------------------------------- |
 | 1. Restore the copy         | the database's size, and the logs replayed since the last daily backup | 15 to 40 minutes for a small one |
-| 2. and 3. The two renames   | RDS's rename                                                           | a few minutes each               |
+| 2. and 3. The two renames   | RDS's reboot and its DNS change, about ten minutes each (AWS's figure) | 10 to 15 minutes each            |
 | 4. Redeploy the three       | a task's start, its migrations and the balancer's health checks        | 3 to 10 minutes                  |
-| The platform fails requests | steps 2 to 4                                                           | 5 to 20 minutes                  |
-| Whole run                   |                                                                        | 25 to 60 minutes                 |
+| The platform fails requests | steps 2 to 4                                                           | 25 to 40 minutes                 |
+| Whole run                   |                                                                        | 40 to 80 minutes                 |
 
-The estimates are this document's, not AWS's: RDS publishes no restore duration. [Rehearsing a restore](#rehearsing-a-restore) measures them, and its numbers replace the column above.
+Only the renames' ten minutes is AWS's figure; the rest are this document's estimates, as RDS publishes no restore
+duration. [Rehearsing a restore](#rehearsing-a-restore) measures them, and its numbers replace the column above.
 
 ## Rehearsing a restore
 
@@ -201,7 +215,7 @@ Each follows AWS's documentation and is unverified until the rehearsal:
 - Renaming an instance changes its endpoint to the new identifier's, and renaming a restored instance to the
   identifier of the one it replaces keeps clients' endpoint unchanged
   ([renaming a DB instance](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_RenameInstance.html)).
-- A restored instance does not take the source's backup retention from the restore's parameters, so the command sets
-  it.
+- Renaming reboots the instance, deletes its old DNS name at once and makes the new one effective in about ten
+  minutes (the same page).
 - CloudFormation identifies the database stack's instance by its identifier, and updates it only when the stack's
   template changes, so the stack goes on managing the copy under the same identifier.

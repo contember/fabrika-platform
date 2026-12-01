@@ -104,7 +104,7 @@ describe('rdsInstances', () => {
 			MultiAZ: 'false',
 			PubliclyAccessible: 'false',
 			AutoMinorVersionUpgrade: 'true',
-			StorageType: 'gp3',
+			BackupRetentionPeriod: '7',
 			DeletionProtection: 'true',
 			CopyTagsToSnapshot: 'true',
 			DBParameterGroupName: 'default.postgres17',
@@ -116,20 +116,26 @@ describe('rdsInstances', () => {
 			'Tags.Tag.2.Key': 'fabrika:restored-from',
 			'Tags.Tag.2.Value': ID,
 		})
+		// gp3 is the restore's default and is not sent; another storage type is.
+		await rds.restoreToPointInTime({
+			source: ID,
+			target,
+			restoreTime: new Date('2026-12-01T10:15:00Z'),
+			like: { ...like, storageType: 'gp2' },
+			tags: {},
+		})
+		expect(calls[2]?.parameters['StorageType']).toBe('gp2')
 	})
 
-	test('renames and sets the retention at once; refuses an identifier or a tag of another form before sending', async () => {
+	test('renames at once; refuses an identifier or a tag of another form before sending', async () => {
 		const { options, calls } = fakeAwsQuery(RDS, { ModifyDBInstance: () => instanceXml({ status: 'renaming' }) })
 		const rds = rdsInstances(options)
 		await rds.renameInstance(ID, 'fabrika-replaced-20261201-101500')
-		await rds.setBackupRetention(ID, 7)
 		expect(calls.map((call) => call.parameters)).toEqual([
 			{ DBInstanceIdentifier: ID, NewDBInstanceIdentifier: 'fabrika-replaced-20261201-101500', ApplyImmediately: 'true' },
-			{ DBInstanceIdentifier: ID, BackupRetentionPeriod: '7', ApplyImmediately: 'true' },
 		])
 		await expect(rds.renameInstance(ID, 'ends-with-')).rejects.toMatchObject({ code: 'invalid_request' })
 		await expect(rds.renameInstance(ID, 'two--hyphens')).rejects.toMatchObject({ code: 'invalid_request' })
-		await expect(rds.setBackupRetention(ID, 0)).rejects.toMatchObject({ code: 'invalid_request' })
 		const like: DbInstance = {
 			identifier: ID,
 			resourceId: 'db-ABCDEFGHIJKLMNOPQRSTUVWXYZ',
@@ -151,7 +157,7 @@ describe('rdsInstances', () => {
 		}
 		await expect(rds.restoreToPointInTime({ source: ID, target: 'fabrika-restore-x', restoreTime: new Date(), like, tags: { 'aws:own': 'x' } })).rejects
 			.toMatchObject({ code: 'invalid_request' })
-		expect(calls).toHaveLength(2)
+		expect(calls).toHaveLength(1)
 	})
 
 	test('writes RDS time in UTC at whole seconds', () => {

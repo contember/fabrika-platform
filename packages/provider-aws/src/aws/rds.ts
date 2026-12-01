@@ -1,5 +1,5 @@
 // The RDS calls the operator's `platform restore` makes, over the query protocol (`query.ts`): read one instance,
-// restore one to a point in time, and modify one (its identifier, its backup retention). Nothing here reads an error's
+// restore one to a point in time, and rename one. Nothing here reads an error's
 // message: an instance's absence is RDS's `DBInstanceNotFound` code alone.
 //
 // - Every identifier is checked before anything is sent: RDS's form, 1 to 63 letters, digits and single hyphens,
@@ -7,7 +7,9 @@
 // - A status RDS documents is read into one of three kinds: `available`, `failed` (one an operator must repair: a
 //   restore that cannot finish, storage that is full, a key it lost, an instance stopped or being deleted) and `busy`
 //   (every other documented one, which settles by itself). A status of another form is `invalid_answer`.
-// - Every modification is applied at once (`ApplyImmediately`): a restore waits for no maintenance window.
+// - A rename is applied at once (`ApplyImmediately`): a restore waits for no maintenance window.
+// - A copy takes the source's backup retention, sent explicitly, and its storage type only when it is not RDS's
+//   default (gp3), for which the restore's reference asks provisioned IOPS too.
 //
 // UNVERIFIED: the actions, their parameters (`VpcSecurityGroupIds.VpcSecurityGroupId.N`, `Tags.Tag.N.Key`), the
 // answers' element names, the error code and the statuses follow RDS's API reference; none was checked against an
@@ -107,10 +109,8 @@ export interface RdsInstances {
 	describeInstance(identifier: string, signal?: AbortSignal): Promise<DbInstance | null>
 	/** Starts the restore; answers the new instance as RDS first describes it. */
 	restoreToPointInTime(restore: DbPointInTimeRestore, signal?: AbortSignal): Promise<DbInstance>
-	/** Starts renaming `identifier` to `to`, applied at once. */
+	/** Starts renaming `identifier` to `to`, applied at once; RDS reboots the instance. */
 	renameInstance(identifier: string, to: string, signal?: AbortSignal): Promise<void>
-	/** Starts setting the instance's backup retention to `days`, applied at once. */
-	setBackupRetention(identifier: string, days: number, signal?: AbortSignal): Promise<void>
 }
 
 function refuse(operation: string): never {
@@ -225,10 +225,11 @@ export function rdsInstances(options: AwsClientOptions): RdsInstances {
 				MultiAZ: String(like.multiAz),
 				PubliclyAccessible: String(like.publiclyAccessible),
 				AutoMinorVersionUpgrade: String(like.autoMinorVersionUpgrade),
-				StorageType: like.storageType,
+				BackupRetentionPeriod: String(like.backupRetentionDays),
 				DeletionProtection: String(like.deletionProtection),
 				CopyTagsToSnapshot: 'true',
 			}
+			if (like.storageType !== 'gp3') parameters['StorageType'] = like.storageType
 			if (like.parameterGroup !== null) parameters['DBParameterGroupName'] = like.parameterGroup
 			if (like.maxAllocatedStorage !== null) parameters['MaxAllocatedStorage'] = String(like.maxAllocatedStorage)
 			like.securityGroupIds.forEach((id, index) => {
@@ -247,17 +248,6 @@ export function rdsInstances(options: AwsClientOptions): RdsInstances {
 			const operation = 'ModifyDBInstance'
 			if (!DB_INSTANCE_ID.test(identifier) || !DB_INSTANCE_ID.test(to)) refuse(operation)
 			await query.call(operation, { DBInstanceIdentifier: identifier, NewDBInstanceIdentifier: to, ApplyImmediately: 'true' }, oneInstance, signal)
-		},
-
-		async setBackupRetention(identifier, days, signal) {
-			const operation = 'ModifyDBInstance'
-			if (!DB_INSTANCE_ID.test(identifier) || !Number.isInteger(days) || days < 1 || days > 35) refuse(operation)
-			await query.call(
-				operation,
-				{ DBInstanceIdentifier: identifier, BackupRetentionPeriod: String(days), ApplyImmediately: 'true' },
-				oneInstance,
-				signal,
-			)
 		},
 	}
 }

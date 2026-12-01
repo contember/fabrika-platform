@@ -1,5 +1,5 @@
 // `fabrika platform restore --provider=aws`: the installation's database as it was at a past time, with IAM, Control
-// and Operations serving from it. The procedure, its costs and its measured times: `docs/reference/restoring-on-aws.md`.
+// and Operations serving from it. The procedure, its costs and its estimated times: `docs/reference/restoring-on-aws.md`.
 //
 // - **Restore, then rename to replace** (RDS's own pattern for a point-in-time restore). RDS restores into a new
 //   instance; the database stack's instance keeps its identifier, so the restored copy takes it: the stack's instance
@@ -10,18 +10,22 @@
 //   storage type and ceiling, Multi-AZ, deletion protection and backup retention.
 // - **The replaced instance is kept**, deletion-protected, under `fabrika-replaced-<time>`: it holds everything written
 //   after the restore time, and is the way back. Deleting it is the operator's, once the restore is checked.
-// - **IAM, Control and Operations are redeployed** once the copy holds the identifier: a pool's open connection to the
-//   renamed instance survives the rename, so only new tasks are sure to reach the copy. Each runs its migrations as it
-//   starts (`services.ts`), which brings a copy from before an upgrade to the running release's schema. The proxy
-//   holds no database connection and stays.
+// - **IAM, Control and Operations are redeployed** once the copy holds the identifier: RDS reboots a renamed instance,
+//   so no connection to the replaced one survives, but a task may still resolve the endpoint from a stale DNS answer,
+//   and each new task runs its migrations as it starts (`services.ts`), which brings a copy from before an upgrade to
+//   the running release's schema. The proxy holds no database connection and stays.
+// - **Never beside a change of the database stack**: a stack update between the two renames would find no instance
+//   under the identifier, so a stack in progress is refused.
 // - **Resumable**: the names of the copy and of the replaced instance derive from the restore time alone, so the same
-//   command run again (with the same `--to`) reads which step it reached from which instances exist and goes on there.
+//   command run again (with the same `--to`) reads which step it reached from which instances exist and goes on there;
+//   a rename an earlier run started and RDS still runs is waited for, never sent again.
 // - **One confirmation**, before anything is written.
 //
-// UNVERIFIED: that a renamed instance's endpoint is its new identifier's under the same account and region suffix,
-// that a restored instance takes the identifier its source gave up once the source's rename completes, that the
-// stack keeps managing the instance under its identifier afterwards, and every time in the guide: none was checked
-// against an account. `docs/reference/restoring-on-aws.md` names the rehearsal that checks them.
+// UNVERIFIED: that a renamed instance's endpoint is its new identifier's under the same account and region suffix;
+// that RDS lists an instance under its old identifier while it is `renaming` (a resume relies on it, and otherwise only
+// waits out the rename's timeout); that a restored instance takes the identifier its source gave up once the source's
+// rename completes; that the stack keeps managing the instance under its identifier afterwards; and every time in the
+// runbook. None was checked against an account; `docs/reference/restoring-on-aws.md` names the rehearsal that does.
 
 import { describeArgument, requiredSetting, setting, UNATTENDED_FLAG } from '@fabrika/installation-init'
 import type { Confirmations } from '@fabrika/installation-init'
@@ -144,6 +148,11 @@ export async function runAwsRestore(run: AwsRestoreRun): Promise<AwsRestoreResul
 		throw new Error(`aws: the credentials in the environment are account ${caller}'s, not account ${options.accountId}'s; export the named account's`)
 	}
 	if ((await cloudFormation.findStack(AWS_SERVICES_STACK, signal)) === null) throw new Error(`aws: ${where} holds no installation`)
+	const databaseStack = await cloudFormation.findStack(AWS_DATABASE_STACK, signal)
+	if (databaseStack === null) throw new Error(`aws: ${where} holds no ${AWS_DATABASE_STACK} stack`)
+	if (databaseStack.status.endsWith('_IN_PROGRESS')) {
+		throw new Error(`aws: the ${AWS_DATABASE_STACK} stack is ${databaseStack.status}; restore once no upgrade or install runs`)
+	}
 	const resource = await cloudFormation.describeStackResource(AWS_DATABASE_STACK, DATABASE_RESOURCE, signal)
 	const identifier = resource.physicalId.toLowerCase()
 	if (resource.type !== 'AWS::RDS::DBInstance' || !DB_INSTANCE_ID.test(identifier)) {
@@ -220,22 +229,26 @@ export async function runAwsRestore(run: AwsRestoreRun): Promise<AwsRestoreResul
 			)
 			log(`aws: restoring ${names.restored} from ${identifier} as of ${rdsTime(to)}`)
 		}
-		const copy = await settle(names.restored, AWS_RESTORE_TIMEOUT_MS)
-		copyId = copy.resourceId
-		// A restored instance's retention is not one of the restore's parameters: brought to the replaced one's.
-		if (live.backupRetentionDays > 0 && copy.backupRetentionDays !== live.backupRetentionDays) {
-			await rds.setBackupRetention(names.restored, live.backupRetentionDays, signal)
-			log(`aws: keeping ${live.backupRetentionDays} days of ${names.restored}'s backups, as ${identifier} did`)
-			await settle(names.restored, AWS_RENAME_TIMEOUT_MS)
-		}
+		copyId = (await settle(names.restored, AWS_RESTORE_TIMEOUT_MS)).resourceId
 	})
 	await timed('swap-out', async () => {
-		await rds.renameInstance(identifier, names.replaced, signal)
-		log(`aws: renaming ${identifier} to ${names.replaced}`)
+		// The instance may have entered a backup or maintenance while RDS made the copy; one being renamed already was
+		// renamed by an earlier run.
+		const current = await rds.describeInstance(identifier, signal)
+		if (current !== null && current.status !== 'renaming') {
+			await settle(identifier, AWS_RENAME_TIMEOUT_MS)
+			await rds.renameInstance(identifier, names.replaced, signal)
+			log(`aws: renaming ${identifier} to ${names.replaced}`)
+		}
 		await settle(names.replaced, AWS_RENAME_TIMEOUT_MS)
 	})
 	await timed('swap-in', async () => {
 		await untilAbsent(run, identifier)
+		const copy = await rds.describeInstance(names.restored, signal)
+		if (copy?.status === 'renaming') {
+			copyId = copy.resourceId
+			return
+		}
 		copyId = (await settle(names.restored, AWS_RENAME_TIMEOUT_MS)).resourceId
 		await rds.renameInstance(names.restored, identifier, signal)
 		log(`aws: renaming ${names.restored} to ${identifier}`)
