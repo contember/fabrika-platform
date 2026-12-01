@@ -6,6 +6,8 @@
 // facilities (mail, connectors, IAM, the object store) run outside the site's scope, under their own declarations.
 
 import {
+	CLIENT_CERTIFICATE_FIELDS,
+	type ClientCertificateVariables,
 	type DeclaredEgress,
 	egressAdmits,
 	type EgressEntry,
@@ -30,8 +32,34 @@ export interface PublicEgressRules {
 	readonly resolve: HostResolver | null
 }
 
-/** What one site's `fetch` reaches: its declared origins, or the rules of public egress. */
-export type SiteEgress = readonly string[] | PublicEgressRules
+/**
+ * One client certificate (ADR-0093), read at boot from the application variables its declaration names: the PEM
+ * certificate and key, the key's passphrase, and the CA the origin's certificate must chain to.
+ */
+export interface ClientCertificate {
+	readonly cert: string
+	readonly key: string
+	readonly passphrase?: string
+	readonly ca?: string
+}
+
+/** A site's declared origins, and the client certificate it presents to some of them, keyed by the exact origin. */
+export interface DeclaredOrigins {
+	readonly origins: readonly string[]
+	readonly certificates: ReadonlyMap<string, ClientCertificate>
+}
+
+/** What one site's `fetch` reaches: its declared origins, with or without client certificates, or the rules of public egress. */
+export type SiteEgress = readonly string[] | DeclaredOrigins | PublicEgressRules
+
+/** The values of the application variables the contract's client certificates name, which `boot` read and checked. */
+export type CertificateVariables = Readonly<Record<string, string>>
+
+/** What `siteEgress` reads of a site's approved declaration. */
+export interface DeclaredSiteEgress {
+	readonly egress: DeclaredEgress
+	readonly clientCertificates: Readonly<Record<string, ClientCertificateVariables>>
+}
 
 /**
  * The bounds of one request under public egress, the redirects it follows included. The handler's own signal still
@@ -50,6 +78,8 @@ interface EgressScope {
 	/** The site, as a refusal names it. */
 	readonly site: string
 	readonly entries: readonly EgressEntry[]
+	/** The client certificate each declared origin gets, by the origin; empty under public egress. */
+	readonly certificates: ReadonlyMap<string, ClientCertificate>
 	/** Public egress: `null` for a site that declares origins, or none. */
 	readonly open: PublicEgressRules | null
 }
@@ -57,12 +87,17 @@ interface EgressScope {
 const scope = new AsyncLocalStorage<EgressScope>()
 const guards = new WeakSet<object>()
 const parsed = new WeakMap<readonly string[], readonly EgressEntry[]>()
+const NO_CERTIFICATES: ReadonlyMap<string, ClientCertificate> = new Map()
 
 /** Runs a site's handler: every `fetch` it starts reaches only `egress`. */
 export function runAsSite<T>(site: string, egress: SiteEgress, work: () => Promise<T>): Promise<T> {
-	return isOrigins(egress)
-		? scope.run({ site, entries: entriesOf(egress), open: null }, work)
-		: scope.run({ site, entries: [], open: egress }, work)
+	if (isOrigins(egress)) {
+		return scope.run({ site, entries: entriesOf(egress), certificates: NO_CERTIFICATES, open: null }, work)
+	}
+	if ('origins' in egress) {
+		return scope.run({ site, entries: entriesOf(egress.origins), certificates: egress.certificates, open: null }, work)
+	}
+	return scope.run({ site, entries: [], certificates: NO_CERTIFICATES, open: egress }, work)
 }
 
 /**
@@ -81,12 +116,84 @@ function entriesOf(egress: readonly string[]): readonly EgressEntry[] {
 }
 
 /**
- * The egress a site runs with: its declared origins, or `rules` for `'public'`. Only a cron job's runner holds rules; a
- * site run without them reaches nothing, though the build lets no other site declare `'public'`.
+ * The egress a site runs with: its declared origins with the client certificates it presents to them, or `rules` for
+ * `'public'`. Only a cron job's runner holds rules; a site run without them reaches nothing, though the build lets no
+ * other site declare `'public'`. A certificate whose variables `boot` did not read is left out, and its origin then
+ * gets the request without one; `boot` refuses to start without them, so that happens only to a test.
  */
-export function siteEgress(declared: DeclaredEgress, rules: PublicEgressRules | null): SiteEgress {
-	return declared === PUBLIC_EGRESS ? (rules ?? []) : declared
+export function siteEgress(declared: DeclaredSiteEgress, rules: PublicEgressRules | null, variables: CertificateVariables): SiteEgress {
+	if (declared.egress === PUBLIC_EGRESS) {
+		return rules ?? []
+	}
+	const certificates = new Map<string, ClientCertificate>()
+	for (const [origin, names] of Object.entries(declared.clientCertificates)) {
+		const certificate = clientCertificateOf(names, variables)
+		if (certificate !== null && declared.egress.includes(origin)) {
+			certificates.set(origin, certificate)
+		}
+	}
+	return certificates.size === 0 ? declared.egress : { origins: declared.egress, certificates }
 }
+
+/** The certificate `names` describes, from `variables`; `null` when its certificate or key is not there. */
+function clientCertificateOf(names: ClientCertificateVariables, variables: CertificateVariables): ClientCertificate | null {
+	const value = (name: string | undefined): string | undefined => name === undefined || !Object.hasOwn(variables, name) ? undefined : variables[name]
+	const cert = value(names.cert)
+	const key = value(names.key)
+	const passphrase = value(names.passphrase)
+	const ca = value(names.ca)
+	if (cert === undefined || key === undefined) {
+		return null
+	}
+	return Object.freeze({ cert, key, ...(passphrase === undefined ? {} : { passphrase }), ...(ca === undefined ? {} : { ca }) })
+}
+
+/** What the boot of a runtime adapter says about client certificates: whether its `fetch` presents one. */
+export interface CertificateSupport {
+	/** Bun's `fetch` presents one (its `tls`); a Worker's does not, and an application that declares one does not boot there. */
+	readonly presentsClientCertificates: boolean
+}
+
+/**
+ * The values of every application variable the contract's client certificates name (ADR-0093), read once at boot from
+ * the application's environment. A variable that is not set, a certificate, key or CA that is not PEM, or a runtime
+ * whose `fetch` presents no client certificate is a problem that keeps the application from booting; a problem names
+ * the variable, never its value.
+ */
+export function readCertificateVariables(
+	declared: Readonly<Record<string, DeclaredSiteEgress>>,
+	application: Readonly<Record<string, unknown>>,
+	support: CertificateSupport,
+	problems: string[],
+): CertificateVariables {
+	const values: Record<string, string> = {}
+	for (const [site, declaration] of Object.entries(declared)) {
+		for (const [origin, names] of Object.entries(declaration.clientCertificates)) {
+			const where = `site '${site}' presents a client certificate to ${origin}`
+			if (!support.presentsClientCertificates) {
+				problems.push(`${where}, and this runtime's fetch presents none (a client certificate needs the Bun runtime, not a Worker)`)
+				continue
+			}
+			for (const field of CLIENT_CERTIFICATE_FIELDS) {
+				const name = names[field]
+				if (name === undefined) continue
+				const value = Object.hasOwn(application, name) ? application[name] : undefined
+				if (typeof value !== 'string' || value.trim() === '') {
+					problems.push(`${where}, with its ${field} in the application variable ${name}, which is not set`)
+					continue
+				}
+				if (field !== 'passphrase' && !value.includes(PEM_BEGIN)) {
+					problems.push(`${where}, with its ${field} in the application variable ${name}, which holds no PEM block (${PEM_BEGIN}…)`)
+					continue
+				}
+				Object.defineProperty(values, name, { value, enumerable: true })
+			}
+		}
+	}
+	return Object.freeze(values)
+}
+
+const PEM_BEGIN = '-----BEGIN '
 
 function isOrigins(egress: SiteEgress): egress is readonly string[] {
 	return Array.isArray(egress)
@@ -147,8 +254,44 @@ export function platformCall<T>(work: () => T): T {
 	return scope.exit(work)
 }
 
+/**
+ * The TLS options a hop carries, all set by the guard, never by the handler: the checked name for a pinned public hop, or
+ * a declared client certificate, always with the server's certificate checked (`rejectUnauthorized: true`, which also
+ * overrides `NODE_TLS_REJECT_UNAUTHORIZED`).
+ */
+interface HopTls {
+	readonly serverName?: string
+	readonly rejectUnauthorized?: true
+	readonly cert?: string
+	readonly key?: string
+	readonly passphrase?: string
+	readonly ca?: string
+}
+
 /** A hop's `init`: the standard fields, and Bun's `decompress` and `tls`, which another runtime ignores. */
-type HopInit = RequestInit & { readonly decompress?: boolean; readonly tls?: { readonly serverName: string } }
+type HopInit = RequestInit & { readonly decompress?: boolean; readonly tls?: HopTls }
+
+/**
+ * The fields of a runtime's own `init` that would send a request elsewhere than its URL, or trust another server
+ * there: Bun's `tls` (`rejectUnauthorized`, `checkServerIdentity`, `serverName`), `proxy` and `unix`. A site's handler
+ * never passes one: the guard refuses it rather than drop it, so a request is never sent with less than its author
+ * asked for. A client certificate is declared instead (`clientCertificates`, ADR-0093).
+ */
+const TRANSPORT_FIELDS = ['tls', 'proxy', 'unix'] as const
+
+function transportFieldOf(init: RequestInit | undefined): string | null {
+	if (init === undefined || init === null) return null
+	return TRANSPORT_FIELDS.find((field) => Reflect.get(init, field) !== undefined) ?? null
+}
+
+function transportRefusal(site: string, field: string): CapabilityRefusedError {
+	return new CapabilityRefusedError(
+		'refused_transport',
+		field === 'tls'
+			? `${site} passes fetch its own tls, which the egress guard never sends: a client certificate is declared beside egress (clientCertificates: { '<origin>': { cert, key } }), and the server's certificate is always checked`
+			: `${site} passes fetch its own ${field}, which would send the request elsewhere than the origin it names; the egress guard never sends one`,
+	)
+}
 
 type Fetch = (input: string, init: HopInit) => Promise<Response>
 
@@ -168,13 +311,17 @@ export function installEgressGuard(): void {
 			if (running === undefined) {
 				return current(input, init)
 			}
+			const transport = transportFieldOf(init)
+			if (transport !== null) {
+				return Promise.reject(transportRefusal(running.site, transport))
+			}
 			if (running.open !== null) {
 				return publicFetch(send, running.site, running.open, input, init)
 			}
 			const url = urlOf(input)
 			if (url !== null && egressAdmits(running.entries, url)) {
-				// Only the standard fields: a runtime's own (Bun's `unix`, `proxy`, `tls`) would send the request elsewhere.
-				return declaredFetch(send, running.site, running.entries, input, standardInit(init))
+				// Only the standard fields: the guard sets a hop's runtime fields itself (a declared client certificate).
+				return declaredFetch(send, running, input, standardInit(init))
 			}
 			return Promise.reject(
 				new CapabilityRefusedError(
@@ -288,15 +435,12 @@ const DECLARED_MAX_REDIRECTS = 20
 
 /**
  * One request to a declared origin. Every hop is sent with `redirect: 'manual'`: the caller's `follow` is done here, and
- * each hop must be a declared origin too, so a partner's redirect carries neither the body nor a header elsewhere.
+ * each hop must be a declared origin too, so a partner's redirect carries neither the body nor a header elsewhere. A hop
+ * to an origin the site declares a client certificate for presents it, and only that hop: a redirect to another origin
+ * goes without it.
  */
-async function declaredFetch(
-	send: Fetch,
-	site: string,
-	entries: readonly EgressEntry[],
-	input: string | URL | Request,
-	init: RequestInit | undefined,
-): Promise<Response> {
+async function declaredFetch(send: Fetch, running: EgressScope, input: string | URL | Request, init: RequestInit | undefined): Promise<Response> {
+	const { site, entries, certificates } = running
 	const request = new Request(input, init)
 	// Read once, so that a 307 or a 308 sends it again.
 	const body = request.body === null ? null : await request.arrayBuffer()
@@ -308,11 +452,55 @@ async function declaredFetch(
 					`${site} is redirected to ${hop.url.origin}, which it does not declare (egress: ['${hop.url.origin}'])`,
 				)
 			}
+			const certificate = certificates.get(exactOrigin(hop.url))
 			// The caller's other standard fields stay; the hop's own replace the request's.
-			return await send(hop.url.href, { ...init, method: hop.method, headers: hop.headers, body: hop.body, redirect: 'manual', signal: hop.signal })
+			return await send(hop.url.href, {
+				...init,
+				method: hop.method,
+				headers: certificate === undefined ? hop.headers : withoutHost(hop.headers),
+				body: hop.body,
+				redirect: 'manual',
+				signal: hop.signal,
+				...(certificate === undefined ? {} : clientCertificateInit(certificate, hop.url)),
+			})
 		},
 		answer: (response, hop) => Promise.resolve(withRequestUrl(response, hop.url, hop.redirected)),
 	})
+}
+
+/** `url`'s origin as an `egress` entry spells it: lower case, no default port, no trailing dot. */
+function exactOrigin(url: URL): string {
+	return `https://${normalizedHost(url.hostname)}${url.port === '' ? '' : `:${url.port}`}`
+}
+
+/** An IP literal, which TLS sends no server name for. */
+const IP_LITERAL = /^(?:\[.*\]|[0-9.]+)$/
+
+/**
+ * The `init` fields of a hop that presents `certificate`: Bun's `tls` with the server's certificate checked against the
+ * origin's own name (and the declared CA, when there is one), and no pooled connection, so a connection made with the
+ * certificate never serves a request without it, nor one made without it a request that should present it.
+ */
+function clientCertificateInit(certificate: ClientCertificate, url: URL): Pick<HopInit, 'tls' | 'keepalive'> {
+	const host = normalizedHost(url.hostname)
+	return {
+		keepalive: false,
+		tls: {
+			cert: certificate.cert,
+			key: certificate.key,
+			...(certificate.passphrase === undefined ? {} : { passphrase: certificate.passphrase }),
+			...(certificate.ca === undefined ? {} : { ca: certificate.ca }),
+			rejectUnauthorized: true,
+			...(IP_LITERAL.test(host) ? {} : { serverName: host }),
+		},
+	}
+}
+
+/** `headers` without a `Host`: a hop that presents a client certificate names its origin, and no other virtual host there. */
+function withoutHost(headers: Headers): Headers {
+	const copy = new Headers(headers)
+	copy.delete('host')
+	return copy
 }
 
 /**

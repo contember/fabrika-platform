@@ -35,7 +35,7 @@ import {
 	type Within,
 } from '../implement/capability'
 import { admitInvocation, type InvocationAdmission } from '../implement/dispatch'
-import { type PublicEgressRules, runAsSite, siteEgress } from '../implement/egress'
+import { type CertificateVariables, type PublicEgressRules, runAsSite, siteEgress } from '../implement/egress'
 import { failureCode, type FailureReason, failureReason, type HandlerErrorSink, reveal } from '../implement/failures'
 import { ServerFault } from '../implement/faults'
 import type { ContractDatabase } from '../implement/implement'
@@ -291,6 +291,8 @@ interface RunnerContext {
 	readonly url: AppUrl
 	/** What a job that declares `egress: 'public'` reaches; such a job reaches nothing without it. */
 	readonly publicEgress: PublicEgressRules | null
+	/** The client certificates' application variables, which `boot` read: what a job's declared origin is presented with. */
+	readonly certificates: CertificateVariables
 	/**
 	 * Under a process schedule (ADR-0080), a finish writes the job's next fire only under a key the stored schedule
 	 * declares, read in the finish's transaction: a run of an older deploy then schedules an unchanged job's next fire, and
@@ -340,6 +342,8 @@ export interface JobBindingInput {
 	readonly url?: AppUrl
 	/** The rules of public egress, which `boot` reads from the environment; without them a public job reaches nothing. */
 	readonly publicEgress?: PublicEgressRules
+	/** The client certificates' application variables, which `boot` reads; without them a job presents none. */
+	readonly certificates?: CertificateVariables
 	/** The serving process keeps the schedule (ADR-0080); without it crontab or the Cloudflare alarm does. */
 	readonly schedule?: ProcessSchedule
 }
@@ -453,6 +457,7 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 		tokens: input.tokens ?? null,
 		url: input.url ?? appUrl(input.artifact, null),
 		publicEgress: input.publicEgress ?? null,
+		certificates: input.certificates ?? {},
 		// A job's kicks run only after the job is bound, so `kick` below is defined by then.
 		kick: (name: string) => kick(name),
 		guardsNextFire: input.schedule !== undefined,
@@ -1378,7 +1383,7 @@ async function attemptOnce(
 			if (site === null) {
 				await job.handler({ ctx })
 			} else {
-				await runAsSite(`job '${job.name}'`, siteEgress(site.egress, context.publicEgress), async () => await job.handler({ ctx }))
+				await runAsSite(`job '${job.name}'`, siteEgress(site, context.publicEgress, context.certificates), async () => await job.handler({ ctx }))
 			}
 			kicked.recorder = kicks
 		}).then(() => null, (error: unknown) => {

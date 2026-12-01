@@ -101,9 +101,11 @@ A refusal is `capability_refused: refused_egress`, and the job fails with it.
   which would send a request for a public name to another site behind the same address), `Forwarded`,
   `X-Forwarded-*`, `X-Real-IP`, `Proxy-*`, `Sec-*` and `X-Fabrika-*`, in `follow` and in `manual` mode alike.
 - **Only the global `fetch`.** A preconnect under public egress is refused, since no hop can be checked before it
-  connects. A site with origins passes only the Fetch standard's fields of its `init`, so Bun's `unix`, `proxy` or
-  `tls` cannot send a request to an admitted origin elsewhere. The checker refuses `Bun.fetch` and `WebSocket`, which
-  the guard does not see.
+  connects. A site passes only the Fetch standard's fields of its `init`, and a handler that passes Bun's `unix`,
+  `proxy` or `tls` is refused (`capability_refused: refused_transport`), so none of them sends a request to an
+  admitted origin elsewhere or trusts another server there. A client certificate for a declared origin is declared
+  beside `egress` instead, and the guard attaches it ([ADR-0093](0093-a-declared-origin-may-receive-a-client-certificate.md)).
+  The checker refuses `Bun.fetch` and `WebSocket`, which the guard does not see.
 - **60 seconds per request**, its redirects and the reading of its body included, beside the caller's own signal.
 - **16 MiB per response body**, by its `Content-Length` or as it arrives (`capability_refused: oversized_egress`). The
   guard reads the body whole before the caller gets the answer: Bun buffers a body as it arrives whether or not anyone

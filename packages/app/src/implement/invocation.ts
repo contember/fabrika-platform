@@ -3,7 +3,15 @@
 // commits it after the handler returned and its output passed validation, and rolls it back otherwise. Every handle
 // is bound to the invocation: called from another request, another `boot`, or after it ended, it refuses.
 
-import { type ContractArtifact, type DeclaredEgress, JOB_MAILERS, type JobMailer, PUBLIC_EGRESS } from '@fabrika/auth-core'
+import {
+	CLIENT_CERTIFICATE_FIELDS,
+	type ClientCertificateVariables,
+	type ContractArtifact,
+	type DeclaredEgress,
+	JOB_MAILERS,
+	type JobMailer,
+	PUBLIC_EGRESS,
+} from '@fabrika/auth-core'
 import {
 	type DataAccess,
 	type DataHandles,
@@ -38,6 +46,8 @@ export interface SiteDeclaration {
 	readonly signs: readonly string[]
 	/** The HTTPS origins the global `fetch` reaches while the site's handler runs, or `'public'`: every public host (a cron job). */
 	readonly egress: DeclaredEgress
+	/** The application variables of the client certificate the guard presents to each origin named here (ADR-0093). */
+	readonly clientCertificates: Readonly<Record<string, ClientCertificateVariables>>
 }
 
 /** A public procedure's reach: the texts the verified signed tokens of its request carry, which name the rows it changes. */
@@ -82,6 +92,7 @@ export const NO_DECLARATION: SiteDeclaration = Object.freeze({
 	binds: null,
 	signs: Object.freeze([]),
 	egress: Object.freeze([]),
+	clientCertificates: Object.freeze({}),
 })
 
 function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -185,7 +196,39 @@ export function parseDeclaration(where: string, declared: unknown, kind: DataKin
 		binds: typeof binds === 'string' ? binds : null,
 		signs: Object.freeze([...new Set(signs)].sort()),
 		egress,
+		clientCertificates: parseClientCertificates(where, ownField(declared, 'clientCertificates'), problems),
 	})
+}
+
+/** A leaf's `clientCertificates`, which `approvedDeclaration` then compares with the approved one. */
+function parseClientCertificates(where: string, field: unknown, problems: string[]): Readonly<Record<string, ClientCertificateVariables>> {
+	if (field === undefined) {
+		return Object.freeze({})
+	}
+	const certificates: Record<string, ClientCertificateVariables> = {}
+	for (const [origin, variables] of Object.entries(isPlainObject(field) ? field : {})) {
+		const named = isPlainObject(variables) ? variables : {}
+		const value = (name: string): unknown => ownField(named, name)
+		const [cert, key, passphrase, ca] = CLIENT_CERTIFICATE_FIELDS.map(value)
+		const known = Object.keys(named).every((name) => CLIENT_CERTIFICATE_FIELDS.some((known) => known === name))
+		if (
+			!known || typeof cert !== 'string' || typeof key !== 'string' || (passphrase !== undefined && typeof passphrase !== 'string')
+			|| (ca !== undefined && typeof ca !== 'string')
+		) {
+			problems.push(`${where}: clientCertificates '${origin}' is not { cert, key, passphrase?, ca } of application variable names`)
+			continue
+		}
+		certificates[origin] = Object.freeze({
+			cert,
+			key,
+			...(typeof passphrase === 'string' ? { passphrase } : {}),
+			...(typeof ca === 'string' ? { ca } : {}),
+		})
+	}
+	if (!isPlainObject(field)) {
+		problems.push(`${where}: clientCertificates is not an object of origins`)
+	}
+	return Object.freeze(certificates)
 }
 
 /**
@@ -230,6 +273,9 @@ export function approvedReach(site: string, artifact: ContractArtifact): SiteDec
 			binds: reach.binds ?? null,
 			signs: Object.freeze([...(reach.signs ?? [])]),
 			egress: reach.egress === PUBLIC_EGRESS ? PUBLIC_EGRESS : Object.freeze([...(reach.egress ?? [])]),
+			clientCertificates: Object.freeze(
+				Object.fromEntries(Object.entries(reach.clientCertificates ?? {}).map(([origin, variables]) => [origin, Object.freeze({ ...variables })])),
+			),
 		})
 }
 
@@ -249,6 +295,13 @@ function describeDeclaration(declaration: SiteDeclaration): string {
 		...(declaration.binds === null ? {} : { binds: declaration.binds }),
 		...(declaration.signs.length === 0 ? {} : { signs: declaration.signs }),
 		...(declaration.egress !== PUBLIC_EGRESS && declaration.egress.length === 0 ? {} : { egress: declaration.egress }),
+		...(Object.keys(declaration.clientCertificates).length === 0
+			? {}
+			: {
+				clientCertificates: Object.entries(declaration.clientCertificates)
+					.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+					.map(([origin, variables]) => [origin, CLIENT_CERTIFICATE_FIELDS.map((field) => variables[field] ?? null)]),
+			}),
 	})
 }
 

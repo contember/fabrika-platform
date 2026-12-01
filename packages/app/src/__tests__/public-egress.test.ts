@@ -259,11 +259,30 @@ describe('the guard under public egress', () => {
 		})
 		expect(await refusalOf(async () => runAsSite(site, ['https://api.example.com'], async () => fetch.preconnect('https://other.example.com/'))))
 			.toMatchObject({ reason: 'undeclared_egress' })
-		const bunOnly = JSON.parse('{"unix":"/var/run/docker.sock","proxy":"http://10.0.0.1:3128","method":"POST","body":"x"}')
+		const bunOnly = JSON.parse('{"verbose":true,"decompress":true,"method":"POST","body":"x"}')
 		await runAsSite(site, ['https://api.example.com'], () => fetch('https://api.example.com/v1', bunOnly))
 		const [sent] = calls
 		expect(Object.keys(sent?.init ?? {}).sort()).toEqual(['body', 'headers', 'method', 'redirect', 'signal'])
 		expect(sent?.init).toMatchObject({ method: 'POST', redirect: 'manual' })
+	})
+
+	test("refuses a runtime's own unix, proxy or tls, to a declared origin and under public egress, and sends nothing", async () => {
+		const { calls, stub } = stubFetch(() => new Response('ok'))
+		restore = () => stub.mockRestore()
+		const transports = [
+			'{"unix":"/var/run/docker.sock"}',
+			'{"proxy":"http://10.0.0.1:3128"}',
+			'{"tls":{"rejectUnauthorized":false}}',
+			'{"tls":{"serverName":"other.example.com"}}',
+		]
+		for (const transport of transports) {
+			const init = JSON.parse(transport)
+			expect(await refusalOf(() => runAsSite(site, ['https://api.example.com'], () => fetch('https://api.example.com/v1', init))))
+				.toMatchObject({ reason: 'refused_transport' })
+			expect(await refusalOf(() => runAsSite(site, NO_RULES, () => fetch('https://www.example.com/', init))))
+				.toMatchObject({ reason: 'refused_transport' })
+		}
+		expect(calls).toEqual([])
 	})
 
 	test('a 303 turns a POST into a GET without its body; a 307 sends the body again', async () => {

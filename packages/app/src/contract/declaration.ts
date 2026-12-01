@@ -76,7 +76,7 @@ export function unknownOptions(options: object, builder: Builder): string[] {
  * The off-road fields a site of the staged kit declares beside its builder's options. The kit copies them into
  * `declared`; `buildArtifact` checks which of them the site may carry.
  */
-export const DECLARED_FIELDS = ['sql', 'unscoped', 'connect', 'issues', 'mailer', 'kicks', 'binds', 'signs', 'egress'] as const
+export const DECLARED_FIELDS = ['sql', 'unscoped', 'connect', 'issues', 'mailer', 'kicks', 'binds', 'signs', 'egress', 'clientCertificates'] as const
 
 /**
  * A kit procedure's fields that only the runtime reads, never the artifact: `caller: false` opts out of `ctx.caller`,
@@ -92,7 +92,8 @@ export function kitUnknownOptions(options: object, builder: Builder): string[] {
 }
 
 /**
- * The reach a site of the staged kit declares, as written (`sql`, `unscoped`, `connect`, `issues`, `mailer`, `kicks`, `binds`, `signs`, `egress`): only the fields
+ * The reach a site of the staged kit declares, as written (`sql`, `unscoped`, `connect`, `issues`, `mailer`, `kicks`, `binds`, `signs`, `egress`,
+ * `clientCertificates`): only the fields
  * its options carry. Unchecked here: the static reader copies what the source holds, and `buildArtifact` parses it.
  */
 export interface DeclaredDeclaration {
@@ -105,6 +106,7 @@ export interface DeclaredDeclaration {
 	readonly binds?: unknown
 	readonly signs?: unknown
 	readonly egress?: unknown
+	readonly clientCertificates?: unknown
 }
 
 /** The declared fields of a kit site's options, each one only when the options carry it. */
@@ -119,6 +121,7 @@ export function declaredOf(options: DeclaredDeclaration): DeclaredDeclaration {
 		...(options.binds === undefined ? {} : { binds: options.binds }),
 		...(options.signs === undefined ? {} : { signs: options.signs }),
 		...(options.egress === undefined ? {} : { egress: options.egress }),
+		...(options.clientCertificates === undefined ? {} : { clientCertificates: options.clientCertificates }),
 	}
 }
 

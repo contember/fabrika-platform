@@ -591,6 +591,8 @@ export function bootTestKit<C extends AnyContract>(
 		...(options.scanner === undefined ? {} : { scanner: options.scanner }),
 		...(options.challengeFetch === undefined ? {} : { challengeFetch: options.challengeFetch }),
 		challengeWork: MINIMAL_CHALLENGE_WORK,
+		// The kit runs on Bun, whose fetch presents a declared client certificate; `env` holds its variables.
+		presentsClientCertificates: true,
 		...(options.pushKey === null ? {} : { pushKey: options.pushKey ?? TEST_PUSH_KEY }),
 		...dev,
 		...(options.revealHandlerErrors === undefined ? {} : { revealHandlerErrors: options.revealHandlerErrors }),

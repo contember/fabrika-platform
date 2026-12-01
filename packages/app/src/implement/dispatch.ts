@@ -101,7 +101,7 @@ import {
 } from './capability'
 import type { ChallengeIssuer, ChallengeVerifier } from './challenge'
 import { connectContext, type ImportWire } from './connect'
-import { runAsSite, type SiteEgress, siteEgress } from './egress'
+import { type CertificateVariables, runAsSite, type SiteEgress, siteEgress } from './egress'
 import type { FailureReports } from './failures'
 import { ServerFault } from './faults'
 import { type HeaderPolicy, withHeaderPolicy } from './headers'
@@ -443,6 +443,8 @@ export interface RuntimeParts {
 	readonly url: AppUrl
 	/** The environment's public origin (`FABRIKA_APP_ORIGIN`), which a Twilio signature covers; `null` where it has none. */
 	readonly origin: string | null
+	/** The client certificates' application variables, which `boot` read: what a site's declared origin is presented with. */
+	readonly certificates: CertificateVariables
 }
 
 interface Caller {
@@ -1825,7 +1827,11 @@ export class ContractRuntime {
 							...(served.site.kind === 'query' ? {} : { notify: this.#notify(where, invocation) }),
 						})
 						const args = { input, ctx, ...(query === undefined ? {} : { query }) }
-						return await runAsSite(`'${served.row.id}'`, siteEgress(served.site.declaration.egress, null), async () => await served.handler(args))
+						return await runAsSite(
+							`'${served.row.id}'`,
+							siteEgress(served.site.declaration, null, this.#parts.certificates),
+							async () => await served.handler(args),
+						)
 					})
 				} finally {
 					frame.end()
@@ -1980,7 +1986,7 @@ export class ContractRuntime {
 						if (site === undefined) {
 							await served.handler(args)
 						} else {
-							await runAsSite(`webhook '${served.webhook}'`, siteEgress(site.egress, null), async () => await served.handler(args))
+							await runAsSite(`webhook '${served.webhook}'`, siteEgress(site, null, this.#parts.certificates), async () => await served.handler(args))
 						}
 					})
 				} finally {

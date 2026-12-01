@@ -885,6 +885,13 @@ vocabulary (`packages/db/CLAUDE.md`).
   308 sends the buffered body again, a cross-origin hop drops the credential headers. Never hand a site's request to the
   runtime with `follow`: a partner's redirect would carry its body and headers to any host.
   It is no sandbox: code that kept the `fetch` it found before boot, or opens sockets, escapes it.
+- **The guard alone sets a hop's transport** (ADR-0093): a handler's `tls`, `proxy` or `unix` is refused
+  (`refused_transport`), never dropped. A site's `clientCertificates` names the application variables of the client
+  certificate it presents to an exact origin of its `egress`; `boot` reads them once (`readCertificateVariables`,
+  refusing a missing or non-PEM one, and every one on a runtime whose adapter does not set `presentsClientCertificates`:
+  a Worker), `siteEgress` turns them into `DeclaredOrigins`, and `declaredFetch` attaches `tls` (`cert`, `key`,
+  `passphrase`, `ca`, `rejectUnauthorized: true`, `serverName` the origin's host) with `keepalive: false` and no `Host`
+  of the handler's to each hop to that origin, and to no other. Never let a handler's value reach `tls`.
 - **A cron job's `egress: 'public'` reaches public hosts only** (ADR-0075): `runAsSite` takes the job runner's
   `PublicEgressRules` (`publicEgressRules`: the hosts the framework variables and `FABRIKA_EGRESS_REFUSED_HOSTS` name,
   and the adapter's `resolveHost`, which only the Bun adapter passes). Each hop goes out with `redirect: 'manual'` after

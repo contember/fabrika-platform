@@ -50,6 +50,11 @@ const PUBLIC_FRAMEWORK_VARIABLES: ReadonlySet<string> = new Set([
  */
 const SECRET_NAME = /secret|token|pass|private|credential|key|auth|dsn|salt|connection|cookie|session|signature|cert|database_?ur[il]|db_?ur[il]/i
 
+/** Whether an application variable's name says it holds a secret, so every report and log scrubs its value. */
+export function isSecretVariableName(name: string): boolean {
+	return SECRET_NAME.test(name)
+}
+
 const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g
 const AUTHORIZATION_SCHEME = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi
 const CREDENTIAL_HEADER = /\b(authorization|proxy-authorization|cookie|set-cookie|x-fabrika-token|x-api-key)(["']?\s*[:=]\s*["']?)[^\s"',;]+/gi

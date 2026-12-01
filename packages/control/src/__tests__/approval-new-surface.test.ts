@@ -120,6 +120,50 @@ describe('egress in the approval diff', () => {
 	})
 })
 
+describe('a client certificate in the approval diff', () => {
+	const PARTNER = 'https://partner.example.com'
+	const VARIABLES = { cert: 'PARTNER_TLS_CERT', key: 'PARTNER_TLS_KEY' }
+	const presenting = (clientCertificates: DeclaredReach['clientCertificates'], egress: DeclaredEgress = [PARTNER]): AccessSnapshot => {
+		const contract: ContractArtifact = {
+			...notesArtifact,
+			declared: { 'job:sync': { ...reach, egress, ...(clientCertificates === undefined ? {} : { clientCertificates }) } },
+		}
+		return { version: 1, contract, migrations: [], checker: '0.0.0' }
+	}
+	const line = (variables: string) =>
+		`Job \`sync\` presents a client certificate to ${PARTNER} (mutual TLS, ${variables}): ${PARTNER} authenticates its requests as this application`
+
+	test('a new one is its own line beside the origin, with closer review, naming its variables and never a value', () => {
+		expect(classifyAccess(presenting(undefined, []), presenting({ [PARTNER]: VARIABLES }))).toEqual({
+			outcome: 'widening',
+			changes: [
+				{ effect: 'widens', line: `Job \`sync\` calls ${PARTNER}`, review: 'closer' },
+				{ effect: 'widens', line: line('cert from `PARTNER_TLS_CERT`, key from `PARTNER_TLS_KEY`'), review: 'closer' },
+			],
+		})
+		expect(classifyAccess(presenting(undefined), presenting({ [PARTNER]: VARIABLES })).changes).toEqual([
+			{ effect: 'widens', line: line('cert from `PARTNER_TLS_CERT`, key from `PARTNER_TLS_KEY`'), review: 'closer' },
+		])
+	})
+
+	test('other variables widen again, the same ones are no change, and a dropped one narrows', () => {
+		const withCa = { ...VARIABLES, passphrase: 'PARTNER_TLS_PASSPHRASE', ca: 'PARTNER_TLS_CA' }
+		expect(classifyAccess(presenting({ [PARTNER]: VARIABLES }), presenting({ [PARTNER]: withCa })).changes).toEqual([
+			{
+				effect: 'widens',
+				line: line(
+					'cert from `PARTNER_TLS_CERT`, key from `PARTNER_TLS_KEY`, passphrase from `PARTNER_TLS_PASSPHRASE`, ca from `PARTNER_TLS_CA`',
+				),
+				review: 'closer',
+			},
+		])
+		expect(classifyAccess(presenting({ [PARTNER]: VARIABLES }), presenting({ [PARTNER]: { ...VARIABLES } })).changes).toEqual([])
+		expect(classifyAccess(presenting({ [PARTNER]: VARIABLES }), presenting(undefined)).changes).toEqual([
+			{ effect: 'narrows', line: `Job \`sync\` no longer presents a client certificate to ${PARTNER}` },
+		])
+	})
+})
+
 describe('a GET mutation in the approval diff', () => {
 	const rules: ProcedureArtifact = {
 		rate: { perClient: 10, perCaller: null, perEndpoint: 100, bytesPerHour: null },
