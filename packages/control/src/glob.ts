@@ -1,6 +1,6 @@
 // A path glob both runtimes evaluate alike: workerd has no `Bun.Glob`, and a Zerops console and a Cloudflare one must
 // answer an agent's search the same way. The syntax is `Bun.Glob`'s, and `__tests__/glob.test.ts` checks this against
-// it on `/`-separated patterns; only contrived forms (`***`, `**` beside a brace) may differ. The pattern compiles to one
+// it; only contrived forms (`***`, a `**` that shares its segment with a brace) may differ. The pattern compiles to one
 // NFA, braces included, and paths run through a DFA built lazily from it and shared by every path. A pattern whose DFA
 // needs more than `GLOB_MAX_TRANSITIONS` transitions stops matching and says so, so no pattern can hold the CPU.
 
@@ -17,6 +17,14 @@ export interface Glob {
 interface NfaState {
 	readonly edges: { readonly test: (char: string) => boolean; readonly to: number }[]
 	readonly epsilon: number[]
+	/** For a state that consumes a literal `/`: the state after it, where a `**` directory step resumes. */
+	afterSlash?: number
+}
+
+/** What borders a range of the pattern, seen through brace groups: whether it starts a segment, and what follows it. */
+interface Bounds {
+	readonly startsSegment: boolean
+	readonly followedBy: 'end' | 'slash' | 'other'
 }
 
 interface DfaState {
@@ -38,7 +46,7 @@ export function compileGlob(pattern: string): Glob {
 	const nfa: NfaState[] = []
 	const add = (): number => nfa.push({ edges: [], epsilon: [] }) - 1
 	const accept = add()
-	const start = compileSequence(chars, 0, chars.length, accept, nfa, add)
+	const start = compileSequence(chars, 0, chars.length, { startsSegment: true, followedBy: 'end' }, accept, nfa, add)
 
 	const closure = (seeds: readonly number[]): number[] => {
 		const reached = new Set(seeds)
@@ -92,38 +100,56 @@ export function compileGlob(pattern: string): Glob {
 	return { matches, exhausted: () => exhausted }
 }
 
-/** The NFA for `chars[from, to)` followed by state `next`; returns its entry state. */
-function compileSequence(chars: readonly string[], from: number, to: number, next: number, nfa: NfaState[], add: () => number): number {
+/** The NFA for `chars[from, to)`, bordered by `bounds`, followed by state `next`; returns its entry state. */
+function compileSequence(
+	chars: readonly string[],
+	from: number,
+	to: number,
+	bounds: Bounds,
+	next: number,
+	nfa: NfaState[],
+	add: () => number,
+): number {
 	const builders: ((continuation: number) => number)[] = []
 	const edge = (test: (char: string) => boolean) => (continuation: number): number => {
 		const state = add()
 		nfa[state]?.edges.push({ test, to: continuation })
 		return state
 	}
+	const literal = (char: string) => (continuation: number): number => {
+		const state = edge((candidate) => candidate === char)(continuation)
+		const created = nfa[state]
+		if (char === '/' && created !== undefined) created.afterSlash = continuation
+		return state
+	}
+	// Whether `**` is a whole segment is judged across brace boundaries: `{**/*.ts,b}` and `a/{**,b}/c` hold one.
+	const startsSegment = (index: number) => (index === from ? bounds.startsSegment : chars[index - 1] === '/')
+	const followedBy = (index: number): Bounds['followedBy'] => (index === to ? bounds.followedBy : chars[index] === '/' ? 'slash' : 'other')
 	for (let index = from; index < to; index++) {
 		const char = chars[index] ?? ''
 		if (char === '\\' && index + 1 < to) {
 			index++
-			const literal = chars[index]
-			builders.push(edge((candidate) => candidate === literal))
+			builders.push(literal(chars[index] ?? ''))
 		} else if (char === '?') {
 			builders.push(edge(notSlash))
 		} else if (char === '*') {
 			let end = index
 			while (chars[end + 1] === '*' && end + 1 < to) end++
-			const globstar = end === index + 1 && (index === 0 || chars[index - 1] === '/') && (end + 1 === chars.length || chars[end + 1] === '/')
-			if (globstar && end + 1 === chars.length) {
+			const after = followedBy(end + 1)
+			const globstar = end === index + 1 && startsSegment(index)
+			if (globstar && after === 'end') {
 				builders.push(loop(anyChar, nfa, add))
-			} else if (globstar) {
+			} else if (globstar && after === 'slash') {
 				builders.push((continuation) => {
-					// Zero or more whole directories: anything, then a `/` that ends them.
+					// Zero or more whole directories, then past the `/` that follows: inside this range or after its group.
+					const resume = nfa[continuation]?.afterSlash
+					if (resume === undefined) throw new Error('a ** directory step is not followed by a slash')
 					const inside = add()
-					nfa[inside]?.edges.push({ test: anyChar, to: inside }, { test: isSlash, to: continuation })
+					nfa[inside]?.edges.push({ test: anyChar, to: inside }, { test: isSlash, to: resume })
 					const entry = add()
-					nfa[entry]?.epsilon.push(continuation, inside)
+					nfa[entry]?.epsilon.push(resume, inside)
 					return entry
 				})
-				end++
 			} else {
 				builders.push(loop(notSlash, nfa, add))
 			}
@@ -135,19 +161,20 @@ function compileSequence(chars: readonly string[], from: number, to: number, nex
 		} else if (char === '{' && braceGroup(chars, index, to) !== null) {
 			const group = braceGroup(chars, index, to)
 			if (group === null) continue
-			const bounds = [index, ...group.commas, group.end]
+			const options = [index, ...group.commas, group.end]
+			const optionBounds: Bounds = { startsSegment: startsSegment(index), followedBy: followedBy(group.end + 1) }
 			builders.push((continuation) => {
 				const entry = add()
-				for (let option = 0; option + 1 < bounds.length; option++) {
-					const start = (bounds[option] ?? 0) + 1
-					const end = bounds[option + 1] ?? start
-					nfa[entry]?.epsilon.push(compileSequence(chars, start, end, continuation, nfa, add))
+				for (let option = 0; option + 1 < options.length; option++) {
+					const start = (options[option] ?? 0) + 1
+					const end = options[option + 1] ?? start
+					nfa[entry]?.epsilon.push(compileSequence(chars, start, end, optionBounds, continuation, nfa, add))
 				}
 				return entry
 			})
 			index = group.end
 		} else {
-			builders.push(edge((candidate) => candidate === char))
+			builders.push(literal(char))
 		}
 	}
 	let entry = next
