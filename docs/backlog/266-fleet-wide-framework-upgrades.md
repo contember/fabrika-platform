@@ -29,9 +29,9 @@ Why it waits: it reads the framework lag from the [fleet overview](../specs/flee
 should carry the [access-diff check](../specs/access-diff-as-a-github-check.md). An unattended run needs an
 [agent task key](../specs/agent-task-keys.md) rather than a person's grants. It waits for those three specs to ship.
 
-The first version is Zerops only. Cloudflare has no authoring target at all: registration refuses `authoring` where the
-provider does not declare it (`packages/control/src/api/registry/environments.ts:190`), and Cloudflare's provider does not
-(`packages/provider-cloudflare/src/control.ts` sets no `authoring`). Cloudflare needs authoring workspaces first, then dev sandboxes
+The first version is Zerops only. Cloudflare has authoring workspaces, but `deploy_stage` is refused there until its
+runner builds a workspace commit without the account token (`CLOUDFLARE_ISOLATED_BUILD`,
+`packages/provider-cloudflare/src/workspace-authoring.ts`), and it has no dev sandboxes
 ([271](271-fast-dev-sandboxes-on-cloudflare.md)).
 
 Acceptance: an application one minor behind gets a workspace, a green `run_checks` and a pull request whose

@@ -294,7 +294,7 @@ retry helps, and never carries upstream text, which may hold a token or a clone 
    old ones until they do.
 4. **Mark one non-production environment as the authoring target** through `apps.environments.put`
    with `authoring: true`. Only an environment of an app with a GitHub connection, on a provider that declares
-   `authoring` (Zerops today), is accepted.
+   `authoring` (Zerops and Cloudflare), is accepted.
    Control refuses a second authoring environment for the same app (`409`); clear the flag on the
    first one before moving it. `deploy_stage` deploys unreviewed workspace heads to the authoring environment, so
    Control refuses a protected one (`409`; `prod` is protected by default), and refuses to protect an authoring
@@ -467,9 +467,8 @@ against IAM's JWKS (`typ: at+jwt`, `iss` = IAM's issuer, `aud` = its resource). 
 
 An identity-only client is never served the authoring resource. It needs `https`, like every client.
 
-**On Cloudflare** external applications are registered the same way. MCP authoring is not supported on Cloudflare yet,
-so both deploy stages refuse `FABRIKA_PLATFORM_MCP_AUTHORING=on` before they deploy anything. Locally, register them
-against the local IAM ([below](#locally)).
+**On Cloudflare** external applications are registered the same way. Locally, register them against the local IAM
+([below](#locally)). MCP authoring is [its own switch](#on-cloudflare).
 
 **Authoring.** An authoring client's `label` is a label only: IAM treats the client as any other, so it gets what they get.
 That is an access token for a registered resource, and the only one an installation serves managed clients is the
@@ -606,11 +605,31 @@ until an operator clears one of the two flags, and a workspace run parked there 
 MCP token can approve it. Its `deviations` name the lines that step off the
 paved road and need closer review, parked or not.
 
+## On Cloudflare
+
+Turn MCP authoring on with `FABRIKA_PLATFORM_MCP_AUTHORING=on` in the installation's GitHub Environment, then run the
+platform workflow. Its `platform.yml` passes the switch to IAM's stage and to the control-plane stage; both read it
+(`on` or `off`, anything else stops the stage before it deploys). With it on:
+
+- IAM's `OAUTH_CONFIG` lists the resource `https://<console>/mcp` with the `authoring` scope, beside the command-line
+  client's resources. The stage refuses `on` without the console's origin (`FABRIKA_CONTROL_URL`).
+- The console's proxy Worker publishes the `/mcp` row and its RFC 9728 metadata, and the console Worker gets the MCP
+  table's digest. The deploy embeds the `@fabrika/app` skill `get_app_rules` answers into the Worker's bundle. The
+  Worker warns that a workspace pins another `@fabrika/app` only for an exact pin.
+- The authoring target is a second, unprotected environment of the app, such as `stage`. In a workspace
+  `wrangler.json`, `wrangler.jsonc` and `wrangler.toml` are protected, beside the rules above.
+
+**`deploy_stage` is refused on Cloudflare** with a tool error that points to `create_pull_request`: a Cloudflare deploy
+runs the repository's code in the runner beside the account's API token, and a workspace commit is unreviewed. Every
+other tool works. `deploy_stage` is served once the runner builds a workspace commit in a step that holds no
+credential. Register the clients and mark the authoring target as above; turning the switch off removes the `/mcp`
+row and IAM's resource on the next platform run.
+
 ## Limits
 
 - An access token stays valid until it expires, at most 300 s after a grant or session is revoked.
   Revocation stops refresh and new code exchanges.
-- Zerops only.
+- Zerops and Cloudflare; on Cloudflare `deploy_stage` is refused (above).
 - One authoring environment per app, never protected; it shows one workspace at a time.
 - One dev environment per app, never production or protected, on Zerops only; each workspace gets its own sandbox,
   and the sandboxes share one IAM application. In a sandbox jobs do not run.

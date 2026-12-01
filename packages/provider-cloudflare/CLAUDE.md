@@ -451,12 +451,18 @@ Invariants:
   app deployment.
 - **Runner images are account-owned.** Every scaffolded workflow run builds the image from the exact
   `fabrika.ref` checkout into the target account. Upstream CI never publishes a shared runner image.
-- **IAM's registry holds the OAuth clients; MCP authoring is not supported yet** (ADR-0084, ADR-0089,
-  `mcp-authoring.ts`). `FABRIKA_PLATFORM_MCP_CLIENTS_JSON`, the former client list, still reaches IAM's stage and the
-  control-plane stage, and both refuse a set value with `@fabrika/installation-init`'s `refuseMcpClientsVariable` before
-  they deploy anything. `assertCloudflareMcpAuthoringOff` refuses `FABRIKA_PLATFORM_MCP_AUTHORING=on` the same way in
-  both stages; the change that brings MCP authoring to Cloudflare wires that switch into the composition. IAM's
-  `fabrika.config.ts` writes `OAUTH_CONFIG` with the command-line client's resources and the console's, IAM's and
-  Operations' hostnames as `hosts`, and no client. No deploy writes an OAuth client or an external application's roles.
+- **IAM's registry holds the OAuth clients; `FABRIKA_PLATFORM_MCP_AUTHORING` turns MCP authoring on** (ADR-0049,
+  ADR-0084, ADR-0089, `mcp-authoring.ts`). `FABRIKA_PLATFORM_MCP_CLIENTS_JSON`, the former client list, still reaches
+  IAM's stage and the control-plane stage, and both refuse a set value with `@fabrika/installation-init`'s
+  `refuseMcpClientsVariable` before they deploy anything. Both stages read the switch with `cloudflareMcpAuthoring`
+  (`on` or `off`, unset is off, anything else refuses the stage before it deploys). While it is on, IAM's
+  `fabrika.config.ts` adds the console's `/mcp` (`CONTROL_MCP_RESOURCE` of `@fabrika/control-contract`) to `OAUTH_CONFIG`
+  beside the command-line client's resources, and control's publishes and serves the MCP table. `OAUTH_CONFIG` also lists
+  the console's, IAM's and Operations' hostnames as `hosts`, and no client. No deploy writes an OAuth client or an
+  external application's roles.
+- **`deploy_stage` waits for the isolated build** (`src/workspace-authoring.ts`). The control provider declares
+  `authoring` (protected files `wrangler.json`, `wrangler.jsonc`, `wrangler.toml`) with `stageDeployRefusal` while
+  `CLOUDFLARE_ISOLATED_BUILD` is `false`: a deploy still runs the checkout's code beside the account token (backlog 86),
+  so an agent's unreviewed workspace commit reaches no runner. The change that builds without the credential flips it.
 - **Scaffold pushes never deploy.** Both initial and refresh commits use `[skip ci]`; init dispatches the
   workflow explicitly only after it writes the target GitHub Environment.

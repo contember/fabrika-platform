@@ -33,7 +33,7 @@ and Control's gateway forwards the request with that token to Operations' privat
 at the source's `app` or `environment` scope (`packages/operations/src/access.ts:17-36`).
 
 An MCP call carries a different token: an `at+jwt` resource token for `https://<console>/mcp`, also of app `vozka`
-(`packages/control/src/bun/mcp.ts:27-29`, `CONTROL_APP_ID` in `packages/control-contract/src/access.ts:4`). Operations'
+(`packages/control/src/mcp/route.ts`, `CONTROL_APP_ID` in `packages/control-contract/src/access.ts:4`). Operations'
 verifier refuses it today, because a native verifier refuses a resource token (IAM's `verifyAccessToken` rule).
 
 The design keeps Operations the owner of authorization and adds no second credential:

@@ -48,7 +48,7 @@ workspace its own running application, where one pinned service could show only 
 
 1. **Control serves MCP at `/mcp`** (Streamable HTTP). Each tool calls a Control use case. MCP is a
    user-facing protocol adapter beside the RPC, like webhooks and auth callbacks; ADR-0041's single
-   administrative transport is unchanged. Only the Bun/Zerops composition mounts it.
+   administrative transport is unchanged. Both compositions mount it: the Bun process and the Cloudflare Worker.
 2. **IAM is the OAuth 2.1 authorization server.** Authorization code with S256 PKCE, explicit RFC 8707
    resource, refresh rotation and revocation. Clients are registered Client ID Metadata Documents of kind `claude`,
    `chatgpt` or `external`, held in IAM's database: the operator registers an MCP authoring client with the
@@ -154,9 +154,15 @@ workspace its own running application, where one pinned service could show only 
    environment.
 8. **No MCP token approves.** An OAuth or MCP token is refused by `approvals.complete`, whatever its
    scope (ADR-0050). Every run records its actor, including runs created through MCP.
-9. **MCP authoring is Zerops only** for this version, opt-in on an https installation and on the local stack: a Worker
-   console serves no `/mcp`. The command-line client's grant is served by every https Zerops deploy, by every
-   Cloudflare deploy and by the local stack.
+9. **MCP authoring is opt-in** (`FABRIKA_PLATFORM_MCP_AUTHORING`, [ADR-0089](0089-oauth-clients-are-registered-in-iam-at-runtime.md)
+   §4) on an https Zerops installation, on a Cloudflare installation and on the local stack. The command-line client's
+   grant is served by every https Zerops deploy, by every Cloudflare deploy and by the local stack.
+   - On Cloudflare both stages read the switch: IAM's config registers the console's `/mcp`, and control's publishes
+     the MCP table and embeds the `@fabrika/app` skill in the console Worker, which has no files to read it from. The
+     Worker judges a workspace's `@fabrika/app` pin only when it is exact.
+   - On Cloudflare `deploy_stage` is refused, and every other tool served, until the runner builds a workspace commit
+     in a step that holds no credential: a Cloudflare deploy runs the checkout's code beside the account token, and a
+     workspace commit is unreviewed. Until then a workspace reaches an environment only through a reviewed pull request.
    - Both providers register the same resources, `CONTROL_CLI_RESOURCES` in `@fabrika/control-contract`'s
      `cli-access.ts`, and both recompute IAM's config from them on every deploy, so a release that changes a preset
      converges with no other step. On Zerops the installation's deploy computes it. On Cloudflare IAM's own
