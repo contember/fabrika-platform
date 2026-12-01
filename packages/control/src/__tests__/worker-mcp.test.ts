@@ -214,6 +214,7 @@ describe('the embedded skill', () => {
 	test('a Worker judges only an exact pin', () => {
 		expect(exactPinSatisfies('0.9.0-dev.41', '0.9.0-dev.41')).toBe(true)
 		expect(exactPinSatisfies('0.9.0-dev.41', '=0.9.0-dev.40')).toBe(false)
+		expect(exactPinSatisfies('0.9.0', '=v0.9.0')).toBe(true)
 		expect(exactPinSatisfies('0.9.0', '^0.9.0')).toBeNull()
 		expect(exactPinSatisfies('0.9.0', 'workspace:*')).toBeNull()
 	})

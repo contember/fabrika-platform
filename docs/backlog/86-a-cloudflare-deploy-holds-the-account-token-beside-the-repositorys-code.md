@@ -68,11 +68,17 @@ Acceptance: a provider test in which a config from app A names a resource claime
 `open()` before any command runs; a live run on a throwaway account shows the container's environment
 holds no credential the run's app does not own; ADR-0005's status line points at the new ADR.
 
+Until then, MCP authoring's `deploy_stage` is refused on Cloudflare: an agent's workspace commit would run in that
+runner. `CLOUDFLARE_ISOLATED_BUILD` in `provider-cloudflare/src/workspace-authoring.ts` gates it; closing this item
+flips it.
+
 ## Touch points
 
 - `packages/provider-cloudflare/src/{provider,plan,control,command}.ts` — claims in `open()`, the
   `namespaces` capability, per-run credentials.
 - `packages/control/src/platform-cf.ts` — where the installation token is composed into the job.
+- `packages/provider-cloudflare/src/workspace-authoring.ts` — `CLOUDFLARE_ISOLATED_BUILD`, which lifts the
+  `deploy_stage` refusal.
 - `packages/runner-container/src/runner.ts` — the process that imports the config.
 - `docs/decisions/` — the reconciling ADR; `docs/decisions/0005-*.md` status line.
 

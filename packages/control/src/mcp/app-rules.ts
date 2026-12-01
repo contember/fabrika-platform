@@ -42,7 +42,7 @@ const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 /** Without a semver range parser (a Worker), only an exact pin is judged: equal satisfies, another version does not. */
 export function exactPinSatisfies(version: string, range: string): boolean | null {
-	const pinned = range.trim().replace(/^[=v]/, '')
+	const pinned = range.trim().replace(/^=?v?/, '')
 	return EXACT_VERSION.test(pinned) ? pinned === version : null
 }
 

@@ -905,7 +905,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   redirect. Refusing to boot beats booting misconfigured — so a local `wrangler dev` is password-only.
 - **IAM IS THE OAUTH 2.1 AUTHORIZATION SERVER FOR MCP CLIENTS, AND ONLY FOR REGISTERED ONES (ADR-0049).**
   `OAUTH_CONFIG` (on Bun the deploy var `FABRIKA_IAM_OAUTH_CONFIG`; on Cloudflare computed by `fabrika.config.ts` from
-  the console's origin and hosts, checked with `parseOAuthConfig` at deploy; unset = every OAuth path 404s, malformed
+  the console's origin and hosts, with the console's `/mcp` while `FABRIKA_PLATFORM_MCP_AUTHORING` is on, checked with `parseOAuthConfig` at deploy; unset = every OAuth path 404s, malformed
   fails the boot) lists the resources with their scope ceilings and the installation's `hosts` (optional; both deploys
   write them). It lists no client: a `clients` key is an unknown key and fails the boot (ADR-0089). The clients, CIMD
   client ids (kind `claude`, `chatgpt` or `external`, a label only) with their exact redirect URIs, are rows in the
