@@ -16,7 +16,14 @@ import {
 } from '../model'
 import { awsNetworkOutputs } from '../network'
 import { desiredAwsParameters } from '../parameters'
-import { AWS_PLATFORM_PROXY_HEALTH_PORT, AWS_PLATFORM_PROXY_PORT, AWS_PLATFORM_SERVICE_PORT, awsRuntimeStack } from '../runtime'
+import {
+	AWS_IAM_AUDIT_LOG_GROUP,
+	AWS_IAM_AUDIT_LOG_STREAM,
+	AWS_PLATFORM_PROXY_HEALTH_PORT,
+	AWS_PLATFORM_PROXY_PORT,
+	AWS_PLATFORM_SERVICE_PORT,
+	awsRuntimeStack,
+} from '../runtime'
 import { platformState } from './platform-fixture'
 
 const model = awsInstallationModel
@@ -132,10 +139,17 @@ describe('AWS renders the installation model', () => {
 		expect(control.filter((name) => name.startsWith('FABRIKA_AWS_')).sort()).toEqual(
 			AWS_CONTROL_VARIABLES.map((variable) => ('name' in variable ? variable.name : '')).sort(),
 		)
-		// IAM's AWS variables are its two retentions, each derived, and the fixed client-address header.
+		// IAM's AWS variables are its two retentions and its audit export, each derived, and the fixed client-address header.
 		expect(desired.derived.get('iam')?.get('FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS')).toBe('30')
 		expect(desired.derived.get('iam')?.get('FABRIKA_IAM_AUDIT_RETENTION_DAYS')).toBe('365')
+		expect(JSON.parse(desired.derived.get('iam')?.get('FABRIKA_IAM_AUDIT_EXPORT') ?? '')).toEqual({
+			kind: 'cloudwatch',
+			region: platformState().plan.region,
+			logGroup: AWS_IAM_AUDIT_LOG_GROUP,
+			logStream: AWS_IAM_AUDIT_LOG_STREAM,
+		})
 		expect(AWS_PROVIDER_VARIABLES.iam.map((variable) => ('name' in variable ? variable.name : '')).sort()).toEqual([
+			'FABRIKA_IAM_AUDIT_EXPORT',
 			'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 			'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS',
 			'FABRIKA_IAM_CLIENT_ADDRESS_HEADER',

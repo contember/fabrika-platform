@@ -71,9 +71,10 @@ export const AWS_IAM_VARIABLES: readonly ModelVariable[] = checkProviderVariable
 	derived('FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS'),
 	{ kind: 'derived', name: 'FABRIKA_IAM_AUDIT_RETENTION_DAYS', sensitive: false, when: 'provider-option' },
 	{ kind: 'fixed', name: IAM_CLIENT_ADDRESS_HEADER_VARIABLE, value: CLIENT_ADDRESS_HEADER },
+	derived('FABRIKA_IAM_AUDIT_EXPORT'),
 ])
 
-/** Each task's AWS variables beside the model's: IAM's retentions and client-address header, and Control's. */
+/** Each task's AWS variables beside the model's: IAM's retentions, client-address header and audit export, and Control's. */
 export const AWS_PROVIDER_VARIABLES: Readonly<Record<PlatformService, readonly ModelVariable[]>> = {
 	iam: AWS_IAM_VARIABLES,
 	operations: [],

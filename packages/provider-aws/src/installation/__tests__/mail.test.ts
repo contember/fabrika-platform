@@ -81,11 +81,11 @@ describe("the installation's SES grant", () => {
 		expect(() => awsSesSendStatement(ACCOUNT, '*')).toThrow('aws: the SES identity is not a lower-case domain or address')
 	})
 
-	test("without an identity IAM's role is there with no policy, its task still names it, and Control has no mail policy", () => {
+	test("without an identity IAM's role is there with no mail policy, its task still names it, and Control has no mail policy", () => {
 		// The role outlives the grant: removing the identity never leaves IAM's task definition naming a role that is gone.
 		const role = resourcesOf(awsRuntimeStack(runtimeInput).template)['IamTaskRole']
 		expect(role?.Properties['RoleName']).toBe(AWS_IAM_TASK_ROLE)
-		expect(role?.Properties['Policies']).toBeUndefined()
+		expect(JSON.stringify(role?.Properties['Policies'])).not.toContain('"mail"')
 		expect(resourcesOf(awsAccessStack(accessInput, 30).template)['ControlMailPolicy']).toBeUndefined()
 		const iam = resourcesOf(awsServicesStack(servicesInput).template)['IamTaskDefinition']
 		expect(iam?.Properties['TaskRoleArn']).toBe(`arn:aws:iam::${ACCOUNT}:role/fabrika/platform/${AWS_IAM_TASK_ROLE}`)
@@ -96,7 +96,7 @@ describe("the installation's SES grant", () => {
 		expect(role?.Properties).toMatchObject({
 			RoleName: AWS_IAM_TASK_ROLE,
 			Path: '/fabrika/platform/',
-			Policies: [{ PolicyName: 'mail', PolicyDocument: { Version: '2012-10-17', Statement: [SEND] } }],
+			Policies: [{ PolicyName: 'audit-export' }, { PolicyName: 'mail', PolicyDocument: { Version: '2012-10-17', Statement: [SEND] } }],
 		})
 		expect(JSON.stringify(role?.Properties['AssumeRolePolicyDocument'])).toContain('ecs-tasks.amazonaws.com')
 		expect(role?.Properties['PermissionsBoundary']).toBeDefined()

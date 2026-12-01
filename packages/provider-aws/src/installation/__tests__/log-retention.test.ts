@@ -12,7 +12,7 @@ import { awsAccessStack } from '../access'
 import { awsPlatformAccessInput } from '../apply'
 import { awsImagesStack } from '../images'
 import { AWS_CONTROL_LOG_GROUP_PREFIXES, convergeAwsLogRetention } from '../log-retention'
-import { awsRuntimeStack } from '../runtime'
+import { AWS_IAM_AUDIT_LOG_GROUP, awsRuntimeStack } from '../runtime'
 import { platformState } from './platform-fixture'
 
 const installation: AwsAppTarget = {
@@ -59,15 +59,20 @@ function logGroups(template: JsonValue): readonly { readonly name: unknown; read
 }
 
 describe("the installation's log retention", () => {
-	test('every log group of every stack keeps its events as long as the installation chose', () => {
+	test('every log group of every stack keeps its events as long as the installation chose, but the audit export, which expires never', () => {
 		const counts: Record<string, number> = {}
 		for (const [name, template] of Object.entries(stacks(400))) {
 			const groups = logGroups(template)
 			counts[name] = groups.length
-			for (const group of groups) expect({ stack: name, ...group }).toEqual({ stack: name, name: group.name, days: 400 })
+			for (const group of groups) {
+				const days = group.name === AWS_IAM_AUDIT_LOG_GROUP ? undefined : 400
+				expect({ stack: name, ...group }).toEqual({ stack: name, name: group.name, days })
+			}
 		}
-		// The environment's server and build, the namespace proxy's two, the five tasks', the images' build, the two Lambdas'.
-		expect(counts).toEqual({ environment: 2, namespace: 2, runtime: 5, images: 1, access: 2 })
+		// The environment's server and build, the namespace proxy's two, the five tasks' and the audit export, the images'
+		// build, the two Lambdas'.
+		expect(counts).toEqual({ environment: 2, namespace: 2, runtime: 6, images: 1, access: 2 })
+		expect(AWS_CONTROL_LOG_GROUP_PREFIXES.some((prefix) => AWS_IAM_AUDIT_LOG_GROUP.startsWith(prefix))).toBe(false)
 	})
 
 	test('a retention CloudWatch Logs does not take is refused before a template is rendered', () => {

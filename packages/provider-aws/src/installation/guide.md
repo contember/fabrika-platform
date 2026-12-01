@@ -175,8 +175,8 @@ How long the installation keeps its logs is a choice of the install, and an upgr
 - `--iam-audit-retention-days=<days|forever>` (`FABRIKA_IAM_AUDIT_RETENTION_DAYS`): IAM's audit events, kept forever
   unless named. `forever` takes a retention back.
 - `--log-retention-days=<days>` (`FABRIKA_AWS_LOG_RETENTION_DAYS`): every CloudWatch log group of the installation
-  (the platform's tasks, its image builds and Lambdas, each application environment's and namespace proxy's), 30 days
-  unless named; one of CloudWatch Logs' retentions (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731,
+  (the platform's tasks, its image builds and Lambdas, each application environment's and namespace proxy's) but the
+  audit export's (below), 30 days unless named; one of CloudWatch Logs' retentions (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731,
   1096, 1827, 2192, 2557, 2922, 3288, 3653).
 
 A requirement of twelve months is `--iam-auth-log-retention-days=400 --iam-audit-retention-days=400
@@ -215,6 +215,16 @@ changes the backup days in place, with a short interruption at most.
 The account itself can still delete the backups: an administrator can shorten the days or delete a snapshot. Backups
 that nobody can delete before their retention ends (AWS Backup with a compliance-mode Vault Lock) are not part of the
 installation.
+
+### The audit export
+
+IAM copies every sign-in decision (`auth_log`) and audit event (`audit_events`) as one JSON line to the log stream
+`export` of the log group `/fabrika/audit/iam`, which the runtime stack creates and keeps when the stack goes
+(ADR-0094). Each line carries `seq`, its place in the export, and `source`, the table it came from. The copy is made
+within seconds; a newly configured stream first receives every row the database still keeps. The group has no
+retention: it keeps the records after IAM's own retention prunes them, so it keeps the client addresses and user agents
+they hold as well. Set a retention on it yourself if your policy bounds that. While the export is behind, IAM's prune
+keeps the rows the stream does not hold yet.
 
 ## Upgrade from GitHub (the sidecar)
 
