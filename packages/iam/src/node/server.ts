@@ -10,6 +10,8 @@
 //   runIamMaintenance (src/cron.ts) — the `scheduled` handler's work. NOT scheduled from in here: the
 //                                    platform cron drives it (`run.crontab` → `node/prune.ts`), which
 //                                    is the same shape as `triggers.crons` driving `scheduled`.
+//   runAuditExport (src/audit-export) — the audit export, a loop in every process; a database lease
+//                                    lets one of them export at a time (ADR-0094).
 //
 // The shared application owns route order, including optional `/rpc/*` and `/healthz` routes.
 //
@@ -17,6 +19,9 @@
 
 import { createBunHandler } from '@fabrika/app/bun'
 import { createIamApp } from '../app'
+import { AuditExporter, runAuditExport } from '../audit-export/exporter'
+import { AuditExportRepository } from '../repositories/audit-export'
+import { auditSinkOf } from './audit-export/config'
 import { createRuntime, type Runtime } from './runtime'
 
 /** Build the server's fetch handler for an assembled runtime. Exported so a test can drive it directly. */
@@ -68,6 +73,8 @@ export function startIamServer(runtime: Runtime): void {
 		}, proxy-proof=${state(runtime.config.proxySecret)})`,
 	)
 
+	const exporting = startAuditExport(runtime)
+
 	// SIGTERM is what the platform sends on redeploy/scale-down. Stop accepting, let in-flight requests
 	// finish, then drain the supervised audit/auth-log writes before the pool closes.
 	let stopping = false
@@ -77,7 +84,7 @@ export function startIamServer(runtime: Runtime): void {
 		}
 		stopping = true
 		console.info(`iam shutting down (${signal})`)
-		void server.stop(false)
+		void Promise.all([server.stop(false), exporting.stop()])
 			.then(() => runtime.shutdown())
 			.then(() => process.exit(0))
 			.catch((err: unknown) => {
@@ -91,6 +98,32 @@ export function startIamServer(runtime: Runtime): void {
 	process.on('SIGINT', () => {
 		stop('SIGINT')
 	})
+}
+
+/**
+ * Record the configured sink, or none, and export to it until stopped (`src/audit-export/exporter.ts`). Every process
+ * records it, so removing the sink also lifts its hold on retention. A failure to record it is logged and retried by
+ * the next boot; it never stops the server.
+ */
+function startAuditExport(runtime: Runtime): { stop(): Promise<void> } {
+	const repository = new AuditExportRepository(runtime.env.DB)
+	const config = runtime.config.auditExport
+	const controller = new AbortController()
+	const sink = config === null ? null : auditSinkOf(config)
+	const running = repository.configure(sink?.identity ?? null).then(() => {
+		if (sink === null) return
+		console.info(`iam audit export to ${sink.identity}`)
+		const exporter = new AuditExporter({ repository, sink, holder: crypto.randomUUID() })
+		return runAuditExport({ exporter, signal: controller.signal })
+	}).catch((err: unknown) => {
+		console.error('audit export did not start:', err instanceof Error ? err.message : 'unknown error')
+	})
+	return {
+		async stop(): Promise<void> {
+			controller.abort()
+			await running
+		},
+	}
 }
 
 async function main(): Promise<void> {

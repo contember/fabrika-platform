@@ -91,6 +91,13 @@ fails if that stops being true — it is the guard, not documentation of one.
   every sign-in, refusal, sign-out, terminal row and administrator record (`AdminContext.client`, `adminEvent`, the
   access row, `appPeople`) carries it; a row no client's request caused (a mint over a binding, a deploy's reconcile, a
   cron) has none. `audit.list` and `audit.listAuthLog` answer `clientIp` and `userAgent`.
+- **A LONG-RUNNING IAM EXPORTS `auth_log` AND `audit_events` TO THE SINK `FABRIKA_IAM_AUDIT_EXPORT` NAMES**
+  (ADR-0094, `src/audit-export/`, `src/repositories/audit-export.ts`, `src/node/audit-export/`, migration 0051). A row's
+  place (`export_seq`) is given after it committed, by the one process holding the lease in `audit_export_state`, and
+  every exporter write names the holder, so a fenced-out process writes nothing. After each takeover and each failed
+  append the exporter reads the sink's last `seq` back before appending: no gap, no duplicate. While a sink is
+  configured, `pruneAuthLog`/`pruneAuditEvents` delete only rows the sink holds. A new column of either table reaches
+  the export only when `src/audit-export/record.ts` names it. The Worker never exports.
 - **THE AUDIT CORRELATION ID FOLLOWS THE SAME RULE** (`src/request-id.ts`). The root names the header:
   `cf-ray` in `src/index.ts` (no proxy strips a caller's `X-Request-Id` in front of the Worker),
   `X-Request-Id` in `src/node/server.ts` (the proxy deletes and re-injects it). Naming none means a

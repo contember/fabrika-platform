@@ -315,6 +315,13 @@ export function authLogStatement(db: SqlDatabase, input: AuthLogInput, guard?: S
 	return db.prepare(insert.sql).bind(...insert.binds)
 }
 
+/**
+ * A row retention may delete: no sink is configured, or the sink holds the row (`repositories/audit-export.ts`). A row
+ * without a place (`export_seq` NULL) compares as NULL, so it stays.
+ */
+const EXPORTED = `(export_seq <= (SELECT exported FROM audit_export_state WHERE id = 1)
+	OR NOT EXISTS (SELECT 1 FROM audit_export_state WHERE id = 1 AND sink IS NOT NULL))`
+
 export class AuditRepository {
 	constructor(
 		protected readonly db: SqlDatabase,
@@ -509,20 +516,20 @@ export class AuditRepository {
 	// ── Retention (cron) ──────────────────────────────────────────────────────
 
 	/**
-	 * Prune `auth_log` rows older than `olderThanSeconds` (unix seconds). The rowid
-	 * is time-correlated, so pruning by `created_at` needs no extra index.
+	 * Prune `auth_log` rows older than `olderThanSeconds` (unix seconds), but while a sink is configured only rows the
+	 * sink already holds (`EXPORTED`): retention never deletes a row before its export.
 	 */
 	async pruneAuthLog(olderThanSeconds: number): Promise<number> {
 		const result = await this.db
-			.prepare('DELETE FROM auth_log WHERE created_at < ?')
+			.prepare(`DELETE FROM auth_log WHERE created_at < ? AND ${EXPORTED}`)
 			.bind(olderThanSeconds)
 			.run()
 		return result.meta.changes ?? 0
 	}
 
-	/** Prune `audit_events` older than `olderThanSeconds` — only where the operator set an audit retention. */
+	/** Prune `audit_events` older than `olderThanSeconds` — only where the operator set an audit retention, and as `pruneAuthLog`. */
 	async pruneAuditEvents(olderThanSeconds: number): Promise<number> {
-		const result = await this.db.prepare('DELETE FROM audit_events WHERE created_at < ?').bind(olderThanSeconds).run()
+		const result = await this.db.prepare(`DELETE FROM audit_events WHERE created_at < ? AND ${EXPORTED}`).bind(olderThanSeconds).run()
 		return result.meta.changes ?? 0
 	}
 }

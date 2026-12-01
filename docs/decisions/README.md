@@ -114,3 +114,4 @@ a commit message suffices.
 | [0090](0090-a-device-grant-reaches-an-application-as-the-person.md)                     | A device grant reaches an application as the person, narrowed to one scope value                          |
 | [0091](0091-the-identity-provider-provisions-users-over-scim.md)                        | The organization's identity provider provisions users over SCIM                                           |
 | [0092](0092-the-installation-is-a-model-each-provider-renders.md)                       | The platform installation is a model each provider renders and applies (proposed)                         |
+| [0094](0094-iam-exports-its-audit-records-to-a-sink.md)                                 | IAM exports its audit records to a sink outside its database (proposed)                                   |
