@@ -384,12 +384,15 @@ write only. A refused token means the owner has not accepted Checks yet: it reco
 nothing. `pull_request_access_checks` keeps one row per head, environment and baseline, so a repeated delivery posts
 nothing. A new baseline replaces the head's earlier check run.
 
-A connection runs at most two checks at a time (`CHECK_SLOTS_PER_CONNECTION`). A check that has something to post takes
-one of the connection's two slots, leases `pull-request-check:<connection>:<n>` in `deploy_locks`, before it reads the
-head, and keeps it for a minute after it ends. A check that finds both taken reads nothing and is queued again a minute
-later, behind whatever was queued meanwhile. On Bun, where Control's consumer runs one job at a time, this is what keeps a
-burst of checks from holding back a deploy: a deploy queued behind twenty checks of one connection waits for two of them,
-while each takes under a minute, and the rest run after it. A process that dies mid-check frees its slot after ten minutes.
+A connection runs one check at a time. A check that has something to post takes its connection's slot, the lease
+`pull-request-check:<connection>` in `deploy_locks`, before it reads the head, and keeps it for 45 s after it ends,
+however long it took (`CHECK_SLOT_COOLDOWN_MS`). A check that finds the slot taken reads nothing and is queued again 30 s
+later, behind whatever was queued meanwhile; one deferred 60 times is dropped with a log line, and the next delivery of
+its pull request checks the head. The slot's holder is the check itself, so a retry after a throw takes back the slot its
+failed attempt left cooling and spends the queue's retry budget as before. On Bun, where Control's consumer runs one job
+at a time, this keeps a burst of checks from holding back a deploy: a deploy queued behind twenty checks of one
+connection waits for one of them, and the rest run after it. A process that dies mid-check frees the slot after ten
+minutes.
 
 A publication refreshes the checks it made stale. Control remembers each open pull request of a connection's
 repositories from its deliveries (`open_pull_requests`: the head and the base). opened, synchronize, reopened and a

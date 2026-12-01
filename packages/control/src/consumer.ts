@@ -19,13 +19,13 @@
 //     just burns the retry budget and re-fails.
 //   * a `deferred` return is also handled and also acked — the re-enqueue already happened HERE (see
 //     below), so a caller that retried instead would double-schedule the work. A pull request check defers
-//     when its connection's check slots are taken (`CHECK_SLOTS_PER_CONNECTION`).
+//     when its connection's check slot is taken (`CHECK_SLOT_COOLDOWN_MS`).
 //   * a THROW means something unexpected happened before/around the lifecycle — retry it.
 
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { type NamespaceJobDeps, type NamespaceJobResult, runNamespaceJob } from './api/namespaces'
-import { CHECK_SLOT_WAIT_S, type PullRequestCheckResult, runPullRequestAccessJob } from './approval/pull-request-check'
+import { CHECK_MAX_DEFERRALS, CHECK_SLOT_WAIT_S, type PullRequestCheckResult, runPullRequestAccessJob } from './approval/pull-request-check'
 import type { Env } from './env'
 import { vaultChecks } from './github/connections/checks'
 import { controlPublicOrigin } from './iam'
@@ -70,8 +70,10 @@ export async function runControlJob(env: Env, provider: ControlProvider, message
 	}
 	if (message.kind === 'pull_request_access') {
 		const result = await runPullRequestJob(env, provider, message)
-		// Every check slot of the connection is taken: the check waits at the queue's tail, behind the deploys.
-		if (result.status === 'deferred') await env.DEPLOY_QUEUE.send(message, { delaySeconds: CHECK_SLOT_WAIT_S })
+		// The connection's check slot is taken: the check waits at the queue's tail, behind the deploys.
+		if (result.status === 'deferred') {
+			await env.DEPLOY_QUEUE.send({ ...message, deferrals: (message.deferrals ?? 0) + 1 }, { delaySeconds: CHECK_SLOT_WAIT_S })
+		}
 		return { kind: 'pull_request_access', appId: message.appId, pullNumber: message.pullNumber, ...result }
 	}
 	return { kind: 'deploy', ...(await runDeployJob(env, provider, message)) }
@@ -170,6 +172,7 @@ const pullRequestAccessJobSchema = z.object({
 	headSha: z.string().regex(/^[0-9a-f]{40}$/),
 	baseRef: z.string().min(1).max(255),
 	rerequested: z.literal(true).optional(),
+	deferrals: z.number().int().positive().max(CHECK_MAX_DEFERRALS).optional(),
 }).strict()
 
 function decodeNamespaceJobMessage(payload: object): NamespaceJobMessage {

@@ -37,26 +37,29 @@ export interface PullRequestCheckDeps {
 export interface PullRequestCheckResult {
 	/**
 	 * `not_accepted`: GitHub refused the Checks token, and the connection now reads `awaiting_acceptance`.
-	 * `deferred`: every check slot of the connection is taken; the caller queues the job again.
+	 * `deferred`: the connection's check slot is taken; the caller queues the job again.
+	 * `dropped`: the slot was taken and the job has already been deferred `CHECK_MAX_DEFERRALS` times.
 	 */
-	readonly status: 'checked' | 'skipped' | 'not_accepted' | 'deferred'
+	readonly status: 'checked' | 'skipped' | 'not_accepted' | 'deferred' | 'dropped'
 	readonly posted: number
 }
 
 /**
- * At most this many access checks of one GitHub connection hold a slot at once. A slot stays taken for
- * `CHECK_SLOT_COOLDOWN_MS` after its check ends, so a consumer that runs one job at a time (the Bun process) defers the
- * rest of a burst to the queue's tail, behind the deploys queued meanwhile, instead of running every check before them.
+ * One access check of a GitHub connection reads its head at a time: it holds the connection's slot, which stays taken
+ * for `CHECK_SLOT_COOLDOWN_MS` after the check ends, however long the check took. So a consumer that runs one job at a
+ * time (the Bun process) defers the rest of a burst to the queue's tail, behind the deploys queued meanwhile, and a
+ * deploy waits for at most one check per connection. The cool-down outlasts a retry's delay (at most 16 s on Bun,
+ * the queue's 30 s `retry_delay` on Cloudflare), so a check that threw is retried in its own slot, not deferred.
  */
-export const CHECK_SLOTS_PER_CONNECTION = 2
-/** Longer than one check normally takes, so slots do not free while the consumer works through a burst. */
-export const CHECK_SLOT_COOLDOWN_MS = 60_000
+export const CHECK_SLOT_COOLDOWN_MS = 45_000
 /** Frees the slot of a check whose process died mid-run; well past the read and post deadlines. */
 const CHECK_SLOT_TTL_MS = 10 * 60_000
 /** A deferred check is queued again after this long. */
-export const CHECK_SLOT_WAIT_S = 60
+export const CHECK_SLOT_WAIT_S = 30
+/** A check deferred this many times (half an hour of waiting) is dropped, so a check that always throws cannot loop. */
+export const CHECK_MAX_DEFERRALS = 60
 
-export const checkSlotKey = (connectionId: string, slot: number): string => `pull-request-check:${connectionId}:${slot}`
+export const checkSlotKey = (connectionId: string): string => `pull-request-check:${connectionId}`
 
 const READ_TIMEOUT_MS = 60_000
 /** Each GitHub call (the token, each post) has its own deadline, so a slow read never leaves a post without time. */
@@ -89,9 +92,14 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 	}
 	if (pending.length === 0) return skipped
 
-	const slot = await takeCheckSlot(deps.slots, message.connectionId)
+	const slot = await takeCheckSlot(deps.slots, message)
 	if (slot === null) {
-		log(`access check ${app.id} #${message.pullNumber}: deferred, every check slot of the connection is taken`)
+		const deferrals = message.deferrals ?? 0
+		if (deferrals >= CHECK_MAX_DEFERRALS) {
+			log(`access check ${app.id} #${message.pullNumber}: dropped after ${deferrals} deferrals; the next delivery checks the head`)
+			return { status: 'dropped', posted: 0 }
+		}
+		log(`access check ${app.id} #${message.pullNumber}: deferred, the connection's check slot is taken`)
 		return { status: 'deferred', posted: 0 }
 	}
 	try {
@@ -101,7 +109,7 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 	}
 }
 
-/** The posting half of a check, run inside a slot of its connection. */
+/** The posting half of a check, run inside its connection's slot. */
 async function checkPending(
 	deps: PullRequestCheckDeps,
 	message: PullRequestAccessJobMessage,
@@ -188,23 +196,30 @@ async function checkPending(
 }
 
 /** Take a free slot of the connection, or `null` when all are taken. */
-async function takeCheckSlot(slots: DeployLocks, connectionId: string): Promise<{ free(log: (line: string) => void): Promise<void> } | null> {
-	const holder = uuidv7()
-	for (let slot = 0; slot < CHECK_SLOTS_PER_CONNECTION; slot++) {
-		const key = checkSlotKey(connectionId, slot)
-		if (!(await slots.acquire(key, holder, CHECK_SLOT_TTL_MS))) continue
-		return {
-			free: async (log) => {
-				try {
-					await slots.renew(key, holder, CHECK_SLOT_COOLDOWN_MS)
-				} catch {
-					// Never thrown over the check's own outcome; the slot then frees at its TTL.
-					log(`access check slot ${slot} of ${connectionId}: cool-down not recorded`)
-				}
-			},
-		}
+/**
+ * Take the connection's slot, or `null` while another check holds it. The holder is the check itself, so its retry after a
+ * throw takes back the slot its failed attempt left cooling: a retry spends the queue's retry budget, never a deferral.
+ */
+async function takeCheckSlot(
+	slots: DeployLocks,
+	message: PullRequestAccessJobMessage,
+): Promise<{ free(log: (line: string) => void): Promise<void> } | null> {
+	const key = checkSlotKey(message.connectionId)
+	const holder = `${message.appId}:${message.pullNumber}:${message.headSha}${message.rerequested === true ? ':rerun' : ''}`
+	const taken = await slots.acquire(key, holder, CHECK_SLOT_TTL_MS) || await slots.renew(key, holder, CHECK_SLOT_TTL_MS)
+	if (!taken) return null
+	const connectionId = message.connectionId
+	return {
+		free: async (log) => {
+			try {
+				// A check that outran its TTL takes the slot again for the cool-down, unless another check holds it now.
+				if (!(await slots.renew(key, holder, CHECK_SLOT_COOLDOWN_MS))) await slots.acquire(key, holder, CHECK_SLOT_COOLDOWN_MS)
+			} catch {
+				// Never thrown over the check's own outcome; the slot then frees at its TTL.
+				log(`access check slot of ${connectionId}: cool-down not recorded`)
+			}
+		},
 	}
-	return null
 }
 
 interface Pending {

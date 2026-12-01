@@ -8,9 +8,9 @@ import type { ControlProvider } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { getPullRequestAccessUseCase } from '../approval/pull-request-access'
 import {
+	CHECK_MAX_DEFERRALS,
 	CHECK_SLOT_COOLDOWN_MS,
 	CHECK_SLOT_WAIT_S,
-	CHECK_SLOTS_PER_CONNECTION,
 	checkSlotKey,
 	REFRESHED_PULL_REQUESTS,
 	runPullRequestAccessJob,
@@ -65,6 +65,10 @@ interface World {
 	nextCheckRunId: number
 	/** The next create fails, as a GitHub that does not answer. */
 	failNextPost: boolean
+	/** Every create fails. */
+	failPosts: boolean
+	/** How long reading a head takes on the slot clock. */
+	readMs: number
 	readonly clock: { now: number }
 	/** The check slots' clock, in unix millis. */
 	readonly slotClock: { now: number }
@@ -90,6 +94,8 @@ async function world(): Promise<World> {
 		unreadable: false,
 		nextCheckRunId: 5_000_000_001,
 		failNextPost: false,
+		failPosts: false,
+		readMs: 0,
 		clock,
 		slotClock: { now: clock.now * 1000 },
 		queued: [],
@@ -131,6 +137,7 @@ function commits(w: World): CommitSource {
 	return {
 		...memoryCommits(),
 		open: (input) => {
+			w.slotClock.now += w.readMs
 			if (w.unreadable) return Promise.reject(new SourceFailure('ref_not_found', 'archive'))
 			const contract = w.contracts.get(input.commitSha)
 			return memoryCommits(contract === null || contract === undefined ? {} : { 'fabrika.contract.ts': contract }).open(input)
@@ -172,7 +179,7 @@ async function deploy(w: World, env: string, sha: string): Promise<string> {
 function checksClient(w: World): GitHubChecksClient {
 	return {
 		createCheckRun: (input) => {
-			if (w.failNextPost) {
+			if (w.failNextPost || w.failPosts) {
 				w.failNextPost = false
 				return Promise.reject(new Error('GitHub App request failed'))
 			}
@@ -577,48 +584,90 @@ describe('the access checks a publication refreshes', () => {
 	})
 })
 
-describe('the per-connection cap on running checks', () => {
-	test('a burst of checks runs two, and a deploy queued behind the burst runs next; the rest run later', async () => {
-		const w = await world()
-		const heads = Array.from({ length: 20 }, (_, index) => (index + 1).toString(16).padStart(40, '0'))
-		// The Bun consumer: one job at a time, the earliest visible first; a deferred check is queued again after its wait.
-		const queue: { visibleAt: number; job: PullRequestAccessJobMessage | 'deploy' }[] = [
-			...heads.map((headSha, index) => ({ visibleAt: w.slotClock.now, job: { ...message(headSha), pullNumber: index + 1 } })),
-			{ visibleAt: w.slotClock.now, job: 'deploy' as const },
-		]
-		const order: string[] = []
-		while (queue.length > 0) {
-			queue.sort((left, right) => left.visibleAt - right.visibleAt)
-			const next = queue.shift()
-			if (next === undefined) break
-			w.slotClock.now = Math.max(w.slotClock.now, next.visibleAt)
-			if (next.job === 'deploy') {
-				order.push('deploy')
-				continue
-			}
-			const result = await checkJob(w, next.job)
-			if (result.status === 'deferred') {
-				queue.push({ visibleAt: w.slotClock.now + CHECK_SLOT_WAIT_S * 1000, job: next.job })
-				continue
-			}
-			expect(result).toEqual({ status: 'checked', posted: 2 })
-			order.push(`#${next.job.pullNumber}`)
-		}
+type Queued = { visibleAt: number; attempts: number; job: PullRequestAccessJobMessage | 'deploy' }
 
-		expect(CHECK_SLOTS_PER_CONNECTION).toBe(2)
-		expect(order.slice(0, 3)).toEqual(['#1', '#2', 'deploy'])
-		// Every check of the burst is posted in the end, each head once.
-		expect(order.filter((entry) => entry !== 'deploy')).toHaveLength(heads.length)
-		expect(new Set(w.posted.map((check) => check.input.headSha))).toEqual(new Set(heads))
-		expect(w.posted).toHaveLength(heads.length * 2)
+/**
+ * The Bun consumer over one queue: one job at a time, the earliest visible first. A throw is retried after
+ * `PostgresJobConsumer`'s default backoff until its five attempts are spent; a deferred check is queued again as a fresh
+ * message, as `runControlJob` does. Returns what ran, in order.
+ */
+async function drain(w: World, queue: Queued[]): Promise<string[]> {
+	const order: string[] = []
+	while (queue.length > 0) {
+		queue.sort((left, right) => left.visibleAt - right.visibleAt)
+		const next = queue.shift()
+		if (next === undefined) break
+		w.slotClock.now = Math.max(w.slotClock.now, next.visibleAt)
+		if (next.job === 'deploy') {
+			order.push('deploy')
+			continue
+		}
+		const attempts = next.attempts + 1
+		const result = await checkJob(w, next.job).catch(() => null)
+		if (result === null) {
+			order.push(`#${next.job.pullNumber} threw`)
+			if (attempts < 5) queue.push({ ...next, attempts, visibleAt: w.slotClock.now + Math.min(60_000, 1_000 * 2 ** attempts) })
+			continue
+		}
+		if (result.status === 'deferred') {
+			const deferred = { ...next.job, deferrals: (next.job.deferrals ?? 0) + 1 }
+			queue.push({ visibleAt: w.slotClock.now + CHECK_SLOT_WAIT_S * 1000, attempts: 0, job: deferred })
+			continue
+		}
+		order.push(`#${next.job.pullNumber} ${result.status}`)
+	}
+	return order
+}
+
+describe('the per-connection cap on running checks', () => {
+	const burst = (w: World, size: number): Queued[] => [
+		...Array.from({ length: size }, (_, index) => ({
+			visibleAt: w.slotClock.now,
+			attempts: 0,
+			job: { ...message((index + 1).toString(16).padStart(40, '0')), pullNumber: index + 1 },
+		})),
+		{ visibleAt: w.slotClock.now, attempts: 0, job: 'deploy' as const },
+	]
+
+	for (const readMs of [0, 5 * 60_000]) {
+		test(`a deploy queued behind a burst of checks waits for one of them, when a check takes ${readMs / 1000} s`, async () => {
+			const w = await world()
+			w.readMs = readMs
+
+			const order = await drain(w, burst(w, 20))
+
+			expect(order.slice(0, 2)).toEqual(['#1 checked', 'deploy'])
+			// Every check of the burst is posted in the end, each head once, on both compared environments.
+			expect(order.filter((entry) => entry.endsWith('checked'))).toHaveLength(20)
+			expect(new Set(w.posted.map((check) => check.input.headSha)).size).toBe(20)
+			expect(w.posted).toHaveLength(40)
+		})
+	}
+
+	test('a check that always throws is retried in its own slot and abandoned with its retry budget, not deferred', async () => {
+		const w = await world()
+		w.failPosts = true
+
+		const order = await drain(w, [{ visibleAt: w.slotClock.now, attempts: 0, job: message(WIDENS) }])
+
+		expect(order).toEqual(Array.from({ length: 5 }, () => '#7 threw'))
 	})
 
-	test('a check whose connection has no free slot reads nothing and is queued again after the wait', async () => {
+	test('a check whose connection slot stays taken is dropped after its deferrals, without reading the head', async () => {
+		const w = await world()
+		expect(await slots(w).acquire(checkSlotKey('connection-a'), 'another-check', 24 * 60 * 60_000)).toBe(true)
+
+		const order = await drain(w, [{ visibleAt: w.slotClock.now, attempts: 0, job: message(WIDENS) }])
+
+		expect(order).toEqual(['#7 dropped'])
+		expect(w.logs).toContain(`access check notes #7: dropped after ${CHECK_MAX_DEFERRALS} deferrals; the next delivery checks the head`)
+		expect(w.posted).toEqual([])
+	})
+
+	test('a check whose connection slot is taken reads nothing and is queued again, counted, after the wait', async () => {
 		const w = await world()
 		const locks = new SqlDeployLocks(harnessDatabase(w.db))
-		for (let slot = 0; slot < CHECK_SLOTS_PER_CONNECTION; slot++) {
-			expect(await locks.acquire(checkSlotKey('connection-a', slot), 'another-check', 60_000)).toBe(true)
-		}
+		expect(await locks.acquire(checkSlotKey('connection-a'), 'another-check', 60_000)).toBe(true)
 		const sent: { message: ControlJobMessage; delaySeconds: number | undefined }[] = []
 		const env: Env = {
 			DB: harnessDatabase(w.db),
@@ -639,21 +688,20 @@ describe('the per-connection cap on running checks', () => {
 			ENVIRONMENT: 'local',
 		}
 
-		const result = await runControlJob(env, provider(WIDENS), message(WIDENS))
+		const result = await runControlJob(env, provider(WIDENS), { ...message(WIDENS), deferrals: 2 })
 
 		expect(result).toEqual({ kind: 'pull_request_access', appId: 'notes', pullNumber: 7, status: 'deferred', posted: 0 })
-		expect(sent).toEqual([{ message: message(WIDENS), delaySeconds: CHECK_SLOT_WAIT_S }])
+		expect(sent).toEqual([{ message: { ...message(WIDENS), deferrals: 3 }, delaySeconds: CHECK_SLOT_WAIT_S }])
 		expect(w.posted).toEqual([])
 		// Another connection's checks are not held back by this one's.
-		expect(await locks.acquire(checkSlotKey('connection-b', 0), 'its-check', 60_000)).toBe(true)
+		expect(await locks.acquire(checkSlotKey('connection-b'), 'its-check', 60_000)).toBe(true)
 	})
 
-	test('a check that throws still keeps its slot for the cool-down, and frees it after', async () => {
+	test('a check that throws keeps the slot for the cool-down from another check, and frees it after', async () => {
 		const w = await world()
 		w.failNextPost = true
 
 		await expect(job(w, WIDENS)).rejects.toThrow('GitHub App request failed')
-		await checkJob(w, { ...message(UNCHANGED), pullNumber: 8 })
 		expect(await checkJob(w, { ...message(EXPORTS), pullNumber: 9 })).toEqual({ status: 'deferred', posted: 0 })
 
 		w.slotClock.now += CHECK_SLOT_COOLDOWN_MS

@@ -74,8 +74,8 @@ const CATALOG_SHUTDOWN_GRACE_MS = 10_000
  * ONE JOB AT A TIME (`batchSize: 1`, the default): a deploy and a namespace provision are both long,
  * serialized, low-volume operations, and their leases would defer a concurrent one anyway. The price is
  * that a namespace provision holds this loop for its duration; namespaces are provisioned a handful of
- * times per installation, so clarity beats throughput here. A burst of pull request checks cannot hold it: a connection's
- * checks run in two slots kept a minute past each check, and the rest defer behind the queue (`CHECK_SLOTS_PER_CONNECTION`).
+ * times per installation, so clarity beats throughput here. A burst of pull request checks holds it for at most one check
+ * per connection: a check keeps its connection's slot 45 s past its end, and the rest defer behind the queue (`CHECK_SLOT_COOLDOWN_MS`).
  *
  * A redelivery while the handler still runs is harmless: the renewed lease, not visibility, provides exclusion.
  */
