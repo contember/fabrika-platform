@@ -127,6 +127,21 @@ Its output is every secret of the installation. Write it to a file you move into
 delete, never to a terminal whose scrollback is logged or a shell history that others read. An upgrade refuses to run
 with a key missing rather than make a new one.
 
+## Restore the database
+
+RDS keeps seven days of the database's backups, to the second. To bring IAM, Control and Operations back to their
+state at a past time:
+
+```bash
+fabrika platform restore --provider=aws --account-id=<12 digits> --region=<region> --to=<latest|2026-12-01T10:14:59Z>
+```
+
+It restores a copy of the database instance as of that time, renames the instance aside (kept, deletion-protected,
+with everything written after that time), gives the copy its identifier, so no endpoint or setting changes, and
+redeploys the three services. They fail requests from the first rename until the redeploy ends. The same command with
+the same `--to` resumes a run that stopped. What is and is not restored, how to check the result, how to delete the
+replaced instance and the same steps by hand: `docs/reference/restoring-on-aws.md` in the release's repository.
+
 ## Upgrade
 
 The account, the region and the new release; every other choice is the installation's own, read from its record:

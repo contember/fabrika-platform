@@ -28,7 +28,7 @@
 import type { Confirmations } from '@fabrika/installation-init'
 import type { SchemaReconciler } from '@fabrika/provider-contract'
 import { ACM, type AcmPlatformCertificates, acmPlatformCertificates } from '../aws/acm'
-import { cloudFormationClient } from '../aws/cloudformation'
+import { type CloudFormationClient, cloudFormationClient } from '../aws/cloudformation'
 import { codeBuildClient } from '../aws/codebuild'
 import { ecrClient } from '../aws/ecr'
 import { ecsPlatformTasks } from '../aws/ecs'
@@ -43,7 +43,8 @@ import {
 } from '../aws/iam'
 import { CODEBUILD, ECR, ECS, LOGS, SSM } from '../aws/json'
 import { type LogsClient, logsClient } from '../aws/logs'
-import { CLOUDFORMATION } from '../aws/query'
+import { CLOUDFORMATION, RDS } from '../aws/query'
+import { type RdsInstances, rdsInstances } from '../aws/rds'
 import { s3BucketOrigin, s3PartWriter } from '../aws/s3'
 import { type SsmPlatformSecrets, ssmPlatformSecrets } from '../aws/ssm'
 import { STS, type StsClient, stsClient } from '../aws/sts'
@@ -140,6 +141,19 @@ export function awsPlatformClients(where: Pick<AwsCommonOptions, 'accountId' | '
 			s3PartWriter({ origin: s3BucketOrigin(bucket, region), region, credentials }, { bucket, region, accountId: where.accountId, key }),
 		logs: logsClient(options(LOGS)),
 	}
+}
+
+/** `platform restore`'s own clients over the operator's credentials, in the installation's region. */
+export function awsRestoreClients(
+	where: Pick<AwsCommonOptions, 'region'>,
+	credentials: AwsCredentialSource,
+): { readonly cloudFormation: CloudFormationClient; readonly rds: RdsInstances } {
+	const options = (service: { readonly service: string }): AwsClientOptions => ({
+		origin: awsServiceOrigin(service, where.region),
+		region: where.region,
+		credentials,
+	})
+	return { cloudFormation: cloudFormationClient(options(CLOUDFORMATION)), rds: rdsInstances(options(RDS)) }
 }
 
 interface AwsPlatformRunShared {

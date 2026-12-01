@@ -18,10 +18,13 @@
  * machine and moves the pin that pipeline reads. A provider whose operator edits no pin does not
  * declare it.
  *
+ * `restore` brings a RUNNING installation's platform database back to a past time and serves the
+ * platform from it. Only a provider whose database restores into a new resource declares it (AWS).
+ *
  * `guide` prints the operator's procedure for the whole bring-up, with the traps the per-command usage
  * cannot show. It ships with the provider package, so an agent reads the guide of the release it runs.
  */
-export type InstallationCommand = 'init' | 'install' | 'plan' | 'deploy' | 'admin' | 'upgrade' | 'guide'
+export type InstallationCommand = 'init' | 'install' | 'plan' | 'deploy' | 'admin' | 'upgrade' | 'restore' | 'guide'
 
 export const isInstallationCommand = (value: unknown): value is InstallationCommand =>
 	value === 'init'
@@ -30,6 +33,7 @@ export const isInstallationCommand = (value: unknown): value is InstallationComm
 	|| value === 'deploy'
 	|| value === 'admin'
 	|| value === 'upgrade'
+	|| value === 'restore'
 	|| value === 'guide'
 
 export interface InstallationCli {

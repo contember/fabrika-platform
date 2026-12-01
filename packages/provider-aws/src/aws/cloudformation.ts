@@ -11,6 +11,8 @@
 //   caller tells a create of its own that failed (and was deleted) from a stack `ListStacks` does not show yet. It also
 //   reads the stack's outputs: what a template creates under a name AWS chooses (a security group's id).
 //
+// - `describeStackResource` reads one resource's physical id: what `platform restore` finds the database instance by.
+//
 // UNVERIFIED: the actions, their parameters, the answers' element names, `ListStacks`' filter and the statuses follow
 // CloudFormation's API reference; none was checked against an account.
 
@@ -55,6 +57,10 @@ const MAX_PAGES = 50
 const STACK_NAME = /^[A-Za-z][A-Za-z0-9-]{0,127}$/
 /** A stack's id, an ARN. */
 const STACK_ID = /^arn:aws(?:-[a-z]{1,10}){0,2}:cloudformation:[a-z0-9-]{1,32}:\d{12}:stack\/[A-Za-z][A-Za-z0-9-]{0,127}\/[A-Za-z0-9-]{1,64}$/
+/** A template's logical id, and a resource's type and physical id as `DescribeStackResource` answers them. */
+const LOGICAL_ID = /^[A-Za-z0-9]{1,255}$/
+const RESOURCE_TYPE = /^[A-Za-z0-9]{1,64}(?:::[A-Za-z0-9]{1,64}){2,3}$/
+const PHYSICAL_ID = /^[A-Za-z0-9][A-Za-z0-9:/._-]{0,1023}$/
 /** A request token: what CloudFormation takes as `ClientRequestToken`. */
 const REQUEST_TOKEN = /^[a-zA-Z0-9][-a-zA-Z0-9]{0,127}$/
 /** The largest template body CloudFormation takes inline. */
@@ -93,6 +99,8 @@ export interface CloudFormationClient {
 	): Promise<string>
 	/** Starts updating `name` to `templateBody`; answers its id. A body equal to the stack's is the caller's to skip. */
 	updateStack(input: { readonly name: string; readonly templateBody: string; readonly token: string }, signal?: AbortSignal): Promise<string>
+	/** The physical id and type of the resource `logicalId` of the stack `name` (an RDS instance's identifier). */
+	describeStackResource(name: string, logicalId: string, signal?: AbortSignal): Promise<{ readonly physicalId: string; readonly type: string }>
 }
 
 const isStatus = (value: string): value is StackStatus => STACK_STATUSES.some((status) => status === value)
@@ -229,6 +237,19 @@ export function cloudFormationClient(options: AwsClientOptions): CloudFormationC
 				stackIdOf,
 				signal,
 			)
+		},
+
+		async describeStackResource(name, logicalId, signal) {
+			checkName('DescribeStackResource', name)
+			if (!LOGICAL_ID.test(logicalId)) refuse('DescribeStackResource')
+			return query.call('DescribeStackResource', { StackName: name, LogicalResourceId: logicalId }, (result) => {
+				const detail = result === null ? null : xmlOptional(result, 'StackResourceDetail')
+				if (detail === null || xmlText(detail, 'LogicalResourceId') !== logicalId) throw new Error('another resource')
+				const physicalId = xmlText(detail, 'PhysicalResourceId') ?? ''
+				const type = xmlText(detail, 'ResourceType') ?? ''
+				if (!PHYSICAL_ID.test(physicalId) || !RESOURCE_TYPE.test(type)) throw new Error('a resource of another form')
+				return { physicalId, type }
+			}, signal)
 		},
 	}
 }

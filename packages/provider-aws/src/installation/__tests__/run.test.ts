@@ -593,7 +593,7 @@ describe("the AWS installation's commands", () => {
 	test('the module the CLI loads: install, upgrade and the guide', async () => {
 		expect(isInstallationCli(installationCli)).toBe(true)
 		expect(installationCli.provider).toBe('aws')
-		expect([...installationCli.commands]).toEqual(['install', 'upgrade', 'admin', 'init', 'guide'])
+		expect([...installationCli.commands]).toEqual(['install', 'upgrade', 'admin', 'init', 'restore', 'guide'])
 		expect(await readAwsInstallationGuide()).toContain('# Installing Fabrika on AWS')
 		await expect(installationCli.run('deploy', [])).rejects.toThrow('does not support `platform deploy`')
 	})
