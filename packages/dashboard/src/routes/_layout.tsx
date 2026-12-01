@@ -463,12 +463,14 @@ function useFoldedHead(pathname: string) {
 
 function NavLink({ item, pathname }: { item: NavItem; pathname: string }) {
 	const active = isActive(item, pathname)
+	// Lit for a page it leads to (Settings on Mail) without being that page.
+	const leadsHere = active && (item.also ?? []).some((match) => under(match, pathname))
 	return (
 		<Link
 			to={item.to}
 			className={`nav-item${active ? ' active' : ''}`}
 			aria-label={item.accessibleLabel}
-			aria-current={active ? 'page' : undefined}
+			aria-current={leadsHere ? 'true' : active ? 'page' : undefined}
 			title={item.description}
 		>
 			<Icon name={item.icon} />

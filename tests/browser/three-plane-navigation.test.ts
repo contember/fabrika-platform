@@ -77,13 +77,24 @@ browserTest(
 			await expect(byRole('heading', 'Settings', { exact: true, level: 1 })).toBeVisible()
 
 			const main = getPage().locator('main')
-			for (const tile of ['Namespaces', 'Source connection', 'Mail', 'Branding', 'Password policy', 'Provisioning', 'External applications', 'Telemetry sources']) {
+			for (
+				const tile of [
+					'Namespaces',
+					'Source connection',
+					'Mail',
+					'Branding',
+					'Password policy',
+					'Provisioning',
+					'External applications',
+					'Telemetry sources',
+				]
+			) {
 				await expect(main.getByRole('link', { name: new RegExp(`^${tile}\\b`) })).toBeVisible()
 			}
 			await main.getByRole('link', { name: /^Mail\b/ }).click()
 			await expect(getPage()).toHaveURL(`${BASE_URL}/mail`)
 			await expect(byRole('heading', 'Mail', { exact: true, level: 1 })).toBeVisible()
-			await expect(navigation.getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'page')
+			await expect(navigation.getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'true')
 			await main.getByRole('link', { name: 'Settings', exact: true }).click()
 			await expect(getPage()).toHaveURL(`${BASE_URL}/settings`)
 			await expectConsoleShell()

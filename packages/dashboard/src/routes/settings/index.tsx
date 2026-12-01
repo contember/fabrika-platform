@@ -29,12 +29,14 @@ const TILE_STATES: Partial<Record<SettingsPage['to'], () => Promise<TileState>>>
 		return { lamp: ready === items.length ? 'ok' : 'run', text: `${ready} of ${items.length} ready` }
 	},
 	'settings/source': async () => {
-		const { items, workflow } = await api.sourceConnection.list({ limit: 1 })
+		const { items, nextCursor, workflow } = await api.sourceConnection.list({ limit: 1 })
+		// Control has no vault to keep an App's credentials in, so nothing can be connected.
+		if (workflow?.state === 'unavailable') return { lamp: 'idle', text: 'Unavailable' }
 		if (workflow?.state === 'repair-required') return { lamp: 'stop', text: 'Needs repair' }
-		if (workflow !== null && workflow.state !== 'anonymous' && workflow.state !== 'unavailable') return { lamp: 'run', text: 'Setup in progress' }
+		if (workflow !== null && workflow.state !== 'anonymous') return { lamp: 'run', text: 'Setup in progress' }
 		const first = items[0]
 		if (first === undefined) return { lamp: 'idle', text: 'Not connected' }
-		return { lamp: 'ok', text: `Connected · ${first.installation.accountLogin}${items.length > 1 ? ' and more' : ''}` }
+		return { lamp: 'ok', text: `Connected · ${first.installation.accountLogin}${nextCursor === null ? '' : ' and more'}` }
 	},
 	mail: async () => {
 		const held = await api.mail.messages.list({ state: 'held' })
