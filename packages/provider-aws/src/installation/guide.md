@@ -281,10 +281,12 @@ keeps the rows the stream does not hold yet. The group has deletion protection: 
 off.
 
 `--audit-bucket-retention-days=<1-36500|off>` (`FABRIKA_AWS_AUDIT_BUCKET_RETENTION_DAYS`) exports to an S3 bucket
-instead, `fabrika-audit-<account id>`, under Object Lock in compliance mode: each object is kept that many days, and
-nobody, the account's root user included, deletes or overwrites it before they end. Off unless named. Each append is
-one object of JSON lines under `iam/`, named by its first line's `seq`, and an object already there is never written
-again, so the bucket holds each line once. The ceilings stack makes the bucket, so naming it on an upgrade is an upgrade
+instead, `fabrika-audit-<account id>`, under Object Lock in compliance mode: each version of an object is kept that
+many days, and nobody, the account's root user included, deletes or changes it before they end. Off unless named. Each
+append is one object of JSON lines under `iam/`, named by its first line's `seq`, and an object already there is never
+written again, so the bucket holds each line once. The bucket's policy lets IAM's task role alone write to it. A
+deletion without a version id still adds a delete marker, which hides an object from a plain listing while its locked
+version stays: an auditor lists the object versions (`aws s3api list-object-versions`), not only the objects. The ceilings stack makes the bucket, so naming it on an upgrade is an upgrade
 run with your own credentials (below). IAM then copies every row the database still keeps into the bucket, oldest first;
 the log group keeps what it already holds. Choose the days with care:
 
@@ -334,11 +336,13 @@ The installation keeps a record of what happens in the account and makes it hard
   `fabrika-trail-<account id>`. Log file validation signs each hour's files in a digest, so a changed or removed file is
   found: `aws cloudtrail validate-logs --trail-arn arn:aws:cloudtrail:<region>:<account id>:trail/fabrika-platform
   --start-time <time>`. If your organization already records the account with an organization trail, this one is a
-  second copy, which CloudTrail charges for.
+  second copy, which CloudTrail charges for. The bucket has no lifecycle and grows with the account's activity; the
+  platform's roles may not add one, so any expiry of the trail's files is yours to set, with your own credentials.
 - **IAM's audit export** goes to a log group with deletion protection, or to the audit bucket under Object Lock
   ([The audit export](#the-audit-export)).
 - **The platform's boundary** keeps every platform role, the sidecar workflow's deployer included, from deleting a log
-  group under `/fabrika/audit/` or changing its retention; from stopping, deleting or changing the trail; from changing
+  group under `/fabrika/audit/` or changing its retention, key or data protection policy, and every one but IAM's from
+  writing to it; from stopping, deleting or changing the trail; from changing
   the trail's or the audit bucket's policy, Object Lock, versioning, lifecycle, ownership, encryption or public access
   block, or deleting either bucket; and from deleting an object or an object version in them or changing its retention.
   The trail and both buckets belong to the ceilings stack, which only your own credentials apply. A release that adds
@@ -348,7 +352,9 @@ What the boundary does not hold is your own administrator access and the account
 trail, delete the log group or empty the trail's bucket. Only the audit bucket's objects resist them, through Object
 Lock. To hold them too, put the account in an AWS Organization, not as its management account (a service control
 policy does not apply there), and attach this service control policy to the account from the management account.
-Replace `<account id>`, and name a break-glass role that alone may still change these resources:
+Replace `<account id>`, and name a break-glass role that alone may still change these resources, with its path: a role
+of IAM Identity Center lives under `aws-reserved/sso.amazonaws.com/<region>/`, so its pattern is
+`arn:aws:iam::<account id>:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_<permission set>_*`:
 
 ```json
 {
@@ -367,7 +373,7 @@ Replace `<account id>`, and name a break-glass role that alone may still change 
 			"Resource": "arn:aws:cloudtrail:*:<account id>:trail/fabrika-platform",
 			"Condition": {
 				"ArnNotLike": {
-					"aws:PrincipalArn": "arn:aws:iam::*:role/<break-glass role>"
+					"aws:PrincipalArn": "arn:aws:iam::<account id>:role/<break-glass role>"
 				}
 			}
 		},
@@ -378,12 +384,30 @@ Replace `<account id>`, and name a break-glass role that alone may still change 
 				"logs:DeleteLogGroup",
 				"logs:DeleteLogStream",
 				"logs:PutRetentionPolicy",
-				"logs:DeleteRetentionPolicy"
+				"logs:DeleteRetentionPolicy",
+				"logs:AssociateKmsKey",
+				"logs:DisassociateKmsKey",
+				"logs:PutDataProtectionPolicy",
+				"logs:DeleteDataProtectionPolicy"
 			],
 			"Resource": "arn:aws:logs:*:<account id>:log-group:/fabrika/audit/*",
 			"Condition": {
 				"ArnNotLike": {
-					"aws:PrincipalArn": "arn:aws:iam::*:role/<break-glass role>"
+					"aws:PrincipalArn": "arn:aws:iam::<account id>:role/<break-glass role>"
+				}
+			}
+		},
+		{
+			"Sid": "OnlyIamWritesTheExport",
+			"Effect": "Deny",
+			"Action": ["logs:PutLogEvents", "logs:CreateLogStream"],
+			"Resource": "arn:aws:logs:*:<account id>:log-group:/fabrika/audit/*",
+			"Condition": {
+				"ArnNotLike": {
+					"aws:PrincipalArn": [
+						"arn:aws:iam::<account id>:role/fabrika/platform/fabrika-platform-iam",
+						"arn:aws:iam::<account id>:role/<break-glass role>"
+					]
 				}
 			}
 		},
@@ -408,7 +432,7 @@ Replace `<account id>`, and name a break-glass role that alone may still change 
 			],
 			"Condition": {
 				"ArnNotLike": {
-					"aws:PrincipalArn": "arn:aws:iam::*:role/<break-glass role>"
+					"aws:PrincipalArn": "arn:aws:iam::<account id>:role/<break-glass role>"
 				}
 			}
 		},
@@ -428,7 +452,7 @@ Replace `<account id>`, and name a break-glass role that alone may still change 
 			],
 			"Condition": {
 				"ArnNotLike": {
-					"aws:PrincipalArn": "arn:aws:iam::*:role/<break-glass role>"
+					"aws:PrincipalArn": "arn:aws:iam::<account id>:role/<break-glass role>"
 				}
 			}
 		}

@@ -29,7 +29,7 @@ export interface S3SinkOptions {
 const REQUEST_TIMEOUT_SECONDS = 30
 /** 20 digits hold every safe integer, so the keys sort as their numbers do. */
 const KEY_DIGITS = 20
-/** The keys ListObjectsV2 answers per page; the read-back reads every page after the database's position. */
+/** The most ListObjectsV2 pages one read-back reads (1,000 keys each); a bucket further ahead is refused, not guessed. */
 const MAX_PAGES = 1_000
 
 export class S3AuditSink implements AuditSink {
@@ -54,7 +54,8 @@ export class S3AuditSink implements AuditSink {
 	async lastSequence(known: number, signal: AbortSignal): Promise<number> {
 		let last: string | undefined
 		let token: string | undefined
-		for (let page = 0; page < MAX_PAGES; page++) {
+		for (let page = 0;; page++) {
+			if (page === MAX_PAGES) throw new Error(`audit export: the bucket holds more than ${MAX_PAGES} pages of objects after the database's position`)
 			const query: [string, string][] = [['list-type', '2'], ['prefix', this.#options.prefix], ['start-after', this.#key(known)]]
 			if (token !== undefined) query.push(['continuation-token', token])
 			const text = await (await this.#call('GET', '/', { query, signal })).text()

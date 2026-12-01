@@ -38,9 +38,15 @@ const glob = (pattern: string, value: string): boolean =>
 /** Whether `statement`'s condition holds for a request carrying `context`. Only the operators P uses are read. */
 function conditionHolds(statement: Statement, context: Readonly<Record<string, string>>): boolean {
 	for (const [operator, keys] of Object.entries(statement.Condition ?? {})) {
-		if (operator !== 'StringNotEquals') throw new Error(`the evaluator does not read ${operator}`)
 		for (const [key, values] of Object.entries(keys)) {
 			const value = context[key]
+			// `Bool` holds only for a request carrying the value named.
+			if (operator === 'Bool') {
+				if (value === undefined || !listOf(values).includes(value)) return false
+				continue
+			}
+			// Both hold unless the request's value is one named; a request without the key matches.
+			if (operator !== 'StringNotEquals' && operator !== 'ArnNotEquals') throw new Error(`the evaluator does not read ${operator}`)
 			if (value !== undefined && listOf(values).includes(value)) return false
 		}
 	}
@@ -237,14 +243,29 @@ describe("the platform's ceiling", () => {
 
 	test('the audit trail is out of reach: its log groups, the trail, its buckets and their objects; IAM still writes the export', () => {
 		const group = `arn:aws:logs:eu-central-1:${A}:log-group:/fabrika/audit/iam`
-		for (const action of ['logs:DeleteLogGroup', 'logs:PutRetentionPolicy', 'logs:DeleteRetentionPolicy']) {
+		for (
+			const action of [
+				'logs:DeleteLogGroup',
+				'logs:PutRetentionPolicy',
+				'logs:DeleteRetentionPolicy',
+				'logs:AssociateKmsKey',
+				'logs:PutDataProtectionPolicy',
+			]
+		) {
 			expect({ action, denied: denied(action, group) }).toEqual({ action, denied: true })
 		}
 		expect(denied('logs:DeleteLogStream', `${group}:log-stream:export`)).toBe(true)
 		// The run's retention convergence and the platform's own groups are untouched.
 		expect(denied('logs:PutRetentionPolicy', `arn:aws:logs:eu-central-1:${A}:log-group:/fabrika/apps/notes/prod`)).toBe(false)
 		expect(denied('logs:DeleteLogGroup', `arn:aws:logs:eu-central-1:${A}:log-group:/fabrika/platform/iam`)).toBe(false)
-		expect(denied('logs:PutLogEvents', `${group}:log-stream:export`)).toBe(false)
+		// IAM's task role alone appends: a line another role wrote could carry a later `seq` than IAM exported.
+		const iamRole = { 'aws:PrincipalArn': `arn:aws:iam::${A}:role/fabrika/platform/fabrika-platform-iam` }
+		const deployer = { 'aws:PrincipalArn': `arn:aws:iam::${A}:role/fabrika/platform/fabrika-platform-deployer` }
+		for (const action of ['logs:PutLogEvents', 'logs:CreateLogStream']) {
+			expect({ action, iam: denied(action, `${group}:log-stream:export`, iamRole), deployer: denied(action, `${group}:log-stream:export`, deployer) })
+				.toEqual({ action, iam: false, deployer: true })
+		}
+		expect(denied('logs:PutLogEvents', `arn:aws:logs:eu-central-1:${A}:log-group:/fabrika/platform/iam:log-stream:x`, deployer)).toBe(false)
 
 		const trail = `arn:aws:cloudtrail:eu-central-1:${A}:trail/fabrika-platform`
 		for (const action of ['cloudtrail:StopLogging', 'cloudtrail:DeleteTrail', 'cloudtrail:UpdateTrail', 'cloudtrail:PutEventSelectors']) {
@@ -332,6 +353,11 @@ describe('the ceilings stack', () => {
 			},
 		})
 		expect(JSON.stringify(resources.AuditBucketPolicy)).toContain('"aws:SecureTransport":"false"')
+		// IAM's task role alone writes into it, whoever else holds s3:PutObject.
+		const policy: Statement[] = resources.AuditBucketPolicy.Properties.PolicyDocument.Statement
+		const object = `arn:aws:s3:::fabrika-audit-${A}/iam/00000000000000000001.jsonl`
+		const by = (role: string) => deniedBy(policy, 's3:PutObject', object, { 'aws:PrincipalArn': `arn:aws:iam::${A}:role/fabrika/platform/${role}` })
+		expect([by('fabrika-platform-iam'), by('fabrika-platform-deployer'), deniedBy(policy, 's3:PutObject', object)]).toEqual([false, true, true])
 		for (const days of [0, 36_501, 1.5]) {
 			expect(() => awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: days })).toThrow('1 to 36500 days')
 		}

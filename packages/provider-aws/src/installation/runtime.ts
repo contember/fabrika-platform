@@ -99,6 +99,11 @@ export const AWS_AUDIT_LOG_GROUP_PREFIX = '/fabrika/audit/'
 /** The prefix IAM exports under in the audit bucket (`awsAuditBucket`, the ceilings stack's, ADR-0094). */
 export const AWS_AUDIT_BUCKET_PREFIX = 'iam/'
 
+/** IAM's task role, the one principal that writes the audit export (`ceilings.ts` refuses every other). */
+export function awsIamTaskRoleArn(accountId: string): string {
+	return `arn:aws:iam::${accountId}:role${AWS_PLATFORM_PATH}${AWS_IAM_TASK_ROLE}`
+}
+
 /** The audit bucket under Object Lock, which the ceilings stack makes where the operator chose one. */
 export function awsAuditBucket(accountId: string): string {
 	return `fabrika-audit-${accountId}`

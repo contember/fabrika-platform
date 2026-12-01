@@ -76,8 +76,11 @@ QLDB is not an option: AWS ended it.
   region with log file validation, into its own versioned bucket; the audit bucket under Object Lock in compliance mode
   where `--audit-bucket-retention-days` names its days; and the platform boundary's denies on deleting a log group under
   `/fabrika/audit/` or changing its retention, on stopping, deleting or changing the trail, on changing either bucket's
-  policy, lock, versioning, lifecycle or ownership, and on deleting their objects. The audit log group has deletion
-  protection. The operator's own administrator and the account's root are outside the boundary; the operator's guide
+  policy, lock, versioning, lifecycle or ownership, and on deleting their objects. Only IAM's task role writes the
+  export: the boundary refuses every other platform role `PutLogEvents` on the audit groups, and the audit bucket's own
+  policy refuses every other principal `PutObject`. A line or an object another principal planted could carry a later
+  `seq`, which the read-back would take as exported, and the trail records management events, not those writes. The
+  audit log group has deletion protection. The operator's own administrator and the account's root are outside the boundary; the operator's guide
   recommends a service control policy for them.
 - The audit bucket replaces the log group as IAM's sink: naming it changes the sink's identity, so the export starts
   over into the bucket with every row the database still keeps, and the log group keeps what it holds. Object Lock never

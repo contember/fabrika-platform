@@ -118,6 +118,14 @@ describe('the S3 sink', () => {
 		expect(await new Bucket().sink().lastSequence(0, signal)).toBe(0)
 	})
 
+	test('a bucket more than a thousand pages ahead of the known position is refused, not read back short', async () => {
+		const bucket = new Bucket()
+		bucket.pageSize = 1
+		for (let seq = 1; seq <= 1_001; seq++) bucket.objects.set(`iam/${String(seq).padStart(20, '0')}.jsonl`, `{"seq":${seq}}\n`)
+		await expect(bucket.sink().lastSequence(0, signal)).rejects.toThrow('more than 1000 pages')
+		expect(await bucket.sink().lastSequence(1, signal)).toBe(1_001)
+	})
+
 	test('a bucket holding an object this export did not write is refused', async () => {
 		const bucket = new Bucket()
 		bucket.objects.set('iam/notes.txt', 'hello')

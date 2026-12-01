@@ -245,7 +245,8 @@ What the audit records prove, and what they do not:
   rows. An installation that names the audit bucket's days exports to an S3 bucket under Object Lock in compliance mode
   instead, which nobody, the account's root included, empties before those days end. The platform's permissions
   boundary keeps every platform role from deleting the audit log groups, changing their retention, stopping or changing
-  the installation's CloudTrail trail, or deleting from the trail's and the audit bucket; the operator's own
+  the installation's CloudTrail trail, or deleting from the trail's and the audit bucket, and only IAM's task role
+  writes to the audit log groups and the audit bucket; the operator's own
   administrator is held only by the service control policy the AWS guide recommends. While a sink is configured, retention deletes only rows the sink holds. Cloudflare and Zerops name no sink: an
   organization that needs a copy there exports the rows (`audit.list`) to storage it controls.
 - **"Always on" has one known exception:** an OIDC discovery or token request that throws skips the refusal path, so
