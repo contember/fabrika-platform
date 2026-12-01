@@ -841,11 +841,32 @@ export interface DeclaredReach {
 	 */
 	readonly egress?: DeclaredEgress
 	/**
+	 * The client certificate the site presents to an exact origin of its `egress` (mutual TLS), keyed by that origin: the
+	 * application variables that hold it, never the certificate or the key (`ClientCertificateVariables`). Absent unless
+	 * declared, so the digest stays.
+	 */
+	readonly clientCertificates?: Readonly<Record<string, ClientCertificateVariables>>
+	/**
 	 * A public procedure's workload actions, sorted: all its handler holds, through the key Control issues for the
 	 * endpoint (`contractWorkloads`). Present only on a public procedure's entry, so every other digest stays.
 	 */
 	readonly actions?: readonly string[]
 }
+
+/**
+ * The application variables of one client certificate (ADR-0093), each named, never held: `cert` the PEM certificate
+ * (with its chain), `key` its PEM private key, `passphrase` the key's passphrase when it is encrypted, `ca` the PEM
+ * certificates the origin's own certificate must chain to, in place of the runtime's default roots.
+ */
+export interface ClientCertificateVariables {
+	readonly cert: string
+	readonly key: string
+	readonly passphrase?: string
+	readonly ca?: string
+}
+
+/** The fields of `ClientCertificateVariables`, in the order the approval names them. */
+export const CLIENT_CERTIFICATE_FIELDS = ['cert', 'key', 'passphrase', 'ca'] as const
 
 /** The mail transports a job may declare: the installation's default, or the application's own. */
 export const JOB_MAILERS = ['installation', 'own'] as const

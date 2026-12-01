@@ -600,6 +600,7 @@ async function startContractServer(
 		terminals,
 		workloadTokens,
 		resolveHost,
+		presentsClientCertificates: true,
 		requireProxySecret: true,
 		localEmailProviders: LOCAL_EMAIL_PROVIDERS,
 		connections: databaseConnections(environment.framework[DATABASE_CONNECTIONS]) ?? DEFAULT_DATABASE_CONNECTIONS,
@@ -692,6 +693,7 @@ export async function runContractJob(
 			terminals,
 			workloadTokens,
 			resolveHost,
+			presentsClientCertificates: true,
 			requireProxySecret: true,
 			localEmailProviders: LOCAL_EMAIL_PROVIDERS,
 			// ClamAV on PATH, as the provider's build installs it for a `scan: true` file kind; missing, the scan fails closed.

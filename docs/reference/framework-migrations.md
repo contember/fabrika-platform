@@ -254,6 +254,30 @@ An application that added a `machine` group so that an agent could call it adds 
 moves the agent from the service key to a device grant, then removes the machine-only group or the `machine` caller and
 revokes the service key and its principal's grants. `machine` stays for what has no person behind it.
 
+From the release after `0.9.0-dev.56`, a `fetch` inside a site's scope (a procedure, a webhook or a job) that passes
+Bun's `tls`, `proxy` or `unix` fails with `capability_refused: refused_transport`, and nothing is sent
+([ADR-0093](../decisions/0093-a-declared-origin-may-receive-a-client-certificate.md)). The build does not see it; the
+request fails when it runs. Since `0.9.0-dev.14` the guard dropped these fields silently: a `proxy` or `unix` request
+went straight to its URL and `tls` was ignored. Look for:
+
+- `tls: { rejectUnauthorized: false }` (or `checkServerIdentity`, `serverName`) left from development against a
+  self-signed server: delete it. The server's certificate is always checked. A partner's own CA is declared only with
+  the client certificate it requires (below, `ca`); a CA alone, for a partner that requires none, cannot be declared
+  yet (ADR-0093).
+- a library that forwards `proxy` from `HTTPS_PROXY` or its own options: configure it without a proxy. An application's
+  egress goes out directly.
+- `tls: { cert, key }` for a partner that requires a client certificate: declare it beside `egress` instead, and set
+  the variables on the environment before the deploy that adds it:
+
+  ```text
+  egress: ['https://api.partner.example'],
+  clientCertificates: { 'https://api.partner.example': { cert: 'PARTNER_TLS_CERT', key: 'PARTNER_TLS_KEY' } },
+  ```
+
+`clientCertificates` needs both the application's pin and the installation at that release or newer. An older Control
+refuses the contract at its artifact schema, so the deploy fails instead of approving it without the certificate's line.
+A client certificate needs Bun (Zerops); on Cloudflare the application does not boot with one.
+
 ## 0.7 → 0.8
 
 0.8 changed no 0.7 form: it added the ALTCHA challenge provider. Raise the pin; nothing else changes. To move a public

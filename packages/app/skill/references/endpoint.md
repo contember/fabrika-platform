@@ -750,6 +750,24 @@ auditor, a link checker) declares `egress: 'public'` instead of a list (`referen
 procedure, a mutation and a webhook name their origins. Never keep `fetch` from before boot or open sockets to get past
 the list; that is hidden reach.
 
+A partner that requires a client certificate (mutual TLS) gets one declared beside the origin, never passed to `fetch`:
+
+```text
+egress: ['https://api.partner.example'],
+clientCertificates: {
+	'https://api.partner.example': { cert: 'PARTNER_TLS_CERT', key: 'PARTNER_TLS_KEY', passphrase: 'PARTNER_TLS_PASSPHRASE', ca: 'PARTNER_TLS_CA' },
+},
+```
+
+Each value is the name of an application variable (set it as a secret of the environment), never the PEM itself;
+`passphrase` (an encrypted key) and `ca` (the partner's own CA, in place of the default roots) are optional. Name the key
+and the passphrase so they read as secrets (`…_KEY`, `…_PASSPHRASE`): reports and logs scrub a variable by its name.
+The handler calls `fetch('https://api.partner.example/…')` as usual and the framework presents the certificate on every
+request to that origin, and to no other (a redirect elsewhere goes without it), always checking the partner's
+certificate. A `fetch` that passes its own `tls`, `proxy` or `unix` is refused (`capability_refused: refused_transport`).
+The application does not boot when a named variable is missing or is not PEM, nor on Cloudflare, whose Worker `fetch`
+presents no client certificate. The approver sees the certificate as its own line beside the origin.
+
 ## Links to your own procedures: `ctx.url`
 
 `ctx.url('<endpoint id>', { input?, query? })` builds an absolute URL of one of the application's own procedures, on

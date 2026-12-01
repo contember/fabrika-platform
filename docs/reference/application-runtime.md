@@ -1542,6 +1542,35 @@ template whose first label alone is interpolated under a declared pattern (`` `h
 The approval lists every origin, and spells a pattern out as every host one label under its domain, wider than one
 origin (`egress.test.ts`).
 
+A handler that passes `fetch` a runtime's own transport field, Bun's `tls`, `proxy` or `unix`, is refused under any
+egress (`capability_refused: refused_transport`), and nothing is sent: `tls` could turn the server's certificate check
+off (`rejectUnauthorized: false`, `checkServerIdentity`) or name another server (`serverName`), and `proxy` and `unix`
+send the request elsewhere than its URL. Every other non-standard field is dropped.
+
+### Client certificates
+
+`clientCertificates: { 'https://api.partner.example': { cert: 'PARTNER_TLS_CERT', key: 'PARTNER_TLS_KEY', passphrase?: 'PARTNER_TLS_PASSPHRASE', ca?: 'PARTNER_TLS_CA' } }`
+beside `egress` presents a client certificate (mutual TLS) to that origin
+([ADR-0093](../decisions/0093-a-declared-origin-may-receive-a-client-certificate.md)). A key is an exact origin the
+site's own `egress` list names (no pattern, never beside `'public'`); each value is the name of an application variable
+(`[A-Z][A-Z0-9_]*`, never `FABRIKA_*`, one per field), never the PEM. The key's and the passphrase's names must read as
+secrets (`SECRET_NAME` of `jobs/scrub.ts`: `…_KEY`, `…_PASSPHRASE`), since reports and logs scrub an application
+variable by its name. The artifact records the names under the site (`declared[site].clientCertificates`); the
+artifact parser refuses an origin the site's `egress` does not list; the format stays 2.
+
+`boot` reads every named variable once, from the application's environment, and refuses to start when one is not set,
+when a `cert`, `key` or `ca` holds no PEM block, or when the runtime adapter does not say its `fetch` presents a client
+certificate (`presentsClientCertificates`, which the Bun adapter and the test kit set): a Worker's `fetch` takes no
+`tls`, so a Cloudflare application with one does not boot. A problem names the variable, never its value. The guard then
+attaches the certificate to each hop whose origin it names, and to no other: a redirect to another declared origin goes
+without it. Such a hop carries Bun's `tls` with `cert`, `key`, `passphrase` and `ca` as declared,
+`rejectUnauthorized: true` (which also overrides `NODE_TLS_REJECT_UNAUTHORIZED`) and `serverName` the origin's host (none
+for an IP literal), takes no pooled connection (`keepalive: false`, so a connection made with the certificate never
+serves a request without it), and sends no `Host` the handler set. A declared `ca` replaces the default roots for that
+origin. `egress-client-certificate.test.ts` runs the handshake against a local Bun server that requires the
+certificate. The approval diff shows each certificate as its own line beside the origin's, with closer review, naming
+its variables; other variables for the same origin show again, a dropped certificate narrows.
+
 ### Public egress
 
 `egress: 'public'` on a cron job, instead of a list, reaches every public host over HTTPS or HTTP on the scheme's
@@ -1573,8 +1602,7 @@ itself, checking each; a 303 (and a 301 or 302 of a `POST`) becomes a `GET` with
 `Authorization`, `Proxy-Authorization` and `Cookie`. `manual` hands the redirect to the caller, and `error` refuses it.
 No hop carries a forbidden request header of the Fetch standard (`Host` among them), `Forwarded`, `X-Forwarded-*`,
 `X-Real-IP`, `Proxy-*`, `Sec-*` or `X-Fabrika-*`. A preconnect under public egress is refused, and one under an origin
-list reaches only a declared origin; a site with origins passes only the standard fields of its `init` (no `unix`,
-`proxy` or `tls`).
+list reaches only a declared origin; a handler's `unix`, `proxy` or `tls` is refused (`refused_transport`).
 A request has 60 seconds, its redirects and the reading of its body included, beside the caller's signal. The guard
 reads the body whole before `fetch` answers, up to 16 MiB, refused past it by its `Content-Length` or as it arrives
 (`capability_refused: oversized_egress`); it aborts the hop's request at the cap and when it drops a redirect's body,

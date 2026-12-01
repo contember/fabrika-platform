@@ -10,6 +10,8 @@ import {
 	type AttachmentShape,
 	canonicalizeArtifact,
 	canonicalJson,
+	CLIENT_CERTIFICATE_FIELDS,
+	type ClientCertificateVariables,
 	type ColumnPolicyArtifact,
 	type CompiledEndpointTable,
 	compileEndpointTable,
@@ -646,7 +648,7 @@ function approvedPeers(baseline: ContractArtifact, before: Directories, row: End
 
 /**
  * The reach each site declares (`sql`, `unscoped`, `connect`, link issuing, a job's mail transport, a public procedure's
- * workload actions, the token purposes it signs, the origins it calls). A site is keyed by its endpoint id or job, so a handler that moves keeps its site; each effect is
+ * workload actions, the token purposes it signs, the origins it calls, the client certificates it presents). A site is keyed by its endpoint id or job, so a handler that moves keeps its site; each effect is
  * compared on its own. A new site, table, connector, mount or workload action and `read` → `write` widen with closer
  * review; a removal and `write` → `read` narrow. A mutation's kick (`then`) is shown and widens nothing.
  */
@@ -685,6 +687,7 @@ function compareDeclared(
 				...bindsChange(site, sites[site]?.binds, after[site]?.binds),
 				...signsChanges(site, sites[site]?.signs ?? [], after[site]?.signs ?? []),
 				...egressChanges(site, sites[site]?.egress ?? [], after[site]?.egress ?? []),
+				...clientCertificateChanges(site, sites[site]?.clientCertificates ?? {}, after[site]?.clientCertificates ?? {}),
 			]),
 		)
 	}
@@ -711,6 +714,44 @@ function egressChanges(site: string, before: DeclaredEgress, after: DeclaredEgre
 			return []
 		}),
 	)
+}
+
+/**
+ * The client certificates a site presents (`clientCertificates`, ADR-0093), each its own line beside the origin's
+ * `egress` line: the origin then authenticates the request as the application, under whatever the partner granted that
+ * certificate, so a new one, or one read from other variables, widens with closer review. A dropped one narrows.
+ */
+function clientCertificateChanges(
+	site: string,
+	before: Readonly<Record<string, ClientCertificateVariables>>,
+	after: Readonly<Record<string, ClientCertificateVariables>>,
+): RuledLine[] {
+	const name = siteName(site)
+	return ruled(
+		'reach.client-certificate',
+		union(Object.keys(before), Object.keys(after)).flatMap((origin) => {
+			const from = Object.hasOwn(before, origin) ? before[origin] : undefined
+			const to = Object.hasOwn(after, origin) ? after[origin] : undefined
+			if (to === undefined) return from === undefined ? [] : [narrowing(`${name} no longer presents a client certificate to ${origin}`)]
+			if (from !== undefined && certificateVariables(from) === certificateVariables(to)) return []
+			return [
+				closer(
+					'off-road',
+					`${name} presents a client certificate to ${origin} (mutual TLS, ${
+						certificateVariables(to)
+					}): ${origin} authenticates its requests as this application`,
+				),
+			]
+		}),
+	)
+}
+
+/** The application variables of a client certificate, as the approver reads them. */
+function certificateVariables(variables: ClientCertificateVariables): string {
+	return CLIENT_CERTIFICATE_FIELDS.flatMap((field) => {
+		const variable = variables[field]
+		return variable === undefined ? [] : [`${field} from \`${variable}\``]
+	}).join(', ')
 }
 
 /** An `egress` entry as the approver reads it: an exact origin as itself, a pattern by what it admits. */

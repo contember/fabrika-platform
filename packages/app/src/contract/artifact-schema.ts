@@ -8,6 +8,7 @@ import {
 	type ArrayShape,
 	type AttachmentShape,
 	BUILTIN_ROLE_KEYS,
+	clientCertificateProblem,
 	type ColumnTestArtifact,
 	type ConditionArtifact,
 	CONTRACT_FORMAT,
@@ -558,8 +559,15 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			binds: name.optional(),
 			signs: z.array(name).nonempty().optional(),
 			egress: z.union([z.array(z.string().refine((origin) => parseEgressEntry(origin).ok)).nonempty(), z.literal(PUBLIC_EGRESS)]).optional(),
+			clientCertificates: record(z.strictObject({ cert: name, key: name, passphrase: name.optional(), ca: name.optional() }))
+				.refine((certificates) => Object.keys(certificates).length > 0, 'an empty clientCertificates is absent')
+				.optional(),
 		})).superRefine((declared, context) => {
 			for (const [site, reach] of Object.entries(declared)) {
+				for (const [origin, variables] of Object.entries(reach.clientCertificates ?? {})) {
+					const problem = clientCertificateProblem(reach.egress, origin, variables)
+					if (problem !== null) context.addIssue({ code: 'custom', path: [site, 'clientCertificates', origin], message: problem })
+				}
 				if (reach.egress === PUBLIC_EGRESS && !site.startsWith(JOB_SITE_PREFIX)) {
 					context.addIssue({ code: 'custom', path: [site, 'egress'], message: "egress: 'public' belongs to a cron job, keyed by job:<name>" })
 				}

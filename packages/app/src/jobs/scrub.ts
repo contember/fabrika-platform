@@ -50,6 +50,11 @@ const PUBLIC_FRAMEWORK_VARIABLES: ReadonlySet<string> = new Set([
  */
 const SECRET_NAME = /secret|token|pass|private|credential|key|auth|dsn|salt|connection|cookie|session|signature|cert|database_?ur[il]|db_?ur[il]/i
 
+/** Whether an application variable's name says it holds a secret, so every report and log scrubs its value. */
+export function isSecretVariableName(name: string): boolean {
+	return SECRET_NAME.test(name)
+}
+
 const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g
 const AUTHORIZATION_SCHEME = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi
 const CREDENTIAL_HEADER = /\b(authorization|proxy-authorization|cookie|set-cookie|x-fabrika-token|x-api-key)(["']?\s*[:=]\s*["']?)[^\s"',;]+/gi
@@ -81,7 +86,16 @@ function safeDecode(part: string): string {
 	}
 }
 
-/** Every value of `environment` that is a secret, with the user and password of a URL-shaped one. */
+/**
+ * The body lines of each PEM block in `value` (a client certificate's key, ADR-0093): a report that carries the block
+ * escaped (`\n`), with other line ends, or only in part, holds no copy of the whole value, but each of these lines.
+ */
+function pemLines(value: string): string[] {
+	if (!value.includes('-----BEGIN ')) return []
+	return value.split(/\r?\n|\r/).map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('-----') && !line.includes(':'))
+}
+
+/** Every value of `environment` that is a secret, with the user and password of a URL-shaped one, and a PEM block's lines. */
 export function secretValues(environment: CapturedEnvironment): string[] {
 	const values: string[] = []
 	for (const [name, value] of Object.entries(environment.framework)) {
@@ -91,7 +105,7 @@ export function secretValues(environment: CapturedEnvironment): string[] {
 	}
 	for (const [name, value] of Object.entries(environment.application)) {
 		if (typeof value === 'string' && SECRET_NAME.test(name)) {
-			values.push(value, ...urlCredentials(value))
+			values.push(value, ...urlCredentials(value), ...pemLines(value))
 		}
 	}
 	const kept = values.map((value) => value.trim()).filter((value) => value.length >= MIN_SECRET_LENGTH)

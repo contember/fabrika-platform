@@ -118,7 +118,19 @@ export type SignsField<Sg, Purposes extends string> =
  */
 export interface EgressField {
 	readonly egress?: readonly `https://${string}`[] | Unavailable<"egress: 'public' is a cron job's only: record a row and kick a job that declares it">
+	readonly clientCertificates?: ClientCertificatesField
 }
+
+/**
+ * The client certificate (mutual TLS) the site presents to an exact origin its `egress` lists, keyed by that origin
+ * (ADR-0093): the names of the application variables that hold the PEM certificate, its PEM key and, optionally, the
+ * key's passphrase and the CA the origin's certificate chains to. The framework reads them at boot and attaches them to
+ * every request to that origin, and only to it; the handler never passes `tls` itself. Bun only: a Worker's `fetch`
+ * presents no client certificate, so a Cloudflare application with one does not boot.
+ */
+export type ClientCertificatesField = Readonly<
+	Record<`https://${string}`, { readonly cert: string; readonly key: string; readonly passphrase?: string; readonly ca?: string }>
+>
 
 /**
  * A cron job's `egress`: its exact HTTPS origins, or `'public'`, every public host over HTTPS or HTTP on its default
@@ -127,6 +139,7 @@ export interface EgressField {
  */
 export interface JobEgressField {
 	readonly egress?: readonly `https://${string}`[] | 'public'
+	readonly clientCertificates?: ClientCertificatesField
 }
 
 /** Each purpose `signs` names is one of `defineApp`'s `tokens`. */

@@ -76,7 +76,17 @@ import {
 	type ServedSite,
 	type SpaAssets,
 } from './dispatch'
-import { type HostResolver, installEgressGuard, platformCall, platformFacility, publicEgressRules, type SiteEgress, siteEgress } from './egress'
+import {
+	type CertificateVariables,
+	type HostResolver,
+	installEgressGuard,
+	platformCall,
+	platformFacility,
+	publicEgressRules,
+	readCertificateVariables,
+	type SiteEgress,
+	siteEgress,
+} from './egress'
 import type { CapturedEnvironment } from './environment'
 import { FailureReports, type HandlerErrorSink } from './failures'
 import { applicationPolicy } from './headers'
@@ -165,6 +175,11 @@ export interface BootOptions {
 	 * refuses a public name of a private address before each hop. A Worker exposes no resolution and passes none.
 	 */
 	readonly resolveHost?: HostResolver
+	/**
+	 * Whether this runtime's `fetch` presents a client certificate (Bun's `tls`), which the Bun adapter says: a contract
+	 * that declares `clientCertificates` does not boot without it (ADR-0093). A Worker's `fetch` presents none.
+	 */
+	readonly presentsClientCertificates?: boolean
 	/** What posts a report to Operations' ingest; `fetch` by default. */
 	readonly operationsFetch?: (request: Request) => Promise<Response>
 	/** What asks a public procedure's challenge provider to verify a token; `fetch` by default. */
@@ -572,8 +587,8 @@ function callerOfSite(
 }
 
 /** The origins a staged-kit site's handler reaches, a kit without tables included; nothing for a bare handler. */
-function egressOf(bound: BoundHandler): { readonly egress?: SiteEgress } {
-	return !bound.site || bound.declaration === null ? {} : { egress: siteEgress(bound.declaration.egress, null) }
+function egressOf(bound: BoundHandler, certificates: CertificateVariables): { readonly egress?: SiteEgress } {
+	return !bound.site || bound.declaration === null ? {} : { egress: siteEgress(bound.declaration, null, certificates) }
 }
 
 /** A staged-kit contract's endpoint gets `ctx.links` only for the link mount it declares it `issues`. */
@@ -942,6 +957,12 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		keyScope: { issuer: variables.issuer, appId: variables.iamAppId },
 		local,
 	}, problems)
+	const certificates = readCertificateVariables(
+		Object.fromEntries(Object.keys(artifact.declared ?? {}).map((site) => [site, approvedReach(site, artifact)])),
+		options.environment.application,
+		{ presentsClientCertificates: options.presentsClientCertificates === true },
+		problems,
+	)
 	if (problems.length > 0) {
 		throw new BootError(problems)
 	}
@@ -1029,7 +1050,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 						site: servedSite(procedure.type, bound),
 						...(mount.kind === 'rpc' ? { group: true } : {}),
 						...callerOfSite(id, bound, artifact, problems),
-						...egressOf(bound),
+						...egressOf(bound, certificates),
 						...bindsOf(id, bound.declaration, artifact, problems),
 						...admissionOf(id, artifact, options, problems),
 						...queryOf(id, artifact),
@@ -1112,6 +1133,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		tokens,
 		url,
 		publicEgress: publicEgressRules(options.environment.framework, options.resolveHost ?? null),
+		certificates,
 		...(options.jobSchedule === undefined ? {} : { schedule: options.jobSchedule }),
 	}, problems)
 	for (const id of jobs.declared) {
@@ -1139,7 +1161,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 					facilities: NO_FACILITIES,
 					readOnly: true,
 					site: servedSite('query', bound),
-					...egressOf(bound),
+					...egressOf(bound, certificates),
 					...admissionOf(id, artifact, options, problems),
 				})
 			}
@@ -1242,6 +1264,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		tokens,
 		url,
 		origin,
+		certificates,
 	})
 	return Object.freeze({
 		fetch: (request: Request, exec?: RequestExecutionContext) => runtime.fetch(request, exec),

@@ -13,6 +13,9 @@ import {
 	type CapabilityAccessForm,
 	type CapabilityRequirement,
 	type ChallengeProvider,
+	CLIENT_CERTIFICATE_FIELDS,
+	clientCertificateProblem,
+	type ClientCertificateVariables,
 	compileEndpointTable,
 	CONTRACT_FORMAT,
 	type ContractArtifact,
@@ -73,6 +76,7 @@ import {
 } from '@fabrika/auth-core'
 import { inlineFileTypes, isPolicyOrigin, MAX_CSP_ORIGINS, WORKER_BLOB_SOURCE } from '@fabrika/proxy-core/headers'
 import { z } from 'zod/v4'
+import { isSecretVariableName } from '../jobs/scrub'
 import { CONTRACT_APP_ID_PATTERN as APP_ID } from './app-id'
 import { contractArtifactSchema, RESERVED_FILE_KIND_PREFIX } from './artifact-schema'
 import {
@@ -166,7 +170,7 @@ const FRAMEWORK_TABLE_PREFIX = 'fabrika_'
 /** The most origins one site calls: a site that reaches more is an integration hub, which a connector import serves. */
 const MAX_EGRESS_ORIGINS = 16
 const DECLARED_ALLOWED =
-	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job)"
+	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }"
 const CSP_FIELDS = ['connectSrc', 'imgSrc', 'frameAncestors', 'scriptSrc', 'frameSrc', 'styleSrc', 'fontSrc']
 /** An environment variable an application reads; a challenge names its secret by one. */
 const APPLICATION_VARIABLE = /^[A-Z][A-Z0-9_]*$/
@@ -845,9 +849,8 @@ class ArtifactBuilder {
 			const example = provider === 'altcha' ? 'ALTCHA_HMAC_KEY' : 'TURNSTILE_SECRET'
 			this.#problem(
 				where,
-				`challenge secret ${
-					JSON.stringify(secret)
-				} is not the name of an application variable (allowed: '${example}'; never the secret itself, never FABRIKA_*)`,
+				// Never the rejected value: it may be the secret itself, pasted where its variable's name belongs.
+				`challenge secret is not the name of an application variable (allowed: '${example}'; never the secret itself, never FABRIKA_*)`,
 			)
 			return undefined
 		}
@@ -2395,6 +2398,7 @@ class ArtifactBuilder {
 		const binds = this.#binds(where, value['binds'], place)
 		const signs = this.#signs(where, value['signs'], place)
 		const egress = this.#egress(where, value['egress'], place)
+		const clientCertificates = this.#clientCertificates(where, value['clientCertificates'], egress, value['egress'] !== undefined)
 		const reach: DeclaredReach = {
 			sql: this.#sqlMode(where, value['sql'], place.readOnly),
 			unscoped: this.#unscoped(where, value['unscoped'], place.readOnly),
@@ -2410,6 +2414,7 @@ class ArtifactBuilder {
 			...(binds === undefined ? {} : { binds }),
 			...(signs.length === 0 ? {} : { signs }),
 			...(egress === null ? {} : { egress }),
+			...(clientCertificates === null ? {} : { clientCertificates }),
 		}
 		if (place.kind !== 'rpc') {
 			this.#rpcOnly(where, 'connect', value['connect'])
@@ -2420,7 +2425,7 @@ class ArtifactBuilder {
 		if (
 			reach.sql !== null || Object.keys(reach.unscoped).length > 0 || reach.connect.length > 0 || reach.issues !== null
 			|| reach.mailer !== undefined || reach.actions !== undefined || reach.kicks !== undefined || reach.binds !== undefined
-			|| reach.signs !== undefined || reach.egress !== undefined
+			|| reach.signs !== undefined || reach.egress !== undefined || reach.clientCertificates !== undefined
 		) {
 			this.#declared[site] = reach
 		}
@@ -2668,6 +2673,81 @@ class ArtifactBuilder {
 		}
 		this.#unique(where, 'egress', origins)
 		return [...new Set(origins)].sort()
+	}
+
+	/**
+	 * The client certificate a site presents to an exact origin of its `egress` (ADR-0093), keyed by that origin: the
+	 * application variables that hold its certificate, key, and optionally the key's passphrase and the origin's own CA,
+	 * never their values. `null` when it declares none or after a problem; when the site's own `egress` was refused
+	 * (`egressDeclared` with no `egress`), that problem is not repeated here.
+	 */
+	#clientCertificates(
+		where: string,
+		value: unknown,
+		egress: DeclaredEgress | null,
+		egressDeclared: boolean,
+	): Readonly<Record<string, ClientCertificateVariables>> | null {
+		if (value === undefined) {
+			return null
+		}
+		const allowed = "clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }"
+		if (!isRecord(value) || Object.keys(value).length === 0) {
+			this.#problem(where, `clientCertificates is not an object of origins (allowed: ${allowed})`)
+			return null
+		}
+		if (egress === PUBLIC_EGRESS) {
+			this.#problem(
+				where,
+				"declares clientCertificates beside egress: 'public', which presents no client certificate (allowed: an exact origin it lists)",
+			)
+			return null
+		}
+		if (egress === null && egressDeclared) {
+			return null
+		}
+		const certificates: Record<string, ClientCertificateVariables> = {}
+		for (const [origin, variables] of Object.entries(value)) {
+			const at = `${where} clientCertificates '${origin}'`
+			if (!isRecord(variables)) {
+				this.#problem(where, `clientCertificates '${origin}' is not an object of application variables (allowed: ${allowed})`)
+				continue
+			}
+			this.#keys(at, variables, CLIENT_CERTIFICATE_FIELDS)
+			const field = (name: string): string | undefined | null => {
+				const variable: unknown = variables[name]
+				return variable === undefined || typeof variable === 'string' ? variable : null
+			}
+			const cert = field('cert')
+			const key = field('key')
+			const passphrase = field('passphrase')
+			const ca = field('ca')
+			if (typeof cert !== 'string' || typeof key !== 'string' || passphrase === null || ca === null) {
+				this.#problem(where, `clientCertificates '${origin}' needs cert and key, each the name of an application variable (allowed: ${allowed})`)
+				continue
+			}
+			const declared: ClientCertificateVariables = {
+				cert,
+				key,
+				...(passphrase === undefined ? {} : { passphrase }),
+				...(ca === undefined ? {} : { ca }),
+			}
+			const problem = clientCertificateProblem(egress ?? undefined, origin, declared)
+			if (problem !== null) {
+				this.#problem(where, `clientCertificates ${problem}`)
+				continue
+			}
+			// The runtime scrubs an application variable from reports and logs by its name alone.
+			const unscrubbed = [key, passphrase].find((variable) => variable !== undefined && !isSecretVariableName(variable))
+			if (unscrubbed !== undefined) {
+				this.#problem(
+					where,
+					`clientCertificates '${origin}' keeps its key or passphrase in ${unscrubbed}, a name the runtime does not scrub from reports and logs (name it as a secret, such as PARTNER_TLS_KEY or PARTNER_TLS_PASSPHRASE)`,
+				)
+				continue
+			}
+			certificates[origin] = declared
+		}
+		return Object.keys(certificates).length === 0 ? null : certificates
 	}
 
 	/**

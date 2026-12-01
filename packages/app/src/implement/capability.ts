@@ -39,6 +39,8 @@ export const CAPABILITY_REFUSALS = {
 	refused_notification: 'ctx.notify was handed a person, a title, a body, a path or what the notification is about that the inbox does not store',
 	refused_egress:
 		"the site's public egress refused the host: an IP address, a local or internal name, a non-default port, credentials in the URL, a host of this installation, or a name that resolves to a private address",
+	refused_transport:
+		"the site passed fetch a runtime's own transport field (tls, proxy or unix), which the egress guard never sends; a client certificate is declared beside egress",
 	oversized_egress: "a response to the site's public egress was larger than it reads",
 	encoded_egress: "a response to the site's public egress came compressed, which it neither asks for nor decodes",
 	wrong_binding: 'a webhook binding was handed a capability of another kind or dimension than the webhook is bound to',
