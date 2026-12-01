@@ -53,11 +53,11 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   `mayDo` at the object's app and environment (`ConsoleAccessContext`). The action names come from the contracts:
   `CONTROL_ACTIONS` (`@fabrika/control-contract`) and `OPERATIONS_ACTIONS` (`@fabrika/operations-contract/access`).
 - **The rail holds day-to-day work; Settings holds what is set once** (`routes/settings/index.tsx`, `lib/settings.ts`).
-  Namespaces, Source connection, Mail, Branding, Password policy, Provisioning, External applications and Telemetry
-  sources are large tiles on `/settings`, grouped by plane, each with a state read after the page on its own (a failed
+  Namespaces, Source connection, Branding, Password policy, Provisioning, External applications and Telemetry sources
+  are large tiles on `/settings`, grouped by plane, each with a state read after the page on its own (a failed
   read leaves the tile without one). Each keeps its address and its own `mayOpen` rule: `workspaceGate` reads the page's
-  rule (`PAGES` in `_layout.tsx`), never Settings', and the rail's Settings item stays lit on all of them. A new page
-  that is configured once goes to `SETTINGS_GROUPS`, not to the rail.
+  rule (`PAGES` in `_layout.tsx`), never Settings', and the rail's Settings item stays lit on all of them. Mail stays
+  in the rail: it is a message log with a held-mail queue. A new page that is configured once goes to `SETTINGS_GROUPS`.
 - **Settings → Branding edits the installation's client logo, which IAM keeps (ADR-0066).** The page calls IAM's
   `brand.set` / `brand.clear`, then Control's `namespaces.republishAll` when the caller holds `namespace.manage`, so the
   proxies of every namespace publish it; IAM's pages show it at once. `lib/branding.ts` holds a chosen file to

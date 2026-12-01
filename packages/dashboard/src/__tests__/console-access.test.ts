@@ -60,13 +60,13 @@ describe('the console shows what its caller may use', () => {
 	test('an admin of the console and of IAM sees every section', () => {
 		expect(rail(caller({ global: EVERYTHING }, { iam: { kind: 'installation' } }))).toEqual([
 			'Overview',
-			'Delivery: Applications, Deploy runs, Approvals',
+			'Delivery: Applications, Deploy runs, Approvals, Mail',
 			'Access: Overview, Users, Credentials, Permissions, Audit',
 			'Operations: Overview, Errors, Releases, Health',
 			'Settings',
 		])
 		expect(tiles(caller({ global: EVERYTHING }, { iam: { kind: 'installation' } }))).toEqual([
-			'Delivery: Namespaces, Source connection, Mail',
+			'Delivery: Namespaces, Source connection',
 			'Access: Branding, Password policy, Provisioning, External applications',
 			'Operations: Telemetry sources',
 		])
@@ -115,24 +115,26 @@ describe('the console shows what its caller may use', () => {
 	})
 
 	test('Mail opens for mail.read in any scope, and only for it', () => {
-		expect(rail(caller({ global: ['mail.read'] }))).toEqual(['Settings'])
-		expect(tiles(caller({ global: ['mail.read'] }))).toEqual(['Delivery: Mail'])
+		expect(rail(caller({ global: ['mail.read'] }))).toEqual(['Delivery: Mail'])
+		expect(tiles(caller({ global: ['mail.read'] }))).toEqual([])
 		expect(mayOpen(caller({ scopes: [{ type: 'app', value: 'notes', actions: ['mail.read'] }] }), 'mail')).toBe(true)
 		expect(mayOpen(caller({ global: ['mail.manage', 'mail.content.read'] }), 'mail')).toBe(false)
 	})
 
-	test('a deployer has no Settings: no tile opens for them', () => {
-		expect(mayOpen(caller({ global: DEPLOY }), 'settings')).toBe(false)
-		expect(workspaceGate(caller({ global: DEPLOY }), '/settings')).toEqual({ kind: 'not-available' })
+	test('a deployer or a mail reader has no Settings: no tile opens for them', () => {
+		for (const global of [DEPLOY, ['mail.read']]) {
+			expect(mayOpen(caller({ global }), 'settings')).toBe(false)
+			expect(workspaceGate(caller({ global }), '/settings')).toEqual({ kind: 'not-available' })
+		}
 	})
 
 	test('a page moved under Settings keeps its address and its own rule', () => {
-		const mailReader = caller({ global: ['mail.read'] })
-		expect(workspaceGate(mailReader, '/mail')).toEqual({ kind: 'page' })
-		expect(workspaceGate(mailReader, '/settings')).toEqual({ kind: 'page' })
+		const observer = caller({ global: ['operations.read'] })
+		expect(workspaceGate(observer, '/operations/sources')).toEqual({ kind: 'page' })
+		expect(workspaceGate(observer, '/settings')).toEqual({ kind: 'page' })
 		// Settings opens for them, but Namespaces is still refused: the gate reads the page's rule, not Settings'.
-		expect(workspaceGate(mailReader, '/namespaces')).toEqual({ kind: 'not-available' })
-		expect(workspaceGate(mailReader, '/operations/sources')).toEqual({ kind: 'not-available' })
+		expect(workspaceGate(observer, '/namespaces')).toEqual({ kind: 'not-available' })
+		expect(workspaceGate(observer, '/settings/source')).toEqual({ kind: 'not-available' })
 		const iamAdmin = caller({}, { iam: { kind: 'installation' } })
 		expect(workspaceGate(iamAdmin, '/access/external-apps')).toEqual({ kind: 'page' })
 		expect(workspaceGate(iamAdmin, '/settings/source')).toEqual({ kind: 'not-available' })

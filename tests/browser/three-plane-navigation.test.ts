@@ -68,10 +68,11 @@ browserTest(
 		await step('Settings gathers the pages set once, and a moved page keeps its address', {
 			intent: 'configuration pages are reached from one Settings page of large tiles, not from the rail',
 			manual:
-				'Select "Settings" at the foot of the rail. Verify the Mail, Source connection, Branding, Password policy and Provisioning tiles. Open Mail, verify its address is /mail, and return with "Settings".',
+				'Select "Settings" at the foot of the rail. Verify the Source connection, Branding, Password policy and Provisioning tiles. Open Namespaces, verify its address is /namespaces, and return with "Settings".',
 		}, async () => {
 			const navigation = byRole('navigation', 'Console navigation')
-			await expect(navigation.getByRole('link', { name: 'Mail', exact: true })).toHaveCount(0)
+			await expect(navigation.getByRole('link', { name: 'Namespaces', exact: true })).toHaveCount(0)
+			await expect(navigation.getByRole('link', { name: 'Mail', exact: true })).toBeVisible()
 			await navigation.getByRole('link', { name: 'Settings', exact: true }).click()
 			await expect(getPage()).toHaveURL(`${BASE_URL}/settings`)
 			await expect(byRole('heading', 'Settings', { exact: true, level: 1 })).toBeVisible()
@@ -81,7 +82,6 @@ browserTest(
 				const tile of [
 					'Namespaces',
 					'Source connection',
-					'Mail',
 					'Branding',
 					'Password policy',
 					'Provisioning',
@@ -91,9 +91,9 @@ browserTest(
 			) {
 				await expect(main.getByRole('link', { name: new RegExp(`^${tile}\\b`) })).toBeVisible()
 			}
-			await main.getByRole('link', { name: /^Mail\b/ }).click()
-			await expect(getPage()).toHaveURL(`${BASE_URL}/mail`)
-			await expect(byRole('heading', 'Mail', { exact: true, level: 1 })).toBeVisible()
+			await main.getByRole('link', { name: /^Namespaces\b/ }).click()
+			await expect(getPage()).toHaveURL(`${BASE_URL}/namespaces`)
+			await expect(byRole('heading', 'Namespaces', { exact: true, level: 1 })).toBeVisible()
 			await expect(navigation.getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'true')
 			await main.getByRole('link', { name: 'Settings', exact: true }).click()
 			await expect(getPage()).toHaveURL(`${BASE_URL}/settings`)

@@ -28,7 +28,6 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
 				icon: 'link',
 				match: '/settings/source',
 			},
-			{ to: 'mail', title: 'Mail', description: 'Mail the relay sent or holds, and the rules of its gate', icon: 'globe', match: '/mail' },
 		],
 	},
 	{

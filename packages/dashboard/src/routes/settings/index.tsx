@@ -38,11 +38,6 @@ const TILE_STATES: Partial<Record<SettingsPage['to'], () => Promise<TileState>>>
 		if (first === undefined) return { lamp: 'idle', text: 'Not connected' }
 		return { lamp: 'ok', text: `Connected · ${first.installation.accountLogin}${nextCursor === null ? '' : ' and more'}` }
 	},
-	mail: async () => {
-		const held = await api.mail.messages.list({ state: 'held' })
-		const count = `${held.items.length}${held.nextCursor === null ? '' : '+'}`
-		return held.items.length === 0 ? { lamp: 'idle', text: 'Nothing held' } : { lamp: 'run', text: `${count} held for a person` }
-	},
 	'settings/branding': async () => {
 		const { brand } = await iam.brand.get()
 		return brand === null ? { lamp: 'idle', text: 'Default' } : { lamp: 'ok', text: 'Client logo set' }

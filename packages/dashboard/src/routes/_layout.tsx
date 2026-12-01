@@ -56,6 +56,7 @@ const NAV: NavSection[] = [
 			{ to: 'apps', label: 'Applications', description: 'Sources and targets', icon: 'app', match: '/apps' },
 			{ to: 'runs', label: 'Deploy runs', description: 'Build and release log', icon: 'runs', match: '/runs' },
 			{ to: 'approvals', label: 'Approvals', description: 'Access changes waiting for a person', icon: 'shield', match: '/approvals' },
+			{ to: 'mail', label: 'Mail', description: 'Relayed mail and its gate', icon: 'globe', match: '/mail' },
 		],
 	},
 	{
