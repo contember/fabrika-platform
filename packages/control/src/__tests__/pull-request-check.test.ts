@@ -3,13 +3,22 @@
 // once per head and baseline. Runs on the in-memory harness with a fake GitHub Checks API.
 
 import type { GitHubCheckRunInput, GitHubChecksClient } from '@fabrika/github-app'
-import { type BlobStore, uuidv7 } from '@fabrika/platform'
+import { type BlobStore, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { getPullRequestAccessUseCase } from '../approval/pull-request-access'
-import { REFRESHED_PULL_REQUESTS, runPullRequestAccessJob } from '../approval/pull-request-check'
+import {
+	CHECK_SLOT_COOLDOWN_MS,
+	CHECK_SLOT_WAIT_S,
+	CHECK_SLOTS_PER_CONNECTION,
+	checkSlotKey,
+	REFRESHED_PULL_REQUESTS,
+	runPullRequestAccessJob,
+} from '../approval/pull-request-check'
 import { approvedSnapshot, snapshotDigest } from '../approval/snapshot'
+import { runControlJob } from '../consumer'
 import type { ControlRepositories } from '../db'
+import type { Env } from '../env'
 import type { ChecksAccess, ChecksOpenInput } from '../github/connections/checks'
 import type { CommitSource } from '../github/source/commit-files'
 import { SourceFailure } from '../github/source/failure'
@@ -18,7 +27,7 @@ import { type ControlJobMessage, executeDeploy, type PullRequestAccessJobMessage
 import { VaultSecretResolver } from '../secret-resolver'
 import { memoryCommits } from './helpers/commits'
 import { BASE, edited, WITH_EXPORT } from './helpers/contracts'
-import { createHarness } from './helpers/harness'
+import { createHarness, harnessDatabase } from './helpers/harness'
 import { authWithPermissions } from './helpers/iam'
 import { makeFakeLock } from './helpers/lock'
 
@@ -57,6 +66,8 @@ interface World {
 	/** The next create fails, as a GitHub that does not answer. */
 	failNextPost: boolean
 	readonly clock: { now: number }
+	/** The check slots' clock, in unix millis. */
+	readonly slotClock: { now: number }
 	/** What deploys queued: the access checks a publication refreshes. */
 	readonly queued: ControlJobMessage[]
 	/** The queue refuses every message. */
@@ -80,6 +91,7 @@ async function world(): Promise<World> {
 		nextCheckRunId: 5_000_000_001,
 		failNextPost: false,
 		clock,
+		slotClock: { now: clock.now * 1000 },
 		queued: [],
 		queueDown: false,
 	}
@@ -175,19 +187,29 @@ function checksClient(w: World): GitHubChecksClient {
 	}
 }
 
+/** The connection's check slots in the harness database, on the world's slot clock. */
+const slots = (w: World) => new SqlDeployLocks(harnessDatabase(w.db), { now: () => w.slotClock.now })
+
+/** One delivery's job, a cool-down after the previous one, so a slot is always free unless a test holds them. */
 function job(w: World, headSha: string, rerequested = false) {
+	w.slotClock.now += CHECK_SLOT_COOLDOWN_MS
+	return checkJob(w, rerequested ? { ...message(headSha), rerequested: true } : message(headSha))
+}
+
+function checkJob(w: World, queued: PullRequestAccessJobMessage) {
 	const opened: ChecksOpenInput[] = []
 	return runPullRequestAccessJob({
 		repositories: w.db,
-		provider: provider(headSha),
+		provider: provider(queued.headSha),
 		commits: commits(w),
 		openChecks: (input): Promise<ChecksAccess> => {
 			opened.push(input)
 			return Promise.resolve(w.accepted ? { kind: 'open', client: checksClient(w) } : { kind: 'not_accepted' })
 		},
 		consoleOrigin: CONSOLE,
+		slots: slots(w),
 		log: (line) => w.logs.push(line),
-	}, rerequested ? { ...message(headSha), rerequested: true } : message(headSha))
+	}, queued)
 }
 
 /** A claim's result, never read: its job has not posted the check. */
@@ -552,5 +574,89 @@ describe('the access checks a publication refreshes', () => {
 		w.queueDown = true
 
 		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+	})
+})
+
+describe('the per-connection cap on running checks', () => {
+	test('a burst of checks runs two, and a deploy queued behind the burst runs next; the rest run later', async () => {
+		const w = await world()
+		const heads = Array.from({ length: 20 }, (_, index) => (index + 1).toString(16).padStart(40, '0'))
+		// The Bun consumer: one job at a time, the earliest visible first; a deferred check is queued again after its wait.
+		const queue: { visibleAt: number; job: PullRequestAccessJobMessage | 'deploy' }[] = [
+			...heads.map((headSha, index) => ({ visibleAt: w.slotClock.now, job: { ...message(headSha), pullNumber: index + 1 } })),
+			{ visibleAt: w.slotClock.now, job: 'deploy' as const },
+		]
+		const order: string[] = []
+		while (queue.length > 0) {
+			queue.sort((left, right) => left.visibleAt - right.visibleAt)
+			const next = queue.shift()
+			if (next === undefined) break
+			w.slotClock.now = Math.max(w.slotClock.now, next.visibleAt)
+			if (next.job === 'deploy') {
+				order.push('deploy')
+				continue
+			}
+			const result = await checkJob(w, next.job)
+			if (result.status === 'deferred') {
+				queue.push({ visibleAt: w.slotClock.now + CHECK_SLOT_WAIT_S * 1000, job: next.job })
+				continue
+			}
+			expect(result).toEqual({ status: 'checked', posted: 2 })
+			order.push(`#${next.job.pullNumber}`)
+		}
+
+		expect(CHECK_SLOTS_PER_CONNECTION).toBe(2)
+		expect(order.slice(0, 3)).toEqual(['#1', '#2', 'deploy'])
+		// Every check of the burst is posted in the end, each head once.
+		expect(order.filter((entry) => entry !== 'deploy')).toHaveLength(heads.length)
+		expect(new Set(w.posted.map((check) => check.input.headSha))).toEqual(new Set(heads))
+		expect(w.posted).toHaveLength(heads.length * 2)
+	})
+
+	test('a check whose connection has no free slot reads nothing and is queued again after the wait', async () => {
+		const w = await world()
+		const locks = new SqlDeployLocks(harnessDatabase(w.db))
+		for (let slot = 0; slot < CHECK_SLOTS_PER_CONNECTION; slot++) {
+			expect(await locks.acquire(checkSlotKey('connection-a', slot), 'another-check', 60_000)).toBe(true)
+		}
+		const sent: { message: ControlJobMessage; delaySeconds: number | undefined }[] = []
+		const env: Env = {
+			DB: harnessDatabase(w.db),
+			REPOSITORIES: w.db,
+			ASSETS: { fetch: () => Promise.resolve(new Response('dashboard')) },
+			RUN_LOGS: { put: () => Promise.resolve(), get: () => Promise.resolve(null), delete: () => Promise.resolve() },
+			DEPLOY_QUEUE: {
+				send(queued, options) {
+					sent.push({ message: queued, delaySeconds: options?.delaySeconds })
+					return Promise.resolve()
+				},
+			},
+			COMMITS: {
+				...commits(w),
+				open: () => Promise.reject(new Error('a deferred check must not read its head')),
+			},
+			WAIT_UNTIL: () => {},
+			ENVIRONMENT: 'local',
+		}
+
+		const result = await runControlJob(env, provider(WIDENS), message(WIDENS))
+
+		expect(result).toEqual({ kind: 'pull_request_access', appId: 'notes', pullNumber: 7, status: 'deferred', posted: 0 })
+		expect(sent).toEqual([{ message: message(WIDENS), delaySeconds: CHECK_SLOT_WAIT_S }])
+		expect(w.posted).toEqual([])
+		// Another connection's checks are not held back by this one's.
+		expect(await locks.acquire(checkSlotKey('connection-b', 0), 'its-check', 60_000)).toBe(true)
+	})
+
+	test('a check that throws still keeps its slot for the cool-down, and frees it after', async () => {
+		const w = await world()
+		w.failNextPost = true
+
+		await expect(job(w, WIDENS)).rejects.toThrow('GitHub App request failed')
+		await checkJob(w, { ...message(UNCHANGED), pullNumber: 8 })
+		expect(await checkJob(w, { ...message(EXPORTS), pullNumber: 9 })).toEqual({ status: 'deferred', posted: 0 })
+
+		w.slotClock.now += CHECK_SLOT_COOLDOWN_MS
+		expect(await checkJob(w, { ...message(EXPORTS), pullNumber: 9 })).toEqual({ status: 'checked', posted: 2 })
 	})
 })

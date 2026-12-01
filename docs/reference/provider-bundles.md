@@ -384,6 +384,13 @@ write only. A refused token means the owner has not accepted Checks yet: it reco
 nothing. `pull_request_access_checks` keeps one row per head, environment and baseline, so a repeated delivery posts
 nothing. A new baseline replaces the head's earlier check run.
 
+A connection runs at most two checks at a time (`CHECK_SLOTS_PER_CONNECTION`). A check that has something to post takes
+one of the connection's two slots, leases `pull-request-check:<connection>:<n>` in `deploy_locks`, before it reads the
+head, and keeps it for a minute after it ends. A check that finds both taken reads nothing and is queued again a minute
+later, behind whatever was queued meanwhile. On Bun, where Control's consumer runs one job at a time, this is what keeps a
+burst of checks from holding back a deploy: a deploy queued behind twenty checks of one connection waits for two of them,
+while each takes under a minute, and the rest run after it. A process that dies mid-check frees its slot after ten minutes.
+
 A publication refreshes the checks it made stale. Control remembers each open pull request of a connection's
 repositories from its deliveries (`open_pull_requests`: the head and the base). opened, synchronize, reopened and a
 base edit write the row, and closed deletes it. When an environment publishes, the check is queued again for the open
