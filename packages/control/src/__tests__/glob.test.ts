@@ -80,12 +80,15 @@ const EDGES: readonly (readonly [string, string])[] = [
 	['a/**{/b,}', 'a/x/b'],
 ]
 
-/** A seeded generator, so a disagreement names a case that reproduces. */
+/** A seeded xorshift32, so a disagreement names a case that reproduces. */
 function prng(seed: number): () => number {
-	let state = seed
+	let state = seed >>> 0 || 1
 	return () => {
-		state = (state * 1103515245 + 12345) % 2147483648
-		return state / 2147483648
+		state ^= state << 13
+		state ^= state >>> 17
+		state ^= state << 5
+		state >>>= 0
+		return state / 4294967296
 	}
 }
 
@@ -108,7 +111,8 @@ describe('compileGlob', () => {
 		const braced = ['{**/a,b}', '{a/**,b}', '{**,b}', '{**/*.a,**/b}', '{a,b/**}']
 		// Patterns as a person writes them: `/`-separated segments, each `**`, a braced group, or a run of the other forms.
 		const segment = () => random() < 0.15 ? pick(braced) : random() < 0.2 ? '**' : Array.from({ length: count(1, 3) }, () => pick(parts)).join('')
-		const name = () => Array.from({ length: count(0, 3) }, () => pick(['a', 'b', '.', '*'])).join('')
+		// A tree entry's path has no empty segment, so neither does a generated one.
+		const name = () => Array.from({ length: count(1, 3) }, () => pick(['a', 'b', '.', '*'])).join('')
 		for (let round = 0; round < 20_000; round++) {
 			const pattern = `${random() < 0.1 ? '!' : ''}${Array.from({ length: count(1, 4) }, segment).join('/')}`
 			const path = Array.from({ length: count(1, 4) }, name).join('/')

@@ -1,8 +1,9 @@
 // A path glob both runtimes evaluate alike: workerd has no `Bun.Glob`, and a Zerops console and a Cloudflare one must
 // answer an agent's search the same way. The syntax is `Bun.Glob`'s, and `__tests__/glob.test.ts` checks this against
-// it; only contrived forms (`***`, a `**` that shares its segment with a brace) may differ. The pattern compiles to one
-// NFA, braces included, and paths run through a DFA built lazily from it and shared by every path. A pattern whose DFA
-// needs more than `GLOB_MAX_TRANSITIONS` transitions stops matching and says so, so no pattern can hold the CPU.
+// it; only contrived forms (`***`, a `**` sharing its segment with a brace) and paths with an empty segment, which no
+// tree entry has, may differ. The pattern compiles to one NFA, braces included, and paths run through a DFA built lazily
+// from it and shared by every path. A pattern whose DFA needs more than `GLOB_MAX_TRANSITIONS` transitions stops
+// matching and says so, so no pattern can hold the CPU.
 
 /** DFA transitions one glob may compute across all its paths; an ordinary pattern needs a few hundred. */
 export const GLOB_MAX_TRANSITIONS = 8_192
