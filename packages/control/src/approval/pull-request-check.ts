@@ -48,7 +48,7 @@ export interface PullRequestCheckResult {
  * One access check of a GitHub connection reads its head at a time: it holds the connection's slot, which stays taken
  * for `CHECK_SLOT_COOLDOWN_MS` after the check ends, however long the check took. So a consumer that runs one job at a
  * time (the Bun process) defers the rest of a burst to the queue's tail, behind the deploys queued meanwhile, and a
- * deploy waits for at most one check per connection. The cool-down outlasts a retry's delay (at most 16 s on Bun,
+ * deploy waits for at most one check per connection. The cool-down outlasts a retry's delay (at most 8 s on Bun,
  * the queue's 30 s `retry_delay` on Cloudflare), so a check that threw is retried in its own slot, not deferred.
  */
 export const CHECK_SLOT_COOLDOWN_MS = 45_000
@@ -56,8 +56,11 @@ export const CHECK_SLOT_COOLDOWN_MS = 45_000
 const CHECK_SLOT_TTL_MS = 10 * 60_000
 /** A deferred check is queued again after this long. */
 export const CHECK_SLOT_WAIT_S = 30
-/** A check deferred this many times (half an hour of waiting) is dropped, so a check that always throws cannot loop. */
-export const CHECK_MAX_DEFERRALS = 60
+/**
+ * A check deferred this many times, a day of waiting, is dropped: the backstop against a check that never gets the slot.
+ * The job decoder refuses a larger count, so lowering it drops the checks queued above the new value.
+ */
+export const CHECK_MAX_DEFERRALS = 2880
 
 export const checkSlotKey = (connectionId: string): string => `pull-request-check:${connectionId}`
 
@@ -199,6 +202,7 @@ async function checkPending(
 /**
  * Take the connection's slot, or `null` while another check holds it. The holder is the check itself, so its retry after a
  * throw takes back the slot its failed attempt left cooling: a retry spends the queue's retry budget, never a deferral.
+ * Two queued copies of one check (a redelivery, a double re-run) share the holder, so they may run side by side.
  */
 async function takeCheckSlot(
 	slots: DeployLocks,

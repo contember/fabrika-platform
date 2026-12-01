@@ -16,7 +16,8 @@ import {
 	runPullRequestAccessJob,
 } from '../approval/pull-request-check'
 import { approvedSnapshot, snapshotDigest } from '../approval/snapshot'
-import { runControlJob } from '../consumer'
+import { DEPLOY_MAX_ATTEMPTS } from '../bun/runtime'
+import { decodeControlJobMessage, runControlJob } from '../consumer'
 import type { ControlRepositories } from '../db'
 import type { Env } from '../env'
 import type { ChecksAccess, ChecksOpenInput } from '../github/connections/checks'
@@ -588,7 +589,7 @@ type Queued = { visibleAt: number; attempts: number; job: PullRequestAccessJobMe
 
 /**
  * The Bun consumer over one queue: one job at a time, the earliest visible first. A throw is retried after
- * `PostgresJobConsumer`'s default backoff until its five attempts are spent; a deferred check is queued again as a fresh
+ * `PostgresJobConsumer`'s backoff until Control's four attempts (`DEPLOY_MAX_ATTEMPTS`) are spent; a deferred check is queued again as a fresh
  * message, as `runControlJob` does. Returns what ran, in order.
  */
 async function drain(w: World, queue: Queued[]): Promise<string[]> {
@@ -606,7 +607,7 @@ async function drain(w: World, queue: Queued[]): Promise<string[]> {
 		const result = await checkJob(w, next.job).catch(() => null)
 		if (result === null) {
 			order.push(`#${next.job.pullNumber} threw`)
-			if (attempts < 5) queue.push({ ...next, attempts, visibleAt: w.slotClock.now + Math.min(60_000, 1_000 * 2 ** attempts) })
+			if (attempts < DEPLOY_MAX_ATTEMPTS) queue.push({ ...next, attempts, visibleAt: w.slotClock.now + Math.min(60_000, 1_000 * 2 ** attempts) })
 			continue
 		}
 		if (result.status === 'deferred') {
@@ -650,14 +651,14 @@ describe('the per-connection cap on running checks', () => {
 
 		const order = await drain(w, [{ visibleAt: w.slotClock.now, attempts: 0, job: message(WIDENS) }])
 
-		expect(order).toEqual(Array.from({ length: 5 }, () => '#7 threw'))
+		expect(order).toEqual(Array.from({ length: DEPLOY_MAX_ATTEMPTS }, () => '#7 threw'))
 	})
 
 	test('a check whose connection slot stays taken is dropped after its deferrals, without reading the head', async () => {
 		const w = await world()
-		expect(await slots(w).acquire(checkSlotKey('connection-a'), 'another-check', 24 * 60 * 60_000)).toBe(true)
+		expect(await slots(w).acquire(checkSlotKey('connection-a'), 'another-check', 2 * 24 * 60 * 60_000)).toBe(true)
 
-		const order = await drain(w, [{ visibleAt: w.slotClock.now, attempts: 0, job: message(WIDENS) }])
+		const order = await drain(w, [{ visibleAt: w.slotClock.now, attempts: 0, job: { ...message(WIDENS), deferrals: CHECK_MAX_DEFERRALS - 1 } }])
 
 		expect(order).toEqual(['#7 dropped'])
 		expect(w.logs).toContain(`access check notes #7: dropped after ${CHECK_MAX_DEFERRALS} deferrals; the next delivery checks the head`)
@@ -695,6 +696,15 @@ describe('the per-connection cap on running checks', () => {
 		expect(w.posted).toEqual([])
 		// Another connection's checks are not held back by this one's.
 		expect(await locks.acquire(checkSlotKey('connection-b'), 'its-check', 60_000)).toBe(true)
+	})
+
+	test('the job decoder carries the deferral count up to the cap, and refuses one outside it', () => {
+		for (const deferrals of [1, CHECK_MAX_DEFERRALS]) {
+			expect(decodeControlJobMessage({ ...message(WIDENS), deferrals })).toEqual({ ...message(WIDENS), deferrals })
+		}
+		for (const deferrals of [0, CHECK_MAX_DEFERRALS + 1, 1.5]) {
+			expect(() => decodeControlJobMessage({ ...message(WIDENS), deferrals })).toThrow('pull request access job payload is invalid')
+		}
 	})
 
 	test('a check that throws keeps the slot for the cool-down from another check, and frees it after', async () => {
