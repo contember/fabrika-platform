@@ -220,7 +220,7 @@ export function awsPlatformBoundaryStatements(accountId: string): JsonValue[] {
 			[auditGroups],
 		),
 		// Only IAM writes the export: a line another role appended could carry a later `seq`, which IAM's read-back would
-		// take as exported.
+		// take as exported. So a new audit stream, or this one recreated, is applied with the operator's own credentials.
 		deny(['logs:PutLogEvents', 'logs:CreateLogStream'], [auditGroups], { ArnNotEquals: { 'aws:PrincipalArn': awsIamTaskRoleArn(a) } }),
 		deny(
 			['cloudtrail:StopLogging', 'cloudtrail:DeleteTrail', 'cloudtrail:UpdateTrail', 'cloudtrail:PutEventSelectors', 'cloudtrail:PutInsightSelectors'],
