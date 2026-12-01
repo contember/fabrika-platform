@@ -118,14 +118,14 @@ const allows = control.filter((statement) => statement.Effect === 'Allow')
 describe("the installation's access", () => {
 	test("the boundary covers every action, on its resource, that an environment's and a namespace proxy's roles are granted", () => {
 		const boundary = statementsOf(awsAppsBoundaryStatements(input))
-		const environment = awsEnvironmentStack('notes', 'prod', installation, { vpcId: input.vpcId }, { securityGroupId: 'sg-0123456789abcdef1' })
+		const environment = awsEnvironmentStack('notes', 'prod', installation, { vpcId: input.vpcId }, { securityGroupId: 'sg-0123456789abcdef1' }, 30)
 		const namespace = awsNamespaceStack({ id: 'shared', env: 'prod' }, installation, { vpcId: input.vpcId }, {
 			securityGroupId: 'sg-0123456789abcdef1',
 			vpcCidr: '10.80.0.0/16',
 			listenerArn: LISTENER,
 			installationHosts: ['iam.example.com'],
 			balancerSubnetCidrs: ['10.80.240.0/24', '10.80.241.0/24'],
-		})
+		}, 30)
 		const grants = [...roleGrants(environment.template), ...roleGrants(namespace.template)]
 		expect(grants.length).toBeGreaterThan(0)
 		for (const grant of grants) {
@@ -206,7 +206,7 @@ describe("the installation's access", () => {
 		const stacks = [
 			awsNetworkStack(awsNetworkLayout(), 'apps'),
 			awsNetworkStack(awsNetworkLayout(AWS_DEFAULT_PLATFORM_VPC_CIDR), 'platform'),
-			awsAccessStack(input),
+			awsAccessStack(input, 30),
 			// Its target group and groups above all: a tag-scoped grant on either would reach the platform's.
 			awsBalancersStack({
 				apps: outputsOf('10.80', 0),
@@ -221,6 +221,7 @@ describe("the installation's access", () => {
 				region: 'eu-central-1',
 				platform: outputsOf('10.81', 4),
 				balancers: { platformBalancerGroupId: 'sg-0123456789abcdef9' },
+				logRetentionDays: 30,
 			}),
 		]
 		for (const stack of stacks) {
@@ -271,7 +272,7 @@ describe("the installation's access", () => {
 		])
 		// Each held to this account's buckets: a bucket's name is global.
 		for (const statement of s3) expect(statement.Condition).toEqual({ StringEquals: { 's3:ResourceAccount': '123456789012' } })
-		const bucket = JSON.parse(JSON.stringify(awsAccessStack(input).template)).Resources.SourcesBucket
+		const bucket = JSON.parse(JSON.stringify(awsAccessStack(input, 30).template)).Resources.SourcesBucket
 		expect(bucket).toMatchObject({ DeletionPolicy: 'Retain', UpdateReplacePolicy: 'Retain' })
 	})
 
@@ -280,7 +281,7 @@ describe("the installation's access", () => {
 			expect(allows.some((statement) => statement.Action.includes(action))).toBe(false)
 			expect(control.find((statement) => statement.Effect === 'Deny' && statement.Action.includes(action))?.Resource).toEqual(['*'])
 		}
-		const resources = JSON.parse(JSON.stringify(awsAccessStack(input).template)).Resources
+		const resources = JSON.parse(JSON.stringify(awsAccessStack(input, 30).template)).Resources
 		expect(resources.TaskRunner.Properties).toMatchObject({
 			FunctionName: 'fabrika-task-runner',
 			Handler: 'index.handler',
@@ -317,7 +318,7 @@ describe("the installation's access", () => {
 	})
 
 	test("the broker: the applications' listener's certificates and the certificates' names alone, configured with the installation's hosts", () => {
-		const resources = JSON.parse(JSON.stringify(awsAccessStack(input).template)).Resources
+		const resources = JSON.parse(JSON.stringify(awsAccessStack(input, 30).template)).Resources
 		expect(resources.CertificateBroker.Properties).toMatchObject({
 			FunctionName: 'fabrika-certificate-broker',
 			Handler: 'index.handler',
@@ -400,14 +401,14 @@ describe("the installation's access", () => {
 		expect(reads.length).toBe(3)
 		for (const statement of reads) expect(Object.keys(statement.Condition?.['ArnLike'] ?? {})).toEqual(['aws:PrincipalArn'])
 		// Each role of a rendered stack that reads a value is one the condition names; its other roles are not.
-		const environment = awsEnvironmentStack('notes', 'prod', installation, { vpcId: input.vpcId }, { securityGroupId: 'sg-0123456789abcdef1' })
+		const environment = awsEnvironmentStack('notes', 'prod', installation, { vpcId: input.vpcId }, { securityGroupId: 'sg-0123456789abcdef1' }, 30)
 		const namespace = awsNamespaceStack({ id: 'shared', env: 'prod' }, installation, { vpcId: input.vpcId }, {
 			securityGroupId: 'sg-0123456789abcdef1',
 			vpcCidr: '10.80.0.0/16',
 			listenerArn: LISTENER,
 			installationHosts: ['iam.example.com'],
 			balancerSubnetCidrs: ['10.80.240.0/24', '10.80.241.0/24'],
-		})
+		}, 30)
 		const readable = (roleArn: string, action: string, resource: string): boolean =>
 			reads.some((statement) => {
 				const allowed = [statement.Condition?.['ArnLike']?.['aws:PrincipalArn'] ?? []].flat()
@@ -499,7 +500,7 @@ describe("the installation's access", () => {
 		expect(Object.fromEntries(policies.map((policy) => [policy.logicalId, policy.name]))).toEqual(held)
 		expect(new Set(policies.map((policy) => policy.logicalId)).size).toBe(policies.length)
 		// The stack takes each policy's own id.
-		const resources = JSON.parse(JSON.stringify(awsAccessStack(input).template)).Resources
+		const resources = JSON.parse(JSON.stringify(awsAccessStack(input, 30).template)).Resources
 		for (const [logicalId, name] of Object.entries(held)) {
 			expect({ logicalId, name: resources[logicalId]?.Properties.ManagedPolicyName }).toEqual({ logicalId, name })
 		}
@@ -514,7 +515,7 @@ describe("the installation's access", () => {
 	})
 
 	test("the stack: the boundary at the name every role names, Control's role taken by ECS tasks alone, both clusters, a private bucket", () => {
-		const stack = awsAccessStack(input)
+		const stack = awsAccessStack(input, 30)
 		expect(stack.stackName).toBe(AWS_ACCESS_STACK)
 		const resources = JSON.parse(JSON.stringify(stack.template)).Resources
 		// The applications' ceiling is the ceilings stack's (`ceilings.ts`), which the sidecar workflow's role may not change.

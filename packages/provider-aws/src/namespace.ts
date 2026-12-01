@@ -43,6 +43,7 @@ import type { CloudFormationClient } from './aws/cloudformation'
 import { ecrLifecyclePolicy } from './aws/ecr'
 import { type EcsClient, SERVICE_CONNECT_ARN, TARGET_GROUP_ARN } from './aws/ecs'
 import { LISTENER_ARN } from './aws/elb'
+import { checkLogRetentionDays } from './aws/logs'
 import type { SsmClient } from './aws/ssm'
 import { AwsError } from './aws/transport'
 import { blockContains, blockOf, blocksOverlap, isNetworkAddress, VPC_CIDR } from './cidr'
@@ -55,7 +56,7 @@ import {
 	type AwsProxyHostsFailure,
 } from './codecs'
 import { AWS_APPLICATION_PORT } from './ecs-task'
-import { allow, AWS_LOG_RETENTION_DAYS, awsAppsPermissionsBoundary, type AwsInstallationNetwork, policy, trust } from './environment-stack'
+import { allow, awsAppsPermissionsBoundary, type AwsInstallationNetwork, policy, trust } from './environment-stack'
 import { AWS_PROXY_BUILD_IMAGE, AWS_PROXY_BUILDSPEC } from './proxy-build'
 import { awsNamespaceMemberHosts } from './proxy-manifest'
 import { AWS_KEPT_IMAGES, awsEnvironmentResources } from './resources'
@@ -169,13 +170,15 @@ export interface AwsNamespaceOutputs {
 	readonly proxyTargetGroupArn: string
 }
 
-/** The stack of one namespace of `installation`, in the installation's VPC. */
+/** The stack of one namespace of `installation`, in the installation's VPC, its log groups kept `logRetentionDays`. */
 export function awsNamespaceStack(
 	namespace: Pick<ProviderDeploymentNamespace, 'id' | 'env'>,
 	installation: Pick<AwsAppTarget, 'accountId' | 'region'>,
 	network: Pick<AwsInstallationNetwork, 'vpcId'>,
 	balancer: AwsInstallationBalancer,
+	logRetentionDays: number,
 ): AwsStack {
+	checkLogRetentionDays(logRetentionDays)
 	const resources = awsNamespaceResources(namespace.id, namespace.env)
 	const { accountId, region } = installation
 	const tags = [{ Key: 'fabrika:namespace', Value: namespace.id }, { Key: 'fabrika:env', Value: namespace.env }]
@@ -258,11 +261,11 @@ export function awsNamespaceStack(
 			},
 			ProxyBuildLogGroup: {
 				Type: 'AWS::Logs::LogGroup',
-				Properties: { LogGroupName: resources.buildLogGroup, RetentionInDays: AWS_LOG_RETENTION_DAYS, Tags: tags },
+				Properties: { LogGroupName: resources.buildLogGroup, RetentionInDays: logRetentionDays, Tags: tags },
 			},
 			ProxyLogGroup: {
 				Type: 'AWS::Logs::LogGroup',
-				Properties: { LogGroupName: resources.logGroup, RetentionInDays: AWS_LOG_RETENTION_DAYS, Tags: tags },
+				Properties: { LogGroupName: resources.logGroup, RetentionInDays: logRetentionDays, Tags: tags },
 			},
 			// The proxy's own code runs as this role, which may call nothing: the proxy reaches IAM over HTTPS with its key and
 			// its applications through Service Connect, never an AWS API. Only ECS in this account and region may take it.
@@ -525,6 +528,8 @@ export interface AwsNamespaceOptions {
 	readonly installation: AwsAppTarget
 	readonly network: AwsInstallationNetwork
 	readonly balancer: AwsInstallationBalancer
+	/** How long a namespace proxy's log groups keep their events: the installation's retention. */
+	readonly logRetentionDays: number
 	/** The installation's proxy source: a planned namespace's pin, and the only repository any pin may name. */
 	readonly proxySource: AwsProxySource
 	readonly clients: AwsNamespaceClients
@@ -663,7 +668,7 @@ export function awsNamespaceCapabilities(options: AwsNamespaceOptions): Provider
 			// here waits on.
 			await ensureStack({
 				cloudFormation: clients.cloudFormation,
-				stack: awsNamespaceStack(input.namespace, installation, network, balancer),
+				stack: awsNamespaceStack(input.namespace, installation, network, balancer, options.logRetentionDays),
 				signal: input.signal,
 				sleep: options.sleep,
 				...(options.now === undefined ? {} : { now: options.now }),

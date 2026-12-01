@@ -78,6 +78,7 @@
 import type { JsonValue } from '@fabrika/provider-contract'
 import { CERTIFICATE_HOST } from '../aws/acm'
 import { LISTENER_ARN } from '../aws/elb'
+import { checkLogRetentionDays } from '../aws/logs'
 import { allow, awsAppsPermissionsBoundary } from '../environment-stack'
 import type { AwsStack } from '../stack'
 import {
@@ -506,8 +507,9 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 }
 
 /** The access stack: the boundary, Control's role and its policies, the applications' cluster and the sources bucket. */
-export function awsAccessStack(input: AwsAccessInput): AwsStack {
+export function awsAccessStack(input: AwsAccessInput, logRetentionDays: number): AwsStack {
 	const { accountId, region } = checkAwsAccessInput(input)
+	checkLogRetentionDays(logRetentionDays)
 	const resources: Record<string, JsonValue> = {
 		ControlRole: {
 			Type: 'AWS::IAM::Role',
@@ -592,7 +594,7 @@ export function awsAccessStack(input: AwsAccessInput): AwsStack {
 	}
 	resources['CertificateBrokerLogGroup'] = {
 		Type: 'AWS::Logs::LogGroup',
-		Properties: { LogGroupName: `/aws/lambda/${AWS_CERTIFICATE_BROKER}`, RetentionInDays: 30 },
+		Properties: { LogGroupName: `/aws/lambda/${AWS_CERTIFICATE_BROKER}`, RetentionInDays: logRetentionDays },
 	}
 	resources['CertificateBrokerRole'] = {
 		Type: 'AWS::IAM::Role',
@@ -641,7 +643,7 @@ export function awsAccessStack(input: AwsAccessInput): AwsStack {
 	const appsCluster = `arn:aws:ecs:${region}:${accountId}:cluster/${AWS_APPS_CLUSTER}`
 	resources['TaskRunnerLogGroup'] = {
 		Type: 'AWS::Logs::LogGroup',
-		Properties: { LogGroupName: `/aws/lambda/${AWS_TASK_RUNNER}`, RetentionInDays: 30 },
+		Properties: { LogGroupName: `/aws/lambda/${AWS_TASK_RUNNER}`, RetentionInDays: logRetentionDays },
 	}
 	resources['TaskRunnerRole'] = {
 		Type: 'AWS::IAM::Role',

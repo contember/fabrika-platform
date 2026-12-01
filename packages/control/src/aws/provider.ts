@@ -29,9 +29,11 @@
 //   its pin through an upgrade; no namespace may be pinned to another repository (ADR-0045).
 // - `FABRIKA_AWS_PROXY_IAM_URL` and `FABRIKA_AWS_PROXY_IAM_KEY`: the IAM every namespace proxy asks, and the key IAM knows
 //   as the proxies'. The key is a credential: it reaches each proxy through Parameter Store alone.
+// - `FABRIKA_AWS_LOG_RETENTION_DAYS`: how long every environment's and namespace's log groups keep their events, one of
+//   CloudWatch Logs' retentions; the installation's choice, written by `platform install` and `upgrade`.
 
 import { containerCredentials } from '@fabrika/platform-node'
-import { type AwsSourcePort, awsSourceRepository, createAwsControlProvider } from '@fabrika/provider-aws'
+import { type AwsSourcePort, awsSourceRepository, createAwsControlProvider, parseLogRetentionDays } from '@fabrika/provider-aws'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import type { BunProviderComposition, GitHubSourceSeams } from '../bun/runtime'
 import type { Env } from '../env'
@@ -94,6 +96,7 @@ export function awsControlProvider(source: Record<string, string | undefined>, s
 			installationHosts: required(source, 'FABRIKA_AWS_INSTALLATION_HOSTS').split(',').map((host) => host.trim().toLowerCase()),
 			balancerSubnetCidrs: required(source, 'FABRIKA_AWS_BALANCER_SUBNET_CIDRS').split(',').map((cidr) => cidr.trim()),
 		},
+		logRetentionDays: parseLogRetentionDays(required(source, 'FABRIKA_AWS_LOG_RETENTION_DAYS'), 'FABRIKA_AWS_LOG_RETENTION_DAYS'),
 		// The installation's release of the public platform repository: a planned namespace's proxy pin (ADR-0045).
 		proxySource: {
 			repository: awsSourceRepository(required(source, 'FABRIKA_AWS_PROXY_REPOSITORY')),

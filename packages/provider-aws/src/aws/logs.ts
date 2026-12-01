@@ -1,6 +1,8 @@
 // The CloudWatch Logs calls the AWS provider makes (ADR-0081): a log group per application environment with a retention,
 // created on first use, and the forward read of one stream, which the run log relays (a build's log, its container's
-// output). A page is bounded so its answer stays under the JSON client's limit, and a cursor carries the read on.
+// output). A page is bounded so its answer stays under the JSON client's limit, and a cursor carries the read on. The
+// operator's run lists the groups under a prefix and sets each one's retention, which converges the groups Control's
+// stacks made on the installation's retention (`installation/log-retention.ts`).
 //
 // UNVERIFIED: the operations' input and answer fields, the retention values and the forward token's behaviour at the
 // end of a stream follow CloudWatch Logs' API reference; none was checked against an account.
@@ -42,6 +44,18 @@ export const RETENTION_DAYS: ReadonlySet<number> = new Set([
 	3288,
 	3653,
 ])
+/** `days` when CloudWatch Logs takes it as a retention: what a stack's log groups are rendered with. */
+export function checkLogRetentionDays(days: number): number {
+	if (!RETENTION_DAYS.has(days)) throw new Error('aws: the log retention is not one CloudWatch Logs takes')
+	return days
+}
+
+/** The installation's log retention as an operator or Control's variable names it, or an error naming `what`. */
+export function parseLogRetentionDays(raw: string, what: string): number {
+	const days = /^[1-9]\d{0,3}$/.test(raw.trim()) ? Number(raw.trim()) : Number.NaN
+	if (!RETENTION_DAYS.has(days)) throw new Error(`${what} is not a retention CloudWatch Logs takes (${[...RETENTION_DAYS].join(', ')} days)`)
+	return days
+}
 /** The most tags a log group takes. */
 const MAX_TAGS = 50
 /**
@@ -63,6 +77,12 @@ const MAX_DATE_MS = 8_640_000_000_000_000
 export interface LogEvent {
 	readonly at: Date
 	readonly message: string
+}
+
+/** A log group and its retention in days; `null` keeps its events forever. */
+export interface LogGroupRetention {
+	readonly name: string
+	readonly retentionDays: number | null
 }
 
 /** A page of a stream read forward, and the cursor the next read starts from. */
@@ -97,12 +117,27 @@ export interface LogsClient {
 	 * A cursor expires after 24 hours (UNVERIFIED); a relay that resumes a cursor stored for longer starts over.
 	 */
 	readForward(group: string, stream: string, cursor?: string, signal?: AbortSignal): Promise<LogPage | null>
+	/**
+	 * Every log group whose name starts with `prefix`, with its retention, page by page; refused past `MAX_LISTED_GROUPS`
+	 * groups or as many pages as those fill, so a run never acts on part of the list.
+	 */
+	listLogGroups(prefix: string, signal?: AbortSignal): Promise<readonly LogGroupRetention[]>
+	/** Sets the retention of the existing log group `name`. */
+	setRetention(name: string, retentionDays: number, signal?: AbortSignal): Promise<void>
 }
+
+/** The most groups `listLogGroups` reads: 100 pages of 50. */
+export const MAX_LISTED_GROUPS = 5000
+const LIST_PAGE_GROUPS = 50
 
 const emptySchema = z.object({})
 const eventsSchema = z.object({
 	events: z.array(z.object({ timestamp: z.number().int().nonnegative().max(MAX_DATE_MS), message: z.string() })),
 	nextForwardToken: z.string().regex(TOKEN),
+})
+const groupsSchema = z.object({
+	logGroups: z.array(z.object({ logGroupName: z.string().regex(LOG_GROUP), retentionInDays: z.number().int().positive().optional() })),
+	nextToken: z.string().regex(TOKEN).optional(),
 })
 
 /** Refuses a value of another form before anything is sent, naming the argument only. */
@@ -129,6 +164,38 @@ export function logsClient(options: AwsJsonClientOptions): LogsClient {
 			} catch (error) {
 				if (!(error instanceof AwsError) || error.code !== 'ResourceAlreadyExistsException') throw error
 			}
+			await json.call('PutRetentionPolicy', { logGroupName: name, retentionInDays: retentionDays }, emptySchema, signal)
+		},
+
+		async listLogGroups(prefix, signal) {
+			if (!LOG_GROUP.test(prefix)) refuse('the prefix')
+			const groups: LogGroupRetention[] = []
+			let token: string | undefined
+			let pages = 0
+			do {
+				// An empty page may carry a token on: the pages are bounded too, not only the groups.
+				if (++pages > MAX_LISTED_GROUPS / LIST_PAGE_GROUPS) {
+					throw new Error(`CloudWatch Logs: the log groups under ${prefix} did not end within ${pages - 1} pages`)
+				}
+				const page = await json.call(
+					'DescribeLogGroups',
+					{ logGroupNamePrefix: prefix, limit: LIST_PAGE_GROUPS, ...(token === undefined ? {} : { nextToken: token }) },
+					groupsSchema,
+					signal,
+				)
+				for (const group of page.logGroups) {
+					if (!group.logGroupName.startsWith(prefix)) throw new Error('CloudWatch Logs: a listed log group is not under the prefix asked for')
+					groups.push({ name: group.logGroupName, retentionDays: group.retentionInDays ?? null })
+				}
+				if (groups.length > MAX_LISTED_GROUPS) throw new Error(`CloudWatch Logs: more than ${MAX_LISTED_GROUPS} log groups under ${prefix}`)
+				token = page.nextToken
+			} while (token !== undefined)
+			return groups
+		},
+
+		async setRetention(name, retentionDays, signal) {
+			if (!LOG_GROUP.test(name)) refuse('the log group')
+			if (!RETENTION_DAYS.has(retentionDays)) refuse('the retention')
 			await json.call('PutRetentionPolicy', { logGroupName: name, retentionInDays: retentionDays }, emptySchema, signal)
 		},
 

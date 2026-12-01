@@ -202,7 +202,7 @@ class Fake {
 					getTemplate: async (name) =>
 						name === HOSTS_STACK
 							? this.template ?? ''
-							: JSON.stringify(awsNamespaceStack({ id: 'shared', env: 'prod' }, installation, NETWORK, BALANCER).template),
+							: JSON.stringify(awsNamespaceStack({ id: 'shared', env: 'prod' }, installation, NETWORK, BALANCER, 30).template),
 					createStack: async ({ name, templateBody }) => {
 						if (name !== HOSTS_STACK) throw new Error('the namespace stack exists')
 						if (this.hostsRefused) throw new AwsError('CreateStack', 'ValidationError', 400, null, false)

@@ -36,7 +36,7 @@ const base = {
 }
 
 describe("the platform's images", () => {
-	const stack = awsImagesStack({ accountId: '123456789012', region: 'eu-central-1' })
+	const stack = awsImagesStack({ accountId: '123456789012', region: 'eu-central-1' }, 30)
 	const resources = JSON.parse(JSON.stringify(stack.template)).Resources
 
 	test("two immutable repositories, a build role and project, all under the platform's names", () => {

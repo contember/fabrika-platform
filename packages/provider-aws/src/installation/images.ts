@@ -28,8 +28,9 @@
 import type { JsonValue } from '@fabrika/provider-contract'
 import { createHash } from 'node:crypto'
 import type { CodeBuildStart } from '../aws/codebuild'
+import { checkLogRetentionDays } from '../aws/logs'
 import { IPV4_CIDR_LIST } from '../codecs'
-import { allow, AWS_LOG_RETENTION_DAYS, policy, trust } from '../environment-stack'
+import { allow, policy, trust } from '../environment-stack'
 import type { AwsStack } from '../stack'
 import { AWS_PLATFORM_PATH, awsPlatformBoundaryArn, awsSourcesBucket } from './access'
 
@@ -119,8 +120,9 @@ const ACCOUNT_ID = /^\d{12}$/
 const REGION = /^[a-z]{2}(?:-[a-z]+)+-\d$/
 
 /** The images' stack: the two repositories, the build's role and log group, and the build project. */
-export function awsImagesStack(installation: { readonly accountId: string; readonly region: string }): AwsStack {
+export function awsImagesStack(installation: { readonly accountId: string; readonly region: string }, logRetentionDays: number): AwsStack {
 	const { accountId, region } = installation
+	checkLogRetentionDays(logRetentionDays)
 	if (!ACCOUNT_ID.test(accountId) || !REGION.test(region)) throw new Error('aws: the account id or region is of another form')
 	const repository = (name: string) => `arn:aws:ecr:${region}:${accountId}:repository/${name}`
 	const repositoryResource = (name: string): JsonValue => ({
@@ -149,7 +151,7 @@ export function awsImagesStack(installation: { readonly accountId: string; reado
 			Resources: {
 				ServicesRepository: repositoryResource(AWS_SERVICES_REPOSITORY),
 				ProxyRepository: repositoryResource(AWS_PLATFORM_PROXY_REPOSITORY),
-				BuildLogGroup: { Type: 'AWS::Logs::LogGroup', Properties: { LogGroupName: AWS_IMAGES_LOG_GROUP, RetentionInDays: AWS_LOG_RETENTION_DAYS } },
+				BuildLogGroup: { Type: 'AWS::Logs::LogGroup', Properties: { LogGroupName: AWS_IMAGES_LOG_GROUP, RetentionInDays: logRetentionDays } },
 				BuildRole: {
 					Type: 'AWS::IAM::Role',
 					Properties: {

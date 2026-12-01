@@ -308,7 +308,7 @@ class Fake {
 					ProxyTargetGroupArn: 'arn:aws:elasticloadbalancing:eu-central-1:123456789012:targetgroup/fabri-Proxy-1A2B3C4D/0123456789abcdef',
 				},
 			}),
-			getTemplate: async () => JSON.stringify(awsEnvironmentStack('notes', 'prod', target, network, { securityGroupId: PROXY_GROUP }).template),
+			getTemplate: async () => JSON.stringify(awsEnvironmentStack('notes', 'prod', target, network, { securityGroupId: PROXY_GROUP }, 30).template),
 			createStack: async () => {
 				throw new Error('the stack exists')
 			},
@@ -341,6 +341,7 @@ class Fake {
 				installationHosts: ['console.example.com'],
 				balancerSubnetCidrs: ['10.0.240.0/24', '10.0.241.0/24'],
 			},
+			logRetentionDays: 30,
 			proxySource: PROXY_SOURCE,
 			proxyIam: { issuer: 'https://iam.example.com', key: 'proxy-iam-key' },
 			source: this.source,
@@ -542,6 +543,10 @@ describe('the AWS control provider', () => {
 		const broken = new Fake()
 		expect(() => createAwsControlProvider({ ...broken.options(), network: { ...network, subnets: [] } })).toThrow('aws: the installation network')
 		expect(() => createAwsControlProvider({ ...broken.options(), network: { ...network, vpcId: 'vpc-X' } })).toThrow('aws: the installation network')
+		// The installation's log retention, which every environment's and namespace's stack is rendered with.
+		expect(() => createAwsControlProvider({ ...broken.options(), logRetentionDays: 31 })).toThrow(
+			'aws: the log retention is not one CloudWatch Logs takes',
+		)
 	})
 
 	test("the installation's proxy source is checked at composition, and a namespace pinned to another repository is refused", async () => {

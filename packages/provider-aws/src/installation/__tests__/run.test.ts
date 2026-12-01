@@ -2,7 +2,8 @@
 // (naming the upgrade that finishes one) and an upgrade where none does; the installation's choices recorded by an
 // install and taken by an upgrade, a changed range, host or environment refused and a changed certificate named;
 // nothing written when the operator declines; the bring-up's values reaching the parameters on an install alone; the
-// operator's credentials from the environment; and the module the CLI loads.
+// retentions recorded, changed by an upgrade and set on the log groups Control's stacks made; the operator's
+// credentials from the environment; and the module the CLI loads.
 
 import { ReconcileSchemaError } from '@fabrika/auth'
 import { IAM_APP_ID } from '@fabrika/iam-contract'
@@ -58,6 +59,8 @@ interface FakeAccount {
 	/** Its certificates, oldest first, and the hosts it was asked to request one for. */
 	readonly certificates: Map<string, Certificate>
 	readonly requested: string[]
+	/** Its log groups and their retentions. */
+	readonly logGroups: Map<string, number | null>
 }
 
 function fakeAccount(): FakeAccount {
@@ -78,6 +81,7 @@ function fakeAccount(): FakeAccount {
 		networks: { apps: '10.80.0.0/16', platform: '10.81.0.0/16' },
 		certificates,
 		requested: [],
+		logGroups: new Map(),
 	}
 }
 
@@ -104,6 +108,7 @@ function clientsOf(account: FakeAccount): AwsPlatformClients {
 		},
 		readSecret: async (name) => account.store.get(name) ?? null,
 		listNames: async (path) => [...account.store.keys()].filter((name) => name.startsWith(`${path}/`)).sort(),
+		deleteSecret: async (name) => account.store.delete(name),
 	}
 	return {
 		sts: {
@@ -165,6 +170,14 @@ function clientsOf(account: FakeAccount): AwsPlatformClients {
 		codeBuild: { startBuild: unexpected, findBuildsWith: unexpected, getBuild: unexpected },
 		ecr: { findImage: unexpected },
 		manifestWriter: () => ({ complete: unexpected }),
+		logs: {
+			listLogGroups: async (prefix) =>
+				[...account.logGroups].filter(([name]) => name.startsWith(prefix)).map(([name, retentionDays]) => ({ name, retentionDays })),
+			setRetention: async (name, days) => {
+				account.calls.push(`retention ${name} ${days}`)
+				account.logGroups.set(name, days)
+			},
+		},
 	}
 }
 
@@ -281,6 +294,59 @@ describe("the AWS installation's commands", () => {
 		expect(parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '').mcpAuthoring).toBe(true)
 	})
 
+	test('the retentions: recorded by an install, changed by an upgrade and named, and set on the log groups Control made', async () => {
+		const account = fakeAccount()
+		const year = ['--iam-auth-log-retention-days=400', '--iam-audit-retention-days=400', '--log-retention-days=400']
+		const install = run('install', [...INSTALL, ...year], account)
+		await install.result
+		const recorded = parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '')
+		expect(recorded.iamRetention).toEqual({ authLogDays: 400, auditDays: 400 })
+		expect(recorded.plan.logRetentionDays).toBe(400)
+		expect(install.applied[0]?.plan.logRetentionDays).toBe(400)
+		expect(install.lines).toContain('aws: IAM keeps sign-ins 400 days and audit events 400 days; log groups keep events 400 days')
+		// An upgrade that names none keeps them; one that names another changes it, named before the question.
+		account.services = 'CREATE_COMPLETE'
+		account.logGroups.set('/fabrika/apps/notes/prod', 400)
+		account.logGroups.set('/fabrika/apps/notes/prod/build', 400)
+		account.logGroups.set('/fabrika/namespaces/shared/prod/proxy', null)
+		account.logGroups.set('/fabrika/platform/iam', 30)
+		account.logGroups.set('/other/team', 7)
+		const kept = run('upgrade', WHERE, account)
+		await kept.result
+		expect(kept.applied[0]?.plan.logRetentionDays).toBe(400)
+		const changed = run('upgrade', [...WHERE, '--log-retention-days=731', '--iam-audit-retention-days=forever'], account)
+		await changed.result
+		expect(changed.lines).toContain("aws: changing IAM's audit retention from 400 days to forever")
+		expect(changed.lines).toContain('aws: changing the log groups retention from 400 days to 731 days')
+		const after = parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '')
+		expect(after.iamRetention).toEqual({ authLogDays: 400, auditDays: null })
+		// Every group Control's stacks made, after the stacks, and nothing else: the platform's are its stacks', another's
+		// are not the installation's.
+		expect(account.calls.filter((call) => call.startsWith('retention ') || call === 'apply').slice(-4)).toEqual([
+			'apply',
+			'retention /fabrika/apps/notes/prod 731',
+			'retention /fabrika/apps/notes/prod/build 731',
+			'retention /fabrika/namespaces/shared/prod/proxy 731',
+		])
+		expect([account.logGroups.get('/fabrika/platform/iam'), account.logGroups.get('/other/team')]).toEqual([30, 7])
+		expect(changed.lines).toContain('aws: set 3 application and namespace log groups to keep their events 731 days')
+		// A value CloudWatch Logs does not take is refused by its flag before anything is read.
+		expect(() => parseAwsUpgradeArgs([...WHERE, '--log-retention-days=400d'], {})).toThrow(
+			'--log-retention-days is not a retention CloudWatch Logs takes',
+		)
+	})
+
+	test('a record an earlier release wrote, without the retentions, reads as the defaults it kept', () => {
+		const { iamRetention: _iam, ...older } = JSON.parse(RECORD)
+		const { logRetentionDays: _logs, ...plan } = older.plan
+		const read = parseAwsInstallationRecord(JSON.stringify({ ...older, plan }))
+		expect(read.iamRetention).toEqual({ authLogDays: 30, auditDays: null })
+		expect(read.plan.logRetentionDays).toBe(30)
+		expect(() => parseAwsInstallationRecord(JSON.stringify({ ...older, plan: { ...plan, logRetentionDays: 400.5 } }))).toThrow(
+			'is not an installation record this release reads',
+		)
+	})
+
 	test('an upgrade registers the console and IAM with the key read from the installation; an install names that next step', async () => {
 		const account = fakeAccount()
 		account.services = 'CREATE_COMPLETE'
@@ -336,10 +402,22 @@ describe("the AWS installation's commands", () => {
 		await expect(partial.result).rejects.toThrow("restore it from the keys' backup, or name every choice to write it back (missing: --apps-vpc-cidr")
 		// MCP authoring is a choice like the rest: never defaulted to off on the way back.
 		const withoutMcp = [...INSTALL, '--apps-vpc-cidr=10.80.0.0/16', '--platform-vpc-cidr=10.81.0.0/16']
-		await expect(run('upgrade', withoutMcp, account).result).rejects.toThrow('(missing: --mcp-authoring, --ses-identity)')
+		const retentions = '--iam-auth-log-retention-days, --iam-audit-retention-days, --log-retention-days'
+		await expect(run('upgrade', withoutMcp, account).result).rejects.toThrow(`(missing: --mcp-authoring, --ses-identity, ${retentions})`)
 		// So is the SES identity: `none` names that there is none.
-		await expect(run('upgrade', [...withoutMcp, '--mcp-authoring=off'], account).result).rejects.toThrow('(missing: --ses-identity)')
-		const everything = [...withoutMcp, '--mcp-authoring=off', '--ses-identity=none']
+		await expect(run('upgrade', [...withoutMcp, '--mcp-authoring=off'], account).result).rejects.toThrow(`(missing: --ses-identity, ${retentions})`)
+		// And so is each retention: a default would quietly shorten what the installation keeps.
+		await expect(run('upgrade', [...withoutMcp, '--mcp-authoring=off', '--ses-identity=none'], account).result).rejects.toThrow(
+			`(missing: ${retentions})`,
+		)
+		const everything = [
+			...withoutMcp,
+			'--mcp-authoring=off',
+			'--ses-identity=none',
+			'--iam-auth-log-retention-days=30',
+			'--iam-audit-retention-days=forever',
+			'--log-retention-days=30',
+		]
 		const swap = (flag: string, value: string) => everything.map((arg) => (arg.startsWith(`${flag}=`) ? `${flag}=${value}` : arg))
 		// A range the network does not hold is refused, even with the record gone.
 		const wrong = run('upgrade', swap('--platform-vpc-cidr', '10.90.0.0/16'), account)
@@ -469,8 +547,11 @@ describe("the AWS installation's commands", () => {
 		await install.result
 		const [input] = install.applied
 		if (input === undefined) throw new Error('nothing applied')
-		const names = await input.parameters(platformState())
+		const { variables: names } = await input.parameters(platformState())
 		expect(names.iam).toContain('FABRIKA_IAM_PASSWORD_ENABLED')
+		// The installation's retentions reach IAM and Control.
+		expect(account.store.get('/fabrika/platform/iam/FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS')).toBe('30')
+		expect(account.store.get('/fabrika/platform/control/FABRIKA_AWS_LOG_RETENTION_DAYS')).toBe('30')
 		expect(account.store.get('/fabrika/platform/control/FABRIKA_AWS_PROXY_COMMIT_SHA')).toBe(COMMIT)
 		// The console's table digest is the manifest's for these hosts.
 		expect(account.store.get('/fabrika/platform/control/FABRIKA_SERVICE_TABLE_DIGEST')).toBe(

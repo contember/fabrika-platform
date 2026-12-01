@@ -54,7 +54,7 @@ import { ecsClient } from './aws/ecs'
 import { ELB, type ElbClient, elbClient } from './aws/elb'
 import { AwsError, CODEBUILD, ECR, ECS, LOGS, SECRETS_MANAGER, SSM } from './aws/json'
 import { LAMBDA, lambdaFunction } from './aws/lambda'
-import { logsClient } from './aws/logs'
+import { checkLogRetentionDays, logsClient } from './aws/logs'
 import { CLOUDFORMATION } from './aws/query'
 import { s3BucketOrigin, type S3PartWriter, s3PartWriter } from './aws/s3'
 import { secretReference, type SecretsManagerClient, secretsManagerClient } from './aws/secrets-manager'
@@ -171,6 +171,12 @@ export interface AwsControlProviderOptions {
 	 * proxy's egress to its applications is scoped to. Control's configuration, from the installation's stack.
 	 */
 	readonly balancer: AwsInstallationBalancer
+	/**
+	 * How long the log groups of every environment's and namespace's stack keep their events: the installation's
+	 * retention, Control's configuration like the network. A stack takes a change at its next deploy or reconcile;
+	 * `platform upgrade` sets it on the existing groups at once.
+	 */
+	readonly logRetentionDays: number
 	/**
 	 * The installation's proxy source: its public platform repository and the commit of its release. A namespace being
 	 * planned is pinned to it, and no namespace's pin may name another repository (ADR-0045).
@@ -376,6 +382,7 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 	const network = checkInstallationNetwork(options.network)
 	const balancer = checkInstallationBalancer(options.balancer)
 	const proxySource = checkProxySource(options.proxySource)
+	const logRetentionDays = checkLogRetentionDays(options.logRetentionDays)
 	const proxyIam = checkProxyIam(options.proxyIam)
 	const targetOf = (environment: ProviderEnvironment): AwsAppTarget => {
 		const stored = decodeEnvelope('target', AWS_PROVIDER, environment.target, awsAppTargetCodec)
@@ -536,7 +543,15 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 		id: AWS_PROVIDER,
 		// Every environment is placed in a namespace: its stack holds the proxy's group, which alone reaches an application.
 		namespaces: withAwsProxyRepublish(
-			awsNamespaceCapabilities({ installation, network, balancer, proxySource, clients: clientsOf(installation), sleep: options.sleep ?? pause }),
+			awsNamespaceCapabilities({
+				installation,
+				network,
+				balancer,
+				logRetentionDays,
+				proxySource,
+				clients: clientsOf(installation),
+				sleep: options.sleep ?? pause,
+			}),
 			{
 				installation,
 				proxySource,
@@ -700,7 +715,7 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 				cloudFormation: clients.cloudFormation,
 				stack: awsEnvironmentStack(input.environment.appId, input.environment.env, target, network, {
 					securityGroupId: proxy.proxySecurityGroupId,
-				}),
+				}, logRetentionDays),
 				signal: input.signal,
 				sleep: options.sleep ?? pause,
 				log,

@@ -37,7 +37,11 @@ describe("the AWS installation's options", () => {
 			hosts: { iam: 'iam.example.com', control: 'control.example.com', operations: 'operations.example.com' },
 			certificates: { iam: certificate(1), control: certificate(2), operations: certificate(3) },
 			appsDefault: { host: 'apps.example.com', certificate: certificate(4) },
+			// Unless named: 30 days of log groups, as before the choice existed.
+			logRetentionDays: 30,
 		})
+		// Unless named: IAM's own defaults, 30 days of sign-ins and every audit event.
+		expect(choices.iamRetention).toEqual({ authLogDays: 30, auditDays: null })
 		expect(options.release).toEqual({ repository: AWS_PLATFORM_REPOSITORY, commitSha: COMMIT })
 		expect(options.baseImage).toBe(BASE_IMAGE)
 		expect(choices.mcpAuthoring).toBe(false)
@@ -105,12 +109,37 @@ describe("the AWS installation's options", () => {
 		expect(refused(swap('--environment', 'Prod Env'))).toContain('--environment is not')
 		expect(refused(swap('--repository', 'not a repo'))).toContain('--repository is not owner/name')
 		expect(refused(swap('--mcp-authoring', 'maybe'))).toContain('--mcp-authoring must be on or off')
+		// A retention IAM or CloudWatch Logs would refuse, or a typo it would read as another value, is refused here.
+		for (const value of ['0', '30d', '100000', '-1', '1e3']) {
+			expect(refused(swap('--iam-auth-log-retention-days', value))).toContain('--iam-auth-log-retention-days is not a whole number of days')
+			expect(refused(swap('--iam-audit-retention-days', value))).toContain('--iam-audit-retention-days is not a whole number of days')
+		}
+		for (const value of ['31', '0', '30d', 'forever', '3653.0']) {
+			expect(refused(swap('--log-retention-days', value))).toContain('--log-retention-days is not a retention CloudWatch Logs takes')
+		}
 		expect(refused([...ARGV, '--token=hidden'])).toContain('`--token` is not an argument of this command')
 		expect(refused([...ARGV, '--token=hidden'])).not.toContain('hidden')
 		expect(refused(ARGV.filter((arg) => !arg.startsWith('--account-id')))).toContain('--account-id')
 		// The account and the region are checked before any call is made with them.
 		expect(refused(swap('--account-id', '12345'))).toContain('--account-id is not an account id')
 		expect(refused(swap('--region', 'eu-central-1.evil'))).toContain('--region is not a region name')
+	})
+
+	test('the retentions come from their flags or the variables IAM and Control read, the audit one also as forever', () => {
+		const named = awsInstallChoices(
+			parseAwsInstallArgs([...ARGV, '--iam-auth-log-retention-days=90', '--iam-audit-retention-days=400', '--log-retention-days=400'], {}),
+			SETTLED,
+		)
+		expect([named.iamRetention, named.plan.logRetentionDays]).toEqual([{ authLogDays: 90, auditDays: 400 }, 400])
+		const fromEnvironment = awsInstallChoices(
+			parseAwsInstallArgs(ARGV, {
+				FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS: '365',
+				FABRIKA_IAM_AUDIT_RETENTION_DAYS: 'forever',
+				FABRIKA_AWS_LOG_RETENTION_DAYS: '3653',
+			}),
+			SETTLED,
+		)
+		expect([fromEnvironment.iamRetention, fromEnvironment.plan.logRetentionDays]).toEqual([{ authLogDays: 365, auditDays: null }, 3653])
 	})
 
 	test('an upgrade names only what it changes; sign-in and mail are no arguments of it', () => {

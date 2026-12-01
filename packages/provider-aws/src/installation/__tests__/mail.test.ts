@@ -20,7 +20,13 @@ const platform = awsNetworkOutputs({
 	BalancerSubnetIds: 'subnet-0123456789abcdef6,subnet-0123456789abcdef7',
 	BalancerSubnetCidrs: '10.81.240.0/24,10.81.241.0/24',
 })
-const runtimeInput = { accountId: ACCOUNT, region: 'eu-central-1', platform, balancers: { platformBalancerGroupId: 'sg-0123456789abcdef9' } }
+const runtimeInput = {
+	accountId: ACCOUNT,
+	region: 'eu-central-1',
+	platform,
+	balancers: { platformBalancerGroupId: 'sg-0123456789abcdef9' },
+	logRetentionDays: 30,
+}
 const accessInput: AwsAccessInput = {
 	accountId: ACCOUNT,
 	region: 'eu-central-1',
@@ -77,7 +83,7 @@ describe("the installation's SES grant", () => {
 		const role = resourcesOf(awsRuntimeStack(runtimeInput).template)['IamTaskRole']
 		expect(role?.Properties['RoleName']).toBe(AWS_IAM_TASK_ROLE)
 		expect(role?.Properties['Policies']).toBeUndefined()
-		expect(resourcesOf(awsAccessStack(accessInput).template)['ControlMailPolicy']).toBeUndefined()
+		expect(resourcesOf(awsAccessStack(accessInput, 30).template)['ControlMailPolicy']).toBeUndefined()
 		const iam = resourcesOf(awsServicesStack(servicesInput).template)['IamTaskDefinition']
 		expect(iam?.Properties['TaskRoleArn']).toBe(`arn:aws:iam::${ACCOUNT}:role/fabrika/platform/${AWS_IAM_TASK_ROLE}`)
 	})
@@ -92,7 +98,7 @@ describe("the installation's SES grant", () => {
 		expect(JSON.stringify(role?.Properties['AssumeRolePolicyDocument'])).toContain('ecs-tasks.amazonaws.com')
 		expect(role?.Properties['PermissionsBoundary']).toBeDefined()
 
-		const policy = resourcesOf(awsAccessStack({ ...accessInput, sesIdentity: 'example.com' }).template)['ControlMailPolicy']
+		const policy = resourcesOf(awsAccessStack({ ...accessInput, sesIdentity: 'example.com' }, 30).template)['ControlMailPolicy']
 		expect(policy?.Properties).toEqual({
 			ManagedPolicyName: AWS_CONTROL_MAIL_POLICY,
 			Path: '/fabrika/platform/',

@@ -62,7 +62,7 @@ function grants(
 }
 
 describe('awsEnvironmentStack', () => {
-	const stack = awsEnvironmentStack('notes', 'prod', installation, network, proxy)
+	const stack = awsEnvironmentStack('notes', 'prod', installation, network, proxy, 30)
 	const resources = at(stack.template, 'Resources')
 
 	test('its resources carry the names the deploy derives', () => {
@@ -171,9 +171,9 @@ describe('awsEnvironmentStack', () => {
 			Description: 'the namespace proxy',
 		}]])
 		// Without a proxy the group admits nothing at all.
-		const alone = awsEnvironmentStack('notes', 'prod', installation, network, null)
+		const alone = awsEnvironmentStack('notes', 'prod', installation, network, null, 30)
 		expect(at(alone.template, 'Resources', 'ProxyIngress')).toBeUndefined()
-		expect(() => awsEnvironmentStack('notes', 'prod', installation, network, { securityGroupId: 'sg-X' })).toThrow('namespace proxy')
+		expect(() => awsEnvironmentStack('notes', 'prod', installation, network, { securityGroupId: 'sg-X' }, 30)).toThrow('namespace proxy')
 	})
 
 	test("the tasks' security group is in the installation's VPC, admits nothing itself and reaches out; the stack names its id", () => {
@@ -190,7 +190,7 @@ describe('awsEnvironmentStack', () => {
 			at(resource, 'Type')
 		)
 		expect(types).not.toContain('AWS::ECS::Service')
-		expect(() => awsEnvironmentStack('notes', 'prod', installation, { vpcId: 'vpc-x' }, proxy)).toThrow('VPC id')
+		expect(() => awsEnvironmentStack('notes', 'prod', installation, { vpcId: 'vpc-x' }, proxy, 30)).toThrow('VPC id')
 	})
 
 	test('the installation network is refused with a VPC, no subnets, too many, one twice or one of another form', () => {
@@ -206,7 +206,7 @@ describe('awsEnvironmentStack', () => {
 	})
 
 	test("two environments' stacks share no resource and no name", () => {
-		const other = awsEnvironmentStack('notes', 'stage', installation, network, proxy)
+		const other = awsEnvironmentStack('notes', 'stage', installation, network, proxy, 30)
 		const scoped = (template: JsonValue) => new Set(grants(template).flatMap((grant) => grant.resources).filter((resource) => resource !== '*'))
 		const mine = scoped(stack.template)
 		for (const resource of scoped(other.template)) expect(mine.has(resource)).toBe(false)
@@ -267,7 +267,7 @@ class FakeCloudFormation {
 }
 
 describe('ensureEnvironmentStack', () => {
-	const stack = awsEnvironmentStack('notes', 'prod', installation, network, proxy)
+	const stack = awsEnvironmentStack('notes', 'prod', installation, network, proxy, 30)
 	const body = JSON.stringify(stack.template)
 	const ensure = (fake: FakeCloudFormation, change: { now?: () => number } = {}) => {
 		const lines: string[] = []

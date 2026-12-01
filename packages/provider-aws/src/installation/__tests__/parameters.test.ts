@@ -1,7 +1,7 @@
 // Each platform task's parameters over an in-memory Parameter Store: the names and values `installation-init` gives
 // every cloud, each under its own task's path, the generated ones one value across their readers and never replaced,
 // the bring-up's written once, the derived ones converged, the account's own S3 without a key, Control's AWS
-// coordinates, and the names answered for the services' stack.
+// coordinates, the retentions, and the names answered for the services' stack with what changed and what is withdrawn.
 
 import type { InstallationSecrets } from '@fabrika/installation-init'
 import { describe, expect, test } from 'bun:test'
@@ -33,6 +33,7 @@ function fakeStore() {
 		},
 		readSecret: async (name) => store.get(name) ?? null,
 		listNames: async (path) => [...store.keys()].filter((name) => name.startsWith(`${path}/`) && !name.slice(path.length + 1).includes('/')).sort(),
+		deleteSecret: async (name) => store.delete(name),
 	}
 	return { store, secrets, replaced, meanwhile }
 }
@@ -68,6 +69,7 @@ function input(secrets: SsmPlatformSecrets, lines: string[], overrides: Partial<
 		signal: new AbortController().signal,
 		log: (line) => lines.push(line),
 		newSecrets,
+		iamRetention: { authLogDays: 30, auditDays: null },
 		...overrides,
 	}
 }
@@ -76,7 +78,7 @@ describe("each platform task's parameters", () => {
 	test('a fresh install writes every service its own values, the shared secrets one value across their readers', async () => {
 		const { store, secrets } = fakeStore()
 		const lines: string[] = []
-		const names = await writeAwsParameters(install(secrets, lines))
+		const { variables: names } = await writeAwsParameters(install(secrets, lines))
 		const at = (task: string, name: string) => store.get(`/fabrika/platform/${task}/${name}`)
 		// One RPC key in IAM's, Control's and Operations' paths; the proxy key IAM checks is the one the proxies hold.
 		expect(new Set([at('iam', 'FABRIKA_IAM_RPC_KEY'), at('control', 'FABRIKA_IAM_RPC_KEY'), at('operations', 'FABRIKA_IAM_RPC_KEY')]).size).toBe(1)
@@ -159,7 +161,7 @@ describe("each platform task's parameters", () => {
 		expect(lines.join('\n')).not.toContain('oidc-secret-value')
 		// An operator rotates the client secret by hand; an upgrade, which names no bring-up, keeps it.
 		store.set('/fabrika/platform/iam/OIDC_CLIENT_SECRET', 'rotated-by-hand')
-		const names = await writeAwsParameters(input(secrets, []))
+		const { variables: names } = await writeAwsParameters(input(secrets, []))
 		expect(at('iam', 'OIDC_CLIENT_SECRET')).toBe('rotated-by-hand')
 		expect(names.iam).toContain('OIDC_CLIENT_SECRET')
 		expect(names.control).toContain('FABRIKA_EMAIL_FROM')
@@ -256,6 +258,34 @@ describe("each platform task's parameters", () => {
 		expect(String(failure)).not.toContain('sync-right')
 		// Nothing is written once a shared value is in doubt.
 		expect([...split.store.keys()].filter((name) => !name.startsWith('/fabrika/platform/database/'))).toHaveLength(2)
+	})
+
+	test("the retentions are derived: IAM's from its choice, Control's log groups' from the plan", async () => {
+		const { store, secrets } = fakeStore()
+		const at = (task: string, name: string) => store.get(`/fabrika/platform/${task}/${name}`)
+		const year = { ...platformState(), plan: { ...platformState().plan, logRetentionDays: 400 } }
+		const first = await writeAwsParameters(install(secrets, []))
+		// An install that names none: IAM's defaults, no audit retention at all (IAM keeps every audit event).
+		expect(at('iam', 'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS')).toBe('30')
+		expect(at('iam', 'FABRIKA_IAM_AUDIT_RETENTION_DAYS')).toBeUndefined()
+		expect(at('control', 'FABRIKA_AWS_LOG_RETENTION_DAYS')).toBe('30')
+		expect(first.withdrawn).toEqual([])
+		const chosen = await writeAwsParameters(input(secrets, [], { state: year, iamRetention: { authLogDays: 400, auditDays: 400 } }))
+		expect([at('iam', 'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS'), at('iam', 'FABRIKA_IAM_AUDIT_RETENTION_DAYS')]).toEqual(['400', '400'])
+		expect(at('control', 'FABRIKA_AWS_LOG_RETENTION_DAYS')).toBe('400')
+		expect(chosen.changed).toEqual(['iam', 'control'])
+		expect(chosen.variables.iam).toContain('FABRIKA_IAM_AUDIT_RETENTION_DAYS')
+		// The same choices again change nothing, so no task is named for a restart.
+		const again = await writeAwsParameters(input(secrets, [], { state: year, iamRetention: { authLogDays: 400, auditDays: 400 } }))
+		expect(again.changed).toEqual([])
+		// Back to forever: the audit retention is withdrawn from the names, and stays in the store until `apply` deletes it.
+		const lines: string[] = []
+		const forever = await writeAwsParameters(input(secrets, lines, { state: year, iamRetention: { authLogDays: 400, auditDays: null } }))
+		expect(forever.withdrawn).toEqual(['/fabrika/platform/iam/FABRIKA_IAM_AUDIT_RETENTION_DAYS'])
+		expect(forever.variables.iam).not.toContain('FABRIKA_IAM_AUDIT_RETENTION_DAYS')
+		expect(forever.changed).toEqual(['iam'])
+		expect(at('iam', 'FABRIKA_IAM_AUDIT_RETENTION_DAYS')).toBe('400')
+		expect(lines).toContain("aws: withdraws the iam task's FABRIKA_IAM_AUDIT_RETENTION_DAYS")
 	})
 
 	test('a database password the run did not write first is refused by its name', async () => {

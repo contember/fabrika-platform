@@ -17,6 +17,7 @@ export const PLAN: AwsPlatformPlan = {
 	hosts: { iam: 'iam.example.com', control: 'control.example.com', operations: 'operations.example.com' },
 	certificates: { iam: certificate(1), control: certificate(2), operations: certificate(3) },
 	appsDefault: { host: 'apps.example.com', certificate: certificate(4) },
+	logRetentionDays: 30,
 }
 
 export const SETUP_DEFINITION = 'arn:aws:ecs:eu-central-1:123456789012:task-definition/fabrika_platform_setup:1'

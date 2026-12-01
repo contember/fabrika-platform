@@ -31,7 +31,8 @@
 
 import { PLATFORM_PROXY_HEALTH_PORT, PLATFORM_PROXY_PORT, PLATFORM_SERVICE_PORT } from '@fabrika/installation-init'
 import type { JsonValue } from '@fabrika/provider-contract'
-import { allow, AWS_LOG_RETENTION_DAYS, policy, trust } from '../environment-stack'
+import { checkLogRetentionDays } from '../aws/logs'
+import { allow, policy, trust } from '../environment-stack'
 import type { AwsStack } from '../stack'
 import { AWS_PLATFORM_FAMILY_PREFIX, AWS_PLATFORM_NAMESPACE, AWS_PLATFORM_PATH, awsPlatformBoundaryArn, awsRunLogsBucket } from './access'
 import type { AwsBalancersOutputs } from './balancers'
@@ -96,6 +97,8 @@ export interface AwsRuntimeInput {
 	readonly platform: AwsNetworkOutputs
 	/** The balancers' outputs: the platform balancer's group, the only one the platform proxy admits. */
 	readonly balancers: Pick<AwsBalancersOutputs, 'platformBalancerGroupId'>
+	/** How long each task's log group keeps its events: the installation's retention. */
+	readonly logRetentionDays: number
 	/** The SES identity IAM may send as (`mail.ts`): with one, IAM's task role holds that grant alone. */
 	readonly sesIdentity?: string
 }
@@ -164,6 +167,7 @@ export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 	if (!AWS_ACCOUNT_ID_FORM.test(a) || !AWS_REGION_FORM.test(r)) throw new Error('aws: the account id or region is of another form')
 	if (!SECURITY_GROUP_ID.test(input.balancers.platformBalancerGroupId)) throw new Error("aws: the platform balancer's group id is of another form")
 	const databaseSubnets = awsDatabaseSubnetCidrs(platform)
+	const logRetentionDays = checkLogRetentionDays(input.logRetentionDays)
 	const resources: Record<string, JsonValue> = {
 		Namespace: {
 			Type: 'AWS::ServiceDiscovery::HttpNamespace',
@@ -238,7 +242,7 @@ export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 		const logGroup = awsPlatformLogGroup(task)
 		resources[`${GROUPS[task].replace('Group', '')}LogGroup`] = {
 			Type: 'AWS::Logs::LogGroup',
-			Properties: { LogGroupName: logGroup, RetentionInDays: AWS_LOG_RETENTION_DAYS },
+			Properties: { LogGroupName: logGroup, RetentionInDays: logRetentionDays },
 		}
 		const parameters = [parameter(`${awsPlatformParameters(task)}*`)]
 		// A service reads its whole database URL from its own path; the setup alone reads the database's path.

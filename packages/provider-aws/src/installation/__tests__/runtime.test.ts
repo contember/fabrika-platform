@@ -27,7 +27,13 @@ const platform = awsNetworkOutputs({
 	BalancerSubnetCidrs: '10.81.240.0/24,10.81.241.0/24',
 })
 const BALANCER_GROUP = 'sg-0123456789abcdef9'
-const stack = awsRuntimeStack({ accountId: '123456789012', region: 'eu-central-1', platform, balancers: { platformBalancerGroupId: BALANCER_GROUP } })
+const stack = awsRuntimeStack({
+	accountId: '123456789012',
+	region: 'eu-central-1',
+	platform,
+	balancers: { platformBalancerGroupId: BALANCER_GROUP },
+	logRetentionDays: 30,
+})
 const resources: Record<string, { Type: string; Properties: Record<string, unknown> }> = JSON.parse(JSON.stringify(stack.template)).Resources
 
 interface Rule {

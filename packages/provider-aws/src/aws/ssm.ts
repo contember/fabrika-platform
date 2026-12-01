@@ -154,6 +154,8 @@ export interface SsmPlatformSecrets {
 	readSecret(name: string, signal?: AbortSignal): Promise<string | null>
 	/** The names of the parameters one level below `path` (no trailing `/`), sorted; never a value. */
 	listNames(path: string, signal?: AbortSignal): Promise<readonly string[]>
+	/** Deletes the parameter `name`; `false` when there was none. */
+	deleteSecret(name: string, signal?: AbortSignal): Promise<boolean>
 }
 
 const readSchema = z.object({ Parameter: z.object({ Value: z.string() }) })
@@ -194,6 +196,7 @@ export function ssmPlatformSecrets(options: AwsJsonClientOptions): SsmPlatformSe
 			}
 		},
 		putSecret: (name, value, signal) => put(name, value, true, signal),
+		deleteSecret: (name, signal) => lister.deleteSecret(platformParameterName(name), signal),
 		async listNames(path, signal) {
 			if (!`${path}/`.startsWith(PLATFORM_PARAMETERS)) refuse('the path (not one of the platform)')
 			return lister.listNames(path, signal)
