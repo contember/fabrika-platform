@@ -33,8 +33,8 @@ Commands:
 before its services were created; \`upgrade\` moves an existing one to a release, and finishes an install that
 stopped after. Both check first that the credentials are the named account's. An install names every choice
 below and records them in the account; an upgrade takes every choice it does not name from that record, refuses a
-changed network range, host or environment name, and names a changed certificate or MCP switch before it asks. Each
-asks once before it writes anything; ${UNATTENDED_FLAG} answers yes for a run nobody watches.
+changed network range, host or environment name, and names a changed certificate, MCP switch or retention before it
+asks. Each asks once before it writes anything; ${UNATTENDED_FLAG} answers yes for a run nobody watches.
 
 Certificates: an install takes, for a host it names no certificate for, the account's certificate of exactly that
 host, or asks and requests one (ACM, validated by DNS). Until every one is issued it prints the DNS records to add
@@ -63,6 +63,12 @@ The installation's choices (an install names each but the certificates; an upgra
   --ses-identity=<domain|address|none>
                                     the SES identity IAM and Control may send as (FABRIKA_AWS_SES_IDENTITY); an
                                     install's the sender's domain with --email-provider=ses on the task role
+  --iam-auth-log-retention-days=<days>
+                                    IAM's sign-in log (FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS); an install's 30 unless named
+  --iam-audit-retention-days=<days|forever>
+                                    IAM's audit events (FABRIKA_IAM_AUDIT_RETENTION_DAYS); an install's forever unless named
+  --log-retention-days=<days>       every CloudWatch log group, one of CloudWatch Logs' retentions
+                                    (FABRIKA_AWS_LOG_RETENTION_DAYS); an install's 30 unless named
 
 Install only: --auth-methods=<oidc|password|oidc,password> (password unless named), --oidc-issuer and
 --oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET in the environment, and --email-provider,

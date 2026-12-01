@@ -7,23 +7,42 @@
 //   name from it, and compares the ones the operator names.
 // - **What may change, and what may not.** A network's range is refused: CloudFormation replaces a VPC whose range
 //   changes, and everything in it after. A host or the environment's name is refused too: either rewrites what the
-//   services derive and the balancers route, which an upgrade does not do by the way. A certificate, MCP authoring and
-//   the SES identity may change on purpose, and the run names each change before it asks.
+//   services derive and the balancers route, which an upgrade does not do by the way. A certificate, MCP authoring,
+//   the SES identity and the retentions (IAM's sign-in and audit logs, the log groups') may change on purpose, and the
+//   run names each change before it asks.
+// - **A record an earlier release wrote** holds no retention: its installation kept the defaults then fixed, IAM's (30
+//   days of sign-ins, every audit event) and 30 days of log groups, which the record reads as its choice.
 // - **Not a secret, and no task's.** It sits under `/fabrika/platform/installation/`, which no task's execution role
 //   and no grant of Control's names.
 
 import { z } from 'zod'
+import { RETENTION_DAYS } from '../aws/logs'
+import { AWS_LOG_RETENTION_DAYS } from '../environment-stack'
 import type { AwsPlatformPlan } from './apply'
 
 /** Where the record lives, read and written with the operator's credentials alone. */
 export const AWS_INSTALLATION_RECORD = '/fabrika/platform/installation/record'
+
+/** How long IAM keeps its sign-in log and its audit events, in days (IAM's `src/retention.ts`). */
+export interface AwsIamRetention {
+	readonly authLogDays: number
+	/** `null` keeps every audit event. */
+	readonly auditDays: number | null
+}
+
+/** IAM's own defaults, which an install takes unless the operator names a retention. */
+export const AWS_DEFAULT_IAM_RETENTION: AwsIamRetention = { authLogDays: 30, auditDays: null }
 
 /** The choices an install makes and an upgrade keeps. */
 export interface AwsInstallationChoices {
 	readonly plan: AwsPlatformPlan
 	readonly environment: string
 	readonly mcpAuthoring: boolean
+	readonly iamRetention: AwsIamRetention
 }
+
+/** A retention in whole days as IAM takes one: 1 to 99999. */
+const days = z.number().int().min(1).max(99_999)
 
 const record = z.object({
 	version: z.literal(1),
@@ -36,14 +55,24 @@ const record = z.object({
 		appsDefault: z.object({ host: z.string(), certificate: z.string() }),
 		// Absent in a record an earlier release wrote: that installation sends no mail through SES with its roles.
 		sesIdentity: z.string().optional(),
+		// Absent in a record an earlier release wrote: that installation kept its log groups 30 days.
+		logRetentionDays: z.number().refine((value) => RETENTION_DAYS.has(value)).optional(),
 	}),
 	environment: z.string(),
 	mcpAuthoring: z.boolean(),
+	// Absent in a record an earlier release wrote: that installation kept IAM's defaults.
+	iamRetention: z.object({ authLogDays: days, auditDays: days.nullable() }).optional(),
 })
 
 /** The record's text, as the run writes it. */
 export function encodeAwsInstallationRecord(choices: AwsInstallationChoices): string {
-	return JSON.stringify({ version: 1, plan: choices.plan, environment: choices.environment, mcpAuthoring: choices.mcpAuthoring })
+	return JSON.stringify({
+		version: 1,
+		plan: choices.plan,
+		environment: choices.environment,
+		mcpAuthoring: choices.mcpAuthoring,
+		iamRetention: choices.iamRetention,
+	})
 }
 
 /** The record's choices, or an error naming the parameter when its text is of another form. */
@@ -56,8 +85,13 @@ export function parseAwsInstallationRecord(text: string): AwsInstallationChoices
 	}
 	const read = record.safeParse(parsed)
 	if (!read.success) throw new Error(`aws: ${AWS_INSTALLATION_RECORD} is not an installation record this release reads`)
-	const { plan: { sesIdentity, ...held }, environment, mcpAuthoring } = read.data
-	return { plan: { ...held, ...(sesIdentity === undefined ? {} : { sesIdentity }) }, environment, mcpAuthoring }
+	const { plan: { sesIdentity, logRetentionDays, ...held }, environment, mcpAuthoring, iamRetention } = read.data
+	return {
+		plan: { ...held, ...(sesIdentity === undefined ? {} : { sesIdentity }), logRetentionDays: logRetentionDays ?? AWS_LOG_RETENTION_DAYS },
+		environment,
+		mcpAuthoring,
+		iamRetention: iamRetention ?? AWS_DEFAULT_IAM_RETENTION,
+	}
 }
 
 /** One choice as the operator names it, and how a difference from the record is taken. */
@@ -82,6 +116,9 @@ const FIELDS: readonly ChoiceField[] = [
 	{ name: "the applications' default certificate", of: (c) => c.plan.appsDefault.certificate, change: 'named' },
 	{ name: 'MCP authoring', of: (c) => (c.mcpAuthoring ? 'on' : 'off'), change: 'named' },
 	{ name: 'the SES identity', of: (c) => c.plan.sesIdentity ?? 'none', change: 'named' },
+	{ name: "IAM's sign-in log retention", of: (c) => `${c.iamRetention.authLogDays} days`, change: 'named' },
+	{ name: "IAM's audit retention", of: (c) => (c.iamRetention.auditDays === null ? 'forever' : `${c.iamRetention.auditDays} days`), change: 'named' },
+	{ name: "the log groups' retention", of: (c) => `${c.plan.logRetentionDays} days`, change: 'named' },
 ]
 
 /**

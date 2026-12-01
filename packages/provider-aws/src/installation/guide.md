@@ -142,14 +142,33 @@ change it. An upgrade that finishes an install whose hosts point nowhere yet can
 `platform admin`, which registers both once they do. An answer from IAM that refuses fails the run.
 
 The record (`/fabrika/platform/installation/record`) is in the keys' backup above. If it is lost, restore it from
-there, or run the upgrade naming every choice the install named, `--mcp-authoring` and `--ses-identity` (or `none`)
-included: it writes the record
+there, or run the upgrade naming every choice the install named, `--mcp-authoring`, `--ses-identity` (or `none`) and
+the three retentions included: it writes the record
 back. The ranges must be the networks' own, and the hosts and the environment's name the ones the installation holds,
 or it refuses. A sign-in method or a mailer you changed by hand stays as you set it.
-Name a certificate (`--control-certificate=<ARN>`, after renewing it under a new ARN), `--mcp-authoring` or
-`--ses-identity` to change it; the run names the change before it asks. A changed network range, host or environment name is refused: those
+Name a certificate (`--control-certificate=<ARN>`, after renewing it under a new ARN), `--mcp-authoring`,
+`--ses-identity` or a retention to change it; the run names the change before it asks. A changed network range, host or environment name is refused: those
 would replace the networks or rewrite what every service derives. An upgrade requests no certificate: each one, the
 record's or the one named, must be issued, so one that expired or was revoked is refused until you name another.
+
+### Retention
+
+How long the installation keeps its logs is a choice of the install, and an upgrade may change it:
+
+- `--iam-auth-log-retention-days=<days>` (`FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS`): IAM's sign-in log, 30 days unless
+  named; IAM's daily prune deletes older rows.
+- `--iam-audit-retention-days=<days|forever>` (`FABRIKA_IAM_AUDIT_RETENTION_DAYS`): IAM's audit events, kept forever
+  unless named. `forever` takes a retention back.
+- `--log-retention-days=<days>` (`FABRIKA_AWS_LOG_RETENTION_DAYS`): every CloudWatch log group of the installation
+  (the platform's tasks, its image builds and Lambdas, each application environment's and namespace proxy's), 30 days
+  unless named; one of CloudWatch Logs' retentions (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731,
+  1096, 1827, 2192, 2557, 2922, 3288, 3653).
+
+A requirement of twelve months is `--iam-auth-log-retention-days=400 --iam-audit-retention-days=400
+--log-retention-days=400`. The install records them; an upgrade keeps them unless it names another. A run that changes
+one writes it to IAM's and Control's parameters, restarts the services whose values changed, applies it to the
+platform's log groups through their stacks and sets it on every application's and namespace's existing log group.
+Control renders the new value into each of those stacks at its next deploy or reconcile.
 
 ## Upgrade from GitHub (the sidecar)
 

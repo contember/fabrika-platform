@@ -3,6 +3,7 @@
 // (docs/ideas/aws-provider.md, "The checklist"). The package stays private until it can deploy.
 
 export { type AwsAppConfig, type AwsAuthoredAppConfig, defineApp, isAwsAppConfig } from './authoring'
+export { parseLogRetentionDays } from './aws/logs'
 export {
 	AWS_APP_ARTIFACT_VERSION,
 	AWS_PROVIDER,

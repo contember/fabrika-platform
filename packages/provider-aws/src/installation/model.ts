@@ -53,11 +53,23 @@ export const AWS_CONTROL_VARIABLES: readonly ModelVariable[] = checkProviderVari
 	derived('FABRIKA_AWS_PROXY_IAM_URL'),
 	// IAM's proxy key, which Control hands to the namespace proxies.
 	{ kind: 'generated', name: 'FABRIKA_AWS_PROXY_IAM_KEY', secret: 'proxyKey' },
+	// How long every environment's and namespace's log groups keep their events: the installation's choice.
+	derived('FABRIKA_AWS_LOG_RETENTION_DAYS'),
 ])
 
-/** Each task's AWS variables beside the model's: Control's alone. */
+/**
+ * IAM's retentions (`packages/iam/src/retention.ts`), the installation's choices, derived from its record so an upgrade
+ * that changes one writes it. The audit retention is written only when the operator chose one: without it IAM keeps
+ * every audit event, so a run that finds it after the choice went back to forever withdraws it.
+ */
+export const AWS_IAM_VARIABLES: readonly ModelVariable[] = checkProviderVariables(awsInstallationModel, 'iam', [
+	derived('FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS'),
+	{ kind: 'derived', name: 'FABRIKA_IAM_AUDIT_RETENTION_DAYS', sensitive: false, when: 'provider-option' },
+])
+
+/** Each task's AWS variables beside the model's: IAM's retentions and Control's. */
 export const AWS_PROVIDER_VARIABLES: Readonly<Record<PlatformService, readonly ModelVariable[]>> = {
-	iam: [],
+	iam: AWS_IAM_VARIABLES,
 	operations: [],
 	control: AWS_CONTROL_VARIABLES,
 	proxy: [],
@@ -66,6 +78,13 @@ export const AWS_PROVIDER_VARIABLES: Readonly<Record<PlatformService, readonly M
 /** The kind of one of a task's AWS variables, or `undefined` for a name it does not declare. */
 export function awsProviderVariableKind(service: PlatformService, name: string): ModelVariable['kind'] | undefined {
 	return AWS_PROVIDER_VARIABLES[service].find((variable) => variableKey(variable) === name)?.kind
+}
+
+/** Whether a task's AWS variable is written only for a provider option, so a run withdraws it once the option is gone. */
+export function isAwsOptionVariable(service: PlatformService, name: string): boolean {
+	return AWS_PROVIDER_VARIABLES[service].some((variable) =>
+		variableKey(variable) === name && 'when' in variable && variable.when === 'provider-option'
+	)
 }
 
 /** Each task's generated variables, by name, with the secret each carries: the model's and the AWS provider's own. */

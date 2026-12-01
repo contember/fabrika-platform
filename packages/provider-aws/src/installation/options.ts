@@ -6,8 +6,10 @@
 //   repository, the applications' base image.
 // - **An install** names every choice of the installation (`record.ts`): its two networks' ranges, its hosts, its
 //   environment's name, MCP authoring, the SES identity its roles may send as (`mail.ts`; by default the sender's
-//   domain when the mail goes through SES with the task role); and how people sign in and the outbound mail. A
-//   certificate left out is the run's to find or request for exactly its host (`certificates.ts`).
+//   domain when the mail goes through SES with the task role), the retentions (IAM's sign-in log and audit events, the
+//   log groups'); and how people sign in and the outbound mail. A certificate left out is the run's to find or request
+//   for exactly its host (`certificates.ts`); a retention left out is IAM's default (30 days of sign-ins, every audit
+//   event) or 30 days of log groups.
 // - **An upgrade** names only what it changes: every choice it leaves out is the installation's own, read from its
 //   record. It takes no sign-in method and no mailer, which stay as the install or an operator set them.
 
@@ -34,10 +36,12 @@ import {
 	setting,
 	UNATTENDED_FLAG,
 } from '@fabrika/installation-init'
+import { parseLogRetentionDays } from '../aws/logs'
+import { AWS_LOG_RETENTION_DAYS } from '../environment-stack'
 import { AWS_CERTIFICATE_SLOTS, type AwsCertificateSlot } from './certificates'
 import { AWS_SES_IDENTITY_FLAG, AWS_SES_IDENTITY_NONE, AWS_SES_IDENTITY_VARIABLE, isAwsSesIdentity } from './mail'
 import { AWS_DEFAULT_PLATFORM_VPC_CIDR, AWS_DEFAULT_VPC_CIDR } from './network'
-import type { AwsInstallationChoices } from './record'
+import { AWS_DEFAULT_IAM_RETENTION, type AwsInstallationChoices } from './record'
 import { AWS_ACCOUNT_ID_FORM, AWS_REGION_FORM } from './runtime'
 
 type Env = Readonly<Record<string, string | undefined>>
@@ -68,6 +72,11 @@ const CHOICE_FLAGS = {
 	environment: ['--environment', 'FABRIKA_PLATFORM_ENVIRONMENT'],
 	mcpAuthoring: ['--mcp-authoring', MCP_AUTHORING_VARIABLE],
 	sesIdentity: [AWS_SES_IDENTITY_FLAG, AWS_SES_IDENTITY_VARIABLE],
+	// IAM's own variables' names: the values IAM reads (`packages/iam/src/retention.ts`).
+	iamAuthLogRetention: ['--iam-auth-log-retention-days', 'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS'],
+	iamAuditRetention: ['--iam-audit-retention-days', 'FABRIKA_IAM_AUDIT_RETENTION_DAYS'],
+	// Control's variable's name: the retention it renders every environment's and namespace's log groups with.
+	logRetention: ['--log-retention-days', 'FABRIKA_AWS_LOG_RETENTION_DAYS'],
 } satisfies Record<string, readonly [string, string]>
 type CommonKey = keyof typeof COMMON_FLAGS
 type ChoiceKey = keyof typeof CHOICE_FLAGS
@@ -84,6 +93,10 @@ const IMAGE_BY_DIGEST = /^[a-z0-9.-]{1,255}(?::\d{1,5})?\/[a-z0-9._/-]{1,256}@sh
 /** The base image's form, which `init` writes into the sidecar's Environment for the workflow's upgrades. */
 export const AWS_BASE_IMAGE_FORM: RegExp = IMAGE_BY_DIGEST
 const ENVIRONMENT = /^[a-z][a-z0-9-]{0,31}$/
+/** A retention IAM takes: whole days, 1 to 99999 (`packages/iam/src/retention.ts`). */
+const IAM_DAYS = /^[1-9]\d{0,4}$/
+/** The audit retention that keeps every audit event, IAM's default. */
+export const AWS_AUDIT_RETENTION_FOREVER = 'forever'
 const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/
 
 /** What both commands take. */
@@ -178,6 +191,11 @@ function readNamedChoices(argv: readonly string[], env: Env): Partial<Record<Cho
 		if (key.endsWith('Host')) value = value.toLowerCase()
 		if (key === 'environment') checked(value, ENVIRONMENT, flag, 'an environment name (a-z, 0-9, -)')
 		if (key === 'mcpAuthoring') parseMcpAuthoring(value, flag)
+		if (key === 'iamAuthLogRetention') checked(value, IAM_DAYS, flag, 'a whole number of days from 1 to 99999')
+		if (key === 'iamAuditRetention' && value !== AWS_AUDIT_RETENTION_FOREVER) {
+			checked(value, IAM_DAYS, flag, `a whole number of days from 1 to 99999, or ${AWS_AUDIT_RETENTION_FOREVER}`)
+		}
+		if (key === 'logRetention') value = String(parseLogRetentionDays(value, flag))
 		if (key === 'sesIdentity') {
 			value = value.toLowerCase()
 			if (value !== AWS_SES_IDENTITY_NONE && !isAwsSesIdentity(value)) {
@@ -202,6 +220,8 @@ export function awsChoicesFrom(
 	}
 	const held = base?.plan
 	const sesIdentity = named.sesIdentity === undefined ? held?.sesIdentity : named.sesIdentity === AWS_SES_IDENTITY_NONE ? undefined : named.sesIdentity
+	const heldIam = base?.iamRetention ?? AWS_DEFAULT_IAM_RETENTION
+	const audit = named.iamAuditRetention
 	return {
 		plan: {
 			accountId: common.accountId,
@@ -222,9 +242,14 @@ export function awsChoicesFrom(
 			},
 			appsDefault: { host: pick('appsHost', held?.appsDefault.host), certificate: pick('appsCertificate', held?.appsDefault.certificate) },
 			...(sesIdentity === undefined ? {} : { sesIdentity }),
+			logRetentionDays: named.logRetention === undefined ? held?.logRetentionDays ?? AWS_LOG_RETENTION_DAYS : Number(named.logRetention),
 		},
 		environment: pick('environment', base?.environment),
 		mcpAuthoring: parseMcpAuthoring(named.mcpAuthoring, CHOICE_FLAGS.mcpAuthoring[0]) ?? base?.mcpAuthoring ?? false,
+		iamRetention: {
+			authLogDays: named.iamAuthLogRetention === undefined ? heldIam.authLogDays : Number(named.iamAuthLogRetention),
+			auditDays: audit === undefined ? heldIam.auditDays : audit === AWS_AUDIT_RETENTION_FOREVER ? null : Number(audit),
+		},
 	}
 }
 

@@ -52,11 +52,23 @@ export interface SsmClient {
 	deleteSecret(name: string, signal?: AbortSignal): Promise<boolean>
 	/** The names of the parameters one level below `path`, sorted; never a value. */
 	listNames(path: string, signal?: AbortSignal): Promise<readonly string[]>
+	/** The parameters one level below `path` with when each was last written, sorted by name; never a value. */
+	listParameters(path: string, signal?: AbortSignal): Promise<readonly SsmParameterSummary[]>
+}
+
+/** A parameter's name and when it was last written, as Parameter Store's clock tells it. */
+export interface SsmParameterSummary {
+	readonly name: string
+	readonly modifiedAt: Date
 }
 
 const putSchema = z.object({ Version: z.number().int().positive() })
 const deletedSchema = z.object({})
-const describedSchema = z.object({ Parameters: z.array(z.object({ Name: z.string() })).optional(), NextToken: z.string().optional() })
+const describedSchema = z.object({
+	// Seconds since the epoch, as the JSON protocol writes a timestamp.
+	Parameters: z.array(z.object({ Name: z.string(), LastModifiedDate: z.number().nonnegative().max(8_640_000_000_000) })).optional(),
+	NextToken: z.string().optional(),
+})
 
 /** Refuses a value of another form before anything is sent, naming the argument only. */
 function refuse(what: string): never {
@@ -82,6 +94,38 @@ export function parameterArn(location: SsmLocation, name: string): string {
 /** Parameter Store at `options.origin`; the client is of the `SSM` service by construction. */
 export function ssmClient(options: AwsJsonClientOptions): SsmClient {
 	const json = awsJsonClient(SSM, options)
+	const listParameters = async (path: string, signal?: AbortSignal): Promise<readonly SsmParameterSummary[]> => {
+		if (!PARAMETER_PATH.test(path)) refuse('the path')
+		const found: SsmParameterSummary[] = []
+		let next: string | undefined
+		let pages = 0
+		do {
+			if (pages === MAX_LISTED_PAGES) throw new AwsError('DescribeParameters', 'too_many_pages', 200, null, false)
+			pages += 1
+			const page = await json.call(
+				'DescribeParameters',
+				{
+					ParameterFilters: [{ Key: 'Path', Option: 'OneLevel', Values: [path] }],
+					MaxResults: PAGE_SIZE,
+					...(next === undefined ? {} : { NextToken: next }),
+				},
+				describedSchema,
+				signal,
+			)
+			for (const parameter of page.Parameters ?? []) {
+				// A name outside the path, or deeper than one level below it, is no answer to this listing: the deploy step
+				// would delete a secret it never declared.
+				const below = parameter.Name.startsWith(`${path}/`) ? parameter.Name.slice(path.length + 1) : ''
+				if (below === '' || below.includes('/')) throw new AwsError('DescribeParameters', 'invalid_answer', 200, null, false)
+				found.push({ name: parameter.Name, modifiedAt: new Date(parameter.LastModifiedDate * 1000) })
+			}
+			if (found.length > MAX_LISTED_NAMES) throw new AwsError('DescribeParameters', 'too_many_parameters', 200, null, false)
+			// A token repeated would read the same page forever.
+			if (page.NextToken !== undefined && page.NextToken === next) throw new AwsError('DescribeParameters', 'invalid_answer', 200, null, false)
+			next = page.NextToken
+		} while (next !== undefined && next !== '')
+		return found.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+	}
 	return {
 		async putSecret(name, value, signal) {
 			const parameter = parameterName(name)
@@ -106,37 +150,10 @@ export function ssmClient(options: AwsJsonClientOptions): SsmClient {
 			}
 		},
 
+		listParameters,
+
 		async listNames(path, signal) {
-			if (!PARAMETER_PATH.test(path)) refuse('the path')
-			const names: string[] = []
-			let next: string | undefined
-			let pages = 0
-			do {
-				if (pages === MAX_LISTED_PAGES) throw new AwsError('DescribeParameters', 'too_many_pages', 200, null, false)
-				pages += 1
-				const page = await json.call(
-					'DescribeParameters',
-					{
-						ParameterFilters: [{ Key: 'Path', Option: 'OneLevel', Values: [path] }],
-						MaxResults: PAGE_SIZE,
-						...(next === undefined ? {} : { NextToken: next }),
-					},
-					describedSchema,
-					signal,
-				)
-				for (const parameter of page.Parameters ?? []) {
-					// A name outside the path, or deeper than one level below it, is no answer to this listing: the deploy step
-					// would delete a secret it never declared.
-					const below = parameter.Name.startsWith(`${path}/`) ? parameter.Name.slice(path.length + 1) : ''
-					if (below === '' || below.includes('/')) throw new AwsError('DescribeParameters', 'invalid_answer', 200, null, false)
-					names.push(parameter.Name)
-				}
-				if (names.length > MAX_LISTED_NAMES) throw new AwsError('DescribeParameters', 'too_many_parameters', 200, null, false)
-				// A token repeated would read the same page forever.
-				if (page.NextToken !== undefined && page.NextToken === next) throw new AwsError('DescribeParameters', 'invalid_answer', 200, null, false)
-				next = page.NextToken
-			} while (next !== undefined && next !== '')
-			return names.sort()
+			return (await listParameters(path, signal)).map((parameter) => parameter.name)
 		},
 	}
 }
@@ -154,6 +171,10 @@ export interface SsmPlatformSecrets {
 	readSecret(name: string, signal?: AbortSignal): Promise<string | null>
 	/** The names of the parameters one level below `path` (no trailing `/`), sorted; never a value. */
 	listNames(path: string, signal?: AbortSignal): Promise<readonly string[]>
+	/** Deletes the parameter `name`; `false` when there was none. */
+	deleteSecret(name: string, signal?: AbortSignal): Promise<boolean>
+	/** The parameters one level below `path` with when each was last written; never a value. */
+	listParameters(path: string, signal?: AbortSignal): Promise<readonly SsmParameterSummary[]>
 }
 
 const readSchema = z.object({ Parameter: z.object({ Value: z.string() }) })
@@ -194,9 +215,14 @@ export function ssmPlatformSecrets(options: AwsJsonClientOptions): SsmPlatformSe
 			}
 		},
 		putSecret: (name, value, signal) => put(name, value, true, signal),
+		deleteSecret: (name, signal) => lister.deleteSecret(platformParameterName(name), signal),
 		async listNames(path, signal) {
 			if (!`${path}/`.startsWith(PLATFORM_PARAMETERS)) refuse('the path (not one of the platform)')
 			return lister.listNames(path, signal)
+		},
+		async listParameters(path, signal) {
+			if (!`${path}/`.startsWith(PLATFORM_PARAMETERS)) refuse('the path (not one of the platform)')
+			return lister.listParameters(path, signal)
 		},
 		async readSecret(name, signal) {
 			const parameter = platformParameterName(name)

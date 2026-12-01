@@ -1,7 +1,8 @@
 // The platform's stacks in order over an in-memory CloudFormation: each stack's input from the outputs before it, the
 // database's passwords written once before the database, the images between their stack and the setup's, the setup run
-// and awaited before the parameters and the services, a second run changing nothing, and a failed setup stopping the
-// run before any service moves.
+// and awaited before the parameters and the services, a second run changing nothing, a run whose parameters changed
+// redeploying the services it did not start again and deleting a withdrawn parameter after the services' stack, and a
+// failed setup stopping the run before any service moves.
 
 import { describe, expect, test } from 'bun:test'
 import type { CloudFormationClient, StackStatus } from '../../aws/cloudformation'
@@ -14,6 +15,7 @@ import { AWS_CEILINGS_STACK } from '../ceilings'
 import { AWS_DATABASE_STACK } from '../database'
 import { AWS_IMAGES_STACK } from '../images'
 import { AWS_NETWORK_STACKS } from '../network'
+import type { AwsParametersWritten } from '../parameters'
 import { AWS_RUNTIME_STACK } from '../runtime'
 import { AWS_SERVICES_STACK, AWS_SETUP_STACK } from '../services'
 import { OUTPUTS, PLAN as plan, SETUP_DEFINITION } from './platform-fixture'
@@ -144,6 +146,7 @@ function run(
 		readonly exitCode?: number | null
 		readonly cloudFormation?: ReturnType<typeof fakeCloudFormation>
 		readonly ecs?: ReturnType<typeof fakeEcs>
+		readonly parameters?: Partial<AwsParametersWritten>
 	},
 ) {
 	const { events } = options
@@ -168,6 +171,10 @@ function run(
 				written.add(name)
 				return true
 			},
+			deleteSecret: async (name) => {
+				events.push(`delete ${name}`)
+				return true
+			},
 		},
 		images: async (state) => {
 			events.push(`images ${state.platform.balancerSubnetCidrs.join(',')}`)
@@ -175,7 +182,17 @@ function run(
 		},
 		parameters: async (state) => {
 			events.push(`parameters ${state.database.host}`)
-			return { iam: ['FABRIKA_IAM_DATABASE_URL'], control: ['FABRIKA_CONTROL_DATABASE_URL'], operations: ['FABRIKA_OPERATIONS_DATABASE_URL'], proxy: [] }
+			return {
+				variables: {
+					iam: ['FABRIKA_IAM_DATABASE_URL'],
+					control: ['FABRIKA_CONTROL_DATABASE_URL'],
+					operations: ['FABRIKA_OPERATIONS_DATABASE_URL'],
+					proxy: [],
+				},
+				modifiedAt: {},
+				withdrawn: [],
+				...options.parameters,
+			}
 		},
 		signal: new AbortController().signal,
 		sleep: async () => {},
@@ -255,6 +272,45 @@ describe("the platform's stacks in order", () => {
 		expect(second.filter((event) => event.startsWith('redeploy '))).toEqual([])
 		expect(again.lines.filter((line) => line.startsWith('aws: wrote'))).toEqual([])
 		expect([...once.cloudFormation.stacks.keys()]).toEqual(ORDER)
+	})
+
+	test('a run whose parameters changed under a service it did not start again redeploys it; a withdrawn one goes after the stack', async () => {
+		const first: string[] = []
+		const once = run({ events: first })
+		await applyAwsPlatform(once.input)
+		const AUDIT = '/fabrika/platform/iam/FABRIKA_IAM_AUDIT_RETENTION_DAYS'
+		// A minute on: an upgrade that changes a retention and no image (or one rerun after an earlier run stopped past its
+		// writes: Parameter Store dates them either way). IAM's audit retention is withdrawn (its name leaves the services'
+		// stack) and its sign-in retention rewritten, Control's log retention too; Control's tasks happen to have started since.
+		const later = Date.now() + 60_000
+		const control = once.ecs.state.services.get('fabrika-platform-control')
+		if (control === undefined) throw new Error('no control')
+		once.ecs.state.services.set('fabrika-platform-control', {
+			createdAt: control.createdAt,
+			deployments: [{ id: 'control-later', status: 'primary', createdAt: new Date(later + 1000), rolloutState: 'completed' }],
+		})
+		const second: string[] = []
+		const again = run({
+			events: second,
+			cloudFormation: once.cloudFormation,
+			ecs: once.ecs,
+			parameters: {
+				variables: { iam: [], control: ['FABRIKA_CONTROL_DATABASE_URL'], operations: ['FABRIKA_OPERATIONS_DATABASE_URL'], proxy: [] },
+				modifiedAt: { iam: new Date(later), control: new Date(later), operations: new Date(0), proxy: new Date(0) },
+				withdrawn: [AUDIT],
+			},
+		})
+		for (const name of once.written) again.written.add(name)
+		await applyAwsPlatform(again.input)
+		expect(second.slice(second.indexOf(`parameters ${OUTPUTS[AWS_DATABASE_STACK]?.['DatabaseHost']}`))).toEqual([
+			`parameters ${OUTPUTS[AWS_DATABASE_STACK]?.['DatabaseHost']}`,
+			`update ${AWS_SERVICES_STACK}`,
+			// Deleted only once the services' stack no longer names it.
+			`delete ${AUDIT}`,
+			// IAM still runs the tasks that read the values before; Control's started after the write.
+			'redeploy fabrika-platform-iam',
+		])
+		expect(again.lines).toContain(`aws: deleted ${AUDIT}, which no task names any more`)
 	})
 
 	test('a failed setup stops the run before the parameters and the services, naming its exit and stop code', async () => {

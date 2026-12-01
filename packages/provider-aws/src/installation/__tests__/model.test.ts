@@ -60,6 +60,7 @@ describe('AWS renders the installation model', () => {
 			region: 'eu-central-1',
 			platform,
 			balancers: { platformBalancerGroupId: 'sg-0123456789abcdef9' },
+			logRetentionDays: 30,
 		})
 		const groupOf = (reference: unknown): string => {
 			const parsed: { 'Fn::GetAtt'?: [string, string] } = typeof reference === 'object' && reference !== null
@@ -97,6 +98,8 @@ describe('AWS renders the installation model', () => {
 			putSecret: async () => {},
 			readSecret: async (name) => (name.startsWith('/fabrika/platform/database/') ? 'P'.repeat(40) : null),
 			listNames: async () => [],
+			deleteSecret: async () => false,
+			listParameters: async () => [],
 		}
 		const mail = new Map([['FABRIKA_EMAIL_PROVIDER', 'smtp']])
 		const desired = await desiredAwsParameters({
@@ -112,6 +115,8 @@ describe('AWS renders the installation model', () => {
 			secrets,
 			signal: new AbortController().signal,
 			log: () => {},
+			// An audit retention chosen, so the option's variable is among the names written.
+			iamRetention: { authLogDays: 30, auditDays: 365 },
 		})
 		for (const service of PLATFORM_SERVICES) {
 			const written = [...(desired.once.get(service)?.keys() ?? []), ...(desired.derived.get(service)?.keys() ?? [])]
@@ -125,6 +130,13 @@ describe('AWS renders the installation model', () => {
 		expect(control.filter((name) => name.startsWith('FABRIKA_AWS_')).sort()).toEqual(
 			AWS_CONTROL_VARIABLES.map((variable) => ('name' in variable ? variable.name : '')).sort(),
 		)
+		// IAM's AWS variables are its two retentions, each derived.
+		expect(desired.derived.get('iam')?.get('FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS')).toBe('30')
+		expect(desired.derived.get('iam')?.get('FABRIKA_IAM_AUDIT_RETENTION_DAYS')).toBe('365')
+		expect(AWS_PROVIDER_VARIABLES.iam.map((variable) => ('name' in variable ? variable.name : '')).sort()).toEqual([
+			'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
+			'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS',
+		])
 		// A derived one is replaced when it differs; the generated proxy key is written once.
 		expect(desired.derived.get('control')?.has('FABRIKA_AWS_SUBNETS')).toBe(true)
 		expect(desired.once.get('control')?.has('FABRIKA_AWS_PROXY_IAM_KEY')).toBe(true)

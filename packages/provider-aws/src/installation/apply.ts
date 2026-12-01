@@ -17,11 +17,16 @@
 //    release's migrations. What has moved by then: the stacks before it (access among them, so Control's role and
 //    boundary are the new release's while the old Control still runs) and the images, which nothing runs yet.
 // 6. Each task's parameters (`parameters`), then the services' stack. The parameters are written before the services
-//    update, so a services update CloudFormation rolls back restarts the old release's tasks with the new values.
-// 7. The services' Service Connect names. A task resolves only the endpoints that existed when its service deployed,
-//    and the three services dial each other, so on a fresh install the ones created before the last cannot reach it.
-//    Every platform service whose current deployment started before the three all existed (and a minute's margin) is
-//    redeployed once and awaited. An upgrade's services were created long before, so it redeploys none.
+//    update, so a services update CloudFormation rolls back restarts the old release's tasks with the new values. A
+//    parameter withdrawn is deleted only after the services' stack stopped naming it.
+// 7. The services' Service Connect names and parameters. A task resolves only the endpoints that existed when its
+//    service deployed, and the three services dial each other, so on a fresh install the ones created before the last
+//    cannot reach it. A task also reads its parameters only when it starts, so one whose parameters changed after it
+//    started (an upgrade that changes a choice and no image, an earlier run stopped after its writes, a value set by
+//    hand) holds the old values. Every platform service whose current deployment started before the three all existed
+//    (and a minute's margin), or before its parameters were last written (Parameter Store's clock against ECS's, both
+//    AWS's), is redeployed once and awaited. An upgrade's services were created long before, so it redeploys only
+//    those whose parameters changed under them.
 //
 // What the images are built from and what each task's parameters hold are this module's callers' (the release's
 // commit, `installation-init`'s environment): the order is this module's alone. A read refused for rate or with a
@@ -31,6 +36,7 @@
 // credentials places the setup in the platform's cluster as named, and that a task resolves only the endpoints its
 // service's deployment saw (ECS's Service Connect guide says so); none was checked against an account.
 
+import { PLATFORM_SERVICES } from '@fabrika/installation-init'
 import type { CloudFormationClient } from '../aws/cloudformation'
 import { type EcsPlatformService, type EcsPlatformTasks, type EcsTaskRun, TASK_DEFINITION_ARN } from '../aws/ecs'
 import type { SsmPlatformSecrets } from '../aws/ssm'
@@ -56,6 +62,7 @@ import {
 } from './database'
 import { awsImagesStack } from './images'
 import { type AwsNetworkLayout, awsNetworkLayout, type AwsNetworkOutputs, awsNetworkOutputs, awsNetworkStack, checkAwsNetworksApart } from './network'
+import type { AwsParametersWritten } from './parameters'
 import { AWS_PLATFORM_SERVICE_TASKS, type AwsRuntimeOutputs, awsRuntimeOutputs, awsRuntimeStack } from './runtime'
 import { awsDatabaseSetupRun, awsPlatformServiceName, type AwsServicesInput, awsServicesStack, awsSetupStack } from './services'
 
@@ -88,6 +95,8 @@ export interface AwsPlatformPlan {
 	readonly appsDefault: AwsBalancersInput['appsDefault']
 	/** The SES identity IAM's and Control's task roles may send as (`mail.ts`); absent: no SES grant. */
 	readonly sesIdentity?: string
+	/** How long every log group of the installation keeps its events, in days: one of CloudWatch Logs' retentions. */
+	readonly logRetentionDays: number
 }
 
 /** What the platform's stacks answered, as far as the run got: what the images and the parameters are made from. */
@@ -107,11 +116,11 @@ export interface AwsPlatformApplyInput {
 	readonly plan: AwsPlatformPlan
 	readonly cloudFormation: Pick<CloudFormationClient, 'findStack' | 'describeStack' | 'getTemplate' | 'createStack' | 'updateStack'>
 	readonly tasks: EcsPlatformTasks
-	readonly secrets: Pick<SsmPlatformSecrets, 'putSecretOnce'>
+	readonly secrets: Pick<SsmPlatformSecrets, 'putSecretOnce' | 'deleteSecret'>
 	/** Builds the release's two images, or finds them built, and answers their digests (`images.ts`). */
 	readonly images: (state: AwsPlatformState) => Promise<AwsPlatformImages>
-	/** Writes each task's parameters and answers the names it wrote (`services.ts`'s `variables`). */
-	readonly parameters: (state: AwsPlatformState) => Promise<AwsServicesInput['variables']>
+	/** Writes each task's parameters and answers the names it wrote (`services.ts`'s `variables`) and what it changed. */
+	readonly parameters: (state: AwsPlatformState) => Promise<AwsParametersWritten>
 	readonly signal: AbortSignal
 	readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
 	readonly log: (line: string) => void
@@ -205,12 +214,13 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 				region: plan.region,
 				platform,
 				balancers: { platformBalancerGroupId: balancers.platformBalancerGroupId },
+				logRetentionDays: plan.logRetentionDays,
 				...(plan.sesIdentity === undefined ? {} : { sesIdentity: plan.sesIdentity }),
 			}),
 		),
 	)
-	await apply(awsAccessStack(awsPlatformAccessInput({ plan, apps, balancers, runtime })))
-	await apply(awsImagesStack({ accountId: plan.accountId, region: plan.region }))
+	await apply(awsAccessStack(awsPlatformAccessInput({ plan, apps, balancers, runtime }), plan.logRetentionDays))
+	await apply(awsImagesStack({ accountId: plan.accountId, region: plan.region }, plan.logRetentionDays))
 	const state: AwsPlatformState = { plan, apps, platform, balancers, database, runtime }
 	const images = await input.images(state)
 
@@ -219,9 +229,13 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 	if (!TASK_DEFINITION_ARN.test(definition)) throw new Error("aws: the setup's stack's SetupTaskDefinitionArn output is of another form")
 	await runDatabaseSetup(input, definition, awsDatabaseSetupRun({ platform, runtime, database }).network, newToken())
 
-	const variables = await input.parameters(state)
+	const parameters = await input.parameters(state)
+	const { variables } = parameters
 	await apply(awsServicesStack({ accountId: plan.accountId, region: plan.region, platform, runtime, database, balancers, images, variables }))
-	await connectServices(input)
+	for (const name of parameters.withdrawn) {
+		if (await input.secrets.deleteSecret(name, signal)) log(`aws: deleted ${name}, which no task names any more`)
+	}
+	await connectServices(input, parameters.modifiedAt)
 	log(
 		`aws: the platform serves; point ${AWS_PLATFORM_SERVICES.map((service) => plan.hosts[service]).join(', ')} at ${balancers.platformBalancerDnsName}`,
 	)
@@ -273,10 +287,10 @@ async function untilStopped(input: AwsPlatformApplyInput, run: EcsTaskRun): Prom
 }
 
 /**
- * Redeploys, once, each platform service whose current deployment may predate an endpoint it dials (step 7 above),
- * and waits until each rollout completes.
+ * Redeploys, once, each platform service whose current deployment may predate an endpoint it dials, or its task's
+ * parameters as `modifiedAt` dates them (step 7 above), and waits until each rollout completes.
  */
-async function connectServices(input: AwsPlatformApplyInput): Promise<void> {
+async function connectServices(input: AwsPlatformApplyInput, modifiedAt: AwsParametersWritten['modifiedAt']): Promise<void> {
 	const { tasks, signal, log } = input
 	const now = input.now ?? Date.now
 	const read = async (name: string): Promise<EcsPlatformService> => {
@@ -294,16 +308,19 @@ async function connectServices(input: AwsPlatformApplyInput): Promise<void> {
 	const services = new Map<string, EcsPlatformService>()
 	for (const name of names) services.set(name, await read(name))
 	const lastCreated = Math.max(...published.map((name) => services.get(name)?.createdAt.getTime() ?? 0))
+	const written = new Map(PLATFORM_SERVICES.map((task) => [awsPlatformServiceName(task), modifiedAt[task]?.getTime() ?? 0]))
 	const stale = names.filter((name) => {
 		const service = services.get(name)
-		return service !== undefined && primaryOf(name, service).createdAt.getTime() < lastCreated + ENDPOINT_MARGIN_MS
+		if (service === undefined) return false
+		const started = primaryOf(name, service).createdAt.getTime()
+		return started < lastCreated + ENDPOINT_MARGIN_MS || started < (written.get(name) ?? 0)
 	})
 	const before = new Map<string, string>()
 	for (const name of stale) {
 		const service = services.get(name)
 		if (service !== undefined) before.set(name, primaryOf(name, service).id)
 		await tasks.redeployService(AWS_PLATFORM_CLUSTER, name, signal)
-		log(`aws: redeploying ${name}, whose tasks started before every platform service existed`)
+		log(`aws: redeploying ${name}, whose tasks started before every platform service existed or before its parameters changed`)
 	}
 	const giveUpAt = now() + AWS_ROLLOUT_TIMEOUT_MS
 	const waiting = new Set(stale)

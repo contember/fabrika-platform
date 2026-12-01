@@ -1,7 +1,8 @@
 // One application environment's CloudFormation stack (checklist step 10): everything of its own a deploy uses, under
 // the names `awsEnvironmentResources` derives, each role scoped to that environment's resources alone.
 //
-// - The image repository (immutable tags, AES-256) and the two log groups: the server's and the build's.
+// - The image repository (immutable tags, AES-256) and the two log groups: the server's and the build's, kept for the
+//   installation's log retention (Control's `FABRIKA_AWS_LOG_RETENTION_DAYS`).
 // - Not the environment's secret (Secrets Manager, ADR-0004): Control creates it (`secrets-manager.ts`), because
 //   CloudFormation would apply it with Control's credentials and may read a secret's value to do so, which Control's
 //   role must never be able to do. The execution role's grant names it by its name and the six characters AWS appends.
@@ -36,6 +37,7 @@
 
 import type { JsonValue } from '@fabrika/provider-contract'
 import { ecrLifecyclePolicy } from './aws/ecr'
+import { checkLogRetentionDays } from './aws/logs'
 import { AWS_BUILDSPEC } from './build'
 import type { AwsAppTarget } from './codecs'
 import { AWS_APPLICATION_PORT } from './ecs-task'
@@ -43,7 +45,10 @@ import { AWS_KEPT_IMAGES, type AwsEnvironmentResources, awsEnvironmentResources 
 import { AWS_BUILD_QUEUED_TIMEOUT_MINUTES, AWS_BUILD_TIMEOUT_MINUTES } from './run-attempt'
 import { ensureStack, type EnsureStackInput } from './stack'
 
-/** How long both log groups keep their events (one of CloudWatch Logs' values). */
+/**
+ * How long the installation's log groups keep their events unless its operator names another retention (one of
+ * CloudWatch Logs' values): an environment's two, a namespace proxy's two and the platform's own.
+ */
 export const AWS_LOG_RETENTION_DAYS = 30
 /** The build's image: Amazon Linux on ARM, because the tasks run on ARM64 (`ecs.ts`). */
 export const AWS_BUILD_IMAGE = 'aws/codebuild/amazonlinux-aarch64-standard:3.0'
@@ -133,6 +138,7 @@ export function allow(actions: readonly string[], resources: readonly string[]):
 /**
  * The stack of one application environment of `installation`. `proxy` is the security group of the namespace proxy the
  * environment is placed behind, the one group its tasks admit, on the application's port alone; `null` admits nothing.
+ * `logRetentionDays` is the installation's: both log groups keep their events that long.
  */
 export function awsEnvironmentStack(
 	appId: string,
@@ -140,8 +146,10 @@ export function awsEnvironmentStack(
 	installation: AwsAppTarget,
 	network: Pick<AwsInstallationNetwork, 'vpcId'>,
 	proxy: { readonly securityGroupId: string } | null,
+	logRetentionDays: number,
 ): AwsEnvironmentStack {
 	if (!VPC_ID.test(network.vpcId)) throw new Error('aws: the VPC id is not one EC2 names a VPC by')
+	checkLogRetentionDays(logRetentionDays)
 	if (proxy !== null && !SECURITY_GROUP_ID.test(proxy.securityGroupId)) {
 		throw new Error('aws: the namespace proxy names no security group of the form EC2 gives one')
 	}
@@ -174,11 +182,11 @@ export function awsEnvironmentStack(
 			},
 			LogGroup: {
 				Type: 'AWS::Logs::LogGroup',
-				Properties: { LogGroupName: resources.logGroup, RetentionInDays: AWS_LOG_RETENTION_DAYS, Tags: tags },
+				Properties: { LogGroupName: resources.logGroup, RetentionInDays: logRetentionDays, Tags: tags },
 			},
 			BuildLogGroup: {
 				Type: 'AWS::Logs::LogGroup',
-				Properties: { LogGroupName: resources.buildLogGroup, RetentionInDays: AWS_LOG_RETENTION_DAYS, Tags: tags },
+				Properties: { LogGroupName: resources.buildLogGroup, RetentionInDays: logRetentionDays, Tags: tags },
 			},
 			TaskRole: {
 				Type: 'AWS::IAM::Role',

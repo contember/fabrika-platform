@@ -1,10 +1,11 @@
 // The CloudWatch Logs client against the fake endpoint: a log group created or kept with its retention, a stream read
-// forward page by page, a stream that does not exist yet, and that a value of another form is refused before anything
-// is sent.
+// forward page by page, a stream that does not exist yet, the groups under a prefix listed page by page and a group's
+// retention set, the installation's retention as an operator names it, and that a value of another form is refused
+// before anything is sent.
 
 import { describe, expect, test } from 'bun:test'
 import { AWS_MAX_ANSWER_BYTES, LOGS } from '../aws/json'
-import { LOGS_MAX_ANSWER_BYTES, logsClient, READ_PAGE_EVENTS } from '../aws/logs'
+import { LOGS_MAX_ANSWER_BYTES, logsClient, parseLogRetentionDays, READ_PAGE_EVENTS } from '../aws/logs'
 import { awsError, fakeAws } from './helpers/fake-aws'
 
 const GROUP = '/aws/codebuild/fabrika-apps-build'
@@ -103,6 +104,51 @@ describe('logsClient', () => {
 		await expect(logsClient(throttled.options).readForward(GROUP, STREAM)).rejects.toMatchObject({ code: 'ThrottlingException', retryable: true })
 	})
 
+	test('lists the groups under a prefix page by page with their retentions, and sets a retention', async () => {
+		const pages: Readonly<
+			Record<string, { logGroups: { logGroupName: string; retentionInDays?: number; storedBytes: number }[]; nextToken?: string }>
+		> = {
+			head: { logGroups: [{ logGroupName: '/fabrika/apps/notes/prod', retentionInDays: 30, storedBytes: 1 }], nextToken: 'p/2' },
+			// A group that keeps its events forever carries no retention.
+			'p/2': { logGroups: [{ logGroupName: '/fabrika/apps/notes/prod/build', storedBytes: 1 }] },
+		}
+		const { options, calls } = fakeAws(LOGS, {
+			DescribeLogGroups: (body) => pages[JSON.stringify(body).includes('"nextToken":"p/2"') ? 'p/2' : 'head'] ?? {},
+			PutRetentionPolicy: () => ({}),
+		})
+		const logs = logsClient(options)
+		expect(await logs.listLogGroups('/fabrika/apps/')).toEqual([
+			{ name: '/fabrika/apps/notes/prod', retentionDays: 30 },
+			{ name: '/fabrika/apps/notes/prod/build', retentionDays: null },
+		])
+		await logs.setRetention('/fabrika/apps/notes/prod/build', 400)
+		expect(calls.map((call) => call.body)).toEqual([
+			{ logGroupNamePrefix: '/fabrika/apps/', limit: 50 },
+			{ logGroupNamePrefix: '/fabrika/apps/', limit: 50, nextToken: 'p/2' },
+			{ logGroupName: '/fabrika/apps/notes/prod/build', retentionInDays: 400 },
+		])
+	})
+
+	test('a listed group outside the prefix, or a list that never ends, is refused rather than acted on in part', async () => {
+		const stray = fakeAws(LOGS, { DescribeLogGroups: () => ({ logGroups: [{ logGroupName: '/other/team' }] }) })
+		await expect(logsClient(stray.options).listLogGroups('/fabrika/apps/')).rejects.toThrow('not under the prefix')
+		// Empty pages whose token keeps moving: bounded by pages, not only by groups.
+		let page = 0
+		const endless = fakeAws(LOGS, { DescribeLogGroups: () => ({ logGroups: [], nextToken: `p/${++page}` }) })
+		await expect(logsClient(endless.options).listLogGroups('/fabrika/apps/')).rejects.toThrow('did not end within 100 pages')
+		expect(endless.calls).toHaveLength(100)
+	})
+
+	test("the installation's retention: one of CloudWatch Logs' values in whole days, refused by its name otherwise", () => {
+		expect(parseLogRetentionDays('400', '--log-retention-days')).toBe(400)
+		expect(parseLogRetentionDays(' 3653 ', 'FABRIKA_AWS_LOG_RETENTION_DAYS')).toBe(3653)
+		for (const raw of ['31', '0', '', '400d', '4e2', '0400', '1.0', 'forever']) {
+			expect(() => parseLogRetentionDays(raw, 'FABRIKA_AWS_LOG_RETENTION_DAYS')).toThrow(
+				'FABRIKA_AWS_LOG_RETENTION_DAYS is not a retention CloudWatch Logs takes',
+			)
+		}
+	})
+
 	test('refuses a value of another form before anything is sent', async () => {
 		const { options, calls } = fakeAws(LOGS, {})
 		const logs = logsClient(options)
@@ -115,6 +161,8 @@ describe('logsClient', () => {
 		await expect(logs.ensureLogGroup('/fabrika/apps/notes', 30, tooMany)).rejects.toThrow('the tags')
 		await expect(logs.readForward(GROUP, 'a:b')).rejects.toThrow('the log stream')
 		await expect(logs.readForward(GROUP, STREAM, 'not a token')).rejects.toThrow('the cursor')
+		await expect(logs.setRetention('/fabrika/apps/notes', 31)).rejects.toThrow('the retention')
+		await expect(logs.listLogGroups('prefix with space')).rejects.toThrow('the prefix')
 		expect(calls).toEqual([])
 	})
 })

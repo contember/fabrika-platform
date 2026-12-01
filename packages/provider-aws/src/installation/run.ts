@@ -18,6 +18,8 @@
 // - **The account's ECS service-linked role** (`../aws/iam.ts`) is ensured after the confirmation and before any
 //   stack, on install and upgrade alike: ECS places every service's tasks with it, and no stack may own it.
 // - **One confirmation**, before any stack or parameter is written; `--yes` answers it for a run nobody watches.
+// - **The log retention on Control's groups** (`log-retention.ts`): once the stacks are applied, every application
+//   environment's and namespace proxy's log group takes the installation's retention, on install and upgrade alike.
 // - **The operator's credentials** from the standard variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
 //   `AWS_SESSION_TOKEN`), as `aws configure export-credentials --format env` prints them; never logged.
 //
@@ -39,7 +41,8 @@ import {
 	type IamServiceLinkedRoles,
 	iamServiceLinkedRoles,
 } from '../aws/iam'
-import { CODEBUILD, ECR, ECS, SSM } from '../aws/json'
+import { CODEBUILD, ECR, ECS, LOGS, SSM } from '../aws/json'
+import { type LogsClient, logsClient } from '../aws/logs'
 import { CLOUDFORMATION } from '../aws/query'
 import { s3BucketOrigin, s3PartWriter } from '../aws/s3'
 import { type SsmPlatformSecrets, ssmPlatformSecrets } from '../aws/ssm'
@@ -62,6 +65,7 @@ import {
 	settleAwsCertificates,
 } from './certificates'
 import { type AwsImagesBuildRun, buildAwsPlatformImages } from './images-build'
+import { convergeAwsLogRetention } from './log-retention'
 import { AWS_NETWORK_STACKS, type AwsNetworkSide } from './network'
 import {
 	AWS_CHOICE_KEYS,
@@ -112,6 +116,8 @@ export interface AwsPlatformClients {
 	readonly codeBuild: AwsImagesBuildRun['codeBuild']
 	readonly ecr: AwsImagesBuildRun['ecr']
 	readonly manifestWriter: AwsImagesBuildRun['manifestWriter']
+	/** The log groups Control's stacks made, set to the installation's retention (`log-retention.ts`). */
+	readonly logs: Pick<LogsClient, 'listLogGroups' | 'setRetention'>
 }
 
 /** Each client over the operator's credentials, at its service's endpoint in the installation's region. */
@@ -132,6 +138,7 @@ export function awsPlatformClients(where: Pick<AwsCommonOptions, 'accountId' | '
 		ecr: ecrClient(options(ECR)),
 		manifestWriter: (key) =>
 			s3PartWriter({ origin: s3BucketOrigin(bucket, region), region, credentials }, { bucket, region, accountId: where.accountId, key }),
+		logs: logsClient(options(LOGS)),
 	}
 }
 
@@ -160,11 +167,15 @@ async function readRecord(secrets: Pick<SsmPlatformSecrets, 'readSecret'>, signa
 /** Where the last run wrote the hosts and the environment's name, which a lost record's write-back is compared against. */
 const HELD_HOSTS_PARAMETER = `${awsPlatformParameters('control')}FABRIKA_AWS_INSTALLATION_HOSTS`
 const HELD_ENVIRONMENT_PARAMETER = `${awsPlatformParameters('iam')}ENVIRONMENT`
+/** Where the last run wrote the retentions; the audit one only when the installation keeps its events for a time. */
+const HELD_AUTH_LOG_PARAMETER = `${awsPlatformParameters('iam')}FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS`
+const HELD_AUDIT_PARAMETER = `${awsPlatformParameters('iam')}FABRIKA_IAM_AUDIT_RETENTION_DAYS`
+const HELD_LOG_RETENTION_PARAMETER = `${awsPlatformParameters('control')}FABRIKA_AWS_LOG_RETENTION_DAYS`
 
 /**
  * An upgrade's choices when the record is gone: every one named, none defaulted (MCP authoring too), and each one the
  * record refuses to change compared against what the installation holds: the two ranges against the network stacks,
- * the hosts and the environment's name against the parameters the last run wrote. A lost record is never written back
+ * the hosts, the environment's name and the retentions against the parameters the last run wrote. A lost record is never written back
  * with a value the installation does not have, which every later upgrade would then refuse to correct.
  */
 async function rebuiltChoices(input: AwsPlatformRunInput & { readonly kind: 'upgrade' }): Promise<AwsInstallationChoices> {
@@ -197,6 +208,18 @@ async function rebuiltChoices(input: AwsPlatformRunInput & { readonly kind: 'upg
 	for (const { what, parameter, named: value } of held) {
 		const holds = await clients.secrets.readSecret(parameter, signal)
 		if (holds === null) throw new Error(`aws: ${parameter} is missing, so ${what} cannot be checked; restore the record from the keys' backup`)
+		if (holds !== value) throw new Error(`aws: the installation holds ${holds} as ${what} (${parameter}), not the ${value} named; name what it holds`)
+	}
+	// A retention named by mistake would delete what the installation keeps. A parameter an earlier release never wrote
+	// holds the value that release ran with.
+	const { authLogDays, auditDays } = choices.iamRetention
+	const retentions = [
+		{ what: "IAM's sign-in log retention", parameter: HELD_AUTH_LOG_PARAMETER, named: String(authLogDays), absent: '30' },
+		{ what: "IAM's audit retention", parameter: HELD_AUDIT_PARAMETER, named: auditDays === null ? 'forever' : String(auditDays), absent: 'forever' },
+		{ what: "the log groups' retention", parameter: HELD_LOG_RETENTION_PARAMETER, named: String(choices.plan.logRetentionDays), absent: '30' },
+	]
+	for (const { what, parameter, named: value, absent } of retentions) {
+		const holds = (await clients.secrets.readSecret(parameter, signal)) ?? absent
 		if (holds !== value) throw new Error(`aws: the installation holds ${holds} as ${what} (${parameter}), not the ${value} named; name what it holds`)
 	}
 	return choices
@@ -316,6 +339,12 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 	log(`aws: release ${options.release.repository} ${options.release.commitSha}`)
 	log(`aws: hosts ${plan.hosts.iam}, ${plan.hosts.control}, ${plan.hosts.operations}; applications' default ${plan.appsDefault.host}`)
 	log(`aws: networks ${plan.vpcCidrs.apps} (applications) and ${plan.vpcCidrs.platform} (platform); environment ${choices.environment}`)
+	const { authLogDays, auditDays } = choices.iamRetention
+	log(
+		`aws: IAM keeps sign-ins ${authLogDays} days and audit events ${
+			auditDays === null ? 'forever' : `${auditDays} days`
+		}; log groups keep events ${plan.logRetentionDays} days`,
+	)
 	for (const change of named) log(`aws: changing ${change}`)
 	const agreed = await input.confirmations.confirm(
 		kind === 'install'
@@ -358,6 +387,7 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 				state,
 				environment: choices.environment,
 				...(bringUp === undefined ? {} : { bringUp }),
+				iamRetention: choices.iamRetention,
 				manifest: manifest.deployed,
 				release: options.release,
 				baseImage: options.baseImage,
@@ -369,6 +399,7 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 		sleep: input.sleep,
 		log,
 	})
+	await convergeAwsLogRetention({ logs: clients.logs, retentionDays: plan.logRetentionDays, signal, log })
 	if (kind === 'upgrade') {
 		// A release may change the console's vocabulary or IAM's: registered once the services it describes serve. An
 		// upgrade that finishes a stopped install may run before the hosts point anywhere; IAM giving no answer then is

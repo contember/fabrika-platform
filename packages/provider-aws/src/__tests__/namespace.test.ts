@@ -131,6 +131,7 @@ class Fake {
 		installation,
 		network,
 		balancer,
+		logRetentionDays: 30,
 		proxySource: PROXY_SOURCE,
 		clients: this.clients,
 		sleep: async () => {},
@@ -187,7 +188,7 @@ describe('awsNamespaceResources', () => {
 })
 
 describe('awsNamespaceStack', () => {
-	const stack = awsNamespaceStack(NAMESPACE, installation, network, balancer)
+	const stack = awsNamespaceStack(NAMESPACE, installation, network, balancer, 30)
 	const resources = at(stack.template, 'Resources')
 
 	test("admits only the balancer, scopes the proxy's egress, and holds the proxy's target group", () => {
@@ -551,6 +552,7 @@ describe('awsNamespaceCapabilities', () => {
 			installation,
 			network,
 			balancer,
+			logRetentionDays: 30,
 			proxySource: PROXY_SOURCE,
 			clients: fake.clients,
 			sleep: async () => {

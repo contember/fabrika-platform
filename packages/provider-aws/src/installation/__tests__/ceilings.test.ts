@@ -224,13 +224,14 @@ describe('the ceilings stack', () => {
 	test('every platform role, and the deployer, carries the platform ceiling', () => {
 		const state = platformState()
 		const templates = [
-			awsAccessStack(awsPlatformAccessInput(state)).template,
-			awsImagesStack({ accountId: A, region: 'eu-central-1' }).template,
+			awsAccessStack(awsPlatformAccessInput(state), 30).template,
+			awsImagesStack({ accountId: A, region: 'eu-central-1' }, 30).template,
 			awsRuntimeStack({
 				accountId: A,
 				region: 'eu-central-1',
 				platform: state.platform,
 				balancers: { platformBalancerGroupId: state.balancers.platformBalancerGroupId },
+				logRetentionDays: 30,
 			}).template,
 			awsDeployerStack({ accountId: A, repository: 'acme/fabrika-aws', repositoryOwnerId: '1', repositoryId: '2', environment: 'production' })
 				.template,
