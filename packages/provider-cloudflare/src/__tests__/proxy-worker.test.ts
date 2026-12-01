@@ -93,6 +93,19 @@ describe('Cloudflare proxy Worker', () => {
 		})
 		const proxy = createCloudflareProxyWorker({ name: 'proxy', app, appId: APP, appHost: HOST, endpoints: contractProxyTable(notesArtifact) })
 		expect(proxy.options.observability).toEqual({ logs: { enabled: true, invocation_logs: false } })
+
+		const traced = createCloudflareProxyWorker({
+			name: 'proxy',
+			app,
+			appId: APP,
+			appHost: HOST,
+			endpoints: contractProxyTable(notesArtifact),
+			traceSampling: 0.1,
+		})
+		expect(traced.options.observability).toEqual({
+			logs: { enabled: true, invocation_logs: false },
+			traces: { enabled: true, head_sampling_rate: 0.1 },
+		})
 	})
 
 	test("an installation service's answer passes through: the header policy is a contract application's", async () => {

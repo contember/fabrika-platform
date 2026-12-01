@@ -203,6 +203,18 @@ describe('defineApp(control config)', () => {
 		}
 	})
 
+	test("hands the installation's trace sampling rate to application deploys, and refuses a malformed one", () => {
+		const rate = () => application(buildControlWorker({ env: 'prod' })).options.vars?.['FABRIKA_CLOUDFLARE_TRACE_SAMPLING']
+		expect(rate()).toBeUndefined()
+		withEnvironment({ FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '0.10' }, () => {
+			expect(rate()).toBe('0.1')
+			expect(application(buildControlWorker({ env: 'local' })).options.vars?.['FABRIKA_CLOUDFLARE_TRACE_SAMPLING']).toBeUndefined()
+		})
+		withEnvironment({ FABRIKA_CLOUDFLARE_TRACE_SAMPLING: 'on' }, () => {
+			expect(rate).toThrow('FABRIKA_CLOUDFLARE_TRACE_SAMPLING must be a decimal from 0 to 1')
+		})
+	})
+
 	test('a local Worker names no IAM service for application deploys', () => {
 		expect(application(buildControlWorker({ env: 'local' })).options.vars?.['FABRIKA_IAM_SERVICE']).toBeUndefined()
 	})

@@ -23,6 +23,7 @@ import {
 	type RunnerOutcomeFile,
 	type RunnerState,
 	type RunnerStatus,
+	TRACE_SAMPLING_ENV,
 } from '@fabrika/provider-cloudflare/runner'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -483,6 +484,8 @@ export class Runner {
 		else env[INSTALLATION_APPS_ENV] = JSON.stringify(this.job.installationApps)
 		if (this.job.iamService === undefined) delete env[IAM_SERVICE_ENV]
 		else env[IAM_SERVICE_ENV] = this.job.iamService
+		if (this.job.traceSampling === undefined) delete env[TRACE_SAMPLING_ENV]
+		else env[TRACE_SAMPLING_ENV] = String(this.job.traceSampling)
 		if (this.job.crossOrigins === undefined) delete env[CROSS_ORIGINS_ENV]
 		else env[CROSS_ORIGINS_ENV] = JSON.stringify(this.job.crossOrigins)
 		if (this.job.applicationObjects === undefined) delete env[APPLICATION_OBJECTS_ENV]

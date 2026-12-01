@@ -14,8 +14,10 @@ import {
 	INSTALLATION_APPS_ENV,
 	isWorkerName,
 	OPERATIONS_ORIGIN_ENV,
+	parseTraceSampling,
 	type RunnerApprovedAccess,
 	runnerApprovedAccessSchema,
+	TRACE_SAMPLING_ENV,
 } from './runner-protocol'
 
 const requiredEnvironmentValue = (name: string): string => {
@@ -222,6 +224,7 @@ export const deployCloudflareConfig = async (options: CloudflareCommandDeployOpt
 	const operationsOrigin = environmentValue(OPERATIONS_ORIGIN_ENV)
 	const applicationObjects = parseApplicationObjectsEnvironment(environmentValue(APPLICATION_OBJECTS_ENV))
 	const iamService = parseIamService(environmentValue(IAM_SERVICE_ENV))
+	const traceSampling = parseTraceSampling(environmentValue(TRACE_SAMPLING_ENV))
 	const stateNamespace = options.stateNamespace ?? options.stateNamespaces?.[loaded.config.id]
 	return deploy({
 		appId: loaded.config.id,
@@ -233,6 +236,7 @@ export const deployCloudflareConfig = async (options: CloudflareCommandDeployOpt
 		...(installationApps === undefined ? {} : { installationApps }),
 		...(applicationObjects === undefined ? {} : { applicationObjects }),
 		...(iamService === undefined ? {} : { iamService }),
+		...(traceSampling === undefined ? {} : { traceSampling }),
 		...approved,
 		cwd: loaded.cwd,
 		configPath: loaded.absolutePath,

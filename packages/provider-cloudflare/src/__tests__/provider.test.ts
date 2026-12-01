@@ -230,6 +230,8 @@ const deploy = (
 		readonly installationApps?: readonly AppEnvironment[]
 		/** IAM's Worker by its remote name, as Control names it; none by default. */
 		readonly iamService?: string
+		/** The installation's trace sampling rate, as Control names it; none by default. */
+		readonly traceSampling?: number
 		readonly platformIam?: PlatformIamTarget
 		/** The pointer Control records; none by default. */
 		readonly applicationObjects?: ApplicationObjects
@@ -289,6 +291,7 @@ const deploy = (
 			}),
 		...(options.installationApps === undefined ? {} : { installationApps: options.installationApps }),
 		...(options.iamService === undefined ? {} : { iamService: options.iamService }),
+		...(options.traceSampling === undefined ? {} : { traceSampling: options.traceSampling }),
 		...(options.applicationObjects === undefined ? {} : { applicationObjects: options.applicationObjects }),
 		dryRun: options.dryRun ?? false,
 		signal: options.signal ?? new AbortController().signal,
@@ -819,6 +822,37 @@ describe('Cloudflare provider', () => {
 			entrypoint: IAM_APPLICATION_ENTRYPOINT,
 			props: { app: 'demo@stage' },
 		})
+	})
+
+	test("writes the installation's trace sampling on the application Worker and its proxy, over an authored one", async () => {
+		const observabilityOf = async (worker: Worker, traceSampling?: number) => {
+			rec = { commands: [], provisions: [], outcomes: [], reconciled: [], logs: [], provisionedVars: [], applicationVars: [] }
+			const result = await deploy(rec, config({ resources: () => worker }), traceSampling === undefined ? {} : { traceSampling })
+			expect(result.status).toBe('succeeded')
+			const configs = (await generateWranglerConfigs(provisioned().root, 'stage')).configs.map((item) => item.config)
+			return ['stage-demo', 'stage-demo-proxy'].map((name) => configs.find((generated) => generated.name === name)?.observability)
+		}
+		const proxyLogs = { enabled: true, invocation_logs: false }
+
+		expect(await observabilityOf(bindingIam(iamServiceReference()), 0.25)).toEqual([
+			{ traces: { enabled: true, head_sampling_rate: 0.25 } },
+			{ logs: proxyLogs, traces: { enabled: true, head_sampling_rate: 0.25 } },
+		])
+		// The authored logs stay; the authored traces are the platform's to write.
+		const authored = withRawOptions(bindingIam(iamServiceReference()), {
+			observability: { enabled: true, traces: { enabled: true, head_sampling_rate: 1, destinations: ['elsewhere'] } },
+		})
+		expect(await observabilityOf(authored, 0)).toEqual([
+			{ enabled: true, traces: { enabled: false, head_sampling_rate: 0 } },
+			{ logs: proxyLogs, traces: { enabled: false, head_sampling_rate: 0 } },
+		])
+		// Without a rate the platform writes none: the proxy has no `traces`, the application keeps what it authored.
+		expect(await observabilityOf(bindingIam(iamServiceReference()))).toEqual([undefined, { logs: proxyLogs }])
+		const ownTraces = { enabled: true, traces: { enabled: true, head_sampling_rate: 1 } }
+		expect(await observabilityOf(withRawOptions(bindingIam(iamServiceReference()), { observability: ownTraces }))).toEqual([
+			ownTraces,
+			{ logs: proxyLogs },
+		])
 	})
 
 	test('with an IAM Worker named, a binding to the env-prefixed one is a binding to a platform resource', async () => {

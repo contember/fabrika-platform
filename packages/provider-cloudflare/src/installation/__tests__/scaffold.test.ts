@@ -141,6 +141,10 @@ describe('platform scaffold', () => {
 			expect(files['README.md']).toContain('# fabrika-platform (acme)')
 			expect(files['.github/workflows/platform.yml']).toContain('repository: contember/fabrika-platform')
 			expect(files['.github/workflows/platform.yml']).toContain('working-directory: fabrika-platform/packages/iam')
+			// Every stage reads the installation's trace sampling rate: IAM writes it, Control sends it with each deploy.
+			expect(files['.github/workflows/platform.yml']).toContain(
+				'FABRIKA_CLOUDFLARE_TRACE_SAMPLING: ${{ vars.FABRIKA_CLOUDFLARE_TRACE_SAMPLING }}',
+			)
 			expect(files['.github/workflows/platform.yml']).toContain('working-directory: fabrika-platform/packages/operations')
 			// Every stage names a platform resource, so none of them may go through `app deploy`.
 			expect(files['.github/workflows/platform.yml']).not.toContain('fabrika app deploy')

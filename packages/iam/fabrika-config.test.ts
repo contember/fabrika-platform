@@ -161,6 +161,15 @@ describe('IAM resource graph', () => {
 		expect(flags).toContain(NO_IMPORTABLE_ENV_FLAG)
 	})
 
+	test('traces at the installation sampling rate, keeps its logs, and refuses a malformed rate', () => {
+		const traced = (source: Record<string, string>) =>
+			buildIamWorker({ env: 'stage', domain: REMOTE_DOMAIN }, { ...REMOTE_SOURCE, ...source }).options.observability
+		expect(traced({})).toEqual({ enabled: true })
+		expect(traced({ FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '0.2' })).toEqual({ enabled: true, traces: { enabled: true, head_sampling_rate: 0.2 } })
+		expect(traced({ FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '0' })).toEqual({ enabled: true, traces: { enabled: false, head_sampling_rate: 0 } })
+		expect(() => traced({ FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '20%' })).toThrow('FABRIKA_CLOUDFLARE_TRACE_SAMPLING must be a decimal from 0 to 1')
+	})
+
 	test('omits ADMIN_AUDIENCES unless the deploy var names one', () => {
 		// An empty value means "no JWT may administer", so the var must be ABSENT when unset —
 		// IAM then falls back to the console's own app id instead of refusing the console.

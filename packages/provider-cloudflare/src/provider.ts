@@ -70,7 +70,7 @@ import { localWorkloadKeyVariables } from './local-workload-keys'
 import { parseSecretNames, splitManagedEnvironment, staleManagedSecrets, withSecretsFile } from './managed-secrets'
 import { buildPlan, type CloudflareStep, findMigratableDatabases } from './plan'
 import { CLOSED_ENVIRONMENT_FLAGS, createCloudflareProxyWorker, IamApplicationReference, PROXY_MANIFEST_DEFINE, proxyManifestJson } from './proxy'
-import { CHECKOUT_INSTALL_ARGS, type RunnerApprovedAccess } from './runner-protocol'
+import { CHECKOUT_INSTALL_ARGS, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
 import { defaultReconcileSchema } from './schema'
 import { type AssetMount, assetMounts, SPA_ASSETS, SPA_ASSETS_DIRECTORY, stageSpaAssets } from './spa-assets'
 import { proxyScriptName } from './worker-secrets'
@@ -123,7 +123,17 @@ const assertRunning = (signal: AbortSignal): void => {
 /** What composing an application's Worker graph reads of a run; a local run (`composeLocalApplication`) supplies it too. */
 type ApplicationTarget = Pick<
 	CloudflareDeployRun,
-	'appId' | 'env' | 'domain' | 'crossOrigins' | 'operationsOrigin' | 'iamService' | 'managedEnvironment' | 'vars' | 'secrets' | 'applicationObjects'
+	| 'appId'
+	| 'env'
+	| 'domain'
+	| 'crossOrigins'
+	| 'operationsOrigin'
+	| 'iamService'
+	| 'traceSampling'
+	| 'managedEnvironment'
+	| 'vars'
+	| 'secrets'
+	| 'applicationObjects'
 >
 
 /** The bindings the platform writes into a contract application's Worker (ADR-0065). */
@@ -494,6 +504,14 @@ const withoutProcessEnvironment = (authored: Worker): Worker => {
 	return replaceApplicationWorker(authored, new Worker({ ...application.options, compatibility_flags: [...flags, ...missing] }))
 }
 
+/** The application Worker's traces at the installation's rate, its object's included; its other observability stays. */
+const withTraces = (authored: Worker, rate: number | undefined): Worker => {
+	if (rate === undefined) return authored
+	const application = applicationWorker(authored)
+	const observability = { ...application.options.observability, traces: workerTraces(rate) }
+	return replaceApplicationWorker(authored, new Worker({ ...application.options, observability }))
+}
+
 /** The proxy Worker the platform builds for application `appId`, before oblaka's environment prefix. */
 const proxyWorkerName = (appId: string): string => `${appId}-proxy`
 
@@ -591,6 +609,7 @@ const platformProxied = (authored: Worker, served: ServedContract, run: Applicat
 		endpoints: contractProxyTable(served.contract, served.digest, { ops }),
 		...operationsOrigin(run),
 		...(run.iamService === undefined ? {} : { iamRemoteService: run.iamService }),
+		...(run.traceSampling === undefined ? {} : { traceSampling: run.traceSampling }),
 		iamUrl: managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? '',
 	})
 }
@@ -970,6 +989,12 @@ export interface CloudflareDeployRun {
 	 * env they deploy in. Absent (a local deploy, an older Control), they bind `${env}-propustka-worker`.
 	 */
 	readonly iamService?: string
+	/**
+	 * The installation's trace head sampling rate, as Control names it: the platform writes `observability.traces` on the
+	 * application Worker and its proxy, over an authored one. Absent (a local deploy, an older Control, the variable
+	 * unset), neither gets `traces`, which Cloudflare reads as off.
+	 */
+	readonly traceSampling?: number
 	/** The serving object and the listed objects Control records (ADR-0070 §9); absent, `application` and `rehearsal`. */
 	readonly applicationObjects?: ApplicationObjects
 	readonly dryRun: boolean
@@ -1045,7 +1070,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const mounts = runtime !== null && contract !== null ? assetMounts(contract) : []
 	const spaAssets = mounts.length > 0 && applicationWorker(connected).options.assets === undefined ? { mounts, root: loaded.cwd } : null
 	const composed = runtime === null ? connected : withApplicationRuntime(connected, run, runtime, opsRelease, spaAssets !== null)
-	const worker = platformResources === 'refuse' ? withoutProcessEnvironment(composed) : composed
+	const worker = platformResources === 'refuse' ? withTraces(withoutProcessEnvironment(composed), run.traceSampling) : composed
 	const dir = workerDir(loaded.config, loaded.cwd)
 	const bounds: DeploymentBounds = {
 		env: run.env,

@@ -872,6 +872,35 @@ describe('Cloudflare control provider', () => {
 		expect((await jobsWith('')).map((job) => 'iamService' in job)).toEqual([false])
 	})
 
+	test("sends the installation's trace sampling rate with each job, none when it has none, and the schema bounds it", async () => {
+		const jobsWith = async (traceSampling: number | undefined): Promise<CloudflareRunnerJob[]> => {
+			const jobs: CloudflareRunnerJob[] = []
+			const provider = createCloudflareControlProvider({
+				accountId: 'account-1',
+				apiToken: 'token-1',
+				runnerKey: 'test-runner-key',
+				...(traceSampling === undefined ? {} : { traceSampling }),
+				...sourceOptions,
+				prepareClone: async (source) => ({ repoUrl: source.repoUrl }),
+				startRun: async (job) => {
+					jobs.push(job)
+					return { state: 'succeeded' }
+				},
+				cancelRun: async () => {},
+			})
+			await provider.deploy(deployInput())
+			return jobs
+		}
+		const [sampled] = await jobsWith(0.5)
+		expect(sampled?.traceSampling).toBe(0.5)
+		expect(cloudflareRunnerJobSchema.safeParse(sampled).success).toBe(true)
+		expect((await jobsWith(0)).map((job) => job.traceSampling)).toEqual([0])
+		expect((await jobsWith(undefined)).map((job) => 'traceSampling' in job)).toEqual([false])
+		for (const traceSampling of [-0.1, 1.5, Number.NaN, 1e-7]) {
+			expect(cloudflareRunnerJobSchema.safeParse({ ...sampled, traceSampling }).success).toBe(false)
+		}
+	})
+
 	test('rejects another provider before registration is stored', () => {
 		const provider = createCloudflareControlProvider({
 			accountId: 'account-1',
