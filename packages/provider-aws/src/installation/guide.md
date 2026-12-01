@@ -197,13 +197,17 @@ none changes nothing:
   point-in-time recovery within them. 7 unless named. Fewer days delete the older backups.
 - `--database-backup-copy-region=<region|none>` (`FABRIKA_AWS_DATABASE_BACKUP_COPY_REGION`): a second region RDS
   replicates the backups to, kept as many days, encrypted with that region's `aws/rds` key. None unless named; `none`
-  stops it. It costs the replicated storage and the transfer between the regions.
+  stops it. It costs the replicated storage and the transfer between the regions. RDS replicates between some region
+  pairs only: a pair it refuses fails the database's stack, and the record keeps the region until an upgrade names
+  another one or `none`.
 - `--platform-tasks=<1-4>` (`FABRIKA_AWS_PLATFORM_TASKS`): how many tasks IAM, Control, Operations and the platform
   proxy each run, spread over two zones. 1 unless named. Each task holds up to two database connection pools on a small
-  instance, which is the bound.
+  instance, and the bound of 4 is not derived from its connection limit: watch the database's connections before
+  raising it.
 - `--bucket-versioning=<on|off>` (`FABRIKA_AWS_BUCKET_VERSIONING`): versioning on the run logs' and Operations'
   buckets, each earlier version of an object kept as many days as the database's backups. Off unless named. S3 never
-  takes a versioned bucket back to unversioned: `off` suspends it, and the earlier versions still expire.
+  takes a versioned bucket back to unversioned: `off` suspends it, and the earlier versions still expire. An object
+  deleted from a versioned bucket, an erasure included, stays as an earlier version until it expires.
 
 The run applies them through the database's, the runtime's and the services' stacks. RDS turns Multi-AZ on or off and
 changes the backup days in place, with a short interruption at most.

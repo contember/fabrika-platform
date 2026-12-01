@@ -145,6 +145,8 @@ export function awsDatabaseStack(network: AwsNetworkOutputs, where: AwsDatabaseW
 	const replication: Record<string, JsonValue> = copy === null ? {} : {
 		AutomaticBackupReplicationRegion: copy,
 		AutomaticBackupReplicationKmsKeyId: `arn:aws:kms:${copy}:${where.accountId}:alias/aws/rds`,
+		// Explicit: RDS takes the replica's days from `BackupRetentionPeriod` only when the replication starts.
+		AutomaticBackupReplicationRetentionPeriod: settings.backupDays,
 	}
 	const resources: Record<string, JsonValue> = {}
 	cidrs.forEach((cidr, index) => {

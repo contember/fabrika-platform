@@ -447,7 +447,9 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 	log(
 		`aws: the database runs ${multiAz ? 'with a standby in a second zone' : 'in one zone'} and keeps backups ${backupDays} days${
 			backupCopyRegion === null ? '' : `, copied to ${backupCopyRegion}`
-		}; ${plan.platformTasks} task(s) per service; buckets ${plan.bucketVersioning === 'on' ? 'versioned' : 'unversioned'}`,
+		}; ${plan.platformTasks} task(s) per service; buckets ${
+			plan.bucketVersioning === 'on' ? 'versioned' : plan.bucketVersioning === 'suspended' ? 'with versioning suspended' : 'unversioned'
+		}`,
 	)
 	for (const change of named) log(`aws: changing ${change}`)
 	const agreed = await input.confirmations.confirm(

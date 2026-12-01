@@ -39,9 +39,10 @@
 //
 // - **As many tasks as the installation chose**, the same count for IAM, Control, Operations and the proxy (1 by
 //   default, at most `AWS_MAX_PLATFORM_TASKS`). ECS spreads a service's tasks over the task subnets' two zones. Every
-//   service already runs two tasks at once during a rolling deploy, and Zerops' full profile runs two or more of each:
-//   nothing of theirs is held in one task's memory alone. The bound is the database's: each task holds up to two
-//   connection pools (its server's and its job's), and the instance class is a small one.
+//   service already runs two tasks at once during a rolling deploy, its scheduled job holds its own claims and locks,
+//   and Zerops' full profile runs IAM and the proxy on two or more containers, Control and Operations on up to two and
+//   three. The bound of four is not derived from the database's connections: each task holds up to two pools (its
+//   server's and its job's) on a small instance, which no budget sizes yet (backlog 310).
 //
 // UNVERIFIED: the resources' properties follow the CloudFormation and ECS references, and that the services image's
 // Alpine base carries BusyBox's `wget` for the health checks; none was checked against an account.

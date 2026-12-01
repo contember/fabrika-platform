@@ -118,8 +118,8 @@ describe("the installation's database", () => {
 			// The instance is encrypted: its replicated backups take the AWS-managed key of the region they go to.
 			AutomaticBackupReplicationKmsKeyId: 'arn:aws:kms:eu-west-1:123456789012:alias/aws/rds',
 		})
-		// The replicated backups are kept as many days as the installation's own.
-		expect(properties.AutomaticBackupReplicationRetentionPeriod).toBeUndefined()
+		// The replicated backups are kept as many days as the installation's own, also after the days change.
+		expect(properties.AutomaticBackupReplicationRetentionPeriod).toBe(35)
 	})
 
 	test('backup days RDS would read as no backups or refuse, and a copy region that is no other region, are refused', () => {

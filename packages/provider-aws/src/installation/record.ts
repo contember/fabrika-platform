@@ -23,6 +23,7 @@ import { RETENTION_DAYS } from '../aws/logs'
 import { AWS_LOG_RETENTION_DAYS } from '../environment-stack'
 import type { AwsPlatformPlan } from './apply'
 import { AWS_DEFAULT_DATABASE_SETTINGS, isAwsDatabaseBackupDays } from './database'
+import { AWS_REGION_FORM } from './runtime'
 import { AWS_DEFAULT_PLATFORM_TASKS, isAwsPlatformTaskCount } from './services'
 
 /** Where the record lives, read and written with the operator's credentials alone. */
@@ -66,7 +67,7 @@ const record = z.object({
 		database: z.object({
 			multiAz: z.boolean(),
 			backupDays: z.number().refine(isAwsDatabaseBackupDays),
-			backupCopyRegion: z.string().nullable(),
+			backupCopyRegion: z.string().regex(AWS_REGION_FORM).nullable(),
 		}).optional(),
 		platformTasks: z.number().refine(isAwsPlatformTaskCount).optional(),
 		bucketVersioning: z.enum(['off', 'on', 'suspended']).optional(),

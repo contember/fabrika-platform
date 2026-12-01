@@ -418,6 +418,9 @@ describe("the AWS installation's commands", () => {
 			"aws: changing the platform's task count from 2 per service to 1 per service",
 			"aws: changing the buckets' versioning from on to off",
 		])
+		expect(changed.lines).toContain(
+			'aws: the database runs in one zone and keeps backups 14 days; 1 task(s) per service; buckets with versioning suspended',
+		)
 		// A bucket once versioned is suspended, never unversioned.
 		const after = { database: { multiAz: false, backupDays: 14, backupCopyRegion: null }, platformTasks: 1, bucketVersioning: 'suspended' }
 		expect(changed.applied[0]?.plan).toMatchObject(after)
@@ -445,6 +448,7 @@ describe("the AWS installation's commands", () => {
 			{ database: { multiAz: false, backupDays: 0, backupCopyRegion: null } },
 			{ platformTasks: 5 },
 			{ bucketVersioning: 'unversioned' },
+			{ database: { multiAz: false, backupDays: 7, backupCopyRegion: 'Europe' } },
 		]
 		for (const field of refused) {
 			expect(() => parseAwsInstallationRecord(JSON.stringify({ ...older, plan: { ...plan, ...field } }))).toThrow(
