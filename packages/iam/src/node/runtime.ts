@@ -126,12 +126,13 @@ export async function createRuntime(source: Record<string, string | undefined> =
 	parseOidcSessionSeconds(oidcSessionHours, 'FABRIKA_IAM_OIDC_SESSION_HOURS')
 	parseDataKey(source['FABRIKA_IAM_DATA_KEY'])
 
+	const proxySecret = sharedSecret(source, IAM_PROXY_SECRET_VARIABLE)
 	const config: ProcessConfig = {
 		port: parsePort(source['PORT']),
 		rpcKey: sharedSecret(source, 'FABRIKA_IAM_RPC_KEY'),
 		proxyKey: sharedSecret(source, 'FABRIKA_IAM_PROXY_KEY'),
-		proxySecret: sharedSecret(source, IAM_PROXY_SECRET_VARIABLE),
-		clientAddressHeader: clientAddressHeader(source[IAM_CLIENT_ADDRESS_HEADER_VARIABLE]),
+		proxySecret,
+		clientAddressHeader: clientAddressHeader(source[IAM_CLIENT_ADDRESS_HEADER_VARIABLE], proxySecret),
 	}
 	// IAM keeps its provider's configuration as the switch for delivery; Control holds the transport that delivers.
 	const platformEmailSender = controlUrl !== undefined && emailConfigured ? relaySender(controlUrl, config.rpcKey) : undefined
@@ -243,13 +244,18 @@ function parsePort(raw: string | undefined): number {
 
 /**
  * The client-address header the process reads: the platform proxy's `CLIENT_ADDRESS_HEADER` or none. Any other name
- * fails the boot: a header the proxy does not overwrite is one a caller writes (`src/client-address.ts`).
+ * fails the boot: a header the proxy does not overwrite is one a caller writes (`src/client-address.ts`). So does a
+ * named header without the proxy's secret: an empty secret proves every request (`src/proxy-proof.ts`), and anything on
+ * the private network could then choose the address IAM stores and the bucket it counts.
  */
-export function clientAddressHeader(raw: string | undefined): string | undefined {
+export function clientAddressHeader(raw: string | undefined, proxySecret: string): string | undefined {
 	const value = (raw ?? '').trim()
 	if (value === '') return undefined
 	if (value.toLowerCase() !== CLIENT_ADDRESS_HEADER.toLowerCase()) {
 		throw new Error(`${IAM_CLIENT_ADDRESS_HEADER_VARIABLE} names a header the platform proxy does not write; only ${CLIENT_ADDRESS_HEADER} or none`)
+	}
+	if (proxySecret === '') {
+		throw new Error(`${IAM_CLIENT_ADDRESS_HEADER_VARIABLE} needs ${IAM_PROXY_SECRET_VARIABLE}: without it any caller names the address`)
 	}
 	return CLIENT_ADDRESS_HEADER
 }

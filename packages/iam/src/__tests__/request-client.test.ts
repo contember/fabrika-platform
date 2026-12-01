@@ -220,10 +220,12 @@ describe('the client a request names', () => {
 		expect(readRequestClient(new Request(ISSUER), undefined, false)).toEqual({ ip: null, userAgent: null })
 	})
 
-	test('the Bun root accepts only the platform proxy header, or none', () => {
-		expect(clientAddressHeader(undefined)).toBeUndefined()
-		expect(clientAddressHeader(' ')).toBeUndefined()
-		expect(clientAddressHeader('x-fabrika-client-ip')).toBe(CLIENT_ADDRESS_HEADER)
-		expect(() => clientAddressHeader('X-Forwarded-For')).toThrow(/only X-Fabrika-Client-Ip or none/)
+	test('the Bun root accepts only the platform proxy header, or none, and the header only beside the proxy secret', () => {
+		expect(clientAddressHeader(undefined, PROXY_SECRET)).toBeUndefined()
+		expect(clientAddressHeader(' ', PROXY_SECRET)).toBeUndefined()
+		expect(clientAddressHeader(undefined, '')).toBeUndefined()
+		expect(clientAddressHeader('x-fabrika-client-ip', PROXY_SECRET)).toBe(CLIENT_ADDRESS_HEADER)
+		expect(() => clientAddressHeader('X-Forwarded-For', PROXY_SECRET)).toThrow(/only X-Fabrika-Client-Ip or none/)
+		expect(() => clientAddressHeader(CLIENT_ADDRESS_HEADER, '')).toThrow(/FABRIKA_INSTALLATION_PROXY_SECRET_IAM/)
 	})
 })

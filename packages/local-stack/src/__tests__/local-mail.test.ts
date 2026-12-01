@@ -3,6 +3,7 @@
 // reaches the relay on Control's public host, the local registry accepts the set, and it writes where the suites read.
 // A suite finds a message by its mailbox, its time and, for an application's, its transport key.
 
+import { IAM_PROXY_SECRET_VARIABLE } from '@fabrika/auth-core'
 import { readEmailTransportConfig } from '@fabrika/email'
 import type { CapturedEmail } from '@fabrika/email/directory'
 import { PLATFORM_MAIL_CAPABILITIES } from '@fabrika/email/platform'
@@ -62,6 +63,8 @@ describe("the composition's mail transport", () => {
 			...strings,
 			FABRIKA_IAM_DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/iam',
 			FABRIKA_IAM_RPC_KEY: 'rpc-key-with-at-least-thirty-two-characters',
+			// `prepare` writes it beside the RPC key in `.state/iam.env`; the composition names the client-address header.
+			[IAM_PROXY_SECRET_VARIABLE]: 'iam-proxy-secret-with-at-least-thirty-two-characters',
 		}, { emailProviders: LOCAL_EMAIL_PROVIDERS })
 		try {
 			expect(runtime.env.PLATFORM_EMAIL_SENDER?.capabilities).toBe(PLATFORM_MAIL_CAPABILITIES)
