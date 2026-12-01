@@ -724,6 +724,8 @@ describe('migration 0047 on SQLite', () => {
 		expect(h.sqlite.prepare('SELECT id, principal_id, label, created_at FROM passkeys_rp_moved').all()).toEqual([
 			{ id: 'pk-1', principal_id: person, label: 'Laptop', created_at: 1_700_000_000 },
 		])
+		// The record this release writes also carries where its request came from (0050).
+		h.sqlite.exec(migrationFile('0050_request_client.sql'))
 		expect(await recordMovedPasskeys(makeServicesFor(h.repositories, { issuer: ISSUER }))).toBe(1)
 	})
 })

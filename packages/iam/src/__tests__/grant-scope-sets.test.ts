@@ -30,6 +30,7 @@ async function fixture({ repositories, db }: Backend) {
 		administration: { kind: 'installation' },
 		app: 'propustka',
 		requestId: crypto.randomUUID(),
+		client: { ip: null, userAgent: null },
 		url,
 		request: new Request(url),
 		ctx: f.ctx,

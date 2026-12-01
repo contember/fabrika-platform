@@ -5,12 +5,13 @@ import type { ResolvedAdmin } from './admin/router'
 import { handleAdmin } from './admin/router'
 import { adminRpcAuth, adminRpcRouter } from './admin/rpc'
 import { handleAuth } from './auth/routes'
-import { readClientAddress } from './client-address'
+import { readClientAddress, readRequestClient } from './client-address'
 import { handleDeviceAuthorization } from './device-http'
 import type { Env } from './env'
 import { handleMembershipTransport } from './membership-http'
 import { handleOAuth } from './oauth-http'
 import { proxyProof, UNPROVEN_CLIENT_ADDRESS } from './proxy-proof'
+import type { RequestClient } from './repositories/audit'
 import { generateRequestId, readRequestId } from './request-id'
 import { createIamRpc } from './rpc'
 import { handleMintHttp, handleRpcHttp } from './rpc-http'
@@ -27,6 +28,8 @@ export interface IamAppContext {
 	readonly requestId: string
 	/** What this composition's ingress says the client is, or `null` when it cannot see one. */
 	readonly clientAddress: string | null
+	/** The client's exact address and user agent, which the request's audit rows store (`readRequestClient`). */
+	readonly client: RequestClient
 	auth: AuthContext
 	admin: ResolvedAdmin | null
 }
@@ -90,15 +93,16 @@ export function createIamApp(options: IamAppOptions = {}): FetchService<Env> {
 			services: buildServices(env),
 			requestId: attributed ? readRequestId(request, options.requestIdHeader) : generateRequestId(),
 			clientAddress: attributed ? readClientAddress(request, options.clientAddressHeader) : UNPROVEN_CLIENT_ADDRESS,
+			client: readRequestClient(request, options.clientAddressHeader, attributed),
 			auth: anonymousAuth(),
 			admin: null,
 		}
 	}
 	const serve = (handle: (ctx: IamAppContext) => Response | Promise<Response>): ServiceHandler<Env> => async ({ request, env, exec }) =>
 		handle(await context(request, env, exec))
-	const auth = serve((ctx) => handleAuth(ctx.request, ctx.services, ctx.env, ctx.exec, ctx.clientAddress, ctx.requestId))
+	const auth = serve((ctx) => handleAuth(ctx.request, ctx.services, ctx.env, ctx.exec, ctx.clientAddress, ctx.requestId, ctx.client))
 	const oauth = serve((ctx) => handleOAuth(ctx.request, ctx.services, ctx.env, ctx.requestId, ctx.clientAddress))
-	const admin = serve((ctx) => handleAdmin(ctx.request, ctx.services, ctx.env, ctx.exec, ctx.requestId))
+	const admin = serve((ctx) => handleAdmin(ctx.request, ctx.services, ctx.env, ctx.exec, ctx.requestId, ctx.client))
 	const mint = serve((ctx) => handleMintHttp(ctx.request, createIamRpc(ctx.env, ctx.exec), options.proxyKey ?? ''))
 	const rpc = serve((ctx) => handleRpcHttp(ctx.request, createIamRpc(ctx.env, ctx.exec), options.rpcKey ?? ''))
 	return serveService<IamEndpointId, Env>(iamServiceContract(iamServiceOptions(options)), {
@@ -152,7 +156,7 @@ async function handleIamAuth(ctx: IamAppContext): Promise<Response> {
 	if (pathname === WORKLOAD_TOKEN_PATH) {
 		return handleWorkloadToken(ctx.request, ctx.services, ctx.env, ctx.exec, ctx.requestId, ctx.clientAddress)
 	}
-	return handleAuth(ctx.request, ctx.services, ctx.env, ctx.exec, ctx.clientAddress, ctx.requestId)
+	return handleAuth(ctx.request, ctx.services, ctx.env, ctx.exec, ctx.clientAddress, ctx.requestId, ctx.client)
 }
 
 /**

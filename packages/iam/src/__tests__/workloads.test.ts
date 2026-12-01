@@ -224,7 +224,8 @@ describe("a public procedure's key", () => {
 describe('an installation upgraded to the public workload kind', () => {
 	test('keeps every job, webhook and connector workload, and each key still mints what it minted', async () => {
 		// The reconcile of this release also writes `app_terminals`, `app_agents` (whose file also alters the device
-		// attempts of 0034) and a dimension's `value_list` and `value_source`, and reads `external_apps`: later and independent.
+		// attempts of 0034) and a dimension's `value_list` and `value_source`, reads `external_apps`, and records where each
+		// request came from (0050): later and independent.
 		const h = createHarness(
 			[
 				migrationsBefore('0020_public_workloads.sql'),
@@ -236,6 +237,7 @@ describe('an installation upgraded to the public workload kind', () => {
 				migrationFile('0037_scope_value_sources.sql'),
 				migrationFile('0038_oauth_client_registry.sql'),
 				migrationFile('0042_agent_grants.sql'),
+				migrationFile('0050_request_client.sql'),
 			].join('\n'),
 		)
 		const workloads: AppSchema['workloads'] = [

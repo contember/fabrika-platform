@@ -368,6 +368,7 @@ describe('sign-in with a second factor', () => {
 		await f.enrol(admin)
 		const open = (principalId: string, authenticationMethod: 'oidc' | 'password', reason: string) =>
 			issueSession(new Request(`${ISSUER}/auth/callback`), f.services, TEST_SIGNING_ENV, exec, {
+				client: { ip: null, userAgent: null },
 				principalId,
 				authenticationMethod,
 				...(authenticationMethod === 'oidc' ? { idpSub: `idp-${principalId}` } : {}),

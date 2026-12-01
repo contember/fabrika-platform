@@ -21,7 +21,7 @@ import { assignMember, createScope, requestDelegation, revokeMember } from '../m
 import { pkceChallenge, randomToken } from '../oidc'
 import { resolveUserPrincipal } from '../resolve'
 import { hashToken } from '../secret'
-import { adminTokenFor, createHarness, makeServicesFor, TEST_SIGNING_ENV, TEST_SIGNING_KEYS, TestSqlDatabase } from './helpers/harness'
+import { adminTokenFor, createHarness, makeServicesFor, NO_CLIENT, TEST_SIGNING_ENV, TEST_SIGNING_KEYS, TestSqlDatabase } from './helpers/harness'
 import {
 	APP,
 	CALLER_ENV,
@@ -421,21 +421,24 @@ function durableAuditSuite(backend: () => Backend): void {
 			const sub = `sub-${unique('oidc')}`
 			const email = `${unique('oidc')}@example.test`
 			const restore = await b.fault('audit_events', 'action', 'iam.principal.create')
-			expect(await resolveUserPrincipal(b.repositories.principals, sub, email, unique('req'))).toEqual({ ok: false, reason: 'unknown_principal' })
+			expect(await resolveUserPrincipal(b.repositories.principals, sub, email, unique('req'), NO_CLIENT)).toEqual({
+				ok: false,
+				reason: 'unknown_principal',
+			})
 			await restore()
 			expect(await b.repositories.principals.getUserByExternalId(sub)).toBeNull()
 
-			const created = await resolveUserPrincipal(b.repositories.principals, sub, email, unique('req'))
+			const created = await resolveUserPrincipal(b.repositories.principals, sub, email, unique('req'), NO_CLIENT)
 			if (!created.ok) throw new Error('expected a principal')
 			expect(await events(b, 'iam.principal.create', created.principal.id)).toHaveLength(1)
 			// The same identity again changes nothing and records nothing; a new mailbox is a refresh.
-			await resolveUserPrincipal(b.repositories.principals, sub, email, unique('req'))
-			await resolveUserPrincipal(b.repositories.principals, sub, `moved-${email}`, unique('req'))
+			await resolveUserPrincipal(b.repositories.principals, sub, email, unique('req'), NO_CLIENT)
+			await resolveUserPrincipal(b.repositories.principals, sub, `moved-${email}`, unique('req'), NO_CLIENT)
 			expect(await events(b, 'iam.principal.refresh', created.principal.id)).toHaveLength(1)
 
 			const invitedEmail = `${unique('invited')}@example.test`
 			const invited = await b.repositories.principals.inviteUser(invitedEmail)
-			expect((await resolveUserPrincipal(b.repositories.principals, `sub-${unique('claim')}`, invitedEmail, unique('req'))).ok).toBe(true)
+			expect((await resolveUserPrincipal(b.repositories.principals, `sub-${unique('claim')}`, invitedEmail, unique('req'), NO_CLIENT)).ok).toBe(true)
 			expect(await events(b, 'iam.principal.claim', invited.id)).toHaveLength(1)
 		})
 
@@ -697,6 +700,7 @@ function durableAuditSuite(backend: () => Backend): void {
 		async function login(b: Backend, principalId: string, requestId: string): Promise<Response> {
 			const services = (await membershipFixture(b.repositories)).services
 			return issueSession(new Request(`${ORIGIN}/auth/login`), services, TEST_SIGNING_ENV, { waitUntil() {} }, {
+				client: { ip: null, userAgent: null },
 				principalId,
 				email: null,
 				authenticationMethod: 'password',
@@ -748,6 +752,7 @@ function durableAuditSuite(backend: () => Backend): void {
 					}),
 					services,
 					requestId,
+					{ ip: null, userAgent: null },
 				)
 
 			const restore = await b.fault('auth_log', 'kind', 'logout')

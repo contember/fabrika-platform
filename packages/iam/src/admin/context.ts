@@ -1,6 +1,6 @@
 import { OAUTH_CLI_CLIENT_ID, type PermissionEntry, type PrincipalType } from '@fabrika/auth-core'
 import { credentialsRefusal, type KeyChange, type KeyIssuer, type KeyReach } from '../credentials-gate'
-import { type AuditEventInput, auditLabelOf } from '../db'
+import { type AuditEventInput, auditLabelOf, type RequestClient } from '../db'
 import { type RequestContext } from '../env'
 import { type Services } from '../services'
 import { type Administration } from './user-admin'
@@ -25,6 +25,8 @@ export interface AdminContext {
 	app: string
 	/** Correlation id supplied by the proxy/edge or generated at IAM. */
 	requestId: string
+	/** Where the request came from (`src/client-address.ts`), which every record of it names. */
+	client: RequestClient
 	ctx: RequestContext
 }
 
@@ -64,6 +66,7 @@ export function adminEvent(
 ): AuditEventInput {
 	return {
 		requestId: c.requestId,
+		client: c.client,
 		principalId: c.admin.id,
 		principalLabel: auditLabelOf(c.admin),
 		app: c.app,

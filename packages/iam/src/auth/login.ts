@@ -2,6 +2,7 @@ import { AUTH_HANDOFF_CHALLENGE_PARAM, AUTH_HANDOFF_STATE_PARAM } from '@fabrika
 import { type AppPresentation, installationPresentation, presentationFor, withPersonLocale } from '../app-presentation'
 import { LOCAL_DEV_ADMIN_EMAIL, LOCAL_DEV_ADMIN_ID } from '../auth'
 import { type SessionRow } from '../db'
+import type { RequestClient } from '../repositories/audit'
 
 import { type RequestContext } from '../env'
 import { authFailurePage, chooseAccountPage, loginPage } from '../password-pages'
@@ -22,6 +23,7 @@ export async function handleLogin(
 	env: AuthEnv,
 	ctx: RequestContext,
 	requestId: string,
+	client: RequestClient,
 ): Promise<Response> {
 	const url = new URL(request.url)
 	const reading = await readHandoff(
@@ -59,14 +61,14 @@ export async function handleLogin(
 			})
 		}
 		// No login here, but a terminal: the application identifies the person at it (ADR-0067 §2).
-		const identification = await identificationRedirect(request, services, handoff, presentation, requestId)
+		const identification = await identificationRedirect(request, services, handoff, presentation, requestId, client)
 		if (identification !== null) {
 			return identification
 		}
 	}
 
 	if (services.config.localDevLogin) {
-		return handleLocalLogin(request, services, env, ctx, requestId, redirect, handoff, presentation)
+		return handleLocalLogin(request, services, env, ctx, requestId, client, redirect, handoff, presentation)
 	}
 	if (services.config.authentication.password.enabled) {
 		return loginPage({
@@ -101,7 +103,7 @@ async function loginChoseApp(services: Services, login: SessionRow, app: string)
  * from the login the browser holds now; `another` ends that login like a sign-out and returns to the sign-in page of the
  * same handoff, whose verifier the app's proxy still holds.
  */
-export async function handleAccountChoice(request: Request, services: Services, requestId: string): Promise<Response> {
+export async function handleAccountChoice(request: Request, services: Services, requestId: string, client: RequestClient): Promise<Response> {
 	if (!sameOrigin(request, services.config)) {
 		return authFailurePage(await installationPresentation(services, { request }), { kind: 'cross_origin' }, 403)
 	}
@@ -121,7 +123,7 @@ export async function handleAccountChoice(request: Request, services: Services, 
 	const decision = form.get('decision')
 	if (handoff === null || (decision !== 'continue' && decision !== 'another')) return authFailurePage(presentation, { kind: 'malformed_form' }, 400)
 	if (decision === 'another') {
-		if (!await endLogin(request, services, requestId)) return authFailurePage(presentation, { kind: 'logout_unavailable' }, 503)
+		if (!await endLogin(request, services, requestId, client)) return authFailurePage(presentation, { kind: 'logout_unavailable' }, 503)
 		return signedOutRedirect(handoffLoginUrl(services, handoff))
 	}
 	const login = await currentLogin(request, services)
@@ -136,16 +138,17 @@ async function handleLocalLogin(
 	env: AuthEnv,
 	ctx: RequestContext,
 	requestId: string,
+	client: RequestClient,
 	redirect: string | null,
 	handoff: Handoff | null,
 	presentation: AppPresentation,
 ): Promise<Response> {
-	const resolved = await resolveUserPrincipal(services.repositories.principals, LOCAL_DEV_ADMIN_ID, LOCAL_DEV_ADMIN_EMAIL, requestId)
+	const resolved = await resolveUserPrincipal(services.repositories.principals, LOCAL_DEV_ADMIN_ID, LOCAL_DEV_ADMIN_EMAIL, requestId, client)
 	if (!resolved.ok) {
 		return refuseLogin(
 			services,
 			request,
-			{ requestId, principalId: null, reason: 'local_login_refused' },
+			{ requestId, client, principalId: null, reason: 'local_login_refused' },
 			() => authFailurePage(presentation, { kind: 'login_refused', reason: `local ${resolved.reason}` }, 403),
 		)
 	}
@@ -158,6 +161,7 @@ async function handleLocalLogin(
 		redirect,
 		reason: 'local_login',
 		requestId,
+		client,
 		handoff,
 	})
 }

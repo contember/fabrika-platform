@@ -14,7 +14,7 @@ import { acceptInvitation, assignMember, createScope, listMembers, requestDelega
 import { pkceChallenge, randomToken } from '../oidc'
 import { resolvePermissionsAt, resolveUserPrincipal } from '../resolve'
 import { createIamRpc } from '../rpc'
-import { CONSOLE_APP as CONSOLE, createHarness, makeServicesFor, TEST_SIGNING_KEYS } from './helpers/harness'
+import { CONSOLE_APP as CONSOLE, createHarness, makeServicesFor, NO_CLIENT, TEST_SIGNING_KEYS } from './helpers/harness'
 import {
 	APP,
 	CALLER_ENV,
@@ -333,7 +333,10 @@ for (const backend of BACKENDS) {
 			const mailbox = `${name}@partner.test`
 			const sub = `idp-${name}`
 
-			expect(await resolveUserPrincipal(f.repositories.principals, sub, mailbox, 'req-oidc-1')).toEqual({ ok: false, reason: 'external_principal' })
+			expect(await resolveUserPrincipal(f.repositories.principals, sub, mailbox, 'req-oidc-1', NO_CLIENT)).toEqual({
+				ok: false,
+				reason: 'external_principal',
+			})
 			const row = await f.repositories.principals.getPrincipalById(external.id)
 			expect(row?.external_id).toBeNull()
 			expect(await f.repositories.principals.getUserByExternalId(sub)).toBeNull()
@@ -357,7 +360,7 @@ for (const backend of BACKENDS) {
 			const audited = await f.repositories.audit.listAuditEvents({ resourceId: external.id, limit: 10 })
 			expect(audited.map((event) => event.action)).toContain('iam.principal.promote')
 
-			const claimed = await resolveUserPrincipal(f.repositories.principals, sub, mailbox, 'req-oidc-2')
+			const claimed = await resolveUserPrincipal(f.repositories.principals, sub, mailbox, 'req-oidc-2', NO_CLIENT)
 			expect(claimed).toMatchObject({ ok: true, principal: { id: external.id, external_id: sub, affiliation: 'internal' } })
 		})
 

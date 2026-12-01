@@ -20,6 +20,7 @@ function context(h: Harness, body?: unknown): AdminContext {
 		administration: { kind: 'installation' },
 		app: 'propustka',
 		requestId: 'validation-compatibility',
+		client: { ip: null, userAgent: null },
 		ctx: { waitUntil() {} },
 	}
 }

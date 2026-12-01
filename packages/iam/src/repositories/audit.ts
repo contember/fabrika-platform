@@ -17,6 +17,8 @@ export interface AuditEventRow {
 	created_at: number
 	actor_id: string | null
 	actor_label: string | null
+	client_ip: string | null
+	user_agent: string | null
 }
 
 export interface AuthLogRow {
@@ -47,6 +49,17 @@ export interface AuthLogRow {
 	terminal_id: string | null
 	/** The application that asserted that session's person on `terminal_id`. */
 	asserted_by: string | null
+	client_ip: string | null
+	user_agent: string | null
+}
+
+/**
+ * Where the request that writes a row came from (`src/client-address.ts`): the client's address as the composition's
+ * ingress wrote it, or null where it cannot see one, and the `User-Agent` the caller sent, bounded.
+ */
+export interface RequestClient {
+	readonly ip: string | null
+	readonly userAgent: string | null
 }
 
 /** A login attempt (`authenticate`) or the end of a session (`logout`). */
@@ -67,6 +80,8 @@ export interface AuditEventInput {
 	/** The agent the event was made through (ADR-0090): `oauth:<grant id>` and its label, read from a verified token. */
 	actorId?: string | null
 	actorLabel?: string | null
+	/** The request's client; absent for a row no client's request caused, or whose client IAM cannot see. */
+	client?: RequestClient | null
 }
 
 export interface AuthLogInput {
@@ -81,6 +96,8 @@ export interface AuthLogInput {
 	privileged?: boolean
 	/** The session's `terminal_id` and `asserted_by`, read from its row, never from what an application sent. */
 	terminal?: { terminalId: string; assertedBy: string } | null
+	/** The request's client; absent where IAM cannot see it. */
+	client?: RequestClient | null
 }
 
 /**
@@ -103,7 +120,7 @@ export interface SqlChange {
 export type SqlDialect = 'sqlite' | 'postgres'
 
 const AUDIT_COLUMNS =
-	'(id, request_id, principal_id, principal_label, credential_id, app, action, resource_type, resource_id, diff, metadata, created_at, actor_id, actor_label)'
+	'(id, request_id, principal_id, principal_label, credential_id, app, action, resource_type, resource_id, diff, metadata, created_at, actor_id, actor_label, client_ip, user_agent)'
 
 /** The bound values of one audit row, in `AUDIT_COLUMNS` order; `id` is the row's own. */
 function auditValues(id: string, event: AuditEventInput): unknown[] {
@@ -122,10 +139,12 @@ function auditValues(id: string, event: AuditEventInput): unknown[] {
 		unixNow(),
 		event.actorId ?? null,
 		event.actorLabel ?? null,
+		event.client?.ip ?? null,
+		event.client?.userAgent ?? null,
 	]
 }
 
-const AUDIT_PLACEHOLDERS = '?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?'
+const AUDIT_PLACEHOLDERS = '?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?'
 
 /**
  * The INSERT of one audit row, for the batch of an unconditional change it records: the row and the change commit
@@ -146,7 +165,7 @@ export function auditEventAboutStatement(db: SqlDatabase, event: AuditEventInput
 	const before = values.slice(0, 8)
 	const after = values.slice(9)
 	return db
-		.prepare(`INSERT INTO audit_events ${AUDIT_COLUMNS} SELECT ?, ?, ?, ?, ?, ?, ?, ?, (${resourceId.sql}), ?, ?, ?, ?, ?`)
+		.prepare(`INSERT INTO audit_events ${AUDIT_COLUMNS} SELECT ?, ?, ?, ?, ?, ?, ?, ?, (${resourceId.sql}), ?, ?, ?, ?, ?, ?, ?`)
 		.bind(...before, ...resourceId.binds, ...after)
 }
 
@@ -274,8 +293,8 @@ export function guardedInsert(target: string, placeholders: string, values: read
  */
 export function authLogStatement(db: SqlDatabase, input: AuthLogInput, guard?: SqlGuard): SqlStatement {
 	const insert = guardedInsert(
-		'auth_log (request_id, app, kind, principal_id, credential_id, decision, reason, privileged, created_at, terminal_id, asserted_by)',
-		'?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?',
+		'auth_log (request_id, app, kind, principal_id, credential_id, decision, reason, privileged, created_at, terminal_id, asserted_by, client_ip, user_agent)',
+		'?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?',
 		[
 			input.requestId,
 			input.app,
@@ -288,6 +307,8 @@ export function authLogStatement(db: SqlDatabase, input: AuthLogInput, guard?: S
 			unixNow(),
 			input.terminal?.terminalId ?? null,
 			input.terminal?.assertedBy ?? null,
+			input.client?.ip ?? null,
+			input.client?.userAgent ?? null,
 		],
 		guard,
 	)

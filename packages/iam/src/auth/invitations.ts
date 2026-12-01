@@ -8,6 +8,7 @@ import { passwordMinLength } from '../password-minimum'
 import { authFailurePage, invitationOutcomePage, invitationPage, invitationPasswordPage } from '../password-pages'
 import { validatePassword } from '../password-policy'
 import { parseLocale, rememberLocaleCookie } from '../person-locale'
+import type { RequestClient } from '../repositories/audit'
 import type { Services } from '../services'
 import { methodNotAllowed, readForm, redirectHeaders, sameOrigin, stringValue } from './http'
 import type { AuthEnv } from './oidc-flight'
@@ -36,6 +37,7 @@ export async function handleInvitation(
 	env: AuthEnv,
 	ctx: RequestContext,
 	requestId: string,
+	client: RequestClient,
 ): Promise<Response> {
 	const linked = await presentationFor(services, new URL(request.url).searchParams.get('app'), { request })
 	if (request.method === 'GET') {
@@ -73,7 +75,14 @@ export async function handleInvitation(
 		}
 		const password = stringValue(form?.get('password') ?? null)
 		if (password !== null) {
-			return createAndAccept(request, services, env, ctx, { invitation: offer.invitation, token: token.data, password, requestId, brand: linked.brand })
+			return createAndAccept(request, services, env, ctx, {
+				invitation: offer.invitation,
+				token: token.data,
+				password,
+				requestId,
+				client,
+				brand: linked.brand,
+			})
 		}
 		const presentation = await presentationFor(services, offer.invitation.app, { request, brand: linked.brand, locale: offer.invitation.locale })
 		return invitationPasswordPage({
@@ -145,6 +154,7 @@ async function createAndAccept(
 		readonly token: string
 		readonly password: string
 		readonly requestId: string
+		readonly client: RequestClient
 		/** The logo the request's page already read. */
 		readonly brand: InstallationBrand | null
 	},
@@ -174,6 +184,7 @@ async function createAndAccept(
 		redirect: landingUrl(presentation),
 		reason: 'invitation_enrollment',
 		requestId: input.requestId,
+		client: input.client,
 	})
 }
 

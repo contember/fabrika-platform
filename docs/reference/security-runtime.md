@@ -229,6 +229,13 @@ What the audit records prove, and what they do not:
   code running in an application (or in Control or Operations) can write a misleading actor into its own stream. IAM's
   own `audit_events` and `auth_log` rows are written by IAM from what it changed
   ([`packages/iam/src/rpc.ts`](../../packages/iam/src/rpc.ts), [`packages/iam/CLAUDE.md`](../../packages/iam/CLAUDE.md)).
+- **A sign-in's and an administrator's rows name the client's address only where the ingress sees it.** `auth_log` and
+  `audit_events` store `client_ip` and `user_agent`. The address comes from the one header the composition names
+  (`CF-Connecting-IP` on Cloudflare, the platform proxy's `X-Fabrika-Client-Ip` on AWS, whose proxy trusts its
+  balancer's subnets), never from `X-Forwarded-For`, and on the Bun root only beside the proxy's secret. It is null on
+  Zerops, whose balancer hides the client, and on Cloudflare for the console's administrator records, which reach IAM
+  over Control's service binding. The user agent is the caller's own word
+  ([`packages/iam/src/client-address.ts`](../../packages/iam/src/client-address.ts)).
 - **Audit rows live in IAM's own database.** Whoever administers that database, or controls the IAM service, can
   change or delete them; fabrika keeps no independent append-only copy. An organization that needs one exports the
   rows (`audit.list`) to storage it controls.

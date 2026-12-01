@@ -11,7 +11,7 @@ import {
 	type Scope,
 	uniquePermissions,
 } from '@fabrika/auth-core'
-import type { AuditEventInput, GrantRow, IamRepositories, PrincipalRow, RoleRow } from './db'
+import type { AuditEventInput, GrantRow, IamRepositories, PrincipalRow, RequestClient, RoleRow } from './db'
 import { normalizeEmailIdentity } from './email-identity'
 import { logWarn } from './log'
 import { ADMIN_ROLE_KEY, makeRoleSource } from './roles'
@@ -230,8 +230,8 @@ export interface UserPrincipalStore {
 }
 
 /** The record of a change a login made to its own principal: by the principal, about it, with no email in it. */
-function loginEvent(requestId: string, principalId: string, action: string): AuditEventInput {
-	return { requestId, principalId, principalLabel: principalId, app: 'propustka', action, resourceType: 'principal', resourceId: principalId }
+function loginEvent(requestId: string, client: RequestClient, principalId: string, action: string): AuditEventInput {
+	return { requestId, client, principalId, principalLabel: principalId, app: 'propustka', action, resourceType: 'principal', resourceId: principalId }
 }
 
 /**
@@ -246,10 +246,16 @@ function loginEvent(requestId: string, principalId: string, action: string): Aud
  * for `Bob@Example.com` is claimed by an IdP that says `bob@example.com` instead of lazy-creating a
  * second principal and stranding every grant on the first.
  *
- * Every write records itself in its own transaction, under the login's `requestId`: a creation, a claim, and a refresh
- * of the mailbox the IdP now reports.
+ * Every write records itself in its own transaction, under the login's `requestId` and `client`: a creation, a claim, and
+ * a refresh of the mailbox the IdP now reports.
  */
-export async function resolveUserPrincipal(db: UserPrincipalStore, sub: string, email: string, requestId: string): Promise<ResolveUserResult> {
+export async function resolveUserPrincipal(
+	db: UserPrincipalStore,
+	sub: string,
+	email: string,
+	requestId: string,
+	client: RequestClient,
+): Promise<ResolveUserResult> {
 	const mailbox = normalizeEmailIdentity(email)
 	// 1. By sub — a returning user. Refresh mailbox/label if the token's email changed.
 	const bySub = await db.getUserByExternalId(sub)
@@ -262,7 +268,7 @@ export async function resolveUserPrincipal(db: UserPrincipalStore, sub: string, 
 		}
 		if (bySub.email !== mailbox || bySub.label !== email) {
 			try {
-				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, bySub.id, 'iam.principal.refresh'))
+				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, client, bySub.id, 'iam.principal.refresh'))
 			} catch (err) {
 				// Non-fatal: the new token email may collide with another principal's
 				// unique-email row. This user is already a known principal by sub, so a
@@ -288,7 +294,7 @@ export async function resolveUserPrincipal(db: UserPrincipalStore, sub: string, 
 				// An invited-but-disabled principal — treat as not allowed.
 				return { ok: false, reason: 'disabled' }
 			}
-			const claimed = await db.claimInvitedUser(byEmail.id, sub, email, loginEvent(requestId, byEmail.id, 'iam.principal.claim'))
+			const claimed = await db.claimInvitedUser(byEmail.id, sub, email, loginEvent(requestId, client, byEmail.id, 'iam.principal.claim'))
 			if (claimed) {
 				return { ok: true, principal: claimed }
 			}
@@ -310,7 +316,7 @@ export async function resolveUserPrincipal(db: UserPrincipalStore, sub: string, 
 
 	// 3. Lazy-create, zero grants — unprivileged until granted or matched.
 	try {
-		const created = await db.createUser(sub, email, (principalId) => loginEvent(requestId, principalId, 'iam.principal.create'))
+		const created = await db.createUser(sub, email, (principalId) => loginEvent(requestId, client, principalId, 'iam.principal.create'))
 		return { ok: true, principal: created }
 	} catch (err) {
 		// Lazy-create race: two concurrent first logins for the same brand-new sub both

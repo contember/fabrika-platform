@@ -4,7 +4,7 @@ import { PASSWORD_MIN_LENGTH_FLOOR } from '@fabrika/iam-contract'
 import type { SqlDatabase, SqlQueryResult, SqlRunResult, SqlStatement } from '@fabrika/platform'
 import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { exportJWK, generateKeyPair } from 'jose'
-import { type AuthenticationMethod, createIamRepositories, type IamRepositories } from '../../db'
+import { type AuthenticationMethod, createIamRepositories, type IamRepositories, type RequestClient } from '../../db'
 import { normalizeEmailIdentity } from '../../email-identity'
 import type { OAuthConfig } from '../../oauth-config'
 import { OidcClient, type OidcMetadata } from '../../oidc'
@@ -127,6 +127,9 @@ export const TEST_SIGNING_KEYS = JSON.stringify([await exportJWK(testSigningKey)
 export const TEST_SIGNING_ENV = { FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS, ENVIRONMENT: 'stage' }
 
 /** The console gateway's app id — the default admin audience (`DEFAULT_ADMIN_AUDIENCES`). */
+/** A request whose origin the ingress did not see: what a test that is not about the client records. */
+export const NO_CLIENT: RequestClient = { ip: null, userAgent: null }
+
 export const CONSOLE_APP = 'vozka'
 
 const migration = allMigrations()

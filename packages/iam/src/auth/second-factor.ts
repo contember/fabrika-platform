@@ -1,5 +1,6 @@
 // The second factor: verifying the code of a sign-in that proved its first factor, and enrolling an authenticator app.
 // A TOTP secret is sealed under `FABRIKA_IAM_DATA_KEY` (`src/data-key.ts`); recovery codes are stored as hashes only.
+import type { RequestClient } from '../repositories/audit'
 
 import { IAM_APP } from '../admin/router'
 import { type AppPresentation, INSTALLATION_PRESENTATION, installationLanding } from '../app-presentation'
@@ -56,13 +57,14 @@ export async function handleSecondFactor(
 	env: AuthEnv,
 	ctx: RequestContext,
 	requestId: string,
+	client: RequestClient,
 ): Promise<Response> {
 	const readerFailure = (): AppPresentation => ({ ...INSTALLATION_PRESENTATION, locale: readerLocale(request) })
 	if (!sameOrigin(request, services.config)) {
 		return refuseLogin(
 			services,
 			request,
-			{ requestId, principalId: null, reason: 'login_cross_origin' },
+			{ requestId, client, principalId: null, reason: 'login_cross_origin' },
 			() => authFailurePage(readerFailure(), { kind: 'cross_origin' }, 403),
 		)
 	}
@@ -71,7 +73,7 @@ export async function handleSecondFactor(
 		return refuseLogin(
 			services,
 			request,
-			{ requestId, principalId: null, reason: 'second_factor_expired' },
+			{ requestId, client, principalId: null, reason: 'second_factor_expired' },
 			() => authFailurePage(readerFailure(), { kind: 'second_factor_expired' }, 400),
 		)
 	}
@@ -84,14 +86,19 @@ export async function handleSecondFactor(
 		return refuseLogin(
 			services,
 			request,
-			{ requestId, principalId: principal === null ? null : pending.principalId, reason: 'second_factor_expired' },
+			{ requestId, client, principalId: principal === null ? null : pending.principalId, reason: 'second_factor_expired' },
 			() => authFailurePage(readerFailure(), { kind: 'second_factor_expired' }, 400),
 		)
 	}
 	const form = await readForm(request)
 	const submitted = stringValue(form?.get('code') ?? null) ?? ''
 	const refuse = (reason: 'second_factor_invalid' | 'second_factor_throttled', problem: 'invalid' | 'throttled' | 'app_codes_unavailable') =>
-		refuseLogin(services, request, { requestId, principalId: pending.principalId, reason }, () => challengePage(services, request, pending, problem))
+		refuseLogin(
+			services,
+			request,
+			{ requestId, client, principalId: pending.principalId, reason },
+			() => challengePage(services, request, pending, problem),
+		)
 
 	const attempt = await countAttempt(services, pending.principalId, requestId)
 	if (attempt === 'blocked') return refuse('second_factor_throttled', 'throttled')
@@ -109,6 +116,7 @@ export async function handleSecondFactor(
 		redirect: pending.redirect,
 		reason: pending.reason,
 		requestId,
+		client,
 		handoff: pending.handoff,
 		rememberDevice: pending.rememberDevice,
 		secondFactor: 'verified',

@@ -11,6 +11,7 @@ import { logError } from '../log'
 import { randomToken } from '../oidc'
 import { authFailurePage, TERMINAL_ENROL_PATH, terminalEnrolledPage, terminalEnrolPage } from '../password-pages'
 import { readerLocale } from '../person-locale'
+import type { RequestClient } from '../repositories/audit'
 import { unixNow } from '../repositories/sql'
 import { resolvePermissionsAt } from '../resolve'
 import { hashToken } from '../secret'
@@ -43,9 +44,9 @@ export const TERMINAL_RELEASE_PATH = '/auth/terminals/release'
  * `GET` renders the enrolment form to a login that may enrol; `POST` enrols. A browser without a login is sent to sign
  * in and back here. The form and every refusal name no application, so they speak the reader's language (`readerLocale`).
  */
-export async function handleTerminalEnrolment(request: Request, services: Services, requestId: string): Promise<Response> {
+export async function handleTerminalEnrolment(request: Request, services: Services, requestId: string, client: RequestClient): Promise<Response> {
 	if (request.method === 'POST') {
-		return enrol(request, services, requestId)
+		return enrol(request, services, requestId, client)
 	}
 	const login = await currentLogin(request, services)
 	if (login === null) {
@@ -71,7 +72,7 @@ function readerFailure(request: Request): AppPresentation {
  * here with its `logout` row, and the enrolment's audit record. Only then are the terminal cookie set and the login
  * cookie cleared, so the terminal is never left signed in as the person who set it up.
  */
-async function enrol(request: Request, services: Services, requestId: string): Promise<Response> {
+async function enrol(request: Request, services: Services, requestId: string, client: RequestClient): Promise<Response> {
 	if (!sameOrigin(request, services.config)) {
 		return authFailurePage(readerFailure(request), { kind: 'cross_origin' }, 403)
 	}
@@ -104,6 +105,7 @@ async function enrol(request: Request, services: Services, requestId: string): P
 			sessions.revokeStatement(login.session.id),
 			audit.authLogStatement({
 				requestId,
+				client,
 				app: IAM_APP,
 				kind: 'logout',
 				principalId: login.principal.id,
@@ -112,6 +114,7 @@ async function enrol(request: Request, services: Services, requestId: string): P
 			}),
 			audit.eventStatement({
 				requestId,
+				client,
 				principalId: login.principal.id,
 				principalLabel: auditLabelOf(login.principal),
 				app: IAM_APP,
@@ -170,6 +173,7 @@ export async function identificationRedirect(
 	handoff: Handoff,
 	presentation: AppPresentation,
 	requestId: string,
+	client: RequestClient,
 ): Promise<Response | null> {
 	const browser = await browserTerminal(request, services)
 	if (browser === null) {
@@ -197,6 +201,7 @@ export async function identificationRedirect(
 			expiresAt: unixNow() + IDENTIFICATION_TTL_SECONDS,
 		}, {
 			requestId,
+			client,
 			app: IAM_APP,
 			kind: 'authenticate',
 			principalId: null,
@@ -259,7 +264,7 @@ export async function handleTerminalCompletion(request: Request, services: Servi
  * the browser here from its own sign-out, a navigation from another host. The most a cross-site request can do is end
  * the short session of whoever stands at the terminal.
  */
-export async function handleTerminalRelease(request: Request, services: Services, requestId: string): Promise<Response> {
+export async function handleTerminalRelease(request: Request, services: Services, requestId: string, client: RequestClient): Promise<Response> {
 	const url = new URL(request.url)
 	const app = url.searchParams.get('app')
 	const redirect = url.searchParams.get('redirect')
@@ -274,7 +279,7 @@ export async function handleTerminalRelease(request: Request, services: Services
 	const browser = await browserTerminal(request, services)
 	if (browser !== null) {
 		try {
-			await services.repositories.terminals.release(browser.terminal.principal_id, { requestId, app: IAM_APP, reason: 'terminal_release' })
+			await services.repositories.terminals.release(browser.terminal.principal_id, { requestId, client, app: IAM_APP, reason: 'terminal_release' })
 		} catch (err) {
 			logError(`a terminal release could not be recorded for request '${requestId}'`, err)
 			return authFailurePage(presentation, { kind: 'logout_unavailable' }, 503)

@@ -24,6 +24,7 @@ async function fixture(repositories: IamRepositories) {
 		administration: { kind: 'installation' },
 		app: 'propustka',
 		requestId: crypto.randomUUID(),
+		client: { ip: null, userAgent: null },
 		url,
 		request: new Request(url),
 		ctx: f.ctx,

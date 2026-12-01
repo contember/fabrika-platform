@@ -25,6 +25,7 @@ import {
 	ExternalGrantError,
 	type PrincipalRow,
 	principalStatus,
+	type RequestClient,
 	type RoleRow,
 } from '../db'
 import { appMemberPage } from '../membership'
@@ -44,6 +45,7 @@ interface PeopleAdministrator {
 	readonly services: Services
 	readonly principal: PrincipalRow
 	readonly requestId: string
+	readonly client: RequestClient
 	readonly resolved: ResolvedAdmin
 }
 
@@ -72,7 +74,7 @@ async function administrator(ctx: IamAppContext): Promise<PeopleAdministrator> {
 	}
 	const principal = await ctx.services.repositories.principals.getPrincipalById(admin.id)
 	if (principal === null || principalStatus(principal) === 'disabled') return fail(403, 'not_allowed')
-	return { services: ctx.services, principal, requestId: ctx.requestId, resolved: admin }
+	return { services: ctx.services, principal, requestId: ctx.requestId, client: ctx.client, resolved: admin }
 }
 
 /** The application, when it declares its people and the administrator holds its `members.manage` globally there. */
@@ -126,6 +128,7 @@ function peopleEvent(
 ): AuditEventInput {
 	return {
 		requestId: admin.requestId,
+		client: admin.client,
 		principalId: admin.principal.id,
 		principalLabel: auditLabelOf(admin.principal),
 		app,
@@ -176,7 +179,7 @@ export async function listRoleHolders(ctx: IamAppContext, input: AppInput): Prom
 	const admin = await administrator(ctx)
 	const administered = await requireAdministered(admin, input.app)
 	if (administration === null) {
-		await recordAdminAccess(admin.services, admin.resolved, admin.requestId, { method: 'POST', route: '/admin/rpc', procedure: 'appPeople.holders' })
+		await recordAdminAccess(admin.services, admin.resolved, admin, { method: 'POST', route: '/admin/rpc', procedure: 'appPeople.holders' })
 	}
 	return { app: administered.app, roles: await membership.countAppRoleHolders(administered.app) }
 }

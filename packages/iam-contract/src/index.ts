@@ -516,6 +516,13 @@ export interface AuditEventDto {
 	diff: unknown
 	metadata: unknown
 	createdAt: number
+	/**
+	 * The client's IP address as the installation's ingress saw it; null where IAM cannot see its clients, for a request
+	 * no client made (a deploy's, a scheduled job's), and on records written before IAM stored it.
+	 */
+	clientIp: string | null
+	/** The `User-Agent` the request sent, as the caller wrote it, bounded; null where none was sent or recorded. */
+	userAgent: string | null
 }
 
 export interface AuthLogDto {
@@ -531,6 +538,10 @@ export interface AuthLogDto {
 	/** The login opened a session of an installation administrator. */
 	privileged: boolean
 	createdAt: number
+	/** As `AuditEventDto.clientIp`: null where IAM cannot see the client, and on token-only mint rows. */
+	clientIp: string | null
+	/** As `AuditEventDto.userAgent`. */
+	userAgent: string | null
 }
 
 // ── Me ────────────────────────────────────────────────────────────────────────

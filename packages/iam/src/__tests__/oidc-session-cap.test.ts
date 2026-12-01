@@ -222,6 +222,7 @@ describe('the OIDC session cap — SQLite', () => {
 		const passwordUser = await harness.repositories.principals.createUser('cap-new-password', 'cap-new-password@contember.com')
 		const open = (principalId: string, authenticationMethod: AuthenticationMethod) =>
 			issueSession(new Request(`${ISSUER}/auth/callback`), services, TEST_SIGNING_ENV, ctx, {
+				client: { ip: null, userAgent: null },
 				principalId,
 				...(authenticationMethod === 'oidc' ? { idpSub: `idp-${principalId}` } : {}),
 				authenticationMethod,
