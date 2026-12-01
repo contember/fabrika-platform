@@ -86,8 +86,14 @@ export function awsPlatformExecutionRole(task: AwsPlatformTask): string {
 
 /** Operations' task role. */
 export const AWS_OPERATIONS_TASK_ROLE = 'fabrika-platform-operations'
-/** IAM's task role: with an SES identity its one grant is sending mail as it, without one it holds none. */
+/** IAM's task role: it appends to the audit export's stream and, with an SES identity, sends mail as it. */
 export const AWS_IAM_TASK_ROLE = 'fabrika-platform-iam'
+/**
+ * The audit export's log group and its one stream (IAM's `FABRIKA_IAM_AUDIT_EXPORT`, ADR-0094). Outside the prefixes
+ * whose retention a run converges, and with no retention of its own: it keeps the records after IAM prunes them.
+ */
+export const AWS_IAM_AUDIT_LOG_GROUP = '/fabrika/audit/iam'
+export const AWS_IAM_AUDIT_LOG_STREAM = 'export'
 
 /** Operations' blob bucket. */
 export function awsOperationsBucket(accountId: string): string {
@@ -318,7 +324,21 @@ export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 		},
 	}
 
-	// Always there, so IAM's task definition always names a role that exists: removing the mail grant drops the policy
+	// Kept when the stack goes, like the buckets: it is the copy that outlives the database.
+	resources['IamAuditLogGroup'] = {
+		Type: 'AWS::Logs::LogGroup',
+		DeletionPolicy: 'Retain',
+		UpdateReplacePolicy: 'Retain',
+		Properties: { LogGroupName: AWS_IAM_AUDIT_LOG_GROUP },
+	}
+	resources['IamAuditLogStream'] = {
+		Type: 'AWS::Logs::LogStream',
+		// Its events are the copy: deleting the stream deletes them, whatever the group keeps.
+		DeletionPolicy: 'Retain',
+		UpdateReplacePolicy: 'Retain',
+		Properties: { LogGroupName: { Ref: 'IamAuditLogGroup' }, LogStreamName: AWS_IAM_AUDIT_LOG_STREAM },
+	}
+	// Always there, so IAM's task definition always names a role that exists: removing the mail grant drops that policy
 	// alone, and an IAM task ECS starts meanwhile still gets its role, whatever stack of the run comes between.
 	resources['IamTaskRole'] = {
 		Type: 'AWS::IAM::Role',
@@ -327,7 +347,16 @@ export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 			Path: AWS_PLATFORM_PATH,
 			PermissionsBoundary: awsPlatformBoundaryArn(a),
 			AssumeRolePolicyDocument: trust('ecs-tasks.amazonaws.com', a, { like: `arn:aws:ecs:${r}:${a}:*` }),
-			...(input.sesIdentity === undefined ? {} : { Policies: [policy('mail', [awsSesSendStatement(a, input.sesIdentity)])] }),
+			Policies: [
+				// Appending and reading the stream's last event (IAM's restart reads it back); never deleting either.
+				policy('audit-export', [
+					allow(
+						['logs:PutLogEvents', 'logs:GetLogEvents'],
+						[`arn:aws:logs:${r}:${a}:log-group:${AWS_IAM_AUDIT_LOG_GROUP}:log-stream:${AWS_IAM_AUDIT_LOG_STREAM}`],
+					),
+				]),
+				...(input.sesIdentity === undefined ? [] : [policy('mail', [awsSesSendStatement(a, input.sesIdentity)])]),
+			],
 		},
 	}
 

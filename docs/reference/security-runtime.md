@@ -237,9 +237,13 @@ What the audit records prove, and what they do not:
   over Control's service binding. The user agent is the caller's own word
   ([`packages/iam/src/client-address.ts`](../../packages/iam/src/client-address.ts)). Both are personal data, and they
   are kept as long as their row: `auth_log` 30 days by default, `audit_events` until `AUDIT_RETENTION_DAYS` says otherwise.
-- **Audit rows live in IAM's own database.** Whoever administers that database, or controls the IAM service, can
-  change or delete them; fabrika keeps no independent append-only copy. An organization that needs one exports the
-  rows (`audit.list`) to storage it controls.
+- **Audit rows live in IAM's own database, and a long-running IAM copies them to a sink the installation names**
+  ([ADR-0094](../decisions/0094-iam-exports-its-audit-records-to-a-sink.md), `packages/iam/src/audit-export/`). Whoever
+  administers that database, or controls the IAM service, can change or delete the rows; the copy holds what was
+  exported before that. On AWS the sink is the CloudWatch log group `/fabrika/audit/iam`, which IAM's task role only
+  appends to and reads; it has no retention, so it keeps the client addresses and user agents after IAM prunes their
+  rows. While a sink is configured, retention deletes only rows the sink holds. Cloudflare and Zerops name no sink: an
+  organization that needs a copy there exports the rows (`audit.list`) to storage it controls.
 - **"Always on" has one known exception:** an OIDC discovery or token request that throws skips the refusal path, so
   that failed sign-in may answer 500 without an `auth_log` row
   ([backlog 206](../backlog/206-iam-token-and-oidc-hardening.md)).

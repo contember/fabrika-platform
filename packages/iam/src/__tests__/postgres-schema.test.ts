@@ -153,6 +153,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0048_agent_write_passkey.sql' },
 			{ bundle: 'iam', name: '0049_agent_write_passkey_credential.sql' },
 			{ bundle: 'iam', name: '0050_request_client.sql' },
+			{ bundle: 'iam', name: '0051_audit_export.sql' },
 		])
 	})
 
@@ -1044,7 +1045,7 @@ describe.skipIf(!hasPostgres)('the Bun entrypoint, end to end on Postgres', () =
 		const assembled: Runtime = {
 			env,
 			ctx: { waitUntil: tasks.waitUntil },
-			config: { port: 0, rpcKey: RPC_KEY, proxyKey: PROXY_KEY, proxySecret: '', clientAddressHeader: undefined },
+			config: { port: 0, rpcKey: RPC_KEY, proxyKey: PROXY_KEY, proxySecret: '', clientAddressHeader: undefined, auditExport: null },
 			shutdown: () => tasks.drain(),
 		}
 		return { handler: createFetchHandler(assembled), drain: () => tasks.drain() }
@@ -1160,7 +1161,7 @@ describe.skipIf(!hasPostgres)('the proxy mint surface, end to end on Postgres', 
 		const assembled: Runtime = {
 			env,
 			ctx: { waitUntil: tasks.waitUntil },
-			config: { port: 0, rpcKey: RPC_KEY, proxyKey: options.proxyKey ?? PROXY_KEY, proxySecret: '', clientAddressHeader: undefined },
+			config: { port: 0, rpcKey: RPC_KEY, proxyKey: options.proxyKey ?? PROXY_KEY, proxySecret: '', clientAddressHeader: undefined, auditExport: null },
 			shutdown: () => tasks.drain(),
 		}
 		return createFetchHandler(assembled)
@@ -1333,7 +1334,7 @@ describe.skipIf(!hasPostgres)('the Bun handler never leaks internals on an unhan
 		const assembled: Runtime = {
 			env,
 			ctx: { waitUntil: tasks.waitUntil },
-			config: { port: 0, rpcKey: '', proxyKey: '', proxySecret: '', clientAddressHeader: undefined },
+			config: { port: 0, rpcKey: '', proxyKey: '', proxySecret: '', clientAddressHeader: undefined, auditExport: null },
 			shutdown: () => tasks.drain(),
 		}
 		const res = await createFetchHandler(assembled)(new Request('http://localhost:18191/.well-known/jwks.json'))

@@ -29,6 +29,7 @@ import { parseOidcSessionSeconds } from '../oidc-session'
 import { BUN_PBKDF2_COST } from '../password-crypto'
 import { parseRetention } from '../retention'
 import { parseAdminAudiences } from '../services'
+import { type AuditExportConfig, parseAuditExportConfig } from './audit-export/config'
 
 /** Config that exists ONLY off Workers — the process's own knobs, not part of the service's `Env`. */
 export interface ProcessConfig {
@@ -60,6 +61,8 @@ export interface ProcessConfig {
 	 * undefined where this installation cannot see its clients (`src/client-address.ts`).
 	 */
 	clientAddressHeader: string | undefined
+	/** The sink this process exports the audit records to (`FABRIKA_IAM_AUDIT_EXPORT`), or null for none. */
+	auditExport: AuditExportConfig | null
 }
 
 /** What a composition root hands the process besides `process.env` — never an environment variable. */
@@ -133,6 +136,7 @@ export async function createRuntime(source: Record<string, string | undefined> =
 		proxyKey: sharedSecret(source, 'FABRIKA_IAM_PROXY_KEY'),
 		proxySecret,
 		clientAddressHeader: clientAddressHeader(source[IAM_CLIENT_ADDRESS_HEADER_VARIABLE], proxySecret),
+		auditExport: parseAuditExportConfig(source),
 	}
 	// IAM keeps its provider's configuration as the switch for delivery; Control holds the transport that delivers.
 	const platformEmailSender = controlUrl !== undefined && emailConfigured ? relaySender(controlUrl, config.rpcKey) : undefined

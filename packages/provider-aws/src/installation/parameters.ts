@@ -53,7 +53,7 @@ import { AWS_DATABASE_SERVICES, awsDatabasePasswordParameter, awsDatabaseUrl } f
 import { AWS_GENERATED, AWS_UPGRADE_MAY_ADD, awsProviderVariableKind, isAwsDataVariable, isAwsOptionVariable } from './model'
 import { awsNetworkEnvironment, awsNetworkLayout } from './network'
 import type { AwsIamRetention } from './record'
-import { AWS_PLATFORM_SERVICE_PORT, awsOperationsBucket, awsPlatformParameters } from './runtime'
+import { AWS_IAM_AUDIT_LOG_GROUP, AWS_IAM_AUDIT_LOG_STREAM, AWS_PLATFORM_SERVICE_PORT, awsOperationsBucket, awsPlatformParameters } from './runtime'
 import type { AwsServicesInput } from './services'
 
 /** The installation's scheme: every platform host has an ACM certificate on the platform balancer. */
@@ -176,6 +176,11 @@ export async function desiredAwsParameters(input: AwsParametersInput): Promise<D
 	const iam = new Map([['FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS', String(authLogDays)]])
 	// Without an audit retention IAM keeps every audit event: the variable is written only for one.
 	if (auditDays !== null) iam.set('FABRIKA_IAM_AUDIT_RETENTION_DAYS', String(auditDays))
+	// IAM exports its audit records to the runtime stack's log group, as its task role (ADR-0094).
+	iam.set(
+		'FABRIKA_IAM_AUDIT_EXPORT',
+		JSON.stringify({ kind: 'cloudwatch', region: plan.region, logGroup: AWS_IAM_AUDIT_LOG_GROUP, logStream: AWS_IAM_AUDIT_LOG_STREAM }),
+	)
 	const aws: Readonly<Record<PlatformService, ReadonlyMap<string, string>>> = {
 		iam,
 		operations: s3('FABRIKA_OPERATIONS_BLOB'),

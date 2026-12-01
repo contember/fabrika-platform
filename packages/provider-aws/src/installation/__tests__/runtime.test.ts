@@ -6,6 +6,8 @@ import { describe, expect, test } from 'bun:test'
 import { awsControlPolicies } from '../access'
 import { awsNetworkOutputs } from '../network'
 import {
+	AWS_IAM_AUDIT_LOG_GROUP,
+	AWS_IAM_AUDIT_LOG_STREAM,
 	AWS_PLATFORM_NAMESPACE,
 	AWS_PLATFORM_TASKS,
 	AWS_RUNTIME_STACK,
@@ -175,6 +177,37 @@ describe("the platform services' foundation", () => {
 		expect(() => awsRuntimeStack({ ...input, bucketVersioning: 'on', noncurrentVersionDays: 0 })).toThrow('1 to 35 days')
 	})
 
+	test("IAM's audit export has its own kept log group and stream, which IAM's task role appends to and reads alone", () => {
+		const template = JSON.parse(JSON.stringify(stack.template)).Resources
+		expect(template['IamAuditLogGroup']).toMatchObject({
+			Type: 'AWS::Logs::LogGroup',
+			DeletionPolicy: 'Retain',
+			UpdateReplacePolicy: 'Retain',
+			Properties: { LogGroupName: AWS_IAM_AUDIT_LOG_GROUP },
+		})
+		// No retention: the group keeps what IAM's own retention prunes.
+		expect(template['IamAuditLogGroup'].Properties['RetentionInDays']).toBeUndefined()
+		expect(template['IamAuditLogStream']).toEqual({
+			Type: 'AWS::Logs::LogStream',
+			DeletionPolicy: 'Retain',
+			UpdateReplacePolicy: 'Retain',
+			Properties: { LogGroupName: { Ref: 'IamAuditLogGroup' }, LogStreamName: AWS_IAM_AUDIT_LOG_STREAM },
+		})
+		expect(resources['IamTaskRole']?.Properties['Policies']).toEqual([{
+			PolicyName: 'audit-export',
+			PolicyDocument: {
+				Version: '2012-10-17',
+				Statement: [{
+					Effect: 'Allow',
+					Action: ['logs:PutLogEvents', 'logs:GetLogEvents'],
+					Resource: [`arn:aws:logs:eu-central-1:123456789012:log-group:${AWS_IAM_AUDIT_LOG_GROUP}:log-stream:${AWS_IAM_AUDIT_LOG_STREAM}`],
+				}],
+			},
+		}])
+		const others = Object.entries(resources).filter(([name]) => name !== 'IamTaskRole' && name !== 'IamAuditLogGroup' && name !== 'IamAuditLogStream')
+		expect(JSON.stringify(others)).not.toContain(AWS_IAM_AUDIT_LOG_GROUP)
+	})
+
 	test("Control's role reaches none of it but its run logs", () => {
 		const statements: readonly { Effect: string; Action?: readonly string[]; Resource: readonly string[] }[] = JSON.parse(
 			JSON.stringify(
@@ -195,6 +228,11 @@ describe("the platform services' foundation", () => {
 			['arn:aws:ssm:eu-central-1:123456789012:parameter/fabrika/platform/iam/FABRIKA_IAM_SIGNING_KEYS', ['ssm:GetParameters', 'ssm:PutParameter']],
 			['arn:aws:logs:eu-central-1:123456789012:log-group:/fabrika/platform/control:log-stream:x', ['logs:GetLogEvents', 'logs:FilterLogEvents']],
 			['arn:aws:s3:::fabrika-operations-123456789012/x', ['s3:GetObject', 's3:PutObject']],
+			[
+				`arn:aws:logs:eu-central-1:123456789012:log-group:${AWS_IAM_AUDIT_LOG_GROUP}:log-stream:${AWS_IAM_AUDIT_LOG_STREAM}`,
+				['logs:PutLogEvents', 'logs:GetLogEvents', 'logs:DeleteLogStream'],
+			],
+			[`arn:aws:logs:eu-central-1:123456789012:log-group:${AWS_IAM_AUDIT_LOG_GROUP}`, ['logs:DeleteLogGroup', 'logs:PutRetentionPolicy']],
 		]
 		for (const [resource, actions] of targets) {
 			for (const action of actions) {

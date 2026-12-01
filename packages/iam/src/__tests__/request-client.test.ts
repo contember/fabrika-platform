@@ -51,7 +51,7 @@ function bunRoot(h: Harness, ctx: RequestContext, header: string | undefined): (
 	return createFetchHandler({
 		env: env(h),
 		ctx,
-		config: { port: 0, rpcKey: '', proxyKey: '', proxySecret: PROXY_SECRET, clientAddressHeader: header },
+		config: { port: 0, rpcKey: '', proxyKey: '', proxySecret: PROXY_SECRET, clientAddressHeader: header, auditExport: null },
 		shutdown: () => Promise.resolve(),
 	})
 }
