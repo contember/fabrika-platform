@@ -387,7 +387,8 @@ this one import.
   Domain holds the hostname yet, or a hostname in no zone of the account fails the step. MX, TXT, CAA and the like stay
   beside a Custom Domain. A hostname the proxy already holds costs one read; a new one also needs Zone Read and DNS Read
   on the account token. The reads go through the `cloudflareApi` collaborator, no redirect followed. This stops a
-  takeover through the registry; a hostile checkout never holds the account token to publish one itself (ADR-0086).
+  takeover through the registry; in a runner deploy a hostile checkout never holds the account token to publish one
+  itself (ADR-0086).
   A change of the hostname between the read and wrangler's write is not caught either;
   Control's registry is what keeps two environments off one domain.
 - **Proxy invocation logs stay disabled.** The reserved handoff callback carries a one-time code in

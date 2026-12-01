@@ -94,7 +94,9 @@ same path as any other.
    name of another environment of the same application is refused like another application's: production's application
    Worker treats whatever reaches it over a service binding as its proxy's authenticated hop, so a stage Worker bound
    to it could act as any person in production, and a stage queue could dead-letter into production's. Its bindings are resources the deploy rebuilds
-   (D1, KV, R2, queues, Durable Objects, workflows, Vectorize, Analytics Engine) or plain bindables (services, IAM, AI).
+   (D1, KV, R2, queues, Durable Objects, workflows) or plain bindables (services, IAM). The manifest also carries
+   Vectorize, Analytics Engine and AI bindings, but the generated-config bounds still refuse their keys, as for every
+   application deploy; admitting them is a decision of its own.
    A container (an image built from the checkout's Dockerfile) and a second Worker are refused in the build.
 7. **A Control that relies on the isolated build says so in the job.** Every job's approved access carries
    `isolatedBuild: true`. The approved access is a strict object, so a runner older than this decision, which would
