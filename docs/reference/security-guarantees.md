@@ -44,8 +44,10 @@ with the authors. How to report a vulnerability, and which releases get fixes, i
   the application's own process, so code that takes that process over (a malicious dependency, a remote code
   execution) acts with everything the application holds
   ([runtime: what an application environment holds](security-runtime.md#what-an-application-environment-holds)).
-- **On Cloudflare a deploy is only as trustworthy as the repository.** Repository code runs at deploy beside the
-  account-wide API token, so a hostile commit there can reach the whole Cloudflare account, beyond the one application
+- **On Cloudflare repository code never meets the account token in a runner deploy.** The build runs the commit as a
+  user of its own with no credential and no secret, and the deploy that holds the account-wide API token runs none of
+  its code ([ADR-0086](../decisions/0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)).
+  The token stays account-wide and resource names are owned by a naming rule
   ([backlog 86](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md)). On Zerops
   the build gets no application secret and no platform credential: the build container reads the service's variables
   as empty, and the generated build lifts only the source-map upload key

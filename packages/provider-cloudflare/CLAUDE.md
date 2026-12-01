@@ -218,8 +218,7 @@ this one import.
     `KVStateStorage` uses it verbatim;
   - an application config has no `routes`, and `workers_dev` and `preview_urls` are `false`. Cloudflare turns
     both URLs on by default. Only the proxy the deployer built is routed, and only on the run's own domain.
-    Repository code holds the account token, so on Cloudflare this is a strong default, not a boundary
-    (backlog 86).
+    A runner deploy runs no repository code beside the account token (ADR-0086), so this holds against the checkout.
 - **An application binds IAM's Worker by the remote name Control names** (`CloudflareRunnerJob.iamService` →
   `FABRIKA_IAM_SERVICE` → `CloudflareDeployRun.iamService`), which `IamApplicationReference` writes over the
   `${env}-propustka-worker` the application's own `iamServiceReference()` emits, in the application Worker and its
@@ -304,8 +303,9 @@ this one import.
   verdict to the outcome file on every failed, non-dry deploy (`failedDeployOutcome`, `src/cli.ts`): untouched when it failed
   before its first step, or when only `build`, `check` and `provision-resources` ran (`changedNothing`, `src/plan.ts`, an
   allowlist). The runner sets it itself for a refused job,
-  a failed clone or install, and keeps the executor's only on a failed run. Control then reopens an object a migration
-  deploy restricted. Absent means "may have changed something"; repository code could forge the report (backlog 86).
+  a failed clone, install or build (the build holds no credential), and keeps the executor's only on a failed run. Control then reopens an object a migration
+  deploy restricted. Absent means "may have changed something". Repository code cannot forge the report: the build
+  has exited and been reaped before the runner clears the file, and the deploy runs none of its code (ADR-0086).
 - **The plan is ordered step kinds**, not free-form work: `build` → `check` → `provision-resources` →
   `migrate` → `deploy-worker` → `reconcile-schema` → `sync-secrets`. `build` is present exactly when the config sets
   `pipeline.build`, and `check` exactly when Control approved the run (`run.approved`, `platformResources: 'refuse'`):
@@ -387,8 +387,8 @@ this one import.
   Domain holds the hostname yet, or a hostname in no zone of the account fails the step. MX, TXT, CAA and the like stay
   beside a Custom Domain. A hostname the proxy already holds costs one read; a new one also needs Zone Read and DNS Read
   on the account token. The reads go through the `cloudflareApi` collaborator, no redirect followed. This stops a
-  takeover through the registry, not a hostile checkout: repository code holds the account token (backlog 86) and could
-  publish the Custom Domain itself. A change of the hostname between the read and wrangler's write is not caught either;
+  takeover through the registry; a hostile checkout never holds the account token to publish one itself (ADR-0086).
+  A change of the hostname between the read and wrangler's write is not caught either;
   Control's registry is what keeps two environments off one domain.
 - **Proxy invocation logs stay disabled.** The reserved handoff callback carries a one-time code in
   its query string, and Cloudflare's automatic invocation metadata is outside the proxy's redaction

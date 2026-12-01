@@ -578,8 +578,8 @@ deployer writes (`iamBindingProps`): `{ app }` on the proxy, and
 `{ app, worker: 'application' }` on the application Worker, to which IAM refuses a
 delegation grant (ADR-0022 rule 6). The refusal holds from an environment's first
 deploy on a release that writes the mark, and only against code without the account
-credential: until backlog 86 lands, repository code holds `CLOUDFLARE_API_TOKEN` and
-can deploy its Worker with unmarked props past these checks (ADR-0048). An unmarked
+credential: a runner deploy runs none of the repository's code beside `CLOUDFLARE_API_TOKEN`
+(ADR-0086), and a local deploy runs the operator's own (ADR-0048). An unmarked
 binding is served, so a proxy deployed by an older release keeps working. **Operator
 step after an upgrade to that release:** once IAM and the runner run it, redeploy every
 Cloudflare application environment. Until its next deploy, an environment's application

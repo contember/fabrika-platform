@@ -97,9 +97,9 @@ Worker has no public route, and nothing else can bind it
 application Worker forwards each request to its environment's Durable Object with the secret, which the object
 verifies, because any Worker on the account can bind an exported object class
 ([ADR-0065](0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md)).
-This holds only against code without the account credential: until backlog 86 lands, repository code
-holds `CLOUDFLARE_API_TOKEN` and can bind or expose the application Worker directly
-([ADR-0048](0048-bind-cloudflare-delivery-to-the-recorded-commit.md#on-cloudflare-these-are-a-strong-default-not-a-security-boundary)).
+This holds only against code without the account credential. A runner deploy runs none of the repository's code
+beside `CLOUDFLARE_API_TOKEN` ([ADR-0086](0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)); a local deploy runs the operator's own
+([ADR-0048](0048-bind-cloudflare-delivery-to-the-recorded-commit.md#on-cloudflare-the-runner-deploy-keeps-repository-code-away-from-the-token)).
 
 IAM stays **global**: one identity database, one audit log, one console. The proxy is **stateless**
 and per deployment boundary: one per namespace on Zerops, one per app environment on Cloudflare. An
@@ -846,7 +846,7 @@ recognises a membership transport by it. The proxy's binding carries no mark, so
 keeps obtaining grants; an application Worker deployed before the mark keeps reaching `requestDelegation` until its
 next deploy, so an upgraded installation redeploys every Cloudflare application environment
 ([`provider-bundles.md`](../reference/provider-bundles.md)). As with rule 1, the mark holds only against code without
-the account credential (backlog 86). The platform audiences are IAM
+the account credential, which a runner deploy keeps from repository code (ADR-0086). The platform audiences are IAM
 (`propustka`), the console (`vozka`), Operations and every admin audience. A contract application is
 one whose IAM schema carries `contract: true`; `schemaFromContract` sets it. `listPrincipals` is
 refused for an application token; an application lists the members of a value with IAM's
@@ -970,7 +970,7 @@ nothing. The surface serves no `requestDelegation`: only the proxy obtains a gra
   `PropustkaApplication`, which serves both the proxy's mint and redemption calls and the SDK's, so any
   application Worker can call `exchangeAuthCode`. `requestDelegation` IAM refuses to the application Worker's marked
   binding (rule 6), from the environment's first deploy on the release that writes the mark, and, as rule 1 says,
-  only against code without the account credential (backlog 86). We accept this: exploiting it needs a first-party Worker
+  only against code without the account credential (ADR-0086). We accept this: exploiting it needs a first-party Worker
   with the binding, a live code and that browser's handoff verifier. Key issuing and device approval are
   not on that entrypoint; only platform components bind IAM's default one.
 
