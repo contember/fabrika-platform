@@ -9,7 +9,7 @@ import { platformNames } from '../platform-names'
 import type { PlatformIamTarget } from '../provider'
 import { defaultReconcileSchema } from '../schema'
 import { initCommand } from './init'
-import { assertCloudflareMcpAuthoringOff } from './mcp-authoring'
+import { cloudflareMcpAuthoring } from './mcp-authoring'
 
 const EMAIL_PROVIDERS = Object.keys(builtinEmailProviders).join(', ')
 const EMAIL_PROVIDER_VARIABLES = builtinEmailProviderVariables.map((variable) => variable.name).join(', ')
@@ -71,7 +71,8 @@ const deployPlatform = async (argv: readonly string[], forceDryRun: boolean): Pr
 	const iam = platformIam()
 	// Refused before any component deploys, so the stage stops with nothing written.
 	refuseMcpClientsVariable(process.env[MCP_CLIENTS_VARIABLE], MCP_CLIENTS_VARIABLE)
-	assertCloudflareMcpAuthoringOff(process.env)
+	// A malformed switch stops the stage too; each component's config reads it again (IAM's and the control plane's).
+	cloudflareMcpAuthoring(process.env)
 	const rootCwd = process.cwd()
 	for (const component of platformComponents(args)) {
 		const absolute = resolve(rootCwd, component.configPath)

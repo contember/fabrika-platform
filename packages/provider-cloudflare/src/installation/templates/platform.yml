@@ -177,7 +177,7 @@ jobs:
           # The OAuth client list earlier releases read. IAM's registry holds the clients now, and this stage refuses a
           # set variable, naming the ways out (ADR-0089). Leave it unset.
           FABRIKA_PLATFORM_MCP_CLIENTS_JSON: ${{ vars.FABRIKA_PLATFORM_MCP_CLIENTS_JSON }}
-          # MCP authoring (ADR-0089): not supported on Cloudflare yet, so `on` is refused.
+          # MCP authoring (ADR-0089 §4), `on` or `off`: IAM registers the console's /mcp while it is on.
           FABRIKA_PLATFORM_MCP_AUTHORING: ${{ vars.FABRIKA_PLATFORM_MCP_AUTHORING }}
           # One of the installation's hosts IAM's OAuth config lists: no external application's resource may be on one.
           OPERATIONS_HOSTNAME: ${{ vars.OPERATIONS_HOSTNAME }}
@@ -227,7 +227,7 @@ jobs:
           FABRIKA_CONTROL_BOOTSTRAP_ADMINS: ${{ vars.FABRIKA_CONTROL_BOOTSTRAP_ADMINS }}
           # The former OAuth client list: this stage refuses it too, before it deploys anything (ADR-0089).
           FABRIKA_PLATFORM_MCP_CLIENTS_JSON: ${{ vars.FABRIKA_PLATFORM_MCP_CLIENTS_JSON }}
-          # MCP authoring (ADR-0089): not supported on Cloudflare yet, so `on` is refused.
+          # MCP authoring (ADR-0089 §4), `on` or `off`: the console publishes and serves /mcp while it is on.
           FABRIKA_PLATFORM_MCP_AUTHORING: ${{ vars.FABRIKA_PLATFORM_MCP_AUTHORING }}
           # The installation's mail transport, the same set as IAM's: the control plane hands it to every application
           # whose job declares `mailer: 'installation'`. Its credentials become Worker secrets of the control plane only.
