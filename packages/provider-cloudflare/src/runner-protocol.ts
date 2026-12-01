@@ -43,17 +43,17 @@ export const IAM_SERVICE_ENV = 'FABRIKA_IAM_SERVICE'
  */
 export const TRACE_SAMPLING_ENV = 'FABRIKA_CLOUDFLARE_TRACE_SAMPLING'
 
-/** A head sampling rate as Cloudflare accepts one: from 0 to 1. */
-export const isTraceSampling = (rate: number): boolean => Number.isFinite(rate) && rate >= 0 && rate <= 1
+/** The text of a rate: a decimal with at most six places, so a number's `String` (the runner's copy) never has an exponent. */
+const TRACE_SAMPLING_TEXT = /^\d+(\.\d{1,6})?$/
 
-/**
- * Decode the trace sampling rate. Undefined when unset or empty; anything but a decimal from 0 to 1 with at most six
- * places fails, so the rate's `String` (the runner's copy) never takes exponent form.
- */
+/** A head sampling rate as Cloudflare accepts one, from 0 to 1, whose `String` reads back as itself. */
+export const isTraceSampling = (rate: number): boolean => Number.isFinite(rate) && rate >= 0 && rate <= 1 && TRACE_SAMPLING_TEXT.test(String(rate))
+
+/** Decode the trace sampling rate. Undefined when unset or empty; anything else `isTraceSampling` refuses fails. */
 export const parseTraceSampling = (raw: string | undefined): number | undefined => {
 	const value = raw?.trim() ?? ''
 	if (value === '') return undefined
-	const rate = /^\d+(\.\d{1,6})?$/.test(value) ? Number(value) : Number.NaN
+	const rate = TRACE_SAMPLING_TEXT.test(value) ? Number(value) : Number.NaN
 	if (!isTraceSampling(rate)) throw new Error(`${TRACE_SAMPLING_ENV} must be a decimal from 0 to 1 with at most six places, for example 0.1`)
 	return rate
 }

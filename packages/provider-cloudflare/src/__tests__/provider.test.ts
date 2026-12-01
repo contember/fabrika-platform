@@ -846,8 +846,13 @@ describe('Cloudflare provider', () => {
 			{ enabled: true, traces: { enabled: false, head_sampling_rate: 0 } },
 			{ logs: proxyLogs, traces: { enabled: false, head_sampling_rate: 0 } },
 		])
-		// Without a rate the configs carry no `traces`, as before the installation could set one.
+		// Without a rate the platform writes none: the proxy has no `traces`, the application keeps what it authored.
 		expect(await observabilityOf(bindingIam(iamServiceReference()))).toEqual([undefined, { logs: proxyLogs }])
+		const ownTraces = { enabled: true, traces: { enabled: true, head_sampling_rate: 1 } }
+		expect(await observabilityOf(withRawOptions(bindingIam(iamServiceReference()), { observability: ownTraces }))).toEqual([
+			ownTraces,
+			{ logs: proxyLogs },
+		])
 	})
 
 	test('with an IAM Worker named, a binding to the env-prefixed one is a binding to a platform resource', async () => {

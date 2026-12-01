@@ -896,7 +896,7 @@ describe('Cloudflare control provider', () => {
 		expect(cloudflareRunnerJobSchema.safeParse(sampled).success).toBe(true)
 		expect((await jobsWith(0)).map((job) => job.traceSampling)).toEqual([0])
 		expect((await jobsWith(undefined)).map((job) => 'traceSampling' in job)).toEqual([false])
-		for (const traceSampling of [-0.1, 1.5, Number.NaN]) {
+		for (const traceSampling of [-0.1, 1.5, Number.NaN, 1e-7]) {
 			expect(cloudflareRunnerJobSchema.safeParse({ ...sampled, traceSampling }).success).toBe(false)
 		}
 	})

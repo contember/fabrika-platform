@@ -700,11 +700,15 @@ A Cloudflare installation turns on Workers traces with `FABRIKA_CLOUDFLARE_TRACE
 Environment: a head sampling rate from 0 to 1 with at most six decimal places (`0` turns traces off). IAM's Worker
 writes it into its own `observability.traces`; Control carries it as a Worker var and sends it with every application
 deploy, which writes it on the application Worker (and so its Durable Object) and on its proxy, over anything the
-application authored. Unset, no Worker gets `traces` and Cloudflare keeps them off; logs are unchanged either way. A
-malformed value fails the IAM and Control stages. What a trace stores is Cloudflare's, kept seven days and counted as
-observability usage: the request's full URL (the proxy's sign-in callback with its single-use code included), each D1
-statement's text, and each object SQL statement with its bound values (`cloudflare.durable_object.query.bindings`), so
-the application's data. An existing installation picks the variable up after `init` is re-run (the workflow passes it)
+application authored. Unset, the platform writes no `traces`: IAM and every proxy stay off, and an application Worker
+keeps whatever `traces` it authored (off unless it authored them); `0` turns them off on every Worker. Logs are
+unchanged either way. A malformed value fails the IAM and Control stages. What a trace stores is Cloudflare's, kept seven
+days and counted as observability usage
+([span attributes](https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/)): the
+request's full URL (the proxy's sign-in callback with its single-use code included), each D1 statement's text, each
+object SQL statement with its bound values (`cloudflare.durable_object.query.bindings`), so the application's data, and
+every outbound request's URL with its query, storage keys (KV, the object's key-value API, the Cache API), R2 object keys
+and metadata, and the caller's location and user agent. An existing installation picks the variable up after `init` is re-run (the workflow passes it)
 and an application deploy after the Control stage that follows.
 
 The CLI maps the official `cloudflare` and `zerops` ids to
