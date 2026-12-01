@@ -615,12 +615,15 @@ on its credentialed rows only. A `protocol` or `health` row may arrive without i
 authenticates such a request itself, and such requests also arrive unfronted — at IAM's own Worker on
 Cloudflare, and over the private hops between the services.
 
-An installation service gets no proxy secret, with one exception for attribution. On Zerops IAM writes `X-Request-Id`
-to `auth_log` and `audit_events`, and anything on the platform project's private network can reach IAM's port and
-write it. So Caddy sets `X-Fabrika-Proxy-Secret` on the route of IAM's session owner, from
-`FABRIKA_INSTALLATION_PROXY_SECRET_IAM`, and IAM holds the same variable. IAM reads that header only from a request
-whose secret matches (digests compared in constant time). Any other request shares one client bucket and gets a
-generated request id. IAM keys no client bucket on `X-Fabrika-Client-Ip` there: behind the Zerops balancer it is the
+An installation service gets no secret of its own; the platform proxy sends IAM's, for attribution only. IAM writes
+`X-Request-Id`, and where its composition names it the client address, to `auth_log` and `audit_events`, and anything
+on the platform's private network can reach IAM's port and write either. So Caddy sets `X-Fabrika-Proxy-Secret` from
+`FABRIKA_INSTALLATION_PROXY_SECRET_IAM` on every installation route of the proxy that owns IAM's session: IAM's own,
+and Control's, whose console gateway relays an administrator's request to IAM's `/admin/*` with its headers. IAM
+holds the same variable and reads those headers only from a request whose secret matches (digests compared in
+constant time). Any other request shares one client bucket, gets a generated request id and records no address. IAM's
+Bun root reads `X-Fabrika-Client-Ip` only where its provider names it (`FABRIKA_IAM_CLIENT_ADDRESS_HEADER`): on AWS,
+where Caddy trusts only the balancer's subnets, and locally; never on Zerops, where behind the balancer it is the
 balancer for every client. A missing secret is never a refusal by itself; the shared bucket refuses once it is
 exhausted. This is attribution, not a second enforcement decision. `platform deploy` derives the secret as
 HMAC-SHA256 of the label `fabrika-installation-proxy-secret:iam` keyed by `FABRIKA_IAM_PROVISIONING_KEY`, which every deploy already holds,

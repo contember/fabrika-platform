@@ -235,7 +235,8 @@ What the audit records prove, and what they do not:
   balancer's subnets), never from `X-Forwarded-For`, and on the Bun root only beside the proxy's secret. It is null on
   Zerops, whose balancer hides the client, and on Cloudflare for the console's administrator records, which reach IAM
   over Control's service binding. The user agent is the caller's own word
-  ([`packages/iam/src/client-address.ts`](../../packages/iam/src/client-address.ts)).
+  ([`packages/iam/src/client-address.ts`](../../packages/iam/src/client-address.ts)). Both are personal data, and they
+  are kept as long as their row: `auth_log` 30 days by default, `audit_events` until `AUDIT_RETENTION_DAYS` says otherwise.
 - **Audit rows live in IAM's own database.** Whoever administers that database, or controls the IAM service, can
   change or delete them; fabrika keeps no independent append-only copy. An organization that needs one exports the
   rows (`audit.list`) to storage it controls.

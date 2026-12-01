@@ -102,10 +102,13 @@ own proxy is built. Its build context is the commit's repository root with the m
 - **A contract app's upstream hop carries its proxy secret on Zerops** (ADR-0022 rule 5): step 3 sets
   `X-Fabrika-Proxy-Secret` from `{env.<proxySecretVariable(app.id)>}`, so the secret is in no generated
   file. An unset variable sends an empty secret, which the application refuses; the auth service only
-  warns at boot (`appsWithoutProxySecret`), because one proxy fronts a whole namespace. The one installation
-  route with a secret is IAM's session owner (`iamSessionOwner`), from `{env.FABRIKA_INSTALLATION_PROXY_SECRET_IAM}`:
-  it proves only who wrote the request id; without it IAM keys every request on one shared bucket. Every other
-  installation service gets none, and the Cloudflare Worker sets none: its service binding is the authenticated hop.
+  warns at boot (`appsWithoutProxySecret`), because one proxy fronts a whole namespace. On the proxy that
+  owns IAM's session (`iamSessionOwner`), every installation route carries IAM's secret, from
+  `{env.FABRIKA_INSTALLATION_PROXY_SECRET_IAM}`: IAM's own, and Control's, whose console gateway relays it to IAM's
+  `/admin/*`. It proves only who wrote the request id and the client address; without it IAM keys every request on one
+  shared bucket and records no address. A proxy without an owner (a namespace proxy) sends installation services none,
+  and the Cloudflare Worker sets none: its service binding is the authenticated hop. The owner is baked into
+  `caddy.json` at build time (`FABRIKA_PROXY_SESSION_OWNER_JSON`, a build argument of `Dockerfile`, `null` by default).
 - **The token cache is best-effort and per-process.** Every entry is re-verified against the JWKS
   before it is trusted, and `null` (no cache) is a supported configuration that changes only how many
   times IAM is called — never which requests are allowed. ADR-0022 requires the proxy to stay
@@ -191,7 +194,8 @@ It observes and injects; it holds no counter (ADR-0022 forbids proxy state a dec
 a per-isolate counter on Cloudflare would be defeated by the next colo anyway). The upstream that owns
 the state keys its per-client abuse bucket on what arrives: a contract application's public procedures
 (and a 0.4/0.5/0.6 application's forms), whose buckets `@fabrika/app` keeps in the application's database. IAM
-keys on the header its own ingress writes, `CF-Connecting-IP` on Cloudflare, and on none behind the Zerops balancer.
+keys on, and records, the header its own ingress writes: `CF-Connecting-IP` on Cloudflare, `X-Fabrika-Client-Ip` on AWS
+(Caddy trusts only the balancer's subnets) and locally, and none behind the Zerops balancer.
 
 | Hop                        | `X-Fabrika-Client-Ip`                         | `X-Forwarded-For`              | `CF-Connecting-IP`         |
 | -------------------------- | --------------------------------------------- | ------------------------------ | -------------------------- |
