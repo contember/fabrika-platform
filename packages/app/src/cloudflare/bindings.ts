@@ -2,7 +2,7 @@
 // entrypoint, the SPA's Workers Assets and the owners' proxy Workers.
 
 import { DecodedIamMembership, DecodedIamTerminals } from '@fabrika/auth'
-import type { IamMembershipRpc, IamTerminalRpc, MintFromKeyResult } from '@fabrika/auth-core'
+import type { IamMembershipRpc, IamTerminalRpc, Jwks, MintFromKeyResult } from '@fabrika/auth-core'
 import { parseJwks } from '@fabrika/jwks'
 import { z } from 'zod/v4'
 import { BootError, type IamKeySource } from '../implement/boot.js'
@@ -23,18 +23,46 @@ export function method(target: unknown, name: string): ((...args: unknown[]) => 
 	return typeof found === 'function' ? (...args) => Reflect.apply(found, target, args) : null
 }
 
-export function bindingKeySource(binding: unknown): IamKeySource {
+/** How long a key set fetched ahead waits for the verification it was fetched for; past that, that one fetches its own. */
+export const JWKS_PREFETCH_HOLD_MS = 10_000
+
+/** IAM's key set over the binding, which a cold start may fetch ahead of its first verification. */
+export interface BindingKeySource extends IamKeySource {
+	/**
+	 * Starts a call whose answer the next `getJwks` within `JWKS_PREFETCH_HOLD_MS` takes; one that failed is no answer,
+	 * and that `getJwks` calls again. The verifier's own cache and rotation rules apply to the answer as to any other.
+	 */
+	prefetch(): void
+}
+
+export function bindingKeySource(binding: unknown): BindingKeySource {
 	const getJwks = method(binding, 'getJwks')
 	if (getJwks === null) {
 		throw new BootError(['the IAM binding is missing (env.IAM); the platform binds it to every application Worker'])
 	}
+	const fetchJwks = async (): Promise<Jwks> => {
+		const jwks = parseJwks(await getJwks())
+		if (jwks === null) {
+			throw new Error('IAM returned no usable key set')
+		}
+		return jwks
+	}
+	let ahead: { readonly answer: Promise<Jwks>; readonly at: number } | null = null
+	const held = (): Promise<Jwks> | null => (ahead !== null && Date.now() - ahead.at < JWKS_PREFETCH_HOLD_MS ? ahead.answer : null)
 	return {
-		async getJwks() {
-			const jwks = parseJwks(await getJwks())
-			if (jwks === null) {
-				throw new Error('IAM returned no usable key set')
+		prefetch() {
+			if (held() !== null) {
+				return
 			}
-			return jwks
+			const answer = fetchJwks()
+			// Its failure belongs to the call that takes it, which calls again; one nobody takes is dropped.
+			answer.catch(() => {})
+			ahead = { answer, at: Date.now() }
+		},
+		getJwks() {
+			const answer = held()
+			ahead = null
+			return answer === null ? fetchJwks() : answer.catch(fetchJwks)
 		},
 	}
 }

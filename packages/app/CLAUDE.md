@@ -1291,8 +1291,11 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   answering the 409; it never overwrites it. A transition is acknowledged only after that put succeeds and, for
   a restriction, after the drain: every invocation the new mode forbids has finished or `DRAIN_BOUND_MS` passed, and
   every kicked or scheduled run has been aborted through its admission's signal. A request below the published
-  generation is the 409 `stale_generation` naming the published state. A cold start reads the state before anything
-  else: absent is `open`, any other failure answers 503 to every request, ops included, and is retried by the next one.
+  generation is the 409 `stale_generation` naming the published state. A cold start reads the state before it loads,
+  boots or serves anything: absent is `open`, any other failure answers 503 to every request, ops included, and is
+  retried by the next one. An ordinary event's cold start reads the migration record and IAM's key set beside it
+  (`#readAhead`): a read that failed is no answer, and the boot or the verification reads again; the record read
+  stands for the boot's own read only when no other boot and no ops request started since it (nor was one under way).
   `dispatch.ts`'s `runGated` admits each invocation by kind (`read`, `write`, `webhook`, `kick`, `job`,
   `framework-job`): `read-only` admits reads only, `closed` and `inspect` nothing, and `inspect` never boots. Every
   SQLite write of the object goes through the fenced storage adapter, which checks the mode and the generation the event
@@ -1301,7 +1304,8 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   dispatch answers as `maintenanceRefusal()` (503 with `Retry-After`) and records as no failure. Outside `open` the object applies no migration; a boot that finds one pending refuses ordinary traffic
   until `migrate` runs it under the published generation.
 - **A migrating boot writes a record first** (ADR-0069 §3, `cloudflare/migration-record.ts`). After the application's
-  `boot()`, the object reads `__fabrika/ops/<object>.migration.json` in `FABRIKA_FILES`; a record without an outcome is
+  `boot()`, the object reads `__fabrika/ops/<object>.migration.json` in `FABRIKA_FILES` (or takes the cold start's read
+  of it, above); a record without an outcome is
   reconciled from its own ledger rows (none `rolled_back`, all `committed`, else `diverged`, which only marks it).
   With files pending it puts a new record (id, the `FABRIKA_VERSION` binding's id or `null`, the bookmark, the files)
   by a conditional put, applies every pending file of both bundles in one `transactionSync` that ends in

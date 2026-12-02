@@ -198,6 +198,16 @@ request retries the read without waiting for an eviction. Pending migrations the
 | `read-only`, `closed` | neither migrates nor boots; ordinary requests answer 503 with `Retry-After`; ops requests are served |
 | `inspect`             | never migrates and never boots                                                                       |
 
+A cold start's ordinary event reads two more things beside the state, so it waits for the slowest read rather than the
+sum of them: the migration record (below) and IAM's key set for its first token verification. Both are reads only, and
+nothing uses them before the state allowed the boot; an event the state refuses uses neither. A read that failed is no
+answer: the boot reads the record again and the verification calls IAM again, so neither turns into a refusal or an
+admission of its own. The record read stands for the boot's own read only when that boot is the first the instance
+starts after it, no ops request was under way when it started, and none started in between. Only the object writes its
+record, in a boot or in an ops request (`migrate`, a restore's verify), so such a read holds what the boot would have
+read. A key set read ahead serves only the first verification within 10 s; the verifier's own cache and rotation rules
+then apply to it as to any other.
+
 **The migrating boot.** A cold start in `open` that finds a pending migration, at a release that records the
 migration bookmark, does all of it inside the `blockConcurrencyWhile` that holds every other event back:
 

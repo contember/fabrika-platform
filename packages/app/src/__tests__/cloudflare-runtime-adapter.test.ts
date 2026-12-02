@@ -13,7 +13,7 @@ import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
 import { applicationMigrations } from '../build'
 import { type ApplicationState, type ApplicationStorage, type ContractWorkerOptions, createContractWorker, FabrikaApplication } from '../cloudflare'
 import { TICK_HEADER } from '../cloudflare/application'
-import { bindingAssets } from '../cloudflare/bindings'
+import { bindingAssets, bindingKeySource, JWKS_PREFETCH_HOLD_MS } from '../cloudflare/bindings'
 import { CLOUDFLARE_FILES_BINDING } from '../cloudflare/names'
 import { FILE_SWEEP_JOB } from '../files/kinds'
 import type { CrashEvents, ProcessCrashKind } from '../implement/crashes'
@@ -414,6 +414,45 @@ function tagsOf(envelope: string | undefined): unknown {
 	const event: unknown = JSON.parse(envelope?.split('\n')[2] ?? 'null')
 	return typeof event === 'object' && event !== null ? Reflect.get(event, 'tags') : null
 }
+
+describe("IAM's key set on the IAM binding", () => {
+	test('a key set fetched ahead is taken once and only within the hold; one that failed is fetched again', async () => {
+		let calls = 0
+		let failing = false
+		const source = bindingKeySource({
+			getJwks: () => {
+				calls++
+				return failing ? Promise.reject(new Error('IAM is down')) : keySource.getJwks()
+			},
+		})
+		const jwks = await keySource.getJwks()
+		let now = Date.parse('2026-12-01T12:00:00.000Z')
+		const clock = spyOn(Date, 'now').mockImplementation(() => now)
+		try {
+			source.prefetch()
+			source.prefetch()
+			expect(calls).toBe(1)
+			expect(await source.getJwks()).toEqual(jwks)
+			expect(calls).toBe(1)
+			// Taken once: a later call, a forced refetch included, asks IAM.
+			expect(await source.getJwks()).toEqual(jwks)
+			expect(calls).toBe(2)
+
+			source.prefetch()
+			now += JWKS_PREFETCH_HOLD_MS
+			expect(await source.getJwks()).toEqual(jwks)
+			expect(calls).toBe(4)
+
+			failing = true
+			source.prefetch()
+			failing = false
+			expect(await source.getJwks()).toEqual(jwks)
+			expect(calls).toBe(6)
+		} finally {
+			clock.mockRestore()
+		}
+	})
+})
 
 describe('the crash reports of the environment object', () => {
 	test("an isolate's first failed boot is reported once; once one booted, its rejections are reported", async () => {
