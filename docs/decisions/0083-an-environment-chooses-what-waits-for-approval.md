@@ -192,10 +192,13 @@ names none for is asked by the number its subject gives (`Merge pull request #N`
 when that pull request's merge commit is the commit. A pull request's review counts when it is its reviewer's latest
 that sets a state, approves, is not by a bot or by the pull request's author, and its reviewer's GitHub account is
 linked to a person who holds `access.approve` at the coordinates when the deploy runs (IAM's
-`githubAccounts.reviewers`). It approves the plan of the access check Control posted on the reviewed commit for the
-environment (`pull_request_access_checks`) against the snapshot the environment publishes now, and only when the review
-was submitted after that check: a later publication has no such check until Control posts one, and the review predates
-it. The check's lines are the deploy's classification of every kind (endpoints, roles, tables, migrations, database
+`githubAccounts.reviewers`). It approves the plan of the access check that the reviewed commit's check run showed for the
+environment when the review was submitted, and only when that check compared with the snapshot the environment publishes
+now. `pull_request_access_checks` records when GitHub accepted each check's post and when another post on the head
+replaced it (a new baseline, a re-run, an unreadable head), marked before that post goes out; a check that compares with
+the current publication but had been replaced, as after a return to an earlier publication, was not what the reviewer
+saw, and the check job posts it again. After a later publication the check the reviewer saw compares with another
+snapshot, so the review stops counting. The check's lines are the deploy's classification of every kind (endpoints, roles, tables, migrations, database
 code, SQL statements), and they must have fit the check run on GitHub whole. Control reads the reviewed commit again,
 and imports the review only when the commit gives the check's snapshot digest and Control classifies it into the
 check's lines, so a Control upgrade in between that words a line otherwise counts the review for nothing. The plan,
@@ -207,8 +210,10 @@ lines the plan held, and every other line waits. A review approves only a plan o
 passkey: it carries none and counts as one approver. Where `requesterMayApprove` is off, the author's linked person may
 not approve it, and an author linked to no person leaves nobody who may. A GitHub failure, a range that is not a plain
 advance or holds more commits than Control reads, more reviews than Control reads, no posted check and a commit a
-deploy would refuse count no review, and the lines wait. A re-run of the check restarts its time, so a review before
-the re-run counts no more. Turning it on weakens what deciding takes, like `planBinding: after-state`.
+deploy would refuse count no review, and the lines wait. So does another application of the same repository with an
+environment of the same name: its check run carries the same name, and GitHub shows one run per name. The check run
+renders each line as one Markdown line without HTML, so a name an application chose cannot hide the lines after it.
+Turning it on weakens what deciding takes, like `planBinding: after-state`.
 
 A server module's SQL statement is a subject of its own (`sql-statement:<file>@<digest>`), matched by file and text,
 never by line, as the diff matches it. Its fragment is how many times the file holds that text, the raw SQL every

@@ -184,4 +184,5 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [312](312-hashed-spa-chunks-are-downloaded-on-every-load.md): Every SPA answer carries `no-store`, so a 1 MB hashed chunk is downloaded again on every load; caching hashed files needs an ADR-0022 decision and a manifest change.
 - [313](313-hashed-spa-chunks-could-skip-the-application-worker.md): On Cloudflare every SPA file starts the application Worker (~315 ms in a new isolate); Workers Assets could answer hashed chunks first, at the cost of the application's own check.
 - [314](314-isolate-wide-promises-awaited-across-objects.md): `setup.booted` and `WorkloadCredential.#pending` are isolate-wide promises that other Durable Object instances await; one whose I/O context ended may never settle.
+- [315](315-github-review-import-gaps.md): A GitHub review's evidence points to a check row a re-run rewrites, the import runs under the namespace lease, and who counts is judged at the deploy.
 - [10](10-app-scope-secrets-on-zerops.md) — Control refuses an `app`-scoped secret on Zerops today; record that as the decision, or replicate per service.
