@@ -237,6 +237,8 @@ const deploy = (
 		readonly platformIam?: PlatformIamTarget
 		/** The pointer Control records; none by default. */
 		readonly applicationObjects?: ApplicationObjects
+		/** Where a relocation moved the files bucket, as Control records it; none by default. */
+		readonly filesLocation?: LocationHint
 		/** Cloudflare's API; by default every hostname is free in a zone of the account. */
 		readonly cloudflareApi?: CloudflareApiFetch
 	} = {},
@@ -296,6 +298,7 @@ const deploy = (
 		...(options.traceSampling === undefined ? {} : { traceSampling: options.traceSampling }),
 		...(options.locationHint === undefined ? {} : { locationHint: options.locationHint }),
 		...(options.applicationObjects === undefined ? {} : { applicationObjects: options.applicationObjects }),
+		...(options.filesLocation === undefined ? {} : { filesLocation: options.filesLocation }),
 		dryRun: options.dryRun ?? false,
 		signal: options.signal ?? new AbortController().signal,
 		log: (line) => {
@@ -1879,6 +1882,30 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		expect(filesBucket().options).toEqual({ name: 'demo-files' })
 	})
 
+	test('a relocated files bucket is bound by its own name and created at its location; a run without one binds the original (ADR-0070 §12)', async () => {
+		const filesBucket = (): R2Bucket => {
+			const bucket = provisioned().app.options.bindings?.['FABRIKA_FILES']
+			if (!(bucket instanceof R2Bucket)) throw new Error('the application Worker binds no files bucket')
+			return bucket
+		}
+		await deploy(rec, config(), { contract: notesArtifact, filesLocation: 'eeur', locationHint: 'weur' })
+		expect(filesBucket().options).toEqual({ name: 'demo-files-eeur', locationHint: 'eeur' })
+		expect((await generatedConfig('stage-demo')).r2_buckets).toEqual([{ binding: 'FABRIKA_FILES', bucket_name: 'stage-demo-files-eeur' }])
+		rec.provisions.length = 0
+		// An older Control, or an environment never relocated: the bucket it was created with.
+		await deploy(rec, config(), { contract: notesArtifact })
+		expect(filesBucket().options).toEqual({ name: 'demo-files' })
+		expect((await generatedConfig('stage-demo')).r2_buckets).toEqual([{ binding: 'FABRIKA_FILES', bucket_name: 'stage-demo-files' }])
+	})
+
+	test('a relocated environment refuses an application Worker that binds the original files bucket', async () => {
+		const original = { r2_buckets: [{ binding: 'FABRIKA_FILES', bucket_name: 'stage-demo-files' }] }
+		const binds = config({
+			resources: () => new Worker({ dir: '.', ...PRIVATE, name: 'demo', compatibility_flags: [], bindings: { X: emitting(original) }, main: ENTRY }),
+		})
+		await expect(deploy(rec, binds, { filesLocation: 'eeur' })).rejects.toThrow('must bind `FABRIKA_FILES` once, to `stage-demo-files-eeur`')
+	})
+
 	test('an application on a framework before 0.9, or a run from a Control that names no release, keeps the stateless Worker (ADR-0062)', async () => {
 		for (const framework of ['0.8.1', null]) {
 			await deploy(rec, config(), { contract: notesArtifact, framework })
@@ -1944,6 +1971,16 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		})
 		await expect(deploy(rec, long, { appId: id })).rejects.toThrow(
 			`the files bucket \`stage-${id}-files\` of \`${id}@stage\` is not a valid R2 bucket name`,
+		)
+		expect(rec.provisions).toEqual([])
+		// A name that fits only until a relocation appends its location.
+		const fits = `a${'b'.repeat(49)}`
+		const relocated = config({
+			id: fits,
+			resources: () => new Worker({ dir: '.', ...PRIVATE, name: fits, compatibility_flags: [], bindings: {}, main: ENTRY }),
+		})
+		await expect(deploy(rec, relocated, { appId: fits, filesLocation: 'eeur' })).rejects.toThrow(
+			`the files bucket \`stage-${fits}-files-eeur\` of \`${fits}@stage\` is not a valid R2 bucket name`,
 		)
 		expect(rec.provisions).toEqual([])
 	})
