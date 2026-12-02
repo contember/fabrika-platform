@@ -41,6 +41,8 @@ const IAM: Readonly<Record<string, Judged>> = {
 	'grants.delete': { category: 'grants' },
 	'grantRequests.decide': { exempt: `deciding a pending item: ${ALWAYS_A_PERSON}` },
 	'grantApproval.set': { exempt: "Control's mirror of the approval configuration, the provisioning key only" },
+	'githubAccounts.link': { exempt: 'a GitHub account Control proved, linked to its person; grants nothing, the provisioning key only' },
+	'githubAccounts.unlink': { exempt: NARROWS },
 	'scopeValues.list': { exempt: 'a read served as a mutation; writes nothing' },
 	'apps.setReturnOrigins': { exempt: `where IAM returns an application's sign-in: ${INSTALLATION}` },
 	'connections.revoke': { exempt: NARROWS },

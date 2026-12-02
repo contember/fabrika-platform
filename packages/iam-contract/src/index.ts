@@ -313,6 +313,37 @@ export interface SetGrantApprovalRequest {
 	agentWrite?: AgentWriteGate
 }
 
+/** A person's GitHub account, linked through Control's GitHub App user authorization (ADR-0083). */
+export interface GitHubAccountDto {
+	principalId: string
+	githubUserId: number
+	login: string
+	linkedAt: number
+}
+
+export interface LinkGitHubAccountRequest {
+	principalId: string
+	githubUserId: number
+	login: string
+}
+
+export interface GitHubAccountOfResponse {
+	account: GitHubAccountDto | null
+}
+
+export interface GitHubReviewersRequest {
+	githubUserIds: number[]
+	app: string
+}
+
+/** A linked GitHub account's person and their permissions at `app`, as a token minted there would carry them. */
+export interface GitHubReviewerDto {
+	githubUserId: number
+	principalId: string
+	label: string
+	permissions: PermissionEntry[]
+}
+
 // ── Apps (read-only; the live registry derived from the schema tables) ────────
 
 /** The set of app ids IAM knows about — the choices for a grant's `app`. */
@@ -957,6 +988,13 @@ export interface IamAdminRpcContract {
 	/** An application environment's approval gates in IAM: the provisioning key's alone, which Control holds. */
 	grantApproval: {
 		set: RpcProcedure<SetGrantApprovalRequest, SetGrantApprovalRequest>
+	}
+	/** A person's linked GitHub account: the provisioning key's alone, which Control holds; Control proves the account first. */
+	githubAccounts: {
+		link: RpcProcedure<LinkGitHubAccountRequest, GitHubAccountDto>
+		unlink: RpcProcedure<PrincipalIdInput, OkResponse>
+		of: RpcProcedure<PrincipalIdInput, GitHubAccountOfResponse>
+		reviewers: RpcProcedure<GitHubReviewersRequest, ListResponse<GitHubReviewerDto>>
 	}
 	connections: {
 		list: RpcProcedure<ListSessionsInput, CursorList<UserConnectionDto>>

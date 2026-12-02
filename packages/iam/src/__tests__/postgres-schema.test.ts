@@ -154,6 +154,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0049_agent_write_passkey_credential.sql' },
 			{ bundle: 'iam', name: '0050_request_client.sql' },
 			{ bundle: 'iam', name: '0051_audit_export.sql' },
+			{ bundle: 'iam', name: '0052_github_accounts.sql' },
 		])
 	})
 
@@ -216,6 +217,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'passkeys',
 				'passkey_challenges',
 				'passkeys_rp_moved',
+				'github_accounts',
 			]
 		) {
 			expect(names).toContain(table)
