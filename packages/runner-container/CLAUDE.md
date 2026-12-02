@@ -27,8 +27,8 @@ bun run docker:smoke    # the real build sandbox: the user switch, /proc, the ne
   `kill -KILL -1` as the build user (one pass of the kernel, which a process that keeps forking cannot outrun), then
   kills what a walk of `/proc` still finds until none is left; tini (PID 1 of the image) collects them. It runs as the
   spawner's `onExit`, before the step's pipes are drained: a process the step left behind may hold them open, and a reap
-  after the step would wait for it forever. Each sandboxed step is killed after `SANDBOX_STEP_TIMEOUT_MS` (15 minutes,
-  below the runner Worker's 18-minute deadline) and fails the run with a line that says so.
+  after the step would wait for it forever. The sandboxed steps share `BUILD_BUDGET_MS` (15 minutes from the run's start, below the runner Worker's 18-minute
+  deadline): a step still running then is killed and fails the run with a line that names it.
 - **The build gets no secret.** It reads `<runId>.build/access.json` and `values.json` (`buildValuesOf`: vars and the
   managed values that are not credentials). The deploy's values and access files are written only after the build's
   processes are gone.

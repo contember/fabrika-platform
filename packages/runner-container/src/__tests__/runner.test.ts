@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { contractDigest } from '../../../auth-core/src/endpoint-digest'
-import { Runner, type RunnerEnv, SANDBOX_STEP_TIMEOUT_MS, type SpawnHandlers, type SpawnResult, type SpawnSpec } from '../runner'
+import { BUILD_BUDGET_MS, Runner, type RunnerEnv, type SpawnHandlers, type SpawnResult, type SpawnSpec } from '../runner'
 import type { SandboxCommand } from '../sandbox'
 import { bunSpawner, createSpawner } from '../spawn'
 import { passthroughSandbox } from './helpers/sandbox'
@@ -1309,19 +1309,28 @@ describe('build sandbox', () => {
 		expect(rec.some(({ spec }) => isDeploy(spec))).toBe(false)
 	})
 
-	test('every sandboxed step is bounded and reaped by the spawner; one that ran out of time fails the run, saying so', async () => {
+	test('every sandboxed step is reaped by the spawner within the build budget; one that ran out of it fails the run, saying so', async () => {
 		const rec: RecordedSpawn[] = []
-		const runner = new Runner(baseJob(), withSandbox(makeSpawner(rec, (spec) => (isBuild(spec) ? { exitCode: 137, timedOut: true } : { exitCode: 0 }))))
+		let clock = 1_000_000
+		// Each spawn takes a minute of the run's budget.
+		const env = withSandbox(makeSpawner(rec, (spec) => {
+			clock += 60_000
+			return isBuild(spec) ? { exitCode: 137, timedOut: true } : { exitCode: 0 }
+		}))
+		const runner = new Runner(baseJob(), { ...env, now: () => clock })
 		const seen: string[] = []
 		runner.subscribe((line) => seen.push(line.text))
-		expect(await runner.run()).toMatchObject({ state: 'failed', exitCode: 137, error: 'the build failed (exit 137)', untouched: true })
+		const stopped = "the build ran past the build's 15 minutes and was stopped"
+		expect(await runner.run()).toMatchObject({ state: 'failed', exitCode: 137, error: stopped, untouched: true })
 		const sandboxed = rec.filter(({ spec }) => spec.replaceEnv === true)
-		expect(sandboxed.length).toBeGreaterThan(0)
-		for (const { spec } of sandboxed) {
-			expect(spec.timeoutMs).toBe(SANDBOX_STEP_TIMEOUT_MS)
-			expect(spec.onExit).toBeDefined()
-		}
-		expect(seen).toContain('fabrika-cloudflare-executor ran past 15 minutes and was stopped')
+		expect(sandboxed.map(({ spec }) => spec.args[0])).toEqual(['install', 'build'])
+		for (const { spec } of sandboxed) expect(spec.onExit).toBeDefined()
+		// One budget for the run: each step gets what the steps before it, and the clone, left of it.
+		const budgets = sandboxed.map(({ spec }) => spec.timeoutMs ?? Number.NaN)
+		expect(budgets[0]).toBeLessThan(BUILD_BUDGET_MS)
+		expect(budgets).toEqual([...budgets].sort((a, b) => b - a))
+		expect(budgets[1]).toBe((budgets[0] ?? 0) - 60_000)
+		expect(seen).toContain(stopped)
 		expect(rec.some(({ spec }) => isDeploy(spec))).toBe(false)
 	})
 

@@ -60,8 +60,10 @@ const OUTCOME_TOO_LARGE = 'runner outcome file exceeds the size limit'
 const OUTCOME_MALFORMED = 'runner outcome file is malformed'
 const UNEXPECTED_FAILURE = 'runner execution failed unexpectedly'
 
-/** How long one step of the build sandbox may run: below the runner Worker's 18-minute deadline for the whole run. */
-export const SANDBOX_STEP_TIMEOUT_MS = 15 * 60_000
+/** How long after its start a run's sandboxed steps may still run: below the runner Worker's 18-minute deadline for the run. */
+export const BUILD_BUDGET_MS = 15 * 60_000
+
+const outOfBudget = (step: string): string => `the ${step} ran past the build's ${BUILD_BUDGET_MS / 60_000} minutes and was stopped`
 const HEAD_FAILED = 'git HEAD verification failed'
 const HEAD_TOO_LARGE = 'git HEAD output exceeds the size limit'
 const HEAD_MALFORMED = 'git HEAD output is malformed'
@@ -375,11 +377,15 @@ export class Runner {
 		return { PATH: BUILD_PATH, HOME: `${this.buildDir}/home`, TMPDIR: `${this.buildDir}/tmp`, WRANGLER_SEND_METRICS: 'false' }
 	}
 
-	/** A step of the build sandbox, reaped as soon as its process exits, whatever it left running, and bounded in time. */
-	private async sandboxStep(spec: Omit<SandboxCommand, 'env'>): Promise<SpawnResult> {
+	/**
+	 * A step of the build sandbox, reaped as soon as its process exits, whatever it left running, and stopped once the run's
+	 * build budget is spent.
+	 */
+	private async sandboxStep(step: string, spec: Omit<SandboxCommand, 'env'>): Promise<SpawnResult> {
 		const command = this.env.sandbox.command({ ...spec, env: this.sandboxEnv() })
-		const result = await this.step({ ...command, onExit: () => this.env.sandbox.reap(), timeoutMs: SANDBOX_STEP_TIMEOUT_MS })
-		if (result.timedOut === true) this.emit('meta', `${spec.command} ran past ${SANDBOX_STEP_TIMEOUT_MS / 60_000} minutes and was stopped`)
+		const timeoutMs = Math.max(1, this.startedAt + BUILD_BUDGET_MS - this.env.now())
+		const result = await this.step({ ...command, onExit: () => this.env.sandbox.reap(), timeoutMs })
+		if (result.timedOut === true) this.emit('meta', outOfBudget(step))
 		return result
 	}
 
@@ -682,11 +688,13 @@ export class Runner {
 		// Frozen, as the Zerops build installs: a `bun.lock` that disagrees with package.json fails it. Without a `bun.lock`
 		// bun installs unpinned versions; Control refuses to approve a contract application's commit without one. Lifecycle
 		// scripts run here, with network and as the build user, holding nothing of the runner's.
-		const install = await this.sandboxStep({ command: 'bun', args: [...CHECKOUT_INSTALL_ARGS], cwd: dir, network: true })
+		const install = await this.sandboxStep('install', { command: 'bun', args: [...CHECKOUT_INSTALL_ARGS], cwd: dir, network: true })
 		if (install.exitCode !== 0) {
 			this.untouched = true
 			this.finish('failed', {
-				error: `bun ${CHECKOUT_INSTALL_ARGS.join(' ')} failed (exit ${install.exitCode}); a bun.lock that does not match package.json fails it`,
+				error: install.timedOut === true
+					? outOfBudget('install')
+					: `bun ${CHECKOUT_INSTALL_ARGS.join(' ')} failed (exit ${install.exitCode}); a bun.lock that does not match package.json fails it`,
 			})
 			this.emit('meta', `Install failed (exit ${install.exitCode})`)
 			return this.status()
@@ -694,13 +702,15 @@ export class Runner {
 		const access = this.job.approvedAccess === undefined ? [] : [`--access=${this.buildDir}/access.json`]
 		if (this.job.approvedAccess?.checker !== undefined && this.job.dryRun !== true) {
 			// Still with network, and outside the checkout, so no code of it runs: the tools the checks run at pinned releases.
-			const fetched = await this.sandboxStep({
+			const fetched = await this.sandboxStep('tool fetch', {
 				command: EXECUTOR,
 				args: ['build', '--fetch-tools', ...access],
 				cwd: `${this.buildDir}/tmp`,
 				network: true,
 			})
-			if (fetched.exitCode !== 0) return this.refuse(`fetching the check tools failed (exit ${fetched.exitCode})`)
+			if (fetched.exitCode !== 0) {
+				return this.refuse(fetched.timedOut === true ? outOfBudget('tool fetch') : `fetching the check tools failed (exit ${fetched.exitCode})`)
+			}
 		}
 		this.emit(
 			'meta',
@@ -713,11 +723,14 @@ export class Runner {
 		if (this.job.domain !== undefined) buildArgs.push(`--domain=${this.job.domain}`)
 		if (this.job.dryRun === true) buildArgs.push('--dry-run')
 		this.emit('meta', `Running in the build sandbox: ${EXECUTOR} ${buildArgs.join(' ')}`)
-		const built = await this.sandboxStep({ command: EXECUTOR, args: buildArgs, cwd: dir, network: false })
+		const built = await this.sandboxStep('build', { command: EXECUTOR, args: buildArgs, cwd: dir, network: false })
 		if (built.exitCode !== 0) {
 			// The build holds no credential, so a failed one changed nothing.
 			this.untouched = true
-			this.finish('failed', { exitCode: built.exitCode, error: `the build failed (exit ${built.exitCode})` })
+			this.finish('failed', {
+				exitCode: built.exitCode,
+				error: built.timedOut === true ? outOfBudget('build') : `the build failed (exit ${built.exitCode})`,
+			})
 			this.emit('meta', `Build failed (exit ${built.exitCode})`)
 			return this.status()
 		}
