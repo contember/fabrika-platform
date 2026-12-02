@@ -109,14 +109,16 @@ jobs:
             chrislusf/seaweedfs:4.42 mini -dir=/data -s3.port=9000 \
             -s3.autoCreateBucket=false -master.telemetry=false
 
-          for attempt in {1..30}; do
+          # mini creates the bucket once, after its Admin server is ready, which mini itself allows 120 s.
+          for attempt in {1..120}; do
             if docker exec fabrika-test-s3 curl -fsS -o /dev/null 'http://127.0.0.1:8888/buckets/fabrika-test/?limit=1'; then
-              break
+              exit 0
             fi
-            echo "Waiting for SeaweedFS bucket (${attempt}/30)"
+            echo "Waiting for SeaweedFS bucket (${attempt}/120)"
             sleep 1
           done
-          docker exec fabrika-test-s3 curl -fsS -o /dev/null 'http://127.0.0.1:8888/buckets/fabrika-test/?limit=1'
+          docker logs fabrika-test-s3
+          exit 1
 
       # `test-timings.json` holds each file's measured duration (`bun run test:timings`), so the shards split by time.
       - name: Run a shard of the main suite
