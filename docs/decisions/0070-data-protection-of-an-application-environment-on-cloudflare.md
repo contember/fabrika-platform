@@ -516,15 +516,19 @@ move it, each to the bucket the application Worker is found to bind.
 2. **Create** the target near the hint. A reported location other than the hint fails the operation
    (`relocation_location_mismatch`); nothing is frozen.
 3. **Scan** the source. An object larger than one copy request takes (below, `object_too_large`), or a key the provider
-   cannot name in a signed request (`object_key_unaddressable`), fails the operation; nothing is frozen.
+   cannot name in a signed request (`object_key_unaddressable`), fails the operation; nothing is frozen. Then one real
+   copy: the source's first object is copied into the target and read back, so a copy the storage refuses (a permission
+   the token lacks, a bucket it cannot reach) fails here, with the environment still open.
 4. **Freeze**: `closed` on the serving object and `inspect` on every other listed one, each acknowledged. Neither mode
    boots the application, so nothing but Control's own transitions writes the bucket until it opens; an object that
    holds a half-loaded import refuses to leave `inspect`, so it is not moved out of it.
-5. **Copy** every key with R2's S3 `CopyObject` and the metadata directive `COPY`, inside R2, page by page, the cursor
-   recorded. Control derives the S3 credentials from the account token it holds, as Cloudflare documents.
+5. **Copy** every key with R2's S3 `CopyObject` and the metadata directive `COPY`, inside R2, the cursor recorded after
+   each object and the pass's time checked before each, so a pass that stops mid-page copies no recorded object again.
+   Control derives the S3 credentials from the account token it holds, as Cloudflare documents.
 6. **Verify**: the same keys in both listings; per key the size, the etag where the source was uploaded in one part
    (its MD5), every HTTP and custom metadata field, and for an object uploaded in parts the SHA-256 of both copies over
-   consecutive 64 MiB ranges, the cursor recorded. A key that differs is copied once more, the key recorded so a later
+   consecutive 64 MiB ranges, the cursor recorded after each key and each range. A key that differs is copied once more,
+   the key recorded so a later
    pass does not copy it a third time; a second difference, or a key only the target holds, fails the operation
    (`copy_mismatch`) and opens the source again.
 7. **Point**: the operation's own deploy redeploys what runs with the target as the files bucket and replaces the
@@ -539,29 +543,49 @@ move it, each to the bucket the application Worker is found to bind.
 9. **Seal** the source: Control writes `inspect` at a fresh generation into each listed object's state in the old
    bucket, so a version that binds it again (a downgrade, a runner older than Control) serves nothing instead of
    writing beside the moved data.
-10. **Open** at a new generation. The old bucket stays until a person deletes it.
+10. **Open** at a new generation, once the application Worker is read to bind the bucket the pointer names; any other
+    binding fails `unexpected_bucket` with the environment closed. The old bucket stays until a person deletes it.
+
+**A refusal for good.** A files request the storage answers with a 4xx other than 408 and 429 does not change on a
+retry, so it is not left to the next pass. Before the freeze it fails the operation, the environment open
+(`files_refused`); once frozen and before the pointer moved, the environment opens on the source first; at the confirm,
+when the deployed version may bind the target, it stays closed for an operator (`files_refused_closed`, as does a
+recovery's); a refused seal, after the pointer moved, opens on the target with the source unsealed (`seal_refused`), for
+a person to delete. The status and the storage's error code are recorded on the operation (`filesRefusal`), never a
+message or a body. Any other error leaves the step to the next pass.
+
+**What "the same" means.** The verify proves each key equal at the moment it compares it. The application does not
+write the source once frozen, but a successor's fence writes the serving object's state record there, so a fence after
+the verify compared that key leaves the target an older `closed` record than the source's. Nothing reads it as current:
+every later publish writes a higher generation.
 
 Stored etags do not move with the objects, and nothing needs them to: a file's recorded version is read only for a
 kind that scans, which Cloudflare refuses; the state and the migration record condition their puts on an etag the
 instance read at its cold start, which the new version takes from the new bucket; and a dump's part etags live in
 Control's record only while an export runs, which the deploy lease excludes.
 
-**The copy limit.** Cloudflare documents 5 GiB less 5 MiB as the most one upload request, or one copy into a part,
-takes; `CopyObject`'s own limit is not documented. Until a live probe confirms it, the operation refuses an object
-above that size at the scan, before anything is frozen. The probe (`files-relocation.live.test.ts`) also confirms the
-cross-location copy, the etag a copied multipart object gets, and the S3 credentials derived from the token.
+**Verified against R2** (`files-relocation.live.test.ts`, 2026-12-02, a WNAM source and an EEUR target): S3 credentials
+derived from an account API token with R2 write list both buckets; the bucket location reads `wnam` and `eeur`; creating
+an existing bucket leaves it as it is; `CopyObject` copies across locations, keeping a single-part object's etag and its
+HTTP and custom metadata; a multipart source (`…-2`) gets another etag in the copy, a plain MD5-shaped value, so only
+the SHA-256 of its bytes proves it equal, and those matched.
 
-| Failure                                                 | Outcome                                                                                         |
-| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Control dies mid-operation                              | The next pass fences at the step's mode and resumes from the recorded cursor                    |
-| The target lands elsewhere than the hint                | Fails before the freeze; the empty target is left for a person                                  |
-| An object above the copy limit                          | Fails at the scan, or at the copy for one written since, opening the source                     |
-| A key differs twice                                     | Fails and opens the source; the target is left for a person                                     |
-| The point deploy is not accepted                        | Opens the source; the pointer never moved                                                       |
-| The deployed version binds the source (an older runner) | Opens the source; the pointer never moved                                                       |
-| The binding cannot be read                              | Interrupted; the environment stays `closed`; the next pass reads it again                       |
-| A recovery opens past the deploy                        | Waits out the old version; with the target bound, seals the source and moves the pointer; opens |
-| A later deploy binds the old bucket                     | The seal keeps every object of that version from booting                                        |
+**The copy limit.** Cloudflare documents 5 GiB less 5 MiB as the most one upload request, or one copy into a part,
+takes; `CopyObject`'s own limit is not documented, and the live probe did not reach it. The operation refuses an object
+above that size at the scan, before anything is frozen.
+
+| Failure                                                 | Outcome                                                                                                                   |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Control dies mid-operation                              | The next pass fences at the step's mode and resumes from the recorded cursor                                              |
+| The target lands elsewhere than the hint                | Fails before the freeze; the empty target is left for a person                                                            |
+| An object above the copy limit                          | Fails at the scan, or at the copy for one written since, opening the source                                               |
+| A key differs twice                                     | Fails and opens the source; the target is left for a person                                                               |
+| The point deploy is not accepted                        | Opens the source; the pointer never moved                                                                                 |
+| The deployed version binds the source (an older runner) | Opens the source; the pointer never moved                                                                                 |
+| The binding cannot be read                              | Interrupted; the environment stays `closed`; the next pass reads it again                                                 |
+| A recovery opens past the deploy                        | Waits out the old version; with the target bound, seals the source and moves the pointer; opens                           |
+| A files request refused for good                        | Fails before the freeze; after it, opens on the source first; at the confirm, stays closed                                |
+| A later deploy binds the old bucket                     | Its objects serve nothing until an operation opens them; a relocation's `open` and its recovery's check the binding first |
 
 ## Consequences
 
@@ -609,6 +633,7 @@ cross-location copy, the etag a copied multipart object gets, and the S3 credent
     person runs the operation. A CLI older than the operation reads only the kinds and steps it knows, so its
     `env operations` refuses an environment's list while a relocation is among its newest 100 operations; every other
     command reads as before. The CLI reads a kind or step it does not know as a word since, so the next one does not.
+    The operation's `filesRefusal` is a field an older CLI drops.
   - **Floating pins.** None.
 
 ## Alternatives considered

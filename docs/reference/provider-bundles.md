@@ -775,8 +775,14 @@ domain, and the hint set on Control:
 4. Once the application has served from the new bucket for as long as a person wants a way back, that person deletes
    the old bucket with Cloudflare's own tools (it must be emptied first). Nothing deletes it otherwise.
 
-An object above 5 GiB less 5 MiB is refused before anything closes, until the live probe in
-`packages/provider-cloudflare/src/__tests__/files-relocation.live.test.ts` has run on a real account.
+An object above 5 GiB less 5 MiB is refused before anything closes: `CopyObject`'s own limit is undocumented, and the
+live probe (`packages/provider-cloudflare/src/__tests__/files-relocation.live.test.ts`, run on 2026-12-02) did not
+reach it. Before anything closes the operation also copies one object for real, so a token without R2 write fails
+there. A request R2 refuses for good later (a 4xx other than 408 and 429) reopens the environment on the old bucket and
+fails `files_refused`; `fabrika env operations <app> <env> --json` shows its status and S3 code (`filesRefusal`). A
+`seal_refused` opened on the new bucket with the old one unsealed: delete the old bucket soon. A
+`files_refused_closed` or `unexpected_bucket` leaves the environment closed for a person: read the binding, then
+`fabrika env recover`.
 
 The CLI maps the official `cloudflare` and `zerops` ids to
 `@fabrika/provider-<cloud>/installation` and treats any other provider value as an importable package
