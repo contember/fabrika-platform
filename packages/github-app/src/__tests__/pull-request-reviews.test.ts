@@ -92,7 +92,7 @@ const pull = (number: number, overrides: Readonly<Record<string, unknown>> = {})
 	number,
 	state: 'closed',
 	user: { id: 500 + number, login: `author-${number}`, type: 'User' },
-	base: { sha: sha(0x2000 + number), ref: 'main', repo: { id: 4242 } },
+	base: { sha: sha(0x2000 + number), ref: 'main', repo: { id: 4242, full_name: 'Contember/fabrika' } },
 	head: { sha: sha(0x3000 + number), ref: `feature-${number}`, repo: null },
 	merge_commit_sha: sha(0x4000 + number),
 	merged_at: '2026-08-10T08:00:05Z',
@@ -187,7 +187,7 @@ describe('GitHubAppClient pull request reviews', () => {
 		await expect((await open(github.fetch)).compareRange(BASE, HEAD)).rejects.toThrow('GitHub App response is invalid')
 	})
 
-	test('keeps only merged pull requests with a known author', async () => {
+	test('keeps only merged pull requests of this repository with a known author', async () => {
 		const github = fakeGitHub({
 			[`/commits/${HEAD}/pulls?per_page=100`]: json([
 				pull(1),
@@ -195,6 +195,7 @@ describe('GitHubAppClient pull request reviews', () => {
 				pull(3, { merged_at: null, merge_commit_sha: null }),
 				pull(4, { merge_commit_sha: null }),
 				pull(5, { user: null }),
+				pull(6, { base: { sha: sha(0x2006), ref: 'main', repo: { id: 4343, full_name: 'someone/fabrika' } } }),
 			]),
 		})
 		expect(await (await open(github.fetch)).mergedPullRequestsOf(HEAD)).toEqual([{
@@ -202,6 +203,7 @@ describe('GitHubAppClient pull request reviews', () => {
 			repositoryId: 4242,
 			authorId: 501,
 			authorLogin: 'author-1',
+			baseRef: 'main',
 			baseSha: sha(0x2001),
 			headSha: sha(0x3001),
 			mergeCommitSha: sha(0x4001),

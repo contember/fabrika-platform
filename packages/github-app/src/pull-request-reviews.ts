@@ -40,6 +40,8 @@ export interface GitHubMergedPullRequest {
 	/** `user.id` and `user.login` */
 	readonly authorId: number
 	readonly authorLogin: string
+	/** `base.ref`: the branch name the pull request merged into, without `refs/heads/`. */
+	readonly baseRef: string
 	readonly baseSha: string
 	readonly headSha: string
 	readonly mergeCommitSha: string
@@ -94,7 +96,7 @@ const comparePageSchema = z.object({
 const pullRequestSchema = z.object({
 	number: idSchema,
 	user: z.object({ id: idSchema, login: z.string().min(1).max(255) }).nullable(),
-	base: z.object({ sha: shaSchema, repo: z.object({ id: idSchema }) }),
+	base: z.object({ sha: shaSchema, ref: z.string().min(1).max(255), repo: z.object({ id: idSchema, full_name: z.string().min(3).max(255) }) }),
 	head: z.object({ sha: shaSchema }),
 	merge_commit_sha: shaSchema.nullable(),
 	merged_at: timestampSchema.nullable(),
@@ -202,11 +204,14 @@ export function createPullRequestReviewsClient(config: RepositoryClientConfig): 
 			const merged: GitHubMergedPullRequest[] = []
 			for (const pull of parsed.data) {
 				if (pull.merged_at === null || pull.merge_commit_sha === null || pull.user === null) continue
+				// The list may name a pull request of another repository of the fork network; only this one's merged here.
+				if (pull.base.repo.full_name.toLowerCase() !== `${config.owner}/${config.repository}`.toLowerCase()) continue
 				merged.push({
 					number: pull.number,
 					repositoryId: pull.base.repo.id,
 					authorId: pull.user.id,
 					authorLogin: pull.user.login,
+					baseRef: pull.base.ref,
 					baseSha: pull.base.sha,
 					headSha: pull.head.sha,
 					mergeCommitSha: pull.merge_commit_sha,
