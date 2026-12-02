@@ -109,12 +109,15 @@ jobs:
             chrislusf/seaweedfs:4.42 mini -dir=/data -s3.port=9000 \
             -s3.autoCreateBucket=false -master.telemetry=false
 
-          # mini creates the bucket once, after its Admin server is ready, which mini itself allows 120 s.
-          for attempt in {1..120}; do
+          # mini creates the bucket once, after its Admin server and worker start; it allows Admin alone 120 s.
+          for attempt in {1..150}; do
             if docker exec fabrika-test-s3 curl -fsS -o /dev/null 'http://127.0.0.1:8888/buckets/fabrika-test/?limit=1'; then
               exit 0
             fi
-            echo "Waiting for SeaweedFS bucket (${attempt}/120)"
+            if [ "$(docker inspect --format '{{.State.Running}}' fabrika-test-s3)" != true ]; then
+              break
+            fi
+            echo "Waiting for SeaweedFS bucket (${attempt}/150)"
             sleep 1
           done
           docker logs fabrika-test-s3
