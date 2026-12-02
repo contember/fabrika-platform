@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { tmpdir } from 'node:os'
 import type { SpawnHandlers, SpawnSpec } from '../runner'
 import { bunSpawner, createSpawner } from '../spawn'
 
@@ -88,5 +89,58 @@ describe('child process failure cleanup', () => {
 		})
 		expect(result).toEqual({ exitCode: 7 })
 		expect(chunks.join('')).toBe('output\n')
+	})
+})
+
+const PATH = '/usr/sbin:/usr/bin:/sbin:/bin'
+
+describe('the real spawner', () => {
+	test('a child that leaves a process holding its output open settles once `onExit` ends that process', async () => {
+		let out = ''
+		const started = Date.now()
+		// The shell exits at once; the `sleep` it started in the background keeps the stdout pipe open.
+		const result = await bunSpawner({
+			command: 'sh',
+			args: ['-c', 'sleep 60 & echo "$!"'],
+			cwd: tmpdir(),
+			env: { PATH },
+			replaceEnv: true,
+			onExit: () => {
+				process.kill(Number(out.trim()), 'SIGKILL')
+				return Promise.resolve()
+			},
+		}, { onStdout: (chunk) => out += chunk, onStderr: () => {} })
+		expect(result).toEqual({ exitCode: 0 })
+		expect(Date.now() - started).toBeLessThan(10_000)
+	})
+
+	test('a child that runs past its time is killed, and its result says so', async () => {
+		let exited = false
+		const started = Date.now()
+		const result = await bunSpawner({
+			command: 'sleep',
+			args: ['60'],
+			cwd: tmpdir(),
+			env: { PATH },
+			replaceEnv: true,
+			timeoutMs: 200,
+			onExit: () => {
+				exited = true
+				return Promise.resolve()
+			},
+		}, { onStdout: () => {}, onStderr: () => {} })
+		expect(result.timedOut).toBe(true)
+		expect(result.exitCode).not.toBe(0)
+		expect(exited).toBe(true)
+		expect(Date.now() - started).toBeLessThan(10_000)
+	})
+
+	test('a child that ends in time is not marked', async () => {
+		expect(
+			await bunSpawner({ command: 'true', args: [], cwd: tmpdir(), env: { PATH }, replaceEnv: true, timeoutMs: 10_000 }, {
+				onStdout: () => {},
+				onStderr: () => {},
+			}),
+		).toEqual({ exitCode: 0 })
 	})
 })

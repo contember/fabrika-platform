@@ -42,9 +42,11 @@ same path as any other.
    --frozen-lockfile` in the checkout, `fabrika-cloudflare-executor build --fetch-tools` outside it (the tools the checks
    run, at the platform's pinned releases) and `fabrika-cloudflare-executor build`: the config, `pipeline.build`, the
    checks, wrangler's bundle (`deploy --dry-run --outdir`, which needs no account), and copies of the assets, the D1
-   migrations and the source maps, described by a manifest (`fabrika-build.json`). After each step the runner kills
-   every process of the build user, first with one `kill(-1)` as that user, which a process that keeps forking cannot
-   outrun as it can a walk of `/proc`, and waits until none is left.
+   migrations and the source maps, described by a manifest (`fabrika-build.json`). As soon as each step's process
+   exits, before its output is drained, the runner kills every process of the build user, first with one `kill(-1)` as
+   that user, which a process that keeps forking cannot outrun as it can a walk of `/proc`, and waits until none is
+   left: a process the step left behind may hold its output open, and the step would otherwise never end. A step that
+   runs 15 minutes is killed, below the runner's deadline for the whole run, and fails the run saying so.
 2. **The build holds no secret.** It never sees the Cloudflare credential, the clone token, the application's secrets
    or a managed credential. It reads two files: the access Control approved (the contract and two release numbers) and
    the build values, the operator's vars and the managed values that are not credentials (`buildValuesOf`, fail

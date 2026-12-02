@@ -59,6 +59,9 @@ const OUTCOME_UNREADABLE = 'runner outcome file is unreadable'
 const OUTCOME_TOO_LARGE = 'runner outcome file exceeds the size limit'
 const OUTCOME_MALFORMED = 'runner outcome file is malformed'
 const UNEXPECTED_FAILURE = 'runner execution failed unexpectedly'
+
+/** How long one step of the build sandbox may run: below the runner Worker's 18-minute deadline for the whole run. */
+export const SANDBOX_STEP_TIMEOUT_MS = 15 * 60_000
 const HEAD_FAILED = 'git HEAD verification failed'
 const HEAD_TOO_LARGE = 'git HEAD output exceeds the size limit'
 const HEAD_MALFORMED = 'git HEAD output is malformed'
@@ -72,6 +75,8 @@ export const BUILD_PATH = '/opt/bun/bin:/usr/local/bin:/usr/bin:/bin'
 /** A spawned command's outcome plus its (already line-split, redacted) output. */
 export interface SpawnResult {
 	exitCode: number
+	/** The child ran past `SpawnSpec.timeoutMs` and was killed. */
+	timedOut?: true
 }
 
 /** How the runner observes a child process's output, one decoded chunk at a time. */
@@ -88,6 +93,13 @@ export interface SpawnSpec {
 	env?: Record<string, string>
 	/** The child's environment is exactly `env`; nothing of the runner's is inherited (every step of the build sandbox). */
 	replaceEnv?: boolean
+	/**
+	 * Runs once the child exits, before its output is drained: a process it left behind may hold its pipes open, and the
+	 * step would otherwise wait for it forever (the build sandbox reaps here).
+	 */
+	onExit?: () => Promise<void>
+	/** Kills the child after this long; its result says so. */
+	timeoutMs?: number
 }
 
 /** Streams child output; settles only after the child stops and both output pumps finish, including on rejection. */
@@ -363,13 +375,12 @@ export class Runner {
 		return { PATH: BUILD_PATH, HOME: `${this.buildDir}/home`, TMPDIR: `${this.buildDir}/tmp`, WRANGLER_SEND_METRICS: 'false' }
 	}
 
-	/** A step of the build sandbox, reaped once it ends, whatever it left running. */
+	/** A step of the build sandbox, reaped as soon as its process exits, whatever it left running, and bounded in time. */
 	private async sandboxStep(spec: Omit<SandboxCommand, 'env'>): Promise<SpawnResult> {
-		try {
-			return await this.step(this.env.sandbox.command({ ...spec, env: this.sandboxEnv() }))
-		} finally {
-			await this.env.sandbox.reap()
-		}
+		const command = this.env.sandbox.command({ ...spec, env: this.sandboxEnv() })
+		const result = await this.step({ ...command, onExit: () => this.env.sandbox.reap(), timeoutMs: SANDBOX_STEP_TIMEOUT_MS })
+		if (result.timedOut === true) this.emit('meta', `${spec.command} ran past ${SANDBOX_STEP_TIMEOUT_MS / 60_000} minutes and was stopped`)
+		return result
 	}
 
 	/** The build user's directory, its two input files, and the checkout handed to it. Neither file holds a secret. */

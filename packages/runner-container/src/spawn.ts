@@ -49,10 +49,25 @@ export const createSpawner =
 		const abort = new AbortController()
 		const stdout = pump(proc.stdout, handlers.onStdout, abort.signal)
 		const stderr = pump(proc.stderr, handlers.onStderr, abort.signal)
-		const work = [stdout, stderr, proc.exited]
+		let timedOut = false
+		const timer = spec.timeoutMs === undefined ? undefined : setTimeout(() => {
+			timedOut = true
+			try {
+				proc.kill('SIGKILL')
+			} catch {
+				// Already gone.
+			}
+		}, spec.timeoutMs)
+		// `onExit` runs before the pipes are drained: what it ends may be what holds them open.
+		const exited = proc.exited.then(async (exitCode) => {
+			clearTimeout(timer)
+			await spec.onExit?.()
+			return exitCode
+		})
+		const work = [stdout, stderr, exited]
 		try {
-			const [, , exitCode] = await Promise.all([stdout, stderr, proc.exited])
-			return { exitCode }
+			const [, , exitCode] = await Promise.all([stdout, stderr, exited])
+			return timedOut ? { exitCode, timedOut: true } : { exitCode }
 		} catch (error) {
 			try {
 				proc.kill('SIGKILL')

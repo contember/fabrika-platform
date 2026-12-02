@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { contractDigest } from '../../../auth-core/src/endpoint-digest'
-import { Runner, type RunnerEnv, type SpawnHandlers, type SpawnResult, type SpawnSpec } from '../runner'
+import { Runner, type RunnerEnv, SANDBOX_STEP_TIMEOUT_MS, type SpawnHandlers, type SpawnResult, type SpawnSpec } from '../runner'
 import type { SandboxCommand } from '../sandbox'
 import { bunSpawner, createSpawner } from '../spawn'
 import { passthroughSandbox } from './helpers/sandbox'
@@ -30,7 +30,7 @@ interface RecordedSpawn {
 	spec: SpawnSpec
 }
 
-/** A scripted spawner: emits canned stdout/stderr per command and returns a chosen exit code. */
+/** A scripted spawner: emits canned stdout/stderr per command and returns a chosen exit code, after `onExit`, as the real one. */
 const makeSpawner = (
 	rec: RecordedSpawn[],
 	script: (spec: SpawnSpec, handlers: SpawnHandlers) => SpawnResult,
@@ -39,6 +39,7 @@ async (spec: SpawnSpec, handlers: SpawnHandlers): Promise<SpawnResult> => {
 	rec.push({ spec })
 	const result = script(spec, handlers)
 	if (spec.command === 'git' && spec.args[0] === 'log' && result.exitCode === 0) handlers.onStdout(`${COMMIT}\n`)
+	await spec.onExit?.()
 	return result
 }
 
@@ -1305,6 +1306,22 @@ describe('build sandbox', () => {
 		const rec: RecordedSpawn[] = []
 		const status = await new Runner(baseJob(), withSandbox(makeSpawner(rec, (spec) => ({ exitCode: isBuild(spec) ? 2 : 0 })))).run()
 		expect(status).toMatchObject({ state: 'failed', exitCode: 2, error: 'the build failed (exit 2)', untouched: true })
+		expect(rec.some(({ spec }) => isDeploy(spec))).toBe(false)
+	})
+
+	test('every sandboxed step is bounded and reaped by the spawner; one that ran out of time fails the run, saying so', async () => {
+		const rec: RecordedSpawn[] = []
+		const runner = new Runner(baseJob(), withSandbox(makeSpawner(rec, (spec) => (isBuild(spec) ? { exitCode: 137, timedOut: true } : { exitCode: 0 }))))
+		const seen: string[] = []
+		runner.subscribe((line) => seen.push(line.text))
+		expect(await runner.run()).toMatchObject({ state: 'failed', exitCode: 137, error: 'the build failed (exit 137)', untouched: true })
+		const sandboxed = rec.filter(({ spec }) => spec.replaceEnv === true)
+		expect(sandboxed.length).toBeGreaterThan(0)
+		for (const { spec } of sandboxed) {
+			expect(spec.timeoutMs).toBe(SANDBOX_STEP_TIMEOUT_MS)
+			expect(spec.onExit).toBeDefined()
+		}
+		expect(seen).toContain('fabrika-cloudflare-executor ran past 15 minutes and was stopped')
 		expect(rec.some(({ spec }) => isDeploy(spec))).toBe(false)
 	})
 
