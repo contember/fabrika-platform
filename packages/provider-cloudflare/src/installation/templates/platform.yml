@@ -49,6 +49,9 @@ jobs:
       FABRIKA_CLOUDFLARE_NAMES: ${{ vars.FABRIKA_CLOUDFLARE_NAMES }}
       # Workers trace head sampling, 0 to 1, for IAM and every application's Worker and proxy (unset: traces off).
       FABRIKA_CLOUDFLARE_TRACE_SAMPLING: ${{ vars.FABRIKA_CLOUDFLARE_TRACE_SAMPLING }}
+      # R2 location hint (wnam, enam, weur, eeur, apac, oc) for every application files bucket a deploy creates
+      # (unset: R2 places it). An existing bucket stays where it is.
+      FABRIKA_CLOUDFLARE_LOCATION_HINT: ${{ vars.FABRIKA_CLOUDFLARE_LOCATION_HINT }}
     steps:
       - name: Checkout this repo (base config + pinned refs)
         uses: actions/checkout@v5

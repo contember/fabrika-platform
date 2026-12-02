@@ -717,6 +717,18 @@ every outbound request's URL with its query, storage keys (KV, the object's key-
 and metadata, and the caller's location and user agent. An existing installation picks the variable up after `init` is re-run (the workflow passes it)
 and an application deploy after the Control stage that follows.
 
+`FABRIKA_CLOUDFLARE_LOCATION_HINT`, another variable of the GitHub Environment, names where an application's files
+bucket is created: one of R2's location hints, `wnam`, `enam`, `weur`, `eeur`, `apac` or `oc`. Control carries it as a
+Worker var and sends it with every application deploy, whose oblaka `R2Bucket` passes it when it creates
+`<env>-<app>-files`. Set it to the region the installation's Workers and Durable Objects run in: an object that boots
+reads its maintenance state and migration record from that bucket (ADR-0069 §3), and a bucket on another continent
+costs each read a cross-continent round trip. It is a hint, which R2 follows on a best-effort basis, and it applies
+only when a bucket is created: oblaka adopts an existing bucket by its name wherever it is, and R2 cannot move one, so
+an environment created before the variable was set keeps its bucket where it is (moving one is backlog 311). Unset, R2
+places a new bucket itself, as before. An unknown value fails the Control stage. An existing installation picks the
+variable up after `init` is re-run (the workflow passes it); new environments get the hint on their first deploy after
+the Control stage that follows.
+
 The CLI maps the official `cloudflare` and `zerops` ids to
 `@fabrika/provider-<cloud>/installation` and treats any other provider value as an importable package
 specifier.

@@ -594,6 +594,22 @@ describe('Runner pipeline', () => {
 		expect(absent).not.toHaveProperty('FABRIKA_CLOUDFLARE_TRACE_SAMPLING')
 	})
 
+	test('the location hint reaches the executor as Control sent it, and no job-supplied name replaces or plants it', async () => {
+		const rec: RecordedSpawn[] = []
+		const spawn = makeSpawner(rec, () => ({ exitCode: 0 }))
+		const executorEnv = async (job: CloudflareRunnerJob) => {
+			rec.length = 0
+			await new Runner(job, makeEnv(spawn)).run()
+			return rec.find((r) => isDeploy(r.spec))?.spec.env
+		}
+
+		const sent = await executorEnv(baseJob({ locationHint: 'eeur', secrets: { FABRIKA_CLOUDFLARE_LOCATION_HINT: 'wnam' } }))
+		expect(sent?.['FABRIKA_CLOUDFLARE_LOCATION_HINT']).toBe('eeur')
+
+		const absent = await executorEnv(baseJob({ vars: { FABRIKA_CLOUDFLARE_LOCATION_HINT: 'wnam' } }))
+		expect(absent).not.toHaveProperty('FABRIKA_CLOUDFLARE_LOCATION_HINT')
+	})
+
 	test("IAM's Worker reaches the executor by the name Control sent, and no job-supplied name replaces or plants it", async () => {
 		const rec: RecordedSpawn[] = []
 		const spawn = makeSpawner(rec, () => ({ exitCode: 0 }))

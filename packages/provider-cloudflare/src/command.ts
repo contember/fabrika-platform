@@ -16,7 +16,9 @@ import {
 	IAM_SERVICE_ENV,
 	INSTALLATION_APPS_ENV,
 	isWorkerName,
+	LOCATION_HINT_ENV,
 	OPERATIONS_ORIGIN_ENV,
+	parseLocationHint,
 	parseTraceSampling,
 	type RunnerApprovedAccess,
 	runnerApprovedAccessSchema,
@@ -239,6 +241,7 @@ const deploySource = async (
 	const applicationObjects = parseApplicationObjectsEnvironment(environmentValue(APPLICATION_OBJECTS_ENV))
 	const iamService = parseIamService(environmentValue(IAM_SERVICE_ENV))
 	const traceSampling = parseTraceSampling(environmentValue(TRACE_SAMPLING_ENV))
+	const locationHint = parseLocationHint(environmentValue(LOCATION_HINT_ENV))
 	const stateNamespace = options.stateNamespace ?? options.stateNamespaces?.[source.config.id]
 	return deploy({
 		appId: source.config.id,
@@ -251,6 +254,7 @@ const deploySource = async (
 		...(applicationObjects === undefined ? {} : { applicationObjects }),
 		...(iamService === undefined ? {} : { iamService }),
 		...(traceSampling === undefined ? {} : { traceSampling }),
+		...(locationHint === undefined ? {} : { locationHint }),
 		...approved,
 		cwd: source.cwd,
 		configPath: source.configPath,

@@ -217,6 +217,18 @@ describe('defineApp(control config)', () => {
 		})
 	})
 
+	test("hands the installation's location hint to application deploys, and refuses an unknown one", () => {
+		const hint = () => application(buildControlWorker({ env: 'prod' })).options.vars?.['FABRIKA_CLOUDFLARE_LOCATION_HINT']
+		expect(hint()).toBeUndefined()
+		withEnvironment({ FABRIKA_CLOUDFLARE_LOCATION_HINT: ' eeur ' }, () => {
+			expect(hint()).toBe('eeur')
+			expect(application(buildControlWorker({ env: 'local' })).options.vars?.['FABRIKA_CLOUDFLARE_LOCATION_HINT']).toBeUndefined()
+		})
+		withEnvironment({ FABRIKA_CLOUDFLARE_LOCATION_HINT: 'europe' }, () => {
+			expect(hint).toThrow('FABRIKA_CLOUDFLARE_LOCATION_HINT must be one of')
+		})
+	})
+
 	test('a local Worker names no IAM service for application deploys', () => {
 		expect(application(buildControlWorker({ env: 'local' })).options.vars?.['FABRIKA_IAM_SERVICE']).toBeUndefined()
 	})

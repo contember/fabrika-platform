@@ -22,7 +22,7 @@ import {
 } from '..'
 import { checkoutRelativeDirectory, cloudflareRunnerJobSchema, type CloudflareRunOutcome, type CloudflareRunRecovery } from '../control'
 import { splitManagedEnvironment } from '../managed-secrets'
-import { runnerApprovedAccessSchema, type RunnerIamReconcile } from '../runner-protocol'
+import { type LocationHint, runnerApprovedAccessSchema, type RunnerIamReconcile } from '../runner-protocol'
 import { PUBLISHED_PRERELEASES } from './published-prereleases'
 
 const normalizeRegistration = (provider: ControlProvider, input: ProviderRegistrationInput): ProviderRegistration => {
@@ -899,6 +899,34 @@ describe('Cloudflare control provider', () => {
 		expect((await jobsWith(undefined)).map((job) => 'traceSampling' in job)).toEqual([false])
 		for (const traceSampling of [-0.1, 1.5, Number.NaN, 1e-7]) {
 			expect(cloudflareRunnerJobSchema.safeParse({ ...sampled, traceSampling }).success).toBe(false)
+		}
+	})
+
+	test("sends the installation's location hint with each job, none when it has none, and the schema takes only R2's hints", async () => {
+		const jobsWith = async (locationHint: LocationHint | undefined): Promise<CloudflareRunnerJob[]> => {
+			const jobs: CloudflareRunnerJob[] = []
+			const provider = createCloudflareControlProvider({
+				accountId: 'account-1',
+				apiToken: 'token-1',
+				runnerKey: 'test-runner-key',
+				...(locationHint === undefined ? {} : { locationHint }),
+				...sourceOptions,
+				prepareClone: async (source) => ({ repoUrl: source.repoUrl }),
+				startRun: async (job) => {
+					jobs.push(job)
+					return { state: 'succeeded' }
+				},
+				cancelRun: async () => {},
+			})
+			await provider.deploy(deployInput())
+			return jobs
+		}
+		const [hinted] = await jobsWith('weur')
+		expect(hinted?.locationHint).toBe('weur')
+		expect(cloudflareRunnerJobSchema.safeParse(hinted).success).toBe(true)
+		expect((await jobsWith(undefined)).map((job) => 'locationHint' in job)).toEqual([false])
+		for (const locationHint of ['WEUR', 'eu', '', 'sam']) {
+			expect(cloudflareRunnerJobSchema.safeParse({ ...hinted, locationHint }).success).toBe(false)
 		}
 	})
 

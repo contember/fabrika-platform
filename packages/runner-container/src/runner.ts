@@ -24,6 +24,7 @@ import {
 	DEPLOY_VALUES_FILE_ENV,
 	IAM_SERVICE_ENV,
 	INSTALLATION_APPS_ENV,
+	LOCATION_HINT_ENV,
 	OPERATIONS_ORIGIN_ENV,
 	readBuildManifest,
 	RUNNER_OUTCOME_FILE_ENV,
@@ -567,6 +568,8 @@ export class Runner {
 		else env[IAM_SERVICE_ENV] = this.job.iamService
 		if (this.job.traceSampling === undefined) delete env[TRACE_SAMPLING_ENV]
 		else env[TRACE_SAMPLING_ENV] = String(this.job.traceSampling)
+		if (this.job.locationHint === undefined) delete env[LOCATION_HINT_ENV]
+		else env[LOCATION_HINT_ENV] = this.job.locationHint
 		if (this.job.crossOrigins === undefined) delete env[CROSS_ORIGINS_ENV]
 		else env[CROSS_ORIGINS_ENV] = JSON.stringify(this.job.crossOrigins)
 		if (this.job.applicationObjects === undefined) delete env[APPLICATION_OBJECTS_ENV]
