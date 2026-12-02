@@ -77,14 +77,18 @@ async function deriveCredentials(options: WorkerSecretsOptions, signal: AbortSig
 	return { accessKeyId: token.data.id, secretAccessKey: await sha256Hex(options.apiToken) }
 }
 
-/** Refuses a key the signer cannot put in a path, before anything is sent. The key is no secret. */
-function assertSignableKey(key: string): void {
+/** Whether the signer can put `key` in a path: segments of unreserved characters, none `.` or `..`. */
+function signableKey(key: string): boolean {
 	const segments = key.split('/')
 	const last = segments.length - 1
-	const signable = segments.every((segment, index) =>
+	return segments.every((segment, index) =>
 		segment === '' ? index === last && index > 0 : KEY_SEGMENT.test(segment) && segment !== '.' && segment !== '..'
 	)
-	if (!signable) {
+}
+
+/** Refuses a key the signer cannot put in a path, before anything is sent. The key is no secret. */
+function assertSignableKey(key: string): void {
+	if (!signableKey(key)) {
 		throw new Error(
 			`cloudflare: the R2 key ${
 				JSON.stringify(key.slice(0, 200))
@@ -205,7 +209,10 @@ export function createCloudflareFilesRelocation(options: CloudflareFilesRelocati
 
 	return {
 		locationHint: options.locationHint ?? null,
-		maxCopyBytes: R2_MAX_COPY_BYTES,
+		refusal(object) {
+			if (object.size > R2_MAX_COPY_BYTES) return 'too_large'
+			return signableKey(object.key) ? null : 'unaddressable'
+		},
 
 		bucketName(target, location) {
 			if (location === null) return filesBucketRemote(target.appId, target.env, null)

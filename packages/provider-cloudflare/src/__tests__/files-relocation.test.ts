@@ -78,8 +78,7 @@ describe('naming', () => {
 	test('the files bucket at a location hint, or the one the environment was created with', () => {
 		const { relocation } = cloudflare(() => null)
 		expect(relocation.locationHint).toBe('weur')
-		expect(relocation.maxCopyBytes).toBe(5_368_709_120 - 5_242_880)
-		expect(relocation.maxCopyBytes).toBe(R2_MAX_COPY_BYTES)
+		expect(R2_MAX_COPY_BYTES).toBe(5_368_709_120 - 5_242_880)
 		expect(relocation.bucketName({ appId: 'notes', env: 'prod' }, null)).toBe(SOURCE)
 		expect(relocation.bucketName({ appId: 'notes', env: 'prod' }, 'weur')).toBe(TARGET)
 		expect(relocation.bucketName({ appId: 'notes', env: 'prod' }, 'mars')).toBeNull()
@@ -221,6 +220,15 @@ describe('S3 credentials', () => {
 		const { s3Sent, relocation } = cloudflare(() => null, () => envelope(null, 401))
 		expect(await failure(() => relocation.list(SOURCE, null, signal))).toContain('verifying the API token')
 		expect(s3Sent()).toHaveLength(0)
+	})
+
+	test('refuses to copy an object above the documented limit, or one whose key cannot be addressed', () => {
+		const { relocation } = cloudflare(() => null)
+		const object = { key: 'photo/0192', size: R2_MAX_COPY_BYTES, etag: 'e', multipart: true }
+		expect(relocation.refusal(object)).toBeNull()
+		expect(relocation.refusal({ ...object, size: R2_MAX_COPY_BYTES + 1 })).toBe('too_large')
+		expect(relocation.refusal({ ...object, key: 'photo/a b' })).toBe('unaddressable')
+		expect(relocation.refusal({ ...object, key: '__fabrika/ops/application.json' })).toBeNull()
 	})
 
 	test('a key outside the unreserved characters is refused before anything is sent', async () => {
