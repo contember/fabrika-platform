@@ -428,7 +428,6 @@ export async function toApprovalPlanDto(c: ApprovalPlanContext, row: ApprovalPla
 				repositoryId: review.repository_id,
 				reviewId: review.review_id,
 				pullNumber: review.pull_number,
-				baseSha: review.base_sha,
 				reviewedSha: review.reviewed_sha,
 				reviewer: { principalId: review.reviewer_principal_id, githubUserId: review.reviewer_github_user_id, login: review.reviewer_login },
 				reviewedAt: review.reviewed_at,

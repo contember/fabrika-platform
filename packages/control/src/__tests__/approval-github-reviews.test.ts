@@ -1,10 +1,17 @@
-// GitHub reviews as plan evidence (ADR-0050 §5, D5): a deploy whose lines no entry covers imports the approving review
-// of a linked person with `access.approve` as an approved plan of the reviewed change, once; every doubt leaves the run
-// parked.
+// GitHub reviews as plan evidence (ADR-0050 §5, ADR-0083 §3): a deploy whose lines no entry covers imports the approving
+// review of a linked person with `access.approve` as an approved plan, once: exactly the plan Control's access check
+// showed on the reviewed commit against what the environment publishes now. Every doubt leaves the run parked.
 
 import type { AuthContext } from '@fabrika/auth'
 import { permits } from '@fabrika/auth-core'
-import { type ApprovalPolicy, type ApprovalSettings, STRICT_POLICY, STRICT_SETTINGS } from '@fabrika/control-contract'
+import {
+	type AccessChangeDto,
+	type ApprovalPolicy,
+	type ApprovalSettings,
+	type PullRequestAccessResultDto,
+	STRICT_POLICY,
+	STRICT_SETTINGS,
+} from '@fabrika/control-contract'
 import {
 	type GitHubMergedPullRequest,
 	type GitHubPullRequestReview,
@@ -12,16 +19,18 @@ import {
 	GitHubRequestError,
 } from '@fabrika/github-app'
 import type { GitHubReviewerDto } from '@fabrika/iam-contract'
-import type { BlobStore } from '@fabrika/platform'
+import { type BlobStore, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import type { Database } from 'bun:sqlite'
 import { describe, expect, test } from 'bun:test'
 import { type RunsUseCaseContext, triggerDeployUseCase } from '../api/runs'
 import { type ApprovalUseCaseContext, completeApprovalUseCase } from '../approval/api'
+import { classifyAccess } from '../approval/diff'
 import { type ApprovalPlanContext, getApprovalPlanUseCase } from '../approval/plans/api'
 import { type GitHubReviewImportDeps, gitHubReviewImporter, type GitHubReviewImportInput, importGitHubReviews } from '../approval/plans/github'
 import { planCommitReader } from '../approval/plans/read'
 import { parseClassification } from '../approval/publish'
+import { approvedSnapshot, snapshotDigest } from '../approval/snapshot'
 import { iamPasskeyStepUp } from '../approval/step-up'
 import type { ControlRepositories } from '../db'
 import type { CommitSource } from '../github/source/commit-files'
@@ -44,23 +53,6 @@ const MERGED = 'a'.repeat(40)
 const HEAD = 'd'.repeat(40)
 /** An earlier head of the same pull request, with another change. */
 const EARLIER = 'e'.repeat(40)
-interface FirstParent {
-	readonly parent: string
-	/** Its merge base with a reviewed commit. */
-	readonly mergeBase: string
-	/** Where that merge base lies against `RUNNING`, the merge base the reviewer's diff showed. */
-	readonly status: 'ahead' | 'behind' | 'diverged'
-}
-
-/** First parents a merge commit may name. */
-const PARENTS: { readonly ancient: FirstParent; readonly crossed: FirstParent; readonly later: FirstParent } = {
-	/** Older than the pull request's base, as a merge commit pushed by hand may name. */
-	ancient: { parent: 'f'.repeat(40), mergeBase: 'f'.repeat(40), status: 'behind' },
-	/** A criss-cross: the merge base GitHub names is neither before nor after `RUNNING`. */
-	crossed: { parent: '9'.repeat(40), mergeBase: '8'.repeat(40), status: 'diverged' },
-	/** The base as it merged moved past `RUNNING`: its merge base descends from it. */
-	later: { parent: '7'.repeat(40), mergeBase: '6'.repeat(40), status: 'ahead' },
-}
 const AUTHOR = 100
 const ADA = 200
 const BOB = 300
@@ -95,10 +87,6 @@ interface World {
 	associated: boolean
 	/** The merge commit's subject. */
 	mergeSubject: string
-	/** The merge commit's first parent. */
-	mergeParent: string
-	/** When pull request #7's base branch was changed or force-pushed, as unix seconds. */
-	baseMoves: number[]
 	/** The deployed range's commit count as GitHub reports it; more than it lists means the list was cut. */
 	rangeTotal: number | null
 	/** Every GitHub read fails with this status. */
@@ -121,10 +109,8 @@ async function world(settings: ApprovalSettings = COUNTS_REVIEWS): Promise<World
 		pull: PULL,
 		associated: true,
 		mergeSubject: 'Merge pull request #7 from acme/editor-deletes',
-		mergeParent: RUNNING,
 		reviewsTruncated: false,
 		iamDown: false,
-		baseMoves: [],
 		rangeTotal: null,
 		githubDown: null,
 		get now() {
@@ -179,8 +165,6 @@ const PULL: GitHubMergedPullRequest = {
 	repositoryId: 4242,
 	authorId: AUTHOR,
 	authorLogin: 'user-100',
-	baseRef: 'main',
-	baseSha: RUNNING,
 	headSha: HEAD,
 	mergeCommitSha: MERGED,
 	mergedAt: 1_700_000_100,
@@ -195,15 +179,11 @@ function github(w: World): GitHubPullRequestReviewsClient {
 		compareRange: (base, head) => {
 			w.calls.push(`compare ${base.slice(0, 1)}...${head.slice(0, 1)}`)
 			down()
-			const known = Object.values(PARENTS)
-			const against = known.find(({ mergeBase }) => base === RUNNING && head === mergeBase)
-			if (against !== undefined) return Promise.resolve({ status: against.status, mergeBaseSha: RUNNING, commits: [], totalCommits: 0 })
 			const commits = head === MERGED
-				? [{ sha: MERGED, parents: [w.mergeParent], subject: w.mergeSubject }]
-				: [{ sha: head, parents: [RUNNING], subject: 'Change' }]
+				? [{ sha: MERGED, parents: [base], subject: w.mergeSubject }]
+				: [{ sha: head, parents: [base], subject: 'Change' }]
 			return Promise.resolve({
 				status: 'ahead',
-				mergeBaseSha: known.find(({ parent }) => parent === base)?.mergeBase ?? RUNNING,
 				commits,
 				totalCommits: w.rangeTotal ?? commits.length,
 			})
@@ -222,11 +202,6 @@ function github(w: World): GitHubPullRequestReviewsClient {
 			w.calls.push(`reviews ${number}`)
 			down()
 			return Promise.resolve({ reviews: w.reviews, truncated: w.reviewsTruncated })
-		},
-		baseChanges: (number) => {
-			w.calls.push(`timeline ${number}`)
-			down()
-			return Promise.resolve({ at: w.baseMoves, truncated: false })
 		},
 	}
 }
@@ -347,11 +322,67 @@ async function deploy(w: World, sha: string, approve = false): Promise<{ runId: 
 	return executeDeploy(deps(w, sha), { runId: created.id })
 }
 
-/** prod runs `RUNNING`, approved by a person. */
+/** When Control posted its access checks, before every review (`review` submits at 1_700_000_000 + id). */
+const CHECKED_AT = 1_699_999_000
+
+/**
+ * prod runs `RUNNING`, approved by a person, and Control posted its access check of each head of pull request #7 against
+ * it, as it does on every push.
+ */
 async function published(w: World): Promise<void> {
 	expect((await deploy(w, RUNNING, true)).status).toBe('succeeded')
+	await checked(w, HEAD)
+	await checked(w, EARLIER)
 	w.calls.length = 0
 	w.logs.clear()
+}
+
+/** Control's access check of `sha` on prod against what prod publishes now, as `runPullRequestAccessJob` stores it. */
+async function checked(
+	w: World,
+	sha: string,
+	options: { readonly at?: number; readonly posted?: boolean; readonly shown?: (changes: AccessChangeDto[]) => AccessChangeDto[] } = {},
+): Promise<string> {
+	const app = await w.db.registry.getApp('notes')
+	const appEnv = await w.db.registry.getAppEnv('notes', 'prod')
+	if (app === null || appEnv === null) throw new Error('notes/prod is gone')
+	const active = approvedSnapshot(appEnv)
+	const candidate = await importDeps(w).readCommit(app, appEnv, sha)
+	const classification = classifyAccess(active.snapshot, candidate)
+	const changes = options.shown === undefined ? [...classification.changes] : options.shown([...classification.changes])
+	const result: PullRequestAccessResultDto = {
+		kind: 'classified',
+		outcome: classification.outcome,
+		changes,
+		candidateDigest: snapshotDigest(candidate),
+		baselineRunId: active.runId,
+		protected: true,
+		waits: true,
+		deployedByMerge: true,
+	}
+	const id = uuidv7()
+	const checks = w.db.pullRequestAccessChecks
+	expect(
+		await checks.claim({
+			id,
+			app_id: 'notes',
+			env: 'prod',
+			head_sha: sha,
+			baseline_digest: snapshotDigest(active.snapshot),
+			candidate_digest: result.candidateDigest,
+			outcome: classification.outcome,
+			pull_number: 7,
+			result: JSON.stringify(result),
+		}),
+	).toBe(true)
+	if (options.posted !== false) await checks.recordCheckRun(id, '5550001')
+	w.sqlite.query('UPDATE pull_request_access_checks SET created_at = ? WHERE id = ?').run(options.at ?? CHECKED_AT, id)
+	return id
+}
+
+/** Forget every access check of `sha`, so a test posts its own. */
+function unchecked(w: World, sha: string): void {
+	w.sqlite.query('DELETE FROM pull_request_access_checks WHERE head_sha = ?').run(sha)
 }
 
 describe('an approving GitHub review of a linked person approves the plan of the change it reviewed', () => {
@@ -376,14 +407,17 @@ describe('an approving GitHub review of a linked person approves the plan of the
 				repositoryId: '4242',
 				reviewId: '9000000001',
 				pullNumber: 7,
-				baseSha: RUNNING,
 				reviewedSha: HEAD,
 				reviewer: { principalId: 'p-ada', githubUserId: String(ADA), login: 'user-200' },
 			},
 		})
 		expect(dto.entries).toEqual([{ subject: 'role:editor', state: 'consumed', consumedByRunId: deployed.runId }])
+		// The plan is the check's: against what prod published, and the evidence names the check.
+		expect(dto.baselineRunId).not.toBeNull()
+		const [check] = w.sqlite.query<{ id: string }, [string]>('SELECT id FROM pull_request_access_checks WHERE head_sha = ?').all(HEAD)
+		expect((await w.db.approvalPlans.githubReview(planId))?.check_id).toBe(check?.id)
 		// The tombstone: the same review is not imported again, whatever its entry became.
-		expect(await importGitHubReviews(importDeps(w), await importInput(w, deployed.runId))).toBe(0)
+		expect(await importGitHubReviews(importDeps(w), await importInput(w))).toBe(0)
 		expect(githubPlans(w)).toHaveLength(1)
 		// Only for this environment: another one imports the same review once of its own.
 		expect(await w.db.approvalPlans.importedReviews('notes', 'prod', ['9000000001'])).toEqual(new Set(['9000000001']))
@@ -413,13 +447,7 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		}
 	})
 
-	test('a pull request merged into another branch than the environment deploys, or a range longer than Control reads, counts no review', async () => {
-		const other = await world()
-		await published(other)
-		other.pull = { ...PULL, baseRef: 'release' }
-		expect((await deploy(other, MERGED)).status).toBe('awaiting_approval')
-		expect(logLines(other)).toContainEqual(expect.stringContaining('pull request #7 merged into `release`, not `refs/heads/main`'))
-		expect(other.calls).not.toContain('reviews 7')
+	test('a range longer than Control reads counts no review', async () => {
 		const long = await world()
 		await published(long)
 		long.rangeTotal = 400
@@ -428,20 +456,75 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		expect(long.calls).not.toContain('pulls a')
 	})
 
-	test("a review submitted before the pull request's base branch moved counts for nothing; one after it counts", async () => {
-		const moved = await world()
-		await published(moved)
-		// review(1) was submitted at 1_700_000_001; the base was retargeted or force-pushed after it.
-		moved.baseMoves = [1_600_000_000, 1_700_000_050]
-		expect((await deploy(moved, MERGED)).status).toBe('awaiting_approval')
-		expect(logLines(moved)).toContainEqual(
-			expect.stringContaining("pull request #7's base branch moved after 1 approving review(s), which do not count"),
+	test('a review counts only for the access check Control posted on the reviewed commit against what prod publishes now', async () => {
+		const refusedFor = async (setup: (w: World) => Promise<void>): Promise<string[]> => {
+			const w = await world()
+			await published(w)
+			await setup(w)
+			expect((await deploy(w, MERGED)).status).toBe('awaiting_approval')
+			expect(githubPlans(w)).toEqual([])
+			return logLines(w).filter((line) => line.includes("user-200's review of pull request #7 does not count"))
+		}
+		expect(await refusedFor(async (w) => unchecked(w, HEAD))).toEqual([
+			expect.stringContaining('Control posted no access check of the reviewed commit against what `prod` publishes now'),
+		])
+		// Claimed, never posted: GitHub showed nothing.
+		expect(
+			await refusedFor(async (w) => {
+				unchecked(w, HEAD)
+				await checked(w, HEAD, { posted: false })
+			}),
+		).toEqual([expect.stringContaining('Control posted no access check')])
+		// review(1) was submitted at 1_700_000_001, before the check: the reviewer saw an earlier plan, or none.
+		expect(
+			await refusedFor(async (w) => {
+				unchecked(w, HEAD)
+				await checked(w, HEAD, { at: 1_700_000_050 })
+			}),
+		).toEqual([expect.stringContaining("it was submitted before Control's access check of the reviewed commit")])
+		// The check showed other lines than Control classifies now (a Control upgrade in between).
+		expect(
+			await refusedFor(async (w) => {
+				unchecked(w, HEAD)
+				await checked(w, HEAD, { shown: (changes) => changes.map((change) => ({ ...change, line: `${change.line} (as shown)` })) })
+			}),
+		).toEqual([expect.stringContaining('Control classifies the reviewed commit otherwise now than its access check showed')])
+		// The check named another snapshot of the commit than it reads now.
+		expect(
+			await refusedFor(async (w) => {
+				w.sqlite.query('UPDATE pull_request_access_checks SET candidate_digest = ? WHERE head_sha = ?').run('sha256:other', HEAD)
+			}),
+		).toEqual([expect.stringContaining('the reviewed commit reads otherwise now than when Control checked it')])
+		// A plan longer than the check run can hold was not shown whole on GitHub.
+		const long = (changes: AccessChangeDto[]) => [
+			...changes,
+			...Array.from({ length: 2_000 }, (_, index): AccessChangeDto => ({ effect: 'neutral', line: `Line ${index} ${'x'.repeat(60)}` })),
+		]
+		expect(
+			await refusedFor(async (w) => {
+				unchecked(w, HEAD)
+				await checked(w, HEAD, { shown: long })
+			}),
+		).toEqual([expect.stringContaining('the access check could not show every line of the plan on GitHub')])
+	})
+
+	test('a later publication stops a review from counting until Control checks the reviewed commit against it', async () => {
+		const w = await world()
+		await published(w)
+		// A person deploys another change first: prod now publishes `EDITOR_TRADES`, which the checks of #7 did not compare with.
+		expect((await deploy(w, EARLIER, true)).status).toBe('succeeded')
+		w.logs.clear()
+		expect((await deploy(w, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(w)).toContainEqual(
+			expect.stringContaining('Control posted no access check of the reviewed commit against what `prod` publishes now'),
 		)
-		expect(githubPlans(moved)).toEqual([])
-		const before = await world()
-		await published(before)
-		before.baseMoves = [1_600_000_000]
-		expect((await deploy(before, MERGED)).status).toBe('succeeded')
+		expect(githubPlans(w)).toEqual([])
+		// Control checks the head again against the new publication; a review submitted before that check still counts for nothing.
+		await checked(w, HEAD, { at: 1_700_000_050 })
+		expect((await deploy(w, MERGED)).status).toBe('awaiting_approval')
+		// A new approval after it counts.
+		w.reviews = [review(1, ADA, 'APPROVED', HEAD), review(100, ADA, 'APPROVED', HEAD)]
+		expect((await deploy(w, MERGED)).status).toBe('succeeded')
 	})
 
 	test('where the requester may not approve, a review counts only when the author is a known other person', async () => {
@@ -511,22 +594,6 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		expect(logLines(zero).some((line) => line.includes('could not be imported'))).toBe(false)
 	})
 
-	test('the plan starts where the diff started, later only when the merge commit provably moved it later', async () => {
-		const startOf = async (mergeParent: string): Promise<string | undefined> => {
-			const w = await world()
-			await published(w)
-			w.mergeParent = mergeParent
-			expect((await deploy(w, MERGED)).status).toBe('succeeded')
-			const [planId] = githubPlans(w)
-			return planId === undefined ? undefined : (await w.db.approvalPlans.githubReview(planId))?.base_sha
-		}
-		// A first parent older than the base (pushed by hand), or a merge base not comparable with the one the diff
-		// showed (a criss-cross), would start the plan before what the reviewer saw: the diff's own start is kept.
-		expect(await startOf(PARENTS.ancient.parent)).toBe(RUNNING)
-		expect(await startOf(PARENTS.crossed.parent)).toBe(RUNNING)
-		expect(await startOf(PARENTS.later.parent)).toBe(PARENTS.later.mergeBase)
-	})
-
 	test('a review of an earlier head covers only the change it saw: the deploy of the merged change still waits', async () => {
 		const w = await world()
 		await published(w)
@@ -579,10 +646,10 @@ describe('an approving GitHub review of a linked person approves the plan of the
 	})
 })
 
-async function importInput(w: World, baselineRunId: string): Promise<GitHubReviewImportInput> {
+async function importInput(w: World): Promise<GitHubReviewImportInput> {
 	const appEnv = await w.db.registry.getAppEnv('notes', 'prod')
 	if (appEnv === null) throw new Error('prod is gone')
-	return { appEnv, baselineRunId, candidateCommit: MERGED, signal: new AbortController().signal, log: () => {} }
+	return { appEnv, candidateCommit: MERGED, signal: new AbortController().signal, log: () => {} }
 }
 
 /** Every plan imported from a review, whatever its state. */

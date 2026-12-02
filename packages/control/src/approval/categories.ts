@@ -183,6 +183,11 @@ export function appEnvSettings(row: Pick<AppEnvRow, 'approval_settings'>): Appro
 	}
 }
 
+/** Whether an environment counts GitHub reviews as plan evidence: only a protected one that chose to (ADR-0083 §3). */
+export function countsGitHubReviews(appEnv: Pick<AppEnvRow, 'approval_settings' | 'protected'>): boolean {
+	return appEnv.protected === 1 && appEnvSettings(appEnv).planEvidence === 'console+github'
+}
+
 /** The stored form of settings: what differs from the defaults, null when nothing does. */
 export function storedSettings(settings: ApprovalSettings): { readonly settings: string | null } {
 	const approvers = APPROVER_CATEGORIES.filter((category) => settings.approvers[category] !== STRICT_SETTINGS.approvers[category])

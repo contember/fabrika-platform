@@ -46,6 +46,19 @@ export interface CheckRunOutput {
  */
 export const CHECK_RUN_OUTPUT_CHARS = 60_000
 
+/** The room the summary's opening line (what the check compares with) may take; a plan that nearly fills it counts as cut. */
+const OPENING_CHARS = 1_000
+
+/**
+ * Whether the check run shows every line of a classification on GitHub: its summary and its details each fit uncut. A
+ * GitHub review counts as approving a plan only when it did (ADR-0083 §3).
+ */
+export function showsEveryLine(changes: readonly AccessChangeDto[]): boolean {
+	const sections = changeSections(changes)
+	const fits = (blocks: readonly string[], reserved: number) => blocks.join('\n\n').length + reserved < CHECK_RUN_OUTPUT_CHARS
+	return fits([tally(changes), ...sections.summary], OPENING_CHARS) && fits(sections.details, 0)
+}
+
 /** The check run's name: one per environment, so branch protection can require one by name. */
 export function checkRunName(env: string): string {
 	return `fabrika access (${env})`

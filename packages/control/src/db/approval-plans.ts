@@ -105,7 +105,8 @@ export interface ApprovalPlanGitHubReviewRow {
 	review_id: string
 	repository_id: string
 	pull_number: number
-	base_sha: string
+	/** The access check Control posted on the reviewed head (`pull_request_access_checks`): the plan the reviewer was shown. */
+	check_id: string
 	reviewed_sha: string
 	reviewer_principal_id: string
 	reviewer_github_user_id: string
@@ -124,6 +125,7 @@ export interface ImportedReviewPlanInput {
 	readonly changesJson: string
 	readonly candidateDigest: string
 	readonly baselineDigest: string
+	readonly baselineRunId: string | null
 	readonly expiresAt: number
 	readonly entries: readonly ApprovalPlanEntryInput[]
 	readonly review: Omit<ApprovalPlanGitHubReviewRow, 'plan_id' | 'app_id' | 'env' | 'reviewer_principal_id'>
@@ -258,7 +260,7 @@ export class ApprovalPlanRepository {
 				.prepare(`INSERT INTO approval_plans (id, app_id, env, commit_sha, requester_id, requester_type, requester_label, requester_credential,
 					requester_client_id, requester_grant_id, outcome, changes_json, candidate_digest, baseline_digest, baseline_run_id, state,
 					decided_by_id, decided_by_label, decided_at, deadline, expires_at, created_at, updated_at)
-				SELECT ?, ?, ?, ?, ?, ?, ?, 'github', NULL, NULL, ?, ?, ?, ?, NULL, 'approved', ?, ?, ?, ?, ?, ?, ? WHERE ${notImported}`)
+				SELECT ?, ?, ?, ?, ?, ?, ?, 'github', NULL, NULL, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?, ?, ? WHERE ${notImported}`)
 				.bind(
 					input.id,
 					input.appId,
@@ -271,6 +273,7 @@ export class ApprovalPlanRepository {
 					input.changesJson,
 					input.candidateDigest,
 					input.baselineDigest,
+					input.baselineRunId,
 					input.reviewer.id,
 					input.reviewer.label,
 					now,
@@ -283,7 +286,7 @@ export class ApprovalPlanRepository {
 					r.review_id,
 				),
 			this.db
-				.prepare(`INSERT INTO approval_plan_github_reviews (plan_id, app_id, env, review_id, repository_id, pull_number, base_sha,
+				.prepare(`INSERT INTO approval_plan_github_reviews (plan_id, app_id, env, review_id, repository_id, pull_number, check_id,
 					reviewed_sha, reviewer_principal_id, reviewer_github_user_id, reviewer_login, reviewed_at)
 				SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM approval_plans WHERE id = ?)
 				ON CONFLICT (app_id, env, review_id) DO NOTHING`)
@@ -294,7 +297,7 @@ export class ApprovalPlanRepository {
 					r.review_id,
 					r.repository_id,
 					r.pull_number,
-					r.base_sha,
+					r.check_id,
 					r.reviewed_sha,
 					input.reviewer.id,
 					r.reviewer_github_user_id,

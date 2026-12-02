@@ -75,7 +75,7 @@ CREATE TABLE approval_plan_github_reviews (
 	review_id               TEXT NOT NULL,
 	repository_id           TEXT NOT NULL,
 	pull_number             INTEGER NOT NULL,
-	base_sha                TEXT NOT NULL,
+	check_id                TEXT NOT NULL,
 	reviewed_sha            TEXT NOT NULL,
 	reviewer_principal_id   TEXT NOT NULL,
 	reviewer_github_user_id TEXT NOT NULL,

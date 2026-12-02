@@ -28,10 +28,10 @@ import type { CommitSource } from '../github/source/commit-files'
 import { SourceFailure, SourceRateLimited } from '../github/source/failure'
 import type { LeaseFence } from '../lease'
 import { mailCustodyRefusal } from '../mail-transport'
-import { appEnvPolicy, appEnvSettings, isDefaultCategories } from './categories'
+import { appEnvPolicy, appEnvSettings, countsGitHubReviews, isDefaultCategories } from './categories'
 import { type AccessEffect, type AccessOutcome, classifyAccess, isJobStartLine } from './diff'
 import { relationGrantsRefusal } from './enforcement'
-import { countsGitHubReviews, type ImportGitHubReviews } from './plans/github'
+import type { ImportGitHubReviews } from './plans/github'
 import { activeCoverage } from './plans/parked'
 import { AppliedMigrationsChanged, ContractMissing, readAccessSnapshot, readLockfile, snapshotReads, SnapshotRefused } from './read'
 import { FrameworkReleaseRefused } from './readers'
@@ -283,7 +283,6 @@ export async function publishRunSnapshot(
 			// Read the entries again even after a failure: a pull request imported before it counts.
 			await importReviewsFailClosed(deps.githubReviews, {
 				appEnv,
-				baselineRunId: active.runId,
 				candidateCommit: input.commitSha,
 				signal: invocation.signal,
 				log: input.log,

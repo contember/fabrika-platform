@@ -1,22 +1,27 @@
-// GitHub reviews as plan evidence (ADR-0050 §5, D5): when a protected environment counts them (`planEvidence:
+// GitHub reviews as plan evidence (ADR-0050 §5, ADR-0083 §3): when a protected environment counts them (`planEvidence:
 // console+github`) and a deploy carries lines no entry covers, Control reads the merged pull requests of the deployed
-// range and imports each one's approving review of a linked person as an approved plan of the change from the pull
-// request's merge base to the reviewed commit. Every doubt counts for nothing, so the lines wait (fail closed).
+// range and imports each one's approving review of a linked person as an approved plan: exactly the plan Control's access
+// check showed on the reviewed commit, against what the environment publishes now. Every doubt counts for nothing, so the
+// lines wait (fail closed).
 
 import { permits } from '@fabrika/auth-core'
-import { CONTROL_ACTIONS, type PlanEvidence } from '@fabrika/control-contract'
+import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import type { GitHubMergedPullRequest, GitHubPullRequestReview, GitHubPullRequestReviewsClient } from '@fabrika/github-app'
 import type { GitHubReviewerDto } from '@fabrika/iam-contract'
 import { uuidv7 } from '@fabrika/platform'
+import { z } from 'zod'
 import { ControlApiError } from '../../api/domain'
 import type { AppEnvRow, AppRow, ControlRepositories } from '../../db'
+import type { PullRequestAccessCheckRow } from '../../db/pull-request-checks'
 import type { OpenPullRequestReviews } from '../../github/connections/reviews'
 import { parseGitHubRepo } from '../../github/triggers/push-event'
 import { appScope, envScope } from '../../iam'
-import { appEnvPolicy, appEnvSettings } from '../categories'
+import { appEnvPolicy, appEnvSettings, countsGitHubReviews } from '../categories'
+import { showsEveryLine } from '../check-run'
 import { classifyAccess } from '../diff'
-import { mergeTarget } from '../request'
-import { snapshotDigest } from '../snapshot'
+import { changeSchema } from '../publish'
+import { parsePullRequestResult } from '../pull-request-access'
+import { type AccessSnapshot, approvedSnapshot, snapshotDigest } from '../snapshot'
 import { lineMode, MAX_CHANGES_BYTES, planDeciders } from './api'
 import { fragmentSource, plannedEntries } from './coverage'
 import type { PlanCommitReader } from './read'
@@ -29,7 +34,7 @@ export const MAX_PULL_REQUESTS = 10
 const MAX_ACCOUNTS_PER_LOOKUP = 100
 
 export interface GitHubReviewImportDeps {
-	readonly repositories: Pick<ControlRepositories, 'approvalPlans' | 'registry' | 'runs'>
+	readonly repositories: Pick<ControlRepositories, 'approvalPlans' | 'pullRequestAccessChecks' | 'registry' | 'runs'>
 	readonly openReviews: OpenPullRequestReviews
 	/** IAM's linked people behind GitHub accounts, with their permissions at the console's app. */
 	readonly reviewers: (githubUserIds: readonly number[]) => Promise<readonly GitHubReviewerDto[]>
@@ -39,9 +44,8 @@ export interface GitHubReviewImportDeps {
 }
 
 export interface GitHubReviewImportInput {
+	/** The environment as the publication read it: what it publishes now is the baseline of every plan. */
 	readonly appEnv: AppEnvRow
-	/** The run the environment publishes now; null when nothing is published, and then there is no range. */
-	readonly baselineRunId: string | null
 	readonly candidateCommit: string
 	readonly signal: AbortSignal
 	readonly log: (line: string) => void
@@ -49,12 +53,6 @@ export interface GitHubReviewImportInput {
 
 /** Imports the approving reviews a deploy's range carries; how many plans it imported. */
 export type ImportGitHubReviews = (input: GitHubReviewImportInput) => Promise<number>
-
-/** Whether an environment counts GitHub reviews: only a protected one that chose to. */
-export function countsGitHubReviews(appEnv: AppEnvRow): boolean {
-	const evidence: PlanEvidence = appEnvSettings(appEnv).planEvidence
-	return appEnv.protected === 1 && evidence === 'console+github'
-}
 
 export function gitHubReviewImporter(deps: GitHubReviewImportDeps): ImportGitHubReviews {
 	return (input) => importGitHubReviews(deps, input)
@@ -70,21 +68,16 @@ export async function importGitHubReviews(deps: GitHubReviewImportDeps, input: G
 		log('access: GitHub reviews count only for a repository behind a GitHub App connection; none was read')
 		return 0
 	}
-	const baseline = input.baselineRunId === null ? null : await deps.repositories.runs.getRun(input.baselineRunId)
+	const active = approvedSnapshot(appEnv)
+	const baseline = active.runId === null ? null : await deps.repositories.runs.getRun(active.runId)
 	if (baseline === null || baseline.commit_sha === null) {
 		log('access: nothing published names a commit, so the deploy has no range of pull requests to read reviews from')
 		return 0
 	}
 	const github = await deps.openReviews({ ...binding, repository: { owner: parsed.owner, name: parsed.repo }, signal: input.signal })
-	const { pulls, mergeParents } = await mergedPullRequests(github, baseline.commit_sha, input.candidateCommit, input.signal, log)
+	const pulls = await mergedPullRequests(github, baseline.commit_sha, input.candidateCommit, input.signal, log)
 	if (pulls.length === 0) return 0
-	const target = mergeTarget(appEnv, app)
-	const intoTarget = pulls.filter((pull) => {
-		if (`refs/heads/${pull.baseRef}` === target) return true
-		log(`access: pull request #${pull.number} merged into \`${pull.baseRef}\`, not \`${target}\`, so its reviews do not count`)
-		return false
-	})
-	const reviewed = await approvingReviews(github, intoTarget, input.signal, log)
+	const reviewed = await approvingReviews(github, pulls, input.signal, log)
 	const imported = await deps.repositories.approvalPlans.importedReviews(
 		appEnv.app_id,
 		appEnv.env,
@@ -95,6 +88,7 @@ export async function importGitHubReviews(deps: GitHubReviewImportDeps, input: G
 	if (reviewerIds.length === 0) return 0
 	// The authors too: a category that keeps the requester from approving needs the author's person.
 	const people = await linkedPeople(deps, [...new Set([...reviewerIds, ...fresh.map(({ pull }) => pull.authorId)])])
+	const published = { runId: active.runId, snapshot: active.snapshot, digest: snapshotDigest(active.snapshot) }
 	let count = 0
 	for (const { pull, reviews } of fresh) {
 		const eligible = reviews.flatMap((review) => {
@@ -108,9 +102,7 @@ export async function importGitHubReviews(deps: GitHubReviewImportDeps, input: G
 			continue
 		}
 		const author = people.get(pull.authorId) ?? null
-		const mergeParent = mergeParents.get(pull.number)
-		if (mergeParent === undefined) continue
-		if (await importPullRequest(deps, { app, appEnv, github, pull, mergeParent, author, eligible, signal: input.signal, log })) count++
+		if (await importPullRequest(deps, { app, appEnv, published, pull, author, eligible, log })) count++
 	}
 	return count
 }
@@ -122,15 +114,6 @@ async function linkedPeople(deps: GitHubReviewImportDeps, githubUserIds: readonl
 	}
 	return people
 }
-
-interface RangePullRequests {
-	/** Newest first. */
-	readonly pulls: readonly GitHubMergedPullRequest[]
-	/** Each pull request's merge commit's first parent: the base branch as it merged. */
-	readonly mergeParents: ReadonlyMap<number, string>
-}
-
-const NO_PULL_REQUESTS: RangePullRequests = { pulls: [], mergeParents: new Map() }
 
 /**
  * The pull requests merged into the deployed range, newest first: each commit of the range's first-parent chain whose
@@ -144,15 +127,15 @@ async function mergedPullRequests(
 	candidateSha: string,
 	signal: AbortSignal,
 	log: (line: string) => void,
-): Promise<RangePullRequests> {
+): Promise<GitHubMergedPullRequest[]> {
 	const range = await github.compareRange(baselineSha, candidateSha, signal)
 	if (range.status !== 'ahead') {
 		log(`access: the deployed commit is ${range.status} of the published one, so no pull request's review counts`)
-		return NO_PULL_REQUESTS
+		return []
 	}
 	if (range.totalCommits > range.commits.length) {
 		log(`access: the deployed range holds ${range.totalCommits} commits, more than Control reads, so no pull request's review counts`)
-		return NO_PULL_REQUESTS
+		return []
 	}
 	const bySha = new Map(range.commits.map((commit) => [commit.sha, commit]))
 	const chain: string[] = []
@@ -166,11 +149,9 @@ async function mergedPullRequests(
 		}
 	}
 	const pulls = new Map<number, GitHubMergedPullRequest>()
-	const mergeParents = new Map<number, string>()
 	for (const [index, sha] of chain.entries()) {
 		const commit = bySha.get(sha)
-		const parent = commit?.parents[0]
-		if (commit === undefined || parent === undefined) continue
+		if (commit === undefined) continue
 		let merged = (await github.mergedPullRequestsOf(sha, signal)).filter((pull) => pull.mergeCommitSha === sha)
 		const named = merged.length === 0 ? subjectPullNumber(commit.subject) : null
 		if (named !== null) {
@@ -178,9 +159,7 @@ async function mergedPullRequests(
 			merged = pull !== null && pull.mergeCommitSha === sha ? [pull] : []
 		}
 		for (const pull of merged) {
-			if (pulls.has(pull.number)) continue
-			pulls.set(pull.number, pull)
-			mergeParents.set(pull.number, parent)
+			if (!pulls.has(pull.number)) pulls.set(pull.number, pull)
 		}
 		if (pulls.size >= MAX_PULL_REQUESTS) {
 			if (pulls.size > MAX_PULL_REQUESTS || index < chain.length - 1) {
@@ -189,7 +168,7 @@ async function mergedPullRequests(
 			break
 		}
 	}
-	return { pulls: [...pulls.values()].slice(0, MAX_PULL_REQUESTS), mergeParents }
+	return [...pulls.values()].slice(0, MAX_PULL_REQUESTS)
 }
 
 /** The pull request a merge commit's subject (`Merge pull request #N from …`) or a squash commit's (`… (#N)`) names. */
@@ -200,8 +179,7 @@ function subjectPullNumber(subject: string): number | null {
 
 /**
  * Each pull request's approving reviews: per reviewer the latest review that set a state (approved, changes requested or
- * dismissed), when it approves; never by a bot or App account, nor by the pull request's author, nor one submitted before
- * the pull request's base branch was changed or force-pushed, which moves the merge base off what the reviewer saw.
+ * dismissed), when it approves; never by a bot or App account, nor by the pull request's author.
  */
 async function approvingReviews(
 	github: GitHubPullRequestReviewsClient,
@@ -224,21 +202,7 @@ async function approvingReviews(
 			review.state === 'APPROVED' && review.reviewer.type === 'User' && review.reviewer.id !== pull.authorId
 			&& review.commitSha !== null && review.submittedAt !== null
 		)
-		if (approving.length === 0) {
-			result.push({ pull, reviews: [] })
-			continue
-		}
-		const moved = await github.baseChanges(pull.number, signal)
-		if (moved.truncated) {
-			log(`access: pull request #${pull.number}'s base branch moved more often than Control reads, so none of its reviews counts`)
-			continue
-		}
-		const lastMove = Math.max(0, ...moved.at)
-		const standing = approving.filter((review) => (review.submittedAt ?? 0) > lastMove)
-		if (standing.length < approving.length) {
-			log(`access: pull request #${pull.number}'s base branch moved after ${approving.length - standing.length} approving review(s), which do not count`)
-		}
-		result.push({ pull, reviews: standing })
+		result.push({ pull, reviews: approving })
 	}
 	return result
 }
@@ -251,14 +215,12 @@ function mayApprove(person: GitHubReviewerDto, appEnv: AppEnvRow): boolean {
 interface PullRequestImport {
 	readonly app: AppRow
 	readonly appEnv: AppEnvRow
-	readonly github: GitHubPullRequestReviewsClient
+	/** What the environment publishes now: the run, its snapshot and the snapshot's digest. */
+	readonly published: { readonly runId: string | null; readonly snapshot: AccessSnapshot; readonly digest: string }
 	readonly pull: GitHubMergedPullRequest
-	/** The merge commit's first parent. */
-	readonly mergeParent: string
 	/** The person the author's GitHub account is linked to; null for an unlinked one or a bot. */
 	readonly author: GitHubReviewerDto | null
 	readonly eligible: readonly { readonly review: GitHubPullRequestReview; readonly person: GitHubReviewerDto }[]
-	readonly signal: AbortSignal
 	readonly log: (line: string) => void
 }
 
@@ -287,22 +249,30 @@ async function importPullRequest(deps: GitHubReviewImportDeps, c: PullRequestImp
 }
 
 /**
- * Where the reviewer's diff started: the merge base of `base.sha` with the reviewed commit, as GitHub showed it. The merge
- * base with the merge commit's first parent replaces it only when it provably descends from it: `base.sha` can be older
- * than the base the reviewer saw, but a merge commit pushed by hand names its own parents, and two commits may have
- * several merge bases of which GitHub names one. So the plan never starts earlier than what the diff showed.
+ * The access check that showed the reviewed commit's plan: posted on that commit for this environment, against what it
+ * publishes now, before the review was submitted. A later publication has no such check until Control posts one, and the
+ * review predates that one.
  */
-async function reviewedFrom(c: PullRequestImport, reviewedSha: string): Promise<string> {
-	const shown = (await c.github.compareRange(c.pull.baseSha, reviewedSha, c.signal)).mergeBaseSha
-	const merged = (await c.github.compareRange(c.mergeParent, reviewedSha, c.signal)).mergeBaseSha
-	if (merged === shown) return shown
-	const { status } = await c.github.compareRange(shown, merged, c.signal)
-	return status === 'ahead' ? merged : shown
+async function shownCheck(
+	deps: GitHubReviewImportDeps,
+	c: PullRequestImport,
+	reviewedSha: string,
+	reviewedAt: number,
+): Promise<PullRequestAccessCheckRow | string> {
+	const rows = await deps.repositories.pullRequestAccessChecks.listForHead(c.appEnv.app_id, c.appEnv.env, reviewedSha)
+	const row = rows.find((candidate) => candidate.baseline_digest === c.published.digest && candidate.check_run_id !== null)
+	if (row === undefined) return `Control posted no access check of the reviewed commit against what \`${c.appEnv.env}\` publishes now`
+	if (reviewedAt < row.created_at) {
+		return `it was submitted before Control's access check of the reviewed commit against what \`${c.appEnv.env}\` publishes now`
+	}
+	return row
 }
 
 /**
- * One review's plan: the change from where its diff started to the commit it approved. Imported only when one person's
- * review may decide it, as a console approval would: one approver, and no passkey, which a GitHub review cannot carry.
+ * One review's plan: exactly the plan Control's access check showed on the reviewed commit, which the reviewer approved.
+ * The commit is read and classified again, and must give the check's snapshot and the check's lines. Imported only when
+ * one person's review may decide it, as a console approval would: one approver, and no passkey, which a GitHub review
+ * cannot carry.
  */
 async function importReview(
 	deps: GitHubReviewImportDeps,
@@ -311,21 +281,37 @@ async function importReview(
 ): Promise<boolean> {
 	const { app, appEnv, pull, log } = c
 	const reviewedSha = chosen.review.commitSha
-	if (reviewedSha === null || chosen.review.submittedAt === null) return false
-	const base = await reviewedFrom(c, reviewedSha)
-	let before
+	const reviewedAt = chosen.review.submittedAt
+	if (reviewedSha === null || reviewedAt === null) return false
+	const refuse = (reason: string) => {
+		log(`access: ${chosen.review.reviewer.login}'s review of pull request #${pull.number} does not count: ${reason}`)
+		return false
+	}
+	const check = await shownCheck(deps, c, reviewedSha, reviewedAt)
+	if (typeof check === 'string') return refuse(check)
+	const result = await deps.repositories.pullRequestAccessChecks.result(check)
+	const shown = result === null ? null : parsePullRequestResult(result)
+	if (shown === null || shown.kind !== 'classified' || check.candidate_digest === null) {
+		return refuse('the access check of the reviewed commit holds no plan')
+	}
+	if (!showsEveryLine(shown.changes)) return refuse('the access check could not show every line of the plan on GitHub')
+	const before = c.published.snapshot
 	let after
 	try {
-		before = await deps.readCommit(app, appEnv, base)
 		after = await deps.readCommit(app, appEnv, reviewedSha)
 	} catch (error) {
 		if (!(error instanceof ControlApiError)) throw error
-		log(`access: pull request #${pull.number}'s review does not count: ${error.message}`)
-		return false
+		return refuse(error.message)
+	}
+	if (snapshotDigest(after) !== check.candidate_digest) return refuse('the reviewed commit reads otherwise now than when Control checked it')
+	const classification = classifyAccess(before, after)
+	// Both through the stored form, so a line computed now compares by value with one the check stored.
+	const storedLines = z.array(changeSchema)
+	if (JSON.stringify(storedLines.parse(classification.changes)) !== JSON.stringify(storedLines.parse(shown.changes))) {
+		return refuse('Control classifies the reviewed commit otherwise now than its access check showed')
 	}
 	const policy = appEnvPolicy(appEnv)
 	const settings = appEnvSettings(appEnv)
-	const classification = classifyAccess(before, after)
 	const changes = [...classification.changes]
 	const planned = changes.filter((change) => lineMode(change, policy) === 'plan')
 	const entries = plannedEntries(fragmentSource(before), fragmentSource(after), planned)
@@ -364,18 +350,19 @@ async function importReview(
 		outcome: classification.outcome,
 		changesJson,
 		candidateDigest: snapshotDigest(after),
-		baselineDigest: snapshotDigest(before),
+		baselineDigest: c.published.digest,
+		baselineRunId: c.published.runId,
 		expiresAt: now + settings.planTtlDays * 86_400,
 		entries: entries.map((entry) => ({ id: uuidv7(), ...entry })),
 		review: {
 			review_id: String(chosen.review.id),
 			repository_id: String(pull.repositoryId),
 			pull_number: pull.number,
-			base_sha: base,
+			check_id: check.id,
 			reviewed_sha: reviewedSha,
 			reviewer_github_user_id: String(chosen.review.reviewer.id),
 			reviewer_login: chosen.review.reviewer.login,
-			reviewed_at: chosen.review.submittedAt,
+			reviewed_at: reviewedAt,
 		},
 	})
 	if (stored) {

@@ -23,7 +23,7 @@ const resultSchema: z.ZodType<PullRequestAccessResultDto, z.ZodTypeDef, unknown>
 	z.object({ kind: z.literal('refused'), reason: z.string() }).strict(),
 ])
 
-const parsePullRequestResult = (raw: string): PullRequestAccessResultDto => resultSchema.parse(JSON.parse(raw))
+export const parsePullRequestResult = (raw: string): PullRequestAccessResultDto => resultSchema.parse(JSON.parse(raw))
 
 /** The check GitHub shows for the head on the environment; a caller without `deploy.read` there gets the same 404. */
 export async function getPullRequestAccessUseCase(

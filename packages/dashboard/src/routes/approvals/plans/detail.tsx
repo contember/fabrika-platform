@@ -97,23 +97,17 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 					<p>
 						<PlanSentence plan={plan} lines={lines.covered.length} live={live} person={lines.person.length + lines.superseded.length} />
 					</p>
-					{plan.githubReview !== undefined && (
-						<p className="small">
-							Commit <code>{plan.commitSha}</code> · compared with its merge base <code>{plan.githubReview.baseSha}</code> · reviewed{' '}
-							{fmtDate(plan.githubReview.reviewedAt)} · imported {fmtDate(plan.createdAt)}
-						</p>
-					)}
-					{plan.githubReview === undefined && (
-						<p className="small">
-							Commit <code>{plan.commitSha}</code> · compared with {plan.baselineRunId === null
-								? <span className="muted">nothing published yet</span>
-								: (
-									<Link to="runs/detail" params={{ id: plan.baselineRunId }}>
-										run <code>{plan.baselineRunId.slice(0, 8)}</code>
-									</Link>
-								)} · asked {fmtDate(plan.createdAt)}
-						</p>
-					)}
+					<p className="small">
+						Commit <code>{plan.commitSha}</code> · compared with {plan.baselineRunId === null
+							? <span className="muted">nothing published yet</span>
+							: (
+								<Link to="runs/detail" params={{ id: plan.baselineRunId }}>
+									run <code>{plan.baselineRunId.slice(0, 8)}</code>
+								</Link>
+							)} · {plan.githubReview === undefined
+							? `asked ${fmtDate(plan.createdAt)}`
+							: `reviewed ${fmtDate(plan.githubReview.reviewedAt)} · imported ${fmtDate(plan.createdAt)}`}
+					</p>
 					<PlanTimes plan={plan} now={now} covers={live > 0} />
 				</div>
 			</section>

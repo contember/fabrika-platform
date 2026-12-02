@@ -65,14 +65,12 @@ export interface ApprovalPlanLineDto {
  */
 export type ApprovalPlanRequesterDto = Omit<ApprovalRequesterDto, 'credential'> & { credential: 'oauth' | 'key' | 'console' | 'github' }
 
-/** The GitHub review an imported plan stands for: the change from the pull request's base to the reviewed commit. */
+/** The GitHub review an imported plan stands for: the access check Control posted on the reviewed commit. */
 export interface ApprovalPlanGitHubReviewDto {
 	/** GitHub's ids, as decimal text. */
 	repositoryId: string
 	reviewId: string
 	pullNumber: number
-	/** The merge base of the pull request's base and the reviewed commit: the state the reviewer saw the change from. */
-	baseSha: string
 	reviewedSha: string
 	/** The reviewer's linked person, and their GitHub login when the review was imported. */
 	reviewer: { principalId: string; githubUserId: string; login: string }
