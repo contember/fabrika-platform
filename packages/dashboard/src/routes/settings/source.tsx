@@ -106,97 +106,102 @@ export function ConnectedConnections(
 	{ connections, invalidate }: { connections: readonly GitHubSourceConnectionConnectedDto[]; invalidate: () => void },
 ) {
 	return (
-		<section aria-labelledby="connected-source-connections">
-			<div className="section-head">
-				<h2 id="connected-source-connections">Connected accounts</h2>
-			</div>
-			<p className="section-note">
-				Each organization or personal account uses its own GitHub App, installation and private source credential. Reconcile repairs the credential
-				binding and reapplies the stored webhook configuration without exposing or replacing the private key.
-			</p>
-			<Table
-				colSpan={5}
-				isEmpty={connections.length === 0}
-				empty={<EmptyState icon="link" title="No accounts connected" body="Add the first private GitHub source connection below." />}
-				head={
-					<tr>
-						<th className="grow">Account and App</th>
-						<th>Installation</th>
-						<th>Repository access</th>
-						<th>Status</th>
-						<th />
-					</tr>
-				}
-			>
-				{connections.map((connection) => (
-					<tr key={connection.connectionId} aria-label={`GitHub source connection for ${connection.app.owner.login}`}>
-						<td>
-							<strong>{connection.app.owner.login}</strong>
-							<div className="muted small">
-								<a href={connection.app.htmlUrl} target="_blank" rel="noreferrer" className="external-url">
-									{connection.app.slug}
-									<Icon name="external" size={12} />
-								</a>
-								{' · '}
-								{connection.app.public ? 'legacy public App' : 'private App'}
-							</div>
-						</td>
-						<td>
-							<code>{connection.installation.id}</code>
-							<div className="muted small">{connection.installation.accountLogin}</div>
-						</td>
-						<td>
-							{connection.installation.repositorySelection === 'all' ? 'All repositories' : 'Selected repositories'}
-							<div className="muted small">{verifiedRepositoryCopy(connection)}</div>
-						</td>
-						<td className="nowrap">
-							<Status lamp="ok">Connected</Status>
-							<div className="muted small">{checkRunsCopy(connection.checkRuns)}</div>
-						</td>
-						<td className="row-actions">
-							<ConnectionMutation
-								label="Reconcile"
-								ariaLabel={`Reconcile GitHub source connection ${connection.app.owner.login}`}
-								connectionId={connection.connectionId}
-								pending="Reconciling…"
-								action={() => api.sourceConnection.reconcile(sourceConnectionInput(connection.connectionId))}
-								onDone={invalidate}
-							/>
-						</td>
-					</tr>
-				))}
-			</Table>
+		<>
+			<section aria-labelledby="connected-source-connections">
+				<div className="section-head">
+					<h2 id="connected-source-connections">Connected accounts</h2>
+				</div>
+				<p className="section-note">
+					Each organization or personal account uses its own GitHub App, installation and private source credential. Reconcile repairs the credential
+					binding and reapplies the stored webhook configuration without exposing or replacing the private key.
+				</p>
+				<Table
+					colSpan={5}
+					isEmpty={connections.length === 0}
+					empty={<EmptyState icon="link" title="No accounts connected" body="Add the first private GitHub source connection below." />}
+					head={
+						<tr>
+							<th className="grow">Account and App</th>
+							<th>Installation</th>
+							<th>Repository access</th>
+							<th>Status</th>
+							<th />
+						</tr>
+					}
+				>
+					{connections.map((connection) => (
+						<tr key={connection.connectionId} aria-label={`GitHub source connection for ${connection.app.owner.login}`}>
+							<td>
+								<strong>{connection.app.owner.login}</strong>
+								<div className="muted small">
+									<a href={connection.app.htmlUrl} target="_blank" rel="noreferrer" className="external-url">
+										{connection.app.slug}
+										<Icon name="external" size={12} />
+									</a>
+									{' · '}
+									{connection.app.public ? 'legacy public App' : 'private App'}
+								</div>
+							</td>
+							<td>
+								<code>{connection.installation.id}</code>
+								<div className="muted small">{connection.installation.accountLogin}</div>
+							</td>
+							<td>
+								{connection.installation.repositorySelection === 'all' ? 'All repositories' : 'Selected repositories'}
+								<div className="muted small">{verifiedRepositoryCopy(connection)}</div>
+							</td>
+							<td className="nowrap">
+								<Status lamp="ok">Connected</Status>
+								<div className="muted small">{checkRunsCopy(connection.checkRuns)}</div>
+							</td>
+							<td className="row-actions">
+								<ConnectionMutation
+									label="Reconcile"
+									ariaLabel={`Reconcile GitHub source connection ${connection.app.owner.login}`}
+									connectionId={connection.connectionId}
+									pending="Reconciling…"
+									action={() => api.sourceConnection.reconcile(sourceConnectionInput(connection.connectionId))}
+									onDone={invalidate}
+								/>
+							</td>
+						</tr>
+					))}
+				</Table>
+			</section>
 			{connections.length > 0 && <AccountLinking connections={connections} invalidate={invalidate} />}
-		</section>
+		</>
 	)
 }
 
 /**
- * Whether each App links people's GitHub accounts (ADR-0083): its settings name the console's callback URL, and Control
- * holds its client secret. An App made before linking gets both once, by hand.
+ * Whether Control holds each App's client secret, which linking people's GitHub accounts takes (ADR-0083), with the
+ * callback URL the App's settings must list as well: an App made before linking gets both once, by hand.
  */
 function AccountLinking(
 	{ connections, invalidate }: { connections: readonly GitHubSourceConnectionConnectedDto[]; invalidate: () => void },
 ) {
 	return (
-		<>
-			<h3>GitHub account linking</h3>
+		<section aria-labelledby="source-account-linking">
+			<div className="section-head">
+				<h2 id="source-account-linking">GitHub account linking</h2>
+			</div>
 			<p className="section-note">
-				A person links their GitHub account through an App, so their approving review can approve a pull request's access change. In the App's settings on
-				GitHub, add the callback URL below, generate a client secret and store it here.
+				A person links their GitHub account through an App, so their approving review can approve a pull request's access change. Linking takes two
+				things: the App's settings on GitHub list the callback URL below, and Control holds the App's client secret. An App created before linking existed
+				lists no callback URL: add it in the App's settings, generate a client secret there and store it here.
 			</p>
 			{connections.map((connection) => (
-				<div key={connection.connectionId} aria-label={`Account linking through ${connection.app.slug}`}>
-					<p>
+				<div key={connection.connectionId} className="source-linking" aria-label={`Account linking through ${connection.app.slug}`}>
+					<div>
 						<strong>{connection.app.slug}</strong> {connection.accountLinking?.enabled === true
-							? <Status lamp="ok">Links accounts</Status>
+							? <Status lamp="ok">Client secret stored</Status>
 							: <Status lamp="idle">No client secret stored</Status>}
-					</p>
+					</div>
 					{connection.accountLinking?.callbackUrl != null && <CopyField label="Callback URL" value={connection.accountLinking.callbackUrl} />}
 					<ClientSecretForm connectionId={connection.connectionId} replacing={connection.accountLinking?.enabled === true} onDone={invalidate} />
 				</div>
 			))}
-		</>
+		</section>
 	)
 }
 
@@ -219,14 +224,16 @@ function ClientSecretForm({ connectionId, replacing, onDone }: { connectionId: s
 		}
 	}
 	return (
-		<form className="form-actions" onSubmit={(event) => void submit(event)}>
-			<label>
-				{replacing ? 'Replace the client secret' : 'Client secret'}
-				<input type="password" autoComplete="off" value={value} onChange={(event) => setValue(event.target.value)} required />
-			</label>
-			<button type="submit" disabled={busy || value.trim() === ''}>{busy ? 'Storing…' : 'Store'}</button>
+		<>
+			<form className="form inline" onSubmit={(event) => void submit(event)}>
+				<label>
+					{replacing ? 'Replace the client secret' : 'Client secret'}
+					<input type="password" autoComplete="off" value={value} onChange={(event) => setValue(event.target.value)} required />
+				</label>
+				<button type="submit" disabled={busy || value.trim() === ''}>{busy ? 'Storing…' : 'Store'}</button>
+			</form>
 			{error !== null && <p className="error-text" role="alert">{error}</p>}
-		</form>
+		</>
 	)
 }
 
