@@ -185,16 +185,19 @@ with no entry to make waits for a person at its deploy, as `person` does.
 
 Under `planEvidence: console+github` a GitHub review approves a plan too. A deploy of a protected environment that
 carries lines no active entry covers asks GitHub, with the bound connection's App, which merged pull requests its range
-holds: the commits of its first-parent chain from the published run's commit, each the merge commit of a pull request.
+holds: the commits of its first-parent chain from the published run's commit, each the merge commit of a pull request
+of the same repository into the environment's branch (the trigger ref, or the default branch for none or a pattern).
 A pull request's review counts when it is its reviewer's latest that sets a state, approves, is not by a bot or by the
 pull request's author, and its reviewer's GitHub account is linked to a person who holds `access.approve` at the
 coordinates when the deploy runs (IAM's `githubAccounts.reviewers`). Control then plans the change from the pull
 request's merge base to the reviewed commit, the head's when a review approved the head, and stores it as an approved
 plan whose requester is the pull request's author (`github`) and whose decider is the reviewer, with the review as its
-evidence (`approval_plan_github_reviews`). The review id is unique there, so a review is imported once, whatever its
-entries became. A review approves only a plan one person may decide without a passkey: it carries none and counts as
-one approver. A GitHub failure, a range that is not a plain advance, more reviews than Control reads and a commit a
-deploy would refuse count no review, and the lines wait. Turning it on weakens what deciding takes, like `planBinding:
+evidence (`approval_plan_github_reviews`). A review id is unique there per environment, so an environment imports a
+review once, whatever its entries became. A review approves only a plan one person may decide without a passkey: it
+carries none and counts as one approver. Where `requesterMayApprove` is off, the author's linked person may not approve
+it, and an author linked to no person leaves nobody who may. A GitHub failure, a range that is not a plain advance or
+holds more commits than Control reads, more reviews than Control reads and a commit a deploy would refuse count no
+review, and the lines wait. Turning it on weakens what deciding takes, like `planBinding:
 after-state`.
 
 A server module's SQL statement is a subject of its own (`sql-statement:<file>@<digest>`), matched by file and text,
