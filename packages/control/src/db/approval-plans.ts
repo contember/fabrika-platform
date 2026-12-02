@@ -100,6 +100,8 @@ export interface ApprovalPlanInput {
 /** The GitHub review an imported plan stands for (migration 0058); GitHub's ids as decimal text. */
 export interface ApprovalPlanGitHubReviewRow {
 	plan_id: string
+	app_id: string
+	env: string
 	review_id: string
 	repository_id: string
 	pull_number: number
@@ -124,7 +126,7 @@ export interface ImportedReviewPlanInput {
 	readonly baselineDigest: string
 	readonly expiresAt: number
 	readonly entries: readonly ApprovalPlanEntryInput[]
-	readonly review: Omit<ApprovalPlanGitHubReviewRow, 'plan_id' | 'reviewer_principal_id'>
+	readonly review: Omit<ApprovalPlanGitHubReviewRow, 'plan_id' | 'app_id' | 'env' | 'reviewer_principal_id'>
 }
 
 /** A person deciding, and the passkey they confirmed it with (its WebAuthn id and when IAM verified it), when it took one. */
@@ -230,12 +232,14 @@ export class ApprovalPlanRepository {
 		return this.db.prepare('SELECT * FROM approval_plan_github_reviews WHERE plan_id = ?').bind(planId).first<ApprovalPlanGitHubReviewRow>()
 	}
 
-	/** Which of these GitHub reviews were imported already, whatever became of their plans since. */
-	async importedReviews(reviewIds: readonly string[]): Promise<Set<string>> {
+	/** Which of these GitHub reviews the environment imported already, whatever became of their plans since. */
+	async importedReviews(appId: string, env: string, reviewIds: readonly string[]): Promise<Set<string>> {
 		if (reviewIds.length === 0) return new Set()
 		const { results } = await this.db
-			.prepare(`SELECT review_id FROM approval_plan_github_reviews WHERE review_id IN (${reviewIds.map(() => '?').join(', ')})`)
-			.bind(...reviewIds)
+			.prepare(
+				`SELECT review_id FROM approval_plan_github_reviews WHERE app_id = ? AND env = ? AND review_id IN (${reviewIds.map(() => '?').join(', ')})`,
+			)
+			.bind(appId, env, ...reviewIds)
 			.all<{ review_id: string }>()
 		return new Set(results.map((row) => row.review_id))
 	}
@@ -248,7 +252,7 @@ export class ApprovalPlanRepository {
 	async importGitHubReview(input: ImportedReviewPlanInput): Promise<boolean> {
 		const now = this.now()
 		const r = input.review
-		const notImported = 'NOT EXISTS (SELECT 1 FROM approval_plan_github_reviews WHERE review_id = ?)'
+		const notImported = 'NOT EXISTS (SELECT 1 FROM approval_plan_github_reviews WHERE app_id = ? AND env = ? AND review_id = ?)'
 		await this.db.batch([
 			this.db
 				.prepare(`INSERT INTO approval_plans (id, app_id, env, commit_sha, requester_id, requester_type, requester_label, requester_credential,
@@ -274,15 +278,19 @@ export class ApprovalPlanRepository {
 					input.expiresAt,
 					now,
 					now,
+					input.appId,
+					input.env,
 					r.review_id,
 				),
 			this.db
-				.prepare(`INSERT INTO approval_plan_github_reviews (plan_id, review_id, repository_id, pull_number, base_sha, reviewed_sha,
-					reviewer_principal_id, reviewer_github_user_id, reviewer_login, reviewed_at)
-				SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM approval_plans WHERE id = ?)
-				ON CONFLICT (review_id) DO NOTHING`)
+				.prepare(`INSERT INTO approval_plan_github_reviews (plan_id, app_id, env, review_id, repository_id, pull_number, base_sha,
+					reviewed_sha, reviewer_principal_id, reviewer_github_user_id, reviewer_login, reviewed_at)
+				SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM approval_plans WHERE id = ?)
+				ON CONFLICT (app_id, env, review_id) DO NOTHING`)
 				.bind(
 					input.id,
+					input.appId,
+					input.env,
 					r.review_id,
 					r.repository_id,
 					r.pull_number,
@@ -298,7 +306,7 @@ export class ApprovalPlanRepository {
 				this.db
 					.prepare(`INSERT INTO approval_plan_entries (id, plan_id, app_id, env, subject, before_hash, after_hash, lines_json, state, expires_at)
 					SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?
-					WHERE EXISTS (SELECT 1 FROM approval_plan_github_reviews WHERE review_id = ? AND plan_id = ?)`)
+					WHERE EXISTS (SELECT 1 FROM approval_plan_github_reviews WHERE plan_id = ?)`)
 					.bind(
 						entry.id,
 						input.id,
@@ -309,14 +317,13 @@ export class ApprovalPlanRepository {
 						entry.afterHash,
 						JSON.stringify(entry.lines),
 						input.expiresAt,
-						r.review_id,
 						input.id,
 					)
 			),
 		])
 		const stored = await this.db
-			.prepare('SELECT plan_id FROM approval_plan_github_reviews WHERE review_id = ?')
-			.bind(r.review_id)
+			.prepare('SELECT plan_id FROM approval_plan_github_reviews WHERE app_id = ? AND env = ? AND review_id = ?')
+			.bind(input.appId, input.env, r.review_id)
 			.first<{ plan_id: string }>()
 		return stored?.plan_id === input.id
 	}

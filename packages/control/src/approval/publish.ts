@@ -279,14 +279,15 @@ export async function publishRunSnapshot(
 		if (
 			planned && baseline === undefined && deps.githubReviews !== undefined && countsGitHubReviews(appEnv)
 			&& gate({ lines: classification.changes }, appEnvPolicy(appEnv), coverage ?? undefined).kind !== 'pass'
-			&& await importReviewsFailClosed(deps.githubReviews, {
-					appEnv,
-					baselineRunId: active.runId,
-					candidateCommit: input.commitSha,
-					signal: invocation.signal,
-					log: input.log,
-				}) > 0
 		) {
+			// Read the entries again even after a failure: a pull request imported before it counts.
+			await importReviewsFailClosed(deps.githubReviews, {
+				appEnv,
+				baselineRunId: active.runId,
+				candidateCommit: input.commitSha,
+				signal: invocation.signal,
+				log: input.log,
+			})
 			coverage = (await activeCoverage(deps.repositories, appEnv, active.snapshot, candidate))?.coverage ?? null
 		}
 		if (
@@ -323,15 +324,17 @@ export async function publishRunSnapshot(
 	throw new Error(`run ${input.run.id} lost the publication of its snapshot ${MAX_PUBLICATION_ATTEMPTS} times`)
 }
 
-/** A GitHub read that fails counts no review, and the lines wait; the line names no error object, which may carry a URL. */
-async function importReviewsFailClosed(importReviews: ImportGitHubReviews, input: Parameters<ImportGitHubReviews>[0]): Promise<number> {
+/** An import that fails counts no further review, and the lines wait; the line names no error object, which may carry a URL. */
+async function importReviewsFailClosed(importReviews: ImportGitHubReviews, input: Parameters<ImportGitHubReviews>[0]): Promise<void> {
 	try {
-		return await importReviews(input)
+		await importReviews(input)
 	} catch (error) {
 		if (input.signal.aborted) throw error
-		const status = error instanceof GitHubRequestError ? ` (GitHub answered ${error.status})` : ''
-		input.log(`access: GitHub reviews could not be read${status}, so none counts and the lines wait`)
-		return 0
+		input.log(
+			error instanceof GitHubRequestError
+				? `access: GitHub reviews could not be read (GitHub answered ${error.status}), so no further review counts`
+				: 'access: GitHub reviews could not be imported, so no further review counts',
+		)
 	}
 }
 

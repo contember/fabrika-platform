@@ -68,6 +68,10 @@ interface World {
 	reviews: GitHubPullRequestReview[]
 	/** IAM's linked people, by GitHub user id. */
 	readonly people: Map<number, GitHubReviewerDto>
+	/** Pull request #7 as GitHub answers it. */
+	pull: GitHubMergedPullRequest
+	/** The deployed range's commit count as GitHub reports it; more than it lists means the list was cut. */
+	rangeTotal: number | null
 	/** Every GitHub read fails with this status. */
 	githubDown: number | null
 	now: number
@@ -85,6 +89,8 @@ async function world(settings: ApprovalSettings = COUNTS_REVIEWS): Promise<World
 		calls: [],
 		reviews: [review(1, ADA, 'APPROVED', HEAD)],
 		people: new Map([[ADA, reviewer(ADA, 'p-ada')], [BOB, reviewer(BOB, 'p-bob')], [AUTHOR, reviewer(AUTHOR, 'p-carol')]]),
+		pull: PULL,
+		rangeTotal: null,
 		githubDown: null,
 		get now() {
 			return clock.now
@@ -138,6 +144,7 @@ const PULL: GitHubMergedPullRequest = {
 	repositoryId: 4242,
 	authorId: AUTHOR,
 	authorLogin: 'user-100',
+	baseRef: 'main',
 	baseSha: RUNNING,
 	headSha: HEAD,
 	mergeCommitSha: MERGED,
@@ -154,12 +161,12 @@ function github(w: World): GitHubPullRequestReviewsClient {
 			w.calls.push(`compare ${base.slice(0, 1)}...${head.slice(0, 1)}`)
 			down()
 			const commits = head === MERGED ? [{ sha: MERGED, parents: [RUNNING] }] : [{ sha: head, parents: [RUNNING] }]
-			return Promise.resolve({ status: 'ahead', mergeBaseSha: RUNNING, commits, totalCommits: commits.length })
+			return Promise.resolve({ status: 'ahead', mergeBaseSha: RUNNING, commits, totalCommits: w.rangeTotal ?? commits.length })
 		},
 		mergedPullRequestsOf: (sha) => {
 			w.calls.push(`pulls ${sha.slice(0, 1)}`)
 			down()
-			return Promise.resolve(sha === MERGED ? [PULL] : [])
+			return Promise.resolve(sha === MERGED ? [w.pull] : [])
 		},
 		reviews: (number) => {
 			w.calls.push(`reviews ${number}`)
@@ -323,6 +330,9 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		// The tombstone: the same review is not imported again, whatever its entry became.
 		expect(await importGitHubReviews(importDeps(w), await importInput(w, deployed.runId))).toBe(0)
 		expect(githubPlans(w)).toHaveLength(1)
+		// Only for this environment: another one imports the same review once of its own.
+		expect(await w.db.approvalPlans.importedReviews('notes', 'prod', ['9000000001'])).toEqual(new Set(['9000000001']))
+		expect(await w.db.approvalPlans.importedReviews('notes', 'stage', ['9000000001'])).toEqual(new Set())
 	})
 
 	test('a review of the pull request author, a bot, an unlinked account or a person without access.approve counts for nothing', async () => {
@@ -348,6 +358,39 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		}
 	})
 
+	test('a pull request merged into another branch than the environment deploys, or a range longer than Control reads, counts no review', async () => {
+		const other = await world()
+		await published(other)
+		other.pull = { ...PULL, baseRef: 'release' }
+		expect((await deploy(other, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(other)).toContainEqual(expect.stringContaining('pull request #7 merged into `release`, not `refs/heads/main`'))
+		expect(other.calls).not.toContain('reviews 7')
+		const long = await world()
+		await published(long)
+		long.rangeTotal = 400
+		expect((await deploy(long, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(long)).toContainEqual(expect.stringContaining('the deployed range holds 400 commits, more than Control reads'))
+		expect(long.calls).not.toContain('pulls a')
+	})
+
+	test('where the requester may not approve, a review counts only when the author is a known other person', async () => {
+		const own: ApprovalSettings = { ...COUNTS_REVIEWS, requesterMayApprove: { ...COUNTS_REVIEWS.requesterMayApprove, 'role-actions': false } }
+		const other = await world(own)
+		await published(other)
+		expect((await deploy(other, MERGED)).status).toBe('succeeded')
+		const unlinked = await world(own)
+		await published(unlinked)
+		unlinked.people.delete(AUTHOR)
+		expect((await deploy(unlinked, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(unlinked)).toContainEqual(expect.stringContaining('its author is linked to no person, so no review counts'))
+		const same = await world(own)
+		await published(same)
+		same.people.set(AUTHOR, reviewer(AUTHOR, 'p-ada'))
+		expect((await deploy(same, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(same)).toContainEqual(expect.stringContaining("user-200 is the author's person"))
+		expect([...githubPlans(unlinked), ...githubPlans(same)]).toEqual([])
+	})
+
 	test('a review of an earlier head covers only the change it saw: the deploy of the merged change still waits', async () => {
 		const w = await world()
 		await published(w)
@@ -363,7 +406,7 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		w.githubDown = 502
 		expect((await deploy(w, MERGED)).status).toBe('awaiting_approval')
 		expect(logLines(w).filter((line) => line.includes('GitHub reviews could not be read'))).toEqual([
-			expect.stringContaining('GitHub reviews could not be read (GitHub answered 502), so none counts and the lines wait'),
+			expect.stringContaining('GitHub reviews could not be read (GitHub answered 502), so no further review counts'),
 		])
 		expect(githubPlans(w)).toEqual([])
 	})

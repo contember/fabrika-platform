@@ -623,12 +623,12 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect(await db.registry.listAppVars('acme')).toHaveLength(1)
 	})
 
-	test('a GitHub review is imported as an approved plan with active entries once; its review id is the tombstone', async () => {
+	test('a GitHub review is imported as an approved plan with active entries once per environment; its review id is the tombstone', async () => {
 		const reviewId = uuidv7()
-		const input = (id: string) => ({
+		const input = (id: string, env = 'prod') => ({
 			id,
 			appId: 'acme',
-			env: 'prod',
+			env,
 			requester: { id: 'github:100', type: 'github', label: 'author' },
 			reviewer: { id: 'p-ada', label: 'Ada' },
 			outcome: 'widening' as const,
@@ -655,7 +655,12 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect(await db.approvalPlans.githubReview(first)).toMatchObject({ review_id: reviewId, pull_number: 7, reviewed_at: expect.any(Number) })
 		expect(await db.approvalPlans.importGitHubReview(input(uuidv7()))).toBe(false)
 		expect(await db.approvalPlans.activeEntries('acme', 'prod')).toHaveLength(1)
-		expect(await db.approvalPlans.importedReviews([reviewId, 'other'])).toEqual(new Set([reviewId]))
+		expect(await db.approvalPlans.importedReviews('acme', 'prod', [reviewId, 'other'])).toEqual(new Set([reviewId]))
+		expect(await db.approvalPlans.importedReviews('acme', 'stage', [reviewId])).toEqual(new Set())
+		const stage = uuidv7()
+		expect(await db.approvalPlans.importGitHubReview(input(stage, 'stage'))).toBe(true)
+		expect((await db.approvalPlans.activeEntries('acme', 'stage')).map((entry) => entry.plan_id)).toEqual([stage])
+		expect(await db.approvalPlans.importGitHubReview(input(uuidv7(), 'stage'))).toBe(false)
 	})
 
 	test('approved access: prod is protected by default, a publication is a compare-and-swap, a parked run moves once', async () => {

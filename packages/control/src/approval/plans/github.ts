@@ -15,6 +15,7 @@ import { parseGitHubRepo } from '../../github/triggers/push-event'
 import { appScope, envScope } from '../../iam'
 import { appEnvPolicy, appEnvSettings } from '../categories'
 import { classifyAccess } from '../diff'
+import { mergeTarget } from '../request'
 import { snapshotDigest } from '../snapshot'
 import { lineMode, MAX_CHANGES_BYTES, planDeciders } from './api'
 import { fragmentSource, plannedEntries } from './coverage'
@@ -24,6 +25,8 @@ import type { PlanCommitReader } from './read'
 export const MAX_RANGE_MERGES = 30
 /** The pull requests whose reviews one deploy reads, newest first. */
 export const MAX_PULL_REQUESTS = 10
+/** The GitHub accounts IAM resolves in one call. */
+const MAX_ACCOUNTS_PER_LOOKUP = 100
 
 export interface GitHubReviewImportDeps {
 	readonly repositories: Pick<ControlRepositories, 'approvalPlans' | 'registry' | 'runs'>
@@ -75,12 +78,23 @@ export async function importGitHubReviews(deps: GitHubReviewImportDeps, input: G
 	const github = await deps.openReviews({ ...binding, repository: { owner: parsed.owner, name: parsed.repo }, signal: input.signal })
 	const pulls = await mergedPullRequests(github, baseline.commit_sha, input.candidateCommit, input.signal, log)
 	if (pulls.length === 0) return 0
-	const reviewed = await approvingReviews(github, pulls, input.signal, log)
-	const imported = await deps.repositories.approvalPlans.importedReviews(reviewed.flatMap(({ reviews }) => reviews.map((review) => String(review.id))))
+	const target = mergeTarget(appEnv, app)
+	const intoTarget = pulls.filter((pull) => {
+		if (`refs/heads/${pull.baseRef}` === target) return true
+		log(`access: pull request #${pull.number} merged into \`${pull.baseRef}\`, not \`${target}\`, so its reviews do not count`)
+		return false
+	})
+	const reviewed = await approvingReviews(github, intoTarget, input.signal, log)
+	const imported = await deps.repositories.approvalPlans.importedReviews(
+		appEnv.app_id,
+		appEnv.env,
+		reviewed.flatMap(({ reviews }) => reviews.map((review) => String(review.id))),
+	)
 	const fresh = reviewed.map(({ pull, reviews }) => ({ pull, reviews: reviews.filter((review) => !imported.has(String(review.id))) }))
-	const userIds = [...new Set(fresh.flatMap(({ reviews }) => reviews.map((review) => review.reviewer.id)))]
-	if (userIds.length === 0) return 0
-	const people = new Map((await deps.reviewers(userIds)).map((person) => [person.githubUserId, person]))
+	const reviewerIds = fresh.flatMap(({ reviews }) => reviews.map((review) => review.reviewer.id))
+	if (reviewerIds.length === 0) return 0
+	// The authors too: a category that keeps the requester from approving needs the author's person.
+	const people = await linkedPeople(deps, [...new Set([...reviewerIds, ...fresh.map(({ pull }) => pull.authorId)])])
 	let count = 0
 	for (const { pull, reviews } of fresh) {
 		const eligible = reviews.flatMap((review) => {
@@ -93,9 +107,18 @@ export async function importGitHubReviews(deps: GitHubReviewImportDeps, input: G
 			}
 			continue
 		}
-		if (await importPullRequest(deps, { app, appEnv, github, pull, eligible, signal: input.signal, log })) count++
+		const author = people.get(pull.authorId) ?? null
+		if (await importPullRequest(deps, { app, appEnv, github, pull, author, eligible, signal: input.signal, log })) count++
 	}
 	return count
+}
+
+async function linkedPeople(deps: GitHubReviewImportDeps, githubUserIds: readonly number[]): Promise<Map<number, GitHubReviewerDto>> {
+	const people = new Map<number, GitHubReviewerDto>()
+	for (let from = 0; from < githubUserIds.length; from += MAX_ACCOUNTS_PER_LOOKUP) {
+		for (const person of await deps.reviewers(githubUserIds.slice(from, from + MAX_ACCOUNTS_PER_LOOKUP))) people.set(person.githubUserId, person)
+	}
+	return people
 }
 
 /**
@@ -114,6 +137,10 @@ async function mergedPullRequests(
 		log(`access: the deployed commit is ${range.status} of the published one, so no pull request's review counts`)
 		return []
 	}
+	if (range.totalCommits > range.commits.length) {
+		log(`access: the deployed range holds ${range.totalCommits} commits, more than Control reads, so no pull request's review counts`)
+		return []
+	}
 	const bySha = new Map(range.commits.map((commit) => [commit.sha, commit]))
 	const chain: string[] = []
 	for (let sha: string | undefined = candidateSha; sha !== undefined && chain.length < MAX_RANGE_MERGES;) {
@@ -121,13 +148,21 @@ async function mergedPullRequests(
 		if (commit === undefined) break
 		chain.push(sha)
 		sha = commit.parents[0]
+		if (chain.length === MAX_RANGE_MERGES && sha !== undefined && bySha.has(sha)) {
+			log(`access: only the newest ${MAX_RANGE_MERGES} commits of the deployed range are read for pull requests`)
+		}
 	}
 	const pulls = new Map<number, GitHubMergedPullRequest>()
-	for (const sha of chain) {
+	for (const [index, sha] of chain.entries()) {
 		for (const pull of await github.mergedPullRequestsOf(sha, signal)) {
 			if (pull.mergeCommitSha === sha && !pulls.has(pull.number)) pulls.set(pull.number, pull)
 		}
-		if (pulls.size >= MAX_PULL_REQUESTS) break
+		if (pulls.size >= MAX_PULL_REQUESTS) {
+			if (pulls.size > MAX_PULL_REQUESTS || index < chain.length - 1) {
+				log(`access: only the newest ${MAX_PULL_REQUESTS} pull requests of the deployed range are read for reviews`)
+			}
+			break
+		}
 	}
 	return [...pulls.values()].slice(0, MAX_PULL_REQUESTS)
 }
@@ -174,6 +209,8 @@ interface PullRequestImport {
 	readonly appEnv: AppEnvRow
 	readonly github: GitHubPullRequestReviewsClient
 	readonly pull: GitHubMergedPullRequest
+	/** The person the author's GitHub account is linked to; null for an unlinked one or a bot. */
+	readonly author: GitHubReviewerDto | null
 	readonly eligible: readonly { readonly review: GitHubPullRequestReview; readonly person: GitHubReviewerDto }[]
 	readonly signal: AbortSignal
 	readonly log: (line: string) => void
@@ -215,6 +252,15 @@ async function importPullRequest(deps: GitHubReviewImportDeps, c: PullRequestImp
 	}
 	if (deciders.approvers !== 1) {
 		log(`access: pull request #${pull.number}'s plan on \`${appEnv.env}\` takes two approvers; a GitHub review counts for none of them`)
+		return false
+	}
+	// As in the console: the requester's person may not approve, and when that person is unknown nobody may.
+	if (!deciders.requesterMayApprove && (c.author === null || c.author.principalId === chosen.person.principalId)) {
+		log(
+			c.author === null
+				? `access: pull request #${pull.number}'s plan on \`${appEnv.env}\` is not the requester's to approve, and its author is linked to no person, so no review counts`
+				: `access: pull request #${pull.number}'s plan on \`${appEnv.env}\` is not the requester's to approve, and ${chosen.review.reviewer.login} is the author's person`,
+		)
 		return false
 	}
 	const changesJson = JSON.stringify(changes)
