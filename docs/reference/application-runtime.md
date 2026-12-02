@@ -506,7 +506,8 @@ report-only CSP, `Report-To`, `Reporting-Endpoints` and `NEL`; the proxy strips 
 
 An application environment on Cloudflare runs in one Durable Object
 ([ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md)). The
-Worker's `fetch` (`createContractWorker`, `packages/app/src/cloudflare.ts`) removes `X-Fabrika-Tick`, sets
+Worker's `fetch` (`createContractWorker`, `packages/app/src/cloudflare.ts`) answers a static request itself (the SPA
+files below), and for every other one removes `X-Fabrika-Tick`, sets
 `X-Fabrika-Proxy-Secret` from `FABRIKA_PROXY_SECRET` and forwards the request to the object that
 `FABRIKA_APPLICATION_OBJECT` names in its `FABRIKA_APPLICATION` binding (`application` without the object variables, as
 an older deploy has); its `scheduled` sends that object the repair tick with the controller's `scheduledTime`. An ops
@@ -553,8 +554,15 @@ first and the object again, and it never boots the application.
   booleans 0 or 1, and the scoped layer answers the same values as on Postgres.
 - **The SPA files are Workers Assets.** The deploy binds `ASSETS` to `fabrika/assets/` beside the Worker's config and,
   after the application's build, copies each SPA and link mount's build directory there at the mount's prefix
-  (`@fabrika/provider-cloudflare`'s `spa-assets.ts`); a Worker that declares its own `assets` keeps them. The object
-  asks the binding for the request path as it is, and for a page route it answers 404 (a GET or HEAD whose last
+  (`@fabrika/provider-cloudflare`'s `spa-assets.ts`); a Worker that declares its own `assets` keeps them. The Worker
+  serves a GET or HEAD whose endpoint is an SPA mount, its bare prefix or a link mount's shell itself, without the
+  object (`answerStatic`, `packages/app/src/implement/statics.ts`): it builds those endpoints once per environment from
+  the bundled artifact and the environment (`bootStatics`), checks the proxy's endpoint decision, verifies a
+  credentialed mount's token through the `IAM` binding and authorizes it, and applies the header policy, with the code
+  the object's dispatch runs for them. A refused or failed check, and every other request, goes to the object
+  unchanged, so an error answer is always the object's; in every maintenance mode the Worker serves them, and the
+  object refuses each call ([ADR-0069](../decisions/0069-control-reaches-an-application-environments-object.md) §3).
+  The binding is asked for the request path as it is, and for a page route it answers 404 (a GET or HEAD whose last
   segment has no extension, or that accepts `text/html`: `isPageRoute`) asks for `<prefix>/`, the mount's
   `index.html` (`bindingAssets`), so a deep link renders as under `diskAssets`; a missing asset stays 404 under both.
 - **Jobs run on the object's alarm** (ADR-0065 §5). A job's pending work is a row of `fabrika_wakes`: a `cron` row at
@@ -1948,8 +1956,8 @@ request behavior:
   Worker-shaped `{ fetch, scheduled?, queue? }` module from a `FetchService`.
   Minimal structural types for the execution context, cron, and queues remain in
   this entrypoint. `createContractWorker()` is the Worker of a contract application: its
-  `fetch` forwards every request to the environment's Durable Object, `FabrikaApplication`,
-  with the proxy secret, and its `scheduled` forwards the repair tick. The object boots the
+  `fetch` serves the SPA and link mounts' static requests itself and forwards every other request to the
+  environment's Durable Object, `FabrikaApplication`, with the proxy secret, and its `scheduled` forwards the repair tick. The object boots the
   application with its environment, verifying tokens through the `IAM` binding and serving
   the SPA from `ASSETS` ([On Cloudflare](#on-cloudflare)).
 - `@fabrika/app/bun` exports `createBunHandler()`. It binds one `FetchService` to

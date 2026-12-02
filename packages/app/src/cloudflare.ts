@@ -11,11 +11,19 @@ import {
 	parseOpsOperation,
 	PROXY_SECRET_HEADER,
 } from '@fabrika/auth-core'
-import { type ContractWorkerOptions, type ImplementationLoader, registerApplication, TICK_HEADER } from './cloudflare/application.js'
-import { method } from './cloudflare/bindings.js'
-import { CLOUDFLARE_APPLICATION_BINDING } from './cloudflare/names.js'
+import {
+	applicationEnvironment,
+	type ContractWorkerOptions,
+	type ImplementationLoader,
+	registerApplication,
+	TICK_HEADER,
+} from './cloudflare/application.js'
+import { bindingAssets, bindingKeySource, method } from './cloudflare/bindings.js'
+import { CLOUDFLARE_APPLICATION_BINDING, CLOUDFLARE_ASSETS_BINDING } from './cloudflare/names.js'
 import { jsonBody, objectNamed, opsAccess, opsAuthenticated } from './cloudflare/ops.js'
 import type { FetchService, RequestExecutionContext } from './fetch.js'
+import { bootStatics } from './implement/boot.js'
+import { answerStatic, maybeStatic, type StaticRuntime } from './implement/statics.js'
 
 export { markProductionProcess } from '@fabrika/db/production'
 export {
@@ -137,6 +145,36 @@ async function forwardOps(request: Request, env: Readonly<Record<string, unknown
 	return await applicationObject(env, object)(request)
 }
 
+/**
+ * The Worker's static answers for `env`, built once per environment object from the bundled artifact; `null` without an
+ * artifact or with any problem in it, so every request goes to the object, whose boot reports the problem.
+ */
+function staticsOf(
+	built: WeakMap<object, StaticRuntime | null>,
+	env: Readonly<Record<string, unknown>>,
+	approvedContract: string | undefined,
+): StaticRuntime | null {
+	const cached = built.get(env)
+	if (cached !== undefined) {
+		return cached
+	}
+	let statics: StaticRuntime | null = null
+	if (approvedContract !== undefined) {
+		try {
+			statics = bootStatics({
+				approvedContract,
+				environment: applicationEnvironment(env),
+				iam: bindingKeySource(env['IAM']),
+				assets: bindingAssets(env[CLOUDFLARE_ASSETS_BINDING]),
+			})
+		} catch {
+			statics = null
+		}
+	}
+	built.set(env, statics)
+	return statics
+}
+
 export interface ContractWorker {
 	fetch(request: Request, env: Readonly<Record<string, unknown>>, exec: CloudflareExecutionContext): Promise<Response>
 	scheduled(controller: CloudflareScheduledController, env: Readonly<Record<string, unknown>>, exec: CloudflareExecutionContext): Promise<void>
@@ -144,21 +182,30 @@ export interface ContractWorker {
 
 /**
  * The Worker module of a contract application, called only by the generated entrypoint, which also exports
- * `FabrikaApplication`. The application runs in the environment's Durable Object (ADR-0065): `fetch` forwards every
- * request to it with the proxy secret, the proxy's own headers unchanged, and `scheduled` forwards the repair tick: the
- * object's alarm runs the jobs, and the tick repairs its wakes and arms an alarm nothing armed yet.
- * An ops request goes to the object its body names instead (ADR-0069). The object captures the environment, imports
- * the application and boots it.
+ * `FabrikaApplication`. The application runs in the environment's Durable Object (ADR-0065): `fetch` serves the SPA
+ * and link mounts' files itself, with the object's checks and code (ADR-0065 §9), and forwards every other request,
+ * and every static one a check refuses, to the object with the proxy secret, the proxy's own headers unchanged.
+ * `scheduled` forwards the repair tick: the object's alarm runs the jobs, and the tick repairs its wakes and arms an
+ * alarm nothing armed yet. An ops request goes to the object its body names instead (ADR-0069). The object captures
+ * the environment, imports the application and boots it.
  */
 export function createContractWorker(load: ImplementationLoader, options: ContractWorkerOptions = {}): ContractWorker {
 	registerApplication(load, options)
+	const statics = new WeakMap<object, StaticRuntime | null>()
 	return {
 		async fetch(request, env) {
+			const ops = new URL(request.url).pathname.startsWith(OPS_PREFIX)
+			// Built on the first request that may be static, so a procedure call never waits for the artifact's parse.
+			const runtime = ops || !maybeStatic(request) ? null : staticsOf(statics, env, options.approvedContract)
+			const served = runtime === null ? null : await answerStatic(runtime, request)
+			if (served !== null) {
+				return served
+			}
 			const headers = new Headers(request.headers)
 			headers.delete(TICK_HEADER)
 			headers.set(PROXY_SECRET_HEADER, proxySecretOf(env))
 			const forwarded = new Request(request, { headers })
-			if (new URL(request.url).pathname.startsWith(OPS_PREFIX)) {
+			if (ops) {
 				return await forwardOps(forwarded, env)
 			}
 			return await applicationObject(env, applicationObjects(env).object)(forwarded)
