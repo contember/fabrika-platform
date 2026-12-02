@@ -53,12 +53,15 @@ type LocalJwks = ReturnType<typeof createLocalJWKSet>
  * on every request.
  */
 export interface JwksCache {
-	entry: { keys: LocalJwks; expiresAt: number } | null
+	/** `fetch`: the number of the fetch that stored it. */
+	entry: { keys: LocalJwks; expiresAt: number; fetch: number } | null
 	lastForcedAt: number | null
+	/** How many fetches have started. No call under way is kept here: the cache outlives the request that started it. */
+	fetches: number
 }
 
 export function createJwksCache(): JwksCache {
-	return { entry: null, lastForcedAt: null }
+	return { entry: null, lastForcedAt: null, fetches: 0 }
 }
 
 export interface TokenVerifierOptions {
@@ -150,6 +153,7 @@ export class TokenVerifier {
 		if (!force && cached !== null && cached.expiresAt > now) {
 			return cached.keys
 		}
+		const started = ++this.cache.fetches
 		let jwks: Jwks
 		try {
 			jwks = await this.getJwks()
@@ -159,7 +163,10 @@ export class TokenVerifier {
 			throw new JwksUnavailableError()
 		}
 		const keys = createLocalJWKSet(jwks)
-		this.cache.entry = { keys, expiresAt: now + this.ttlSeconds }
+		// A fetch that ends after one started later (a forced refetch) leaves that one's newer key set in place.
+		if (this.cache.entry === null || this.cache.entry.fetch < started) {
+			this.cache.entry = { keys, expiresAt: now + this.ttlSeconds, fetch: started }
+		}
 		return keys
 	}
 }

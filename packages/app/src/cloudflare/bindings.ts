@@ -2,7 +2,7 @@
 // entrypoint, the SPA's Workers Assets and the owners' proxy Workers.
 
 import { DecodedIamMembership, DecodedIamTerminals } from '@fabrika/auth'
-import type { IamMembershipRpc, IamTerminalRpc, MintFromKeyResult } from '@fabrika/auth-core'
+import type { IamMembershipRpc, IamTerminalRpc, Jwks, MintFromKeyResult } from '@fabrika/auth-core'
 import { parseJwks } from '@fabrika/jwks'
 import { z } from 'zod/v4'
 import { BootError, type IamKeySource } from '../implement/boot.js'
@@ -35,6 +35,55 @@ export function bindingKeySource(binding: unknown): IamKeySource {
 				throw new Error('IAM returned no usable key set')
 			}
 			return jwks
+		},
+	}
+}
+
+/** How long a key set fetched ahead waits for the verification it was fetched for; past that, that one fetches its own. */
+export const JWKS_PREFETCH_HOLD_MS = 10_000
+
+/**
+ * IAM's key set as one object instance asks for it: concurrent calls share the one under way, and a cold start may
+ * start it ahead. Never shared by two instances or a stateless Worker's requests: in workerd a call another context
+ * started may never settle in this one.
+ */
+export interface InstanceKeySource extends IamKeySource {
+	/**
+	 * Starts a call whose answer the next `getJwks` within `JWKS_PREFETCH_HOLD_MS` takes; one that failed is no answer,
+	 * and that `getJwks` calls again. The verifier's own cache and rotation rules apply to the answer as to any other.
+	 */
+	prefetch(): void
+}
+
+export function instanceKeySource(source: IamKeySource): InstanceKeySource {
+	let ahead: { readonly answer: Promise<Jwks>; readonly at: number } | null = null
+	let underWay: Promise<Jwks> | null = null
+	const held = (): Promise<Jwks> | null => (ahead !== null && Date.now() - ahead.at < JWKS_PREFETCH_HOLD_MS ? ahead.answer : null)
+	return {
+		prefetch() {
+			if (held() !== null) {
+				return
+			}
+			const answer = source.getJwks()
+			// Its failure belongs to the call that takes it, which calls again; one nobody takes is dropped.
+			answer.catch(() => {})
+			ahead = { answer, at: Date.now() }
+		},
+		getJwks() {
+			if (underWay !== null) {
+				return underWay
+			}
+			const answer = held()
+			ahead = null
+			const call = answer === null ? source.getJwks() : answer.catch(() => source.getJwks())
+			underWay = call
+			const done = () => {
+				if (underWay === call) {
+					underWay = null
+				}
+			}
+			call.then(done, done)
+			return call
 		},
 	}
 }

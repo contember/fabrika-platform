@@ -3,10 +3,11 @@
  * refetches. Both consumers wrap this class, so a property proven here holds on both sides.
  */
 
+import type { Jwks } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { SignJWT } from 'jose'
 import { createJwksCache, TokenVerifier } from '../verifier'
-import { APP, ISSUER, KeySource, privateKey, ROTATED_JWKS, rotatedPrivateKey, signToken } from './helpers'
+import { APP, ISSUER, KeySource, privateKey, PUBLIC_JWKS, ROTATED_JWKS, rotatedPrivateKey, signToken } from './helpers'
 
 const wallClock = () => Math.floor(Date.now() / 1000)
 
@@ -93,6 +94,45 @@ describe('TokenVerifier', () => {
 		keys.error = new Error('down')
 		// The old key set may have been rotated out precisely because it was compromised.
 		expect(await verifier.verify(token, APP)).toEqual({ ok: false, reason: 'unavailable' })
+	})
+
+	test('a fetch that never settles holds back no other verification over the cache', async () => {
+		// In workerd a call started by a request whose context ended never settles; the cache outlives that request.
+		const keys = new KeySource()
+		const cache = createJwksCache()
+		let calls = 0
+		const build = () =>
+			new TokenVerifier({
+				getJwks: () => (++calls === 1 ? new Promise<Jwks>(() => {}) : keys.getJwks()),
+				issuer: ISSUER,
+				now: wallClock,
+				cache,
+			})
+		const token = await signToken({})
+		void build().verify(token, APP)
+		expect((await build().verify(token, APP)).ok).toBe(true)
+		expect((await build().verify(token, APP)).ok).toBe(true)
+		expect(calls).toBe(2)
+	})
+
+	test('a fetch that ends after a refetch started later leaves the newer key set in place', async () => {
+		const stale = Promise.withResolvers<Jwks>()
+		let calls = 0
+		const answers = [stale.promise, Promise.resolve(PUBLIC_JWKS), Promise.resolve(ROTATED_JWKS)]
+		const verifier = new TokenVerifier({
+			getJwks: () => answers[calls++] ?? Promise.reject(new Error('no more answers')),
+			issuer: ISSUER,
+			now: wallClock,
+		})
+		const waiting = verifier.verify(await signToken({}), APP)
+		const rotated = await signToken({ kid: 'k2', key: rotatedPrivateKey })
+		// Its own fetch finds no k2, and the forced refetch stores the rotated set.
+		expect((await verifier.verify(rotated, APP)).ok).toBe(true)
+		stale.resolve(PUBLIC_JWKS)
+		expect((await waiting).ok).toBe(true)
+		// Still the rotated set: no fetch, and the cooldown would refuse a forced one.
+		expect((await verifier.verify(rotated, APP)).ok).toBe(true)
+		expect(calls).toBe(3)
 	})
 
 	test('an injected cache is shared, so a second verifier over it starts warm and shares the cooldown', async () => {

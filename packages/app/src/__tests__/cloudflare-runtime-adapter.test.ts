@@ -13,7 +13,7 @@ import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
 import { applicationMigrations } from '../build'
 import { type ApplicationState, type ApplicationStorage, type ContractWorkerOptions, createContractWorker, FabrikaApplication } from '../cloudflare'
 import { TICK_HEADER } from '../cloudflare/application'
-import { bindingAssets } from '../cloudflare/bindings'
+import { bindingAssets, bindingKeySource, instanceKeySource, JWKS_PREFETCH_HOLD_MS } from '../cloudflare/bindings'
 import { CLOUDFLARE_FILES_BINDING } from '../cloudflare/names'
 import { FILE_SWEEP_JOB } from '../files/kinds'
 import type { CrashEvents, ProcessCrashKind } from '../implement/crashes'
@@ -259,6 +259,56 @@ describe('two environment objects in one isolate', () => {
 	})
 })
 
+describe('IAM key set calls of two environment objects in one isolate', () => {
+	test('a call that never settles for one object holds back no request of another: each asks through its own key source', async () => {
+		await keepingProcessEnvironment(async () => {
+			const world: NotesWorld = { runs: [] }
+			const served = sqliteNotesApp(world)
+			createContractWorker(() => Promise.resolve({ default: served.implementation }), { migrations: await applicationMigrations(FIXTURE_ROOT) })
+			const tokens = workloadTokensFor(served.implementation)
+			let calls = 0
+			const env = {
+				...frameworkEnvFor(served.implementation),
+				...served.variables,
+				FABRIKA_PROXY_SECRET: PROXY_SECRET,
+				IAM: {
+					// In workerd a call another object's event started may never settle in this one.
+					getJwks: () => (++calls === 1 ? new Promise(() => {}) : keySource.getJwks()),
+					mintFromKey: (input: { app: string; key: string }) => tokens.exchange(input),
+				},
+			}
+			const objectOver = () => {
+				const state: ApplicationState = { storage: bunSqliteStorage(), blockConcurrencyWhile: (callback) => callback(), waitUntil: () => {} }
+				// Each with a bucket of its own: two instances of one object never run at once.
+				return new FabrikaApplication(state, { ...env, [CLOUDFLARE_FILES_BINDING]: filesBucket() })
+			}
+			const titles = async (object: FabrikaApplication): Promise<Response> => {
+				const path = '/api/notes.titles'
+				return await object.fetch(forwarded(path, {
+					method: 'POST',
+					headers: {
+						'X-Fabrika-Token': await token('user', [grant('notes.read', { type: 'workspace', value: 'w1' })]),
+						'X-Fabrika-Endpoint': endpointHeaderFor(served.implementation, 'POST', path) ?? '',
+						'Content-Type': 'application/json',
+						'Sec-Fetch-Site': 'same-origin',
+					},
+					body: JSON.stringify({ workspaceId: 'w1' }),
+				}))
+			}
+			const a = objectOver()
+			let aAnswered = false
+			void titles(a).then(() => (aAnswered = true))
+			for (let turn = 0; turn < 100 && calls === 0; turn++) {
+				await Bun.sleep(1)
+			}
+			expect(calls).toBe(1)
+			const b = await titles(objectOver())
+			expect(b.status).toBe(200)
+			expect(aAnswered).toBe(false)
+		})
+	})
+})
+
 describe('the repair tick and the alarm of the environment object', () => {
 	test('the tick keeps one cron wake for exactly the jobs boot bound, the file sweep included; the alarm runs the due ones', async () => {
 		await keepingProcessEnvironment(async () => {
@@ -414,6 +464,60 @@ function tagsOf(envelope: string | undefined): unknown {
 	const event: unknown = JSON.parse(envelope?.split('\n')[2] ?? 'null')
 	return typeof event === 'object' && event !== null ? Reflect.get(event, 'tags') : null
 }
+
+describe("IAM's key set on the IAM binding", () => {
+	test("an instance's concurrent calls share the one under way, and the next call after it asks again", async () => {
+		let calls = 0
+		const source = instanceKeySource({
+			getJwks: () => {
+				calls++
+				return keySource.getJwks()
+			},
+		})
+		const jwks = await keySource.getJwks()
+		expect(await Promise.all([source.getJwks(), source.getJwks(), source.getJwks()])).toEqual([jwks, jwks, jwks])
+		expect(calls).toBe(1)
+		expect(await source.getJwks()).toEqual(jwks)
+		expect(calls).toBe(2)
+	})
+
+	test('a key set fetched ahead is taken once and only within the hold; one that failed is fetched again', async () => {
+		let calls = 0
+		let failing = false
+		const source = instanceKeySource(bindingKeySource({
+			getJwks: () => {
+				calls++
+				return failing ? Promise.reject(new Error('IAM is down')) : keySource.getJwks()
+			},
+		}))
+		const jwks = await keySource.getJwks()
+		let now = Date.parse('2026-12-01T12:00:00.000Z')
+		const clock = spyOn(Date, 'now').mockImplementation(() => now)
+		try {
+			source.prefetch()
+			source.prefetch()
+			expect(calls).toBe(1)
+			expect(await source.getJwks()).toEqual(jwks)
+			expect(calls).toBe(1)
+			// Taken once: a later call, a forced refetch included, asks IAM.
+			expect(await source.getJwks()).toEqual(jwks)
+			expect(calls).toBe(2)
+
+			source.prefetch()
+			now += JWKS_PREFETCH_HOLD_MS
+			expect(await source.getJwks()).toEqual(jwks)
+			expect(calls).toBe(4)
+
+			failing = true
+			source.prefetch()
+			failing = false
+			expect(await source.getJwks()).toEqual(jwks)
+			expect(calls).toBe(6)
+		} finally {
+			clock.mockRestore()
+		}
+	})
+})
 
 describe('the crash reports of the environment object', () => {
 	test("an isolate's first failed boot is reported once; once one booted, its rejections are reported", async () => {

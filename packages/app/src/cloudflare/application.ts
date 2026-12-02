@@ -23,7 +23,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { timingSafeEqual } from 'node:crypto'
 import type { RequestExecutionContext } from '../fetch.js'
 import { FILE_TOMBSTONE_RETENTION_MS } from '../files/kinds.js'
-import { boot, BootError, type ContractApp } from '../implement/boot.js'
+import { boot, BootError, type ContractApp, type IamKeySource } from '../implement/boot.js'
 import { type CrashEvents, environmentCrashReporter, reportSurvivedCrashes } from '../implement/crashes.js'
 import { MaintenanceFenceError, maintenanceRefusal, proxySecretDigest, runGated } from '../implement/dispatch.js'
 import { type CapturedEnvironment, captureEnvironment } from '../implement/environment.js'
@@ -31,7 +31,16 @@ import type { ContractImplementation } from '../implement/implement.js'
 import type { CrashReporter } from '../jobs/report.js'
 import { type JobClock, type JobScheduler, systemClock } from '../jobs/runner.js'
 import { environmentScrubber, type Scrubber } from '../jobs/scrub.js'
-import { bindingAssets, bindingKeySource, bindingMembership, bindingTerminals, bindingWorkloadTokens, connectBindings } from './bindings.js'
+import {
+	bindingAssets,
+	bindingKeySource,
+	bindingMembership,
+	bindingTerminals,
+	bindingWorkloadTokens,
+	connectBindings,
+	type InstanceKeySource,
+	instanceKeySource,
+} from './bindings.js'
 import { importInProgress } from './import.js'
 import { type BarrierEvent, MaintenanceBarrier, r2MaintenanceStore } from './maintenance.js'
 import {
@@ -41,6 +50,7 @@ import {
 	type MigrationRecordStore,
 	r2MigrationRecordStore,
 	RecordPending,
+	type StoredRecord,
 	unbootedCommit,
 } from './migration-record.js'
 import { CLOUDFLARE_ASSETS_BINDING, CLOUDFLARE_FILES_BINDING, CLOUDFLARE_VERSION_BINDING } from './names.js'
@@ -173,10 +183,12 @@ interface ApplicationSetup {
 
 let registered: ApplicationSetup | null = null
 
-/** The storage of the object whose event runs, and the barrier's view of that event; work it hands to `waitUntil` keeps both. */
+/** The storage of the object whose event runs, the barrier's view of that event and its key set; work it hands to `waitUntil` keeps them. */
 interface ObjectScope {
 	readonly storage: ApplicationStorage
 	readonly event: BarrierEvent
+	/** IAM's key set as this object instance asks for it. */
+	readonly keys: () => IamKeySource
 }
 
 const objectScope = new AsyncLocalStorage<ObjectScope>()
@@ -256,6 +268,28 @@ interface InstanceMigration {
 	readonly records: MigrationRecordStore
 	readonly version: string | null
 	readonly bookmark: () => Promise<string | null>
+}
+
+/**
+ * The migration record read at a cold start beside the barrier's state, and how many events that may write the record
+ * (`FabrikaApplication`'s count) had started when it was read: only a boot that starts before another one uses it.
+ */
+interface RecordAhead {
+	readonly read: Promise<StoredRecord | null>
+	readonly writers: number
+}
+
+/** `store`, whose first read takes `ahead`, a read started before the boot; one that failed is no answer, and it reads again. */
+function readingAhead(store: MigrationRecordStore, ahead: Promise<StoredRecord | null>): MigrationRecordStore {
+	let first: Promise<StoredRecord | null> | null = ahead
+	return {
+		read() {
+			const taken = first
+			first = null
+			return taken === null ? store.read() : taken.catch(() => store.read())
+		},
+		put: (record, version) => store.put(record, version),
+	}
 }
 
 /** A restricted cold start found a migration to apply: the application does not boot until the operation's migrate. */
@@ -343,11 +377,13 @@ async function bootApplication(
 	crashes: CrashReporter | null,
 ): Promise<Booted> {
 	const { default: implementation } = await setup.load()
+	const keys = bindingKeySource(env['IAM'])
 	const migrates = isScopedDatabase(implementation.database)
 	const database = migrates ? openSqlite(fencedStorage()) : undefined
 	const app = boot(implementation, {
 		environment,
-		iam: bindingKeySource(env['IAM']),
+		// The object whose event verifies asks through its own key source; outside one, each call asks IAM.
+		iam: { getJwks: () => (objectScope.getStore()?.keys() ?? keys).getJwks() },
 		assets: bindingAssets(env[CLOUDFLARE_ASSETS_BINDING]),
 		membership: bindingMembership(env['IAM']),
 		terminals: bindingTerminals(env['IAM']),
@@ -535,6 +571,12 @@ export class FabrikaApplication {
 	#retryAt = 0
 	/** Whether this instance ran the scheduler's startup repair, which its first open event does. */
 	#repaired = false
+	/** IAM's key set as this instance's events ask for it, created at its first use: never another instance's. */
+	#keys: InstanceKeySource | null = null
+	/** The events started so far that may write the migration record: every ops request and every boot. */
+	#recordWriters = 0
+	/** The ops requests under way. */
+	#opsRunning = 0
 	readonly #clock: JobClock
 
 	constructor(state: ApplicationState, env: Readonly<Record<string, unknown>>) {
@@ -562,52 +604,39 @@ export class FabrikaApplication {
 			return new Response(null, { status: 404 })
 		}
 		if (new URL(request.url).pathname.startsWith(OPS_PREFIX)) {
-			// The mode before the request: a transition that opens the object arms its alarm, which repairs.
-			let before: OpsMode | null = null
-			// Served from storage alone: it never starts a boot or a retry, and waits for one under way only once authenticated.
-			const response = await serveOps(request, this.#ops, {
-				storage: this.#state.storage,
-				bucket: this.#env[CLOUDFLARE_FILES_BINDING],
-				recovery: objectRecovery(this.#state),
-				contractDigest: this.#contractDigest(),
-				migrations: migrationBundles(this.#setup?.options.migrations ?? []),
-				bootFailure: async () => {
-					await this.#outcome
-					return this.#bootFailure
-				},
-				maintenance: async (object) => {
-					const barrier = await this.#maintenance(object)
-					before ??= barrier.mode
-					return barrier
-				},
-				migrate: () => this.#migrated(),
-				migrationRecords: (object) => r2MigrationRecordStore(this.#env[CLOUDFLARE_FILES_BINDING], object),
-				version: workerVersion(this.#env),
-			})
-			if (before !== null && before !== 'open') {
-				await this.#reopened()
+			// Any of them may write the migration record (`migrate`'s boot, a restore's verify): a read before it is not used.
+			this.#recordWriters++
+			this.#opsRunning++
+			try {
+				return await this.#serveOps(request)
+			} finally {
+				this.#opsRunning--
 			}
-			return response
 		}
+		const tick = request.headers.get(TICK_HEADER) !== null
+		const cold = this.#barrier === null && this.#outcome === null
+		const reading = this.#maintenance(this.#object)
+		// The boot's other reads start beside the barrier's, and only the boot this event starts uses them.
+		const ahead = cold ? this.#readAhead(!tick) : null
 		let barrier: MaintenanceBarrier
 		try {
-			barrier = await this.#maintenance(this.#object)
+			barrier = await reading
 		} catch {
 			// Fails closed: a state R2 could not give is never read as `open` (ADR-0069 §3, cold starts).
 			return maintenanceRefusal()
 		}
 		if (importing(this.#state.storage)) {
 			// ADR-0070 §6: whatever the mode, a half-loaded import serves nothing; the tick repairs nothing.
-			return request.headers.get(TICK_HEADER) === null ? maintenanceRefusal() : new Response(null, { status: 204 })
+			return tick ? new Response(null, { status: 204 }) : maintenanceRefusal()
 		}
-		if (barrier.mode !== 'open' && request.headers.get(TICK_HEADER) !== null) {
+		if (barrier.mode !== 'open' && tick) {
 			// The tick repairs nothing and writes nothing until the object opens.
 			return new Response(null, { status: 204 })
 		}
 		if (barrier.mode === 'closed' || barrier.mode === 'inspect') {
 			return maintenanceRefusal()
 		}
-		const outcome = await this.#current(barrier.mode === 'open' ? 'apply' : 'refuse')
+		const outcome = await this.#current(barrier.mode === 'open' ? 'apply' : 'refuse', ahead)
 		if ('pending' in outcome) {
 			return maintenanceRefusal()
 		}
@@ -618,7 +647,67 @@ export class FabrikaApplication {
 			throw outcome.failure
 		}
 		const event = barrier.event()
-		return await objectScope.run({ storage: this.#state.storage, event }, () => runGated(event, () => this.#serve(outcome.booted, request)))
+		return await objectScope.run(
+			{ storage: this.#state.storage, event, keys: () => this.#keySource() },
+			() => runGated(event, () => this.#serve(outcome.booted, request)),
+		)
+	}
+
+	/** Served from storage alone: it never starts a boot or a retry, and waits for one under way only once authenticated. */
+	async #serveOps(request: Request): Promise<Response> {
+		// The mode before the request: a transition that opens the object arms its alarm, which repairs.
+		let before: OpsMode | null = null
+		const response = await serveOps(request, this.#ops, {
+			storage: this.#state.storage,
+			bucket: this.#env[CLOUDFLARE_FILES_BINDING],
+			recovery: objectRecovery(this.#state),
+			contractDigest: this.#contractDigest(),
+			migrations: migrationBundles(this.#setup?.options.migrations ?? []),
+			bootFailure: async () => {
+				await this.#outcome
+				return this.#bootFailure
+			},
+			maintenance: async (object) => {
+				const barrier = await this.#maintenance(object)
+				before ??= barrier.mode
+				return barrier
+			},
+			migrate: () => this.#migrated(),
+			migrationRecords: (object) => r2MigrationRecordStore(this.#env[CLOUDFLARE_FILES_BINDING], object),
+			version: workerVersion(this.#env),
+		})
+		if (before !== null && before !== 'open') {
+			await this.#reopened()
+		}
+		return response
+	}
+
+	/**
+	 * At a cold start, what the boot reads after the barrier's state, started beside it: the migration record, unless an
+	 * import or an ops request is under way, and, ahead of the first verification, IAM's key set. Each is only a read.
+	 */
+	#readAhead(verifies: boolean): RecordAhead | null {
+		if (verifies && this.#setup !== null && this.#setup.booted === null) {
+			let keys: InstanceKeySource | null = null
+			try {
+				keys = this.#keySource()
+			} catch {
+				// No IAM binding: the boot reports it.
+			}
+			keys?.prefetch()
+		}
+		if (this.#object === null || this.#recorded() !== this.#object || this.#opsRunning > 0 || importing(this.#state.storage)) {
+			return null
+		}
+		const read = r2MigrationRecordStore(this.#env[CLOUDFLARE_FILES_BINDING], this.#object).read()
+		// Its failure belongs to the boot that takes it, which reads again; one no boot takes is dropped.
+		read.catch(() => {})
+		return { read, writers: this.#recordWriters }
+	}
+
+	#keySource(): InstanceKeySource {
+		this.#keys ??= instanceKeySource(bindingKeySource(this.#env['IAM']))
+		return this.#keys
 	}
 
 	/** The name of the object this instance is: the one its storage recorded, or `null` before a verified event named it. */
@@ -680,7 +769,7 @@ export class FabrikaApplication {
 		if (current !== null && 'booted' in current) {
 			return { kind: 'booted', record: current.record }
 		}
-		const boot = this.#boot('apply')
+		const boot = this.#boot('apply', null)
 		this.#outcome = boot
 		const outcome = this.#settled(boot, await boot)
 		if ('booted' in outcome) {
@@ -690,12 +779,18 @@ export class FabrikaApplication {
 		return { kind: unavailable ? 'unavailable' : 'failed', migration: outcome.migration }
 	}
 
-	/** Settles either way: a callback that rejects would reset the object, and every request answers the failure instead. */
-	#boot(policy: MigrationPolicy): Promise<Outcome> {
+	/**
+	 * Settles either way: a callback that rejects would reset the object, and every request answers the failure instead.
+	 * `ahead` is the record this event read beside the barrier's state; it stands for the boot's own read only when no
+	 * other boot and no ops request started since, so it is the record as R2 held it after the last write of this object.
+	 */
+	#boot(policy: MigrationPolicy, ahead: RecordAhead | null): Promise<Outcome> {
 		return this.#state.blockConcurrencyWhile(async () => {
+			const read = ahead !== null && ahead.writers === this.#recordWriters ? ahead.read : null
+			this.#recordWriters++
 			let instance: InstanceMigration
 			try {
-				instance = this.#instanceMigration()
+				instance = this.#instanceMigration(read)
 			} catch (failure) {
 				return this.#failed(failure, null)
 			}
@@ -738,16 +833,20 @@ export class FabrikaApplication {
 		return { failure, migration, recordUnread }
 	}
 
-	/** The record of the object this instance is, which an event named before it boots; its version and bookmarks. */
-	#instanceMigration(): InstanceMigration {
+	/**
+	 * The record of the object this instance is, which an event named before it boots, its first read `ahead` when one
+	 * was started; its version and bookmarks.
+	 */
+	#instanceMigration(ahead: Promise<StoredRecord | null> | null): InstanceMigration {
 		const object = this.#recorded()
 		if (object === null) {
 			throw new Error('an object instance booted before any verified event named it')
 		}
 		const { storage } = this.#state
 		const { getCurrentBookmark } = storage
+		const records = r2MigrationRecordStore(this.#env[CLOUDFLARE_FILES_BINDING], object)
 		return {
-			records: r2MigrationRecordStore(this.#env[CLOUDFLARE_FILES_BINDING], object),
+			records: ahead === null ? records : readingAhead(records, ahead),
 			version: workerVersion(this.#env),
 			bookmark: async () => (getCurrentBookmark === undefined ? null : await getCurrentBookmark.call(storage)),
 		}
@@ -758,15 +857,15 @@ export class FabrikaApplication {
 	 * passed; concurrent events share one boot and one retry. A boot that found a migration pending is not kept, so the
 	 * next event looks again.
 	 */
-	async #current(policy: MigrationPolicy): Promise<Outcome> {
+	async #current(policy: MigrationPolicy, ahead: RecordAhead | null): Promise<Outcome> {
 		if (this.#outcome === null) {
-			this.#outcome = this.#boot(policy)
+			this.#outcome = this.#boot(policy, ahead)
 		}
 		const pending = this.#outcome
 		const outcome = await pending
 		if ('failure' in outcome && Date.now() >= this.#retryAt) {
 			if (this.#outcome === pending) {
-				this.#outcome = this.#boot(policy)
+				this.#outcome = this.#boot(policy, null)
 			}
 			return this.#settled(this.#outcome, await this.#outcome)
 		}
@@ -818,7 +917,7 @@ export class FabrikaApplication {
 			if (barrier.mode !== 'open') {
 				return
 			}
-			const outcome = await this.#current('apply')
+			const outcome = await this.#current('apply', null)
 			if (!('booted' in outcome)) {
 				throw new Error('the application did not boot')
 			}
@@ -828,7 +927,10 @@ export class FabrikaApplication {
 				return
 			}
 			const event = barrier.event()
-			await objectScope.run({ storage: this.#state.storage, event }, () => runGated(event, () => this.#wake(booted, event)))
+			await objectScope.run(
+				{ storage: this.#state.storage, event, keys: () => this.#keySource() },
+				() => runGated(event, () => this.#wake(booted, event)),
+			)
 		} catch (error) {
 			if (error instanceof MaintenanceFenceError || barrier === null || barrier.mode !== 'open') {
 				// A transition restricted the object meanwhile, or none was ever read: no failure, and nothing is armed outside open.

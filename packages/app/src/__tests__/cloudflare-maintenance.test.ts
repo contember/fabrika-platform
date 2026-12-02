@@ -176,6 +176,8 @@ class Bucket {
 	beforePut: (() => Promise<void>) | null = null
 	/** Runs before a file's object is deleted, so a test can hold the sweep there. */
 	beforeDelete: (() => Promise<void>) | null = null
+	/** Runs before each read is answered, so a test can see which reads are in flight together and hold them. */
+	beforeGet: ((key: string) => Promise<void>) | null = null
 	puts = 0
 	#versions = 0
 
@@ -199,7 +201,12 @@ class Bucket {
 		this.files.delete(key)
 	}
 
-	get = (key: string) => {
+	get = async (key: string) => {
+		await this.beforeGet?.(key)
+		return await this.#read(key)
+	}
+
+	#read(key: string) {
 		if (isMigrationRecordKey(key)) {
 			return this.records.get(key)
 		}
@@ -310,6 +317,8 @@ interface StartOptions {
 	readonly version?: unknown
 	/** Whether the storage hands out bookmarks, as workerd's does; one per call, in lexical order. */
 	readonly bookmarks?: boolean
+	/** IAM's key set call; the test signing keys by default. */
+	readonly getJwks?: () => Promise<unknown>
 }
 
 /** IAM's token exchange for the jobs' keys waits for `held`, which a test sets. */
@@ -334,7 +343,7 @@ async function start(options: StartOptions = {}): Promise<Started> {
 		...frameworkEnvFor(implementation),
 		FABRIKA_PROXY_SECRET: PROXY_SECRET,
 		IAM: {
-			getJwks: () => keySource.getJwks(),
+			getJwks: options.getJwks ?? (() => keySource.getJwks()),
 			mintFromKey: async (input: { app: string; key: string }) => {
 				await iam.held
 				return await tokens.exchange(input)
@@ -1100,6 +1109,134 @@ describe('cold starts', () => {
 			const { object } = await start({ load: () => Promise.reject(new Error('the module exploded while loading')) })
 			await expect(object.fetch(health())).rejects.toThrow('the module exploded while loading')
 			expect(await acked(await transition(object, 1, 'closed'))).toEqual({ generation: 1, mode: 'closed', stillRunning: 0 })
+		})
+	})
+})
+
+/** The reads a cold start makes beside the barrier's state, and what each failure still answers (ADR-0069 §3, cold starts). */
+describe('the reads of a cold start', () => {
+	const RECORD_KEY = '__fabrika/ops/application.migration.json'
+	const create = (object: ObjectStub, title: string) => call(object, 'create', { workspaceId: 'w1', title })
+
+	test('the barrier state, the migration record and the key set are read at once; concurrent requests share the boot and one key set call', async () => {
+		await keepingProcessEnvironment(async () => {
+			const bucket = new Bucket()
+			const started = new Set<string>()
+			const answer = Promise.withResolvers<void>()
+			bucket.beforeGet = async (key) => {
+				started.add(key === STATE_KEY ? 'state' : isMigrationRecordKey(key) ? 'record' : key)
+				await answer.promise
+			}
+			let jwksCalls = 0
+			const { object, loads } = await start({
+				bucket,
+				getJwks: async () => {
+					jwksCalls++
+					started.add('jwks')
+					await answer.promise
+					return await keySource.getJwks()
+				},
+			})
+			const responses = [create(object, 'first'), call(object, 'titles', { workspaceId: 'w1' })]
+			// In sequence, the record is read only once the state answered, and the key set once the application serves.
+			await until(() => started.size === 3)
+			expect([...started].sort()).toEqual(['jwks', 'record', 'state'])
+			answer.resolve()
+			expect((await Promise.all(responses)).map((response) => response.status)).toEqual([200, 200])
+			expect(loads.count).toBe(1)
+			expect(jwksCalls).toBe(1)
+		})
+	})
+
+	test('a barrier read that fails refuses, whatever the reads beside it answered, and the next request reads each again', async () => {
+		await keepingProcessEnvironment(async () => {
+			const bucket = new Bucket()
+			bucket.failReads = 1
+			bucket.records.failReads(1)
+			let jwksCalls = 0
+			const { object, loads, database } = await start({
+				bucket,
+				getJwks: () => (++jwksCalls === 1 ? Promise.reject(new Error('IAM is down')) : keySource.getJwks()),
+			})
+			// bun:test fails on any unhandled rejection: none of the failed reads may leave one.
+			refusedForMaintenance(await create(object, 'refused'))
+			expect(loads.count).toBe(0)
+			expect(hasTable(database, 'notes')).toBe(false)
+			expect((await create(object, 'served')).status).toBe(200)
+			expect(noteTitles(database)).toEqual(['served'])
+			expect(jwksCalls).toBe(2)
+		})
+	})
+
+	test('a record read beside the barrier that fails is read again by the boot; when that fails too, nothing migrates and the next event does', async () => {
+		await keepingProcessEnvironment(async () => {
+			const bucket = new Bucket()
+			bucket.records.failReads(1)
+			const first = await start({ bucket })
+			expect((await create(first.object, 'served')).status).toBe(200)
+
+			const again = new Bucket()
+			again.records.failReads(2)
+			const next = await start({ bucket: again })
+			refusedForMaintenance(await create(next.object, 'held'))
+			expect(hasTable(next.database, 'notes')).toBe(false)
+			expect(again.records.written).toEqual([])
+			expect((await create(next.object, 'served')).status).toBe(200)
+			expect(noteTitles(next.database)).toEqual(['served'])
+		})
+	})
+
+	test('a key set read beside the barrier that fails is fetched again by the verification; while IAM stays down, the request is a 503', async () => {
+		await keepingProcessEnvironment(async () => {
+			let jwksCalls = 0
+			const recovering = await start({
+				getJwks: () => (++jwksCalls === 1 ? Promise.reject(new Error('IAM is down')) : keySource.getJwks()),
+			})
+			expect((await create(recovering.object, 'served')).status).toBe(200)
+			expect(jwksCalls).toBe(2)
+
+			const down = await start({ getJwks: () => Promise.reject(new Error('IAM is down')) })
+			const refused = await create(down.object, 'refused')
+			expect(refused.status).toBe(503)
+			expect(noteTitles(down.database)).toEqual([])
+		})
+	})
+
+	test('a record read beside the barrier is not used once an ops request started before the boot: the boot reads it again', async () => {
+		await keepingProcessEnvironment(async () => {
+			const bucket = new Bucket()
+			const reads: string[] = []
+			const state = Promise.withResolvers<void>()
+			bucket.beforeGet = async (key) => {
+				reads.push(key)
+				if (key === STATE_KEY) {
+					await state.promise
+				}
+			}
+			const { object, database } = await start({ bucket })
+			const served = create(object, 'served')
+			await until(() => reads.includes(RECORD_KEY))
+			// The record read ahead holds none; an ops request starts, and the record changes while the state is read.
+			const view = object.fetch(opsRequest('inspect', { object: 'application', content: false }))
+			const other: OpsMigrationRecord = {
+				id: '0192f0c4-7a1e-7c3b-9d2a-5e6f7a8b9c0d',
+				version: null,
+				bookmark: null,
+				startDigest: '0'.repeat(64),
+				files: [{ bundle: 'app', name: '20261022120000_notes.sql', checksum: 'a'.repeat(64) }],
+				at: '2026-11-26T20:00:00.000Z',
+				outcome: 'rolled_back',
+				committedBookmark: null,
+				booted: null,
+			}
+			bucket.records.objects.set(RECORD_KEY, { body: JSON.stringify(other), etag: 'other' })
+			state.resolve()
+			// With the read ahead, the boot would put its record as if none existed, conflict, and admit nothing.
+			expect((await served).status).toBe(200)
+			expect((await view).status).toBe(200)
+			expect(bucket.records.record('application')).toMatchObject({ outcome: 'committed', booted: expect.any(String) })
+			expect(bucket.records.record('application')?.id).not.toBe(other.id)
+			expect(noteTitles(database)).toEqual(['served'])
 		})
 	})
 })

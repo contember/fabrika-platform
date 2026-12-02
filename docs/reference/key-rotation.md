@@ -74,7 +74,8 @@ removed and created again gets a new one.
 
 `FABRIKA_IAM_SIGNING_KEYS` is a JSON array of ES256 private JWKs. IAM signs with the first and publishes every key at
 `<IAM origin>/.well-known/jwks.json` ([`signing.ts`](../../packages/iam/src/signing.ts)). Every verifier (the proxies,
-Control, Operations, the applications) caches that set for up to 600 s and refetches it at most every 30 s when it meets
+Control, Operations, the applications) caches that set for up to 600 s (610 s for an application object on Cloudflare,
+whose cold start may read it up to 10 s before its first verification) and refetches it at most every 30 s when it meets
 an unknown key id ([`verifier.ts`](../../packages/jwks/src/verifier.ts)). What IAM signs with the key:
 
 | What                                 | Lifetime | When its key is gone                                                                |
@@ -116,7 +117,7 @@ Where the value lives:
    Check: `curl -s <IAM origin>/.well-known/jwks.json | jq -r '.keys[].kid'` lists the old key id first, then the new one
    (`jq -r '.[].kid' publish.json`).
 
-4. **Wait 600 s**, so every verifier's cached set holds the new key before anything is signed with it.
+4. **Wait 610 s**, so every verifier's cached set holds the new key before anything is signed with it.
 
 5. **Promote:** set the variable to `promote.json` and restart IAM. Check: the JWKS lists the new key id first.
 
@@ -130,8 +131,9 @@ Where the value lives:
 ### A leaked key
 
 Skip the waits: set the variable to `retire.json` (the new key alone) and restart IAM.
-A verifier that has not refetched yet keeps trusting the leaked key for up to 600 s, and a token minted before the
-switch (at most 300 s old) is refused, once its verifier has refetched, until it expires.
+A verifier that has not refetched yet keeps trusting the leaked key for up to 600 s (610 s after a Cloudflare cold
+start), and a token minted before the switch (at most 300 s old) is refused, once its verifier has refetched, until it
+expires.
 
 ### Setting the value
 
