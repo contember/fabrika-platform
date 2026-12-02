@@ -88,6 +88,6 @@ CREATE UNIQUE INDEX idx_approval_plan_github_reviews_review ON approval_plan_git
 
 -- What a pull request head's check run showed, and when: from when GitHub accepted a row's post until Control replaced
 -- it with another post on the head (marked before that post goes out). A review counts only for the row its check run
--- showed when the review was submitted; a row posted before 0057 has neither and counts for no review.
+-- showed when the review was submitted; a row posted before 0058 has neither and counts for no review.
 ALTER TABLE pull_request_access_checks ADD COLUMN shown_from INTEGER;
 ALTER TABLE pull_request_access_checks ADD COLUMN shown_until INTEGER;

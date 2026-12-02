@@ -17,7 +17,7 @@ export interface PullRequestAccessCheckRow {
 	created_at: number
 	/** The posted result (`PullRequestAccessResultDto` as JSON), or its `sha256:` reference; NULL before 0054. */
 	result_json: string | null
-	/** When GitHub accepted the post of this result; NULL before it was posted, and on a row posted before 0057. */
+	/** When GitHub accepted the post of this result; NULL before it was posted, and on a row posted before 0058. */
 	shown_from: number | null
 	/** When Control replaced it on the head's check run with another post; NULL while the check run shows it. */
 	shown_until: number | null
