@@ -193,17 +193,18 @@ merge commit is the commit. A pull request's review counts when it is its review
 approves, is not by a bot or by the pull request's author, was submitted after every change, force-push, automatic
 retarget or deletion of the pull request's base branch (GraphQL's timeline; each moves the merge base off what the
 reviewer saw), and its reviewer's GitHub account is linked to a person who holds `access.approve` at the coordinates
-when the deploy runs (IAM's `githubAccounts.reviewers`). Control then plans the change from the reviewed commit's merge
-base with the merge commit's first parent (the base as it merged; a first parent the pull request's recorded base does
-not reach, as a merge commit pushed by hand may name, counts no review) to the reviewed commit, the head's when a
-review approved the head, and stores it as an approved plan whose requester is the pull request's author (`github`) and
-whose decider is the reviewer, with the review as its evidence (`approval_plan_github_reviews`). A review id is unique
-there per environment, so an environment imports a review once, whatever its entries became. A review approves only a
-plan one person may decide without a passkey: it carries none and counts as one approver. Where `requesterMayApprove`
-is off, the author's linked person may not approve it, and an author linked to no person leaves nobody who may. A
-GitHub failure, a range that is not a plain advance or holds more commits than Control reads, more reviews or base
-changes than Control reads and a commit a deploy would refuse count no review, and the lines wait. Turning it on
-weakens what deciding takes, like `planBinding: after-state`.
+when the deploy runs (IAM's `githubAccounts.reviewers`). Control then plans the change from where the reviewer's diff
+started, the merge base of the pull request's recorded base with the reviewed commit, to the reviewed commit, the
+head's when a review approved the head (the merge base with the merge commit's first parent replaces that start only
+when it provably descends from it: a hand-pushed merge commit names its own parents, and a criss-cross has several
+merge bases), and stores it as an approved plan whose requester is the pull request's author (`github`) and whose
+decider is the reviewer, with the review as its evidence (`approval_plan_github_reviews`). A review id is unique there
+per environment, so an environment imports a review once, whatever its entries became. A review approves only a plan
+one person may decide without a passkey: it carries none and counts as one approver. Where `requesterMayApprove` is
+off, the author's linked person may not approve it, and an author linked to no person leaves nobody who may. A GitHub
+failure, a range that is not a plain advance or holds more commits than Control reads, more reviews or base changes
+than Control reads and a commit a deploy would refuse count no review, and the lines wait. Turning it on weakens what
+deciding takes, like `planBinding: after-state`.
 
 A server module's SQL statement is a subject of its own (`sql-statement:<file>@<digest>`), matched by file and text,
 never by line, as the diff matches it. Its fragment is how many times the file holds that text, the raw SQL every
