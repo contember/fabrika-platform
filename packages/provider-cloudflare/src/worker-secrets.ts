@@ -7,7 +7,7 @@ import type { ProviderManagedCredentialsInput } from '@fabrika/provider-contract
 import { z } from 'zod'
 import { isWorkerName } from './runner-protocol'
 
-const CF_API = 'https://api.cloudflare.com/client/v4'
+export const CF_API = 'https://api.cloudflare.com/client/v4'
 
 /** The one request shape this module sends; the global `fetch` in production, a fake in tests. */
 export type CloudflareApiFetch = (url: string, init: RequestInit) => Promise<Response>
@@ -96,12 +96,15 @@ async function readSettings(options: WorkerSecretsOptions, script: string, signa
 	return settings.data
 }
 
-/** One API call with the account token, no redirect followed; the envelope's `result`, or a refusal naming `what`. */
+/**
+ * One API call with the account token, no redirect followed; the envelope's `result`, or a refusal naming `what`. With
+ * `nullOn`, an answer of that status is `null` instead of a refusal (a missing bucket, an existing one).
+ */
 export async function cloudflareResult(
 	options: WorkerSecretsOptions,
 	what: string,
 	url: string,
-	init: { readonly method: string; readonly body?: FormData; readonly json?: unknown; readonly signal: AbortSignal },
+	init: { readonly method: string; readonly body?: FormData; readonly json?: unknown; readonly nullOn?: number; readonly signal: AbortSignal },
 ): Promise<unknown> {
 	const response = await options.fetch(url, {
 		method: init.method,
@@ -114,6 +117,10 @@ export async function cloudflareResult(
 		redirect: 'manual',
 		signal: init.signal,
 	})
+	if (init.nullOn !== undefined && response.status === init.nullOn) {
+		await response.body?.cancel()
+		return null
+	}
 	const parsed = envelopeSchema.safeParse(await response.json().catch(() => null))
 	if (!parsed.success) throw new Error(`cloudflare: ${what}: unexpected response (HTTP ${response.status})`)
 	if (!response.ok || !parsed.data.success) {

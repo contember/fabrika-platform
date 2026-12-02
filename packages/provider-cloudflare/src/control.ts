@@ -40,6 +40,7 @@ import {
 // `./runner` is this module: keep every import here clear of `oblaka-iac`, which the runner packages
 // cannot typecheck (they do not relax the two strict flags the raw TS needs).
 import { updateObjectsNow } from './code-update'
+import { createCloudflareFilesRelocation } from './files-relocation'
 import {
 	applicationObjectsSchema,
 	isLocationHint,
@@ -476,6 +477,7 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	managedCredentials: {
 		write: (input) => writeApplicationSecrets(cloudflareApi(options), input),
 	},
+	filesRelocation: createCloudflareFilesRelocation({ ...cloudflareApi(options), locationHint: options.locationHint }),
 	applicationRoot: (source) => checkoutRelativeDirectory(source.workerDir),
 	applicationDialect: 'sqlite',
 	source: { binding: 'connection' },
