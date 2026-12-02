@@ -199,7 +199,7 @@ async function approvingReviews(
 		}
 		const moved = await github.baseChanges(pull.number, signal)
 		if (moved.truncated) {
-			log(`access: pull request #${pull.number}'s timeline is longer than Control reads, so none of its reviews counts`)
+			log(`access: pull request #${pull.number}'s base branch moved more often than Control reads, so none of its reviews counts`)
 			continue
 		}
 		const lastMove = Math.max(0, ...moved.at)
