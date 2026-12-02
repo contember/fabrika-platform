@@ -158,10 +158,11 @@ change it. An upgrade that finishes an install whose hosts point nowhere yet can
 
 The record (`/fabrika/platform/installation/record`) is in the keys' backup above. If it is lost, restore it from
 there, or run the upgrade naming every choice the install named, `--mcp-authoring`, `--ses-identity` (or `none`), the
-three retentions and the settings of [Availability and backups](#availability-and-backups) included (`--aws-backup=off`, or
-`on` with its lock, days and copy region): it writes the record back. The ranges must be the networks' own, the hosts,
-the environment's name and the retentions the ones the installation holds, and the settings the ones its stacks were last
-applied with, or it refuses. A sign-in method or a mailer you changed by hand stays as you set it.
+three retentions, the settings of [Availability and backups](#availability-and-backups) (`--aws-backup=off`, or `on`
+with its lock, days and copy region) and the audit bucket's days (or `off`, [The audit export](#the-audit-export))
+included: it writes the record back. The ranges must be the networks' own, the hosts, the environment's name and the
+retentions the ones the installation holds, and the settings the ones its stacks were last applied with, or it refuses.
+A sign-in method or a mailer you changed by hand stays as you set it.
 Name a certificate (`--control-certificate=<ARN>`, after renewing it under a new ARN), `--mcp-authoring`,
 `--ses-identity`, a retention or a setting of availability and backups to change it; the run names the change before it asks. A changed network range, host or environment name is refused: those
 would replace the networks or rewrite what every service derives. An upgrade requests no certificate: each one, the
@@ -276,7 +277,25 @@ IAM copies every sign-in decision (`auth_log`) and audit event (`audit_events`) 
 within seconds; a newly configured stream first receives every row the database still keeps. The group has no
 retention: it keeps the records after IAM's own retention prunes them, so it keeps the client addresses and user agents
 they hold as well. Set a retention on it yourself if your policy bounds that. While the export is behind, IAM's prune
-keeps the rows the stream does not hold yet.
+keeps the rows the stream does not hold yet. The group has deletion protection: nobody deletes it until it is turned
+off.
+
+`--audit-bucket-retention-days=<1-36500|off>` (`FABRIKA_AWS_AUDIT_BUCKET_RETENTION_DAYS`) exports to an S3 bucket
+instead, `fabrika-audit-<account id>`, under Object Lock in compliance mode: each version of an object is kept that
+many days, and nobody, the account's root user included, deletes or changes it before they end. Off unless named. Each
+append is one object of JSON lines under `iam/`, named by its first line's `seq`, and an object already there is never
+written again, so the bucket holds each line once. The bucket's policy lets IAM's task role alone write to it. A
+deletion without a version id still adds a delete marker, which hides an object from a plain listing while its locked
+version stays: an auditor lists the object versions (`aws s3api list-object-versions`), not only the objects. The ceilings stack makes the bucket, so naming it on an upgrade is an upgrade
+run with your own credentials (below). IAM then copies every row the database still keeps into the bucket, oldest first;
+the log group keeps what it already holds. Choose the days with care:
+
+- Object Lock never comes off a bucket, so `off` is refused once the bucket exists. A changed number applies to objects
+  written after it; each existing object keeps the days it was written with.
+- The bucket holds client addresses and user agents for those days, and no erasure request removes them sooner. Name a
+  period your records of processing can justify.
+- S3 keeps a bucket that holds locked objects: deleting the ceilings stack leaves it, and it costs its storage until
+  the last object's days end.
 
 ## Upgrade from GitHub (the sidecar)
 
@@ -308,3 +327,139 @@ the deployer could change what they run.
 
 A release that changes the ceilings (the boundaries every platform role carries) stops the workflow before anything
 moves. Run that one upgrade yourself, with your own credentials; the workflow runs the next ones.
+
+## Keep the audit trail out of reach
+
+The installation keeps a record of what happens in the account and makes it hard to remove (ADR-0094):
+
+- **A CloudTrail trail**, `fabrika-platform`, records every management event in every region into the versioned bucket
+  `fabrika-trail-<account id>`. Log file validation signs each hour's files in a digest, so a changed or removed file is
+  found: `aws cloudtrail validate-logs --trail-arn arn:aws:cloudtrail:<region>:<account id>:trail/fabrika-platform
+  --start-time <time>`. If your organization already records the account with an organization trail, this one is a
+  second copy, which CloudTrail charges for. The bucket has no lifecycle and grows with the account's activity; the
+  platform's roles may not add one, so any expiry of the trail's files is yours to set, with your own credentials.
+- **IAM's audit export** goes to a log group with deletion protection, or to the audit bucket under Object Lock
+  ([The audit export](#the-audit-export)).
+- **The platform's boundary** keeps every platform role, the sidecar workflow's deployer included, from deleting a log
+  group under `/fabrika/audit/` or changing its retention, key or data protection policy, and every one but IAM's from
+  writing to it; from stopping, deleting or changing the trail; from changing
+  the trail's or the audit bucket's policy, Object Lock, versioning, lifecycle, ownership, encryption or public access
+  block, or deleting either bucket; and from deleting an object or an object version in them or changing its retention.
+  The trail and both buckets belong to the ceilings stack, which only your own credentials apply. A release that adds
+  them stops the workflow once; run that upgrade yourself.
+
+What the boundary does not hold is your own administrator access and the account's root user: either can stop the
+trail, delete the log group or empty the trail's bucket. Only the audit bucket's objects resist them, through Object
+Lock. To hold them too, put the account in an AWS Organization, not as its management account (a service control
+policy does not apply there), and attach this service control policy to the account from the management account.
+Replace `<account id>`, and name a break-glass role that alone may still change these resources, with its path: a role
+of IAM Identity Center lives under `aws-reserved/sso.amazonaws.com/<region>/`, so its pattern is
+`arn:aws:iam::<account id>:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_<permission set>_*`:
+
+```json
+{
+	"Version": "2012-10-17",
+	"Statement": [
+		{
+			"Sid": "KeepTheTrail",
+			"Effect": "Deny",
+			"Action": [
+				"cloudtrail:StopLogging",
+				"cloudtrail:DeleteTrail",
+				"cloudtrail:UpdateTrail",
+				"cloudtrail:PutEventSelectors",
+				"cloudtrail:PutInsightSelectors"
+			],
+			"Resource": "arn:aws:cloudtrail:*:<account id>:trail/fabrika-platform",
+			"Condition": {
+				"ArnNotLike": {
+					"aws:PrincipalArn": "arn:aws:iam::<account id>:role/<break-glass role>"
+				}
+			}
+		},
+		{
+			"Sid": "KeepTheAuditLogGroups",
+			"Effect": "Deny",
+			"Action": [
+				"logs:DeleteLogGroup",
+				"logs:DeleteLogStream",
+				"logs:PutRetentionPolicy",
+				"logs:DeleteRetentionPolicy",
+				"logs:AssociateKmsKey",
+				"logs:DisassociateKmsKey",
+				"logs:PutDataProtectionPolicy",
+				"logs:DeleteDataProtectionPolicy"
+			],
+			"Resource": "arn:aws:logs:*:<account id>:log-group:/fabrika/audit/*",
+			"Condition": {
+				"ArnNotLike": {
+					"aws:PrincipalArn": "arn:aws:iam::<account id>:role/<break-glass role>"
+				}
+			}
+		},
+		{
+			"Sid": "OnlyIamWritesTheExport",
+			"Effect": "Deny",
+			"Action": ["logs:PutLogEvents", "logs:CreateLogStream"],
+			"Resource": "arn:aws:logs:*:<account id>:log-group:/fabrika/audit/*",
+			"Condition": {
+				"ArnNotLike": {
+					"aws:PrincipalArn": [
+						"arn:aws:iam::<account id>:role/fabrika/platform/fabrika-platform-iam",
+						"arn:aws:iam::<account id>:role/<break-glass role>"
+					]
+				}
+			}
+		},
+		{
+			"Sid": "KeepTheAuditBuckets",
+			"Effect": "Deny",
+			"Action": [
+				"s3:DeleteBucket",
+				"s3:PutBucketPolicy",
+				"s3:DeleteBucketPolicy",
+				"s3:PutBucketObjectLockConfiguration",
+				"s3:PutBucketVersioning",
+				"s3:PutLifecycleConfiguration",
+				"s3:PutBucketAcl",
+				"s3:PutBucketOwnershipControls",
+				"s3:PutBucketPublicAccessBlock",
+				"s3:PutEncryptionConfiguration"
+			],
+			"Resource": [
+				"arn:aws:s3:::fabrika-trail-<account id>",
+				"arn:aws:s3:::fabrika-audit-<account id>"
+			],
+			"Condition": {
+				"ArnNotLike": {
+					"aws:PrincipalArn": "arn:aws:iam::<account id>:role/<break-glass role>"
+				}
+			}
+		},
+		{
+			"Sid": "KeepTheAuditObjects",
+			"Effect": "Deny",
+			"Action": [
+				"s3:DeleteObject",
+				"s3:DeleteObjectVersion",
+				"s3:PutObjectRetention",
+				"s3:PutObjectLegalHold",
+				"s3:BypassGovernanceRetention"
+			],
+			"Resource": [
+				"arn:aws:s3:::fabrika-trail-<account id>/*",
+				"arn:aws:s3:::fabrika-audit-<account id>/*"
+			],
+			"Condition": {
+				"ArnNotLike": {
+					"aws:PrincipalArn": "arn:aws:iam::<account id>:role/<break-glass role>"
+				}
+			}
+		}
+	]
+}
+```
+
+Attach it after the upgrade that made the trail and the buckets. From then on, a release that changes them, and a
+changed `--audit-bucket-retention-days`, run as the break-glass role. Keep that role's use rare and watched: the trail
+records each of its calls.

@@ -15,7 +15,7 @@ import {
 	isAwsDataVariable,
 } from '../model'
 import { awsNetworkOutputs } from '../network'
-import { desiredAwsParameters } from '../parameters'
+import { type AwsParametersInput, desiredAwsParameters } from '../parameters'
 import {
 	AWS_IAM_AUDIT_LOG_GROUP,
 	AWS_IAM_AUDIT_LOG_STREAM,
@@ -70,6 +70,7 @@ describe('AWS renders the installation model', () => {
 			logRetentionDays: 30,
 			bucketVersioning: 'off',
 			noncurrentVersionDays: 7,
+			auditBucket: false,
 		})
 		const groupOf = (reference: unknown): string => {
 			const parsed: { 'Fn::GetAtt'?: [string, string] } = typeof reference === 'object' && reference !== null
@@ -111,7 +112,7 @@ describe('AWS renders the installation model', () => {
 			listParameters: async () => [],
 		}
 		const mail = new Map([['FABRIKA_EMAIL_PROVIDER', 'smtp']])
-		const desired = await desiredAwsParameters({
+		const input: AwsParametersInput = {
 			state: platformState(),
 			environment: 'production',
 			bringUp: {
@@ -126,7 +127,8 @@ describe('AWS renders the installation model', () => {
 			log: () => {},
 			// An audit retention chosen, so the option's variable is among the names written.
 			iamRetention: { authLogDays: 30, auditDays: 365 },
-		})
+		}
+		const desired = await desiredAwsParameters(input)
 		for (const service of PLATFORM_SERVICES) {
 			const written = [...(desired.once.get(service)?.keys() ?? []), ...(desired.derived.get(service)?.keys() ?? [])]
 			const named = new Set(
@@ -147,6 +149,15 @@ describe('AWS renders the installation model', () => {
 			region: platformState().plan.region,
 			logGroup: AWS_IAM_AUDIT_LOG_GROUP,
 			logStream: AWS_IAM_AUDIT_LOG_STREAM,
+		})
+		// With an audit bucket, IAM exports to it instead.
+		const state = platformState()
+		const locked = await desiredAwsParameters({ ...input, state: { ...state, plan: { ...state.plan, auditBucketDays: 2555 } } })
+		expect(JSON.parse(locked.derived.get('iam')?.get('FABRIKA_IAM_AUDIT_EXPORT') ?? '')).toEqual({
+			kind: 's3',
+			region: state.plan.region,
+			bucket: `fabrika-audit-${state.plan.accountId}`,
+			prefix: 'iam/',
 		})
 		expect(AWS_PROVIDER_VARIABLES.iam.map((variable) => ('name' in variable ? variable.name : '')).sort()).toEqual([
 			'FABRIKA_IAM_AUDIT_EXPORT',

@@ -99,7 +99,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   append, which ends within half the lease: no gap, and a repeat only where the adapter's read-back lags (each line
   carries its `seq`). While a sink is
   configured, `pruneAuthLog`/`pruneAuditEvents` delete only rows the sink holds. A new column of either table reaches
-  the export only when `src/audit-export/record.ts` names it. The Worker never exports.
+  the export only when `src/audit-export/record.ts` names it. The Worker never exports. Adapters: CloudWatch Logs
+  (`node/audit-export/cloudwatch.ts`) and S3 under Object Lock (`node/audit-export/s3.ts`, one object per batch written
+  with `If-None-Match: *`).
 - **THE AUDIT CORRELATION ID FOLLOWS THE SAME RULE** (`src/request-id.ts`). The root names the header:
   `cf-ray` in `src/index.ts` (no proxy strips a caller's `X-Request-Id` in front of the Worker),
   `X-Request-Id` in `src/node/server.ts` (the proxy deletes and re-injects it). Naming none means a

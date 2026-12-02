@@ -224,6 +224,7 @@ describe("the installation's access", () => {
 				logRetentionDays: 30,
 				bucketVersioning: 'off',
 				noncurrentVersionDays: 7,
+				auditBucket: false,
 			}),
 		]
 		for (const stack of stacks) {

@@ -44,6 +44,7 @@ function stacks(days: number): Readonly<Record<string, JsonValue>> {
 			logRetentionDays: days,
 			bucketVersioning: 'off',
 			noncurrentVersionDays: 7,
+			auditBucket: false,
 		}).template,
 		images: awsImagesStack(installation, days).template,
 		access: awsAccessStack(awsPlatformAccessInput(state), days).template,

@@ -28,6 +28,12 @@
 //   ECS tasks, CodeBuild or Lambda: never to CloudFormation as a stack's service role, nor to EC2 or another service.
 // - **No role assumed.** No platform role and no upgrade assumes one, so a role made under P is no way past it.
 // - **Not the account.** Nothing on the account or its organization, its alias or its password policy.
+// - **Not the audit trail** (ADR-0094). The audit export's log groups (`/fabrika/audit/`) are neither deleted nor given
+//   another retention, key or data protection policy, and only IAM's task role appends to them; the installation's
+//   CloudTrail trail is neither stopped, deleted nor changed; the trail's and the audit export's buckets keep their
+//   policy, lock, versioning, lifecycle and ownership, and no object in them is deleted or has its retention changed.
+//   The audit bucket's own policy lets IAM's task role alone write. The trail and both buckets are this stack's, so
+//   only the operator's credentials change them.
 //
 // What no IAM condition holds, the remaining reach, stated in the operator's guide with the GitHub Environment's
 // protection and a dedicated account:
@@ -49,7 +55,14 @@ import { awsAppsPermissionsBoundary } from '../environment-stack'
 import type { AwsStack } from '../stack'
 import { AWS_PLATFORM_BOUNDARY, AWS_PLATFORM_PATH, awsAppsBoundaryStatements, awsPlatformBoundaryArn } from './access'
 import { AWS_BACKUP_COPY_STACK, AWS_BACKUP_STACK, awsBackupRoleArn } from './backup'
-import { AWS_ACCOUNT_ID_FORM, AWS_REGION_FORM } from './runtime'
+import {
+	AWS_ACCOUNT_ID_FORM,
+	AWS_AUDIT_LOG_GROUP_PREFIX,
+	AWS_REGION_FORM,
+	awsAuditBucket,
+	awsIamTaskRoleArn,
+	awsPrivateBucketResources,
+} from './runtime'
 
 export const AWS_CEILINGS_STACK = 'fabrika-platform-ceilings'
 /** The deployer's stack and role (`deployer.ts`), named here so the ceiling keeps them out of reach. */
@@ -57,6 +70,21 @@ export const AWS_DEPLOYER_STACK = 'fabrika-platform-deployer'
 export const AWS_DEPLOYER_ROLE = 'fabrika-platform-deployer'
 /** The services the installation passes roles to: ECS tasks, its builds, its two functions. */
 export const AWS_PASSED_TO_SERVICES: readonly string[] = ['ecs-tasks.amazonaws.com', 'codebuild.amazonaws.com', 'lambda.amazonaws.com']
+
+/** The installation's CloudTrail trail, which records every management event of the account, in every region. */
+export const AWS_AUDIT_TRAIL = 'fabrika-platform'
+/** The most days an audit bucket's Object Lock keeps an object: a hundred years, S3's own bound. */
+export const AWS_MAX_AUDIT_BUCKET_DAYS = 36_500
+
+/** The trail's bucket: one installation per account, so the account names it. */
+export function awsTrailBucket(accountId: string): string {
+	return `fabrika-trail-${accountId}`
+}
+
+/** Whether `days` is a default retention the audit bucket takes. */
+export function isAwsAuditBucketDays(days: number): boolean {
+	return Number.isInteger(days) && days >= 1 && days <= AWS_MAX_AUDIT_BUCKET_DAYS
+}
 
 /** The deployer's role ARN in `accountId`. */
 export function awsDeployerRoleArn(accountId: string): string {
@@ -78,6 +106,8 @@ export function awsPlatformBoundaryStatements(accountId: string): JsonValue[] {
 	const stacks = [AWS_CEILINGS_STACK, AWS_DEPLOYER_STACK, AWS_BACKUP_STACK, AWS_BACKUP_COPY_STACK].map((name) =>
 		`arn:aws:cloudformation:*:${a}:stack/${name}/*`
 	)
+	const auditBuckets = [awsTrailBucket(a), awsAuditBucket(a)]
+	const auditGroups = `arn:aws:logs:*:${a}:log-group:${AWS_AUDIT_LOG_GROUP_PREFIX}*`
 	return [
 		{ Effect: 'Allow', Action: '*', Resource: '*' },
 		deny(
@@ -178,6 +208,45 @@ export function awsPlatformBoundaryStatements(accountId: string): JsonValue[] {
 		deny(['sts:AssumeRole'], ['*']),
 		deny(
 			[
+				'logs:DeleteLogGroup',
+				'logs:DeleteLogStream',
+				'logs:PutRetentionPolicy',
+				'logs:DeleteRetentionPolicy',
+				'logs:AssociateKmsKey',
+				'logs:DisassociateKmsKey',
+				'logs:PutDataProtectionPolicy',
+				'logs:DeleteDataProtectionPolicy',
+			],
+			[auditGroups],
+		),
+		// Only IAM writes the export: a line another role appended could carry a later `seq`, which IAM's read-back would
+		// take as exported. So a new audit stream, or this one recreated, is applied with the operator's own credentials.
+		deny(['logs:PutLogEvents', 'logs:CreateLogStream'], [auditGroups], { ArnNotEquals: { 'aws:PrincipalArn': awsIamTaskRoleArn(a) } }),
+		deny(
+			['cloudtrail:StopLogging', 'cloudtrail:DeleteTrail', 'cloudtrail:UpdateTrail', 'cloudtrail:PutEventSelectors', 'cloudtrail:PutInsightSelectors'],
+			[`arn:aws:cloudtrail:*:${a}:trail/${AWS_AUDIT_TRAIL}`],
+		),
+		deny(
+			[
+				's3:DeleteBucket',
+				's3:PutBucketPolicy',
+				's3:DeleteBucketPolicy',
+				's3:PutBucketObjectLockConfiguration',
+				's3:PutBucketVersioning',
+				's3:PutLifecycleConfiguration',
+				's3:PutBucketAcl',
+				's3:PutBucketOwnershipControls',
+				's3:PutBucketPublicAccessBlock',
+				's3:PutEncryptionConfiguration',
+			],
+			auditBuckets.map((bucket) => `arn:aws:s3:::${bucket}`),
+		),
+		deny(
+			['s3:DeleteObject', 's3:DeleteObjectVersion', 's3:PutObjectRetention', 's3:PutObjectLegalHold', 's3:BypassGovernanceRetention'],
+			auditBuckets.map((bucket) => `arn:aws:s3:::${bucket}/*`),
+		),
+		deny(
+			[
 				'account:*',
 				'organizations:*',
 				'iam:CreateAccountAlias',
@@ -190,15 +259,32 @@ export function awsPlatformBoundaryStatements(accountId: string): JsonValue[] {
 	]
 }
 
-/** The ceilings stack: the platform's ceiling and the applications', each a managed policy at the ARN every role names. */
-export function awsCeilingsStack(installation: { readonly accountId: string; readonly region: string }): AwsStack {
-	const { accountId, region } = installation
+export interface AwsCeilingsInput {
+	readonly accountId: string
+	readonly region: string
+	/** The audit bucket's default retention under Object Lock, in days; null: no audit bucket (`awsAuditBucket`). */
+	readonly auditBucketDays: number | null
+}
+
+/**
+ * The ceilings stack: the platform's ceiling and the applications', each a managed policy at the ARN every role names;
+ * the installation's CloudTrail trail and its bucket; and, where the operator chose one, the audit bucket under Object
+ * Lock in compliance mode, which IAM exports to. Every bucket is kept when the stack goes.
+ */
+export function awsCeilingsStack(installation: AwsCeilingsInput): AwsStack {
+	const { accountId, region, auditBucketDays } = installation
 	if (!AWS_ACCOUNT_ID_FORM.test(accountId) || !AWS_REGION_FORM.test(region)) throw new Error('aws: the ceilings take an account id and a region name')
+	if (auditBucketDays !== null && !isAwsAuditBucketDays(auditBucketDays)) {
+		throw new Error(`aws: the audit bucket keeps its objects 1 to ${AWS_MAX_AUDIT_BUCKET_DAYS} days`)
+	}
+	const trailBucket = awsTrailBucket(accountId)
+	const trailArn = `arn:aws:cloudtrail:${region}:${accountId}:trail/${AWS_AUDIT_TRAIL}`
+	const cloudTrail = { Service: 'cloudtrail.amazonaws.com' }
 	return {
 		stackName: AWS_CEILINGS_STACK,
 		template: {
 			AWSTemplateFormatVersion: '2010-09-09',
-			Description: "fabrika: the installation's ceilings, changed with the operator's own credentials alone",
+			Description: "fabrika: the installation's ceilings and audit trail, changed with the operator's own credentials alone",
 			Resources: {
 				PlatformBoundary: {
 					Type: 'AWS::IAM::ManagedPolicy',
@@ -218,6 +304,54 @@ export function awsCeilingsStack(installation: { readonly accountId: string; rea
 						PolicyDocument: { Version: '2012-10-17', Statement: [...awsAppsBoundaryStatements(installation)] },
 					},
 				},
+				...awsPrivateBucketResources('TrailBucket', trailBucket, { VersioningConfiguration: { Status: 'Enabled' } }, [
+					{
+						Effect: 'Allow',
+						Principal: cloudTrail,
+						Action: 's3:GetBucketAcl',
+						Resource: `arn:aws:s3:::${trailBucket}`,
+						Condition: { StringEquals: { 'aws:SourceArn': trailArn } },
+					},
+					{
+						Effect: 'Allow',
+						Principal: cloudTrail,
+						Action: 's3:PutObject',
+						Resource: `arn:aws:s3:::${trailBucket}/AWSLogs/${accountId}/*`,
+						Condition: { StringEquals: { 's3:x-amz-acl': 'bucket-owner-full-control', 'aws:SourceArn': trailArn } },
+					},
+				]),
+				// Every management event of every region, each hour's files signed in a digest, so a changed or removed log
+				// file is detected (`aws cloudtrail validate-logs`).
+				Trail: {
+					Type: 'AWS::CloudTrail::Trail',
+					DependsOn: ['TrailBucketPolicy'],
+					Properties: {
+						TrailName: AWS_AUDIT_TRAIL,
+						S3BucketName: { Ref: 'TrailBucket' },
+						IsLogging: true,
+						IsMultiRegionTrail: true,
+						IncludeGlobalServiceEvents: true,
+						EnableLogFileValidation: true,
+					},
+				},
+				...(auditBucketDays === null ? {} : awsPrivateBucketResources('AuditBucket', awsAuditBucket(accountId), {
+					// Compliance mode: no version of an object is deleted or changed before its days end, by anyone, the
+					// account's root included.
+					ObjectLockEnabled: true,
+					ObjectLockConfiguration: { ObjectLockEnabled: 'Enabled', Rule: { DefaultRetention: { Mode: 'COMPLIANCE', Days: auditBucketDays } } },
+					VersioningConfiguration: { Status: 'Enabled' },
+				}, [
+					// IAM alone writes: an object another principal planted could carry a later `seq`, which IAM's read-back
+					// would take as exported, or a newer version that hides the one IAM wrote. The boundary keeps the platform's
+					// roles from changing this policy.
+					{
+						Effect: 'Deny',
+						Principal: '*',
+						Action: 's3:PutObject',
+						Resource: `arn:aws:s3:::${awsAuditBucket(accountId)}/*`,
+						Condition: { ArnNotEquals: { 'aws:PrincipalArn': awsIamTaskRoleArn(accountId) } },
+					},
+				])),
 			},
 		},
 		tags: { 'fabrika:platform': 'ceilings' },

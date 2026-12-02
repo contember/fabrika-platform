@@ -3,6 +3,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { AWS_PLATFORM_REPOSITORY, awsChoicesFrom, awsInstallChoices, parseAwsInstallArgs, parseAwsUpgradeArgs } from '../options'
+import { encodeAwsInstallationRecord, parseAwsInstallationRecord } from '../record'
 
 const certificate = (n: number) => `arn:aws:acm:eu-central-1:123456789012:certificate/00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 /** The certificates `ARGV` names, as the run settles them. */
@@ -45,6 +46,7 @@ describe("the AWS installation's options", () => {
 			bucketVersioning: 'off',
 			// Unless named: no AWS Backup.
 			backup: null,
+			auditBucketDays: null,
 		})
 		// Unless named: IAM's own defaults, 30 days of sign-ins and every audit event.
 		expect(choices.iamRetention).toEqual({ authLogDays: 30, auditDays: null })
@@ -160,6 +162,7 @@ describe("the AWS installation's options", () => {
 			database: { multiAz: true, backupDays: 35, backupCopyRegion: 'eu-west-1' },
 			platformTasks: 4,
 			bucketVersioning: 'on',
+			auditBucketDays: null,
 		})
 		const refused = (argv: readonly string[]): string => {
 			try {
@@ -242,6 +245,39 @@ describe("the AWS installation's options", () => {
 			days: 35,
 			copyRegion: 'eu-north-1',
 		})
+	})
+
+	test('the audit bucket is off unless named, takes 1 to 36500 days, and is never off again once held', () => {
+		const days = (argv: readonly string[], env: Record<string, string> = {}) => awsInstallChoices(parseAwsInstallArgs([...ARGV, ...argv], env), SETTLED)
+		expect(days([]).plan.auditBucketDays).toBeNull()
+		expect(days(['--audit-bucket-retention-days=off']).plan.auditBucketDays).toBeNull()
+		const held = days(['--audit-bucket-retention-days=2555'])
+		expect(held.plan.auditBucketDays).toBe(2555)
+		expect(days([], { FABRIKA_AWS_AUDIT_BUCKET_RETENTION_DAYS: '36500' }).plan.auditBucketDays).toBe(36_500)
+		for (const value of ['0', '36501', '7.5', 'forever']) {
+			expect(() => days([`--audit-bucket-retention-days=${value}`])).toThrow(
+				'--audit-bucket-retention-days is not a whole number of days from 1 to 36500, or off',
+			)
+		}
+		// An upgrade keeps the held days unless it names others; `off` over a bucket is refused, since Object Lock stays.
+		const upgrade = (argv: readonly string[]) => {
+			const options = parseAwsUpgradeArgs([
+				'--account-id=123456789012',
+				'--region=eu-central-1',
+				`--commit=${COMMIT}`,
+				`--base-image=${BASE_IMAGE}`,
+				...argv,
+			], {})
+			return awsChoicesFrom(options, options.named, held)
+		}
+		expect(upgrade([]).plan.auditBucketDays).toBe(2555)
+		expect(upgrade(['--audit-bucket-retention-days=3650']).plan.auditBucketDays).toBe(3650)
+		expect(() => upgrade(['--audit-bucket-retention-days=off'])).toThrow('the installation has an audit bucket, which stays')
+		// The record keeps the days; one an earlier release wrote, without them, reads as no bucket.
+		expect(parseAwsInstallationRecord(encodeAwsInstallationRecord(held)).plan.auditBucketDays).toBe(2555)
+		const { auditBucketDays: _dropped, ...earlier } = days([]).plan
+		const text = JSON.stringify({ ...JSON.parse(encodeAwsInstallationRecord(held)), plan: earlier })
+		expect(parseAwsInstallationRecord(text).plan.auditBucketDays).toBeNull()
 	})
 
 	test('an upgrade names only what it changes; sign-in and mail are no arguments of it', () => {
