@@ -109,7 +109,7 @@ export const parseCloudflareArgs = (argv: readonly string[]): ParsedCloudflareAr
 export interface PlatformComponent {
 	readonly label: string
 	readonly configPath: string
-	/** The component Worker's deferred Durable Object code update, in seconds; absent, Cloudflare's default. */
+	/** The component Worker's deferred Durable Object code update, in seconds; absent, wrangler's default (deferred 300 s). */
 	readonly codeUpdateDelay?: number
 }
 

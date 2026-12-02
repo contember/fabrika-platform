@@ -87,16 +87,20 @@ it to fact without a probe.
   from 4.141) resets every active object of the Worker onto the version it deploys, without waiting for it to hibernate.
   The strategy belongs to that deployment alone; a later deployment without it is deferred again. A rollback deploy
   uses it (ADR-0069 §3).
-- **A deployment can name its deferred delay; one that names none gets the default of the day.** Documented: a
+- **A deployment can name its deferred delay.** Documented: a
   deployment's `code_update_strategy` is `deferred` with a `max_delay` from 0 to 86,400 s, or `immediate`; it is per
   Worker, covers every Durable Object class the Worker exports, and does not carry over to the next deployment. The
   default became deferred 300 s on 2026-10-30. Wrangler sends it from 4.141 (`--durable-objects-code-update-mode
   deferred 300s` on `deploy`; the flag wins over the config's `durable_objects.code_update_strategy` and takes no
-  `max_delay` from it). Probed locally (2026-12-02): wrangler 4.170.0 accepts `deferred 300s` and `deferred 1200s` on
+  `max_delay` from it); without the flag or the config key, wrangler 4.170 sends its own default, deferred 300 s
+  (`DEFAULT_DURABLE_OBJECTS_CODE_UPDATE_STRATEGY` in its source). Probed locally (2026-12-02): wrangler 4.170.0 accepts `deferred 300s` and `deferred 1200s` on
   `deploy --no-bundle --dry-run` of a Worker with a SQLite-backed class; wrangler 4.74.0 refuses the flag and exits 1.
   Not probed live: that the deployment records the delay (it is write-only; a deployment response does not return it).
   So every application deploy names deferred 300 s (`APPLICATION_CODE_UPDATE_DELAY_S`) and the runner Worker's deploy
-  deferred 1200 s, its container's rollout grace (ADR-0069 §3).
+  deferred 1200 s, its container's rollout grace (ADR-0069 §3). _Not verified live:_ `wrangler secret put` and `delete`,
+  which the deploy runs after `wrangler deploy` for `pipeline.secrets` and stale managed secrets, create deployments that
+  name no strategy, so Cloudflare's default may govern the last deployment of a deploy; the live probe measures whether
+  an old instance then outlasts 300 s.
 - **Every upload is a new Worker version.** Documented, not verified live: a deploy, and also a secret or settings
   change (`wrangler secret put`, the settings `PATCH` Control's key write sends), creates a new version with its own id,
   which the version metadata binding (`version_metadata`) exposes to the Worker. `wrangler deploy` deploys the new

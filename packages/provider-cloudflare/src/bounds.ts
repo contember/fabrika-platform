@@ -328,7 +328,7 @@ const assertObjectsBindingsOnly = (worker: string, objects: unknown): void => {
 	throw new Error(
 		key === 'code_update_strategy'
 			? `cloudflare: Worker \`${worker}\` sets \`durable_objects.code_update_strategy\`; the platform sets how its objects take up a deploy's code`
-			: `cloudflare: Worker \`${worker}\` sets \`durable_objects.${key}\`, which an app may not configure`,
+			: `cloudflare: Worker \`${worker}\` sets \`durable_objects.${key}\`, which a deployed config may not set`,
 	)
 }
 

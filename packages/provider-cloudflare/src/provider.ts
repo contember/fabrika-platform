@@ -720,7 +720,7 @@ interface StepEnv {
 	 * its files are staged. Null for a deploy that builds its Worker itself.
 	 */
 	readonly prebuilt: { readonly main: string } | null
-	/** How late, in seconds, the deployment of the config's own Worker lets its objects take up the new code; null: Cloudflare's default. */
+	/** How late, in seconds, the deployment of the config's own Worker lets its objects take up the new code; null: wrangler's default. */
 	readonly codeUpdateDelay: number | null
 	generatedConfigs: readonly GeneratedConfig[]
 }
@@ -745,7 +745,7 @@ const assertPrebuiltConfig = (generated: GeneratedConfig, generatedDir: string, 
 /**
  * `wrangler deploy`, with the managed secrets uploaded in the same version when there are any, so the version never
  * serves without them, and a plain var of the same name an older release wrote goes with the old version. With a
- * `codeUpdateDelay`, the deployment names its deferred Durable Object code update instead of taking Cloudflare's default.
+ * `codeUpdateDelay`, the deployment names its deferred Durable Object code update instead of taking wrangler's default.
  */
 const wranglerDeploy = async (
 	env: StepEnv,
@@ -1040,7 +1040,7 @@ export interface CloudflareDeployerOptions {
 	readonly prebuilt?: { readonly main: string }
 	/**
 	 * How late, in seconds, a platform component's own Worker lets its Durable Objects take up a deploy's code (the runner:
-	 * `RUNNER_ROLLOUT_GRACE_S`). Absent, the deployment takes Cloudflare's default. Only a platform deploy (`allow`) takes
+	 * `RUNNER_ROLLOUT_GRACE_S`). Absent, the deployment takes wrangler's default (deferred 300 s in 4.170). Only a platform deploy (`allow`) takes
 	 * it: an application Worker always deploys at `APPLICATION_CODE_UPDATE_DELAY_S`.
 	 */
 	readonly codeUpdateDelay?: number

@@ -253,6 +253,7 @@ export interface ProviderTerminalOutcome {
  * How long a running instance of an application's replaced version may keep answering after a deploy, in seconds: the
  * deferred Durable Object code update the Cloudflare provider pins for every application Worker, which is also
  * Cloudflare's default. Control waits this long, plus a margin, for a new version when a deploy reports no delay.
+ * Invariant: a relocation's `confirm`, a resumed operation and `reconcile` assume this value; persist the reported delay before raising it.
  */
 export const APPLICATION_CODE_UPDATE_DELAY_S = 300
 

@@ -180,8 +180,9 @@ this one import.
 - **Every application deploy pins its objects' code update** (`wranglerDeploy`, `src/code-update.ts`): the application
   Worker's `wrangler deploy` passes `--durable-objects-code-update-mode deferred 300s` (`APPLICATION_CODE_UPDATE_DELAY_S`
   of `@fabrika/provider-contract`, which Control's waits derive from), its proxy and every other Worker pass none. The
-  strategy belongs to one deployment, so a deploy that names none gets Cloudflare's current default, which Cloudflare has
-  changed before. The runner reports the delay in its status (`codeUpdateDelaySeconds`). A platform component names its
+  strategy belongs to one deployment: a `wrangler deploy` without the flag gets wrangler's own default (deferred 300 s in
+  4.170, which a wrangler release may change), and a deployment the API creates without one (`wrangler secret put` and
+  `delete` after the deploy, Control's settings `PATCH`) gets Cloudflare's, which Cloudflare has changed before. The runner reports the delay in its status (`codeUpdateDelaySeconds`). A platform component names its
   own only through `codeUpdateDelay` (the runner: `RUNNER_ROLLOUT_GRACE_S`, its container's rollout grace); an
   application config that sets `durable_objects.code_update_strategy`, or any `durable_objects` key but `bindings`, is
   refused (`src/bounds.ts`). It needs wrangler 4.141 or newer; an older one refuses the flag and fails the deploy. Every

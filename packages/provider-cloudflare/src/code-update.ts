@@ -2,7 +2,8 @@
 // `APPLICATION_CODE_UPDATE_DELAY_S`, so the failed version's instance of a rollback would keep answering that long; the
 // rollback's immediate code update (`ProviderDeployInput.rollback`, ADR-0069 §3) creates a deployment with
 // `code_update_strategy: immediate`, which resets every active object of the Worker onto the version it deploys at once.
-// The strategy belongs to that deployment alone: a later deployment that names none gets Cloudflare's default.
+// The strategy belongs to that deployment alone. A later `wrangler deploy` without the flag gets wrangler's own default
+// (deferred 300 s in 4.170); a deployment the API creates without one (a secret write) gets Cloudflare's.
 
 import { z } from 'zod'
 import { applicationScript, cloudflareResult, scriptUrl, type WorkerSecretsOptions } from './worker-secrets'

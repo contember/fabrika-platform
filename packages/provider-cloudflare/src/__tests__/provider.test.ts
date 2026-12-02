@@ -144,7 +144,7 @@ const SECRET_LIST = ['wrangler', 'secret', 'list', '--format', 'json']
 /** The application Worker's deploy: its objects take up the new code at most `APPLICATION_CODE_UPDATE_DELAY_S` late. */
 const APPLICATION_DEPLOY = ['wrangler', 'deploy', '--no-upload-source-maps', '--durable-objects-code-update-mode', 'deferred 300s']
 
-/** The proxy's deploy, and a platform component's without a delay of its own: Cloudflare's default code update. */
+/** The proxy's deploy, and a platform component's without a delay of its own: wrangler's default code update. */
 const PROXY_DEPLOY = ['wrangler', 'deploy', '--no-upload-source-maps']
 const COMPONENT_DEPLOY = PROXY_DEPLOY
 
