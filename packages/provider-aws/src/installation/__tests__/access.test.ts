@@ -339,7 +339,7 @@ describe("the installation's access", () => {
 		expect(() => checkAwsAccessInput({ ...input, installationHosts: ['IAM.example.com'] })).toThrow("installation's own hosts")
 	})
 
-	test('a tag is written only in the call that creates its resource, and never by ACM or Cloud Map', () => {
+	test('a tag is written only in the call that creates its resource, and never by ACM', () => {
 		const tagWrites: Record<string, string> = {
 			'ecs:TagResource': 'ecs:CreateAction',
 			'ec2:CreateTags': 'ec2:CreateAction',
@@ -350,10 +350,43 @@ describe("the installation's access", () => {
 			expect(statements.length).toBeGreaterThan(0)
 			for (const statement of statements) expect(Object.keys(statement.Condition?.['StringEquals'] ?? {})).toEqual([key])
 		}
-		for (
-			const action of ['acm:AddTagsToCertificate', 'servicediscovery:TagResource', 'elasticloadbalancing:RemoveTags', 'secretsmanager:TagResource']
-		) {
+		for (const action of ['acm:AddTagsToCertificate', 'elasticloadbalancing:RemoveTags', 'secretsmanager:TagResource']) {
 			expect(allows.some((statement) => statement.Action.includes(action))).toBe(false)
+		}
+	})
+
+	test("Cloud Map's tag write is held to a namespace stack's create through CloudFormation, never Control's own call", () => {
+		// Cloud Map authorizes a create's tags as `TagResource`; a standalone tag write would let Control tag another
+		// namespace into the ones it reaches by the tag.
+		expect(allows.filter((statement) => statement.Action.includes('servicediscovery:TagResource'))).toEqual([{
+			Effect: 'Allow',
+			Action: ['servicediscovery:TagResource'],
+			Resource: ['*'],
+			Condition: {
+				Null: { 'aws:RequestTag/fabrika:namespace': 'false' },
+				'ForAnyValue:StringEquals': { 'aws:CalledVia': ['cloudformation.amazonaws.com'] },
+			},
+		}])
+	})
+
+	test("no existing resource is adopted into a stack of Control's, whatever else is granted", () => {
+		// The Cloud Map tag grant above is safe only while a stack tags what it created alone.
+		const adopting = [
+			'cloudformation:CreateChangeSet',
+			'cloudformation:ExecuteChangeSet',
+			'cloudformation:CreateStackRefactor',
+			'cloudformation:ExecuteStackRefactor',
+			'cloudcontrol:*',
+		]
+		expect(control.filter((statement) => statement.Effect === 'Deny' && statement.Action.includes('cloudcontrol:*'))).toEqual([{
+			Effect: 'Deny',
+			Action: adopting,
+			Resource: ['*'],
+		}])
+		for (const statement of allows) {
+			for (const action of statement.Action) {
+				expect(action.startsWith('cloudcontrol:') || action.includes('ChangeSet') || action.includes('StackRefactor') ? action : '').toBe('')
+			}
 		}
 	})
 

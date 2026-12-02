@@ -1002,16 +1002,20 @@ the RDS bundle; N5's credential source reads the container credentials endpoint
       - Cloud Map, for a namespace's Service Connect namespace: `servicediscovery:CreateHttpNamespace` with
         `aws:RequestTag/fabrika:namespace` present (the tags travel in the create), and `GetNamespace`, `GetOperation`,
         `UpdateHttpNamespace`, `ListTagsForResource`, `UntagResource` and `DeleteNamespace` on `namespace/*` with
-        `aws:ResourceTag/fabrika:namespace` present. No standalone `TagResource`: Cloud Map has no condition that holds a
-        tag write to the create, so a `TagResource` grant would let Control tag any Cloud Map namespace of the account
-        and then update or delete it. UNVERIFIED: which of these Cloud Map scopes by resource and which by tag only, and
-        whether a create with tags needs `TagResource` too; if it does, the namespace is created untagged and the
-        update and delete grants go (the operator deletes it with the stack), rather than any grant resting on a tag
-        Control could write.
+        `aws:ResourceTag/fabrika:namespace` present. A create with tags does need `TagResource` too (a live namespace
+        stack's create was refused without it, 2026-12-02), and Cloud Map has no condition that holds a tag write to the
+        create. So `TagResource` is granted only for a request that sets `fabrika:namespace` and arrives through
+        CloudFormation (`aws:CalledVia`), never Control's own call: through a stack, a tag lands only on what the stack
+        created, and Control is denied change sets, stack refactors and Cloud Control, the ways to adopt an existing
+        resource into a stack. This replaces the fallback first planned here (create the namespace untagged and drop the
+        update and delete grants): that left every namespace's Cloud Map namespace for the operator to delete by hand,
+        while the held grant reaches no namespace a stack of Control's did not create. UNVERIFIED: which of these Cloud
+        Map scopes by resource and which by tag only, that the handler's tag call carries `aws:CalledVia`, and that a
+        template naming an existing namespace fails rather than adopting it; the live check of step 13 settles them.
       - **Tags and installations.** Every grant scoped by a resource tag holds only while Control can write that tag in
         the call that creates the resource and nowhere else: `ecs:CreateAction`, `ec2:CreateAction` and
-        `elasticloadbalancing:CreateAction` hold the tag writes of ECS, EC2 and ELB to their creates, and ACM and Cloud
-        Map get no tag write at all. IAM, ECR, CloudWatch Logs, SSM, CodeBuild, S3 and CloudFormation are scoped by
+        `elasticloadbalancing:CreateAction` hold the tag writes of ECS, EC2 and ELB to their creates, Cloud Map's is
+        held to CloudFormation creating its own resources (above), and ACM gets no tag write at all. IAM, ECR, CloudWatch Logs, SSM, CodeBuild, S3 and CloudFormation are scoped by
         name prefix, never by tag. The tags name a namespace and an environment, not an installation, so two
         installations in one account would reach each other's tagged resources: an installation is one account, or its
         tags gain `fabrika:installation` and every tag condition a `StringEquals` on that installation's value;
