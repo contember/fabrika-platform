@@ -101,13 +101,15 @@ for (const backend of backends) {
 				return { status: response.status, result: body.result, message: body.error?.message ?? '' }
 			}
 
+			// One expiry per world: a repeat of the ask must be the same ask, also across a second boundary.
+			const expiresAt = Math.floor(Date.now() / 1000) + 7 * DAY
 			const ask = (overrides: Record<string, unknown> = {}) => ({
 				label: 'ci deploys',
 				app: CONSOLE,
 				permissions: ['deploy.trigger', 'deploy.read'],
 				scopeType: 'app',
 				scopeValue: 'notes',
-				expiresAt: Math.floor(Date.now() / 1000) + 7 * DAY,
+				expiresAt,
 				recipient,
 				approvalRequest: { id: 'request-1', requester: { id: 'kim', label: 'kim via agent', clientId: 'https://agent.test/client.json' } },
 				...overrides,
