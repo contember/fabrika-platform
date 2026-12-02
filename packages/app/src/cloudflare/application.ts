@@ -33,12 +33,13 @@ import { type JobClock, type JobScheduler, systemClock } from '../jobs/runner.js
 import { environmentScrubber, type Scrubber } from '../jobs/scrub.js'
 import {
 	bindingAssets,
-	type BindingKeySource,
 	bindingKeySource,
 	bindingMembership,
 	bindingTerminals,
 	bindingWorkloadTokens,
 	connectBindings,
+	type InstanceKeySource,
+	instanceKeySource,
 } from './bindings.js'
 import { importInProgress } from './import.js'
 import { type BarrierEvent, MaintenanceBarrier, r2MaintenanceStore } from './maintenance.js'
@@ -182,10 +183,12 @@ interface ApplicationSetup {
 
 let registered: ApplicationSetup | null = null
 
-/** The storage of the object whose event runs, and the barrier's view of that event; work it hands to `waitUntil` keeps both. */
+/** The storage of the object whose event runs, the barrier's view of that event and its key set; work it hands to `waitUntil` keeps them. */
 interface ObjectScope {
 	readonly storage: ApplicationStorage
 	readonly event: BarrierEvent
+	/** IAM's key set as this object instance asks for it. */
+	readonly keys: () => IamKeySource
 }
 
 const objectScope = new AsyncLocalStorage<ObjectScope>()
@@ -370,16 +373,17 @@ async function bootApplication(
 	setup: ApplicationSetup,
 	state: ApplicationState,
 	env: Readonly<Record<string, unknown>>,
-	keys: () => IamKeySource,
 	environment: CapturedEnvironment,
 	crashes: CrashReporter | null,
 ): Promise<Booted> {
 	const { default: implementation } = await setup.load()
+	const keys = bindingKeySource(env['IAM'])
 	const migrates = isScopedDatabase(implementation.database)
 	const database = migrates ? openSqlite(fencedStorage()) : undefined
 	const app = boot(implementation, {
 		environment,
-		iam: keys(),
+		// The object whose event verifies asks through its own key source; outside one, each call asks IAM.
+		iam: { getJwks: () => (objectScope.getStore()?.keys() ?? keys).getJwks() },
 		assets: bindingAssets(env[CLOUDFLARE_ASSETS_BINDING]),
 		membership: bindingMembership(env['IAM']),
 		terminals: bindingTerminals(env['IAM']),
@@ -420,7 +424,6 @@ async function attach(
 	setup: ApplicationSetup | null,
 	state: ApplicationState,
 	env: Readonly<Record<string, unknown>>,
-	keys: () => IamKeySource,
 	policy: MigrationPolicy,
 	instance: InstanceMigration,
 	failed: (failure: OpsBootFailureContent) => void,
@@ -435,7 +438,7 @@ async function attach(
 	const environment = captureEnvironment(Object.fromEntries(Object.entries(env).filter(([name]) => !FRAMEWORK_BINDINGS.has(name))))
 	const crashes = environmentCrashReporter(environment, setup.options.operationsFetch)
 	try {
-		const booted = await attachOnce(setup, state, env, keys, environment, crashes)
+		const booted = await attachOnce(setup, state, env, environment, crashes)
 		const record = booted.migrates ? await migrate(state.storage, setup.options.migrations ?? [], policy, instance) : null
 		setup.failureReported = false
 		return { booted, record }
@@ -460,12 +463,11 @@ async function attachOnce(
 	setup: ApplicationSetup,
 	state: ApplicationState,
 	env: Readonly<Record<string, unknown>>,
-	keys: () => IamKeySource,
 	environment: CapturedEnvironment,
 	crashes: CrashReporter | null,
 ): Promise<Booted> {
 	if (setup.booted === null) {
-		const booting = bootApplication(setup, state, env, keys, environment, crashes)
+		const booting = bootApplication(setup, state, env, environment, crashes)
 		setup.booted = booting
 		// A failed boot is not kept: the next object instance boots again and fails with the same problems.
 		booting.catch(() => {
@@ -569,8 +571,8 @@ export class FabrikaApplication {
 	#retryAt = 0
 	/** Whether this instance ran the scheduler's startup repair, which its first open event does. */
 	#repaired = false
-	/** IAM's key set for the boot this instance starts, created at its first use. */
-	#keys: BindingKeySource | null = null
+	/** IAM's key set as this instance's events ask for it, created at its first use: never another instance's. */
+	#keys: InstanceKeySource | null = null
 	/** The events started so far that may write the migration record: every ops request and every boot. */
 	#recordWriters = 0
 	/** The ops requests under way. */
@@ -645,7 +647,10 @@ export class FabrikaApplication {
 			throw outcome.failure
 		}
 		const event = barrier.event()
-		return await objectScope.run({ storage: this.#state.storage, event }, () => runGated(event, () => this.#serve(outcome.booted, request)))
+		return await objectScope.run(
+			{ storage: this.#state.storage, event, keys: () => this.#keySource() },
+			() => runGated(event, () => this.#serve(outcome.booted, request)),
+		)
 	}
 
 	/** Served from storage alone: it never starts a boot or a retry, and waits for one under way only once authenticated. */
@@ -683,7 +688,7 @@ export class FabrikaApplication {
 	 */
 	#readAhead(verifies: boolean): RecordAhead | null {
 		if (verifies && this.#setup !== null && this.#setup.booted === null) {
-			let keys: BindingKeySource | null = null
+			let keys: InstanceKeySource | null = null
 			try {
 				keys = this.#keySource()
 			} catch {
@@ -700,8 +705,8 @@ export class FabrikaApplication {
 		return { read, writers: this.#recordWriters }
 	}
 
-	#keySource(): BindingKeySource {
-		this.#keys ??= bindingKeySource(this.#env['IAM'])
+	#keySource(): InstanceKeySource {
+		this.#keys ??= instanceKeySource(bindingKeySource(this.#env['IAM']))
 		return this.#keys
 	}
 
@@ -789,7 +794,7 @@ export class FabrikaApplication {
 			} catch (failure) {
 				return this.#failed(failure, null)
 			}
-			return await attach(this.#setup, this.#state, this.#env, () => this.#keySource(), policy, instance, (failure) => {
+			return await attach(this.#setup, this.#state, this.#env, policy, instance, (failure) => {
 				this.#bootFailure = failure
 			}).then(({ booted, record }): Outcome => {
 				// The view reports the current boot: a failure an earlier attempt left is no longer the object's state.
@@ -922,7 +927,10 @@ export class FabrikaApplication {
 				return
 			}
 			const event = barrier.event()
-			await objectScope.run({ storage: this.#state.storage, event }, () => runGated(event, () => this.#wake(booted, event)))
+			await objectScope.run(
+				{ storage: this.#state.storage, event, keys: () => this.#keySource() },
+				() => runGated(event, () => this.#wake(booted, event)),
+			)
 		} catch (error) {
 			if (error instanceof MaintenanceFenceError || barrier === null || barrier.mode !== 'open') {
 				// A transition restricted the object meanwhile, or none was ever read: no failure, and nothing is armed outside open.

@@ -206,7 +206,8 @@ admission of its own. The record read stands for the boot's own read only when t
 starts after it, no ops request was under way when it started, and none started in between. Only the object writes its
 record, in a boot or in an ops request (`migrate`, a restore's verify), so such a read holds what the boot would have
 read. A key set read ahead serves only the first verification within 10 s; the verifier's own cache and rotation rules
-then apply to it as to any other.
+then apply to it as to any other. The instance's concurrent verifications share its call under way, and only its own:
+in workerd a call another instance's event started may never settle in this one.
 
 **The migrating boot.** A cold start in `open` that finds a pending migration, at a release that records the
 migration bookmark, does all of it inside the `blockConcurrencyWhile` that holds every other event back:

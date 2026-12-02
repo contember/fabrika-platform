@@ -1296,6 +1296,9 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   retried by the next one. An ordinary event's cold start reads the migration record and IAM's key set beside it
   (`#readAhead`): a read that failed is no answer, and the boot or the verification reads again; the record read
   stands for the boot's own read only when no other boot and no ops request started since it (nor was one under way).
+  The isolate's verifier asks IAM through the key source of the instance whose event runs (`ObjectScope.keys`,
+  `instanceKeySource`): its concurrent calls share one under way, never another instance's, since in workerd a promise
+  another context started may never settle. `@fabrika/jwks` keeps no call under way in its cache for the same reason.
   `dispatch.ts`'s `runGated` admits each invocation by kind (`read`, `write`, `webhook`, `kick`, `job`,
   `framework-job`): `read-only` admits reads only, `closed` and `inspect` nothing, and `inspect` never boots. Every
   SQLite write of the object goes through the fenced storage adapter, which checks the mode and the generation the event
