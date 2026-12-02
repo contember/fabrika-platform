@@ -1,6 +1,6 @@
 {
 	"name": "@fabrika/canvas-share",
-	"version": "0.9.0-dev.58",
+	"version": "0.9.0-dev.59",
 	"private": true,
 	"type": "module",
 	"scripts": {

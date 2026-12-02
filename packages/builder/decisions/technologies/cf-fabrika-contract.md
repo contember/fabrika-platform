@@ -7,7 +7,7 @@ provides: [authentication, authorization, proxy-enforcement]
 requires: [cloudflare]
 recommends: []
 conflicts: [fabrika-iam, cloudflare-access, auth-password-kv, zerops-fabrika-auth]
-npm: ["@fabrika/app@0.9.0-dev.58", "@fabrika/db@0.9.0-dev.58", "@fabrika/ui@0.9.0-dev.58", "@fabrika/provider-cloudflare@0.9.0-dev.58", "@fabrika/check@0.9.0-dev.58", "@fabrika/cli@0.9.0-dev.58", "zod@^3.25.76"]
+npm: ["@fabrika/app@0.9.0-dev.59", "@fabrika/db@0.9.0-dev.59", "@fabrika/ui@0.9.0-dev.59", "@fabrika/provider-cloudflare@0.9.0-dev.59", "@fabrika/check@0.9.0-dev.59", "@fabrika/cli@0.9.0-dev.59", "zod@^3.25.76"]
 status: wip
 sources:
   - where: "packages/app/skill/SKILL.md in fabrika-platform (the `fabrika-app` skill)"
