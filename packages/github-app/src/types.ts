@@ -81,8 +81,9 @@ export interface CreatedGitHubApp {
 	readonly htmlUrl: string
 	readonly pem: string
 	readonly webhookSecret: string
-	readonly clientId: string
-	readonly clientSecret: string
+	/** Null when GitHub's answer lacks a well-formed one; only account linking needs them. */
+	readonly clientId: string | null
+	readonly clientSecret: string | null
 }
 
 export interface GitHubAppManifestInput {

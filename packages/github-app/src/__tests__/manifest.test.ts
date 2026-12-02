@@ -203,18 +203,32 @@ describe('GitHub App manifest contract', () => {
 				{ html_url: 'https://github.com/apps/other' },
 				{ pem: 'not a private key' },
 				{ webhook_secret: 'secret\nvalue' },
-				{ client_id: undefined },
-				{ client_id: '' },
-				{ client_id: 'Iv1/../other' },
-				{ client_secret: undefined },
-				{ client_secret: '' },
-				{ client_secret: 'secret\u0000value' },
-				{ client_secret: 'x'.repeat(257) },
 			]
 		) {
 			await expect(
 				exchangeGitHubAppManifestCode('one-time-code', { fetch: () => Promise.resolve(Response.json(conversion(overrides))) }),
 			).rejects.toThrow('invalid response')
+		}
+	})
+
+	test('an answer without a well-formed client id or secret still decodes, with that value null', async () => {
+		const exchanged = (overrides: Readonly<Record<string, unknown>>) =>
+			exchangeGitHubAppManifestCode('one-time-code', { fetch: () => Promise.resolve(Response.json(conversion(overrides))) })
+		expect(await exchanged({ client_id: undefined, client_secret: undefined })).toMatchObject({
+			id: 123,
+			pem: PEM,
+			clientId: null,
+			clientSecret: null,
+		})
+		for (const overrides of [{ client_id: undefined }, { client_id: '' }, { client_id: 'Iv1/../other' }]) {
+			expect(await exchanged(overrides)).toMatchObject({ clientId: null, clientSecret: 'generated-client-secret' })
+		}
+		for (
+			const overrides of [{ client_secret: undefined }, { client_secret: '' }, { client_secret: 'secret\u0000value' }, {
+				client_secret: 'x'.repeat(257),
+			}]
+		) {
+			expect(await exchanged(overrides)).toMatchObject({ clientId: 'Iv23liExampleClient', clientSecret: null })
 		}
 	})
 })

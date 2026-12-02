@@ -14,8 +14,9 @@ const MAX_CALLBACK_URLS = 10
 const manifestConversionSchema = appReferenceSchema.extend({
 	pem: z.string().min(1).max(64 * 1024),
 	webhook_secret: z.string().min(1).max(4096).refine((secret) => !hasAsciiControl(secret)),
-	client_id: z.string().regex(CLIENT_ID_PATTERN),
-	client_secret: clientSecretSchema,
+	// Kept for account linking only, which an operator can set up later: a missing or malformed value never fails the exchange.
+	client_id: z.string().regex(CLIENT_ID_PATTERN).optional().catch(undefined),
+	client_secret: clientSecretSchema.optional().catch(undefined),
 })
 
 /**
@@ -230,5 +231,5 @@ function decodeManifestConversion(value: unknown): CreatedGitHubApp | null {
 	) {
 		return null
 	}
-	return { id, slug, htmlUrl, pem, webhookSecret, clientId, clientSecret }
+	return { id, slug, htmlUrl, pem, webhookSecret, clientId: clientId ?? null, clientSecret: clientSecret ?? null }
 }

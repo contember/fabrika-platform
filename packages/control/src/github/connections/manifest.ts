@@ -362,12 +362,17 @@ async function keepUserAuthorization(
 	attempt: GitHubSetupAttempt,
 	created: Awaited<ReturnType<typeof exchangeGitHubAppManifestCode>>,
 ): Promise<void> {
+	const { clientId, clientSecret } = created
+	if (clientId === null || clientSecret === null) {
+		console.warn("GitHub did not hand over the new App's client id and secret; its administrator stores a secret to link accounts")
+		return
+	}
 	try {
 		const secretVault = await vault(deps.env)
-		const secretRef = await secretVault.putSecret('platform', githubUserAuthorizationSecretLabel(attempt.id), created.clientSecret)
+		const secretRef = await secretVault.putSecret('platform', githubUserAuthorizationSecretLabel(attempt.id), clientSecret)
 		await deps.env.REPOSITORIES.githubAccounts.putUserAuthorization({
 			connection_id: attempt.id,
-			client_id: created.clientId,
+			client_id: clientId,
 			secret_ref: secretRef,
 			set_by: attempt.initiatedBy,
 		})
