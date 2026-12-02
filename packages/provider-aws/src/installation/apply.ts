@@ -9,7 +9,9 @@
 // 1. The two networks, then the balancers over them (the platform's certificates already issued).
 // 2. The database's passwords, each written once: the master's is what the instance was created with, which the setup
 //    logs in with, so a later run never replaces it; a service's the setup sets, but nothing needs it to change.
-// 3. The database, the services' foundation (`runtime.ts`) and access (`access.ts`, Control's role).
+// 3. The database, the services' foundation (`runtime.ts`) and access (`access.ts`, Control's role). With AWS Backup
+//    chosen, between the database and the foundation: the copy region's vault, then the backup stack (`backup.ts`),
+//    both like the ceilings the operator's alone.
 // 4. The images: their repositories and build project, then the release's two images, by digest (`images`).
 // 5. The database setup's stack, then its task, run in the platform's network and awaited: it exits 0 or the run stops.
 //    A setup an earlier run started and left running is awaited first, so two never race on one role. On an upgrade
@@ -43,6 +45,7 @@ import type { SsmPlatformSecrets } from '../aws/ssm'
 import { AwsError } from '../aws/transport'
 import { type AwsStack, ensureStack, readAgainLater, UNREAD } from '../stack'
 import { AWS_PLATFORM_CLUSTER, type AwsAccessInput, awsAccessStack } from './access'
+import { AWS_BACKUP_COPY_STACK, AWS_BACKUP_STACK, awsBackupCopyStack, type AwsBackupSettings, awsBackupStack } from './backup'
 import {
 	AWS_PLATFORM_SERVICES,
 	type AwsBalancersInput,
@@ -104,6 +107,8 @@ export interface AwsPlatformPlan {
 	readonly platformTasks: number
 	/** The platform's buckets' versioning (`runtime.ts`). */
 	readonly bucketVersioning: AwsBucketVersioning
+	/** The database's AWS Backup with its locked vaults (`backup.ts`); `null`: none. */
+	readonly backup: AwsBackupSettings | null
 }
 
 /** What the platform's stacks answered, as far as the run got: what the images and the parameters are made from. */
@@ -119,9 +124,13 @@ export interface AwsPlatformState {
 /** The digests the release's two images were pushed under. */
 export type AwsPlatformImages = AwsServicesInput['images']
 
+type StackWrites = Pick<CloudFormationClient, 'findStack' | 'describeStack' | 'getTemplate' | 'createStack' | 'updateStack'>
+
 export interface AwsPlatformApplyInput {
 	readonly plan: AwsPlatformPlan
-	readonly cloudFormation: Pick<CloudFormationClient, 'findStack' | 'describeStack' | 'getTemplate' | 'createStack' | 'updateStack'>
+	readonly cloudFormation: StackWrites
+	/** CloudFormation in another region: AWS Backup's copy region. */
+	readonly cloudFormationIn: (region: string) => StackWrites
 	readonly tasks: EcsPlatformTasks
 	readonly secrets: Pick<SsmPlatformSecrets, 'putSecretOnce' | 'deleteSecret'>
 	/** Builds the release's two images, or finds them built, and answers their digests (`images.ts`). */
@@ -180,9 +189,9 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 		platform: awsNetworkLayout(plan.vpcCidrs.platform),
 	}
 	checkAwsNetworksApart(layouts.apps, layouts.platform)
-	const apply = (stack: AwsStack, timeoutMs?: number) =>
+	const apply = (stack: AwsStack, timeoutMs?: number, cloudFormation: StackWrites = input.cloudFormation) =>
 		ensureStack({
-			cloudFormation: input.cloudFormation,
+			cloudFormation,
 			stack,
 			signal,
 			sleep: input.sleep,
@@ -194,16 +203,7 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 
 	// The ceilings first: every platform role names the platform's. Under the sidecar workflow's role an unchanged stack
 	// is only read; a release that changes a ceiling is refused there, and the operator applies it.
-	try {
-		await apply(awsCeilingsStack({ accountId: plan.accountId, region: plan.region }))
-	} catch (error) {
-		if (!(error instanceof AwsError && error.code === 'AccessDenied')) throw error
-		throw new Error(
-			`aws: AWS refused these credentials a write to the installation's ceilings (${AWS_CEILINGS_STACK}). The sidecar workflow's role is `
-				+ 'never allowed one, so a release that changes a ceiling stops here: run this upgrade once with administrator credentials of your own, '
-				+ 'and the workflow runs the next ones. If these already are your own, they lack administrator access in this account',
-		)
-	}
+	await operatorOnly(AWS_CEILINGS_STACK, () => apply(awsCeilingsStack({ accountId: plan.accountId, region: plan.region })))
 	const apps = awsNetworkOutputs(await apply(awsNetworkStack(layouts.apps, 'apps')))
 	const platform = awsNetworkOutputs(await apply(awsNetworkStack(layouts.platform, 'platform')))
 	const balancers = awsBalancersOutputs(
@@ -214,6 +214,12 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 		if (await input.secrets.putSecretOnce(name, newPassword(), signal)) log(`aws: wrote the database password ${name}`)
 	}
 	const database = awsDatabaseOutputs(await apply(awsDatabaseStack(platform, plan, plan.database), AWS_DATABASE_STACK_TIMEOUT_MS))
+	if (plan.backup !== null) {
+		// The copy's vault first, which the plan copies into. Both stacks are the operator's alone (`backup.ts`).
+		const { backup } = plan
+		await operatorOnly(AWS_BACKUP_COPY_STACK, () => apply(awsBackupCopyStack(plan, backup), undefined, input.cloudFormationIn(backup.copyRegion)))
+		await operatorOnly(AWS_BACKUP_STACK, () => apply(awsBackupStack(plan, database, backup)))
+	}
 	const runtime = awsRuntimeOutputs(
 		await apply(
 			awsRuntimeStack({
@@ -261,6 +267,23 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 		`aws: the platform serves; point ${AWS_PLATFORM_SERVICES.map((service) => plan.hosts[service]).join(', ')} at ${balancers.platformBalancerDnsName}`,
 	)
 	return { ...state, images }
+}
+
+/**
+ * Applies a stack the platform's ceiling lets the sidecar workflow's role only read (`ceilings.ts`): unchanged, it is
+ * read; changed under that role, AWS refuses the write, and the refusal names the operator's own run.
+ */
+async function operatorOnly<T>(stack: string, write: () => Promise<T>): Promise<T> {
+	try {
+		return await write()
+	} catch (error) {
+		if (!(error instanceof AwsError && error.code === 'AccessDenied')) throw error
+		throw new Error(
+			`aws: AWS refused these credentials a write to ${stack}. The sidecar workflow's role is never allowed one, so a release or a choice `
+				+ 'that changes it stops here: run this upgrade once with administrator credentials of your own, and the workflow runs the next ones. '
+				+ 'If these already are your own, they lack administrator access in this account',
+		)
+	}
 }
 
 /** Runs the setup's task and waits for it to stop: exit code 0, or an error naming ECS's stop code and reason. */

@@ -7,11 +7,15 @@
 // - **An install** names every choice of the installation (`record.ts`): its two networks' ranges, its hosts, its
 //   environment's name, MCP authoring, the SES identity its roles may send as (`mail.ts`; by default the sender's
 //   domain when the mail goes through SES with the task role), the retentions (IAM's sign-in log and audit events, the
-//   log groups'), the database's availability and backups, the platform's task count and the buckets' versioning; and
-//   how people sign in and the outbound mail. A certificate left out is the run's to find or request for exactly its
-//   host (`certificates.ts`); a retention left out is IAM's default (30 days of sign-ins, every audit event) or 30 days
-//   of log groups; the database left out is a single-zone one with 7 days of backups in the installation's region alone,
-//   the task count one, the buckets unversioned.
+//   log groups'), the database's availability and backups, the platform's task count, the buckets' versioning and AWS
+//   Backup (`backup.ts`); and how people sign in and the outbound mail. A certificate left out is the run's to find or
+//   request for exactly its host (`certificates.ts`); a retention left out is IAM's default (30 days of sign-ins, every
+//   audit event) or 30 days of log groups; the database left out is a single-zone one with 7 days of backups in the
+//   installation's region alone, the task count one, the buckets unversioned, and no AWS Backup. AWS Backup named takes
+//   a copy region, and a governance-mode lock and 35 days unless named.
+// - **AWS Backup is never undone by an upgrade.** It is not turned off, its copy region does not move (the locked vault
+//   there keeps its recovery points), and a compliance-mode lock is never loosened nor its days changed: AWS refuses
+//   both once the lock's grace period ends. Governance mode may become compliance mode, and its days may change.
 // - **An upgrade** names only what it changes: every choice it leaves out is the installation's own, read from its
 //   record. It takes no sign-in method and no mailer, which stay as the install or an operator set them.
 
@@ -40,6 +44,14 @@ import {
 } from '@fabrika/installation-init'
 import { parseLogRetentionDays } from '../aws/logs'
 import { AWS_LOG_RETENTION_DAYS } from '../environment-stack'
+import {
+	AWS_DEFAULT_BACKUP_DAYS,
+	AWS_MAX_BACKUP_DAYS,
+	AWS_MIN_BACKUP_DAYS,
+	type AwsBackupLock,
+	type AwsBackupSettings,
+	isAwsBackupDays,
+} from './backup'
 import { AWS_CERTIFICATE_SLOTS, type AwsCertificateSlot } from './certificates'
 import { AWS_DATABASE_MAX_BACKUP_DAYS, AWS_DEFAULT_DATABASE_SETTINGS, isAwsDatabaseBackupDays } from './database'
 import { AWS_SES_IDENTITY_FLAG, AWS_SES_IDENTITY_NONE, AWS_SES_IDENTITY_VARIABLE, isAwsSesIdentity } from './mail'
@@ -86,6 +98,10 @@ const CHOICE_FLAGS = {
 	databaseBackupCopyRegion: ['--database-backup-copy-region', 'FABRIKA_AWS_DATABASE_BACKUP_COPY_REGION'],
 	platformTasks: ['--platform-tasks', 'FABRIKA_AWS_PLATFORM_TASKS'],
 	bucketVersioning: ['--bucket-versioning', 'FABRIKA_AWS_BUCKET_VERSIONING'],
+	awsBackup: ['--aws-backup', 'FABRIKA_AWS_BACKUP'],
+	awsBackupLock: ['--aws-backup-lock', 'FABRIKA_AWS_BACKUP_LOCK'],
+	awsBackupDays: ['--aws-backup-days', 'FABRIKA_AWS_BACKUP_DAYS'],
+	awsBackupCopyRegion: ['--aws-backup-copy-region', 'FABRIKA_AWS_BACKUP_COPY_REGION'],
 } satisfies Record<string, readonly [string, string]>
 type CommonKey = keyof typeof COMMON_FLAGS
 type ChoiceKey = keyof typeof CHOICE_FLAGS
@@ -93,6 +109,8 @@ type ChoiceKey = keyof typeof CHOICE_FLAGS
 export const AWS_CHOICE_KEYS: readonly ChoiceKey[] = Object.keys(CHOICE_FLAGS).filter((name): name is ChoiceKey => name in CHOICE_FLAGS)
 /** The flag a choice is named by. */
 export const awsChoiceFlag = (key: ChoiceKey): string => CHOICE_FLAGS[key][0]
+/** The choices that name what AWS Backup does once it is on. */
+export const AWS_BACKUP_DETAIL_KEYS: readonly ChoiceKey[] = ['awsBackupLock', 'awsBackupDays', 'awsBackupCopyRegion']
 /** The flags an install takes beyond the choices: how people sign in, and the mail. */
 const INSTALL_FLAGS = ['--auth-methods', OIDC_ISSUER_FLAG, OIDC_CLIENT_ID_FLAG, ...EMAIL_FLAGS]
 
@@ -108,6 +126,8 @@ const IAM_DAYS = /^[1-9]\d{0,4}$/
 export const AWS_AUDIT_RETENTION_FOREVER = 'forever'
 /** A choice that is on or off. */
 const ON_OFF = /^(?:on|off)$/
+/** A Vault Lock's mode. */
+const BACKUP_LOCK = /^(?:governance|compliance)$/
 /** The backup copy region that keeps the backups in the installation's region alone. */
 export const AWS_BACKUP_COPY_NONE = 'none'
 const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/
@@ -209,7 +229,12 @@ function readNamedChoices(argv: readonly string[], env: Env): Partial<Record<Cho
 			checked(value, IAM_DAYS, flag, `a whole number of days from 1 to 99999, or ${AWS_AUDIT_RETENTION_FOREVER}`)
 		}
 		if (key === 'logRetention') value = String(parseLogRetentionDays(value, flag))
-		if (key === 'databaseMultiAz' || key === 'bucketVersioning') checked(value, ON_OFF, flag, 'on or off')
+		if (key === 'databaseMultiAz' || key === 'bucketVersioning' || key === 'awsBackup') checked(value, ON_OFF, flag, 'on or off')
+		if (key === 'awsBackupLock') checked(value, BACKUP_LOCK, flag, 'governance or compliance')
+		if (key === 'awsBackupDays' && !isAwsBackupDays(wholeNumber(value))) {
+			throw new Error(`${flag} is not a whole number of days from ${AWS_MIN_BACKUP_DAYS} to ${AWS_MAX_BACKUP_DAYS}`)
+		}
+		if (key === 'awsBackupCopyRegion') checked(value, AWS_REGION_FORM, flag, 'a region name (eu-west-1)')
 		if (key === 'databaseBackupDays' && !isAwsDatabaseBackupDays(wholeNumber(value))) {
 			throw new Error(`${flag} is not a whole number of days from 1 to ${AWS_DATABASE_MAX_BACKUP_DAYS}`)
 		}
@@ -235,11 +260,15 @@ function wholeNumber(raw: string): number {
 	return /^\d{1,6}$/.test(raw) ? Number(raw) : Number.NaN
 }
 
-/** The installation's choices: the operator's named ones over `base`, every one required where `base` has none. */
+/**
+ * The installation's choices: the operator's named ones over `base`, every one required where `base` has none.
+ * `appliedBackup` is AWS Backup as the account's backup stack holds it, which an upgrade may not undo (`backupFrom`).
+ */
 export function awsChoicesFrom(
 	common: Pick<AwsCommonOptions, 'accountId' | 'region'>,
 	named: Readonly<Partial<Record<ChoiceKey, string>>>,
 	base?: AwsInstallationChoices,
+	appliedBackup: AwsBackupSettings | null = null,
 ): AwsInstallationChoices {
 	const pick = (key: ChoiceKey, held: string | undefined, fallback?: string): string => {
 		const value = named[key] ?? held ?? fallback
@@ -293,6 +322,7 @@ export function awsChoicesFrom(
 			},
 			platformTasks: named.platformTasks === undefined ? held?.platformTasks ?? AWS_DEFAULT_PLATFORM_TASKS : Number(named.platformTasks),
 			bucketVersioning,
+			backup: backupFrom(common.region, named, held?.backup ?? null, appliedBackup),
 		},
 		environment: pick('environment', base?.environment),
 		mcpAuthoring: parseMcpAuthoring(named.mcpAuthoring, CHOICE_FLAGS.mcpAuthoring[0]) ?? base?.mcpAuthoring ?? false,
@@ -301,6 +331,59 @@ export function awsChoicesFrom(
 			auditDays: audit === undefined ? heldIam.auditDays : audit === AWS_AUDIT_RETENTION_FOREVER ? null : Number(audit),
 		},
 	}
+}
+
+/**
+ * AWS Backup as named over the record's (`held`), refused where it would undo what the account's backup stack holds
+ * (`applied`, the header): a run that stopped before that stack leaves the record ahead of the account, and only what
+ * the account holds is locked.
+ */
+function backupFrom(
+	region: string,
+	named: Readonly<Partial<Record<ChoiceKey, string>>>,
+	held: AwsBackupSettings | null,
+	applied: AwsBackupSettings | null,
+): AwsBackupSettings | null {
+	const flag = (key: ChoiceKey) => CHOICE_FLAGS[key][0]
+	const on = named.awsBackup === undefined ? held !== null : named.awsBackup === 'on'
+	if (!on) {
+		if (applied !== null) {
+			throw new Error(
+				`aws: ${flag('awsBackup')}=off: an upgrade does not turn AWS Backup off; its locked vaults keep every recovery point until its days end`,
+			)
+		}
+		const stray = AWS_BACKUP_DETAIL_KEYS.filter((key) => named[key] !== undefined)
+		if (stray.length > 0) throw new Error(`aws: ${stray.map(flag).join(', ')} named while AWS Backup is off; add ${flag('awsBackup')}=on`)
+		return null
+	}
+	const lock: AwsBackupLock = named.awsBackupLock === undefined
+		? held?.lock ?? 'governance'
+		: named.awsBackupLock === 'compliance'
+		? 'compliance'
+		: 'governance'
+	const days = named.awsBackupDays === undefined ? held?.days ?? AWS_DEFAULT_BACKUP_DAYS : Number(named.awsBackupDays)
+	const copyRegion = named.awsBackupCopyRegion ?? held?.copyRegion
+	if (copyRegion === undefined) {
+		throw new Error(`${flag('awsBackupCopyRegion')}=<region> or ${CHOICE_FLAGS.awsBackupCopyRegion[1]} is required with AWS Backup`)
+	}
+	if (copyRegion === region) throw new Error(`${flag('awsBackupCopyRegion')} is the installation's own region; name another`)
+	if (applied !== null) {
+		if (copyRegion !== applied.copyRegion) {
+			throw new Error(
+				`aws: an upgrade does not move AWS Backup's copy from ${applied.copyRegion}, whose locked vault keeps its recovery points; leave ${
+					flag('awsBackupCopyRegion')
+				} out`,
+			)
+		}
+		if (applied.lock === 'compliance' && (lock !== 'compliance' || days !== applied.days)) {
+			throw new Error(
+				`aws: AWS Backup's vaults are locked in compliance mode for ${applied.days} days, which AWS never loosens or changes once the grace period ends; leave ${
+					flag('awsBackupLock')
+				} and ${flag('awsBackupDays')} out`,
+			)
+		}
+	}
+	return { lock, days, copyRegion }
 }
 
 /** What an install names when it names no method: password sign-in alone. */

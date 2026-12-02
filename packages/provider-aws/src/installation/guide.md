@@ -158,9 +158,10 @@ change it. An upgrade that finishes an install whose hosts point nowhere yet can
 
 The record (`/fabrika/platform/installation/record`) is in the keys' backup above. If it is lost, restore it from
 there, or run the upgrade naming every choice the install named, `--mcp-authoring`, `--ses-identity` (or `none`), the
-three retentions and the five settings of [Availability and backups](#availability-and-backups) included: it writes the
-record back. The ranges must be the networks' own, the hosts, the environment's name and the retentions the ones the
-installation holds, and the five settings the ones its stacks were last applied with, or it refuses. A sign-in method or a mailer you changed by hand stays as you set it.
+three retentions and the settings of [Availability and backups](#availability-and-backups) included (`--aws-backup=off`, or
+`on` with its lock, days and copy region): it writes the record back. The ranges must be the networks' own, the hosts,
+the environment's name and the retentions the ones the installation holds, and the settings the ones its stacks were last
+applied with, or it refuses. A sign-in method or a mailer you changed by hand stays as you set it.
 Name a certificate (`--control-certificate=<ARN>`, after renewing it under a new ARN), `--mcp-authoring`,
 `--ses-identity`, a retention or a setting of availability and backups to change it; the run names the change before it asks. A changed network range, host or environment name is refused: those
 would replace the networks or rewrite what every service derives. An upgrade requests no certificate: each one, the
@@ -212,9 +213,60 @@ none changes nothing:
 The run applies them through the database's, the runtime's and the services' stacks. RDS turns Multi-AZ on or off and
 changes the backup days in place, with a short interruption at most.
 
-The account itself can still delete the backups: an administrator can shorten the days or delete a snapshot. Backups
-that nobody can delete before their retention ends (AWS Backup with a compliance-mode Vault Lock) are not part of the
-installation.
+The account itself can still delete these backups: an administrator can shorten the days or delete a snapshot. The
+backups below cannot be deleted that way.
+
+### AWS Backup with a locked vault
+
+An installation may also back the database up through AWS Backup, into a backup vault with a Vault Lock and a copy in a
+second region. Off unless named; an install or an upgrade turns it on:
+
+- `--aws-backup=on` (`FABRIKA_AWS_BACKUP`): a daily backup of the database (at 03:00 UTC) into the vault
+  `fabrika-platform` in the installation's region, each one copied to the vault of the same name in the copy region.
+- `--aws-backup-copy-region=<region>` (`FABRIKA_AWS_BACKUP_COPY_REGION`): the second region, required with
+  `--aws-backup=on`; not the installation's own.
+- `--aws-backup-days=<7-3650>` (`FABRIKA_AWS_BACKUP_DAYS`): how long each backup and its copy are kept. 35 unless named.
+  Both vaults' locks take it as their minimum and maximum retention.
+- `--aws-backup-lock=<governance|compliance>` (`FABRIKA_AWS_BACKUP_LOCK`): the lock's mode. **Governance unless named.**
+  - **Governance** stops everyone the installation's ceiling binds (the sidecar workflow, every platform service) from
+    deleting a backup early, shortening its days, lifting the lock or deleting a vault. You, with your own administrator
+    credentials, can still lift it (`aws backup delete-backup-vault-lock-configuration`) and then delete backups.
+  - **Compliance: irreversible.** Seven days after it is set, nobody can lift or change the lock: not you, not the
+    account's root user, not AWS support. No backup can be deleted before its days end, the days cannot change, and
+    neither vault can be deleted while it holds a backup. Every backup is paid for until its days end, an erasure
+    request (a person's right to erasure) cannot reach the backups before then, and a backup kept too long by mistake
+    is kept anyway. Within the seven days you can still lift it by hand. The run asks a question of its own before it
+    sets compliance mode.
+
+What it costs (AWS's Price List API, read 2026-12-01; check the prices of your regions before choosing):
+
+- The lock itself is free ([AWS Backup Vault Lock](https://docs.aws.amazon.com/aws-backup/latest/devguide/vault-lock.html):
+  "available at no additional charge").
+- Each backup is an RDS snapshot billed as RDS backup storage, in each of the two regions: USD 0.095 per GB-month in
+  eu-west-1 (Ireland), 0.103 in eu-central-1 (Frankfurt) (`AmazonRDS`, usage types `EU-RDS:ChargedBackupUsage` and
+  `EUC1-RDS:ChargedBackupUsage`; [RDS for PostgreSQL pricing](https://aws.amazon.com/rds/postgresql/pricing/), "Backup
+  storage"). What each daily snapshot adds depends on how much changed: check the bill after the
+  first week.
+- Each copy crosses regions: USD 0.02 per GB from eu-central-1 to eu-west-1 or eu-west-2 (`AWSDataTransfer`, usage
+  types `EUC1-EU-AWS-Out-Bytes` and `EUC1-EUW2-AWS-Out-Bytes`;
+  [EC2 data transfer pricing](https://aws.amazon.com/ec2/pricing/on-demand/#Data_Transfer)). See also
+  [AWS Backup pricing](https://aws.amazon.com/backup/pricing/).
+
+An upgrade keeps AWS Backup as it is unless it names a change: governance may become compliance, and governance's days
+may change. It never undoes what the account holds: an upgrade refuses `--aws-backup=off` (a locked vault keeps its
+backups anyway), another copy region (the old one's vault keeps its backups), and, under compliance, another mode or
+other days. A run that stopped before it applied the backup stacks (a copy region not enabled in the account, say) has
+locked nothing yet: the next upgrade may name another copy region, or `--aws-backup=off`. Never delete either backup
+stack: its vault stays, and the next run cannot create the stack again over it.
+
+Its two stacks (`fabrika-platform-backup`, and `fabrika-platform-backup-copy` in the copy region) are yours alone, like
+the ceilings: the sidecar workflow may only read them, so the run that turns AWS Backup on or changes it is one you run
+with your own credentials. The workflow's later upgrades find them unchanged and go on. A release that changes their
+template stops the workflow after the database stack, which it has already applied: run that upgrade once yourself.
+
+To restore, AWS Backup restores a backup into a new RDS instance (`aws backup start-restore-job`, or the console's
+"Restore"), with your own credentials: a restore passes a role to AWS Backup, which no platform role may.
+`platform restore` does not read these backups.
 
 ### The audit export
 

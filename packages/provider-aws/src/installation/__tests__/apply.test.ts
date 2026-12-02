@@ -10,6 +10,7 @@ import type { EcsPlatformService, EcsPlatformTasks, EcsPlatformTaskStart, EcsTas
 import { AwsError } from '../../aws/transport'
 import { AWS_ACCESS_STACK } from '../access'
 import { applyAwsPlatform, AWS_SETUP_STARTED_BY, awsDatabasePassword, type AwsPlatformApplyInput } from '../apply'
+import { AWS_BACKUP_COPY_STACK, AWS_BACKUP_STACK, type AwsBackupSettings } from '../backup'
 import { AWS_BALANCERS_STACK } from '../balancers'
 import { AWS_CEILINGS_STACK } from '../ceilings'
 import { AWS_DATABASE_STACK } from '../database'
@@ -20,6 +21,7 @@ import { AWS_RUNTIME_STACK } from '../runtime'
 import { AWS_SERVICES_STACK, AWS_SETUP_STACK } from '../services'
 import { OUTPUTS, PLAN as plan, SETUP_DEFINITION } from './platform-fixture'
 
+const GOVERNANCE: AwsBackupSettings = { lock: 'governance', days: 35, copyRegion: 'eu-west-1' }
 const TASK = `arn:aws:ecs:eu-central-1:123456789012:task/fabrika-platform/${'c'.repeat(32)}`
 const ORDER = [
 	AWS_CEILINGS_STACK,
@@ -40,8 +42,9 @@ interface Sink {
 }
 
 /** One account's CloudFormation in memory: every write settles at once, with the outputs `OUTPUTS` names. */
-function fakeCloudFormation(events: string[]) {
+function fakeCloudFormation(events: string[], region = 'eu-central-1') {
 	const sink: Sink = { events }
+	const where = region === 'eu-central-1' ? '' : ` in ${region}`
 	const stacks = new Map<string, { id: string; body: string; status: StackStatus }>()
 	const nameOf = (id: string) => [...stacks.entries()].find(([, stack]) => stack.id === id)?.[0] ?? ''
 	const client: Pick<CloudFormationClient, 'findStack' | 'describeStack' | 'getTemplate' | 'createStack' | 'updateStack'> = {
@@ -57,16 +60,16 @@ function fakeCloudFormation(events: string[]) {
 		},
 		getTemplate: async (name) => stacks.get(name)?.body ?? '',
 		createStack: async ({ name, templateBody }) => {
-			const id = `arn:aws:cloudformation:eu-central-1:123456789012:stack/${name}/${stacks.size}`
+			const id = `arn:aws:cloudformation:${region}:123456789012:stack/${name}/${stacks.size}`
 			stacks.set(name, { id, body: templateBody, status: 'CREATE_COMPLETE' })
-			sink.events.push(`create ${name}`)
+			sink.events.push(`create ${name}${where}`)
 			return id
 		},
 		updateStack: async ({ name, templateBody }) => {
 			const stack = stacks.get(name)
 			if (stack === undefined) throw new Error(`no stack ${name}`)
 			stacks.set(name, { ...stack, body: templateBody, status: 'UPDATE_COMPLETE' })
-			sink.events.push(`update ${name}`)
+			sink.events.push(`update ${name}${where}`)
 			return stack.id
 		},
 	}
@@ -145,15 +148,20 @@ function run(
 		readonly events: string[]
 		readonly exitCode?: number | null
 		readonly cloudFormation?: ReturnType<typeof fakeCloudFormation>
+		/** CloudFormation in AWS Backup's copy region. */
+		readonly copyCloudFormation?: ReturnType<typeof fakeCloudFormation>
+		readonly plan?: AwsPlatformApplyInput['plan']
 		readonly ecs?: ReturnType<typeof fakeEcs>
 		readonly parameters?: Partial<AwsParametersWritten>
 	},
 ) {
 	const { events } = options
 	const cloudFormation = options.cloudFormation ?? fakeCloudFormation(events)
+	const copyCloudFormation = options.copyCloudFormation ?? fakeCloudFormation(events, 'eu-west-1')
 	const ecs = options.ecs ?? fakeEcs(events)
 	// A fake an earlier run used records into this run's events from now on.
 	cloudFormation.sink.events = events
+	copyCloudFormation.sink.events = events
 	ecs.sink.events = events
 	ecs.state.exitCode = options.exitCode === undefined ? 0 : options.exitCode
 	const { tasks } = ecs
@@ -161,8 +169,12 @@ function run(
 	const written = new Set<string>()
 	const lines: string[] = []
 	const input: AwsPlatformApplyInput = {
-		plan,
+		plan: options.plan ?? plan,
 		cloudFormation: cloudFormation.client,
+		cloudFormationIn: (region) => {
+			if (region !== 'eu-west-1') throw new Error(`no CloudFormation in ${region}`)
+			return copyCloudFormation.client
+		},
 		tasks,
 		secrets: {
 			putSecretOnce: async (name) => {
@@ -199,7 +211,7 @@ function run(
 		log: (line) => lines.push(line),
 		newPassword: () => 'A'.repeat(40),
 	}
-	return { input, cloudFormation, ecs, started, lines, written }
+	return { input, cloudFormation, copyCloudFormation, ecs, started, lines, written }
 }
 
 describe("the platform's stacks in order", () => {
@@ -393,6 +405,69 @@ describe("the platform's stacks in order", () => {
 		}
 		await expect(applyAwsPlatform(refused)).rejects.toThrow('run this upgrade once with administrator credentials of your own')
 		expect(later).toEqual([])
+	})
+
+	test("AWS Backup: the copy region's vault, then the backup stack, after the database; a second run only reads them", async () => {
+		const backedUp = { ...plan, backup: GOVERNANCE }
+		const events: string[] = []
+		const once = run({ events, plan: backedUp })
+		await applyAwsPlatform(once.input)
+		const database = events.indexOf(`create ${AWS_DATABASE_STACK}`)
+		expect(events.slice(database, database + 4)).toEqual([
+			`create ${AWS_DATABASE_STACK}`,
+			`create ${AWS_BACKUP_COPY_STACK} in eu-west-1`,
+			`create ${AWS_BACKUP_STACK}`,
+			`create ${AWS_RUNTIME_STACK}`,
+		])
+		expect([...once.copyCloudFormation.stacks.keys()]).toEqual([AWS_BACKUP_COPY_STACK])
+		// Its selection names the database instance the database stack answered.
+		const body = JSON.parse(once.cloudFormation.stacks.get(AWS_BACKUP_STACK)?.body ?? '{}')
+		expect(body.Resources.Selection.Properties.BackupSelection.Resources).toEqual([
+			'arn:aws:rds:eu-central-1:123456789012:db:fabrika-database-abcdefgh',
+		])
+		const second: string[] = []
+		const again = run({
+			events: second,
+			plan: backedUp,
+			cloudFormation: once.cloudFormation,
+			copyCloudFormation: once.copyCloudFormation,
+			ecs: once.ecs,
+		})
+		for (const name of once.written) again.written.add(name)
+		await applyAwsPlatform(again.input)
+		expect(second.filter((event) => event.startsWith('create ') || event.startsWith('update '))).toEqual([])
+		// Without AWS Backup no stack of it is applied, in either region.
+		const none: string[] = []
+		const without = run({ events: none })
+		await applyAwsPlatform(without.input)
+		expect(none.filter((event) => event.includes('backup'))).toEqual([])
+	})
+
+	test("a changed backup stack under the sidecar workflow's role is refused, naming the stack and the operator's run", async () => {
+		const first = run({ events: [], plan: { ...plan, backup: GOVERNANCE } })
+		await applyAwsPlatform(first.input)
+		const later: string[] = []
+		const second = run({
+			events: later,
+			plan: { ...plan, backup: { ...GOVERNANCE, lock: 'compliance' } },
+			cloudFormation: first.cloudFormation,
+			copyCloudFormation: first.copyCloudFormation,
+			ecs: first.ecs,
+		})
+		const copy = first.copyCloudFormation.client
+		const refused = {
+			...second.input,
+			cloudFormationIn: () => ({
+				...copy,
+				updateStack: async (): Promise<string> => {
+					throw new AwsError('UpdateStack', 'AccessDenied', 403, null, false)
+				},
+			}),
+		}
+		await expect(applyAwsPlatform(refused)).rejects.toThrow(
+			`aws: AWS refused these credentials a write to ${AWS_BACKUP_COPY_STACK}. The sidecar workflow's role is never allowed one`,
+		)
+		expect(later.filter((event) => event.startsWith('update '))).toEqual([])
 	})
 
 	test('overlapping networks are refused before anything is sent', async () => {

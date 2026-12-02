@@ -16,6 +16,7 @@ import type { StackStatus } from '../../aws/cloudformation'
 import type { SsmPlatformSecrets } from '../../aws/ssm'
 import { AWS_PROVISIONING_KEY_PARAMETER, AwsIamUnreachableError } from '../admin'
 import type { AwsPlatformApplied, AwsPlatformApplyInput, AwsPlatformPlan } from '../apply'
+import { AWS_BACKUP_STACK, type AwsBackupSettings, awsBackupStack } from '../backup'
 import { AWS_DATABASE_STACK, AWS_DEFAULT_DATABASE_SETTINGS, awsDatabaseStack } from '../database'
 import { PLATFORM_PROXY_MANIFEST_TEMPLATE } from '../generated/platform-proxy-manifest'
 import { installationCli, readAwsInstallationGuide } from '../index'
@@ -64,11 +65,11 @@ interface FakeAccount {
 	readonly requested: string[]
 	/** Its log groups and their retentions. */
 	readonly logGroups: Map<string, number | null>
-	/** What the last run applied of the database's settings, the task count and the buckets' versioning. */
-	applied: Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning'>
+	/** What the last run applied of the database's settings, the task count, the buckets' versioning and AWS Backup. */
+	applied: Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning' | 'backup'>
 }
 
-/** The database's, the runtime's and the services' templates, as a run with `applied` renders them. */
+/** The database's, the runtime's, the services' and the backup's templates, as a run with `applied` renders them. */
 function appliedTemplate(stack: string, applied: FakeAccount['applied']): string {
 	const state = platformState()
 	const plan = { ...state.plan, ...applied }
@@ -99,6 +100,7 @@ function appliedTemplate(stack: string, applied: FakeAccount['applied']): string
 		})
 		return JSON.stringify(services.template)
 	}
+	if (stack === AWS_BACKUP_STACK && plan.backup !== null) return JSON.stringify(awsBackupStack(plan, state.database, plan.backup).template)
 	throw new Error(`no template of ${stack}`)
 }
 
@@ -121,7 +123,7 @@ function fakeAccount(): FakeAccount {
 		certificates,
 		requested: [],
 		logGroups: new Map(),
-		applied: { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'off' },
+		applied: { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'off', backup: null },
 	}
 }
 
@@ -196,6 +198,7 @@ function clientsOf(account: FakeAccount): AwsPlatformClients {
 			findStack: async (name) => {
 				account.calls.push(`find ${name}`)
 				if (name === 'fabrika-platform-network-apps' || name === 'fabrika-platform-network-platform') return { stackId: name, status: 'CREATE_COMPLETE' }
+				if (name === AWS_BACKUP_STACK) return account.applied.backup === null ? null : { stackId: name, status: 'CREATE_COMPLETE' }
 				return account.services !== null && name === 'fabrika-platform-services' ? { stackId: 'x', status: account.services } : null
 			},
 			describeStack: async (id) => ({
@@ -207,6 +210,14 @@ function clientsOf(account: FakeAccount): AwsPlatformClients {
 			createStack: unexpected,
 			updateStack: unexpected,
 		},
+		// The run's own stacks are the apply's, which these tests replace.
+		cloudFormationIn: () => ({
+			findStack: unexpected,
+			describeStack: unexpected,
+			getTemplate: unexpected,
+			createStack: unexpected,
+			updateStack: unexpected,
+		}),
 		tasks: { runTask: unexpected, describeTask: unexpected, listRunningTasks: unexpected, describeService: unexpected, redeployService: unexpected },
 		secrets,
 		codeBuild: { startBuild: unexpected, findBuildsWith: unexpected, getBuild: unexpected },
@@ -244,6 +255,8 @@ function run(
 		apply: async (input: AwsPlatformApplyInput): Promise<AwsPlatformApplied> => {
 			applied.push(input)
 			account.calls.push('apply')
+			// The backup stack as the run applied it, which the next run reads back.
+			account.applied = { ...account.applied, backup: input.plan.backup }
 			return { ...platformState(), images: { services: `sha256:${'1'.repeat(64)}`, proxy: `sha256:${'2'.repeat(64)}` } }
 		},
 		reconcile: async (call: SchemaReconcileInput) => {
@@ -432,9 +445,80 @@ describe("the AWS installation's commands", () => {
 		expect(again.lines).toContain("aws: changing the buckets' versioning from off to on")
 	})
 
+	test('AWS Backup: recorded and applied; compliance mode asks its own question, and declined changes nothing', async () => {
+		const account = fakeAccount()
+		const on = ['--aws-backup=on', '--aws-backup-copy-region=eu-west-1']
+		const install = run('install', [...INSTALL, ...on], account)
+		await install.result
+		const governance: AwsBackupSettings = { lock: 'governance', days: 35, copyRegion: 'eu-west-1' }
+		expect(parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '').plan.backup).toEqual(governance)
+		expect(install.applied[0]?.plan.backup).toEqual(governance)
+		expect(install.lines).toContain('aws: AWS Backup on: daily, in vaults with a governance-mode lock of 35 days, copied to eu-west-1')
+		expect(install.lines.some((line) => line.includes('WARNING'))).toBe(false)
+		// Moving to compliance mode warns and asks first; declined, nothing is written or applied.
+		account.services = 'CREATE_COMPLETE'
+		const questions: string[] = []
+		const declining: Confirmations = {
+			confirm: async (question) => {
+				questions.push(question)
+				return false
+			},
+		}
+		const declined = run('upgrade', [...WHERE, '--aws-backup-lock=compliance'], account, declining)
+		expect(await declined.result).toBeNull()
+		expect(questions).toEqual(['Lock the backup vaults in compliance mode, for good once the grace period ends?'])
+		expect(declined.lines).toContain("aws: changing AWS Backup's vault lock from governance mode to compliance mode")
+		expect(declined.lines.some((line) => line.startsWith('aws: WARNING: a compliance-mode Vault Lock. 7 days after it is set, nobody'))).toBe(true)
+		expect(declined.applied).toEqual([])
+		expect(parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '').plan.backup).toEqual(governance)
+		const asked: string[] = []
+		const agreeing: Confirmations = {
+			confirm: async (question) => {
+				asked.push(question)
+				return true
+			},
+		}
+		const locked = run('upgrade', [...WHERE, '--aws-backup-lock=compliance'], account, agreeing)
+		await locked.result
+		expect(asked).toHaveLength(2)
+		expect(locked.applied[0]?.plan.backup).toEqual({ ...governance, lock: 'compliance' })
+		// Once compliance, an upgrade asks no more, and never undoes it.
+		const kept = run('upgrade', WHERE, account, agreeing)
+		await kept.result
+		expect(asked).toHaveLength(3)
+		await expect(run('upgrade', [...WHERE, '--aws-backup=off'], account).result).rejects.toThrow('an upgrade does not turn AWS Backup off')
+		await expect(run('upgrade', [...WHERE, '--aws-backup-days=7'], account).result).rejects.toThrow('locked in compliance mode for 35 days')
+	})
+
+	test('what an upgrade may not undo is read from the backup stack, not from a record a stopped run wrote ahead of it', async () => {
+		const account = fakeAccount()
+		// The install recorded AWS Backup with a copy region the account has not enabled; its copy stack failed, so no
+		// backup stack exists.
+		const install = run('install', [...INSTALL, '--aws-backup=on', '--aws-backup-copy-region=me-central-1', '--aws-backup-lock=compliance'], account)
+		await install.result
+		account.applied = { ...account.applied, backup: null }
+		account.services = 'CREATE_COMPLETE'
+		// Nothing is locked yet: another copy region is taken, the compliance question is asked again, governance allowed.
+		const asked: string[] = []
+		const agreeing: Confirmations = {
+			confirm: async (question) => {
+				asked.push(question)
+				return true
+			},
+		}
+		const moved = run('upgrade', [...WHERE, '--aws-backup-copy-region=eu-west-1'], account, agreeing)
+		await moved.result
+		expect(moved.applied[0]?.plan.backup).toEqual({ lock: 'compliance', days: 35, copyRegion: 'eu-west-1' })
+		expect(asked).toContain('Lock the backup vaults in compliance mode, for good once the grace period ends?')
+		account.applied = { ...account.applied, backup: null }
+		const off = run('upgrade', [...WHERE, '--aws-backup=off'], account)
+		await off.result
+		expect(parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '').plan.backup).toBeNull()
+	})
+
 	test('a record an earlier release wrote, without the later choices, reads as the defaults it kept', () => {
 		const { iamRetention: _iam, ...older } = JSON.parse(RECORD)
-		const { logRetentionDays: _logs, database: _database, platformTasks: _tasks, bucketVersioning: _versioning, ...plan } = older.plan
+		const { logRetentionDays: _logs, database: _database, platformTasks: _tasks, bucketVersioning: _versioning, backup: _backup, ...plan } = older.plan
 		const read = parseAwsInstallationRecord(JSON.stringify({ ...older, plan }))
 		expect(read.iamRetention).toEqual({ authLogDays: 30, auditDays: null })
 		expect(read.plan).toMatchObject({
@@ -442,6 +526,7 @@ describe("the AWS installation's commands", () => {
 			database: { multiAz: false, backupDays: 7, backupCopyRegion: null },
 			platformTasks: 1,
 			bucketVersioning: 'off',
+			backup: null,
 		})
 		const refused = [
 			{ logRetentionDays: 400.5 },
@@ -449,6 +534,8 @@ describe("the AWS installation's commands", () => {
 			{ platformTasks: 5 },
 			{ bucketVersioning: 'unversioned' },
 			{ database: { multiAz: false, backupDays: 7, backupCopyRegion: 'Europe' } },
+			{ backup: { lock: 'governance', days: 3, copyRegion: 'eu-west-1' } },
+			{ backup: { lock: 'legal-hold', days: 35, copyRegion: 'eu-west-1' } },
 		]
 		for (const field of refused) {
 			expect(() => parseAwsInstallationRecord(JSON.stringify({ ...older, plan: { ...plan, ...field } }))).toThrow(
@@ -513,7 +600,8 @@ describe("the AWS installation's commands", () => {
 		// MCP authoring is a choice like the rest: never defaulted to off on the way back.
 		const withoutMcp = [...INSTALL, '--apps-vpc-cidr=10.80.0.0/16', '--platform-vpc-cidr=10.81.0.0/16']
 		const retentions = '--iam-auth-log-retention-days, --iam-audit-retention-days, --log-retention-days'
-		const stacks = '--database-multi-az, --database-backup-days, --database-backup-copy-region, --platform-tasks, --bucket-versioning'
+		const stacks =
+			'--database-multi-az, --database-backup-days, --database-backup-copy-region, --platform-tasks, --bucket-versioning, --aws-backup, --aws-backup-lock, --aws-backup-days, --aws-backup-copy-region'
 		await expect(run('upgrade', withoutMcp, account).result).rejects.toThrow(`(missing: --mcp-authoring, --ses-identity, ${retentions}, ${stacks})`)
 		// So is the SES identity: `none` names that there is none.
 		await expect(run('upgrade', [...withoutMcp, '--mcp-authoring=off'], account).result).rejects.toThrow(
@@ -535,6 +623,8 @@ describe("the AWS installation's commands", () => {
 			'--database-backup-copy-region=none',
 			'--platform-tasks=1',
 			'--bucket-versioning=off',
+			// AWS Backup named off needs nothing more of it.
+			'--aws-backup=off',
 		]
 		const swap = (flag: string, value: string) => everything.map((arg) => (arg.startsWith(`${flag}=`) ? `${flag}=${value}` : arg))
 		// A range the network does not hold is refused, even with the record gone.
@@ -559,7 +649,12 @@ describe("the AWS installation's commands", () => {
 		expect(shorter.applied).toEqual([])
 		account.store.delete('/fabrika/platform/iam/FABRIKA_IAM_AUDIT_RETENTION_DAYS')
 		// So are the stacks' settings, against the templates the last run applied: 7 named on 35 days would delete backups.
-		account.applied = { database: { multiAz: true, backupDays: 35, backupCopyRegion: 'eu-west-1' }, platformTasks: 2, bucketVersioning: 'on' }
+		account.applied = {
+			database: { multiAz: true, backupDays: 35, backupCopyRegion: 'eu-west-1' },
+			platformTasks: 2,
+			bucketVersioning: 'on',
+			backup: null,
+		}
 		const fewer = run('upgrade', everything, account)
 		await expect(fewer.result).rejects.toThrow(
 			"aws: the installation holds on as the database's Multi-AZ standby (its stacks' templates), not the off named",
@@ -567,13 +662,39 @@ describe("the AWS installation's commands", () => {
 		const held = run('upgrade', [...swap('--database-multi-az', 'on')], account)
 		await expect(held.result).rejects.toThrow("the installation holds 35 as the database's backup days")
 		expect([...fewer.applied, ...held.applied]).toEqual([])
+		// AWS Backup against its stack: off named where the installation has it is refused, as is another lock or region.
+		account.applied = {
+			database: AWS_DEFAULT_DATABASE_SETTINGS,
+			platformTasks: 1,
+			bucketVersioning: 'off',
+			backup: { lock: 'compliance', days: 90, copyRegion: 'eu-west-1' },
+		}
+		const unbacked = run('upgrade', everything, account)
+		await expect(unbacked.result).rejects.toThrow(
+			"aws: the installation holds a compliance-mode lock of 90 days, copied to eu-west-1 as AWS Backup (its stacks' templates), not the off named",
+		)
+		const backup = (lock: string) => [
+			...swap('--aws-backup', 'on'),
+			`--aws-backup-lock=${lock}`,
+			'--aws-backup-days=90',
+			'--aws-backup-copy-region=eu-west-1',
+		]
+		await expect(run('upgrade', backup('governance'), account).result).rejects.toThrow('a compliance-mode lock of 90 days')
+		const backedUp = run('upgrade', backup('compliance'), account)
+		await backedUp.result
+		expect(parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '').plan.backup).toEqual({
+			lock: 'compliance',
+			days: 90,
+			copyRegion: 'eu-west-1',
+		})
+		account.store.delete(AWS_INSTALLATION_RECORD)
 		// A bucket versioned once and turned off is suspended: `off` names it, and the record keeps it suspended.
-		account.applied = { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'suspended' }
+		account.applied = { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'suspended', backup: null }
 		const suspended = run('upgrade', everything, account)
 		await suspended.result
 		expect(parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '').plan.bucketVersioning).toBe('suspended')
 		account.store.delete(AWS_INSTALLATION_RECORD)
-		account.applied = { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'off' }
+		account.applied = { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'off', backup: null }
 		const rebuilt = run('upgrade', everything, account)
 		await rebuilt.result
 		expect(rebuilt.lines).toContain('aws: changing the installation record, written back from the choices named')

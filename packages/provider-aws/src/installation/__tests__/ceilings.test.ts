@@ -7,6 +7,7 @@ import type { JsonValue } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { AWS_MAX_MANAGED_POLICY, awsAccessStack, awsAppsBoundaryStatements, awsPlatformBoundaryArn } from '../access'
 import { awsPlatformAccessInput } from '../apply'
+import { AWS_BACKUP_COPY_STACK, AWS_BACKUP_STACK, awsBackupRoleArn, awsBackupStack } from '../backup'
 import { AWS_CEILINGS_STACK, AWS_DEPLOYER_STACK, awsCeilingsStack, awsDeployerRoleArn, awsPlatformBoundaryStatements } from '../ceilings'
 import { awsDeployerStack } from '../deployer'
 import { awsImagesStack } from '../images'
@@ -129,6 +130,44 @@ describe("the platform's ceiling", () => {
 		}
 	})
 
+	test("the database's AWS Backup is the operator's: its stacks only read, its role out of reach, its lock and vaults kept", () => {
+		for (const stack of [AWS_BACKUP_STACK, AWS_BACKUP_COPY_STACK]) {
+			for (const region of ['eu-central-1', 'eu-west-1']) {
+				const arn = `arn:aws:cloudformation:${region}:${A}:stack/${stack}/1`
+				for (const action of ['cloudformation:UpdateStack', 'cloudformation:DeleteStack', 'cloudformation:ExecuteChangeSet']) {
+					expect({ stack, action, denied: denied(action, arn) }).toEqual({ stack, action, denied: true })
+				}
+				expect({ stack, read: denied('cloudformation:GetTemplate', arn) }).toEqual({ stack, read: false })
+			}
+		}
+		for (const action of ['iam:DetachRolePolicy', 'iam:PutRolePolicy', 'iam:DeleteRole', 'iam:UpdateAssumeRolePolicy', 'iam:PassRole']) {
+			expect({ action, denied: denied(action, awsBackupRoleArn(A), { 'iam:PermissionsBoundary': P }) }).toEqual({ action, denied: true })
+		}
+		const vault = `arn:aws:backup:eu-west-1:${A}:backup-vault:fabrika-platform`
+		for (
+			const action of [
+				'backup:DeleteBackupVaultLockConfiguration',
+				'backup:PutBackupVaultLockConfiguration',
+				'backup:DeleteBackupVault',
+				'backup:PutBackupVaultAccessPolicy',
+				'backup:DeleteRecoveryPoint',
+				'backup:UpdateRecoveryPointLifecycle',
+				'backup:DeleteBackupPlan',
+				'backup:UpdateBackupPlan',
+				'backup:DeleteBackupSelection',
+				'backup:StopBackupJob',
+				'backup:StopCopyJob',
+				'backup:UpdateRegionSettings',
+			]
+		) {
+			expect({ action, denied: denied(action, vault) }).toEqual({ action, denied: true })
+		}
+		// Reading them stays; so does the copy AWS Backup's role makes into the other region's vault.
+		for (const action of ['backup:DescribeBackupVault', 'backup:ListRecoveryPointsByBackupVault', 'backup:CopyIntoBackupVault']) {
+			expect({ action, denied: denied(action, vault) }).toEqual({ action, denied: false })
+		}
+	})
+
 	test('no user, group, long-lived credential or identity provider', () => {
 		for (
 			const action of [
@@ -237,9 +276,10 @@ describe('the ceilings stack', () => {
 			}).template,
 			awsDeployerStack({ accountId: A, repository: 'acme/fabrika-aws', repositoryOwnerId: '1', repositoryId: '2', environment: 'production' })
 				.template,
+			awsBackupStack({ accountId: A, region: 'eu-central-1' }, state.database, { lock: 'governance', days: 35, copyRegion: 'eu-west-1' }).template,
 		]
 		const all = templates.flatMap(roles)
-		expect(all.length).toBeGreaterThanOrEqual(7)
+		expect(all.length).toBeGreaterThanOrEqual(8)
 		expect(all.filter((entry) => entry.boundary !== P)).toEqual([])
 	})
 })
