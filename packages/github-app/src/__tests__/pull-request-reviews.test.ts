@@ -1,22 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { generateKeyPairSync } from 'node:crypto'
-import {
-	GitHubAppClient,
-	type GitHubAppFetch,
-	GitHubNotFoundError,
-	GitHubRequestError,
-	MAX_BASE_CHANGES,
-	MAX_RANGE_COMMITS,
-	MAX_REVIEW_PAGES,
-} from '..'
+import { GitHubAppClient, type GitHubAppFetch, GitHubNotFoundError, GitHubRequestError, MAX_RANGE_COMMITS, MAX_REVIEW_PAGES } from '..'
 
 const NOW = Date.UTC(2026, 7, 11, 10, 20, 30)
 const EXPIRES_AT = '2026-08-11T11:20:30.000Z'
 const SECRET_TOKEN = 'ghs_private-review-read-token'
 const API = 'https://github.example/api/v3'
 const REPO = `${API}/repos/contember/fabrika`
-/** GitHub Enterprise Server's GraphQL endpoint beside its `/api/v3`. */
-const GRAPHQL = 'https://github.example/api/graphql'
 
 const PRIVATE_KEY = generateKeyPairSync('rsa', {
 	modulusLength: 2048,
@@ -38,8 +28,7 @@ interface Recorded {
 }
 
 /**
- * Answers the token mint itself and each other request from `routes`, keyed by the path and query under the repository,
- * or `graphql` for the GraphQL endpoint.
+ * Answers the token mint itself and each other request from `routes`, keyed by the path and query under the repository.
  */
 function fakeGitHub(routes: Readonly<Record<string, () => Response>>): { fetch: GitHubAppFetch; requests: Recorded[] } {
 	const requests: Recorded[] = []
@@ -58,7 +47,7 @@ function fakeGitHub(routes: Readonly<Record<string, () => Response>>): { fetch: 
 			if (request.url === `${API}/app/installations/77/access_tokens`) {
 				return Promise.resolve(Response.json({ token: SECRET_TOKEN, expires_at: EXPIRES_AT }, { status: 201 }))
 			}
-			const route = request.url === GRAPHQL ? routes['graphql'] : request.url.startsWith(REPO) ? routes[request.url.slice(REPO.length)] : undefined
+			const route = request.url.startsWith(REPO) ? routes[request.url.slice(REPO.length)] : undefined
 			return Promise.resolve(route === undefined ? Response.json({ message: 'Not Found' }, { status: 404 }) : route())
 		},
 	}
@@ -165,7 +154,6 @@ describe('GitHubAppClient pull request reviews', () => {
 
 		expect(MAX_RANGE_COMMITS).toBe(250)
 		expect(range.status).toBe('ahead')
-		expect(range.mergeBaseSha).toBe(MERGE_BASE)
 		expect(range.totalCommits).toBe(total)
 		expect(range.commits).toHaveLength(MAX_RANGE_COMMITS)
 		expect(range.commits[0]).toEqual({ sha: sha(0x1000), parents: [sha(0x0fff)], subject: 'Merge pull request #0 from acme/feature' })
@@ -183,7 +171,6 @@ describe('GitHubAppClient pull request reviews', () => {
 		const identical = fakeGitHub({ [comparePath(1)]: json(comparePage(0, 0, 0, { status: 'identical' })) })
 		expect(await (await open(identical.fetch)).compareRange(BASE, HEAD)).toEqual({
 			status: 'identical',
-			mergeBaseSha: MERGE_BASE,
 			commits: [],
 			totalCommits: 0,
 		})
@@ -220,8 +207,6 @@ describe('GitHubAppClient pull request reviews', () => {
 			repositoryId: 4242,
 			authorId: 501,
 			authorLogin: 'author-1',
-			baseRef: 'main',
-			baseSha: sha(0x2001),
 			headSha: sha(0x3001),
 			mergeCommitSha: sha(0x4001),
 			mergedAt: Date.UTC(2026, 7, 10, 8, 0, 5) / 1000,
@@ -236,7 +221,7 @@ describe('GitHubAppClient pull request reviews', () => {
 			'/pulls/8': json({ number: 8 }),
 		})
 		const client = await open(github.fetch)
-		expect(await client.mergedPullRequest(1)).toMatchObject({ number: 1, mergeCommitSha: sha(0x4001), baseRef: 'main' })
+		expect(await client.mergedPullRequest(1)).toMatchObject({ number: 1, mergeCommitSha: sha(0x4001) })
 		expect(await client.mergedPullRequest(2)).toBeNull()
 		expect(await client.mergedPullRequest(6)).toBeNull()
 		expect(await client.mergedPullRequest(9)).toBeNull()
@@ -287,37 +272,6 @@ describe('GitHubAppClient pull request reviews', () => {
 		expect(full.requests).toHaveLength(1 + MAX_REVIEW_PAGES)
 	})
 
-	test('reads when the base moved with one GraphQL query of the two event types, and reports a cut list', async () => {
-		// GitHub's `totalCount` counts the whole timeline; only `hasNextPage` says the filtered list was cut.
-		const changes = (nodes: readonly unknown[], hasNextPage = false) =>
-			json({ data: { repository: { pullRequest: { timelineItems: { totalCount: 40, pageInfo: { hasNextPage }, nodes } } } } })
-		const github = fakeGitHub({
-			graphql: changes([{ createdAt: '2026-08-10T08:00:00Z' }, { createdAt: '2026-08-10T09:00:00Z' }]),
-		})
-		expect(await (await open(github.fetch)).baseChanges(7)).toEqual({
-			at: [Date.UTC(2026, 7, 10, 8) / 1000, Date.UTC(2026, 7, 10, 9) / 1000],
-			truncated: false,
-		})
-		const query = github.requests.at(-1)
-		expect(query).toMatchObject({
-			url: GRAPHQL,
-			method: 'POST',
-			redirect: 'manual',
-			authorization: `Bearer ${SECRET_TOKEN}`,
-			body: { variables: { owner: 'contember', name: 'fabrika', number: 7 } },
-		})
-		const text = typeof query?.body === 'object' && query.body !== null && 'query' in query.body ? String(query.body.query) : ''
-		expect(text).toContain(
-			'itemTypes: [BASE_REF_CHANGED_EVENT, BASE_REF_FORCE_PUSHED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT, BASE_REF_DELETED_EVENT]',
-		)
-		for (const type of ['BaseRefChangedEvent', 'BaseRefForcePushedEvent', 'AutomaticBaseChangeSucceededEvent', 'BaseRefDeletedEvent']) {
-			expect(text).toContain(`... on ${type} { createdAt }`)
-		}
-		const nodes = Array.from({ length: MAX_BASE_CHANGES }, () => ({ createdAt: '2026-08-10T08:00:00Z' }))
-		const cut = fakeGitHub({ graphql: changes(nodes, true) })
-		expect((await (await open(cut.fetch)).baseChanges(7)).truncated).toBe(true)
-	})
-
 	test('refuses malformed bodies', async () => {
 		const github = fakeGitHub({
 			[comparePath(1)]: json({ ...comparePage(1, 0, 1), total_commits: undefined }),
@@ -326,7 +280,6 @@ describe('GitHubAppClient pull request reviews', () => {
 			[reviewsPath(7, 1)]: json([review(1, { state: 'LGTM' })]),
 			[reviewsPath(8, 1)]: json([review(1, { commit_id: 'main' })]),
 			[reviewsPath(9, 1)]: json({ reviews: [] }),
-			graphql: json({ errors: [{ message: 'Could not resolve to a PullRequest' }], data: { repository: { pullRequest: null } } }),
 		})
 		const client = await open(github.fetch)
 		const errors = await Promise.all(
@@ -337,7 +290,6 @@ describe('GitHubAppClient pull request reviews', () => {
 				client.reviews(7),
 				client.reviews(8),
 				client.reviews(9),
-				client.baseChanges(7),
 			].map(errorOf),
 		)
 		for (const error of errors) expect(error.message).toBe('GitHub App response is invalid')
@@ -350,15 +302,14 @@ describe('GitHubAppClient pull request reviews', () => {
 			[`/commits/${HEAD}/pulls?per_page=100`]: () => new Response(null, { status: 307, headers: { location: 'https://elsewhere.example' } }),
 			[reviewsPath(7, 1)]: redirect,
 			[reviewsPath(8, 1)]: json({ message: 'Server Error' }, 500),
-			graphql: redirect,
 		})
 		const client = await open(github.fetch)
 		const errors = await Promise.all(
-			[client.compareRange(BASE, HEAD), client.mergedPullRequestsOf(HEAD), client.reviews(7), client.reviews(8), client.baseChanges(7)].map(errorOf),
+			[client.compareRange(BASE, HEAD), client.mergedPullRequestsOf(HEAD), client.reviews(7), client.reviews(8)].map(errorOf),
 		)
-		expect(errors.map((error) => error instanceof GitHubRequestError ? error.status : error.message)).toEqual([301, 307, 301, 500, 301])
-		expect(github.requests.every((request) => request.url.startsWith(API) || request.url === GRAPHQL)).toBe(true)
-		expect(github.requests).toHaveLength(6)
+		expect(errors.map((error) => error instanceof GitHubRequestError ? error.status : error.message)).toEqual([301, 307, 301, 500])
+		expect(github.requests.every((request) => request.url.startsWith(API))).toBe(true)
+		expect(github.requests).toHaveLength(5)
 	})
 
 	test('refuses an invalid sha or pull number before any request', async () => {
@@ -374,8 +325,6 @@ describe('GitHubAppClient pull request reviews', () => {
 			client.reviews(1.5),
 			client.reviews(Number.MAX_SAFE_INTEGER + 1),
 			client.reviews(Number.NaN),
-			client.baseChanges(0),
-			client.baseChanges(2 ** 31),
 		]
 		for (const error of await Promise.all(invalid.map(errorOf))) expect(error.message).toBe('GitHub App configuration is invalid')
 		expect(github.requests).toHaveLength(1)
@@ -391,23 +340,22 @@ describe('GitHubAppClient pull request reviews', () => {
 		}
 		const offline = await open(failing)
 		const offlineErrors = await Promise.all(
-			[offline.compareRange(BASE, HEAD), offline.mergedPullRequestsOf(HEAD), offline.reviews(7), offline.baseChanges(7)].map(errorOf),
+			[offline.compareRange(BASE, HEAD), offline.mergedPullRequestsOf(HEAD), offline.reviews(7)].map(errorOf),
 		)
 		messages.push(...offlineErrors.map((error) => error.message))
-		expect(messages).toEqual(Array.from({ length: 4 }, () => 'GitHub pull request read failed'))
+		expect(messages).toEqual(Array.from({ length: 3 }, () => 'GitHub pull request read failed'))
 
 		const echoing = fakeGitHub({
 			[comparePath(1)]: () => new Response(`token ${SECRET_TOKEN}`, { status: 403 }),
 			[`/commits/${HEAD}/pulls?per_page=100`]: () => new Response(`{"token":"${SECRET_TOKEN}"`),
 			[reviewsPath(7, 1)]: json([review(1, { user: { id: 1, login: SECRET_TOKEN, type: 1 } })]),
-			graphql: json({ errors: [{ message: `bad credentials ${SECRET_TOKEN}` }] }),
 		})
 		const client = await open(echoing.fetch)
 		const echoErrors = await Promise.all(
-			[client.compareRange(BASE, HEAD), client.mergedPullRequestsOf(HEAD), client.reviews(7), client.reviews(8), client.baseChanges(7)].map(errorOf),
+			[client.compareRange(BASE, HEAD), client.mergedPullRequestsOf(HEAD), client.reviews(7), client.reviews(8)].map(errorOf),
 		)
 		messages.push(...echoErrors.map((error) => error.message))
-		expect(messages).toHaveLength(9)
+		expect(messages).toHaveLength(7)
 		for (const message of messages) expect(message).not.toContain(SECRET_TOKEN)
 	})
 })

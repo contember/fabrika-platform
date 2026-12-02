@@ -9,8 +9,6 @@ import { isPositiveSafeInteger } from './validation'
 export const MAX_RANGE_COMMITS = 250
 /** The most pages of one pull request's reviews the client reads, 100 reviews each. */
 export const MAX_REVIEW_PAGES = 3
-/** The most base changes of one pull request the client reads. */
-export const MAX_BASE_CHANGES = 100
 
 const PAGE_SIZE = 100
 // Page 1 of a comparison also carries every changed file with its patch.
@@ -19,8 +17,6 @@ const MAX_COMPARE_PAGE_BYTES = 8 * 1024 * 1024
 const MAX_PULL_REQUESTS_RESPONSE_BYTES = 4 * 1024 * 1024
 // Each review echoes its body, which GitHub bounds at 65,536 characters.
 const MAX_REVIEWS_PAGE_BYTES = 8 * 1024 * 1024
-// At most MAX_BASE_CHANGES events, each a type name and a timestamp.
-const MAX_BASE_CHANGES_RESPONSE_BYTES = 256 * 1024
 
 export interface GitHubRangeCommit {
 	readonly sha: string
@@ -32,7 +28,6 @@ export interface GitHubRangeCommit {
 export interface GitHubCommitRange {
 	/** GitHub's compare status of head against base. */
 	readonly status: 'ahead' | 'identical' | 'behind' | 'diverged'
-	readonly mergeBaseSha: string
 	/** Commits on head that are not on base, as GitHub lists them (oldest first), at most MAX_RANGE_COMMITS. */
 	readonly commits: readonly GitHubRangeCommit[]
 	/** GitHub's total_commits; more than commits.length means the list was cut. */
@@ -46,9 +41,6 @@ export interface GitHubMergedPullRequest {
 	/** `user.id` and `user.login` */
 	readonly authorId: number
 	readonly authorLogin: string
-	/** `base.ref`: the branch name the pull request merged into, without `refs/heads/`. */
-	readonly baseRef: string
-	readonly baseSha: string
 	readonly headSha: string
 	readonly mergeCommitSha: string
 	/** `merged_at` as unix seconds. */
@@ -74,13 +66,6 @@ export interface GitHubPullRequestReviews {
 	readonly truncated: boolean
 }
 
-export interface GitHubBaseChanges {
-	/** When the pull request's base branch was changed or force-pushed, as unix seconds, in the timeline's order. */
-	readonly at: readonly number[]
-	/** GitHub holds more than MAX_BASE_CHANGES of them. */
-	readonly truncated: boolean
-}
-
 /** A client bound to one repository's read token for contents and pull requests; it reads and never writes. */
 export interface GitHubPullRequestReviewsClient {
 	/** The commits on `headSha` that are not on `baseSha`. An unknown commit is `GitHubNotFoundError`. */
@@ -94,11 +79,6 @@ export interface GitHubPullRequestReviewsClient {
 	mergedPullRequest(pullNumber: number, signal?: AbortSignal): Promise<GitHubMergedPullRequest | null>
 	/** A pull request's reviews in GitHub's (chronological) order. A review whose reviewer account is gone is left out. */
 	reviews(pullNumber: number, signal?: AbortSignal): Promise<GitHubPullRequestReviews>
-	/**
-	 * When the pull request's base moved: a change, a force-push, GitHub's automatic retarget or a deletion of its base
-	 * branch (`BASE_CHANGE_TYPES`). Only GraphQL lists them all; the REST timeline lists none of the first two.
-	 */
-	baseChanges(pullNumber: number, signal?: AbortSignal): Promise<GitHubBaseChanges>
 }
 
 const SHA_PATTERN = /^[a-f0-9]{40}$/
@@ -117,7 +97,7 @@ const comparePageSchema = z.object({
 const pullRequestSchema = z.object({
 	number: idSchema,
 	user: z.object({ id: idSchema, login: z.string().min(1).max(255) }).nullable(),
-	base: z.object({ sha: shaSchema, ref: z.string().min(1).max(255), repo: z.object({ id: idSchema, full_name: z.string().min(3).max(255) }) }),
+	base: z.object({ repo: z.object({ id: idSchema, full_name: z.string().min(3).max(255) }) }),
 	head: z.object({ sha: shaSchema }),
 	merge_commit_sha: shaSchema.nullable(),
 	merged_at: timestampSchema.nullable(),
@@ -135,62 +115,16 @@ const reviewSchema = z.object({
 
 const reviewPageSchema = z.array(reviewSchema).max(PAGE_SIZE)
 
-/**
- * Every timeline event that moves or removes a pull request's base, as GraphQL's item type and object type. A retarget
- * GitHub makes itself when a stacked pull request's base branch is deleted is only `AutomaticBaseChangeSucceededEvent`.
- */
-const BASE_CHANGE_TYPES: readonly (readonly [itemType: string, objectType: string])[] = [
-	['BASE_REF_CHANGED_EVENT', 'BaseRefChangedEvent'],
-	['BASE_REF_FORCE_PUSHED_EVENT', 'BaseRefForcePushedEvent'],
-	['AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT', 'AutomaticBaseChangeSucceededEvent'],
-	['BASE_REF_DELETED_EVENT', 'BaseRefDeletedEvent'],
-]
-
-const BASE_CHANGES_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      timelineItems(itemTypes: [${BASE_CHANGE_TYPES.map(([item]) => item).join(', ')}], first: ${MAX_BASE_CHANGES}) {
-        pageInfo { hasNextPage }
-        nodes { ${BASE_CHANGE_TYPES.map(([, type]) => `... on ${type} { createdAt }`).join(' ')} }
-      }
-    }
-  }
-}`
-
-// An answer with `errors` has no `data` this schema accepts, so a GraphQL error is refused as an invalid response.
-const baseChangesSchema = z.object({
-	data: z.object({
-		repository: z.object({
-			pullRequest: z.object({
-				timelineItems: z.object({
-					// Not `totalCount`, which counts the whole timeline whatever `itemTypes` filters.
-					pageInfo: z.object({ hasNextPage: z.boolean() }),
-					nodes: z.array(z.object({ createdAt: timestampSchema })).max(MAX_BASE_CHANGES),
-				}),
-			}),
-		}),
-	}),
-})
-
-/** GitHub's GraphQL endpoint beside a REST base: `/graphql` on github.com, `/api/graphql` beside an Enterprise Server's `/api/v3`. */
-function graphqlUrl(apiBaseUrl: string): string {
-	return apiBaseUrl.endsWith('/api/v3') ? `${apiBaseUrl.slice(0, -'/v3'.length)}/graphql` : `${apiBaseUrl}/graphql`
-}
-
 type RequestResult = { readonly ok: true; readonly body: unknown } | { readonly ok: false; readonly status: number }
 
 export function createPullRequestReviewsClient(config: RepositoryClientConfig): GitHubPullRequestReviewsClient {
-	const request = (path: string, maxResponseBytes: number, signal: AbortSignal | undefined, expectedFailures: readonly number[]) =>
-		send(`${config.apiBaseUrl}/repos/${config.owner}/${config.repository}${path}`, undefined, maxResponseBytes, signal, expectedFailures)
-
-	/** A GET without a body, or a POST of this JSON body. */
-	const send = async (
-		url: string,
-		body: string | undefined,
+	const request = async (
+		path: string,
 		maxResponseBytes: number,
 		signal: AbortSignal | undefined,
 		expectedFailures: readonly number[],
 	): Promise<RequestResult> => {
+		const url = `${config.apiBaseUrl}/repos/${config.owner}/${config.repository}${path}`
 		if (config.token.expiresAt <= config.now()) throw new Error('GitHub pull request token expired')
 		const cancellation = createCancellation(signal, config.timeoutMs)
 		try {
@@ -198,15 +132,13 @@ export function createPullRequestReviewsClient(config: RepositoryClientConfig): 
 			let response: Response
 			try {
 				response = await config.fetch(url, {
-					method: body === undefined ? 'GET' : 'POST',
+					method: 'GET',
 					headers: {
 						authorization: `Bearer ${config.token.token}`,
 						accept: GITHUB_ACCEPT,
 						'x-github-api-version': GITHUB_API_VERSION,
 						'user-agent': GITHUB_USER_AGENT,
-						...(body === undefined ? {} : { 'content-type': 'application/json' }),
 					},
-					...(body === undefined ? {} : { body }),
 					// Workers refuse `redirect: 'error'`; a redirect is a response that is not `ok` and fails below.
 					redirect: 'manual',
 					signal: cancellation.signal,
@@ -236,8 +168,6 @@ export function createPullRequestReviewsClient(config: RepositoryClientConfig): 
 			repositoryId: pull.base.repo.id,
 			authorId: pull.user.id,
 			authorLogin: pull.user.login,
-			baseRef: pull.base.ref,
-			baseSha: pull.base.sha,
 			headSha: pull.head.sha,
 			mergeCommitSha: pull.merge_commit_sha,
 			mergedAt: unixSeconds(pull.merged_at),
@@ -278,7 +208,6 @@ export function createPullRequestReviewsClient(config: RepositoryClientConfig): 
 			if (commits.length > first.total_commits) throw responseError()
 			return {
 				status: first.status,
-				mergeBaseSha: first.merge_base_commit.sha,
 				commits: commits.slice(0, MAX_RANGE_COMMITS),
 				totalCommits: first.total_commits,
 			}
@@ -323,21 +252,6 @@ export function createPullRequestReviewsClient(config: RepositoryClientConfig): 
 				if (parsed.data.length < PAGE_SIZE) return { reviews, truncated: false }
 			}
 			return { reviews, truncated: true }
-		},
-
-		async baseChanges(pullNumber, signal) {
-			// GraphQL's `Int` is 32-bit.
-			if (!isPositiveSafeInteger(pullNumber) || pullNumber > 2_147_483_647) throw configurationError()
-			const body = JSON.stringify({
-				query: BASE_CHANGES_QUERY,
-				variables: { owner: config.owner, name: config.repository, number: pullNumber },
-			})
-			const result = await send(graphqlUrl(config.apiBaseUrl), body, MAX_BASE_CHANGES_RESPONSE_BYTES, signal, [])
-			if (!result.ok) throw requestStatusError(result.status)
-			const parsed = baseChangesSchema.safeParse(result.body)
-			if (!parsed.success) throw responseError()
-			const items = parsed.data.data.repository.pullRequest.timelineItems
-			return { at: items.nodes.map((node) => unixSeconds(node.createdAt)), truncated: items.pageInfo.hasNextPage }
 		},
 	}
 }

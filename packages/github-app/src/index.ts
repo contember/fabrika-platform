@@ -18,7 +18,6 @@ export {
 } from './errors'
 export { buildGitHubAppManifest, exchangeGitHubAppManifestCode } from './manifest'
 export {
-	type GitHubBaseChanges,
 	type GitHubCommitRange,
 	type GitHubMergedPullRequest,
 	type GitHubPullRequestReview,
@@ -26,7 +25,6 @@ export {
 	type GitHubPullRequestReviewsClient,
 	type GitHubRangeCommit,
 	type GitHubReviewState,
-	MAX_BASE_CHANGES,
 	MAX_RANGE_COMMITS,
 	MAX_REVIEW_PAGES,
 } from './pull-request-reviews'
