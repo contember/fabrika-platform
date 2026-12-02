@@ -11,6 +11,8 @@ const conversion = (overrides: Readonly<Record<string, unknown>> = {}): Record<s
 	html_url: 'https://github.com/apps/fabrika-test',
 	pem: PEM,
 	webhook_secret: 'generated-webhook-secret',
+	client_id: 'Iv23liExampleClient',
+	client_secret: 'generated-client-secret',
 	...overrides,
 })
 
@@ -52,6 +54,48 @@ describe('GitHub App manifest contract', () => {
 		})
 	})
 
+	test('asks GitHub to accept the user authorization callbacks', () => {
+		const manifest = buildGitHubAppManifest({
+			organization: 'contember',
+			appName: 'fabrika-test',
+			homepageUrl: 'https://control.example.test',
+			webhookUrl: 'https://control.example.test/webhooks/github',
+			callbackUrls: ['https://control.example.test/api/github/user/callback', 'https://console.example.test/github/callback'],
+			public: false,
+		})
+		expect(manifest['callback_urls']).toEqual([
+			'https://control.example.test/api/github/user/callback',
+			'https://console.example.test/github/callback',
+		])
+		expect(
+			'callback_urls' in buildGitHubAppManifest({
+				organization: 'contember',
+				appName: 'fabrika-test',
+				homepageUrl: 'https://control.example.test',
+				webhookUrl: 'https://control.example.test/webhooks/github',
+				public: false,
+			}),
+		).toBe(false)
+	})
+
+	test.each([
+		{ callbackUrls: [] },
+		{ callbackUrls: ['http://control.test/callback'] },
+		{ callbackUrls: ['https://control.test/callback#fragment'] },
+		{ callbackUrls: Array.from({ length: 11 }, (_, index) => `https://control.test/callback/${index}`) },
+	])('rejects unsafe callback URLs %#', ({ callbackUrls }) => {
+		expect(() =>
+			buildGitHubAppManifest({
+				organization: 'owner',
+				appName: 'fabrika',
+				homepageUrl: 'https://control.test',
+				webhookUrl: 'https://control.test/hook',
+				callbackUrls,
+				public: false,
+			})
+		).toThrow('configuration is invalid')
+	})
+
 	test.each([
 		{ organization: '../owner', appName: 'fabrika', homepageUrl: 'https://control.test', webhookUrl: 'https://control.test/hook', public: false },
 		{ organization: 'owner', appName: '', homepageUrl: 'https://control.test', webhookUrl: 'https://control.test/hook', public: false },
@@ -87,7 +131,7 @@ describe('GitHub App manifest contract', () => {
 		const calls: Array<{ readonly url: string; readonly init?: RequestInit }> = []
 		const fetchImplementation: GitHubAppFetch = (input, init) => {
 			calls.push({ url: String(input), ...(init === undefined ? {} : { init }) })
-			return Promise.resolve(Response.json(conversion({ client_secret: 'unused-secret', owner: { login: 'example' } })))
+			return Promise.resolve(Response.json(conversion({ owner: { login: 'example' } })))
 		}
 		expect(await exchangeGitHubAppManifestCode('one-time-code', { fetch: fetchImplementation })).toEqual({
 			id: 123,
@@ -95,6 +139,8 @@ describe('GitHub App manifest contract', () => {
 			htmlUrl: 'https://github.com/apps/fabrika-test',
 			pem: PEM,
 			webhookSecret: 'generated-webhook-secret',
+			clientId: 'Iv23liExampleClient',
+			clientSecret: 'generated-client-secret',
 		})
 		expect(calls[0]?.url).toBe('https://api.github.com/app-manifests/one-time-code/conversions')
 		expect(calls[0]?.init?.method).toBe('POST')
@@ -157,6 +203,13 @@ describe('GitHub App manifest contract', () => {
 				{ html_url: 'https://github.com/apps/other' },
 				{ pem: 'not a private key' },
 				{ webhook_secret: 'secret\nvalue' },
+				{ client_id: undefined },
+				{ client_id: '' },
+				{ client_id: 'Iv1/../other' },
+				{ client_secret: undefined },
+				{ client_secret: '' },
+				{ client_secret: 'secret\u0000value' },
+				{ client_secret: 'x'.repeat(257) },
 			]
 		) {
 			await expect(

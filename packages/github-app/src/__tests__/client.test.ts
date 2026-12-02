@@ -36,6 +36,7 @@ const appIdentity = (overrides: Readonly<Record<string, unknown>> = {}): Record<
 	permissions: { contents: 'read', metadata: 'read' },
 	events: ['push'],
 	owner: { login: 'contember', type: 'Organization' },
+	client_id: 'Iv23liFabrikaTest',
 	...overrides,
 })
 
@@ -274,6 +275,7 @@ describe('GitHubAppClient operator verification', () => {
 			id: 123456,
 			slug: 'fabrika-test',
 			htmlUrl: 'https://github.com/apps/fabrika-test',
+			clientId: 'Iv23liFabrikaTest',
 			public: false,
 			permissions: { contents: 'read' },
 			events: ['push'],

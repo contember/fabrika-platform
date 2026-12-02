@@ -7,7 +7,15 @@ export {
 	type GitHubChecksOpenRequest,
 } from './checks'
 export { GitHubAppClient } from './client'
-export { GitHubBranchConflictError, GitHubNotFoundError, GitHubRateLimitError, GitHubRequestError, GitHubStaleHeadError } from './errors'
+export {
+	GitHubBranchConflictError,
+	GitHubNotFoundError,
+	GitHubRateLimitError,
+	GitHubRequestError,
+	GitHubStaleHeadError,
+	GitHubUserAuthorizationError,
+	type GitHubUserAuthorizationFailure,
+} from './errors'
 export { buildGitHubAppManifest, exchangeGitHubAppManifestCode } from './manifest'
 export type {
 	GitHubBlobRead,
@@ -44,4 +52,18 @@ export type {
 	GitHubAppWebhookUpdate,
 	GitHubInstallationToken,
 	GitHubRepositoryTokenRequest,
+	GitHubUser,
+	GitHubUserAuthorizationOptions,
 } from './types'
+export {
+	createPkcePair,
+	exchangeGitHubUserCode,
+	gitHubUserAuthorizationUrl,
+	type GitHubUserAuthorizationUrlInput,
+	type GitHubUserCodeExchange,
+	type GitHubUserTokenRevocation,
+	pkceChallenge,
+	type PkcePair,
+	readGitHubUser,
+	revokeGitHubUserToken,
+} from './user-authorization'

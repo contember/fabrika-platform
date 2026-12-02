@@ -4,6 +4,9 @@ import type { GitHubAppIdentity, GitHubAppWebhookConfig } from './types'
 
 const REPOSITORY_COMPONENT_PATTERN = /^[A-Za-z0-9_.-]+$/
 export const APP_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/
+/** A GitHub App's OAuth client id (`Iv1.…`, `Iv23…`); it is also a path segment of the token revocation endpoint. */
+export const CLIENT_ID_PATTERN = /^[A-Za-z0-9.]{1,100}$/
+const MAX_CLIENT_SECRET_LENGTH = 256
 
 export const appReferenceSchema = z.object({
 	id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
@@ -21,7 +24,10 @@ const appIdentitySchema = appReferenceSchema.extend({
 	}).strict(),
 	events: z.array(z.string().min(1).max(100)).max(100).refine((events) => events.includes('push')),
 	owner: z.object({ login: z.string().min(1).max(100).regex(REPOSITORY_COMPONENT_PATTERN), type: z.enum(['Organization', 'User']) }),
+	client_id: z.string().regex(CLIENT_ID_PATTERN).optional(),
 })
+
+export const clientSecretSchema = z.string().refine(isClientSecret)
 
 const webhookConfigSchema = z.object({
 	url: z.string(),
@@ -86,7 +92,15 @@ export function validateWebhookSecret(value: string): void {
 export function decodeAppIdentity(value: unknown): Omit<GitHubAppIdentity, 'public'> | null {
 	const result = appIdentitySchema.safeParse(value)
 	if (!result.success) return null
-	const { id, slug, html_url: htmlUrl, permissions: { contents, pull_requests: pullRequests, checks }, events, owner: { login, type } } = result.data
+	const {
+		id,
+		slug,
+		html_url: htmlUrl,
+		permissions: { contents, pull_requests: pullRequests, checks },
+		events,
+		owner: { login, type },
+		client_id: clientId,
+	} = result.data
 	let parsedHtmlUrl: URL
 	try {
 		parsedHtmlUrl = new URL(htmlUrl)
@@ -105,7 +119,7 @@ export function decodeAppIdentity(value: unknown): Omit<GitHubAppIdentity, 'publ
 		...(pullRequests === undefined ? {} : { pull_requests: pullRequests }),
 		...(checks === undefined ? {} : { checks }),
 	}
-	return { id, slug, htmlUrl, permissions, events, owner: { login, type } }
+	return { id, slug, htmlUrl, clientId: clientId ?? null, permissions, events, owner: { login, type } }
 }
 
 export function sameAppIdentity(
@@ -131,6 +145,22 @@ export function decodeWebhookConfig(value: unknown): GitHubAppWebhookConfig | nu
 	}
 	if (normalized !== url) return null
 	return { url, contentType, insecureSsl: String(insecureSsl) === '0' ? '0' : '1' }
+}
+
+export function isClientSecret(value: string): boolean {
+	return value.length > 0 && value.length <= MAX_CLIENT_SECRET_LENGTH && !hasAsciiControl(value)
+}
+
+/** An absolute https URL with a host and no credentials or fragment, as GitHub accepts for an App's URLs. */
+export function isHttpsUrl(value: string, maxLength: number): boolean {
+	if (value.length === 0 || value.length > maxLength || hasAsciiControl(value)) return false
+	let parsed: URL
+	try {
+		parsed = new URL(value)
+	} catch {
+		return false
+	}
+	return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '' && parsed.hash === '' && parsed.hostname !== ''
 }
 
 export function hasAsciiControl(value: string): boolean {

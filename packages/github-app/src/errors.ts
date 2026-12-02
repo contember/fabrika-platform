@@ -48,6 +48,22 @@ export function requestStatusError(
 	return new GitHubRateLimitError(status, anonymous, resetAt, retryAfterMs)
 }
 
+export type GitHubUserAuthorizationFailure = 'code_rejected' | 'client_rejected' | 'unavailable'
+
+const USER_AUTHORIZATION_MESSAGES: Readonly<Record<GitHubUserAuthorizationFailure, string>> = {
+	code_rejected: 'GitHub refused the authorization code',
+	client_rejected: 'GitHub refused the App client credentials',
+	unavailable: 'GitHub user authorization is unavailable',
+}
+
+/** A step of a person's GitHub user authorization failed; the message never carries the code, a secret or a token. */
+export class GitHubUserAuthorizationError extends Error {
+	constructor(readonly code: GitHubUserAuthorizationFailure) {
+		super(USER_AUTHORIZATION_MESSAGES[code])
+		this.name = 'GitHubUserAuthorizationError'
+	}
+}
+
 export function responseError(): Error {
 	return new Error('GitHub App response is invalid')
 }
