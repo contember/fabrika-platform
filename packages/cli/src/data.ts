@@ -151,35 +151,22 @@ const controlClient = (args: EnvArgs, env: Environment): ControlClient => connec
 /** Control's own rule for an operation's or a backup's error code (`db/data-operations.ts`, `db/backups.ts`). */
 const ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/
 
+/** An operation's kind or step: a word safe to print, which a newer Control may add to. */
+const OPERATION_WORD = /^[a-z][a-z0-9_-]{0,31}$/
+
+/** An operation as the CLI prints it: its kind and step are words, since a newer Control adds to both. */
+interface DataOperationLine extends Omit<DataOperationDto, 'kind' | 'step'> {
+	readonly kind: string
+	readonly step: string
+}
+
 /** The known fields of an operation, validated; a field a newer Control adds is dropped, never printed. */
-const dataOperationSchema: z.ZodType<DataOperationDto, z.ZodTypeDef, unknown> = z.object({
+const dataOperationSchema: z.ZodType<DataOperationLine, z.ZodTypeDef, unknown> = z.object({
 	id: z.string().uuid(),
 	appId: z.string(),
 	env: z.string(),
-	kind: z.enum(['maintenance', 'backup', 'migrate', 'recovery', 'restore', 'relocate']),
-	step: z.enum([
-		'reconcile',
-		'restrict',
-		'backup',
-		'verify',
-		'deploy',
-		'migrate',
-		'resume',
-		'open',
-		'list',
-		'import',
-		'promote',
-		'point',
-		'serve',
-		'rewind',
-		'check',
-		'revert',
-		'create',
-		'scan',
-		'copy',
-		'confirm',
-		'seal',
-	]),
+	kind: z.string().regex(OPERATION_WORD),
+	step: z.string().regex(OPERATION_WORD),
 	targetMode: z.enum(['open', 'read-only', 'closed', 'inspect']),
 	generation: z.number().int().nonnegative(),
 	state: z.enum(['running', 'succeeded', 'failed']),
@@ -212,7 +199,7 @@ interface Target {
 /** An answer about the environment asked about, and of no other. */
 const ofTarget = (answer: Target, target: Target): boolean => answer.appId === target.appId && answer.env === target.env
 
-const parseOperation = (value: unknown, target: Target): DataOperationDto => {
+const parseOperation = (value: unknown, target: Target): DataOperationLine => {
 	const parsed = dataOperationSchema.safeParse(value)
 	if (!parsed.success || !ofTarget(parsed.data, target)) throw new Error('Control returned an unreadable data operation')
 	return parsed.data
@@ -220,7 +207,7 @@ const parseOperation = (value: unknown, target: Target): DataOperationDto => {
 
 const dataOperationPageSchema = z.object({ items: z.array(dataOperationSchema), nextCursor: z.string().uuid().nullable() })
 
-const parseOperationPage = (value: unknown, target: Target): { items: DataOperationDto[]; nextCursor: string | null } => {
+const parseOperationPage = (value: unknown, target: Target): { items: DataOperationLine[]; nextCursor: string | null } => {
 	const parsed = dataOperationPageSchema.safeParse(value)
 	if (!parsed.success || !parsed.data.items.every((operation) => ofTarget(operation, target))) {
 		throw new Error('Control returned an unreadable list of data operations')
@@ -281,7 +268,7 @@ const oneOf = <T extends string>(value: string, allowed: readonly T[]): T | unde
 /** Control's timestamps are Unix seconds. */
 const isoSeconds = (seconds: number): string => new Date(seconds * 1000).toISOString()
 
-const operationLine = (operation: DataOperationDto): string =>
+const operationLine = (operation: DataOperationLine): string =>
 	[
 		operation.id,
 		operation.kind,
@@ -348,7 +335,7 @@ const note = (text: string): void => {
 }
 
 /** An operation is an answer whatever its state; stderr names what follows it. */
-const emitOperation = (args: EnvArgs, operation: DataOperationDto): void => {
+const emitOperation = (args: EnvArgs, operation: DataOperationLine): void => {
 	const coordinates = `${operation.appId} ${operation.env}`
 	if (operation.state === 'running') note(`follow it: fabrika env operations ${coordinates}`)
 	if (operation.state === 'failed') note(`open the environment past it: fabrika env recover ${coordinates} ${operation.id} open`)

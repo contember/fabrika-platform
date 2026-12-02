@@ -2351,8 +2351,9 @@ class OperationDriver {
 	/**
 	 * Where a recovery that opens past a relocation leaves the files pointer (ADR-0070 §12): as it is before the relocation
 	 * named its deploy; once it did, at the bucket the deployed version binds, after the wait in which an instance of the
-	 * replaced version may still bind the other. A deploy without an outcome, or no answer, leaves the recovery
-	 * interrupted; a binding of neither bucket fails it, the environment closed for an operator.
+	 * replaced version may still bind the other, and with the old bucket sealed when that is the new one. A deploy without
+	 * an outcome, or no answer, leaves the recovery interrupted; a binding of neither bucket fails it, the environment
+	 * closed for an operator.
 	 */
 	private async relocatedFiles(
 		row: DataOperationRow,
@@ -2375,6 +2376,12 @@ class OperationDriver {
 		const wait = relocation.replaced_running === 1 ? REPLACED_VERSION_DEADLINE_S : NEW_VERSION_DEADLINE_S
 		const deadline = relocate.deadline_at ?? (run?.finished_at ?? Math.floor(this.now() / 1000)) + wait
 		if ((await this.until(deadline)) === 'paused') return { kind: 'stop', step: { kind: 'done', result: 'paused' } }
+		// As the relocation's own `seal`: a later version that binds the old bucket again must serve nothing from it.
+		const generation = await this.allocate()
+		for (const object of (await this.objects()).objects) {
+			const sealed = await this.files((signal) => files.seal(relocation.source_bucket, object, generation, signal))
+			if (sealed === null) return interrupted
+		}
 		return { kind: 'record', location: relocation.target_location }
 	}
 

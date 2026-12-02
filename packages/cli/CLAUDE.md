@@ -93,15 +93,16 @@ label the envelope a registration carries.
 `src/data.ts` reads and operates one application environment's data through Control
 ([ADR-0069](../../docs/decisions/0069-control-reaches-an-application-environments-object.md),
 [ADR-0070](../../docs/decisions/0070-data-protection-of-an-application-environment-on-cloudflare.md)): `inspect`
-(`data.view`, or `data.content` with `--content`), `maintenance`, `operations`, `recover`, `backups`, `backups schedule`
-and `restore --at=<time>`, each one `data.*` procedure. It resolves no provider.
+(`data.view`, or `data.content` with `--content`), `maintenance`, `operations`, `recover`, `backups`, `backups schedule`,
+`restore --at=<time>` and `relocate-files` (ADR-0070 §12), each one `data.*` procedure. It resolves no provider.
 
 - It uses the `control` area's client (`connectControl`): the same origin rule, environment-only key, no redirect and
   dropped key-carrying answers. Every diagnostic has the key cut out.
 - An answer is parsed before it prints: the view by `@fabrika/auth-core`'s strict `parseOpsView` / `parseOpsContentView`,
   an operation or a backup by a projection of its DTO's known fields (a field an older Control lacks gets a default
   only where the field is newer than the procedure) (ids are UUIDs, an error code is Control's
-  snake_case rule, the coordinates are the ones asked about).
+  snake_case rule, the coordinates are the ones asked about). An operation's kind and step are open words, not a closed
+  list: a newer Control's prints as it is named, so `operations` keeps listing an environment after Control adds one.
 - Human output and every diagnostic have control characters removed but tab and line feed: the content view's boot
   failure text is the application's own. `--json` prints the parsed value.
 - A 501 means the control plane's release does not offer the procedure: the command exits 1 and says retrying will not

@@ -722,7 +722,7 @@ for (const backend of backends) {
 			expect(f.files.called('copy')).toEqual(KEYS.map((key) => `copy ${key}`))
 		})
 
-		test('a recovery after the deploy records the bucket the deployed version binds before it opens', async () => {
+		test('a recovery after the deploy seals the old bucket and records the bucket the deployed version binds before it opens', async () => {
 			const f = await open()
 			await f.deployFirst()
 			await f.start()
@@ -736,11 +736,28 @@ for (const backend of backends) {
 			expect(stuck).toMatchObject({ result: 'interrupted', operation: { kind: 'recovery', state: 'running', step: 'restrict' } })
 			expect(await recordedFilesLocation(f.b, TARGET)).toBeNull()
 
-			f.files.fault = () => false
+			expect(f.files.called('seal')).toEqual([])
+
+			// A seal that fails leaves the recovery interrupted, the pointer where it was.
+			f.files.fault = (call) => call.startsWith('seal')
 			const stuckId = stuck.kind === 'driven' ? stuck.operation.id : ''
-			const recovered = await startRecovery(f.deps(), { ...TARGET, operationId: stuckId, resolution: 'open', actor: 'user:test' })
+			const unsealed = await startRecovery(f.deps(), { ...TARGET, operationId: stuckId, resolution: 'open', actor: 'user:test' })
+			expect(unsealed).toMatchObject({ result: 'interrupted', operation: { kind: 'recovery', state: 'running', step: 'restrict' } })
+			expect(await recordedFilesLocation(f.b, TARGET)).toBeNull()
+
+			f.files.fault = () => false
+			f.files.calls.length = 0
+			const unsealedId = unsealed.kind === 'driven' ? unsealed.operation.id : ''
+			const recovered = await startRecovery(f.deps(), { ...TARGET, operationId: unsealedId, resolution: 'open', actor: 'user:test' })
 			expect(recovered).toMatchObject({ result: 'succeeded', operation: { kind: 'recovery', state: 'succeeded', step: 'open' } })
 			expect(await recordedFilesLocation(f.b, TARGET)).toBe(HINT)
+			// Every listed object's state in the old bucket, at one generation below the one the recovery opens at.
+			const seals = f.files.called('seal')
+			expect(seals.map((line) => line.replace(/ @\d+$/, ''))).toEqual([`seal ${SOURCE} application`, `seal ${SOURCE} rehearsal`])
+			const sealedAt = Number(seals[0]?.split('@')[1])
+			expect(new Set(seals.map((line) => Number(line.split('@')[1])))).toEqual(new Set([sealedAt]))
+			const opened = recovered.kind === 'driven' ? recovered.operation.generation : 0
+			expect(sealedAt).toBeLessThan(opened)
 			expect(await f.b.repositories.dataOperations.get(relocateId)).toMatchObject({ state: 'failed', error_code: 'recovered_open' })
 			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 			// The replaced version's instance was waited out first, from the deploy's end.
