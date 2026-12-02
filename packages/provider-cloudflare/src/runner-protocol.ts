@@ -78,9 +78,9 @@ export type LocationHint = (typeof LOCATION_HINTS)[number]
 
 export const isLocationHint = (value: string): value is LocationHint => LOCATION_HINTS.some((hint) => hint === value)
 
-/** Decode the location hint. Undefined when unset or empty; anything but one of `LOCATION_HINTS` fails. */
+/** Decode the location hint, in either case. Undefined when unset or empty; anything but one of `LOCATION_HINTS` fails. */
 export const parseLocationHint = (raw: string | undefined): LocationHint | undefined => {
-	const value = raw?.trim() ?? ''
+	const value = raw?.trim().toLowerCase() ?? ''
 	if (value === '') return undefined
 	if (!isLocationHint(value)) throw new Error(`${LOCATION_HINT_ENV} must be one of ${LOCATION_HINTS.join(', ')}`)
 	return value

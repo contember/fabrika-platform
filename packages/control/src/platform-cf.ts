@@ -344,18 +344,27 @@ export async function cloudflareDeployments(repositories: Pick<ControlRepositori
 	return rows.map((row) => ({ app: row.app_id, env: row.env }))
 }
 
+/** The installation's settings every application deploy carries, read from the Worker's vars. */
+export function installationDeploySettings(
+	bindings: WorkerBindings,
+): Pick<CloudflareControlOptions, 'iamService' | 'traceSampling' | 'locationHint'> {
+	const traceSampling = parseTraceSampling(bindings.FABRIKA_CLOUDFLARE_TRACE_SAMPLING)
+	const locationHint = parseLocationHint(bindings.FABRIKA_CLOUDFLARE_LOCATION_HINT)
+	return {
+		...(bindings.FABRIKA_IAM_SERVICE === undefined ? {} : { iamService: bindings.FABRIKA_IAM_SERVICE }),
+		...(traceSampling === undefined ? {} : { traceSampling }),
+		...(locationHint === undefined ? {} : { locationHint }),
+	}
+}
+
 /** Compose the only provider available in the Cloudflare installation. */
 export function cloudflareControlProvider(bindings: WorkerBindings, env: Env, seams: CloudflareSourceSeams = {}): ControlProvider {
 	const source = cloudflareGitHubSource(env, seams)
-	const traceSampling = parseTraceSampling(bindings.FABRIKA_CLOUDFLARE_TRACE_SAMPLING)
-	const locationHint = parseLocationHint(bindings.FABRIKA_CLOUDFLARE_LOCATION_HINT)
 	return createCloudflareControlProvider({
 		accountId: bindings.CLOUDFLARE_ACCOUNT_ID ?? '',
 		apiToken: bindings.CLOUDFLARE_API_TOKEN ?? '',
 		runnerKey: env.FABRIKA_RUNNER_KEY ?? '',
-		...(bindings.FABRIKA_IAM_SERVICE === undefined ? {} : { iamService: bindings.FABRIKA_IAM_SERVICE }),
-		...(traceSampling === undefined ? {} : { traceSampling }),
-		...(locationHint === undefined ? {} : { locationHint }),
+		...installationDeploySettings(bindings),
 		installationApps: () => cloudflareDeployments(env.REPOSITORIES),
 		resolveSource: source.resolveSource,
 		prepareClone: async (selected, signal, sourceBinding) => {

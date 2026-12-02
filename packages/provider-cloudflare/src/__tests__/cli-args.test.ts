@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { parseCloudflareArgs, platformComponents } from '../cli-args'
 import {
+	controlValues,
 	parseApplicationObjectsEnvironment,
 	parseCrossOrigins,
 	parseIamService,
@@ -15,6 +16,27 @@ import {
 	readDeployValues,
 } from '../command'
 import type { RunnerApprovedAccess } from '../runner-protocol'
+
+describe('controlValues', () => {
+	test("the executor hands the deploy the location hint and the trace rate Control's job carried, and nothing unset", () => {
+		const names = ['FABRIKA_CLOUDFLARE_LOCATION_HINT', 'FABRIKA_CLOUDFLARE_TRACE_SAMPLING'] as const
+		const saved = names.map((name) => [name, process.env[name]] as const)
+		try {
+			for (const name of names) delete process.env[name]
+			expect(controlValues()).not.toHaveProperty('locationHint')
+			process.env['FABRIKA_CLOUDFLARE_LOCATION_HINT'] = 'eeur'
+			process.env['FABRIKA_CLOUDFLARE_TRACE_SAMPLING'] = '0.25'
+			expect(controlValues()).toMatchObject({ locationHint: 'eeur', traceSampling: 0.25 })
+			process.env['FABRIKA_CLOUDFLARE_LOCATION_HINT'] = 'mars'
+			expect(() => controlValues()).toThrow('FABRIKA_CLOUDFLARE_LOCATION_HINT must be one of')
+		} finally {
+			for (const [name, value] of saved) {
+				if (value === undefined) delete process.env[name]
+				else process.env[name] = value
+			}
+		}
+	})
+})
 
 describe('parseCloudflareArgs', () => {
 	test('parses a provider deploy', () => {

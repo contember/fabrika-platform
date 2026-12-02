@@ -725,7 +725,9 @@ reads its maintenance state and migration record from that bucket (ADR-0069 §3)
 costs each read a cross-continent round trip. It is a hint, which R2 follows on a best-effort basis, and it applies
 only when a bucket is created: oblaka adopts an existing bucket by its name wherever it is, and R2 cannot move one, so
 an environment created before the variable was set keeps its bucket where it is (moving one is backlog 311). Unset, R2
-places a new bucket itself, as before. An unknown value fails the Control stage. An existing installation picks the
+places a new bucket itself, as before. A bucket that a runner container of the older release, still running right after an upgrade,
+creates gets no hint, and nothing records which buckets got one: the location R2 reports for a bucket (`GET` on the
+bucket in Cloudflare's API) shows it. An unknown value fails the Control stage. An existing installation picks the
 variable up after `init` is re-run (the workflow passes it); new environments get the hint on their first deploy after
 the Control stage that follows.
 
