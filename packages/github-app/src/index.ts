@@ -17,6 +17,17 @@ export {
 	type GitHubUserAuthorizationFailure,
 } from './errors'
 export { buildGitHubAppManifest, exchangeGitHubAppManifestCode } from './manifest'
+export {
+	type GitHubCommitRange,
+	type GitHubMergedPullRequest,
+	type GitHubPullRequestReview,
+	type GitHubPullRequestReviews,
+	type GitHubPullRequestReviewsClient,
+	type GitHubRangeCommit,
+	type GitHubReviewState,
+	MAX_RANGE_COMMITS,
+	MAX_REVIEW_PAGES,
+} from './pull-request-reviews'
 export type {
 	GitHubBlobRead,
 	GitHubBlobRef,

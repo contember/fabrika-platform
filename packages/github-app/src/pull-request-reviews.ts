@@ -1,0 +1,248 @@
+import { z } from 'zod'
+import { configurationError, GitHubNotFoundError, requestStatusError, responseError } from './errors'
+import type { RepositoryClientConfig } from './repository'
+import { validateSha } from './repository-validation'
+import { createCancellation, GITHUB_ACCEPT, GITHUB_API_VERSION, GITHUB_USER_AGENT, readBoundedJson } from './transport'
+import { isPositiveSafeInteger } from './validation'
+
+/** The most commits of one range the client reads; a longer range comes back cut, with GitHub's total beside it. */
+export const MAX_RANGE_COMMITS = 250
+/** The most pages of one pull request's reviews the client reads, 100 reviews each. */
+export const MAX_REVIEW_PAGES = 3
+
+const PAGE_SIZE = 100
+// Page 1 of a comparison also carries every changed file with its patch.
+const MAX_COMPARE_PAGE_BYTES = 8 * 1024 * 1024
+// Each pull request echoes its body and full head and base repository objects.
+const MAX_PULL_REQUESTS_RESPONSE_BYTES = 4 * 1024 * 1024
+// Each review echoes its body, which GitHub bounds at 65,536 characters.
+const MAX_REVIEWS_PAGE_BYTES = 8 * 1024 * 1024
+
+export interface GitHubRangeCommit {
+	readonly sha: string
+	readonly parents: readonly string[]
+}
+
+export interface GitHubCommitRange {
+	/** GitHub's compare status of head against base. */
+	readonly status: 'ahead' | 'identical' | 'behind' | 'diverged'
+	readonly mergeBaseSha: string
+	/** Commits on head that are not on base, as GitHub lists them (oldest first), at most MAX_RANGE_COMMITS. */
+	readonly commits: readonly GitHubRangeCommit[]
+	/** GitHub's total_commits; more than commits.length means the list was cut. */
+	readonly totalCommits: number
+}
+
+export interface GitHubMergedPullRequest {
+	readonly number: number
+	/** `base.repo.id` */
+	readonly repositoryId: number
+	/** `user.id` and `user.login` */
+	readonly authorId: number
+	readonly authorLogin: string
+	readonly baseSha: string
+	readonly headSha: string
+	readonly mergeCommitSha: string
+	/** `merged_at` as unix seconds. */
+	readonly mergedAt: number
+}
+
+export type GitHubReviewState = 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED' | 'PENDING'
+
+export interface GitHubPullRequestReview {
+	readonly id: number
+	/** `type` is GitHub's account type: 'User', 'Bot', 'Organization', … */
+	readonly reviewer: { readonly id: number; readonly login: string; readonly type: string }
+	readonly state: GitHubReviewState
+	/** `commit_id` */
+	readonly commitSha: string | null
+	/** `submitted_at` as unix seconds; a pending review has none. */
+	readonly submittedAt: number | null
+}
+
+export interface GitHubPullRequestReviews {
+	readonly reviews: readonly GitHubPullRequestReview[]
+	/** The last page read was full and the page bound stopped the read: more reviews may exist. */
+	readonly truncated: boolean
+}
+
+/** A client bound to one repository's read token for contents and pull requests; it reads and never writes. */
+export interface GitHubPullRequestReviewsClient {
+	/** The commits on `headSha` that are not on `baseSha`. An unknown commit is `GitHubNotFoundError`. */
+	compareRange(baseSha: string, headSha: string, signal?: AbortSignal): Promise<GitHubCommitRange>
+	/**
+	 * The merged pull requests GitHub associates with a commit (first 100 associations). A pull request whose author
+	 * account is gone is left out. An unknown commit is `GitHubNotFoundError`.
+	 */
+	mergedPullRequestsOf(commitSha: string, signal?: AbortSignal): Promise<GitHubMergedPullRequest[]>
+	/** A pull request's reviews in GitHub's (chronological) order. A review whose reviewer account is gone is left out. */
+	reviews(pullNumber: number, signal?: AbortSignal): Promise<GitHubPullRequestReviews>
+}
+
+const SHA_PATTERN = /^[a-f0-9]{40}$/
+const shaSchema = z.string().regex(SHA_PATTERN)
+const idSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
+const timestampSchema = z.string().datetime({ offset: true })
+
+const comparePageSchema = z.object({
+	status: z.enum(['ahead', 'identical', 'behind', 'diverged']),
+	merge_base_commit: z.object({ sha: shaSchema }),
+	total_commits: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+	commits: z.array(z.object({ sha: shaSchema, parents: z.array(z.object({ sha: shaSchema })).max(100) })).max(PAGE_SIZE),
+})
+
+const pullRequestSchema = z.object({
+	number: idSchema,
+	user: z.object({ id: idSchema, login: z.string().min(1).max(255) }).nullable(),
+	base: z.object({ sha: shaSchema, repo: z.object({ id: idSchema }) }),
+	head: z.object({ sha: shaSchema }),
+	merge_commit_sha: shaSchema.nullable(),
+	merged_at: timestampSchema.nullable(),
+})
+
+const pullRequestListSchema = z.array(pullRequestSchema).max(PAGE_SIZE)
+
+const reviewSchema = z.object({
+	id: idSchema,
+	user: z.object({ id: idSchema, login: z.string().min(1).max(255), type: z.string().min(1).max(64) }).nullable(),
+	state: z.enum(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING']),
+	commit_id: shaSchema.nullable(),
+	submitted_at: timestampSchema.nullable().optional(),
+})
+
+const reviewPageSchema = z.array(reviewSchema).max(PAGE_SIZE)
+
+type RequestResult = { readonly ok: true; readonly body: unknown } | { readonly ok: false; readonly status: number }
+
+export function createPullRequestReviewsClient(config: RepositoryClientConfig): GitHubPullRequestReviewsClient {
+	const request = async (
+		path: string,
+		maxResponseBytes: number,
+		signal: AbortSignal | undefined,
+		expectedFailures: readonly number[],
+	): Promise<RequestResult> => {
+		if (config.token.expiresAt <= config.now()) throw new Error('GitHub pull request token expired')
+		const cancellation = createCancellation(signal, config.timeoutMs)
+		try {
+			cancellation.throwIfCancelled()
+			let response: Response
+			try {
+				response = await config.fetch(`${config.apiBaseUrl}/repos/${config.owner}/${config.repository}${path}`, {
+					method: 'GET',
+					headers: {
+						authorization: `Bearer ${config.token.token}`,
+						accept: GITHUB_ACCEPT,
+						'x-github-api-version': GITHUB_API_VERSION,
+						'user-agent': GITHUB_USER_AGENT,
+					},
+					// Workers refuse `redirect: 'error'`; a redirect is a response that is not `ok` and fails below.
+					redirect: 'manual',
+					signal: cancellation.signal,
+				})
+			} catch {
+				cancellation.throwIfCancelled()
+				throw new Error('GitHub pull request read failed')
+			}
+			cancellation.throwIfCancelled()
+			if (!response.ok) {
+				void response.body?.cancel().catch(() => {})
+				if (expectedFailures.includes(response.status)) return { ok: false, status: response.status }
+				throw requestStatusError(response.status)
+			}
+			return { ok: true, body: await readBoundedJson(response, cancellation, maxResponseBytes) }
+		} finally {
+			cancellation.dispose()
+		}
+	}
+
+	/** GitHub answers 404 or 422 for a commit the repository does not have. */
+	const readCommitScoped = async (path: string, maxResponseBytes: number, signal: AbortSignal | undefined): Promise<unknown> => {
+		const result = await request(path, maxResponseBytes, signal, [404, 422])
+		if (!result.ok) throw new GitHubNotFoundError()
+		return result.body
+	}
+
+	return {
+		async compareRange(baseSha, headSha, signal) {
+			validateSha(baseSha)
+			validateSha(headSha)
+			const commits: GitHubRangeCommit[] = []
+			let first: z.infer<typeof comparePageSchema> | undefined
+			for (let page = 1;; page++) {
+				const parsed = comparePageSchema.safeParse(
+					await readCommitScoped(`/compare/${baseSha}...${headSha}?per_page=${PAGE_SIZE}&page=${page}`, MAX_COMPARE_PAGE_BYTES, signal),
+				)
+				if (!parsed.success) throw responseError()
+				const current = parsed.data
+				// The range names immutable commits, so every page must describe the same comparison.
+				if (
+					first !== undefined
+					&& (current.status !== first.status || current.merge_base_commit.sha !== first.merge_base_commit.sha
+						|| current.total_commits !== first.total_commits)
+				) throw responseError()
+				first ??= current
+				for (const commit of current.commits) commits.push({ sha: commit.sha, parents: commit.parents.map((parent) => parent.sha) })
+				if (current.commits.length < PAGE_SIZE || commits.length >= MAX_RANGE_COMMITS || commits.length >= current.total_commits) break
+			}
+			if (commits.length > first.total_commits) throw responseError()
+			return {
+				status: first.status,
+				mergeBaseSha: first.merge_base_commit.sha,
+				commits: commits.slice(0, MAX_RANGE_COMMITS),
+				totalCommits: first.total_commits,
+			}
+		},
+
+		async mergedPullRequestsOf(commitSha, signal) {
+			validateSha(commitSha)
+			const parsed = pullRequestListSchema.safeParse(
+				await readCommitScoped(`/commits/${commitSha}/pulls?per_page=${PAGE_SIZE}`, MAX_PULL_REQUESTS_RESPONSE_BYTES, signal),
+			)
+			if (!parsed.success) throw responseError()
+			const merged: GitHubMergedPullRequest[] = []
+			for (const pull of parsed.data) {
+				if (pull.merged_at === null || pull.merge_commit_sha === null || pull.user === null) continue
+				merged.push({
+					number: pull.number,
+					repositoryId: pull.base.repo.id,
+					authorId: pull.user.id,
+					authorLogin: pull.user.login,
+					baseSha: pull.base.sha,
+					headSha: pull.head.sha,
+					mergeCommitSha: pull.merge_commit_sha,
+					mergedAt: unixSeconds(pull.merged_at),
+				})
+			}
+			return merged
+		},
+
+		async reviews(pullNumber, signal) {
+			if (!isPositiveSafeInteger(pullNumber)) throw configurationError()
+			const reviews: GitHubPullRequestReview[] = []
+			for (let page = 1; page <= MAX_REVIEW_PAGES; page++) {
+				const result = await request(`/pulls/${pullNumber}/reviews?per_page=${PAGE_SIZE}&page=${page}`, MAX_REVIEWS_PAGE_BYTES, signal, [])
+				if (!result.ok) throw requestStatusError(result.status)
+				const parsed = reviewPageSchema.safeParse(result.body)
+				if (!parsed.success) throw responseError()
+				for (const review of parsed.data) {
+					if (review.user === null) continue
+					reviews.push({
+						id: review.id,
+						reviewer: { id: review.user.id, login: review.user.login, type: review.user.type },
+						state: review.state,
+						commitSha: review.commit_id,
+						submittedAt: review.submitted_at === undefined || review.submitted_at === null ? null : unixSeconds(review.submitted_at),
+					})
+				}
+				if (parsed.data.length < PAGE_SIZE) return { reviews, truncated: false }
+			}
+			return { reviews, truncated: true }
+		},
+	}
+}
+
+function unixSeconds(timestamp: string): number {
+	const milliseconds = Date.parse(timestamp)
+	if (!Number.isFinite(milliseconds)) throw responseError()
+	return Math.floor(milliseconds / 1000)
+}

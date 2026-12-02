@@ -1,5 +1,6 @@
 import { createChecksClient, type GitHubChecksClient, type GitHubChecksOpenRequest } from './checks'
 import { configurationError, GitHubRateLimitError, requestStatusError, responseError } from './errors'
+import { createPullRequestReviewsClient, type GitHubPullRequestReviewsClient } from './pull-request-reviews'
 import { createRepositoryClient } from './repository'
 import type { GitHubRepositoryClient, GitHubRepositoryOpenRequest } from './repository-types'
 import { pemToPkcs8, signAppJwt } from './signing'
@@ -222,6 +223,23 @@ export class GitHubAppClient {
 	async openChecks(input: GitHubChecksOpenRequest): Promise<GitHubChecksClient> {
 		const token = await this.mintToken(input, { checks: 'write' })
 		return createChecksClient({
+			owner: input.owner,
+			repository: input.repository,
+			token,
+			now: () => this.now(),
+			apiBaseUrl: this.apiBaseUrl,
+			fetch: this.fetchImplementation,
+			timeoutMs: this.timeoutMs,
+		})
+	}
+
+	/**
+	 * Mint a token restricted to one repository with `contents: read` and `pull_requests: read` only, and return a client
+	 * bound to it that reads a commit range, the merged pull requests of a commit and their reviews.
+	 */
+	async openPullRequestReviews(input: GitHubRepositoryOpenRequest): Promise<GitHubPullRequestReviewsClient> {
+		const token = await this.mintToken(input, { contents: 'read', pull_requests: 'read' })
+		return createPullRequestReviewsClient({
 			owner: input.owner,
 			repository: input.repository,
 			token,
