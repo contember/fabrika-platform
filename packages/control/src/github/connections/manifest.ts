@@ -1,9 +1,10 @@
-import type {
-	GitHubSourceConnectionCancelDto,
-	GitHubSourceConnectionHandoffDto,
-	GitHubSourceConnectionHandoffInput,
-	StartGitHubSourceConnectionRequest,
-	StartGitHubSourceConnectionResponse,
+import {
+	gitHubAccountCallbackUrl,
+	type GitHubSourceConnectionCancelDto,
+	type GitHubSourceConnectionHandoffDto,
+	type GitHubSourceConnectionHandoffInput,
+	type StartGitHubSourceConnectionRequest,
+	type StartGitHubSourceConnectionResponse,
 } from '@fabrika/control-contract'
 import { buildGitHubAppManifest, exchangeGitHubAppManifestCode } from '@fabrika/github-app'
 import { uuidv7 } from '@fabrika/platform'
@@ -27,7 +28,7 @@ import { encodeGitHubAppCredential } from './credentials'
 import { appOwnerFailed, SourceConnectionWorkflowError } from './errors'
 import { handoffOpeningCsp, handoffOpeningHtml, manifestHandoffCsp, manifestHandoffHtml, type ManifestHandoffMode } from './handoff-page'
 import { type GitHubSetupAttempt } from './model'
-import { githubAppCredentialSecretLabel, githubManifestStateSecretLabel } from './secrets'
+import { githubAppCredentialSecretLabel, githubManifestStateSecretLabel, githubUserAuthorizationSecretLabel } from './secrets'
 import { HANDOFF_CALLBACK_PATH, HANDOFF_PATH, HANDOFF_SETUP_PATH, installationUrl, MANIFEST_PATH, SETUP_PATH } from './status'
 
 const CALLBACK_PATH = '/api/source/github/callback'
@@ -336,6 +337,7 @@ async function completeManifestCallback(
 			persistence.dispose()
 		}
 		if (stored === null) throw new Error('checkpoint failed')
+		await keepUserAuthorization(deps, claimed, created)
 		await advanceWithDeadline(deps, stored)
 	} catch (error) {
 		const disposition = await settleCallbackFailure(deps, claimed, error)
@@ -349,6 +351,29 @@ async function completeManifestCallback(
 		return null
 	}
 	return installationUrl(configured.appHtmlUrl)
+}
+
+/**
+ * The App's client id and secret, which GitHub hands over in this exchange only, kept so the App links people's GitHub
+ * accounts (ADR-0083) without an operator step. Best effort: a failure leaves the operator step, never the setup failed.
+ */
+async function keepUserAuthorization(
+	deps: SourceConnectionRequestDeps,
+	attempt: GitHubSetupAttempt,
+	created: Awaited<ReturnType<typeof exchangeGitHubAppManifestCode>>,
+): Promise<void> {
+	try {
+		const secretVault = await vault(deps.env)
+		const secretRef = await secretVault.putSecret('platform', githubUserAuthorizationSecretLabel(attempt.id), created.clientSecret)
+		await deps.env.REPOSITORIES.githubAccounts.putUserAuthorization({
+			connection_id: attempt.id,
+			client_id: created.clientId,
+			secret_ref: secretRef,
+			set_by: attempt.initiatedBy,
+		})
+	} catch {
+		console.warn("a new GitHub App's client secret was not kept; its administrator stores one to link accounts")
+	}
 }
 
 /** The form's one `token` field, or `null` for any other body. */
@@ -398,6 +423,7 @@ function buildManifest(owner: string, appName: string, origin: string, connectio
 			webhookUrl: `${origin}/webhooks/github/${encodeURIComponent(connectionId)}`,
 			redirectUrl: `${origin}${mode === 'handoff' ? HANDOFF_CALLBACK_PATH : CALLBACK_PATH}`,
 			setupUrl: `${origin}${mode === 'handoff' ? HANDOFF_SETUP_PATH : SETUP_PATH}/${encodeURIComponent(connectionId)}`,
+			callbackUrls: [gitHubAccountCallbackUrl(origin)],
 			public: false,
 		})
 	} catch {

@@ -198,6 +198,8 @@ describe('Cloudflare vault-backed GitHub connections', () => {
 					htmlUrl: 'https://github.com/apps/fabrika-acme',
 					pem: await appPrivateKeyPem(),
 					webhookSecret: 'manifest-secret-is-replaced',
+					clientId: 'Iv23liTestClientId',
+					clientSecret: 'test-client-secret-0123456789abcdef',
 				}),
 			})
 			expect(callback.status).toBe(303)

@@ -31,6 +31,12 @@ import type {
 	RevokeKeyResult,
 } from './builder-pairing.js'
 import type {
+	CompleteGitHubAccountLinkInput,
+	GitHubAccountLinkDto,
+	SetGitHubUserAuthorizationInput,
+	StartGitHubAccountLinkResponse,
+} from './github-accounts.js'
+import type {
 	AdoptDeploymentNamespaceRequest,
 	AppDto,
 	AppEnvDto,
@@ -186,6 +192,8 @@ export interface GitHubSourceConnectionRpcContract {
 	verifyInstallation: RpcProcedure<GitHubSourceConnectionInput, GitHubSourceConnectionStatusDto>
 	repair: RpcProcedure<GitHubSourceConnectionInput, GitHubSourceConnectionStatusDto>
 	reconcile: RpcProcedure<GitHubSourceConnectionInput, GitHubSourceConnectionStatusDto>
+	/** Stores the App's client secret, so its user authorization links people's GitHub accounts; a person in the console. */
+	setUserAuthorization: RpcProcedure<SetGitHubUserAuthorizationInput, OkResponse>
 }
 
 /** Portable Delivery control API shared by browser and machine callers. */
@@ -204,6 +212,13 @@ export interface ControlRpcContract {
 		getReceipt: RpcProcedure<GetBuilderConnectionReceiptRequest, BuilderConnectionReceiptDto>
 	}
 	sourceConnection: GitHubSourceConnectionRpcContract
+	/** The signed-in person's own GitHub account (ADR-0083); every procedure takes a person in the console. */
+	githubAccount: {
+		get: RpcProcedure<void, GitHubAccountLinkDto>
+		start: RpcProcedure<void, StartGitHubAccountLinkResponse>
+		complete: RpcProcedure<CompleteGitHubAccountLinkInput, GitHubAccountLinkDto>
+		unlink: RpcProcedure<void, GitHubAccountLinkDto>
+	}
 	apps: {
 		list: RpcProcedure<void, ListResponse<AppDto>>
 		get: RpcProcedure<AppIdInput, AppDto>

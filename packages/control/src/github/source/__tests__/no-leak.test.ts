@@ -152,6 +152,8 @@ describe('no credential reaches an error or a log', () => {
 				htmlUrl: 'https://github.com/apps/fabrika-source',
 				pem: PEM,
 				webhookSecret: 'x',
+				clientId: 'Iv23liTestClientId',
+				clientSecret: 'test-client-secret-0123456789abcdef',
 			}),
 		})
 		expect(response.status).toBe(303)

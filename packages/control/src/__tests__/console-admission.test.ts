@@ -112,6 +112,10 @@ const APPROVALS: readonly Call[] = [
 		baselineDigest: `sha256:${'b'.repeat(64)}`,
 	}),
 	rpc('apps.environments.protect', { appId: 'missing', env: 'stage', protected: false }),
+	rpc('sourceConnection.setUserAuthorization', { connectionId: 'missing', clientSecret: 'a'.repeat(40) }),
+	rpc('githubAccount.start', null),
+	rpc('githubAccount.complete', { code: 'one-time', state: 'b'.repeat(43) }),
+	rpc('githubAccount.unlink', null),
 ]
 
 describe('a session reaches a console state change only from the console itself', () => {

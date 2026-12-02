@@ -348,6 +348,8 @@ describe('GitHub source connection workflow', () => {
 					htmlUrl: 'https://github.com/apps/fabrika-source',
 					pem: 'private-pem',
 					webhookSecret: 'unused-manifest-secret',
+					clientId: 'Iv23liTestClientId',
+					clientSecret: 'test-client-secret-0123456789abcdef',
 				})
 			},
 		})).rejects.toMatchObject({ name: 'AbortError' })
@@ -1536,6 +1538,8 @@ function createdApp(id = 123, slug = 'fabrika-source') {
 		htmlUrl: `https://github.com/apps/${slug}`,
 		pem: 'private-pem',
 		webhookSecret: 'unused-manifest-secret',
+		clientId: 'Iv23liTestClientId',
+		clientSecret: 'test-client-secret-0123456789abcdef',
 	}
 }
 

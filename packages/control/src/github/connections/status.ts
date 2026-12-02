@@ -1,13 +1,15 @@
-import type {
-	GitHubSourceAppEvent,
-	GitHubSourceConnectionAppDto,
-	GitHubSourceConnectionConnectedDto,
-	GitHubSourceConnectionListInput,
-	GitHubSourceConnectionListResponse,
-	GitHubSourceConnectionSetupPendingDto,
-	GitHubSourceConnectionWorkflowDto,
-	GitHubSourceOwnerType,
+import {
+	gitHubAccountCallbackUrl,
+	type GitHubSourceAppEvent,
+	type GitHubSourceConnectionAppDto,
+	type GitHubSourceConnectionConnectedDto,
+	type GitHubSourceConnectionListInput,
+	type GitHubSourceConnectionListResponse,
+	type GitHubSourceConnectionSetupPendingDto,
+	type GitHubSourceConnectionWorkflowDto,
+	type GitHubSourceOwnerType,
 } from '@fabrika/control-contract'
+import { controlPublicOrigin } from '../../iam'
 import { requireHuman, type SourceConnectionWorkflowDeps } from './context'
 import { SourceConnectionWorkflowError } from './errors'
 import { type GitHubSetupAttempt, type GitHubSetupErrorCode, type GitHubSetupPhase, type GitHubSourceConnection } from './model'
@@ -32,8 +34,14 @@ export async function sourceConnectionList(
 			|| (input.cursor !== undefined && (await deps.env.REPOSITORIES.githubConnections.listConnections({ limit: 1 })).items.length > 0)
 		if (!hasConnections) projectedWorkflow = emptySourceStatus(deps)
 	}
+	const linking = new Set((await deps.env.REPOSITORIES.githubAccounts.listUserAuthorizations()).map((row) => row.connection_id))
+	const origin = controlPublicOrigin(deps.env)
+	const callbackUrl = origin === undefined ? null : gitHubAccountCallbackUrl(origin)
 	return {
-		items: page.items.map((connection) => connectionDto(deps.source.provider, connection)),
+		items: page.items.map((connection) => ({
+			...connectionDto(deps.source.provider, connection),
+			accountLinking: { enabled: linking.has(connection.connectionId), callbackUrl },
+		})),
 		nextCursor: page.nextCursor,
 		workflow: projectedWorkflow,
 	}
