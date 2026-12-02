@@ -612,8 +612,9 @@ outside the `deploy.*` wildcard, so the `operator` role does not grant it.
   authenticator of its own. The enrolment is audited, and an installation administrator's reset removes it.
 - **Evidence ahead of the deploy.** Under the `plan` mode (ADR-0083) a change is also let through by plan entries a
   person approved in the console before the deploy, bound to the content of each subject before and after, never to a
-  pull request. A GitHub review counts as such evidence only once the access-diff GitHub check shows the reviewer the
-  lines they approve, and only for a reviewer linked to a person with `access.approve`.
+  pull request. Under `planEvidence: console+github` an approving GitHub review of a merged pull request counts as such
+  evidence, for a reviewer linked to a person with `access.approve`: the access-diff GitHub check shows the reviewer the
+  lines they approve (ADR-0083 §3).
 - **Runs record their actor**, including runs created through MCP. MCP's `get_deployment` reports a
   parked run with the approval link, and names the run's closer-review lines (`deviations`), parked or not.
 - **The environment page lists the published snapshot's deviations**, protected or not, so the steps off the road

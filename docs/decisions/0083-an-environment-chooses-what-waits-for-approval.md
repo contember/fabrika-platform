@@ -141,7 +141,7 @@ that first uses it:
 | `approvers`            | 1, per category                                                  | 2: two different people decide, each on the same digest                                                                                 |
 | `stepUp`               | `webauthn` for `credentials` and `agent-write`, `none` elsewhere | `webauthn` (a passkey assertion bound to the decision, or for `agent-write` to the device attempt) or `none`, any category but `grants` |
 | `credentialCeiling`    | `requester`: actions the requester holds                         | `approver`: actions the approver holds in Control, the page warning which exceed the requester's                                        |
-| `planEvidence`         | `console`                                                        | `console+github`, once the access-diff GitHub check is built                                                                            |
+| `planEvidence`         | `console`                                                        | `console+github`: an approving GitHub review of a linked person approves a plan too                                                     |
 | `planBinding`          | `transition`                                                     | `after-state`                                                                                                                           |
 | `planTtlDays`          | 30                                                               | 1–365                                                                                                                                   |
 
@@ -182,6 +182,20 @@ it covered, so an approved widening that was shipped and narrowed again cannot c
 commit (`approvals.plans.create`) and decided in the console under a parked run's rules; its entries cover a deploy
 until `planTtlDays` after the approval. A subject whose fragment the commit leaves unchanged gets no entry, and a commit
 with no entry to make waits for a person at its deploy, as `person` does.
+
+Under `planEvidence: console+github` a GitHub review approves a plan too. A deploy of a protected environment that
+carries lines no active entry covers asks GitHub, with the bound connection's App, which merged pull requests its range
+holds: the commits of its first-parent chain from the published run's commit, each the merge commit of a pull request.
+A pull request's review counts when it is its reviewer's latest that sets a state, approves, is not by a bot or by the
+pull request's author, and its reviewer's GitHub account is linked to a person who holds `access.approve` at the
+coordinates when the deploy runs (IAM's `githubAccounts.reviewers`). Control then plans the change from the pull
+request's merge base to the reviewed commit, the head's when a review approved the head, and stores it as an approved
+plan whose requester is the pull request's author (`github`) and whose decider is the reviewer, with the review as its
+evidence (`approval_plan_github_reviews`). The review id is unique there, so a review is imported once, whatever its
+entries became. A review approves only a plan one person may decide without a passkey: it carries none and counts as
+one approver. A GitHub failure, a range that is not a plain advance, more reviews than Control reads and a commit a
+deploy would refuse count no review, and the lines wait. Turning it on weakens what deciding takes, like `planBinding:
+after-state`.
 
 A server module's SQL statement is a subject of its own (`sql-statement:<file>@<digest>`), matched by file and text,
 never by line, as the diff matches it. Its fragment is how many times the file holds that text, the raw SQL every
