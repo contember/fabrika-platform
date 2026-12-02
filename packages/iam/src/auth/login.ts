@@ -11,6 +11,7 @@ import { resolveUserPrincipal } from '../resolve'
 import { type Services } from '../services'
 import { type Handoff, handoffLocation, handoffLoginUrl, handoffOf, handoffRedirectOr, loginDestinationFields, readHandoff } from './handoff'
 import { readForm, redirectHeaders, sameOrigin, stringValue } from './http'
+import { endingLoginArrivalCookie, loginCookieLost } from './login-arrival'
 
 import { startOidc } from './oidc'
 import { type AuthEnv } from './oidc-flight'
@@ -42,6 +43,17 @@ export async function handleLogin(
 	// not get a say: it admits IAM's own origin only, which by definition excludes the app host this
 	// exists for. Passing its refusal to the form would send the login to the installation's landing.
 	const redirect = handoffRedirectOr(handoff, url.searchParams.get('redirect'), services)
+
+	// A login opened moments ago did not come back: another form would only start the same loop. The page says so and
+	// ends the marker, so the next visit is the form again.
+	if (loginCookieLost(request)) {
+		console.warn(
+			`request '${requestId}': a login issued moments ago came back without its cookie; check that the platform proxy names IAM as its session owner`,
+		)
+		const response = authFailurePage(presentation, { kind: 'login_not_received' }, 500)
+		response.headers.append('Set-Cookie', endingLoginArrivalCookie())
+		return response
+	}
 
 	// Already signed in HERE? Then a handoff needs no password. It continues silently when this login already chose the
 	// app, and otherwise asks which account to use; no code exists until the answer. Token renewal never comes here: the

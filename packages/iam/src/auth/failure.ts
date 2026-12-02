@@ -11,6 +11,8 @@ export type AuthFailure =
 	| { readonly kind: 'cross_origin' }
 	| { readonly kind: 'malformed_form' }
 	| { readonly kind: 'login_unavailable' }
+	/** A login this browser opened moments ago did not come back with it (`login-arrival.ts`). */
+	| { readonly kind: 'login_not_received' }
 	| { readonly kind: 'logout_unavailable' }
 	| { readonly kind: 'oidc_invalid_state' }
 	| { readonly kind: 'oidc_exchange_failed' }

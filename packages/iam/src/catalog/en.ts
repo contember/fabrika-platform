@@ -72,6 +72,8 @@ export const en: Catalog = {
 						return 'Invalid form.'
 					case 'login_unavailable':
 						return 'Sign-in is unavailable. Try again later.'
+					case 'login_not_received':
+						return 'You signed in, but your browser did not send the sign-in back to this page. Cookies for this site may be blocked, or this installation drops its sign-in cookie on the way. Tell whoever runs it.'
 					case 'logout_unavailable':
 						return 'Sign-out is unavailable. Try again later.'
 					case 'oidc_invalid_state':

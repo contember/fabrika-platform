@@ -72,6 +72,8 @@ export const cs: Catalog = {
 						return 'Neplatný formulář.'
 					case 'login_unavailable':
 						return 'Přihlášení teď není k dispozici. Zkuste to později.'
+					case 'login_not_received':
+						return 'Přihlásili jste se, ale prohlížeč přihlášení této stránce neposlal zpět. Cookies tohoto webu mohou být blokované, nebo tato instalace přihlašovací cookie cestou zahazuje. Dejte vědět tomu, kdo ji spravuje.'
 					case 'logout_unavailable':
 						return 'Odhlášení teď není k dispozici. Zkuste to později.'
 					case 'oidc_invalid_state':

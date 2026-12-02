@@ -621,6 +621,7 @@ describe('every auth cookie is Secure, on every transport', () => {
 			AUTH_ENV,
 			ctx(),
 		)
-		expect(secureFlags(res)).toEqual([true])
+		// The login cookie and the arrival marker (`login-arrival.ts`), both cleared.
+		expect(secureFlags(res)).toEqual([true, true])
 	})
 })

@@ -2,6 +2,7 @@ import { SESSION_COOKIE } from '@fabrika/auth-core'
 import type { EmailDeliveryResult, EmailMessage, EmailSender } from '@fabrika/email'
 import { describe, expect, test } from 'bun:test'
 import { INSTALLATION_PRESENTATION } from '../app-presentation'
+import { LOGIN_ARRIVAL_COOKIE, LOGIN_ARRIVAL_TTL_SECONDS } from '../auth/login-arrival'
 import { handleAuth, safeRedirect } from '../auth/routes'
 import type { RequestContext } from '../env'
 import type { PasswordHasher, StoredPasswordHash } from '../password-crypto'
@@ -52,6 +53,7 @@ class TestContext implements RequestContext {
 
 function passwordServices(options: {
 	oidc?: boolean
+	password?: boolean
 	email?: EmailSender | null
 	bootstrapAdmins?: ReadonlySet<string>
 	hasher?: FastPasswordHasher
@@ -60,7 +62,7 @@ function passwordServices(options: {
 	const hasher = options.hasher ?? new FastPasswordHasher()
 	const services = h.makeServices({
 		issuer: ISSUER,
-		authentication: { oidc: options.oidc ?? false, password: true },
+		authentication: { oidc: options.oidc ?? false, password: options.password ?? true },
 		passwordHasher: hasher,
 		email: options.email ?? null,
 		bootstrapAdmins: options.bootstrapAdmins,
@@ -557,4 +559,95 @@ describe('an action token is bound to its purpose', () => {
 			expect(await h.repositories.passwords.inspectActionToken(await hashToken(token), issued)).not.toBeNull()
 		})
 	}
+})
+
+describe('a login that does not come back', () => {
+	async function signIn() {
+		const { h, hasher, services } = passwordServices()
+		const principalId = seedUser(h.sqlite, { sub: 'arrival', email: 'person@example.test' })
+		await h.repositories.passwords.enableEnrollment(principalId)
+		await h.repositories.passwords.upsertCredential(principalId, await hasher.hash('a valid long password'))
+		const ctx = new TestContext()
+		const response = await handleAuth(
+			post('/auth/login', { email: 'person@example.test', password: 'a valid long password', redirect: `${ISSUER}/oauth/device?user_code=ABCD-EFGH` }),
+			services,
+			AUTH_ENV,
+			ctx,
+		)
+		await ctx.drain()
+		return { services, response }
+	}
+	const loginPageRequest = (cookie: string | null) =>
+		new Request(`${ISSUER}/auth/login?redirect=${encodeURIComponent(`${ISSUER}/oauth/device?user_code=ABCD-EFGH`)}`, {
+			headers: cookie === null ? {} : { Cookie: cookie },
+		})
+
+	test('a new login sets the arrival marker beside the login cookie', async () => {
+		const { response } = await signIn()
+		expect(response.status).toBe(302)
+		expect(cookieValue(response, SESSION_COOKIE)).not.toBeNull()
+		expect(cookieValue(response, LOGIN_ARRIVAL_COOKIE)).toBe('1')
+		const marker = response.headers.getSetCookie().find((header) => header.startsWith(`${LOGIN_ARRIVAL_COOKIE}=`))
+		expect(marker).toContain(`Max-Age=${LOGIN_ARRIVAL_TTL_SECONDS}`)
+		expect(marker).toContain('Secure')
+	})
+
+	// What a proxy that strips IAM's login cookie on IAM's own route sends back: the marker, and no login cookie.
+	test('the sign-in page reports a login the browser did not send back, once, instead of looping', async () => {
+		const { services } = await signIn()
+		const lost = await handleAuth(loginPageRequest(`${LOGIN_ARRIVAL_COOKIE}=1`), services, AUTH_ENV, new TestContext())
+		expect(lost.status).toBe(500)
+		const text = await lost.text()
+		expect(text).toContain('did not send the sign-in back')
+		expect(text).not.toContain('autocomplete="current-password"')
+		expect(cookieValue(lost, LOGIN_ARRIVAL_COOKIE)).toBe('')
+
+		// The marker is gone: the next visit is the form, so nobody is locked out of signing in again.
+		const again = await handleAuth(loginPageRequest(null), services, AUTH_ENV, new TestContext())
+		expect(again.status).toBe(200)
+		expect(await again.text()).toContain('autocomplete="current-password"')
+	})
+
+	test('a login cookie that arrives, even one that no longer resolves, is not reported', async () => {
+		const { services } = await signIn()
+		const stale = await handleAuth(
+			loginPageRequest(`${LOGIN_ARRIVAL_COOKIE}=1; ${SESSION_COOKIE}=not-a-live-session`),
+			services,
+			AUTH_ENV,
+			new TestContext(),
+		)
+		expect(stale.status).toBe(200)
+		expect(await stale.text()).toContain('autocomplete="current-password"')
+	})
+
+	test('signing out ends the marker, so the next sign-in page is the form', async () => {
+		const { services, response } = await signIn()
+		const token = cookieValue(response, SESSION_COOKIE) ?? ''
+		const signedOut = await handleAuth(
+			post('/auth/logout', {}, { Cookie: `${SESSION_COOKIE}=${token}; ${LOGIN_ARRIVAL_COOKIE}=1` }),
+			services,
+			AUTH_ENV,
+			new TestContext(),
+		)
+		expect(signedOut.status).toBe(302)
+		expect(cookieValue(signedOut, SESSION_COOKIE)).toBe('')
+		expect(cookieValue(signedOut, LOGIN_ARRIVAL_COOKIE)).toBe('')
+	})
+
+	test('with password sign-in off, a correct password opens no login', async () => {
+		const { h, hasher, services } = passwordServices({ password: false, oidc: true })
+		const principalId = seedUser(h.sqlite, { sub: 'off', email: 'person@example.test' })
+		await h.repositories.passwords.enableEnrollment(principalId)
+		await h.repositories.passwords.upsertCredential(principalId, await hasher.hash('a valid long password'))
+		const response = await handleAuth(
+			post('/auth/login', { email: 'person@example.test', password: 'a valid long password' }),
+			services,
+			AUTH_ENV,
+			new TestContext(),
+		)
+		expect(response.status).toBe(404)
+		expect(await response.text()).toContain('Password sign-in is disabled.')
+		expect(cookieValue(response, SESSION_COOKIE)).toBeNull()
+		expect(cookieValue(response, LOGIN_ARRIVAL_COOKIE)).toBeNull()
+	})
 })
