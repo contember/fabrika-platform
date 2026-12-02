@@ -177,8 +177,8 @@ this one import.
   Control open a rewound object after 30 s instead of 360 s; `reconcile` never returns it. Every other deploy keeps the
   deferred default.
 - **Control issues a proxy secret per environment** because the provider declares `applicationHopSecret`
-  (`createCloudflareControlProvider`): the application Worker forwards every request to its object with it, and the
-  object refuses a request without it.
+  (`createCloudflareControlProvider`): the application Worker forwards every request it does not serve itself (the SPA
+  and link mounts' static requests, ADR-0065 §9) to its object with it, and the object refuses a request without it.
 - **Every framework variable of each generated config is the platform's** (`assertFrameworkVariables` in
   `src/bounds.ts`, before provisioning and before each deploy): a binding's `configureBinding` writes the config
   after the deployer injected its values, so the config is where `FABRIKA_CONTRACT_DIGEST` is checked.

@@ -6,6 +6,7 @@
 import { IamMembership } from '@fabrika/auth'
 import {
 	canonicalArtifactDigest,
+	type CompiledEndpointTable,
 	compileEndpointTable,
 	type ContractArtifact,
 	contractDigest,
@@ -56,11 +57,18 @@ import type { RequestExecutionContext } from '../fetch'
 import { FILE_SWEEP_JOB, FILE_SWEEP_SCHEDULE, FILE_SWEEP_TIMEOUT_MS, storedFileKinds } from '../files/kinds'
 import { FILE_SCAN_JOB, FILE_SCAN_SCHEDULE, type FileScanner, SCAN_LIMITS } from '../files/scan'
 import { type MailStandIn, resolveMailTransports } from '../jobs/mail'
-import { logReporter, type OperationsReporter, operationsReporter, operationsSettings, type ReportSource } from '../jobs/report'
+import {
+	logReporter,
+	type OperationsReporter,
+	operationsReporter,
+	type OperationsSettings,
+	operationsSettings,
+	type ReportSource,
+} from '../jobs/report'
 import { bindJobs, type ContractJobs, type ProcessSchedule } from '../jobs/runner'
 import { environmentScrubber } from '../jobs/scrub'
 import { hasShape } from './approved'
-import { browserConfigs } from './browser-config'
+import { type BrowserConfig, browserConfigs } from './browser-config'
 import { createCapabilityIssuer, requestIsReadOnly } from './capability'
 import type { ChallengeFetch, ChallengeWork } from './challenge'
 import { type ConnectFetch, wireImports } from './connect'
@@ -89,14 +97,14 @@ import {
 } from './egress'
 import type { CapturedEnvironment } from './environment'
 import { FailureReports, type HandlerErrorSink } from './failures'
-import { applicationPolicy } from './headers'
+import { applicationPolicy, type HeaderPolicy } from './headers'
 import type { ContractDatabase, ContractImplementation, ImplementationDatabase } from './implement'
-import { InstallableApp } from './installable'
 import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration } from './invocation'
 import type { ReadDirectory } from './membership'
 import type { NotifyRules } from './notify'
 import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedureAdmission, publicShareOf } from './public'
 import { isVapidPublicKey, readPushKeys } from './push-subscription'
+import { staticEndpoints, type StaticRuntime } from './statics'
 import { readTokenKeys, type RuntimePurpose, SignedTokens } from './tokens'
 import { appUrl, readAppOrigin } from './urls'
 import type { BindableWebhook } from './webhook'
@@ -864,6 +872,80 @@ function sameActions(left: readonly string[], right: readonly string[]): boolean
 	return left.length === right.length && [...left].sort().every((action, index) => action === sorted[index])
 }
 
+/** Each SPA mount's browser config, which reports to Operations only where the environment has a valid DSN. */
+function mountConfigs(
+	artifact: ContractArtifact,
+	environment: CapturedEnvironment,
+	operations: OperationsSettings | null,
+	problems: string[],
+): ReadonlyMap<string, BrowserConfig> {
+	return browserConfigs(artifact, environment, {
+		dsn: operations === null ? null : (environment.framework['FABRIKA_OPERATIONS_DSN'] ?? '').trim(),
+		release: environment.framework['FABRIKA_RELEASE']?.trim() || null,
+	}, problems)
+}
+
+/**
+ * What every request is selected, checked and answered with, from the artifact and the framework variables: one
+ * construction for the object's runtime and the Worker's static answers, so the two cannot drift apart.
+ */
+interface RequestFoundation {
+	readonly table: CompiledEndpointTable
+	readonly digests: ReadonlyMap<string, string>
+	readonly policy: HeaderPolicy
+	readonly verifier: TokenVerifier
+	readonly audience: string
+	/** The contract's actions, sorted: what a caller document lists a pattern grant as. */
+	readonly actions: readonly string[]
+}
+
+function requestFoundation(artifact: ContractArtifact, variables: FrameworkVariables, iam: IamKeySource): RequestFoundation {
+	return {
+		table: compileEndpointTable(artifact),
+		digests: new Map(artifact.endpoints.map((row) => [row.id, endpointDigest(artifact, row)])),
+		policy: applicationPolicy(artifact.csp, variables.operationsOrigin),
+		verifier: new TokenVerifier({ getJwks: () => platformCall(() => iam.getJwks()), issuer: variables.issuer }),
+		audience: variables.iamAppId,
+		actions: Object.freeze(Object.keys(artifact.actions).sort()),
+	}
+}
+
+export interface StaticsOptions {
+	/** The contract artifact the build compiled, in its shared encoding (`BootOptions.approvedContract`). */
+	readonly approvedContract: string
+	readonly environment: CapturedEnvironment
+	readonly iam: IamKeySource
+	readonly assets: SpaAssets | undefined
+}
+
+/**
+ * What the Cloudflare Worker serves the SPA and link mounts with, from the bundled artifact and the environment alone:
+ * no application module, no database, no object. `null` when any of it has a problem: the object's boot reports it,
+ * and the Worker hands every request to the object.
+ */
+export function bootStatics(options: StaticsOptions): StaticRuntime | null {
+	const problems: string[] = []
+	let artifact: ContractArtifact
+	try {
+		artifact = approvedArtifact(options.approvedContract, options.environment.framework, problems)
+	} catch {
+		return null
+	}
+	const variables = readFramework(options.environment.framework, artifact.app, problems)
+	const configs = mountConfigs(artifact, options.environment, operationsSettings(options.environment.framework, problems), problems)
+	if (problems.length > 0) {
+		return null
+	}
+	const { table, digests, policy, verifier, audience, actions } = requestFoundation(artifact, variables, options.iam)
+	return {
+		table,
+		digests,
+		endpoints: staticEndpoints(artifact, configs),
+		policy,
+		parts: { verification: { verifier, audience }, assets: options.assets ?? null, actions },
+	}
+}
+
 export function boot(app: ContractImplementation, options: BootOptions): ContractApp {
 	const binding: Binding = { release: null }
 	try {
@@ -919,7 +1001,8 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const framework = bound?.framework ?? null
 	frameworkProblems(artifact, framework, problems)
 	const database = bound?.database ?? null
-	const verifier = new TokenVerifier({ getJwks: () => platformCall(() => options.iam.getJwks()), issuer: variables.issuer })
+	const foundation = requestFoundation(artifact, variables, options.iam)
+	const { verifier, table } = foundation
 	const workloadReporter = reporterFor('fabrika.workloads')
 	const workloads = workloadCredentials({
 		artifact,
@@ -940,10 +1023,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		),
 		fallback: (request) => platformCall(() => fetch(request)),
 	}, problems)
-	const configs = browserConfigs(artifact, options.environment, {
-		dsn: operations === null ? null : (options.environment.framework['FABRIKA_OPERATIONS_DSN'] ?? '').trim(),
-		release: options.environment.framework['FABRIKA_RELEASE']?.trim() || null,
-	}, problems)
+	const configs = mountConfigs(artifact, options.environment, operations, problems)
 	// A token of a deployed IAM never carries a loopback issuer, so a deployed application is never local.
 	const local = variables.issuer !== '' && isLoopbackHost(new URL(variables.issuer).hostname)
 	const providers = options.emailProviders ?? builtinEmailProviders
@@ -968,6 +1048,8 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	}
 
 	const rows = new Map(artifact.endpoints.map((row) => [row.id, row]))
+	// Built from the artifact, as the Cloudflare Worker builds them (`bootStatics`); the surface must match it, below.
+	const statics = staticEndpoints(artifact, configs)
 	const endpoints = new Map<string, ServedEndpoint>()
 	const handlers = app.handlers(options.environment.application, { capabilities: issuer.authority })
 	const declared = new Set<string>()
@@ -985,17 +1067,11 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 			if (approvedSpa?.kind !== 'spa' || approvedSpa.prefix !== mount.prefix || approvedSpa.dir !== mount.dir) {
 				problems.push(unapproved(`mount '${name}'`, 'prefix or directory'))
 			}
-			const row = rows.get(name)
-			const config = configs.get(name)
-			if (config !== undefined && isCredentialed(row)) {
-				const install = new InstallableApp({ app: artifact.app, displayName: artifact.displayName, mount: name, prefix: mount.prefix })
-				endpoints.set(name, { kind: 'spa', row, prefix: mount.prefix, dir: mount.dir, config, install })
-			} else if (config !== undefined && row?.kind === 'public-spa') {
-				endpoints.set(name, { kind: 'public-spa', row, prefix: mount.prefix, dir: mount.dir, config })
-			}
-			const bare = rows.get(spaPrefixRowId(name))
-			if (bare !== undefined) {
-				endpoints.set(bare.id, { kind: 'spa-prefix', row: bare, prefix: mount.prefix })
+			for (const id of [name, spaPrefixRowId(name)]) {
+				const served = statics.get(id)
+				if (served !== undefined) {
+					endpoints.set(id, served)
+				}
 			}
 		} else if (mount.kind === 'rpc' || mount.kind === 'link') {
 			const approvedMount = artifact.mounts[name]
@@ -1006,9 +1082,9 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 				if (approvedMount?.kind === 'link' && approvedMount.spa !== mount.spa) {
 					problems.push(unapproved(`mount '${name}'`, 'directory'))
 				}
-				const row = rows.get(name)
-				if (row !== undefined) {
-					endpoints.set(name, { kind: 'link-spa', row, prefix: mount.prefix, dir: mount.spa })
+				const served = statics.get(name)
+				if (served !== undefined) {
+					endpoints.set(name, served)
 				}
 			}
 			for (const { id, path, procedure } of declaredProcedures(name, mount.procedures)) {
@@ -1085,7 +1161,6 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		}
 	}
 	const membership = membershipRpc === undefined ? null : new IamMembership(membershipRpc, variables.iamAppId)
-	const table = compileEndpointTable(artifact)
 	const notify: NotifyRules = Object.freeze({
 		declared: artifact.notifications === true,
 		actions: new Set(Object.keys(artifact.actions)),
@@ -1233,14 +1308,10 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	}
 
 	const runtime = new ContractRuntime({
-		table,
+		...foundation,
 		notify,
 		endpoints,
-		digests: new Map(artifact.endpoints.map((row) => [row.id, endpointDigest(artifact, row)])),
-		verifier,
-		audience: variables.iamAppId,
 		proxySecretDigest: proxySecret,
-		policy: applicationPolicy(artifact.csp, variables.operationsOrigin),
 		database,
 		ownedDimensions: owned,
 		containers,
@@ -1258,7 +1329,6 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		fileKinds,
 		failures: new FailureReports(reporterFor('fabrika.requests'), { reveal: options.revealHandlerErrors ?? null }),
 		kick: jobs.kick,
-		actions: Object.freeze(Object.keys(artifact.actions).sort()),
 		publicShare: new InFlightShare(publicShareOf(options.connections ?? DEFAULT_CONNECTIONS)),
 		clientVouched: options.clientAddress === 'vouched',
 		tokens,

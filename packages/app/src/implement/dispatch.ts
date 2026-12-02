@@ -7,13 +7,11 @@
 import type { IamMembership, MembershipRequestCaller } from '@fabrika/auth'
 import {
 	AGENT_CALLER,
-	agentScopeAdmits,
 	answersFile,
 	type CapabilitiesRequirement,
 	type CompiledEndpointTable,
 	type CredentialedEndpoint,
 	DELEGATION_HEADER,
-	ENDPOINT_HEADER,
 	type EndpointPlan,
 	type EndpointRow,
 	type ExportDescription,
@@ -22,21 +20,17 @@ import {
 	isAttachmentShape,
 	isFileShape,
 	isRedirectShape,
-	type LinkTokenClaims,
 	matchAction,
-	parseEndpointHeader,
 	parseRelationInside,
 	type PermissionEntry,
 	permits,
 	planEndpoint,
 	PROXY_SECRET_HEADER,
-	PROXY_TOKEN_HEADER,
 	rawRequestTarget,
 	type RedirectShape,
 	RELATION_INSIDE_SCOPE_TYPE,
 	RELATION_SCOPE_TYPE,
 	sameOriginTarget,
-	satisfies,
 	type SchemaShape,
 	type ScopeBinding,
 	scopedValues,
@@ -57,12 +51,9 @@ import { fileFieldsOf } from '../contract/build'
 import type { CallerDeclaration } from '../contract/caller'
 import {
 	bodyDeadlineMs,
-	BROWSER_CONFIG_FILE,
 	CHALLENGE_FIELD,
 	FILE_INPUT_PART,
 	FORM_MULTIPART_TYPE,
-	joinPath,
-	PAGE_CALLER_FILE,
 	PROCEDURE_LIMITS,
 	PUSH_INBOX_LIMITS,
 	WEBHOOK_BINDING_PARAMETER,
@@ -82,12 +73,10 @@ import type { RequestExecutionContext } from '../fetch'
 import { FileWork, type StoredFileKinds, storedFilesHandle } from '../files/kinds'
 import { FileDownload, fileResponse, withFileTreatment } from '../files/treatment'
 import { zodSchemaOf } from '../schema/data-schema'
-import { namesSourceMap } from '../source-map-path'
-import { abortedBody, bootstrapPath, bootstrapResponse, readBodyInTime, withBootstrap } from './anonymous'
+import { abortedBody, readBodyInTime } from './anonymous'
 import { approvedInput, approvedOutput } from './approved'
 import { attachmentResponse } from './attachment'
 import { boundedStream, type Deadline, deadline, handlerSignal, readBoundedBytes } from './bounded'
-import type { BrowserConfig } from './browser-config'
 import { resolveCaller } from './caller'
 import {
 	type AppCapability,
@@ -106,7 +95,6 @@ import type { FailureReports } from './failures'
 import { ServerFault } from './faults'
 import { type HeaderPolicy, withHeaderPolicy } from './headers'
 import type { ContractDatabase } from './implement'
-import type { InstallableApp } from './installable'
 import {
 	boundTo,
 	boundWebhookApp,
@@ -132,12 +120,14 @@ import {
 import { multipartBoundary, MultipartError, multipartParts, type MultipartReader } from './multipart'
 import { notifier, type Notify, type NotifyRules } from './notify'
 import { paramsObject, urlParams } from './params'
-import { type AgentGrant, globalHolds, pageCallerOf, presentedBy, type Principal } from './principal'
+import { globalHolds } from './principal'
 import { project, ProjectionRefusedError } from './project'
 import { bucketsOf, DEFAULT_ADMISSION, type InFlightShare, type ProcedureAdmission, requestClient } from './public'
 import { pushInboxRequest, type PushSubscriptionAnswer, pushSubscriptionRequest } from './push-subscription'
 import { type PushInboxAnswer, pushWorkerResponse } from './push-worker'
 import { answersJson, type KeyedRequest, recorded, replayed, requestIdentity, requestKeyOf, validatedOutput } from './receipts'
+import { admitContentType, authorize, type Caller, checkEndpointDecision, mediaType } from './request-checks'
+import { serveStatic, type SpaAssets, type StaticEndpoint, type StaticParts } from './statics'
 import { type TerminalIdentification, terminalIdentification } from './terminals'
 import type { SignedTokens } from './tokens'
 import type { AppUrl } from './urls'
@@ -234,10 +224,7 @@ export function proxySecretDigest(secret: string): Uint8Array {
 	return createHash('sha256').update(secret).digest()
 }
 
-/** Serves the files of an SPA mount. The runtime adapter supplies it: Workers Assets, or the build output on disk. */
-export interface SpaAssets {
-	serve(mount: { readonly prefix: string; readonly dir: string }, request: Request): Promise<Response>
-}
+export type { SpaAssets } from './statics'
 
 /** What a procedure's context carries beyond its access form, decided once from the artifact. */
 export interface Facilities {
@@ -289,15 +276,7 @@ export type ServedEndpoint =
 	}
 	/** What an export's consumer vendors, behind the export's own callers. */
 	| { readonly kind: 'description'; readonly row: CredentialedEndpoint; readonly description: ExportDescription }
-	/** A credentialed SPA mount, installable as an application under its own access (ADR-0087). */
-	| {
-		readonly kind: 'spa'
-		readonly row: CredentialedEndpoint
-		readonly prefix: string
-		readonly dir: string
-		readonly config: BrowserConfig
-		readonly install: InstallableApp
-	}
+	| StaticEndpoint
 	/** The Web Push service worker (ADR-0088): a fixed script of this release, under the row's own access. */
 	| { readonly kind: 'push-worker'; readonly row: CredentialedEndpoint }
 	/**
@@ -308,13 +287,7 @@ export type ServedEndpoint =
 	| { readonly kind: 'push-subscription'; readonly row: CredentialedEndpoint; readonly admission: ProcedureAdmission; readonly key: string | null }
 	/** The Web Push inbox row (ADR-0088 §4–§6): the caller's unseen notifications for a subscription, checked as read. */
 	| { readonly kind: 'push-inbox'; readonly row: CredentialedEndpoint; readonly admission: ProcedureAdmission }
-	/** An SPA mount's bare prefix (`/admin`): the proxy admitted it under the mount's access; it redirects to `/admin/`. */
-	| { readonly kind: 'spa-prefix'; readonly row: EndpointRow; readonly prefix: string }
-	/** An SPA anyone opens: anonymous, served without a token. */
-	| { readonly kind: 'public-spa'; readonly row: EndpointRow; readonly prefix: string; readonly dir: string; readonly config: BrowserConfig }
 	| { readonly kind: 'health'; readonly row: EndpointRow }
-	/** The shell of a link mount's share SPA: anonymous, and served with the fragment bootstrap. */
-	| { readonly kind: 'link-spa'; readonly row: EndpointRow; readonly prefix: string; readonly dir: string }
 	| {
 		/** A procedure anyone calls: its handler runs as the endpoint's own workload, holding `actions` only. */
 		readonly kind: 'public'
@@ -447,19 +420,6 @@ export interface RuntimeParts {
 	readonly certificates: CertificateVariables
 }
 
-interface Caller {
-	readonly principal: Principal
-	/** The agent a person's token acts for (`ctx.agent`), or `null`. */
-	readonly agent: AgentGrant | null
-	/** The principal id a capability is granted to: the token's subject. */
-	readonly subject: string
-	readonly perms: PermissionEntry[]
-	/** The verified token, which IAM resolves the caller from on a membership request. */
-	readonly token: string
-	/** The mount and chain a share-link token is bound to. */
-	readonly link: LinkTokenClaims | null
-}
-
 /** The proxy's id of this request (proxy-core's `REQUEST_ID_HEADER`); a delegation grant is bound to it. */
 const REQUEST_ID_HEADER = 'X-Request-Id'
 /** A binding id is a UUID; anything else names no binding and reaches no query. */
@@ -472,26 +432,6 @@ interface Access {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/** The media type of a `Content-Type` value, without parameters, lower-cased. */
-function mediaType(header: string | null): string | null {
-	const type = header?.split(';')[0]?.trim().toLowerCase()
-	return type === undefined || type === '' ? null : type
-}
-
-function describeRequirement(row: CredentialedEndpoint): string {
-	const { requirement } = row
-	switch (requirement.kind) {
-		case 'member':
-			return 'a permission in this application'
-		case 'action':
-			return `'${requirement.action}' in some scope`
-		case 'anyOf':
-			return `any of ${requirement.actions.map((action) => `'${action}'`).join(', ')} as a global grant`
-		case 'capabilities':
-			return `each of ${Object.values(requirement.capabilities).map((capability) => `'${capability.action}'`).join(', ')} in some scope`
-	}
 }
 
 export class ContractRuntime {
@@ -538,7 +478,7 @@ export class ContractRuntime {
 			}
 			where = served.row.id
 			selected = true
-			this.#checkEndpoint(served, request)
+			checkEndpointDecision(served, request, this.#parts.digests)
 			// Counted from here, while it authorizes and uploads too, until it settled.
 			const admission = admitInvocation(invocationKind(served))
 			if (admission === null) {
@@ -573,12 +513,11 @@ export class ContractRuntime {
 		switch (served.kind) {
 			case 'health':
 				return jsonResponse({ status: 'ok' }, 200)
-			case 'spa': {
-				const caller = await this.#authorize(served.row, request)
-				return await this.#spaFile(served, request, caller, served.install)
-			}
+			case 'spa':
 			case 'public-spa':
-				return await this.#spaFile(served, request, null, null)
+			case 'spa-prefix':
+			case 'link-spa':
+				return await serveStatic(served, request, this.#staticParts())
 			case 'push-worker':
 				await this.#authorize(served.row, request)
 				return pushWorkerResponse()
@@ -586,13 +525,6 @@ export class ContractRuntime {
 				return await this.#pushSubscription(served, request, exec)
 			case 'push-inbox':
 				return await this.#pushInbox(served, request, exec)
-			case 'spa-prefix':
-				return new Response(null, { status: 308, headers: { Location: `${served.prefix}/${new URL(request.url).search}` } })
-			case 'link-spa':
-				if (rawRequestTarget(request.url).pathname === bootstrapPath(served.prefix)) {
-					return bootstrapResponse()
-				}
-				return await withBootstrap(await this.#asset(served, request), served.prefix)
 			case 'procedure':
 				return await this.#procedure(served, request, exec)
 			case 'public':
@@ -609,47 +541,6 @@ export class ContractRuntime {
 	}
 
 	/**
-	 * An SPA mount's files, at `<prefix>/__fabrika-config.json` its browser config (`browser-config.ts`), and at
-	 * `<prefix>/__fabrika-me.json` the caller document of the person the mount admitted. A public mount admits no one:
-	 * the proxy forwards no token there, so it cannot say whether the visitor is signed in. A credentialed mount also
-	 * serves its web app manifest and icons, and its pages link them (`installable.ts`); a public mount is no application
-	 * to install.
-	 */
-	async #spaFile(
-		served: { readonly prefix: string; readonly dir: string; readonly config: BrowserConfig },
-		request: Request,
-		caller: Caller | null,
-		install: InstallableApp | null,
-	): Promise<Response> {
-		const path = rawRequestTarget(request.url).pathname
-		if (path === joinPath(served.prefix, BROWSER_CONFIG_FILE)) {
-			return jsonResponse(served.config, 200)
-		}
-		if (path === joinPath(served.prefix, PAGE_CALLER_FILE)) {
-			if (caller === null || caller.principal.kind !== 'user') {
-				throw new UnauthorizedError('A public page carries no caller')
-			}
-			return jsonResponse(pageCallerOf(caller.principal, caller.perms, this.#parts.actions), 200)
-		}
-		if (install === null) {
-			return await this.#asset(served, request)
-		}
-		const installable = install.file(path)
-		return installable === null ? await install.page(await this.#asset(served, request)) : await installable
-	}
-
-	/**
-	 * A file of the mount's directory. A source map goes to Operations at build and is never served: it holds the source.
-	 * The check reads the path as the asset servers resolve it (`namesSourceMap`), so no spelling of one reaches them.
-	 */
-	async #asset(served: { readonly prefix: string; readonly dir: string }, request: Request): Promise<Response> {
-		if (namesSourceMap(rawRequestTarget(request.url).pathname)) {
-			throw new NotFoundError('A source map is not served')
-		}
-		return await this.#assets().serve({ prefix: served.prefix, dir: served.dir }, request)
-	}
-
-	/**
 	 * The proxy proves it sent the request with the secret of this application environment (ADR-0022 rule 5). The
 	 * fixed-size digests are compared in constant time, so neither the length nor a prefix of the secret leaks.
 	 */
@@ -662,75 +553,14 @@ export class ContractRuntime {
 		return presented !== '' && timingSafeEqual(proxySecretDigest(presented), expected)
 	}
 
-	/**
-	 * The proxy names the endpoint it selected and the digest of the rules it applied. Any disagreement with this
-	 * version's own selection or rules is a 503, so no request is served under rules the proxy did not apply. A
-	 * health endpoint answers a constant and is what the platform's liveness probe dials directly, so it alone may
-	 * arrive without the header.
-	 */
-	#checkEndpoint(served: ServedEndpoint, request: Request): void {
-		const header = request.headers.get(ENDPOINT_HEADER)
-		if (header === null && served.kind === 'health') {
-			return
-		}
-		const named = header === null ? null : parseEndpointHeader(header)
-		if (named === null) {
-			throw new ServerFault('endpoint_decision_missing', `'${served.row.id}' was reached without the proxy's endpoint decision`, 503)
-		}
-		if (named.id !== served.row.id || named.digest !== this.#parts.digests.get(served.row.id)) {
-			throw new ServerFault(
-				'endpoint_decision_mismatch',
-				`the proxy applied '${named.id}' with other rules than this version serves '${served.row.id}' with`,
-				503,
-			)
-		}
-	}
-
-	#assets(): SpaAssets {
-		const assets = this.#parts.assets
-		if (assets === null) {
-			throw new ServerFault('facility_unbound', 'no asset server serves the SPA')
-		}
-		return assets
+	/** What a static endpoint is served with: the same token check, files and actions as every other endpoint. */
+	#staticParts(): StaticParts {
+		return { verification: this.#parts, assets: this.#parts.assets, actions: this.#parts.actions }
 	}
 
 	/** Token, caller kind, requirement, then admission. */
 	async #authorize(row: CredentialedEndpoint, request: Request): Promise<Caller> {
-		const token = request.headers.get(PROXY_TOKEN_HEADER)?.trim() ?? ''
-		if (token === '') {
-			throw new UnauthorizedError('This endpoint needs a credential, and the request carries none')
-		}
-		const verified = await this.#parts.verifier.verify(token, this.#parts.audience)
-		if (!verified.ok) {
-			if (verified.reason === 'unavailable') {
-				throw new ServerFault('key_set_unavailable', 'the IAM key set could not be fetched; nothing was checked', 503)
-			}
-			throw new UnauthorizedError('The credential does not verify')
-		}
-		const presented = presentedBy(verified.claims)
-		if (presented === 'no_mailbox') {
-			throw new UnauthorizedError('The credential names a person without an address')
-		}
-		if (presented === 'no_caller' || !row.callers.includes(presented.caller)) {
-			const caller = presented === 'no_caller' ? 'resource' : presented.caller
-			throw new ForbiddenError(`A ${caller} caller cannot call '${row.id}' (callers: ${row.callers.join(', ')})`)
-		}
-		// The proxy's scope check, repeated as authorization (ADR-0090 §3): a `read` grant reaches no mutation.
-		if (presented.agent !== null && !agentScopeAdmits(presented.agent.scope.mode, row.kind)) {
-			throw new ForbiddenError(`An agent's ${presented.agent.scope.mode} grant cannot call the ${row.kind} '${row.id}'`)
-		}
-		if (!satisfies(row.requirement, verified.claims.perms)) {
-			throw new ForbiddenError(`'${row.id}' needs ${describeRequirement(row)}, and the caller holds none`)
-		}
-		admit(row, request)
-		return {
-			principal: presented.principal,
-			agent: presented.agent,
-			subject: verified.claims.sub,
-			perms: verified.claims.perms,
-			token,
-			link: verified.claims.link ?? null,
-		}
+		return await authorize(this.#parts, row, request)
 	}
 
 	/**
@@ -2140,18 +1970,6 @@ function publicSubject(endpoint: string): string {
 	return `public:${endpoint}`
 }
 
-/**
- * Admission. A request that carries no `Authorization` header is authenticated by the session cookie the proxy
- * redeemed; when it is not a `GET`, it must come from this origin. A cross-site page cannot add the header: it is
- * not CORS-safelisted, and the application answers no preflight.
- */
-function admit(row: CredentialedEndpoint, request: Request): void {
-	if (request.method !== 'GET' && !request.headers.has('Authorization') && request.headers.get('Sec-Fetch-Site') !== 'same-origin') {
-		throw new HttpError(403, 'admission', 'A session request that is not a GET must be same-origin (Sec-Fetch-Site: same-origin)')
-	}
-	admitContentType(row, request)
-}
-
 /** What one part adds to a multipart body beside its bytes: its delimiter and its headers, at most. */
 const MULTIPART_PART_OVERHEAD = PROCEDURE_LIMITS.maxPartHeaderBytes + 128
 
@@ -2177,16 +1995,6 @@ function multipartFailure(error: unknown, parts: MultipartReader, deadline: Abor
 		return new HttpError(400, 'multipart', `The body is not the multipart/form-data the form reads: ${broken.message}`)
 	}
 	return error
-}
-
-/** The content types an endpoint admits; an anonymous endpoint has no session, so this is its whole admission. */
-function admitContentType(row: EndpointRow, request: Request): void {
-	if (row.admission !== null) {
-		const type = mediaType(request.headers.get('Content-Type'))
-		if (type === null || !row.admission.contentTypes.includes(type)) {
-			throw new HttpError(400, 'admission', `'${row.id}' admits Content-Type ${row.admission.contentTypes.join(' or ')}`)
-		}
-	}
 }
 
 /** An anonymous endpoint's body limit: the framework's, because the proxy never sees the body. */

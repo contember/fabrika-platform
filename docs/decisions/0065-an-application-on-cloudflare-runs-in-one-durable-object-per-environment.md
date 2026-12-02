@@ -36,10 +36,10 @@ to the object for every statement pays that latency per statement, and cannot ho
 ## Decision
 
 **On Cloudflare, an application environment runs in one Durable Object, which boots the application and owns its
-SQLite database. The Worker only forwards each request to it.**
+SQLite database. The Worker serves the SPA and link mounts' files itself (§9) and forwards every other request to it.**
 
 1. **One object per `<app>@<env>`.** The application's Worker exports the object class; its `fetch` forwards every
-   request to the object named by the environment, and its `scheduled` handler forwards the repair tick (§5). The object
+   request but a static one (§9) to the object named by the environment, and its `scheduled` handler forwards the repair tick (§5). The object
    boots the application once and runs every handler, job and webhook delivery itself, so a transaction never crosses
    a network hop.
 2. **The invocation transaction is `ctx.storage.transaction`.** `@fabrika/db` runs on a `DatabaseEngine` of its
@@ -126,8 +126,20 @@ SQLite database. The Worker only forwards each request to it.**
    Worker declares no `assets`, the deploy binds `ASSETS` to a directory beside its config and, after the
    application's build, copies each mount's directory into it at the mount's prefix, the most specific mount owning a
    path, without what the mount's own `.assetsignore` excludes (wrangler's rules, which read only the uploaded
-   directory's root) and without version control metadata; the object asks the binding for the request path as it is, and for a path that names no file for the mount's
+   directory's root) and without version control metadata; the binding is asked for the request path as it is, and for a path that names no file for the mount's
    `index.html`. A Worker that declares its own `assets` keeps them.
+
+   **The Worker answers a static request itself.** A GET or HEAD whose endpoint, selected by the planner over the
+   bundled artifact's table, is an SPA mount, its bare prefix or a link mount's shell reads no data and writes nothing,
+   so it never needs the object: a file, a page route's `index.html`, the browser config, the caller document, the web
+   app manifest and icons, the share bootstrap. The Worker builds those endpoints once per isolate from the artifact
+   the build bundled (its digest checked against `FABRIKA_CONTRACT_DIGEST`) and the environment, without the
+   application's module, and serves them with the object's own code: the proxy's endpoint decision checked, a
+   credentialed mount's token verified through the `IAM` binding and its caller and requirement authorized, the
+   header policy applied. Any refusal or failure, and every other request, goes to the object untouched, so every
+   error answer stays the object's. Measured on a production installation before this change, a cold first load spent
+   about 0.5 s of each page's HTML and 0.7 s of a 1 MB chunk in the hop to the object and its Assets pass-through, and
+   a static request that met a booting object waited for its boot.
 
 ## Consequences
 
@@ -143,6 +155,14 @@ SQLite database. The Worker only forwards each request to it.**
   ([ADR-0070](0070-data-protection-of-an-application-environment-on-cloudflare.md)).
 - Local runs and tests need Lopata 0.30 or newer, which implements an object's `storage.transaction` over
   `bun:sqlite` and nests it as workerd does.
+- A static request neither wakes the object nor waits for it, and the object's thread serves only the
+  application's calls. Building the static endpoints costs each new Worker isolate its first GET's parse and digest of
+  the artifact (tens of ms for 200 endpoints), the same work the object's boot does. Each isolate also holds its own
+  copy of IAM's key set: its first credentialed static request asks the `IAM` binding for it, and again once the
+  600 s cache expires, where before only the environment's one object did; a cold page load whose chunk requests
+  arrive in parallel at a new isolate may each ask, because workerd shares no in-flight I/O between requests. It is the framework's Worker,
+  so an environment gets it when its application raises its framework pin and deploys; a platform upgrade alone
+  changes no generated file, variable or binding, and an older framework's Worker keeps forwarding everything.
 - An application declares no `assets` for its SPA. An existing environment converges on its next deploy: a Worker
   without `assets` gets the staged directory, and one whose committed config declares `assets` keeps serving from it.
   The staged layout is the request path, which an older object asks for unchanged, so only the `index.html` of a deep

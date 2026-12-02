@@ -152,6 +152,11 @@ function objectRecovery(state: ApplicationState): OpsRecovery | null {
  */
 const FRAMEWORK_BINDINGS: ReadonlySet<string> = new Set(['IAM', CLOUDFLARE_ASSETS_BINDING, CLOUDFLARE_VERSION_BINDING])
 
+/** The environment the application boots with: the Worker's, without the framework's bindings. */
+export function applicationEnvironment(env: Readonly<Record<string, unknown>>): CapturedEnvironment {
+	return captureEnvironment(Object.fromEntries(Object.entries(env).filter(([name]) => !FRAMEWORK_BINDINGS.has(name))))
+}
+
 /** A version id is what the binding's `id` holds; anything else, or no binding (a local run), is no version. */
 const WORKER_VERSION_ID = /^[A-Za-z0-9-]{1,64}$/
 
@@ -435,7 +440,7 @@ async function attach(
 	if (importing(state.storage)) {
 		throw new ImportInProgress('import_in_progress')
 	}
-	const environment = captureEnvironment(Object.fromEntries(Object.entries(env).filter(([name]) => !FRAMEWORK_BINDINGS.has(name))))
+	const environment = applicationEnvironment(env)
 	const crashes = environmentCrashReporter(environment, setup.options.operationsFetch)
 	try {
 		const booted = await attachOnce(setup, state, env, environment, crashes)

@@ -90,9 +90,10 @@ src/
   from-row.ts         fromRow: a row as an output object (snake → camel, Date → ISO, then the schema); fromPage: a list's page
   agent-skill.ts      @fabrika/app/agent-skill — reads skill/; installedAppAgentSkill; renderAgentsFile (node:fs)
   fetch.ts            FetchService and RequestExecutionContext: what both runtime adapters serve
-  cloudflare.ts       Worker module adapter and lifecycle types; createContractWorker: the Worker that forwards each
-                      request and the repair tick to the environment's Durable Object, and an ops request to the
-                      object its body names; re-exports FabrikaApplication
+  cloudflare.ts       Worker module adapter and lifecycle types; createContractWorker: the Worker that serves the SPA
+                      and link mounts' static requests itself (implement/statics.ts), forwards every other request
+                      and the repair tick to the environment's Durable Object, and an ops request to the object its
+                      body names; re-exports FabrikaApplication
   cloudflare/         what @fabrika/app/cloudflare runs (ADR-0065)
     application.ts    FabrikaApplication, the environment's one Durable Object: verifies the hop, migrates its SQLite,
                       boots the application once per isolate, serves requests, the alarm and the repair tick; registerApplication
@@ -224,8 +225,11 @@ src/
     serve.ts          serve(contract, { database, deps }) and defineDeps: serving a kit contract
     types.ts          the handler types: HandlersOf, ExactHandlers, AccessContext
     invocation.ts     siteHandler (serve's tree leaf), the declaration's parse, Invocation, ctx.db by access form
-    boot.ts           boot: framework variables, refusals, handler binding; each runtime's issuer
+    boot.ts           boot: framework variables, refusals, handler binding; each runtime's issuer; bootStatics, the
+                      Cloudflare Worker's static endpoints from the bundled artifact alone
     dispatch.ts       ContractRuntime: the per-request pipeline and the error envelope
+    request-checks.ts the proxy's endpoint decision, and a credentialed row's token, caller, requirement and admission
+    statics.ts        the SPA and link mounts' answers, shared by dispatch and the Worker (answerStatic, ADR-0065 §9)
     capability.ts     Ref, Within, createCapabilityIssuer (a mint and its CapabilityAuthority)
     membership.ts     creates, ctx.members and ctx.links: requests to IAM through IamMembership
     terminals.ts      ctx.terminals: the identifications at a terminal (ADR-0067), asked of IAM with the request's credential
@@ -1274,7 +1278,10 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   compiled in a child process, in the shared encoding (`encodeArtifact`); `boot` decodes it (`parseEncodedArtifact`)
   and checks its digest instead of compiling the contract, which would not fit a large contract's evaluated schemas
   and its compile in the isolate's 128 MB.
-  `createContractWorker(load, { migrations, approvedContract })` registers the loader; the Worker's `fetch` removes `X-Fabrika-Tick` (`TICK_HEADER`), sets the proxy secret and forwards the request
+  `createContractWorker(load, { migrations, approvedContract })` registers the loader; the Worker's `fetch` answers a
+  GET or HEAD a static endpoint serves itself (`answerStatic` over `bootStatics`, built once per env from the bundled
+  artifact, with the object's endpoint check, authorization and header policy; any refusal goes to the object), and
+  for every other request removes `X-Fabrika-Tick` (`TICK_HEADER`), sets the proxy secret and forwards the request
   to the object `FABRIKA_APPLICATION_OBJECT` names in `FABRIKA_APPLICATION` (`application` without the object
   variables, an older deploy); its `scheduled` sends the repair tick there with the `scheduledTime`. Without
   `FABRIKA_PROXY_SECRET` or the binding it forwards nothing.
@@ -1337,7 +1344,7 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   `requireProxySecret`, `clientAddress: 'vouched'` (the proxy Worker sets the client address from `CF-Connecting-IP`),
   the R2 file store (`r2-files.ts`) and IAM's binding for keys, membership and workload tokens (`bindings.ts`).
 - **The SPA files come from `ASSETS`, whose directory mirrors the request paths** (`bindingAssets`): the deploy stages
-  each SPA and link mount's `dir` there at its prefix (`@fabrika/provider-cloudflare`'s `spa-assets.ts`), so the object
+  each SPA and link mount's `dir` there at its prefix (`@fabrika/provider-cloudflare`'s `spa-assets.ts`), so the Worker
   asks for the request as it came, and a page route the binding answers 404 (`isPageRoute` in `spa-fallback.ts`: a GET
   or HEAD whose last segment has no extension, or that accepts `text/html`) asks once more for `<prefix>/`, which
   Workers Assets answers with the mount's `index.html`, as `diskAssets` serves it; a missing asset stays 404 under both.

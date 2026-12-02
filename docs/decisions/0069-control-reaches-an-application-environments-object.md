@@ -135,8 +135,20 @@ The modes:
 | ----------- | --------------------------------------------------------------------------------------------------------------- |
 | `open`      | everything                                                                                                      |
 | `read-only` | reads and ops requests; a writing endpoint answers 503 with `Retry-After`; no job, kick, alarm or repair writes |
-| `closed`    | ops requests only; no job, kick, alarm or repair writes                                                         |
-| `inspect`   | ops requests only, and the application never boots: no migrations, no alarm, no jobs                            |
+| `closed`    | ops requests only; no job, kick, alarm or repair writes (the Worker still serves static requests, below)        |
+| `inspect`   | ops requests only, and the application never boots: no migrations, no alarm, no jobs (statics as in `closed`)   |
+
+**Static requests are served in every mode.** On Cloudflare the Worker answers the SPA and link mounts' files, browser
+config, caller document and install files itself
+([ADR-0065](0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §9), without asking the
+object for its mode: they read no data, write nothing, and neither wake nor boot the object, so no mode has anything
+of theirs to hold back, and on Bun, which has no barrier, they are served in every mode too. The barrier still guards
+every invocation: in `closed` and `inspect`, and while a boot fails, a person sees the application's shell and each of
+its calls answers 503 with `Retry-After`. That includes an environment without `FABRIKA_PROXY_SECRET`, whose object
+admits nothing: its statics are still served, which exposes nothing, because only the proxy's service binding reaches
+the Worker (ADR-0022 rule 1). A static request the Worker does not serve itself, because one of its checks
+refused it, reaches the object, which in those modes answers 503 instead of the refusal (a missing token answers 503,
+not 401).
 
 In `read-only` and `closed` an alarm that fires runs no work and writes nothing; scheduler repair runs when the object
 opens. `inspect` is for an object that must stay frozen: the original after a side restore, which must never boot
@@ -400,6 +412,7 @@ accepts.
 | A deploy is requested while not `open`                                 | Refused, unless it is the deploy of the operation that holds the lease                                |
 | The application fails to boot                                          | Ops requests are still served: the view is read, a transition is accepted                             |
 | An `inspect` object receives ordinary traffic                          | Refused; the application does not boot                                                                |
+| A static request arrives while not `open`                              | The Worker serves it; the object is neither reached nor booted                                        |
 | A wrong key or header, an unknown operation, a refused object name     | One answer for all, inside the prefix                                                                 |
 
 ## Consequences

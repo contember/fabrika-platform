@@ -95,7 +95,8 @@ environment** (rule 5). On Cloudflare the service binding is the authenticated h
 Worker has no public route, and nothing else can bind it
 ([ADR-0048](0048-bind-cloudflare-delivery-to-the-recorded-commit.md)), so the proxy Worker sends no proxy secret. The
 application Worker forwards each request to its environment's Durable Object with the secret, which the object
-verifies, because any Worker on the account can bind an exported object class
+verifies, because any Worker on the account can bind an exported object class; a static request of an SPA or link
+mount it answers itself, after the same endpoint check and authorization the object runs, with the same code
 ([ADR-0065](0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md)).
 This holds only against code without the account credential. A runner deploy runs none of the repository's code
 beside `CLOUDFLARE_API_TOKEN` ([ADR-0086](0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)); a local deploy runs the operator's own
