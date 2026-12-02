@@ -109,7 +109,8 @@ export async function runDeployJob(
 	const deps = await buildRunDeps(env, provider)
 	const result = await executeDeploy(deps, message)
 	if (result.status === 'deferred') {
-		await env.DEPLOY_QUEUE.send(message, { delaySeconds: DEPLOY_LOCK_REQUEUE_DELAY_S })
+		const next = result.waitingOn === undefined ? message : { ...message, waitingOn: result.waitingOn }
+		await env.DEPLOY_QUEUE.send(next, { delaySeconds: DEPLOY_LOCK_REQUEUE_DELAY_S })
 	}
 	return result
 }
@@ -156,7 +157,12 @@ export function decodeDeployJobMessage(payload: unknown): DeployJobMessage {
 const deployJobSchema = z.object({
 	runId: z.string().min(1),
 	dryRun: z.unknown(),
-}).transform(({ runId, dryRun }): DeployJobMessage => ({ runId, ...(dryRun === true ? { dryRun: true } : {}) }))
+	waitingOn: z.unknown(),
+}).transform(({ runId, dryRun, waitingOn }): DeployJobMessage => {
+	// Only a log line reads it, so a malformed one is dropped rather than losing the run's delivery.
+	const operation = z.string().uuid().safeParse(waitingOn)
+	return { runId, ...(dryRun === true ? { dryRun: true } : {}), ...(operation.success ? { waitingOn: operation.data } : {}) }
+})
 
 const namespaceJobSchema = z.object({
 	namespaceId: z.string().min(1),

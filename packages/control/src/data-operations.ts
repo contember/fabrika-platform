@@ -806,6 +806,31 @@ export async function recordedMaintenance(
 	deps: { repositories: Pick<ControlRepositories, 'dataOperations'> },
 	target: OpsTarget,
 ): Promise<OpsMode | 'unsettled'> {
+	const deciding = await decidingOperation(deps, target)
+	if (deciding === null) return 'open'
+	if (deciding.state === 'succeeded') return deciding.target_mode
+	if (deciding.state === 'failed' && failedOpen(deciding)) return 'open'
+	return 'unsettled'
+}
+
+/**
+ * The backup that decides the environment's recorded mode while it still runs, or `null`. The maintenance pass drives a
+ * backup to its end without a person, a failed one reopening the object; a running restore, recovery or migration may
+ * wait for a person's recovery instead, so nothing waits for one of those.
+ */
+export async function runningBackup(
+	deps: { repositories: Pick<ControlRepositories, 'dataOperations'> },
+	target: OpsTarget,
+): Promise<DataOperationRow | null> {
+	const deciding = await decidingOperation(deps, target)
+	return deciding?.state === 'running' && deciding.kind === 'backup' ? deciding : null
+}
+
+/** The newest operation that changed something, `null` when there is none. */
+async function decidingOperation(
+	deps: { repositories: Pick<ControlRepositories, 'dataOperations'> },
+	target: OpsTarget,
+): Promise<DataOperationRow | null> {
 	let before: string | undefined
 	for (;;) {
 		const page = await deps.repositories.dataOperations.listForEnvironment(target.appId, target.env, {
@@ -813,11 +838,9 @@ export async function recordedMaintenance(
 			limit: RECORDED_PAGE,
 		})
 		const deciding = page.find((operation) => !(operation.state === 'failed' && operation.error_code === NOT_SERVED_CODE))
-		if (deciding?.state === 'succeeded') return deciding.target_mode
-		if (deciding?.state === 'failed' && failedOpen(deciding)) return 'open'
-		if (deciding !== undefined) return 'unsettled'
+		if (deciding !== undefined) return deciding
 		const last = page.at(-1)
-		if (last === undefined || page.length < RECORDED_PAGE) return 'open'
+		if (last === undefined || page.length < RECORDED_PAGE) return null
 		before = last.id
 	}
 }
@@ -831,7 +854,7 @@ function failedOpen(operation: DataOperationRow): boolean {
 	return REOPENED_CODES.has(operation.error_code)
 }
 
-/** How many operations `recordedMaintenance` reads at once while it looks past the ones that changed nothing. */
+/** How many operations `decidingOperation` reads at once while it looks past the ones that changed nothing. */
 const RECORDED_PAGE = 20
 
 export async function listDataOperations(

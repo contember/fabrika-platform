@@ -502,7 +502,10 @@ other environment, before the provider prepares anything, and the write maps a r
   fenced write; any other 409 fails the operation `stale_generation`. A lost lease stops it with no further write or
   request. `executeDeploy` refuses an environment whose recorded mode (`recordedMaintenance`) is not `open`; the only
   deploy of such an environment is `executeDeployUnderLease`, which runs under the operation's live lease and never
-  releases it. `data.read` and `data.manage` are checked at the coordinates, `data.content.read` as a global grant only,
+  releases it. While the deciding operation is a running backup (`runningBackup`), which the maintenance pass ends without a
+  person, the run is `deferred` instead, pending and re-queued with the backup's id (`DeployJobMessage.waitingOn`),
+  until it ends or `DATA_OPERATION_WAIT_S` (20 minutes, below the stale-run sweep) passes since the run was created; a
+  waited run's log says how long it waited. A running restore, recovery or migration still refuses at once. `data.read` and `data.manage` are checked at the coordinates, `data.content.read` as a global grant only,
   and every denial is the 404 of an absent environment; `data.view` refuses an answer that carries content.
   An object whose release does not serve `state` or `migrate` answers 501 `{refused:'not_implemented'}`; the operation
   fails `not_served` at once instead of staying running, `recordedMaintenance` skips it, and deploys stay open.

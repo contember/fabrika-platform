@@ -440,6 +440,10 @@ describe('namespace provisioning outlives the request that asked for it', () => 
 
 		expect(decodeControlJobMessage({ runId: 'run-1' })).toEqual({ runId: 'run-1' })
 		expect(decodeControlJobMessage({ runId: 'run-1', dryRun: true })).toEqual({ runId: 'run-1', dryRun: true })
+		// The data operation a deferred run waits for rides along; a malformed one is dropped, never the delivery.
+		const operation = '01a237f8-507b-70c1-8ead-da3516d7a228'
+		expect(decodeControlJobMessage({ runId: 'run-1', waitingOn: operation })).toEqual({ runId: 'run-1', waitingOn: operation })
+		expect(decodeControlJobMessage({ runId: 'run-1', waitingOn: 'not an id' })).toEqual({ runId: 'run-1' })
 		expect(decodeControlJobMessage({ kind: 'namespace', namespaceId: 'apps-prod', mutation: 'reconcile' })).toEqual({
 			kind: 'namespace',
 			namespaceId: 'apps-prod',

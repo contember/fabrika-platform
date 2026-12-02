@@ -349,7 +349,12 @@ answer is read by the same version rule.
 
 **Leases.** An operation holds the environment's deploy lease. Each step it records and each deploy it starts checks
 first that the lease is still its own; a lost lease stops the operation at its next check. Control refuses a deploy of
-an environment whose mode is not `open`, except the deploy that the operation holding the lease runs itself.
+an environment whose mode is not `open`, except the deploy that the operation holding the lease runs itself. A deploy
+that finds a backup still running waits for it instead, pending, for at most 20 minutes: a backup spans maintenance
+passes and leaves the lease free between them, and a push that arrives then would otherwise be lost. The maintenance
+pass drives a backup to its end without a person. A running restore, recovery or migration may wait for a person's
+recovery, so a deploy that finds one is refused at once, as is one after an operation that failed or left the
+environment `read-only` or `closed`.
 
 **A successor fences its predecessor.** An operation resumed after its holder died, and the recovery operation below,
 first reserve a generation above every generation reserved for the environment, publish it in the mode the record
@@ -410,6 +415,7 @@ accepts.
 | A request from a former lease holder arrives after the successor's ack | Refused: its generation is below the published one                                                    |
 | The operation loses its lease                                          | It stops at its next check; the environment stays published until a successor or recovery fences it   |
 | A deploy is requested while not `open`                                 | Refused, unless it is the deploy of the operation that holds the lease                                |
+| A deploy is requested while a backup runs                              | It waits, pending, until the backup ends (at most 20 minutes), then deploys or is refused as above    |
 | The application fails to boot                                          | Ops requests are still served: the view is read, a transition is accepted                             |
 | An `inspect` object receives ordinary traffic                          | Refused; the application does not boot                                                                |
 | A static request arrives while not `open`                              | The Worker serves it; the object is neither reached nor booted                                        |

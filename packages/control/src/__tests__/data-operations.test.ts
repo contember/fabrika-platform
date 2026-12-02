@@ -33,7 +33,7 @@ import {
 import { type ControlRepositories, createControlRepositories } from '../db'
 import { acquireLease, LEASE_TTL_MS, runLeaseKey } from '../lease'
 import type { OpsKey } from '../ops-key'
-import { executeDeploy, executeDeployUnderLease, type RunDeps } from '../run-lifecycle'
+import { DATA_OPERATION_WAIT_S, executeDeploy, executeDeployUnderLease, type RunDeps } from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
 import type { ControlRpcDeps } from '../services'
 import { createHarness } from './helpers/harness'
@@ -503,9 +503,84 @@ for (const backend of backends) {
 				expect(await b.db.prepare('SELECT holder FROM deploy_locks WHERE lock_key = ?').bind(KEY).first<{ holder: string }>()).toEqual({ holder })
 				expect(await executeDeploy(deps, { runId: unrelated, dryRun: true })).toEqual({ runId: unrelated, status: 'deferred' })
 				await lease.release()
-				// Without the operation's lease, a deploy of an environment that is not open is refused.
+				// Without the operation's lease, a deploy of an environment that is not open is refused: a running migration may
+				// wait for a person's recovery, so nothing waits for it.
 				expect(await executeDeploy(deps, { runId: unrelated, dryRun: true })).toEqual({ runId: unrelated, status: 'failed' })
 				expect(lines.at(-1)).toContain('the environment is not open (unsettled)')
+			})
+
+			test('a deploy that arrives while a backup runs waits for it, then starts and says how long it waited', async () => {
+				const { b } = await open()
+				const lines: string[] = []
+				const lease = await acquireLease(new SqlDeployLocks(b.db), KEY)
+				if (lease === null) throw new Error('lease missing')
+				const generation = await b.repositories.dataOperations.allocateGeneration(APP, ENV)
+				const backup = uuidv7()
+				// A backup that reopened the object and still verifies, between two maintenance passes: its lease is free.
+				await b.repositories.dataOperations.create(
+					{ id: backup, appId: APP, env: ENV, kind: 'backup', step: 'verify', targetMode: 'open', generation, actor: 'user:test' },
+					lease.fence(),
+				)
+				await lease.release()
+				const waiting = await run(b)
+				expect(await executeDeploy(runDeps(b, lines), { runId: waiting, dryRun: true })).toEqual({
+					runId: waiting,
+					status: 'deferred',
+					waitingOn: backup,
+				})
+				expect((await b.repositories.runs.getRun(waiting))?.status).toBe('pending')
+				const finishing = await acquireLease(new SqlDeployLocks(b.db), KEY)
+				if (finishing === null) throw new Error('lease missing')
+				expect(await b.repositories.dataOperations.finish(backup, finishing.fence())).toBe(true)
+				await finishing.release()
+				expect(await executeDeploy(runDeps(b, lines), { runId: waiting, dryRun: true, waitingOn: backup })).toEqual({
+					runId: waiting,
+					status: 'succeeded',
+				})
+				expect(lines.join('\n')).toMatch(new RegExp(`waited \\d+ s for the backup operation ${backup} to end`))
+			})
+
+			test('a backup still running after the wait fails the deploy, naming the backup', async () => {
+				const { b } = await open()
+				const lines: string[] = []
+				const lease = await acquireLease(new SqlDeployLocks(b.db), KEY)
+				if (lease === null) throw new Error('lease missing')
+				const generation = await b.repositories.dataOperations.allocateGeneration(APP, ENV)
+				const backup = uuidv7()
+				await b.repositories.dataOperations.create(
+					{ id: backup, appId: APP, env: ENV, kind: 'backup', step: 'backup', targetMode: 'read-only', generation, actor: 'user:test' },
+					lease.fence(),
+				)
+				await lease.release()
+				const clock = new ManualClock()
+				clock.value = Date.now()
+				const deps = { ...runDeps(b, lines), opsClock: clock }
+				const waiting = await run(b)
+				expect(await executeDeploy(deps, { runId: waiting, dryRun: true })).toEqual({ runId: waiting, status: 'deferred', waitingOn: backup })
+				await clock.advance(DATA_OPERATION_WAIT_S * 1000)
+				expect(await executeDeploy(deps, { runId: waiting, dryRun: true, waitingOn: backup })).toEqual({ runId: waiting, status: 'failed' })
+				expect(lines.at(-1)).toContain(
+					`the environment is not open (unsettled): a data operation must open it before it deploys; the backup ${backup} still ran after 20 minutes`,
+				)
+			})
+
+			test('a failed operation that may have left the object restricted refuses a deploy at once', async () => {
+				const { b } = await open()
+				const lines: string[] = []
+				const lease = await acquireLease(new SqlDeployLocks(b.db), KEY)
+				if (lease === null) throw new Error('lease missing')
+				const generation = await b.repositories.dataOperations.allocateGeneration(APP, ENV)
+				const backup = uuidv7()
+				await b.repositories.dataOperations.create(
+					{ id: backup, appId: APP, env: ENV, kind: 'backup', step: 'backup', targetMode: 'read-only', generation, actor: 'user:test' },
+					lease.fence(),
+				)
+				expect(await b.repositories.dataOperations.fail(backup, 'no_channel', lease.fence())).toBe(true)
+				await lease.release()
+				const refused = await run(b)
+				expect(await executeDeploy(runDeps(b, lines), { runId: refused, dryRun: true })).toEqual({ runId: refused, status: 'failed' })
+				expect(lines.at(-1)).toContain('the environment is not open (unsettled)')
+				expect(lines.at(-1)).not.toContain('still ran')
 			})
 
 			test("a lost lease aborts the operation's deploy before it starts, and a lease of another environment deploys nothing", async () => {
