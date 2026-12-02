@@ -93,8 +93,8 @@ label the envelope a registration carries.
 `src/data.ts` reads and operates one application environment's data through Control
 ([ADR-0069](../../docs/decisions/0069-control-reaches-an-application-environments-object.md),
 [ADR-0070](../../docs/decisions/0070-data-protection-of-an-application-environment-on-cloudflare.md)): `inspect`
-(`data.view`, or `data.content` with `--content`), `maintenance`, `operations`, `recover`, `backups`, `backups schedule`
-and `restore --at=<time>`, each one `data.*` procedure. It resolves no provider.
+(`data.view`, or `data.content` with `--content`), `maintenance`, `operations`, `recover`, `backups`, `backups schedule`,
+`restore --at=<time>` and `relocate-files` (ADR-0070 §12), each one `data.*` procedure. It resolves no provider.
 
 - It uses the `control` area's client (`connectControl`): the same origin rule, environment-only key, no redirect and
   dropped key-carrying answers. Every diagnostic has the key cut out.

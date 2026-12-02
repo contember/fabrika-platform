@@ -400,7 +400,7 @@ export interface DescribeConnectorRequest {
 /** What an application environment's object admits (ADR-0069 §3). */
 export type MaintenanceMode = 'open' | 'read-only' | 'closed' | 'inspect'
 
-export type DataOperationKind = 'maintenance' | 'backup' | 'migrate' | 'recovery' | 'restore'
+export type DataOperationKind = 'maintenance' | 'backup' | 'migrate' | 'recovery' | 'restore' | 'relocate'
 
 /**
  * Where an operation stands: `reconcile` reads the record and the object's published state (a recovery's first step),
@@ -411,7 +411,10 @@ export type DataOperationKind = 'maintenance' | 'backup' | 'migrate' | 'recovery
  * `inspect`), `point`s ordinary traffic at it with a deploy, waits for it to `serve`, `rewind`s the original to the
  * target time and `check`s the original's schema; `revert` points traffic back at the original with a deploy. A
  * migration without a read-only window (`recordsBookmark`) runs `deploy` and `migrate`, and on a failure `revert` (the
- * rollback deploy), `check` (its `ok`) or `restrict` (`closed`, for an operator).
+ * rollback deploy), `check` (its `ok`) or `restrict` (`closed`, for an operator). A files bucket relocation (ADR-0070
+ * §12) `create`s the new bucket at the installation's location hint, `scan`s the old one, `restrict`s (`closed`), `copy`s
+ * and `verify`s every object, `point`s the deploy at the new bucket, `confirm`s the binding, `seal`s the old bucket and
+ * `open`s.
  */
 export type DataOperationStep =
 	| 'reconcile'
@@ -430,6 +433,11 @@ export type DataOperationStep =
 	| 'rewind'
 	| 'check'
 	| 'revert'
+	| 'create'
+	| 'scan'
+	| 'copy'
+	| 'confirm'
+	| 'seal'
 
 export type DataOperationState = 'running' | 'succeeded' | 'failed'
 
@@ -509,12 +517,14 @@ export type DataOperationListInput = z.infer<typeof dataOperationListInputSchema
 
 /**
  * An operation a person starts. A migration starts inside a deploy and a recovery has its own request, so neither is
- * started here. A restore names the time `at` (ISO 8601 with an offset) its environment's data is recovered as of.
+ * started here. A restore names the time `at` (ISO 8601 with an offset) its environment's data is recovered as of. A
+ * relocation moves the environment's files bucket to the installation's location hint and names nothing else.
  */
 export const startDataOperationInputSchema = z.discriminatedUnion('kind', [
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('maintenance'), mode: maintenanceMode }).strict(),
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('backup') }).strict(),
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('restore'), at: z.string().datetime({ offset: true }) }).strict(),
+	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('relocate') }).strict(),
 ])
 
 export type StartDataOperationInput = z.infer<typeof startDataOperationInputSchema>

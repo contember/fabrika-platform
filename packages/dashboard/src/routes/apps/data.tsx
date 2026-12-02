@@ -625,6 +625,8 @@ function operationTitle(kind: DataOperationDto['kind']): string {
 			return 'Recovery'
 		case 'restore':
 			return 'Restore'
+		case 'relocate':
+			return 'Files bucket move'
 	}
 }
 

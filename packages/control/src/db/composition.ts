@@ -20,6 +20,7 @@ import { RepoPollingRepository } from './polling'
 import { PullRequestAccessCheckRepository } from './pull-request-checks'
 import { PushKeyRepository } from './push-keys'
 import { ControlRegistryRepository } from './registry'
+import { RelocationRepository } from './relocations'
 import { ApplicationObjectsRepository, RestoreRepository } from './restores'
 import { RunRepository } from './runs'
 import { TokenKeyRepository } from './token-keys'
@@ -55,6 +56,7 @@ export interface ControlRepositories {
 	backups: BackupRepository
 	applicationObjects: ApplicationObjectsRepository
 	restores: RestoreRepository
+	relocations: RelocationRepository
 }
 
 export interface ControlRepositoryOptions {
@@ -96,5 +98,6 @@ export function createControlRepositories(db: SqlDatabase, options: ControlRepos
 		backups: new BackupRepository(db, now),
 		applicationObjects: new ApplicationObjectsRepository(db, now),
 		restores: new RestoreRepository(db, now),
+		relocations: new RelocationRepository(db),
 	}
 }

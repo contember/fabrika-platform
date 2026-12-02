@@ -114,6 +114,7 @@ describe('env routing and help', () => {
 				'env backups <app> <env>',
 				'env backups schedule <app> <env> [on|off]',
 				'env restore <app> <env> --at=<time>',
+				'env relocate-files <app> <env>',
 			]
 		) {
 			expect(ENV_USAGE).toContain(form)
@@ -122,7 +123,7 @@ describe('env routing and help', () => {
 
 	test('the top-level usage lists the env area', async () => {
 		const { out } = await captureOutput(() => runCli(['--help']))
-		expect(out).toContain('fabrika env <inspect|maintenance|operations|recover|backups|restore>')
+		expect(out).toContain('fabrika env <inspect|maintenance|operations|recover|backups|restore|relocate-files>')
 	})
 
 	test('routes `fabrika env <command>` to the area, with the key from the process environment', async () => {
@@ -566,6 +567,32 @@ describe('env restore', () => {
 		const { out, err } = await captureOutput(() => runEnvCli('restore', ['notes', 'prod', `--at=${AT}`], CONTROL_ENV))
 		expect(out).toBe(`${OPERATION.id}\trestore\tfailed\topen\topen\t8\timport_failed\t2025-10-24T12:00:00.000Z`)
 		expect(err).toBe(`open the environment past it: fabrika env recover notes prod ${OPERATION.id} open`)
+	})
+})
+
+describe('env relocate-files', () => {
+	const RELOCATE: DataOperationDto = { ...OPERATION, kind: 'relocate', step: 'create', targetMode: 'open' }
+
+	test('starts the move of the files bucket and prints it, pointing at the operations list while it runs', async () => {
+		const control = fakeControl({ result: RELOCATE })
+		const { out, err } = await captureOutput(() => runEnvCli('relocate-files', ['notes', 'prod'], CONTROL_ENV))
+		expect(control.calls[0]?.body).toEqual({ method: 'data.start', input: { appId: 'notes', env: 'prod', kind: 'relocate' } })
+		expect(out).toBe(`${OPERATION.id}\trelocate\trunning\tcreate\topen\t8\t-\t2025-10-24T12:00:00.000Z`)
+		expect(err).toBe('follow it: fabrika env operations notes prod')
+	})
+
+	test('every step of a relocation reads back through operations', async () => {
+		const steps = ['create', 'scan', 'restrict', 'copy', 'verify', 'point', 'confirm', 'seal', 'open'] as const
+		fakeControl({ result: { items: steps.map((step) => ({ ...RELOCATE, step })), nextCursor: null } })
+		const { out } = await captureOutput(() => runEnvCli('operations', ['notes', 'prod'], CONTROL_ENV))
+		expect(out.split('\n').map((line) => line.split('\t')[3])).toEqual([...steps])
+	})
+
+	test('names the environment and nothing else', async () => {
+		const control = fakeControl({ result: RELOCATE })
+		await expect(runEnvCli('relocate-files', ['notes'], CONTROL_ENV)).rejects.toThrow('Usage: fabrika env relocate-files <app> <env>')
+		await expect(runEnvCli('relocate-files', ['notes', 'prod', `--at=${AT}`], CONTROL_ENV)).rejects.toThrow('--at applies to `env restore` only')
+		expect(control.calls).toEqual([])
 	})
 })
 

@@ -644,6 +644,21 @@ other environment, before the provider prepares anything, and the write maps a r
   else the original, pointed back first. It settles with the clone `open` and the original `inspect` without the
   clone's boot, so a clone that never boots is a broken deploy an ordinary deploy repairs; only the rewind needs
   `serve`'s boot answer. A restore deploy without an outcome or an unclear answer leaves the recovery interrupted.
+- **A files bucket relocation is a `relocate` data operation (`startRelocation`, `data.start` kind `relocate`;
+  ADR-0070 §12).** It needs the provider's `filesRelocation` (`DataOperationDeps.files`, composed in the RPC, the
+  approval kind and both crons) and is recorded and driven as a restore is, its progress in `app_env_relocations`
+  (`RelocationRepository`). The pointer is `app_env_application_objects.files_location` (null: the bucket the
+  environment was created with); every deploy sends it as `ProviderDeployInput.filesLocation`, and only `confirm` and a
+  recovery past the relocation's deploy move it, to the bucket `bound()` reports. Steps: `create` and `scan` before
+  anything is frozen (`relocation_location_mismatch`, `object_too_large`, `object_key_unaddressable` from
+  `refusal()`), `restrict` (serving object `closed`, the other listed ones `inspect`), `copy` and `verify` (the cursor
+  per page and per 64 MiB range; one key copied again once, `retried_key`; then `copy_mismatch`), `point` (its own
+  deploy with `rollback: true`; one no provider accepted is `point_failed`), `confirm` (the old bucket bound is
+  `bucket_not_bound`, neither is `unexpected_bucket` with the environment closed; then the replaced version's deadline),
+  `seal` (`inspect` at a fresh generation in each listed object's state in the old bucket), `open`. A failure once
+  frozen and before the pointer moved opens on the old bucket first. A recovery with resolution `open` past the deploy
+  waits out the replaced version, seals the old bucket when the new one is bound, and records the pointer before it
+  opens (`relocatedFiles`). Nothing deletes either bucket.
 - **Namespace provisioning is a JOB, not a request** (`src/api/namespaces.ts`, backlog 74). `create` /
   `adopt` / `reconcile` persist the row `pending`, enqueue, audit and return; the worker claims
   `pending`→`provisioning`, runs the provider mutation with its OWN signal, and records `ready`/`failed`.
