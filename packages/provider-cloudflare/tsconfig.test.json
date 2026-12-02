@@ -20,6 +20,7 @@
 		{ "path": "../app/tsconfig.lib.json" },
 		{ "path": "../app/tsconfig.test.json" },
 		{ "path": "../auth-core/tsconfig.lib.json" },
+		{ "path": "../aws-signing/tsconfig.lib.json" },
 		{ "path": "../auth-core/tsconfig.test.json" },
 		{ "path": "../email/tsconfig.lib.json" },
 		{ "path": "../iam-contract/tsconfig.lib.json" },

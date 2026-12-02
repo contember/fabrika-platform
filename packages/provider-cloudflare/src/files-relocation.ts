@@ -1,0 +1,340 @@
+// The primitives Control moves an application environment's files bucket with (`ProviderFilesRelocation`, ADR-0070
+// §12): R2's REST API names and creates buckets, its S3 API lists, copies, reads and seals objects, and the application
+// Worker's settings tell which bucket it binds. Part of the oblaka-free `./runner` entry, so it runs in Control on
+// Workers and on Bun. The account token, the S3 credentials derived from it and every signature are secrets: no error
+// quotes one, nor a response body that could echo one.
+
+import { OPS_STATE_KEY } from '@fabrika/auth-core'
+import { sha256Hex, type SignableRequest, type SigningCredentials, signRequest } from '@fabrika/aws-signing'
+import type { ProviderFilesObject, ProviderFilesObjectHead, ProviderFilesRelocation } from '@fabrika/provider-contract'
+import { createHash } from 'node:crypto'
+import { z } from 'zod'
+import { filesBucketRemote, R2_BUCKET_NAME } from './files-bucket'
+import { isLocationHint, type LocationHint } from './runner-protocol'
+import { applicationScript, CF_API, cloudflareResult, scriptUrl, type WorkerSecretsOptions } from './worker-secrets'
+
+export interface CloudflareFilesRelocationOptions extends WorkerSecretsOptions {
+	/** The installation's R2 location hint (`FABRIKA_CLOUDFLARE_LOCATION_HINT`); undefined when it names none. */
+	readonly locationHint: LocationHint | undefined
+}
+
+// R2's single-request upload limit, which its limits page applies to a copy into a part; a live probe must confirm CopyObject's own before this is raised.
+export const R2_MAX_COPY_BYTES = 5 * 1024 ** 3 - 5 * 1024 ** 2
+
+/** The application Worker's files binding: `CLOUDFLARE_FILES_BINDING` of `@fabrika/app/build`, which reads the filesystem. */
+const FILES_BINDING = 'FABRIKA_FILES'
+
+/** The HTTP metadata R2 keeps with an object, by the header that carries it. */
+const HTTP_METADATA_HEADERS = ['content-type', 'cache-control', 'content-disposition', 'content-encoding', 'content-language', 'expires'] as const
+
+const CUSTOM_METADATA_PREFIX = 'x-amz-meta-'
+
+/** An etag of an object uploaded in parts: a digest of the parts' digests, then their count. */
+const MULTIPART_ETAG = /-\d+$/
+
+/** A key segment the signer takes as it is: it signs only paths of unreserved characters (`@fabrika/aws-signing`). */
+const KEY_SEGMENT = /^[A-Za-z0-9._~-]+$/
+
+const ACCOUNT_ID = /^[A-Za-z0-9]{1,64}$/
+
+const verifiedTokenSchema = z.object({ id: z.string().regex(/^[A-Za-z0-9]{1,128}$/) }).passthrough()
+const bucketSchema = z.object({ location: z.string().min(1) }).passthrough()
+const settingsSchema = z.object({ bindings: z.array(z.object({ type: z.string(), name: z.string() }).passthrough()) }).passthrough()
+const r2BindingSchema = z.object({ type: z.literal('r2_bucket'), name: z.string(), bucket_name: z.string().min(1) }).passthrough()
+
+/** One request to R2's S3 API, path-style: the bucket, and the key unless it addresses the bucket. */
+export interface R2S3Request {
+	/** What the request does, for an error: `CopyObject of <key> into <bucket>`. */
+	readonly what: string
+	readonly method: SignableRequest['method']
+	readonly bucket: string
+	readonly key?: string
+	readonly query?: readonly (readonly [string, string])[]
+	readonly headers?: Readonly<Record<string, string>>
+	readonly body?: string | Uint8Array<ArrayBuffer>
+}
+
+/** R2's S3 API signed with the S3 credentials of the account token; a redirect is refused, any other answer returned. */
+export interface R2S3Client {
+	send(request: R2S3Request, signal: AbortSignal): Promise<Response>
+}
+
+/**
+ * The S3 credentials of the account token, as Cloudflare documents them for R2: the token's id and the SHA-256 of its
+ * value. The id is the account's own token's, or else a user token's.
+ */
+async function deriveCredentials(options: WorkerSecretsOptions, signal: AbortSignal): Promise<SigningCredentials> {
+	let verified: unknown
+	try {
+		const url = `${CF_API}/accounts/${encodeURIComponent(options.accountId)}/tokens/verify`
+		verified = await cloudflareResult(options, 'verifying the API token as an account token', url, { method: 'GET', signal })
+	} catch {
+		signal.throwIfAborted()
+		verified = await cloudflareResult(options, 'verifying the API token', `${CF_API}/user/tokens/verify`, { method: 'GET', signal })
+	}
+	const token = verifiedTokenSchema.safeParse(verified)
+	if (!token.success) throw new Error('cloudflare: verifying the API token: unexpected response')
+	return { accessKeyId: token.data.id, secretAccessKey: await sha256Hex(options.apiToken) }
+}
+
+/** Refuses a key the signer cannot put in a path, before anything is sent. The key is no secret. */
+function assertSignableKey(key: string): void {
+	const segments = key.split('/')
+	const last = segments.length - 1
+	const signable = segments.every((segment, index) =>
+		segment === '' ? index === last && index > 0 : KEY_SEGMENT.test(segment) && segment !== '.' && segment !== '..'
+	)
+	if (!signable) {
+		throw new Error(
+			`cloudflare: the R2 key ${
+				JSON.stringify(key.slice(0, 200))
+			} cannot be addressed over S3: a segment is empty, '.' or '..', or holds a character outside A-Z a-z 0-9 . _ ~ -`,
+		)
+	}
+}
+
+function assertBucket(bucket: string): void {
+	if (!R2_BUCKET_NAME.test(bucket)) throw new Error(`cloudflare: ${JSON.stringify(bucket.slice(0, 80))} is not an R2 bucket name`)
+}
+
+/** The S3 client of one account; the credentials are derived once, on the first request. */
+export function createR2S3Client(options: WorkerSecretsOptions): R2S3Client {
+	let credentials: SigningCredentials | null = null
+	return {
+		async send(request, signal) {
+			if (!ACCOUNT_ID.test(options.accountId)) throw new Error('cloudflare: the account id is not one')
+			assertBucket(request.bucket)
+			if (request.key !== undefined) assertSignableKey(request.key)
+			credentials ??= await deriveCredentials(options, signal)
+			const signed = await signRequest(
+				{
+					method: request.method,
+					origin: `https://${options.accountId}.r2.cloudflarestorage.com`,
+					path: request.key === undefined ? `/${request.bucket}` : `/${request.bucket}/${request.key}`,
+					...(request.query === undefined ? {} : { query: request.query }),
+					...(request.headers === undefined ? {} : { headers: request.headers }),
+					...(request.body === undefined ? {} : { body: request.body }),
+				},
+				credentials,
+				{ region: 'auto', service: 's3' },
+				new Date(),
+				{ bodyDigestHeader: true },
+			)
+			const response = await options.fetch(signed.url, {
+				method: request.method,
+				headers: signed.headers,
+				...(request.body === undefined ? {} : { body: request.body }),
+				redirect: 'manual',
+				signal,
+			})
+			if (response.status >= 300 && response.status < 400) {
+				await response.body?.cancel()
+				throw new Error(`cloudflare: R2 ${request.what} answered a redirect (HTTP ${response.status}), which is not followed`)
+			}
+			return response
+		},
+	}
+}
+
+/** A refused S3 request: its status and S3's error code, never the message, which may quote the request. */
+async function refused(what: string, response: Response): Promise<never> {
+	const text = await response.text().catch(() => '')
+	const code = /<Code>([A-Za-z]{1,64})<\/Code>/.exec(text)?.[1]
+	throw new Error(`cloudflare: R2 ${what} answered HTTP ${response.status}${code === undefined ? '' : ` (${code})`}`)
+}
+
+const XML_NAMED_ENTITIES: ReadonlyMap<string, string> = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"]])
+
+/** XML character data with its five named entities and its character references decoded; any other `&` is refused. */
+function decodeXml(text: string): string {
+	return text.replace(/&([^;&]*);?/g, (entity: string, body: string) => {
+		const named = XML_NAMED_ENTITIES.get(body)
+		const code = /^#x[0-9A-Fa-f]{1,6}$/.test(body) ? Number.parseInt(body.slice(2), 16) : /^#\d{1,7}$/.test(body) ? Number(body.slice(1)) : null
+		if (!entity.endsWith(';') || (named === undefined && (code === null || code > 0x10ffff))) {
+			throw new Error('cloudflare: R2 ListObjectsV2 answered malformed XML')
+		}
+		return named ?? String.fromCodePoint(code ?? 0)
+	})
+}
+
+/** The text of the one `<tag>` element directly in `xml`; refused when there is none or more than one. */
+function onlyElement(xml: string, tag: string): string {
+	const found = [...xml.matchAll(new RegExp(`<${tag}>([^<]*)</${tag}>`, 'g'))]
+	const text = found[0]?.[1]
+	if (found.length !== 1 || text === undefined) throw new Error(`cloudflare: R2 ListObjectsV2 answered no single ${tag}`)
+	return text
+}
+
+const unquote = (etag: string): string => etag.replace(/^"(.*)"$/, '$1')
+
+function sizeOf(text: string, what: string): number {
+	const size = /^\d{1,16}$/.test(text) ? Number(text) : Number.NaN
+	if (!Number.isSafeInteger(size)) throw new Error(`cloudflare: R2 ${what} answered no size`)
+	return size
+}
+
+function filesObject(key: string, size: number, etag: string, what: string): ProviderFilesObject {
+	if (etag === '' || etag.includes('"')) throw new Error(`cloudflare: R2 ${what} answered no etag`)
+	return { key, size, etag, multipart: MULTIPART_ETAG.test(etag) }
+}
+
+/** One ListObjectsV2 page: its objects and whether more follow. */
+export function parseListing(xml: string): { readonly objects: readonly ProviderFilesObject[]; readonly truncated: boolean } {
+	if (!/<ListBucketResult[\s>]/.test(xml)) throw new Error('cloudflare: R2 ListObjectsV2 answered no listing')
+	const truncatedText = onlyElement(xml, 'IsTruncated')
+	if (truncatedText !== 'true' && truncatedText !== 'false') throw new Error('cloudflare: R2 ListObjectsV2 answered no IsTruncated')
+	const objects = [...xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)].map(([, entry = '']) =>
+		filesObject(
+			decodeXml(onlyElement(entry, 'Key')),
+			sizeOf(onlyElement(entry, 'Size'), 'ListObjectsV2'),
+			unquote(decodeXml(onlyElement(entry, 'ETag'))),
+			'ListObjectsV2',
+		)
+	)
+	const truncated = truncatedText === 'true'
+	// A page after the last key it names: a truncated page that names none would never advance.
+	if (truncated && objects.length === 0) throw new Error('cloudflare: R2 ListObjectsV2 answered a truncated page without an object')
+	return { objects, truncated }
+}
+
+/** Build Cloudflare's `ProviderFilesRelocation` over R2. */
+export function createCloudflareFilesRelocation(options: CloudflareFilesRelocationOptions): ProviderFilesRelocation {
+	const s3 = createR2S3Client(options)
+	const bucketUrl = (bucket?: string): string =>
+		`${CF_API}/accounts/${encodeURIComponent(options.accountId)}/r2/buckets${bucket === undefined ? '' : `/${encodeURIComponent(bucket)}`}`
+
+	return {
+		locationHint: options.locationHint ?? null,
+		maxCopyBytes: R2_MAX_COPY_BYTES,
+
+		bucketName(target, location) {
+			if (location === null) return filesBucketRemote(target.appId, target.env, null)
+			return isLocationHint(location) ? filesBucketRemote(target.appId, target.env, location) : null
+		},
+
+		async location(bucket, signal) {
+			assertBucket(bucket)
+			const result = await cloudflareResult(options, `reading the R2 bucket ${bucket}`, bucketUrl(bucket), { method: 'GET', nullOn: 404, signal })
+			if (result === null) return null
+			const parsed = bucketSchema.safeParse(result)
+			if (!parsed.success) throw new Error(`cloudflare: reading the R2 bucket ${bucket}: no location reported`)
+			return parsed.data.location.toLowerCase()
+		},
+
+		async create(bucket, location, signal) {
+			assertBucket(bucket)
+			if (!isLocationHint(location)) throw new Error(`cloudflare: ${JSON.stringify(location.slice(0, 20))} is not an R2 location hint`)
+			// 409: the bucket exists, and stays where it is.
+			await cloudflareResult(options, `creating the R2 bucket ${bucket}`, bucketUrl(), {
+				method: 'POST',
+				json: { name: bucket, locationHint: location },
+				nullOn: 409,
+				signal,
+			})
+		},
+
+		async list(bucket, after, signal) {
+			const what = `ListObjectsV2 of ${bucket}`
+			const query: (readonly [string, string])[] = [['list-type', '2'], ['max-keys', '1000']]
+			if (after !== null) query.push(['start-after', after])
+			const response = await s3.send({ what, method: 'GET', bucket, query }, signal)
+			if (response.status !== 200) return refused(what, response)
+			const text = await response.text()
+			return parseListing(text)
+		},
+
+		async copy(source, target, key, signal) {
+			assertBucket(source)
+			const what = `CopyObject of ${key} into ${target}`
+			const response = await s3.send({
+				what,
+				method: 'PUT',
+				bucket: target,
+				key,
+				headers: {
+					'x-amz-copy-source': `/${source}/${key.split('/').map(encodeURIComponent).join('/')}`,
+					'x-amz-metadata-directive': 'COPY',
+				},
+			}, signal)
+			if (!response.ok) return refused(what, response)
+			// S3 may fail a copy after answering 200: the failure is then the body.
+			if (/<Error[\s>]/.test(await response.text())) throw new Error(`cloudflare: R2 ${what} answered an error in its body`)
+		},
+
+		async head(bucket, key, signal): Promise<ProviderFilesObjectHead | null> {
+			const what = `HeadObject of ${key} in ${bucket}`
+			const response = await s3.send({ what, method: 'HEAD', bucket, key }, signal)
+			if (response.status === 404) return null
+			if (response.status !== 200) return refused(what, response)
+			const httpMetadata: Record<string, string> = {}
+			for (const name of HTTP_METADATA_HEADERS) {
+				const value = response.headers.get(name)
+				if (value !== null) httpMetadata[name] = value
+			}
+			const customMetadata: Record<string, string> = {}
+			for (const [name, value] of response.headers) {
+				const lower = name.toLowerCase()
+				if (lower.startsWith(CUSTOM_METADATA_PREFIX)) customMetadata[lower.slice(CUSTOM_METADATA_PREFIX.length)] = value
+			}
+			const object = filesObject(key, sizeOf(response.headers.get('content-length') ?? '', what), unquote(response.headers.get('etag') ?? ''), what)
+			return { ...object, httpMetadata, customMetadata }
+		},
+
+		async digest(bucket, key, range, signal) {
+			const { offset, length } = range
+			if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1) {
+				throw new Error('cloudflare: a digest range is a non-negative offset and a positive length')
+			}
+			const lastByte = offset + length - 1
+			const what = `GetObject of ${key} in ${bucket}, bytes ${offset}-${lastByte}`
+			const response = await s3.send({ what, method: 'GET', bucket, key, headers: { range: `bytes=${offset}-${lastByte}` } }, signal)
+			if (!response.ok) return refused(what, response)
+			const contentRange = /^bytes (\d+)-(\d+)\/(?:\d+|\*)$/.exec(response.headers.get('content-range') ?? '')
+			if (response.status !== 206 || contentRange?.[1] !== String(offset) || contentRange[2] !== String(lastByte) || response.body === null) {
+				await response.body?.cancel()
+				throw new Error(`cloudflare: R2 ${what} answered HTTP ${response.status} without exactly that range`)
+			}
+			const reader = response.body.getReader()
+			const hash = createHash('sha256')
+			let read = 0
+			for (;;) {
+				const chunk = await reader.read()
+				if (chunk.done) break
+				read += chunk.value.byteLength
+				if (read > length) {
+					await reader.cancel()
+					break
+				}
+				hash.update(chunk.value)
+			}
+			if (read !== length) throw new Error(`cloudflare: R2 ${what} answered ${read > length ? 'more' : 'fewer'} bytes than the range`)
+			return hash.digest('hex')
+		},
+
+		async seal(bucket, object, generation, signal) {
+			if (!Number.isSafeInteger(generation) || generation <= 0) throw new Error('cloudflare: a seal needs a positive generation')
+			const key = OPS_STATE_KEY(object)
+			const what = `PutObject of ${key} in ${bucket}`
+			// The record `@fabrika/app`'s maintenance barrier reads (`OpsPublishedState`): exactly a generation and a mode.
+			const body = JSON.stringify({ generation, mode: 'inspect' })
+			const response = await s3.send({ what, method: 'PUT', bucket, key, headers: { 'content-type': 'application/json' }, body }, signal)
+			if (response.status !== 200) return refused(what, response)
+			await response.body?.cancel()
+		},
+
+		async bound(target, signal) {
+			const script = await applicationScript(options, target, signal)
+			const what = `reading the settings of ${script}`
+			const settings = settingsSchema.safeParse(
+				await cloudflareResult(options, what, `${scriptUrl(options, script)}/settings`, { method: 'GET', signal }),
+			)
+			if (!settings.success) throw new Error(`cloudflare: ${what}: unexpected response`)
+			const buckets = settings.data.bindings.flatMap((binding) => {
+				const parsed = r2BindingSchema.safeParse(binding)
+				return parsed.success && parsed.data.name === FILES_BINDING ? [parsed.data.bucket_name] : []
+			})
+			if (buckets.length > 1) throw new Error(`cloudflare: ${script} binds ${FILES_BINDING} more than once`)
+			return buckets[0] ?? null
+		},
+	}
+}

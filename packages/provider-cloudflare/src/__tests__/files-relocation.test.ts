@@ -1,0 +1,429 @@
+// The R2 primitives of a files bucket relocation (ADR-0070 §12) against a fake Cloudflare: the REST calls that name,
+// create and locate buckets, the S3 calls signed with the credentials derived from the account token, and what each
+// answer must look like. No request follows a redirect, and no error quotes the token or the derived secret.
+
+import { sha256Hex, signRequest } from '@fabrika/aws-signing'
+import type { ProviderFilesRelocation } from '@fabrika/provider-contract'
+import { describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { createCloudflareControlProvider } from '../control'
+import { createCloudflareFilesRelocation, R2_MAX_COPY_BYTES } from '../files-relocation'
+
+const ACCOUNT = '0123456789abcdef0123456789abcdef'
+const TOKEN = 'cf-account-token-of-the-suite'
+const TOKEN_ID = 'f1e2d3c4b5a69788f1e2d3c4b5a69788'
+const API = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}`
+const S3 = `https://${ACCOUNT}.r2.cloudflarestorage.com`
+const SOURCE = 'prod-notes-files'
+const TARGET = 'prod-notes-files-weur'
+const KEY = 'attachments/0192f0c9-4d5e-7a10-9c3b-1f2e3d4c5b6a'
+
+interface Sent {
+	readonly method: string
+	readonly url: string
+	readonly headers: Headers
+	readonly redirect: RequestRedirect | undefined
+	readonly body: string | Uint8Array | null
+}
+
+type Answer = (request: Sent) => Response | null
+
+const envelope = (result: unknown, status = 200): Response =>
+	Response.json({ success: status < 300, result, errors: status < 300 ? [] : [{ code: 10000, message: 'refused' }] }, { status })
+
+/** A fake Cloudflare: the account token verifies as `TOKEN_ID`, `answer` decides everything else, anything unanswered is a 500. */
+function cloudflare(
+	answer: Answer,
+	verify: Answer = (request) => request.url === `${API}/tokens/verify` ? envelope({ id: TOKEN_ID, status: 'active' }) : null,
+) {
+	const sent: Sent[] = []
+	const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+		const body = typeof init.body === 'string' || init.body instanceof Uint8Array ? init.body : null
+		const request: Sent = { method: init.method ?? 'GET', url, headers: new Headers(init.headers), redirect: init.redirect, body }
+		sent.push(request)
+		return verify(request) ?? answer(request) ?? new Response('unanswered', { status: 500 })
+	}
+	const relocation = createCloudflareFilesRelocation({ accountId: ACCOUNT, apiToken: TOKEN, locationHint: 'weur', fetch })
+	const s3Sent = () => sent.filter((request) => request.url.startsWith(S3))
+	return { sent, s3Sent, relocation }
+}
+
+const signal = new AbortController().signal
+
+/** The error `run` rejects with, which must name neither the token nor the S3 secret derived from it. */
+async function failure(run: () => Promise<unknown>): Promise<string> {
+	let message: string | null = null
+	try {
+		await run()
+	} catch (error) {
+		message = error instanceof Error ? error.message : String(error)
+	}
+	if (message === null) throw new Error('expected a failure')
+	expect(message).not.toContain(TOKEN)
+	expect(message).not.toContain(await sha256Hex(TOKEN))
+	return message
+}
+
+const listing = (entries: readonly string[], truncated: boolean): Response =>
+	new Response(
+		`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${SOURCE}</Name>`
+			+ `<IsTruncated>${truncated}</IsTruncated><MaxKeys>1000</MaxKeys><KeyCount>${entries.length}</KeyCount>${entries.join('')}</ListBucketResult>`,
+		{ status: 200, headers: { 'content-type': 'application/xml' } },
+	)
+
+const entry = (key: string, size: number, etag: string): string =>
+	`<Contents><Key>${key}</Key><LastModified>2026-12-01T10:00:00.000Z</LastModified><ETag>&quot;${etag}&quot;</ETag><Size>${size}</Size><StorageClass>STANDARD</StorageClass></Contents>`
+
+describe('naming', () => {
+	test('the files bucket at a location hint, or the one the environment was created with', () => {
+		const { relocation } = cloudflare(() => null)
+		expect(relocation.locationHint).toBe('weur')
+		expect(relocation.maxCopyBytes).toBe(5_368_709_120 - 5_242_880)
+		expect(relocation.maxCopyBytes).toBe(R2_MAX_COPY_BYTES)
+		expect(relocation.bucketName({ appId: 'notes', env: 'prod' }, null)).toBe(SOURCE)
+		expect(relocation.bucketName({ appId: 'notes', env: 'prod' }, 'weur')).toBe(TARGET)
+		expect(relocation.bucketName({ appId: 'notes', env: 'prod' }, 'mars')).toBeNull()
+		expect(relocation.bucketName({ appId: 'notes', env: 'prod' }, 'WEUR')).toBeNull()
+		expect(relocation.bucketName({ appId: 'a'.repeat(50), env: 'prod' }, 'weur')).toBeNull()
+	})
+
+	test('an installation without a hint relocates nothing', () => {
+		const relocation = createCloudflareFilesRelocation({
+			accountId: ACCOUNT,
+			apiToken: TOKEN,
+			locationHint: undefined,
+			fetch: async () => new Response(),
+		})
+		expect(relocation.locationHint).toBeNull()
+	})
+
+	test('the control provider carries it, with its location hint', () => {
+		const provider = createCloudflareControlProvider({
+			accountId: ACCOUNT,
+			apiToken: TOKEN,
+			runnerKey: 'runner-key',
+			locationHint: 'eeur',
+			resolveSource: async () => ({ commitSha: 'a'.repeat(40) }),
+			prepareClone: async (source) => ({ repoUrl: source.repoUrl }),
+			startRun: async () => ({ state: 'succeeded' }),
+			cancelRun: async () => {},
+		})
+		expect(provider.filesRelocation?.locationHint).toBe('eeur')
+	})
+})
+
+describe('the REST API', () => {
+	test('location: the bucket reports it, lowercased; a missing bucket is null', async () => {
+		const { sent, relocation } = cloudflare((request) =>
+			request.url === `${API}/r2/buckets/${SOURCE}`
+				? envelope({ name: SOURCE, creation_date: '2025-01-01T00:00:00Z', location: 'WNAM' })
+				: request.url === `${API}/r2/buckets/${TARGET}`
+				? envelope(null, 404)
+				: null
+		)
+		expect(await relocation.location(SOURCE, signal)).toBe('wnam')
+		expect(await relocation.location(TARGET, signal)).toBeNull()
+		expect(sent.every((request) => request.headers.get('authorization') === `Bearer ${TOKEN}` && request.redirect === 'manual')).toBe(true)
+	})
+
+	test('location: a bucket that reports none, or another refusal, fails', async () => {
+		const { relocation } = cloudflare((request) =>
+			request.url === `${API}/r2/buckets/${SOURCE}`
+				? envelope({ name: SOURCE })
+				: request.url === `${API}/r2/buckets/${TARGET}`
+				? envelope(null, 403)
+				: null
+		)
+		expect(await failure(() => relocation.location(SOURCE, signal))).toContain('no location reported')
+		expect(await failure(() => relocation.location(TARGET, signal))).toContain('reading the R2 bucket')
+	})
+
+	test('create: posts the name and the hint; an existing bucket is left as it is', async () => {
+		let exists = false
+		const { sent, relocation } = cloudflare((request) => {
+			if (request.method !== 'POST' || request.url !== `${API}/r2/buckets`) return null
+			if (exists) return envelope(null, 409)
+			exists = true
+			return envelope({ name: TARGET, location: 'WEUR' })
+		})
+		await relocation.create(TARGET, 'weur', signal)
+		await relocation.create(TARGET, 'weur', signal)
+		const posts = sent.filter((request) => request.method === 'POST')
+		expect(posts).toHaveLength(2)
+		expect(JSON.parse(String(posts[0]?.body))).toEqual({ name: TARGET, locationHint: 'weur' })
+		expect(posts[0]?.redirect).toBe('manual')
+	})
+
+	test('create: refuses a location that is no hint, and fails on any other refusal', async () => {
+		const { sent, relocation } = cloudflare(() => envelope(null, 400))
+		expect(await failure(() => relocation.create(TARGET, 'mars', signal))).toContain('not an R2 location hint')
+		expect(sent).toHaveLength(0)
+		expect(await failure(() => relocation.create(TARGET, 'weur', signal))).toContain('creating the R2 bucket')
+	})
+
+	test('a redirect is never followed', async () => {
+		const { sent, relocation } = cloudflare(() => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/' } }))
+		expect(await failure(() => relocation.location(SOURCE, signal))).toContain('HTTP 302')
+		expect(sent.every((request) => request.redirect === 'manual')).toBe(true)
+		expect(sent.some((request) => request.url.startsWith('https://elsewhere.example'))).toBe(false)
+	})
+})
+
+describe('S3 credentials', () => {
+	test('the token id and the SHA-256 of the token sign every request, derived once', async () => {
+		const { sent, s3Sent, relocation } = cloudflare((request) => request.url.startsWith(`${S3}/${SOURCE}?`) ? listing([], false) : null)
+		await relocation.list(SOURCE, null, signal)
+		await relocation.list(SOURCE, null, signal)
+		expect(sent.filter((request) => request.url.includes('/tokens/verify'))).toHaveLength(1)
+		const request = s3Sent()[0]
+		if (request === undefined) throw new Error('no S3 request')
+		const authorization = request.headers.get('authorization') ?? ''
+		expect(authorization).toMatch(new RegExp(`^AWS4-HMAC-SHA256 Credential=${TOKEN_ID}/\\d{8}/auto/s3/aws4_request, SignedHeaders=`))
+		expect(authorization).not.toContain(TOKEN)
+		expect(request.headers.get('x-amz-content-sha256')).toBe(await sha256Hex(''))
+		expect(request.redirect).toBe('manual')
+		// The signature is the one of the derived secret: signing the same request at the same instant answers it.
+		const stamp = request.headers.get('x-amz-date') ?? ''
+		const at = new Date(
+			`${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(9, 11)}:${stamp.slice(11, 13)}:${stamp.slice(13, 15)}Z`,
+		)
+		const expected = await signRequest(
+			{ method: 'GET', origin: S3, path: `/${SOURCE}`, query: [['list-type', '2'], ['max-keys', '1000']] },
+			{ accessKeyId: TOKEN_ID, secretAccessKey: createHash('sha256').update(TOKEN).digest('hex') },
+			{ region: 'auto', service: 's3' },
+			at,
+			{ bodyDigestHeader: true },
+		)
+		expect(request.url).toBe(expected.url)
+		expect(authorization).toBe(expected.headers.authorization)
+	})
+
+	test("a token the account does not own is verified as a user's", async () => {
+		const { sent, relocation } = cloudflare(
+			(request) => request.url.startsWith(`${S3}/`) ? listing([], false) : null,
+			(request) =>
+				request.url === `${API}/tokens/verify`
+					? envelope(null, 401)
+					: request.url === 'https://api.cloudflare.com/client/v4/user/tokens/verify'
+					? envelope({ id: 'a0b1c2d3e4f5', status: 'active' })
+					: null,
+		)
+		await relocation.list(SOURCE, null, signal)
+		expect(sent.map((request) => request.url.split('?')[0])).toEqual([
+			`${API}/tokens/verify`,
+			'https://api.cloudflare.com/client/v4/user/tokens/verify',
+			`${S3}/${SOURCE}`,
+		])
+		expect(sent[2]?.headers.get('authorization')).toContain('Credential=a0b1c2d3e4f5/')
+	})
+
+	test('a token that verifies as neither fails before anything is signed', async () => {
+		const { s3Sent, relocation } = cloudflare(() => null, () => envelope(null, 401))
+		expect(await failure(() => relocation.list(SOURCE, null, signal))).toContain('verifying the API token')
+		expect(s3Sent()).toHaveLength(0)
+	})
+
+	test('a key outside the unreserved characters is refused before anything is sent', async () => {
+		const { sent, relocation } = cloudflare(() => null)
+		for (const key of ['attachments/a b', 'attachments//a', '/attachments/a', 'attachments/../a', 'přílohy/a']) {
+			expect(await failure(() => relocation.copy(SOURCE, TARGET, key, signal))).toContain('cannot be addressed over S3')
+		}
+		expect(sent).toHaveLength(0)
+	})
+
+	test('an S3 redirect is refused', async () => {
+		const { relocation } = cloudflare(() => new Response(null, { status: 307, headers: { location: 'https://elsewhere.example/' } }))
+		expect(await failure(() => relocation.head(SOURCE, KEY, signal))).toContain('redirect (HTTP 307)')
+	})
+})
+
+describe('list', () => {
+	test('one page: keys decoded, etags unquoted, a multipart etag recognised, truncation reported', async () => {
+		const { s3Sent, relocation } = cloudflare(() =>
+			listing([
+				entry('__fabrika/ops/application.json', 52, '0cc175b9c0f1b6a831c399e269772661'),
+				entry('attachments/a&amp;b&#x2F;c', 10_485_760, '9b2cf535f27731c974343645a3985328-2'),
+			], true)
+		)
+		const page = await relocation.list(SOURCE, 'attachments/0', signal)
+		expect(page).toEqual({
+			truncated: true,
+			objects: [
+				{ key: '__fabrika/ops/application.json', size: 52, etag: '0cc175b9c0f1b6a831c399e269772661', multipart: false },
+				{ key: 'attachments/a&b/c', size: 10_485_760, etag: '9b2cf535f27731c974343645a3985328-2', multipart: true },
+			],
+		})
+		const url = new URL(s3Sent()[0]?.url ?? '')
+		expect(url.pathname).toBe(`/${SOURCE}`)
+		expect([...url.searchParams]).toEqual([['list-type', '2'], ['max-keys', '1000'], ['start-after', 'attachments/0']])
+	})
+
+	test('the last page', async () => {
+		const { relocation } = cloudflare(() => listing([entry('a/b', 1, 'x')], false))
+		expect((await relocation.list(SOURCE, null, signal)).truncated).toBe(false)
+	})
+
+	test('a listing that does not parse fails', async () => {
+		const answers = [
+			new Response('<ListBucketResult><Contents><Key>a</Key><Size>1</Size><ETag>x</ETag></Contents></ListBucketResult>'),
+			listing(['<Contents><Key>a</Key><Size>-1</Size><ETag>x</ETag></Contents>'], false),
+			listing(['<Contents><Key>a</Key><Key>b</Key><Size>1</Size><ETag>x</ETag></Contents>'], false),
+			listing(['<Contents><Key>a&b</Key><Size>1</Size><ETag>x</ETag></Contents>'], false),
+			listing(['<Contents><Key>a&bogus;</Key><Size>1</Size><ETag>x</ETag></Contents>'], false),
+			listing(['<Contents><Key>a</Key><Size>1</Size><ETag></ETag></Contents>'], false),
+			listing([], true),
+			new Response('<Error><Code>AccessDenied</Code></Error>'),
+		]
+		for (const answer of answers) {
+			const { relocation } = cloudflare(() => answer)
+			await failure(() => relocation.list(SOURCE, null, signal))
+		}
+	})
+
+	test('a refusal names its status and S3 code, never its message', async () => {
+		const { relocation } = cloudflare(() =>
+			new Response('<Error><Code>AccessDenied</Code><Message>the request quoted Credential=secret</Message></Error>', { status: 403 })
+		)
+		const message = await failure(() => relocation.list(SOURCE, null, signal))
+		expect(message).toBe(`cloudflare: R2 ListObjectsV2 of ${SOURCE} answered HTTP 403 (AccessDenied)`)
+	})
+})
+
+describe('copy', () => {
+	test('a server-side copy into the target, metadata copied', async () => {
+		const { s3Sent, relocation } = cloudflare(() => new Response('<CopyObjectResult><ETag>"x"</ETag></CopyObjectResult>'))
+		await relocation.copy(SOURCE, TARGET, KEY, signal)
+		const request = s3Sent()[0]
+		expect(request?.method).toBe('PUT')
+		expect(request?.url).toBe(`${S3}/${TARGET}/${KEY}`)
+		expect(request?.headers.get('x-amz-copy-source')).toBe(`/${SOURCE}/${KEY}`)
+		expect(request?.headers.get('x-amz-metadata-directive')).toBe('COPY')
+		expect(request?.headers.get('authorization')).toContain('x-amz-copy-source;x-amz-date;x-amz-metadata-directive')
+	})
+
+	test('an error in a 200 body, or a refusal, fails', async () => {
+		const inBody = cloudflare(() => new Response('<Error><Code>InternalError</Code></Error>'))
+		expect(await failure(() => inBody.relocation.copy(SOURCE, TARGET, KEY, signal))).toContain('an error in its body')
+		const refused = cloudflare(() => new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 }))
+		expect(await failure(() => refused.relocation.copy(SOURCE, TARGET, KEY, signal))).toContain('HTTP 404 (NoSuchKey)')
+	})
+})
+
+describe('head', () => {
+	test('size, etag and both kinds of metadata, by lowercase name', async () => {
+		const { s3Sent, relocation } = cloudflare(() =>
+			new Response(null, {
+				status: 200,
+				headers: {
+					'Content-Length': '1234',
+					ETag: '"9b2cf535f27731c974343645a3985328-3"',
+					'Content-Type': 'image/png',
+					'Cache-Control': 'max-age=60',
+					'Content-Disposition': 'inline',
+					'Last-Modified': 'Tue, 01 Dec 2026 10:00:00 GMT',
+					'X-Amz-Meta-Owner': 'a1',
+					'x-amz-meta-scan': 'clean',
+				},
+			})
+		)
+		const head = await relocation.head(SOURCE, KEY, signal)
+		expect(head).toEqual({
+			key: KEY,
+			size: 1234,
+			etag: '9b2cf535f27731c974343645a3985328-3',
+			multipart: true,
+			httpMetadata: { 'content-type': 'image/png', 'cache-control': 'max-age=60', 'content-disposition': 'inline' },
+			customMetadata: { owner: 'a1', scan: 'clean' },
+		})
+		expect(s3Sent()[0]?.method).toBe('HEAD')
+		expect(s3Sent()[0]?.url).toBe(`${S3}/${SOURCE}/${KEY}`)
+	})
+
+	test('a missing object is null; another refusal fails', async () => {
+		expect(await cloudflare(() => new Response(null, { status: 404 })).relocation.head(SOURCE, KEY, signal)).toBeNull()
+		const forbidden = cloudflare(() => new Response(null, { status: 403 }))
+		expect(await failure(() => forbidden.relocation.head(SOURCE, KEY, signal))).toContain('HTTP 403')
+	})
+})
+
+describe('digest', () => {
+	const bytes = new TextEncoder().encode('0123456789abcdefghij')
+	const ranged = (from: number, to: number, body: Uint8Array<ArrayBuffer> = bytes.slice(from, to + 1), status = 206): Response =>
+		new Response(body, { status, headers: { 'content-range': `bytes ${from}-${to}/${bytes.length}` } })
+
+	test('the SHA-256 of exactly the range', async () => {
+		const { s3Sent, relocation } = cloudflare(() => ranged(5, 14))
+		const digest = await relocation.digest(SOURCE, KEY, { offset: 5, length: 10 }, signal)
+		expect(digest).toBe(createHash('sha256').update(bytes.slice(5, 15)).digest('hex'))
+		expect(s3Sent()[0]?.headers.get('range')).toBe('bytes=5-14')
+		expect(s3Sent()[0]?.method).toBe('GET')
+	})
+
+	test('a whole object, another range, or another length fails', async () => {
+		const whole = cloudflare(() => new Response(bytes, { status: 200 }))
+		expect(await failure(() => whole.relocation.digest(SOURCE, KEY, { offset: 5, length: 10 }, signal))).toContain('HTTP 200')
+		const other = cloudflare(() => ranged(4, 13))
+		expect(await failure(() => other.relocation.digest(SOURCE, KEY, { offset: 5, length: 10 }, signal))).toContain('without exactly that range')
+		const short = cloudflare(() => ranged(5, 14, bytes.slice(5, 12)))
+		expect(await failure(() => short.relocation.digest(SOURCE, KEY, { offset: 5, length: 10 }, signal))).toContain('fewer bytes')
+		const long = cloudflare(() => ranged(5, 14, bytes.slice(5, 18)))
+		expect(await failure(() => long.relocation.digest(SOURCE, KEY, { offset: 5, length: 10 }, signal))).toContain('more bytes')
+	})
+
+	test('an empty or negative range is refused before anything is sent', async () => {
+		const { sent, relocation } = cloudflare(() => null)
+		await failure(() => relocation.digest(SOURCE, KEY, { offset: 0, length: 0 }, signal))
+		await failure(() => relocation.digest(SOURCE, KEY, { offset: -1, length: 4 }, signal))
+		expect(sent).toHaveLength(0)
+	})
+})
+
+describe('seal', () => {
+	test("writes the object's maintenance state as inspect at the generation", async () => {
+		const { s3Sent, relocation } = cloudflare(() => new Response(null, { status: 200, headers: { etag: '"x"' } }))
+		await relocation.seal(SOURCE, 'application', 42, signal)
+		const request = s3Sent()[0]
+		expect(request?.method).toBe('PUT')
+		expect(request?.url).toBe(`${S3}/${SOURCE}/__fabrika/ops/application.json`)
+		expect(request?.body).toBe('{"generation":42,"mode":"inspect"}')
+		expect(request?.headers.get('content-type')).toBe('application/json')
+		expect(request?.headers.get('x-amz-content-sha256')).toBe(await sha256Hex('{"generation":42,"mode":"inspect"}'))
+	})
+
+	test('an invalid object or generation is refused before anything is sent', async () => {
+		const { sent, relocation } = cloudflare(() => null)
+		await failure(() => relocation.seal(SOURCE, 'Application', 42, signal))
+		await failure(() => relocation.seal(SOURCE, 'application', 0, signal))
+		expect(sent).toHaveLength(0)
+	})
+})
+
+describe('bound', () => {
+	const scripts = `${API}/workers/scripts`
+	const bound = (bindings: unknown[]): ProviderFilesRelocation =>
+		cloudflare((request) =>
+			request.url === `${scripts}/prod-notes-proxy/settings`
+				? envelope({ bindings: [{ type: 'service', name: 'APP', service: 'prod-notes' }] })
+				: request.url === `${scripts}/prod-notes/settings`
+				? envelope({ bindings })
+				: null
+		).relocation
+
+	test('the bucket the application Worker its proxy binds has as FABRIKA_FILES', async () => {
+		const relocation = bound([
+			{ type: 'r2_bucket', name: 'ASSETS', bucket_name: 'prod-notes-assets' },
+			{ type: 'r2_bucket', name: 'FABRIKA_FILES', bucket_name: TARGET },
+			{ type: 'secret_text', name: 'FABRIKA_FILES_KEY' },
+		])
+		expect(await relocation.bound({ appId: 'notes', env: 'prod' }, signal)).toBe(TARGET)
+	})
+
+	test('none bound is null', async () => {
+		expect(await bound([{ type: 'plain_text', name: 'FABRIKA_FILES', text: 'x' }]).bound({ appId: 'notes', env: 'prod' }, signal)).toBeNull()
+	})
+
+	test('a proxy that binds no application fails, so the caller can retry', async () => {
+		const { relocation } = cloudflare(() => null)
+		expect(await failure(() => relocation.bound({ appId: 'notes', env: 'prod' }, signal))).toContain('prod-notes-proxy')
+	})
+})
