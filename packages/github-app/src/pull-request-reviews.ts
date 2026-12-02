@@ -25,6 +25,8 @@ const MAX_BASE_CHANGES_RESPONSE_BYTES = 256 * 1024
 export interface GitHubRangeCommit {
 	readonly sha: string
 	readonly parents: readonly string[]
+	/** The commit message's first line, which names the pull request a merge or squash commit came from. */
+	readonly subject: string
 }
 
 export interface GitHubCommitRange {
@@ -88,11 +90,13 @@ export interface GitHubPullRequestReviewsClient {
 	 * account is gone is left out. An unknown commit is `GitHubNotFoundError`.
 	 */
 	mergedPullRequestsOf(commitSha: string, signal?: AbortSignal): Promise<GitHubMergedPullRequest[]>
+	/** One pull request when it is merged into this repository and its author account exists; otherwise null. */
+	mergedPullRequest(pullNumber: number, signal?: AbortSignal): Promise<GitHubMergedPullRequest | null>
 	/** A pull request's reviews in GitHub's (chronological) order. A review whose reviewer account is gone is left out. */
 	reviews(pullNumber: number, signal?: AbortSignal): Promise<GitHubPullRequestReviews>
 	/**
-	 * When the pull request's base moved: its timeline's `BaseRefChangedEvent` and `BaseRefForcePushedEvent`. Only GraphQL
-	 * documents both; the REST timeline lists neither, and the REST issue events only the first.
+	 * When the pull request's base moved: a change, a force-push, GitHub's automatic retarget or a deletion of its base
+	 * branch (`BASE_CHANGE_TYPES`). Only GraphQL lists them all; the REST timeline lists none of the first two.
 	 */
 	baseChanges(pullNumber: number, signal?: AbortSignal): Promise<GitHubBaseChanges>
 }
@@ -106,7 +110,8 @@ const comparePageSchema = z.object({
 	status: z.enum(['ahead', 'identical', 'behind', 'diverged']),
 	merge_base_commit: z.object({ sha: shaSchema }),
 	total_commits: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-	commits: z.array(z.object({ sha: shaSchema, parents: z.array(z.object({ sha: shaSchema })).max(100) })).max(PAGE_SIZE),
+	commits: z.array(z.object({ sha: shaSchema, parents: z.array(z.object({ sha: shaSchema })).max(100), commit: z.object({ message: z.string() }) }))
+		.max(PAGE_SIZE),
 })
 
 const pullRequestSchema = z.object({
@@ -130,12 +135,23 @@ const reviewSchema = z.object({
 
 const reviewPageSchema = z.array(reviewSchema).max(PAGE_SIZE)
 
+/**
+ * Every timeline event that moves or removes a pull request's base, as GraphQL's item type and object type. A retarget
+ * GitHub makes itself when a stacked pull request's base branch is deleted is only `AutomaticBaseChangeSucceededEvent`.
+ */
+const BASE_CHANGE_TYPES: readonly (readonly [itemType: string, objectType: string])[] = [
+	['BASE_REF_CHANGED_EVENT', 'BaseRefChangedEvent'],
+	['BASE_REF_FORCE_PUSHED_EVENT', 'BaseRefForcePushedEvent'],
+	['AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT', 'AutomaticBaseChangeSucceededEvent'],
+	['BASE_REF_DELETED_EVENT', 'BaseRefDeletedEvent'],
+]
+
 const BASE_CHANGES_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      timelineItems(itemTypes: [BASE_REF_CHANGED_EVENT, BASE_REF_FORCE_PUSHED_EVENT], first: ${MAX_BASE_CHANGES}) {
-        totalCount
-        nodes { ... on BaseRefChangedEvent { createdAt } ... on BaseRefForcePushedEvent { createdAt } }
+      timelineItems(itemTypes: [${BASE_CHANGE_TYPES.map(([item]) => item).join(', ')}], first: ${MAX_BASE_CHANGES}) {
+        pageInfo { hasNextPage }
+        nodes { ${BASE_CHANGE_TYPES.map(([, type]) => `... on ${type} { createdAt }`).join(' ')} }
       }
     }
   }
@@ -147,7 +163,8 @@ const baseChangesSchema = z.object({
 		repository: z.object({
 			pullRequest: z.object({
 				timelineItems: z.object({
-					totalCount: z.number().int().nonnegative(),
+					// Not `totalCount`, which counts the whole timeline whatever `itemTypes` filters.
+					pageInfo: z.object({ hasNextPage: z.boolean() }),
 					nodes: z.array(z.object({ createdAt: timestampSchema })).max(MAX_BASE_CHANGES),
 				}),
 			}),
@@ -210,6 +227,23 @@ export function createPullRequestReviewsClient(config: RepositoryClientConfig): 
 		}
 	}
 
+	/** A merged pull request of this repository with a known author. A list may name one of another repository of the fork network. */
+	const mergedHere = (pull: z.infer<typeof pullRequestSchema>): GitHubMergedPullRequest | null => {
+		if (pull.merged_at === null || pull.merge_commit_sha === null || pull.user === null) return null
+		if (pull.base.repo.full_name.toLowerCase() !== `${config.owner}/${config.repository}`.toLowerCase()) return null
+		return {
+			number: pull.number,
+			repositoryId: pull.base.repo.id,
+			authorId: pull.user.id,
+			authorLogin: pull.user.login,
+			baseRef: pull.base.ref,
+			baseSha: pull.base.sha,
+			headSha: pull.head.sha,
+			mergeCommitSha: pull.merge_commit_sha,
+			mergedAt: unixSeconds(pull.merged_at),
+		}
+	}
+
 	/** GitHub answers 404 or 422 for a commit the repository does not have. */
 	const readCommitScoped = async (path: string, maxResponseBytes: number, signal: AbortSignal | undefined): Promise<unknown> => {
 		const result = await request(path, maxResponseBytes, signal, [404, 422])
@@ -236,7 +270,9 @@ export function createPullRequestReviewsClient(config: RepositoryClientConfig): 
 						|| current.total_commits !== first.total_commits)
 				) throw responseError()
 				first ??= current
-				for (const commit of current.commits) commits.push({ sha: commit.sha, parents: commit.parents.map((parent) => parent.sha) })
+				for (const commit of current.commits) {
+					commits.push({ sha: commit.sha, parents: commit.parents.map((parent) => parent.sha), subject: commit.commit.message.split('\n', 1)[0] ?? '' })
+				}
 				if (current.commits.length < PAGE_SIZE || commits.length >= MAX_RANGE_COMMITS || commits.length >= current.total_commits) break
 			}
 			if (commits.length > first.total_commits) throw responseError()
@@ -254,24 +290,16 @@ export function createPullRequestReviewsClient(config: RepositoryClientConfig): 
 				await readCommitScoped(`/commits/${commitSha}/pulls?per_page=${PAGE_SIZE}`, MAX_PULL_REQUESTS_RESPONSE_BYTES, signal),
 			)
 			if (!parsed.success) throw responseError()
-			const merged: GitHubMergedPullRequest[] = []
-			for (const pull of parsed.data) {
-				if (pull.merged_at === null || pull.merge_commit_sha === null || pull.user === null) continue
-				// The list may name a pull request of another repository of the fork network; only this one's merged here.
-				if (pull.base.repo.full_name.toLowerCase() !== `${config.owner}/${config.repository}`.toLowerCase()) continue
-				merged.push({
-					number: pull.number,
-					repositoryId: pull.base.repo.id,
-					authorId: pull.user.id,
-					authorLogin: pull.user.login,
-					baseRef: pull.base.ref,
-					baseSha: pull.base.sha,
-					headSha: pull.head.sha,
-					mergeCommitSha: pull.merge_commit_sha,
-					mergedAt: unixSeconds(pull.merged_at),
-				})
-			}
-			return merged
+			return parsed.data.flatMap((pull) => mergedHere(pull) ?? [])
+		},
+
+		async mergedPullRequest(pullNumber, signal) {
+			if (!isPositiveSafeInteger(pullNumber)) throw configurationError()
+			const result = await request(`/pulls/${pullNumber}`, MAX_PULL_REQUESTS_RESPONSE_BYTES, signal, [404])
+			if (!result.ok) return null
+			const parsed = pullRequestSchema.safeParse(result.body)
+			if (!parsed.success) throw responseError()
+			return mergedHere(parsed.data)
 		},
 
 		async reviews(pullNumber, signal) {
@@ -309,7 +337,7 @@ export function createPullRequestReviewsClient(config: RepositoryClientConfig): 
 			const parsed = baseChangesSchema.safeParse(result.body)
 			if (!parsed.success) throw responseError()
 			const items = parsed.data.data.repository.pullRequest.timelineItems
-			return { at: items.nodes.map((node) => unixSeconds(node.createdAt)), truncated: items.totalCount > items.nodes.length }
+			return { at: items.nodes.map((node) => unixSeconds(node.createdAt)), truncated: items.pageInfo.hasNextPage }
 		},
 	}
 }

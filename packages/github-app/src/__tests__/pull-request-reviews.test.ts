@@ -86,7 +86,11 @@ async function errorOf(operation: Promise<unknown>): Promise<Error> {
 
 const json = (body: unknown, status = 200) => () => Response.json(body, { status })
 
-const rangeCommit = (index: number) => ({ sha: sha(0x1000 + index), parents: [{ sha: sha(0x1000 + index - 1) }], commit: { message: 'noise' } })
+const rangeCommit = (index: number) => ({
+	sha: sha(0x1000 + index),
+	parents: [{ sha: sha(0x1000 + index - 1) }],
+	commit: { message: `Merge pull request #${index} from acme/feature\n\nnoise` },
+})
 
 const comparePage = (total: number, from: number, count: number, overrides: Readonly<Record<string, unknown>> = {}) => ({
 	status: 'ahead',
@@ -164,7 +168,7 @@ describe('GitHubAppClient pull request reviews', () => {
 		expect(range.mergeBaseSha).toBe(MERGE_BASE)
 		expect(range.totalCommits).toBe(total)
 		expect(range.commits).toHaveLength(MAX_RANGE_COMMITS)
-		expect(range.commits[0]).toEqual({ sha: sha(0x1000), parents: [sha(0x0fff)] })
+		expect(range.commits[0]).toEqual({ sha: sha(0x1000), parents: [sha(0x0fff)], subject: 'Merge pull request #0 from acme/feature' })
 		expect(range.commits.at(-1)?.sha).toBe(sha(0x1000 + MAX_RANGE_COMMITS - 1))
 		expect(github.requests).toHaveLength(4)
 	})
@@ -224,6 +228,22 @@ describe('GitHubAppClient pull request reviews', () => {
 		}])
 	})
 
+	test('reads one merged pull request of this repository by number; an open, foreign or missing one is null', async () => {
+		const github = fakeGitHub({
+			'/pulls/1': json(pull(1)),
+			'/pulls/2': json(pull(2, { merged_at: null })),
+			'/pulls/6': json(pull(6, { base: { sha: sha(0x2006), ref: 'main', repo: { id: 4343, full_name: 'someone/fabrika' } } })),
+			'/pulls/8': json({ number: 8 }),
+		})
+		const client = await open(github.fetch)
+		expect(await client.mergedPullRequest(1)).toMatchObject({ number: 1, mergeCommitSha: sha(0x4001), baseRef: 'main' })
+		expect(await client.mergedPullRequest(2)).toBeNull()
+		expect(await client.mergedPullRequest(6)).toBeNull()
+		expect(await client.mergedPullRequest(9)).toBeNull()
+		expect((await errorOf(client.mergedPullRequest(8))).message).toBe('GitHub App response is invalid')
+		expect((await errorOf(client.mergedPullRequest(0))).message).toBe('GitHub App configuration is invalid')
+	})
+
 	test("pages reviews in GitHub's order, drops a deleted reviewer, and stops at MAX_REVIEW_PAGES", async () => {
 		const page = (from: number, count: number) => Array.from({ length: count }, (_, offset) => review(from + offset))
 		const complete = fakeGitHub({
@@ -268,8 +288,9 @@ describe('GitHubAppClient pull request reviews', () => {
 	})
 
 	test('reads when the base moved with one GraphQL query of the two event types, and reports a cut list', async () => {
-		const changes = (nodes: readonly unknown[], totalCount = nodes.length) =>
-			json({ data: { repository: { pullRequest: { timelineItems: { totalCount, nodes } } } } })
+		// GitHub's `totalCount` counts the whole timeline; only `hasNextPage` says the filtered list was cut.
+		const changes = (nodes: readonly unknown[], hasNextPage = false) =>
+			json({ data: { repository: { pullRequest: { timelineItems: { totalCount: 40, pageInfo: { hasNextPage }, nodes } } } } })
 		const github = fakeGitHub({
 			graphql: changes([{ createdAt: '2026-08-10T08:00:00Z' }, { createdAt: '2026-08-10T09:00:00Z' }]),
 		})
@@ -285,9 +306,15 @@ describe('GitHubAppClient pull request reviews', () => {
 			authorization: `Bearer ${SECRET_TOKEN}`,
 			body: { variables: { owner: 'contember', name: 'fabrika', number: 7 } },
 		})
-		expect(JSON.stringify(query?.body)).toContain('itemTypes: [BASE_REF_CHANGED_EVENT, BASE_REF_FORCE_PUSHED_EVENT]')
+		const text = typeof query?.body === 'object' && query.body !== null && 'query' in query.body ? String(query.body.query) : ''
+		expect(text).toContain(
+			'itemTypes: [BASE_REF_CHANGED_EVENT, BASE_REF_FORCE_PUSHED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT, BASE_REF_DELETED_EVENT]',
+		)
+		for (const type of ['BaseRefChangedEvent', 'BaseRefForcePushedEvent', 'AutomaticBaseChangeSucceededEvent', 'BaseRefDeletedEvent']) {
+			expect(text).toContain(`... on ${type} { createdAt }`)
+		}
 		const nodes = Array.from({ length: MAX_BASE_CHANGES }, () => ({ createdAt: '2026-08-10T08:00:00Z' }))
-		const cut = fakeGitHub({ graphql: changes(nodes, MAX_BASE_CHANGES + 1) })
+		const cut = fakeGitHub({ graphql: changes(nodes, true) })
 		expect((await (await open(cut.fetch)).baseChanges(7)).truncated).toBe(true)
 	})
 
