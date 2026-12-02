@@ -492,6 +492,70 @@ ADR-0069 has them. A step the object refuses after authentication gets 422 with 
 the table's name. Every answer is parsed by the wire's strict parser. Every reader of a manifest, a complete answer
 included, refuses one whose `JSON.stringify` exceeds 4 MiB in UTF-8.
 
+### 12. Moving the files bucket
+
+R2 cannot change a bucket's location, and oblaka adopts an existing bucket by its name wherever it is, so an
+environment created before the installation set `FABRIKA_CLOUDFLARE_LOCATION_HINT` keeps a bucket that may sit on
+another continent than its object, which reads its maintenance state from it at every cold start. Measured with Workers
+traces on a production installation: the object in EEUR, the bucket in WNAM, 185–314 ms for each of the two ops records
+a boot reads. A move is a new bucket and a copy, and the bucket holds what this ADR and ADR-0069 keep out of SQLite
+and KV: the state, the migration record, the frozen records and the dumps. Losing or rewinding any of it is data loss.
+
+**Everything runs as one Control operation `relocate`,** started by a person with `data.manage`
+(`fabrika env relocate-files <app> <env>`), never by `platform upgrade`. Like a restore, starting it only records it,
+and the maintenance pass drives it a bounded stretch at a time under the environment's deploy lease.
+
+**The pointer lives in Control,** beside the object pointer: `files_location` on `app_env_application_objects`, null
+for the bucket the environment was created with (`<env>-<app>-files`), a location hint `h` for `<env>-<app>-files-<h>`.
+Every deploy sends it, and the deployer binds that bucket. Only a relocation's `confirm` and a recovery past its deploy
+move it, each to the bucket the application Worker is found to bind.
+
+1. **Start** refuses an environment that does not serve the data operations, has a running operation, is not open, has
+   no succeeded deploy to redeploy, an installation without a location hint, a bucket already at the hint, and a target
+   name that is not a valid bucket name or already exists.
+2. **Create** the target near the hint. A reported location other than the hint fails the operation; nothing is frozen.
+3. **Scan** the source. An object larger than one copy request takes (below) fails the operation; nothing is frozen.
+4. **Freeze**: `closed` on every listed object, and its acknowledgement. In `closed` the application never boots, so
+   nothing but Control's own transitions writes the bucket until it opens.
+5. **Copy** every key with R2's S3 `CopyObject` and the metadata directive `COPY`, inside R2, page by page, the cursor
+   recorded. Control derives the S3 credentials from the account token it holds, as Cloudflare documents.
+6. **Verify**: the same keys in both listings; per key the size, the etag where the source was uploaded in one part
+   (its MD5), every HTTP and custom metadata field, and for an object uploaded in parts the SHA-256 of both copies over
+   consecutive 64 MiB ranges, the cursor recorded. A key that differs is copied once more; a second difference fails
+   the operation and opens the source again.
+7. **Point**: the operation's own deploy redeploys what runs with the target as the files bucket and replaces the
+   running version at once, as a rollback deploy does (ADR-0069 §3). One no provider accepted opens the source again.
+8. **Confirm** reads which bucket the application Worker binds. The target: the pointer moves in the same write as the
+   step, and the operation waits until no instance of the old version can run (30 s once Cloudflare confirmed the
+   immediate update, otherwise `max_delay` and a margin). The source: the runner dropped the field it does not know,
+   and the operation fails and opens the source, the pointer unmoved. Anything else stays `closed` for an operator.
+9. **Seal** the source: Control writes `inspect` at a fresh generation into each listed object's state in the old
+   bucket, so a version that binds it again (a downgrade, a runner older than Control) serves nothing instead of
+   writing beside the moved data.
+10. **Open** at a new generation. The old bucket stays until a person deletes it.
+
+Stored etags do not move with the objects, and nothing needs them to: a file's recorded version is read only for a
+kind that scans, which Cloudflare refuses; the state and the migration record condition their puts on an etag the
+instance read at its cold start, which the new version takes from the new bucket; and a dump's part etags live in
+Control's record only while an export runs, which the deploy lease excludes.
+
+**The copy limit.** Cloudflare documents 5 GiB less 5 MiB as the most one upload request, or one copy into a part,
+takes; `CopyObject`'s own limit is not documented. Until a live probe confirms it, the operation refuses an object
+above that size at the scan, before anything is frozen. The probe (`files-relocation.live.test.ts`) also confirms the
+cross-location copy, the etag a copied multipart object gets, and the S3 credentials derived from the token.
+
+| Failure                                                 | Outcome                                                                      |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Control dies mid-operation                              | The next pass fences at the step's mode and resumes from the recorded cursor |
+| The target lands elsewhere than the hint                | Fails before the freeze; the empty target is left for a person               |
+| An object above the copy limit                          | Fails at the scan, or at the copy for one written since, opening the source  |
+| A key differs twice                                     | Fails and opens the source; the target is left for a person                  |
+| The point deploy is not accepted                        | Opens the source; the pointer never moved                                    |
+| The deployed version binds the source (an older runner) | Opens the source; the pointer never moved                                    |
+| The binding cannot be read                              | Interrupted; the environment stays `closed`; the next pass reads it again    |
+| A recovery opens past the deploy                        | It records the pointer to the bucket the Worker binds, then opens            |
+| A later deploy binds the old bucket                     | The seal keeps every object of that version from booting                     |
+
 ## Consequences
 
 - A Cloudflare environment has a daily backup that was restored once before it counts, and recovering old data never
@@ -519,6 +583,8 @@ included, refuses one whose `JSON.stringify` exceeds 4 MiB in UTF-8.
   the happy path (the sentinel was gone and the ledger matched; the rows at T were not read, backlog 294). Still built against the probes' dry runs and unconfirmed: its failure boundaries, R2's multipart
   limits for a dump of more than one part, and workerd decompressing a member with a large header comment (backlog
   293). No Control verb yet exports the rewound original (§9 step 7, backlog 294).
+- Moving a files bucket (§12) closes the environment for the copy, the verification, the deploy and up to six
+  minutes after it, and leaves the old bucket, billed, until a person deletes it.
 - On Zerops an application has no object, and nothing changes.
 - **Rollout.** Backups, the migration phase and the side restore ship in framework 0.9.0, gated by
   `servesDataOperations`, which holds from `0.9.0-dev.5`: the 0.9.0 prereleases published before it serve the channel's
@@ -531,7 +597,9 @@ included, refuses one whose `JSON.stringify` exceeds 4 MiB in UTF-8.
     deploys add the clone. An environment on an older pin gets neither.
   - **Provider state.** An existing environment has no backup until its first daily run after that deploy, and its
     bucket gets the lifecycle rule on the same deploy. Control's schedule state arrives through its own migrations on
-    upgrade and starts empty.
+    upgrade and starts empty. The relocation's record and the files pointer (§12) arrive the same way; the pointer is
+    null for every existing environment, which keeps binding the bucket it was created with, and nothing moves until a
+    person runs the operation.
   - **Floating pins.** None.
 
 ## Alternatives considered

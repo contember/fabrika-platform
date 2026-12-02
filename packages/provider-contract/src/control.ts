@@ -173,7 +173,7 @@ export interface ProviderDeployInput {
 	 */
 	readonly applicationObjects?: ApplicationObjects
 	/**
-	 * The location a relocation moved the environment's files bucket to, as Control records it (ADR-0070 §10): the deploy
+	 * The location a relocation moved the environment's files bucket to, as Control records it (ADR-0070 §12): the deploy
 	 * binds the bucket `filesRelocation.bucketName` names for it. Absent, the bucket the environment was created with. A
 	 * provider without `filesRelocation` ignores it.
 	 */
@@ -190,7 +190,7 @@ export interface ProviderDeployInput {
 	 * Present on the rollback deploy of a failed migration (ADR-0069 §3): what still runs the failed version is replaced as
 	 * soon as the deploy succeeds, where the provider would otherwise let it finish first (a Durable Object's deferred code
 	 * update). A provider whose deploy already replaces every instance ignores it. Present too on a files bucket
-	 * relocation's own deploy (ADR-0070 §10), whose old version must stop binding the old bucket. Absent on every other
+	 * relocation's own deploy (ADR-0070 §12), whose old version must stop binding the old bucket. Absent on every other
 	 * deploy.
 	 */
 	readonly rollback?: true
@@ -771,7 +771,7 @@ export interface ProviderFilesObjectHead extends ProviderFilesObject {
 }
 
 /**
- * The primitives Control moves an environment's files bucket to the installation's location with (ADR-0070 §10). The
+ * The primitives Control moves an environment's files bucket to the installation's location with (ADR-0070 §12). The
  * provider names, creates and reads buckets; Control owns the operation, the barrier and the pointer. No method logs or
  * throws a credential; every request that carries one follows no redirect.
  */
@@ -877,7 +877,7 @@ export interface ControlProvider {
 	 * (ADR-0069 §3). Absent means no environment of this provider does.
 	 */
 	migrationBookmark?(access: ProviderApprovedAccess): boolean
-	/** Absent means no environment of this provider has a files bucket Control can move (ADR-0070 §10). */
+	/** Absent means no environment of this provider has a files bucket Control can move (ADR-0070 §12). */
 	readonly filesRelocation?: ProviderFilesRelocation
 	/** Absent means the provider deploys public sources only. */
 	readonly source?: ProviderSourceCapabilities

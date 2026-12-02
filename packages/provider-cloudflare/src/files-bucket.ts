@@ -1,4 +1,4 @@
-// The names of an application environment's files bucket (ADR-0065 §6, ADR-0070 §10): the one it was created with, and
+// The names of an application environment's files bucket (ADR-0065 §6, ADR-0070 §12): the one it was created with, and
 // the one a relocation moved it to. oblaka-free, so the control provider and the deployer share them.
 
 import type { LocationHint } from './runner-protocol'
