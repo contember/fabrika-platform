@@ -57,6 +57,22 @@ describe('fabrika-cloudflare-executor', () => {
 		}
 	})
 
+	test("a deploy of a build's output that fails before its first step reports itself untouched to the runner", async () => {
+		const workspace = await mkdtemp(join(tmpdir(), 'fabrika-executor-outcome-'))
+		try {
+			const outcomeFile = join(workspace, 'run.outcome.json')
+			// No values file: the bundle deploy refuses before it reads the bundle.
+			const failed = runCli(['deploy', '--env=stage', `--bundle=${join(workspace, 'bundle')}`], 'smoke-account', {
+				[RUNNER_OUTCOME_FILE_ENV]: outcomeFile,
+			})
+			expect(failed.exitCode).toBe(1)
+			expect(failed.stderr).toContain('reads its values from FABRIKA_DEPLOY_VALUES_FILE')
+			expect(JSON.parse(await readFile(outcomeFile, 'utf8'))).toEqual({ untouched: true })
+		} finally {
+			await rm(workspace, { recursive: true, force: true })
+		}
+	})
+
 	test('a failed deploy reports untouched only while no step that changes data or a Worker ran', () => {
 		const result = (steps: CloudflareDeployResult['steps']): CloudflareDeployResult => ({ appId: 'a', env: 'stage', status: 'failed', steps })
 		expect(failedDeployOutcome('threw')).toEqual({ untouched: true })

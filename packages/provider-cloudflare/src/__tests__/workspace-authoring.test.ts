@@ -21,8 +21,8 @@ describe('MCP authoring on the Cloudflare control provider', () => {
 		expect(CLOUDFLARE_PROTECTED_FILES).toEqual(['wrangler.json', 'wrangler.jsonc', 'wrangler.toml'])
 	})
 
-	test('refuses deploy_stage until the runner builds a workspace commit apart from the account token', () => {
-		// The runner change that builds in a credential-free step flips `CLOUDFLARE_ISOLATED_BUILD`; the provider follows it.
+	test('refuses deploy_stage until the isolated build is verified live', () => {
+		// A live deploy through the isolated build (ADR-0086) flips `CLOUDFLARE_ISOLATED_BUILD`; the provider follows it.
 		expect(provider().authoring).toEqual(cloudflareAuthoring(CLOUDFLARE_ISOLATED_BUILD))
 		expect(provider(false).authoring?.stageDeployRefusal).toBe(CLOUDFLARE_STAGE_DEPLOY_REFUSAL)
 		expect(CLOUDFLARE_STAGE_DEPLOY_REFUSAL).toContain('create_pull_request')

@@ -57,9 +57,10 @@ flowchart LR
   header (`FABRIKA_HOP_HEADERS`: token, client address, endpoint, delegation grant, proxy secret), `X-Request-Id` and
   the forwarding headers ([`wire.ts`](../../packages/auth-core/src/wire.ts),
   [`caddy.ts`](../../packages/proxy/src/caddy.ts)).
-- **Known gap ([backlog 86](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md)).**
-  On Cloudflare the deploy runs repository code beside the account-wide API token, so that code could bind or route the
-  application Worker itself. The private Worker is a strong default there, not a boundary.
+- **On Cloudflare a runner deploy runs no repository code beside the account-wide API token**
+  ([ADR-0086](../decisions/0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)), so that code cannot bind or route the
+  application Worker itself. The token stays account-wide and names are owned by a naming rule
+  ([backlog 86](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md)).
 
 ## 2. The endpoint contract, checked at the proxy
 
@@ -295,7 +296,8 @@ Known gaps:
   ([backlog 203](../backlog/203-deleting-an-app-or-env-leaves-its-secrets-and-iam-keys.md)).
 - A `dev` sandbox's launcher runs authored commands as root with the application's secrets
   ([backlog 251](../backlog/251-the-launcher-runs-authored-commands-as-root.md)).
-- On Cloudflare, repository code holds the account token at deploy (backlog 86, above).
+- On Cloudflare the deploy holds an account-wide token, and an application owns its names only by a naming rule
+  (backlog 86, above).
 - A bootstrap admin mailbox (`IAM_BOOTSTRAP_ADMINS`) holds installation administration whatever its grants say, until
   the list is emptied ([`resolve.ts`](../../packages/iam/src/resolve.ts),
   [backlog 64](../backlog/64-close-the-bootstrap-admission-hatch-automatically.md)).

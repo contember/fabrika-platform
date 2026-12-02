@@ -73,7 +73,9 @@ The provider refuses these on application Workers:
 - any `workers_dev` other than `false`;
 - a binding to another application's resources: a binding whose name belongs to another application of
   the installation, checked against Control's registry. A remote name `<env>-<name>` belongs to the
-  registered deployment whose `<env>-<app>` is its longest prefix (exact, or followed by `-`).
+  registered deployment whose `<env>-<app>` is its longest prefix (exact, or followed by `-`). Another
+  environment of the same application counts as another deployment (amended by
+  [ADR-0086](0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)).
 
 The provider checks what `wrangler deploy` reads — the wrangler configs oblaka generates — and never the
 objects that emitted them, because any binding object can write any key into a config.
@@ -92,14 +94,14 @@ never a runner-reported one ([ADR-0050](0050-approved-access.md)). Every
 framework variable of each generated config must equal the platform's value. Outside Control (a local
 deploy) the deployer reads the contract from the checkout with the same static reader.
 
-### On Cloudflare these are a strong default, not a security boundary
+### On Cloudflare the runner deploy keeps repository code away from the token
 
-Repository code holds `CLOUDFLARE_API_TOKEN` until the runner separates repository execution from the
-account credential ([backlog 86](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md)).
-Code that holds the account token can change the deployed proxy Worker, the application Worker and its
-exposure directly, past `approvedSnapshot` and past the provider's refusals. On Cloudflare, therefore,
-the platform-built proxy Worker and the exposure refusals are not a security boundary against
-repository-controlled code. They are a strong default.
+Code that holds `CLOUDFLARE_API_TOKEN` can change the deployed proxy Worker, the application Worker and its
+exposure directly, past `approvedSnapshot` and past the provider's refusals. A runner deploy builds the commit
+without any credential and deploys the build's output without running its code
+([ADR-0086](0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)), so these refusals hold against repository-controlled code there. The token is still
+account-wide, and another application's names are refused by a naming rule, not an ownership record
+([backlog 86](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md)).
 
 ## Consequences
 
@@ -110,8 +112,8 @@ repository-controlled code. They are a strong default.
 - An outdated runner may ignore the expected SHA. Rolling the runner forward first is the only guard;
   a deploy order mistake is an operator error, not something Control detects.
 - An agent that edits only the contract cannot change the proxy's endpoint table or the IAM schema of a
-  Cloudflare application without the approval of ADR-0050. Repository code that uses the account token
-  can, until backlog 86 lands.
+  Cloudflare application without the approval of ADR-0050. Before ADR-0086, repository code that used the account
+  token could.
 - Applications that an agent writes for an inexperienced person should run on Zerops until backlog 86
   lands.
 - The Cloudflare build checks are weaker than on Zerops

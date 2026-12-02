@@ -10,6 +10,29 @@ this one import.
 
 ## Invariants
 
+- **A runner deploys an application in two halves (ADR-0086).** `fabrika-cloudflare-executor build` runs in the
+  runner's build sandbox (its own user, no credential, no secret): the config, `pipeline.build`, the checks, wrangler's
+  bundle (`deploy --dry-run --outdir`), and copies of the assets, the D1 migrations and the source maps, described by
+  `fabrika-build.json` (`src/isolated-build.ts`, `src/build-manifest.ts`). `fabrika-cloudflare-executor deploy
+  --bundle=<the runner's copy>` holds the credential and runs NO checkout code (`src/isolated-deploy.ts`): it checks the
+  layout (`assertBuildLayout`: nothing in the application directory that wrangler or a runtime reads on its own), parses
+  the manifest as JSON against `buildManifestSchema` (a `__proto__` key anywhere is refused), and rebuilds the config
+  out of this package's classes: a resource from its kind and exactly its class's options, a D1 database's migrations
+  only from `migrations/<binding>`, any other binding as the config entries its `configureBinding` wrote
+  (`RecordedBinding`), which must be exactly its own `services` entry or its own `ai` binding (merged after oblaka wrote
+  the Worker, any other key would replace `main`, `name` or a D1 entry), the Worker's options only from `WORKER_OPTIONS`
+  (oblaka spreads every option into the config, so a resource key there would bind by literal name or id), and the
+  bundle as `main`. Its secrets and vars come only from the values file and it runs without approved access only as a
+  dry run (`deployCloudflareBundle`). The deployer then
+  runs as for any deploy with `prebuilt`: no build or check step, no SPA staging (the build staged the files), `wrangler
+  deploy --no-bundle` for the application Worker, the platform proxy bundled from this package; before the first upload
+  every generated config must be either the application running the copied bundle or that proxy. The application id must be the approved contract's `app`. Never import,
+  evaluate or bundle a file of the build's output in the deploy, and never let the deploy run with its working
+  directory inside that output. `build` refuses a container binding, a second Worker and an option that is not plain
+  data. `deploy --config` (a local deploy, the installation's own components) keeps the single process.
+- **Every job's approved access carries `isolatedBuild: true`.** The approved access is strict, so a runner older than
+  ADR-0086 refuses the job instead of importing the config beside the token. The job's top level is not strict; never
+  move the marker there.
 - **This package OWNS `CloudflareRunnerJob` and its validator.** The Worker↔container transport
   schemas, types and endpoint constants live in `src/runner-protocol.ts`, re-exported from the oblaka-free
   `./runner` entry; `@fabrika/runner-container` owns the Bun process and
@@ -19,8 +42,8 @@ this one import.
   and never into a `CloudflareDeployRun`.
 - **The container gets the Cloudflare account credential and NOTHING else.** `job.credentials` is
   exactly `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`, `cloudflareRunnerJobSchema` refuses any other
-  key, and the checkout's own `pipeline.build` child runs with those names removed from its
-  environment (`CommandSpec.omitEnv`). IAM's provisioning key never leaves the control plane.
+  key, and only the deploy half ever holds them: the build sandbox never does, and its `pipeline.build` child also has
+  those names removed (`CommandSpec.omitEnv`). IAM's provisioning key never leaves the control plane.
 - **Neither the executor nor this provider calls IAM for an application (ADR-0011).** The executor writes
   `RunnerOutcomeFile` (`$FABRIKA_RUNNER_OUTCOME_FILE`); the control-side `deploy` and `reconcile` only validate its
   report: a report without Control's approved access, or from a dry run, fails the run. Control writes the approved
@@ -49,9 +72,10 @@ this one import.
   and managed values to `<workspace>/<runId>.values.json` and names it in `FABRIKA_DEPLOY_VALUES_FILE`; the executor
   then reads every declared secret, var and `--managed-var` from that file alone (`readDeployValues`), never from
   `process.env`, so a name such as `BUN_OPTIONS`, `PATH` or `CLOUDFLARE_API_TOKEN` is only ever the deployed Worker's
-  own value. Outside a runner they come from the environment. The checkout's `pipeline.build` gets the declared
-  secrets and vars and the managed values in its own environment (`buildEnvironment`), never under a platform
-  credential name, and no undeclared job secret.
+  own value. Outside a runner they come from the environment. In a runner the checkout's `pipeline.build` runs in the
+  build and gets the declared vars and the managed values that are not credentials (`buildValuesOf`), never a secret,
+  never a managed credential, never an undeclared var. A local deploy's `pipeline.build` still gets the declared secrets
+  and vars and the managed values (`buildEnvironment`), never under a platform credential name.
 - **A contract application from framework 0.9 runs in its Durable Object; an older one keeps its stateless Worker**
   (ADR-0065, ADR-0062). The release gate is `runsInObject` (`src/contract-support.ts`), read from the release the
   application pins: `applicationRelease(ProviderEnvironment.access)` in `control.ts`, which also fills
@@ -187,15 +211,14 @@ this one import.
   - exactly one application config beside the platform proxy's: "only the application Worker and its proxy
     are deployable";
   - on every name it binds — the Worker's own name, `services`, D1, R2, queues, containers, workflows, a
-    Durable Object's `script_name` — no `PLATFORM_RESOURCE_NAMES` name (both schemes of `src/platform-names.ts`,
+    Durable Object's `script_name`, a migration's `transferred_classes[].from_script` — no `PLATFORM_RESOURCE_NAMES` name (both schemes of `src/platform-names.ts`,
     whatever the installation uses) and no other application's name. The bound is on the REMOTE name: an env name
     may contain `-`, so env `prod-propustka` + Worker `worker` lands on IAM's `prod-propustka-worker`; a remote name
     that equals or ends with `-<platform name>` is refused. The state namespace is matched exactly, because
     `KVStateStorage` uses it verbatim;
   - an application config has no `routes`, and `workers_dev` and `preview_urls` are `false`. Cloudflare turns
     both URLs on by default. Only the proxy the deployer built is routed, and only on the run's own domain.
-    Repository code holds the account token, so on Cloudflare this is a strong default, not a boundary
-    (backlog 86).
+    A runner deploy runs no repository code beside the account token (ADR-0086), so this holds against the checkout.
 - **An application binds IAM's Worker by the remote name Control names** (`CloudflareRunnerJob.iamService` →
   `FABRIKA_IAM_SERVICE` → `CloudflareDeployRun.iamService`), which `IamApplicationReference` writes over the
   `${env}-propustka-worker` the application's own `iamServiceReference()` emits, in the application Worker and its
@@ -280,8 +303,9 @@ this one import.
   verdict to the outcome file on every failed, non-dry deploy (`failedDeployOutcome`, `src/cli.ts`): untouched when it failed
   before its first step, or when only `build`, `check` and `provision-resources` ran (`changedNothing`, `src/plan.ts`, an
   allowlist). The runner sets it itself for a refused job,
-  a failed clone or install, and keeps the executor's only on a failed run. Control then reopens an object a migration
-  deploy restricted. Absent means "may have changed something"; repository code could forge the report (backlog 86).
+  a failed clone, install or build (the build holds no credential), and keeps the executor's only on a failed run. Control then reopens an object a migration
+  deploy restricted. Absent means "may have changed something". Repository code cannot forge the report: the build
+  has exited and been reaped before the runner clears the file, and the deploy runs none of its code (ADR-0086).
 - **The plan is ordered step kinds**, not free-form work: `build` → `check` → `provision-resources` →
   `migrate` → `deploy-worker` → `reconcile-schema` → `sync-secrets`. `build` is present exactly when the config sets
   `pipeline.build`, and `check` exactly when Control approved the run (`run.approved`, `platformResources: 'refuse'`):
@@ -297,8 +321,10 @@ this one import.
   the contract declares a table). An older release keeps its authored `main`, and runs only
   the tests and the checker, which reads no generated entry.
   This guards against accidental leftovers, not a hostile test: Bun hardlinks installed files to its cache, so a test
-  that edits an installed dependency in place edits the cache, and the frozen reinstall brings the edit back. A
-  tamper-proof build needs a sandboxed runner, which is deferred.
+  that edits an installed dependency in place edits the cache, and the frozen reinstall brings the edit back. In a
+  runner the step runs in the build sandbox (ADR-0086), so a hostile test can defeat a check but reaches no credential.
+  The sandbox may have no network: `build --fetch-tools` fetches TypeScript and the checker at their pinned releases
+  into the build user's `bun x` cache while it still has network.
   The error names the check (`tests`, `tsc`, `fabrika-check`, `schema types are stale`) and keeps
   the last 2,000 characters of its output. The checker release is `approvedAccess.checker`: a Control older than the
   runner sends none, and the step then fails saying to upgrade Control; it never skips the checker. A release before
@@ -361,8 +387,9 @@ this one import.
   Domain holds the hostname yet, or a hostname in no zone of the account fails the step. MX, TXT, CAA and the like stay
   beside a Custom Domain. A hostname the proxy already holds costs one read; a new one also needs Zone Read and DNS Read
   on the account token. The reads go through the `cloudflareApi` collaborator, no redirect followed. This stops a
-  takeover through the registry, not a hostile checkout: repository code holds the account token (backlog 86) and could
-  publish the Custom Domain itself. A change of the hostname between the read and wrangler's write is not caught either;
+  takeover through the registry; in a runner deploy a hostile checkout never holds the account token to publish one
+  itself (ADR-0086).
+  A change of the hostname between the read and wrangler's write is not caught either;
   Control's registry is what keeps two environments off one domain.
 - **Proxy invocation logs stay disabled.** The reserved handoff callback carries a one-time code in
   its query string, and Cloudflare's automatic invocation metadata is outside the proxy's redaction
@@ -462,7 +489,7 @@ Invariants:
   external application's roles.
 - **`deploy_stage` waits for the isolated build** (`src/workspace-authoring.ts`). The control provider declares
   `authoring` (protected files `wrangler.json`, `wrangler.jsonc`, `wrangler.toml`) with `stageDeployRefusal` while
-  `CLOUDFLARE_ISOLATED_BUILD` is `false`: a deploy still runs the checkout's code beside the account token (backlog 86),
-  so an agent's unreviewed workspace commit reaches no runner. The change that builds without the credential flips it.
+  `CLOUDFLARE_ISOLATED_BUILD` is `false`, so an agent's unreviewed workspace commit reaches no runner. The isolated build
+  (ADR-0086) is the boundary it waits for; a live Cloudflare deploy through it flips the flag.
 - **Scaffold pushes never deploy.** Both initial and refresh commits use `[skip ci]`; init dispatches the
   workflow explicitly only after it writes the target GitHub Environment.
