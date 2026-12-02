@@ -30,7 +30,7 @@ should carry the [access-diff check](../specs/access-diff-as-a-github-check.md).
 [agent task key](../specs/agent-task-keys.md) rather than a person's grants. It waits for those three specs to ship.
 
 The first version is Zerops only. Cloudflare has authoring workspaces, but `deploy_stage` is refused there until its
-runner builds a workspace commit without the account token (`CLOUDFLARE_ISOLATED_BUILD`,
+runner's isolated build (ADR-0086) is verified on a live installation (`CLOUDFLARE_ISOLATED_BUILD`,
 `packages/provider-cloudflare/src/workspace-authoring.ts`), and it has no dev sandboxes
 ([271](271-fast-dev-sandboxes-on-cloudflare.md)).
 

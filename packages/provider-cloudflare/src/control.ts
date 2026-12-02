@@ -250,7 +250,7 @@ export interface CloudflareControlOptions {
 	readonly cloudflareFetch?: CloudflareApiFetch
 	/** Overridable for tests; how long a rollback's code update may take (`CODE_UPDATE_TIMEOUT_MS`). */
 	readonly codeUpdateTimeoutMs?: number
-	/** Overridable for tests; whether the runner builds a workspace commit apart from the account token (`CLOUDFLARE_ISOLATED_BUILD`). */
+	/** Overridable for tests; whether `deploy_stage` is served (`CLOUDFLARE_ISOLATED_BUILD`). */
 	readonly isolatedBuild?: boolean
 }
 

@@ -728,7 +728,7 @@ other environment, before the provider prepares anything, and the write maps a r
   through the wrangler `define` `__FABRIKA_APP_AGENT_SKILL__` (only with the MCP table), and judges only an exact
   `@fabrika/app` pin; it never imports `@fabrika/app/agent-skill` or `bun/app-rules.ts` (`entrypoint-isolation.test.ts`).
   A provider's `authoring.stageDeployRefusal` makes `deploy_stage` a 409 after the workspace check, every other tool
-  served: Cloudflare sets it until its runner builds a workspace commit without the account token
+  served: Cloudflare sets it until its isolated build (ADR-0086) is verified live
   (`CLOUDFLARE_ISOLATED_BUILD`). `/mcp` verifies the injected token for the
   resource profile `controlMcpResource(controlPublicOrigin)` only, requires `AuthContext.oauth` and a
   user, and never applies the bootstrap-admin hatch. The tools call `src/api/workspaces.ts`, which reaches

@@ -259,7 +259,7 @@ test('a managed MCP client authorizes on a Cloudflare installation and drives th
 		await callTool(internet, MCP, token, 'create_workspace', { appId: 'shop', env: 'stage', title: 'Banner' }),
 		workspaceSchema,
 	)
-	// The runner still runs checkout code beside the account token, so a stage deploy waits for the isolated build.
+	// A stage deploy waits until the isolated build is verified live (`CLOUDFLARE_ISOLATED_BUILD`).
 	const deployed = await callTool(internet, MCP, token, 'deploy_stage', { workspaceId: workspace.id })
 	expect(deployed).toEqual({ isError: true, text: CLOUDFLARE_STAGE_DEPLOY_REFUSAL })
 	expect(installation.world.queued).toEqual([])

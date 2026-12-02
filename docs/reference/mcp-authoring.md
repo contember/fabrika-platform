@@ -619,10 +619,11 @@ platform workflow. Its `platform.yml` passes the switch to IAM's stage and to th
 - The authoring target is a second, unprotected environment of the app, such as `stage`. In a workspace
   `wrangler.json`, `wrangler.jsonc` and `wrangler.toml` are protected, beside the rules above.
 
-**`deploy_stage` is refused on Cloudflare** with a tool error that points to `create_pull_request`: a Cloudflare deploy
-runs the repository's code in the runner beside the account's API token, and a workspace commit is unreviewed. Every
-other tool works. `deploy_stage` is served once the runner builds a workspace commit in a step that holds no
-credential. Register the clients and mark the authoring target as above; turning the switch off removes the `/mcp`
+**`deploy_stage` is refused on Cloudflare** with a tool error that points to `create_pull_request`: a workspace commit
+is unreviewed, and the runner's isolated build, which builds it without any credential and deploys it without running
+its code ([ADR-0086](../decisions/0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)),
+is not yet verified on a live Cloudflare installation. Every other tool works. `deploy_stage` is served once that
+verification sets `CLOUDFLARE_ISOLATED_BUILD`. Register the clients and mark the authoring target as above; turning the switch off removes the `/mcp`
 row and IAM's resource on the next platform run.
 
 ## Limits

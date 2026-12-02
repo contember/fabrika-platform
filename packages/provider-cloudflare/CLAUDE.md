@@ -489,7 +489,7 @@ Invariants:
   external application's roles.
 - **`deploy_stage` waits for the isolated build** (`src/workspace-authoring.ts`). The control provider declares
   `authoring` (protected files `wrangler.json`, `wrangler.jsonc`, `wrangler.toml`) with `stageDeployRefusal` while
-  `CLOUDFLARE_ISOLATED_BUILD` is `false`: a deploy still runs the checkout's code beside the account token (backlog 86),
-  so an agent's unreviewed workspace commit reaches no runner. The change that builds without the credential flips it.
+  `CLOUDFLARE_ISOLATED_BUILD` is `false`, so an agent's unreviewed workspace commit reaches no runner. The isolated build
+  (ADR-0086) is the boundary it waits for; a live Cloudflare deploy through it flips the flag.
 - **Scaffold pushes never deploy.** Both initial and refresh commits use `[skip ci]`; init dispatches the
   workflow explicitly only after it writes the target GitHub Environment.
