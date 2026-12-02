@@ -9,6 +9,8 @@ import { isPositiveSafeInteger } from './validation'
 export const MAX_RANGE_COMMITS = 250
 /** The most pages of one pull request's reviews the client reads, 100 reviews each. */
 export const MAX_REVIEW_PAGES = 3
+/** The most pages of one pull request's timeline the client reads, 100 events each. */
+export const MAX_TIMELINE_PAGES = 3
 
 const PAGE_SIZE = 100
 // Page 1 of a comparison also carries every changed file with its patch.
@@ -17,6 +19,8 @@ const MAX_COMPARE_PAGE_BYTES = 8 * 1024 * 1024
 const MAX_PULL_REQUESTS_RESPONSE_BYTES = 4 * 1024 * 1024
 // Each review echoes its body, which GitHub bounds at 65,536 characters.
 const MAX_REVIEWS_PAGE_BYTES = 8 * 1024 * 1024
+// A timeline page echoes comment and review bodies the same way.
+const MAX_TIMELINE_PAGE_BYTES = 8 * 1024 * 1024
 
 export interface GitHubRangeCommit {
 	readonly sha: string
@@ -68,6 +72,13 @@ export interface GitHubPullRequestReviews {
 	readonly truncated: boolean
 }
 
+export interface GitHubBaseChanges {
+	/** When the pull request's base branch was changed or force-pushed, as unix seconds, in the timeline's order. */
+	readonly at: readonly number[]
+	/** The last page read was full and the page bound stopped the read: more events may exist. */
+	readonly truncated: boolean
+}
+
 /** A client bound to one repository's read token for contents and pull requests; it reads and never writes. */
 export interface GitHubPullRequestReviewsClient {
 	/** The commits on `headSha` that are not on `baseSha`. An unknown commit is `GitHubNotFoundError`. */
@@ -79,6 +90,8 @@ export interface GitHubPullRequestReviewsClient {
 	mergedPullRequestsOf(commitSha: string, signal?: AbortSignal): Promise<GitHubMergedPullRequest[]>
 	/** A pull request's reviews in GitHub's (chronological) order. A review whose reviewer account is gone is left out. */
 	reviews(pullNumber: number, signal?: AbortSignal): Promise<GitHubPullRequestReviews>
+	/** When the pull request's base moved: its timeline's `base_ref_changed` and `base_ref_force_pushed` events. */
+	baseChanges(pullNumber: number, signal?: AbortSignal): Promise<GitHubBaseChanges>
 }
 
 const SHA_PATTERN = /^[a-f0-9]{40}$/
@@ -113,6 +126,12 @@ const reviewSchema = z.object({
 })
 
 const reviewPageSchema = z.array(reviewSchema).max(PAGE_SIZE)
+
+const BASE_EVENTS: ReadonlySet<string> = new Set(['base_ref_changed', 'base_ref_force_pushed'])
+
+const timelinePageSchema = z.array(z.object({ event: z.string().max(128).optional(), created_at: timestampSchema.nullable().optional() })).max(
+	PAGE_SIZE,
+)
 
 type RequestResult = { readonly ok: true; readonly body: unknown } | { readonly ok: false; readonly status: number }
 
@@ -242,6 +261,24 @@ export function createPullRequestReviewsClient(config: RepositoryClientConfig): 
 				if (parsed.data.length < PAGE_SIZE) return { reviews, truncated: false }
 			}
 			return { reviews, truncated: true }
+		},
+
+		async baseChanges(pullNumber, signal) {
+			if (!isPositiveSafeInteger(pullNumber)) throw configurationError()
+			const at: number[] = []
+			for (let page = 1; page <= MAX_TIMELINE_PAGES; page++) {
+				const result = await request(`/issues/${pullNumber}/timeline?per_page=${PAGE_SIZE}&page=${page}`, MAX_TIMELINE_PAGE_BYTES, signal, [])
+				if (!result.ok) throw requestStatusError(result.status)
+				const parsed = timelinePageSchema.safeParse(result.body)
+				if (!parsed.success) throw responseError()
+				for (const item of parsed.data) {
+					if (item.event === undefined || !BASE_EVENTS.has(item.event)) continue
+					if (item.created_at === undefined || item.created_at === null) throw responseError()
+					at.push(unixSeconds(item.created_at))
+				}
+				if (parsed.data.length < PAGE_SIZE) return { at, truncated: false }
+			}
+			return { at, truncated: true }
 		},
 	}
 }
