@@ -142,6 +142,24 @@ redeploys the three services. They fail requests from the first rename until the
 the same `--to` resumes a run that stopped. What is and is not restored, how to check the result, how to delete the
 replaced instance and the same steps by hand: `docs/reference/restoring-on-aws.md` in the release's repository.
 
+## A stack whose create failed
+
+Control creates a namespace's stack (`fabrika-ns-…`) and an application environment's (`fabrika-app-…`) with
+CloudFormation, which deletes what a failed create made. When the create failed before the stack's IAM roles existed,
+that delete can end `DELETE_FAILED` on those roles: IAM checks the delete of a role that was never made against its
+name without the `/fabrika/…/` path, which Control's role may not touch. Control then refuses the stack ("an operator
+must repair or delete it"). Look at the stack's resources in the CloudFormation console; when the only ones left are
+roles `DELETE_FAILED` whose names `aws iam get-role --role-name <name>` answers with `NoSuchEntity`, delete the stack
+keeping those logical ids, which keeps nothing real:
+
+```bash
+aws cloudformation delete-stack --region <region> --stack-name <stack> --retain-resources <LogicalId> <LogicalId>
+```
+
+Then fix what failed the create (its first `CREATE_FAILED` event says what) and create the namespace again, or
+reconcile it in the console; for an environment, deploy again. A role that does exist is not retained: find why its
+delete failed first.
+
 ## Upgrade
 
 The account, the region and the new release; every other choice is the installation's own, read from its record:

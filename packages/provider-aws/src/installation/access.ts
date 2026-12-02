@@ -39,8 +39,13 @@
 //   receives that environment's values, as deploying an application does; Control is that environment's deployer.
 // - **No tag written into its reach.** A grant reads a tag of ECS, EC2, Elastic Load Balancing and Cloud Map
 //   resources alone, and a tag write of those is granted only in the call that creates the resource
-//   (`ecs:CreateAction`, `ec2:CreateAction`, `elasticloadbalancing:CreateAction`); Cloud Map and ACM get none. IAM, ECR
-//   and CloudWatch Logs tags are written standalone, and no grant reads one. The tag conditions test presence
+//   (`ecs:CreateAction`, `ec2:CreateAction`, `elasticloadbalancing:CreateAction`); ACM gets none. Cloud Map, whose
+//   `CreateHttpNamespace` takes no create-action key, gets `TagResource` only for a request through CloudFormation that
+//   sets `fabrika:namespace`, never Control's own call. That holds a tag to a resource one of Control's stacks created
+//   (an `UpdateStack` may retag it, which reaches nothing new: every grant tests the key's presence) only while nothing
+//   adopts an existing resource into a stack, so Control is denied change sets, stack refactors and Cloud Control
+//   whatever else is granted. IAM, ECR and CloudWatch Logs tags are written standalone, and no grant reads one. The
+//   tag conditions test presence
 //   (`fabrika:env`, `fabrika:namespace`), not an installation's value, so no stack of the platform's may carry either
 //   key: none does, which a test pins.
 // - **Actions that take no resource** (the `Describe*` of EC2 and Elastic Load Balancing, `ecr:GetAuthorizationToken`,
@@ -72,8 +77,10 @@
 //
 // UNVERIFIED, like the plan's grants: the actions CloudFormation's resource handlers call with the caller's
 // credentials, which condition keys each service evaluates, that a SecureString under the AWS-managed key needs no KMS
-// grant, and that each managed policy fits IAM's 6,144 characters as AWS counts them. The live check (step 13) settles
-// them before an installation relies on the policy.
+// grant, and that each managed policy fits IAM's 6,144 characters as AWS counts them. Among them: that Cloud Map's
+// handler for `AWS::ServiceDiscovery::HttpNamespace` authorizes its tags with `aws:CalledVia` naming CloudFormation,
+// and that a template naming an existing namespace fails (`NamespaceAlreadyExists`) rather than adopting it. The live
+// check (step 13) settles them before an installation relies on the policy.
 
 import type { JsonValue } from '@fabrika/provider-contract'
 import { CERTIFICATE_HOST } from '../aws/acm'
@@ -377,12 +384,13 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 					tagged('aws:ResourceTag/fabrika:env'),
 				),
 				allow(['ec2:DescribeSecurityGroups', 'ec2:DescribeSecurityGroupRules', 'ec2:DescribeVpcs'], ['*']),
-				// A namespace's Service Connect namespace: created tagged, then reached by its tag alone; no standalone tag write.
+				// A namespace's Service Connect namespace: created tagged, then reached by its tag alone.
 				allowIf(['servicediscovery:CreateHttpNamespace'], ['*'], tagged('aws:RequestTag/fabrika:namespace')),
 				// Cloud Map authorizes a create's tags as `TagResource` too: CloudFormation's create of the namespace stack's
 				// `HttpNamespace` was refused without it (a live namespace, 2026-12-02). Held to a request through CloudFormation
 				// that sets the namespace tag, never Control's own call: a tag Control wrote on another namespace would hand it
-				// that namespace through the grants below, which reach a namespace by the tag.
+				// that namespace through the grants below, which reach a namespace by the tag. Through CloudFormation a stack
+				// tags only what it created, as long as nothing adopts an existing resource into it (denied in the guards).
 				allowIf(['servicediscovery:TagResource'], ['*'], {
 					Null: { 'aws:RequestTag/fabrika:namespace': 'false' },
 					'ForAnyValue:StringEquals': { 'aws:CalledVia': ['cloudformation.amazonaws.com'] },
@@ -457,6 +465,19 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 				deny(['ecs:RunTask', 'ecs:StartTask'], ['*']),
 				// The task runner: invoked, nothing else.
 				{ Effect: 'Deny', NotAction: ['lambda:InvokeFunction'], Resource: [awsTaskRunnerArn(a, r)] },
+				// No existing resource adopted into a stack of Control's, whatever else is granted: a stack then tags only what it
+				// created, which Cloud Map's tag grant (through CloudFormation) rests on. An import or a refactor goes through
+				// these, and Cloud Control runs the same resource handlers on any resource by its identifier.
+				deny(
+					[
+						'cloudformation:CreateChangeSet',
+						'cloudformation:ExecuteChangeSet',
+						'cloudformation:CreateStackRefactor',
+						'cloudformation:ExecuteStackRefactor',
+						'cloudcontrol:*',
+					],
+					['*'],
+				),
 				// The platform's task definitions: never registered into, or named by a service of Control's.
 				deny(['ecs:RegisterTaskDefinition'], [platformTaskDefinitions]),
 				{
