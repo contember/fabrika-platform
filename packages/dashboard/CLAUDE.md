@@ -88,7 +88,7 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   `plan` lines under the subject entry that holds them (`ApprovalPlanLineDto.entry`, Control's key, never recomputed
   here), its superseded lines (a SQL statement planned before statements had entries) with a hint to plan again, its
   `person` lines as still waiting at the deploy, its `off` lines folded. The Approvals page lists pending plans and approved ones that still cover a deploy, so a person finds
-  one to revoke. `components/app-detail/PlanSettings.tsx` edits `planBinding` and `planTtlDays`. A parked run's page
+  one to revoke. `components/app-detail/PlanSettings.tsx` edits `planBinding`, `planTtlDays` and `planEvidence`. A parked run's page
   reads only the lines no approved plan covers (`planCoverageSplit` over `ApprovalDto.planCoverage`, which Control
   computes when it reads the run); the covered lines sit folded under the plans that cover them (`PlanCovered`).
 - **An application's page is one tab per task** (`components/app/AppFrame.tsx`, `routes/apps/*`): Overview, Deploys,

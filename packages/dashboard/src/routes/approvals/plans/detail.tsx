@@ -63,6 +63,7 @@ const REQUESTER_VIA: Record<ApprovalPlanDto['requester']['credential'], string> 
 	oauth: 'through an agent',
 	key: 'with a key',
 	console: 'in the console',
+	github: 'through GitHub',
 }
 
 /** Who asked for the plan and of what, what it lets through, and what it does not. */
@@ -74,10 +75,20 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 		<>
 			<section className="card deploy-request">
 				<div className="card-body">
-					<p className="deploy-request-lead">
-						<strong>{requester.principal.label}</strong> asks {REQUESTER_VIA[requester.credential]} to approve the access change of{' '}
-						<code>{shortSha(plan.commitSha)}</code> on <strong>{plan.appId}</strong> · <strong>{plan.env}</strong> before it deploys.
-					</p>
+					{plan.githubReview === undefined
+						? (
+							<p className="deploy-request-lead">
+								<strong>{requester.principal.label}</strong> asks {REQUESTER_VIA[requester.credential]} to approve the access change of{' '}
+								<code>{shortSha(plan.commitSha)}</code> on <strong>{plan.appId}</strong> · <strong>{plan.env}</strong> before it deploys.
+							</p>
+						)
+						: (
+							<p className="deploy-request-lead">
+								<strong>{plan.githubReview.reviewer.login}</strong> approved pull request #{plan.githubReview.pullNumber} on GitHub at{' '}
+								<code>{shortSha(plan.githubReview.reviewedSha)}</code>. Control imported the review as this plan of <strong>{plan.appId}</strong> ·{' '}
+								<strong>{plan.env}</strong>; the pull request is by {requester.principal.label}.
+							</p>
+						)}
 					{requester.clientId !== undefined && (
 						<p className="small">
 							Agent <span className="agent-text" title="Written by the agent, not by Fabrika">{requester.clientId}</span>
@@ -93,7 +104,9 @@ export function PlanView({ plan, now }: { plan: ApprovalPlanDto; now: number }) 
 								<Link to="runs/detail" params={{ id: plan.baselineRunId }}>
 									run <code>{plan.baselineRunId.slice(0, 8)}</code>
 								</Link>
-							)} · asked {fmtDate(plan.createdAt)}
+							)} · {plan.githubReview === undefined
+							? `asked ${fmtDate(plan.createdAt)}`
+							: `reviewed ${fmtDate(plan.githubReview.reviewedAt)} · imported ${fmtDate(plan.createdAt)}`}
 					</p>
 					<PlanTimes plan={plan} now={now} covers={live > 0} />
 				</div>

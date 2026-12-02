@@ -141,7 +141,7 @@ that first uses it:
 | `approvers`            | 1, per category                                                  | 2: two different people decide, each on the same digest                                                                                 |
 | `stepUp`               | `webauthn` for `credentials` and `agent-write`, `none` elsewhere | `webauthn` (a passkey assertion bound to the decision, or for `agent-write` to the device attempt) or `none`, any category but `grants` |
 | `credentialCeiling`    | `requester`: actions the requester holds                         | `approver`: actions the approver holds in Control, the page warning which exceed the requester's                                        |
-| `planEvidence`         | `console`                                                        | `console+github`, once the access-diff GitHub check is built                                                                            |
+| `planEvidence`         | `console`                                                        | `console+github`: an approving GitHub review of a linked person approves a plan too                                                     |
 | `planBinding`          | `transition`                                                     | `after-state`                                                                                                                           |
 | `planTtlDays`          | 30                                                               | 1–365                                                                                                                                   |
 
@@ -182,6 +182,42 @@ it covered, so an approved widening that was shipped and narrowed again cannot c
 commit (`approvals.plans.create`) and decided in the console under a parked run's rules; its entries cover a deploy
 until `planTtlDays` after the approval. A subject whose fragment the commit leaves unchanged gets no entry, and a commit
 with no entry to make waits for a person at its deploy, as `person` does.
+
+Under `planEvidence: console+github` a GitHub review approves a plan too: exactly the plan Control's access check
+showed on the reviewed commit, never what git history says the reviewer saw. A deploy of a protected environment that
+carries lines no active entry covers asks GitHub, with the bound connection's App, which merged pull requests its range
+holds: the commits of its first-parent chain from the published run's commit, each the merge commit of a pull request
+of the same repository. GitHub associates a commit with its pull request some time after the merge, so a commit it
+names none for is asked by the number its subject gives (`Merge pull request #N`, a squash's `(#N)`), and counts only
+when that pull request's merge commit is the commit. A pull request's review counts when it is its reviewer's latest
+that sets a state, approves, is not by a bot or by the pull request's author, and its reviewer's GitHub account is
+linked to a person who holds `access.approve` at the coordinates when the deploy runs (IAM's
+`githubAccounts.reviewers`). It approves the plan of the access check that the reviewed commit's check run showed for the
+environment when the review was submitted, and only when that check compared with the snapshot the environment publishes
+now. `pull_request_access_checks` records when GitHub accepted each check's post and when another post on the head
+replaced it (a new baseline, a re-run, an unreadable head), marked before that post goes out. One job at a time posts
+a check run name on a head, under a lease keyed by the repository, and a post that outran its lease records nothing as
+shown, so the record follows what the check run shows. A review within a minute of a post
+counts for neither side of it, since the record is Control's clock and the review GitHub's. A check that compares with
+the current publication but had been replaced, as after a return to an earlier publication, was not what the reviewer
+saw, and the check job posts it again. After a later publication the check the reviewer saw compares with another
+snapshot, so the review stops counting. The check's lines are the deploy's classification of every kind (endpoints, roles, tables, migrations, database
+code, SQL statements), and they must have fit the check run on GitHub whole. Control reads the reviewed commit again,
+and imports the review only when the commit gives the check's snapshot digest and Control classifies it into the
+check's lines, so a Control upgrade in between that words a line otherwise counts the review for nothing. The plan,
+from the published snapshot to the reviewed commit's, is stored as an approved plan whose requester is the pull
+request's author (`github`) and whose decider is the reviewer, with the review and the check as its evidence
+(`approval_plan_github_reviews`). A review id is unique there per environment, so an environment imports a review
+once, whatever its entries became. The merged change may differ from the reviewed commit: the entries cover only the
+lines the plan held, and every other line waits. A review approves only a plan one person may decide without a
+passkey: it carries none and counts as one approver. Where `requesterMayApprove` is off, the author's linked person may
+not approve it, and an author linked to no person leaves nobody who may. A GitHub failure, a range that is not a plain
+advance or holds more commits than Control reads, more reviews than Control reads, no posted check and a commit a
+deploy would refuse count no review, and the lines wait. So does a check posted while another application of the same repository
+had an environment of the same name, whose check run carries the same name (GitHub shows one run per name), and every
+review while such an application exists. The check run
+renders each line as one Markdown line without HTML, so a name an application chose cannot hide the lines after it.
+Turning it on weakens what deciding takes, like `planBinding: after-state`.
 
 A server module's SQL statement is a subject of its own (`sql-statement:<file>@<digest>`), matched by file and text,
 never by line, as the diff matches it. Its fragment is how many times the file holds that text, the raw SQL every

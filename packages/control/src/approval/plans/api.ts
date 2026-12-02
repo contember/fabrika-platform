@@ -61,7 +61,7 @@ export interface ApprovalPlanContext {
 const LIST_LIMIT = 100
 
 /** A plan's lines are stored on its row, which a D1 row bounds; a larger change is approved on its parked run. */
-const MAX_CHANGES_BYTES = 900_000
+export const MAX_CHANGES_BYTES = 900_000
 
 /** The link a person decides a plan at. */
 export function approvalPlanUrl(consoleOrigin: string, id: string): string {
@@ -207,7 +207,7 @@ export async function listApprovalPlansUseCase(c: ApprovalPlanContext): Promise<
 }
 
 /** Who decides a plan, and what deciding it takes, under its environment's settings now. */
-interface PlanDeciders {
+export interface PlanDeciders {
 	readonly approvers: 1 | 2
 	readonly requesterMayApprove: boolean
 	readonly stepUp: StepUpMode
@@ -355,7 +355,7 @@ async function planRules(repositories: Pick<ControlRepositories, 'registry'>, ro
 		: { appEnv, policy: appEnvPolicy(appEnv), settings: appEnvSettings(appEnv) }
 }
 
-function planDeciders(settings: ApprovalSettings, changes: readonly AccessChangeDto[], held: readonly CoveringEntry[]): PlanDeciders {
+export function planDeciders(settings: ApprovalSettings, changes: readonly AccessChangeDto[], held: readonly CoveringEntry[]): PlanDeciders {
 	const categories: PolicyCategory[] = planCategories(changes, held)
 	return {
 		approvers: requiredApprovers(settings, categories),
@@ -403,6 +403,7 @@ export async function toApprovalPlanDto(c: ApprovalPlanContext, row: ApprovalPla
 	const changes = changesOf(row)
 	const { policy, settings } = await planRules(c.repositories, row)
 	const entries = await c.repositories.approvalPlans.entries(row.id)
+	const review = row.requester_credential === 'github' ? await c.repositories.approvalPlans.githubReview(row.id) : null
 	const held = heldEntries(entries)
 	const deciders = planDeciders(settings, changes, held)
 	const entryStates = new Map(entries.map((entry) => [entry.subject, entryStateOf(entry, now)]))
@@ -422,6 +423,16 @@ export async function toApprovalPlanDto(c: ApprovalPlanContext, row: ApprovalPla
 			...(row.requester_grant_id === null ? {} : { grantId: row.requester_grant_id }),
 			personId: requesterOf(row).personId,
 		},
+		...(review === null ? {} : {
+			githubReview: {
+				repositoryId: review.repository_id,
+				reviewId: review.review_id,
+				pullNumber: review.pull_number,
+				reviewedSha: review.reviewed_sha,
+				reviewer: { principalId: review.reviewer_principal_id, githubUserId: review.reviewer_github_user_id, login: review.reviewer_login },
+				reviewedAt: review.reviewed_at,
+			},
+		}),
 		outcome: row.outcome,
 		lines: changes.map((change) => planLine(change, lineMode(change, policy), heldLine(held, change), entryState)),
 		candidateDigest: row.candidate_digest,

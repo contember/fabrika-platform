@@ -9,6 +9,7 @@ import {
 	type ApprovalPlanState,
 	PLAN_TTL_DAYS,
 	type PlanBinding,
+	type PlanEvidence,
 } from '@fabrika/control-contract'
 import type { Lamp } from '../components/Status'
 
@@ -36,6 +37,11 @@ export function planLamp(state: ApprovalPlanState): Lamp {
 /** What an approved plan binds to, in the console's words. */
 export function planBindingLabel(binding: PlanBinding): string {
 	return binding === 'transition' ? 'The change from what runs' : 'The result alone'
+}
+
+/** What approves a plan, in the console's words. */
+export function planEvidenceLabel(evidence: PlanEvidence): string {
+	return evidence === 'console' ? 'A person in the console' : 'A person in the console, or a linked GitHub review'
 }
 
 /** A number of days an approved plan covers deploys, or null for one outside `planTtlDays`'s bounds. */

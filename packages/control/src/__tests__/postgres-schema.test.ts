@@ -201,6 +201,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0055_open_pull_requests.sql' },
 			{ bundle: 'control', name: '0056_github_user_authorization.sql' },
 			{ bundle: 'control', name: '0057_files_relocation.sql' },
+			{ bundle: 'control', name: '0058_github_review_plans.sql' },
 		])
 	})
 
@@ -243,6 +244,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'approval_requests',
 				'approval_plans',
 				'approval_plan_entries',
+				'approval_plan_github_reviews',
 				'app_env_exposure_alerts',
 			]
 		) {
@@ -619,6 +621,47 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect(await db.registry.deleteAppVar('acme', 'prod', 'TEAM')).toBe(true)
 		expect(await db.registry.deleteAppVar('acme', null, 'REGION')).toBe(true)
 		expect(await db.registry.listAppVars('acme')).toHaveLength(1)
+	})
+
+	test('a GitHub review is imported as an approved plan with active entries once per environment; its review id is the tombstone', async () => {
+		const reviewId = uuidv7()
+		const input = (id: string, env = 'prod') => ({
+			id,
+			appId: 'acme',
+			env,
+			requester: { id: 'github:100', type: 'github', label: 'author' },
+			reviewer: { id: 'p-ada', label: 'Ada' },
+			outcome: 'widening' as const,
+			changesJson: '[]',
+			candidateDigest: `sha256:${'1'.repeat(64)}`,
+			baselineDigest: `sha256:${'2'.repeat(64)}`,
+			baselineRunId: null,
+			expiresAt: now() + 86_400,
+			entries: [{ id: uuidv7(), subject: 'role:editor', beforeHash: 'sha256:b', afterHash: 'sha256:a', lines: ['sha256:l'] }],
+			review: {
+				review_id: reviewId,
+				repository_id: '4242',
+				pull_number: 7,
+				check_id: 'check-1',
+				reviewed_sha: 'd'.repeat(40),
+				reviewer_github_user_id: '200',
+				reviewer_login: 'ada',
+				reviewed_at: now(),
+			},
+		})
+		const first = uuidv7()
+		expect(await db.approvalPlans.importGitHubReview(input(first))).toBe(true)
+		expect(await db.approvalPlans.get(first)).toMatchObject({ state: 'approved', requester_credential: 'github', decided_by_id: 'p-ada' })
+		expect((await db.approvalPlans.activeEntries('acme', 'prod')).map((entry) => entry.plan_id)).toEqual([first])
+		expect(await db.approvalPlans.githubReview(first)).toMatchObject({ review_id: reviewId, pull_number: 7, reviewed_at: expect.any(Number) })
+		expect(await db.approvalPlans.importGitHubReview(input(uuidv7()))).toBe(false)
+		expect(await db.approvalPlans.activeEntries('acme', 'prod')).toHaveLength(1)
+		expect(await db.approvalPlans.importedReviews('acme', 'prod', [reviewId, 'other'])).toEqual(new Set([reviewId]))
+		expect(await db.approvalPlans.importedReviews('acme', 'stage', [reviewId])).toEqual(new Set())
+		const stage = uuidv7()
+		expect(await db.approvalPlans.importGitHubReview(input(stage, 'stage'))).toBe(true)
+		expect((await db.approvalPlans.activeEntries('acme', 'stage')).map((entry) => entry.plan_id)).toEqual([stage])
+		expect(await db.approvalPlans.importGitHubReview(input(uuidv7(), 'stage'))).toBe(false)
 	})
 
 	test('approved access: prod is protected by default, a publication is a compare-and-swap, a parked run moves once', async () => {

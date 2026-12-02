@@ -11,6 +11,7 @@ import {
 	CHECK_MAX_DEFERRALS,
 	CHECK_SLOT_COOLDOWN_MS,
 	CHECK_SLOT_WAIT_S,
+	checkPostKey,
 	checkSlotKey,
 	REFRESHED_PULL_REQUESTS,
 	runPullRequestAccessJob,
@@ -68,6 +69,8 @@ interface World {
 	failNextPost: boolean
 	/** Every create fails. */
 	failPosts: boolean
+	/** Runs inside each create, while GitHub has the post. */
+	duringPost: ((input: GitHubCheckRunInput) => Promise<void>) | null
 	/** How long reading a head takes on the slot clock. */
 	readMs: number
 	readonly clock: { now: number }
@@ -96,6 +99,7 @@ async function world(): Promise<World> {
 		nextCheckRunId: 5_000_000_001,
 		failNextPost: false,
 		failPosts: false,
+		duringPost: null,
 		readMs: 0,
 		clock,
 		slotClock: { now: clock.now * 1000 },
@@ -179,14 +183,15 @@ async function deploy(w: World, env: string, sha: string): Promise<string> {
 
 function checksClient(w: World): GitHubChecksClient {
 	return {
-		createCheckRun: (input) => {
+		createCheckRun: async (input) => {
 			if (w.failNextPost || w.failPosts) {
 				w.failNextPost = false
-				return Promise.reject(new Error('GitHub App request failed'))
+				throw new Error('GitHub App request failed')
 			}
+			if (w.duringPost !== null) await w.duringPost(input)
 			const id = w.nextCheckRunId++
 			w.posted.push({ method: 'create', id, input })
-			return Promise.resolve({ id })
+			return { id }
 		},
 		updateCheckRun: (id, input) => {
 			w.posted.push({ method: 'update', id, input })
@@ -307,6 +312,112 @@ describe('the access check of a pull request head', () => {
 		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
 		const stageBefore = first.find((check) => check.input.name === 'fabrika access (stage)')
 		expect(w.posted).toMatchObject([{ method: 'update', id: stageBefore?.id, input: { conclusion: 'success', title: 'No access change on stage' } }])
+	})
+
+	test('each row records when the check run showed it: a new baseline replaces it, and a return to it posts it again', async () => {
+		const w = await world()
+		const shown = () =>
+			w.sqlite.query<{ id: string; shown_from: number | null; shown_until: number | null }, []>(
+				"SELECT id, shown_from, shown_until FROM pull_request_access_checks WHERE env = 'stage' ORDER BY shown_from, id",
+			).all()
+		await job(w, WIDENS)
+		const [first] = shown()
+		if (first === undefined) throw new Error('stage was not checked')
+		expect(first).toMatchObject({ shown_from: w.clock.now, shown_until: null })
+
+		w.clock.now += 60
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
+		const replacedAt = w.clock.now
+		expect(shown()).toEqual([{ ...first, shown_until: replacedAt }, { id: expect.any(String), shown_from: replacedAt, shown_until: null }])
+
+		// stage returns to `BASE`: the first row is held, but GitHub shows the second, so the job posts the first again.
+		w.clock.now += 60
+		expect(await deploy(w, 'stage', UNCHANGED)).toBe('succeeded')
+		w.posted.splice(0)
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
+		expect(w.posted).toMatchObject([{ method: 'update', input: { name: 'fabrika access (stage)' } }])
+		expect(shown()).toEqual([
+			{ id: expect.not.stringMatching(first.id), shown_from: replacedAt, shown_until: w.clock.now },
+			{ id: first.id, shown_from: w.clock.now, shown_until: null },
+		])
+	})
+
+	test('a head that cannot be read is posted over the check run, so the row it replaced is no longer shown', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+		w.clock.now += 60
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+		w.unreadable = true
+		await job(w, WIDENS)
+		const rows = w.sqlite.query<{ shown_until: number | null }, []>("SELECT shown_until FROM pull_request_access_checks WHERE env = 'stage'").all()
+		expect(rows).toEqual([{ shown_until: w.clock.now }])
+	})
+
+	test('one job at a time posts on a head and environment: a second one defers rather than race the record of what GitHub shows', async () => {
+		const w = await world()
+		// Keyed by the repository, not the application: every application with a `stage` posts the same check run name.
+		const key = checkPostKey({ repo_url: 'https://github.com/Acme/notes.git' }, 'stage', WIDENS)
+		expect(await slots(w).acquire(key, 'another-job', 60_000)).toBe(true)
+		expect(await job(w, WIDENS)).toEqual({ status: 'deferred', posted: 1 })
+		expect(w.posted.map((check) => check.input.name)).toEqual(['fabrika access (live)'])
+		expect(w.logs).toContainEqual(expect.stringContaining('stage #7: deferred, another check of this head posts on it now'))
+		await slots(w).release(key, 'another-job')
+		w.slotClock.now += 60_000
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
+	})
+
+	test('a post that outran its lease records nothing as shown: another job may have posted over it meanwhile', async () => {
+		const w = await world()
+		w.duringPost = async (input) => {
+			if (input.name !== 'fabrika access (stage)') return
+			w.duringPost = null
+			w.slotClock.now += 3 * 60_000
+			expect(await slots(w).acquire(checkPostKey({ repo_url: 'github.com/acme/notes' }, 'stage', WIDENS), 'another-job', 60_000)).toBe(true)
+		}
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 2 })
+		const rows = w.sqlite.query<{ env: string; shown_from: number | null }, []>(
+			'SELECT env, shown_from FROM pull_request_access_checks WHERE check_run_id IS NOT NULL ORDER BY env',
+		).all()
+		expect(rows).toEqual([{ env: 'live', shown_from: w.clock.now }, { env: 'stage', shown_from: null }])
+	})
+
+	test('a check whose post lease stays taken is dropped after its deferrals', async () => {
+		const w = await world()
+		expect(await slots(w).acquire(checkPostKey({ repo_url: 'github.com/acme/notes' }, 'stage', WIDENS), 'another-job', 60 * 60_000)).toBe(true)
+		const result = await checkJob(w, { ...message(WIDENS), deferrals: CHECK_MAX_DEFERRALS })
+		expect(result).toEqual({ status: 'dropped', posted: 1 })
+	})
+
+	test('a check whose name another application of the repository shares is posted, but never recorded as shown', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+		const shownFrom = () =>
+			w.sqlite.query<{ shown_from: number | null; shown_until: number | null }, []>(
+				"SELECT shown_from, shown_until FROM pull_request_access_checks WHERE app_id = 'notes' AND env = 'stage' ORDER BY created_at, id",
+			).all()
+		expect(shownFrom()).toEqual([{ shown_from: w.clock.now, shown_until: null }])
+		// Another application of the repository gains a `stage`: its check run would carry the same name.
+		await w.db.registry.createApp({
+			id: 'notes-admin',
+			repoUrl: 'github.com/acme/Notes.git',
+			githubConnectionId: 'connection-a',
+			githubInstallationId: 42,
+		})
+		await w.db.registry.upsertAppEnv({
+			appId: 'notes-admin',
+			env: 'stage',
+			triggerRef: 'refs/heads/admin',
+			namespaceId: null,
+			provider: 'harbor',
+			providerTargetJson: ENVELOPE,
+			providerArtifactJson: ENVELOPE,
+		})
+		w.clock.now += 60
+		w.slotClock.now += 60_000
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
+		expect(shownFrom()).toEqual([{ shown_from: w.clock.now - 60, shown_until: w.clock.now }, { shown_from: null, shown_until: null }])
 	})
 
 	test('a post that fails releases its claim, so the retried job posts it', async () => {

@@ -15,7 +15,7 @@ import {
 } from '@fabrika/control-contract'
 import { useState } from 'react'
 import { api, type AppEnvDto, type ApprovalDto } from '../../lib/api'
-import { planBindingLabel, planTtl } from '../../lib/approval-plans'
+import { planBindingLabel, planEvidenceLabel, planTtl } from '../../lib/approval-plans'
 import { mayDo } from '../../lib/console-access'
 import { useConsoleAccess } from '../../lib/console-caller'
 import type { DecisionFailure, PasskeyCheck, StartedDecision } from '../../lib/decision-step-up'
@@ -272,6 +272,10 @@ function AllRules({ choice }: { choice: PolicyChoice }) {
 			<div>
 				<dt>Days an approved plan covers a deploy</dt>
 				<dd>{choice.settings.planTtlDays} d</dd>
+			</div>
+			<div>
+				<dt>What approves a plan</dt>
+				<dd>{planEvidenceLabel(choice.settings.planEvidence)}</dd>
 			</div>
 		</dl>
 	)

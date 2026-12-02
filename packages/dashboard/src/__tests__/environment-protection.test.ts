@@ -256,8 +256,9 @@ describe('approval modes', () => {
 		// The preset's choice is marked once per category, for the eye and in the radio's name.
 		expect(markup.match(/aria-label="[^"]*: [^"]* \(Strict\)"/g)).toHaveLength(POLICY_CATEGORIES.length)
 		expect(markup.match(/<span class="preset-mark"[^>]*aria-hidden="true">•<\/span>/g)).toHaveLength(POLICY_CATEGORIES.length)
-		// No dropdowns per rule: who decides is one cell, opened on demand; the three are two request settings and the plan binding.
-		expect(markup.match(/<select/g)).toHaveLength(3)
+		// No dropdowns per rule: who decides is one cell, opened on demand; the four are two request settings, the plan binding
+		// and what approves a plan.
+		expect(markup.match(/<select/g)).toHaveLength(4)
 		expect(markup).toContain('1 person · passkey')
 	})
 

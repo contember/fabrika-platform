@@ -17,6 +17,7 @@ import {
 	SURFACE_REACHES,
 	waitingCategories,
 } from '@fabrika/control-contract'
+import { GitHubRequestError } from '@fabrika/github-app'
 import type { MigrationDataLoss, MigrationDialect } from '@fabrika/platform-node/sql'
 import type { ProviderApprovedAccess } from '@fabrika/provider-contract'
 import { z } from 'zod'
@@ -27,9 +28,10 @@ import type { CommitSource } from '../github/source/commit-files'
 import { SourceFailure, SourceRateLimited } from '../github/source/failure'
 import type { LeaseFence } from '../lease'
 import { mailCustodyRefusal } from '../mail-transport'
-import { appEnvPolicy, appEnvSettings, isDefaultCategories } from './categories'
+import { appEnvPolicy, appEnvSettings, countsGitHubReviews, isDefaultCategories } from './categories'
 import { type AccessEffect, type AccessOutcome, classifyAccess, isJobStartLine } from './diff'
 import { relationGrantsRefusal } from './enforcement'
+import type { ImportGitHubReviews } from './plans/github'
 import { activeCoverage } from './plans/parked'
 import { AppliedMigrationsChanged, ContractMissing, readAccessSnapshot, readLockfile, snapshotReads, SnapshotRefused } from './read'
 import { FrameworkReleaseRefused } from './readers'
@@ -231,7 +233,12 @@ const MAX_PUBLICATION_ATTEMPTS = 3
  * approval for the old baseline no longer counts (ADR-0050 §2).
  */
 export async function publishRunSnapshot(
-	deps: { readonly repositories: ControlRepositories; readonly commits: CommitSource },
+	deps: {
+		readonly repositories: ControlRepositories
+		readonly commits: CommitSource
+		/** Imports the approving GitHub reviews of the deployed range; absent where Control cannot read them. */
+		readonly githubReviews?: ImportGitHubReviews
+	},
 	invocation: PublicationInvocation,
 	input: PublicationInput,
 ): Promise<PublicationResult> {
@@ -267,9 +274,21 @@ export async function publishRunSnapshot(
 		const returning = input.returnTo !== undefined && classification.candidateDigest === input.returnTo
 		const approved = approves(run, classification)
 		// A plan counts only where nothing else lets the run through, so a run a person approved consumes no entry.
-		const coverage = classification.protected && !returning && !requested && !approved
-			? (await activeCoverage(deps.repositories, appEnv, active.snapshot, candidate))?.coverage ?? null
-			: null
+		const planned = classification.protected && !returning && !requested && !approved
+		let coverage = planned ? (await activeCoverage(deps.repositories, appEnv, active.snapshot, candidate))?.coverage ?? null : null
+		if (
+			planned && baseline === undefined && deps.githubReviews !== undefined && countsGitHubReviews(appEnv)
+			&& gate({ lines: classification.changes }, appEnvPolicy(appEnv), coverage ?? undefined).kind !== 'pass'
+		) {
+			// Read the entries again even after a failure: a pull request imported before it counts.
+			await importReviewsFailClosed(deps.githubReviews, {
+				appEnv,
+				candidateCommit: input.commitSha,
+				signal: invocation.signal,
+				log: input.log,
+			})
+			coverage = (await activeCoverage(deps.repositories, appEnv, active.snapshot, candidate))?.coverage ?? null
+		}
 		if (
 			classification.protected && !returning
 			&& (requested || gate({ lines: classification.changes }, appEnvPolicy(appEnv), coverage ?? undefined).kind !== 'pass')
@@ -291,10 +310,10 @@ export async function publishRunSnapshot(
 		await invocation.write((fence) => runs.recordRunClassification(run.id, serialized, fence))
 		if (returning) input.log('access: a rollback deploy returns to the snapshot the environment ran before; it needs no new approval')
 		const expected = { generation: active.generation, protectionRevision: appEnv.protection_revision }
-		const planned = coverage?.used() ?? []
-		if (await runs.publishRunSnapshot(run.id, expected, serializePublished(candidate), invocation.fence(), planned)) {
-			if (planned.length > 0) {
-				input.log(`access: ${planned.length} approved plan entr${planned.length === 1 ? 'y' : 'ies'} covered what would have waited; consumed`)
+		const used = coverage?.used() ?? []
+		if (await runs.publishRunSnapshot(run.id, expected, serializePublished(candidate), invocation.fence(), used)) {
+			if (used.length > 0) {
+				input.log(`access: ${used.length} approved plan entr${used.length === 1 ? 'y' : 'ies'} covered what would have waited; consumed`)
 			}
 			input.log(`access: published as generation ${active.generation + 1} of \`${appEnv.env}\``)
 			return { kind: 'published', classification, candidate: publishedCandidate }
@@ -302,6 +321,20 @@ export async function publishRunSnapshot(
 		input.log('access: another publication, registry write or protection change landed first; classifying again')
 	}
 	throw new Error(`run ${input.run.id} lost the publication of its snapshot ${MAX_PUBLICATION_ATTEMPTS} times`)
+}
+
+/** An import that fails counts no further review, and the lines wait; the line names no error object, which may carry a URL. */
+async function importReviewsFailClosed(importReviews: ImportGitHubReviews, input: Parameters<ImportGitHubReviews>[0]): Promise<void> {
+	try {
+		await importReviews(input)
+	} catch (error) {
+		if (input.signal.aborted) throw error
+		input.log(
+			error instanceof GitHubRequestError
+				? `access: GitHub reviews could not be read (GitHub answered ${error.status}), so no further review counts`
+				: 'access: GitHub reviews could not be imported, so no further review counts',
+		)
+	}
 }
 
 function classify(active: ActiveSnapshot, candidate: AccessSnapshot, appEnv: AppEnvRow): StoredClassification {
