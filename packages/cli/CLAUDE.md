@@ -103,6 +103,7 @@ label the envelope a registration carries.
   only where the field is newer than the procedure) (ids are UUIDs, an error code is Control's
   snake_case rule, the coordinates are the ones asked about). An operation's kind and step are open words, not a closed
   list: a newer Control's prints as it is named, so `operations` keeps listing an environment after Control adds one.
+  A command that prints one operation names its `filesRefusal` (a files request refused for good) on stderr.
 - Human output and every diagnostic have control characters removed but tab and line feed: the content view's boot
   failure text is the application's own. `--json` prints the parsed value.
 - A 501 means the control plane's release does not offer the procedure: the command exits 1 and says retrying will not

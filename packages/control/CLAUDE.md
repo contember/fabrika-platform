@@ -651,14 +651,19 @@ other environment, before the provider prepares anything, and the write maps a r
   environment was created with); every deploy sends it as `ProviderDeployInput.filesLocation`, and only `confirm` and a
   recovery past the relocation's deploy move it, to the bucket `bound()` reports. Steps: `create` and `scan` before
   anything is frozen (`relocation_location_mismatch`, `object_too_large`, `object_key_unaddressable` from
-  `refusal()`), `restrict` (serving object `closed`, the other listed ones `inspect`), `copy` and `verify` (the cursor
-  per page and per 64 MiB range; one key copied again once, `retried_key`; then `copy_mismatch`), `point` (its own
-  deploy with `rollback: true`; one no provider accepted is `point_failed`), `confirm` (the old bucket bound is
-  `bucket_not_bound`, neither is `unexpected_bucket` with the environment closed; then the replaced version's deadline),
-  `seal` (`inspect` at a fresh generation in each listed object's state in the old bucket), `open`. A failure once
-  frozen and before the pointer moved opens on the old bucket first. A recovery with resolution `open` past the deploy
-  waits out the replaced version, seals the old bucket when the new one is bound, and records the pointer before it
-  opens (`relocatedFiles`). Nothing deletes either bucket.
+  `refusal()`; then `probeCopy`, one real copy read back), `restrict` (serving object `closed`, the other listed ones
+  `inspect`), `copy` and `verify` (the cursor and the pass's time per object, per key and per 64 MiB range; one key
+  copied again once, `retried_key`; then `copy_mismatch`), `point` (its own deploy with `rollback: true`; one no
+  provider accepted is `point_failed`), `confirm` (the old bucket bound is `bucket_not_bound`, neither is
+  `unexpected_bucket` with the environment closed; then the replaced version's deadline), `seal` (`inspect` at a fresh
+  generation in each listed object's state in the old bucket), `open` (after `unexpectedBinding`: the bound bucket must
+  be the one the pointer names, else `unexpected_bucket`, closed). `OperationDriver.files` keeps a
+  `ProviderFilesRefusedError` (a 4xx other than 408 and 429) as a refusal for good and records its status and storage
+  code on the operation (`files_refusal_*`, `filesRefusal`): `files_refused` before the freeze or, once frozen and
+  before the pointer moved, after reopening on the old bucket; `files_refused_closed` at `confirm` and in a recovery;
+  `seal_refused` opens on the new bucket. Every other error is left to the next pass. A recovery with resolution `open`
+  past the deploy waits out the replaced version, seals the old bucket when the new one is bound, records the pointer
+  (`relocatedFiles`), and checks the binding before it opens. Nothing deletes either bucket.
 - **Namespace provisioning is a JOB, not a request** (`src/api/namespaces.ts`, backlog 74). `create` /
   `adopt` / `reconcile` persist the row `pending`, enqueue, audit and return; the worker claims
   `pending`→`provisioning`, runs the provider mutation with its OWN signal, and records `ready`/`failed`.

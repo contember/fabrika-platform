@@ -51,7 +51,7 @@ describe("Control's migration 0057 over operations recorded before it", () => {
 		)
 		const count = (table: string) => sqlite.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n
 		const before = {
-			operations: sqlite.query('SELECT * FROM app_env_data_operations ORDER BY id').all(),
+			operations: sqlite.query<Record<string, unknown>, []>('SELECT * FROM app_env_data_operations ORDER BY id').all(),
 			backups: sqlite.query('SELECT * FROM app_env_backups').all(),
 			parts: sqlite.query('SELECT * FROM app_env_backup_parts ORDER BY part').all(),
 			restores: sqlite.query('SELECT * FROM app_env_restores').all(),
@@ -60,7 +60,10 @@ describe("Control's migration 0057 over operations recorded before it", () => {
 
 		sqlite.exec(migrationsText((filename) => filename === RELOCATION_MIGRATION))
 
-		expect(sqlite.query('SELECT * FROM app_env_data_operations ORDER BY id').all()).toEqual(before.operations)
+		// Every row kept as it was, with no files refusal recorded.
+		expect(sqlite.query('SELECT * FROM app_env_data_operations ORDER BY id').all()).toEqual(
+			before.operations.map((operation) => ({ ...operation, files_refusal_status: null, files_refusal_code: null })),
+		)
 		expect(sqlite.query('SELECT * FROM app_env_backups').all()).toEqual(before.backups)
 		expect(sqlite.query('SELECT * FROM app_env_backup_parts ORDER BY part').all()).toEqual(before.parts)
 		expect(sqlite.query('SELECT * FROM app_env_restores').all()).toEqual(before.restores)

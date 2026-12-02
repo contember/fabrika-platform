@@ -12,6 +12,10 @@ ALTER TABLE app_env_data_operations ADD CONSTRAINT app_env_data_operations_step_
 	'create', 'scan', 'copy', 'confirm', 'seal'
 ));
 
+-- The status and storage error code of a files request the storage refused for good (ADR-0070 §12); NULL while none was.
+ALTER TABLE app_env_data_operations ADD COLUMN files_refusal_status INTEGER CHECK (files_refusal_status BETWEEN 400 AND 499);
+ALTER TABLE app_env_data_operations ADD COLUMN files_refusal_code TEXT;
+
 -- The location the environment's files bucket was moved to (ADR-0070 §12): every deploy binds the bucket named for it.
 -- NULL, as for every environment before this migration, binds the bucket the environment was created with. Only a
 -- relocation moves it, in the write that advances its step, fenced on the environment's deploy lease.

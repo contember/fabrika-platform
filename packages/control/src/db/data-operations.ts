@@ -121,6 +121,10 @@ export interface DataOperationRow {
 	rewind_refusal: string | null
 	/** 1 for a recovery that rolls back and opens; 0 for every other operation. */
 	recovery_rollback: number
+	/** The status of a files request the storage refused for good (ADR-0070 §12); `null` while none was. */
+	files_refusal_status: number | null
+	/** That refusal's storage error code, `AccessDenied` say; `null` when it named none. */
+	files_refusal_code: string | null
 }
 
 export interface DataOperationFields {
@@ -182,6 +186,8 @@ export interface DataOperationAdvance {
 }
 
 const ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/
+/** A storage's own error code, as S3 names one. */
+const STORAGE_CODE = /^[A-Za-z]{1,64}$/
 
 function storedResolution(resolution: DataOperationResolution): StoredResolution {
 	return resolution === 'rollback' ? 'open' : resolution
@@ -523,6 +529,25 @@ export class DataOperationRepository {
 			[now, now, id],
 			fence,
 			checkpoint,
+		)
+	}
+
+	/**
+	 * Records a files request the storage refused for good (ADR-0070 §12) on a running operation: its status and the
+	 * storage's error code. The first one recorded stays.
+	 */
+	async filesRefused(id: string, refusal: { readonly status: number; readonly code: string | null }, fence: LeaseFence): Promise<boolean> {
+		if (!Number.isInteger(refusal.status) || refusal.status < 400 || refusal.status > 499) throw new Error('a files refusal is an HTTP 4xx')
+		if (refusal.code !== null && !STORAGE_CODE.test(refusal.code)) throw new Error("a files refusal's code is a storage error code")
+		const code = refusal.code === null ? { sql: 'NULL', values: [] } : { sql: '?', values: [refusal.code] }
+		return await this.mutate(
+			id,
+			`UPDATE app_env_data_operations
+				SET files_refusal_code = CASE WHEN files_refusal_status IS NULL THEN ${code.sql} ELSE files_refusal_code END,
+					files_refusal_status = COALESCE(files_refusal_status, ?)
+				WHERE id = ? AND state = 'running'`,
+			[...code.values, refusal.status, id],
+			fence,
 		)
 	}
 

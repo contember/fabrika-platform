@@ -69,10 +69,11 @@ it; \`operations\` follows it. It needs \`data.manage\`.
 
 \`relocate-files\` moves the environment's files bucket to the installation's location hint, on a provider that can:
 a new bucket is created there, every object of the old one is copied into it and verified, and the environment is
-deployed again bound to the new bucket. The environment is closed, serving no request, from the start of the copy
-until the new bucket is confirmed bound. The old bucket is kept, sealed so that it serves nothing, until a person
-deletes it; so is the new one when the move fails, and a later move needs it deleted first. It starts a data operation
-and prints it; \`operations\` follows it, and \`recover\` acts on one that stops. It needs \`data.manage\`.
+deployed again bound to the new bucket. The environment is closed, serving no request, from the freeze before the
+copy until it opens: through the copy, the verification, the deploy and up to six minutes after it while the old
+version drains. The old bucket is kept, sealed so that it serves nothing, until a person deletes it; so is the new
+one when the move fails, and a later move needs it deleted first. It starts a data operation and prints it;
+\`operations\` follows it, and \`recover\` acts on one that stops. It needs \`data.manage\`.
 
 On a protected environment whose \`data\` category waits for a person (ADR-0083), a write by a key or an agent does not
 apply: Control stores it as an approval request, the request's \`<id> <state> <url>\` goes to stdout, and the command
@@ -189,6 +190,9 @@ const dataOperationSchema: z.ZodType<DataOperationLine, z.ZodTypeDef, unknown> =
 	rewindRefusal: z.string().regex(ERROR_CODE).nullable().default(null),
 	// Absent from a Control before the roll back and open recovery.
 	rollbackAndOpen: z.boolean().default(false),
+	// Absent from a Control before the files bucket relocation.
+	filesRefusal: z.object({ status: z.number().int().min(400).max(499), code: z.string().regex(/^[A-Za-z]{1,64}$/).nullable() }).nullable()
+		.default(null),
 })
 
 interface Target {
@@ -338,6 +342,10 @@ const note = (text: string): void => {
 const emitOperation = (args: EnvArgs, operation: DataOperationLine): void => {
 	const coordinates = `${operation.appId} ${operation.env}`
 	if (operation.state === 'running') note(`follow it: fabrika env operations ${coordinates}`)
+	if (operation.filesRefusal !== null) {
+		const { status, code } = operation.filesRefusal
+		note(`the storage refused a files request for good: HTTP ${status}${code === null ? '' : ` ${code}`}`)
+	}
 	if (operation.state === 'failed') note(`open the environment past it: fabrika env recover ${coordinates} ${operation.id} open`)
 	emit(args, operation, () => operationLine(operation))
 }

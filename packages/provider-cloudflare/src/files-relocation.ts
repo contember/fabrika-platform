@@ -6,7 +6,12 @@
 
 import { OPS_STATE_KEY } from '@fabrika/auth-core'
 import { sha256Hex, type SignableRequest, type SigningCredentials, signRequest } from '@fabrika/aws-signing'
-import type { ProviderFilesObject, ProviderFilesObjectHead, ProviderFilesRelocation } from '@fabrika/provider-contract'
+import {
+	type ProviderFilesObject,
+	type ProviderFilesObjectHead,
+	ProviderFilesRefusedError,
+	type ProviderFilesRelocation,
+} from '@fabrika/provider-contract'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { filesBucketRemote, R2_BUCKET_NAME } from './files-bucket'
@@ -140,11 +145,17 @@ export function createR2S3Client(options: WorkerSecretsOptions): R2S3Client {
 	}
 }
 
-/** A refused S3 request: its status and S3's error code, never the message, which may quote the request. */
+/**
+ * A refused S3 request: its status and S3's error code, never the message, which may quote the request. A 4xx other than
+ * a timeout or a throttle is a refusal a retry does not change.
+ */
 async function refused(what: string, response: Response): Promise<never> {
 	const text = await response.text().catch(() => '')
-	const code = /<Code>([A-Za-z]{1,64})<\/Code>/.exec(text)?.[1]
-	throw new Error(`cloudflare: R2 ${what} answered HTTP ${response.status}${code === undefined ? '' : ` (${code})`}`)
+	const code = /<Code>([A-Za-z]{1,64})<\/Code>/.exec(text)?.[1] ?? null
+	const { status } = response
+	const message = `cloudflare: R2 ${what} answered HTTP ${status}${code === null ? '' : ` (${code})`}`
+	if (status >= 400 && status < 500 && status !== 408 && status !== 429) throw new ProviderFilesRefusedError(message, status, code)
+	throw new Error(message)
 }
 
 const XML_NAMED_ENTITIES: ReadonlyMap<string, string> = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"]])

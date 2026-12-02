@@ -44,6 +44,7 @@ const OPERATION: DataOperationDto = {
 	candidateRecovered: false,
 	rewound: false,
 	rewindRefusal: null,
+	filesRefusal: null,
 	rollbackAndOpen: false,
 }
 const STUCK_ID = '0192c4a0-0000-7000-8000-0000000000aa'
@@ -250,6 +251,19 @@ describe('env maintenance', () => {
 		const { out, err } = await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV))
 		expect(out).toBe(OPERATION_LINE.replace('running', 'failed').replace('\t-\t', '\tobject_unreachable\t'))
 		expect(err).toBe(`open the environment past it: fabrika env recover notes prod ${OPERATION.id} open`)
+	})
+
+	test('a files request refused for good is named on stderr by its status and storage code; a malformed one is refused', async () => {
+		const failed = { ...OPERATION, kind: 'relocate', state: 'failed', errorCode: 'files_refused', filesRefusal: { status: 403, code: 'AccessDenied' } }
+		fakeControl({ result: failed })
+		const { err } = await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV))
+		expect(err.split('\n')[0]).toBe('the storage refused a files request for good: HTTP 403 AccessDenied')
+		for (const filesRefusal of [{ status: 503, code: null }, { status: 403, code: 'Access\x1b[2JDenied' }]) {
+			fakeControl({ result: { ...failed, filesRefusal } })
+			await expect(runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV)).rejects.toThrow(
+				'Control returned an unreadable data operation',
+			)
+		}
 	})
 
 	test('--json prints the operation as JSON', async () => {

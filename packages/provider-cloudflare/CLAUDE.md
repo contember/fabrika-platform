@@ -414,9 +414,11 @@ this one import.
   then the user's; the secret the SHA-256 of its value), never with a key of its own. The signer takes only paths of
   unreserved characters, so a key outside them is refused before any request; every key the framework writes fits
   (`<kind>/<uuid>`, `__fabrika/...`). `bound` reads `FABRIKA_FILES` of the Worker the proxy binds as `APP`, as
-  `managedCredentials` finds it. No request follows a redirect; an error names an S3 code, never a message or a body.
-  `refusal` answers `too_large` above R2's single-upload limit until `files-relocation.live.test.ts`
-  (`FABRIKA_LIVE_CF_R2_*`) has measured `CopyObject`'s own, and `unaddressable` for a key the signer refuses.
+  `managedCredentials` finds it. No request follows a redirect; an error names an S3 code, never a message or a body. An
+  S3 4xx other than 408 and 429 throws `ProviderFilesRefusedError` (status and S3 code), which Control does not retry.
+  `refusal` answers `too_large` above R2's single-upload limit, since `CopyObject`'s own is undocumented and
+  `files-relocation.live.test.ts` (`FABRIKA_LIVE_CF_R2_*`, run 2026-12-02) did not reach it, and `unaddressable` for a
+  key the signer refuses.
 - **A relocated files bucket is bound by Control's pointer alone** (ADR-0070 §12): `ProviderDeployInput.filesLocation`,
   `CloudflareRunnerJob.filesLocation`, `FABRIKA_RUNNER_FILES_LOCATION`, then `withApplicationRuntime` binds
   `<env>-<app>-files-<location>` (`src/files-bucket.ts`) and the bounds refuse any other `FABRIKA_FILES` bucket. Absent,

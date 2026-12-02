@@ -494,6 +494,11 @@ export interface DataOperationDto {
 	/** Why the object refused that rewind, a refusal code; `null` when it was not refused or not asked for. */
 	readonly rewindRefusal: string | null
 	/**
+	 * A files request of a relocation (or of its recovery) that the storage refused for good (ADR-0070 §12): the HTTP
+	 * status and the storage's error code (`AccessDenied`, say). `null` while none was.
+	 */
+	readonly filesRefusal: { readonly status: number; readonly code: string | null } | null
+	/**
 	 * A failed bookmark migration a recovery may roll back and open: rewound, never migrated, or with an outstanding
 	 * in-place `arm` the recovery settles first. `false` for every other operation.
 	 */

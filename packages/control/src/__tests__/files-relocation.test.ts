@@ -7,7 +7,13 @@
 
 import { type BlobStore, type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import { checkoutRelativeDirectory } from '@fabrika/provider-cloudflare/runner'
-import type { ControlProvider, ProviderFilesObject, ProviderFilesObjectHead, ProviderFilesRelocation } from '@fabrika/provider-contract'
+import {
+	type ControlProvider,
+	type ProviderFilesObject,
+	type ProviderFilesObjectHead,
+	ProviderFilesRefusedError,
+	type ProviderFilesRelocation,
+} from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { runBackupSchedule } from '../backups'
 import {
@@ -15,6 +21,8 @@ import {
 	BUCKET_NOT_BOUND_CODE,
 	COPY_MISMATCH_CODE,
 	type DataOperationDeps,
+	FILES_REFUSED_CLOSED_CODE,
+	FILES_REFUSED_CODE,
 	NEW_VERSION_DEADLINE_S,
 	OBJECT_KEY_UNADDRESSABLE_CODE,
 	OBJECT_TOO_LARGE_CODE,
@@ -24,9 +32,11 @@ import {
 	recordedMaintenance,
 	RELOCATION_LOCATION_MISMATCH_CODE,
 	REPLACED_VERSION_DEADLINE_S,
+	SEAL_REFUSED_CODE,
 	startMaintenance,
 	startRecovery,
 	startRelocation,
+	toDataOperationDto,
 	UNEXPECTED_BUCKET_CODE,
 	VERIFY_RANGE_BYTES,
 } from '../data-operations'
@@ -111,6 +121,8 @@ class FakeFiles implements ProviderFilesRelocation {
 	boundBucket: string | null = SOURCE
 	refuse: (object: ProviderFilesObject) => 'too_large' | 'unaddressable' | null = () => null
 	fault: (call: string) => boolean = () => false
+	/** The status and S3 code a call is refused with for good, as the storage answers a 4xx. */
+	refusing: (call: string) => { readonly status: number; readonly code: string } | null = () => null
 	corrupt: (key: string, copy: number) => boolean = () => false
 	private readonly copies = new Map<string, number>()
 
@@ -119,6 +131,8 @@ class FakeFiles implements ProviderFilesRelocation {
 	private log(call: string): void {
 		this.calls.push({ at: this.sent(), call })
 		if (this.fault(call)) throw new Error('the provider failed')
+		const refused = this.refusing(call)
+		if (refused !== null) throw new ProviderFilesRefusedError(`refused ${call}`, refused.status, refused.code)
 	}
 
 	private bucket(name: string): Map<string, Stored> {
@@ -423,7 +437,9 @@ for (const backend of backends) {
 				`seal ${SOURCE} rehearsal @4`,
 				'state application open @5',
 			])
-			expect(f.files.called('copy')).toEqual(KEYS.map((key) => `copy ${key}`))
+			// One real copy before the freeze, then every key once.
+			expect(f.files.called('copy')).toEqual([`copy ${KEYS[0]}`, ...KEYS.map((key) => `copy ${key}`)])
+			expect(f.files.called(`head ${MOVED} ${KEYS[0]}`)).toHaveLength(2)
 			// The multipart object is compared by its bytes, range by range; the others by their etag.
 			expect(f.files.called(`digest ${SOURCE} `)).toEqual([
 				`digest ${SOURCE} big.bin 0+64`,
@@ -660,7 +676,8 @@ for (const backend of backends) {
 			f.clock.spentAt = Number.POSITIVE_INFINITY
 			expect(await f.drive()).toMatchObject({ result: 'succeeded' })
 			expect(f.clock.now).toBeGreaterThanOrEqual((paused?.deadline_at ?? 0) * 1000)
-			expect(f.files.called('bound')).toHaveLength(1)
+			// The confirm's, and the open's check against the pointer.
+			expect(f.files.called('bound')).toHaveLength(2)
 			expect(f.state.deploys).toHaveLength(1)
 			const [done] = await f.operations()
 			expect(done?.deadline_at).toBe(paused?.deadline_at ?? null)
@@ -673,16 +690,16 @@ for (const backend of backends) {
 			// The provider fails on the second page's second key.
 			f.files.fault = (call) => call === 'copy big.bin' && f.files.called('copy big.bin').length === 1
 			expect(await f.drive()).toMatchObject({ result: 'interrupted', operation: { state: 'running', step: 'copy' } })
-			expect(JSON.parse((await f.relocation())?.cursor ?? 'null')).toEqual({ step: 'copy', after: '__fabrika/ops/rehearsal/state' })
+			expect(JSON.parse((await f.relocation())?.cursor ?? 'null')).toEqual({ step: 'copy', after: 'a.txt' })
 			f.files.fault = () => false
 			expect(await f.drive()).toMatchObject({ result: 'succeeded' })
-			// The first page, behind the cursor, once; the page that stopped from its start.
+			// The probe's copy before the freeze; then every key up to the cursor once, and the one that failed again.
 			expect(f.files.called('copy')).toEqual([
+				'copy __fabrika/ops/application/state',
 				'copy __fabrika/ops/application/state',
 				'copy __fabrika/ops/rehearsal/state',
 				'copy a.txt',
 				'copy big.bin',
-				'copy a.txt',
 				'copy big.bin',
 				'copy z.png',
 			])
@@ -708,18 +725,97 @@ for (const backend of backends) {
 			expect(f.files.called('copy')).toEqual([])
 		})
 
-		test('a pass out of time stops the copy at a page and the next carries on', async () => {
+		test('a pass out of time mid-page stops the copy after the last recorded key, and the next carries on from it', async () => {
 			const f = await open()
 			await f.deployFirst()
 			await f.start()
-			// Out of time once the first page is copied.
+			// Out of time once the probe and the first key of the first page are copied.
 			expect(await f.drive({ passSpent: () => f.files.called('copy').length >= 2 })).toMatchObject({
 				result: 'paused',
 				operation: { state: 'running', step: 'copy' },
 			})
-			expect(f.files.called('copy')).toEqual(KEYS.slice(0, 2).map((key) => `copy ${key}`))
+			expect(f.files.called('copy')).toEqual([`copy ${KEYS[0]}`, `copy ${KEYS[0]}`])
+			expect(JSON.parse((await f.relocation())?.cursor ?? 'null')).toEqual({ step: 'copy', after: KEYS[0] })
 			expect(await f.drive()).toMatchObject({ result: 'succeeded' })
-			expect(f.files.called('copy')).toEqual(KEYS.map((key) => `copy ${key}`))
+			expect(f.files.called('copy')).toEqual([`copy ${KEYS[0]}`, ...KEYS.map((key) => `copy ${key}`)])
+		})
+
+		test('a pass out of time mid-page stops the verify after the last recorded key, and the next compares none of it again', async () => {
+			const f = await open()
+			await f.deployFirst()
+			await f.start()
+			// The probe reads the new bucket once; the verify's first key reads it again. Out of time after that key.
+			expect(await f.drive({ passSpent: () => f.files.called(`head ${MOVED}`).length >= 2 })).toMatchObject({
+				result: 'paused',
+				operation: { state: 'running', step: 'verify' },
+			})
+			expect(JSON.parse((await f.relocation())?.cursor ?? 'null')).toEqual({ step: 'verify', after: KEYS[0], key: null, offset: 0, recopy: false })
+			expect(await f.drive()).toMatchObject({ result: 'succeeded' })
+			expect(f.files.called(`head ${SOURCE} ${KEYS[0]}`)).toHaveLength(1)
+			expect(f.files.called(`head ${SOURCE} ${KEYS[1]}`)).toHaveLength(1)
+		})
+
+		test('a copy the storage refuses for good at the probe fails before anything is frozen, its status recorded', async () => {
+			const f = await open()
+			await f.deployFirst()
+			f.files.refusing = (call) => call.startsWith('copy') ? { status: 403, code: 'AccessDenied' } : null
+			const id = await f.start()
+			expect(await f.drive()).toMatchObject({
+				result: 'failed',
+				operation: { state: 'failed', step: 'scan', target_mode: 'open', error_code: FILES_REFUSED_CODE },
+			})
+			expect(f.files.called('copy')).toEqual([`copy ${KEYS[0]}`])
+			expect(f.fake.requests()).toEqual(['inspect', 'state application open @2'])
+			const operation = await f.b.repositories.dataOperations.get(id)
+			expect(operation).toMatchObject({ files_refusal_status: 403, files_refusal_code: 'AccessDenied' })
+			expect(operation === null ? null : toDataOperationDto(operation).filesRefusal).toEqual({ status: 403, code: 'AccessDenied' })
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+		})
+
+		test('a refusal for good once frozen reopens on the old bucket and fails, its status recorded', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			f.files.refusing = (call) => call === 'copy a.txt' ? { status: 404, code: 'NoSuchKey' } : null
+			expect(await f.drive()).toMatchObject({
+				result: 'failed',
+				operation: { state: 'failed', step: 'open', target_mode: 'open', generation: 4, error_code: FILES_REFUSED_CODE },
+			})
+			// Tried once, not again in a later pass.
+			expect(f.files.called('copy a.txt')).toHaveLength(1)
+			expect(f.fake.requests().slice(-3)).toEqual(['state application closed @3', 'state rehearsal inspect @3', 'state application open @4'])
+			expect(f.state.deploys).toEqual([])
+			expect(await f.b.repositories.dataOperations.get(id)).toMatchObject({ files_refusal_status: 404, files_refusal_code: 'NoSuchKey' })
+			expect(await recordedFilesLocation(f.b, TARGET)).toBeNull()
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+		})
+
+		test('a seal refused for good after the pointer moved opens on the new bucket and fails with the old one unsealed', async () => {
+			const f = await open()
+			await f.deployFirst()
+			await f.start()
+			f.files.refusing = (call) => call.startsWith('seal') ? { status: 403, code: 'AccessDenied' } : null
+			expect(await f.drive()).toMatchObject({ result: 'failed', operation: { state: 'failed', step: 'open', error_code: SEAL_REFUSED_CODE } })
+			expect(await recordedFilesLocation(f.b, TARGET)).toBe(HINT)
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+		})
+
+		test('an open whose application binds another bucket than the pointer names fails closed', async () => {
+			const f = await open()
+			await f.deployFirst()
+			await f.start()
+			// The confirm reads the new bucket; by the open, something deployed the old one again.
+			f.files.fault = (call) => {
+				if (call.startsWith('seal')) f.files.boundBucket = SOURCE
+				return false
+			}
+			expect(await f.drive()).toMatchObject({
+				result: 'failed',
+				operation: { state: 'failed', step: 'open', target_mode: 'open', error_code: UNEXPECTED_BUCKET_CODE },
+			})
+			expect(f.fake.requests().at(-1)).not.toBe('state application open @5')
+			expect(await recordedFilesLocation(f.b, TARGET)).toBe(HINT)
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('unsettled')
 		})
 
 		test('a recovery after the deploy seals the old bucket and records the bucket the deployed version binds before it opens', async () => {
@@ -765,6 +861,24 @@ for (const backend of backends) {
 			expect(f.clock.now).toBeGreaterThanOrEqual(((point?.finished_at ?? 0) + REPLACED_VERSION_DEADLINE_S) * 1000)
 		})
 
+		test('a recovery whose seal is refused for good fails closed, its status recorded on it', async () => {
+			const f = await open()
+			await f.deployFirst()
+			await f.start()
+			f.files.fault = (call) => call === 'bound'
+			expect(await f.drive()).toMatchObject({ result: 'interrupted', operation: { step: 'confirm' } })
+			const relocateId = (await f.operations())[0]?.id ?? ''
+			f.files.fault = () => false
+			f.files.refusing = (call) => call.startsWith('seal') ? { status: 403, code: 'AccessDenied' } : null
+			const recovered = await startRecovery(f.deps(), { ...TARGET, operationId: relocateId, resolution: 'open', actor: 'user:test' })
+			expect(recovered).toMatchObject({
+				result: 'failed',
+				operation: { kind: 'recovery', error_code: FILES_REFUSED_CLOSED_CODE, files_refusal_status: 403, files_refusal_code: 'AccessDenied' },
+			})
+			expect(await recordedFilesLocation(f.b, TARGET)).toBeNull()
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('unsettled')
+		})
+
 		test('a recovery before the deploy leaves the pointer as it is', async () => {
 			const f = await open()
 			await f.deployFirst()
@@ -776,7 +890,8 @@ for (const backend of backends) {
 			expect(await startRecovery(f.deps(), { ...TARGET, operationId: relocateId, resolution: 'open', actor: 'user:test' })).toMatchObject({
 				result: 'succeeded',
 			})
-			expect(f.files.called('bound')).toEqual([])
+			// Only the open's check, which finds the old bucket the pointer names.
+			expect(f.files.called('bound')).toEqual(['bound'])
 			expect(await recordedFilesLocation(f.b, TARGET)).toBeNull()
 		})
 

@@ -771,9 +771,22 @@ export interface ProviderFilesObjectHead extends ProviderFilesObject {
 }
 
 /**
+ * A files request the storage refused in a way a retry does not change: an HTTP 4xx other than 408 and 429 (ADR-0070
+ * §12). `status` and `code`, the storage's own error code (S3's `AccessDenied`, say), are safe to record; the message
+ * names neither a credential nor the answer's body.
+ */
+export class ProviderFilesRefusedError extends Error {
+	constructor(message: string, readonly status: number, readonly code: string | null) {
+		super(message)
+		this.name = 'ProviderFilesRefusedError'
+	}
+}
+
+/**
  * The primitives Control moves an environment's files bucket to the installation's location with (ADR-0070 §12). The
  * provider names, creates and reads buckets; Control owns the operation, the barrier and the pointer. No method logs or
- * throws a credential; every request that carries one follows no redirect.
+ * throws a credential; every request that carries one follows no redirect. A request the storage refuses for good throws
+ * `ProviderFilesRefusedError`; any other error is one a later attempt may not meet.
  */
 export interface ProviderFilesRelocation {
 	/** The installation's location hint; null when it names none, and no bucket is moved. */

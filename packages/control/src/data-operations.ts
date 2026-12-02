@@ -75,6 +75,7 @@ import {
 	isLeaseLoss,
 	type ProviderFilesObject,
 	type ProviderFilesObjectHead,
+	ProviderFilesRefusedError,
 	type ProviderFilesRelocation,
 	ProviderInvocationAbort,
 } from '@fabrika/provider-contract'
@@ -288,6 +289,16 @@ export const COPY_MISMATCH_CODE = 'copy_mismatch'
 export const BUCKET_NOT_BOUND_CODE = 'bucket_not_bound'
 /** The deployed version binds neither bucket: the environment stays closed for an operator. */
 export const UNEXPECTED_BUCKET_CODE = 'unexpected_bucket'
+/**
+ * The storage refused a files request for good (a 4xx other than 408 and 429): before the freeze, with the environment
+ * open; once frozen and before the pointer moved, after it opened on the old bucket again. Its status and storage code
+ * are on the operation (`filesRefusal`).
+ */
+export const FILES_REFUSED_CODE = 'files_refused'
+/** The same once the deployed version may bind the new bucket, or in a recovery: the environment stays closed for an operator. */
+export const FILES_REFUSED_CLOSED_CODE = 'files_refused_closed'
+/** The seal of the old bucket was refused for good after the pointer moved: the environment opened on the new bucket unsealed. */
+export const SEAL_REFUSED_CODE = 'seal_refused'
 
 /** The steps of a files bucket relocation, in order. */
 export const RELOCATION_STEPS = [
@@ -323,6 +334,8 @@ const REOPENED_CODES: ReadonlySet<string | null> = new Set([
 	OBJECT_KEY_UNADDRESSABLE_CODE,
 	COPY_MISMATCH_CODE,
 	BUCKET_NOT_BOUND_CODE,
+	FILES_REFUSED_CODE,
+	SEAL_REFUSED_CODE,
 ])
 
 /** The failures after which the clone may have been published `open`, so traffic going back to the original fences it first. */
@@ -643,7 +656,7 @@ export async function startRelocation(deps: DataOperationDeps, input: StartReloc
 		const target = files.bucketName(input, hint)
 		if (source === null || target === null) return { kind: 'refused', reason: 'invalid_bucket_name' }
 		const located = await driver.files((signal) => Promise.all([files.location(source, signal), files.location(target, signal)]))
-		if (located === null) return { kind: 'refused', reason: 'files_unavailable' }
+		if (located.kind !== 'ok') return { kind: 'refused', reason: 'files_unavailable' }
 		const [sourceAt, targetAt] = located.value
 		if (sourceAt === null) return { kind: 'refused', reason: 'no_files_bucket' }
 		if (sourceAt === hint) return { kind: 'refused', reason: 'already_at_location' }
@@ -853,6 +866,7 @@ export function toDataOperationDto(row: DataOperationRow): DataOperationDto {
 		candidateRecovered: row.candidate_recovered === 1,
 		rewound: row.rewind_outcome === 'rewound',
 		rewindRefusal: row.rewind_refusal,
+		filesRefusal: row.files_refusal_status === null ? null : { status: row.files_refusal_status, code: row.files_refusal_code },
 		rollbackAndOpen: rollbackOf(row) !== 'ineligible',
 	}
 }
@@ -908,6 +922,32 @@ type Step = { readonly kind: 'next'; readonly row: DataOperationRow } | { readon
 type DataStop = { readonly kind: 'failed'; readonly code: string } | { readonly kind: 'paused' } | { readonly kind: 'interrupted' }
 
 type DataResult<T> = { readonly kind: 'ok'; readonly value: T } | DataStop
+
+/** A files request the storage refused for good (ADR-0070 §12), as Control records it: its status and storage code. */
+interface FilesRefusal {
+	readonly status: number
+	readonly code: string | null
+}
+
+/** A storage's own error code, as S3 names one; any other text is not recorded. */
+const STORAGE_CODE = /^[A-Za-z]{1,64}$/
+
+/** One answer of the provider's files primitives: its value, a refusal for good, or none, which a later pass asks again. */
+type FilesAnswer<T> =
+	| { readonly kind: 'ok'; readonly value: T }
+	| { readonly kind: 'refused'; readonly refusal: FilesRefusal }
+	| { readonly kind: 'interrupted' }
+
+/** How a stretch of a relocation ends: as a data operation's, or on a files request refused for good. */
+type RelocationResult = DataResult<null> | { readonly kind: 'refused'; readonly refusal: FilesRefusal }
+
+/** How one copied object compares with its original. */
+type Compared =
+	| { readonly kind: 'same' }
+	| { readonly kind: 'differs' }
+	| { readonly kind: 'paused' }
+	| { readonly kind: 'interrupted' }
+	| { readonly kind: 'refused'; readonly refusal: FilesRefusal }
 
 /**
  * How arming a restore ended: `verify` found the sentinel gone; an `arm` failed with a code; a `verify` failed; or no
@@ -1027,19 +1067,46 @@ class OperationDriver {
 	}
 
 	/**
-	 * One call of the provider's files primitives under the lease; `null` when it threw, which leaves the step to a later
-	 * pass. The error is dropped whole: nothing that may carry a credential is kept or logged.
+	 * One call of the provider's files primitives under the lease. A refusal for good keeps only its status and storage
+	 * code; any other error leaves the step to a later pass. Nothing that may carry a credential is kept or logged.
 	 */
-	async files<T>(call: (signal: AbortSignal) => Promise<T>): Promise<{ readonly value: T } | null> {
+	async files<T>(call: (signal: AbortSignal) => Promise<T>): Promise<FilesAnswer<T>> {
 		this.lease.assertHeld()
 		try {
 			const value = await call(this.lease.signal)
 			this.lease.assertHeld()
-			return { value }
-		} catch {
+			return { kind: 'ok', value }
+		} catch (error) {
 			this.lease.assertHeld()
-			return null
+			if (!(error instanceof ProviderFilesRefusedError) || !Number.isInteger(error.status) || error.status < 400 || error.status > 499) {
+				return { kind: 'interrupted' }
+			}
+			const code = error.code !== null && STORAGE_CODE.test(error.code) ? error.code : null
+			return { kind: 'refused', refusal: { status: error.status, code } }
 		}
+	}
+
+	/** Records on `row` a files request refused for good; the first one recorded stays. */
+	private async recordRefusal(row: DataOperationRow, refusal: FilesRefusal): Promise<void> {
+		this.lease.assertWritten(await this.deps.repositories.dataOperations.filesRefused(row.id, refusal, this.lease.fence()))
+	}
+
+	/**
+	 * Whether the application binds the files bucket Control's pointer names, read just before a relocation's or its
+	 * recovery's `open` (ADR-0070 §12): a version bound to another bucket must not open. `null` when it does; else the step
+	 * that stops, failed with the environment closed.
+	 */
+	private async unexpectedBinding(row: DataOperationRow, files: ProviderFilesRelocation): Promise<Step | null> {
+		const expected = files.bucketName(this.target, await recordedFilesLocation(this.deps, this.target))
+		this.lease.assertHeld()
+		const bound = await this.files((signal) => files.bound(this.target, signal))
+		if (bound.kind === 'interrupted') return { kind: 'done', result: 'interrupted' }
+		if (bound.kind === 'refused') {
+			await this.recordRefusal(row, bound.refusal)
+			return await this.failed(row, FILES_REFUSED_CLOSED_CODE)
+		}
+		if (expected === null || bound.value !== expected) return await this.failed(row, UNEXPECTED_BUCKET_CODE)
+		return null
 	}
 
 	/** Drive `id` to its end or to the first step the object leaves unanswered. */
@@ -1145,6 +1212,12 @@ class OperationDriver {
 				return { kind: 'next', row: await this.advance(row, { step: 'open', targetMode: 'open', generation: await this.allocate() }) }
 			}
 			case 'open': {
+				if ((await this.recovered(interruptedId)).kind === 'relocate') {
+					const files = this.deps.files
+					if (files === undefined) return { kind: 'done', result: 'interrupted' }
+					const stopped = await this.unexpectedBinding(row, files)
+					if (stopped !== null) return stopped
+				}
 				const published = await this.publish(row, 'open')
 				if (published.kind === 'refused') return await this.failed(row, published.code)
 				if (published.kind !== 'acked') return { kind: 'done', result: published.kind }
@@ -2060,38 +2133,55 @@ class OperationDriver {
 
 	/**
 	 * A files bucket relocation (ADR-0070 §12). `create` makes the new bucket at the hint and checks where it sits; `scan`
-	 * refuses an object `copy` cannot take, before anything is frozen; `restrict` publishes the serving object `closed` and
-	 * every other listed one `inspect`; `copy` copies the old bucket page by page; `verify` compares both; `point` deploys
-	 * what runs now bound to the new bucket; `confirm` reads the binding, records the pointer with it and waits until no
-	 * instance of the replaced version runs; `seal` makes the old bucket serve nothing to a version that binds it again;
-	 * `open` opens. A failure once frozen and before the pointer moved goes to `open` on the old bucket and fails there.
+	 * refuses an object `copy` cannot take and copies one object for real, before anything is frozen; `restrict` publishes
+	 * the serving object `closed` and every other listed one `inspect`; `copy` copies the old bucket object by object;
+	 * `verify` compares both key by key; `point` deploys what runs now bound to the new bucket; `confirm` reads the binding,
+	 * records the pointer with it and waits until no instance of the replaced version runs; `seal` makes the old bucket
+	 * serve nothing to a version that binds it again; `open` checks the binding against the pointer and opens. A failure
+	 * once frozen and before the pointer moved goes to `open` on the old bucket and fails there.
 	 */
 	private async relocateStep(row: DataOperationRow): Promise<Step> {
 		const files = this.deps.files
 		if (files === undefined) return { kind: 'done', result: 'interrupted' }
 		const relocation = await this.relocationOf(row)
-		/** Records why the relocation stops, then opens the environment on the old bucket. A recorded failure is never overwritten. */
-		const reopen = async (code?: string): Promise<Step> => {
+		/**
+		 * Records why the relocation stops, then opens the environment on the bucket the pointer names. A recorded failure is
+		 * never overwritten.
+		 */
+		const reopen = async (code?: string, refusal?: FilesRefusal): Promise<Step> => {
+			if (refusal !== undefined) await this.recordRefusal(row, refusal)
 			if (code !== undefined && relocation.failure === null) {
 				this.lease.assertWritten(await this.deps.repositories.relocations.failed(relocation.operation_id, code, this.lease.fence()))
 			}
 			return { kind: 'next', row: await this.advance(row, { step: 'open', targetMode: 'open', generation: await this.allocate() }) }
 		}
+		/** Fails with the environment as the step left it: open before the freeze, closed once the deploy may bind the new bucket. */
+		const refused = async (code: string, refusal: FilesRefusal): Promise<Step> => {
+			await this.recordRefusal(row, refusal)
+			return await this.failed(row, code)
+		}
 		if (relocation.failure !== null && row.step !== 'open') return await reopen()
 		switch (row.step) {
 			case 'create': {
 				const created = await this.files((signal) => files.create(relocation.target_bucket, relocation.target_location, signal))
-				if (created === null) return { kind: 'done', result: 'interrupted' }
+				if (created.kind === 'refused') return await refused(FILES_REFUSED_CODE, created.refusal)
+				if (created.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
 				const located = await this.files((signal) => files.location(relocation.target_bucket, signal))
-				if (located === null) return { kind: 'done', result: 'interrupted' }
+				if (located.kind === 'refused') return await refused(FILES_REFUSED_CODE, located.refusal)
+				if (located.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
 				// Nothing is frozen yet: the environment stays open on the bucket it binds.
 				if (located.value !== relocation.target_location) return await this.failed(row, RELOCATION_LOCATION_MISMATCH_CODE)
 				return { kind: 'next', row: await this.advance(row, { step: 'scan' }) }
 			}
 			case 'scan': {
 				const scanned = await this.walkSource(relocation, files, 'scan')
+				if (scanned.kind === 'refused') return await refused(FILES_REFUSED_CODE, scanned.refusal)
 				if (scanned.kind === 'failed') return await this.failed(row, scanned.code)
 				if (scanned.kind !== 'ok') return { kind: 'done', result: scanned.kind }
+				const probed = await this.probeCopy(relocation, files)
+				if (probed.kind === 'refused') return await refused(FILES_REFUSED_CODE, probed.refusal)
+				if (probed.kind === 'failed') return await this.failed(row, probed.code)
+				if (probed.kind !== 'ok') return { kind: 'done', result: probed.kind }
 				return { kind: 'next', row: await this.advance(row, { step: 'restrict', targetMode: 'closed', generation: await this.allocate() }) }
 			}
 			case 'restrict': {
@@ -2104,12 +2194,14 @@ class OperationDriver {
 			}
 			case 'copy': {
 				const copied = await this.walkSource(relocation, files, 'copy')
+				if (copied.kind === 'refused') return await reopen(FILES_REFUSED_CODE, copied.refusal)
 				if (copied.kind === 'failed') return await reopen(copied.code)
 				if (copied.kind !== 'ok') return { kind: 'done', result: copied.kind }
 				return { kind: 'next', row: await this.advance(row, { step: 'verify' }) }
 			}
 			case 'verify': {
 				const verified = await this.verifyCopy(relocation, files)
+				if (verified.kind === 'refused') return await reopen(FILES_REFUSED_CODE, verified.refusal)
 				if (verified.kind === 'failed') return await reopen(verified.code)
 				if (verified.kind !== 'ok') return { kind: 'done', result: verified.kind }
 				return { kind: 'next', row: await this.advance(row, { step: 'point' }) }
@@ -2129,7 +2221,9 @@ class OperationDriver {
 				let current = row
 				if (current.deadline_at === null) {
 					const bound = await this.files((signal) => files.bound(this.target, signal))
-					if (bound === null) return { kind: 'done', result: 'interrupted' }
+					// The deployed version may bind either bucket: the environment stays closed.
+					if (bound.kind === 'refused') return await refused(FILES_REFUSED_CLOSED_CODE, bound.refusal)
+					if (bound.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
 					// An older runner drops the location and deploys the old bucket, which still holds everything.
 					if (bound.value === relocation.source_bucket) return await reopen(BUCKET_NOT_BOUND_CODE)
 					if (bound.value !== relocation.target_bucket) return await this.failed(row, UNEXPECTED_BUCKET_CODE)
@@ -2147,11 +2241,15 @@ class OperationDriver {
 			case 'seal': {
 				for (const object of (await this.objects()).objects) {
 					const sealed = await this.files((signal) => files.seal(relocation.source_bucket, object, row.generation, signal))
-					if (sealed === null) return { kind: 'done', result: 'interrupted' }
+					// The pointer moved: the environment opens on the new bucket, the old one unsealed for a person to delete.
+					if (sealed.kind === 'refused') return await reopen(SEAL_REFUSED_CODE, sealed.refusal)
+					if (sealed.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
 				}
 				return { kind: 'next', row: await this.advance(row, { step: 'open', targetMode: 'open', generation: await this.allocate() }) }
 			}
 			case 'open': {
+				const stopped = await this.unexpectedBinding(row, files)
+				if (stopped !== null) return stopped
 				const published = await this.publish(row, 'open')
 				if (published.kind === 'refused') return await this.failed(row, published.code)
 				if (published.kind !== 'acked') return { kind: 'done', result: published.kind }
@@ -2165,39 +2263,63 @@ class OperationDriver {
 	}
 
 	/**
-	 * The scan or the copy of the old bucket, page by page from the recorded cursor, which each page records. Either
-	 * fails on an object `copy` cannot take (the copy on one written since the scan); the scan copies nothing.
+	 * The scan or the copy of the old bucket from the recorded cursor. Either fails on an object `copy` cannot take (the
+	 * copy on one written since the scan); the scan copies nothing and records each page, the copy records each object and
+	 * checks the pass's time before each, so a pass that stops mid-page copies no recorded object again.
 	 */
-	private async walkSource(relocation: RelocationRow, files: ProviderFilesRelocation, step: 'scan' | 'copy'): Promise<DataResult<null>> {
+	private async walkSource(relocation: RelocationRow, files: ProviderFilesRelocation, step: 'scan' | 'copy'): Promise<RelocationResult> {
 		let after = listedAfter(relocation.cursor, step)
 		for (;;) {
 			if (this.deps.passSpent?.() === true) return { kind: 'paused' }
 			const page = await this.files((signal) => files.list(relocation.source_bucket, after, signal))
-			if (page === null) return { kind: 'interrupted' }
+			if (page.kind !== 'ok') return page
 			for (const object of page.value.objects) {
 				const refused = files.refusal(object)
 				if (refused !== null) return { kind: 'failed', code: refused === 'too_large' ? OBJECT_TOO_LARGE_CODE : OBJECT_KEY_UNADDRESSABLE_CODE }
 				if (step === 'scan') continue
+				if (this.deps.passSpent?.() === true) return { kind: 'paused' }
 				const copied = await this.files((signal) => files.copy(relocation.source_bucket, relocation.target_bucket, object.key, signal))
-				if (copied === null) return { kind: 'interrupted' }
+				if (copied.kind !== 'ok') return copied
+				after = object.key
+				await this.relocationProgress(relocation, { step, after })
 			}
 			if (!page.value.truncated) return { kind: 'ok', value: null }
 			const last = page.value.objects.at(-1)
 			// A truncated page that names nothing would list the same page again.
 			if (last === undefined) return { kind: 'interrupted' }
-			after = last.key
-			await this.relocationProgress(relocation, { step, after })
+			if (step === 'scan') {
+				after = last.key
+				await this.relocationProgress(relocation, { step, after })
+			}
 		}
+	}
+
+	/**
+	 * One real copy into the new bucket before anything is frozen (ADR-0070 §12): the old bucket's first object, copied
+	 * and read back, so a copy the storage refuses for good (a permission the token lacks, say) fails the relocation while
+	 * the environment is still open. An empty bucket has nothing to copy; the copy step copies the object again.
+	 */
+	private async probeCopy(relocation: RelocationRow, files: ProviderFilesRelocation): Promise<RelocationResult> {
+		const page = await this.files((signal) => files.list(relocation.source_bucket, null, signal))
+		if (page.kind !== 'ok') return page
+		const first = page.value.objects.at(0)
+		if (first === undefined) return { kind: 'ok', value: null }
+		const copied = await this.files((signal) => files.copy(relocation.source_bucket, relocation.target_bucket, first.key, signal))
+		if (copied.kind !== 'ok') return copied
+		const read = await this.files((signal) => files.head(relocation.target_bucket, first.key, signal))
+		if (read.kind !== 'ok') return read
+		if (read.value === null || read.value.size !== first.size) return { kind: 'failed', code: COPY_MISMATCH_CODE }
+		return { kind: 'ok', value: null }
 	}
 
 	/**
 	 * Compare the new bucket with the old one (ADR-0070 §12), both listed in key order from the recorded cursor: the same
 	 * keys; per key the same size, the same etag where the old object is single-part, the same HTTP and custom metadata,
-	 * and for a multipart one the same digest of each range. Progress is recorded after each page, each range and each
-	 * multipart key. A key that differs or is missing is copied again once, which is recorded before the copy; a second
-	 * difference, or a key only the new bucket holds, fails with `copy_mismatch`.
+	 * and for a multipart one the same digest of each range. Progress is recorded after each key and each range, and the
+	 * pass's time checked before each. A key that differs or is missing is copied again once, which is recorded before the
+	 * copy; a second difference, or a key only the new bucket holds, fails with `copy_mismatch`.
 	 */
-	private async verifyCopy(relocation: RelocationRow, files: ProviderFilesRelocation): Promise<DataResult<null>> {
+	private async verifyCopy(relocation: RelocationRow, files: ProviderFilesRelocation): Promise<RelocationResult> {
 		const source = relocation.source_bucket
 		const target = relocation.target_bucket
 		let cursor = verifyCursor(relocation.cursor)
@@ -2221,12 +2343,12 @@ class OperationDriver {
 			const recopy = cursor.recopy ? cursor.key : null
 			if (recopy !== null) {
 				const copied = await this.files((signal) => files.copy(source, target, recopy, signal))
-				if (copied === null) return { kind: 'interrupted' }
+				if (copied.kind !== 'ok') return copied
 				await record({ after: cursor.after, key: recopy, offset: 0, recopy: false })
 			}
 			const start = cursor.after
 			const pages = await this.files((signal) => Promise.all([files.list(source, start, signal), files.list(target, start, signal)]))
-			if (pages === null) return { kind: 'interrupted' }
+			if (pages.kind !== 'ok') return pages
 			const [ours, theirs] = pages.value
 			let after = start
 			let again = false
@@ -2240,30 +2362,30 @@ class OperationDriver {
 					break
 				}
 				if (copy === undefined && theirs.truncated) break
+				if (index > 0 && this.deps.passSpent?.() === true) return { kind: 'paused' }
 				if (copy !== undefined && copy.key !== original.key) {
 					const missing = await this.files((signal) => files.head(target, original.key, signal))
-					if (missing === null) return { kind: 'interrupted' }
+					if (missing.kind !== 'ok') return missing
 					// Listed in the same order, a copy of this key further on means the new bucket holds one before it the old lacks.
 					if (missing.value !== null) return mismatch
 				}
 				const compared = copy === undefined || copy.key !== original.key
-					? 'differs'
+					? { kind: 'differs' } as const
 					: await this.sameObject(files, relocation, original, copy, cursor.key === original.key ? cursor.offset : 0, async (offset) => {
 						await record({ after, key: original.key, offset, recopy: false })
 					})
-				if (compared === 'paused' || compared === 'interrupted') return { kind: compared }
-				if (compared === 'differs') {
+				if (compared.kind === 'paused' || compared.kind === 'interrupted' || compared.kind === 'refused') return compared
+				if (compared.kind === 'differs') {
 					if (!(await copyAgain(original.key, after))) return mismatch
 					again = true
 					break
 				}
 				after = original.key
-				if (compared === 'ranged') await record({ after, key: null, offset: 0, recopy: false })
+				await record({ after, key: null, offset: 0, recopy: false })
 			}
 			if (again) continue
 			// A truncated page that compared nothing would list the same pages again.
 			if (after === start) return { kind: 'interrupted' }
-			if (cursor.after !== after) await record({ after, key: null, offset: 0, recopy: false })
 		}
 	}
 
@@ -2278,19 +2400,19 @@ class OperationDriver {
 		copy: ProviderFilesObject,
 		from: number,
 		ranged: (offset: number) => Promise<void>,
-	): Promise<'same' | 'ranged' | 'differs' | 'paused' | 'interrupted'> {
-		if (original.size !== copy.size) return 'differs'
-		if (!original.multipart && original.etag !== copy.etag) return 'differs'
+	): Promise<Compared> {
+		if (original.size !== copy.size) return { kind: 'differs' }
+		if (!original.multipart && original.etag !== copy.etag) return { kind: 'differs' }
 		const heads = await this.files((signal) =>
 			Promise.all([files.head(relocation.source_bucket, original.key, signal), files.head(relocation.target_bucket, original.key, signal)])
 		)
-		if (heads === null) return 'interrupted'
+		if (heads.kind !== 'ok') return heads
 		const [ours, theirs] = heads.value
-		if (ours === null || theirs === null || !sameMetadata(ours, theirs)) return 'differs'
-		// A multipart etag is no digest of the bytes, so only reading them proves the copy equal.
-		if (!original.multipart) return 'same'
+		if (ours === null || theirs === null || !sameMetadata(ours, theirs)) return { kind: 'differs' }
+		// A multipart etag is no digest of the bytes (R2 gives the copy another), so only reading them proves the copy equal.
+		if (!original.multipart) return { kind: 'same' }
 		for (let offset = from; offset < original.size;) {
-			if (this.deps.passSpent?.() === true) return 'paused'
+			if (this.deps.passSpent?.() === true) return { kind: 'paused' }
 			const range = { offset, length: Math.min(VERIFY_RANGE_BYTES, original.size - offset) }
 			const digests = await this.files((signal) =>
 				Promise.all([
@@ -2298,12 +2420,12 @@ class OperationDriver {
 					files.digest(relocation.target_bucket, original.key, range, signal),
 				])
 			)
-			if (digests === null) return 'interrupted'
-			if (digests.value[0] !== digests.value[1]) return 'differs'
+			if (digests.kind !== 'ok') return digests
+			if (digests.value[0] !== digests.value[1]) return { kind: 'differs' }
 			offset += range.length
 			await ranged(offset)
 		}
-		return 'ranged'
+		return { kind: 'same' }
 	}
 
 	private async relocationProgress(relocation: RelocationRow, cursor: RelocationCursor): Promise<void> {
@@ -2364,13 +2486,19 @@ class OperationDriver {
 		const relocation = await this.relocationOf(relocate)
 		if (relocation.point_run_id === null) return { kind: 'keep' }
 		const interrupted = { kind: 'stop', step: { kind: 'done', result: 'interrupted' } } as const
+		/** A refusal for good leaves the environment closed for an operator, recorded on the recovery. */
+		const refused = async (refusal: FilesRefusal) => {
+			await this.recordRefusal(row, refusal)
+			return { kind: 'stop', step: await this.failed(row, FILES_REFUSED_CLOSED_CODE) } as const
+		}
 		const run = await this.deps.repositories.runs.getRun(relocation.point_run_id)
 		this.lease.assertHeld()
 		if (run?.status === 'pending' || run?.status === 'running') return interrupted
 		const files = this.deps.files
 		if (files === undefined) return interrupted
 		const bound = await this.files((signal) => files.bound(this.target, signal))
-		if (bound === null) return interrupted
+		if (bound.kind === 'refused') return await refused(bound.refusal)
+		if (bound.kind !== 'ok') return interrupted
 		if (bound.value === relocation.source_bucket) return { kind: 'record', location: relocation.source_location }
 		if (bound.value !== relocation.target_bucket) return { kind: 'stop', step: await this.failed(row, UNEXPECTED_BUCKET_CODE) }
 		const wait = relocation.replaced_running === 1 ? REPLACED_VERSION_DEADLINE_S : NEW_VERSION_DEADLINE_S
@@ -2380,7 +2508,8 @@ class OperationDriver {
 		const generation = await this.allocate()
 		for (const object of (await this.objects()).objects) {
 			const sealed = await this.files((signal) => files.seal(relocation.source_bucket, object, generation, signal))
-			if (sealed === null) return interrupted
+			if (sealed.kind === 'refused') return await refused(sealed.refusal)
+			if (sealed.kind !== 'ok') return interrupted
 		}
 		return { kind: 'record', location: relocation.target_location }
 	}

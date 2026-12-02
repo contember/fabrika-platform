@@ -1,6 +1,7 @@
 -- The files bucket relocation (ADR-0070 §12). A `relocate` data operation creates the environment's files bucket at the
 -- installation's location hint, scans, freezes, copies and verifies the old one into it, points the deploy at it,
--- confirms the binding, seals the old bucket and opens again; its kind and steps are added. SQLite cannot change a
+-- confirms the binding, seals the old bucket and opens again; its kind and steps are added, and the status and storage
+-- error code of a files request refused for good (`files_refusal_*`, NULL while none was). SQLite cannot change a
 -- CHECK, so `app_env_data_operations` is rebuilt as 0023 did. `app_env_backups`, `app_env_backup_parts` and
 -- `app_env_restores` reference it: their rows are kept aside and restored, so dropping the old table cascades into
 -- nothing. The rebuilt table references itself by its own name, which the rename carries over.
@@ -49,6 +50,8 @@ CREATE TABLE app_env_data_operations_rebuilt (
 	rewind_outcome TEXT CHECK (rewind_outcome IN ('rewound', 'refused')),
 	rewind_refusal TEXT,
 	recovery_rollback INTEGER NOT NULL DEFAULT 0 CHECK (recovery_rollback IN (0, 1)),
+	files_refusal_status INTEGER CHECK (files_refusal_status BETWEEN 400 AND 499),
+	files_refusal_code TEXT,
 	UNIQUE (id, app_id, env),
 	FOREIGN KEY (recovers_operation_id, app_id, env) REFERENCES app_env_data_operations_rebuilt(id, app_id, env) ON DELETE CASCADE,
 	CHECK (

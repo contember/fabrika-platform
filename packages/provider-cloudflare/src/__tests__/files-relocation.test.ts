@@ -3,7 +3,7 @@
 // answer must look like. No request follows a redirect, and no error quotes the token or the derived secret.
 
 import { sha256Hex, signRequest } from '@fabrika/aws-signing'
-import type { ProviderFilesRelocation } from '@fabrika/provider-contract'
+import { ProviderFilesRefusedError, type ProviderFilesRelocation } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { createCloudflareControlProvider } from '../control'
@@ -294,6 +294,27 @@ describe('list', () => {
 		)
 		const message = await failure(() => relocation.list(SOURCE, null, signal))
 		expect(message).toBe(`cloudflare: R2 ListObjectsV2 of ${SOURCE} answered HTTP 403 (AccessDenied)`)
+	})
+
+	test('a 4xx is a refusal for good with its status and S3 code, except a timeout or a throttle; a 5xx is not', async () => {
+		const thrown = async (status: number, body: string): Promise<unknown> => {
+			const { relocation } = cloudflare(() => new Response(body, { status }))
+			try {
+				await relocation.copy(SOURCE, TARGET, KEY, signal)
+			} catch (error) {
+				return error
+			}
+			throw new Error('expected a failure')
+		}
+		const forbidden = await thrown(403, '<Error><Code>AccessDenied</Code></Error>')
+		expect(forbidden).toBeInstanceOf(ProviderFilesRefusedError)
+		expect(forbidden).toMatchObject({ status: 403, code: 'AccessDenied' })
+		expect(await thrown(400, 'not xml')).toMatchObject({ status: 400, code: null })
+		for (const status of [408, 429, 500, 503]) {
+			const error = await thrown(status, '<Error><Code>SlowDown</Code></Error>')
+			expect(error).toBeInstanceOf(Error)
+			expect(error).not.toBeInstanceOf(ProviderFilesRefusedError)
+		}
 	})
 })
 
