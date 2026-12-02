@@ -778,8 +778,11 @@ export interface ProviderFilesObjectHead extends ProviderFilesObject {
 export interface ProviderFilesRelocation {
 	/** The installation's location hint; null when it names none, and no bucket is moved. */
 	readonly locationHint: string | null
-	/** The largest object `copy` takes; a larger one is refused before anything is frozen. */
-	readonly maxCopyBytes: number
+	/**
+	 * Why `copy` cannot take the object, or null when it can: `too_large` above the largest object one copy request takes,
+	 * `unaddressable` for a key the provider cannot name in a request. Control asks before anything is frozen.
+	 */
+	refusal(object: ProviderFilesObject): 'too_large' | 'unaddressable' | null
 	/**
 	 * The remote name of the environment's files bucket at `location`, or of the one it was created with for `null`; null
 	 * when that name is not a valid bucket name.
