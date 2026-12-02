@@ -537,7 +537,41 @@ for (const backend of backends) {
 					runId: waiting,
 					status: 'succeeded',
 				})
-				expect(lines.join('\n')).toMatch(new RegExp(`waited \\d+ s for the backup operation ${backup} to end`))
+				expect(lines.join('\n')).toMatch(new RegExp(`waited for the backup ${backup} to end; started \\d+ s after the run was created`))
+			})
+
+			test('a backup that fails while a deploy waits refuses it, and a waiting run that is cancelled settles', async () => {
+				const { b } = await open()
+				const lines: string[] = []
+				const lease = await acquireLease(new SqlDeployLocks(b.db), KEY)
+				if (lease === null) throw new Error('lease missing')
+				const generation = await b.repositories.dataOperations.allocateGeneration(APP, ENV)
+				const backup = uuidv7()
+				await b.repositories.dataOperations.create(
+					{ id: backup, appId: APP, env: ENV, kind: 'backup', step: 'backup', targetMode: 'read-only', generation, actor: 'user:test' },
+					lease.fence(),
+				)
+				await lease.release()
+				const waiting = await run(b)
+				const cancelled = await run(b)
+				expect(await executeDeploy(runDeps(b, lines), { runId: waiting, dryRun: true })).toMatchObject({ status: 'deferred' })
+				expect(await executeDeploy(runDeps(b, lines), { runId: cancelled, dryRun: true })).toMatchObject({ status: 'deferred' })
+				await b.repositories.runs.requestRunCancellation(cancelled)
+				expect(await executeDeploy(runDeps(b, lines), { runId: cancelled, dryRun: true, waitingOn: backup })).not.toMatchObject({
+					status: 'deferred',
+				})
+				expect((await b.repositories.runs.getRun(cancelled))?.status).not.toBe('pending')
+				// The export failed with the object possibly restricted: a person decides, so the waiting run is refused at once.
+				const failing = await acquireLease(new SqlDeployLocks(b.db), KEY)
+				if (failing === null) throw new Error('lease missing')
+				expect(await b.repositories.dataOperations.fail(backup, 'no_channel', failing.fence())).toBe(true)
+				await failing.release()
+				expect(await executeDeploy(runDeps(b, lines), { runId: waiting, dryRun: true, waitingOn: backup })).toEqual({
+					runId: waiting,
+					status: 'failed',
+				})
+				expect(lines.at(-1)).toContain('the environment is not open (unsettled)')
+				expect(lines.at(-1)).not.toContain('still runs')
 			})
 
 			test('a backup still running after the wait fails the deploy, naming the backup', async () => {
@@ -560,7 +594,7 @@ for (const backend of backends) {
 				await clock.advance(DATA_OPERATION_WAIT_S * 1000)
 				expect(await executeDeploy(deps, { runId: waiting, dryRun: true, waitingOn: backup })).toEqual({ runId: waiting, status: 'failed' })
 				expect(lines.at(-1)).toContain(
-					`the environment is not open (unsettled): a data operation must open it before it deploys; the backup ${backup} still ran after 20 minutes`,
+					`the environment is not open (unsettled): a data operation must open it before it deploys; the backup ${backup} still runs 20 minutes after the run was created`,
 				)
 			})
 
@@ -580,7 +614,7 @@ for (const backend of backends) {
 				const refused = await run(b)
 				expect(await executeDeploy(runDeps(b, lines), { runId: refused, dryRun: true })).toEqual({ runId: refused, status: 'failed' })
 				expect(lines.at(-1)).toContain('the environment is not open (unsettled)')
-				expect(lines.at(-1)).not.toContain('still ran')
+				expect(lines.at(-1)).not.toContain('still runs')
 			})
 
 			test("a lost lease aborts the operation's deploy before it starts, and a lease of another environment deploys nothing", async () => {

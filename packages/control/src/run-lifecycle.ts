@@ -649,7 +649,6 @@ export class RunInvocation {
 
 type DeployStatus = 'running' | 'awaiting_approval' | 'succeeded' | 'failed' | 'skipped' | 'deferred'
 
-/** A deploy's status, and whether its provider confirmed that nothing runs the version it rolled back. */
 /**
  * How long a run waits for a running backup of its environment before it fails as one that is not open: below
  * the stale-run sweep's 30 minutes (`STALE_RUN_MAX_AGE_S`), which fails a run pending longer.
@@ -661,11 +660,12 @@ function pendingSeconds(deps: Pick<RunDeps, 'opsClock'>, run: RunRow): number {
 	return Math.max(0, Math.floor((deps.opsClock?.now() ?? Date.now()) / 1000) - run.created_at)
 }
 
+/** A deploy's status, and whether its provider confirmed that nothing runs the version it rolled back. */
 interface DeployResult {
 	readonly runId: string
 	readonly status: DeployStatus
 	readonly replacedRunning?: true
-	/** A `deferred` run's data operation, which the next delivery carries. */
+	/** A `deferred` run's backup, which the next delivery carries. */
 	readonly waitingOn?: string
 }
 
@@ -871,8 +871,7 @@ async function deployUnder(
 		const runLogs = new RunLogWriter(deps.logs, startedLogKey, runId)
 		logWriter = runLogs
 		if (message.waitingOn !== undefined) {
-			const waitedFor = await deps.repositories.dataOperations.get(message.waitingOn)
-			runLogs.log(`waited ${pendingSeconds(deps, run)} s for the ${waitedFor?.kind ?? 'data'} operation ${message.waitingOn} to end`)
+			runLogs.log(`waited for the backup ${message.waitingOn} to end; started ${pendingSeconds(deps, run)} s after the run was created`)
 		}
 		const app = await deps.repositories.registry.getApp(run.app_id)
 		const appEnv = await deps.repositories.registry.getAppEnv(run.app_id, run.env)
@@ -907,10 +906,10 @@ async function deployUnder(
 		// Read under the lease every data operation holds, so no transition moves while this deploy runs.
 		const maintenance = operationDeploy ? 'open' : await recordedMaintenance(deps, { appId: app.id, env: appEnv.env })
 		if (maintenance !== 'open') {
-			const waited = operation === null
+			const running = operation === null
 				? ''
-				: `; the ${operation.kind} ${operation.id} still ran after ${Math.round(DATA_OPERATION_WAIT_S / 60)} minutes`
-			throw new Error(`the environment is not open (${maintenance}): a data operation must open it before it deploys${waited}`)
+				: `; the backup ${operation.id} still runs ${Math.round(DATA_OPERATION_WAIT_S / 60)} minutes after the run was created`
+			throw new Error(`the environment is not open (${maintenance}): a data operation must open it before it deploys${running}`)
 		}
 		const sourceBinding = await loadSourceBinding(deps, app)
 		const appInput = providerApp(app, run)

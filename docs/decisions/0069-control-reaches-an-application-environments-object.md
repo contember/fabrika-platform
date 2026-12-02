@@ -416,6 +416,7 @@ accepts.
 | The operation loses its lease                                          | It stops at its next check; the environment stays published until a successor or recovery fences it   |
 | A deploy is requested while not `open`                                 | Refused, unless it is the deploy of the operation that holds the lease                                |
 | A deploy is requested while a backup runs                              | It waits, pending, until the backup ends (at most 20 minutes), then deploys or is refused as above    |
+| A backup's object stops answering while a deploy waits                 | The deploy stays pending for the full 20 minutes, with no run log yet, then is refused naming it      |
 | The application fails to boot                                          | Ops requests are still served: the view is read, a transition is accepted                             |
 | An `inspect` object receives ordinary traffic                          | Refused; the application does not boot                                                                |
 | A static request arrives while not `open`                              | The Worker serves it; the object is neither reached nor booted                                        |
