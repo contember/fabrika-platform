@@ -9,6 +9,7 @@ import {
 	controlValues,
 	parseApplicationObjectsEnvironment,
 	parseCrossOrigins,
+	parseFilesLocationEnvironment,
 	parseIamService,
 	parseInstallationApps,
 	parseReturnOrigins,
@@ -34,6 +35,21 @@ describe('controlValues', () => {
 				if (value === undefined) delete process.env[name]
 				else process.env[name] = value
 			}
+		}
+	})
+
+	test('the executor hands the deploy where a relocation moved the files bucket, nothing when unset, and refuses anything else', () => {
+		const saved = process.env['FABRIKA_RUNNER_FILES_LOCATION']
+		try {
+			delete process.env['FABRIKA_RUNNER_FILES_LOCATION']
+			expect(controlValues()).not.toHaveProperty('filesLocation')
+			process.env['FABRIKA_RUNNER_FILES_LOCATION'] = 'eeur'
+			expect(controlValues()).toMatchObject({ filesLocation: 'eeur' })
+			process.env['FABRIKA_RUNNER_FILES_LOCATION'] = 'mars'
+			expect(() => controlValues()).toThrow('FABRIKA_RUNNER_FILES_LOCATION is not an R2 location hint')
+		} finally {
+			if (saved === undefined) delete process.env['FABRIKA_RUNNER_FILES_LOCATION']
+			else process.env['FABRIKA_RUNNER_FILES_LOCATION'] = saved
 		}
 	})
 })
@@ -184,6 +200,20 @@ describe('parseApplicationObjectsEnvironment', () => {
 		]
 		for (const value of refused) {
 			expect(() => parseApplicationObjectsEnvironment(JSON.stringify(value))).toThrow('is not a serving object and its object list')
+		}
+	})
+})
+
+describe('parseFilesLocationEnvironment', () => {
+	test('decodes where a relocation moved the files bucket; absent or empty binds the original one', () => {
+		expect(parseFilesLocationEnvironment('eeur')).toBe('eeur')
+		expect(parseFilesLocationEnvironment('')).toBeUndefined()
+		expect(parseFilesLocationEnvironment(undefined)).toBeUndefined()
+	})
+
+	test('anything but a location hint fails the deploy rather than bind another bucket', () => {
+		for (const raw of ['EEUR', ' eeur', 'eu', 'eeur-x', '../eeur']) {
+			expect(() => parseFilesLocationEnvironment(raw)).toThrow('FABRIKA_RUNNER_FILES_LOCATION is not an R2 location hint')
 		}
 	})
 })

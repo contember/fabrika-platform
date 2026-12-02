@@ -31,6 +31,7 @@ Usage:
   fabrika env backups <app> <env> [--json]
   fabrika env backups schedule <app> <env> [on|off] [--wait] [--json]
   fabrika env restore <app> <env> --at=<time> [--wait] [--json]
+  fabrika env relocate-files <app> <env> [--wait] [--json]
 
 \`inspect\` prints the environment's data view: the object's maintenance mode and generation, the database size and
 each table's row count (a count at ${OPS_ROW_COUNT_CAP} reads \`${OPS_ROW_COUNT_CAP}+\`: it is capped), the applied migrations,
@@ -65,6 +66,14 @@ is a side restore: the serving object is frozen read-only and backed up, the bac
 object, ordinary traffic is pointed at the clone, which serves the current data from then on, and the original is
 rewound to that time and kept in \`inspect\`, serving nothing, for inspection. It starts a data operation and prints
 it; \`operations\` follows it. It needs \`data.manage\`.
+
+\`relocate-files\` moves the environment's files bucket to the installation's location hint, on a provider that can:
+a new bucket is created there, every object of the old one is copied into it and verified, and the environment is
+deployed again bound to the new bucket. The environment is closed, serving no request, from the freeze before the
+copy until it opens: through the copy, the verification, the deploy and up to six minutes after it while the old
+version drains. The old bucket is kept, sealed so that it serves nothing, until a person deletes it; so is the new
+one when the move fails, and a later move needs it deleted first. It starts a data operation and prints it;
+\`operations\` follows it, and \`recover\` acts on one that stops. It needs \`data.manage\`.
 
 On a protected environment whose \`data\` category waits for a person (ADR-0083), a write by a key or an agent does not
 apply: Control stores it as an approval request, the request's \`<id> <state> <url>\` goes to stdout, and the command
@@ -106,6 +115,7 @@ const COMMAND_FORMS: Readonly<Record<string, string>> = {
 	backups: '<app> <env> [--json]',
 	'backups schedule': '<app> <env> [on|off] [--wait] [--json]',
 	restore: '<app> <env> --at=<time> [--wait] [--json]',
+	'relocate-files': '<app> <env> [--wait] [--json]',
 }
 
 const parseEnvArgs = (argv: readonly string[]): EnvArgs => {
@@ -142,30 +152,22 @@ const controlClient = (args: EnvArgs, env: Environment): ControlClient => connec
 /** Control's own rule for an operation's or a backup's error code (`db/data-operations.ts`, `db/backups.ts`). */
 const ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/
 
+/** An operation's kind or step: a word safe to print, which a newer Control may add to. */
+const OPERATION_WORD = /^[a-z][a-z0-9_-]{0,31}$/
+
+/** An operation as the CLI prints it: its kind and step are words, since a newer Control adds to both. */
+interface DataOperationLine extends Omit<DataOperationDto, 'kind' | 'step'> {
+	readonly kind: string
+	readonly step: string
+}
+
 /** The known fields of an operation, validated; a field a newer Control adds is dropped, never printed. */
-const dataOperationSchema: z.ZodType<DataOperationDto, z.ZodTypeDef, unknown> = z.object({
+const dataOperationSchema: z.ZodType<DataOperationLine, z.ZodTypeDef, unknown> = z.object({
 	id: z.string().uuid(),
 	appId: z.string(),
 	env: z.string(),
-	kind: z.enum(['maintenance', 'backup', 'migrate', 'recovery', 'restore']),
-	step: z.enum([
-		'reconcile',
-		'restrict',
-		'backup',
-		'verify',
-		'deploy',
-		'migrate',
-		'resume',
-		'open',
-		'list',
-		'import',
-		'promote',
-		'point',
-		'serve',
-		'rewind',
-		'check',
-		'revert',
-	]),
+	kind: z.string().regex(OPERATION_WORD),
+	step: z.string().regex(OPERATION_WORD),
 	targetMode: z.enum(['open', 'read-only', 'closed', 'inspect']),
 	generation: z.number().int().nonnegative(),
 	state: z.enum(['running', 'succeeded', 'failed']),
@@ -188,6 +190,9 @@ const dataOperationSchema: z.ZodType<DataOperationDto, z.ZodTypeDef, unknown> = 
 	rewindRefusal: z.string().regex(ERROR_CODE).nullable().default(null),
 	// Absent from a Control before the roll back and open recovery.
 	rollbackAndOpen: z.boolean().default(false),
+	// Absent from a Control before the files bucket relocation.
+	filesRefusal: z.object({ status: z.number().int().min(400).max(499), code: z.string().regex(/^[A-Za-z]{1,64}$/).nullable() }).nullable()
+		.default(null),
 })
 
 interface Target {
@@ -198,7 +203,7 @@ interface Target {
 /** An answer about the environment asked about, and of no other. */
 const ofTarget = (answer: Target, target: Target): boolean => answer.appId === target.appId && answer.env === target.env
 
-const parseOperation = (value: unknown, target: Target): DataOperationDto => {
+const parseOperation = (value: unknown, target: Target): DataOperationLine => {
 	const parsed = dataOperationSchema.safeParse(value)
 	if (!parsed.success || !ofTarget(parsed.data, target)) throw new Error('Control returned an unreadable data operation')
 	return parsed.data
@@ -206,7 +211,7 @@ const parseOperation = (value: unknown, target: Target): DataOperationDto => {
 
 const dataOperationPageSchema = z.object({ items: z.array(dataOperationSchema), nextCursor: z.string().uuid().nullable() })
 
-const parseOperationPage = (value: unknown, target: Target): { items: DataOperationDto[]; nextCursor: string | null } => {
+const parseOperationPage = (value: unknown, target: Target): { items: DataOperationLine[]; nextCursor: string | null } => {
 	const parsed = dataOperationPageSchema.safeParse(value)
 	if (!parsed.success || !parsed.data.items.every((operation) => ofTarget(operation, target))) {
 		throw new Error('Control returned an unreadable list of data operations')
@@ -267,7 +272,7 @@ const oneOf = <T extends string>(value: string, allowed: readonly T[]): T | unde
 /** Control's timestamps are Unix seconds. */
 const isoSeconds = (seconds: number): string => new Date(seconds * 1000).toISOString()
 
-const operationLine = (operation: DataOperationDto): string =>
+const operationLine = (operation: DataOperationLine): string =>
 	[
 		operation.id,
 		operation.kind,
@@ -334,9 +339,13 @@ const note = (text: string): void => {
 }
 
 /** An operation is an answer whatever its state; stderr names what follows it. */
-const emitOperation = (args: EnvArgs, operation: DataOperationDto): void => {
+const emitOperation = (args: EnvArgs, operation: DataOperationLine): void => {
 	const coordinates = `${operation.appId} ${operation.env}`
 	if (operation.state === 'running') note(`follow it: fabrika env operations ${coordinates}`)
+	if (operation.filesRefusal !== null) {
+		const { status, code } = operation.filesRefusal
+		note(`the storage refused a files request for good: HTTP ${status}${code === null ? '' : ` ${code}`}`)
+	}
 	if (operation.state === 'failed') note(`open the environment past it: fabrika env recover ${coordinates} ${operation.id} open`)
 	emit(args, operation, () => operationLine(operation))
 }
@@ -432,6 +441,14 @@ const runRestore = async (args: EnvArgs, env: Environment): Promise<void> => {
 	emitOperation(args, parseOperation(result, { appId, env: environment }))
 }
 
+const runRelocateFiles = async (args: EnvArgs, env: Environment): Promise<void> => {
+	const [appId = '', environment = ''] = words('relocate-files', args, 2)
+	const client = controlClient(args, env)
+	const result = await directWrite(client, args, () => client.data.start({ appId, env: environment, kind: 'relocate' }))
+	if (result === null) return
+	emitOperation(args, parseOperation(result, { appId, env: environment }))
+}
+
 const commandRun = (command: string): ((args: EnvArgs, env: Environment) => Promise<void>) | undefined => {
 	switch (command) {
 		case 'inspect':
@@ -446,6 +463,8 @@ const commandRun = (command: string): ((args: EnvArgs, env: Environment) => Prom
 			return runBackups
 		case 'restore':
 			return runRestore
+		case 'relocate-files':
+			return runRelocateFiles
 		default:
 			return undefined
 	}

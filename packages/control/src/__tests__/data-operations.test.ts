@@ -724,6 +724,7 @@ describe('data RPC', () => {
 			'createdAt',
 			'env',
 			'errorCode',
+			'filesRefusal',
 			'finishedAt',
 			'generation',
 			'id',

@@ -754,12 +754,35 @@ Worker var and sends it with every application deploy, whose oblaka `R2Bucket` p
 reads its maintenance state and migration record from that bucket (ADR-0069 §3), and a bucket on another continent
 costs each read a cross-continent round trip. It is a hint, which R2 follows on a best-effort basis, and it applies
 only when a bucket is created: oblaka adopts an existing bucket by its name wherever it is, and R2 cannot move one, so
-an environment created before the variable was set keeps its bucket where it is (moving one is backlog 311). Unset, R2
+an environment created before the variable was set keeps its bucket where it is (moving one is below). Unset, R2
 places a new bucket itself, as before. A bucket that a runner container of the older release, still running right after an upgrade,
 creates gets no hint, and nothing records which buckets got one: the location R2 reports for a bucket (`GET` on the
 bucket in Cloudflare's API) shows it. An unknown value fails the Control stage. An existing installation picks the
 variable up after `init` is re-run (the workflow passes it); new environments get the hint on their first deploy after
 the Control stage that follows.
+
+**Moving an existing files bucket** to the location hint is a data operation a person starts, one environment at a
+time (ADR-0070 §12). It needs `data.manage`, an environment at a release that serves the data operations, with a
+domain, and the hint set on Control:
+
+1. `fabrika env inspect <app> <env>` shows the environment open and its migrations applied.
+2. `fabrika env relocate-files <app> <env> --wait` creates `<env>-<app>-files-<hint>` near the hint, closes the
+   environment, copies and verifies every object, deploys the application again bound to the new bucket, seals the old
+   one and opens the environment. It stays closed from the freeze until the open: the copy and verification of every
+   object, the deploy, and up to six minutes after it while the old version drains.
+3. `fabrika env operations <app> <env>` follows it; a stuck one is resumed or opened with `fabrika env recover`, which
+   keeps the pointer on the bucket the application Worker binds.
+4. Once the application has served from the new bucket for as long as a person wants a way back, that person deletes
+   the old bucket with Cloudflare's own tools (it must be emptied first). Nothing deletes it otherwise.
+
+An object above 5 GiB less 5 MiB is refused before anything closes: `CopyObject`'s own limit is undocumented, and the
+live probe (`packages/provider-cloudflare/src/__tests__/files-relocation.live.test.ts`, run on 2026-12-02) did not
+reach it. A token R2 refuses fails the operation before anything closes: one that cannot create the bucket at
+`create`, one that cannot copy over S3 at the single real copy the scan ends with. A request R2 refuses for good later (a 4xx other than 408 and 429) reopens the environment on the old bucket and
+fails `files_refused`; `fabrika env operations <app> <env> --json` shows its status and S3 code (`filesRefusal`). A
+`seal_refused` opened on the new bucket with the old one unsealed: delete the old bucket soon. A
+`files_refused_closed` or `unexpected_bucket` leaves the environment closed for a person: read the binding, then
+`fabrika env recover`.
 
 The CLI maps the official `cloudflare` and `zerops` ids to
 `@fabrika/provider-<cloud>/installation` and treats any other provider value as an importable package

@@ -1,6 +1,5 @@
 import {
 	appEnvironmentId,
-	type ApplicationObjects,
 	type ContractArtifact,
 	FABRIKA_APP_ORIGIN,
 	FABRIKA_EGRESS_REFUSED_HOSTS,
@@ -70,10 +69,12 @@ import {
 } from './approval/snapshot'
 import { connectorAddresses } from './connectors'
 import {
+	type DeployPointer,
 	type DriveResult,
 	type OperationDeploys,
 	type OpsTransport,
 	pendingMigrations,
+	recordedFilesLocation,
 	recordedMaintenance,
 	recordedObjects,
 	startMigration,
@@ -685,13 +686,14 @@ export async function executeDeploy(deps: RunDeps, message: DeployJobMessage): P
 /**
  * The deploy a data operation runs itself, under the environment's lease it already holds (ADR-0069 "Leases"): the
  * only deploy of an environment that is not `open`. The lease stays the operation's; it is never released here. A
- * restore names the pointer its deploy writes (`objects`); without it the deploy writes the recorded one.
+ * restore names the objects its deploy writes, a relocation the files bucket's location (`pointer`); each absent, the
+ * deploy writes the recorded one.
  */
 export async function executeDeployUnderLease(
 	deps: RunDeps,
 	message: DeployJobMessage,
 	lease: Lease,
-	objects?: ApplicationObjects,
+	pointer: DeployPointer = {},
 ): Promise<DeployResult> {
 	const candidate = await deps.repositories.runs.getRun(message.runId)
 	if (candidate === null) {
@@ -700,12 +702,12 @@ export async function executeDeployUnderLease(
 	if (candidate.status !== 'pending') {
 		return { runId: candidate.id, status: 'skipped' }
 	}
-	return await deployUnder(deps, message, candidate, RunInvocation.underLease(deps, lease, candidate), true, objects)
+	return await deployUnder(deps, message, candidate, RunInvocation.underLease(deps, lease, candidate), true, pointer)
 }
 
 /**
- * A restore's deploys (ADR-0070 §9): each runs a pending run under the restore's lease with the pointer it names, and a
- * run a provider left running is settled under the same lease, bounded, as a migration's is.
+ * A restore's and a relocation's deploys (ADR-0070 §9, §12): each runs a pending run under the operation's lease with the
+ * pointer it names, and a run a provider left running is settled under the same lease, bounded, as a migration's is.
  */
 export function operationDeploys(deps: RunDeps): OperationDeploys {
 	return {
@@ -715,8 +717,8 @@ export function operationDeploys(deps: RunDeps): OperationDeploys {
 			const { access } = approvedProviderAccess(row)
 			return access !== undefined && deps.provider.opsChannel?.(access) === true && deps.provider.dataOperations?.(access) === true
 		},
-		async run(lease, runId, objects) {
-			const result = await executeDeployUnderLease(deps, { runId }, lease, objects)
+		async run(lease, runId, pointer) {
+			const result = await executeDeployUnderLease(deps, { runId }, lease, pointer)
 			lease.assertHeld()
 			const run = await deps.repositories.runs.getRun(runId)
 			if (run?.status === 'running') {
@@ -782,7 +784,7 @@ async function deployUnder(
 	candidate: RunRow,
 	invocation: RunInvocation,
 	operationDeploy: boolean,
-	objects?: ApplicationObjects,
+	pointer: DeployPointer = {},
 ): Promise<DeployResult> {
 	const runId = candidate.id
 	const dryRun = message.dryRun === true
@@ -848,12 +850,14 @@ async function deployUnder(
 			)
 		}
 		// The environment, or its `deploy-request` mode, may have changed since the run was queued (ADR-0050 §4). A restore's
-		// own deploy is exempt: it redeploys the commit the environment already ran, so it brings no new code (ADR-0070 §9);
-		// so is a failed migration's rollback deploy, which redeploys the last succeeded commit (ADR-0069 §3). The operation's
-		// record names the run before it is created, so the exemption holds also when an approval queued the run again.
+		// and a relocation's own deploys are exempt: each redeploys the commit the environment already ran, so it brings no
+		// new code (ADR-0070 §9, §12); so is a failed migration's rollback deploy, which redeploys the last succeeded commit
+		// (ADR-0069 §3). The operation's record names the run before it is created, so the exemption holds also when an
+		// approval queued the run again.
 		const restoreDeploy = await deps.repositories.restores.namesRun(run.app_id, run.env, run.id)
+		const relocationDeploy = await deps.repositories.relocations.namesRun(run.app_id, run.env, run.id)
 		const reverting = await deps.repositories.dataOperations.revertedBy(run.app_id, run.env, run.id)
-		const operationRun = restoreDeploy || reverting !== null
+		const operationRun = restoreDeploy || relocationDeploy || reverting !== null
 		const decision = run.trigger === 'manual' && !operationRun
 			? protectedRunDecision(appEnv, { byPerson: startedByPerson(run), ref: run.ref })
 			: null
@@ -1132,13 +1136,14 @@ async function deployUnder(
 			? []
 			: await unheldDataChanges(runs, startedRun, published.candidate, published.reread, (line) => runLogs.log(line))
 		const named = deletingFiles.map((file) => `\`${file}\``).join(', ')
-		if (deletingFiles.length > 0 && restoreDeploy) {
-			// A restore's deploy runs under the restore's lease with the object frozen or pointed away, where no backup can run
-			// (ADR-0070 §9); it redeploys what runs, so anything new is the application's change, not the restore's. Named by
-			// the restore's record, like the start check, so a deploy an approval queued again is still the restore's.
+		if (deletingFiles.length > 0 && (restoreDeploy || relocationDeploy)) {
+			// A restore's or a relocation's deploy runs under its lease with the object frozen or pointed away, where no backup
+			// can run (ADR-0070 §9, §12); it redeploys what runs, so anything new is the application's change, not the
+			// operation's. Named by the operation's record, so a deploy an approval queued again is still the operation's.
+			const operation = restoreDeploy ? 'restore' : 'relocation'
 			throw new Error(
-				`${named} may change stored data, and the version running does not hold it: a restore's deploy brings no such migration. `
-					+ 'Let the restore finish, then deploy the change on its own',
+				`${named} may change stored data, and the version running does not hold it: a ${operation}'s deploy brings no such migration. `
+					+ `Let the ${operation} finish, then deploy the change on its own`,
 			)
 		}
 		if (deletingFiles.length > 0 && deps.provider.dataOperations !== undefined && !barrierInstalled) {
@@ -1174,8 +1179,12 @@ async function deployUnder(
 			// A Zerops build holds the source-map bearer, and the provider relays the build's log.
 			releaseContext?.artifactUpload?.bearer ?? '',
 		])
-		// Every deploy writes the pointer Control records, so an ordinary deploy keeps one a restore moved (ADR-0070 §9).
-		const pointer = objects ?? (await recordedObjects(deps, { appId: app.id, env: appEnv.env }))
+		// Every deploy writes the pointer Control records, so an ordinary deploy keeps the objects a restore moved and the files
+		// bucket a relocation moved (ADR-0070 §9, §12).
+		const objects = pointer.objects ?? (await recordedObjects(deps, { appId: app.id, env: appEnv.env }))
+		const filesLocation = pointer.filesLocation !== undefined
+			? pointer.filesLocation
+			: await recordedFilesLocation(deps, { appId: app.id, env: appEnv.env })
 		const deployRun = async (): Promise<DeployStatus> => {
 			let outcome: ProviderDeployOutcome
 			try {
@@ -1215,9 +1224,11 @@ async function deployUnder(
 					secrets,
 					vars,
 					managedEnvironment: handed,
-					applicationObjects: pointer,
+					applicationObjects: objects,
+					...(filesLocation === null ? {} : { filesLocation }),
 					...(backupBeforeMigrations === null ? {} : { backupBeforeMigrations }),
-					...(reverting === null ? {} : { rollback: true }),
+					// The replaced version of a relocation's deploy must stop binding the old bucket at once.
+					...(reverting === null && !relocationDeploy ? {} : { rollback: true }),
 					dryRun,
 					...(sourceBinding === undefined ? {} : { sourceBinding }),
 					...(sandbox === null || sandboxKey === null
@@ -1977,13 +1988,14 @@ export async function settleUnfinishedRun(deps: RunSettleDeps, invocation: RunIn
 		if (appEnv === null || appEnv.provider !== deps.provider.id) throw new Error('provider environment disappeared or changed owner')
 		const environment = await providerEnvironment(deps.repositories, appEnv)
 		const reverting = await deps.repositories.dataOperations.revertedBy(run.app_id, run.env, run.id)
+		const relocating = await deps.repositories.relocations.namesRun(run.app_id, run.env, run.id)
 		await invocation.boundary()
 		const outcome = await reconcile({
 			runId: run.id,
 			externalId: run.external_run_id,
 			environment,
 			signal: invocation.work.signal,
-			...(reverting === null ? {} : { rollback: true }),
+			...(reverting === null && !relocating ? {} : { rollback: true }),
 			...(run.provider_state_json === null ? {} : { providerState: parseProviderJson(run.provider_state_json, 'provider state') }),
 			startedAtMs: (run.started_at ?? run.created_at) * 1000,
 			log: (line) => logSettlement(deps, run, line),

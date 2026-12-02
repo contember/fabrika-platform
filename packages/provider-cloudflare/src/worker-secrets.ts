@@ -3,11 +3,11 @@
 // `wrangler secret bulk` writes them. Cloudflare deploys that version at once; the application's object takes it up when
 // it restarts on it. The values and the account token are secrets: never log one, nor an error object that holds them.
 
-import type { ProviderManagedCredentialsInput } from '@fabrika/provider-contract'
+import { isRefusalForGood, ProviderFilesRefusedError, type ProviderManagedCredentialsInput } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { isWorkerName } from './runner-protocol'
 
-const CF_API = 'https://api.cloudflare.com/client/v4'
+export const CF_API = 'https://api.cloudflare.com/client/v4'
 
 /** The one request shape this module sends; the global `fetch` in production, a fake in tests. */
 export type CloudflareApiFetch = (url: string, init: RequestInit) => Promise<Response>
@@ -16,6 +16,11 @@ export interface WorkerSecretsOptions {
 	readonly accountId: string
 	readonly apiToken: string
 	readonly fetch: CloudflareApiFetch
+	/**
+	 * A 4xx other than 408 and 429 throws `ProviderFilesRefusedError` with its status and no code, so Control does not retry
+	 * it (the files relocation's requests, ADR-0070 §12); otherwise every failure is a plain error.
+	 */
+	readonly refusesForGood?: true
 }
 
 /** The binding the platform's proxy Worker reaches its application Worker through (`createCloudflareProxyWorker`). */
@@ -96,12 +101,15 @@ async function readSettings(options: WorkerSecretsOptions, script: string, signa
 	return settings.data
 }
 
-/** One API call with the account token, no redirect followed; the envelope's `result`, or a refusal naming `what`. */
+/**
+ * One API call with the account token, no redirect followed; the envelope's `result`, or a refusal naming `what`. With
+ * `nullOn`, an answer of that status is `null` instead of a refusal (a missing bucket, an existing one).
+ */
 export async function cloudflareResult(
 	options: WorkerSecretsOptions,
 	what: string,
 	url: string,
-	init: { readonly method: string; readonly body?: FormData; readonly json?: unknown; readonly signal: AbortSignal },
+	init: { readonly method: string; readonly body?: FormData; readonly json?: unknown; readonly nullOn?: number; readonly signal: AbortSignal },
 ): Promise<unknown> {
 	const response = await options.fetch(url, {
 		method: init.method,
@@ -114,6 +122,14 @@ export async function cloudflareResult(
 		redirect: 'manual',
 		signal: init.signal,
 	})
+	if (init.nullOn !== undefined && response.status === init.nullOn) {
+		await response.body?.cancel()
+		return null
+	}
+	if (options.refusesForGood === true && isRefusalForGood(response.status)) {
+		await response.body?.cancel()
+		throw new ProviderFilesRefusedError(`cloudflare: ${what} answered HTTP ${response.status}`, response.status, null)
+	}
 	const parsed = envelopeSchema.safeParse(await response.json().catch(() => null))
 	if (!parsed.success) throw new Error(`cloudflare: ${what}: unexpected response (HTTP ${response.status})`)
 	if (!response.ok || !parsed.data.success) {

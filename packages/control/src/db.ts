@@ -52,6 +52,7 @@ export {
 	type DataOperationStep,
 	type MaintenanceMode,
 	recoveryResolution,
+	type RelocationBuckets,
 	REWIND_OUTCOMES,
 	type RewindOutcome,
 } from './db/data-operations'
@@ -109,6 +110,7 @@ export {
 	type NamespaceResourceClaimRow,
 	SourceBindingError,
 } from './db/registry-types'
+export { RelocationRepository, type RelocationRow } from './db/relocations'
 export { ApplicationObjectsRepository, type ApplicationObjectsRow, type RestoreDeploy, RestoreRepository, type RestoreRow } from './db/restores'
 export { parseProviderJson, RunRepository, type RunRow, type RunStatus, type RunTrigger, serializeProviderJson } from './db/runs'
 export { TokenKeyRepository, type TokenKeyRow } from './db/token-keys'

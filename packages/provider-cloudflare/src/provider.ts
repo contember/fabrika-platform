@@ -66,6 +66,7 @@ import {
 } from './contract-support'
 import { assertCustomDomainsOwned } from './custom-domains'
 import { deployOrder } from './deploy-order'
+import { filesBucketName, filesBucketRemote } from './files-bucket'
 import { localWorkloadKeyVariables } from './local-workload-keys'
 import { parseSecretNames, splitManagedEnvironment, staleManagedSecrets, withSecretsFile } from './managed-secrets'
 import { buildPlan, type CloudflareStep, findMigratableDatabases } from './plan'
@@ -138,6 +139,7 @@ type ApplicationTarget = Pick<
 	| 'iamService'
 	| 'traceSampling'
 	| 'locationHint'
+	| 'filesLocation'
 	| 'managedEnvironment'
 	| 'vars'
 	| 'secrets'
@@ -204,21 +206,26 @@ const withManagedEnvironment = (
 	return { worker: replaceApplicationWorker(authored, configured), secrets }
 }
 
-/** R2's bucket names: 3 to 63 lowercase letters, digits and hyphens, starting and ending with a letter or a digit. */
-const R2_BUCKET_NAME = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/
-
-/** The environment's files bucket, before oblaka's environment prefix. */
-const filesBucketName = (appId: string): string => `${appId}-files`
-
-/** The remote name oblaka gives the files bucket; it prefixes a bucket with the environment, `local` included. */
-const filesBucketRemote = (run: ApplicationTarget): string => {
-	const remote = `${run.env}-${filesBucketName(run.appId)}`
-	if (!R2_BUCKET_NAME.test(remote)) {
+/** The remote name oblaka gives the run's files bucket: the relocated one when Control records a location. */
+const runFilesBucket = (run: ApplicationTarget): string => {
+	const remote = filesBucketRemote(run.appId, run.env, run.filesLocation ?? null)
+	if (remote === null) {
 		throw new Error(
-			`cloudflare: the files bucket \`${remote}\` of \`${run.appId}@${run.env}\` is not a valid R2 bucket name; shorten the app id or the environment`,
+			`cloudflare: the files bucket \`${run.env}-${
+				filesBucketName(run.appId, run.filesLocation ?? null)
+			}\` of \`${run.appId}@${run.env}\` is not a valid R2 bucket name; shorten the app id or the environment`,
 		)
 	}
 	return remote
+}
+
+/** The files bucket the application Worker binds; a relocated one is created at the location it was moved to. */
+const filesBucketBinding = (run: ApplicationTarget): R2Bucket => {
+	const locationHint = run.filesLocation ?? run.locationHint
+	return new R2Bucket({
+		name: filesBucketName(run.appId, run.filesLocation ?? null),
+		...(locationHint === undefined ? {} : { locationHint }),
+	})
 }
 
 const MINUTE_TICK = '* * * * *'
@@ -243,7 +250,7 @@ const applicationRuntime = (
 	alarms: boolean,
 	version: boolean,
 ): ApplicationRuntime => ({
-	filesBucket: filesBucketRemote(run),
+	filesBucket: runFilesBucket(run),
 	crons: needsMinuteTick(contract) ? [alarms ? repairTick(run) : MINUTE_TICK] : [],
 	entry,
 	version,
@@ -485,10 +492,7 @@ const withApplicationRuntime = (
 		bindings: {
 			[CLOUDFLARE_APPLICATION_BINDING]: new DurableObject({ name: `${run.appId}-application`, className: CLOUDFLARE_APPLICATION_CLASS }),
 			...application.options.bindings,
-			[CLOUDFLARE_FILES_BINDING]: new R2Bucket({
-				name: filesBucketName(run.appId),
-				...(run.locationHint === undefined ? {} : { locationHint: run.locationHint }),
-			}),
+			[CLOUDFLARE_FILES_BINDING]: filesBucketBinding(run),
 			...(runtime.version ? { [CLOUDFLARE_VERSION_BINDING]: new VersionMetadata() } : {}),
 		},
 		// Always written: wrangler leaves a Worker's schedules alone when `triggers` is absent, and clears them on `[]`.
@@ -1057,6 +1061,11 @@ export interface CloudflareDeployRun {
 	readonly locationHint?: LocationHint
 	/** The serving object and the listed objects Control records (ADR-0070 §9); absent, `application` and `rehearsal`. */
 	readonly applicationObjects?: ApplicationObjects
+	/**
+	 * Where a relocation moved the files bucket, as Control records it (ADR-0070 §12): the application Worker binds
+	 * `<env>-<app>-files-<location>`. Absent (a local deploy, an environment never relocated), the bucket it was created with.
+	 */
+	readonly filesLocation?: LocationHint
 	readonly dryRun: boolean
 	readonly signal: AbortSignal
 	readonly log: (line: string) => void

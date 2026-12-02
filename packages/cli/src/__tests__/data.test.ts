@@ -44,6 +44,7 @@ const OPERATION: DataOperationDto = {
 	candidateRecovered: false,
 	rewound: false,
 	rewindRefusal: null,
+	filesRefusal: null,
 	rollbackAndOpen: false,
 }
 const STUCK_ID = '0192c4a0-0000-7000-8000-0000000000aa'
@@ -114,6 +115,7 @@ describe('env routing and help', () => {
 				'env backups <app> <env>',
 				'env backups schedule <app> <env> [on|off]',
 				'env restore <app> <env> --at=<time>',
+				'env relocate-files <app> <env>',
 			]
 		) {
 			expect(ENV_USAGE).toContain(form)
@@ -122,7 +124,7 @@ describe('env routing and help', () => {
 
 	test('the top-level usage lists the env area', async () => {
 		const { out } = await captureOutput(() => runCli(['--help']))
-		expect(out).toContain('fabrika env <inspect|maintenance|operations|recover|backups|restore>')
+		expect(out).toContain('fabrika env <inspect|maintenance|operations|recover|backups|restore|relocate-files>')
 	})
 
 	test('routes `fabrika env <command>` to the area, with the key from the process environment', async () => {
@@ -251,6 +253,19 @@ describe('env maintenance', () => {
 		expect(err).toBe(`open the environment past it: fabrika env recover notes prod ${OPERATION.id} open`)
 	})
 
+	test('a files request refused for good is named on stderr by its status and storage code; a malformed one is refused', async () => {
+		const failed = { ...OPERATION, kind: 'relocate', state: 'failed', errorCode: 'files_refused', filesRefusal: { status: 403, code: 'AccessDenied' } }
+		fakeControl({ result: failed })
+		const { err } = await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV))
+		expect(err.split('\n')[0]).toBe('the storage refused a files request for good: HTTP 403 AccessDenied')
+		for (const filesRefusal of [{ status: 503, code: null }, { status: 403, code: 'Access\x1b[2JDenied' }]) {
+			fakeControl({ result: { ...failed, filesRefusal } })
+			await expect(runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV)).rejects.toThrow(
+				'Control returned an unreadable data operation',
+			)
+		}
+	})
+
 	test('--json prints the operation as JSON', async () => {
 		fakeControl({ result: OPERATION })
 		const { out } = await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'closed', '--json'], CONTROL_ENV))
@@ -267,6 +282,8 @@ describe('env maintenance', () => {
 	test('refuses an operation that does not parse, and one of another environment', async () => {
 		const refused: unknown[] = [
 			{ ...OPERATION, state: 'paused' },
+			{ ...OPERATION, kind: 'Relocate\x1b[2J' },
+			{ ...OPERATION, step: '' },
 			{ ...OPERATION, id: `${OPERATION.id}\x1b]52;c;cGF5bG9hZA==\x07` },
 			{ ...OPERATION, errorCode: 'Object Unreachable' },
 			{ ...OPERATION, recoversOperationId: 'stuck-1' },
@@ -310,6 +327,13 @@ describe('env operations', () => {
 		fakeControl({ result: { items: [], nextCursor: null } })
 		const { out } = await captureOutput(() => runEnvCli('operations', ['notes', 'prod', '--json'], CONTROL_ENV))
 		expect(JSON.parse(out)).toEqual({ items: [], nextCursor: null })
+	})
+
+	test('an operation of a kind and step a newer Control added lists as Control names them', async () => {
+		const newer = { ...OPERATION, kind: 'compact', step: 'squeeze' }
+		fakeControl({ result: { items: [newer, OPERATION], nextCursor: null } })
+		const { out } = await captureOutput(() => runEnvCli('operations', ['notes', 'prod'], CONTROL_ENV))
+		expect(out.split('\n')).toEqual([`${OPERATION.id}\tcompact\trunning\tsqueeze\tread-only\t8\t-\t2025-10-24T12:00:00.000Z`, OPERATION_LINE])
 	})
 
 	test('refuses a page holding an operation of another environment', async () => {
@@ -566,6 +590,32 @@ describe('env restore', () => {
 		const { out, err } = await captureOutput(() => runEnvCli('restore', ['notes', 'prod', `--at=${AT}`], CONTROL_ENV))
 		expect(out).toBe(`${OPERATION.id}\trestore\tfailed\topen\topen\t8\timport_failed\t2025-10-24T12:00:00.000Z`)
 		expect(err).toBe(`open the environment past it: fabrika env recover notes prod ${OPERATION.id} open`)
+	})
+})
+
+describe('env relocate-files', () => {
+	const RELOCATE: DataOperationDto = { ...OPERATION, kind: 'relocate', step: 'create', targetMode: 'open' }
+
+	test('starts the move of the files bucket and prints it, pointing at the operations list while it runs', async () => {
+		const control = fakeControl({ result: RELOCATE })
+		const { out, err } = await captureOutput(() => runEnvCli('relocate-files', ['notes', 'prod'], CONTROL_ENV))
+		expect(control.calls[0]?.body).toEqual({ method: 'data.start', input: { appId: 'notes', env: 'prod', kind: 'relocate' } })
+		expect(out).toBe(`${OPERATION.id}\trelocate\trunning\tcreate\topen\t8\t-\t2025-10-24T12:00:00.000Z`)
+		expect(err).toBe('follow it: fabrika env operations notes prod')
+	})
+
+	test('every step of a relocation reads back through operations', async () => {
+		const steps = ['create', 'scan', 'restrict', 'copy', 'verify', 'point', 'confirm', 'seal', 'open'] as const
+		fakeControl({ result: { items: steps.map((step) => ({ ...RELOCATE, step })), nextCursor: null } })
+		const { out } = await captureOutput(() => runEnvCli('operations', ['notes', 'prod'], CONTROL_ENV))
+		expect(out.split('\n').map((line) => line.split('\t')[3])).toEqual([...steps])
+	})
+
+	test('names the environment and nothing else', async () => {
+		const control = fakeControl({ result: RELOCATE })
+		await expect(runEnvCli('relocate-files', ['notes'], CONTROL_ENV)).rejects.toThrow('Usage: fabrika env relocate-files <app> <env>')
+		await expect(runEnvCli('relocate-files', ['notes', 'prod', `--at=${AT}`], CONTROL_ENV)).rejects.toThrow('--at applies to `env restore` only')
+		expect(control.calls).toEqual([])
 	})
 })
 

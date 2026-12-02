@@ -66,7 +66,7 @@ export interface DeploymentBounds {
 
 /** The Durable Object, files bucket and cron trigger of a contract application's Worker; the application authors none of them. */
 export interface ApplicationRuntime {
-	/** The remote name of the environment's files bucket. */
+	/** The remote name of the environment's files bucket: the relocated one when Control records a location (ADR-0070 §12). */
 	readonly filesBucket: string
 	/**
 	 * The cron triggers the Worker carries when the contract has a job or a file kind, else an empty list: the hourly repair

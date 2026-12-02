@@ -407,6 +407,23 @@ this one import.
   `CloudflareRunnerJob.locationHint`, the executor's copy, then `withApplicationRuntime` passes it to the bucket's
   `R2Bucket`. oblaka sends it only when it creates the bucket and adopts an existing one by name wherever it is, so
   the hint never moves a bucket or changes its name or binding. Unset, or a local run, creates without one.
+- **Control moves a files bucket through `filesRelocation`** (`src/files-relocation.ts`, ADR-0070 §12): R2's REST API
+  locates and creates buckets (`<env>-<app>-files-<hint>`, `src/files-bucket.ts`); its S3 API (path-style, region
+  `auto`) lists, copies (`CopyObject`, metadata `COPY`), heads, digests ranges and seals, signed by
+  `@fabrika/aws-signing` with credentials derived from the account token (its id from `tokens/verify`, the account's
+  then the user's; the secret the SHA-256 of its value), never with a key of its own. The signer takes only paths of
+  unreserved characters, so a key outside them is refused before any request; every key the framework writes fits
+  (`<kind>/<uuid>`, `__fabrika/...`). `bound` reads `FABRIKA_FILES` of the Worker the proxy binds as `APP`, as
+  `managedCredentials` finds it. No request follows a redirect; an error names an S3 code, never a message or a body. An
+  S3 or REST 4xx other than 408 and 429 throws `ProviderFilesRefusedError` (status, and the S3 code; REST names none;
+  `WorkerSecretsOptions.refusesForGood`), which Control does not retry; `create`'s 409 and `location`'s 404 stay answers.
+  `refusal` answers `too_large` above R2's single-upload limit, since `CopyObject`'s own is undocumented and
+  `files-relocation.live.test.ts` (`FABRIKA_LIVE_CF_R2_*`, run 2026-12-02) did not reach it, and `unaddressable` for a
+  key the signer refuses.
+- **A relocated files bucket is bound by Control's pointer alone** (ADR-0070 §12): `ProviderDeployInput.filesLocation`,
+  `CloudflareRunnerJob.filesLocation`, `FABRIKA_RUNNER_FILES_LOCATION`, then `withApplicationRuntime` binds
+  `<env>-<app>-files-<location>` (`src/files-bucket.ts`) and the bounds refuse any other `FABRIKA_FILES` bucket. Absent,
+  the bucket the environment was created with; a job-supplied secret or var never plants it.
 - **Never log credentials or secret values** — including an error object from a failed `wrangler`
   invocation, whose output can quote a clone URL with an embedded token.
 

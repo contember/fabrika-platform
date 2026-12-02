@@ -644,6 +644,28 @@ other environment, before the provider prepares anything, and the write maps a r
   else the original, pointed back first. It settles with the clone `open` and the original `inspect` without the
   clone's boot, so a clone that never boots is a broken deploy an ordinary deploy repairs; only the rewind needs
   `serve`'s boot answer. A restore deploy without an outcome or an unclear answer leaves the recovery interrupted.
+- **A files bucket relocation is a `relocate` data operation (`startRelocation`, `data.start` kind `relocate`;
+  ADR-0070 §12).** It needs the provider's `filesRelocation` (`DataOperationDeps.files`, composed in the RPC, the
+  approval kind and both crons) and is recorded and driven as a restore is, its progress in `app_env_relocations`
+  (`RelocationRepository`). The pointer is `app_env_application_objects.files_location` (null: the bucket the
+  environment was created with); every deploy sends it as `ProviderDeployInput.filesLocation`, and only `confirm` and a
+  recovery past the relocation's deploy move it, to the bucket `bound()` reports. Steps: `create` and `scan` before
+  anything is frozen (`relocation_location_mismatch`, `object_too_large`, `object_key_unaddressable` from
+  `refusal()`; then `probeCopy`, one real copy read back), `restrict` (serving object `closed`, the other listed ones
+  `inspect`), `copy` and `verify` (the cursor and the pass's time per object, per key and per 64 MiB range; one key
+  copied again once, `retried_key`; then `copy_mismatch`), `point` (its own deploy with `rollback: true`; one no
+  provider accepted is `point_failed`), `confirm` (the old bucket bound is `bucket_not_bound`, neither is
+  `unexpected_bucket` with the environment closed; then the replaced version's deadline), `seal` (`inspect` at a fresh
+  generation in each listed object's state in the old bucket), `open` (after `unexpectedBinding`: the bound bucket must
+  be the one the pointer names, else `unexpected_bucket`, closed). `OperationDriver.files` keeps a
+  `ProviderFilesRefusedError` (a 4xx other than 408 and 429) as a refusal for good and records its status and storage
+  code on the operation (`files_refusal_*`, `filesRefusal`): `files_refused` before the freeze or, once frozen and
+  before the pointer moved, after reopening on the old bucket; `files_refused_closed` at `confirm` and for a recovery's
+  binding read; `seal_refused` opens on the new bucket, in the relocation and in its recovery. Every other error is left
+  to the next pass. A recovery with resolution `open` past the deploy waits out the replaced version, seals the old
+  bucket when the new one is bound, records the pointer (`relocatedFiles`), and checks the binding before it opens. A
+  successor resuming either at `open` checks the binding before its fence (`checksBinding`), since that fence publishes
+  `open`. Nothing deletes either bucket.
 - **Namespace provisioning is a JOB, not a request** (`src/api/namespaces.ts`, backlog 74). `create` /
   `adopt` / `reconcile` persist the row `pending`, enqueue, audit and return; the worker claims
   `pending`→`provisioning`, runs the provider mutation with its OWN signal, and records `ready`/`failed`.

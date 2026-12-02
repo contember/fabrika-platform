@@ -173,6 +173,12 @@ export interface ProviderDeployInput {
 	 */
 	readonly applicationObjects?: ApplicationObjects
 	/**
+	 * The location a relocation moved the environment's files bucket to, as Control records it (ADR-0070 §12): the deploy
+	 * binds the bucket `filesRelocation.bucketName` names for it. Absent, the bucket the environment was created with. A
+	 * provider without `filesRelocation` ignores it.
+	 */
+	readonly filesLocation?: string
+	/**
 	 * Present when the deploy brings migration files with a `dataLoss` statement of any kind, which may change stored data, and that the version running does not hold
 	 * (ADR-0050): the provider backs up the application's database, and waits until the backup is stored, before any
 	 * version that can run them starts. A backup that fails or does not finish fails the run with nothing deployed.
@@ -183,7 +189,9 @@ export interface ProviderDeployInput {
 	/**
 	 * Present on the rollback deploy of a failed migration (ADR-0069 §3): what still runs the failed version is replaced as
 	 * soon as the deploy succeeds, where the provider would otherwise let it finish first (a Durable Object's deferred code
-	 * update). A provider whose deploy already replaces every instance ignores it. Absent on every other deploy.
+	 * update). A provider whose deploy already replaces every instance ignores it. Present too on a files bucket
+	 * relocation's own deploy (ADR-0070 §12), whose old version must stop binding the old bucket. Absent on every other
+	 * deploy.
 	 */
 	readonly rollback?: true
 	readonly dryRun: boolean
@@ -745,6 +753,84 @@ export interface ProviderDevSandboxes {
 	remove(input: ProviderDevSandboxRemoveInput): Promise<void>
 }
 
+/** An object of an environment's files bucket, as a listing names it. */
+export interface ProviderFilesObject {
+	readonly key: string
+	readonly size: number
+	readonly etag: string
+	/** Uploaded in parts: its etag is not a digest of its bytes, so only reading them proves a copy equal. */
+	readonly multipart: boolean
+}
+
+/** One object's metadata, which a copy must carry over exactly. */
+export interface ProviderFilesObjectHead extends ProviderFilesObject {
+	/** The HTTP metadata the store keeps (content type, cache control, disposition, encoding, language, expiry), by lowercase header name. */
+	readonly httpMetadata: Readonly<Record<string, string>>
+	/** The custom metadata, by lowercase name. */
+	readonly customMetadata: Readonly<Record<string, string>>
+}
+
+/**
+ * A files request the storage refused in a way a retry does not change: an HTTP 4xx other than 408 and 429 (ADR-0070
+ * §12). `status` and `code`, the storage's own error code (S3's `AccessDenied`, say), are safe to record; the message
+ * names neither a credential nor the answer's body.
+ */
+export class ProviderFilesRefusedError extends Error {
+	constructor(message: string, readonly status: number, readonly code: string | null) {
+		super(message)
+		this.name = 'ProviderFilesRefusedError'
+	}
+}
+
+/** Whether an HTTP status is a refusal a retry does not change: a 4xx other than a timeout (408) or a throttle (429). */
+export function isRefusalForGood(status: number): boolean {
+	return Number.isInteger(status) && status >= 400 && status <= 499 && status !== 408 && status !== 429
+}
+
+/**
+ * The primitives Control moves an environment's files bucket to the installation's location with (ADR-0070 §12). The
+ * provider names, creates and reads buckets; Control owns the operation, the barrier and the pointer. No method logs or
+ * throws a credential; every request that carries one follows no redirect. A request the storage refuses for good throws
+ * `ProviderFilesRefusedError`; any other error is one a later attempt may not meet.
+ */
+export interface ProviderFilesRelocation {
+	/** The installation's location hint; null when it names none, and no bucket is moved. */
+	readonly locationHint: string | null
+	/**
+	 * Why `copy` cannot take the object, or null when it can: `too_large` above the largest object one copy request takes,
+	 * `unaddressable` for a key the provider cannot name in a request. Control asks before anything is frozen.
+	 */
+	refusal(object: ProviderFilesObject): 'too_large' | 'unaddressable' | null
+	/**
+	 * The remote name of the environment's files bucket at `location`, or of the one it was created with for `null`; null
+	 * when that name is not a valid bucket name.
+	 */
+	bucketName(target: { readonly appId: string; readonly env: string }, location: string | null): string | null
+	/** The bucket's location as the provider reports it, lowercase; null when the bucket does not exist. */
+	location(bucket: string, signal: AbortSignal): Promise<string | null>
+	/** Create the bucket near `location`; an existing bucket of that name is left as it is. */
+	create(bucket: string, location: string, signal: AbortSignal): Promise<void>
+	/** One page of the bucket's objects in key order, after `after` (exclusive; null from the start). */
+	list(
+		bucket: string,
+		after: string | null,
+		signal: AbortSignal,
+	): Promise<{ readonly objects: readonly ProviderFilesObject[]; readonly truncated: boolean }>
+	/** Copy one object into `target` under the same key, with its bytes and every metadata, inside the provider. */
+	copy(source: string, target: string, key: string, signal: AbortSignal): Promise<void>
+	/** The object's metadata, or null when there is none of that key. */
+	head(bucket: string, key: string, signal: AbortSignal): Promise<ProviderFilesObjectHead | null>
+	/** The SHA-256 of the object's bytes `[offset, offset + length)`, lowercase hex. */
+	digest(bucket: string, key: string, range: { readonly offset: number; readonly length: number }, signal: AbortSignal): Promise<string>
+	/**
+	 * Write `object`'s maintenance state into `bucket` (ADR-0069 §3) as `inspect` at `generation`, so a version that binds
+	 * that bucket again serves nothing.
+	 */
+	seal(bucket: string, object: string, generation: number, signal: AbortSignal): Promise<void>
+	/** The bucket the environment's application binds as its files bucket now; null when it binds none. */
+	bound(target: { readonly appId: string; readonly env: string }, signal: AbortSignal): Promise<string | null>
+}
+
 /**
  * The control-plane capability bundle selected statically by one composition root.
  *
@@ -812,6 +898,8 @@ export interface ControlProvider {
 	 * (ADR-0069 §3). Absent means no environment of this provider does.
 	 */
 	migrationBookmark?(access: ProviderApprovedAccess): boolean
+	/** Absent means no environment of this provider has a files bucket Control can move (ADR-0070 §12). */
+	readonly filesRelocation?: ProviderFilesRelocation
 	/** Absent means the provider deploys public sources only. */
 	readonly source?: ProviderSourceCapabilities
 	/**

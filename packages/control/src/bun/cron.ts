@@ -40,6 +40,7 @@ async function main(createRuntime: () => Runtime): Promise<void> {
 						ops: opsTransport,
 						provider: runtime.provider,
 						deploys: operationDeploys(await buildRunDeps(runtime.env, runtime.provider)),
+						...(runtime.provider.filesRelocation === undefined ? {} : { files: runtime.provider.filesRelocation }),
 					}),
 			}),
 			reconcile: () =>

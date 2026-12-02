@@ -1,5 +1,5 @@
-import type { OpsMigrationFailureReason } from '@fabrika/auth-core'
-import type { SqlDatabase } from '@fabrika/platform'
+import { DEFAULT_APPLICATION_OBJECT, OPS_REHEARSAL_OBJECT, type OpsMigrationFailureReason } from '@fabrika/auth-core'
+import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
 import { type LeaseFence, runLeaseKey } from '../lease'
 import { type BackupCheckpoint, backupCheckpoint } from './backups'
 import { firstRow } from './returning'
@@ -7,7 +7,7 @@ import { firstRow } from './returning'
 /** What an environment's object admits (ADR-0069 §3). */
 export type MaintenanceMode = 'open' | 'read-only' | 'closed' | 'inspect'
 
-export type DataOperationKind = 'maintenance' | 'backup' | 'migrate' | 'recovery' | 'restore'
+export type DataOperationKind = 'maintenance' | 'backup' | 'migrate' | 'recovery' | 'restore' | 'relocate'
 
 /**
  * `restrict` and `open` publish a generation; `backup`, `verify`, `deploy` and `migrate` run between them. A recovery
@@ -15,7 +15,9 @@ export type DataOperationKind = 'maintenance' | 'backup' | 'migrate' | 'recovery
  * A restore also `list`s its clone, `import`s into it, `promote`s it, `point`s ordinary traffic at it, waits for it to
  * `serve`, `rewind`s the original and `check`s its schema; `revert` points traffic back at the original. A bookmark
  * migration `rewind`s a committed, never-booted migration in place, `revert` is its rollback deploy, `check` waits for
- * its `ok`, and `restrict` publishes `closed`.
+ * its `ok`, and `restrict` publishes `closed`. A files bucket relocation (ADR-0070 §12) `create`s the new bucket, `scan`s
+ * the old one, `restrict`s, `copy`s and `verify`s, `point`s the deploy at the new bucket, `confirm`s the binding, `seal`s
+ * the old bucket and `open`s.
  */
 export type DataOperationStep =
 	| 'reconcile'
@@ -34,6 +36,11 @@ export type DataOperationStep =
 	| 'rewind'
 	| 'check'
 	| 'revert'
+	| 'create'
+	| 'scan'
+	| 'copy'
+	| 'confirm'
+	| 'seal'
 
 export const DATA_OPERATION_STATES = ['running', 'succeeded', 'failed'] as const
 
@@ -114,6 +121,10 @@ export interface DataOperationRow {
 	rewind_refusal: string | null
 	/** 1 for a recovery that rolls back and opens; 0 for every other operation. */
 	recovery_rollback: number
+	/** The status of a files request the storage refused for good (ADR-0070 §12); `null` while none was. */
+	files_refusal_status: number | null
+	/** That refusal's storage error code, `AccessDenied` say; `null` when it named none. */
+	files_refusal_code: string | null
 }
 
 export interface DataOperationFields {
@@ -131,11 +142,20 @@ export interface DataOperationFields {
 export type DataOperationInput =
 	& DataOperationFields
 	& (
-		| { kind: Exclude<DataOperationKind, 'recovery' | 'migrate' | 'restore'> }
+		| { kind: Exclude<DataOperationKind, 'recovery' | 'migrate' | 'restore' | 'relocate'> }
 		| { kind: 'recovery'; recovers: { operationId: string; resolution: DataOperationResolution } }
 		| { kind: 'migrate'; runId: string; recordsBookmark: boolean; dataLoss: boolean }
 		| { kind: 'restore'; restore: { at: string; original: string; clone: string } }
+		| { kind: 'relocate'; relocation: RelocationBuckets }
 	)
+
+/** The buckets a relocation moves between: the source at its recorded location (`null`: as created), the target at the hint. */
+export interface RelocationBuckets {
+	readonly sourceBucket: string
+	readonly sourceLocation: string | null
+	readonly targetBucket: string
+	readonly targetLocation: string
+}
 
 export interface DataOperationAdvance {
 	/** The step the caller read; another one means it lost a race and nothing changes. */
@@ -146,6 +166,11 @@ export interface DataOperationAdvance {
 	generation?: number
 	/** The environment's pointer, recorded in the same batch only once the operation moved (a restore's deploys). */
 	objects?: { readonly serving: string; readonly listed: readonly string[] }
+	/**
+	 * The environment's files bucket location, recorded in the same batch only once the deployed version binds it (a
+	 * relocation's `confirm`, or a recovery past one); `null` is the bucket it was created with.
+	 */
+	filesLocation?: string | null
 	/** Unix seconds: the wait of the step it moves to (`deadline_at`). */
 	deadlineAt?: number
 	/** The reason the new version's `migration_failed` named, recorded once with the step it decides. */
@@ -161,6 +186,8 @@ export interface DataOperationAdvance {
 }
 
 const ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/
+/** A storage's own error code, as S3 names one. */
+const STORAGE_CODE = /^[A-Za-z]{1,64}$/
 
 function storedResolution(resolution: DataOperationResolution): StoredResolution {
 	return resolution === 'rollback' ? 'open' : resolution
@@ -199,6 +226,22 @@ export class DataOperationRepository {
 					.bind(input.restore.at, input.restore.original, input.restore.clone, now, input.id),
 			]
 			: []
+		const relocation = input.kind === 'relocate'
+			? [
+				this.d1
+					.prepare(`INSERT INTO app_env_relocations
+						(operation_id, app_id, env, source_bucket, source_location, target_bucket, target_location, replaced_running, created_at)
+						SELECT id, app_id, env, ?, ?, ?, ?, 0, ? FROM app_env_data_operations WHERE id = ?`)
+					.bind(
+						input.relocation.sourceBucket,
+						input.relocation.sourceLocation,
+						input.relocation.targetBucket,
+						input.relocation.targetLocation,
+						now,
+						input.id,
+					),
+			]
+			: []
 		// The lease row must stay locked through the write: an EXISTS alone races a takeover on Postgres.
 		const results = await this.d1.batch<DataOperationRow>([
 			this.d1.prepare('UPDATE deploy_locks SET holder = holder WHERE lock_key = ? AND holder = ? AND expires_at > ?').bind(
@@ -235,6 +278,7 @@ export class DataOperationRepository {
 					fence.nowMs,
 				),
 			...restore,
+			...relocation,
 		])
 		return results[1]?.results[0] ?? null
 	}
@@ -323,22 +367,46 @@ export class DataOperationRepository {
 			whereValues.push(change.generation)
 		}
 		const sql = `UPDATE app_env_data_operations SET ${sets.join(', ')} WHERE ${where.join(' AND ')}`
-		if (change.objects === undefined) return await this.mutate(id, sql, [...setValues, ...whereValues], fence, checkpoint)
+		if (change.objects === undefined && change.filesLocation === undefined) {
+			return await this.mutate(id, sql, [...setValues, ...whereValues], fence, checkpoint)
+		}
 		if (checkpoint !== undefined) throw new Error('an advance records a backup checkpoint or the pointer, not both')
 		// The pointer is written under the UPDATE's own predicate, read just before it in the batch, so it lands exactly when
 		// the UPDATE matches: the lease row stays locked between them and the pointer write leaves the operation untouched.
 		const matched = `${where.join(' AND ')} AND ${operationLease}`
 		const matchedValues = [...whereValues, fence.holder, fence.nowMs]
+		const pointer: SqlStatement[] = []
+		if (change.objects !== undefined) {
+			pointer.push(
+				this.d1
+					.prepare(`INSERT INTO app_env_application_objects (app_id, env, serving, listed, updated_at)
+						SELECT app_id, env, ?, ?, ? FROM app_env_data_operations WHERE ${matched}
+						ON CONFLICT (app_id, env) DO UPDATE SET serving = excluded.serving, listed = excluded.listed, updated_at = excluded.updated_at`)
+					.bind(change.objects.serving, change.objects.listed.join(','), this.now(), ...matchedValues),
+			)
+		}
+		if (change.filesLocation !== undefined) {
+			// A row this inserts holds the objects an environment without one serves.
+			pointer.push(
+				this.d1
+					.prepare(`INSERT INTO app_env_application_objects (app_id, env, serving, listed, files_location, updated_at)
+						SELECT app_id, env, ?, ?, ?, ? FROM app_env_data_operations WHERE ${matched}
+						ON CONFLICT (app_id, env) DO UPDATE SET files_location = excluded.files_location, updated_at = excluded.updated_at`)
+					.bind(
+						DEFAULT_APPLICATION_OBJECT,
+						[DEFAULT_APPLICATION_OBJECT, OPS_REHEARSAL_OBJECT].join(','),
+						change.filesLocation,
+						this.now(),
+						...matchedValues,
+					),
+			)
+		}
 		const results = await this.d1.batch<{ id: string }>([
 			this.lock(id, fence),
-			this.d1
-				.prepare(`INSERT INTO app_env_application_objects (app_id, env, serving, listed, updated_at)
-					SELECT app_id, env, ?, ?, ? FROM app_env_data_operations WHERE ${matched}
-					ON CONFLICT (app_id, env) DO UPDATE SET serving = excluded.serving, listed = excluded.listed, updated_at = excluded.updated_at`)
-				.bind(change.objects.serving, change.objects.listed.join(','), this.now(), ...matchedValues),
+			...pointer,
 			this.d1.prepare(`UPDATE app_env_data_operations SET ${sets.join(', ')} WHERE ${matched} RETURNING id`).bind(...setValues, ...matchedValues),
 		])
-		return (results[2]?.results.length ?? 0) > 0
+		return (results[pointer.length + 1]?.results.length ?? 0) > 0
 	}
 
 	/** Names the rollback deploy of a running bookmark migration, once. `false` once named, finished, or off the lease. */
@@ -461,6 +529,25 @@ export class DataOperationRepository {
 			[now, now, id],
 			fence,
 			checkpoint,
+		)
+	}
+
+	/**
+	 * Records a files request the storage refused for good (ADR-0070 §12) on a running operation: its status and the
+	 * storage's error code. The first one recorded stays.
+	 */
+	async filesRefused(id: string, refusal: { readonly status: number; readonly code: string | null }, fence: LeaseFence): Promise<boolean> {
+		if (!Number.isInteger(refusal.status) || refusal.status < 400 || refusal.status > 499) throw new Error('a files refusal is an HTTP 4xx')
+		if (refusal.code !== null && !STORAGE_CODE.test(refusal.code)) throw new Error("a files refusal's code is a storage error code")
+		const code = refusal.code === null ? { sql: 'NULL', values: [] } : { sql: '?', values: [refusal.code] }
+		return await this.mutate(
+			id,
+			`UPDATE app_env_data_operations
+				SET files_refusal_code = CASE WHEN files_refusal_status IS NULL THEN ${code.sql} ELSE files_refusal_code END,
+					files_refusal_status = COALESCE(files_refusal_status, ?)
+				WHERE id = ? AND state = 'running'`,
+			[...code.values, refusal.status, id],
+			fence,
 		)
 	}
 
