@@ -407,6 +407,10 @@ this one import.
   `CloudflareRunnerJob.locationHint`, the executor's copy, then `withApplicationRuntime` passes it to the bucket's
   `R2Bucket`. oblaka sends it only when it creates the bucket and adopts an existing one by name wherever it is, so
   the hint never moves a bucket or changes its name or binding. Unset, or a local run, creates without one.
+- **A relocated files bucket is bound by Control's pointer alone** (ADR-0070 §12): `ProviderDeployInput.filesLocation`,
+  `CloudflareRunnerJob.filesLocation`, `FABRIKA_RUNNER_FILES_LOCATION`, then `withApplicationRuntime` binds
+  `<env>-<app>-files-<location>` (`src/files-bucket.ts`) and the bounds refuse any other `FABRIKA_FILES` bucket. Absent,
+  the bucket the environment was created with; a job-supplied secret or var never plants it.
 - **Never log credentials or secret values** — including an error object from a failed `wrangler`
   invocation, whose output can quote a clone URL with an embedded token.
 

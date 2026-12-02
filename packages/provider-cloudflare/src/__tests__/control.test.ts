@@ -696,6 +696,28 @@ describe('Cloudflare control provider', () => {
 		expect(cloudflareRunnerJobSchema.safeParse(outside).success).toBe(false)
 	})
 
+	test('hands the runner where a relocation moved the files bucket, and the schema takes only R2 location hints (ADR-0070 §12)', async () => {
+		const jobs: CloudflareRunnerJob[] = []
+		await recordingProvider(jobs).deploy({ ...deployInput(), filesLocation: 'eeur' })
+		expect(jobs[0]?.filesLocation).toBe('eeur')
+		expect(cloudflareRunnerJobSchema.safeParse(jobs[0]).success).toBe(true)
+		await recordingProvider(jobs).deploy(deployInput())
+		expect(jobs[1]).not.toHaveProperty('filesLocation')
+		for (const filesLocation of ['EEUR', 'eu', '', 'eeur-x']) {
+			expect(cloudflareRunnerJobSchema.safeParse({ ...jobs[0], filesLocation }).success).toBe(false)
+		}
+	})
+
+	test('a recorded files bucket location that is not a location hint is refused before any job is sent', async () => {
+		const jobs: CloudflareRunnerJob[] = []
+		for (const filesLocation of ['EEUR', '', 'eeur-x', '../eeur']) {
+			await expect(recordingProvider(jobs).deploy({ ...deployInput(), filesLocation })).rejects.toThrow(
+				'the recorded files bucket location is not an R2 location hint',
+			)
+		}
+		expect(jobs).toEqual([])
+	})
+
 	test('an application on a framework before 0.9 keeps the stateless Worker: no hop secret, and what it cannot run is refused (ADR-0062)', async () => {
 		const jobs: CloudflareRunnerJob[] = []
 		const input = deployInput()

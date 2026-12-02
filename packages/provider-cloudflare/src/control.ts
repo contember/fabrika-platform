@@ -104,6 +104,8 @@ export interface CloudflareRunnerJob {
 	readonly approvedAccess?: RunnerApprovedAccess
 	/** The serving object and the listed objects Control records (ADR-0070 §9); absent, the deployer's defaults. */
 	readonly applicationObjects?: ApplicationObjects
+	/** Where a relocation moved the files bucket, as Control records it (ADR-0070 §12); absent, the bucket it was created with. */
+	readonly filesLocation?: LocationHint
 	readonly dryRun?: boolean
 	/**
 	 * Shared secret the runner verifies before it touches D1 or the container; the binding alone proves
@@ -195,6 +197,7 @@ export const cloudflareRunnerJobSchema = z.object({
 	locationHint: z.string().refine(isLocationHint).optional(),
 	approvedAccess: runnerApprovedAccessSchema.optional(),
 	applicationObjects: applicationObjectsSchema.optional(),
+	filesLocation: z.string().refine(isLocationHint).optional(),
 	dryRun: z.boolean().optional(),
 	secrets: stringRecordSchema.optional(),
 	vars: stringRecordSchema.optional(),
@@ -336,6 +339,11 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 	input.signal.throwIfAborted()
 	if (input.environment.kind === 'dev') throw new Error('Cloudflare runs no dev environment (ADR-0049); a dev environment runs on Zerops only')
 	assertRegistrationApp(input)
+	const filesLocation = input.filesLocation
+	// Only Control's own record supplies it, so anything but a hint is a fault there, not a bucket to bind.
+	if (filesLocation !== undefined && !isLocationHint(filesLocation)) {
+		throw new Error('Cloudflare deploy: the recorded files bucket location is not an R2 location hint')
+	}
 	const storedTarget = decodeEnvelope('target', 'cloudflare', input.environment.target, cloudflareStoredTargetCodec)
 	const artifact = decodeEnvelope('artifact', 'cloudflare', input.environment.artifact, cloudflareArtifactCodec)
 	const ref = input.app.source.ref
@@ -389,6 +397,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 		...(options.locationHint === undefined ? {} : { locationHint: options.locationHint }),
 		...(approvedAccess === undefined ? {} : { approvedAccess }),
 		...(input.applicationObjects === undefined ? {} : { applicationObjects: input.applicationObjects }),
+		...(filesLocation === undefined ? {} : { filesLocation }),
 		...(input.dryRun ? { dryRun: true } : {}),
 		...(Object.keys(input.secrets).length === 0 ? {} : { secrets: input.secrets }),
 		...(Object.keys(input.vars).length === 0 ? {} : { vars: input.vars }),

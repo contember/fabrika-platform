@@ -663,6 +663,24 @@ describe('Runner pipeline', () => {
 		expect(absent).not.toHaveProperty('FABRIKA_RUNNER_APPLICATION_OBJECTS')
 	})
 
+	test('the files bucket location reaches the executor as Control recorded it, and no job-supplied name replaces or plants it', async () => {
+		const rec: RecordedSpawn[] = []
+		const spawn = makeSpawner(rec, () => ({ exitCode: 0 }))
+		const executorEnv = async (job: CloudflareRunnerJob) => {
+			rec.length = 0
+			await new Runner(job, makeEnv(spawn)).run()
+			return rec.find((r) => isDeploy(r.spec))?.spec.env
+		}
+
+		const sent = await executorEnv(baseJob({ filesLocation: 'eeur', secrets: { FABRIKA_RUNNER_FILES_LOCATION: 'wnam' } }))
+		expect(sent?.['FABRIKA_RUNNER_FILES_LOCATION']).toBe('eeur')
+
+		const absent = await executorEnv(
+			baseJob({ vars: { FABRIKA_RUNNER_FILES_LOCATION: 'wnam' }, managedEnvironment: { FABRIKA_RUNNER_FILES_LOCATION: 'wnam' } }),
+		)
+		expect(absent).not.toHaveProperty('FABRIKA_RUNNER_FILES_LOCATION')
+	})
+
 	test("the environment's Operations origin reaches the executor, and no job-supplied name replaces or plants it", async () => {
 		const rec: RecordedSpawn[] = []
 		const spawn = makeSpawner(rec, () => ({ exitCode: 0 }))

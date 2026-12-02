@@ -13,10 +13,13 @@ import {
 	APPROVED_ACCESS_FILE_ENV,
 	CROSS_ORIGINS_ENV,
 	DEPLOY_VALUES_FILE_ENV,
+	FILES_LOCATION_ENV,
 	IAM_SERVICE_ENV,
 	INSTALLATION_APPS_ENV,
+	isLocationHint,
 	isWorkerName,
 	LOCATION_HINT_ENV,
+	type LocationHint,
 	OPERATIONS_ORIGIN_ENV,
 	parseLocationHint,
 	parseTraceSampling,
@@ -105,6 +108,17 @@ export const parseApplicationObjectsEnvironment = (raw: string | undefined): App
 	const objects = applicationObjectsSchema.safeParse(decoded)
 	if (!objects.success) throw new Error(`${APPLICATION_OBJECTS_ENV} is not a serving object and its object list`)
 	return objects.data
+}
+
+/**
+ * Decode `FABRIKA_RUNNER_FILES_LOCATION`, where a relocation moved the files bucket, as the runner writes it. Undefined
+ * when absent, and the deployer binds the bucket the environment was created with; anything else fails the deploy rather
+ * than bind the wrong bucket.
+ */
+export const parseFilesLocationEnvironment = (raw: string | undefined): LocationHint | undefined => {
+	if (raw === undefined || raw === '') return undefined
+	if (!isLocationHint(raw)) throw new Error(`${FILES_LOCATION_ENV} is not an R2 location hint`)
+	return raw
 }
 
 /**
@@ -229,6 +243,7 @@ type ControlValues = Pick<
 	| 'iamService'
 	| 'traceSampling'
 	| 'locationHint'
+	| 'filesLocation'
 >
 
 /** What Control handed the run, from the executor's environment, parsed where it enters; an unset value is absent. */
@@ -242,6 +257,7 @@ export const controlValues = (): ControlValues => {
 	const iamService = parseIamService(environmentValue(IAM_SERVICE_ENV))
 	const traceSampling = parseTraceSampling(environmentValue(TRACE_SAMPLING_ENV))
 	const locationHint = parseLocationHint(environmentValue(LOCATION_HINT_ENV))
+	const filesLocation = parseFilesLocationEnvironment(environmentValue(FILES_LOCATION_ENV))
 	return {
 		...(domain === undefined ? {} : { domain }),
 		...(crossOrigins === undefined ? {} : { crossOrigins }),
@@ -252,6 +268,7 @@ export const controlValues = (): ControlValues => {
 		...(iamService === undefined ? {} : { iamService }),
 		...(traceSampling === undefined ? {} : { traceSampling }),
 		...(locationHint === undefined ? {} : { locationHint }),
+		...(filesLocation === undefined ? {} : { filesLocation }),
 	}
 }
 

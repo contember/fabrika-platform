@@ -92,6 +92,9 @@ export const isWorkerName = (value: string): boolean => /^[a-z0-9][a-z0-9-]{0,62
 /** The executor's copy of `CloudflareRunnerJob.applicationObjects`: JSON `{ object, objects }`, the pointer Control records. */
 export const APPLICATION_OBJECTS_ENV = 'FABRIKA_RUNNER_APPLICATION_OBJECTS'
 
+/** The executor's copy of `CloudflareRunnerJob.filesLocation`: the location hint a relocation moved the files bucket to. */
+export const FILES_LOCATION_ENV = 'FABRIKA_RUNNER_FILES_LOCATION'
+
 /**
  * The serving object and the listed objects as the job and the executor carry them: the shape `parseApplicationObjects`
  * accepts, so a pointer the application would refuse never reaches a deploy.
