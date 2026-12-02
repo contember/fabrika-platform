@@ -195,7 +195,9 @@ linked to a person who holds `access.approve` at the coordinates when the deploy
 `githubAccounts.reviewers`). It approves the plan of the access check that the reviewed commit's check run showed for the
 environment when the review was submitted, and only when that check compared with the snapshot the environment publishes
 now. `pull_request_access_checks` records when GitHub accepted each check's post and when another post on the head
-replaced it (a new baseline, a re-run, an unreadable head), marked before that post goes out; a check that compares with
+replaced it (a new baseline, a re-run, an unreadable head), marked before that post goes out, and one job at a time
+posts on a head and environment, so the record follows what the check run shows. A review within a minute of a post
+counts for neither side of it, since the record is Control's clock and the review GitHub's. A check that compares with
 the current publication but had been replaced, as after a return to an earlier publication, was not what the reviewer
 saw, and the check job posts it again. After a later publication the check the reviewer saw compares with another
 snapshot, so the review stops counting. The check's lines are the deploy's classification of every kind (endpoints, roles, tables, migrations, database
@@ -210,8 +212,9 @@ lines the plan held, and every other line waits. A review approves only a plan o
 passkey: it carries none and counts as one approver. Where `requesterMayApprove` is off, the author's linked person may
 not approve it, and an author linked to no person leaves nobody who may. A GitHub failure, a range that is not a plain
 advance or holds more commits than Control reads, more reviews than Control reads, no posted check and a commit a
-deploy would refuse count no review, and the lines wait. So does another application of the same repository with an
-environment of the same name: its check run carries the same name, and GitHub shows one run per name. The check run
+deploy would refuse count no review, and the lines wait. So does a check posted while another application of the same repository
+had an environment of the same name, whose check run carries the same name (GitHub shows one run per name), and every
+review while such an application exists. The check run
 renders each line as one Markdown line without HTML, so a name an application chose cannot hide the lines after it.
 Turning it on weakens what deciding takes, like `planBinding: after-state`.
 

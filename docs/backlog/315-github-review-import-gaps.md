@@ -6,7 +6,7 @@ blocked-by: []
 
 # 315 — Gaps left in importing a GitHub review as plan evidence
 
-**Summary.** Three minor gaps in the import of a GitHub review as an approved plan (ADR-0083 §3). None lets a review
+**Summary.** Minor gaps in the import of a GitHub review as an approved plan (ADR-0083 §3). None lets a review
 approve a line its reviewer was not shown. Each is about hours of work.
 
 ## Problem
@@ -21,12 +21,19 @@ approve a line its reviewer was not shown. Each is about hours of work.
 - **Who counts is judged at the deploy, and only the pull request's author is the requester.** A reviewer granted
   `access.approve` after the review counts. Under `requesterMayApprove: false`, a reviewer who pushed the reviewed head,
   but did not open the pull request, approves code they wrote.
+- **A re-post ends a check's earlier interval.** A row keeps one interval of being shown, so a re-run, or the re-post
+  after a return to an earlier publication, makes a review from the row's first interval count for nothing, although it
+  saw the same plan. It fails closed; keeping one interval per post would count it.
+- **The binding is to when the review was submitted, not when it was read.** A publication between reading the check
+  and submitting the review binds the review to the newer check.
+- **`<` inside a code span shows as `&lt;`** in the check run, which escapes it so a name cannot open HTML.
 
 ## Approach / acceptance
 
 - Store the digest of the shown result in the evidence row (an additive column), and show it on the plan's page.
 - Bound the import's total time, or run it before the namespace lease is taken. Test: a GitHub that answers slowly
   leaves the run parked within the bound.
+- Keep the intervals of a check per post (a row per post, or an intervals table).
 - Decide whether to judge the reviewer's permission at the review's time, and whether the reviewed head's committers
   count as requesters. Record the decision in ADR-0083 §3, and test it.
 
@@ -35,4 +42,4 @@ approve a line its reviewer was not shown. Each is about hours of work.
 `packages/control/src/approval/plans/github.ts`, `approval/publish.ts`, `db/approval-plans.ts`, a new migration, the
 plan detail page in `packages/dashboard/src/routes/approvals/plans/detail.tsx`.
 
-<!-- Origin: review round 6 of contember/fabrika-platform#595, findings 6–8. -->
+<!-- Origin: review rounds 6 (findings 6–8) and 7 (P3s) of contember/fabrika-platform#595. -->
