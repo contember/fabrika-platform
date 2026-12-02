@@ -321,6 +321,12 @@ export interface GitHubAccountDto {
 	linkedAt: number
 }
 
+/** The error `type` of `githubAccounts.link`'s refusal of an account another principal holds. */
+export const GITHUB_ACCOUNT_LINKED_ELSEWHERE_ERROR = 'github_account_linked_elsewhere'
+
+/** The error `type` of `githubAccounts.link`'s refusal of a principal that is no enabled person. */
+export const GITHUB_ACCOUNT_NOT_A_PERSON_ERROR = 'github_account_not_a_person'
+
 export interface LinkGitHubAccountRequest {
 	principalId: string
 	githubUserId: number

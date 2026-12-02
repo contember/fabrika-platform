@@ -53,7 +53,7 @@ export class GitHubAccountRepository {
 	/**
 	 * Link the GitHub account to the principal, replacing the principal's own previous link, with its record. Written only
 	 * while the principal is an enabled person and no other principal holds the account; the unique index on
-	 * `github_user_id` refuses a concurrent link of the same account to another principal.
+	 * `github_user_id` refuses a concurrent link of the same account to another principal, which answers `linked_elsewhere`.
 	 */
 	async link(
 		principalId: string,
@@ -62,23 +62,34 @@ export class GitHubAccountRepository {
 		now: number,
 		audit: AuditEventInput,
 	): Promise<GitHubAccountRow | GitHubAccountLinkRefusal> {
-		const rows = await this.writer.run<StoredGitHubAccountRow>([{
-			sql: `INSERT INTO github_accounts (principal_id, github_user_id, login, linked_at)
+		let rows: StoredGitHubAccountRow[]
+		try {
+			rows = await this.writer.run<StoredGitHubAccountRow>([{
+				sql: `INSERT INTO github_accounts (principal_id, github_user_id, login, linked_at)
 				SELECT ?, ?, ?, ?
 				WHERE EXISTS (SELECT 1 FROM principals WHERE id = ? AND type = 'user' AND disabled_at IS NULL)
 					AND NOT EXISTS (SELECT 1 FROM github_accounts WHERE github_user_id = ? AND principal_id <> ?)
 				ON CONFLICT (principal_id) DO UPDATE SET github_user_id = excluded.github_user_id, login = excluded.login, linked_at = excluded.linked_at
 				RETURNING *`,
-			binds: [principalId, githubUserId, login, now, principalId, githubUserId, principalId],
-		}], audit)
+				binds: [principalId, githubUserId, login, now, principalId, githubUserId, principalId],
+			}], audit)
+		} catch (error) {
+			// Another principal's concurrent link passed the same NOT EXISTS and committed first; the unique index refused this one.
+			if (await this.holderOtherThan(githubUserId, principalId)) return 'linked_elsewhere'
+			throw error
+		}
 		const linked = rows[0]
 		if (linked !== undefined) return parseRow(linked)
 		// Nothing was written; say why, from a read after the fact (the answer only words the refusal).
+		return await this.holderOtherThan(githubUserId, principalId) ? 'linked_elsewhere' : 'not_a_person'
+	}
+
+	private async holderOtherThan(githubUserId: number, principalId: string): Promise<boolean> {
 		const holder = await this.db
 			.prepare('SELECT principal_id FROM github_accounts WHERE github_user_id = ? AND principal_id <> ?')
 			.bind(githubUserId, principalId)
 			.first<{ principal_id: string }>()
-		return holder === null ? 'not_a_person' : 'linked_elsewhere'
+		return holder !== null
 	}
 
 	/**

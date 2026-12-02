@@ -1,11 +1,13 @@
 // A person's linked GitHub account (ADR-0083): the provisioning key's alone, one account per person and one person per
 // account, and the reviewers' permissions at an application as a mint there resolves them.
 
+import { GITHUB_ACCOUNT_LINKED_ELSEWHERE_ERROR, GITHUB_ACCOUNT_NOT_A_PERSON_ERROR } from '@fabrika/iam-contract'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { createPostgresIamRepositories, type IamRepositories } from '../db'
+import { createPostgresIamRepositories, GitHubAccountRepository, type IamRepositories } from '../db'
 import { prop } from '../json'
+import { type AuditEventInput, AuditWriter, type SqlChange } from '../repositories/audit'
 import { bearerRpc, consoleRpc, errorType, result } from './helpers/app-people'
-import { createHarness } from './helpers/harness'
+import { createHarness, TestSqlDatabase } from './helpers/harness'
 import { APP, type MembershipFixture, membershipFixture, type Person } from './helpers/membership'
 import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './helpers/postgres'
 
@@ -82,7 +84,7 @@ function gitHubAccountSuite(backend: () => IamRepositories): void {
 		const w = await world()
 		await w.provisioning('githubAccounts.link', { principalId: w.ada.id, githubUserId: w.ids.ada, login: 'ada-l' })
 		const taken = await w.provisioning('githubAccounts.link', { principalId: w.bob.id, githubUserId: w.ids.ada, login: 'ada-l' })
-		expect(taken.status).toBe(409)
+		expect([taken.status, errorType(taken.body)]).toEqual([409, GITHUB_ACCOUNT_LINKED_ELSEWHERE_ERROR])
 		expect(prop(prop(taken.body, 'error'), 'message')).toBe('this GitHub account is linked to another person; they unlink it first')
 		expect(await w.f.repositories.githubAccounts.get(w.bob.id)).toBeNull()
 
@@ -104,9 +106,11 @@ function gitHubAccountSuite(backend: () => IamRepositories): void {
 		const w = await world()
 		expect((await w.provisioning('githubAccounts.link', { principalId: 'no-such-principal', githubUserId: w.ids.ada, login: 'x' })).status).toBe(404)
 		await w.f.repositories.principals.disablePrincipal(w.ada.id)
-		expect((await w.provisioning('githubAccounts.link', { principalId: w.ada.id, githubUserId: w.ids.ada, login: 'ada-l' })).status).toBe(409)
+		const disabled = await w.provisioning('githubAccounts.link', { principalId: w.ada.id, githubUserId: w.ids.ada, login: 'ada-l' })
+		expect([disabled.status, errorType(disabled.body)]).toEqual([409, GITHUB_ACCOUNT_NOT_A_PERSON_ERROR])
 		const key = await w.f.repositories.principals.createService(`gh-key-${seq}`)
-		expect((await w.provisioning('githubAccounts.link', { principalId: key.id, githubUserId: w.ids.bob, login: 'key-l' })).status).toBe(409)
+		const service = await w.provisioning('githubAccounts.link', { principalId: key.id, githubUserId: w.ids.bob, login: 'key-l' })
+		expect([service.status, errorType(service.body)]).toEqual([409, GITHUB_ACCOUNT_NOT_A_PERSON_ERROR])
 	})
 
 	test('inputs are strict: a malformed login, a non-integer id and an unknown field are refused', async () => {
@@ -148,6 +152,38 @@ function gitHubAccountSuite(backend: () => IamRepositories): void {
 
 describe('GitHub accounts on SQLite', () => {
 	gitHubAccountSuite(() => createHarness().repositories)
+})
+
+describe('GitHub accounts on SQLite, two links of one account at once', () => {
+	test('the link the unique index refuses, because another person linked the account first, is linked_elsewhere', async () => {
+		const harness = createHarness()
+		const f = await membershipFixture(harness.repositories)
+		const ada = await f.person('gh-race-ada')
+		const bob = await f.person('gh-race-bob')
+		const insert = 'INSERT INTO github_accounts (principal_id, github_user_id, login, linked_at) VALUES (?, ?, ?, ?)'
+		// Bob's link commits after Ada's insert passed its NOT EXISTS, so her insert meets the unique index.
+		class RacingWriter extends AuditWriter {
+			override run<T>(_changes: readonly SqlChange[], _event: AuditEventInput | undefined): Promise<T[]> {
+				harness.sqlite.run(insert, [bob.id, 77, 'bob-l', 1])
+				harness.sqlite.run(insert, [ada.id, 77, 'ada-l', 1])
+				return Promise.resolve([])
+			}
+		}
+		const db = new TestSqlDatabase(harness.sqlite)
+		const repository = new GitHubAccountRepository(db, new RacingWriter(db, 'sqlite'))
+		const audit: AuditEventInput = {
+			requestId: 'req-race',
+			principalId: null,
+			principalLabel: 'provisioning',
+			app: 'iam',
+			action: 'iam.github_account.link',
+			resourceType: 'principal',
+			resourceId: ada.id,
+		}
+		expect(await repository.link(ada.id, 77, 'ada-l', 2, audit)).toBe('linked_elsewhere')
+		expect(await repository.get(ada.id)).toBeNull()
+		expect(await repository.get(bob.id)).toMatchObject({ github_user_id: 77 })
+	})
 })
 
 if (!hasPostgres) console.warn(`github-accounts.test.ts ${skipReason}`)
