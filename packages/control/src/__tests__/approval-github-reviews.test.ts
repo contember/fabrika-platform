@@ -381,8 +381,8 @@ async function checked(
 		}),
 	).toBe(true)
 	if (options.posted !== false) {
-		await checks.replaceShown('notes', 'prod', sha)
-		await checks.recordCheckRun(id, '5550001')
+		await checks.replaceShown(['notes'], 'prod', sha)
+		await checks.recordCheckRun(id, '5550001', true)
 	}
 	w.now = now
 	return id
@@ -486,7 +486,7 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		expect(
 			await refusedFor(async (w) => {
 				unchecked(w, HEAD)
-				await checked(w, HEAD, { at: 1_700_000_050 })
+				await checked(w, HEAD, { at: 1_700_000_020 })
 			}),
 		).toEqual([expect.stringContaining(noPlan)])
 		// The check showed other lines than Control classifies now (a Control upgrade in between).
@@ -525,7 +525,7 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		expect(logLines(w)).toContainEqual(expect.stringContaining('the access check it saw compared with another publication of `prod`'))
 		expect(githubPlans(w)).toEqual([])
 		// Control checks the head again against the new publication; a review submitted before that check still counts for nothing.
-		await checked(w, HEAD, { at: 1_700_000_050 })
+		await checked(w, HEAD, { at: 1_700_000_020 })
 		expect((await deploy(w, MERGED)).status).toBe('awaiting_approval')
 		// A new approval after it counts.
 		w.reviews = [review(1, ADA, 'APPROVED', HEAD), review(100, ADA, 'APPROVED', HEAD)]
@@ -537,7 +537,7 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		await published(w)
 		// prod publishes `EDITOR_TRADES`; Control checks the head against it, which replaces the check run's earlier plan.
 		expect((await deploy(w, EARLIER, true)).status).toBe('succeeded')
-		await checked(w, HEAD, { at: 1_700_000_050 })
+		await checked(w, HEAD, { at: 1_700_000_020 })
 		// The reviewer approves that plan, then prod returns to `RUNNING`, the publication the first check compared with.
 		w.reviews = [review(100, ADA, 'APPROVED', HEAD)]
 		expect((await deploy(w, RUNNING, true)).status).toBe('succeeded')

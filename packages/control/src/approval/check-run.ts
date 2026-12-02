@@ -73,7 +73,7 @@ export function renderAccessCheck(environment: CheckRunEnvironment, result: Chec
 			name,
 			conclusion: 'failure',
 			title: 'The deploy would refuse this commit',
-			summary: `${compared}\n\nA deploy of this commit to \`${env}\` would fail before it publishes anything: ${result.reason}`,
+			summary: `${compared}\n\nA deploy of this commit to \`${env}\` would fail before it publishes anything: ${plain(result.reason)}`,
 		}
 	}
 	if (result.kind === 'unreadable') {

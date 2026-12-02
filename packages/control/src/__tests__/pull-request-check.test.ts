@@ -349,6 +349,44 @@ describe('the access check of a pull request head', () => {
 		expect(rows).toEqual([{ shown_until: w.clock.now }])
 	})
 
+	test('one job at a time posts on a head and environment: a second one defers rather than race the record of what GitHub shows', async () => {
+		const w = await world()
+		const key = `pull-request-check-post:notes:stage:${WIDENS}`
+		expect(await slots(w).acquire(key, 'another-job', 60_000)).toBe(true)
+		expect(await job(w, WIDENS)).toEqual({ status: 'deferred', posted: 1 })
+		expect(w.posted.map((check) => check.input.name)).toEqual(['fabrika access (live)'])
+		expect(w.logs).toContainEqual(expect.stringContaining('stage #7: deferred, another check of this head posts on it now'))
+		await slots(w).release(key, 'another-job')
+		w.slotClock.now += 60_000
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
+	})
+
+	test('a check whose name another application of the repository shares is posted, but never recorded as shown', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+		const shownFrom = () =>
+			w.sqlite.query<{ shown_from: number | null; shown_until: number | null }, []>(
+				"SELECT shown_from, shown_until FROM pull_request_access_checks WHERE app_id = 'notes' AND env = 'stage' ORDER BY created_at, id",
+			).all()
+		expect(shownFrom()).toEqual([{ shown_from: w.clock.now, shown_until: null }])
+		// Another application of the repository gains a `stage`: its check run would carry the same name.
+		await w.db.registry.createApp({ id: 'notes-admin', repoUrl: 'github.com/acme/Notes.git', githubConnectionId: 'connection-a', githubInstallationId: 42 })
+		await w.db.registry.upsertAppEnv({
+			appId: 'notes-admin',
+			env: 'stage',
+			triggerRef: 'refs/heads/admin',
+			namespaceId: null,
+			provider: 'harbor',
+			providerTargetJson: ENVELOPE,
+			providerArtifactJson: ENVELOPE,
+		})
+		w.clock.now += 60
+		w.slotClock.now += 60_000
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
+		expect(shownFrom()).toEqual([{ shown_from: w.clock.now - 60, shown_until: w.clock.now }, { shown_from: null, shown_until: null }])
+	})
+
 	test('a post that fails releases its claim, so the retried job posts it', async () => {
 		const w = await world()
 		w.failNextPost = true

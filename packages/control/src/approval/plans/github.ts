@@ -14,13 +14,14 @@ import { ControlApiError } from '../../api/domain'
 import type { AppEnvRow, AppRow, ControlRepositories } from '../../db'
 import type { PullRequestAccessCheckRow } from '../../db/pull-request-checks'
 import type { OpenPullRequestReviews } from '../../github/connections/reviews'
-import { normalizeRepoUrl, parseGitHubRepo } from '../../github/triggers/push-event'
+import { parseGitHubRepo } from '../../github/triggers/push-event'
 import { appScope, envScope } from '../../iam'
 import { appEnvPolicy, appEnvSettings, countsGitHubReviews } from '../categories'
 import { showsEveryLine } from '../check-run'
 import { classifyAccess } from '../diff'
 import { changeSchema } from '../publish'
 import { parsePullRequestResult } from '../pull-request-access'
+import { otherAppsWithEnv } from '../pull-request-check'
 import { type AccessSnapshot, approvedSnapshot, snapshotDigest } from '../snapshot'
 import { lineMode, MAX_CHANGES_BYTES, planDeciders } from './api'
 import { fragmentSource, plannedEntries } from './coverage'
@@ -68,7 +69,7 @@ export async function importGitHubReviews(deps: GitHubReviewImportDeps, input: G
 		log('access: GitHub reviews count only for a repository behind a GitHub App connection; none was read')
 		return 0
 	}
-	if (await sharesCheckName(deps, app, appEnv.env)) {
+	if ((await otherAppsWithEnv(deps.repositories, app, appEnv.env)).length > 0) {
 		log(
 			`access: another application of this repository has an environment \`${appEnv.env}\`, whose access check carries the same name on GitHub, so no review counts`,
 		)
@@ -111,19 +112,6 @@ export async function importGitHubReviews(deps: GitHubReviewImportDeps, input: G
 		if (await importPullRequest(deps, { app, appEnv, published, pull, author, eligible, log })) count++
 	}
 	return count
-}
-
-/**
- * Whether another application of the same repository has an environment of this name: its check run is named as this
- * one's (`checkRunName`), and GitHub shows one run per name on a head, so a reviewer may have seen the other's lines.
- */
-async function sharesCheckName(deps: GitHubReviewImportDeps, app: AppRow, env: string): Promise<boolean> {
-	const repository = normalizeRepoUrl(app.repo_url).toLowerCase()
-	for (const other of await deps.repositories.registry.listApps()) {
-		if (other.id === app.id || normalizeRepoUrl(other.repo_url).toLowerCase() !== repository) continue
-		if ((await deps.repositories.registry.listAppEnvs(other.id)).some((appEnv) => appEnv.env === env)) return true
-	}
-	return false
 }
 
 async function linkedPeople(deps: GitHubReviewImportDeps, githubUserIds: readonly number[]): Promise<Map<number, GitHubReviewerDto>> {

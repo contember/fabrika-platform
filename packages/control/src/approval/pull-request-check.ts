@@ -92,7 +92,8 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 		const replaced = held !== undefined && held.shown_until !== null
 		const rerun = (message.rerequested === true || replaced) && held !== undefined && held.check_run_id !== null ? held : null
 		if (held !== undefined && rerun === null) continue
-		const previous = (rerun ?? rows.find((row) => row.check_run_id !== null))?.check_run_id ?? null
+		// The run GitHub shows now: the newest posted, which a re-post of a replaced check updates rather than adding a second.
+		const previous = rows.find((row) => row.check_run_id !== null)?.check_run_id ?? null
 		pending.push({ appEnv, active, baselineDigest, previous: previous === null ? null : Number(previous), rerun })
 	}
 	if (pending.length === 0) return skipped
@@ -142,6 +143,7 @@ async function checkPending(
 
 	const head = await openHead(deps, app, message.headSha, AbortSignal.timeout(READ_TIMEOUT_MS))
 	let posted = 0
+	let contended = false
 	for (const entry of pending) {
 		const result = head.kind === 'open' ? await classifyHead(deps, head, app.id, entry) : head
 		const environment = await checkEnvironment(deps, entry, message.baseRef)
@@ -152,55 +154,123 @@ async function checkPending(
 			...(deps.consoleOrigin === undefined ? {} : { detailsUrl: detailsUrl(deps.consoleOrigin, app.id, entry.appEnv.env, message.headSha, result) }),
 		}
 		const logged = `access check ${app.id}/${entry.appEnv.env} #${message.pullNumber}`
-		if (result.kind === 'unreadable') {
-			// A re-run keeps the check it has; a later re-run or push reads the head again.
-			if (entry.rerun !== null) {
-				log(`${logged}: kept (${outcomeCode(result)})`)
-				continue
-			}
-			log(`${logged}: ${output.conclusion} (${outcomeCode(result)})`)
-			// Posted without a row, so the next delivery of the same head reads it again.
-			await deps.repositories.pullRequestAccessChecks.replaceShown(app.id, entry.appEnv.env, message.headSha)
-			await postCheck(access.client, entry.previous, input)
-			posted++
+		const lease = await takePostLease(deps.slots, app.id, entry.appEnv.env, message.headSha)
+		if (lease === null) {
+			log(`${logged}: deferred, another check of this head posts on it now`)
+			contended = true
 			continue
 		}
-		log(`${logged}: ${output.conclusion} (${outcomeCode(result)})`)
-		const computed = {
-			candidate_digest: result.kind === 'classified' ? result.candidateDigest : null,
-			outcome: result.kind === 'refused' ? 'refused' as const : result.outcome,
-			result: JSON.stringify(storedResult(result, entry, environment)),
-		}
-		if (entry.rerun !== null) {
-			await deps.repositories.pullRequestAccessChecks.replaceShown(app.id, entry.appEnv.env, message.headSha)
-			const checkRunId = await postCheck(access.client, entry.previous, input)
-			await deps.repositories.pullRequestAccessChecks.recordRerun(entry.rerun.id, String(checkRunId), computed)
-			posted++
-			continue
-		}
-		const id = uuidv7()
-		const claimed = await deps.repositories.pullRequestAccessChecks.claim({
-			id,
-			app_id: app.id,
-			env: entry.appEnv.env,
-			head_sha: message.headSha,
-			baseline_digest: entry.baselineDigest,
-			pull_number: message.pullNumber,
-			...computed,
-		})
-		if (!claimed) continue
-		await deps.repositories.pullRequestAccessChecks.replaceShown(app.id, entry.appEnv.env, message.headSha)
-		let checkRunId: number
 		try {
-			checkRunId = await postCheck(access.client, entry.previous, input)
-		} catch (error) {
-			await deps.repositories.pullRequestAccessChecks.release(id)
-			throw error
+			if (await postEntry(deps, access.client, message, { app, entry, result, environment, input, logged }, log)) posted++
+		} finally {
+			await lease.release()
 		}
-		await deps.repositories.pullRequestAccessChecks.recordCheckRun(id, String(checkRunId))
-		posted++
 	}
-	return { status: 'checked', posted }
+	return { status: contended ? 'deferred' : 'checked', posted }
+}
+
+/** Longer than one post and its record take, so a check whose process died frees the head's post at this TTL. */
+const POST_LEASE_TTL_MS = 2 * 60_000
+
+/**
+ * The post of one head's check on one environment, held by one job at a time: what the check run shows and what the rows
+ * record it showed (`replaceShown` before the post, `shown_from` after it) must come from the same writer.
+ */
+async function takePostLease(
+	locks: DeployLocks,
+	appId: string,
+	env: string,
+	headSha: string,
+): Promise<{ release(): Promise<void> } | null> {
+	const key = `pull-request-check-post:${appId}:${env}:${headSha}`
+	const holder = uuidv7()
+	if (!(await locks.acquire(key, holder, POST_LEASE_TTL_MS))) return null
+	return { release: () => locks.release(key, holder) }
+}
+
+/**
+ * The other applications of the repository with an environment of this name: their check runs carry this one's name
+ * (`checkRunName`), and GitHub shows one run per name on a head, so none of them can tell which one a reviewer saw.
+ */
+export async function otherAppsWithEnv(repositories: Pick<ControlRepositories, 'registry'>, app: AppRow, env: string): Promise<string[]> {
+	const repository = normalizeRepoUrl(app.repo_url).toLowerCase()
+	const others: string[] = []
+	for (const other of await repositories.registry.listApps()) {
+		if (other.id === app.id || normalizeRepoUrl(other.repo_url).toLowerCase() !== repository) continue
+		if ((await repositories.registry.listAppEnvs(other.id)).some((appEnv) => appEnv.env === env)) others.push(other.id)
+	}
+	return others
+}
+
+/**
+ * Post one environment's check, under its post lease; whether it posted. Every post first marks what the head's check run
+ * showed as replaced, for every application whose check carries the same name, and records its own row as shown only
+ * when no other application shares the name.
+ */
+async function postEntry(
+	deps: PullRequestCheckDeps,
+	client: GitHubChecksClient,
+	message: PullRequestAccessJobMessage,
+	c: {
+		readonly app: AppRow
+		readonly entry: Pending
+		readonly result: CheckRunResult
+		readonly environment: CheckRunEnvironment
+		readonly input: GitHubCheckRunInput
+		readonly logged: string
+	},
+	log: (line: string) => void,
+): Promise<boolean> {
+	const { app, entry, result, environment, input, logged } = c
+	const checks = deps.repositories.pullRequestAccessChecks
+	const sharing = await otherAppsWithEnv(deps.repositories, app, entry.appEnv.env)
+	const shown = sharing.length === 0
+	const replaceShown = () => checks.replaceShown([app.id, ...sharing], entry.appEnv.env, message.headSha)
+	if (result.kind === 'unreadable') {
+		// A re-run keeps the check it has; a later re-run or push reads the head again.
+		if (entry.rerun !== null) {
+			log(`${logged}: kept (${outcomeCode(result)})`)
+			return false
+		}
+		log(`${logged}: ${input.conclusion} (${outcomeCode(result)})`)
+		// Posted without a row, so the next delivery of the same head reads it again.
+		await replaceShown()
+		await postCheck(client, entry.previous, input)
+		return true
+	}
+	log(`${logged}: ${input.conclusion} (${outcomeCode(result)})`)
+	const computed = {
+		candidate_digest: result.kind === 'classified' ? result.candidateDigest : null,
+		outcome: result.kind === 'refused' ? 'refused' as const : result.outcome,
+		result: JSON.stringify(storedResult(result, entry, environment)),
+	}
+	if (entry.rerun !== null) {
+		await replaceShown()
+		const checkRunId = await postCheck(client, entry.previous, input)
+		await checks.recordRerun(entry.rerun.id, String(checkRunId), computed, shown)
+		return true
+	}
+	const id = uuidv7()
+	const claimed = await checks.claim({
+		id,
+		app_id: app.id,
+		env: entry.appEnv.env,
+		head_sha: message.headSha,
+		baseline_digest: entry.baselineDigest,
+		pull_number: message.pullNumber,
+		...computed,
+	})
+	if (!claimed) return false
+	await replaceShown()
+	let checkRunId: number
+	try {
+		checkRunId = await postCheck(client, entry.previous, input)
+	} catch (error) {
+		await checks.release(id)
+		throw error
+	}
+	await checks.recordCheckRun(id, String(checkRunId), shown)
+	return true
 }
 
 /** Take a free slot of the connection, or `null` when all are taken. */
