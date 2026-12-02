@@ -74,6 +74,10 @@ interface World {
 	reviewsTruncated: boolean
 	/** IAM's reviewer lookup fails. */
 	iamDown: boolean
+	/** Whether GitHub associates the merge commit with pull request #7 yet; it does so some time after the merge. */
+	associated: boolean
+	/** The merge commit's subject. */
+	mergeSubject: string
 	/** When pull request #7's base branch was changed or force-pushed, as unix seconds. */
 	baseMoves: number[]
 	/** The deployed range's commit count as GitHub reports it; more than it lists means the list was cut. */
@@ -96,6 +100,8 @@ async function world(settings: ApprovalSettings = COUNTS_REVIEWS): Promise<World
 		reviews: [review(1, ADA, 'APPROVED', HEAD)],
 		people: new Map([[ADA, reviewer(ADA, 'p-ada')], [BOB, reviewer(BOB, 'p-bob')], [AUTHOR, reviewer(AUTHOR, 'p-carol')]]),
 		pull: PULL,
+		associated: true,
+		mergeSubject: 'Merge pull request #7 from acme/editor-deletes',
 		reviewsTruncated: false,
 		iamDown: false,
 		baseMoves: [],
@@ -169,13 +175,18 @@ function github(w: World): GitHubPullRequestReviewsClient {
 		compareRange: (base, head) => {
 			w.calls.push(`compare ${base.slice(0, 1)}...${head.slice(0, 1)}`)
 			down()
-			const commits = head === MERGED ? [{ sha: MERGED, parents: [RUNNING] }] : [{ sha: head, parents: [RUNNING] }]
+			const commits = [{ sha: head, parents: [RUNNING], subject: head === MERGED ? w.mergeSubject : 'Change' }]
 			return Promise.resolve({ status: 'ahead', mergeBaseSha: RUNNING, commits, totalCommits: w.rangeTotal ?? commits.length })
 		},
 		mergedPullRequestsOf: (sha) => {
 			w.calls.push(`pulls ${sha.slice(0, 1)}`)
 			down()
-			return Promise.resolve(sha === MERGED ? [w.pull] : [])
+			return Promise.resolve(sha === MERGED && w.associated ? [w.pull] : [])
+		},
+		mergedPullRequest: (number) => {
+			w.calls.push(`pull ${number}`)
+			down()
+			return Promise.resolve(number === w.pull.number ? w.pull : null)
 		},
 		reviews: (number) => {
 			w.calls.push(`reviews ${number}`)
@@ -419,6 +430,39 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		expect((await deploy(same, MERGED)).status).toBe('awaiting_approval')
 		expect(logLines(same)).toContainEqual(expect.stringContaining("user-200 is the author's person"))
 		expect([...githubPlans(unlinked), ...githubPlans(same)]).toEqual([])
+		// Another person's approval counts although the author's own person approved later.
+		const both = await world(own)
+		await published(both)
+		both.people.set(AUTHOR, reviewer(AUTHOR, 'p-ada'))
+		both.reviews = [review(1, BOB, 'APPROVED', HEAD), review(2, ADA, 'APPROVED', HEAD)]
+		expect((await deploy(both, MERGED)).status).toBe('succeeded')
+		expect(logLines(both)).toContainEqual(expect.stringContaining("imported user-300's approving review of pull request #7"))
+	})
+
+	test('a merge commit GitHub has not associated yet is read by the pull request its subject names, which must name it back', async () => {
+		const late = await world()
+		await published(late)
+		late.associated = false
+		expect((await deploy(late, MERGED)).status).toBe('succeeded')
+		expect(late.calls).toContain('pull 7')
+		const squash = await world()
+		await published(squash)
+		squash.associated = false
+		squash.mergeSubject = 'Let editors delete notes (#7)'
+		expect((await deploy(squash, MERGED)).status).toBe('succeeded')
+		// A subject is only a hint: a pull request whose merge commit is another counts for nothing.
+		const forged = await world()
+		await published(forged)
+		forged.associated = false
+		forged.pull = { ...PULL, mergeCommitSha: EARLIER }
+		expect((await deploy(forged, MERGED)).status).toBe('awaiting_approval')
+		expect(forged.calls).not.toContain('reviews 7')
+		const silent = await world()
+		await published(silent)
+		silent.associated = false
+		silent.mergeSubject = 'Let editors delete notes'
+		expect((await deploy(silent, MERGED)).status).toBe('awaiting_approval')
+		expect(silent.calls).not.toContain('pull 7')
 	})
 
 	test('a review of an earlier head covers only the change it saw: the deploy of the merged change still waits', async () => {

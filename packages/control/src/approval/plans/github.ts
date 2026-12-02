@@ -76,7 +76,7 @@ export async function importGitHubReviews(deps: GitHubReviewImportDeps, input: G
 		return 0
 	}
 	const github = await deps.openReviews({ ...binding, repository: { owner: parsed.owner, name: parsed.repo }, signal: input.signal })
-	const pulls = await mergedPullRequests(github, baseline.commit_sha, input.candidateCommit, input.signal, log)
+	const { pulls, mergeParents } = await mergedPullRequests(github, baseline.commit_sha, input.candidateCommit, input.signal, log)
 	if (pulls.length === 0) return 0
 	const target = mergeTarget(appEnv, app)
 	const intoTarget = pulls.filter((pull) => {
@@ -108,7 +108,9 @@ export async function importGitHubReviews(deps: GitHubReviewImportDeps, input: G
 			continue
 		}
 		const author = people.get(pull.authorId) ?? null
-		if (await importPullRequest(deps, { app, appEnv, github, pull, author, eligible, signal: input.signal, log })) count++
+		const mergeParent = mergeParents.get(pull.number)
+		if (mergeParent === undefined) continue
+		if (await importPullRequest(deps, { app, appEnv, github, pull, mergeParent, author, eligible, signal: input.signal, log })) count++
 	}
 	return count
 }
@@ -121,9 +123,20 @@ async function linkedPeople(deps: GitHubReviewImportDeps, githubUserIds: readonl
 	return people
 }
 
+interface RangePullRequests {
+	/** Newest first. */
+	readonly pulls: readonly GitHubMergedPullRequest[]
+	/** Each pull request's merge commit's first parent: the base branch as it merged. */
+	readonly mergeParents: ReadonlyMap<number, string>
+}
+
+const NO_PULL_REQUESTS: RangePullRequests = { pulls: [], mergeParents: new Map() }
+
 /**
  * The pull requests merged into the deployed range, newest first: each commit of the range's first-parent chain whose
- * merge commit it is. A range that is not a plain advance has none.
+ * merge commit it is. A range that is not a plain advance has none. GitHub associates a commit with its pull request
+ * some time after the merge, so a commit it names none for is asked by the number its subject gives (`Merge pull
+ * request #N` or a squash's `(#N)`); only a pull request whose merge commit it is counts, so the subject decides nothing.
  */
 async function mergedPullRequests(
 	github: GitHubPullRequestReviewsClient,
@@ -131,15 +144,15 @@ async function mergedPullRequests(
 	candidateSha: string,
 	signal: AbortSignal,
 	log: (line: string) => void,
-): Promise<GitHubMergedPullRequest[]> {
+): Promise<RangePullRequests> {
 	const range = await github.compareRange(baselineSha, candidateSha, signal)
 	if (range.status !== 'ahead') {
 		log(`access: the deployed commit is ${range.status} of the published one, so no pull request's review counts`)
-		return []
+		return NO_PULL_REQUESTS
 	}
 	if (range.totalCommits > range.commits.length) {
 		log(`access: the deployed range holds ${range.totalCommits} commits, more than Control reads, so no pull request's review counts`)
-		return []
+		return NO_PULL_REQUESTS
 	}
 	const bySha = new Map(range.commits.map((commit) => [commit.sha, commit]))
 	const chain: string[] = []
@@ -153,9 +166,21 @@ async function mergedPullRequests(
 		}
 	}
 	const pulls = new Map<number, GitHubMergedPullRequest>()
+	const mergeParents = new Map<number, string>()
 	for (const [index, sha] of chain.entries()) {
-		for (const pull of await github.mergedPullRequestsOf(sha, signal)) {
-			if (pull.mergeCommitSha === sha && !pulls.has(pull.number)) pulls.set(pull.number, pull)
+		const commit = bySha.get(sha)
+		const parent = commit?.parents[0]
+		if (commit === undefined || parent === undefined) continue
+		let merged = (await github.mergedPullRequestsOf(sha, signal)).filter((pull) => pull.mergeCommitSha === sha)
+		const named = merged.length === 0 ? subjectPullNumber(commit.subject) : null
+		if (named !== null) {
+			const pull = await github.mergedPullRequest(named, signal)
+			merged = pull !== null && pull.mergeCommitSha === sha ? [pull] : []
+		}
+		for (const pull of merged) {
+			if (pulls.has(pull.number)) continue
+			pulls.set(pull.number, pull)
+			mergeParents.set(pull.number, parent)
 		}
 		if (pulls.size >= MAX_PULL_REQUESTS) {
 			if (pulls.size > MAX_PULL_REQUESTS || index < chain.length - 1) {
@@ -164,7 +189,13 @@ async function mergedPullRequests(
 			break
 		}
 	}
-	return [...pulls.values()].slice(0, MAX_PULL_REQUESTS)
+	return { pulls: [...pulls.values()].slice(0, MAX_PULL_REQUESTS), mergeParents }
+}
+
+/** The pull request a merge commit's subject (`Merge pull request #N from …`) or a squash commit's (`… (#N)`) names. */
+function subjectPullNumber(subject: string): number | null {
+	const match = /^Merge pull request #(\d{1,9}) from /.exec(subject) ?? /\(#(\d{1,9})\)$/.exec(subject)
+	return match?.[1] === undefined ? null : Number(match[1])
 }
 
 /**
@@ -222,6 +253,8 @@ interface PullRequestImport {
 	readonly appEnv: AppEnvRow
 	readonly github: GitHubPullRequestReviewsClient
 	readonly pull: GitHubMergedPullRequest
+	/** The merge commit's first parent. */
+	readonly mergeParent: string
 	/** The person the author's GitHub account is linked to; null for an unlinked one or a bot. */
 	readonly author: GitHubReviewerDto | null
 	readonly eligible: readonly { readonly review: GitHubPullRequestReview; readonly person: GitHubReviewerDto }[]
@@ -230,17 +263,20 @@ interface PullRequestImport {
 }
 
 /**
- * One pull request's plan: the change from its merge base to the commit its counted review approved, the head's when a
- * review approved the head. Imported only when a review of one person may decide it, as a console approval would:
- * one approver, and no passkey, which a GitHub review cannot carry.
+ * One pull request's plan: the change from the reviewed commit's merge base with the merge commit's first parent to the
+ * commit its counted review approved, the head's when a review approved the head. Imported only when a review of one
+ * person may decide it, as a console approval would: one approver, and no passkey, which a GitHub review cannot carry.
  */
 async function importPullRequest(deps: GitHubReviewImportDeps, c: PullRequestImport): Promise<boolean> {
 	const { app, appEnv, pull, log } = c
-	const latest = [...c.eligible].sort((a, b) => (b.review.submittedAt ?? 0) - (a.review.submittedAt ?? 0))
+	// Another person's review first: where the requester may not approve, the author's own person's review would not count.
+	const others = c.eligible.filter(({ person }) => c.author === null || person.principalId !== c.author.principalId)
+	const latest = [...(others.length > 0 ? others : c.eligible)].sort((a, b) => (b.review.submittedAt ?? 0) - (a.review.submittedAt ?? 0))
 	const chosen = latest.find(({ review }) => review.commitSha === pull.headSha) ?? latest[0]
 	const reviewedSha = chosen?.review.commitSha ?? null
 	if (chosen === undefined || reviewedSha === null || chosen.review.submittedAt === null) return false
-	const base = (await c.github.compareRange(pull.baseSha, reviewedSha, c.signal)).mergeBaseSha
+	// Against the base as it merged, not `base.sha`, which may be older than the base the reviewer's diff started from.
+	const base = (await c.github.compareRange(c.mergeParent, reviewedSha, c.signal)).mergeBaseSha
 	let before
 	let after
 	try {
