@@ -195,8 +195,9 @@ linked to a person who holds `access.approve` at the coordinates when the deploy
 `githubAccounts.reviewers`). It approves the plan of the access check that the reviewed commit's check run showed for the
 environment when the review was submitted, and only when that check compared with the snapshot the environment publishes
 now. `pull_request_access_checks` records when GitHub accepted each check's post and when another post on the head
-replaced it (a new baseline, a re-run, an unreadable head), marked before that post goes out, and one job at a time
-posts on a head and environment, so the record follows what the check run shows. A review within a minute of a post
+replaced it (a new baseline, a re-run, an unreadable head), marked before that post goes out. One job at a time posts
+a check run name on a head, under a lease keyed by the repository, and a post that outran its lease records nothing as
+shown, so the record follows what the check run shows. A review within a minute of a post
 counts for neither side of it, since the record is Control's clock and the review GitHub's. A check that compares with
 the current publication but had been replaced, as after a return to an earlier publication, was not what the reviewer
 saw, and the check job posts it again. After a later publication the check the reviewer saw compares with another
