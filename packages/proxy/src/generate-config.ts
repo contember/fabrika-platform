@@ -13,7 +13,7 @@
  * the real client. It is EMPTY by default on purpose — see `CaddyBuildOptions.trustedProxies`.
  */
 
-import { parseProxyManifest } from '@fabrika/proxy-core/manifest'
+import { isApplicationEntry, parseProxyManifest } from '@fabrika/proxy-core/manifest'
 import { z } from 'zod'
 import { buildCaddyConfig, type CaddyBuildOptions } from './caddy'
 
@@ -72,6 +72,8 @@ if (manifest === null) {
 	console.error(`invalid proxy manifest: ${args.manifest}`)
 	process.exit(1)
 }
+// Installation entries make this a platform proxy, which fronts IAM: its build must have named IAM's route.
+if (manifest.apps.some((app) => !isApplicationEntry(app))) args.options.requireIamSessionOwner = true
 
 await Bun.write(args.out, `${JSON.stringify(buildCaddyConfig(manifest, args.options), null, '\t')}\n`)
 console.info(`wrote ${args.out} (${manifest.apps.length} app(s))`)

@@ -215,6 +215,12 @@ export interface CaddyBuildOptions {
 	authUpstream: string
 	/** Trusted composition coordinate; only IAM's own route may receive its login cookie. */
 	iamSessionOwner?: { issuer: string; upstream: string }
+	/**
+	 * Refuse to build unless exactly one route owns IAM's session. The build of a manifest that carries installation
+	 * entries (a platform proxy's) sets it, so a build that never received the owner fails instead of producing a proxy
+	 * that strips IAM's login cookie on IAM's own route.
+	 */
+	requireIamSessionOwner?: boolean
 	/** Public listener. The Zerops L7 balancer terminates TLS, so this is plain HTTP. */
 	listen?: string[]
 	/** Internal listener carrying only the health route, so no health path shadows an app path. */
@@ -286,16 +292,26 @@ export function buildCaddyConfig(manifest: ProxyManifest, options: CaddyBuildOpt
 	const iamOwner = readIamSessionOwner(options.iamSessionOwner)
 
 	const trustedProxies = (options.trustedProxies ?? []).map((range) => range.trim()).filter((range) => range !== '')
+	let iamSessionRoutes = 0
 	const routes = manifest.apps.map((app) => {
 		const ownsIamSession = iamOwner !== undefined
 			&& app.hosts.length === 1
 			&& app.hosts[0] === iamOwner.hostname
 			&& app.scheme === iamOwner.scheme
 			&& app.upstream === iamOwner.upstream
+		if (ownsIamSession) iamSessionRoutes += 1
 		return isApplicationEntry(app) && app.suspended === true
 			? suspendedRoute(app)
 			: appRoute(app, options.authUpstream, ownsIamSession, iamOwner !== undefined)
 	})
+	// A platform proxy whose IAM route strips IAM's own login cookie signs nobody in, and says nothing: refuse to build it.
+	if (options.requireIamSessionOwner === true && iamSessionRoutes !== 1) {
+		throw new CaddyConfigError(
+			iamOwner === undefined
+				? 'a manifest with installation entries needs an IAM session owner (FABRIKA_PROXY_SESSION_OWNER_JSON)'
+				: "the IAM session owner names no route of this manifest (its issuer's host, scheme and upstream)",
+		)
+	}
 	// Nothing falls off the end: an unmatched Host is a 404, never a pass-through to anything.
 	routes.push({ handle: [refusal(404, 'not found', BASE_HEADER_POLICY)] })
 

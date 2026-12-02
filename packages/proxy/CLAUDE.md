@@ -244,7 +244,9 @@ keys on, and records, the header its own ingress writes: `CF-Connecting-IP` on C
   the app receives identity through the verified `X-Fabrika-Token` header only.
   Caddy preserves only IAM's exact login cookie on the trusted `iamSessionOwner` route (sole host,
   scheme and upstream must match). Supply the owner through platform composition, never app IDs or
-  endpoint rows; namespace builds set `FABRIKA_PROXY_SESSION_OWNER_JSON` to `null`.
+  endpoint rows; namespace builds set `FABRIKA_PROXY_SESSION_OWNER_JSON` to `null`. A manifest with installation
+  entries is a platform proxy's, and `generate-config.ts` refuses to build it unless the owner names exactly one of
+  its routes (`requireIamSessionOwner`): without it IAM's route strips IAM's own login cookie and every sign-in loops.
 - **The session cookie's attributes are fixed by its `__Host-` prefix**: `Secure`, `Path=/`, no
   `Domain`. `Secure` is UNCONDITIONAL and no longer follows `ProxyApp.scheme` — the prefix requires
   it, so a conditional could only emit a cookie the browser discards. It is right behind a
