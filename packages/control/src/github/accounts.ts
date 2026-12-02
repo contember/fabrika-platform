@@ -22,7 +22,11 @@ import {
 	readGitHubUser,
 	revokeGitHubUserToken,
 } from '@fabrika/github-app'
-import type { GitHubAccountDto as IamGitHubAccountDto } from '@fabrika/iam-contract'
+import {
+	GITHUB_ACCOUNT_LINKED_ELSEWHERE_ERROR,
+	GITHUB_ACCOUNT_NOT_A_PERSON_ERROR,
+	type GitHubAccountDto as IamGitHubAccountDto,
+} from '@fabrika/iam-contract'
 import { fail } from '../api/domain'
 import { type ConsoleAdmission, isConsolePerson } from '../approval/human'
 import type { ControlRepositories } from '../db'
@@ -106,8 +110,11 @@ async function iamCall<T>(call: () => Promise<T>): Promise<T> {
 	try {
 		return await call()
 	} catch (error) {
-		if (error instanceof RpcError && error.httpStatus === 409) {
+		if (error instanceof RpcError && error.type === GITHUB_ACCOUNT_LINKED_ELSEWHERE_ERROR) {
 			fail(409, 'this GitHub account is linked to another person; they unlink it first')
+		}
+		if (error instanceof RpcError && error.type === GITHUB_ACCOUNT_NOT_A_PERSON_ERROR) {
+			fail(403, "your IAM account is disabled or is not a person's, so it links no GitHub account")
 		}
 		console.error('IAM did not answer a GitHub account link call')
 		fail(503, 'IAM did not answer; try again')

@@ -7,7 +7,7 @@ import type { AuthContext } from '@fabrika/auth'
 import { permits } from '@fabrika/auth-core'
 import { GITHUB_ACCOUNT_CALLBACK_PATH } from '@fabrika/control-contract'
 import { GitHubUserAuthorizationError, pkceChallenge } from '@fabrika/github-app'
-import type { GitHubAccountDto } from '@fabrika/iam-contract'
+import { GITHUB_ACCOUNT_LINKED_ELSEWHERE_ERROR, GITHUB_ACCOUNT_NOT_A_PERSON_ERROR, type GitHubAccountDto } from '@fabrika/iam-contract'
 import { describe, expect, test } from 'bun:test'
 import { ControlApiError } from '../api/domain'
 import type { ControlRepositories } from '../db'
@@ -94,7 +94,9 @@ function links(w: World): GitHubAccountLinks {
 		link: (input) => {
 			for (const [principal, held] of w.links) {
 				if (principal !== input.principalId && held.githubUserId === input.githubUserId) {
-					return Promise.reject(new RpcError({ httpStatus: 409, type: 'conflict', message: 'linked to another person' }))
+					return Promise.reject(
+						new RpcError({ httpStatus: 409, type: GITHUB_ACCOUNT_LINKED_ELSEWHERE_ERROR, message: 'linked to another person' }),
+					)
 				}
 			}
 			const account = { ...input, linkedAt: w.now }
@@ -184,6 +186,17 @@ async function refusal(promise: Promise<unknown>): Promise<number> {
 	throw new Error('expected a refusal')
 }
 
+/** The refusal itself, for its message. */
+async function refused(promise: Promise<unknown>): Promise<ControlApiError> {
+	try {
+		await promise
+	} catch (error) {
+		if (error instanceof ControlApiError) return error
+		throw error
+	}
+	throw new Error('expected a refusal')
+}
+
 /** Start a link and read back what GitHub's page was handed. */
 async function started(w: World, auth: AuthContext = person()): Promise<{ readonly state: string; readonly url: URL }> {
 	const url = new URL((await startGitHubAccountLinkUseCase(context(w, auth))).url)
@@ -263,7 +276,16 @@ describe('linking a GitHub account', () => {
 		const w = await world()
 		await storeSecret(w)
 		w.github.exchangeFails = new GitHubUserAuthorizationError('code_rejected')
-		expect(await refusal(completeGitHubAccountLinkUseCase(context(w), { code: 'one-time', state: (await started(w)).state }))).toBe(409)
+		const code = await refused(completeGitHubAccountLinkUseCase(context(w), { code: 'one-time-code', state: (await started(w)).state }))
+		expect([code.httpStatus, code.message]).toEqual([409, 'GitHub did not accept the authorization; start the link again'])
+		w.github.exchangeFails = new GitHubUserAuthorizationError('client_rejected')
+		const client = await refused(completeGitHubAccountLinkUseCase(context(w), { code: 'one-time-code', state: (await started(w)).state }))
+		expect([client.httpStatus, client.message]).toEqual([409, "GitHub refused the App's client secret; its administrator stores the current one"])
+		for (const refusal of [code, client]) {
+			expect(refusal.message).not.toContain(SECRET)
+			expect(refusal.message).not.toContain('one-time-code')
+		}
+		expect(w.github.exchanged.map((exchange) => exchange.clientSecret)).toEqual([SECRET, SECRET])
 		w.github.exchangeFails = new GitHubUserAuthorizationError('unavailable')
 		expect(await refusal(completeGitHubAccountLinkUseCase(context(w), { code: 'one-time', state: (await started(w)).state }))).toBe(502)
 		expect(w.links.size).toBe(0)
@@ -274,8 +296,25 @@ describe('linking a GitHub account', () => {
 		await storeSecret(w)
 		w.links.set('p-bob', { principalId: 'p-bob', githubUserId: 4242, login: 'ada-gh', linkedAt: 1 })
 		const { state } = await started(w)
-		expect(await refusal(completeGitHubAccountLinkUseCase(context(w), { code: 'one-time', state }))).toBe(409)
+		const refusal = await refused(completeGitHubAccountLinkUseCase(context(w), { code: 'one-time', state }))
+		expect([refusal.httpStatus, refusal.message]).toEqual([409, 'this GitHub account is linked to another person; they unlink it first'])
 		expect(w.links.get('p-ada')).toBeUndefined()
+	})
+
+	test('IAM refusing the person as disabled or no person is told apart from an account linked elsewhere', async () => {
+		const w = await world()
+		await storeSecret(w)
+		const { state } = await started(w)
+		const refusingIam: GitHubAccountLinks = {
+			...links(w),
+			link: () =>
+				Promise.reject(
+					new RpcError({ httpStatus: 409, type: GITHUB_ACCOUNT_NOT_A_PERSON_ERROR, message: 'only an enabled person links a GitHub account' }),
+				),
+		}
+		const refusal = await refused(completeGitHubAccountLinkUseCase({ ...context(w), links: refusingIam }, { code: 'one-time', state }))
+		expect([refusal.httpStatus, refusal.message]).toEqual([403, "your IAM account is disabled or is not a person's, so it links no GitHub account"])
+		expect(w.links.size).toBe(0)
 	})
 
 	test('unlinking removes the link', async () => {
@@ -284,6 +323,20 @@ describe('linking a GitHub account', () => {
 		await completeGitHubAccountLinkUseCase(context(w), { code: 'one-time', state: (await started(w)).state })
 		expect(await unlinkGitHubAccountUseCase(context(w))).toEqual({ account: null, available: true })
 		expect(w.links.size).toBe(0)
+	})
+
+	test('maintenance removes started links past their deadline, and keeps the others', async () => {
+		const w = await world()
+		await storeSecret(w)
+		await started(w)
+		w.now += 60
+		const open = await started(w, person('p-bob'))
+		const firstDeadline = w.now - 60 + LINK_STATE_TTL_SECONDS
+		expect(await w.db.githubAccounts.deleteExpiredStates(firstDeadline - 1)).toBe(0)
+		expect(await w.db.githubAccounts.deleteExpiredStates(firstDeadline)).toBe(1)
+		expect((await completeGitHubAccountLinkUseCase(context(w, person('p-bob')), { code: 'one-time', state: open.state })).account).not.toBeNull()
+		// Bob's state was consumed and Ada's swept: nothing is left for a later pass.
+		expect(await w.db.githubAccounts.deleteExpiredStates(w.now + 10 * LINK_STATE_TTL_SECONDS)).toBe(0)
 	})
 
 	test('without a client secret, or without IAM, nothing links', async () => {

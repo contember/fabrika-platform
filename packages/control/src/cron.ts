@@ -59,6 +59,8 @@ export interface MaintenanceSummary {
 	releases: OperationsReleaseProjectionSummary
 	/** Relayed mail: queued messages re-enqueued, final messages whose content was forgotten. */
 	mail: MailMaintenanceSummary
+	/** Started GitHub account links past their deadline, removed. */
+	githubLinkStates: number
 	/** `dev` workspace sandboxes parked after their idle period, sandboxes removed, and what failed. */
 	dev: DevMaintenanceSummary
 	/** Restores and orphaned migrations taken over, daily backups carried on and started (ADR-0070 §8–§9). */
@@ -172,6 +174,8 @@ export async function runMaintenance(env: Env, options: MaintenanceOptions = {})
 	if (mail.requeued > 0 || mail.purged > 0 || mail.collected > 0) {
 		console.info(`mail maintenance: requeued=${mail.requeued} purged=${mail.purged} collected=${mail.collected}`)
 	}
+	const githubLinkStates = await persistence.githubAccounts.deleteExpiredStates(now())
+	if (githubLinkStates > 0) console.info(`GitHub account links: expired=${githubLinkStates} started links removed`)
 	// Before the backups, which may spend the rest of the pass: an expired key stops the application's jobs.
 	// On every provider: a key a succeeded run handed is the one the running version holds, before anything renews it.
 	const handedKeys = await persistence.workloadCredentials.confirmHanded()
@@ -222,6 +226,7 @@ export async function runMaintenance(env: Env, options: MaintenanceOptions = {})
 		operations,
 		releases,
 		mail,
+		githubLinkStates,
 		dev,
 		backups,
 		workloadKeys,

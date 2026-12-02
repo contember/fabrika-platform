@@ -78,6 +78,11 @@ export class GitHubAccountRepository {
 		])
 	}
 
+	/** Remove every started link past its deadline, which nobody can finish any more; answers how many went. */
+	async deleteExpiredStates(now: number): Promise<number> {
+		return (await this.db.prepare('DELETE FROM github_account_link_states WHERE expires_at <= ?').bind(now).run()).meta.changes
+	}
+
 	/** Take a started link once: deleted before anything else reads it, whoever presents it; null when unknown or used. */
 	async consumeState(stateHash: string): Promise<GitHubAccountLinkStateRow | null> {
 		return await this.db
