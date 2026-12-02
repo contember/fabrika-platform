@@ -656,6 +656,10 @@ function AccountMenu({ session }: { session: ConsoleSession | null }) {
 					Your builder connections
 				</Link>
 				<PasskeysItem session={session} onOpen={() => setOpen(false)} />
+				<Link to="account/github" className="account-item" onClick={() => setOpen(false)}>
+					<Icon name="link" />
+					GitHub account
+				</Link>
 				{session !== null && <SecondFactor session={session} />}
 				<ThemeToggle />
 				{session !== null && <SignOut session={session} />}

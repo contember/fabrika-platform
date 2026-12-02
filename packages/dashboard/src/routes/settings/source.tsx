@@ -166,7 +166,67 @@ export function ConnectedConnections(
 					</tr>
 				))}
 			</Table>
+			{connections.length > 0 && <AccountLinking connections={connections} invalidate={invalidate} />}
 		</section>
+	)
+}
+
+/**
+ * Whether each App links people's GitHub accounts (ADR-0083): its settings name the console's callback URL, and Control
+ * holds its client secret. An App made before linking gets both once, by hand.
+ */
+function AccountLinking(
+	{ connections, invalidate }: { connections: readonly GitHubSourceConnectionConnectedDto[]; invalidate: () => void },
+) {
+	return (
+		<>
+			<h3>GitHub account linking</h3>
+			<p className="section-note">
+				A person links their GitHub account through an App, so their approving review can approve a pull request's access change. In the App's settings on
+				GitHub, add the callback URL below, generate a client secret and store it here.
+			</p>
+			{connections.map((connection) => (
+				<div key={connection.connectionId} aria-label={`Account linking through ${connection.app.slug}`}>
+					<p>
+						<strong>{connection.app.slug}</strong> {connection.accountLinking?.enabled === true
+							? <Status lamp="ok">Links accounts</Status>
+							: <Status lamp="idle">No client secret stored</Status>}
+					</p>
+					{connection.accountLinking?.callbackUrl != null && <CopyField label="Callback URL" value={connection.accountLinking.callbackUrl} />}
+					<ClientSecretForm connectionId={connection.connectionId} replacing={connection.accountLinking?.enabled === true} onDone={invalidate} />
+				</div>
+			))}
+		</>
+	)
+}
+
+function ClientSecretForm({ connectionId, replacing, onDone }: { connectionId: string; replacing: boolean; onDone: () => void }) {
+	const [value, setValue] = useState('')
+	const [busy, setBusy] = useState(false)
+	const [error, setError] = useState<string | null>(null)
+	async function submit(event: React.FormEvent) {
+		event.preventDefault()
+		setBusy(true)
+		setError(null)
+		try {
+			await api.sourceConnection.setUserAuthorization({ connectionId, clientSecret: value.trim() })
+			setValue('')
+			onDone()
+		} catch (cause) {
+			setError(cause instanceof ApiError ? cause.message : 'The client secret could not be stored.')
+		} finally {
+			setBusy(false)
+		}
+	}
+	return (
+		<form className="form-actions" onSubmit={(event) => void submit(event)}>
+			<label>
+				{replacing ? 'Replace the client secret' : 'Client secret'}
+				<input type="password" autoComplete="off" value={value} onChange={(event) => setValue(event.target.value)} required />
+			</label>
+			<button type="submit" disabled={busy || value.trim() === ''}>{busy ? 'Storing…' : 'Store'}</button>
+			{error !== null && <p className="error-text" role="alert">{error}</p>}
+		</form>
 	)
 }
 
