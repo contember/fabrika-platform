@@ -28,8 +28,7 @@ application. What it needs from IAM is the person, and the person's role in the 
    platform host or a registered resource. `app` is an id of the application in IAM: lowercase, no `@`, and not a
    platform audience or a registered resource's app. The binding lives on the client, so a bound client is served that
    resource alone, with the one scope `identity`. A grant it held for another resource before it was bound mints
-   nothing. A Cloudflare installation supports identity-bound external clients. It does not support MCP authoring yet,
-   so its deploy refuses the authoring switch on, before it deploys anything.
+   nothing. A Cloudflare installation supports identity-bound external clients, as a Zerops one does.
 2. **Its token names the person and carries no permission.** `sub`, `label`, `ptype: user` and `email`, for
    `aud` = the resource and `app` = the id. `perms` is always empty, at the code exchange and at every refresh. No
    installation service or application accepts the token, because none has its audience.
@@ -52,8 +51,8 @@ other resource.
 - An external application gets single sign-on and role-based access without an IAM credential, and without the
   authoring reach of `/mcp`.
 - A role is a name. An application that needs finer rules keeps them itself; IAM does not learn its data.
-- An identity-bound client never turns MCP authoring on: no `/mcp` row, no authoring resource. That is why a
-  Cloudflare installation, which does not support MCP authoring yet, can register them.
+- An identity-bound client never turns MCP authoring on: no `/mcp` row, no authoring resource. MCP authoring is the
+  installation's own switch ([ADR-0089](0089-oauth-clients-are-registered-in-iam-at-runtime.md) §4).
 - `roles` is an additive claim of a resource token. A parser that predates it ignores it. `email` was already a user
   token's claim.
 - **Rollout.** The clients, their bindings and their roles are IAM's registry's since ADR-0089, which describes the

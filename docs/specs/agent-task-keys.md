@@ -144,8 +144,8 @@ Control already authorizes every tool at the coordinates. A task token adds four
    `findAuthoringTarget` answers null and every tool answers 404; the person issues a new task for the new
    environment.
 2. **Path globs.** `applyChangesUseCase` refuses a batch with a path no glob matches (403, naming the paths), beside the
-   protected-path check (`workspaces.ts:477`). Globs match with `Bun.Glob`, as `search_files` does (`workspaces.ts:419`);
-   the MCP host is Bun-only.
+   protected-path check (`workspaces.ts:477`). Globs match with `compileGlob` (`src/glob.ts`, `Bun.Glob`'s
+   syntax on both runtimes), as `search_files` does.
 3. **Budgets.** Control spends a unit before the effect, in one conditional statement
    (`UPDATE agent_task_usage SET commits = commits + 1 WHERE task_id = ? AND commits < ? RETURNING`), the pattern of the
    deploy lock: no read-then-write race, the same on SQLite and Postgres. A spent budget is a 403 that names the budget

@@ -451,6 +451,28 @@ for (const backend of backends) {
 				expect(w.source.calls.at(-1)).toEqual({ kind: 'list-tree', commitSha: sha('a') })
 			})
 
+			test('a glob too complex to test every path names the paths it left unmatched', async () => {
+				const w = await world()
+				const created = await workspace(w)
+				// Distinct a/b names, each needing new states of the pattern's automaton, until its budget runs out.
+				for (let index = 0; index < 2_000; index++) {
+					// The varying bits first, so the names share no long prefix.
+					const name = [...index.toString(2)].reverse().join('').padEnd(40, '0')
+					w.source.contents.set(name.replaceAll('0', 'a').replaceAll('1', 'b'), '')
+				}
+				const search = (text?: string) =>
+					searchFilesUseCase(w.context(author), {
+						workspaceId: created.id,
+						glob: `*a${'?'.repeat(24)}`,
+						maxResults: 10,
+						...(text === undefined ? {} : { text }),
+					})
+				// Both the path listing and the text scan admit paths through the glob.
+				for (const found of [await search(), await search('x')]) {
+					expect(found.incomplete).toContainEqual(expect.stringContaining('the glob is too complex to test every path'))
+				}
+			})
+
 			test('a text search returns the matching lines of the admitted files, literally', async () => {
 				const w = await world()
 				const created = await workspace(w)

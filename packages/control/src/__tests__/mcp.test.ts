@@ -11,10 +11,11 @@ import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-a
 import { controlMcpResource, controlMcpResourceMetadata } from '../../fabrika.service'
 import type { DeployQueue } from '../api/runs'
 import { storedPolicy, storedSettings } from '../approval/categories'
-import { controlMcpRoute } from '../bun/mcp'
+import { processAppRules } from '../bun/app-rules'
 import { createFetchHandler } from '../bun/server'
 import { DevSignals } from '../dev/signals'
 import type { Env } from '../env'
+import { controlMcpRoute } from '../mcp/route'
 import { createHarness, type Harness, harnessDatabase } from './helpers/harness'
 import { allowAllAuth } from './helpers/iam'
 import { fixtureProtect } from './helpers/lock'
@@ -60,7 +61,7 @@ async function fixture(
 		FABRIKA_CONTROL_VAULT_KEY: testVaultKey(),
 		...(options.iamProvisioningKey === undefined ? {} : { FABRIKA_IAM_PROVISIONING_KEY: options.iamProvisioningKey }),
 	}
-	const mcp = controlMcpRoute(env, world.source, provider)
+	const mcp = controlMcpRoute(env, world.source, provider, processAppRules())
 	const served = createFetchHandler(env, provider, unusedSourceConnection('zerops'), mcp, true)
 	return { world, fetch: (request) => served(proxiedRequest(request, { mcp: true })) }
 }

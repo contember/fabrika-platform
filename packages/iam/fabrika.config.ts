@@ -6,7 +6,7 @@
 // them as plaintext. The Custom Domain route comes from `ctx.domain` (`FABRIKA_IAM_HOSTNAME` in the
 // standalone Oblaka adapter).
 
-import { CONTROL_APP_ID, CONTROL_CLI_RESOURCES } from '@fabrika/control-contract'
+import { CONTROL_APP_ID, CONTROL_CLI_RESOURCES, CONTROL_MCP_RESOURCE } from '@fabrika/control-contract'
 import { type EmailTransportConfig, readEmailTransportConfig } from '@fabrika/email'
 import { isHttpOrigin } from '@fabrika/email/platform'
 import { builtinEmailProviders } from '@fabrika/email/providers'
@@ -23,7 +23,12 @@ import {
 	Worker,
 	workerTraces,
 } from '@fabrika/provider-cloudflare'
-import { assertCloudflareMcpAuthoringOff, MCP_CLIENTS_VARIABLE, refuseMcpClientsVariable } from '@fabrika/provider-cloudflare/installation'
+import {
+	cloudflareMcpAuthoring,
+	MCP_AUTHORING_VARIABLE,
+	MCP_CLIENTS_VARIABLE,
+	refuseMcpClientsVariable,
+} from '@fabrika/provider-cloudflare/installation'
 import { parseOAuthConfig } from './src/oauth-config'
 import { parseAdminAudiences } from './src/services'
 
@@ -51,6 +56,8 @@ interface RemoteConfig {
 	controlUrl?: string
 	/** The installation's hostnames (IAM's, the console's and Operations'), which no external application's resource may be on. */
 	hosts: readonly string[]
+	/** The installation's MCP authoring switch (ADR-0089 §4): IAM registers the console's `/mcp` while it is on. */
+	mcpAuthoring: boolean
 }
 
 interface AuthenticationConfig {
@@ -121,12 +128,13 @@ const controlUrl = (source: EnvironmentSource): string | undefined => {
 
 /**
  * IAM's `OAUTH_CONFIG` on a Cloudflare installation: the command-line client's resources on the console's origin,
- * recomputed on every deploy so a release that changes the presets converges with no other step, and the
+ * recomputed on every deploy so a release that changes the presets converges with no other step, with the console's
+ * `/mcp` while MCP authoring is on, as Control's proxy publishes it from the same switch (ADR-0049), and the
  * installation's hosts, which IAM checks a registered external application against (ADR-0089). The clients are rows in
  * IAM's registry. Without a console origin OAuth stays off. The result passes IAM's own boot parser here, so a value IAM
  * would refuse stops the deploy instead.
  */
-const oauthConfig = (control: string | undefined, hosts: readonly string[]): string => {
+const oauthConfig = (control: string | undefined, hosts: readonly string[], mcpAuthoring: boolean): string => {
 	if (control === undefined) return ''
 
 	const resources: OAuthResourceDto[] = CONTROL_CLI_RESOURCES.map(({ path, grants }) => ({
@@ -139,6 +147,7 @@ const oauthConfig = (control: string | undefined, hosts: readonly string[]): str
 		})),
 		client: 'cli',
 	}))
+	if (mcpAuthoring) resources.push(mcpResource(control))
 	const config = JSON.stringify({ resources, hosts })
 	parseOAuthConfig(config)
 	if (new TextEncoder().encode(config).length > WORKER_VARIABLE_MAX_BYTES) {
@@ -150,12 +159,23 @@ const oauthConfig = (control: string | undefined, hosts: readonly string[]): str
 	return config
 }
 
+/** The console's `/mcp`, served to the managed clients only (no `client: 'cli'`), under its one scope `authoring`. */
+const mcpResource = (control: string): OAuthResourceDto => ({
+	app: CONTROL_APP_ID,
+	resource: `${control}${CONTROL_MCP_RESOURCE.path}`,
+	defaultScopes: [CONTROL_MCP_RESOURCE.scope],
+	scopeGrants: [{ scope: CONTROL_MCP_RESOURCE.scope, permissions: CONTROL_MCP_RESOURCE.actions.map((action) => ({ action })) }],
+})
+
 const remoteConfig = (env: string, domain: string | undefined, source: EnvironmentSource): RemoteConfig => {
 	refuseMcpClientsVariable(source[MCP_CLIENTS_VARIABLE], MCP_CLIENTS_VARIABLE)
-	assertCloudflareMcpAuthoringOff(source)
+	const mcpAuthoring = cloudflareMcpAuthoring(source)
 	const authentication = authenticationConfig(source)
 	const email = emailConfig(source)
 	const control = controlUrl(source)
+	if (mcpAuthoring && control === undefined) {
+		throw new Error(`${MCP_AUTHORING_VARIABLE}=on needs FABRIKA_CONTROL_URL, the console's origin its /mcp resource is on`)
+	}
 	const operationsHost = source['OPERATIONS_HOSTNAME']
 	// Spelled as a URL spells a hostname, the only form IAM's parser takes.
 	const hosts = [
@@ -198,6 +218,7 @@ const remoteConfig = (env: string, domain: string | undefined, source: Environme
 		email,
 		...(control === undefined ? {} : { controlUrl: control }),
 		hosts,
+		mcpAuthoring,
 	}
 }
 
@@ -227,7 +248,7 @@ const buildVars = (config: RemoteConfig | 'local', source: EnvironmentSource): R
 
 	return {
 		HUMAN_EMAIL_DOMAINS: config.humanEmailDomains,
-		OAUTH_CONFIG: oauthConfig(config.controlUrl, config.hosts),
+		OAUTH_CONFIG: oauthConfig(config.controlUrl, config.hosts, config.mcpAuthoring),
 		// Only when named: an empty ADMIN_AUDIENCES means "no JWT may administer", so a `?? ''`
 		// default would lock the console out of every install instead of falling back to its app id.
 		...(config.adminAudiences === undefined ? {} : { ADMIN_AUDIENCES: config.adminAudiences }),

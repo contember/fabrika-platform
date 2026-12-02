@@ -1,12 +1,10 @@
 import { MCP_AUTHORING_VARIABLE, parseMcpAuthoring, readEnv } from '@fabrika/installation-init'
 
 /**
- * The MCP authoring switch (ADR-0089 §4) of a Cloudflare installation, read where it enters a stage. MCP authoring is
- * not supported on Cloudflare yet, so `on` is refused. The change that adds it (open PRs #408 and #409; whichever lands
- * second) wires the switch into the composition here.
+ * The MCP authoring switch (ADR-0089 §4) of a Cloudflare installation, read where it enters a stage: IAM's, which
+ * registers the console's `/mcp` as an OAuth resource, and the control plane's, whose proxy publishes the `/mcp` row and
+ * whose Worker serves it. Both read the same variable, so the two stages agree. Unset is off; anything but `on` or `off`
+ * is refused.
  */
-export const assertCloudflareMcpAuthoringOff = (env: Readonly<Record<string, string | undefined>>): void => {
-	if (parseMcpAuthoring(readEnv(env, MCP_AUTHORING_VARIABLE), MCP_AUTHORING_VARIABLE) === true) {
-		throw new Error(`${MCP_AUTHORING_VARIABLE}=on: a Cloudflare installation does not support MCP authoring yet`)
-	}
-}
+export const cloudflareMcpAuthoring = (env: Readonly<Record<string, string | undefined>>): boolean =>
+	parseMcpAuthoring(readEnv(env, MCP_AUTHORING_VARIABLE), MCP_AUTHORING_VARIABLE) === true

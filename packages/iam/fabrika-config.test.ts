@@ -373,12 +373,36 @@ describe('IAM resource graph', () => {
 		])
 	})
 
-	test('refuses MCP authoring switched on, which a Cloudflare installation does not support yet, and a malformed switch', () => {
+	test("MCP authoring on registers the console's /mcp for the managed clients (ADR-0049); off, unset or malformed does not", () => {
 		const relayed = { ...REMOTE_SOURCE, FABRIKA_CONTROL_URL: 'https://console.example.com', FABRIKA_IAM_PROVISIONING_KEY: 'px_provisioning' }
 		const build = (value: string) => () => buildIamWorker({ env: 'prod', domain: REMOTE_DOMAIN }, { ...relayed, FABRIKA_PLATFORM_MCP_AUTHORING: value })
-		expect(build('on')).toThrow('FABRIKA_PLATFORM_MCP_AUTHORING=on: a Cloudflare installation does not support MCP authoring yet')
+		const resources = (value: string) => parseOAuthConfig(build(value)().options.vars?.['OAUTH_CONFIG'])?.resources
+		expect(resources('on')?.find(({ resource }) => resource === 'https://console.example.com/mcp')).toEqual({
+			app: 'vozka',
+			resource: 'https://console.example.com/mcp',
+			defaultScopes: ['authoring'],
+			scopeGrants: [{
+				scope: 'authoring',
+				permissions: [
+					{ action: 'source.workspace.read' },
+					{ action: 'source.workspace.write' },
+					{ action: 'source.pull-request.create' },
+					{ action: 'deploy.trigger' },
+					{ action: 'deploy.read' },
+				],
+			}],
+		})
+		for (const off of ['off', '']) {
+			expect(resources(off)?.map(({ resource }) => resource)).toEqual([
+				'https://console.example.com/api/rpc',
+				'https://console.example.com/operations/api/rpc',
+			])
+		}
 		expect(build('enabled')).toThrow('FABRIKA_PLATFORM_MCP_AUTHORING must be on or off')
-		expect(build('off')().options.vars?.['OAUTH_CONFIG']).not.toBe('')
+		expect(() => buildIamWorker({ env: 'prod', domain: REMOTE_DOMAIN }, { ...relayed, FABRIKA_CONTROL_URL: '', FABRIKA_PLATFORM_MCP_AUTHORING: 'on' }))
+			.toThrow(
+				'FABRIKA_PLATFORM_MCP_AUTHORING=on needs FABRIKA_CONTROL_URL',
+			)
 	})
 
 	test('refuses the former OAuth client list before it builds anything, whatever the rest of the input (ADR-0089)', () => {

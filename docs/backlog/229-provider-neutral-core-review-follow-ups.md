@@ -41,8 +41,8 @@ Cloudflare version without its IAM schema until the next deploy; the rest are sm
 **The Bun host and the provider CLI (WU7–WU8).**
 
 8. MCP refuses only a missing `authoring`, not an empty `protectedFiles` or a name with `/`, which can never match the
-   basename comparison in `packages/control/src/api/workspaces.ts` (`packages/control/src/bun/mcp.ts`). Only Zerops
-   declares it today, with two valid names.
+   basename comparison in `packages/control/src/api/workspaces.ts` (`packages/control/src/mcp/route.ts`). Zerops and
+   Cloudflare declare it today, with valid names only.
 9. An unscoped `--provider=<name>` of a platform command now means `@fabrika/provider-<name>/installation`
    (`packages/cli/src/index.ts`), so a third-party unscoped package no longer resolves.
 10. `fabrika namespace --help` without `--provider` no longer lists the Zerops options.
