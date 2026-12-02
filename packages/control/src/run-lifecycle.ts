@@ -78,6 +78,7 @@ import {
 	recordedFilesLocation,
 	recordedMaintenance,
 	recordedObjects,
+	runningBackup,
 	startMigration,
 } from './data-operations'
 import {
@@ -151,7 +152,10 @@ export interface RunDeps {
 	provider: ControlProvider
 	lock: DeployLocks
 	leaseClock?: LeaseClock
-	/** The clock a migrating deploy sets its deadline by and waits on for the new version (ADR-0069 §3); real time by default. */
+	/**
+	 * The clock a migrating deploy sets its deadline by and waits on for the new version (ADR-0069 §3), and a run's wait
+	 * for a running backup is measured by; real time by default.
+	 */
 	opsClock?: LeaseClock
 	/** Where a namespace rebuild a deploy could not settle is handed to a `reconcile` job. */
 	queue?: Pick<JobQueue<ControlJobMessage>, 'send'>
@@ -232,6 +236,8 @@ export interface RunDeps {
 export interface DeployJobMessage {
 	runId: string
 	dryRun?: boolean
+	/** The backup the run was deferred for (`DATA_OPERATION_WAIT_S`), which its log names once it starts. */
+	waitingOn?: string
 	/** Absent on a deploy job — declared so the union discriminates and pre-namespace payloads still decode. */
 	kind?: undefined
 }
@@ -643,11 +649,24 @@ export class RunInvocation {
 
 type DeployStatus = 'running' | 'awaiting_approval' | 'succeeded' | 'failed' | 'skipped' | 'deferred'
 
+/**
+ * How long a run waits for a running backup of its environment before it fails as one that is not open: below
+ * the stale-run sweep's 30 minutes (`STALE_RUN_MAX_AGE_S`), which fails a run pending longer.
+ */
+export const DATA_OPERATION_WAIT_S = 20 * 60
+
+/** How long the run has been pending, in seconds by the operations clock. */
+function pendingSeconds(deps: Pick<RunDeps, 'opsClock'>, run: RunRow): number {
+	return Math.max(0, Math.floor((deps.opsClock?.now() ?? Date.now()) / 1000) - run.created_at)
+}
+
 /** A deploy's status, and whether its provider confirmed that nothing runs the version it rolled back. */
 interface DeployResult {
 	readonly runId: string
 	readonly status: DeployStatus
 	readonly replacedRunning?: true
+	/** A `deferred` run's backup, which the next delivery carries. */
+	readonly waitingOn?: string
 }
 
 /**
@@ -673,7 +692,10 @@ async function refreshPullRequestChecks(
  * Core owns locking and terminal database transitions. The provider owns source delivery, deploy
  * mechanics, external operation ids, reconciliation, and provider-managed secret semantics.
  */
-export async function executeDeploy(deps: RunDeps, message: DeployJobMessage): Promise<{ runId: string; status: DeployStatus }> {
+export async function executeDeploy(
+	deps: RunDeps,
+	message: DeployJobMessage,
+): Promise<{ runId: string; status: DeployStatus; waitingOn?: string }> {
 	const candidate = await deps.repositories.runs.getRun(message.runId)
 	if (candidate === null) {
 		return { runId: message.runId, status: 'skipped' }
@@ -826,6 +848,11 @@ async function deployUnder(
 		const run = await invocation.read()
 		if (run === null || run.status !== 'pending') return { runId, status: 'skipped' }
 		if (invocation.cancelled) return await settleCancelledInvocation(deps, invocation)
+		// A running backup ends without a person, so the run waits for it pending, up to a bound the sweep allows.
+		const operation = operationDeploy ? null : await runningBackup(deps, { appId: run.app_id, env: run.env })
+		if (operation !== null && pendingSeconds(deps, run) < DATA_OPERATION_WAIT_S) {
+			return { runId, status: 'deferred', waitingOn: operation.id }
+		}
 		const namespaceId = dryRun || deps.provider.namespaces?.republish === undefined
 			? null
 			: (await deps.repositories.registry.getAppEnv(run.app_id, run.env))?.namespace_id ?? null
@@ -843,6 +870,9 @@ async function deployUnder(
 		const startedLogKey = startedRun.log_key
 		const runLogs = new RunLogWriter(deps.logs, startedLogKey, runId)
 		logWriter = runLogs
+		if (message.waitingOn !== undefined) {
+			runLogs.log(`waited for the backup ${message.waitingOn} to end; started ${pendingSeconds(deps, run)} s after the run was created`)
+		}
 		const app = await deps.repositories.registry.getApp(run.app_id)
 		const appEnv = await deps.repositories.registry.getAppEnv(run.app_id, run.env)
 		if (app === null || appEnv === null) {
@@ -876,7 +906,10 @@ async function deployUnder(
 		// Read under the lease every data operation holds, so no transition moves while this deploy runs.
 		const maintenance = operationDeploy ? 'open' : await recordedMaintenance(deps, { appId: app.id, env: appEnv.env })
 		if (maintenance !== 'open') {
-			throw new Error(`the environment is not open (${maintenance}): a data operation must open it before it deploys`)
+			const running = operation === null
+				? ''
+				: `; the backup ${operation.id} still runs ${Math.round(DATA_OPERATION_WAIT_S / 60)} minutes after the run was created`
+			throw new Error(`the environment is not open (${maintenance}): a data operation must open it before it deploys${running}`)
 		}
 		const sourceBinding = await loadSourceBinding(deps, app)
 		const appInput = providerApp(app, run)

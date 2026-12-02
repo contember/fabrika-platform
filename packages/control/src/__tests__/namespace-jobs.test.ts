@@ -7,16 +7,18 @@
 // nobody attached, and a redelivered message never re-runs finished work.
 
 import type { AuthContext } from '@fabrika/auth'
-import { SqlDeployLocks } from '@fabrika/platform'
+import { SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, ProviderDeploymentNamespace, ProviderEnvelope } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { type NamespaceJobDeps, republishNamespace, runNamespaceJob } from '../api/namespaces'
 import { decodeControlJobMessage, runControlJob } from '../consumer'
 import type { Env } from '../env'
+import { acquireLease, runLeaseKey } from '../lease'
 import type { ControlJobMessage, NamespaceJobMessage, PullRequestAccessJobMessage } from '../run-lifecycle'
 import type { ControlRpcDeps } from '../services'
 import { createHarness, type Harness } from './helpers/harness'
 import { heldLeases, makeFakeLock } from './helpers/lock'
+import { providerEnvironment } from './helpers/provider'
 import { rpcRequest, rpcResult } from './helpers/rpc'
 
 const target = (phase: string): ProviderEnvelope => ({ provider: 'harbor', version: 1, payload: { phase } })
@@ -440,6 +442,10 @@ describe('namespace provisioning outlives the request that asked for it', () => 
 
 		expect(decodeControlJobMessage({ runId: 'run-1' })).toEqual({ runId: 'run-1' })
 		expect(decodeControlJobMessage({ runId: 'run-1', dryRun: true })).toEqual({ runId: 'run-1', dryRun: true })
+		// The data operation a deferred run waits for rides along; a malformed one is dropped, never the delivery.
+		const operation = '01a237f8-507b-70c1-8ead-da3516d7a228'
+		expect(decodeControlJobMessage({ runId: 'run-1', waitingOn: operation })).toEqual({ runId: 'run-1', waitingOn: operation })
+		expect(decodeControlJobMessage({ runId: 'run-1', waitingOn: 'not an id' })).toEqual({ runId: 'run-1' })
 		expect(decodeControlJobMessage({ kind: 'namespace', namespaceId: 'apps-prod', mutation: 'reconcile' })).toEqual({
 			kind: 'namespace',
 			namespaceId: 'apps-prod',
@@ -471,6 +477,32 @@ describe('namespace provisioning outlives the request that asked for it', () => 
 			runId: 'missing',
 			status: 'skipped',
 		})
+	})
+
+	test('a deploy deferred for a running backup is queued again with the backup it waits for', async () => {
+		const harness = createHarness()
+		const sent: ControlJobMessage[] = []
+		await harness.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+		await harness.repositories.registry.upsertAppEnv(providerEnvironment('notes', 'prod', { domain: 'notes.example.com' }))
+		const lease = await acquireLease(new SqlDeployLocks(harness.d1), runLeaseKey('notes', 'prod'))
+		if (lease === null) throw new Error('lease missing')
+		const backup = uuidv7()
+		const generation = await harness.repositories.dataOperations.allocateGeneration('notes', 'prod')
+		await harness.repositories.dataOperations.create(
+			{ id: backup, appId: 'notes', env: 'prod', kind: 'backup', step: 'verify', targetMode: 'open', generation, actor: 'user:test' },
+			lease.fence(),
+		)
+		await lease.release()
+		const runId = uuidv7()
+		await harness.repositories.runs.createRun({ id: runId, appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'webhook', actor: 'github' })
+
+		expect(await runControlJob(jobEnv(harness, sent), namespacedProvider(recording()), { runId })).toEqual({
+			kind: 'deploy',
+			runId,
+			status: 'deferred',
+			waitingOn: backup,
+		})
+		expect(sent).toEqual([{ runId, waitingOn: backup }])
 	})
 })
 
