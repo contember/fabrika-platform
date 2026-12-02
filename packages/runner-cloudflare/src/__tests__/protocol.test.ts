@@ -24,3 +24,12 @@ test('scheduled backstop payload requires a finite deadline and projects schedul
 		expect(backstopPayloadSchema.safeParse(payload).success).toBe(false)
 	}
 })
+
+test("status carries the code update delay a newer runner deployed with, accepts an older runner's without one, and refuses one Cloudflare would not take", () => {
+	const status = { runId: 'run', state: 'succeeded', startedAt: 1 } satisfies RunnerStatus
+	expect(parseRunnerStatus(status, 'run')).toEqual(status)
+	expect(parseRunnerStatus({ ...status, codeUpdateDelaySeconds: 300 }, 'run')).toEqual({ ...status, codeUpdateDelaySeconds: 300 })
+	for (const codeUpdateDelaySeconds of [-1, 86_401, 1.5, Infinity, '300', null]) {
+		expect(() => parseRunnerStatus({ ...status, codeUpdateDelaySeconds }, 'run')).toThrow('runner returned malformed status')
+	}
+})

@@ -158,7 +158,8 @@ this one import.
   workload keys, mail, the platform transport, the Operations DSN, the IAM RPC key and the proxy secret. The executor
   parses what its job carries with `parseManagedEnvironment` (`@fabrika/auth-core`, in `command.ts`), and an entry is a
   secret exactly when it is a `credential` (`isManagedCredential`, fail closed); the identities, origins and the release
-  are plain vars. `wrangler deploy --secrets-file` (wrangler 4.74 or newer) reads them from a 0600 file in a
+  are plain vars. `wrangler deploy --secrets-file` (wrangler 4.74 or newer) reads them, as JSON, which wrangler never
+  expands (from 4.153 it expands `$VAR` in a dotenv file, process values first), from a 0600 file in a
   directory of its own, removed however the deploy ends; never write one into a generated config. After the deploy,
   `deleteStaleSecrets` deletes each framework secret the Worker still holds that this deploy no longer writes.
 - **Control writes a re-issued workload key without a deploy** (`managedCredentials`, `src/worker-secrets.ts`): it reads
@@ -173,9 +174,19 @@ this one import.
   with `code_update_strategy: immediate`; `reconcile` does the same for a rollback run a successor settles
   (`ProviderReconcileInput.rollback`). A split is refused. The call is bounded at 30 s (`CODE_UPDATE_TIMEOUT_MS`); a
   failure or a timeout is one run-log line and the run still succeeds: the rollback is deployed, and the deferred update
-  reaches the objects within 300 s. Only an accepted update returns `replacedRunning: true` from `deploy`, which lets
+  reaches the objects within the delay the runner reported (300 s). Only an accepted update returns `replacedRunning: true` from `deploy`, which lets
   Control open a rewound object after 30 s instead of 360 s; `reconcile` never returns it. Every other deploy keeps the
   deferred default.
+- **Every application deploy pins its objects' code update** (`wranglerDeploy`, `src/code-update.ts`): the application
+  Worker's `wrangler deploy` passes `--durable-objects-code-update-mode deferred 300s` (`APPLICATION_CODE_UPDATE_DELAY_S`
+  of `@fabrika/provider-contract`, which Control's waits derive from), its proxy and every other Worker pass none. The
+  strategy belongs to one deployment, so a deploy that names none gets Cloudflare's current default, which Cloudflare has
+  changed before. The runner reports the delay in its status (`codeUpdateDelaySeconds`). A platform component names its
+  own only through `codeUpdateDelay` (the runner: `RUNNER_ROLLOUT_GRACE_S`, its container's rollout grace); an
+  application config that sets `durable_objects.code_update_strategy`, or any `durable_objects` key but `bindings`, is
+  refused (`src/bounds.ts`). It needs wrangler 4.141 or newer; an older one refuses the flag and fails the deploy. Every
+  deploy also passes `--no-upload-source-maps`: wrangler 4.150 started uploading source maps by default, and the
+  platform's uploads stay as they were (Operations holds the application's source maps).
 - **Control issues a proxy secret per environment** because the provider declares `applicationHopSecret`
   (`createCloudflareControlProvider`): the application Worker forwards every request it does not serve itself (the SPA
   and link mounts' static requests, ADR-0065 §9) to its object with it, and the object refuses a request without it.

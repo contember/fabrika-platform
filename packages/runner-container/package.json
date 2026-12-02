@@ -22,7 +22,8 @@
 		"zod": "^3.25.76",
 		"@fabrika/check": "workspace:*",
 		"@fabrika/control-contract": "workspace:*",
-		"@fabrika/provider-cloudflare": "workspace:*"
+		"@fabrika/provider-cloudflare": "workspace:*",
+		"@fabrika/provider-contract": "workspace:*"
 	},
 	"devDependencies": {
 		"@types/bun": "^1.4.3"

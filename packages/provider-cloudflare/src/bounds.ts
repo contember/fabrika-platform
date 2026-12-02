@@ -317,6 +317,21 @@ const assertIamIdentity = (worker: string, binding: unknown, props: unknown, nam
 	}
 }
 
+/**
+ * `durable_objects` holds only bindings: how a deployment updates the objects' code (`code_update_strategy`) is the
+ * platform's, which pins it on the command line, and Control's waits after a deploy rest on that value.
+ */
+const assertObjectsBindingsOnly = (worker: string, objects: unknown): void => {
+	const keys = typeof objects === 'object' && objects !== null ? Object.keys(objects) : []
+	const key = keys.find((name) => name !== 'bindings')
+	if (key === undefined) return
+	throw new Error(
+		key === 'code_update_strategy'
+			? `cloudflare: Worker \`${worker}\` sets \`durable_objects.code_update_strategy\`; the platform sets how its objects take up a deploy's code`
+			: `cloudflare: Worker \`${worker}\` sets \`durable_objects.${key}\`, which an app may not configure`,
+	)
+}
+
 /** Every remote name a config's bindings carry, beside the services. */
 const assertResourceBindings = (worker: string, config: WranglerConfig, names: ApplicationNames): void => {
 	const binds = (kind: string, remote: unknown): void => assertOwnRemote(`Worker \`${worker}\` binds ${kind}`, remote, names)
@@ -585,6 +600,7 @@ export const assertGeneratedConfigs = (configs: readonly GeneratedConfig[], boun
 			}
 		}
 		assertOwnRemote('the Worker is named', config.name, names)
+		assertObjectsBindingsOnly(worker, config.durable_objects)
 		if (isPlatformProxy(generated, bounds)) assertServices(worker, config, names, 'proxy', {})
 		else assertServices(worker, config, names, 'application', bounds.connectors)
 		assertResourceBindings(worker, config, names)

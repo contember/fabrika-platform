@@ -5,7 +5,7 @@
  * Optional: FABRIKA_CONTROL_ENV (defaults to prod).
  */
 
-import { deployCloudflareConfig } from '@fabrika/provider-cloudflare'
+import { deployCloudflareConfig, RUNNER_ROLLOUT_GRACE_S } from '@fabrika/provider-cloudflare'
 import { resolve } from 'node:path'
 
 const dryRun = process.argv.includes('--dry-run')
@@ -28,6 +28,8 @@ const main = async (): Promise<void> => {
 		dryRun,
 		// This IS the platform deploying itself; an application deploy through the runner never gets this.
 		platformResources: 'allow',
+		// A run in flight keeps its object's code until its container's rollout grace ends.
+		codeUpdateDelay: RUNNER_ROLLOUT_GRACE_S,
 	})
 	console.log(`\n${result.appId} → ${result.env}: ${result.status}`)
 	for (const step of result.steps) {

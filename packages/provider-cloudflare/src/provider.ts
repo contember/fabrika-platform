@@ -30,7 +30,13 @@ import {
 	OPS_REHEARSAL_OBJECT,
 	parseManagedEnvironment,
 } from '@fabrika/auth-core'
-import { type DeployStepResult, type ProviderManagedEnvironment, runSteps, type SchemaReconciler } from '@fabrika/provider-contract'
+import {
+	APPLICATION_CODE_UPDATE_DELAY_S,
+	type DeployStepResult,
+	type ProviderManagedEnvironment,
+	runSteps,
+	type SchemaReconciler,
+} from '@fabrika/provider-contract'
 import { isPolicyOrigin } from '@fabrika/proxy-core/headers'
 import { contractProxyTable, FABRIKA_PROXY_MANIFEST_JSON } from '@fabrika/proxy-core/manifest'
 import { createHash } from 'node:crypto'
@@ -49,6 +55,7 @@ import {
 	generateWranglerConfigs,
 } from './bounds'
 import { runnerWorkerGraph } from './checkout'
+import { deferredCodeUpdateArgs } from './code-update'
 import { type CloudflareCollaborators, type CommandResult, defaultCloudflareCollaborators } from './collaborators'
 import { configSchema } from './config-schema'
 import {
@@ -713,6 +720,8 @@ interface StepEnv {
 	 * its files are staged. Null for a deploy that builds its Worker itself.
 	 */
 	readonly prebuilt: { readonly main: string } | null
+	/** How late, in seconds, the deployment of the config's own Worker lets its objects take up the new code; null: Cloudflare's default. */
+	readonly codeUpdateDelay: number | null
 	generatedConfigs: readonly GeneratedConfig[]
 }
 
@@ -735,13 +744,26 @@ const assertPrebuiltConfig = (generated: GeneratedConfig, generatedDir: string, 
 
 /**
  * `wrangler deploy`, with the managed secrets uploaded in the same version when there are any, so the version never
- * serves without them, and a plain var of the same name an older release wrote goes with the old version.
+ * serves without them, and a plain var of the same name an older release wrote goes with the old version. With a
+ * `codeUpdateDelay`, the deployment names its deferred Durable Object code update instead of taking Cloudflare's default.
  */
-const wranglerDeploy = async (env: StepEnv, cwd: string, secrets: Readonly<Record<string, string>>, noBundle: boolean): Promise<void> => {
+const wranglerDeploy = async (
+	env: StepEnv,
+	cwd: string,
+	secrets: Readonly<Record<string, string>>,
+	noBundle: boolean,
+	codeUpdateDelay: number | null,
+): Promise<void> => {
 	const { run, credentials, cf } = env
 	const names = Object.keys(secrets)
 	// A prebuilt bundle is uploaded as the build left it: wrangler bundles nothing, so it reads no source of the checkout.
-	const deploy = noBundle ? ['deploy', '--no-bundle'] : ['deploy']
+	// Source maps stay out of the upload, as before wrangler 4.150 made them a default; Operations holds the application's.
+	const deploy = [
+		'deploy',
+		...(noBundle ? ['--no-bundle'] : []),
+		'--no-upload-source-maps',
+		...(codeUpdateDelay === null ? [] : deferredCodeUpdateArgs(codeUpdateDelay)),
+	]
 	if (run.dryRun) {
 		run.log(`  [dry-run] would run: wrangler ${deploy.join(' ')}${names.length === 0 ? '' : ` with the secrets ${names.join(', ')}`} in ${cwd}`)
 		return
@@ -899,7 +921,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			// The configs oblaka wrote, not the generation checked before the run: a stateful binding can emit differently twice.
 			assertGeneratedConfigs(configs, env.bounds)
 			if (configs.length === 0) {
-				await wranglerDeploy(env, dir, env.managedSecrets, env.prebuilt !== null)
+				await wranglerDeploy(env, dir, env.managedSecrets, env.prebuilt !== null, env.codeUpdateDelay)
 				return
 			}
 			const application = `${run.env}-${applicationWorker(worker).options.name}`
@@ -919,7 +941,13 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				if (isApplication && env.spaAssets !== null && env.prebuilt === null) await stageAssets(env, env.spaAssets, generatedDir)
 				// The checkout's own build step has run by now, so this is the last moment the tree is still ours to check.
 				if (env.platformResources === 'refuse') await assertLiteralAssets(generated, generatedDir)
-				await wranglerDeploy(env, generatedDir, isApplication ? env.managedSecrets : {}, isApplication && env.prebuilt !== null)
+				await wranglerDeploy(
+					env,
+					generatedDir,
+					isApplication ? env.managedSecrets : {},
+					isApplication && env.prebuilt !== null,
+					isApplication ? env.codeUpdateDelay : null,
+				)
 				if (isApplication) applicationDir = generatedDir
 			}
 			// Swept only once every Worker is deployed: a failed sweep must not leave the new application behind the old proxy.
@@ -1010,6 +1038,12 @@ export interface CloudflareDeployerOptions {
 	 * is no build or check step, and the SPA files are already staged. Only an application deploy (`refuse`) takes it.
 	 */
 	readonly prebuilt?: { readonly main: string }
+	/**
+	 * How late, in seconds, a platform component's own Worker lets its Durable Objects take up a deploy's code (the runner:
+	 * `RUNNER_ROLLOUT_GRACE_S`). Absent, the deployment takes Cloudflare's default. Only a platform deploy (`allow`) takes
+	 * it: an application Worker always deploys at `APPLICATION_CODE_UPDATE_DELAY_S`.
+	 */
+	readonly codeUpdateDelay?: number
 }
 
 /** IAM's origin and the installation's provisioning key, as the installation's own deploy holds them. */
@@ -1125,6 +1159,9 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	// An older release's entry exports no object, and a Control older than the runner names no release (ADR-0062).
 	const objectRuntime = run.approved === undefined || (run.approved.framework !== undefined && runsInObject(run.approved.framework))
 	if (options.prebuilt !== undefined && platformResources !== 'refuse') throw new Error('cloudflare: only an application deploy is prebuilt')
+	if (options.codeUpdateDelay !== undefined && platformResources === 'refuse') {
+		throw new Error("cloudflare: an application Worker deploys at the platform's code update delay")
+	}
 	// A prebuilt Worker runs its bundle, whose source the build regenerated from the generated entry in the sandbox.
 	const pinnedEntry = options.prebuilt === undefined ? resolve(loaded.cwd, GENERATED_ENTRY_FILE) : options.prebuilt.main
 	const entry = release !== undefined && pinsGeneratedEntry(release) ? pinnedEntry : null
@@ -1189,6 +1226,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 			: null,
 		spaAssets,
 		prebuilt: options.prebuilt ?? null,
+		codeUpdateDelay: platformResources === 'refuse' ? APPLICATION_CODE_UPDATE_DELAY_S : (options.codeUpdateDelay ?? null),
 		generatedConfigs: [],
 	}
 	const result = await runSteps(buildPlan(loaded.config, worker, env.checks), run, (step) => runStep(step, env))

@@ -59,7 +59,9 @@ bun run bootstrap
 - The Worker must stay separate from the control plane so self-deploys cannot reset active runs.
 - Each account deployment builds the container from its pinned fabrika checkout. Never restore a
   repository-wide registry tag or an upstream image publisher.
-- Keep a 20-minute active rollout grace so runner replacement does not interrupt normal deploys.
+- Keep a 20-minute active rollout grace so runner replacement does not interrupt normal deploys. The runner's own deploy
+  defers its objects' code update as long (`RUNNER_ROLLOUT_GRACE_S`, passed as `codeUpdateDelay` by `bootstrap-runner.ts`
+  and the installation's pair deploy), so a run in flight keeps its `RunnerContainer` on the code it started with.
 - `RUN_LOGS` adopts the control plane's existing R2 bucket. The Worker binds no database.
 - `src/index.ts` exports the `VozkaRunner` class as a type only.
 - Deploy this Worker out of band. It cannot safely deploy itself through itself.

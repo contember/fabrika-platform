@@ -27,6 +27,6 @@
 		"@cloudflare/workers-types": "^4.20260702.1",
 		"@types/bun": "^1.4.3",
 		"oblaka-iac": "^0.0.22",
-		"wrangler": "4.74.0"
+		"wrangler": "4.170.0"
 	}
 }

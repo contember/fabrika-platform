@@ -536,8 +536,8 @@ move it, each to the bucket the application Worker is found to bind.
    and fails with the side restore's `point_failed`.
 8. **Confirm** reads which bucket the application Worker binds. The target: the pointer moves in the same write as the
    step, and the operation waits, across passes, until no instance of the old version can run: the deadlines a
-   migration's deploy uses, 30 s once Cloudflare confirmed the immediate update, otherwise 360 s (`max_delay` and a
-   margin). The source: the runner dropped the field it does not know, and the operation fails (`bucket_not_bound`) and
+   migration's deploy uses, 30 s once Cloudflare confirmed the immediate update, otherwise 360 s (the pinned 300 s
+   `max_delay` and a margin; `confirm` runs in a later step than the deploy, so it holds no reported delay). The source: the runner dropped the field it does not know, and the operation fails (`bucket_not_bound`) and
    opens the source, the pointer unmoved. Anything else fails `unexpected_bucket`, the environment `closed` for an
    operator.
 9. **Seal** the source: Control writes `inspect` at a fresh generation into each listed object's state in the old

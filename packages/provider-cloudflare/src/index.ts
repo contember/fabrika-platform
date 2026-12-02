@@ -11,6 +11,7 @@ export { assertGeneratedConfigs, assertGeneration, generateWranglerConfigs } fro
 export type { ConfigGeneration, DeploymentBounds, GeneratedResource } from './bounds'
 export { parseCloudflareArgs, platformComponents } from './cli-args'
 export type { ParsedCloudflareArgs, PlatformComponent } from './cli-args'
+export { RUNNER_ROLLOUT_GRACE_S } from './code-update'
 export { type CloudflareArtifact, cloudflareArtifact, cloudflareArtifactCodec } from './codec'
 export {
 	type CloudflareCollaborators,

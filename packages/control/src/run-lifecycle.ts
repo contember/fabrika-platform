@@ -660,13 +660,17 @@ function pendingSeconds(deps: Pick<RunDeps, 'opsClock'>, run: RunRow): number {
 	return Math.max(0, Math.floor((deps.opsClock?.now() ?? Date.now()) / 1000) - run.created_at)
 }
 
-/** A deploy's status, and whether its provider confirmed that nothing runs the version it rolled back. */
+/**
+ * A deploy's status, whether its provider confirmed that nothing runs the version it rolled back, and the code update
+ * delay the provider reported.
+ */
 interface DeployResult {
 	readonly runId: string
 	readonly status: DeployStatus
 	readonly replacedRunning?: true
 	/** A `deferred` run's backup, which the next delivery carries. */
 	readonly waitingOn?: string
+	readonly codeUpdateDelaySeconds?: number
 }
 
 /**
@@ -749,11 +753,12 @@ export function operationDeploys(deps: RunDeps): OperationDeploys {
 			const result = await executeDeployUnderLease(deps, { runId }, lease, pointer)
 			lease.assertHeld()
 			const run = await deps.repositories.runs.getRun(runId)
+			const delay = result.codeUpdateDelaySeconds === undefined ? {} : { codeUpdateDelaySeconds: result.codeUpdateDelaySeconds }
 			if (run?.status === 'running') {
 				await settleUnderLease(deps, RunInvocation.underLease(deps, lease, run))
-				return { replacedRunning: false }
+				return { replacedRunning: false, ...delay }
 			}
-			return { replacedRunning: result.replacedRunning === true }
+			return { replacedRunning: result.replacedRunning === true, ...delay }
 		},
 		async finishRun(lease, runId, status) {
 			await finishMigrationRun(deps, lease, runId, status)
@@ -819,6 +824,8 @@ async function deployUnder(
 	const runs = deps.repositories.runs
 	let accepted = false
 	let replacedRunning = false
+	/** The code update delay the provider reported for this deploy, which a failed run may have uploaded too. */
+	let codeUpdateDelaySeconds: number | undefined
 	// Lock order is always app/env, then namespace: a namespace path never takes an app/env lease.
 	let namespaceLease: Lease | null = null
 	let logWriter: RunLogWriter | null = null
@@ -1307,6 +1314,7 @@ async function deployUnder(
 			}
 			await invocation.boundary()
 			if (outcome.state === 'running') return 'running'
+			codeUpdateDelaySeconds = outcome.codeUpdateDelaySeconds
 			let state = outcome.state
 			let exitCode = outcome.exitCode ?? null
 			if (state === 'succeeded') {
@@ -1341,7 +1349,12 @@ async function deployUnder(
 		const guarded = barrierInstalled ? await guardedMigrations(deps, approvedRow, invocation.work.signal) : null
 		if (guarded === null) {
 			const status = await deployRun()
-			return replacedRunning ? { runId, status, replacedRunning: true } : { runId, status }
+			return {
+				runId,
+				status,
+				...(replacedRunning ? { replacedRunning: true } : {}),
+				...(codeUpdateDelaySeconds === undefined ? {} : { codeUpdateDelaySeconds }),
+			}
 		}
 		const pending = guarded.pending.length === 1 ? '1 application migration' : `${guarded.pending.length} application migrations`
 		// The candidate's object records a bookmark before it migrates, so nothing is restricted (ADR-0069 §3).
@@ -1378,6 +1391,7 @@ async function deployUnder(
 					}
 					invocation.lease.assertHeld()
 					if (status === 'running') await settleUnderLease(deps, invocation)
+					return codeUpdateDelaySeconds === undefined ? {} : { codeUpdateDelaySeconds }
 				},
 			},
 		)

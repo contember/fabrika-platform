@@ -66,7 +66,7 @@ ENV PATH="/opt/bun/bin:${PATH}"
 # wrangler on PATH globally: the build bundles with it (`deploy --dry-run --outdir`) and the deploy uploads with it
 # (`deploy --no-bundle`, d1 migrations, secret put), so it must resolve regardless of cwd and never from a checkout.
 # Pinned to match the version the Cloudflare provider builds against.
-RUN bun install -g wrangler@4.74.0
+RUN bun install -g wrangler@4.170.0
 
 WORKDIR /opt/fabrika
 

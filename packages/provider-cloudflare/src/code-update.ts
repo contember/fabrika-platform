@@ -1,10 +1,20 @@
-// The immediate Durable Object code update of a rollback deploy (`ProviderDeployInput.rollback`, ADR-0069 §3). A deploy
-// updates an active object's code deferred, up to 300 s later, so the failed version's instance would keep answering.
-// A deployment created with `code_update_strategy: immediate` resets every active object of the Worker onto the version
-// it deploys at once; the strategy belongs to that deployment alone, so later deploys keep the default.
+// How a deployment updates the code of a Worker's active Durable Objects. Every application deploy pins it deferred at
+// `APPLICATION_CODE_UPDATE_DELAY_S`, so the failed version's instance of a rollback would keep answering that long; the
+// rollback's immediate code update (`ProviderDeployInput.rollback`, ADR-0069 §3) creates a deployment with
+// `code_update_strategy: immediate`, which resets every active object of the Worker onto the version it deploys at once.
+// The strategy belongs to that deployment alone: a later deployment that names none gets Cloudflare's default.
 
 import { z } from 'zod'
 import { applicationScript, cloudflareResult, scriptUrl, type WorkerSecretsOptions } from './worker-secrets'
+
+/**
+ * How long the runner Worker's objects keep a replaced version, in seconds: its container's rollout grace, so a deploy of
+ * the runner neither resets nor stops a run in flight (a run's deadline is 18 minutes).
+ */
+export const RUNNER_ROLLOUT_GRACE_S = 1_200
+
+/** The `wrangler deploy` arguments that pin the deployment's Durable Object code update deferred, at most `seconds` late. */
+export const deferredCodeUpdateArgs = (seconds: number): readonly string[] => ['--durable-objects-code-update-mode', `deferred ${seconds}s`]
 
 const deploymentsSchema = z.object({
 	deployments: z.array(

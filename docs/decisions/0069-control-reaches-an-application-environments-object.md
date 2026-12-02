@@ -300,8 +300,11 @@ the published generation. In `open` that request starts the boot or awaits the o
 the ledger and the migration record. Workload key rotation takes the same lease, so it uploads no version while the
 operation runs.
 
-**Which version answers.** Cloudflare updates an active object's code deferred by default: the old instance keeps
-accepting requests, ops requests included, until it hibernates or `max_delay` passes (300 s by default). An answer from
+**Which version answers.** Cloudflare updates an active object's code deferred: the old instance keeps accepting
+requests, ops requests included, until it hibernates or `max_delay` passes. Cloudflare's default is 300 s and has
+changed before, so every application deploy names its own: deferred at `APPLICATION_CODE_UPDATE_DELAY_S` (300 s), and
+the runner reports the delay it deployed with (`codeUpdateDelaySeconds`). Control waits from the reported delay; a run
+that reports none (an older runner, or a run another invocation settled) is waited for as 300 s. An answer from
 an object that booted and whose ledger lacks the candidate's files therefore comes from the old version still running.
 It is never a rollback. Control asks again until an answer holds every candidate file with its checksum, or until
 `max_delay` plus a margin has passed. Only the new version answers `migration_failed` (422), with its record's outcome
@@ -326,8 +329,8 @@ deadline and does the same. The run's status is the migration's: it succeeds onl
 - **`committed`, never `booted`.** Control publishes the object `inspect` and rewinds it in place to the record's
   bookmark (ADR-0070 §9), so the old code meets exactly its own schema. It then redeploys the last succeeded run's
   commit, keeps the object `inspect` to the deadline counted from that deploy, since the failed version's instance
-  would migrate again on its next boot, and opens the object at a new generation. That deadline is `max_delay` plus
-  a margin, or only `REPLACED_VERSION_DEADLINE_S` (30 s) when the deploy's provider confirmed that nothing runs the
+  would migrate again on its next boot, and opens the object at a new generation. That deadline is the reported
+  `max_delay` plus a margin, or only `REPLACED_VERSION_DEADLINE_S` (30 s) when the deploy's provider confirmed that nothing runs the
   failed version any more (`replacedRunning`: Cloudflare accepted the immediate code update). Only the invocation that
   made the deploy can confirm it; a successor that finds the rollback settled, a run settled by `reconcile`, and a
   failed or timed-out code update all wait the full deadline. The rewind is a step before the redeploy, and an operation never
@@ -436,7 +439,7 @@ accepts.
   read-only migration phase of a release that does not record the bookmark.
 - A migrating deploy restricts nothing. Ordinary events wait for the migration, at most about 30 s, instead of getting
   503 for the length of a backup. Control's run may wait up to `max_delay` for the new version to take over; its own
-  requests keep the old instance awake, so the switch can take the whole 300 s.
+  requests keep the old instance awake, so the switch can take the whole 300 s the platform pins.
 - Upload quiescence covers a request's staged files; a put inside a writing handler relies on the best-effort
   release, so an eviction mid-handler can leave unreferenced bytes until backlog 236 lands.
 - Maintenance depends on R2's availability at a cold start: an environment whose bucket cannot be read answers 503,

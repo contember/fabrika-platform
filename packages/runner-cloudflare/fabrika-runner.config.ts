@@ -22,6 +22,7 @@ import {
 	platformNames,
 	R2Bucket,
 	type ResourceContext,
+	RUNNER_ROLLOUT_GRACE_S,
 	Worker,
 } from '@fabrika/provider-cloudflare'
 
@@ -78,8 +79,9 @@ export const buildRunnerWorker = (ctx: ResourceContext): Worker => {
 				imageBuildContext: '../..',
 				maxInstances: env === 'prod' ? 10 : 3,
 				instanceType,
-				// Deploy containers need enough time to finish or persist terminal state before replacement.
-				rolloutActiveGracePeriod: 1_200,
+				// Deploy containers need enough time to finish or persist terminal state before replacement; the runner's deploy
+				// defers its objects' code update as long (`deployCloudflareConfig`'s `codeUpdateDelay`).
+				rolloutActiveGracePeriod: RUNNER_ROLLOUT_GRACE_S,
 			}),
 			// Run logs + terminal status, keyed by run id — the control plane's bucket, ADOPTED by name.
 			RUN_LOGS: new R2Bucket({ name: names.runLogs }),

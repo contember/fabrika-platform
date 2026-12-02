@@ -6,7 +6,13 @@
 
 import { type OpsDataRefusalReason, type OpsMigrationFailureReason, sha256Hex } from '@fabrika/auth-core'
 import { type BlobStore, type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
-import { abortableWait, type ControlProvider, type ProviderDeployOutcome, ProviderInvocationAbort } from '@fabrika/provider-contract'
+import {
+	abortableWait,
+	APPLICATION_CODE_UPDATE_DELAY_S,
+	type ControlProvider,
+	type ProviderDeployOutcome,
+	ProviderInvocationAbort,
+} from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { runBackupSchedule } from '../backups'
 import {
@@ -17,6 +23,7 @@ import {
 	MIGRATION_REVERTED_CODE,
 	MIGRATION_UNCONFIRMED_CODE,
 	NEW_VERSION_DEADLINE_S,
+	newVersionDeadlineSeconds,
 	NOT_REWOUND_CODE,
 	type OpsTarget,
 	recordedMaintenance,
@@ -432,6 +439,32 @@ for (const backend of backends) {
 			expect(log(second)).toContain(`data operation ${operation?.id} failed at migrate (${MIGRATION_UNCONFIRMED_CODE}); the environment is open`)
 		})
 
+		for (const delay of [120, APPLICATION_CODE_UPDATE_DELAY_S]) {
+			test(`a deploy that reports a code update delay of ${delay} s is waited for that long and the margin`, async () => {
+				const { state, deps, deployFirst, candidateRun, operations, migrates, clock } = await open()
+				await deployFirst()
+				state.previousAnswers = 1_000
+				state.outcome = { state: 'succeeded', codeUpdateDelaySeconds: delay }
+				const second = await candidateRun([FIRST, SECOND])
+				const started = clock()
+				expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
+				expect(newVersionDeadlineSeconds(delay)).toBe(delay + 60)
+				expect(migrates()).toBe((newVersionDeadlineSeconds(delay) * 1000) / POLL_MS + 1)
+				expect((await operations())[0]?.deadline_at).toBe(Math.ceil(started / 1000) + newVersionDeadlineSeconds(delay))
+			})
+		}
+
+		test('a deploy that reports no code update delay (an older runner) is waited for as the pinned 300 s and the margin', async () => {
+			const { state, deps, deployFirst, candidateRun, operations, clock } = await open()
+			await deployFirst()
+			state.previousAnswers = 1_000
+			const second = await candidateRun([FIRST, SECOND])
+			const started = clock()
+			await executeDeploy(deps(), { runId: second })
+			expect(NEW_VERSION_DEADLINE_S).toBe(300 + 60)
+			expect((await operations())[0]?.deadline_at).toBe(Math.ceil(started / 1000) + 300 + 60)
+		})
+
 		test('a 500 of a boot that failed before any record is no answer: asked again until the deadline, then unconfirmed', async () => {
 			const { b, state, deps, deployFirst, candidateRun, operations, migrates } = await open()
 			await deployFirst()
@@ -575,6 +608,28 @@ for (const backend of backends) {
 			expect(openedAt - deployedAt).toBeGreaterThanOrEqual(REPLACED_VERSION_DEADLINE_S * 1000 - 1000)
 			expect(openedAt - deployedAt).toBeLessThan((NEW_VERSION_DEADLINE_S - 60) * 1000)
 			expect((await operations())[0]).toMatchObject({ state: 'failed', error_code: MIGRATION_REVERTED_CODE, rewind_outcome: 'rewound' })
+		})
+
+		test('committed, rewound: an unconfirmed rollback keeps the object inspect for the code update delay it reported and the margin', async () => {
+			const { fake, state, deps, deployFirst, candidateRun, clock } = await open()
+			await deployFirst()
+			fake.rewoundLedger = [...fake.ledger]
+			state.failure = 'committed'
+			state.rollbackOutcome = { state: 'succeeded', codeUpdateDelaySeconds: 120 }
+			const second = await candidateRun([FIRST, SECOND])
+			let deployedAt = 0
+			state.onRollback = () => {
+				deployedAt = clock()
+				return Promise.resolve()
+			}
+			let openedAt = 0
+			fake.fault = (sent) => {
+				if (sent.op === 'state' && sent.mode === 'open' && sent.generation === 3) openedAt = clock()
+				return undefined
+			}
+			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
+			expect(openedAt - deployedAt).toBeGreaterThanOrEqual(newVersionDeadlineSeconds(120) * 1000 - 1000)
+			expect(openedAt - deployedAt).toBeLessThan(NEW_VERSION_DEADLINE_S * 1000 - 1000)
 		})
 
 		test('committed, rewound: a rollback its provider left running is settled by a successor, unconfirmed: the full wait in inspect', async () => {

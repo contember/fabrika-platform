@@ -224,6 +224,7 @@ const runOutcome = (status: RunnerStatus): CloudflareRunRecovery => {
 		...(status.artifactState === undefined ? {} : { artifactState: status.artifactState }),
 		...(status.iamReconcile === undefined ? {} : { iamReconcile: status.iamReconcile }),
 		...(status.state === 'failed' && status.untouched === true ? { untouched: true } : {}),
+		...(status.codeUpdateDelaySeconds === undefined ? {} : { codeUpdateDelaySeconds: status.codeUpdateDelaySeconds }),
 		...(status.dryRun === true ? { dryRun: true } : {}),
 	}
 }

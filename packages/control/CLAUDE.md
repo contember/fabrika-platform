@@ -553,7 +553,8 @@ other environment, before the provider prepares anything, and the write maps a r
   restricted mode, `dataLoss` included: `deploy` (as above; a run no provider accepted, or `untouched`, fails
   `deploy_not_started` and asks nothing), then `migrate`, which publishes `open` at the operation's generation and asks
   `migrate` every 10 s until a 200 holds every candidate file with its snapshot checksum, or the record's `deadline_at`
-  (`max_delay` 300 s plus 60 s) passes. Any other 200, a 500 and no answer are the old version still running; past the
+  (`newVersionDeadlineSeconds`: the `codeUpdateDelaySeconds` the deploy's outcome reported plus 60 s; 300 s plus 60 s when
+  it reported none) passes. Any other 200, a 500 and no answer are the old version still running; past the
   deadline the operation fails `migration_unconfirmed` (`deploy_failed` when the provider failed the run after it
   uploaded; such a run is still asked, and its 422 enters the recovery below). Only the 422 `migration_failed`
   (`parseOpsMigrationFailure`) is a failure, recorded as `migration_failure` with the answering Worker version
@@ -598,8 +599,9 @@ other environment, before the provider prepares anything, and the write maps a r
   (`rollbackReturn`, `PublicationInput.returnTo`), which needs no new approval even where it widens. Nothing returns to
   `rewind` once `revert` started. After a rewind, `check` first keeps the object `inspect` to the deadline counted from
   the rollback's success, because the failed version's instance would migrate again on its next boot, then publishes
-  `open` at a new generation. That deadline, here and in a roll back and open's `check`, is `NEW_VERSION_DEADLINE_S`,
-  or `REPLACED_VERSION_DEADLINE_S` when `revertDeploy` answers `replaced`: its own `OperationDeploys.run` returned the
+  `open` at a new generation. That deadline, here and in a roll back and open's `check`, is `newVersionDeadlineSeconds` of
+  the delay the rollback reported (`NEW_VERSION_DEADLINE_S` when it reported none, or a step later than the deploy reads
+  it), or `REPLACED_VERSION_DEADLINE_S` when `revertDeploy` answers `replaced`: its own `OperationDeploys.run` returned the
   provider's `replacedRunning`. A run found settled, or settled by `reconcile`, is unconfirmed and waits in full. `check` then waits to a new deadline for a 200 of another version than
   `candidate_version` and fails `migration_reverted`; without a known version it waits to the deadline. A 200 of the
   failed version itself (its boot retried and succeeded) records `candidate_recovered` and goes to `restrict`. So do a

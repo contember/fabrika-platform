@@ -459,6 +459,16 @@ describe('the Cloudflare runner port', () => {
 		expect(await startRunOnRunner(fakeRunner([], succeeded), job())).toEqual({ state: 'succeeded', exitCode: 0 })
 	})
 
+	test("the runner's code update delay reaches the outcome; an older runner's status carries none", async () => {
+		const reported: RelayResult = {
+			lineCount: 1,
+			status: { runId: 'run-1', state: 'succeeded', exitCode: 0, codeUpdateDelaySeconds: 300, startedAt: 1 },
+		}
+		expect(await startRunOnRunner(fakeRunner([], reported), job())).toEqual({ state: 'succeeded', exitCode: 0, codeUpdateDelaySeconds: 300 })
+		const older: RelayResult = { lineCount: 1, status: { runId: 'run-1', state: 'succeeded', exitCode: 0, startedAt: 1 } }
+		expect(await startRunOnRunner(fakeRunner([], older), job())).toEqual({ state: 'succeeded', exitCode: 0 })
+	})
+
 	test('a cancel presents the runner key', async () => {
 		const calls: RunnerCall[] = []
 		const runner = fakeRunner(calls, { lineCount: 0, status: { runId: 'run-1', state: 'failed', startedAt: 1 } })

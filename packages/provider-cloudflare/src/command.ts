@@ -219,6 +219,8 @@ export interface CloudflareCommandDeployOptions {
 	readonly platformResources?: 'refuse' | 'allow'
 	/** Where a platform deploy registers a component's schema (ADR-0058); only the installation sets it. */
 	readonly platformIam?: PlatformIamTarget
+	/** A platform component's deferred Durable Object code update, in seconds (`CloudflareDeployerOptions.codeUpdateDelay`). */
+	readonly codeUpdateDelay?: number
 	readonly signal?: AbortSignal
 	readonly log?: (line: string) => void
 }
@@ -284,6 +286,7 @@ const deploySource = async (
 		apiToken: requiredEnvironmentValue('CLOUDFLARE_API_TOKEN'),
 		platformResources: options.platformResources ?? 'refuse',
 		...(options.platformIam === undefined ? {} : { platformIam: options.platformIam }),
+		...(options.codeUpdateDelay === undefined ? {} : { codeUpdateDelay: options.codeUpdateDelay }),
 		...(source.collaborators === undefined ? {} : { collaborators: source.collaborators }),
 		...(source.prebuilt === undefined ? {} : { prebuilt: source.prebuilt }),
 	})
@@ -321,7 +324,7 @@ export const deployCloudflareConfig = async (options: CloudflareCommandDeployOpt
 }
 
 export interface CloudflareBundleDeployOptions
-	extends Omit<CloudflareCommandDeployOptions, 'configPath' | 'cwd' | 'platformResources' | 'platformIam'>
+	extends Omit<CloudflareCommandDeployOptions, 'configPath' | 'cwd' | 'platformResources' | 'platformIam' | 'codeUpdateDelay'>
 {
 	/** The runner's own copy of the build's output (`copyBuildOutput`), never the directory the build wrote. */
 	readonly bundleDir: string

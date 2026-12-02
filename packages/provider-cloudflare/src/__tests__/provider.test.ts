@@ -141,6 +141,13 @@ const isSecretList = (spec: CommandSpec): boolean => spec.args[0] === 'secret' &
 /** The command the deploy runs after the application Worker's `wrangler deploy`, to find the managed secrets it no longer writes. */
 const SECRET_LIST = ['wrangler', 'secret', 'list', '--format', 'json']
 
+/** The application Worker's deploy: its objects take up the new code at most `APPLICATION_CODE_UPDATE_DELAY_S` late. */
+const APPLICATION_DEPLOY = ['wrangler', 'deploy', '--no-upload-source-maps', '--durable-objects-code-update-mode', 'deferred 300s']
+
+/** The proxy's deploy, and a platform component's without a delay of its own: Cloudflare's default code update. */
+const PROXY_DEPLOY = ['wrangler', 'deploy', '--no-upload-source-maps']
+const COMPONENT_DEPLOY = PROXY_DEPLOY
+
 const makeCollaborators = (
 	rec: Recorded,
 	appConfig: CloudflareAppConfig,
@@ -235,6 +242,8 @@ const deploy = (
 		/** The installation's R2 location hint, as Control names it; none by default. */
 		readonly locationHint?: LocationHint
 		readonly platformIam?: PlatformIamTarget
+		/** A platform component's deferred code update, as the runner's deploy passes it; none by default. */
+		readonly codeUpdateDelay?: number
 		/** The pointer Control records; none by default. */
 		readonly applicationObjects?: ApplicationObjects
 		/** Where a relocation moved the files bucket, as Control records it; none by default. */
@@ -265,6 +274,7 @@ const deploy = (
 		},
 		...(options.platformResources === undefined ? {} : { platformResources: options.platformResources }),
 		...(options.platformIam === undefined ? {} : { platformIam: options.platformIam }),
+		...(options.codeUpdateDelay === undefined ? {} : { codeUpdateDelay: options.codeUpdateDelay }),
 		reconcileSchema: async (input) => {
 			rec.reconciled.push(input)
 		},
@@ -407,8 +417,8 @@ describe('Cloudflare provider', () => {
 			['sh', '-c', 'bun run build'],
 			...checkCommands(),
 			['wrangler', 'd1', 'migrations', 'apply', 'DB', '--remote'],
-			['wrangler', 'deploy'],
-			['wrangler', 'deploy'],
+			APPLICATION_DEPLOY,
+			PROXY_DEPLOY,
 			SECRET_LIST,
 			['wrangler', 'secret', 'put', 'API_KEY'],
 		])
@@ -491,8 +501,8 @@ describe('Cloudflare provider', () => {
 		expect(rec.commands.map((command) => [command.command, ...command.args])).toEqual([
 			['sh', '-c', 'bun run build'],
 			...checkCommands(),
-			['wrangler', 'deploy'],
-			['wrangler', 'deploy'],
+			APPLICATION_DEPLOY,
+			PROXY_DEPLOY,
 			SECRET_LIST,
 			['wrangler', 'secret', 'put', 'API_KEY'],
 		])
@@ -509,8 +519,8 @@ describe('Cloudflare provider', () => {
 		expect(rec.reconciled).toEqual([])
 		expect(rec.commands.map((command) => [command.command, ...command.args])).toEqual([
 			...checkCommands(),
-			['wrangler', 'deploy'],
-			['wrangler', 'deploy'],
+			APPLICATION_DEPLOY,
+			PROXY_DEPLOY,
 			SECRET_LIST,
 		])
 	})
@@ -1078,6 +1088,17 @@ describe('Cloudflare provider', () => {
 		expect(rec.provisions).toHaveLength(0)
 	})
 
+	test("refuses a code update strategy an application config sets: how its objects take up a deploy is the platform's", async () => {
+		for (const strategy of [{ mode: 'immediate' }, { mode: 'deferred', max_delay: 30 }, { mode: 'deferred', max_delay: 86_400 }]) {
+			const raw = { durable_objects: { code_update_strategy: strategy } }
+			const message = "Worker `stage-demo` sets `durable_objects.code_update_strategy`; the platform sets how its objects take up a deploy's code"
+			await expect(deploy(rec, config({ resources: () => withRawOptions(appWorker(), raw) }))).rejects.toThrow(message)
+			await expect(deploy(rec, config({ resources: () => bindingIam(emitting(raw)) }))).rejects.toThrow(message)
+		}
+		expect(rec.provisions).toHaveLength(0)
+		expect(rec.commands.filter((command) => command.args[0] === 'deploy')).toEqual([])
+	})
+
 	test('the generated config keeps `process.env` closed, whatever a binding or a raw option writes into it', async () => {
 		const opened: ReadonlyArray<Record<string, unknown>> = [
 			{ compatibility_flags: ['nodejs_compat'] },
@@ -1208,8 +1229,8 @@ describe('Cloudflare provider', () => {
 		await deploy(rec, assetsApp(), { checkoutDir })
 		expect(rec.commands.map((command) => [command.command, ...command.args, command.cwd === CLOUDFLARE_PROXY_WORKER_DIR])).toEqual([
 			...checkCommands(checkoutDir).map((command) => [...command, false]),
-			['wrangler', 'deploy', false],
-			['wrangler', 'deploy', true],
+			[...APPLICATION_DEPLOY, false],
+			[...PROXY_DEPLOY, true],
 			[...SECRET_LIST, false],
 		])
 	})
@@ -1274,12 +1295,20 @@ describe('Cloudflare provider', () => {
 		])
 	})
 
+	test("only the platform component it names defers its objects' code update by its own delay; an application cannot", async () => {
+		await deploy(rec, config(), { platformResources: 'allow', codeUpdateDelay: 1_200 })
+		expect(rec.commands.filter((command) => command.args[0] === 'deploy').map((command) => command.args)).toEqual([
+			['deploy', '--no-upload-source-maps', '--durable-objects-code-update-mode', 'deferred 1200s'],
+		])
+		await expect(deploy(rec, config(), { codeUpdateDelay: 1_200 })).rejects.toThrow("an application Worker deploys at the platform's code update delay")
+	})
+
 	test('walks no assets directory when fabrika is deploying its own components', async () => {
 		const checkoutDir = await assetsCheckout(async (assets) => {
 			await symlink('../secret.txt', join(assets, 'leak.txt'))
 		})
 		await deploy(rec, assetsApp(), { checkoutDir, platformResources: 'allow' })
-		expect(rec.commands.map((command) => [command.command, ...command.args])).toEqual([['wrangler', 'deploy']])
+		expect(rec.commands.map((command) => [command.command, ...command.args])).toEqual([COMPONENT_DEPLOY])
 	})
 
 	test('leaves a hyphenated environment that lands on no platform resource alone', async () => {
@@ -1792,8 +1821,8 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		expect(existsSync(dirname(files[0]?.path ?? '/'))).toBe(false)
 		// The application is deployed first, so its failure stops the deploy before the proxy.
 		const deploys = rec.commands.filter((command) => command.args[0] === 'deploy')
-		expect(deploys.map((command) => command.cwd === CLOUDFLARE_PROXY_WORKER_DIR ? command.args : command.args.slice(0, 2))).toEqual([
-			['deploy', '--secrets-file'],
+		expect(deploys.map((command) => command.cwd === CLOUDFLARE_PROXY_WORKER_DIR ? command.args : command.args.slice(0, 5))).toEqual([
+			[...APPLICATION_DEPLOY.slice(1), '--secrets-file'],
 		])
 		const printed = [...rec.logs, ...(result.steps.map((step) => step.error ?? ''))].join('\n')
 		for (const value of Object.values(CREDENTIALS)) expect(printed).not.toContain(value)
@@ -1816,8 +1845,8 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		const commands = rec.commands.map((command) => [command.command, ...command.args.filter((arg) => !arg.startsWith('/'))])
 		expect(commands).toEqual([
 			...checkCommands(),
-			['wrangler', 'deploy', '--secrets-file'],
-			['wrangler', 'deploy'],
+			[...APPLICATION_DEPLOY, '--secrets-file'],
+			PROXY_DEPLOY,
 			SECRET_LIST,
 			['wrangler', 'secret', 'delete', 'FABRIKA_JOB_RETIRED_KEY'],
 			['wrangler', 'secret', 'delete', 'FABRIKA_TOKEN_KEYS'],
@@ -1840,8 +1869,8 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		expect(stepError(result, 'deploy-worker')).toBe('wrangler secret list failed (exit 1): listing refused')
 		expect(rec.commands.map((command) => [command.command, ...command.args])).toEqual([
 			...checkCommands(),
-			['wrangler', 'deploy'],
-			['wrangler', 'deploy'],
+			APPLICATION_DEPLOY,
+			PROXY_DEPLOY,
 			SECRET_LIST,
 		])
 		expect(rec.commands.map((command) => command.cwd === CLOUDFLARE_PROXY_WORKER_DIR)).toEqual([
@@ -2289,8 +2318,8 @@ describe('the generated entry of a gated release (pinsGeneratedEntry)', () => {
 		expect(result.steps.map((step) => step.id)).toEqual(['check', 'provision-resources', 'deploy-worker', 'reconcile-schema'])
 		expect(rec.commands.map((command) => [command.command, ...command.args])).toEqual([
 			...checkCommands(),
-			['wrangler', 'deploy'],
-			['wrangler', 'deploy'],
+			APPLICATION_DEPLOY,
+			PROXY_DEPLOY,
 			SECRET_LIST,
 		])
 	})
@@ -2938,7 +2967,7 @@ describe('a Custom Domain the deploy does not own', () => {
 		expect(own.status).toBe('succeeded')
 		// Its own Custom Domain: neither its zone nor its DNS record is read.
 		expect(seen.map((url) => new URL(url).pathname)).toEqual(['/client/v4/accounts/acc-1/workers/domains'])
-		expect(touched().filter((command) => command === 'deploy')).toHaveLength(2)
+		expect(touched().filter((command) => command.startsWith('deploy '))).toHaveLength(2)
 
 		seen.length = 0
 		const free = await deploy(rec, config(), {
