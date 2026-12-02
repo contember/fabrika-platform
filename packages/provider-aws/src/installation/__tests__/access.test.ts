@@ -112,6 +112,37 @@ function namedRoleGrants(templates: readonly JsonValue[]): readonly { readonly r
 	return named
 }
 
+/** Every IAM role of rendered templates: its ARN with its path, and as IAM names a role that does not exist yet. */
+function roleArnsOf(templates: readonly JsonValue[]): readonly { readonly pathed: string; readonly pathless: string }[] {
+	const arns: { pathed: string; pathless: string }[] = []
+	for (const template of templates) {
+		const parsed = JSON.parse(JSON.stringify(template))
+		for (const resource of Object.values<{ Type: string; Properties: { RoleName?: string; Path?: string } }>(parsed.Resources)) {
+			if (resource.Type !== 'AWS::IAM::Role') continue
+			const name = resource.Properties.RoleName ?? ''
+			arns.push({
+				pathed: `arn:aws:iam::123456789012:role${resource.Properties.Path ?? '/'}${name}`,
+				pathless: `arn:aws:iam::123456789012:role/${name}`,
+			})
+		}
+	}
+	return arns
+}
+
+/** The platform services' stack, as an installation renders it. */
+function runtimeStack() {
+	return awsRuntimeStack({
+		accountId: '123456789012',
+		region: 'eu-central-1',
+		platform: outputsOf('10.81', 4),
+		balancers: { platformBalancerGroupId: 'sg-0123456789abcdef9' },
+		logRetentionDays: 30,
+		bucketVersioning: 'off',
+		noncurrentVersionDays: 7,
+		auditBucket: false,
+	})
+}
+
 const control = awsControlPolicies(input).flatMap((managed) => statementsOf(managed.statements))
 const allows = control.filter((statement) => statement.Effect === 'Allow')
 
@@ -216,16 +247,7 @@ describe("the installation's access", () => {
 				appsDefault: { host: 'apps.example.com', certificate: certificate(4) },
 			}),
 			// The platform services' groups, roles and namespace.
-			awsRuntimeStack({
-				accountId: '123456789012',
-				region: 'eu-central-1',
-				platform: outputsOf('10.81', 4),
-				balancers: { platformBalancerGroupId: 'sg-0123456789abcdef9' },
-				logRetentionDays: 30,
-				bucketVersioning: 'off',
-				noncurrentVersionDays: 7,
-				auditBucket: false,
-			}),
+			runtimeStack(),
 		]
 		for (const stack of stacks) {
 			const keys = new Set(Object.keys(stack.tags))
@@ -390,6 +412,56 @@ describe("the installation's access", () => {
 		}
 	})
 
+	test("a stack's role is read by its bare name through CloudFormation alone, never written or deleted by it", () => {
+		const bare = ['_task', '_execution', '_build'].map((suffix) => `arn:aws:iam::123456789012:role/*${suffix}`)
+		const reads = ['iam:GetRole', 'iam:GetRolePolicy', 'iam:ListRolePolicies', 'iam:ListAttachedRolePolicies']
+		expect(allows.filter((statement) => statement.Resource.some((resource) => bare.includes(resource)))).toEqual([{
+			Effect: 'Allow',
+			Action: reads,
+			Resource: bare,
+			Condition: { 'ForAnyValue:StringEquals': { 'aws:CalledVia': ['cloudformation.amazonaws.com'] } },
+		}])
+		// Every role an environment's or a namespace's stack creates, as IAM checks it before the create (no path) and after.
+		const environment = awsEnvironmentStack('notes', 'prod', installation, { vpcId: input.vpcId }, { securityGroupId: 'sg-0123456789abcdef1' }, 30)
+		const namespace = awsNamespaceStack({ id: 'shared', env: 'prod' }, installation, { vpcId: input.vpcId }, {
+			securityGroupId: 'sg-0123456789abcdef1',
+			vpcCidr: '10.80.0.0/16',
+			listenerArn: LISTENER,
+			installationHosts: ['iam.example.com'],
+			balancerSubnetCidrs: ['10.80.240.0/24', '10.80.241.0/24'],
+		}, 30)
+		const created = roleArnsOf([environment.template, namespace.template])
+		expect(created.length).toBe(6)
+		for (const { pathed, pathless } of created) {
+			expect({ pathless, read: bare.some((pattern) => matches(pattern, pathless)) }).toEqual({ pathless, read: true })
+			const roles = ['arn:aws:iam::123456789012:role/fabrika/apps/*', 'arn:aws:iam::123456789012:role/fabrika/namespaces/*']
+			expect({ pathed, written: roles.some((pattern) => matches(pattern, pathed)) }).toEqual({ pathed, written: true })
+		}
+		// None of the platform's roles answers to a bare-name pattern, with its path or without it.
+		const platform = roleArnsOf([awsAccessStack(input, 30).template, runtimeStack().template])
+		expect(platform.length).toBeGreaterThan(3)
+		for (const { pathed, pathless } of platform) {
+			expect({ pathed, matched: bare.some((pattern) => matches(pattern, pathed) || matches(pattern, pathless)) }).toEqual({ pathed, matched: false })
+		}
+		// No write, delete or pass of a role reaches a bare name: a rollback deletes by name, and such a name may be another's.
+		for (const statement of allows) {
+			if (!statement.Resource.some((resource) => bare.includes(resource))) continue
+			for (const action of statement.Action) expect(reads).toContain(action)
+		}
+	})
+
+	test("CloudFormation's reads back after a create are granted: the repository's policy, the target group's health, the log group's policies", () => {
+		const granted = (action: string, resource: string) =>
+			allows.some((statement) => statement.Action.includes(action) && statement.Resource.some((pattern) => matches(pattern, resource)))
+		expect(granted('ecr:GetRepositoryPolicy', 'arn:aws:ecr:eu-central-1:123456789012:repository/fabrika/namespaces/shared/prod/proxy')).toBe(true)
+		expect(granted('elasticloadbalancing:DescribeTargetHealth', 'arn:aws:elasticloadbalancing:eu-central-1:123456789012:targetgroup/x/0')).toBe(true)
+		expect(granted('logs:GetDataProtectionPolicy', 'arn:aws:logs:eu-central-1:123456789012:log-group:/fabrika/namespaces/shared/prod/proxy')).toBe(true)
+		expect(granted('iam:ListAttachedRolePolicies', 'arn:aws:iam::123456789012:role/fabrika/apps/notes_prod_task')).toBe(true)
+		expect(granted('iam:GetPolicy', awsAppsPermissionsBoundary(input.accountId))).toBe(true)
+		// The repository's policy is read, never written.
+		expect(allows.some((statement) => statement.Action.includes('ecr:SetRepositoryPolicy'))).toBe(false)
+	})
+
 	test("an application's secret: Control creates it and writes versions, never reads a value, shares one or copies it out", () => {
 		const appSecrets = 'arn:aws:secretsmanager:eu-central-1:123456789012:secret:fabrika/apps/*'
 		const granted = allows.filter((statement) => statement.Action.some((action) => action.startsWith('secretsmanager:')))
@@ -493,11 +565,14 @@ describe("the installation's access", () => {
 			'elasticloadbalancing:DescribeListenerCertificates',
 			'elasticloadbalancing:DescribeTargetGroups',
 			'elasticloadbalancing:DescribeTargetGroupAttributes',
+			'elasticloadbalancing:DescribeTargetHealth',
 			'elasticloadbalancing:DescribeTags',
 			'elasticloadbalancing:DescribeListeners',
 			'elasticloadbalancing:DescribeLoadBalancers',
 			'cloudformation:ListStacks',
 			'logs:DescribeLogGroups',
+			'logs:DescribeIndexPolicies',
+			'logs:DescribeResourcePolicies',
 			'ec2:DescribeSecurityGroups',
 			'ec2:DescribeSecurityGroupRules',
 			'ec2:DescribeVpcs',

@@ -156,6 +156,16 @@ keeping those logical ids, which keeps nothing real:
 aws cloudformation delete-stack --region <region> --stack-name <stack> --retain-resources <LogicalId> <LogicalId>
 ```
 
+A namespace's Service Connect namespace can outlive the rollback: Cloud Map creates it asynchronously, and when the
+rollback's delete comes before that create finishes, CloudFormation marks it deleted while it is still being made. A
+Cloud Map namespace named like the stack (`fabrika-ns-…`, tagged `fabrika:namespace`) that remains blocks the next
+create; delete it:
+
+```bash
+aws servicediscovery list-namespaces --region <region> --query "Namespaces[?Name=='<stack>'].Id"
+aws servicediscovery delete-namespace --region <region> --id <namespace id>
+```
+
 Then fix what failed the create (its first `CREATE_FAILED` event says what) and create the namespace again, or
 reconcile it in the console; for an environment, deploy again. A role that does exist is not retained: find why its
 delete failed first.

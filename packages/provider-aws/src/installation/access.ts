@@ -12,7 +12,9 @@
 //   applications' cluster and the applications' listener. The platform's own resources are under `fabrika/platform/`,
 //   the `fabrika-platform-` stacks, a cluster of their own (`fabrika-platform`), task definition families of their own
 //   (`fabrika_platform_`) and a balancer of their own, none of which a grant names; and explicit denies keep Control
-//   off the platform's roles and task definitions whatever else is granted.
+//   off the platform's roles and task definitions whatever else is granted. One exception, reads alone: CloudFormation's
+//   role handler reads a role by its bare name before creating it, which IAM checks without the path, so the reads of
+//   a role named like the stacks' roles (`*_task`, `*_execution`, `*_build`) are granted through CloudFormation alone.
 // - **The applications' network alone** (decided 2026-11-26, `network.ts`). ECS joins a service to the target group it
 //   names with ECS's own role, and no condition key of this policy names a target group, so the platform's target
 //   group is in a VPC of its own with no route from the applications'. A service Control creates or updates is held
@@ -77,10 +79,12 @@
 //
 // UNVERIFIED, like the plan's grants: the actions CloudFormation's resource handlers call with the caller's
 // credentials, which condition keys each service evaluates, that a SecureString under the AWS-managed key needs no KMS
-// grant, and that each managed policy fits IAM's 6,144 characters as AWS counts them. Among them: that Cloud Map's
-// handler for `AWS::ServiceDiscovery::HttpNamespace` authorizes its tags with `aws:CalledVia` naming CloudFormation,
-// and that a template naming an existing namespace fails (`NamespaceAlreadyExists`) rather than adopting it. The live
-// check (step 13) settles them before an installation relies on the policy.
+// grant, and that each managed policy fits IAM's 6,144 characters as AWS counts them. Among them: that a template
+// naming an existing namespace fails (`NamespaceAlreadyExists`) rather than adopting it. The live check (step 13)
+// settles them before an installation relies on the policy. Settled on a live namespace stack (2026-12-02): Cloud
+// Map's tag write carries `aws:CalledVia` naming CloudFormation, and so do IAM's; CloudFormation's quota checks
+// (`iam:GetAccountSummary`, `servicequotas:GetServiceQuota`) and Elastic Load Balancing's own
+// `ec2:DescribeInternetGateways` were refused without stopping the create, so none is granted.
 
 import type { JsonValue } from '@fabrika/provider-contract'
 import { CERTIFICATE_HOST } from '../aws/acm'
@@ -97,6 +101,12 @@ import {
 } from './certificate-broker'
 import { awsSesSendStatement } from './mail'
 import { AWS_TASK_RUNNER, AWS_TASK_RUNNER_SOURCE, awsTaskRunnerArn } from './task-runner'
+
+/**
+ * How every role an environment's or a namespace's stack creates ends (`resources.ts`, `namespace.ts`): the bare names
+ * CloudFormation's role handler reads before a create. The platform's roles end `-execution` or have no such suffix.
+ */
+const AWS_STACK_ROLE_SUFFIXES = ['_task', '_execution', '_build'] as const
 
 /** The access stack's name: under `fabrika-platform-`, which no grant of Control's role names. */
 export const AWS_ACCESS_STACK = 'fabrika-platform-access'
@@ -288,6 +298,8 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 	const createdWith = (key: string, action: string): JsonValue => ({ StringEquals: { [key]: action } })
 	const tagged = (key: string): JsonValue => ({ Null: { [key]: 'false' } })
 	const ownAccount: JsonValue = { StringEquals: { 's3:ResourceAccount': a } }
+	// A call CloudFormation makes with Control's credentials while it applies one of Control's stacks, never Control's own.
+	const viaCloudFormation = { 'ForAnyValue:StringEquals': { 'aws:CalledVia': ['cloudformation.amazonaws.com'] } }
 
 	return [
 		{
@@ -339,9 +351,31 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 				// A role Control's stacks create, or a policy they write on one, carries the boundary: nothing past it.
 				allowIf(['iam:CreateRole', 'iam:PutRolePolicy'], roles, { StringEquals: { 'iam:PermissionsBoundary': boundary } }),
 				allow(
-					['iam:GetRole', 'iam:GetRolePolicy', 'iam:DeleteRolePolicy', 'iam:UpdateAssumeRolePolicy', 'iam:TagRole', 'iam:UntagRole', 'iam:DeleteRole'],
+					[
+						'iam:GetRole',
+						'iam:GetRolePolicy',
+						'iam:ListRolePolicies',
+						'iam:ListAttachedRolePolicies',
+						'iam:DeleteRolePolicy',
+						'iam:UpdateAssumeRolePolicy',
+						'iam:TagRole',
+						'iam:UntagRole',
+						'iam:DeleteRole',
+					],
 					roles,
 				),
+				// CloudFormation's role handler reads a role by its bare name before it creates it (and as it deletes one), and
+				// IAM checks a call on a role that does not exist against `role/<name>`, without the path, which `roles` does not
+				// match: a live namespace stack's create was refused on `GetRole` (2026-12-02). So the reads, of the names the
+				// stacks give (`<app>_<env>_task`, `<id>_<env>_proxy_build`, ...), through CloudFormation alone. Never a write or
+				// a delete: such a pattern also matches a role of that name at the root path, and a rollback deletes by name.
+				allowIf(
+					['iam:GetRole', 'iam:GetRolePolicy', 'iam:ListRolePolicies', 'iam:ListAttachedRolePolicies'],
+					AWS_STACK_ROLE_SUFFIXES.map((suffix) => `arn:aws:iam::${a}:role/*${suffix}`),
+					viaCloudFormation,
+				),
+				// The handler reads the boundary it is to set, before the create.
+				allow(['iam:GetPolicy'], [boundary]),
 				allow(['codebuild:CreateProject', 'codebuild:UpdateProject', 'codebuild:DeleteProject', 'codebuild:BatchGetProjects'], projects),
 				allow(
 					[
@@ -353,15 +387,27 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 						'ecr:UntagResource',
 						'ecr:ListTagsForResource',
 						'ecr:DescribeRepositories',
+						// CloudFormation reads it back after the create (refused on a live namespace stack, 2026-12-02); no
+						// repository policy is set or read otherwise.
+						'ecr:GetRepositoryPolicy',
 						'ecr:DeleteRepository',
 					],
 					repositories,
 				),
 				allow(
-					['logs:CreateLogGroup', 'logs:PutRetentionPolicy', 'logs:TagResource', 'logs:UntagResource', 'logs:ListTagsForResource', 'logs:DeleteLogGroup'],
+					[
+						'logs:CreateLogGroup',
+						'logs:PutRetentionPolicy',
+						'logs:TagResource',
+						'logs:UntagResource',
+						'logs:ListTagsForResource',
+						// CloudFormation's log group handler reads these back after a create, as its read handler declares.
+						'logs:GetDataProtectionPolicy',
+						'logs:DeleteLogGroup',
+					],
 					logGroups,
 				),
-				allow(['logs:DescribeLogGroups'], ['*']),
+				allow(['logs:DescribeLogGroups', 'logs:DescribeIndexPolicies', 'logs:DescribeResourcePolicies'], ['*']),
 			],
 		},
 		{
@@ -391,10 +437,9 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 				// that sets the namespace tag, never Control's own call: a tag Control wrote on another namespace would hand it
 				// that namespace through the grants below, which reach a namespace by the tag. Through CloudFormation a stack
 				// tags only what it created, as long as nothing adopts an existing resource into it (denied in the guards).
-				allowIf(['servicediscovery:TagResource'], ['*'], {
-					Null: { 'aws:RequestTag/fabrika:namespace': 'false' },
-					'ForAnyValue:StringEquals': { 'aws:CalledVia': ['cloudformation.amazonaws.com'] },
-				}),
+				// `aws:CalledVia` held on the live create (2026-12-02): CloudTrail shows `CreateHttpNamespace` with the tags let
+				// through, invoked by CloudFormation.
+				allowIf(['servicediscovery:TagResource'], ['*'], { Null: { 'aws:RequestTag/fabrika:namespace': 'false' }, ...viaCloudFormation }),
 				allowIf(
 					[
 						'servicediscovery:GetNamespace',
@@ -428,6 +473,8 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 					[
 						'elasticloadbalancing:DescribeTargetGroups',
 						'elasticloadbalancing:DescribeTargetGroupAttributes',
+						// CloudFormation reads a target group's health back after the create (refused on a live namespace stack).
+						'elasticloadbalancing:DescribeTargetHealth',
 						'elasticloadbalancing:DescribeTags',
 						'elasticloadbalancing:DescribeListeners',
 						'elasticloadbalancing:DescribeLoadBalancers',
