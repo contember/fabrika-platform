@@ -55,10 +55,12 @@ type LocalJwks = ReturnType<typeof createLocalJWKSet>
 export interface JwksCache {
 	entry: { keys: LocalJwks; expiresAt: number } | null
 	lastForcedAt: number | null
+	/** The fetch under way, which every caller without a forced refetch joins: concurrent misses cost one IAM call. */
+	fetching: Promise<LocalJwks> | null
 }
 
 export function createJwksCache(): JwksCache {
-	return { entry: null, lastForcedAt: null }
+	return { entry: null, lastForcedAt: null, fetching: null }
 }
 
 export interface TokenVerifierOptions {
@@ -150,6 +152,24 @@ export class TokenVerifier {
 		if (!force && cached !== null && cached.expiresAt > now) {
 			return cached.keys
 		}
+		// Concurrent misses share one fetch; a forced refetch starts its own, as the one under way may predate the rotation.
+		if (!force && this.cache.fetching !== null) {
+			return await this.cache.fetching
+		}
+		const fetching = this.fetchKeySet()
+		this.cache.fetching = fetching
+		try {
+			const keys = await fetching
+			this.cache.entry = { keys, expiresAt: now + this.ttlSeconds }
+			return keys
+		} finally {
+			if (this.cache.fetching === fetching) {
+				this.cache.fetching = null
+			}
+		}
+	}
+
+	private async fetchKeySet(): Promise<LocalJwks> {
 		let jwks: Jwks
 		try {
 			jwks = await this.getJwks()
@@ -158,8 +178,6 @@ export class TokenVerifier {
 			// key set is not a fallback either — it may have been rotated out because it was compromised.
 			throw new JwksUnavailableError()
 		}
-		const keys = createLocalJWKSet(jwks)
-		this.cache.entry = { keys, expiresAt: now + this.ttlSeconds }
-		return keys
+		return createLocalJWKSet(jwks)
 	}
 }

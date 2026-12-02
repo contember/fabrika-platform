@@ -3,10 +3,11 @@
  * refetches. Both consumers wrap this class, so a property proven here holds on both sides.
  */
 
+import type { Jwks } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
-import { SignJWT } from 'jose'
+import { createLocalJWKSet, SignJWT } from 'jose'
 import { createJwksCache, TokenVerifier } from '../verifier'
-import { APP, ISSUER, KeySource, privateKey, ROTATED_JWKS, rotatedPrivateKey, signToken } from './helpers'
+import { APP, ISSUER, KeySource, privateKey, PUBLIC_JWKS, ROTATED_JWKS, rotatedPrivateKey, signToken } from './helpers'
 
 const wallClock = () => Math.floor(Date.now() / 1000)
 
@@ -93,6 +94,65 @@ describe('TokenVerifier', () => {
 		keys.error = new Error('down')
 		// The old key set may have been rotated out precisely because it was compromised.
 		expect(await verifier.verify(token, APP)).toEqual({ ok: false, reason: 'unavailable' })
+	})
+
+	test('concurrent verifications before the key set arrived share one fetch', async () => {
+		const keys = new KeySource()
+		const arrived = Promise.withResolvers<void>()
+		const verifier = new TokenVerifier({
+			getJwks: async () => {
+				await arrived.promise
+				return await keys.getJwks()
+			},
+			issuer: ISSUER,
+			now: wallClock,
+		})
+		const token = await signToken({})
+		const verifying = [verifier.verify(token, APP), verifier.verify(token, APP), verifier.verify(token, APP)]
+		arrived.resolve()
+		expect((await Promise.all(verifying)).map((result) => result.ok)).toEqual([true, true, true])
+		expect(keys.calls).toBe(1)
+	})
+
+	test('a shared fetch that fails is unavailable to each caller, and the next verification fetches again', async () => {
+		const keys = new KeySource()
+		keys.error = new Error('IAM is down')
+		const failed = Promise.withResolvers<void>()
+		const verifier = new TokenVerifier({
+			getJwks: async () => {
+				await failed.promise
+				return await keys.getJwks()
+			},
+			issuer: ISSUER,
+			now: wallClock,
+		})
+		const token = await signToken({})
+		const verifying = [verifier.verify(token, APP), verifier.verify(token, APP)]
+		failed.resolve()
+		expect(await Promise.all(verifying)).toEqual([{ ok: false, reason: 'unavailable' }, { ok: false, reason: 'unavailable' }])
+		expect(keys.calls).toBe(1)
+		keys.error = undefined
+		expect((await verifier.verify(token, APP)).ok).toBe(true)
+		expect(keys.calls).toBe(2)
+	})
+
+	test('a forced refetch does not wait for a fetch under way, which may predate the rotation', async () => {
+		const stale = Promise.withResolvers<Jwks>()
+		let calls = 0
+		const cache = createJwksCache()
+		const verifier = new TokenVerifier({
+			getJwks: () => (++calls === 1 ? stale.promise : Promise.resolve(ROTATED_JWKS)),
+			issuer: ISSUER,
+			now: wallClock,
+			cache,
+		})
+		const waiting = verifier.verify(await signToken({}), APP)
+		// Another verifier over the shared cache stored the old key set, still fresh by its clock.
+		cache.entry = { keys: createLocalJWKSet(PUBLIC_JWKS), expiresAt: wallClock() + 60 }
+		expect((await verifier.verify(await signToken({ kid: 'k2', key: rotatedPrivateKey }), APP)).ok).toBe(true)
+		expect(calls).toBe(2)
+		stale.resolve(PUBLIC_JWKS)
+		expect((await waiting).ok).toBe(true)
 	})
 
 	test('an injected cache is shared, so a second verifier over it starts warm and shares the cooldown', async () => {
