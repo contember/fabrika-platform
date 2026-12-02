@@ -461,12 +461,12 @@ installation upgraded to this release:
 Without both, nobody links an account, a GitHub review counts for nothing, and console approvals work as before.
 
 A linked person's review counts on an environment whose settings say `planEvidence: console+github` (Approvals →
-Plans). A deploy there whose lines no plan covers reads the merged pull requests of its range, their reviews and when their
-base branch moved (GitHub's GraphQL timeline, the one API that lists a base change, force-push, automatic retarget and
-deletion) with a
+Plans). A deploy there whose lines no plan covers reads the merged pull requests of its range and their reviews with a
 token the connection's App mints for the one repository, `contents: read` and `pull_requests: read`, which the App's
-existing permissions cover (`vaultPullRequestReviews`, `approval/plans/github.ts`). Only a repository behind a GitHub
-App connection has reviews to read.
+existing permissions cover (`vaultPullRequestReviews`, `approval/plans/github.ts`). A review counts only for the plan
+the `fabrika access (<env>)` check run showed on the reviewed commit, so the connection's check runs must be on (the
+App's Checks permission, accepted on the installation). Only a repository behind a GitHub App connection has reviews to
+read.
 
 Before the browser can observe success, Control stores GitHub's one-time App id
 and private key in its encrypted platform vault, in the same transaction as the setup checkpoint. The
