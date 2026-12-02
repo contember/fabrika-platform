@@ -133,7 +133,7 @@ function changeSections(changes: readonly AccessChangeDto[]): { readonly summary
 	const view = approvalView(changes)
 	const widens = (change: AccessChangeDto) => change.effect === 'widens'
 	const ranked = (list: readonly AccessChangeDto[]) => [...list].sort((a, b) => changeRank(a) - changeRank(b))
-	const block = (heading: string, lines: readonly AccessChangeDto[]) => [heading, ...lines.map(bullet)].join('\n')
+	const block = (heading: string, lines: readonly AccessChangeDto[]) => [plain(heading), ...lines.map(bullet)].join('\n')
 	const summary: string[] = []
 	const callers = view.callers.flatMap((group) => {
 		if (group.kind !== 'caller') return []
@@ -150,7 +150,15 @@ function changeSections(changes: readonly AccessChangeDto[]): { readonly summary
 }
 
 function bullet(change: AccessChangeDto): string {
-	return `- ${change.review === 'closer' ? '**Closer review:** ' : ''}${change.line}`
+	return `- ${change.review === 'closer' ? '**Closer review:** ' : ''}${plain(change.line)}`
+}
+
+/**
+ * A line as one Markdown line that hides nothing after it: an application names its files and endpoints, and a line
+ * break or an HTML tag (`<details>`, `<!--`) among them would swallow the lines a reviewer must see.
+ */
+function plain(text: string): string {
+	return text.replace(/[\r\n\u2028\u2029]+/g, ' ').replaceAll('<', '&lt;')
 }
 
 /** The blocks joined, cut at a whole line once they would pass `CHECK_RUN_OUTPUT_CHARS`, saying how many lines are left. */

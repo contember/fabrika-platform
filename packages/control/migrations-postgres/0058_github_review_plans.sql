@@ -25,3 +25,9 @@ CREATE TABLE approval_plan_github_reviews (
 
 -- A review is imported once per environment: one that approved a change for `stage` counts again for `prod`.
 CREATE UNIQUE INDEX idx_approval_plan_github_reviews_review ON approval_plan_github_reviews(app_id, env, review_id);
+
+-- What a pull request head's check run showed, and when: from when GitHub accepted a row's post until Control replaced
+-- it with another post on the head (marked before that post goes out). A review counts only for the row its check run
+-- showed when the review was submitted; a row posted before 0057 has neither and counts for no review.
+ALTER TABLE pull_request_access_checks ADD COLUMN shown_from INTEGER;
+ALTER TABLE pull_request_access_checks ADD COLUMN shown_until INTEGER;

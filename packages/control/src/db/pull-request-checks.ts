@@ -17,12 +17,16 @@ export interface PullRequestAccessCheckRow {
 	created_at: number
 	/** The posted result (`PullRequestAccessResultDto` as JSON), or its `sha256:` reference; NULL before 0054. */
 	result_json: string | null
+	/** When GitHub accepted the post of this result; NULL before it was posted, and on a row posted before 0057. */
+	shown_from: number | null
+	/** When Control replaced it on the head's check run with another post; NULL while the check run shows it. */
+	shown_until: number | null
 }
 
 /** Longer than one job's reads and posts take. */
 const STALE_CLAIM_SECONDS = 15 * 60
 
-export type PullRequestAccessClaim = Omit<PullRequestAccessCheckRow, 'check_run_id' | 'created_at' | 'result_json'> & {
+export type PullRequestAccessClaim = Omit<PullRequestAccessCheckRow, 'check_run_id' | 'created_at' | 'result_json' | 'shown_from' | 'shown_until'> & {
 	/** The result as JSON text; stored as its object's reference where the rows sit in D1. */
 	readonly result: string
 }
@@ -75,9 +79,32 @@ export class PullRequestAccessCheckRepository {
 		return inserted !== null
 	}
 
-	/** The check run posted for a claim. */
+	/** The check run posted for a claim, which GitHub shows from now. */
 	async recordCheckRun(id: string, checkRunId: string): Promise<void> {
-		await this.d1.prepare('UPDATE pull_request_access_checks SET check_run_id = ? WHERE id = ?').bind(checkRunId, id).run()
+		await this.d1.prepare('UPDATE pull_request_access_checks SET check_run_id = ?, shown_from = ? WHERE id = ?').bind(checkRunId, this.now(), id).run()
+	}
+
+	/**
+	 * Mark every shown result of one head and environment as no longer shown, before a post replaces the head's check run: a
+	 * review submitted from now on saw the new post, or whatever GitHub showed while it was going out.
+	 */
+	async replaceShown(appId: string, env: string, headSha: string): Promise<void> {
+		await this.d1
+			.prepare(
+				'UPDATE pull_request_access_checks SET shown_until = ? WHERE app_id = ? AND env = ? AND head_sha = ? AND shown_from IS NOT NULL AND shown_until IS NULL',
+			)
+			.bind(this.now(), appId, env, headSha)
+			.run()
+	}
+
+	/** The posted row the head's check run showed at `at`, unix seconds: shown from before it and not replaced by then. */
+	async shownAt(appId: string, env: string, headSha: string, at: number): Promise<PullRequestAccessCheckRow | null> {
+		return this.d1
+			.prepare(`SELECT * FROM pull_request_access_checks WHERE app_id = ? AND env = ? AND head_sha = ? AND check_run_id IS NOT NULL
+				AND shown_from IS NOT NULL AND shown_from < ? AND (shown_until IS NULL OR shown_until > ?)
+				ORDER BY shown_from DESC, id DESC LIMIT 1`)
+			.bind(appId, env, headSha, at, at)
+			.first<PullRequestAccessCheckRow>()
 	}
 
 	/** The newest check posted on one head for one environment, whatever baseline it read: the one GitHub shows. */
@@ -96,7 +123,7 @@ export class PullRequestAccessCheckRepository {
 
 	/**
 	 * A re-run's check run and what it computed again: the reader or the applied migrations may have moved since. The row's
-	 * time becomes the re-run's, which the console page shows as when the check was computed.
+	 * time becomes the re-run's, which the console page shows as when the check was computed, and GitHub shows it from now.
 	 */
 	async recordRerun(
 		id: string,
@@ -105,8 +132,9 @@ export class PullRequestAccessCheckRepository {
 	): Promise<void> {
 		const result = await storeAccessDocument(this.documents, rerun.result)
 		await this.d1
-			.prepare('UPDATE pull_request_access_checks SET check_run_id = ?, candidate_digest = ?, outcome = ?, result_json = ?, created_at = ? WHERE id = ?')
-			.bind(checkRunId, rerun.candidate_digest, rerun.outcome, result, this.now(), id)
+			.prepare(`UPDATE pull_request_access_checks SET check_run_id = ?, candidate_digest = ?, outcome = ?, result_json = ?, created_at = ?,
+				shown_from = ?, shown_until = NULL WHERE id = ?`)
+			.bind(checkRunId, rerun.candidate_digest, rerun.outcome, result, this.now(), this.now(), id)
 			.run()
 	}
 

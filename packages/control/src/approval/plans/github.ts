@@ -14,7 +14,7 @@ import { ControlApiError } from '../../api/domain'
 import type { AppEnvRow, AppRow, ControlRepositories } from '../../db'
 import type { PullRequestAccessCheckRow } from '../../db/pull-request-checks'
 import type { OpenPullRequestReviews } from '../../github/connections/reviews'
-import { parseGitHubRepo } from '../../github/triggers/push-event'
+import { normalizeRepoUrl, parseGitHubRepo } from '../../github/triggers/push-event'
 import { appScope, envScope } from '../../iam'
 import { appEnvPolicy, appEnvSettings, countsGitHubReviews } from '../categories'
 import { showsEveryLine } from '../check-run'
@@ -68,6 +68,12 @@ export async function importGitHubReviews(deps: GitHubReviewImportDeps, input: G
 		log('access: GitHub reviews count only for a repository behind a GitHub App connection; none was read')
 		return 0
 	}
+	if (await sharesCheckName(deps, app, appEnv.env)) {
+		log(
+			`access: another application of this repository has an environment \`${appEnv.env}\`, whose access check carries the same name on GitHub, so no review counts`,
+		)
+		return 0
+	}
 	const active = approvedSnapshot(appEnv)
 	const baseline = active.runId === null ? null : await deps.repositories.runs.getRun(active.runId)
 	if (baseline === null || baseline.commit_sha === null) {
@@ -105,6 +111,19 @@ export async function importGitHubReviews(deps: GitHubReviewImportDeps, input: G
 		if (await importPullRequest(deps, { app, appEnv, published, pull, author, eligible, log })) count++
 	}
 	return count
+}
+
+/**
+ * Whether another application of the same repository has an environment of this name: its check run is named as this
+ * one's (`checkRunName`), and GitHub shows one run per name on a head, so a reviewer may have seen the other's lines.
+ */
+async function sharesCheckName(deps: GitHubReviewImportDeps, app: AppRow, env: string): Promise<boolean> {
+	const repository = normalizeRepoUrl(app.repo_url).toLowerCase()
+	for (const other of await deps.repositories.registry.listApps()) {
+		if (other.id === app.id || normalizeRepoUrl(other.repo_url).toLowerCase() !== repository) continue
+		if ((await deps.repositories.registry.listAppEnvs(other.id)).some((appEnv) => appEnv.env === env)) return true
+	}
+	return false
 }
 
 async function linkedPeople(deps: GitHubReviewImportDeps, githubUserIds: readonly number[]): Promise<Map<number, GitHubReviewerDto>> {
@@ -249,9 +268,9 @@ async function importPullRequest(deps: GitHubReviewImportDeps, c: PullRequestImp
 }
 
 /**
- * The access check that showed the reviewed commit's plan: posted on that commit for this environment, against what it
- * publishes now, before the review was submitted. A later publication has no such check until Control posts one, and the
- * review predates that one.
+ * The access check whose plan the reviewer was shown: the one the reviewed commit's check run showed for this environment
+ * when the review was submitted, which must compare with what the environment publishes now. A check posted later, or
+ * one a later post had replaced, was not what the reviewer saw.
  */
 async function shownCheck(
 	deps: GitHubReviewImportDeps,
@@ -259,11 +278,10 @@ async function shownCheck(
 	reviewedSha: string,
 	reviewedAt: number,
 ): Promise<PullRequestAccessCheckRow | string> {
-	const rows = await deps.repositories.pullRequestAccessChecks.listForHead(c.appEnv.app_id, c.appEnv.env, reviewedSha)
-	const row = rows.find((candidate) => candidate.baseline_digest === c.published.digest && candidate.check_run_id !== null)
-	if (row === undefined) return `Control posted no access check of the reviewed commit against what \`${c.appEnv.env}\` publishes now`
-	if (reviewedAt < row.created_at) {
-		return `it was submitted before Control's access check of the reviewed commit against what \`${c.appEnv.env}\` publishes now`
+	const row = await deps.repositories.pullRequestAccessChecks.shownAt(c.appEnv.app_id, c.appEnv.env, reviewedSha, reviewedAt)
+	if (row === null) return `the reviewed commit's access check on \`${c.appEnv.env}\` showed no plan when the review was submitted`
+	if (row.baseline_digest !== c.published.digest) {
+		return `the access check it saw compared with another publication of \`${c.appEnv.env}\` than the one published now`
 	}
 	return row
 }

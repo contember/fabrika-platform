@@ -5,7 +5,7 @@ import { readContractSource } from '@fabrika/check/contract'
 import type { AccessChangeDto } from '@fabrika/control-contract'
 import { CHECK_RUN_LIMITS } from '@fabrika/github-app'
 import { describe, expect, test } from 'bun:test'
-import { CHECK_RUN_OUTPUT_CHARS, type CheckRunEnvironment, renderAccessCheck } from '../approval/check-run'
+import { CHECK_RUN_OUTPUT_CHARS, type CheckRunEnvironment, renderAccessCheck, showsEveryLine } from '../approval/check-run'
 import { classifyAccess } from '../approval/diff'
 import type { AccessSnapshot } from '../approval/snapshot'
 import { BASE, edited, WITHOUT_REMOVE } from './helpers/contracts'
@@ -88,5 +88,19 @@ describe('the access check run', () => {
 		expect(output.summary.length).toBeLessThan(CHECK_RUN_OUTPUT_CHARS + 200)
 		const shown = output.summary.split('\n').filter((line) => line.startsWith('- ')).length
 		expect(output.summary).toContain(`The summary stops here: ${2_000 - shown} more lines.`)
+		expect(showsEveryLine(changes)).toBe(false)
+		expect(showsEveryLine(changes.slice(0, 10))).toBe(true)
+	})
+
+	test('a name an application chose cannot hide the lines after it: one Markdown line each, no HTML', () => {
+		const changes: AccessChangeDto[] = [
+			{ effect: 'widens', line: 'New migration `0002.sql\n<details><summary>x</summary>\n\n- `' },
+			{ effect: 'widens', line: 'New migration `0003_hidden.sql`' },
+		]
+		const output = renderAccessCheck(stage, { kind: 'classified', outcome: 'widening', changes, waits: false, candidateDigest: CANDIDATE })
+
+		expect(output.summary).not.toContain('<details>')
+		expect(output.summary).toContain('- New migration `0002.sql &lt;details>&lt;summary>x&lt;/summary> - `')
+		expect(output.summary).toContain('- New migration `0003_hidden.sql`')
 	})
 })

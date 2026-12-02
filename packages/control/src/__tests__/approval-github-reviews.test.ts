@@ -337,7 +337,10 @@ async function published(w: World): Promise<void> {
 	w.logs.clear()
 }
 
-/** Control's access check of `sha` on prod against what prod publishes now, as `runPullRequestAccessJob` stores it. */
+/**
+ * Control's access check of `sha` on prod against what prod publishes now, as `runPullRequestAccessJob` stores and posts
+ * it at `at`: it replaces whatever the head's check run showed before.
+ */
 async function checked(
 	w: World,
 	sha: string,
@@ -362,6 +365,8 @@ async function checked(
 	}
 	const id = uuidv7()
 	const checks = w.db.pullRequestAccessChecks
+	const now = w.now
+	w.now = options.at ?? CHECKED_AT
 	expect(
 		await checks.claim({
 			id,
@@ -375,8 +380,11 @@ async function checked(
 			result: JSON.stringify(result),
 		}),
 	).toBe(true)
-	if (options.posted !== false) await checks.recordCheckRun(id, '5550001')
-	w.sqlite.query('UPDATE pull_request_access_checks SET created_at = ? WHERE id = ?').run(options.at ?? CHECKED_AT, id)
+	if (options.posted !== false) {
+		await checks.replaceShown('notes', 'prod', sha)
+		await checks.recordCheckRun(id, '5550001')
+	}
+	w.now = now
 	return id
 }
 
@@ -465,23 +473,22 @@ describe('an approving GitHub review of a linked person approves the plan of the
 			expect(githubPlans(w)).toEqual([])
 			return logLines(w).filter((line) => line.includes("user-200's review of pull request #7 does not count"))
 		}
-		expect(await refusedFor(async (w) => unchecked(w, HEAD))).toEqual([
-			expect.stringContaining('Control posted no access check of the reviewed commit against what `prod` publishes now'),
-		])
+		const noPlan = "the reviewed commit's access check on `prod` showed no plan when the review was submitted"
+		expect(await refusedFor(async (w) => unchecked(w, HEAD))).toEqual([expect.stringContaining(noPlan)])
 		// Claimed, never posted: GitHub showed nothing.
 		expect(
 			await refusedFor(async (w) => {
 				unchecked(w, HEAD)
 				await checked(w, HEAD, { posted: false })
 			}),
-		).toEqual([expect.stringContaining('Control posted no access check')])
+		).toEqual([expect.stringContaining(noPlan)])
 		// review(1) was submitted at 1_700_000_001, before the check: the reviewer saw an earlier plan, or none.
 		expect(
 			await refusedFor(async (w) => {
 				unchecked(w, HEAD)
 				await checked(w, HEAD, { at: 1_700_000_050 })
 			}),
-		).toEqual([expect.stringContaining("it was submitted before Control's access check of the reviewed commit")])
+		).toEqual([expect.stringContaining(noPlan)])
 		// The check showed other lines than Control classifies now (a Control upgrade in between).
 		expect(
 			await refusedFor(async (w) => {
@@ -515,9 +522,7 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		expect((await deploy(w, EARLIER, true)).status).toBe('succeeded')
 		w.logs.clear()
 		expect((await deploy(w, MERGED)).status).toBe('awaiting_approval')
-		expect(logLines(w)).toContainEqual(
-			expect.stringContaining('Control posted no access check of the reviewed commit against what `prod` publishes now'),
-		)
+		expect(logLines(w)).toContainEqual(expect.stringContaining('the access check it saw compared with another publication of `prod`'))
 		expect(githubPlans(w)).toEqual([])
 		// Control checks the head again against the new publication; a review submitted before that check still counts for nothing.
 		await checked(w, HEAD, { at: 1_700_000_050 })
@@ -525,6 +530,45 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		// A new approval after it counts.
 		w.reviews = [review(1, ADA, 'APPROVED', HEAD), review(100, ADA, 'APPROVED', HEAD)]
 		expect((await deploy(w, MERGED)).status).toBe('succeeded')
+	})
+
+	test('a return to an earlier publication does not revive the check the reviewer no longer saw', async () => {
+		const w = await world()
+		await published(w)
+		// prod publishes `EDITOR_TRADES`; Control checks the head against it, which replaces the check run's earlier plan.
+		expect((await deploy(w, EARLIER, true)).status).toBe('succeeded')
+		await checked(w, HEAD, { at: 1_700_000_050 })
+		// The reviewer approves that plan, then prod returns to `RUNNING`, the publication the first check compared with.
+		w.reviews = [review(100, ADA, 'APPROVED', HEAD)]
+		expect((await deploy(w, RUNNING, true)).status).toBe('succeeded')
+		w.logs.clear()
+		expect((await deploy(w, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(w)).toContainEqual(expect.stringContaining('the access check it saw compared with another publication of `prod`'))
+		expect(githubPlans(w)).toEqual([])
+	})
+
+	test('another application of the repository with an environment of the same name counts no review: GitHub shows one check per name', async () => {
+		const w = await world()
+		await published(w)
+		await w.db.registry.createApp({
+			id: 'notes-admin',
+			repoUrl: 'github.com/acme/Notes.git',
+			githubConnectionId: 'connection-a',
+			githubInstallationId: 42,
+		})
+		await w.db.registry.upsertAppEnv({
+			appId: 'notes-admin',
+			env: 'prod',
+			domain: 'admin.notes.example.test',
+			triggerRef: 'refs/heads/release',
+			namespaceId: null,
+			provider: 'harbor',
+			providerTargetJson: ENVELOPE,
+			providerArtifactJson: ENVELOPE,
+		})
+		expect((await deploy(w, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(w)).toContainEqual(expect.stringContaining('another application of this repository has an environment `prod`'))
+		expect(w.calls).toEqual([])
 	})
 
 	test('where the requester may not approve, a review counts only when the author is a known other person', async () => {

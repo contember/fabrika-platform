@@ -87,8 +87,10 @@ export async function runPullRequestAccessJob(deps: PullRequestCheckDeps, messag
 		const rows = await deps.repositories.pullRequestAccessChecks.listForHead(app.id, appEnv.env, message.headSha)
 		const checks = deps.repositories.pullRequestAccessChecks
 		const held = rows.find((row) => row.baseline_digest === baselineDigest && checks.holds(row))
-		// A re-run computes a posted check again and replaces its run; a claim still in flight is left to its job.
-		const rerun = message.rerequested === true && held !== undefined && held.check_run_id !== null ? held : null
+		// A re-run computes a posted check again and replaces its run; a claim still in flight is left to its job. So does a
+		// check another post replaced since, as when the environment returns to an earlier baseline: GitHub shows the other.
+		const replaced = held !== undefined && held.shown_until !== null
+		const rerun = (message.rerequested === true || replaced) && held !== undefined && held.check_run_id !== null ? held : null
 		if (held !== undefined && rerun === null) continue
 		const previous = (rerun ?? rows.find((row) => row.check_run_id !== null))?.check_run_id ?? null
 		pending.push({ appEnv, active, baselineDigest, previous: previous === null ? null : Number(previous), rerun })
@@ -158,6 +160,7 @@ async function checkPending(
 			}
 			log(`${logged}: ${output.conclusion} (${outcomeCode(result)})`)
 			// Posted without a row, so the next delivery of the same head reads it again.
+			await deps.repositories.pullRequestAccessChecks.replaceShown(app.id, entry.appEnv.env, message.headSha)
 			await postCheck(access.client, entry.previous, input)
 			posted++
 			continue
@@ -169,6 +172,7 @@ async function checkPending(
 			result: JSON.stringify(storedResult(result, entry, environment)),
 		}
 		if (entry.rerun !== null) {
+			await deps.repositories.pullRequestAccessChecks.replaceShown(app.id, entry.appEnv.env, message.headSha)
 			const checkRunId = await postCheck(access.client, entry.previous, input)
 			await deps.repositories.pullRequestAccessChecks.recordRerun(entry.rerun.id, String(checkRunId), computed)
 			posted++
@@ -185,6 +189,7 @@ async function checkPending(
 			...computed,
 		})
 		if (!claimed) continue
+		await deps.repositories.pullRequestAccessChecks.replaceShown(app.id, entry.appEnv.env, message.headSha)
 		let checkRunId: number
 		try {
 			checkRunId = await postCheck(access.client, entry.previous, input)

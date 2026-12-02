@@ -309,6 +309,46 @@ describe('the access check of a pull request head', () => {
 		expect(w.posted).toMatchObject([{ method: 'update', id: stageBefore?.id, input: { conclusion: 'success', title: 'No access change on stage' } }])
 	})
 
+	test('each row records when the check run showed it: a new baseline replaces it, and a return to it posts it again', async () => {
+		const w = await world()
+		const shown = () =>
+			w.sqlite.query<{ id: string; shown_from: number | null; shown_until: number | null }, []>(
+				"SELECT id, shown_from, shown_until FROM pull_request_access_checks WHERE env = 'stage' ORDER BY shown_from, id",
+			).all()
+		await job(w, WIDENS)
+		const [first] = shown()
+		if (first === undefined) throw new Error('stage was not checked')
+		expect(first).toMatchObject({ shown_from: w.clock.now, shown_until: null })
+
+		w.clock.now += 60
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
+		const replacedAt = w.clock.now
+		expect(shown()).toEqual([{ ...first, shown_until: replacedAt }, { id: expect.any(String), shown_from: replacedAt, shown_until: null }])
+
+		// stage returns to `BASE`: the first row is held, but GitHub shows the second, so the job posts the first again.
+		w.clock.now += 60
+		expect(await deploy(w, 'stage', UNCHANGED)).toBe('succeeded')
+		w.posted.splice(0)
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
+		expect(w.posted).toMatchObject([{ method: 'update', input: { name: 'fabrika access (stage)' } }])
+		expect(shown()).toEqual([
+			{ id: expect.not.stringMatching(first.id), shown_from: replacedAt, shown_until: w.clock.now },
+			{ id: first.id, shown_from: w.clock.now, shown_until: null },
+		])
+	})
+
+	test('a head that cannot be read is posted over the check run, so the row it replaced is no longer shown', async () => {
+		const w = await world()
+		await job(w, WIDENS)
+		w.clock.now += 60
+		expect(await deploy(w, 'stage', WIDENS)).toBe('succeeded')
+		w.unreadable = true
+		await job(w, WIDENS)
+		const rows = w.sqlite.query<{ shown_until: number | null }, []>("SELECT shown_until FROM pull_request_access_checks WHERE env = 'stage'").all()
+		expect(rows).toEqual([{ shown_until: w.clock.now }])
+	})
+
 	test('a post that fails releases its claim, so the retried job posts it', async () => {
 		const w = await world()
 		w.failNextPost = true
