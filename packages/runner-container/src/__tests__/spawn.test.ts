@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { SpawnHandlers, SpawnSpec } from '../runner'
 import { bunSpawner, createSpawner } from '../spawn'
 
@@ -88,5 +91,101 @@ describe('child process failure cleanup', () => {
 		})
 		expect(result).toEqual({ exitCode: 7 })
 		expect(chunks.join('')).toBe('output\n')
+	})
+})
+
+const PATH = '/usr/sbin:/usr/bin:/sbin:/bin'
+
+describe('the real spawner', () => {
+	test('a child that leaves a process holding its output open settles once `onExit` ends that process', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'fabrika-spawn-'))
+		try {
+			const started = Date.now()
+			// The shell exits at once; the `sleep` it started in the background keeps the stdout pipe open.
+			const result = await bunSpawner({
+				command: 'sh',
+				args: ['-c', 'sleep 60 & echo "$!" > pid; echo started'],
+				cwd: dir,
+				env: { PATH },
+				replaceEnv: true,
+				onExit: async () => {
+					const pid = Number((await readFile(join(dir, 'pid'), 'utf8')).trim())
+					if (!(pid > 0)) throw new Error('no pid of the background process')
+					process.kill(pid, 'SIGKILL')
+				},
+			}, handlers)
+			expect(result).toEqual({ exitCode: 0 })
+			// Without the hook the step would wait for the sleep's 60 s.
+			expect(Date.now() - started).toBeLessThan(10_000)
+		} finally {
+			await rm(dir, { recursive: true, force: true })
+		}
+	}, 20_000)
+
+	test('a child that runs past its time is killed, and its result says so', async () => {
+		let exited = false
+		const started = Date.now()
+		const result = await bunSpawner({
+			command: 'sleep',
+			args: ['60'],
+			cwd: tmpdir(),
+			env: { PATH },
+			replaceEnv: true,
+			timeoutMs: 200,
+			onExit: () => {
+				exited = true
+				return Promise.resolve()
+			},
+		}, handlers)
+		expect(result.timedOut).toBe(true)
+		expect(result.exitCode).not.toBe(0)
+		expect(exited).toBe(true)
+		expect(Date.now() - started).toBeLessThan(10_000)
+	}, 20_000)
+
+	test('a child that ends in time is not marked', async () => {
+		expect(await bunSpawner({ command: 'true', args: [], cwd: tmpdir(), env: { PATH }, replaceEnv: true, timeoutMs: 10_000 }, handlers))
+			.toEqual({ exitCode: 0 })
+	})
+})
+
+describe('onExit', () => {
+	test("runs when an output handler fails too, and its own failure is the step's", async () => {
+		const exit = Promise.withResolvers<number>()
+		const ran: string[] = []
+		const child = () => ({
+			stdout: new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(new TextEncoder().encode('line'))
+				},
+			}),
+			stderr: new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }),
+			exited: exit.promise,
+			kill: () => exit.resolve(137),
+		})
+		const failing = createSpawner(child)({
+			...spec,
+			onExit: () => {
+				ran.push('onExit')
+				return Promise.resolve()
+			},
+		}, {
+			onStdout: () => {
+				throw new Error('observer failed')
+			},
+			onStderr: () => {},
+		})
+		await expect(failing).rejects.toThrow('observer failed')
+		expect(ran).toEqual(['onExit'])
+
+		const reapFailure = new Error('processes of the build user outlived its step')
+		const done = Promise.withResolvers<number>()
+		done.resolve(0)
+		const closed = () => new ReadableStream<Uint8Array>({ start: (controller) => controller.close() })
+		const refused = createSpawner(() => ({ stdout: closed(), stderr: closed(), exited: done.promise, kill: () => {} }))({
+			...spec,
+			onExit: () => Promise.reject(reapFailure),
+		}, handlers)
+		await expect(refused).rejects.toBe(reapFailure)
 	})
 })

@@ -59,6 +59,11 @@ const OUTCOME_UNREADABLE = 'runner outcome file is unreadable'
 const OUTCOME_TOO_LARGE = 'runner outcome file exceeds the size limit'
 const OUTCOME_MALFORMED = 'runner outcome file is malformed'
 const UNEXPECTED_FAILURE = 'runner execution failed unexpectedly'
+
+/** How long after its start a run's sandboxed steps may still run: below the runner Worker's 18-minute deadline for the run. */
+export const BUILD_BUDGET_MS = 15 * 60_000
+
+const outOfBudget = (step: string): string => `the ${step} ran past the build's ${BUILD_BUDGET_MS / 60_000} minutes and was stopped`
 const HEAD_FAILED = 'git HEAD verification failed'
 const HEAD_TOO_LARGE = 'git HEAD output exceeds the size limit'
 const HEAD_MALFORMED = 'git HEAD output is malformed'
@@ -72,6 +77,8 @@ export const BUILD_PATH = '/opt/bun/bin:/usr/local/bin:/usr/bin:/bin'
 /** A spawned command's outcome plus its (already line-split, redacted) output. */
 export interface SpawnResult {
 	exitCode: number
+	/** The child ran past `SpawnSpec.timeoutMs` and was killed. */
+	timedOut?: true
 }
 
 /** How the runner observes a child process's output, one decoded chunk at a time. */
@@ -88,6 +95,13 @@ export interface SpawnSpec {
 	env?: Record<string, string>
 	/** The child's environment is exactly `env`; nothing of the runner's is inherited (every step of the build sandbox). */
 	replaceEnv?: boolean
+	/**
+	 * Runs once the child exits, before its output is drained: a process it left behind may hold its pipes open, and the
+	 * step would otherwise wait for it forever (the build sandbox reaps here).
+	 */
+	onExit?: () => Promise<void>
+	/** Kills the child after this long; its result says so. */
+	timeoutMs?: number
 }
 
 /** Streams child output; settles only after the child stops and both output pumps finish, including on rejection. */
@@ -363,13 +377,16 @@ export class Runner {
 		return { PATH: BUILD_PATH, HOME: `${this.buildDir}/home`, TMPDIR: `${this.buildDir}/tmp`, WRANGLER_SEND_METRICS: 'false' }
 	}
 
-	/** A step of the build sandbox, reaped once it ends, whatever it left running. */
-	private async sandboxStep(spec: Omit<SandboxCommand, 'env'>): Promise<SpawnResult> {
-		try {
-			return await this.step(this.env.sandbox.command({ ...spec, env: this.sandboxEnv() }))
-		} finally {
-			await this.env.sandbox.reap()
-		}
+	/**
+	 * A step of the build sandbox, reaped as soon as its process exits, whatever it left running, and stopped once the run's
+	 * build budget is spent.
+	 */
+	private async sandboxStep(step: string, spec: Omit<SandboxCommand, 'env'>): Promise<SpawnResult> {
+		const command = this.env.sandbox.command({ ...spec, env: this.sandboxEnv() })
+		const timeoutMs = Math.max(1, this.startedAt + BUILD_BUDGET_MS - this.env.now())
+		const result = await this.step({ ...command, onExit: () => this.env.sandbox.reap(), timeoutMs })
+		if (result.timedOut === true) this.emit('meta', outOfBudget(step))
+		return result
 	}
 
 	/** The build user's directory, its two input files, and the checkout handed to it. Neither file holds a secret. */
@@ -671,11 +688,13 @@ export class Runner {
 		// Frozen, as the Zerops build installs: a `bun.lock` that disagrees with package.json fails it. Without a `bun.lock`
 		// bun installs unpinned versions; Control refuses to approve a contract application's commit without one. Lifecycle
 		// scripts run here, with network and as the build user, holding nothing of the runner's.
-		const install = await this.sandboxStep({ command: 'bun', args: [...CHECKOUT_INSTALL_ARGS], cwd: dir, network: true })
+		const install = await this.sandboxStep('install', { command: 'bun', args: [...CHECKOUT_INSTALL_ARGS], cwd: dir, network: true })
 		if (install.exitCode !== 0) {
 			this.untouched = true
 			this.finish('failed', {
-				error: `bun ${CHECKOUT_INSTALL_ARGS.join(' ')} failed (exit ${install.exitCode}); a bun.lock that does not match package.json fails it`,
+				error: install.timedOut === true
+					? outOfBudget('install')
+					: `bun ${CHECKOUT_INSTALL_ARGS.join(' ')} failed (exit ${install.exitCode}); a bun.lock that does not match package.json fails it`,
 			})
 			this.emit('meta', `Install failed (exit ${install.exitCode})`)
 			return this.status()
@@ -683,13 +702,15 @@ export class Runner {
 		const access = this.job.approvedAccess === undefined ? [] : [`--access=${this.buildDir}/access.json`]
 		if (this.job.approvedAccess?.checker !== undefined && this.job.dryRun !== true) {
 			// Still with network, and outside the checkout, so no code of it runs: the tools the checks run at pinned releases.
-			const fetched = await this.sandboxStep({
+			const fetched = await this.sandboxStep('tool fetch', {
 				command: EXECUTOR,
 				args: ['build', '--fetch-tools', ...access],
 				cwd: `${this.buildDir}/tmp`,
 				network: true,
 			})
-			if (fetched.exitCode !== 0) return this.refuse(`fetching the check tools failed (exit ${fetched.exitCode})`)
+			if (fetched.exitCode !== 0) {
+				return this.refuse(fetched.timedOut === true ? outOfBudget('tool fetch') : `fetching the check tools failed (exit ${fetched.exitCode})`)
+			}
 		}
 		this.emit(
 			'meta',
@@ -702,11 +723,14 @@ export class Runner {
 		if (this.job.domain !== undefined) buildArgs.push(`--domain=${this.job.domain}`)
 		if (this.job.dryRun === true) buildArgs.push('--dry-run')
 		this.emit('meta', `Running in the build sandbox: ${EXECUTOR} ${buildArgs.join(' ')}`)
-		const built = await this.sandboxStep({ command: EXECUTOR, args: buildArgs, cwd: dir, network: false })
+		const built = await this.sandboxStep('build', { command: EXECUTOR, args: buildArgs, cwd: dir, network: false })
 		if (built.exitCode !== 0) {
 			// The build holds no credential, so a failed one changed nothing.
 			this.untouched = true
-			this.finish('failed', { exitCode: built.exitCode, error: `the build failed (exit ${built.exitCode})` })
+			this.finish('failed', {
+				exitCode: built.exitCode,
+				error: built.timedOut === true ? outOfBudget('build') : `the build failed (exit ${built.exitCode})`,
+			})
 			this.emit('meta', `Build failed (exit ${built.exitCode})`)
 			return this.status()
 		}
