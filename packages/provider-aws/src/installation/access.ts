@@ -379,6 +379,14 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 				allow(['ec2:DescribeSecurityGroups', 'ec2:DescribeSecurityGroupRules', 'ec2:DescribeVpcs'], ['*']),
 				// A namespace's Service Connect namespace: created tagged, then reached by its tag alone; no standalone tag write.
 				allowIf(['servicediscovery:CreateHttpNamespace'], ['*'], tagged('aws:RequestTag/fabrika:namespace')),
+				// Cloud Map authorizes a create's tags as `TagResource` too: CloudFormation's create of the namespace stack's
+				// `HttpNamespace` was refused without it (a live namespace, 2026-12-02). Held to a request through CloudFormation
+				// that sets the namespace tag, never Control's own call: a tag Control wrote on another namespace would hand it
+				// that namespace through the grants below, which reach a namespace by the tag.
+				allowIf(['servicediscovery:TagResource'], ['*'], {
+					Null: { 'aws:RequestTag/fabrika:namespace': 'false' },
+					'ForAnyValue:StringEquals': { 'aws:CalledVia': ['cloudformation.amazonaws.com'] },
+				}),
 				allowIf(
 					[
 						'servicediscovery:GetNamespace',
