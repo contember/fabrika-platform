@@ -2,7 +2,7 @@ import { REVOCATION_FEED_WINDOW_SECONDS } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 
 import { type AuditEventInput, AuditWriter, type AuthLogInput, authLogStatement, guardedInsert, type SqlChange, type SqlGuard } from './audit'
-import { unixNow } from './sql'
+import { queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** The logout row of a session: its principal comes from the session itself. */
 export type LogoutLogInput = Pick<AuthLogInput, 'requestId' | 'app' | 'reason' | 'client'>
@@ -89,6 +89,19 @@ const TERMINAL_ENROLLED = `AND (COALESCE(s.terminal_id, p.terminal_id) IS NULL
 /** When the login of `s` signed in: its parent's creation for a child session (`p`), its own for a login. */
 const SIGNED_IN_AT = 'COALESCE(p.created_at, s.created_at) AS signed_in_at'
 
+/** The read behind `SessionRepository.getActiveSessionByHash`: the session while it is valid at `now`. */
+export function activeSessionQuery(tokenHash: string, now: number): SqlQuery {
+	return {
+		sql: `SELECT s.*, ${SIGNED_IN_AT} FROM sessions s
+			LEFT JOIN sessions p ON p.id = s.parent_session_id
+			LEFT JOIN terminals t ON t.principal_id = COALESCE(s.terminal_id, p.terminal_id)
+			WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?
+				AND (s.parent_session_id IS NULL OR (p.revoked_at IS NULL AND p.expires_at > ?))
+				${TERMINAL_ENROLLED}`,
+		binds: [tokenHash, now, now],
+	}
+}
+
 export class SessionRepository {
 	constructor(
 		protected readonly db: SqlDatabase,
@@ -172,16 +185,7 @@ export class SessionRepository {
 	 * revoked terminal ends them at once, with no sweep (ADR-0067).
 	 */
 	async getActiveSessionByHash(tokenHash: string): Promise<SignedInSessionRow | null> {
-		const now = unixNow()
-		return this.db
-			.prepare(`SELECT s.*, ${SIGNED_IN_AT} FROM sessions s
-				LEFT JOIN sessions p ON p.id = s.parent_session_id
-				LEFT JOIN terminals t ON t.principal_id = COALESCE(s.terminal_id, p.terminal_id)
-				WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?
-					AND (s.parent_session_id IS NULL OR (p.revoked_at IS NULL AND p.expires_at > ?))
-					${TERMINAL_ENROLLED}`)
-			.bind(tokenHash, now, now)
-			.first<SignedInSessionRow>()
+		return queryStatement(this.db, activeSessionQuery(tokenHash, unixNow())).first<SignedInSessionRow>()
 	}
 
 	/**
@@ -248,14 +252,6 @@ export class SessionRepository {
 				.bind(...values, tokenHash),
 		])
 		return (revoked?.results.length ?? 0) > 0
-	}
-
-	/**
-	 * A session row by the cookie's hash, VALID OR NOT: only for the audit row of a refused use, which names the session's
-	 * principal and terminal. Nothing may authorize from it; `getActiveSessionByHash` is the read that does.
-	 */
-	async getSessionByHashForAudit(tokenHash: string): Promise<SessionRow | null> {
-		return this.db.prepare('SELECT * FROM sessions WHERE token_hash = ?').bind(tokenHash).first<SessionRow>()
 	}
 
 	/**

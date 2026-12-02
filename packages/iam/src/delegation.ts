@@ -7,8 +7,7 @@ import { type PermissionEntry, permits, type Scope } from '@fabrika/auth-core'
 import { IAM_ACTIONS, IAM_APP_ID } from '@fabrika/iam-contract'
 import { PROVISIONING_ADMIN_ID } from './auth'
 import { principalStatus } from './db'
-import { authorityDeadline, resolveAuthorityAt } from './resolve'
-import type { Services } from './services'
+import { authorityDeadline, type AuthorityServices, resolveAuthorityAt } from './resolve'
 
 /** An action the issuer must still hold on at least one of `on` (`null` is application-wide). */
 export interface DelegatedAction {
@@ -23,7 +22,7 @@ export interface DelegatedAction {
  * nothing (`issuer_unauthorized`, reported as `invalid_key`).
  */
 export async function issuerAuthority(
-	services: Services,
+	services: AuthorityServices,
 	issuerId: string | null,
 	app: string,
 	mount: string | null,
@@ -76,7 +75,7 @@ export async function issuerAuthority(
  * or disabled issuer refuses the key.
  */
 export async function issuerCoverage(
-	services: Services,
+	services: AuthorityServices,
 	issuerId: string,
 	app: string,
 	permissions: PermissionEntry[],

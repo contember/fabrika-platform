@@ -2,7 +2,7 @@ import type { Scope } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 
 import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange } from './audit'
-import { unixNow } from './sql'
+import { queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** What a new credential carries: its secret's hash, its binding and its inline grants. */
 export interface CreateCredentialInput {
@@ -59,6 +59,14 @@ export interface RequestedApiKeyRow {
 	jwe: string
 	expires_at: number
 	created_at: number
+}
+
+/** The read behind `CredentialRepository.getActiveCredentialByHash`: the credential while it is valid at `now`. */
+export function activeCredentialQuery(tokenHash: string, now: number): SqlQuery {
+	return {
+		sql: 'SELECT * FROM credentials WHERE token_hash = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)',
+		binds: [tokenHash, now],
+	}
 }
 
 export class CredentialRepository {
@@ -187,11 +195,7 @@ export class CredentialRepository {
 	 * and the read can't race a concurrent revoke.
 	 */
 	async getActiveCredentialByHash(tokenHash: string): Promise<CredentialRow | null> {
-		return this.db
-			.prepare(`SELECT * FROM credentials
-				WHERE token_hash = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`)
-			.bind(tokenHash, unixNow())
-			.first<CredentialRow>()
+		return queryStatement(this.db, activeCredentialQuery(tokenHash, unixNow())).first<CredentialRow>()
 	}
 
 	async getCredentialById(id: string): Promise<CredentialRow | null> {

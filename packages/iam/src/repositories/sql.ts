@@ -1,4 +1,23 @@
-import { type SqlStatement } from '@fabrika/platform'
+import { type SqlDatabase, type SqlStatement } from '@fabrika/platform'
+
+/**
+ * A read as SQL text and its bound values, which a repository runs alone or a batch carries; or a key such a read
+ * filters on: a bound `?`, or a scalar subquery that keys the read on the batch's own input.
+ */
+export interface SqlQuery {
+	readonly sql: string
+	readonly binds: readonly unknown[]
+}
+
+/** `value` as a key: one bound parameter. */
+export function boundKey(value: unknown): SqlQuery {
+	return { sql: '?', binds: [value] }
+}
+
+/** `query` prepared on `db` with its values bound. */
+export function queryStatement(db: SqlDatabase, query: SqlQuery): SqlStatement {
+	return db.prepare(query.sql).bind(...query.binds)
+}
 
 /**
  * Run a statement that always returns exactly one row (an `INSERT/UPDATE … RETURNING`

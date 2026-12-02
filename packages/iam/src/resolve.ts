@@ -11,7 +11,7 @@ import {
 	type Scope,
 	uniquePermissions,
 } from '@fabrika/auth-core'
-import type { AuditEventInput, GrantRow, IamRepositories, PrincipalRow, RequestClient, RoleRow } from './db'
+import type { AuditEventInput, AuthorityRepositories, GrantRow, PrincipalRow, RequestClient, RoleRow } from './db'
 import { normalizeEmailIdentity } from './email-identity'
 import { logWarn } from './log'
 import { ADMIN_ROLE_KEY, makeRoleSource } from './roles'
@@ -351,7 +351,7 @@ export async function resolveUserPrincipal(
  * written, and why the admin surface validates such a grant against the UNION of every registered
  * catalog as a typo check rather than as a boundary (see `parseRoleOrInline`).
  */
-async function loadRoleSource(repositories: IamRepositories, app: string | null): Promise<RoleSource> {
+async function loadRoleSource(repositories: Pick<AuthorityRepositories, 'appSchema'>, app: string | null): Promise<RoleSource> {
 	const appRoles: Record<string, RoleDef> = {}
 	if (app !== null) {
 		for (const row of await repositories.appSchema.listRoles(app)) {
@@ -373,6 +373,12 @@ function toRoleDef(row: RoleRow): RoleDef {
 	}
 }
 
+/** What a principal's authority is resolved from: the reads, and which grants count where. */
+export interface AuthorityServices {
+	readonly repositories: AuthorityRepositories
+	readonly config: Pick<Config, 'bootstrapAdmins' | 'platformAudiences'>
+}
+
 /**
  * Whether cross-app grants and the bootstrap `admin` reach a token for `app` (ADR-0022 rule 6). Only a
  * platform audience gets them: every application receives its token in cleartext, and a token minted for
@@ -389,7 +395,7 @@ export function reachesCrossAppAuthority(config: Pick<Config, 'platformAudiences
  * loaded once and passed to the pure `computePermissions`.
  */
 export async function resolvePermissionsAt(
-	services: { readonly repositories: IamRepositories; readonly config: Pick<Config, 'bootstrapAdmins' | 'platformAudiences'> },
+	services: AuthorityServices,
 	principal: PrincipalRow,
 	app: string,
 ): Promise<PermissionEntry[]> {
@@ -398,7 +404,7 @@ export async function resolvePermissionsAt(
 
 /** `resolvePermissionsAt`, with each entry's latest supporting expiry, for a mint front that caps its credential. */
 export async function resolveAuthorityAt(
-	services: { readonly repositories: IamRepositories; readonly config: Pick<Config, 'bootstrapAdmins' | 'platformAudiences'> },
+	services: AuthorityServices,
 	principal: PrincipalRow,
 	app: string,
 ): Promise<ResolvedAuthority> {

@@ -2,7 +2,7 @@ import { type DimensionValue, type DimensionValueSource, parseJsonStringArray, t
 import { type SqlDatabase, type SqlStatement } from '@fabrika/platform'
 
 import { type AuditEventInput, auditEventStatement, AuditWriter } from './audit'
-import { unixNow } from './sql'
+import { queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** A role/policy bundle row (the `roles` table). `permissions` is a JSON array string. */
 export interface RoleRow {
@@ -143,6 +143,38 @@ export interface AppSchemaReconcile {
 	agentCallers?: boolean
 }
 
+/** A row of `contractAdminActionsQuery`: a declared action, or the JSON actions of a public procedure. */
+export interface ContractAdminActionRow {
+	kind: string
+	value: string
+}
+
+/** The read behind `AppSchemaRepository.listContractAdminActions`. */
+export function contractAdminActionsQuery(app: string): SqlQuery {
+	return {
+		sql: `SELECT 'action' AS kind, action AS value FROM app_actions WHERE app = ?
+			UNION ALL SELECT 'public' AS kind, actions AS value FROM app_workloads WHERE app = ? AND kind = 'public'`,
+		binds: [app, app],
+	}
+}
+
+/** What `listContractAdminActions` answers from its read's rows. */
+export function contractAdminActionsOf(rows: readonly ContractAdminActionRow[]): string[] {
+	const publicActions = new Set<string>()
+	for (const row of rows) {
+		if (row.kind !== 'public') continue
+		const actions = parseJsonStringArray(row.value)
+		if (actions.length === 0) return []
+		for (const action of actions) publicActions.add(action)
+	}
+	return rows.filter((row) => row.kind === 'action' && !publicActions.has(row.value)).map((row) => row.value).sort()
+}
+
+/** What `getTerminalIdentifyPath` answers from the app's `app_terminals` row. */
+export function terminalIdentifyPathOf(row: { identify: string } | null): string | null {
+	return row === null || terminalIdentifyProblem(row.identify) !== null ? null : row.identify
+}
+
 export class AppSchemaRepository {
 	constructor(
 		protected readonly db: SqlDatabase,
@@ -177,8 +209,7 @@ export class AppSchemaRepository {
 	 * reference to another origin, so a stored path is parsed again here and one that is no identification page is none.
 	 */
 	async getTerminalIdentifyPath(app: string): Promise<string | null> {
-		const row = await this.db.prepare('SELECT identify FROM app_terminals WHERE app = ?').bind(app).first<{ identify: string }>()
-		return row === null || terminalIdentifyProblem(row.identify) !== null ? null : row.identify
+		return terminalIdentifyPathOf(await this.db.prepare('SELECT identify FROM app_terminals WHERE app = ?').bind(app).first<{ identify: string }>())
 	}
 
 	/** The app's template of one message in one language, or null when it declares none. */
@@ -352,19 +383,8 @@ export class AppSchemaRepository {
 	 * non-empty list (the schema requires one) gives nothing at all.
 	 */
 	async listContractAdminActions(app: string): Promise<string[]> {
-		const { results } = await this.db
-			.prepare(`SELECT 'action' AS kind, action AS value FROM app_actions WHERE app = ?
-				UNION ALL SELECT 'public' AS kind, actions AS value FROM app_workloads WHERE app = ? AND kind = 'public'`)
-			.bind(app, app)
-			.all<{ kind: string; value: string }>()
-		const publicActions = new Set<string>()
-		for (const row of results) {
-			if (row.kind !== 'public') continue
-			const actions = parseJsonStringArray(row.value)
-			if (actions.length === 0) return []
-			for (const action of actions) publicActions.add(action)
-		}
-		return results.filter((row) => row.kind === 'action' && !publicActions.has(row.value)).map((row) => row.value).sort()
+		const { results } = await queryStatement(this.db, contractAdminActionsQuery(app)).all<ContractAdminActionRow>()
+		return contractAdminActionsOf(results)
 	}
 
 	async listAppActions(app: string): Promise<AppActionRow[]> {

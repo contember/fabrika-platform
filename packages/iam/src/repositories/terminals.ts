@@ -58,7 +58,7 @@ export interface TerminalIdentificationRow {
 	generation: number
 }
 
-interface TerminalAsserterRow {
+export interface TerminalAsserterRow {
 	terminal_id: string
 	app: string
 	ceiling: string
@@ -342,6 +342,7 @@ function revokeSessionsChange(terminalId: string, now: number): SqlChange {
 	}
 }
 
-function toAsserter(row: TerminalAsserterRow): TerminalAsserter {
+/** A `terminal_asserters` row as the entry it grants; a malformed ceiling reads as empty. */
+export function toAsserter(row: TerminalAsserterRow): TerminalAsserter {
 	return { app: row.app, ceiling: parseJsonStringArray(row.ceiling) }
 }

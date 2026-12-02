@@ -33,10 +33,10 @@ import {
 } from '@fabrika/auth-core'
 import { sessionEndsAt, sessionUsable } from './auth'
 import type { CredentialGrantRow, CredentialRow, PrincipalRow, SessionTerminal } from './db'
-import { principalStatus, sessionTerminal } from './db'
+import { prefetchedRepositories, principalStatus, sessionTerminal } from './db'
 import { issuerAuthority, issuerCoverage } from './delegation'
 import type { Env } from './env'
-import { authorityDeadline, reachesCrossAppAuthority, resolveAuthorityAt, type ResolvedAuthority } from './resolve'
+import { authorityDeadline, type AuthorityServices, reachesCrossAppAuthority, resolveAuthorityAt, type ResolvedAuthority } from './resolve'
 import { hashToken } from './secret'
 import type { Services } from './services'
 import { getSigner } from './signing'
@@ -60,11 +60,13 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 		return { result: { ok: false, reason: 'no_session' }, principalId: null, terminal: null }
 	}
 
-	const tokenHash = await hashToken(input.session)
-	const session = await services.repositories.sessions.getActiveSessionByHash(tokenHash)
+	const { session, stored, snapshot } = await services.repositories.mintReads.forSession(
+		await hashToken(input.session),
+		input.app,
+		(app) => reachesCrossAppAuthority(services.config, app),
+	)
 	if (!session) {
 		// A revoked or expired session still names its principal and terminal in the refusal's `auth_log` row (ADR-0067 §6).
-		const stored = await services.repositories.sessions.getSessionByHashForAudit(tokenHash)
 		return {
 			result: { ok: false, reason: 'invalid_session' },
 			principalId: stored?.principal_id ?? null,
@@ -91,7 +93,9 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 		return refused('invalid_session', session.principal_id)
 	}
 
-	const principal = await services.repositories.principals.getPrincipalById(session.principal_id)
+	// The reads below come from that batch; one it did not carry goes to the database.
+	const reads: AuthorityServices = { repositories: prefetchedRepositories(snapshot, services.repositories), config: services.config }
+	const principal = await reads.repositories.principals.getPrincipalById(session.principal_id)
 	if (!principal) {
 		// The session outlived its principal (deleted) — treat as unknown.
 		return refused('unknown_principal', null)
@@ -101,8 +105,8 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 	}
 
 	// Resolve permissions for the requesting app. Sessions are a USER credential (OIDC login).
-	const authority = await resolveAuthorityAt(services, principal, input.app)
-	const onTerminal = terminal === null ? null : await terminalAuthority(services, terminal, input.app)
+	const authority = await resolveAuthorityAt(reads, principal, input.app)
+	const onTerminal = terminal === null ? null : await terminalAuthority(reads, terminal, input.app)
 	if (terminal !== null && onTerminal === null) {
 		return refused('invalid_session', principal.id)
 	}
@@ -121,7 +125,7 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 		// A terminal's own entries are its principal's grants, and end with them.
 		(onTerminal === null ? null : authorityDeadline(onTerminal.authority, onTerminal.additions, now)) ?? Number.POSITIVE_INFINITY,
 	)
-	const bound = await proxyMintedBound(services, input.app)
+	const bound = await proxyMintedBound(reads, input.app)
 	const token = await boundedToken(
 		signAccessToken(services, env, {
 			app: input.app,
@@ -159,7 +163,7 @@ interface TerminalAuthority {
  * no longer declares a terminal, or the terminal's principal is disabled. The validity join already refused a revoked terminal; this read is the one the ceiling comes
  * from, so it checks again.
  */
-async function terminalAuthority(services: Services, terminal: SessionTerminal, app: string): Promise<TerminalAuthority | null> {
+async function terminalAuthority(services: AuthorityServices, terminal: SessionTerminal, app: string): Promise<TerminalAuthority | null> {
 	if (reachesCrossAppAuthority(services.config, app)) {
 		return null
 	}
@@ -192,7 +196,7 @@ async function terminalAuthority(services: Services, terminal: SessionTerminal, 
  * longer mint for `app`. What a terminal session's token is re-resolved against.
  */
 export async function authorityOnTerminal(
-	services: Services,
+	services: AuthorityServices,
 	principal: PrincipalRow,
 	terminalId: string,
 	app: string,
@@ -232,12 +236,18 @@ export async function mintFromKey(
 	env: MintEnv,
 	input: { app: string; key: string; requestId: string },
 ): Promise<MintFromKeyOutcome> {
-	const cred = await services.repositories.credentials.getActiveCredentialByHash(await hashToken(input.key))
+	const { credential: cred, snapshot } = await services.repositories.mintReads.forKey(
+		await hashToken(input.key),
+		input.app,
+		(app) => reachesCrossAppAuthority(services.config, app),
+	)
 	if (!cred) {
 		return { result: { ok: false, reason: 'invalid_key' }, principalId: null, credentialId: null }
 	}
 
-	const effective = await resolveCredential(services, cred, input.app)
+	// The reads below come from that batch; one it did not carry goes to the database.
+	const reads: AuthorityServices = { repositories: prefetchedRepositories(snapshot, services.repositories), config: services.config }
+	const effective = await resolveCredential(reads, cred, input.app)
 	if (!effective.ok) {
 		// `wrong_app` is reported as `invalid_key`: a caller holding a credential for another app must
 		// not learn that it exists, and there is nothing it can do differently here. Nor whose authority it rested on.
@@ -251,7 +261,7 @@ export async function mintFromKey(
 		cred.expires_at ?? Number.POSITIVE_INFINITY,
 		effective.expiresAt ?? Number.POSITIVE_INFINITY,
 	)
-	const bound = await proxyMintedBound(services, input.app)
+	const bound = await proxyMintedBound(reads, input.app)
 	const token = await boundedToken(
 		signAccessToken(services, env, {
 			app: input.app,
@@ -351,7 +361,7 @@ export type ResolvedCredential =
  * permissions are resolved per app from `grants`, which are themselves app-filtered. When it names an
  * app, that is a downscope and is enforced the same way.
  */
-export async function resolveCredential(services: Services, cred: CredentialRow, app: string): Promise<ResolvedCredential> {
+export async function resolveCredential(services: AuthorityServices, cred: CredentialRow, app: string): Promise<ResolvedCredential> {
 	if (cred.app !== null && cred.app !== app) {
 		return { ok: false, reason: 'wrong_app' }
 	}
@@ -407,7 +417,7 @@ export async function resolveCredential(services: Services, cred: CredentialRow,
 		if (workload.app !== app) {
 			return { ok: false, reason: 'wrong_app' }
 		}
-		const actions = (await services.repositories.workloads.declaredActions(workload.app, workload.kind, workload.name)) ?? []
+		const actions = (await services.repositories.workloads.declaration(workload.app, workload.kind, workload.name))?.actions ?? []
 		const declared = actions.map((action): PermissionEntry => ({ action, scope: null, source: 'grant' }))
 		return {
 			ok: true,
@@ -476,7 +486,7 @@ function credentialGrantToEntry(row: CredentialGrantRow): PermissionEntry[] {
  * application, whose token only the proxy injects toward the application; `MAX_ACCESS_TOKEN_BYTES` at an installation
  * service, whose Bun keeps its default header limit.
  */
-export async function proxyMintedBound(services: Services, app: string): Promise<number> {
+export async function proxyMintedBound(services: Pick<AuthorityServices, 'repositories'>, app: string): Promise<number> {
 	return (await services.repositories.appSchema.isContractApp(app)) ? MAX_APPLICATION_TOKEN_BYTES : MAX_ACCESS_TOKEN_BYTES
 }
 
