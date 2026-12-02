@@ -402,6 +402,11 @@ this one import.
   (Cloudflare reads that as off) and the application Worker keeps what it authored; `0` turns them off. A trace records `url.full`, so an installation that turns traces on stores the callback's code there: it is
   single-use and redeemed only with the browser's verifier cookie. It also stores every object SQL statement's bound
   values; `docs/reference/provider-bundles.md` lists what an operator accepts.
+- **The files bucket is created near the installation's location hint** (`FABRIKA_CLOUDFLARE_LOCATION_HINT`,
+  `parseLocationHint` in `src/runner-protocol.ts`), plumbed as the trace rate is: Control's var,
+  `CloudflareRunnerJob.locationHint`, the executor's copy, then `withApplicationRuntime` passes it to the bucket's
+  `R2Bucket`. oblaka sends it only when it creates the bucket and adopts an existing one by name wherever it is, so
+  the hint never moves a bucket or changes its name or binding. Unset, or a local run, creates without one.
 - **Never log credentials or secret values** — including an error object from a failed `wrangler`
   invocation, whose output can quote a clone URL with an embedded token.
 

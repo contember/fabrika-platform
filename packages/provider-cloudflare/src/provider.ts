@@ -77,7 +77,7 @@ import {
 	PROXY_MANIFEST_DEFINE,
 	proxyManifestJson,
 } from './proxy'
-import { CHECKOUT_INSTALL_ARGS, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
+import { CHECKOUT_INSTALL_ARGS, type LocationHint, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
 import { defaultReconcileSchema } from './schema'
 import { type AssetMount, assetMounts, SPA_ASSETS, SPA_ASSETS_DIRECTORY, stageSpaAssets } from './spa-assets'
 import { proxyScriptName } from './worker-secrets'
@@ -137,6 +137,7 @@ type ApplicationTarget = Pick<
 	| 'operationsOrigin'
 	| 'iamService'
 	| 'traceSampling'
+	| 'locationHint'
 	| 'managedEnvironment'
 	| 'vars'
 	| 'secrets'
@@ -484,7 +485,10 @@ const withApplicationRuntime = (
 		bindings: {
 			[CLOUDFLARE_APPLICATION_BINDING]: new DurableObject({ name: `${run.appId}-application`, className: CLOUDFLARE_APPLICATION_CLASS }),
 			...application.options.bindings,
-			[CLOUDFLARE_FILES_BINDING]: new R2Bucket({ name: filesBucketName(run.appId) }),
+			[CLOUDFLARE_FILES_BINDING]: new R2Bucket({
+				name: filesBucketName(run.appId),
+				...(run.locationHint === undefined ? {} : { locationHint: run.locationHint }),
+			}),
 			...(runtime.version ? { [CLOUDFLARE_VERSION_BINDING]: new VersionMetadata() } : {}),
 		},
 		// Always written: wrangler leaves a Worker's schedules alone when `triggers` is absent, and clears them on `[]`.
@@ -1045,6 +1049,12 @@ export interface CloudflareDeployRun {
 	 * unset), neither gets `traces`, which Cloudflare reads as off.
 	 */
 	readonly traceSampling?: number
+	/**
+	 * The installation's R2 location hint, as Control names it: the files bucket is created near it. oblaka applies it
+	 * only when it creates the bucket, so an existing bucket stays where it is. Absent (a local deploy, an older Control,
+	 * the variable unset), R2 places a new bucket itself.
+	 */
+	readonly locationHint?: LocationHint
 	/** The serving object and the listed objects Control records (ADR-0070 §9); absent, `application` and `rehearsal`. */
 	readonly applicationObjects?: ApplicationObjects
 	readonly dryRun: boolean

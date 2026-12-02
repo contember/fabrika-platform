@@ -20,6 +20,7 @@ import {
 	type CloudflareRunOutcome,
 	type CloudflareRunRecovery,
 	createCloudflareControlProvider,
+	parseLocationHint,
 	parseTraceSampling,
 } from '@fabrika/provider-cloudflare/runner'
 import type { ControlProvider, ProviderSourceBinding } from '@fabrika/provider-contract'
@@ -69,6 +70,8 @@ export interface WorkerBindings
 	FABRIKA_IAM_SERVICE?: string
 	/** The installation's trace head sampling rate, sent with every application deploy (`fabrika.config.ts` writes it). */
 	FABRIKA_CLOUDFLARE_TRACE_SAMPLING?: string
+	/** The installation's R2 location hint, sent with every application deploy (`fabrika.config.ts` writes it). */
+	FABRIKA_CLOUDFLARE_LOCATION_HINT?: string
 	/** The digest of the console table the proxy in front publishes (`fabrika.config.ts` writes it beside the proxy's table). */
 	FABRIKA_SERVICE_TABLE_DIGEST?: string
 	/**
@@ -345,12 +348,14 @@ export async function cloudflareDeployments(repositories: Pick<ControlRepositori
 export function cloudflareControlProvider(bindings: WorkerBindings, env: Env, seams: CloudflareSourceSeams = {}): ControlProvider {
 	const source = cloudflareGitHubSource(env, seams)
 	const traceSampling = parseTraceSampling(bindings.FABRIKA_CLOUDFLARE_TRACE_SAMPLING)
+	const locationHint = parseLocationHint(bindings.FABRIKA_CLOUDFLARE_LOCATION_HINT)
 	return createCloudflareControlProvider({
 		accountId: bindings.CLOUDFLARE_ACCOUNT_ID ?? '',
 		apiToken: bindings.CLOUDFLARE_API_TOKEN ?? '',
 		runnerKey: env.FABRIKA_RUNNER_KEY ?? '',
 		...(bindings.FABRIKA_IAM_SERVICE === undefined ? {} : { iamService: bindings.FABRIKA_IAM_SERVICE }),
 		...(traceSampling === undefined ? {} : { traceSampling }),
+		...(locationHint === undefined ? {} : { locationHint }),
 		installationApps: () => cloudflareDeployments(env.REPOSITORIES),
 		resolveSource: source.resolveSource,
 		prepareClone: async (selected, signal, sourceBinding) => {

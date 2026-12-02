@@ -42,8 +42,10 @@ import {
 import { updateObjectsNow } from './code-update'
 import {
 	applicationObjectsSchema,
+	isLocationHint,
 	isTraceSampling,
 	isWorkerName,
+	type LocationHint,
 	type RunnerApprovedAccess,
 	runnerApprovedAccessSchema,
 	type RunnerIamReconcile,
@@ -96,6 +98,8 @@ export interface CloudflareRunnerJob {
 	readonly iamService?: string
 	/** The installation's trace head sampling rate, written on the application Worker and its proxy; absent, no `traces`. */
 	readonly traceSampling?: number
+	/** The installation's R2 location hint, for a bucket the deploy creates; absent, R2 places it. */
+	readonly locationHint?: LocationHint
 	/** What the deployed proxy enforces and the application starts as; every run but a dry one carries it. */
 	readonly approvedAccess?: RunnerApprovedAccess
 	/** The serving object and the listed objects Control records (ADR-0070 §9); absent, the deployer's defaults. */
@@ -188,6 +192,7 @@ export const cloudflareRunnerJobSchema = z.object({
 	installationApps: z.array(z.string().refine((id) => !hasUnsafeChars(id) && parseAppEnvironmentId(id) !== null)).optional(),
 	iamService: z.string().refine(isWorkerName).optional(),
 	traceSampling: z.number().refine(isTraceSampling).optional(),
+	locationHint: z.string().refine(isLocationHint).optional(),
 	approvedAccess: runnerApprovedAccessSchema.optional(),
 	applicationObjects: applicationObjectsSchema.optional(),
 	dryRun: z.boolean().optional(),
@@ -237,6 +242,8 @@ export interface CloudflareControlOptions {
 	readonly iamService?: string
 	/** The installation's trace head sampling rate (`FABRIKA_CLOUDFLARE_TRACE_SAMPLING`), sent with each job. */
 	readonly traceSampling?: number
+	/** The installation's R2 location hint (`FABRIKA_CLOUDFLARE_LOCATION_HINT`), sent with each job. */
+	readonly locationHint?: LocationHint
 	/** Every Cloudflare deployment in Control's registry, sent with each job so another application's names are refused. */
 	installationApps?(signal: AbortSignal): Promise<readonly AppEnvironment[]>
 	resolveSource(input: ProviderSourceResolutionInput): Promise<ProviderSourceResolution>
@@ -379,6 +386,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 		...(installationApps === undefined ? {} : { installationApps }),
 		...(options.iamService === undefined || options.iamService === '' ? {} : { iamService: options.iamService }),
 		...(options.traceSampling === undefined ? {} : { traceSampling: options.traceSampling }),
+		...(options.locationHint === undefined ? {} : { locationHint: options.locationHint }),
 		...(approvedAccess === undefined ? {} : { approvedAccess }),
 		...(input.applicationObjects === undefined ? {} : { applicationObjects: input.applicationObjects }),
 		...(input.dryRun ? { dryRun: true } : {}),

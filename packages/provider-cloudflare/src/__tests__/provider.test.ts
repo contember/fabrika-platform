@@ -49,7 +49,7 @@ import {
 	PROXY_MANIFEST_DEFINE,
 	proxyManifestJson,
 } from '../proxy'
-import type { RunnerOutcomeFile } from '../runner-protocol'
+import type { LocationHint, RunnerOutcomeFile } from '../runner-protocol'
 import type { CloudflareApiFetch } from '../worker-secrets'
 import { fakeCloudflareApi } from './helpers/cloudflare-api'
 import { PUBLISHED_PRERELEASES } from './published-prereleases'
@@ -232,6 +232,8 @@ const deploy = (
 		readonly iamService?: string
 		/** The installation's trace sampling rate, as Control names it; none by default. */
 		readonly traceSampling?: number
+		/** The installation's R2 location hint, as Control names it; none by default. */
+		readonly locationHint?: LocationHint
 		readonly platformIam?: PlatformIamTarget
 		/** The pointer Control records; none by default. */
 		readonly applicationObjects?: ApplicationObjects
@@ -292,6 +294,7 @@ const deploy = (
 		...(options.installationApps === undefined ? {} : { installationApps: options.installationApps }),
 		...(options.iamService === undefined ? {} : { iamService: options.iamService }),
 		...(options.traceSampling === undefined ? {} : { traceSampling: options.traceSampling }),
+		...(options.locationHint === undefined ? {} : { locationHint: options.locationHint }),
 		...(options.applicationObjects === undefined ? {} : { applicationObjects: options.applicationObjects }),
 		dryRun: options.dryRun ?? false,
 		signal: options.signal ?? new AbortController().signal,
@@ -1859,6 +1862,21 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		expect(application.triggers).toEqual({ crons: [STAGE_DEMO_REPAIR_TICK] })
 		const { resources } = await generateWranglerConfigs(provisioned().root, 'stage')
 		expect(resources.filter((resource) => resource.kind === 'r2_bucket').map((resource) => resource.remote)).toEqual(['stage-demo-files'])
+	})
+
+	test("the files bucket is created near the installation's location hint, and without one when it names none", async () => {
+		const filesBucket = (): R2Bucket => {
+			const bucket = provisioned().app.options.bindings?.['FABRIKA_FILES']
+			if (!(bucket instanceof R2Bucket)) throw new Error('the application Worker binds no files bucket')
+			return bucket
+		}
+		await deploy(rec, config(), { contract: notesArtifact, locationHint: 'eeur' })
+		expect(filesBucket().options).toEqual({ name: 'demo-files', locationHint: 'eeur' })
+		// The bucket keeps its name, so an existing one is adopted where it is and its binding does not move.
+		expect((await generatedConfig('stage-demo')).r2_buckets).toEqual([{ binding: 'FABRIKA_FILES', bucket_name: 'stage-demo-files' }])
+		rec.provisions.length = 0
+		await deploy(rec, config(), { contract: notesArtifact })
+		expect(filesBucket().options).toEqual({ name: 'demo-files' })
 	})
 
 	test('an application on a framework before 0.9, or a run from a Control that names no release, keeps the stateless Worker (ADR-0062)', async () => {
