@@ -23,7 +23,7 @@ import {
 	weakensStepUp,
 } from '@fabrika/control-contract'
 import type { createControlClient } from './api'
-import { planBindingLabel } from './approval-plans'
+import { planBindingLabel, planEvidenceLabel } from './approval-plans'
 import { type DecisionFailure, decisionFailure, NoPasskeyError, startDecision, type StartedDecision } from './decision-step-up'
 
 type ControlClient = ReturnType<typeof createControlClient>
@@ -211,6 +211,9 @@ export function loosenedSettings(before: ApprovalSettings, after: ApprovalSettin
 			? ['an approved plan covers its result reached from a state its approver did not see']
 			: []),
 		...(after.planTtlDays > before.planTtlDays ? [`an approved plan covers a deploy for ${after.planTtlDays} days`] : []),
+		...(before.planEvidence === 'console' && after.planEvidence === 'console+github'
+			? ['a GitHub review of a linked person approves a plan, with no passkey']
+			: []),
 	]
 }
 
@@ -236,7 +239,7 @@ export const PRESETS = [
 /** Whether two sets of settings say the same. */
 export function sameSettings(a: ApprovalSettings, b: ApprovalSettings): boolean {
 	return a.deployRequestCommits === b.deployRequestCommits && a.requestTtlHours === b.requestTtlHours && a.credentialCeiling === b.credentialCeiling
-		&& a.planBinding === b.planBinding && a.planTtlDays === b.planTtlDays
+		&& a.planBinding === b.planBinding && a.planTtlDays === b.planTtlDays && a.planEvidence === b.planEvidence
 		&& APPROVER_CATEGORIES.every((category) =>
 			a.approvers[category] === b.approvers[category] && a.requesterMayApprove[category] === b.requesterMayApprove[category]
 		)
@@ -381,6 +384,12 @@ export function policyDifferences(choice: PolicyChoice, base: PolicyChoice): Pol
 			label: 'Days an approved plan covers a deploy',
 			value: `${choice.settings.planTtlDays} d`,
 			other: `${base.settings.planTtlDays} d`,
+		}]),
+		...(choice.settings.planEvidence === base.settings.planEvidence ? [] : [{
+			key: 'planEvidence',
+			label: 'What approves a plan',
+			value: planEvidenceLabel(choice.settings.planEvidence),
+			other: planEvidenceLabel(base.settings.planEvidence),
 		}]),
 	]
 	return [...rules, ...settings]

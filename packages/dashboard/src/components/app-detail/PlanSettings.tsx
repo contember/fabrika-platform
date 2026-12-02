@@ -1,12 +1,12 @@
 import { type ApprovalSettings, PLAN_TTL_DAYS } from '@fabrika/control-contract'
 import { useState } from 'react'
-import { planBindingLabel } from '../../lib/approval-plans'
+import { planBindingLabel, planEvidenceLabel } from '../../lib/approval-plans'
 import type { PRESETS } from '../../lib/environment-protection'
 import { PresetValue } from './PresetValue'
 
 /**
- * The two plan settings, as their own group (ADR-0050 §5): what an approved plan binds to, and how many days it covers
- * a deploy. `daysText` is the field as typed; the settings change only once it is a whole number in bounds.
+ * The plan settings, as their own group (ADR-0050 §5): what an approved plan binds to, how many days it covers a deploy,
+ * and what approves it. `daysText` is the field as typed; the settings change only once it is a whole number in bounds.
  */
 export function PlanSettings(
 	{ settings, daysText, daysValid, preset, locked, onSettings, onDays }: {
@@ -21,13 +21,14 @@ export function PlanSettings(
 ) {
 	const bindingChanged = settings.planBinding !== preset.settings.planBinding
 	const daysChanged = settings.planTtlDays !== preset.settings.planTtlDays
-	const changed = [bindingChanged, daysChanged].filter(Boolean).length
+	const evidenceChanged = settings.planEvidence !== preset.settings.planEvidence
+	const changed = [bindingChanged, daysChanged, evidenceChanged].filter(Boolean).length
 	const [open] = useState(changed > 0)
 	return (
 		<details className="rule-group" open={open}>
 			<summary>
 				<span className="disclosure-title">Plans</span>
-				<span className="muted">2 settings, {changed === 0 ? `all as ${preset.label}` : `${changed} changed from ${preset.label}`}</span>
+				<span className="muted">3 settings, {changed === 0 ? `all as ${preset.label}` : `${changed} changed from ${preset.label}`}</span>
 			</summary>
 			<div className="form">
 				<div className={bindingChanged ? 'request-setting changed' : 'request-setting'}>
@@ -80,6 +81,33 @@ export function PlanSettings(
 							label="Days an approved plan covers a deploy"
 							locked={locked}
 							onReset={() => onDays(String(preset.settings.planTtlDays))}
+						/>
+					)}
+				</div>
+				<div className={evidenceChanged ? 'request-setting changed' : 'request-setting'}>
+					<label>
+						What approves a plan
+						<select
+							value={settings.planEvidence}
+							disabled={locked}
+							onChange={(event) => onSettings({ ...settings, planEvidence: event.target.value === 'console+github' ? 'console+github' : 'console' })}
+						>
+							<option value="console">{planEvidenceLabel('console')}</option>
+							<option value="console+github">{planEvidenceLabel('console+github')}</option>
+						</select>
+						<span className="hint">
+							A linked GitHub review: an approving review of a merged pull request the deploy carries counts as the plan of the change from its base to the
+							reviewed commit, when its author's GitHub account is linked to a person with access.approve here. It carries no passkey, so it never approves a
+							plan whose deciding takes one.
+						</span>
+					</label>
+					{evidenceChanged && (
+						<PresetValue
+							preset={preset}
+							text={planEvidenceLabel(preset.settings.planEvidence)}
+							label="What approves a plan"
+							locked={locked}
+							onReset={() => onSettings({ ...settings, planEvidence: preset.settings.planEvidence })}
 						/>
 					)}
 				</div>
