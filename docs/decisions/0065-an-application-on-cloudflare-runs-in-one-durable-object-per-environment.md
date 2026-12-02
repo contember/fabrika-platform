@@ -100,7 +100,8 @@ SQLite database. The Worker serves the SPA and link mounts' files itself (§9) a
    the schedule. A wake the timer was lowered for but a refresh cannot see yet, its write still committing, is looked
    for again within 15 s.
 6. **Files are R2 objects.** The provider binds a bucket per application environment; the object's file store is R2.
-   The bucket is created near the installation's location hint (`FABRIKA_CLOUDFLARE_LOCATION_HINT`), when it sets one.
+   The bucket is created near the installation's location hint (`FABRIKA_CLOUDFLARE_LOCATION_HINT`), when it sets one;
+   an older bucket elsewhere is moved by a person's `relocate` operation (ADR-0070 §12).
    A kind that scans its uploads is refused on Cloudflare until a scanner runs there.
 7. **`ctx.sql` runs on SQLite under text rules of its own.** A Durable Object has no roles, so the boundary under an
    application's raw SQL is what runs before and around it: workerd's authorizer (no `ATTACH`, no `PRAGMA` that writes,
