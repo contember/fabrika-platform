@@ -21,6 +21,9 @@ const NON_PRINCIPAL_ID: Record<string, string> = {
 
 const PRINCIPAL_KEY = /principal|user|subject|member|account/i
 
+/** Keys that name a GitHub account's numeric user id, never a principal (ADR-0083). */
+const GITHUB_USER_KEYS = ['githubUserId', 'githubUserIds']
+
 describe('the admin RPC principal key', () => {
 	test('every input that names a principal uses `principalId`, across the whole contract', () => {
 		const leaves = routerLeaves(adminRpcRouter)
@@ -28,6 +31,7 @@ describe('the admin RPC principal key', () => {
 			leaf.inputKeys
 				// Audit distinguishes the affected person from `principalId`, which has always meant the actor.
 				.filter((key) => !(leaf.method === 'audit.list' && key === 'subjectPrincipalId'))
+				.filter((key) => !(leaf.method.startsWith('githubAccounts.') && GITHUB_USER_KEYS.includes(key)))
 				.filter((key) => key === 'id' ? NON_PRINCIPAL_ID[leaf.method] === undefined : PRINCIPAL_KEY.test(key) && key !== 'principalId')
 				.map((key) => `${leaf.method}: ${key}`)
 		)

@@ -12,6 +12,7 @@ import { type IamGrantsReader, iamGrantsReader, type IamRequestedKeys, iamReques
 import { httpOpsTransport, type OpsTransport } from './data-operations'
 import type { ControlRepositories, RunRow } from './db'
 import type { Env } from './env'
+import type { GitHubAccountLinks } from './github/accounts'
 import { GitHubConnectionWebhookSecretProvider } from './github/connections/webhook-secret'
 import type { CommitSource } from './github/source/commit-files'
 import { ConnectionWebhookVerifier, type PushWebhookVerifier } from './github/triggers/push-event'
@@ -269,6 +270,26 @@ export function grantApprovalPort(client: Pick<ReturnType<typeof iamProvisioning
 			}
 			const held = heldGatesSchema.parse(answer)
 			return { revision: held.revision, credentials: held.credentials ?? null, agentWrite: held.agentWrite ?? null }
+		},
+	}
+}
+
+/**
+ * IAM's GitHub account links, written and read with the provisioning key (ADR-0083); an installation without the issuer
+ * or the key links no account.
+ */
+export function githubAccountLinksDeps(env: Env): { links?: GitHubAccountLinks } {
+	const origin = env.FABRIKA_IAM_ISSUER?.trim() ?? ''
+	const provisioningKey = env.FABRIKA_IAM_PROVISIONING_KEY?.trim() ?? ''
+	if (origin === '' || provisioningKey === '') return {}
+	const client = iamProvisioningClient({ origin, provisioningKey })
+	return {
+		links: {
+			link: (input) => client.githubAccounts.link(input),
+			unlink: async (principalId) => {
+				await client.githubAccounts.unlink({ principalId })
+			},
+			of: async (principalId) => (await client.githubAccounts.of({ principalId })).account,
 		},
 	}
 }

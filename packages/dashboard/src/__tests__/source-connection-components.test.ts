@@ -84,6 +84,21 @@ describe('source connection collection components', () => {
 		expect(markup).toContain('Connected')
 	})
 
+	test('says linking needs the callback URL in the App settings as well as a stored client secret', () => {
+		const callbackUrl = 'https://console.example.test/account/github/callback'
+		const markup = connectedMarkup([
+			{ ...connection('connection-1', 'acme'), accountLinking: { enabled: true, callbackUrl } },
+			{ ...connection('connection-2', 'beta'), accountLinking: { enabled: false, callbackUrl } },
+		])
+		expect(markup).toContain('id="source-account-linking"')
+		expect(markup).toContain('the App&#x27;s settings on GitHub list the callback URL below')
+		expect(markup).toContain(callbackUrl)
+		expect(markup).toContain('Client secret stored')
+		expect(markup).toContain('No client secret stored')
+		expect(markup).toContain('Replace the client secret')
+		expect(markup).toContain('<form class="form inline">')
+	})
+
 	test("shows each connection's access check state", () => {
 		const markup = connectedMarkup([
 			{ ...connection('connection-1', 'acme'), checkRuns: 'on' },

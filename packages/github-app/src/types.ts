@@ -39,6 +39,8 @@ export interface GitHubAppIdentity {
 	readonly id: number
 	readonly slug: string
 	readonly htmlUrl: string
+	/** The App's OAuth client id, which starts a person's user authorization; `null` when GitHub's answer omits it. */
+	readonly clientId: string | null
 	readonly public: boolean
 	readonly permissions: {
 		readonly contents: 'read' | 'write'
@@ -79,6 +81,9 @@ export interface CreatedGitHubApp {
 	readonly htmlUrl: string
 	readonly pem: string
 	readonly webhookSecret: string
+	/** Null when GitHub's answer lacks a well-formed one; only account linking needs them. */
+	readonly clientId: string | null
+	readonly clientSecret: string | null
 }
 
 export interface GitHubAppManifestInput {
@@ -90,6 +95,8 @@ export interface GitHubAppManifestInput {
 	readonly redirectUrl?: string
 	/** Where GitHub sends the installer after an install or an installation update, with `installation_id` and `setup_action`. */
 	readonly setupUrl?: string
+	/** Where GitHub sends a person back after a user authorization, 1–10 https URLs. */
+	readonly callbackUrls?: readonly string[]
 	/** GitHub requires a public App when repositories outside its owner account need it. */
 	readonly public: boolean
 }
@@ -98,4 +105,18 @@ export interface GitHubAppManifestExchangeOptions {
 	readonly fetch?: GitHubAppFetch
 	readonly signal?: AbortSignal
 	readonly timeoutMs?: number
+}
+
+export interface GitHubUserAuthorizationOptions {
+	readonly fetch?: GitHubAppFetch
+	readonly signal?: AbortSignal
+	/** The request's own deadline, including its response body; 15 s by default, at most 30 s. */
+	readonly timeoutMs?: number
+}
+
+export interface GitHubUser {
+	readonly id: number
+	readonly login: string
+	/** GitHub's account type, `User` for a person. */
+	readonly type: string
 }

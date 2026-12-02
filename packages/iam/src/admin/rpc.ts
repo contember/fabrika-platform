@@ -26,6 +26,7 @@ import {
 	putExternalAppUseCase,
 	putOAuthClientUseCase,
 } from './external-apps'
+import { gitHubAccountOfUseCase, gitHubReviewersUseCase, linkGitHubAccountUseCase, unlinkGitHubAccountUseCase } from './github-accounts'
 import {
 	decideGrantRequestUseCase,
 	type GrantRequester,
@@ -71,6 +72,9 @@ const approvalRequestSchema = z.object({
 const grantSchema = z.object({ principalId: nonEmpty, ...authorization, approvalRequest: approvalRequestSchema.optional() })
 const redirectUris = z.array(z.string())
 const metadataUrl = z.string().nullable().optional()
+// GitHub's numeric user id, and a login as GitHub allows one: 1–39 letters, digits and hyphens.
+const githubUserId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
+const githubLogin = z.string().min(1).max(39).regex(/^[A-Za-z0-9-]+$/)
 const shareGrantSchema = z.object({
 	action: nonEmpty,
 	scope: z.object({ type: nonEmpty, value: nonEmpty }).nullable().optional(),
@@ -162,6 +166,22 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			)
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => setGrantApprovalUseCase(context(ctx), input)),
+	}),
+	// Control's, with the provisioning key: a person's GitHub account, which Control proves before it links it (ADR-0083).
+	githubAccounts: t.router({
+		link: t.procedure
+			.input(z.object({ principalId: nonEmpty, githubUserId, login: githubLogin }).strict())
+			.require(ADMIN_ACTION)
+			.mutation(({ ctx, input }) => linkGitHubAccountUseCase(context(ctx), input)),
+		unlink: t.procedure
+			.input(principalIdInput.strict())
+			.require(ADMIN_ACTION)
+			.mutation(({ ctx, input }) => unlinkGitHubAccountUseCase(context(ctx), input)),
+		of: t.procedure.input(principalIdInput.strict()).require(ADMIN_ACTION).query(({ ctx, input }) => gitHubAccountOfUseCase(context(ctx), input)),
+		reviewers: t.procedure
+			.input(z.object({ githubUserIds: z.array(githubUserId).min(1).max(100), app: nonEmpty }).strict())
+			.require(ADMIN_ACTION)
+			.query(({ ctx, input }) => gitHubReviewersUseCase(context(ctx), input)),
 	}),
 	// A person who grants at the application asks it for a dimension's values (ADR-0085 §4); a mutation, because it
 	// issues a short-lived key and records it.

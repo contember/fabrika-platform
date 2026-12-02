@@ -5,6 +5,7 @@ import { AuditRepository, AuditWriter, type SqlDialect } from './repositories/au
 import { InstallationBrandRepository } from './repositories/brand'
 import { CredentialRepository } from './repositories/credentials'
 import { DeviceAuthorizationRepository } from './repositories/device'
+import { GitHubAccountRepository } from './repositories/github-accounts'
 import { GrantRequestRepository } from './repositories/grant-requests'
 import { GrantRepository } from './repositories/grants'
 import { HandoffRepository } from './repositories/handoff'
@@ -50,6 +51,7 @@ export {
 export { type InstallationBrandImages, InstallationBrandRepository, type InstallationBrandRow } from './repositories/brand'
 export { type CredentialGrantRow, CredentialRepository, type CredentialRow, type RequestedApiKeyRow } from './repositories/credentials'
 export { DeviceAuthorizationRepository, type DeviceAuthorizationRow, type DeviceReceiptRow } from './repositories/device'
+export { type GitHubAccountLinkRefusal, GitHubAccountRepository, type GitHubAccountRow } from './repositories/github-accounts'
 export { type CreateGrantRequestInput, GrantRequestRepository, type GrantRequestRow } from './repositories/grant-requests'
 export { type DelegatedAuthority, ExternalGrantError, GrantRepository, type GrantRow, type GrantSetRead } from './repositories/grants'
 export { type AuthCodeRow, HandoffRepository } from './repositories/handoff'
@@ -123,6 +125,7 @@ export interface IamRepositories {
 	passwordPolicy: PasswordPolicyRepository
 	secondFactors: SecondFactorRepository
 	passkeys: PasskeyRepository
+	githubAccounts: GitHubAccountRepository
 	scim: ScimRepository
 	revocations: RevocationRepository
 }
@@ -159,6 +162,7 @@ export function createIamRepositories(
 		passwordPolicy: replacements.passwordPolicy ?? new PasswordPolicyRepository(db, writer),
 		secondFactors: replacements.secondFactors ?? new SecondFactorRepository(db, writer),
 		passkeys: replacements.passkeys ?? new PasskeyRepository(db, writer),
+		githubAccounts: replacements.githubAccounts ?? new GitHubAccountRepository(db, writer),
 		scim: replacements.scim ?? new ScimRepository(db, writer),
 		revocations: replacements.revocations ?? new RevocationRepository(db),
 	}

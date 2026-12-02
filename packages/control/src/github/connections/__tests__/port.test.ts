@@ -24,6 +24,7 @@ const identity = (overrides: Partial<GitHubAppIdentity> = {}): GitHubAppIdentity
 	owner: { login: 'contember', type: 'Organization' },
 	permissions: { contents: 'read' },
 	events: ['push'],
+	clientId: 'Iv23liTestClientId',
 	...overrides,
 })
 
@@ -87,6 +88,7 @@ describe('GitHub App administration over vault-held keys', () => {
 			owner: { login: 'contember', type: 'Organization' },
 			permissions: { contents: 'read' },
 			events: ['push'],
+			clientId: 'Iv23liTestClientId',
 		})
 		expect(f.credentials).toEqual([{ appId: '123', privateKeyPem: PEM }])
 	})

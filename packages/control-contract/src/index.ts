@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { ApprovalPlanCoverageDto } from './approval-plans.js'
 import type { ApprovalCategory, ApprovalPolicy, ApprovalSettings, ReviewReason, StepUpMode } from './approval-policy.js'
 import type { ApprovalStepUp } from './approval-step-up.js'
+import type { GitHubAccountLinkingDto } from './github-accounts.js'
 
 export * from './access.js'
 export * from './builder-bootstrap.js'
@@ -145,10 +146,13 @@ export interface GitHubSourceConnectionConnectedDto extends GitHubSourceConnecti
 	readonly app: GitHubSourceConnectionAppDto
 	readonly installation: GitHubSourceConnectionInstallationDto
 	readonly checkRuns: GitHubCheckRunsState
+	/** Whether the App links people's GitHub accounts (ADR-0083); absent from a Control older than the linking. */
+	readonly accountLinking?: GitHubAccountLinkingDto
 }
 
 export type GitHubSourceConnectionWorkflowDto = Exclude<GitHubSourceConnectionStatusDto, GitHubSourceConnectionConnectedDto>
 
+export * from './github-accounts.js'
 export * from './source-connection-list.js'
 
 export interface GitHubSourceConnectionListInput {

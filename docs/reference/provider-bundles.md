@@ -430,6 +430,36 @@ installation holds, so a connection `awaiting_acceptance` turns `on` without a r
 connection still records the App it was computed from. The console's Source
 connections page shows the state on each connected account.
 
+**Linking a person's GitHub account** ([ADR-0083](../decisions/0083-an-environment-chooses-what-waits-for-approval.md)).
+A person links their GitHub account on the console's **Account → GitHub account** page, so that their approving review
+of a pull request can count as plan evidence on an environment that accepts GitHub reviews. The link goes through a
+connection's App user authorization (GitHub's web application flow), which takes the App's client id and client secret
+and names the console's callback URL, `<console origin>/account/github/callback` (`GITHUB_ACCOUNT_CALLBACK_PATH`):
+
+- Control starts it from the person's console session: a one-use state (only its SHA-256 is kept, 10 minutes,
+  `github_account_link_states`) bound to that person, and a PKCE pair whose verifier stays in Control. The earliest
+  connection whose client secret is stored is the one used.
+- GitHub returns the browser to the callback page, which posts the code and state back to `githubAccount.complete`
+  from the same session. Control consumes the state first, refuses another person's, exchanges the code with the client
+  secret and the verifier, reads `GET /user` for the numeric id and login, and revokes the token. A bot or organization
+  account is refused.
+- Control writes the link to IAM with the provisioning key (`githubAccounts.link`); IAM refuses a GitHub account
+  another person holds. A person's own credential cannot name a GitHub account, and nothing but a person in the console
+  starts, completes or removes a link.
+
+An App created from the console names the callback URL in its manifest, and the manifest exchange hands over the client
+secret, which Control keeps in its vault (`platform:github-source:<connection>:user-authorization`) with the client id
+(`github_user_authorizations`). An App created before this release has neither. The operator step, once per App, on an
+installation upgraded to this release:
+
+1. In the App's settings on GitHub (General), add the callback URL that the console's **Settings → Source** page shows
+   under "GitHub account linking", and generate a client secret.
+2. Paste the client secret into that page's form (`sourceConnection.setUserAuthorization`, a person with
+   `source.connection.manage`). Control reads the App's client id from GitHub with the App's own key and seals the
+   secret; storing it again replaces it.
+
+Without both, nobody links an account, a GitHub review counts for nothing, and console approvals work as before.
+
 Before the browser can observe success, Control stores GitHub's one-time App id
 and private key in its encrypted platform vault, in the same transaction as the setup checkpoint. The
 setup state stores only nonsecret phases, hashes, verified identities and vault references.

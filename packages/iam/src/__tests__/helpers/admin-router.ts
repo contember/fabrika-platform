@@ -174,6 +174,10 @@ const INPUTS: Record<string, unknown> = {
 	'passkeys.verify': { binding: 'nothing', challengeId: 'nothing' },
 	'passkeys.listOf': { principalId: 'nobody' },
 	'passkeys.reset': { principalId: 'nobody' },
+	'githubAccounts.link': { principalId: 'nobody', githubUserId: 1, login: 'nobody' },
+	'githubAccounts.unlink': { principalId: 'nobody' },
+	'githubAccounts.of': { principalId: 'nobody' },
+	'githubAccounts.reviewers': { githubUserIds: [1], app: 'nowhere@prod' },
 }
 
 /** The step-up seam, which anyone in a signed-in session reaches for their own passkeys (`admin/passkeys.ts`): no `.require`. */

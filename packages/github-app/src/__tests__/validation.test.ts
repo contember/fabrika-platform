@@ -21,10 +21,15 @@ describe('GitHub response projection compatibility', () => {
 			id: 123,
 			slug: 'source-app',
 			htmlUrl: 'https://github.com/apps/source-app',
+			clientId: null,
 			permissions: { contents: 'read' },
 			events: ['installation', 'push', 'push'],
 			owner: { login: 'example', type: 'Organization' },
 		})
+	})
+
+	test('reads the App client id when GitHub sends one', () => {
+		expect(decodeAppIdentity({ ...identity, client_id: 'Iv1.0123456789abcdef' })?.clientId).toBe('Iv1.0123456789abcdef')
 	})
 
 	test.each([
@@ -50,6 +55,8 @@ describe('GitHub response projection compatibility', () => {
 		{ events: ['push', null] },
 		{ owner: { login: 'example', type: 'Bot' } },
 		{ html_url: 'https://github.com/apps/another-app' },
+		{ client_id: '' },
+		{ client_id: 'Iv1/../other' },
 	])('rejects malformed or unbound identity %j', (override) => {
 		expect(decodeAppIdentity({ ...identity, ...override })).toBeNull()
 	})

@@ -13,6 +13,8 @@ export interface SourceGitHubAppIdentity {
 	readonly permissions: { readonly contents: 'read'; readonly checks?: 'write' }
 	/** In `GITHUB_SOURCE_APP_EVENTS` order, without duplicates; always holds `push`. */
 	readonly events: readonly GitHubSourceAppEvent[]
+	/** The App's OAuth client id, which its user authorization names; absent when GitHub's answer carried none. */
+	readonly clientId?: string
 }
 
 export type SourceInstallationScope =
@@ -195,6 +197,7 @@ function verifiedIdentity(identity: GitHubAppIdentity, expectedAppId: string): S
 		owner: { login: identity.owner.login, type: identity.owner.type },
 		permissions: identity.permissions.checks === 'write' ? { contents: 'read', checks: 'write' } : { contents: 'read' },
 		events,
+		...(identity.clientId === null ? {} : { clientId: identity.clientId }),
 	}
 }
 

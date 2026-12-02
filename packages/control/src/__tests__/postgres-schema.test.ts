@@ -199,6 +199,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0053_pull_request_access_checks.sql' },
 			{ bundle: 'control', name: '0054_pull_request_access_results.sql' },
 			{ bundle: 'control', name: '0055_open_pull_requests.sql' },
+			{ bundle: 'control', name: '0056_github_user_authorization.sql' },
 		])
 	})
 
@@ -1414,6 +1415,7 @@ describe.skipIf(!hasPostgres)('the Bun entrypoint, end to end on Postgres', () =
 
 		expect(summary.poll).toEqual({ polled: 1, triggered: 1, unchanged: 0, errored: 0, skipped: 0 })
 		expect(summary.swept).toBe(1)
+		expect(summary.githubLinkStates).toBe(0)
 		// The sweep reaped the aged run; the poll created a fresh one and enqueued it into `jobs`.
 		expect((await db.runs.getRun(stale.id))?.status).toBe('failed')
 		expect((await db.runs.listRuns({ limit: 10, appId: 'acme' })).filter((r) => r.trigger === 'poll')).toHaveLength(1)

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { GITHUB_ACCEPT, GITHUB_API_VERSION } from './transport'
 import type { CreatedGitHubApp, GitHubAppManifestExchangeOptions, GitHubAppManifestInput } from './types'
-import { appReferenceSchema, hasAsciiControl } from './validation'
+import { appReferenceSchema, CLIENT_ID_PATTERN, clientSecretSchema, hasAsciiControl, isHttpsUrl } from './validation'
 
 const GITHUB_MANIFEST_USER_AGENT = 'fabrika'
 const ORGANIZATION_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/
@@ -9,10 +9,14 @@ const MANIFEST_CODE_PATTERN = /^[A-Za-z0-9_-]{1,256}$/
 const MANIFEST_CONVERSION_TIMEOUT_MS = 30_000
 const MAX_MANIFEST_CONVERSION_BYTES = 128 * 1024
 const MAX_MANIFEST_URL_LENGTH = 2048
+const MAX_CALLBACK_URLS = 10
 
 const manifestConversionSchema = appReferenceSchema.extend({
 	pem: z.string().min(1).max(64 * 1024),
 	webhook_secret: z.string().min(1).max(4096).refine((secret) => !hasAsciiControl(secret)),
+	// Kept for account linking only, which an operator can set up later: a missing or malformed value never fails the exchange.
+	client_id: z.string().regex(CLIENT_ID_PATTERN).optional().catch(undefined),
+	client_secret: clientSecretSchema.optional().catch(undefined),
 })
 
 /**
@@ -28,6 +32,7 @@ export function buildGitHubAppManifest(input: GitHubAppManifestInput): Readonly<
 		hook_attributes: { url: input.webhookUrl, active: true },
 		...(input.redirectUrl === undefined ? {} : { redirect_url: input.redirectUrl }),
 		...(input.setupUrl === undefined ? {} : { setup_url: input.setupUrl, setup_on_update: true }),
+		...(input.callbackUrls === undefined ? {} : { callback_urls: [...input.callbackUrls] }),
 		public: input.public,
 		default_permissions: { contents: 'write', pull_requests: 'write', checks: 'write', metadata: 'read' },
 		default_events: ['push', 'pull_request', 'check_run'],
@@ -196,29 +201,22 @@ function validateManifestInput(input: GitHubAppManifestInput): void {
 	validateManifestUrl(input.webhookUrl)
 	if (input.redirectUrl !== undefined) validateManifestUrl(input.redirectUrl)
 	if (input.setupUrl !== undefined) validateManifestUrl(input.setupUrl)
+	if (input.callbackUrls !== undefined) {
+		if (input.callbackUrls.length === 0 || input.callbackUrls.length > MAX_CALLBACK_URLS) {
+			throw new Error('GitHub App manifest configuration is invalid')
+		}
+		for (const url of input.callbackUrls) validateManifestUrl(url)
+	}
 }
 
 function validateManifestUrl(value: string): void {
-	if (value.length === 0 || value.length > MAX_MANIFEST_URL_LENGTH || hasAsciiControl(value)) {
-		throw new Error('GitHub App manifest configuration is invalid')
-	}
-	let parsed: URL
-	try {
-		parsed = new URL(value)
-	} catch {
-		throw new Error('GitHub App manifest configuration is invalid')
-	}
-	if (
-		parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '' || parsed.hash !== '' || parsed.hostname === ''
-	) {
-		throw new Error('GitHub App manifest configuration is invalid')
-	}
+	if (!isHttpsUrl(value, MAX_MANIFEST_URL_LENGTH)) throw new Error('GitHub App manifest configuration is invalid')
 }
 
 function decodeManifestConversion(value: unknown): CreatedGitHubApp | null {
 	const result = manifestConversionSchema.safeParse(value)
 	if (!result.success) return null
-	const { id, slug, html_url: htmlUrl, pem, webhook_secret: webhookSecret } = result.data
+	const { id, slug, html_url: htmlUrl, pem, webhook_secret: webhookSecret, client_id: clientId, client_secret: clientSecret } = result.data
 	let parsedHtmlUrl: URL
 	try {
 		parsedHtmlUrl = new URL(htmlUrl)
@@ -233,5 +231,5 @@ function decodeManifestConversion(value: unknown): CreatedGitHubApp | null {
 	) {
 		return null
 	}
-	return { id, slug, htmlUrl, pem, webhookSecret }
+	return { id, slug, htmlUrl, pem, webhookSecret, clientId: clientId ?? null, clientSecret: clientSecret ?? null }
 }

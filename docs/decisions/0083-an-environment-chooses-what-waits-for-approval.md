@@ -518,8 +518,9 @@ whose policy is null reads the defaults, `person` for the four, from the upgrade
   `iam.admin` that issues keys meets the `credentials` mode, refused everywhere until Control's first maintenance pass
   mirrors it, and `apiKeys.provision` takes an expiry at most 30 days ahead. No generated file and no environment variable changes.
   One operator step, for `planEvidence: console+github` only: an existing GitHub App gets the user-authorization
-  callback URL and a client secret in its GitHub settings, documented in `docs/reference/` when that evidence is
-  built; without it reviews count for nothing and console approvals still work.
+  callback URL and a client secret in its GitHub settings, and the secret is stored on the console's source page
+  ([`provider-bundles.md`](../reference/provider-bundles.md), "Linking a person's GitHub account"); an App created from
+  the console after this has both. Without it reviews count for nothing and console approvals still work.
   Rolling Control back below the policy reads the old column, and the deploy gate falls back to its categories; a run
   classified under a non-default choice stores it, which an older Control's strict classification reader refuses, so
   that run classifies again or fails. Rolling IAM back leaves requests unread, grants ungated and its key issuance unjudged by `credentials`; rolling

@@ -1,6 +1,8 @@
 import type { AuthContext, DomainEvent } from '@fabrika/auth'
-import type { GitHubSourceAppEvent } from '@fabrika/control-contract'
+import { gitHubAccountCallbackUrl, type GitHubSourceAppEvent } from '@fabrika/control-contract'
+import type { CreatedGitHubApp } from '@fabrika/github-app'
 import { describe, expect, test } from 'bun:test'
+import { GitHubAccountRepository } from '../db/github-accounts'
 import type { Env } from '../env'
 import { handoffRefusal } from '../github/connections/browser'
 import { readGitHubAppCredential } from '../github/connections/credentials'
@@ -138,6 +140,12 @@ class FailingCredentialStore extends GitHubConnectionStore {
 		const secret: PreparedVaultSecret = args[5]
 		if (secret.label === githubAppCredentialSecretLabel(args[0])) return Promise.reject(new Error('vault write failed'))
 		return super.storeSecretAndCheckpoint(...args)
+	}
+}
+
+class FailingUserAuthorizationStore extends GitHubAccountRepository {
+	override putUserAuthorization(): Promise<void> {
+		return Promise.reject(new Error('user authorization write failed'))
 	}
 }
 
@@ -348,6 +356,8 @@ describe('GitHub source connection workflow', () => {
 					htmlUrl: 'https://github.com/apps/fabrika-source',
 					pem: 'private-pem',
 					webhookSecret: 'unused-manifest-secret',
+					clientId: 'Iv23liTestClientId',
+					clientSecret: 'test-client-secret-0123456789abcdef',
 				})
 			},
 		})).rejects.toMatchObject({ name: 'AbortError' })
@@ -1507,11 +1517,62 @@ describe('a handoff link for an organization owner', () => {
 	})
 })
 
+describe("the new App's user authorization, kept from the manifest exchange", () => {
+	test("its client secret is sealed under the connection's purpose and its client id is recorded", async () => {
+		const env = environment()
+		const connectionId = await connectKeyed(env, new FakeSourceConnection())
+		const row = await env.REPOSITORIES.githubAccounts.getUserAuthorization(connectionId)
+		expect(row).toMatchObject({ connection_id: connectionId, client_id: 'Iv23liTestClientId', set_by: 'user-1' })
+		if (row === null) throw new Error('no user authorization row')
+		const vault = await vaultOf(env)
+		expect(await vault.getSecretForPurpose(row.secret_ref, { scope: 'platform', label: `platform:github-source:${connectionId}:user-authorization` }))
+			.toBe('test-client-secret-0123456789abcdef')
+		await expect(vault.getSecretForPurpose(row.secret_ref, { scope: 'platform', label: githubAppCredentialSecretLabel(connectionId) }))
+			.rejects.toThrow('purpose mismatch')
+		expect(JSON.stringify(await queryRowsFromEnv(env, 'SELECT * FROM vault'))).not.toContain('test-client-secret-0123456789abcdef')
+	})
+
+	test('a failure to keep it leaves the setup succeeding, without a row', async () => {
+		const harness = environment()
+		const env: Env = {
+			...harness,
+			REPOSITORIES: { ...harness.REPOSITORIES, githubAccounts: new FailingUserAuthorizationStore(harness.DB, () => 1_000) },
+		}
+		const connectionId = await connectKeyed(env, new FakeSourceConnection())
+		expect(await env.REPOSITORIES.githubConnections.getConnectionById(connectionId)).not.toBeNull()
+		expect(await harness.REPOSITORIES.githubAccounts.getUserAuthorization(connectionId)).toBeNull()
+	})
+
+	test('an exchange without a client id or secret keeps nothing and still connects', async () => {
+		for (const app of [{ ...createdApp(), clientId: null }, { ...createdApp(), clientSecret: null }]) {
+			const env = environment()
+			const connectionId = await connectKeyed(env, new FakeSourceConnection(), app)
+			expect(await env.REPOSITORIES.githubAccounts.getUserAuthorization(connectionId)).toBeNull()
+			expect(await queryRowsFromEnv(env, `SELECT label FROM vault WHERE label LIKE '%:user-authorization'`)).toEqual([])
+		}
+	})
+
+	test('the connection list says whether each App links accounts, and the callback URL its settings must name', async () => {
+		const env = environment()
+		const source = new FakeSourceConnection()
+		const connectionId = await connectKeyed(env, source, { ...createdApp(), clientSecret: null })
+		const list = () => sourceConnectionList(deps(env, source, new Request(`${ORIGIN}/api/rpc`)), {})
+		expect((await list()).items.map((item) => item.accountLinking)).toEqual([{ enabled: false, callbackUrl: gitHubAccountCallbackUrl(ORIGIN) }])
+		await env.REPOSITORIES.githubAccounts.putUserAuthorization({
+			connection_id: connectionId,
+			client_id: 'Iv23liTestClientId',
+			secret_ref: 'vault:stored-later',
+			set_by: 'user-1',
+		})
+		expect((await list()).items.map((item) => item.accountLinking)).toEqual([{ enabled: true, callbackUrl: gitHubAccountCallbackUrl(ORIGIN) }])
+	})
+})
+
 function mutationRequest(path: string): Request {
 	return new Request(`${ORIGIN}${path}`, { method: 'POST', headers: { origin: ORIGIN } })
 }
 
-async function connectKeyed(env: Env, source: FakeSourceConnection): Promise<string> {
+async function connectKeyed(env: Env, source: FakeSourceConnection, app: CreatedGitHubApp = createdApp()): Promise<string> {
 	source.githubOwner = 'acme'
 	source.githubAppId = 123
 	source.githubAppSlug = 'fabrika-source'
@@ -1521,7 +1582,7 @@ async function connectKeyed(env: Env, source: FakeSourceConnection): Promise<str
 	)
 	const callback = await manifestCallback({
 		...deps(env, source, new Request(`${ORIGIN}/api/source/github/callback?code=created&state=${token(32)}`)),
-		exchangeManifest: () => Promise.resolve(createdApp()),
+		exchangeManifest: () => Promise.resolve(app),
 	})
 	if (callback.status !== 303) throw new Error('keyed callback did not redirect')
 	const connected = await verifySourceInstallation(deps(env, source, mutationRequest('/api/rpc')), started.connectionId)
@@ -1529,13 +1590,15 @@ async function connectKeyed(env: Env, source: FakeSourceConnection): Promise<str
 	return connected.connectionId
 }
 
-function createdApp(id = 123, slug = 'fabrika-source') {
+function createdApp(id = 123, slug = 'fabrika-source'): CreatedGitHubApp {
 	return {
 		id,
 		slug,
 		htmlUrl: `https://github.com/apps/${slug}`,
 		pem: 'private-pem',
 		webhookSecret: 'unused-manifest-secret',
+		clientId: 'Iv23liTestClientId',
+		clientSecret: 'test-client-secret-0123456789abcdef',
 	}
 }
 

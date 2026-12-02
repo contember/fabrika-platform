@@ -124,6 +124,14 @@ import { consoleAccess } from './console-access'
 import { listDataOperations, type OpsInspection, recordedObjects, toDataOperationDto } from './data-operations'
 import type { ControlRepositories, MailMessageRepository, MailMessageRow, MailRuleRow } from './db'
 import type { Env } from './env'
+import {
+	completeGitHubAccountLinkUseCase,
+	getGitHubAccountUseCase,
+	type GitHubAccountContext,
+	setGitHubUserAuthorizationUseCase,
+	startGitHubAccountLinkUseCase,
+	unlinkGitHubAccountUseCase,
+} from './github/accounts'
 import { reconcileSourceConnection, repairSourceConnection, verifySourceInstallation } from './github/connections/installation'
 import {
 	cancelSourceConnection,
@@ -138,7 +146,7 @@ import { appScope, controlPublicOrigin } from './iam'
 import { jsonValueSchema } from './json-value'
 import { isInstallationSender, type MailRelay, mayRequeueMail, releaseMailMessage, requeueMailMessage } from './mail-relay/queue'
 import { operationDeploys } from './run-lifecycle'
-import { buildControlRpcDeps, type ControlRpcDeps, iamGrantsDeps } from './services'
+import { buildControlRpcDeps, type ControlRpcDeps, githubAccountLinksDeps, iamGrantsDeps, vault } from './services'
 
 export interface ControlRpcContext {
 	readonly env: Env
@@ -168,6 +176,12 @@ const createReceiptInput = pairingProof.extend({
 	}).strict(),
 })
 const nonEmpty = z.string().min(1)
+const setUserAuthorizationInput = z.object({ connectionId: z.string().min(1).max(128), clientSecret: z.string().min(1).max(255) }).strict()
+const completeGitHubAccountLinkInput = z.object({
+	code: z.string().regex(/^[A-Za-z0-9_-]{1,256}$/),
+	state: z.string().regex(/^[A-Za-z0-9_-]{1,256}$/),
+})
+	.strict()
 const nullableString = z.string().nullable().optional()
 const jsonValue = jsonValueSchema
 const appOptionalFields = {
@@ -367,6 +381,27 @@ export function createControlRpcRouter(
 			reconcile: rpc.procedure.input(sourceConnectionId).require(CONTROL_ACTIONS.SOURCE_CONNECTION_MANAGE).mutation(({ ctx, input }) =>
 				controlCall(() => reconcileSourceConnection(sourceConnectionContext(ctx), input.connectionId))
 			),
+			setUserAuthorization: rpc.procedure.input(setUserAuthorizationInput).require(CONTROL_ACTIONS.SOURCE_CONNECTION_MANAGE).mutation((
+				{ ctx, input },
+			) =>
+				controlCall(() =>
+					setGitHubUserAuthorizationUseCase({
+						repositories: buildDeps(ctx.env, ctx.provider, ctx.auth).repositories,
+						auth: ctx.auth,
+						admission: { request: ctx.request },
+						source: ctx.sourceConnection,
+						vault: () => vault(ctx.env),
+					}, input)
+				)
+			),
+		}),
+		githubAccount: rpc.router({
+			get: rpc.procedure.query(({ ctx }) => controlCall(() => getGitHubAccountUseCase(githubAccountContext(ctx)))),
+			start: rpc.procedure.mutation(({ ctx }) => controlCall(() => startGitHubAccountLinkUseCase(githubAccountContext(ctx)))),
+			complete: rpc.procedure.input(completeGitHubAccountLinkInput).mutation(({ ctx, input }) =>
+				controlCall(() => completeGitHubAccountLinkUseCase(githubAccountContext(ctx), input))
+			),
+			unlink: rpc.procedure.mutation(({ ctx }) => controlCall(() => unlinkGitHubAccountUseCase(githubAccountContext(ctx)))),
 		}),
 		apps: rpc.router({
 			list: rpc.procedure.require(CONTROL_ACTIONS.APP_MANAGE).query(({ ctx }) => controlCall(() => listAppsUseCase(registryContext(ctx)))),
@@ -791,6 +826,18 @@ export function createControlRpcRouter(
 			request: ctx.request,
 			...(deps.grantApproval === undefined ? {} : { grantApproval: deps.grantApproval }),
 			...passkeyStepUp(ctx),
+		}
+	}
+
+	function githubAccountContext(ctx: ControlRpcContext): GitHubAccountContext {
+		const consoleOrigin = controlPublicOrigin(ctx.env)
+		return {
+			repositories: buildDeps(ctx.env, ctx.provider, ctx.auth).repositories,
+			auth: ctx.auth,
+			admission: { request: ctx.request },
+			vault: () => vault(ctx.env),
+			...githubAccountLinksDeps(ctx.env),
+			...(consoleOrigin === undefined ? {} : { consoleOrigin }),
 		}
 	}
 
