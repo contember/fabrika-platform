@@ -20,6 +20,7 @@ import { terminalLabel } from '../terminals'
 import { clearCookie, readCookie, serializeCookie } from './cookies'
 import { type Handoff, handoffLocation } from './handoff'
 import { printable, readForm, redirectHeaders, sameOrigin, stringValue } from './http'
+import { endingLoginArrivalCookie } from './login-arrival'
 import { type CurrentLogin, currentLogin } from './sessions'
 
 /**
@@ -132,6 +133,7 @@ async function enrol(request: Request, services: Services, requestId: string, cl
 	const response = terminalEnrolledPage(label, await installationBrand(services), readerLocale(request))
 	response.headers.append('Set-Cookie', terminalCookie(token))
 	response.headers.append('Set-Cookie', clearCookie(SESSION_COOKIE, { path: '/' }))
+	response.headers.append('Set-Cookie', endingLoginArrivalCookie())
 	return response
 }
 

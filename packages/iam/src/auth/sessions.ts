@@ -19,6 +19,7 @@ import { authFailurePage } from '../password-pages'
 import { redirectHeaders, safeRedirect, sameOrigin } from './http'
 
 import { knownDeviceCookie } from './known-device'
+import { endingLoginArrivalCookie, loginArrivalCookie } from './login-arrival'
 import { type AuthEnv, endingFlightCookies } from './oidc-flight'
 import { challengeSecondFactor, endingChallengeCookie } from './second-factor-challenge'
 
@@ -157,6 +158,8 @@ export async function issueSession(
 		: await handoffLocation(services, input.handoff, sessionId)
 	const headers = redirectHeaders(location)
 	headers.append('Set-Cookie', sessionCookie(sessionToken, lifetime))
+	// So a sign-in page this browser is sent back to can tell a login that never arrived from no login (`login-arrival.ts`).
+	headers.append('Set-Cookie', loginArrivalCookie())
 	// A person with a language of their own keeps it on this browser's next sign-in page here (`LOCALE_COOKIE`); one
 	// without clears the language a previous person left on a shared browser.
 	// The session has committed and the cookie picks words only: a failed read leaves the remembered language as it is.
@@ -276,6 +279,8 @@ export async function endLogin(request: Request, services: Services, requestId: 
 export function signedOutRedirect(location: string): Response {
 	const headers = redirectHeaders(location)
 	headers.append('Set-Cookie', clearCookie(SESSION_COOKIE, { path: '/' }))
+	// A sign-out moments after a sign-in removed the login on purpose; the next sign-in page is the form, not a report.
+	headers.append('Set-Cookie', endingLoginArrivalCookie())
 	return new Response(null, { status: 302, headers })
 }
 

@@ -358,6 +358,17 @@ three. A missing, forged, expired or other principal's cookie changes nothing.
 So a client that fills any of those buckets cannot lock out a user signing in
 again from a browser that signed in before.
 
+Every new login (password, OIDC, password action, invitation) also sets
+`__Host-fabrika_login_issued` (`HttpOnly`, `SameSite=Lax`, 2 minutes), which
+carries no credential. A sign-in page asked for while it is present and the
+login cookie is absent answers 500 with "your browser did not send the sign-in
+back" instead of the form, clears the marker, and logs a warning naming the
+platform proxy's session owner: the browser accepted the login and something
+on the way dropped it, so another form would only loop. Its name is outside the
+proxy's stripped `__Host-px_` prefix so that the hop which drops the login
+cookie lets it through. A sign-out and a terminal enrolment clear it with the
+login cookie (`packages/iam/src/auth/login-arrival.ts`).
+
 Login and recovery each have a third bucket, keyed on a hash of the client
 address, so one client cannot exhaust the deployment-wide bucket and deny the
 installation. IAM does not derive that address: the composition root names the

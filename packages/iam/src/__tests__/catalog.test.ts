@@ -17,6 +17,7 @@ const FAILURES: readonly AuthFailure[] = [
 	{ kind: 'cross_origin' },
 	{ kind: 'malformed_form' },
 	{ kind: 'login_unavailable' },
+	{ kind: 'login_not_received' },
 	{ kind: 'logout_unavailable' },
 	{ kind: 'oidc_invalid_state' },
 	{ kind: 'oidc_exchange_failed' },

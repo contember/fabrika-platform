@@ -73,6 +73,8 @@ export const uk: Catalog = {
 						return 'Недійсна форма.'
 					case 'login_unavailable':
 						return 'Вхід зараз недоступний. Спробуйте пізніше.'
+					case 'login_not_received':
+						return 'Ви увійшли, але браузер не надіслав вхід назад на цю сторінку. Можливо, cookies цього сайту заблоковано, або ця інсталяція по дорозі відкидає cookie входу. Повідомте того, хто нею керує.'
 					case 'logout_unavailable':
 						return 'Вихід зараз недоступний. Спробуйте пізніше.'
 					case 'oidc_invalid_state':
