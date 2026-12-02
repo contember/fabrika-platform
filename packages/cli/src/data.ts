@@ -31,6 +31,7 @@ Usage:
   fabrika env backups <app> <env> [--json]
   fabrika env backups schedule <app> <env> [on|off] [--wait] [--json]
   fabrika env restore <app> <env> --at=<time> [--wait] [--json]
+  fabrika env relocate-files <app> <env> [--wait] [--json]
 
 \`inspect\` prints the environment's data view: the object's maintenance mode and generation, the database size and
 each table's row count (a count at ${OPS_ROW_COUNT_CAP} reads \`${OPS_ROW_COUNT_CAP}+\`: it is capped), the applied migrations,
@@ -65,6 +66,13 @@ is a side restore: the serving object is frozen read-only and backed up, the bac
 object, ordinary traffic is pointed at the clone, which serves the current data from then on, and the original is
 rewound to that time and kept in \`inspect\`, serving nothing, for inspection. It starts a data operation and prints
 it; \`operations\` follows it. It needs \`data.manage\`.
+
+\`relocate-files\` moves the environment's files bucket to the installation's location hint, on a provider that can:
+a new bucket is created there, every object of the old one is copied into it and verified, and the environment is
+deployed again bound to the new bucket. The environment is closed, serving no request, from the start of the copy
+until the new bucket is confirmed bound. The old bucket is kept, sealed so that it serves nothing, until a person
+deletes it; so is the new one when the move fails, and a later move needs it deleted first. It starts a data operation
+and prints it; \`operations\` follows it, and \`recover\` acts on one that stops. It needs \`data.manage\`.
 
 On a protected environment whose \`data\` category waits for a person (ADR-0083), a write by a key or an agent does not
 apply: Control stores it as an approval request, the request's \`<id> <state> <url>\` goes to stdout, and the command
@@ -106,6 +114,7 @@ const COMMAND_FORMS: Readonly<Record<string, string>> = {
 	backups: '<app> <env> [--json]',
 	'backups schedule': '<app> <env> [on|off] [--wait] [--json]',
 	restore: '<app> <env> --at=<time> [--wait] [--json]',
+	'relocate-files': '<app> <env> [--wait] [--json]',
 }
 
 const parseEnvArgs = (argv: readonly string[]): EnvArgs => {
@@ -147,7 +156,7 @@ const dataOperationSchema: z.ZodType<DataOperationDto, z.ZodTypeDef, unknown> = 
 	id: z.string().uuid(),
 	appId: z.string(),
 	env: z.string(),
-	kind: z.enum(['maintenance', 'backup', 'migrate', 'recovery', 'restore']),
+	kind: z.enum(['maintenance', 'backup', 'migrate', 'recovery', 'restore', 'relocate']),
 	step: z.enum([
 		'reconcile',
 		'restrict',
@@ -165,6 +174,11 @@ const dataOperationSchema: z.ZodType<DataOperationDto, z.ZodTypeDef, unknown> = 
 		'rewind',
 		'check',
 		'revert',
+		'create',
+		'scan',
+		'copy',
+		'confirm',
+		'seal',
 	]),
 	targetMode: z.enum(['open', 'read-only', 'closed', 'inspect']),
 	generation: z.number().int().nonnegative(),
@@ -432,6 +446,14 @@ const runRestore = async (args: EnvArgs, env: Environment): Promise<void> => {
 	emitOperation(args, parseOperation(result, { appId, env: environment }))
 }
 
+const runRelocateFiles = async (args: EnvArgs, env: Environment): Promise<void> => {
+	const [appId = '', environment = ''] = words('relocate-files', args, 2)
+	const client = controlClient(args, env)
+	const result = await directWrite(client, args, () => client.data.start({ appId, env: environment, kind: 'relocate' }))
+	if (result === null) return
+	emitOperation(args, parseOperation(result, { appId, env: environment }))
+}
+
 const commandRun = (command: string): ((args: EnvArgs, env: Environment) => Promise<void>) | undefined => {
 	switch (command) {
 		case 'inspect':
@@ -446,6 +468,8 @@ const commandRun = (command: string): ((args: EnvArgs, env: Environment) => Prom
 			return runBackups
 		case 'restore':
 			return runRestore
+		case 'relocate-files':
+			return runRelocateFiles
 		default:
 			return undefined
 	}
