@@ -118,8 +118,8 @@ A new admin procedure, `access.preview`, answers the claims a fresh mint would c
   `disabled` and `unknown_principal` come back as reasons. A terminal session is out of scope (ADR-0067); the page
   says the answer is for a session not asserted at a terminal.
 - **Key** (by credential id): first the validity `mintFromKey` gets from its lookup. The real mint reads the
-  credential with `getActiveCredentialByHash` (`packages/iam/src/tokens.ts:232`), whose SQL refuses a revoked or
-  expired row (`packages/iam/src/repositories/credentials.ts:178`); `getCredentialById` (`credentials.ts:186`) does
+  credential through `activeCredentialQuery` (`packages/iam/src/repositories/credentials.ts`), whose SQL
+  refuses a revoked or expired row; `getCredentialById` (`credentials.ts`) does
   not, and `resolveCredential` checks no validity. So the preview reads the row through a new
   `getActiveCredentialById` with the same predicate (`revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now)`),
   and a revoked or expired key answers `revoked` or `expired` before anything is resolved. Then `resolveCredential`'s

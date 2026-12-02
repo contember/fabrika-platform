@@ -1053,14 +1053,16 @@ fails if that stops being true — it is the guard, not documentation of one.
   opaque `__Host-px_session` cookie, `mintFromKey` from a `px_` credential; `mintFromGrant` (`src/agent-grant.ts`) signs
   through the same `signAccessToken` for an agent's grant. Both end in `signAccessToken`,
   so this runs about once per TTL per app — not per request.
-- **`mintToken` and `mintFromKey` read the database in ONE batch** (`MintReadRepository`, `src/repositories/mint-reads.ts`).
+- **On D1 `mintToken` and `mintFromKey` read the database in ONE batch** (`MintReadRepository`, `src/repositories/mint-reads.ts`).
   On D1 each statement run alone is a round trip of tens of milliseconds, so the batch carries every read the decision
   may need: a read that depends on another's row is keyed on the cookie's or key's hash through a subquery, whether the
   decision looks at it or not. The decision code is unchanged and reads through `prefetchedRepositories`, which answers
   from the batch where it holds the key asked for and from the database otherwise, so a read the batch misses costs a
   round trip and never changes an answer. A new read in either mint's decision goes into the batch;
-  `mint-reads.test.ts` counts the calls of each mint on SQLite and Postgres. On Postgres the port runs a batch as
-  `BEGIN`, its statements and `COMMIT` on one connection, so there it saves no round trip.
+  `mint-reads.test.ts` counts the calls of each mint. On Postgres, where the port sends a batch's statements one by one,
+  the batch would only add statements, so there the mints read the credential or session alone and the rest as the
+  decision asks, as before. The batch is `MintReadRepository`'s own SQL: a composition root that replaces a capability
+  it reads (principals, grants, credentials, sessions, workloads, terminals, app schema) replaces `mintReads` too.
 - Human authentication methods compose (ADR-0020); password support is `src/password-*.ts` and its
   transient rows are pruned by the same cron as `auth_log`.
 - Every admin list is a PAGE: `before` (a keyset cursor over the UUIDv7 id) + `limit`, one query for

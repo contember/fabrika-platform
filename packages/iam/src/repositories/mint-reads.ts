@@ -9,6 +9,7 @@ import {
 	type RoleRow,
 	terminalIdentifyPathOf,
 } from './app-schema'
+import type { SqlDialect } from './audit'
 import { activeCredentialQuery, type CredentialGrantRow, type CredentialRepository, type CredentialRow } from './credentials'
 import { activeGrantsQuery, type GrantRepository, type GrantRow } from './grants'
 import type { PrincipalRepository, PrincipalRow } from './principals'
@@ -109,9 +110,16 @@ type MintRow = { [K in MintTag]: MintRowTypes[K] & { readonly mint_read: K } }[M
  * that depends on another's row is keyed on the mint's input through a subquery, so the batch carries it whether the
  * decision looks at it or not; each is a key or an application lookup. D1 runs a batch as one transaction, so every row
  * comes from one state of the database.
+ *
+ * On Postgres the port sends a batch's statements one by one, so a batch saves nothing there and its speculative reads
+ * only add statements: it reads the credential or session alone and answers an empty snapshot, so the decision reads
+ * what it needs as it goes.
  */
 export class MintReadRepository {
-	constructor(protected readonly db: SqlDatabase) {}
+	constructor(
+		protected readonly db: SqlDatabase,
+		protected readonly dialect: SqlDialect = 'sqlite',
+	) {}
 
 	/**
 	 * A key's mint (`mintFromKey`): the credential, its grants and link mount; its principal, the principal's grants at
@@ -120,6 +128,9 @@ export class MintReadRepository {
 	 */
 	async forKey(tokenHash: string, app: string, crossAppAt: CrossAppAt): Promise<KeyMintReads> {
 		const now = unixNow()
+		if (this.dialect === 'postgres') {
+			return { credential: await queryStatement(this.db, activeCredentialQuery(tokenHash, now)).first<CredentialRow>(), snapshot: new MintSnapshot() }
+		}
 		const column = (name: string): SqlQuery => ({ sql: `SELECT ${name} FROM credentials WHERE token_hash = ?`, binds: [tokenHash] })
 		const principal = column('principal_id')
 		const issuer = column('issued_by')
@@ -186,6 +197,11 @@ export class MintReadRepository {
 	 */
 	async forSession(tokenHash: string, app: string, crossAppAt: CrossAppAt): Promise<SessionMintReads> {
 		const now = unixNow()
+		if (this.dialect === 'postgres') {
+			const session = await queryStatement(this.db, activeSessionQuery(tokenHash, now)).first<SignedInSessionRow>()
+			const stored = session === null ? await this.db.prepare('SELECT * FROM sessions WHERE token_hash = ?').bind(tokenHash).first<SessionRow>() : null
+			return { session, stored, snapshot: new MintSnapshot() }
+		}
 		const column = (name: string): SqlQuery => ({ sql: `SELECT ${name} FROM sessions WHERE token_hash = ?`, binds: [tokenHash] })
 		const principal = column('principal_id')
 		const terminal = column('terminal_id')

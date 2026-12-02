@@ -1,18 +1,18 @@
-// A mint reads the database in ONE call: every read its decision needs travels in one batch, which on D1 is one round
-// trip where reads one after another cost one each (ADR-0022, `MintReadRepository`). Each case also pins the mint's
-// outcome, so a batch that answered the wrong rows fails here too. The suite runs on SQLite and, when
-// FABRIKA_TEST_POSTGRES_URL is set, on Postgres.
+// On D1 a mint reads the database in ONE call: every read its decision needs travels in one batch, one round trip where
+// reads one after another cost one each (`MintReadRepository`). Each case also pins the mint's outcome, so a batch that
+// answered the wrong rows fails here too. The suite runs on SQLite, which stands in for D1, and, when
+// FABRIKA_TEST_POSTGRES_URL is set, on Postgres, where a mint sends no batch and reads as it goes.
 
 import { type AppSchema, parseAccessClaims, type Scope } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlQueryResult, type SqlRunResult, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { decodeJwt } from 'jose'
-import { createIamRepositories, type SqlDialect } from '../db'
+import { createIamRepositories, MintReadRepository, MintSnapshot, type SqlDialect } from '../db'
 import { issueLink } from '../membership'
 import { randomToken } from '../oidc'
 import { hashToken } from '../secret'
 import { mintFromKey, mintToken } from '../tokens'
-import { createHarness, TEST_SIGNING_ENV, TestSqlDatabase } from './helpers/harness'
+import { CONSOLE_APP, createHarness, TEST_SIGNING_ENV, TestSqlDatabase } from './helpers/harness'
 import { APP, CALLER_ENV, membershipFixture, NOTES_SCHEMA } from './helpers/membership'
 import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './helpers/postgres'
 
@@ -20,9 +20,10 @@ if (!hasPostgres) {
 	console.warn(`mint-reads.test.ts: the Postgres half ${skipReason}`)
 }
 
-/** Counts every call that reaches the database: a statement run alone, or a batch. */
+/** Counts every call that reaches the database, a statement run alone or a batch, and the batches among them. */
 class RecordingDatabase implements SqlDatabase {
 	calls = 0
+	batches = 0
 
 	constructor(private readonly inner: SqlDatabase) {}
 
@@ -32,6 +33,7 @@ class RecordingDatabase implements SqlDatabase {
 
 	batch<T = Record<string, unknown>>(statements: SqlStatement[]): Promise<SqlQueryResult<T>[]> {
 		this.calls += 1
+		this.batches += 1
 		return this.inner.batch<T>(statements.map((statement) => {
 			if (!(statement instanceof RecordingStatement)) throw new Error('a statement of another database')
 			return statement.inner
@@ -110,16 +112,25 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 			})
 			return value
 		}
-		/** What `work` answers, and how many database calls it made. */
-		const counted = async <T>(work: () => Promise<T>): Promise<{ value: T; calls: number }> => {
+		/** What `work` answers, and the database calls it made. */
+		const counted = async <T>(work: () => Promise<T>): Promise<{ value: T; calls: number; batches: number }> => {
 			recording.calls = 0
+			recording.batches = 0
 			const value = await work()
-			return { value, calls: recording.calls }
+			return { value, calls: recording.calls, batches: recording.batches }
+		}
+		/** One batch and nothing else on D1; no batch on Postgres, which gains nothing from one. */
+		const expectReads = (counted: { calls: number; batches: number }): void => {
+			if (dialect === 'postgres') {
+				expect(counted.batches).toBe(0)
+			} else {
+				expect({ calls: counted.calls, batches: counted.batches }).toEqual({ calls: 1, batches: 1 })
+			}
 		}
 		const fromKey = (value: string, app = APP) => counted(() => mintFromKey(f.services, TEST_SIGNING_ENV, { app, key: value, requestId: uuidv7() }))
 		const fromSession = (value: string, app = APP) =>
 			counted(() => mintToken(f.services, TEST_SIGNING_ENV, { app, session: value, requestId: uuidv7() }))
-		return { f, db, repositories, user, key, session, fromKey, fromSession }
+		return { f, db, repositories, user, key, session, fromKey, fromSession, expectReads }
 	}
 
 	function claimsOf(result: { ok: true; token: string } | { ok: false; reason: string }) {
@@ -127,16 +138,21 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 		return parseAccessClaims(decodeJwt(result.token))
 	}
 
-	test("a person's own key mints in one call", async () => {
+	test("a person's own key mints in one D1 call", async () => {
 		const w = await world()
 		const person = await w.user('staff')
 		const own = await w.key({ principalId: person, issuedBy: person })
-		const { value, calls } = await w.fromKey(own.value)
-		expect(claimsOf(value.result)?.perms.map((entry) => entry.action).sort()).toEqual(['notes.admin', 'notes.read', 'notes.share', 'notes.write'])
-		expect(calls).toBe(1)
+		const minted = await w.fromKey(own.value)
+		expect(claimsOf(minted.value.result)?.perms.map((entry) => entry.action).sort()).toEqual([
+			'notes.admin',
+			'notes.read',
+			'notes.share',
+			'notes.write',
+		])
+		w.expectReads(minted)
 	})
 
-	test("a service's key an installation administrator issued mints in one call, as the administrator still covers it", async () => {
+	test("a service's key an installation administrator issued mints in one D1 call, as the administrator still covers it", async () => {
 		const w = await world()
 		const administrator = await w.user('admin', null)
 		const service = (await w.repositories.principals.createService('ci')).id
@@ -149,57 +165,57 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 			'notes.share',
 			'notes.write',
 		])
-		expect(minted.calls).toBe(1)
+		w.expectReads(minted)
 
 		await w.repositories.principals.disablePrincipal(administrator)
 		const refused = await w.fromKey(issued.value)
 		expect(refused.value.result).toEqual({ ok: false, reason: 'invalid_key' })
-		expect(refused.calls).toBe(1)
+		w.expectReads(refused)
 	})
 
-	test('a key another principal issued carries what its issuer still covers at the app, in one call', async () => {
+	test('a key another principal issued carries what its issuer still covers at the app, in one D1 call', async () => {
 		const w = await world()
 		const issuer = await w.user('support')
 		const service = (await w.repositories.principals.createService('reports')).id
 		await w.repositories.grants.createGrant({ principalId: service, roleKey: 'staff', app: APP })
 		const issued = await w.key({ principalId: service, issuedBy: issuer })
-		const { value, calls } = await w.fromKey(issued.value)
-		expect(claimsOf(value.result)?.perms.map((entry) => entry.action).sort()).toEqual(['notes.admin', 'notes.read'])
-		expect(calls).toBe(1)
+		const minted = await w.fromKey(issued.value)
+		expect(claimsOf(minted.value.result)?.perms.map((entry) => entry.action).sort()).toEqual(['notes.admin', 'notes.read'])
+		w.expectReads(minted)
 	})
 
-	test('a person holding the built-in admin at a contract application mints its catalog in one call', async () => {
+	test('a person holding the built-in admin at a contract application mints its catalog in one D1 call', async () => {
 		const w = await world()
 		const person = await w.user('admin')
 		const own = await w.key({ principalId: person, issuedBy: person })
 		const fromKey = await w.fromKey(own.value)
 		expect(claimsOf(fromKey.value.result)?.perms.map((entry) => entry.action)).toContain('notes.publish')
-		expect(fromKey.calls).toBe(1)
+		w.expectReads(fromKey)
 		const fromSession = await w.fromSession(await w.session(person))
 		expect(claimsOf(fromSession.value.result)?.perms.map((entry) => entry.action)).toContain('notes.publish')
-		expect(fromSession.calls).toBe(1)
+		w.expectReads(fromSession)
 	})
 
-	test('an anonymous key mints in one call while its issuer holds what it delegated, and is refused in one call after', async () => {
+	test('an anonymous key mints in one D1 call while its issuer holds what it delegated, and is refused in one D1 call after', async () => {
 		const w = await world()
 		const issuer = await w.user('staff')
 		const anonymous = await w.key({ principalId: null, issuedBy: issuer, grants: ['notes.read'] })
 		const minted = await w.fromKey(anonymous.value)
 		expect(claimsOf(minted.value.result)?.perms).toEqual([{ action: 'notes.read', scope: null, source: 'grant' }])
-		expect(minted.calls).toBe(1)
+		w.expectReads(minted)
 
 		await w.repositories.principals.disablePrincipal(issuer)
 		const refused = await w.fromKey(anonymous.value)
 		expect(refused.value.result).toEqual({ ok: false, reason: 'invalid_key' })
-		expect(refused.calls).toBe(1)
+		w.expectReads(refused)
 	})
 
-	test("a job's key and the share link it issued each mint in one call", async () => {
+	test("a job's key and the share link it issued each mint in one D1 call", async () => {
 		const w = await world()
 		const job = await w.f.workload('job', 'intake')
 		const jobToken = await w.fromKey(job.key)
 		expect(claimsOf(jobToken.value.result)).toMatchObject({ ptype: 'job', workload: 'intake' })
-		expect(jobToken.calls).toBe(1)
+		w.expectReads(jobToken)
 
 		const issued = await issueLink(w.f.services, CALLER_ENV, w.f.ctx, {
 			app: APP,
@@ -214,63 +230,75 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 		const claims = claimsOf(link.value.result)
 		expect(claims?.link).toEqual({ mount: 'shared', chain: CHAIN })
 		expect(claims?.perms).toEqual([{ action: 'notes.read', scope: { type: 'note', value: 'n1' }, source: 'grant' }])
-		expect(link.calls).toBe(1)
+		w.expectReads(link)
 	})
 
-	test('every refusal of a key is decided in one call, with the reason it had before', async () => {
+	test('every refusal of a key is decided in one D1 call, with the reason it had before', async () => {
 		const w = await world()
 		const person = await w.user('staff')
 		const unknown = await w.fromKey(`px_${randomToken()}`)
 		expect(unknown.value).toEqual({ result: { ok: false, reason: 'invalid_key' }, principalId: null, credentialId: null })
-		expect(unknown.calls).toBe(1)
+		w.expectReads(unknown)
 
 		const elsewhere = await w.key({ principalId: person, issuedBy: person, app: 'other@prod' })
 		const wrongApp = await w.fromKey(elsewhere.value)
 		expect(wrongApp.value).toEqual({ result: { ok: false, reason: 'invalid_key' }, principalId: person, credentialId: elsewhere.id })
-		expect(wrongApp.calls).toBe(1)
+		w.expectReads(wrongApp)
 
 		const revoked = await w.key({ principalId: person, issuedBy: person })
 		await w.repositories.credentials.revokeCredential(revoked.id)
 		const afterRevoke = await w.fromKey(revoked.value)
 		expect(afterRevoke.value.result).toEqual({ ok: false, reason: 'invalid_key' })
-		expect(afterRevoke.calls).toBe(1)
+		w.expectReads(afterRevoke)
 
 		const own = await w.key({ principalId: person, issuedBy: person })
 		await w.repositories.principals.disablePrincipal(person)
 		const disabled = await w.fromKey(own.value)
 		expect(disabled.value).toEqual({ result: { ok: false, reason: 'disabled' }, principalId: person, credentialId: own.id })
-		expect(disabled.calls).toBe(1)
+		w.expectReads(disabled)
 	})
 
-	test("a person's session mints in one call, and a revoked one is refused in one call naming its principal", async () => {
+	test("a person's session mints in one D1 call, and a revoked one is refused in one D1 call naming its principal", async () => {
 		const w = await world()
 		const person = await w.user('staff')
 		const value = await w.session(person)
 		const minted = await w.fromSession(value)
 		expect(claimsOf(minted.value.result)).toMatchObject({ sub: person, session: true })
-		expect(minted.calls).toBe(1)
+		w.expectReads(minted)
 
 		await w.repositories.sessions.revokeSessionByHash(await hashToken(value))
 		const refused = await w.fromSession(value)
 		expect(refused.value).toEqual({ result: { ok: false, reason: 'invalid_session' }, principalId: person, terminal: null })
-		expect(refused.calls).toBe(1)
+		w.expectReads(refused)
 
 		const unknown = await w.fromSession(randomToken())
 		expect(unknown.value).toEqual({ result: { ok: false, reason: 'invalid_session' }, principalId: null, terminal: null })
-		expect(unknown.calls).toBe(1)
+		w.expectReads(unknown)
 	})
 
-	test('a session of a disabled person is refused in one call', async () => {
+	test('a session of a disabled person is refused in one D1 call', async () => {
 		const w = await world()
 		const person = await w.user('staff')
 		const value = await w.session(person)
 		await w.repositories.principals.disablePrincipal(person)
 		const refused = await w.fromSession(value)
 		expect(refused.value.result).toEqual({ ok: false, reason: 'disabled' })
-		expect(refused.calls).toBe(1)
+		w.expectReads(refused)
 	})
 
-	test('a session asserted at a terminal mints (person ∩ ceiling) ∪ terminal in one call', async () => {
+	test('a key and a session mint at a platform audience, where cross-app grants count, in one D1 call', async () => {
+		const w = await world()
+		const administrator = await w.user('admin', null)
+		const cross = await w.key({ principalId: administrator, issuedBy: administrator, app: null })
+		const fromKey = await w.fromKey(cross.value, CONSOLE_APP)
+		expect(claimsOf(fromKey.value.result)?.perms.map((entry) => entry.action)).toEqual(['*'])
+		w.expectReads(fromKey)
+		const fromSession = await w.fromSession(await w.session(administrator), CONSOLE_APP)
+		expect(claimsOf(fromSession.value.result)?.perms.map((entry) => entry.action)).toEqual(['*'])
+		w.expectReads(fromSession)
+	})
+
+	test('a session asserted at a terminal mints (person ∩ ceiling) ∪ terminal in one D1 call', async () => {
 		const w = await world()
 		const person = await w.user('staff')
 		const terminalId = uuidv7()
@@ -294,11 +322,49 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 		const claims = claimsOf(minted.value.result)
 		expect(claims?.terminal).toEqual({ id: terminalId, label: 'Entrance' })
 		expect(claims?.perms.map((entry) => `${entry.action}:${entry.source}`).sort()).toEqual(['notes.publish:terminal', 'notes.read:grant'])
-		expect(minted.calls).toBe(1)
+		w.expectReads(minted)
 	})
 }
 
-describe('a mint reads in one call — SQLite', () => {
+describe('MintReadRepository on Postgres', () => {
+	// A Postgres batch is its statements one by one, so the prefetch would only add statements there.
+	test('reads the credential or the session alone, and the stored session only for a refusal', async () => {
+		const h = createHarness()
+		const recording = new RecordingDatabase(new TestSqlDatabase(h.sqlite))
+		const reads = new MintReadRepository(recording, 'postgres')
+		const person = await h.repositories.principals.createUser(uuidv7(), `${uuidv7()}@example.test`)
+		const key = `px_${randomToken()}`
+		await h.repositories.credentials.createCredential({
+			tokenHash: await hashToken(key),
+			principalId: person.id,
+			issuedBy: person.id,
+			app: APP,
+			grants: [],
+		})
+		const cookie = randomToken()
+		await h.repositories.sessions.createSession({
+			tokenHash: await hashToken(cookie),
+			principalId: person.id,
+			idpSub: uuidv7(),
+			expiresAt: now() + 3600,
+		})
+		const crossAppAt = (): boolean => false
+
+		const forKey = await reads.forKey(await hashToken(key), APP, crossAppAt)
+		expect(forKey.credential?.principal_id).toBe(person.id)
+		expect(forKey.snapshot).toEqual(new MintSnapshot())
+		const forSession = await reads.forSession(await hashToken(cookie), APP, crossAppAt)
+		expect([forSession.session?.principal_id, forSession.stored]).toEqual([person.id, null])
+		expect(recording).toMatchObject({ calls: 2, batches: 0 })
+
+		await h.repositories.sessions.revokeSessionByHash(await hashToken(cookie))
+		const refused = await reads.forSession(await hashToken(cookie), APP, crossAppAt)
+		expect([refused.session, refused.stored?.principal_id]).toEqual([null, person.id])
+		expect(recording).toMatchObject({ calls: 4, batches: 0 })
+	})
+})
+
+describe('a mint reads in one D1 call — SQLite, which stands in for D1', () => {
 	mintReadsSuite(() => ({ db: new TestSqlDatabase(createHarness().sqlite), dialect: 'sqlite' }))
 })
 
@@ -313,7 +379,7 @@ afterAll(async () => {
 	await postgres?.close()
 })
 
-describe.skipIf(!hasPostgres)('a mint reads in one call — Postgres', () => {
+describe.skipIf(!hasPostgres)('a mint sends no batch — Postgres', () => {
 	mintReadsSuite(() => {
 		if (postgres === null) throw new Error('postgres backend not ready')
 		return { db: postgres.db, dialect: 'postgres' }

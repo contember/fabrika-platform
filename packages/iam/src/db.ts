@@ -68,7 +68,7 @@ export {
 	type NewPrincipalEvents,
 } from './repositories/membership'
 export { MembershipTransportKeyRepository, type MembershipTransportKeyRow } from './repositories/membership-transport'
-export { type AuthorityRepositories, MintReadRepository, prefetchedRepositories } from './repositories/mint-reads'
+export { type AuthorityRepositories, MintReadRepository, MintSnapshot, prefetchedRepositories } from './repositories/mint-reads'
 export { type OAuthCodeRow, type OAuthGrantRow, type OAuthRefreshTokenRow, OAuthRepository } from './repositories/oauth'
 export {
 	type AuthoringClientWrite,
@@ -135,7 +135,10 @@ export interface IamRepositories {
 
 /**
  * The portable repository bundle. A composition root may replace one complete capability. `dialect` picks how a
- * guarded change writes its record (`AuditWriter`); everything else is the same SQL on both engines.
+ * guarded change writes its record (`AuditWriter`) and whether a mint prefetches its reads (`MintReadRepository`);
+ * everything else is the same SQL on both engines. On D1 `mintToken` and `mintFromKey` read through
+ * `MintReadRepository`'s own SQL, so a replaced principals, grants, credentials, sessions, workloads, terminals or
+ * app-schema capability is not consulted for what that batch carries: a root that replaces one replaces `mintReads` too.
  */
 export function createIamRepositories(
 	db: SqlDatabase,
@@ -161,7 +164,7 @@ export function createIamRepositories(
 		workloads: replacements.workloads ?? new WorkloadRepository(db),
 		terminals: replacements.terminals ?? new TerminalRepository(db, writer),
 		membershipTransport: replacements.membershipTransport ?? new MembershipTransportKeyRepository(db),
-		mintReads: replacements.mintReads ?? new MintReadRepository(db),
+		mintReads: replacements.mintReads ?? new MintReadRepository(db, dialect),
 		brand: replacements.brand ?? new InstallationBrandRepository(db, writer),
 		passwordPolicy: replacements.passwordPolicy ?? new PasswordPolicyRepository(db, writer),
 		secondFactors: replacements.secondFactors ?? new SecondFactorRepository(db, writer),
