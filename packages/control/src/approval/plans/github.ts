@@ -262,35 +262,57 @@ interface PullRequestImport {
 	readonly log: (line: string) => void
 }
 
+/** The reviews of one pull request tried in turn, each a plan of its own reviewed commit; the first imported counts. */
+const MAX_REVIEW_ATTEMPTS = 3
+
 /**
- * One pull request's plan: the change from the reviewed commit's merge base with the merge commit's first parent to the
- * commit its counted review approved, the head's when a review approved the head. Imported only when a review of one
- * person may decide it, as a console approval would: one approver, and no passkey, which a GitHub review cannot carry.
+ * One pull request's plan, from its eligible reviews in turn: a review of the head first, then another person's before
+ * the author's own person's (whom the requester rule may refuse), then the newest.
  */
 async function importPullRequest(deps: GitHubReviewImportDeps, c: PullRequestImport): Promise<boolean> {
-	const { app, appEnv, pull, log } = c
-	// A review of the head first, then another person's before the author's own person's (whom the requester rule may
-	// refuse), then the newest.
 	const rank = ({ review, person }: PullRequestImport['eligible'][number]): readonly [number, number, number] => [
-		review.commitSha === pull.headSha ? 0 : 1,
+		review.commitSha === c.pull.headSha ? 0 : 1,
 		c.author !== null && person.principalId === c.author.principalId ? 1 : 0,
 		-(review.submittedAt ?? 0),
 	]
-	const chosen = [...c.eligible].sort((a, b) => {
+	const ranked = [...c.eligible].sort((a, b) => {
 		const [headA, ownA, timeA] = rank(a)
 		const [headB, ownB, timeB] = rank(b)
 		return headA - headB || ownA - ownB || timeA - timeB
-	})[0]
-	const reviewedSha = chosen?.review.commitSha ?? null
-	if (chosen === undefined || reviewedSha === null || chosen.review.submittedAt === null) return false
-	// The base as it merged, not `base.sha`, which may be older than the base the reviewer's diff started from; but a
-	// merge commit pushed by hand names its own parents, so only a first parent that `base.sha` reaches is believed.
-	const mergedOnto = await c.github.compareRange(pull.baseSha, c.mergeParent, c.signal)
-	if (mergedOnto.status !== 'ahead' && mergedOnto.status !== 'identical') {
-		log(`access: pull request #${pull.number}'s merge commit does not descend from its base, so its review does not count`)
-		return false
+	})
+	for (const candidate of ranked.slice(0, MAX_REVIEW_ATTEMPTS)) {
+		if (await importReview(deps, c, candidate)) return true
 	}
-	const base = (await c.github.compareRange(c.mergeParent, reviewedSha, c.signal)).mergeBaseSha
+	return false
+}
+
+/**
+ * Where the reviewer's diff started: the merge base of `base.sha` with the reviewed commit, as GitHub showed it. The merge
+ * base with the merge commit's first parent replaces it only when it provably descends from it: `base.sha` can be older
+ * than the base the reviewer saw, but a merge commit pushed by hand names its own parents, and two commits may have
+ * several merge bases of which GitHub names one. So the plan never starts earlier than what the diff showed.
+ */
+async function reviewedFrom(c: PullRequestImport, reviewedSha: string): Promise<string> {
+	const shown = (await c.github.compareRange(c.pull.baseSha, reviewedSha, c.signal)).mergeBaseSha
+	const merged = (await c.github.compareRange(c.mergeParent, reviewedSha, c.signal)).mergeBaseSha
+	if (merged === shown) return shown
+	const { status } = await c.github.compareRange(shown, merged, c.signal)
+	return status === 'ahead' ? merged : shown
+}
+
+/**
+ * One review's plan: the change from where its diff started to the commit it approved. Imported only when one person's
+ * review may decide it, as a console approval would: one approver, and no passkey, which a GitHub review cannot carry.
+ */
+async function importReview(
+	deps: GitHubReviewImportDeps,
+	c: PullRequestImport,
+	chosen: PullRequestImport['eligible'][number],
+): Promise<boolean> {
+	const { app, appEnv, pull, log } = c
+	const reviewedSha = chosen.review.commitSha
+	if (reviewedSha === null || chosen.review.submittedAt === null) return false
+	const base = await reviewedFrom(c, reviewedSha)
 	let before
 	let after
 	try {

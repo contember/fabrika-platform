@@ -44,8 +44,23 @@ const MERGED = 'a'.repeat(40)
 const HEAD = 'd'.repeat(40)
 /** An earlier head of the same pull request, with another change. */
 const EARLIER = 'e'.repeat(40)
-/** A commit older than the pull request's base, which a merge commit pushed by hand may name as its first parent. */
-const ANCIENT = 'f'.repeat(40)
+interface FirstParent {
+	readonly parent: string
+	/** Its merge base with a reviewed commit. */
+	readonly mergeBase: string
+	/** Where that merge base lies against `RUNNING`, the merge base the reviewer's diff showed. */
+	readonly status: 'ahead' | 'behind' | 'diverged'
+}
+
+/** First parents a merge commit may name. */
+const PARENTS: { readonly ancient: FirstParent; readonly crossed: FirstParent; readonly later: FirstParent } = {
+	/** Older than the pull request's base, as a merge commit pushed by hand may name. */
+	ancient: { parent: 'f'.repeat(40), mergeBase: 'f'.repeat(40), status: 'behind' },
+	/** A criss-cross: the merge base GitHub names is neither before nor after `RUNNING`. */
+	crossed: { parent: '9'.repeat(40), mergeBase: '8'.repeat(40), status: 'diverged' },
+	/** The base as it merged moved past `RUNNING`: its merge base descends from it. */
+	later: { parent: '7'.repeat(40), mergeBase: '6'.repeat(40), status: 'ahead' },
+}
 const AUTHOR = 100
 const ADA = 200
 const BOB = 300
@@ -180,13 +195,15 @@ function github(w: World): GitHubPullRequestReviewsClient {
 		compareRange: (base, head) => {
 			w.calls.push(`compare ${base.slice(0, 1)}...${head.slice(0, 1)}`)
 			down()
-			if (head === ANCIENT) return Promise.resolve({ status: 'behind', mergeBaseSha: ANCIENT, commits: [], totalCommits: 0 })
+			const known = Object.values(PARENTS)
+			const against = known.find(({ mergeBase }) => base === RUNNING && head === mergeBase)
+			if (against !== undefined) return Promise.resolve({ status: against.status, mergeBaseSha: RUNNING, commits: [], totalCommits: 0 })
 			const commits = head === MERGED
 				? [{ sha: MERGED, parents: [w.mergeParent], subject: w.mergeSubject }]
 				: [{ sha: head, parents: [RUNNING], subject: 'Change' }]
 			return Promise.resolve({
 				status: 'ahead',
-				mergeBaseSha: base === ANCIENT ? ANCIENT : RUNNING,
+				mergeBaseSha: known.find(({ parent }) => parent === base)?.mergeBase ?? RUNNING,
 				commits,
 				totalCommits: w.rangeTotal ?? commits.length,
 			})
@@ -450,6 +467,14 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		both.reviews = [review(1, BOB, 'APPROVED', HEAD), review(2, ADA, 'APPROVED', HEAD)]
 		expect((await deploy(both, MERGED)).status).toBe('succeeded')
 		expect(logLines(both)).toContainEqual(expect.stringContaining("imported user-300's approving review of pull request #7"))
+		// The author's own person approved the head; another person's earlier review is tried next and imported.
+		const fallback = await world(own)
+		await published(fallback)
+		fallback.people.set(AUTHOR, reviewer(AUTHOR, 'p-ada'))
+		fallback.reviews = [review(1, BOB, 'APPROVED', EARLIER), review(2, ADA, 'APPROVED', HEAD)]
+		expect((await deploy(fallback, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(fallback)).toContainEqual(expect.stringContaining("user-200 is the author's person"))
+		expect(logLines(fallback)).toContainEqual(expect.stringContaining("imported user-300's approving review of pull request #7"))
 	})
 
 	test('a merge commit GitHub has not associated yet is read by the pull request its subject names, which must name it back', async () => {
@@ -486,14 +511,20 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		expect(logLines(zero).some((line) => line.includes('could not be imported'))).toBe(false)
 	})
 
-	test('a merge commit whose first parent is older than the pull request base counts no review', async () => {
-		// Pushed by hand with an old first parent, it would plan from there and cover lines the reviewer's diff hid.
-		const w = await world()
-		await published(w)
-		w.mergeParent = ANCIENT
-		expect((await deploy(w, MERGED)).status).toBe('awaiting_approval')
-		expect(logLines(w)).toContainEqual(expect.stringContaining("pull request #7's merge commit does not descend from its base"))
-		expect(githubPlans(w)).toEqual([])
+	test('the plan starts where the diff started, later only when the merge commit provably moved it later', async () => {
+		const startOf = async (mergeParent: string): Promise<string | undefined> => {
+			const w = await world()
+			await published(w)
+			w.mergeParent = mergeParent
+			expect((await deploy(w, MERGED)).status).toBe('succeeded')
+			const [planId] = githubPlans(w)
+			return planId === undefined ? undefined : (await w.db.approvalPlans.githubReview(planId))?.base_sha
+		}
+		// A first parent older than the base (pushed by hand), or a merge base not comparable with the one the diff
+		// showed (a criss-cross), would start the plan before what the reviewer saw: the diff's own start is kept.
+		expect(await startOf(PARENTS.ancient.parent)).toBe(RUNNING)
+		expect(await startOf(PARENTS.crossed.parent)).toBe(RUNNING)
+		expect(await startOf(PARENTS.later.parent)).toBe(PARENTS.later.mergeBase)
 	})
 
 	test('a review of an earlier head covers only the change it saw: the deploy of the merged change still waits', async () => {
