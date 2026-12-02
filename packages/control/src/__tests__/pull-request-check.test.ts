@@ -370,7 +370,12 @@ describe('the access check of a pull request head', () => {
 			).all()
 		expect(shownFrom()).toEqual([{ shown_from: w.clock.now, shown_until: null }])
 		// Another application of the repository gains a `stage`: its check run would carry the same name.
-		await w.db.registry.createApp({ id: 'notes-admin', repoUrl: 'github.com/acme/Notes.git', githubConnectionId: 'connection-a', githubInstallationId: 42 })
+		await w.db.registry.createApp({
+			id: 'notes-admin',
+			repoUrl: 'github.com/acme/Notes.git',
+			githubConnectionId: 'connection-a',
+			githubInstallationId: 42,
+		})
 		await w.db.registry.upsertAppEnv({
 			appId: 'notes-admin',
 			env: 'stage',
