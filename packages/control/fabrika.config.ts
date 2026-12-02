@@ -24,8 +24,10 @@ import {
 	createCloudflareProxyWorker,
 	D1Database,
 	defineApp,
+	LOCATION_HINT_ENV,
 	NO_IMPORTABLE_ENV_FLAG,
 	NO_PROCESS_ENV_FLAG,
+	parseLocationHint,
 	parseTraceSampling,
 	platformNames,
 	Queue,
@@ -188,8 +190,9 @@ export const buildControlApplicationWorker = (ctx: ResourceContext, options: Con
 	const bootstrapAdmins = process.env['FABRIKA_CONTROL_BOOTSTRAP_ADMINS'] ?? '[]'
 	const iamUrl = resolveIamUrl(isLocal)
 	const names = platformNames(process.env)
-	// Parsed here, so a malformed rate fails the deploy instead of every application deploy after it.
+	// Parsed here, so a malformed rate or hint fails the deploy instead of every application deploy after it.
 	const traceSampling = isLocal ? undefined : parseTraceSampling(process.env[TRACE_SAMPLING_ENV])
+	const locationHint = isLocal ? undefined : parseLocationHint(process.env[LOCATION_HINT_ENV])
 
 	return new Worker({
 		dir: '.',
@@ -238,6 +241,8 @@ export const buildControlApplicationWorker = (ctx: ResourceContext, options: Con
 			...(isLocal ? {} : { FABRIKA_IAM_SERVICE: `${env}-${names.iamWorker}` }),
 			// The installation's trace sampling rate, which every application deploy writes on its Worker and proxy.
 			...(traceSampling === undefined ? {} : { [TRACE_SAMPLING_ENV]: String(traceSampling) }),
+			// The installation's R2 location hint, which every application deploy creates its files bucket near.
+			...(locationHint === undefined ? {} : { [LOCATION_HINT_ENV]: locationHint }),
 			...(operationsArtifactOrigin === undefined || operationsArtifactOrigin === ''
 				? {}
 				: { OPERATIONS_ARTIFACT_ORIGIN: operationsArtifactOrigin }),

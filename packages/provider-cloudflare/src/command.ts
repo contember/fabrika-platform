@@ -6,7 +6,7 @@ import type { CloudflareAppConfig } from './authoring'
 import { type CloudflareCollaborators, defaultCloudflareCollaborators, loadCloudflareConfig } from './collaborators'
 import { buildCloudflareBundle, type CloudflareBuildResult, fetchCheckTools, parseBuildValues } from './isolated-build'
 import { openPrebuiltApplication } from './isolated-deploy'
-import { type CloudflareDeployResult, createCloudflareDeployer, type PlatformIamTarget } from './provider'
+import { type CloudflareDeployResult, type CloudflareDeployRun, createCloudflareDeployer, type PlatformIamTarget } from './provider'
 import {
 	APPLICATION_OBJECTS_ENV,
 	applicationObjectsSchema,
@@ -16,7 +16,9 @@ import {
 	IAM_SERVICE_ENV,
 	INSTALLATION_APPS_ENV,
 	isWorkerName,
+	LOCATION_HINT_ENV,
 	OPERATIONS_ORIGIN_ENV,
+	parseLocationHint,
 	parseTraceSampling,
 	type RunnerApprovedAccess,
 	runnerApprovedAccessSchema,
@@ -216,6 +218,43 @@ interface DeploySource {
 	readonly prebuilt?: { readonly main: string }
 }
 
+type ControlValues = Pick<
+	CloudflareDeployRun,
+	| 'domain'
+	| 'crossOrigins'
+	| 'operationsOrigin'
+	| 'returnOrigins'
+	| 'installationApps'
+	| 'applicationObjects'
+	| 'iamService'
+	| 'traceSampling'
+	| 'locationHint'
+>
+
+/** What Control handed the run, from the executor's environment, parsed where it enters; an unset value is absent. */
+export const controlValues = (): ControlValues => {
+	const domain = environmentValue('FABRIKA_CONTROL_DOMAIN')
+	const returnOrigins = parseReturnOrigins(environmentValue('FABRIKA_IAM_RETURN_ORIGINS'))
+	const installationApps = parseInstallationApps(environmentValue(INSTALLATION_APPS_ENV))
+	const crossOrigins = parseCrossOrigins(environmentValue(CROSS_ORIGINS_ENV))
+	const operationsOrigin = environmentValue(OPERATIONS_ORIGIN_ENV)
+	const applicationObjects = parseApplicationObjectsEnvironment(environmentValue(APPLICATION_OBJECTS_ENV))
+	const iamService = parseIamService(environmentValue(IAM_SERVICE_ENV))
+	const traceSampling = parseTraceSampling(environmentValue(TRACE_SAMPLING_ENV))
+	const locationHint = parseLocationHint(environmentValue(LOCATION_HINT_ENV))
+	return {
+		...(domain === undefined ? {} : { domain }),
+		...(crossOrigins === undefined ? {} : { crossOrigins }),
+		...(operationsOrigin === undefined ? {} : { operationsOrigin }),
+		...(returnOrigins === undefined ? {} : { returnOrigins }),
+		...(installationApps === undefined ? {} : { installationApps }),
+		...(applicationObjects === undefined ? {} : { applicationObjects }),
+		...(iamService === undefined ? {} : { iamService }),
+		...(traceSampling === undefined ? {} : { traceSampling }),
+		...(locationHint === undefined ? {} : { locationHint }),
+	}
+}
+
 /** Run the deployer over a loaded source, with the credentials, the job's values and Control's values from the environment. */
 const deploySource = async (
 	options: CloudflareCommandDeployOptions,
@@ -231,26 +270,11 @@ const deploySource = async (
 		...(source.collaborators === undefined ? {} : { collaborators: source.collaborators }),
 		...(source.prebuilt === undefined ? {} : { prebuilt: source.prebuilt }),
 	})
-	const domain = environmentValue('FABRIKA_CONTROL_DOMAIN')
-	const returnOrigins = parseReturnOrigins(environmentValue('FABRIKA_IAM_RETURN_ORIGINS'))
-	const installationApps = parseInstallationApps(environmentValue(INSTALLATION_APPS_ENV))
-	const crossOrigins = parseCrossOrigins(environmentValue(CROSS_ORIGINS_ENV))
-	const operationsOrigin = environmentValue(OPERATIONS_ORIGIN_ENV)
-	const applicationObjects = parseApplicationObjectsEnvironment(environmentValue(APPLICATION_OBJECTS_ENV))
-	const iamService = parseIamService(environmentValue(IAM_SERVICE_ENV))
-	const traceSampling = parseTraceSampling(environmentValue(TRACE_SAMPLING_ENV))
 	const stateNamespace = options.stateNamespace ?? options.stateNamespaces?.[source.config.id]
 	return deploy({
 		appId: source.config.id,
 		env: options.env,
-		...(domain === undefined ? {} : { domain }),
-		...(crossOrigins === undefined ? {} : { crossOrigins }),
-		...(operationsOrigin === undefined ? {} : { operationsOrigin }),
-		...(returnOrigins === undefined ? {} : { returnOrigins }),
-		...(installationApps === undefined ? {} : { installationApps }),
-		...(applicationObjects === undefined ? {} : { applicationObjects }),
-		...(iamService === undefined ? {} : { iamService }),
-		...(traceSampling === undefined ? {} : { traceSampling }),
+		...controlValues(),
 		...approved,
 		cwd: source.cwd,
 		configPath: source.configPath,

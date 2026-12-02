@@ -145,6 +145,10 @@ describe('platform scaffold', () => {
 			expect(files['.github/workflows/platform.yml']).toContain(
 				'FABRIKA_CLOUDFLARE_TRACE_SAMPLING: ${{ vars.FABRIKA_CLOUDFLARE_TRACE_SAMPLING }}',
 			)
+			// Control sends the installation's location hint with each deploy; a new files bucket is created near it.
+			expect(files['.github/workflows/platform.yml']).toContain(
+				'FABRIKA_CLOUDFLARE_LOCATION_HINT: ${{ vars.FABRIKA_CLOUDFLARE_LOCATION_HINT }}',
+			)
 			expect(files['.github/workflows/platform.yml']).toContain('working-directory: fabrika-platform/packages/operations')
 			// Every stage names a platform resource, so none of them may go through `app deploy`.
 			expect(files['.github/workflows/platform.yml']).not.toContain('fabrika app deploy')

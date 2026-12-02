@@ -16,6 +16,7 @@ import {
 	cloudflareGitHubSource,
 	type CloudflareRunnerService,
 	controlEnv,
+	installationDeploySettings,
 	recoverRunOnRunner,
 	startRunOnRunner,
 	type WorkerBindings,
@@ -198,6 +199,27 @@ describe("the Cloudflare composition's registry", () => {
 				{ app: 'api', env: 'stage' },
 				{ app: 'notes', env: 'prod' },
 			])
+		} finally {
+			harness.sqlite.close()
+		}
+	})
+})
+
+describe("the installation's deploy settings", () => {
+	test("hand every application deploy the location hint, the trace rate and IAM's Worker from the Worker's vars", () => {
+		const harness = createHarness()
+		try {
+			const bindings = workerBindings(harness)
+			expect(installationDeploySettings(bindings)).toEqual({})
+			expect(installationDeploySettings({
+				...bindings,
+				FABRIKA_CLOUDFLARE_LOCATION_HINT: 'EEUR',
+				FABRIKA_CLOUDFLARE_TRACE_SAMPLING: '0.5',
+				FABRIKA_IAM_SERVICE: 'prod-fabrika-iam',
+			})).toEqual({ locationHint: 'eeur', traceSampling: 0.5, iamService: 'prod-fabrika-iam' })
+			expect(() => installationDeploySettings({ ...bindings, FABRIKA_CLOUDFLARE_LOCATION_HINT: 'europe' })).toThrow(
+				'FABRIKA_CLOUDFLARE_LOCATION_HINT must be one of',
+			)
 		} finally {
 			harness.sqlite.close()
 		}

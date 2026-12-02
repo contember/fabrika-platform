@@ -64,6 +64,28 @@ export const workerTraces = (rate: number): { readonly enabled: boolean; readonl
 	head_sampling_rate: rate,
 })
 
+/**
+ * The installation's R2 location hint: a variable of its GitHub Environment, Control's Worker var, and the executor's
+ * copy of `CloudflareRunnerJob.locationHint`. A bucket a deploy creates is placed near it; an existing one stays where
+ * it is. Unset creates without a hint.
+ */
+export const LOCATION_HINT_ENV = 'FABRIKA_CLOUDFLARE_LOCATION_HINT'
+
+/** The location hints R2 accepts when it creates a bucket. */
+export const LOCATION_HINTS = ['wnam', 'enam', 'weur', 'eeur', 'apac', 'oc'] as const
+
+export type LocationHint = (typeof LOCATION_HINTS)[number]
+
+export const isLocationHint = (value: string): value is LocationHint => LOCATION_HINTS.some((hint) => hint === value)
+
+/** Decode the location hint, in either case. Undefined when unset or empty; anything but one of `LOCATION_HINTS` fails. */
+export const parseLocationHint = (raw: string | undefined): LocationHint | undefined => {
+	const value = raw?.trim().toLowerCase() ?? ''
+	if (value === '') return undefined
+	if (!isLocationHint(value)) throw new Error(`${LOCATION_HINT_ENV} must be one of ${LOCATION_HINTS.join(', ')}`)
+	return value
+}
+
 /** A Worker's remote name as Cloudflare accepts one: lowercase letters, digits and dashes, at most 63, no leading dash. */
 export const isWorkerName = (value: string): boolean => /^[a-z0-9][a-z0-9-]{0,62}$/.test(value)
 
