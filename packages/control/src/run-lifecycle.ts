@@ -48,6 +48,7 @@ import {
 import { lifecycleEnvelopeSchema } from './api/provider-envelope'
 import { dataLossBeyond } from './approval/diff'
 import { protectedRunDecision, startedByPerson } from './approval/human'
+import type { ImportGitHubReviews } from './approval/plans/github'
 import {
 	appliedMigrations,
 	type PublicationInput,
@@ -171,6 +172,11 @@ export interface RunDeps {
 	iamIssuer?: string
 	/** Where a succeeded run's approved IAM schema is written (ADR-0011); absent when the installation names no IAM issuer. */
 	iamSchema?: IamSchemaPort
+	/**
+	 * Imports the approving GitHub reviews of a deploy's range as plans (ADR-0050 §5); absent without a vault, a commit
+	 * source, an IAM issuer or a provisioning key, and then no review counts.
+	 */
+	githubReviews?: ImportGitHubReviews
 	/** The proxy secret of an environment behind a namespace proxy (ADR-0022 rule 5); absent without a vault. */
 	proxySecrets?: ProxySecrets
 	/** The installation's client logo for the namespace proxy a deploy republishes (ADR-0066); absent, the mark. */
@@ -971,7 +977,11 @@ async function deployUnder(
 				requested: decision?.kind === 'request',
 				...(reverting === null ? {} : await rollbackReturn(deps.repositories.runs, run, reverting)),
 			}
-			const publication = await publishRunSnapshot({ repositories: deps.repositories, commits }, {
+			const publication = await publishRunSnapshot({
+				repositories: deps.repositories,
+				commits,
+				...(deps.githubReviews === undefined ? {} : { githubReviews: deps.githubReviews }),
+			}, {
 				signal: invocation.work.signal,
 				boundary: () => invocation.boundary(),
 				write: (mutation) => invocation.write(mutation),

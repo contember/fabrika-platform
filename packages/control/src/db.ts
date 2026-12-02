@@ -3,10 +3,12 @@ export {
 	type ApprovalPlanEntryInput,
 	type ApprovalPlanEntryRow,
 	type ApprovalPlanEntryRowState,
+	type ApprovalPlanGitHubReviewRow,
 	type ApprovalPlanInput,
 	ApprovalPlanRepository,
 	type ApprovalPlanRow,
 	type ApprovalPlanRowState,
+	type ImportedReviewPlanInput,
 } from './db/approval-plans'
 export {
 	ApprovalRequestDeliveryRepository,

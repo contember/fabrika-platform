@@ -59,8 +59,25 @@ export interface ApprovalPlanLineDto {
 	mode: Exclude<ApprovalMode, 'refuse'>
 }
 
-/** Who asked for the plan: as an approval request's requester, or `console` for a person who made it there. */
-export type ApprovalPlanRequesterDto = Omit<ApprovalRequesterDto, 'credential'> & { credential: 'oauth' | 'key' | 'console' }
+/**
+ * Who asked for the plan: as an approval request's requester, `console` for a person who made it there, or `github` for a
+ * plan Control imported from a GitHub review, whose requester is the pull request's author on GitHub.
+ */
+export type ApprovalPlanRequesterDto = Omit<ApprovalRequesterDto, 'credential'> & { credential: 'oauth' | 'key' | 'console' | 'github' }
+
+/** The GitHub review an imported plan stands for: the change from the pull request's base to the reviewed commit. */
+export interface ApprovalPlanGitHubReviewDto {
+	/** GitHub's ids, as decimal text. */
+	repositoryId: string
+	reviewId: string
+	pullNumber: number
+	/** The merge base of the pull request's base and the reviewed commit: the state the reviewer saw the change from. */
+	baseSha: string
+	reviewedSha: string
+	/** The reviewer's linked person, and their GitHub login when the review was imported. */
+	reviewer: { principalId: string; githubUserId: string; login: string }
+	reviewedAt: number
+}
 
 export interface ApprovalPlanDto {
 	id: string
@@ -72,6 +89,8 @@ export interface ApprovalPlanDto {
 	/** Where a person decides it; absent where Control knows no console origin. */
 	url?: string
 	requester: ApprovalPlanRequesterDto
+	/** The GitHub review that approved it, for a plan imported from one. */
+	githubReview?: ApprovalPlanGitHubReviewDto
 	/** `widening` when a line widens, as a deploy's classification says it. */
 	outcome: 'none' | 'no-widening' | 'widening'
 	lines: ApprovalPlanLineDto[]

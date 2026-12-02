@@ -1,5 +1,6 @@
 import { RpcError } from '@fabrika/app'
 import type { AuthContext } from '@fabrika/auth'
+import { CONTROL_APP_ID } from '@fabrika/control-contract'
 import { AGENT_WRITE_GATES, CREDENTIALS_MODES } from '@fabrika/iam-contract'
 import { type DeployLocks, SqlDeployLocks } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
@@ -8,11 +9,14 @@ import type { BuilderPairingIam } from './api/builder-pairing'
 import { type NamespaceProxyChanged, republishNamespace } from './api/namespaces'
 import type { DeployQueue, LogReader } from './api/runs'
 import type { GrantApprovalPort } from './approval/api'
+import { gitHubReviewImporter, type ImportGitHubReviews } from './approval/plans/github'
+import { planCommitReader } from './approval/plans/read'
 import { type IamGrantsReader, iamGrantsReader, type IamRequestedKeys, iamRequestedKeys } from './approval/requests/iam'
 import { httpOpsTransport, type OpsTransport } from './data-operations'
 import type { ControlRepositories, RunRow } from './db'
 import type { Env } from './env'
 import type { GitHubAccountLinks } from './github/accounts'
+import { vaultPullRequestReviews } from './github/connections/reviews'
 import { GitHubConnectionWebhookSecretProvider } from './github/connections/webhook-secret'
 import type { CommitSource } from './github/source/commit-files'
 import { ConnectionWebhookVerifier, type PushWebhookVerifier } from './github/triggers/push-event'
@@ -114,6 +118,7 @@ export async function buildRunDeps(env: Env, provider: ControlProvider): Promise
 		// The installation's own IAM issuer, which every application it deploys verifies against (ADR-0035).
 		...(env.FABRIKA_IAM_ISSUER === undefined ? {} : { iamIssuer: env.FABRIKA_IAM_ISSUER }),
 		...iamSchemaDeps(env),
+		...githubReviewDeps(env, provider),
 		...controlOriginDeps(env),
 		...proxySecretDeps(env),
 		...installationBrandDeps(env),
@@ -291,6 +296,26 @@ export function githubAccountLinksDeps(env: Env): { links?: GitHubAccountLinks }
 			},
 			of: async (principalId) => (await client.githubAccounts.of({ principalId })).account,
 		},
+	}
+}
+
+/**
+ * A deploy reads the approving GitHub reviews of its range with the bound connection's App, and their reviewers' links
+ * and permissions from IAM with the provisioning key; without a vault, a commit source, or either IAM setting, none counts.
+ */
+export function githubReviewDeps(env: Env, provider: ControlProvider): { githubReviews?: ImportGitHubReviews } {
+	const origin = env.FABRIKA_IAM_ISSUER?.trim() ?? ''
+	const provisioningKey = env.FABRIKA_IAM_PROVISIONING_KEY?.trim() ?? ''
+	if (origin === '' || provisioningKey === '' || env.COMMITS === undefined || env.FABRIKA_CONTROL_VAULT_KEY === undefined) return {}
+	const client = iamProvisioningClient({ origin, provisioningKey })
+	const repos = repositories(env)
+	return {
+		githubReviews: gitHubReviewImporter({
+			repositories: repos,
+			openReviews: vaultPullRequestReviews(env),
+			reviewers: async (githubUserIds) => (await client.githubAccounts.reviewers({ githubUserIds: [...githubUserIds], app: CONTROL_APP_ID })).items,
+			readCommit: planCommitReader({ repositories: repos, provider, commits: env.COMMITS }),
+		}),
 	}
 }
 

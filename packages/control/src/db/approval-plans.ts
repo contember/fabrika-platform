@@ -12,8 +12,11 @@ export interface ApprovalPlanRow {
 	requester_id: string
 	requester_type: string
 	requester_label: string
-	/** `console`: a person in the console made it; `oauth` and `key` as on an approval request. */
-	requester_credential: 'oauth' | 'key' | 'console'
+	/**
+	 * `console`: a person in the console made it; `oauth` and `key` as on an approval request; `github`: Control imported it
+	 * from a GitHub review, and its requester is the pull request's author there.
+	 */
+	requester_credential: 'oauth' | 'key' | 'console' | 'github'
 	requester_client_id: string | null
 	requester_grant_id: string | null
 	outcome: 'none' | 'no-widening' | 'widening'
@@ -92,6 +95,36 @@ export interface ApprovalPlanInput {
 	/** How long it waits for a decision: its absolute deadline is this long after it is created. */
 	readonly ttlSeconds: number
 	readonly entries: readonly ApprovalPlanEntryInput[]
+}
+
+/** The GitHub review an imported plan stands for (migration 0058); GitHub's ids as decimal text. */
+export interface ApprovalPlanGitHubReviewRow {
+	plan_id: string
+	review_id: string
+	repository_id: string
+	pull_number: number
+	base_sha: string
+	reviewed_sha: string
+	reviewer_principal_id: string
+	reviewer_github_user_id: string
+	reviewer_login: string
+	reviewed_at: number
+}
+
+/** An approved plan imported from a GitHub review: its entries are active from the import until `expiresAt`. */
+export interface ImportedReviewPlanInput {
+	readonly id: string
+	readonly appId: string
+	readonly env: string
+	readonly requester: { readonly id: string; readonly type: string; readonly label: string }
+	readonly reviewer: { readonly id: string; readonly label: string }
+	readonly outcome: ApprovalPlanRow['outcome']
+	readonly changesJson: string
+	readonly candidateDigest: string
+	readonly baselineDigest: string
+	readonly expiresAt: number
+	readonly entries: readonly ApprovalPlanEntryInput[]
+	readonly review: Omit<ApprovalPlanGitHubReviewRow, 'plan_id' | 'reviewer_principal_id'>
 }
 
 /** A person deciding, and the passkey they confirmed it with (its WebAuthn id and when IAM verified it), when it took one. */
@@ -190,6 +223,102 @@ export class ApprovalPlanRepository {
 			.bind(appId, env, this.now())
 			.all<ApprovalPlanEntryRow>()
 		return results
+	}
+
+	/** The GitHub review a plan was imported from; null for a plan made in the console or by a bearer. */
+	async githubReview(planId: string): Promise<ApprovalPlanGitHubReviewRow | null> {
+		return this.db.prepare('SELECT * FROM approval_plan_github_reviews WHERE plan_id = ?').bind(planId).first<ApprovalPlanGitHubReviewRow>()
+	}
+
+	/** Which of these GitHub reviews were imported already, whatever became of their plans since. */
+	async importedReviews(reviewIds: readonly string[]): Promise<Set<string>> {
+		if (reviewIds.length === 0) return new Set()
+		const { results } = await this.db
+			.prepare(`SELECT review_id FROM approval_plan_github_reviews WHERE review_id IN (${reviewIds.map(() => '?').join(', ')})`)
+			.bind(...reviewIds)
+			.all<{ review_id: string }>()
+		return new Set(results.map((row) => row.review_id))
+	}
+
+	/**
+	 * Store a GitHub review as an approved plan, its evidence and its active entries, in one batch, unless the review was
+	 * imported before: its evidence row is the tombstone. False when it was. Two imports of one review racing on Postgres
+	 * may leave the loser's plan row with no evidence and no entries, which covers nothing and lists nowhere.
+	 */
+	async importGitHubReview(input: ImportedReviewPlanInput): Promise<boolean> {
+		const now = this.now()
+		const r = input.review
+		const notImported = 'NOT EXISTS (SELECT 1 FROM approval_plan_github_reviews WHERE review_id = ?)'
+		await this.db.batch([
+			this.db
+				.prepare(`INSERT INTO approval_plans (id, app_id, env, commit_sha, requester_id, requester_type, requester_label, requester_credential,
+					requester_client_id, requester_grant_id, outcome, changes_json, candidate_digest, baseline_digest, baseline_run_id, state,
+					decided_by_id, decided_by_label, decided_at, deadline, expires_at, created_at, updated_at)
+				SELECT ?, ?, ?, ?, ?, ?, ?, 'github', NULL, NULL, ?, ?, ?, ?, NULL, 'approved', ?, ?, ?, ?, ?, ?, ? WHERE ${notImported}`)
+				.bind(
+					input.id,
+					input.appId,
+					input.env,
+					r.reviewed_sha,
+					input.requester.id,
+					input.requester.type,
+					input.requester.label,
+					input.outcome,
+					input.changesJson,
+					input.candidateDigest,
+					input.baselineDigest,
+					input.reviewer.id,
+					input.reviewer.label,
+					now,
+					now,
+					input.expiresAt,
+					now,
+					now,
+					r.review_id,
+				),
+			this.db
+				.prepare(`INSERT INTO approval_plan_github_reviews (plan_id, review_id, repository_id, pull_number, base_sha, reviewed_sha,
+					reviewer_principal_id, reviewer_github_user_id, reviewer_login, reviewed_at)
+				SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM approval_plans WHERE id = ?)
+				ON CONFLICT (review_id) DO NOTHING`)
+				.bind(
+					input.id,
+					r.review_id,
+					r.repository_id,
+					r.pull_number,
+					r.base_sha,
+					r.reviewed_sha,
+					input.reviewer.id,
+					r.reviewer_github_user_id,
+					r.reviewer_login,
+					r.reviewed_at,
+					input.id,
+				),
+			...input.entries.map((entry) =>
+				this.db
+					.prepare(`INSERT INTO approval_plan_entries (id, plan_id, app_id, env, subject, before_hash, after_hash, lines_json, state, expires_at)
+					SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?
+					WHERE EXISTS (SELECT 1 FROM approval_plan_github_reviews WHERE review_id = ? AND plan_id = ?)`)
+					.bind(
+						entry.id,
+						input.id,
+						input.appId,
+						input.env,
+						entry.subject,
+						entry.beforeHash,
+						entry.afterHash,
+						JSON.stringify(entry.lines),
+						input.expiresAt,
+						r.review_id,
+						input.id,
+					)
+			),
+		])
+		const stored = await this.db
+			.prepare('SELECT plan_id FROM approval_plan_github_reviews WHERE review_id = ?')
+			.bind(r.review_id)
+			.first<{ plan_id: string }>()
+		return stored?.plan_id === input.id
 	}
 
 	/** Record the first of two approvals; only while none is recorded, before the deadline. */
