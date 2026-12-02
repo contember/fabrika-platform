@@ -223,6 +223,8 @@ describe('a change of protection that weakens a passkey on deciding (ADR-0050 §
 		expect(weakensStepUp(held, withSettings({ credentialCeiling: 'approver' }))).toEqual(['credentials'])
 		// A plan bound to its result alone covers more than its passkey approved.
 		expect(weakensStepUp(held, withSettings({ planBinding: 'after-state' }))).toEqual(['credentials'])
+		// A GitHub review approving a plan carries no passkey.
+		expect(weakensStepUp(held, withSettings({ planEvidence: 'console+github' }))).toEqual(['credentials'])
 	})
 
 	test('agent-write: dropping its passkey, refusing less or unprotecting the environment names it', () => {
@@ -248,6 +250,7 @@ describe('a change of protection that weakens a passkey on deciding (ADR-0050 §
 		expect(weakensStepUp(held, withSettings({ requestTtlHours: 168 }))).toEqual([])
 		expect(weakensStepUp(held, withSettings({ planTtlDays: 365 }))).toEqual([])
 		expect(weakensStepUp(withSettings({ planBinding: 'after-state' }), held)).toEqual([])
+		expect(weakensStepUp(withSettings({ planEvidence: 'console+github' }), held)).toEqual([])
 		expect(weakensStepUp(held, withSettings({ deployRequestCommits: 'any' }))).toEqual([])
 		expect(weakensStepUp(withSettings({ credentialCeiling: 'approver' }), held)).toEqual([])
 		const noPasskey = withSettings({ stepUp: { ...STRICT_SETTINGS.stepUp, credentials: 'none' } })

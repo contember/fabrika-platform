@@ -324,6 +324,15 @@ export const PLAN_BINDINGS = ['transition', 'after-state'] as const
 
 export type PlanBinding = (typeof PLAN_BINDINGS)[number]
 
+/**
+ * What approves a plan (ADR-0050 §5, D5): `console`, a person deciding it in the console; `console+github` adds an
+ * approving GitHub review, by a person whose linked GitHub account holds `access.approve`, of a merged pull request the
+ * deploy carries.
+ */
+export const PLAN_EVIDENCE = ['console', 'console+github'] as const
+
+export type PlanEvidence = (typeof PLAN_EVIDENCE)[number]
+
 /** The bounds of `planTtlDays`: how long an approved plan's entries cover a deploy, counted from the approval. */
 export const PLAN_TTL_DAYS = { min: 1, max: 365, default: 30 } as const
 
@@ -347,6 +356,7 @@ export interface ApprovalSettings {
 	readonly credentialCeiling: CredentialCeiling
 	readonly planBinding: PlanBinding
 	readonly planTtlDays: number
+	readonly planEvidence: PlanEvidence
 	readonly approvers: { readonly [K in ApproverCategory]: ApproverCount }
 	/** `false`: someone other than the requester's person decides a pending item of the category (ADR-0083 §8). */
 	readonly requesterMayApprove: { readonly [K in ApproverCategory]: boolean }
@@ -368,6 +378,7 @@ export const STRICT_SETTINGS: ApprovalSettings = {
 	credentialCeiling: 'requester',
 	planBinding: 'transition',
 	planTtlDays: PLAN_TTL_DAYS.default,
+	planEvidence: 'console',
 	approvers: {
 		'off-road': 1,
 		'anyone-calls': 1,
@@ -543,6 +554,7 @@ export const approvalSettingsSchema = z.object({
 	credentialCeiling: z.enum(CREDENTIAL_CEILINGS),
 	planBinding: z.enum(PLAN_BINDINGS),
 	planTtlDays: z.number().int().min(PLAN_TTL_DAYS.min).max(PLAN_TTL_DAYS.max),
+	planEvidence: z.enum(PLAN_EVIDENCE),
 	approvers: approversSchema,
 	requesterMayApprove: requesterMayApproveSchema,
 	stepUp: stepUpSchema,
@@ -581,8 +593,8 @@ export interface ProtectionChoice {
  * The categories whose deciding takes a passkey under `held` that a change to `after` lets more through (ADR-0050 §5):
  * the environment unprotected, the passkey dropped, the mode lowered, fewer approvers, the requester's person let
  * approve, for `deploy-request` an unmerged commit admitted, for `credentials` a key no longer bounded by its
- * requester, or a plan bound to its result alone, which widens what entries approved with a passkey already cover
- * (a longer `planTtlDays` is not one: an entry's expiry is fixed when it is approved). Such a change takes a passkey too, so a driven browser cannot loosen the setting and then decide without
+ * requester, a plan bound to its result alone, which widens what entries approved with a passkey already cover, or a
+ * GitHub review counted as a plan's approval, which carries no passkey (a longer `planTtlDays` is not one: an entry's expiry is fixed when it is approved). Such a change takes a passkey too, so a driven browser cannot loosen the setting and then decide without
  * one. An unprotected environment decides requests under `STRICT_SETTINGS` (ADR-0083 §2), so protecting it with less is
  * a weakening too.
  */
@@ -604,6 +616,7 @@ export function weakensStepUp(held: ProtectionChoice, after: ProtectionChoice): 
 			|| (category === 'deploy-request' && before.deployRequestCommits === 'merged' && next.deployRequestCommits === 'any')
 			|| (category === 'credentials' && before.credentialCeiling === 'requester' && next.credentialCeiling === 'approver')
 			|| (before.planBinding === 'transition' && next.planBinding === 'after-state')
+			|| (before.planEvidence === 'console' && next.planEvidence === 'console+github')
 			|| (held.protected && (!after.protected || RANK[after.policy[category]] < RANK[held.policy[category]]))
 		)
 	)
