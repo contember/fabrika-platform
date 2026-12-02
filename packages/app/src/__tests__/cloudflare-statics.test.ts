@@ -3,24 +3,28 @@
 // no static endpoint serves, still reaches the object, whose answer it gets.
 
 import { compileContract, defineContract } from '@fabrika/app/contract'
-import { encodedArtifactJson, OPS_STATE_KEY, PROXY_SECRET_HEADER } from '@fabrika/auth-core'
-import { describe, expect, test } from 'bun:test'
+import { AGENT_CLIENT_ID, buildAccessClaims, encodedArtifactJson, OPS_STATE_KEY, PROXY_SECRET_HEADER } from '@fabrika/auth-core'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { z } from 'zod/v4'
 import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
 import { type ApplicationState, createContractWorker, FabrikaApplication } from '../cloudflare'
 import { CLOUDFLARE_APPLICATION_BINDING, CLOUDFLARE_FILES_BINDING } from '../cloudflare/names'
 import { APP_ICON_SIZES, LINK_BOOTSTRAP_FILE } from '../contract/defaults'
-import { implement } from '../implement/implement'
+import { type ContractImplementation, implement } from '../implement/implement'
 import { appIconPath, appManifestPath } from '../implement/installable'
 import {
+	APP_ID,
 	endpointHeaderFor,
 	frameworkEnvFor,
 	grant,
+	ISSUER,
 	keepingProcessEnvironment,
 	keySource,
 	ORIGIN,
 	PROXY_SECRET,
+	sign,
 	token,
+	unreachableIam,
 } from './fixtures/implement/harness'
 import { noteDatabase } from './fixtures/implement/stores'
 
@@ -81,7 +85,7 @@ function assetsBinding() {
 }
 
 /** The environment's bucket: the object's published maintenance state when `mode` is given, else none (`open`). */
-function filesBucket(mode: 'open' | 'closed' | null) {
+function filesBucket(mode: 'open' | 'closed' | 'inspect' | null) {
 	const key = OPS_STATE_KEY('application')
 	return {
 		get: (name: string) => {
@@ -104,9 +108,15 @@ interface Setup {
 
 /** The Worker and the environment's one object, over one env, the object reached through its namespace binding. */
 function setup(
-	options: { readonly approved?: boolean; readonly mode?: 'open' | 'closed'; readonly env?: Readonly<Record<string, unknown>> } = {},
+	options: {
+		readonly approved?: boolean
+		readonly mode?: 'open' | 'closed' | 'inspect'
+		readonly env?: Readonly<Record<string, unknown>>
+		readonly implementation?: ContractImplementation
+	} = {},
 ): Setup {
-	const worker = createContractWorker(() => Promise.resolve({ default: app }), options.approved === false ? {} : { approvedContract })
+	const implementation = options.implementation ?? app
+	const worker = createContractWorker(() => Promise.resolve({ default: implementation }), options.approved === false ? {} : { approvedContract })
 	const reached: Request[] = []
 	const state: ApplicationState = { storage: bunSqliteStorage(), blockConcurrencyWhile: (callback) => callback(), waitUntil: () => {} }
 	const base: Record<string, unknown> = {
@@ -135,6 +145,23 @@ function setup(
 }
 
 const exec = { waitUntil: () => {}, passThroughOnException: () => {} }
+
+/** A person's token acting for an agent under a write grant, as the proxy injects it after the exchange. */
+async function agentToken(): Promise<string> {
+	const now = Math.floor(Date.now() / 1000)
+	return await sign(buildAccessClaims({
+		iss: ISSUER,
+		app: APP_ID,
+		subject: 'user-1',
+		type: 'user',
+		label: 'Ann',
+		email: 'ann@notes.test',
+		permissions: [grant('notes.read', { type: 'workspace', value: 'w1' })],
+		issuedAt: now - 10,
+		expiresAt: now + 300,
+		act: { sub: AGENT_CLIENT_ID, grant: 'grant-1', scope: { mode: 'write', within: null } },
+	}))
+}
 
 /** A request as the proxy sends it to the Worker: the endpoint it selected and, for a member, the token it injected. */
 async function proxied(
@@ -170,6 +197,8 @@ async function answerOf(response: Response): Promise<Answer> {
 		body: [...new Uint8Array(await response.arrayBuffer())],
 	}
 }
+
+const PROCEDURE_HEADERS = { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' }
 
 const STATIC_REQUESTS: readonly {
 	readonly name: string
@@ -250,6 +279,21 @@ describe('everything else reaches the object, which answers it', () => {
 			request: async () => await proxied('/app/notes/1', { headers: { 'X-Fabrika-Token': 'not-a-token' } }),
 			status: 401,
 		},
+		{
+			name: 'a member SPA request whose caller holds no permission (the requirement)',
+			request: async () => await proxied('/app/notes/1', { headers: { 'X-Fabrika-Token': await token('user', []) } }),
+			status: 403,
+		},
+		{
+			name: 'a member SPA request of a service (the caller kind)',
+			request: async () => await proxied('/app/notes/1', { headers: { 'X-Fabrika-Token': await token('service', [grant('notes.read')]) } }),
+			status: 403,
+		},
+		{
+			name: "a member SPA request of a person's agent, which no SPA admits (caller kind before the agent's scope)",
+			request: async () => await proxied('/app/notes/1', { headers: { 'X-Fabrika-Token': await agentToken() } }),
+			status: 403,
+		},
 		{ name: 'a HEAD, which no row serves', request: async () => await proxied('/app/notes/1', { method: 'HEAD', member: true }), status: 404 },
 		{ name: 'a source map', request: async () => await proxied('/app/assets/index-1a2b.js.map', { member: true }), status: 404 },
 		{ name: 'a public SPA asking for the caller document', request: async () => await proxied('/__fabrika-me.json'), status: 401 },
@@ -296,7 +340,121 @@ describe('everything else reaches the object, which answers it', () => {
 	})
 })
 
+describe('the static table', () => {
+	test('is built once per environment: two credentialed requests fetch the key set once', async () => {
+		await keepingProcessEnvironment(async () => {
+			let fetched = 0
+			const iam = {
+				getJwks: () => {
+					fetched++
+					return keySource.getJwks()
+				},
+			}
+			const { worker, env, reached } = setup({ env: { IAM: iam } })
+			for (const path of ['/app/notes/1', '/app/assets/index-1a2b.js']) {
+				expect((await worker.fetch(await proxied(path, { member: true }), env, exec)).status).toBe(200)
+			}
+			expect(fetched).toBe(1)
+			expect(reached).toEqual([])
+		})
+	})
+
+	test("an unreachable IAM is no refusal of the Worker's: the object answers key_set_unavailable, and the isolate warns once", async () => {
+		await keepingProcessEnvironment(async () => {
+			const warn = spyOn(console, 'warn').mockImplementation(() => {})
+			try {
+				const { worker, env, object, reached } = setup({ env: { IAM: unreachableIam } })
+				const fromWorker = await answerOf(await worker.fetch(await proxied('/app/notes/1', { member: true }), env, exec))
+				await worker.fetch(await proxied('/app/notes/2', { member: true }), env, exec)
+				expect(reached).toHaveLength(2)
+				expect(fromWorker.status).toBe(503)
+				expect(fromWorker).toEqual(await answerOf(await object.fetch(toObject(await proxied('/app/notes/1', { member: true })))))
+				expect(warn.mock.calls).toEqual([['fabrika: the Worker could not serve a static request and handed it to the object: static_unserved']])
+			} finally {
+				warn.mockRestore()
+			}
+		})
+	})
+
+	test('a refusal of the caller is no failure: nothing is logged', async () => {
+		await keepingProcessEnvironment(async () => {
+			const warn = spyOn(console, 'warn').mockImplementation(() => {})
+			try {
+				const { worker, env } = setup()
+				expect((await worker.fetch(await proxied('/app/notes/1'), env, exec)).status).toBe(401)
+				expect(warn).not.toHaveBeenCalled()
+			} finally {
+				warn.mockRestore()
+			}
+		})
+	})
+
+	test('a table that does not build hands every request to the object, and the isolate warns once', async () => {
+		await keepingProcessEnvironment(async () => {
+			const warn = spyOn(console, 'warn').mockImplementation(() => {})
+			try {
+				const { worker, env, reached } = setup({ approved: false })
+				for (const path of ['/app/notes/1', '/']) {
+					expect((await worker.fetch(await proxied(path, { member: true }), env, exec)).status).toBe(200)
+				}
+				expect(reached).toHaveLength(2)
+				expect(warn.mock.calls).toEqual([["fabrika: the Worker's static answers did not build; the object answers every request: statics_unbuilt"]])
+			} finally {
+				warn.mockRestore()
+			}
+		})
+	})
+})
+
 describe('statics in maintenance (ADR-0069 §3)', () => {
+	test('an inspect object is neither reached nor booted by a static request', async () => {
+		await keepingProcessEnvironment(async () => {
+			let booted = 0
+			const counted = implement(contract, {
+				database: noteDatabase(new Map()),
+				deps: () => null,
+				handlers: () => {
+					booted++
+					return { api: { me: () => ({ id: 'never' }) }, shared: { note: () => ({ ok: true }) } }
+				},
+			})
+			const { worker, env, reached } = setup({ mode: 'inspect', implementation: counted })
+			expect((await worker.fetch(await proxied('/app/notes/1', { member: true }), env, exec)).status).toBe(200)
+			expect(reached).toEqual([])
+			const call = await worker.fetch(await proxied('/api/me', { method: 'POST', member: true, headers: PROCEDURE_HEADERS, body: '{}' }), env, exec)
+			expect(call.status).toBe(503)
+			expect(booted).toBe(0)
+		})
+	})
+
+	test('while the application fails to boot, the shell is served and each call fails', async () => {
+		await keepingProcessEnvironment(async () => {
+			const failing = implement(contract, {
+				database: noteDatabase(new Map()),
+				deps: () => null,
+				handlers: () => {
+					throw new Error('the handlers do not load')
+				},
+			})
+			const { worker, env, reached } = setup({ implementation: failing })
+			expect((await worker.fetch(await proxied('/app/notes/1', { member: true }), env, exec)).status).toBe(200)
+			expect(reached).toEqual([])
+			const call = worker.fetch(await proxied('/api/me', { method: 'POST', member: true, headers: PROCEDURE_HEADERS, body: '{}' }), env, exec)
+			await expect(call).rejects.toThrow('the handlers do not load')
+			expect(reached).toHaveLength(1)
+		})
+	})
+
+	test('without FABRIKA_PROXY_SECRET the shell is served and nothing reaches the object', async () => {
+		await keepingProcessEnvironment(async () => {
+			const { worker, env, reached } = setup({ env: { FABRIKA_PROXY_SECRET: '' } })
+			expect((await worker.fetch(await proxied('/app/notes/1', { member: true }), env, exec)).status).toBe(200)
+			const call = worker.fetch(await proxied('/api/me', { method: 'POST', member: true, headers: PROCEDURE_HEADERS, body: '{}' }), env, exec)
+			await expect(call).rejects.toThrow('FABRIKA_PROXY_SECRET is not set')
+			expect(reached).toEqual([])
+		})
+	})
+
 	test('a closed object refuses the procedures, and the Worker still serves the shell without waking it', async () => {
 		await keepingProcessEnvironment(async () => {
 			const { worker, env, reached } = setup({ mode: 'closed' })

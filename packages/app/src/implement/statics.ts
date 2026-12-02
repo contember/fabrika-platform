@@ -12,7 +12,7 @@ import {
 	rawRequestTarget,
 } from '@fabrika/auth-core'
 import { BROWSER_CONFIG_FILE, joinPath, PAGE_CALLER_FILE, spaPrefixRowId } from '../contract/defaults'
-import { jsonResponse, NotFoundError, UnauthorizedError } from '../errors'
+import { isStructuralError, jsonResponse, NotFoundError, UnauthorizedError } from '../errors'
 import { namesSourceMap } from '../source-map-path'
 import { bootstrapPath, bootstrapResponse, withBootstrap } from './anonymous'
 import type { BrowserConfig } from './browser-config'
@@ -166,8 +166,9 @@ export interface StaticRuntime {
 /**
  * The answer of a request a static endpoint serves once every check passed, as the object's dispatch answers it; `null`
  * for any other request and for any refusal or failure, which the caller hands to the object, whose answer is canonical.
+ * `failed` hears of a failure that is not a refusal of the caller (an unreachable IAM, an asset server that threw).
  */
-export async function answerStatic(runtime: StaticRuntime, request: Request): Promise<Response | null> {
+export async function answerStatic(runtime: StaticRuntime, request: Request, failed: () => void): Promise<Response | null> {
 	if (!maybeStatic(request)) {
 		return null
 	}
@@ -182,7 +183,10 @@ export async function answerStatic(runtime: StaticRuntime, request: Request): Pr
 	try {
 		checkEndpointDecision(served, request, runtime.digests)
 		return withHeaderPolicy(await serveStatic(served, request, runtime.parts), runtime.policy)
-	} catch {
+	} catch (error) {
+		if (!isStructuralError(error) || error.httpStatus >= 500) {
+			failed()
+		}
 		return null
 	}
 }

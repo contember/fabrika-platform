@@ -157,7 +157,10 @@ SQLite database. The Worker serves the SPA and link mounts' files itself (§9) a
   `bun:sqlite` and nests it as workerd does.
 - A static request neither wakes the object nor waits for it, and the object's thread serves only the
   application's calls. Building the static endpoints costs each new Worker isolate its first GET's parse and digest of
-  the artifact (tens of ms for 200 endpoints), the same work the object's boot does. It is the framework's Worker,
+  the artifact (tens of ms for 200 endpoints), the same work the object's boot does. Each isolate also holds its own
+  copy of IAM's key set: its first credentialed static request asks the `IAM` binding for it, and again once the
+  600 s cache expires, where before only the environment's one object did; a cold page load whose chunk requests
+  arrive in parallel at a new isolate may each ask, because workerd shares no in-flight I/O between requests. It is the framework's Worker,
   so an environment gets it when its application raises its framework pin and deploys; a platform upgrade alone
   changes no generated file, variable or binding, and an older framework's Worker keeps forwarding everything.
 - An application declares no `assets` for its SPA. An existing environment converges on its next deploy: a Worker

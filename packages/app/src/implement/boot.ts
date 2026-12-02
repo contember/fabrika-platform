@@ -6,6 +6,7 @@
 import { IamMembership } from '@fabrika/auth'
 import {
 	canonicalArtifactDigest,
+	type CompiledEndpointTable,
 	compileEndpointTable,
 	type ContractArtifact,
 	contractDigest,
@@ -96,7 +97,7 @@ import {
 } from './egress'
 import type { CapturedEnvironment } from './environment'
 import { FailureReports, type HandlerErrorSink } from './failures'
-import { applicationPolicy } from './headers'
+import { applicationPolicy, type HeaderPolicy } from './headers'
 import type { ContractDatabase, ContractImplementation, ImplementationDatabase } from './implement'
 import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration } from './invocation'
 import type { ReadDirectory } from './membership'
@@ -884,6 +885,31 @@ function mountConfigs(
 	}, problems)
 }
 
+/**
+ * What every request is selected, checked and answered with, from the artifact and the framework variables: one
+ * construction for the object's runtime and the Worker's static answers, so the two cannot drift apart.
+ */
+interface RequestFoundation {
+	readonly table: CompiledEndpointTable
+	readonly digests: ReadonlyMap<string, string>
+	readonly policy: HeaderPolicy
+	readonly verifier: TokenVerifier
+	readonly audience: string
+	/** The contract's actions, sorted: what a caller document lists a pattern grant as. */
+	readonly actions: readonly string[]
+}
+
+function requestFoundation(artifact: ContractArtifact, variables: FrameworkVariables, iam: IamKeySource): RequestFoundation {
+	return {
+		table: compileEndpointTable(artifact),
+		digests: new Map(artifact.endpoints.map((row) => [row.id, endpointDigest(artifact, row)])),
+		policy: applicationPolicy(artifact.csp, variables.operationsOrigin),
+		verifier: new TokenVerifier({ getJwks: () => platformCall(() => iam.getJwks()), issuer: variables.issuer }),
+		audience: variables.iamAppId,
+		actions: Object.freeze(Object.keys(artifact.actions).sort()),
+	}
+}
+
 export interface StaticsOptions {
 	/** The contract artifact the build compiled, in its shared encoding (`BootOptions.approvedContract`). */
 	readonly approvedContract: string
@@ -910,20 +936,13 @@ export function bootStatics(options: StaticsOptions): StaticRuntime | null {
 	if (problems.length > 0) {
 		return null
 	}
-	const iam = options.iam
+	const { table, digests, policy, verifier, audience, actions } = requestFoundation(artifact, variables, options.iam)
 	return {
-		table: compileEndpointTable(artifact),
-		digests: new Map(artifact.endpoints.map((row) => [row.id, endpointDigest(artifact, row)])),
+		table,
+		digests,
 		endpoints: staticEndpoints(artifact, configs),
-		policy: applicationPolicy(artifact.csp, variables.operationsOrigin),
-		parts: {
-			verification: {
-				verifier: new TokenVerifier({ getJwks: () => platformCall(() => iam.getJwks()), issuer: variables.issuer }),
-				audience: variables.iamAppId,
-			},
-			assets: options.assets ?? null,
-			actions: Object.freeze(Object.keys(artifact.actions).sort()),
-		},
+		policy,
+		parts: { verification: { verifier, audience }, assets: options.assets ?? null, actions },
 	}
 }
 
@@ -982,7 +1001,8 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const framework = bound?.framework ?? null
 	frameworkProblems(artifact, framework, problems)
 	const database = bound?.database ?? null
-	const verifier = new TokenVerifier({ getJwks: () => platformCall(() => options.iam.getJwks()), issuer: variables.issuer })
+	const foundation = requestFoundation(artifact, variables, options.iam)
+	const { verifier, table } = foundation
 	const workloadReporter = reporterFor('fabrika.workloads')
 	const workloads = workloadCredentials({
 		artifact,
@@ -1141,7 +1161,6 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		}
 	}
 	const membership = membershipRpc === undefined ? null : new IamMembership(membershipRpc, variables.iamAppId)
-	const table = compileEndpointTable(artifact)
 	const notify: NotifyRules = Object.freeze({
 		declared: artifact.notifications === true,
 		actions: new Set(Object.keys(artifact.actions)),
@@ -1289,14 +1308,10 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	}
 
 	const runtime = new ContractRuntime({
-		table,
+		...foundation,
 		notify,
 		endpoints,
-		digests: new Map(artifact.endpoints.map((row) => [row.id, endpointDigest(artifact, row)])),
-		verifier,
-		audience: variables.iamAppId,
 		proxySecretDigest: proxySecret,
-		policy: applicationPolicy(artifact.csp, variables.operationsOrigin),
 		database,
 		ownedDimensions: owned,
 		containers,
@@ -1314,7 +1329,6 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		fileKinds,
 		failures: new FailureReports(reporterFor('fabrika.requests'), { reveal: options.revealHandlerErrors ?? null }),
 		kick: jobs.kick,
-		actions: Object.freeze(Object.keys(artifact.actions).sort()),
 		publicShare: new InFlightShare(publicShareOf(options.connections ?? DEFAULT_CONNECTIONS)),
 		clientVouched: options.clientAddress === 'vouched',
 		tokens,

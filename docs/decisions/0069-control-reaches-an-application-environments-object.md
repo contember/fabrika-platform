@@ -135,8 +135,8 @@ The modes:
 | ----------- | --------------------------------------------------------------------------------------------------------------- |
 | `open`      | everything                                                                                                      |
 | `read-only` | reads and ops requests; a writing endpoint answers 503 with `Retry-After`; no job, kick, alarm or repair writes |
-| `closed`    | ops requests only; no job, kick, alarm or repair writes                                                         |
-| `inspect`   | ops requests only, and the application never boots: no migrations, no alarm, no jobs                            |
+| `closed`    | ops requests only; no job, kick, alarm or repair writes (the Worker still serves static requests, below)        |
+| `inspect`   | ops requests only, and the application never boots: no migrations, no alarm, no jobs (statics as in `closed`)   |
 
 **Static requests are served in every mode.** On Cloudflare the Worker answers the SPA and link mounts' files, browser
 config, caller document and install files itself
@@ -144,7 +144,9 @@ config, caller document and install files itself
 object for its mode: they read no data, write nothing, and neither wake nor boot the object, so no mode has anything
 of theirs to hold back, and on Bun, which has no barrier, they are served in every mode too. The barrier still guards
 every invocation: in `closed` and `inspect`, and while a boot fails, a person sees the application's shell and each of
-its calls answers 503 with `Retry-After`. A static request the Worker does not serve itself, because one of its checks
+its calls answers 503 with `Retry-After`. That includes an environment without `FABRIKA_PROXY_SECRET`, whose object
+admits nothing: its statics are still served, which exposes nothing, because only the proxy's service binding reaches
+the Worker (ADR-0022 rule 1). A static request the Worker does not serve itself, because one of its checks
 refused it, reaches the object, which in those modes answers 503 instead of the refusal (a missing token answers 503,
 not 401).
 

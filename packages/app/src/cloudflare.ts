@@ -175,6 +175,29 @@ function staticsOf(
 	return statics
 }
 
+/**
+ * The isolate's one log line for each way its static answers fall back to the object: answers stay correct, but the
+ * speed-up is gone. Fixed texts, so no value of the environment or the request reaches the log.
+ */
+function staticWarnings(): { readonly unbuilt: () => void; readonly unserved: () => void } {
+	let unbuilt = false
+	let unserved = false
+	return {
+		unbuilt: () => {
+			if (!unbuilt) {
+				unbuilt = true
+				console.warn("fabrika: the Worker's static answers did not build; the object answers every request: statics_unbuilt")
+			}
+		},
+		unserved: () => {
+			if (!unserved) {
+				unserved = true
+				console.warn('fabrika: the Worker could not serve a static request and handed it to the object: static_unserved')
+			}
+		},
+	}
+}
+
 export interface ContractWorker {
 	fetch(request: Request, env: Readonly<Record<string, unknown>>, exec: CloudflareExecutionContext): Promise<Response>
 	scheduled(controller: CloudflareScheduledController, env: Readonly<Record<string, unknown>>, exec: CloudflareExecutionContext): Promise<void>
@@ -192,12 +215,17 @@ export interface ContractWorker {
 export function createContractWorker(load: ImplementationLoader, options: ContractWorkerOptions = {}): ContractWorker {
 	registerApplication(load, options)
 	const statics = new WeakMap<object, StaticRuntime | null>()
+	const warnings = staticWarnings()
 	return {
 		async fetch(request, env) {
 			const ops = new URL(request.url).pathname.startsWith(OPS_PREFIX)
-			// Built on the first request that may be static, so a procedure call never waits for the artifact's parse.
-			const runtime = ops || !maybeStatic(request) ? null : staticsOf(statics, env, options.approvedContract)
-			const served = runtime === null ? null : await answerStatic(runtime, request)
+			// Built on an environment's first GET or HEAD, whatever it asks for; a POST never waits for the artifact's parse.
+			const candidate = !ops && maybeStatic(request)
+			const runtime = candidate ? staticsOf(statics, env, options.approvedContract) : null
+			if (candidate && runtime === null) {
+				warnings.unbuilt()
+			}
+			const served = runtime === null ? null : await answerStatic(runtime, request, warnings.unserved)
 			if (served !== null) {
 				return served
 			}
