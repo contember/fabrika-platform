@@ -44,6 +44,8 @@ const MERGED = 'a'.repeat(40)
 const HEAD = 'd'.repeat(40)
 /** An earlier head of the same pull request, with another change. */
 const EARLIER = 'e'.repeat(40)
+/** A commit older than the pull request's base, which a merge commit pushed by hand may name as its first parent. */
+const ANCIENT = 'f'.repeat(40)
 const AUTHOR = 100
 const ADA = 200
 const BOB = 300
@@ -78,6 +80,8 @@ interface World {
 	associated: boolean
 	/** The merge commit's subject. */
 	mergeSubject: string
+	/** The merge commit's first parent. */
+	mergeParent: string
 	/** When pull request #7's base branch was changed or force-pushed, as unix seconds. */
 	baseMoves: number[]
 	/** The deployed range's commit count as GitHub reports it; more than it lists means the list was cut. */
@@ -102,6 +106,7 @@ async function world(settings: ApprovalSettings = COUNTS_REVIEWS): Promise<World
 		pull: PULL,
 		associated: true,
 		mergeSubject: 'Merge pull request #7 from acme/editor-deletes',
+		mergeParent: RUNNING,
 		reviewsTruncated: false,
 		iamDown: false,
 		baseMoves: [],
@@ -175,8 +180,16 @@ function github(w: World): GitHubPullRequestReviewsClient {
 		compareRange: (base, head) => {
 			w.calls.push(`compare ${base.slice(0, 1)}...${head.slice(0, 1)}`)
 			down()
-			const commits = [{ sha: head, parents: [RUNNING], subject: head === MERGED ? w.mergeSubject : 'Change' }]
-			return Promise.resolve({ status: 'ahead', mergeBaseSha: RUNNING, commits, totalCommits: w.rangeTotal ?? commits.length })
+			if (head === ANCIENT) return Promise.resolve({ status: 'behind', mergeBaseSha: ANCIENT, commits: [], totalCommits: 0 })
+			const commits = head === MERGED
+				? [{ sha: MERGED, parents: [w.mergeParent], subject: w.mergeSubject }]
+				: [{ sha: head, parents: [RUNNING], subject: 'Change' }]
+			return Promise.resolve({
+				status: 'ahead',
+				mergeBaseSha: base === ANCIENT ? ANCIENT : RUNNING,
+				commits,
+				totalCommits: w.rangeTotal ?? commits.length,
+			})
 		},
 		mergedPullRequestsOf: (sha) => {
 			w.calls.push(`pulls ${sha.slice(0, 1)}`)
@@ -463,6 +476,24 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		silent.mergeSubject = 'Let editors delete notes'
 		expect((await deploy(silent, MERGED)).status).toBe('awaiting_approval')
 		expect(silent.calls).not.toContain('pull 7')
+		// `#0` names no pull request; it neither reads one nor fails the import.
+		const zero = await world()
+		await published(zero)
+		zero.associated = false
+		zero.mergeSubject = 'wip (#0)'
+		expect((await deploy(zero, MERGED)).status).toBe('awaiting_approval')
+		expect(zero.calls).not.toContain('pull 0')
+		expect(logLines(zero).some((line) => line.includes('could not be imported'))).toBe(false)
+	})
+
+	test('a merge commit whose first parent is older than the pull request base counts no review', async () => {
+		// Pushed by hand with an old first parent, it would plan from there and cover lines the reviewer's diff hid.
+		const w = await world()
+		await published(w)
+		w.mergeParent = ANCIENT
+		expect((await deploy(w, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(w)).toContainEqual(expect.stringContaining("pull request #7's merge commit does not descend from its base"))
+		expect(githubPlans(w)).toEqual([])
 	})
 
 	test('a review of an earlier head covers only the change it saw: the deploy of the merged change still waits', async () => {

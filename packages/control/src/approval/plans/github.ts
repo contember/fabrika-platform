@@ -194,7 +194,7 @@ async function mergedPullRequests(
 
 /** The pull request a merge commit's subject (`Merge pull request #N from …`) or a squash commit's (`… (#N)`) names. */
 function subjectPullNumber(subject: string): number | null {
-	const match = /^Merge pull request #(\d{1,9}) from /.exec(subject) ?? /\(#(\d{1,9})\)$/.exec(subject)
+	const match = /^Merge pull request #([1-9]\d{0,8}) from /.exec(subject) ?? /\(#([1-9]\d{0,8})\)$/.exec(subject)
 	return match?.[1] === undefined ? null : Number(match[1])
 }
 
@@ -269,13 +269,27 @@ interface PullRequestImport {
  */
 async function importPullRequest(deps: GitHubReviewImportDeps, c: PullRequestImport): Promise<boolean> {
 	const { app, appEnv, pull, log } = c
-	// Another person's review first: where the requester may not approve, the author's own person's review would not count.
-	const others = c.eligible.filter(({ person }) => c.author === null || person.principalId !== c.author.principalId)
-	const latest = [...(others.length > 0 ? others : c.eligible)].sort((a, b) => (b.review.submittedAt ?? 0) - (a.review.submittedAt ?? 0))
-	const chosen = latest.find(({ review }) => review.commitSha === pull.headSha) ?? latest[0]
+	// A review of the head first, then another person's before the author's own person's (whom the requester rule may
+	// refuse), then the newest.
+	const rank = ({ review, person }: PullRequestImport['eligible'][number]): readonly [number, number, number] => [
+		review.commitSha === pull.headSha ? 0 : 1,
+		c.author !== null && person.principalId === c.author.principalId ? 1 : 0,
+		-(review.submittedAt ?? 0),
+	]
+	const chosen = [...c.eligible].sort((a, b) => {
+		const [headA, ownA, timeA] = rank(a)
+		const [headB, ownB, timeB] = rank(b)
+		return headA - headB || ownA - ownB || timeA - timeB
+	})[0]
 	const reviewedSha = chosen?.review.commitSha ?? null
 	if (chosen === undefined || reviewedSha === null || chosen.review.submittedAt === null) return false
-	// Against the base as it merged, not `base.sha`, which may be older than the base the reviewer's diff started from.
+	// The base as it merged, not `base.sha`, which may be older than the base the reviewer's diff started from; but a
+	// merge commit pushed by hand names its own parents, so only a first parent that `base.sha` reaches is believed.
+	const mergedOnto = await c.github.compareRange(pull.baseSha, c.mergeParent, c.signal)
+	if (mergedOnto.status !== 'ahead' && mergedOnto.status !== 'identical') {
+		log(`access: pull request #${pull.number}'s merge commit does not descend from its base, so its review does not count`)
+		return false
+	}
 	const base = (await c.github.compareRange(c.mergeParent, reviewedSha, c.signal)).mergeBaseSha
 	let before
 	let after
