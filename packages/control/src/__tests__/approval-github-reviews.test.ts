@@ -70,6 +70,8 @@ interface World {
 	readonly people: Map<number, GitHubReviewerDto>
 	/** Pull request #7 as GitHub answers it. */
 	pull: GitHubMergedPullRequest
+	/** When pull request #7's base branch was changed or force-pushed, as unix seconds. */
+	baseMoves: number[]
 	/** The deployed range's commit count as GitHub reports it; more than it lists means the list was cut. */
 	rangeTotal: number | null
 	/** Every GitHub read fails with this status. */
@@ -90,6 +92,7 @@ async function world(settings: ApprovalSettings = COUNTS_REVIEWS): Promise<World
 		reviews: [review(1, ADA, 'APPROVED', HEAD)],
 		people: new Map([[ADA, reviewer(ADA, 'p-ada')], [BOB, reviewer(BOB, 'p-bob')], [AUTHOR, reviewer(AUTHOR, 'p-carol')]]),
 		pull: PULL,
+		baseMoves: [],
 		rangeTotal: null,
 		githubDown: null,
 		get now() {
@@ -172,6 +175,11 @@ function github(w: World): GitHubPullRequestReviewsClient {
 			w.calls.push(`reviews ${number}`)
 			down()
 			return Promise.resolve({ reviews: w.reviews, truncated: false })
+		},
+		baseChanges: (number) => {
+			w.calls.push(`timeline ${number}`)
+			down()
+			return Promise.resolve({ at: w.baseMoves, truncated: false })
 		},
 	}
 }
@@ -371,6 +379,22 @@ describe('an approving GitHub review of a linked person approves the plan of the
 		expect((await deploy(long, MERGED)).status).toBe('awaiting_approval')
 		expect(logLines(long)).toContainEqual(expect.stringContaining('the deployed range holds 400 commits, more than Control reads'))
 		expect(long.calls).not.toContain('pulls a')
+	})
+
+	test("a review submitted before the pull request's base branch moved counts for nothing; one after it counts", async () => {
+		const moved = await world()
+		await published(moved)
+		// review(1) was submitted at 1_700_000_001; the base was retargeted or force-pushed after it.
+		moved.baseMoves = [1_600_000_000, 1_700_000_050]
+		expect((await deploy(moved, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(moved)).toContainEqual(
+			expect.stringContaining("pull request #7's base branch moved after 1 approving review(s), which do not count"),
+		)
+		expect(githubPlans(moved)).toEqual([])
+		const before = await world()
+		await published(before)
+		before.baseMoves = [1_600_000_000]
+		expect((await deploy(before, MERGED)).status).toBe('succeeded')
 	})
 
 	test('where the requester may not approve, a review counts only when the author is a known other person', async () => {

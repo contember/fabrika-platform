@@ -169,7 +169,8 @@ async function mergedPullRequests(
 
 /**
  * Each pull request's approving reviews: per reviewer the latest review that set a state (approved, changes requested or
- * dismissed), when it approves; never by a bot or App account, nor by the pull request's author.
+ * dismissed), when it approves; never by a bot or App account, nor by the pull request's author, nor one submitted before
+ * the pull request's base branch was changed or force-pushed, which moves the merge base off what the reviewer saw.
  */
 async function approvingReviews(
 	github: GitHubPullRequestReviewsClient,
@@ -188,13 +189,25 @@ async function approvingReviews(
 		for (const review of reviews) {
 			if (review.state === 'APPROVED' || review.state === 'CHANGES_REQUESTED' || review.state === 'DISMISSED') latest.set(review.reviewer.id, review)
 		}
-		result.push({
-			pull,
-			reviews: [...latest.values()].filter((review) =>
-				review.state === 'APPROVED' && review.reviewer.type === 'User' && review.reviewer.id !== pull.authorId
-				&& review.commitSha !== null && review.submittedAt !== null
-			),
-		})
+		const approving = [...latest.values()].filter((review) =>
+			review.state === 'APPROVED' && review.reviewer.type === 'User' && review.reviewer.id !== pull.authorId
+			&& review.commitSha !== null && review.submittedAt !== null
+		)
+		if (approving.length === 0) {
+			result.push({ pull, reviews: [] })
+			continue
+		}
+		const moved = await github.baseChanges(pull.number, signal)
+		if (moved.truncated) {
+			log(`access: pull request #${pull.number}'s timeline is longer than Control reads, so none of its reviews counts`)
+			continue
+		}
+		const lastMove = Math.max(0, ...moved.at)
+		const standing = approving.filter((review) => (review.submittedAt ?? 0) > lastMove)
+		if (standing.length < approving.length) {
+			log(`access: pull request #${pull.number}'s base branch moved after ${approving.length - standing.length} approving review(s), which do not count`)
+		}
+		result.push({ pull, reviews: standing })
 	}
 	return result
 }
