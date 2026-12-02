@@ -11,6 +11,7 @@ import {
 	CHECK_MAX_DEFERRALS,
 	CHECK_SLOT_COOLDOWN_MS,
 	CHECK_SLOT_WAIT_S,
+	checkPostKey,
 	checkSlotKey,
 	REFRESHED_PULL_REQUESTS,
 	runPullRequestAccessJob,
@@ -68,6 +69,8 @@ interface World {
 	failNextPost: boolean
 	/** Every create fails. */
 	failPosts: boolean
+	/** Runs inside each create, while GitHub has the post. */
+	duringPost: ((input: GitHubCheckRunInput) => Promise<void>) | null
 	/** How long reading a head takes on the slot clock. */
 	readMs: number
 	readonly clock: { now: number }
@@ -96,6 +99,7 @@ async function world(): Promise<World> {
 		nextCheckRunId: 5_000_000_001,
 		failNextPost: false,
 		failPosts: false,
+		duringPost: null,
 		readMs: 0,
 		clock,
 		slotClock: { now: clock.now * 1000 },
@@ -179,14 +183,15 @@ async function deploy(w: World, env: string, sha: string): Promise<string> {
 
 function checksClient(w: World): GitHubChecksClient {
 	return {
-		createCheckRun: (input) => {
+		createCheckRun: async (input) => {
 			if (w.failNextPost || w.failPosts) {
 				w.failNextPost = false
-				return Promise.reject(new Error('GitHub App request failed'))
+				throw new Error('GitHub App request failed')
 			}
+			if (w.duringPost !== null) await w.duringPost(input)
 			const id = w.nextCheckRunId++
 			w.posted.push({ method: 'create', id, input })
-			return Promise.resolve({ id })
+			return { id }
 		},
 		updateCheckRun: (id, input) => {
 			w.posted.push({ method: 'update', id, input })
@@ -351,7 +356,8 @@ describe('the access check of a pull request head', () => {
 
 	test('one job at a time posts on a head and environment: a second one defers rather than race the record of what GitHub shows', async () => {
 		const w = await world()
-		const key = `pull-request-check-post:notes:stage:${WIDENS}`
+		// Keyed by the repository, not the application: every application with a `stage` posts the same check run name.
+		const key = checkPostKey({ repo_url: 'https://github.com/Acme/notes.git' }, 'stage', WIDENS)
 		expect(await slots(w).acquire(key, 'another-job', 60_000)).toBe(true)
 		expect(await job(w, WIDENS)).toEqual({ status: 'deferred', posted: 1 })
 		expect(w.posted.map((check) => check.input.name)).toEqual(['fabrika access (live)'])
@@ -359,6 +365,28 @@ describe('the access check of a pull request head', () => {
 		await slots(w).release(key, 'another-job')
 		w.slotClock.now += 60_000
 		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 1 })
+	})
+
+	test('a post that outran its lease records nothing as shown: another job may have posted over it meanwhile', async () => {
+		const w = await world()
+		w.duringPost = async (input) => {
+			if (input.name !== 'fabrika access (stage)') return
+			w.duringPost = null
+			w.slotClock.now += 3 * 60_000
+			expect(await slots(w).acquire(checkPostKey({ repo_url: 'github.com/acme/notes' }, 'stage', WIDENS), 'another-job', 60_000)).toBe(true)
+		}
+		expect(await job(w, WIDENS)).toEqual({ status: 'checked', posted: 2 })
+		const rows = w.sqlite.query<{ env: string; shown_from: number | null }, []>(
+			'SELECT env, shown_from FROM pull_request_access_checks WHERE check_run_id IS NOT NULL ORDER BY env',
+		).all()
+		expect(rows).toEqual([{ env: 'live', shown_from: w.clock.now }, { env: 'stage', shown_from: null }])
+	})
+
+	test('a check whose post lease stays taken is dropped after its deferrals', async () => {
+		const w = await world()
+		expect(await slots(w).acquire(checkPostKey({ repo_url: 'github.com/acme/notes' }, 'stage', WIDENS), 'another-job', 60 * 60_000)).toBe(true)
+		const result = await checkJob(w, { ...message(WIDENS), deferrals: CHECK_MAX_DEFERRALS })
+		expect(result).toEqual({ status: 'dropped', posted: 1 })
 	})
 
 	test('a check whose name another application of the repository shares is posted, but never recorded as shown', async () => {

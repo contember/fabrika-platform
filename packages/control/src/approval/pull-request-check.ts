@@ -154,38 +154,59 @@ async function checkPending(
 			...(deps.consoleOrigin === undefined ? {} : { detailsUrl: detailsUrl(deps.consoleOrigin, app.id, entry.appEnv.env, message.headSha, result) }),
 		}
 		const logged = `access check ${app.id}/${entry.appEnv.env} #${message.pullNumber}`
-		const lease = await takePostLease(deps.slots, app.id, entry.appEnv.env, message.headSha)
+		const lease = await takePostLease(deps.slots, app, entry.appEnv.env, message.headSha)
 		if (lease === null) {
 			log(`${logged}: deferred, another check of this head posts on it now`)
 			contended = true
 			continue
 		}
 		try {
-			if (await postEntry(deps, access.client, message, { app, entry, result, environment, input, logged }, log)) posted++
+			if (await postEntry(deps, access.client, message, { app, entry, result, environment, input, logged, lease }, log)) posted++
 		} finally {
-			await lease.release()
+			await lease.release(log)
 		}
 	}
-	return { status: contended ? 'deferred' : 'checked', posted }
+	if (!contended) return { status: 'checked', posted }
+	const deferrals = message.deferrals ?? 0
+	if (deferrals >= CHECK_MAX_DEFERRALS) {
+		log(`access check ${app.id} #${message.pullNumber}: dropped after ${deferrals} deferrals; the next delivery checks the head`)
+		return { status: 'dropped', posted }
+	}
+	return { status: 'deferred', posted }
 }
 
 /** Longer than one post and its record take, so a check whose process died frees the head's post at this TTL. */
 const POST_LEASE_TTL_MS = 2 * 60_000
 
+/** The post lease's key: per check run name on a head, so every application of the repository with the environment shares it. */
+export const checkPostKey = (app: Pick<AppRow, 'repo_url'>, env: string, headSha: string): string =>
+	`pull-request-check-post:${normalizeRepoUrl(app.repo_url).toLowerCase()}:${env}:${headSha}`
+
+interface PostLease {
+	/** Whether the lease is still this job's, extended for the record that follows; a post that outran it records nothing as shown. */
+	held(): Promise<boolean>
+	release(log: (line: string) => void): Promise<void>
+}
+
 /**
- * The post of one head's check on one environment, held by one job at a time: what the check run shows and what the rows
- * record it showed (`replaceShown` before the post, `shown_from` after it) must come from the same writer.
+ * The post of one head's check run name, held by one job at a time: what the check run shows and what the rows record it
+ * showed (`replaceShown` before the post, `shown_from` after it) must come from the same writer.
  */
-async function takePostLease(
-	locks: DeployLocks,
-	appId: string,
-	env: string,
-	headSha: string,
-): Promise<{ release(): Promise<void> } | null> {
-	const key = `pull-request-check-post:${appId}:${env}:${headSha}`
+async function takePostLease(locks: DeployLocks, app: AppRow, env: string, headSha: string): Promise<PostLease | null> {
+	const key = checkPostKey(app, env, headSha)
 	const holder = uuidv7()
 	if (!(await locks.acquire(key, holder, POST_LEASE_TTL_MS))) return null
-	return { release: () => locks.release(key, holder) }
+	return {
+		held: () => locks.renew(key, holder, POST_LEASE_TTL_MS),
+		release: async (log) => {
+			try {
+				await locks.release(key, holder)
+			} catch {
+				// Never thrown over the post's own outcome; the lease then frees at its TTL.
+				log(`access check post lease of ${env}: not released`)
+			}
+		},
+	}
 }
 
 /**
@@ -218,10 +239,11 @@ async function postEntry(
 		readonly environment: CheckRunEnvironment
 		readonly input: GitHubCheckRunInput
 		readonly logged: string
+		readonly lease: PostLease
 	},
 	log: (line: string) => void,
 ): Promise<boolean> {
-	const { app, entry, result, environment, input, logged } = c
+	const { app, entry, result, environment, input, logged, lease } = c
 	const checks = deps.repositories.pullRequestAccessChecks
 	const sharing = await otherAppsWithEnv(deps.repositories, app, entry.appEnv.env)
 	const shown = sharing.length === 0
@@ -245,9 +267,10 @@ async function postEntry(
 		result: JSON.stringify(storedResult(result, entry, environment)),
 	}
 	if (entry.rerun !== null) {
+		const stored = await checks.storeResult(computed.result)
 		await replaceShown()
 		const checkRunId = await postCheck(client, entry.previous, input)
-		await checks.recordRerun(entry.rerun.id, String(checkRunId), computed, shown)
+		await checks.recordRerun(entry.rerun.id, String(checkRunId), { ...computed, result_json: stored }, shown && await lease.held())
 		return true
 	}
 	const id = uuidv7()
@@ -269,7 +292,7 @@ async function postEntry(
 		await checks.release(id)
 		throw error
 	}
-	await checks.recordCheckRun(id, String(checkRunId), shown)
+	await checks.recordCheckRun(id, String(checkRunId), shown && await lease.held())
 	return true
 }
 

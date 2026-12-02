@@ -137,15 +137,19 @@ export class PullRequestAccessCheckRepository {
 	async recordRerun(
 		id: string,
 		checkRunId: string,
-		rerun: Pick<PullRequestAccessCheckRow, 'candidate_digest' | 'outcome'> & Pick<PullRequestAccessClaim, 'result'>,
+		rerun: Pick<PullRequestAccessCheckRow, 'candidate_digest' | 'outcome' | 'result_json'>,
 		shown: boolean,
 	): Promise<void> {
-		const result = await storeAccessDocument(this.documents, rerun.result)
 		await this.d1
 			.prepare(`UPDATE pull_request_access_checks SET check_run_id = ?, candidate_digest = ?, outcome = ?, result_json = ?, created_at = ?,
 				shown_from = ?, shown_until = NULL WHERE id = ?`)
-			.bind(checkRunId, rerun.candidate_digest, rerun.outcome, result, this.now(), shown ? this.now() : null, id)
+			.bind(checkRunId, rerun.candidate_digest, rerun.outcome, rerun.result_json, this.now(), shown ? this.now() : null, id)
 			.run()
+	}
+
+	/** Store a re-run's result before its post (`recordRerun` takes the stored form), so the record after the post is one write. */
+	storeResult(result: string): Promise<string> {
+		return storeAccessDocument(this.documents, result)
 	}
 
 	/** Give up a claim whose check could not be posted, so a retry of the job claims it again. */
