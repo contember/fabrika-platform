@@ -282,21 +282,32 @@ const RELATIVE_SPECIFIER = /^\.\.?[\\/]/
 const NODE_MODULES_SEGMENT = `${sep}node_modules${sep}`
 
 /**
- * Whether a package.json from `dir` up to the filesystem root may change where Bun resolves a path: one with a
- * `browser` field, or one the guard refuses or that does not parse.
+ * Whether a package.json from `dir` up to the filesystem root may change where Bun resolves a path. Read unguarded, as
+ * Bun's resolver reads them for its directory metadata; only this answer leaves. The guard refuses every manifest outside
+ * its root (a monorepo's, /tmp's), so asking it would leave such projects to the stale listing. One decision per build.
  */
-function packageScopeMayRemap(dir: string, assertReadable: AssertReadable): boolean {
+function packageScopeMayRemap(dir: string, decisions: Map<string, boolean>): boolean {
 	for (let current = dir;; current = dirname(current)) {
 		const manifest = join(current, 'package.json')
-		if (lstatSync(manifest, { throwIfNoEntry: false })) {
-			try {
-				const parsed: unknown = JSON.parse(readCanvasFile(manifest, assertReadable))
-				if (!isObject(parsed) || 'browser' in parsed) return true
-			} catch {
-				return true
-			}
+		let remaps = decisions.get(manifest)
+		if (remaps === undefined) {
+			remaps = manifestMayRemap(manifest)
+			decisions.set(manifest, remaps)
 		}
+		if (remaps) return true
 		if (dirname(current) === current) return false
+	}
+}
+
+/** A manifest with a `browser` field, or one that is not a regular file or does not parse. */
+function manifestMayRemap(manifest: string): boolean {
+	if (!lstatSync(manifest, { throwIfNoEntry: false })) return false
+	try {
+		if (!statSync(manifest).isFile()) return true
+		const parsed: unknown = JSON.parse(readFileSync(manifest, 'utf-8'))
+		return !isObject(parsed) || 'browser' in parsed
+	} catch {
+		return true
 	}
 }
 
@@ -306,10 +317,11 @@ function packageScopeMayRemap(dir: string, assertReadable: AssertReadable): bool
  * inside `node_modules` or a package scope that may remap them, and every other specifier, stay with Bun's resolver.
  * Admission is `onLoad`'s.
  */
-function fileResolution(assertReadable: AssertReadable): Bun.BunPlugin {
+function fileResolution(): Bun.BunPlugin {
 	return {
 		name: 'canvas-file-resolution',
 		setup(build) {
+			const manifestDecisions = new Map<string, boolean>()
 			build.onResolve({ filter: /.*/, namespace: 'file' }, ({ path, importer }) => {
 				const relative = RELATIVE_SPECIFIER.test(path)
 				if (!relative && !isAbsolute(path)) return undefined
@@ -321,7 +333,7 @@ function fileResolution(assertReadable: AssertReadable): Bun.BunPlugin {
 					// The real path, as Bun's resolver gives it: a module's own relative imports resolve from where it is.
 					const real = realpathSync(target)
 					const scopes = new Set([dirname(target), dirname(real), ...(importer ? [dirname(importer)] : [])])
-					for (const scope of scopes) if (packageScopeMayRemap(scope, assertReadable)) return undefined
+					for (const scope of scopes) if (packageScopeMayRemap(scope, manifestDecisions)) return undefined
 					return { path: real }
 				} catch {
 					return undefined
@@ -431,7 +443,7 @@ export async function compileJsx(jsx: string, options: CompileOptions = {}): Pro
 									return undefined
 								})
 							},
-						}, fileResolution(options.assertReadable)],
+						}, fileResolution()],
 					}
 					: {}),
 			}

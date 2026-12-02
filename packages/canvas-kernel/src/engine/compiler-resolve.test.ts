@@ -34,8 +34,10 @@ const refused: CompileResult = { ok: false, error: 'Canvas file access refused' 
 test('resolves a file created after an earlier build in the same process listed its directory', async () => {
 	// Bun 1.4.4 reuses a directory listing for a build queued behind the build that listed it. Both builds are
 	// queued before the first one runs, and the first one's admission check creates the file the second imports.
+	// The project also sits below a package.json outside the allowed root, as in a monorepo or under a shared /tmp.
 	const listed = join(root, 'listed.js')
 	const created = join(root, 'created.js')
+	writeFileSync(join(base, 'package.json'), JSON.stringify({ name: 'workspace', private: true }))
 	writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'project', type: 'module' }))
 	writeFileSync(listed, 'export default "listed"')
 	const assertReadable = (path: string) => {
