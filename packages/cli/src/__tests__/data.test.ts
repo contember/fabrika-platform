@@ -268,6 +268,8 @@ describe('env maintenance', () => {
 	test('refuses an operation that does not parse, and one of another environment', async () => {
 		const refused: unknown[] = [
 			{ ...OPERATION, state: 'paused' },
+			{ ...OPERATION, kind: 'Relocate\x1b[2J' },
+			{ ...OPERATION, step: '' },
 			{ ...OPERATION, id: `${OPERATION.id}\x1b]52;c;cGF5bG9hZA==\x07` },
 			{ ...OPERATION, errorCode: 'Object Unreachable' },
 			{ ...OPERATION, recoversOperationId: 'stuck-1' },
@@ -311,6 +313,13 @@ describe('env operations', () => {
 		fakeControl({ result: { items: [], nextCursor: null } })
 		const { out } = await captureOutput(() => runEnvCli('operations', ['notes', 'prod', '--json'], CONTROL_ENV))
 		expect(JSON.parse(out)).toEqual({ items: [], nextCursor: null })
+	})
+
+	test('an operation of a kind and step a newer Control added lists as Control names them', async () => {
+		const newer = { ...OPERATION, kind: 'compact', step: 'squeeze' }
+		fakeControl({ result: { items: [newer, OPERATION], nextCursor: null } })
+		const { out } = await captureOutput(() => runEnvCli('operations', ['notes', 'prod'], CONTROL_ENV))
+		expect(out.split('\n')).toEqual([`${OPERATION.id}\tcompact\trunning\tsqueeze\tread-only\t8\t-\t2025-10-24T12:00:00.000Z`, OPERATION_LINE])
 	})
 
 	test('refuses a page holding an operation of another environment', async () => {
