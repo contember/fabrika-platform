@@ -2,7 +2,7 @@ import { type SqlDatabase, type SqlQueryResult, type SqlStatement, uuidv7 } from
 import { z } from 'zod'
 import { type AuditEventInput, AuditWriter, type SqlChange, type SqlDialect } from './audit'
 import type { GrantRequestRow } from './grant-requests'
-import { unixNow } from './sql'
+import { boundKey, queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** A grant written for a workload principal: its authority is its declared actions, never a grant. */
 export class WorkloadGrantError extends Error {
@@ -47,6 +47,20 @@ export function grantRemovalStatement(db: SqlDatabase, target: { principalId: st
 		? db.prepare('UPDATE principals SET grant_revision = grant_revision + 1 WHERE id = ?').bind(target.principalId)
 		: db.prepare('UPDATE principals SET grant_revision = grant_revision + 1 WHERE id = (SELECT principal_id FROM grants WHERE id = ?)')
 			.bind(target.grantId)
+}
+
+/** The read behind `GrantRepository.getActiveGrantsForApp`, for the principal `principal` yields at `now`. */
+export function activeGrantsQuery(principal: SqlQuery, app: string, includeCrossApp: boolean, now: number): SqlQuery {
+	const appFilter = includeCrossApp ? '(app = ? OR app IS NULL)' : 'app = ?'
+	// A workload principal resolves no grant on any path: its authority is its declared actions (ADR-0022).
+	return {
+		sql: `SELECT * FROM grants
+			WHERE principal_id = (${principal.sql})
+				AND ${appFilter}
+				AND (expires_at IS NULL OR expires_at > ?)
+				AND NOT EXISTS (SELECT 1 FROM workload_principals w WHERE w.principal_id = grants.principal_id)`,
+		binds: [...principal.binds, app, now],
+	}
 }
 
 export function eligibleGrantBinds(input: { principalId: string; app?: string | null; roleKey?: string | null }): (string | null)[] {
@@ -134,15 +148,7 @@ export class GrantRepository {
 	 * says so: `resolvePermissionsAt` decides that, and it is true for platform audiences only.
 	 */
 	async getActiveGrantsForApp(principalId: string, app: string, options: { includeCrossApp: boolean }): Promise<GrantRow[]> {
-		const appFilter = options.includeCrossApp ? '(app = ? OR app IS NULL)' : 'app = ?'
-		// A workload principal resolves no grant on any path: its authority is its declared actions (ADR-0022).
-		const { results } = await this.db
-			.prepare(`SELECT * FROM grants
-				WHERE principal_id = ?
-					AND ${appFilter}
-					AND (expires_at IS NULL OR expires_at > ?)
-					AND NOT EXISTS (SELECT 1 FROM workload_principals w WHERE w.principal_id = grants.principal_id)`)
-			.bind(principalId, app, unixNow())
+		const { results } = await queryStatement(this.db, activeGrantsQuery(boundKey(principalId), app, options.includeCrossApp, unixNow()))
 			.all<GrantRow>()
 		return results
 	}

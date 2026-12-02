@@ -11,6 +11,7 @@ import { GrantRepository } from './repositories/grants'
 import { HandoffRepository } from './repositories/handoff'
 import { MembershipRepository } from './repositories/membership'
 import { MembershipTransportKeyRepository } from './repositories/membership-transport'
+import { MintReadRepository } from './repositories/mint-reads'
 import { OAuthRepository } from './repositories/oauth'
 import { OAuthRegistryRepository } from './repositories/oauth-registry'
 import { PasskeyRepository } from './repositories/passkeys'
@@ -67,6 +68,7 @@ export {
 	type NewPrincipalEvents,
 } from './repositories/membership'
 export { MembershipTransportKeyRepository, type MembershipTransportKeyRow } from './repositories/membership-transport'
+export { type AuthorityRepositories, MintReadRepository, prefetchedRepositories } from './repositories/mint-reads'
 export { type OAuthCodeRow, type OAuthGrantRow, type OAuthRefreshTokenRow, OAuthRepository } from './repositories/oauth'
 export {
 	type AuthoringClientWrite,
@@ -121,6 +123,7 @@ export interface IamRepositories {
 	workloads: WorkloadRepository
 	terminals: TerminalRepository
 	membershipTransport: MembershipTransportKeyRepository
+	mintReads: MintReadRepository
 	brand: InstallationBrandRepository
 	passwordPolicy: PasswordPolicyRepository
 	secondFactors: SecondFactorRepository
@@ -158,6 +161,7 @@ export function createIamRepositories(
 		workloads: replacements.workloads ?? new WorkloadRepository(db),
 		terminals: replacements.terminals ?? new TerminalRepository(db, writer),
 		membershipTransport: replacements.membershipTransport ?? new MembershipTransportKeyRepository(db),
+		mintReads: replacements.mintReads ?? new MintReadRepository(db),
 		brand: replacements.brand ?? new InstallationBrandRepository(db, writer),
 		passwordPolicy: replacements.passwordPolicy ?? new PasswordPolicyRepository(db, writer),
 		secondFactors: replacements.secondFactors ?? new SecondFactorRepository(db, writer),

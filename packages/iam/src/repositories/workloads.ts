@@ -118,17 +118,15 @@ export class WorkloadRepository {
 		return this.db.prepare('SELECT * FROM workload_principals WHERE principal_id = ?').bind(principalId).first<WorkloadPrincipalRow>()
 	}
 
-	/** The workload's declared actions, or null when the app's schema declares no such workload. */
-	async declaredActions(app: string, kind: WorkloadKind, name: string): Promise<string[] | null> {
-		return (await this.declaration(app, kind, name))?.actions ?? null
-	}
-
 	/** The workload's declaration, or null when the app's schema declares no such workload. */
 	async declaration(app: string, kind: WorkloadKind, name: string): Promise<WorkloadDeclaration | null> {
-		const row = await this.db
-			.prepare('SELECT * FROM app_workloads WHERE app = ? AND kind = ? AND name = ?')
-			.bind(app, kind, name)
-			.first<AppWorkloadRow>()
-		return row === null ? null : { actions: parseJsonStringArray(row.actions), issues: row.issues }
+		return declarationOf(
+			await this.db.prepare('SELECT * FROM app_workloads WHERE app = ? AND kind = ? AND name = ?').bind(app, kind, name).first<AppWorkloadRow>(),
+		)
 	}
+}
+
+/** What `WorkloadRepository.declaration` answers from the workload's `app_workloads` row. */
+export function declarationOf(row: AppWorkloadRow | null): WorkloadDeclaration | null {
+	return row === null ? null : { actions: parseJsonStringArray(row.actions), issues: row.issues }
 }
