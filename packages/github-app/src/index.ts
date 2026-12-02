@@ -26,9 +26,9 @@ export {
 	type GitHubPullRequestReviewsClient,
 	type GitHubRangeCommit,
 	type GitHubReviewState,
+	MAX_BASE_CHANGES,
 	MAX_RANGE_COMMITS,
 	MAX_REVIEW_PAGES,
-	MAX_TIMELINE_PAGES,
 } from './pull-request-reviews'
 export type {
 	GitHubBlobRead,

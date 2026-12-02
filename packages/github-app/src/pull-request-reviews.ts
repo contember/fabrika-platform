@@ -9,8 +9,8 @@ import { isPositiveSafeInteger } from './validation'
 export const MAX_RANGE_COMMITS = 250
 /** The most pages of one pull request's reviews the client reads, 100 reviews each. */
 export const MAX_REVIEW_PAGES = 3
-/** The most pages of one pull request's timeline the client reads, 100 events each. */
-export const MAX_TIMELINE_PAGES = 3
+/** The most base changes of one pull request the client reads. */
+export const MAX_BASE_CHANGES = 100
 
 const PAGE_SIZE = 100
 // Page 1 of a comparison also carries every changed file with its patch.
@@ -19,8 +19,8 @@ const MAX_COMPARE_PAGE_BYTES = 8 * 1024 * 1024
 const MAX_PULL_REQUESTS_RESPONSE_BYTES = 4 * 1024 * 1024
 // Each review echoes its body, which GitHub bounds at 65,536 characters.
 const MAX_REVIEWS_PAGE_BYTES = 8 * 1024 * 1024
-// A timeline page echoes comment and review bodies the same way.
-const MAX_TIMELINE_PAGE_BYTES = 8 * 1024 * 1024
+// At most MAX_BASE_CHANGES events, each a type name and a timestamp.
+const MAX_BASE_CHANGES_RESPONSE_BYTES = 256 * 1024
 
 export interface GitHubRangeCommit {
 	readonly sha: string
@@ -75,7 +75,7 @@ export interface GitHubPullRequestReviews {
 export interface GitHubBaseChanges {
 	/** When the pull request's base branch was changed or force-pushed, as unix seconds, in the timeline's order. */
 	readonly at: readonly number[]
-	/** The last page read was full and the page bound stopped the read: more events may exist. */
+	/** GitHub holds more than MAX_BASE_CHANGES of them. */
 	readonly truncated: boolean
 }
 
@@ -90,7 +90,10 @@ export interface GitHubPullRequestReviewsClient {
 	mergedPullRequestsOf(commitSha: string, signal?: AbortSignal): Promise<GitHubMergedPullRequest[]>
 	/** A pull request's reviews in GitHub's (chronological) order. A review whose reviewer account is gone is left out. */
 	reviews(pullNumber: number, signal?: AbortSignal): Promise<GitHubPullRequestReviews>
-	/** When the pull request's base moved: its timeline's `base_ref_changed` and `base_ref_force_pushed` events. */
+	/**
+	 * When the pull request's base moved: its timeline's `BaseRefChangedEvent` and `BaseRefForcePushedEvent`. Only GraphQL
+	 * documents both; the REST timeline lists neither, and the REST issue events only the first.
+	 */
 	baseChanges(pullNumber: number, signal?: AbortSignal): Promise<GitHubBaseChanges>
 }
 
@@ -127,17 +130,46 @@ const reviewSchema = z.object({
 
 const reviewPageSchema = z.array(reviewSchema).max(PAGE_SIZE)
 
-const BASE_EVENTS: ReadonlySet<string> = new Set(['base_ref_changed', 'base_ref_force_pushed'])
+const BASE_CHANGES_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(itemTypes: [BASE_REF_CHANGED_EVENT, BASE_REF_FORCE_PUSHED_EVENT], first: ${MAX_BASE_CHANGES}) {
+        totalCount
+        nodes { ... on BaseRefChangedEvent { createdAt } ... on BaseRefForcePushedEvent { createdAt } }
+      }
+    }
+  }
+}`
 
-const timelinePageSchema = z.array(z.object({ event: z.string().max(128).optional(), created_at: timestampSchema.nullable().optional() })).max(
-	PAGE_SIZE,
-)
+// An answer with `errors` has no `data` this schema accepts, so a GraphQL error is refused as an invalid response.
+const baseChangesSchema = z.object({
+	data: z.object({
+		repository: z.object({
+			pullRequest: z.object({
+				timelineItems: z.object({
+					totalCount: z.number().int().nonnegative(),
+					nodes: z.array(z.object({ createdAt: timestampSchema })).max(MAX_BASE_CHANGES),
+				}),
+			}),
+		}),
+	}),
+})
+
+/** GitHub's GraphQL endpoint beside a REST base: `/graphql` on github.com, `/api/graphql` beside an Enterprise Server's `/api/v3`. */
+function graphqlUrl(apiBaseUrl: string): string {
+	return apiBaseUrl.endsWith('/api/v3') ? `${apiBaseUrl.slice(0, -'/v3'.length)}/graphql` : `${apiBaseUrl}/graphql`
+}
 
 type RequestResult = { readonly ok: true; readonly body: unknown } | { readonly ok: false; readonly status: number }
 
 export function createPullRequestReviewsClient(config: RepositoryClientConfig): GitHubPullRequestReviewsClient {
-	const request = async (
-		path: string,
+	const request = (path: string, maxResponseBytes: number, signal: AbortSignal | undefined, expectedFailures: readonly number[]) =>
+		send(`${config.apiBaseUrl}/repos/${config.owner}/${config.repository}${path}`, undefined, maxResponseBytes, signal, expectedFailures)
+
+	/** A GET without a body, or a POST of this JSON body. */
+	const send = async (
+		url: string,
+		body: string | undefined,
 		maxResponseBytes: number,
 		signal: AbortSignal | undefined,
 		expectedFailures: readonly number[],
@@ -148,14 +180,16 @@ export function createPullRequestReviewsClient(config: RepositoryClientConfig): 
 			cancellation.throwIfCancelled()
 			let response: Response
 			try {
-				response = await config.fetch(`${config.apiBaseUrl}/repos/${config.owner}/${config.repository}${path}`, {
-					method: 'GET',
+				response = await config.fetch(url, {
+					method: body === undefined ? 'GET' : 'POST',
 					headers: {
 						authorization: `Bearer ${config.token.token}`,
 						accept: GITHUB_ACCEPT,
 						'x-github-api-version': GITHUB_API_VERSION,
 						'user-agent': GITHUB_USER_AGENT,
+						...(body === undefined ? {} : { 'content-type': 'application/json' }),
 					},
+					...(body === undefined ? {} : { body }),
 					// Workers refuse `redirect: 'error'`; a redirect is a response that is not `ok` and fails below.
 					redirect: 'manual',
 					signal: cancellation.signal,
@@ -264,21 +298,18 @@ export function createPullRequestReviewsClient(config: RepositoryClientConfig): 
 		},
 
 		async baseChanges(pullNumber, signal) {
-			if (!isPositiveSafeInteger(pullNumber)) throw configurationError()
-			const at: number[] = []
-			for (let page = 1; page <= MAX_TIMELINE_PAGES; page++) {
-				const result = await request(`/issues/${pullNumber}/timeline?per_page=${PAGE_SIZE}&page=${page}`, MAX_TIMELINE_PAGE_BYTES, signal, [])
-				if (!result.ok) throw requestStatusError(result.status)
-				const parsed = timelinePageSchema.safeParse(result.body)
-				if (!parsed.success) throw responseError()
-				for (const item of parsed.data) {
-					if (item.event === undefined || !BASE_EVENTS.has(item.event)) continue
-					if (item.created_at === undefined || item.created_at === null) throw responseError()
-					at.push(unixSeconds(item.created_at))
-				}
-				if (parsed.data.length < PAGE_SIZE) return { at, truncated: false }
-			}
-			return { at, truncated: true }
+			// GraphQL's `Int` is 32-bit.
+			if (!isPositiveSafeInteger(pullNumber) || pullNumber > 2_147_483_647) throw configurationError()
+			const body = JSON.stringify({
+				query: BASE_CHANGES_QUERY,
+				variables: { owner: config.owner, name: config.repository, number: pullNumber },
+			})
+			const result = await send(graphqlUrl(config.apiBaseUrl), body, MAX_BASE_CHANGES_RESPONSE_BYTES, signal, [])
+			if (!result.ok) throw requestStatusError(result.status)
+			const parsed = baseChangesSchema.safeParse(result.body)
+			if (!parsed.success) throw responseError()
+			const items = parsed.data.data.repository.pullRequest.timelineItems
+			return { at: items.nodes.map((node) => unixSeconds(node.createdAt)), truncated: items.totalCount > items.nodes.length }
 		},
 	}
 }
