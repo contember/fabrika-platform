@@ -70,6 +70,10 @@ interface World {
 	readonly people: Map<number, GitHubReviewerDto>
 	/** Pull request #7 as GitHub answers it. */
 	pull: GitHubMergedPullRequest
+	/** GitHub has more reviews of pull request #7 than Control reads. */
+	reviewsTruncated: boolean
+	/** IAM's reviewer lookup fails. */
+	iamDown: boolean
 	/** When pull request #7's base branch was changed or force-pushed, as unix seconds. */
 	baseMoves: number[]
 	/** The deployed range's commit count as GitHub reports it; more than it lists means the list was cut. */
@@ -92,6 +96,8 @@ async function world(settings: ApprovalSettings = COUNTS_REVIEWS): Promise<World
 		reviews: [review(1, ADA, 'APPROVED', HEAD)],
 		people: new Map([[ADA, reviewer(ADA, 'p-ada')], [BOB, reviewer(BOB, 'p-bob')], [AUTHOR, reviewer(AUTHOR, 'p-carol')]]),
 		pull: PULL,
+		reviewsTruncated: false,
+		iamDown: false,
 		baseMoves: [],
 		rangeTotal: null,
 		githubDown: null,
@@ -174,7 +180,7 @@ function github(w: World): GitHubPullRequestReviewsClient {
 		reviews: (number) => {
 			w.calls.push(`reviews ${number}`)
 			down()
-			return Promise.resolve({ reviews: w.reviews, truncated: false })
+			return Promise.resolve({ reviews: w.reviews, truncated: w.reviewsTruncated })
 		},
 		baseChanges: (number) => {
 			w.calls.push(`timeline ${number}`)
@@ -207,7 +213,7 @@ function importDeps(w: World): GitHubReviewImportDeps {
 	return {
 		repositories: w.db,
 		openReviews: () => Promise.resolve(github(w)),
-		reviewers: (ids) => Promise.resolve(ids.flatMap((id) => w.people.get(id) ?? [])),
+		reviewers: (ids) => w.iamDown ? Promise.reject(new Error('IAM is down')) : Promise.resolve(ids.flatMap((id) => w.people.get(id) ?? [])),
 		readCommit: planCommitReader({ repositories: w.db, provider: provider({ sha: MERGED }), commits: commits(w) }),
 		now: () => w.now,
 	}
@@ -433,6 +439,25 @@ describe('an approving GitHub review of a linked person approves the plan of the
 			expect.stringContaining('GitHub reviews could not be read (GitHub answered 502), so no further review counts'),
 		])
 		expect(githubPlans(w)).toEqual([])
+	})
+
+	test('more reviews than Control reads, IAM failing, or a plan that takes two approvers counts no review', async () => {
+		const truncated = await world()
+		await published(truncated)
+		truncated.reviewsTruncated = true
+		expect((await deploy(truncated, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(truncated)).toContainEqual(expect.stringContaining('pull request #7 has more reviews than Control reads'))
+		const iam = await world()
+		await published(iam)
+		iam.iamDown = true
+		expect((await deploy(iam, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(iam)).toContainEqual(expect.stringContaining('GitHub reviews could not be imported, so no further review counts'))
+		expect(logLines(iam).some((line) => line.includes('IAM is down'))).toBe(false)
+		const two = await world({ ...COUNTS_REVIEWS, approvers: { ...COUNTS_REVIEWS.approvers, 'role-actions': 2 } })
+		await published(two)
+		expect((await deploy(two, MERGED)).status).toBe('awaiting_approval')
+		expect(logLines(two)).toContainEqual(expect.stringContaining('takes two approvers; a GitHub review counts for none of them'))
+		expect([...githubPlans(truncated), ...githubPlans(iam), ...githubPlans(two)]).toEqual([])
 	})
 
 	test('an environment that counts console approvals only, or whose plan takes a passkey, reads no review or imports none', async () => {
