@@ -53,14 +53,15 @@ type LocalJwks = ReturnType<typeof createLocalJWKSet>
  * on every request.
  */
 export interface JwksCache {
-	entry: { keys: LocalJwks; expiresAt: number } | null
+	/** `fetch`: the number of the fetch that stored it. */
+	entry: { keys: LocalJwks; expiresAt: number; fetch: number } | null
 	lastForcedAt: number | null
-	/** The fetch under way, which every caller without a forced refetch joins: concurrent misses cost one IAM call. */
-	fetching: Promise<LocalJwks> | null
+	/** How many fetches have started. No call under way is kept here: the cache outlives the request that started it. */
+	fetches: number
 }
 
 export function createJwksCache(): JwksCache {
-	return { entry: null, lastForcedAt: null, fetching: null }
+	return { entry: null, lastForcedAt: null, fetches: 0 }
 }
 
 export interface TokenVerifierOptions {
@@ -152,24 +153,7 @@ export class TokenVerifier {
 		if (!force && cached !== null && cached.expiresAt > now) {
 			return cached.keys
 		}
-		// Concurrent misses share one fetch; a forced refetch starts its own, as the one under way may predate the rotation.
-		if (!force && this.cache.fetching !== null) {
-			return await this.cache.fetching
-		}
-		const fetching = this.fetchKeySet()
-		this.cache.fetching = fetching
-		try {
-			const keys = await fetching
-			this.cache.entry = { keys, expiresAt: now + this.ttlSeconds }
-			return keys
-		} finally {
-			if (this.cache.fetching === fetching) {
-				this.cache.fetching = null
-			}
-		}
-	}
-
-	private async fetchKeySet(): Promise<LocalJwks> {
+		const started = ++this.cache.fetches
 		let jwks: Jwks
 		try {
 			jwks = await this.getJwks()
@@ -178,6 +162,11 @@ export class TokenVerifier {
 			// key set is not a fallback either — it may have been rotated out because it was compromised.
 			throw new JwksUnavailableError()
 		}
-		return createLocalJWKSet(jwks)
+		const keys = createLocalJWKSet(jwks)
+		// A fetch that ends after one started later (a forced refetch) leaves that one's newer key set in place.
+		if (this.cache.entry === null || this.cache.entry.fetch < started) {
+			this.cache.entry = { keys, expiresAt: now + this.ttlSeconds, fetch: started }
+		}
+		return keys
 	}
 }

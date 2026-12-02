@@ -5,7 +5,7 @@
 
 import type { Jwks } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
-import { createLocalJWKSet, SignJWT } from 'jose'
+import { SignJWT } from 'jose'
 import { createJwksCache, TokenVerifier } from '../verifier'
 import { APP, ISSUER, KeySource, privateKey, PUBLIC_JWKS, ROTATED_JWKS, rotatedPrivateKey, signToken } from './helpers'
 
@@ -96,63 +96,43 @@ describe('TokenVerifier', () => {
 		expect(await verifier.verify(token, APP)).toEqual({ ok: false, reason: 'unavailable' })
 	})
 
-	test('concurrent verifications before the key set arrived share one fetch', async () => {
+	test('a fetch that never settles holds back no other verification over the cache', async () => {
+		// In workerd a call started by a request whose context ended never settles; the cache outlives that request.
 		const keys = new KeySource()
-		const arrived = Promise.withResolvers<void>()
-		const verifier = new TokenVerifier({
-			getJwks: async () => {
-				await arrived.promise
-				return await keys.getJwks()
-			},
-			issuer: ISSUER,
-			now: wallClock,
-		})
+		const cache = createJwksCache()
+		let calls = 0
+		const build = () =>
+			new TokenVerifier({
+				getJwks: () => (++calls === 1 ? new Promise<Jwks>(() => {}) : keys.getJwks()),
+				issuer: ISSUER,
+				now: wallClock,
+				cache,
+			})
 		const token = await signToken({})
-		const verifying = [verifier.verify(token, APP), verifier.verify(token, APP), verifier.verify(token, APP)]
-		arrived.resolve()
-		expect((await Promise.all(verifying)).map((result) => result.ok)).toEqual([true, true, true])
-		expect(keys.calls).toBe(1)
+		void build().verify(token, APP)
+		expect((await build().verify(token, APP)).ok).toBe(true)
+		expect((await build().verify(token, APP)).ok).toBe(true)
+		expect(calls).toBe(2)
 	})
 
-	test('a shared fetch that fails is unavailable to each caller, and the next verification fetches again', async () => {
-		const keys = new KeySource()
-		keys.error = new Error('IAM is down')
-		const failed = Promise.withResolvers<void>()
-		const verifier = new TokenVerifier({
-			getJwks: async () => {
-				await failed.promise
-				return await keys.getJwks()
-			},
-			issuer: ISSUER,
-			now: wallClock,
-		})
-		const token = await signToken({})
-		const verifying = [verifier.verify(token, APP), verifier.verify(token, APP)]
-		failed.resolve()
-		expect(await Promise.all(verifying)).toEqual([{ ok: false, reason: 'unavailable' }, { ok: false, reason: 'unavailable' }])
-		expect(keys.calls).toBe(1)
-		keys.error = undefined
-		expect((await verifier.verify(token, APP)).ok).toBe(true)
-		expect(keys.calls).toBe(2)
-	})
-
-	test('a forced refetch does not wait for a fetch under way, which may predate the rotation', async () => {
+	test('a fetch that ends after a refetch started later leaves the newer key set in place', async () => {
 		const stale = Promise.withResolvers<Jwks>()
 		let calls = 0
-		const cache = createJwksCache()
+		const answers = [stale.promise, Promise.resolve(PUBLIC_JWKS), Promise.resolve(ROTATED_JWKS)]
 		const verifier = new TokenVerifier({
-			getJwks: () => (++calls === 1 ? stale.promise : Promise.resolve(ROTATED_JWKS)),
+			getJwks: () => answers[calls++] ?? Promise.reject(new Error('no more answers')),
 			issuer: ISSUER,
 			now: wallClock,
-			cache,
 		})
 		const waiting = verifier.verify(await signToken({}), APP)
-		// Another verifier over the shared cache stored the old key set, still fresh by its clock.
-		cache.entry = { keys: createLocalJWKSet(PUBLIC_JWKS), expiresAt: wallClock() + 60 }
-		expect((await verifier.verify(await signToken({ kid: 'k2', key: rotatedPrivateKey }), APP)).ok).toBe(true)
-		expect(calls).toBe(2)
+		const rotated = await signToken({ kid: 'k2', key: rotatedPrivateKey })
+		// Its own fetch finds no k2, and the forced refetch stores the rotated set.
+		expect((await verifier.verify(rotated, APP)).ok).toBe(true)
 		stale.resolve(PUBLIC_JWKS)
 		expect((await waiting).ok).toBe(true)
+		// Still the rotated set: no fetch, and the cooldown would refuse a forced one.
+		expect((await verifier.verify(rotated, APP)).ok).toBe(true)
+		expect(calls).toBe(3)
 	})
 
 	test('an injected cache is shared, so a second verifier over it starts warm and shares the cooldown', async () => {
