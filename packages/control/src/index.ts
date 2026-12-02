@@ -145,8 +145,9 @@ export class Vozka extends WorkerEntrypoint<WorkerBindings> {
 						lock: locks(env),
 						ops: opsTransport,
 						provider,
-						// A restore's own deploys run in the pass that owns it.
+						// A restore's and a relocation's own deploys run in the pass that owns it.
 						deploys: operationDeploys(await buildRunDeps(env, provider)),
+						...(provider.filesRelocation === undefined ? {} : { files: provider.filesRelocation }),
 					})
 				},
 			}),

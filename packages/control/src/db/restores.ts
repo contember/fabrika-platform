@@ -8,6 +8,8 @@ export interface ApplicationObjectsRow {
 	serving: string
 	/** Names joined by `,`, `serving` among them. */
 	listed: string
+	/** The location a relocation moved the files bucket to (ADR-0070 §12); `null`: the bucket it was created with. */
+	files_location: string | null
 	updated_at: number
 }
 

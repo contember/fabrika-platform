@@ -199,6 +199,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0053_pull_request_access_checks.sql' },
 			{ bundle: 'control', name: '0054_pull_request_access_results.sql' },
 			{ bundle: 'control', name: '0055_open_pull_requests.sql' },
+			{ bundle: 'control', name: '0056_files_relocation.sql' },
 		])
 	})
 
@@ -237,6 +238,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'app_env_backup_schedules',
 				'app_env_application_objects',
 				'app_env_restores',
+				'app_env_relocations',
 				'approval_requests',
 				'approval_plans',
 				'approval_plan_entries',

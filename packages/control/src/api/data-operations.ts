@@ -4,6 +4,7 @@
 import type { AuthContext } from '@fabrika/auth'
 import { CONTROL_ACTIONS, type DataOperationDto, type RecoverDataOperationInput, type StartDataOperationInput } from '@fabrika/control-contract'
 import type { DeployLocks } from '@fabrika/platform'
+import type { ProviderFilesRelocation } from '@fabrika/provider-contract'
 import { type ConsoleAdmission, requirePersonWhileSuspended } from '../approval/human'
 import {
 	type DataOperationDeps,
@@ -12,11 +13,12 @@ import {
 	type OpsTransport,
 	startMaintenance,
 	startRecovery,
+	startRelocation,
 	startRestore,
 } from '../data-operations'
 import type { ControlRepositories } from '../db'
 import { requireDataEnvironment } from './backup-schedule'
-import { dataOperationResult } from './data-operation-result'
+import { dataOperationResult, NO_DEPLOYS } from './data-operation-result'
 import { fail } from './domain'
 import { runActor } from './runs'
 
@@ -27,8 +29,10 @@ export interface DataUseCaseContext {
 	readonly lock?: DeployLocks
 	/** The ops channel; absent, the views and operations answer 503. */
 	readonly ops?: OpsTransport
-	/** A restore's own deploys; absent, a restore is refused. */
+	/** A restore's and a relocation's own deploys; absent, both are refused. */
 	readonly deploys?: () => Promise<OperationDeploys>
+	/** The provider's files bucket primitives (ADR-0070 §12); absent, a relocation is refused. */
+	readonly files?: ProviderFilesRelocation
 	/** An approved request's execution: the operation is its operation, under the lease it holds. */
 	readonly held?: HeldOperation
 	/** The request a console call arrived on: a suspended protected environment's operations are a person's. */
@@ -41,20 +45,27 @@ export async function startDataOperationUseCase(c: DataUseCaseContext, input: St
 	await requireSuspensionKept(c, input.appId, input.env, input.kind === 'maintenance' && input.mode === 'closed')
 	const held = c.held === undefined ? {} : { held: c.held }
 	if (input.kind === 'restore') {
-		const deps = await restoreDeps(c)
+		const deps = await deployingDeps(c)
 		return dataOperationResult(
 			await startRestore(deps, { appId: input.appId, env: input.env, at: new Date(input.at).toISOString(), actor: runActor(c.auth), ...held }),
 		)
+	}
+	if (input.kind === 'relocate') {
+		const deps = await deployingDeps(c)
+		return dataOperationResult(await startRelocation(deps, { appId: input.appId, env: input.env, actor: runActor(c.auth), ...held }))
 	}
 	const outcome = await startMaintenance(operationDeps(c), { appId: input.appId, env: input.env, mode: input.mode, actor: runActor(c.auth), ...held })
 	return dataOperationResult(outcome)
 }
 
-/** A recovery may resume a restore, which deploys, so it carries the restore's deploys where the composition has them. */
+/**
+ * A recovery may resume a restore or a relocation, which deploy, and open past a relocation, which reads the files
+ * bucket's binding, so it carries their deploys and the files primitives where the composition has them.
+ */
 export async function recoverDataOperationUseCase(c: DataUseCaseContext, input: RecoverDataOperationInput): Promise<DataOperationDto> {
 	await requireDataEnvironment(c, CONTROL_ACTIONS.DATA_MANAGE, input.appId, input.env)
 	await requireSuspensionKept(c, input.appId, input.env, false)
-	const deps = c.deploys === undefined ? operationDeps(c) : await restoreDeps(c)
+	const deps = c.deploys === undefined ? { ...operationDeps(c), ...filesOf(c) } : await deployingDeps(c)
 	return dataOperationResult(await startRecovery(deps, { ...input, actor: runActor(c.auth), ...(c.held === undefined ? {} : { held: c.held }) }))
 }
 
@@ -69,8 +80,12 @@ function operationDeps(c: DataUseCaseContext): { repositories: ControlRepositori
 	return { repositories: c.repositories, lock: c.lock, ops: c.ops }
 }
 
-async function restoreDeps(c: DataUseCaseContext): Promise<DataOperationDeps> {
+async function deployingDeps(c: DataUseCaseContext): Promise<DataOperationDeps> {
 	const deps = operationDeps(c)
-	if (c.deploys === undefined) fail(503, 'restores are unavailable: this composition does not deploy from a data operation')
-	return { ...deps, deploys: await c.deploys() }
+	if (c.deploys === undefined) fail(503, NO_DEPLOYS)
+	return { ...deps, ...filesOf(c), deploys: await c.deploys() }
+}
+
+function filesOf(c: DataUseCaseContext): { files?: ProviderFilesRelocation } {
+	return c.files === undefined ? {} : { files: c.files }
 }

@@ -2,6 +2,9 @@ import type { DataOperationDto } from '@fabrika/control-contract'
 import { type DataOperationOutcome, type OpsUnavailable, toDataOperationDto } from '../data-operations'
 import { fail } from './domain'
 
+/** Why a restore or a relocation is refused where Control cannot run an operation's own deploy. */
+export const NO_DEPLOYS = 'restores and relocations are unavailable: this composition does not deploy from a data operation'
+
 /** The record as the operation left it: one the object left unanswered is still `running`, at its step. */
 export function dataOperationResult(outcome: DataOperationOutcome): DataOperationDto {
 	if (outcome.kind === 'busy') fail(409, 'a deploy or another data operation holds this environment')
@@ -12,8 +15,17 @@ export function dataOperationResult(outcome: DataOperationOutcome): DataOperatio
 	if (outcome.reason === 'not_open') fail(409, 'the environment is not open: open it first')
 	if (outcome.reason === 'too_many_objects') fail(409, "the environment's object list is full (16 names): no clone can be listed")
 	if (outcome.reason === 'nothing_deployed') fail(409, 'the environment has no succeeded deploy to redeploy')
-	if (outcome.reason === 'no_deploys') fail(503, 'restores are unavailable: this composition does not deploy from a data operation')
+	if (outcome.reason === 'no_deploys') fail(503, NO_DEPLOYS)
 	if (outcome.reason === 'not_past') fail(400, 'the restore time must lie in the past')
+	if (outcome.reason === 'no_relocation') fail(409, "this installation's provider has no files bucket Control can move")
+	if (outcome.reason === 'no_location_hint') fail(409, 'the installation names no location hint: there is nowhere to move the files bucket to')
+	if (outcome.reason === 'already_at_location') fail(409, "the environment's files bucket already sits at the installation's location hint")
+	if (outcome.reason === 'invalid_bucket_name') fail(409, 'the files bucket at the location hint would not have a valid bucket name')
+	if (outcome.reason === 'no_files_bucket') fail(409, 'the environment has no files bucket to move')
+	if (outcome.reason === 'relocation_target_exists') {
+		fail(409, 'a bucket of the name the files bucket would move to exists already: a person deletes it before the move')
+	}
+	if (outcome.reason === 'files_unavailable') fail(502, "the provider gave no usable answer about the environment's files bucket")
 	failUnavailable(outcome.reason)
 }
 

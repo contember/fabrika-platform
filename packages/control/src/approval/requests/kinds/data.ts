@@ -1,5 +1,5 @@
 // The `data` kinds (ADR-0083 §1, §8): an environment's daily backups switched on or off, its suspension and resumption,
-// a maintenance mode or a side restore (`data.start`) and the recovery of a stuck operation (`data.recover`). An
+// a maintenance mode, a side restore or a files bucket relocation (`data.start`) and the recovery of a stuck operation (`data.recover`). An
 // operation of the environment's object runs under the request's operation id and the lease its execution holds, so it
 // records its own steps (ADR-0069) and `follow` reads the request's outcome from that record. Behind a namespace proxy
 // a suspension is the registry's record and a republish.
@@ -9,6 +9,7 @@ import { type ApprovalRequestDescription, CONTROL_ACTIONS, DATA_OPERATION_RESOLU
 import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { setBackupScheduleUseCase } from '../../../api/backup-schedule'
+import { NO_DEPLOYS } from '../../../api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from '../../../api/data-operations'
 import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
@@ -186,6 +187,7 @@ const startInput = z.discriminatedUnion('kind', [
 	z.object({ appId: appIdField, env: envField, kind: z.literal('maintenance'), mode: z.enum(['open', 'read-only', 'closed', 'inspect']) }),
 	z.object({ appId: appIdField, env: envField, kind: z.literal('backup') }),
 	z.object({ appId: appIdField, env: envField, kind: z.literal('restore'), at: z.string().datetime({ offset: true }) }),
+	z.object({ appId: appIdField, env: envField, kind: z.literal('relocate') }),
 ])
 type StartInput = z.infer<typeof startInput>
 
@@ -223,6 +225,7 @@ function dataContext(c: RequestExecutionContext, execution: RequestExecution): D
 		auth: c.auth,
 		...(c.maintenance === undefined ? {} : { lock: c.maintenance.lock, ops: c.maintenance.ops }),
 		...(c.deploys === undefined ? {} : { deploys: c.deploys }),
+		...(c.provider.filesRelocation === undefined ? {} : { files: c.provider.filesRelocation }),
 		held: heldOperation(execution),
 		admission: c.admission,
 	}
@@ -262,9 +265,12 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 	admit: (c, input) => {
 		if (input.kind === 'backup') fail(501, 'backups are not available in this release')
 		requireOperations(c)
-		if (input.kind === 'restore') {
-			if (c.deploys === undefined) fail(503, 'restores are unavailable: this composition does not deploy from a data operation')
-			if (!(Date.parse(input.at) < Date.now())) fail(400, 'the restore time must lie in the past')
+		if (input.kind === 'restore' || input.kind === 'relocate') {
+			if (c.deploys === undefined) fail(503, NO_DEPLOYS)
+		}
+		if (input.kind === 'restore' && !(Date.parse(input.at) < Date.now())) fail(400, 'the restore time must lie in the past')
+		if (input.kind === 'relocate' && c.provider.filesRelocation === undefined) {
+			fail(409, "this installation's provider has no files bucket Control can move")
 		}
 		return Promise.resolve()
 	},
@@ -290,6 +296,16 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 					{ label: 'As of', value: ownText(input.at) },
 					...objectFacts(before),
 					{ label: 'Kept', value: ownText('the original is frozen and kept for an operator to read; ordinary traffic moves to the restored copy') },
+				],
+			}
+		}
+		if (input.kind === 'relocate') {
+			return {
+				summary: [ownText(`Move the files bucket of ${input.appId}@${input.env} to the installation's location`)],
+				facts: [
+					...objectFacts(before),
+					{ label: 'Closed', value: ownText('the environment serves nothing while its files are copied and verified') },
+					{ label: 'Kept', value: ownText('the old bucket stays, serving nothing, until a person deletes it') },
 				],
 			}
 		}

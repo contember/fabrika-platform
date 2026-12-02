@@ -716,6 +716,7 @@ export function createControlRpcRouter(
 			...(deps.lock === undefined ? {} : { lock: deps.lock }),
 			...(deps.opsTransport === undefined ? {} : { ops: deps.opsTransport }),
 			...(runDeps === undefined ? {} : { deploys: async () => operationDeploys(await runDeps()) }),
+			...(ctx.provider.filesRelocation === undefined ? {} : { files: ctx.provider.filesRelocation }),
 			admission: { request: ctx.request },
 		}
 	}
