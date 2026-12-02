@@ -3,7 +3,7 @@
 // `wrangler secret bulk` writes them. Cloudflare deploys that version at once; the application's object takes it up when
 // it restarts on it. The values and the account token are secrets: never log one, nor an error object that holds them.
 
-import type { ProviderManagedCredentialsInput } from '@fabrika/provider-contract'
+import { isRefusalForGood, ProviderFilesRefusedError, type ProviderManagedCredentialsInput } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { isWorkerName } from './runner-protocol'
 
@@ -16,6 +16,11 @@ export interface WorkerSecretsOptions {
 	readonly accountId: string
 	readonly apiToken: string
 	readonly fetch: CloudflareApiFetch
+	/**
+	 * A 4xx other than 408 and 429 throws `ProviderFilesRefusedError` with its status and no code, so Control does not retry
+	 * it (the files relocation's requests, ADR-0070 §12); otherwise every failure is a plain error.
+	 */
+	readonly refusesForGood?: true
 }
 
 /** The binding the platform's proxy Worker reaches its application Worker through (`createCloudflareProxyWorker`). */
@@ -120,6 +125,10 @@ export async function cloudflareResult(
 	if (init.nullOn !== undefined && response.status === init.nullOn) {
 		await response.body?.cancel()
 		return null
+	}
+	if (options.refusesForGood === true && isRefusalForGood(response.status)) {
+		await response.body?.cancel()
+		throw new ProviderFilesRefusedError(`cloudflare: ${what} answered HTTP ${response.status}`, response.status, null)
 	}
 	const parsed = envelopeSchema.safeParse(await response.json().catch(() => null))
 	if (!parsed.success) throw new Error(`cloudflare: ${what}: unexpected response (HTTP ${response.status})`)

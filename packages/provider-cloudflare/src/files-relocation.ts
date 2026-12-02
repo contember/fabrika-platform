@@ -7,6 +7,7 @@
 import { OPS_STATE_KEY } from '@fabrika/auth-core'
 import { sha256Hex, type SignableRequest, type SigningCredentials, signRequest } from '@fabrika/aws-signing'
 import {
+	isRefusalForGood,
 	type ProviderFilesObject,
 	type ProviderFilesObjectHead,
 	ProviderFilesRefusedError,
@@ -154,7 +155,7 @@ async function refused(what: string, response: Response): Promise<never> {
 	const code = /<Code>([A-Za-z]{1,64})<\/Code>/.exec(text)?.[1] ?? null
 	const { status } = response
 	const message = `cloudflare: R2 ${what} answered HTTP ${status}${code === null ? '' : ` (${code})`}`
-	if (status >= 400 && status < 500 && status !== 408 && status !== 429) throw new ProviderFilesRefusedError(message, status, code)
+	if (isRefusalForGood(status)) throw new ProviderFilesRefusedError(message, status, code)
 	throw new Error(message)
 }
 
@@ -213,13 +214,20 @@ export function parseListing(xml: string): { readonly objects: readonly Provider
 }
 
 /** Build Cloudflare's `ProviderFilesRelocation` over R2. */
-export function createCloudflareFilesRelocation(options: CloudflareFilesRelocationOptions): ProviderFilesRelocation {
+export function createCloudflareFilesRelocation(relocation: CloudflareFilesRelocationOptions): ProviderFilesRelocation {
+	// Every REST request, the token's verification included, refuses for good as the S3 ones do.
+	const options: WorkerSecretsOptions = {
+		accountId: relocation.accountId,
+		apiToken: relocation.apiToken,
+		fetch: relocation.fetch,
+		refusesForGood: true,
+	}
 	const s3 = createR2S3Client(options)
 	const bucketUrl = (bucket?: string): string =>
 		`${CF_API}/accounts/${encodeURIComponent(options.accountId)}/r2/buckets${bucket === undefined ? '' : `/${encodeURIComponent(bucket)}`}`
 
 	return {
-		locationHint: options.locationHint ?? null,
+		locationHint: relocation.locationHint ?? null,
 		refusal(object) {
 			if (object.size > R2_MAX_COPY_BYTES) return 'too_large'
 			return signableKey(object.key) ? null : 'unaddressable'

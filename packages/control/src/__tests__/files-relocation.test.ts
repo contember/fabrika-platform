@@ -122,7 +122,7 @@ class FakeFiles implements ProviderFilesRelocation {
 	refuse: (object: ProviderFilesObject) => 'too_large' | 'unaddressable' | null = () => null
 	fault: (call: string) => boolean = () => false
 	/** The status and S3 code a call is refused with for good, as the storage answers a 4xx. */
-	refusing: (call: string) => { readonly status: number; readonly code: string } | null = () => null
+	refusing: (call: string) => { readonly status: number; readonly code: string | null } | null = () => null
 	corrupt: (key: string, copy: number) => boolean = () => false
 	private readonly copies = new Map<string, number>()
 
@@ -800,6 +800,52 @@ for (const backend of backends) {
 			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 		})
 
+		test('a bucket create refused for good fails before anything is frozen, its status recorded', async () => {
+			const f = await open()
+			await f.deployFirst()
+			f.files.refusing = (call) => call.startsWith('create') ? { status: 403, code: null } : null
+			const id = await f.start()
+			expect(await f.drive()).toMatchObject({
+				result: 'failed',
+				operation: { state: 'failed', step: 'create', target_mode: 'open', error_code: FILES_REFUSED_CODE },
+			})
+			const operation = await f.b.repositories.dataOperations.get(id)
+			// No storage code: the REST API names none.
+			expect(operation === null ? null : toDataOperationDto(operation).filesRefusal).toEqual({ status: 403, code: null })
+			expect(f.fake.requests()).toEqual(['inspect', 'state application open @2'])
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+		})
+
+		test('a binding read refused for good at the confirm fails closed, its status recorded', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			f.files.refusing = (call) => call === 'bound' ? { status: 403, code: null } : null
+			expect(await f.drive()).toMatchObject({
+				result: 'failed',
+				operation: { state: 'failed', step: 'confirm', target_mode: 'closed', error_code: FILES_REFUSED_CLOSED_CODE },
+			})
+			expect(await f.b.repositories.dataOperations.get(id)).toMatchObject({ files_refusal_status: 403, files_refusal_code: null })
+			expect(await recordedFilesLocation(f.b, TARGET)).toBeNull()
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('unsettled')
+		})
+
+		test('a pass resumed at open checks the binding before its fence, so a drifted binding never receives open', async () => {
+			const f = await open()
+			await f.deployFirst()
+			await f.start()
+			// The open's own check gets no answer; the confirm's, the first, did.
+			f.files.fault = (call) => call === 'bound' && f.files.called('bound').length === 2
+			expect(await f.drive()).toMatchObject({ result: 'interrupted', operation: { state: 'running', step: 'open' } })
+			const opened = () => f.fake.requests().filter((request) => request.startsWith('state application open'))
+			const before = opened()
+			f.files.fault = () => false
+			f.files.boundBucket = SOURCE
+			expect(await f.drive()).toMatchObject({ result: 'failed', operation: { state: 'failed', step: 'open', error_code: UNEXPECTED_BUCKET_CODE } })
+			expect(opened()).toEqual(before)
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('unsettled')
+		})
+
 		test('an open whose application binds another bucket than the pointer names fails closed', async () => {
 			const f = await open()
 			await f.deployFirst()
@@ -861,7 +907,7 @@ for (const backend of backends) {
 			expect(f.clock.now).toBeGreaterThanOrEqual(((point?.finished_at ?? 0) + REPLACED_VERSION_DEADLINE_S) * 1000)
 		})
 
-		test('a recovery whose seal is refused for good fails closed, its status recorded on it', async () => {
+		test('a recovery whose seal is refused for good records the new pointer, opens and fails seal_refused', async () => {
 			const f = await open()
 			await f.deployFirst()
 			await f.start()
@@ -873,10 +919,10 @@ for (const backend of backends) {
 			const recovered = await startRecovery(f.deps(), { ...TARGET, operationId: relocateId, resolution: 'open', actor: 'user:test' })
 			expect(recovered).toMatchObject({
 				result: 'failed',
-				operation: { kind: 'recovery', error_code: FILES_REFUSED_CLOSED_CODE, files_refusal_status: 403, files_refusal_code: 'AccessDenied' },
+				operation: { kind: 'recovery', step: 'open', error_code: SEAL_REFUSED_CODE, files_refusal_status: 403, files_refusal_code: 'AccessDenied' },
 			})
-			expect(await recordedFilesLocation(f.b, TARGET)).toBeNull()
-			expect(await recordedMaintenance(f.b, TARGET)).toBe('unsettled')
+			expect(await recordedFilesLocation(f.b, TARGET)).toBe(HINT)
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 		})
 
 		test('a recovery before the deploy leaves the pointer as it is', async () => {

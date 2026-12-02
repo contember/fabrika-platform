@@ -160,6 +160,29 @@ describe('the REST API', () => {
 		expect(await failure(() => relocation.create(TARGET, 'weur', signal))).toContain('creating the R2 bucket')
 	})
 
+	test('a 4xx other than a timeout or a throttle is a refusal for good with its status and no code; 409 and 404 stay answers', async () => {
+		const caught = async (run: () => Promise<unknown>): Promise<unknown> => {
+			try {
+				await run()
+			} catch (error) {
+				return error
+			}
+			throw new Error('expected a failure')
+		}
+		const refusing = (status: number) => cloudflare(() => envelope(null, status)).relocation
+		const create = await caught(() => refusing(403).create(TARGET, 'weur', signal))
+		expect(create).toBeInstanceOf(ProviderFilesRefusedError)
+		expect(create).toMatchObject({ status: 403, code: null, message: `cloudflare: creating the R2 bucket ${TARGET} answered HTTP 403` })
+		expect(await caught(() => refusing(401).location(SOURCE, signal))).toMatchObject({ status: 401, code: null })
+		await refusing(409).create(TARGET, 'weur', signal)
+		expect(await refusing(404).location(SOURCE, signal)).toBeNull()
+		for (const status of [408, 429, 500]) {
+			const error = await caught(() => refusing(status).create(TARGET, 'weur', signal))
+			expect(error).toBeInstanceOf(Error)
+			expect(error).not.toBeInstanceOf(ProviderFilesRefusedError)
+		}
+	})
+
 	test('a redirect is never followed', async () => {
 		const { sent, relocation } = cloudflare(() => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/' } }))
 		expect(await failure(() => relocation.location(SOURCE, signal))).toContain('HTTP 302')
@@ -449,6 +472,17 @@ describe('bound', () => {
 
 	test('none bound is null', async () => {
 		expect(await bound([{ type: 'plain_text', name: 'FABRIKA_FILES', text: 'x' }]).bound({ appId: 'notes', env: 'prod' }, signal)).toBeNull()
+	})
+
+	test("an application Worker's settings refused for good is a refusal with its status", async () => {
+		const relocation = cloudflare((request) =>
+			request.url === `${scripts}/prod-notes-proxy/settings`
+				? envelope({ bindings: [{ type: 'service', name: 'APP', service: 'prod-notes' }] })
+				: request.url === `${scripts}/prod-notes/settings`
+				? envelope(null, 403)
+				: null
+		).relocation
+		await expect(relocation.bound({ appId: 'notes', env: 'prod' }, signal)).rejects.toMatchObject({ name: 'ProviderFilesRefusedError', status: 403 })
 	})
 
 	test('a proxy that binds no application fails, so the caller can retry', async () => {

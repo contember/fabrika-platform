@@ -415,7 +415,8 @@ this one import.
   unreserved characters, so a key outside them is refused before any request; every key the framework writes fits
   (`<kind>/<uuid>`, `__fabrika/...`). `bound` reads `FABRIKA_FILES` of the Worker the proxy binds as `APP`, as
   `managedCredentials` finds it. No request follows a redirect; an error names an S3 code, never a message or a body. An
-  S3 4xx other than 408 and 429 throws `ProviderFilesRefusedError` (status and S3 code), which Control does not retry.
+  S3 or REST 4xx other than 408 and 429 throws `ProviderFilesRefusedError` (status, and the S3 code; REST names none;
+  `WorkerSecretsOptions.refusesForGood`), which Control does not retry; `create`'s 409 and `location`'s 404 stay answers.
   `refusal` answers `too_large` above R2's single-upload limit, since `CopyObject`'s own is undocumented and
   `files-relocation.live.test.ts` (`FABRIKA_LIVE_CF_R2_*`, run 2026-12-02) did not reach it, and `unaddressable` for a
   key the signer refuses.

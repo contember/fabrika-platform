@@ -73,6 +73,7 @@ import { type DeployLocks, uuidv7 } from '@fabrika/platform'
 import {
 	abortableWait,
 	isLeaseLoss,
+	isRefusalForGood,
 	type ProviderFilesObject,
 	type ProviderFilesObjectHead,
 	ProviderFilesRefusedError,
@@ -1078,12 +1079,16 @@ class OperationDriver {
 			return { kind: 'ok', value }
 		} catch (error) {
 			this.lease.assertHeld()
-			if (!(error instanceof ProviderFilesRefusedError) || !Number.isInteger(error.status) || error.status < 400 || error.status > 499) {
-				return { kind: 'interrupted' }
-			}
+			if (!(error instanceof ProviderFilesRefusedError) || !isRefusalForGood(error.status)) return { kind: 'interrupted' }
 			const code = error.code !== null && STORAGE_CODE.test(error.code) ? error.code : null
 			return { kind: 'refused', refusal: { status: error.status, code } }
 		}
+	}
+
+	/** Whether `row`'s `open` checks the binding first: a relocation's, or a recovery's of one. */
+	private async checksBinding(row: DataOperationRow): Promise<boolean> {
+		if (row.kind === 'relocate') return true
+		return row.kind === 'recovery' && row.recovers_operation_id !== null && (await this.recovered(row.recovers_operation_id)).kind === 'relocate'
 	}
 
 	/** Records on `row` a files request refused for good; the first one recorded stays. */
@@ -1096,7 +1101,7 @@ class OperationDriver {
 	 * recovery's `open` (ADR-0070 §12): a version bound to another bucket must not open. `null` when it does; else the step
 	 * that stops, failed with the environment closed.
 	 */
-	private async unexpectedBinding(row: DataOperationRow, files: ProviderFilesRelocation): Promise<Step | null> {
+	private async unexpectedBinding(row: DataOperationRow, files: ProviderFilesRelocation): Promise<Extract<Step, { readonly kind: 'done' }> | null> {
 		const expected = files.bucketName(this.target, await recordedFilesLocation(this.deps, this.target))
 		this.lease.assertHeld()
 		const bound = await this.files((signal) => files.bound(this.target, signal))
@@ -1128,6 +1133,13 @@ class OperationDriver {
 		if (row.state !== 'running') return row.state
 		// A successor first fences out every request its predecessor sent; a recovery that has not reconciled sent none.
 		if (successor && row.step !== 'reconcile') {
+			// A fence at `open` publishes `open`, so the binding is checked before it as the step itself does (ADR-0070 §12).
+			if (row.step === 'open' && (await this.checksBinding(row))) {
+				const files = this.deps.files
+				if (files === undefined) return 'interrupted'
+				const stopped = await this.unexpectedBinding(row, files)
+				if (stopped !== null) return stopped.result
+			}
 			row = await this.advance(row, { step: row.step, generation: await this.allocate() })
 			let fenced: Published
 			if (row.kind === 'restore') {
@@ -1212,7 +1224,7 @@ class OperationDriver {
 				return { kind: 'next', row: await this.advance(row, { step: 'open', targetMode: 'open', generation: await this.allocate() }) }
 			}
 			case 'open': {
-				if ((await this.recovered(interruptedId)).kind === 'relocate') {
+				if (await this.checksBinding(row)) {
 					const files = this.deps.files
 					if (files === undefined) return { kind: 'done', result: 'interrupted' }
 					const stopped = await this.unexpectedBinding(row, files)
@@ -1222,6 +1234,8 @@ class OperationDriver {
 				if (published.kind === 'refused') return await this.failed(row, published.code)
 				if (published.kind !== 'acked') return { kind: 'done', result: published.kind }
 				await this.retireChain(row, 'recovered_open')
+				// Only a refused seal lets a recovery open with a refusal recorded: it fails once open on the new bucket.
+				if (published.row.files_refusal_status !== null) return await this.failed(published.row, SEAL_REFUSED_CODE)
 				await this.finish(published.row)
 				return { kind: 'done', result: 'succeeded' }
 			}
@@ -2473,9 +2487,10 @@ class OperationDriver {
 	/**
 	 * Where a recovery that opens past a relocation leaves the files pointer (ADR-0070 §12): as it is before the relocation
 	 * named its deploy; once it did, at the bucket the deployed version binds, after the wait in which an instance of the
-	 * replaced version may still bind the other, and with the old bucket sealed when that is the new one. A deploy without
-	 * an outcome, or no answer, leaves the recovery interrupted; a binding of neither bucket fails it, the environment
-	 * closed for an operator.
+	 * replaced version may still bind the other, and with the old bucket sealed when that is the new one (a seal refused for
+	 * good is recorded, and the recovery fails `seal_refused` once open). A deploy without an outcome, or no answer, leaves
+	 * the recovery interrupted; a binding of neither bucket, or its read refused for good, fails it, the environment closed
+	 * for an operator.
 	 */
 	private async relocatedFiles(
 		row: DataOperationRow,
@@ -2508,7 +2523,11 @@ class OperationDriver {
 		const generation = await this.allocate()
 		for (const object of (await this.objects()).objects) {
 			const sealed = await this.files((signal) => files.seal(relocation.source_bucket, object, generation, signal))
-			if (sealed.kind === 'refused') return await refused(sealed.refusal)
+			if (sealed.kind === 'refused') {
+				// As the relocation's own seal: the pointer moves, and the recovery opens on the new bucket and fails `seal_refused`.
+				await this.recordRefusal(row, sealed.refusal)
+				break
+			}
 			if (sealed.kind !== 'ok') return interrupted
 		}
 		return { kind: 'record', location: relocation.target_location }

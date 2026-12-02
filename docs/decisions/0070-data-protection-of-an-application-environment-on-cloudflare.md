@@ -546,12 +546,14 @@ move it, each to the bucket the application Worker is found to bind.
 10. **Open** at a new generation, once the application Worker is read to bind the bucket the pointer names; any other
     binding fails `unexpected_bucket` with the environment closed. The old bucket stays until a person deletes it.
 
-**A refusal for good.** A files request the storage answers with a 4xx other than 408 and 429 does not change on a
-retry, so it is not left to the next pass. Before the freeze it fails the operation, the environment open
+**A refusal for good.** A files request R2 answers with a 4xx other than 408 and 429, through its S3 or its REST API (a
+bucket's creation or location, the Worker's binding), does not change on a retry, so it is not left to the next pass;
+`create`'s 409 (the bucket exists) and `location`'s 404 (it does not) stay answers. Before the freeze it fails the operation, the environment open
 (`files_refused`); once frozen and before the pointer moved, the environment opens on the source first; at the confirm,
 when the deployed version may bind the target, it stays closed for an operator (`files_refused_closed`, as does a
-recovery's); a refused seal, after the pointer moved, opens on the target with the source unsealed (`seal_refused`), for
-a person to delete. The status and the storage's error code are recorded on the operation (`filesRefusal`), never a
+recovery's binding read); a refused seal, after the pointer moved, opens on the target with the source unsealed
+(`seal_refused`), for a person to delete, in the relocation and in its recovery alike. A pass that resumes a relocation,
+or its recovery, at `open` checks the binding before its fence, which publishes `open` too. The status and the storage's error code are recorded on the operation (`filesRefusal`), never a
 message or a body. Any other error leaves the step to the next pass.
 
 **What "the same" means.** The verify proves each key equal at the moment it compares it. The application does not

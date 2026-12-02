@@ -782,6 +782,11 @@ export class ProviderFilesRefusedError extends Error {
 	}
 }
 
+/** Whether an HTTP status is a refusal a retry does not change: a 4xx other than a timeout (408) or a throttle (429). */
+export function isRefusalForGood(status: number): boolean {
+	return Number.isInteger(status) && status >= 400 && status <= 499 && status !== 408 && status !== 429
+}
+
 /**
  * The primitives Control moves an environment's files bucket to the installation's location with (ADR-0070 §12). The
  * provider names, creates and reads buckets; Control owns the operation, the barrier and the pointer. No method logs or

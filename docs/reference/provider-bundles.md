@@ -777,8 +777,8 @@ domain, and the hint set on Control:
 
 An object above 5 GiB less 5 MiB is refused before anything closes: `CopyObject`'s own limit is undocumented, and the
 live probe (`packages/provider-cloudflare/src/__tests__/files-relocation.live.test.ts`, run on 2026-12-02) did not
-reach it. Before anything closes the operation also copies one object for real, so a token without R2 write fails
-there. A request R2 refuses for good later (a 4xx other than 408 and 429) reopens the environment on the old bucket and
+reach it. A token R2 refuses fails the operation before anything closes: one that cannot create the bucket at
+`create`, one that cannot copy over S3 at the single real copy the scan ends with. A request R2 refuses for good later (a 4xx other than 408 and 429) reopens the environment on the old bucket and
 fails `files_refused`; `fabrika env operations <app> <env> --json` shows its status and S3 code (`filesRefusal`). A
 `seal_refused` opened on the new bucket with the old one unsealed: delete the old bucket soon. A
 `files_refused_closed` or `unexpected_bucket` leaves the environment closed for a person: read the binding, then
