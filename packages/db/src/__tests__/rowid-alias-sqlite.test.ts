@@ -1,10 +1,8 @@
-// A column declared `INTEGER PRIMARY KEY DESC` on SQLite is not the rowid: it holds NULL. Codegen renders it nullable,
-// so a list and `all()` order its NULL as Postgres does, and a page walk reads the same rows as the whole read.
+// A column declared `INTEGER PRIMARY KEY DESC` on SQLite is not the rowid: it holds NULL. Codegen refuses it, since two
+// NULL keys are rows no cursor tells apart; a column list written by hand still orders one NULL as Postgres does.
 
 import { beforeEach, describe, expect, test } from 'bun:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { CodegenError } from '../codegen'
 import { generateSqliteSchema } from '../codegen-sqlite'
 import { QueryRefusedError } from '../errors'
 import { bindScopedDatabase, type DataAccess, dataAccessOf, type DataHandles, type DataSite } from '../framework'
@@ -30,7 +28,7 @@ interface DB {
 	marks: { seq: number | null; label: string }
 }
 
-/** What `generateSqliteSchema` renders for `migration`; the first test compares. */
+/** Written by hand: `generateSqliteSchema` refuses `migration`. */
 const columns: TypedColumnList<DB> = {
 	'marks': {
 		columns: [
@@ -106,18 +104,14 @@ async function walk(orderBy: unknown, limit: number): Promise<unknown[]> {
 }
 
 describe('INTEGER PRIMARY KEY DESC on SQLite', () => {
-	test('codegen renders the column nullable and not generated', async () => {
-		const { source } = await generateSqliteSchema([{ bundle: 'app', migrations: [{ name: '0001_init.sql', sql: migration }] }])
-		expect(source).toContain('export interface MarksTable {\n\tseq: number | null\n\tlabel: string\n}\n')
-		const directory = await mkdtemp(join(tmpdir(), 'rowid-alias-'))
-		try {
-			const file = join(directory, 'schema.generated.ts')
-			await writeFile(file, source)
-			const generated: unknown = await import(file)
-			expect(typeof generated === 'object' && generated !== null ? Reflect.get(generated, 'columns') : undefined).toEqual(columns)
-		} finally {
-			await rm(directory, { recursive: true, force: true })
-		}
+	test('codegen refuses the column, naming NOT NULL and STRICT', async () => {
+		const error = await generateSqliteSchema([{ bundle: 'app', migrations: [{ name: '0001_init.sql', sql: migration }] }]).then(
+			() => undefined,
+			(rejected: unknown) => rejected,
+		)
+		expect(error).toBeInstanceOf(CodegenError)
+		expect(String(error)).toContain('marks.seq is in the primary key but holds NULL on SQLite')
+		expect(String(error)).toContain('declare it NOT NULL or make the table STRICT')
 	})
 
 	test('all() puts the NULL last ascending and first descending, as Postgres does', async () => {

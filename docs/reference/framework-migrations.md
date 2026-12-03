@@ -205,6 +205,13 @@ org_id)` needs `org_id`). The parse names each nullable one: declare it `NOT NUL
 earlier 0.9 prerelease meets this rule at its first deploy after the platform upgrade, not only when it raises its pin;
 the running version keeps running.
 
+From the release after `0.9.0-dev.66`, `fabrika db codegen` on Cloudflare refuses a primary key column that SQLite
+lets hold NULL: any key column of a table that is neither `STRICT` nor `WITHOUT ROWID` and not declared `NOT NULL`,
+but a plain `INTEGER PRIMARY KEY` (the rowid). `id TEXT PRIMARY KEY` and `seq INTEGER PRIMARY KEY DESC` are two such
+forms; two NULL keys are rows no list cursor tells apart. SQLite cannot add `NOT NULL` to a column, so a migration
+rebuilds the table: create it anew with `id TEXT PRIMARY KEY NOT NULL` (or `STRICT`), copy the rows, drop the old
+table and rename the new one; first delete or re-key any row whose key is NULL.
+
 From the release after `0.9.0-dev.13`, a `memberReveals` entry holds its actions for an `on` or `in` endpoint too, writes included;
 `0.9.0-dev.13` held them for an `over` list's reads only. The declaration and the approval diff do not change, so
 review the actions each `memberReveals` entry lists before raising the pin from `dev.13`, and keep only those its

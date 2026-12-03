@@ -194,6 +194,9 @@ database enforces foreign keys.
   refused, so declare it. A `STRICT` table admits only `INTEGER`, `REAL`, `TEXT` and `BLOB`, so a table with a
   `BOOLEAN`, `TIMESTAMP`, `DATE` or `JSONB` column is not `STRICT`. `ctx.sql` reads a `JSONB` column as its text, or
   as a number when the value is one; parse the text with `JSON.parse`.
+- A primary key column is `NOT NULL` or the table is `STRICT`: SQLite lets any other key hold NULL, but a plain
+  `INTEGER PRIMARY KEY` (the rowid), so codegen refuses `id TEXT PRIMARY KEY` and `INTEGER PRIMARY KEY DESC` without
+  either.
 - SQLite has no `ENUM`: a column with a fixed set of values is `TEXT` with `CHECK (<column> IN ('a', 'b'))`.
 - No transaction control (`BEGIN`, `COMMIT`, `SAVEPOINT`) and no Postgres syntax (`timestamptz`, `::` casts,
   `GENERATED ALWAYS AS IDENTITY`, `CREATE TYPE`).

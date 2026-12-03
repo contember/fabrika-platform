@@ -109,7 +109,7 @@ describe('generateSqliteSchema', () => {
 			].join('\n'),
 		)
 		expect(entryOf(source, 'links')).toContain("\t\tforeignKeys: [],\n\t\tjson: ['metadata', 'extra'],\n")
-		await expect(generateSqliteSchema([app('CREATE TABLE links (id TEXT PRIMARY KEY, metadata JSON);')])).rejects.toThrow(
+		await expect(generateSqliteSchema([app('CREATE TABLE links (id TEXT PRIMARY KEY NOT NULL, metadata JSON);')])).rejects.toThrow(
 			"links.metadata has declared type 'JSON'; declare it JSONB",
 		)
 	})
@@ -126,19 +126,41 @@ describe('generateSqliteSchema', () => {
 			app(`CREATE TABLE plain (id INTEGER PRIMARY KEY, label TEXT);
 CREATE TABLE ascending (id INTEGER PRIMARY KEY ASC, label TEXT);
 CREATE TABLE constrained (id INTEGER, label TEXT, PRIMARY KEY (id DESC));
-CREATE TABLE descending (id INTEGER PRIMARY KEY DESC, label TEXT);
+CREATE TABLE descending (id INTEGER PRIMARY KEY DESC NOT NULL, label TEXT);
 CREATE TABLE strict_descending (id INTEGER PRIMARY KEY DESC, label TEXT) STRICT;`),
 		])
 		for (const [table, name] of [['plain', 'PlainTable'], ['ascending', 'AscendingTable'], ['constrained', 'ConstrainedTable']] as const) {
 			expect(interfaceOf(source, name)).toBe(`export interface ${name} {\n\tid: Generated<number>\n\tlabel: string | null\n}\n`)
 			expect(entryOf(source, table)).toContain("\t\tnotNull: ['id'],\n")
 		}
-		// SQLite's documented quirk: this form is no rowid alias and holds NULL.
-		expect(interfaceOf(source, 'DescendingTable')).toBe('export interface DescendingTable {\n\tid: number | null\n\tlabel: string | null\n}\n')
-		expect(entryOf(source, 'descending')).not.toContain('notNull')
-		// STRICT makes a primary key NOT NULL, rowid or not; the insert must name this one.
+		// SQLite's documented quirk: this form is no rowid alias, so the insert must name the key.
+		expect(interfaceOf(source, 'DescendingTable')).toBe('export interface DescendingTable {\n\tid: number\n\tlabel: string | null\n}\n')
+		expect(entryOf(source, 'descending')).toContain("\t\tnotNull: ['id'],\n")
+		// STRICT makes a primary key NOT NULL, rowid or not.
 		expect(interfaceOf(source, 'StrictDescendingTable')).toBe('export interface StrictDescendingTable {\n\tid: number\n\tlabel: string | null\n}\n')
 		expect(entryOf(source, 'strict_descending')).toContain("\t\tnotNull: ['id'],\n")
+	})
+
+	test('refuses a primary key column SQLite lets hold NULL, and accepts one NOT NULL, STRICT or WITHOUT ROWID', async () => {
+		const refused = [
+			['CREATE TABLE marks (seq INTEGER PRIMARY KEY DESC, label TEXT);', 'marks.seq'],
+			['CREATE TABLE marks (seq INT PRIMARY KEY, label TEXT);', 'marks.seq'],
+			['CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT);', 'notes.id'],
+			['CREATE TABLE editions (isbn TEXT NOT NULL, edition INTEGER, PRIMARY KEY (isbn, edition));', 'editions.edition'],
+		] as const
+		for (const [migration, column] of refused) {
+			const error = await generateSqliteSchema([app(migration)]).then(() => undefined, (rejected: unknown) => rejected)
+			expect(error).toBeInstanceOf(CodegenError)
+			expect(String(error)).toContain(`${column} is in the primary key but holds NULL on SQLite`)
+		}
+		const { source } = await generateSqliteSchema([
+			app(`CREATE TABLE declared (id TEXT PRIMARY KEY NOT NULL);
+CREATE TABLE strict_text (id TEXT PRIMARY KEY) STRICT;
+CREATE TABLE without_rowid (id TEXT PRIMARY KEY) WITHOUT ROWID;`),
+		])
+		for (const table of ['declared', 'strict_text', 'without_rowid']) {
+			expect(entryOf(source, table)).toContain("\t\tnotNull: ['id'],\n")
+		}
 	})
 
 	test('runs every statement of a migration whose first statement adds a column with a CHECK', async () => {
@@ -162,14 +184,14 @@ CREATE TABLE strict_descending (id INTEGER PRIMARY KEY DESC, label TEXT) STRICT;
 
 	test('refuses a declared type the data layer does not read, naming the table, the column and the type', async () => {
 		for (const declared of ['NUMERIC', 'JSON', 'ANY']) {
-			const error = await generateSqliteSchema([app(`CREATE TABLE things (id TEXT PRIMARY KEY, meta ${declared});`)]).then(
+			const error = await generateSqliteSchema([app(`CREATE TABLE things (id TEXT PRIMARY KEY NOT NULL, meta ${declared});`)]).then(
 				() => undefined,
 				(rejected: unknown) => rejected,
 			)
 			expect(error).toBeInstanceOf(CodegenError)
 			expect(String(error)).toContain(`things.meta has declared type '${declared}'`)
 		}
-		const untyped = await generateSqliteSchema([app('CREATE TABLE things (id TEXT PRIMARY KEY, meta);')]).then(
+		const untyped = await generateSqliteSchema([app('CREATE TABLE things (id TEXT PRIMARY KEY NOT NULL, meta);')]).then(
 			() => undefined,
 			(rejected: unknown) => rejected,
 		)
