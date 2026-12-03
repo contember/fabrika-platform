@@ -29,6 +29,6 @@
 		"lopata": "^0.30.1",
 		"oblaka-iac": "^0.0.22",
 		"typescript": "^5.9.3",
-		"wrangler": "^4.74.0"
+		"wrangler": "^4.170.0"
 	}
 }

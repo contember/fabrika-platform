@@ -35,6 +35,7 @@ import {
 	type RunnerStatus,
 	TRACE_SAMPLING_ENV,
 } from '@fabrika/provider-cloudflare/runner'
+import { APPLICATION_CODE_UPDATE_DELAY_S } from '@fabrika/provider-contract'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { z } from 'zod'
@@ -314,6 +315,8 @@ export class Runner {
 	private iamReconcile: RunnerIamReconcile | undefined
 	/** The run failed before the executor changed anything: the runner's own refusals, or the executor's report. */
 	private untouched = false
+	/** The deferred code update the executor's deploy pins the application Worker at, once it runs (`deferredCodeUpdateArgs`). */
+	private codeUpdateDelaySeconds: number | undefined
 	private readonly startedAt: number
 	private finishedAt: number | undefined
 	private done = false
@@ -514,6 +517,7 @@ export class Runner {
 			...(this.artifactState === undefined ? {} : { artifactState: this.artifactState }),
 			...(this.iamReconcile === undefined ? {} : { iamReconcile: this.iamReconcile }),
 			...(this.state === 'failed' && this.untouched ? { untouched: true } : {}),
+			...(this.codeUpdateDelaySeconds === undefined ? {} : { codeUpdateDelaySeconds: this.codeUpdateDelaySeconds }),
 			...(this.job.dryRun === true ? { dryRun: true } : {}),
 			startedAt: this.startedAt,
 			...(this.finishedAt !== undefined ? { finishedAt: this.finishedAt } : {}),
@@ -765,6 +769,8 @@ export class Runner {
 		let deploy: SpawnResult
 		let outcome: RunnerOutcomeFile | undefined
 		try {
+			// The executor of this image deploys the application Worker at this delay; a failed deploy may have uploaded it too.
+			if (this.job.dryRun !== true) this.codeUpdateDelaySeconds = APPLICATION_CODE_UPDATE_DELAY_S
 			// Its working directory is empty and the runner's: Bun reads `bunfig.toml` and `.env` from there, wrangler its config.
 			deploy = await this.step({ command: EXECUTOR, args: deployArgs, cwd: this.deployDir, env: this.deployEnv() })
 			this.emit('meta', `${EXECUTOR} deploy exited with code ${deploy.exitCode}`)

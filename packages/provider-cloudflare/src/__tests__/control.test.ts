@@ -1239,6 +1239,30 @@ describe('Cloudflare control provider', () => {
 		expect(await recovering.reconcile(reconcileInput())).toEqual({ state: 'failed', exitCode: 1, untouched: true })
 	})
 
+	test("the runner's code update delay reaches Control on deploy, whichever way the run ended; an older runner's carries none", async () => {
+		const deploying = (outcome: CloudflareRunOutcome) =>
+			createCloudflareControlProvider({
+				accountId: 'account-1',
+				apiToken: 'token-1',
+				runnerKey: 'test-runner-key',
+				...sourceOptions,
+				prepareClone: async (source) => ({ repoUrl: source.repoUrl }),
+				startRun: async () => outcome,
+				cancelRun: async () => {},
+			})
+		for (const state of ['succeeded', 'failed'] as const) {
+			expect(await deploying({ state, exitCode: 0, codeUpdateDelaySeconds: 300 }).deploy({ ...deployInput(), dryRun: false })).toEqual({
+				state,
+				exitCode: 0,
+				codeUpdateDelaySeconds: 300,
+			})
+		}
+		expect(await deploying({ state: 'succeeded', exitCode: 0 }).deploy({ ...deployInput(), dryRun: false })).toEqual({
+			state: 'succeeded',
+			exitCode: 0,
+		})
+	})
+
 	test('a reconcile of a run still in flight leaves it running', async () => {
 		const provider = recoveringProvider({ state: 'running' })
 		if (provider.reconcile === undefined) throw new Error('missing recovery')

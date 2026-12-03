@@ -19,10 +19,10 @@ level, service level, and secret variants — are a first-class platform feature
 secret and project variables can change **without a redeploy**
 ([import reference](https://docs.zerops.io/references/import),
 [env variables](https://docs.zerops.io/nodejs/how-to/env-variables)). There is
-nothing to transport. The `sync-secrets` step simply has no work to do there.
+nothing to transport. A Zerops deploy writes no secret.
 
-Cloudflare has no equivalent the client edits by hand: a Worker secret is written
-by `wrangler secret put` at deploy time, so there the value has to come from
+Cloudflare has no equivalent the client edits by hand: a Worker secret is uploaded
+with the Worker's version at deploy time, so there the value has to come from
 somewhere fabrika controls.
 
 The decisive fact is operational, not architectural: **the client has Zerops GUI

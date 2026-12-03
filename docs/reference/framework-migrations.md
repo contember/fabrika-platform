@@ -278,6 +278,11 @@ went straight to its URL and `tls` was ignored. Look for:
 refuses the contract at its artifact schema, so the deploy fails instead of approving it without the certificate's line.
 A client certificate needs Bun (Zerops); on Cloudflare the application does not boot with one.
 
+A local `fabrika app deploy` on Cloudflare runs the application's own `wrangler`, and from this release it passes
+`--durable-objects-code-update-mode`, which wrangler older than 4.141 refuses. Raise `wrangler` in the application's
+own dependencies to 4.141 or newer. A deploy through the platform runs the runner's wrangler and never the
+application's.
+
 ## 0.7 → 0.8
 
 0.8 changed no 0.7 form: it added the ALTCHA challenge provider. Raise the pin; nothing else changes. To move a public

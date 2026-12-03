@@ -12,7 +12,10 @@ it to fact without a probe.
   5,121 bytes is refused with API error code 10054. The proxy manifest therefore travels in the proxy Worker's bundle
   (wrangler `define`), not in a variable; an application's manifest is 13 KB and more.
 - **`wrangler deploy --secrets-file <file>`** uploads secrets with the version, from wrangler 4.74.0; secrets of
-  earlier deployments are kept unless `--keep-secrets` says otherwise (`wrangler deploy --help`). A plain variable not
+  earlier deployments are kept unless `--keep-secrets` says otherwise (`wrangler deploy --help`). From 4.153 a dotenv secrets
+  file expands `$VAR` references and a process variable overrides a file value of its name; a JSON file is read as it is
+  (wrangler 4.170.0 source: JSON is parsed first, and only a file that is not JSON goes to the dotenv parser). The
+  platform writes JSON. A plain variable not
   in the new config is dropped by the deploy.
 - **One deploy turns a plain variable into a secret of the same name.** Probed live (2026-11-20), through a Control
   deploy of an application Worker: a version whose config no longer declares the plain `EXAMPLE_TOKEN` and whose
@@ -78,15 +81,39 @@ it to fact without a probe.
   live (2026-11-26): an object asked about once a second answered from its old instance on the old code until 298 s
   after the deploy finished, then from a new instance on the new code, with no failed request between; an object idle
   for 40 s answered on the new code 30 s after the deploy; a request in flight for 200 s across the deploy finished on
-  the old code, and its write succeeded. Not probed: an event still running when its instance is replaced.
-- **A deployment can update an active object's code at once.** Documented, not probed live: a deployment created with
-  `code_update_strategy: { mode: 'immediate' }` (the deployments API, or wrangler's `--durable-objects-code-update-mode`
-  from 4.141) resets every active object of the Worker onto the version it deploys, without waiting for it to hibernate.
+  the old code, and its write succeeded. Probed live, throwaway Worker (2026-12-03): an event still running when its
+  instance is replaced keeps running on the old code, even after an `immediate` update. A 200 s request finished on the
+  old code 127 s after the reset; only its Durable Object storage access failed ("Durable Object reset because its
+  code was updated"). Not measured: its outbound requests after the reset.
+- **A deployment can update an active object's code at once.** Probed live, throwaway Worker (2026-12-03): a deployment
+  created with `code_update_strategy: { mode: 'immediate' }` (the deployments API, or wrangler's
+  `--durable-objects-code-update-mode` from 4.141) reset an active object onto the version it deploys after about 1 s,
+  in three runs, without waiting for it to hibernate.
   The strategy belongs to that deployment alone; a later deployment without it is deferred again. A rollback deploy
   uses it (ADR-0069 §3).
-- **Every upload is a new Worker version.** Documented, not verified live: a deploy, and also a secret or settings
-  change (`wrangler secret put`, the settings `PATCH` Control's key write sends), creates a new version with its own id,
-  which the version metadata binding (`version_metadata`) exposes to the Worker. `wrangler deploy` deploys the new
+- **A deployment can name its deferred delay.** Documented: a
+  deployment's `code_update_strategy` is `deferred` with a `max_delay` from 0 to 86,400 s, or `immediate`; it is per
+  Worker, covers every Durable Object class the Worker exports, and does not carry over to the next deployment. The
+  default became deferred 300 s on 2026-10-30. Wrangler sends it from 4.141 (`--durable-objects-code-update-mode
+  deferred 300s` on `deploy`; the flag wins over the config's `durable_objects.code_update_strategy` and takes no
+  `max_delay` from it); without the flag or the config key, wrangler 4.170 sends its own default, deferred 300 s
+  (`DEFAULT_DURABLE_OBJECTS_CODE_UPDATE_STRATEGY` in its source). Probed locally (2026-12-02): wrangler 4.170.0 accepts `deferred 300s` and `deferred 1200s` on
+  `deploy --no-bundle --dry-run` of a Worker with a SQLite-backed class; wrangler 4.74.0 refuses the flag and exits 1.
+  Probed live, throwaway Worker (2026-12-03): the Create deployment API accepts `code_update_strategy` and returns it
+  nowhere (write-only). An object kept active switched to the new code 300.2 s after a deployment that named none,
+  62.5 s after `{ deferred, 60 }`, and about 1 s after `{ immediate }` (three runs each).
+  **A later deployment replaces the delay:** a secret written 20 s after a deploy pinned at `{ deferred, 600 }` created
+  a deployment of its own (`triggered_by: secret`), and the object switched 300.75 s after that write, at Cloudflare's
+  default. So every application deploy names deferred 300 s (`APPLICATION_CODE_UPDATE_DELAY_S`) and the runner Worker's
+  deploy deferred 1200 s, its container's rollout grace (ADR-0069 §3), and nothing that deploy runs creates a
+  deployment after it: `pipeline.secrets` ride in the version upload with the managed secrets (`--secrets-file`), and a
+  stale managed secret's `wrangler secret delete` is followed by one more pinned `wrangler deploy`, because
+  `wrangler deploy` keeps every secret its file does not name (4.170 always sends `keep_bindings` for secrets).
+  Control's settings `PATCH` (a workload key write) is a deployment of its own between deploys and takes the default.
+- **Every upload is a new Worker version.** Documented: a deploy, and also a secret or settings change
+  (`wrangler secret put`, the settings `PATCH` Control's key write sends), creates a new version with its own id, which
+  the version metadata binding (`version_metadata`) exposes to the Worker. Probed live for a secret write (2026-12-03):
+  it created a deployment of its own (`triggered_by: secret`, above). `wrangler deploy` deploys the new
   version at 100%; that the settings `PATCH` does too is assumed. An earlier version id runs again only through a
   deployment that names it: a rollback, `wrangler versions deploy`, or a gradual deployment, under which each Durable
   Object runs one of the versions at a time and may move between them as the split changes

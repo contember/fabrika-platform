@@ -1,3 +1,5 @@
+import { RUNNER_ROLLOUT_GRACE_S } from './code-update'
+
 export interface ParsedCloudflareArgs {
 	readonly command: string | undefined
 	readonly subcommand: string | undefined
@@ -107,6 +109,8 @@ export const parseCloudflareArgs = (argv: readonly string[]): ParsedCloudflareAr
 export interface PlatformComponent {
 	readonly label: string
 	readonly configPath: string
+	/** The component Worker's deferred Durable Object code update, in seconds; absent, wrangler's default (deferred 300 s). */
+	readonly codeUpdateDelay?: number
 }
 
 /** What `platformComponents` needs off a parsed command line. */
@@ -131,7 +135,7 @@ export const platformComponents = (selection: PlatformComponentSelection): reado
 		throw new Error('Missing --worker-config=<path> for `platform deploy`')
 	}
 	return [
-		{ label: 'runner', configPath: runnerConfig },
+		{ label: 'runner', configPath: runnerConfig, codeUpdateDelay: RUNNER_ROLLOUT_GRACE_S },
 		{ label: 'control', configPath: workerConfig },
 	]
 }

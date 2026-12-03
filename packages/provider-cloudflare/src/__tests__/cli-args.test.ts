@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { parseCloudflareArgs, platformComponents } from '../cli-args'
+import { RUNNER_ROLLOUT_GRACE_S } from '../code-update'
 import {
 	controlValues,
 	parseApplicationObjectsEnvironment,
@@ -97,9 +98,9 @@ describe('parseCloudflareArgs', () => {
 		expect(args.workerConfig).toBeUndefined()
 	})
 
-	test('keeps platform components in dependency order', () => {
+	test("keeps platform components in dependency order; only the runner defers its objects' code update, by its rollout grace", () => {
 		expect(platformComponents({ runnerConfig: 'runner.ts', workerConfig: 'control.ts', componentConfig: undefined })).toEqual([
-			{ label: 'runner', configPath: 'runner.ts' },
+			{ label: 'runner', configPath: 'runner.ts', codeUpdateDelay: RUNNER_ROLLOUT_GRACE_S },
 			{ label: 'control', configPath: 'control.ts' },
 		])
 	})

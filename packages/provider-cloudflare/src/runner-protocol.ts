@@ -217,6 +217,11 @@ export const runnerStatusSchema = z.object({
 	dryRun: z.boolean().optional(),
 	/** A failed run that changed neither data nor any Worker (`ProviderTerminalOutcome.untouched`). */
 	untouched: z.boolean().optional(),
+	/**
+	 * The deferred code update the application Worker deployed with, in seconds, from a runner that pins it
+	 * (`ProviderTerminalOutcome.codeUpdateDelaySeconds`); an older runner reports none. Cloudflare's range, whole seconds.
+	 */
+	codeUpdateDelaySeconds: z.number().int().min(0).max(86_400).optional(),
 	startedAt: z.number().finite(),
 	finishedAt: z.number().finite().optional(),
 })

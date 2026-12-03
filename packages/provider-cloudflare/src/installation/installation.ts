@@ -87,6 +87,7 @@ const deployPlatform = async (argv: readonly string[], forceDryRun: boolean): Pr
 				cwd,
 				dryRun: args.dryRun,
 				platformResources: 'allow',
+				...(component.codeUpdateDelay === undefined ? {} : { codeUpdateDelay: component.codeUpdateDelay }),
 				...(iam === undefined ? {} : { platformIam: iam }),
 				// An explicit namespace wins: a workflow scaffolded before the scheme existed names IAM's.
 				...(stateNamespace === undefined || stateNamespace === '' ? {} : { stateNamespace }),

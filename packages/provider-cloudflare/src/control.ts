@@ -22,7 +22,7 @@ import type {
 	ProviderSourceResolutionInput,
 	ProviderTerminalOutcome,
 } from '@fabrika/provider-contract'
-import { abortableWait, decodeEnvelope, isLeaseLoss, ProviderInvocationAbort } from '@fabrika/provider-contract'
+import { abortableWait, APPLICATION_CODE_UPDATE_DELAY_S, decodeEnvelope, isLeaseLoss, ProviderInvocationAbort } from '@fabrika/provider-contract'
 import { isCrossOrigin, isPolicyOrigin, MAX_CROSS_ORIGINS } from '@fabrika/proxy-core/headers'
 import { isProxyHost } from '@fabrika/proxy-core/manifest'
 import { z } from 'zod'
@@ -422,9 +422,14 @@ const settleOutcome = async (
 		...(outcome.exitCode === undefined ? {} : { exitCode: outcome.exitCode }),
 		...(outcome.artifactState === undefined ? {} : { artifactState: outcome.artifactState }),
 		...(outcome.state === 'failed' && outcome.untouched === true ? { untouched: true } : {}),
+		...(outcome.codeUpdateDelaySeconds === undefined ? {} : { codeUpdateDelaySeconds: outcome.codeUpdateDelaySeconds }),
 	}
 	if (outcome.iamReconcile === undefined) return terminal
-	const failed: ProviderTerminalOutcome = { state: 'failed', ...(outcome.artifactState === undefined ? {} : { artifactState: outcome.artifactState }) }
+	const failed: ProviderTerminalOutcome = {
+		state: 'failed',
+		...(outcome.artifactState === undefined ? {} : { artifactState: outcome.artifactState }),
+		...(outcome.codeUpdateDelaySeconds === undefined ? {} : { codeUpdateDelaySeconds: outcome.codeUpdateDelaySeconds }),
+	}
 	if (outcome.dryRun === true) {
 		await log('reconcile-schema refused: a dry run reported access')
 		return failed
@@ -448,12 +453,13 @@ const CODE_UPDATE_TIMEOUT_MS = 30_000
 
 /**
  * After a rollback deploy succeeded, reset the application's objects onto it at once, so the failed version's instance
- * stops answering now rather than up to 300 s later. Answers whether Cloudflare accepted it. A failure or a timeout
+ * stops answering now rather than up to `delay` seconds later. Answers whether Cloudflare accepted it. A failure or a timeout
  * leaves the deferred update, which still arrives; the rollback itself succeeded, so the run does too.
  */
 const rollbackCodeUpdate = async (
 	options: CloudflareControlOptions,
 	environment: ProviderEnvironment,
+	delay: number,
 	signal: AbortSignal,
 	log: (line: string) => void | Promise<void>,
 ): Promise<boolean> => {
@@ -465,7 +471,7 @@ const rollbackCodeUpdate = async (
 	} catch (error) {
 		signal.throwIfAborted()
 		const reason = error instanceof Error ? error.message : 'unknown error'
-		await log(`rollback: the immediate Durable Object code update failed (${reason}); the objects take the rollback up within 300 s`)
+		await log(`rollback: the immediate Durable Object code update failed (${reason}); the objects take the rollback up within ${delay} s`)
 		return false
 	}
 }
@@ -530,7 +536,8 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 		if (input.dryRun) return outcome
 		const settled = await settleOutcome(input.environment.access, outcome, async (line) => input.events.log(line))
 		if (settled.state !== 'succeeded' || input.rollback !== true) return settled
-		const replaced = await rollbackCodeUpdate(options, input.environment, input.signal, (line) => input.events.log(line))
+		const delay = settled.codeUpdateDelaySeconds ?? APPLICATION_CODE_UPDATE_DELAY_S
+		const replaced = await rollbackCodeUpdate(options, input.environment, delay, input.signal, (line) => input.events.log(line))
 		return replaced ? { ...settled, replacedRunning: true } : settled
 	},
 	reconcile: async (input) => {
@@ -545,7 +552,7 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 		}
 		const outcome = await settleOutcome(input.environment.access, recovery, log)
 		if (outcome.state === 'succeeded' && recovery.dryRun !== true && input.rollback === true) {
-			await rollbackCodeUpdate(options, input.environment, input.signal, log)
+			await rollbackCodeUpdate(options, input.environment, outcome.codeUpdateDelaySeconds ?? APPLICATION_CODE_UPDATE_DELAY_S, input.signal, log)
 		}
 		return {
 			state: outcome.state,

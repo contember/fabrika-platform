@@ -72,6 +72,7 @@ import type { DataOperationDto } from '@fabrika/control-contract'
 import { type DeployLocks, uuidv7 } from '@fabrika/platform'
 import {
 	abortableWait,
+	APPLICATION_CODE_UPDATE_DELAY_S,
 	isLeaseLoss,
 	isRefusalForGood,
 	type ProviderFilesObject,
@@ -163,6 +164,12 @@ export interface DeployPointer {
 	readonly filesLocation?: string | null
 }
 
+/** What a deploy that ran under an operation's lease reported (`ProviderTerminalOutcome`). */
+export interface OperationDeployed {
+	readonly replacedRunning: boolean
+	readonly codeUpdateDelaySeconds?: number
+}
+
 /**
  * The deploys a restore or a files bucket relocation runs itself under its lease (ADR-0070 §9, §12): each redeploys what
  * the environment runs now, with the pointer the step names; and the rollback deploy of a failed bookmark migration
@@ -174,9 +181,9 @@ export interface OperationDeploys {
 	/**
 	 * Runs the pending run `runId` under `lease` with `pointer` written over the recorded one, and settles it as far as it
 	 * can. Answers whether this deploy's provider confirmed that nothing runs the version it replaced (`replacedRunning`);
-	 * a run settled any other way is unconfirmed.
+	 * a run settled any other way is unconfirmed. `codeUpdateDelaySeconds` is the delay the deploy reported, when it did.
 	 */
-	run(lease: Lease, runId: string, pointer: DeployPointer): Promise<{ readonly replacedRunning: boolean }>
+	run(lease: Lease, runId: string, pointer: DeployPointer): Promise<OperationDeployed>
 	/**
 	 * Ends a bookmark migration's own run as the migration ended (ADR-0069 §3): its provider's success alone leaves it
 	 * running. Nothing changes once it ended.
@@ -393,11 +400,19 @@ function bookmarkMigrationStep(step: DataOperationStep): BookmarkMigrationStep {
 	return known
 }
 
+/** What a wait for a new version's answer adds to the deploy's code update delay. */
+const NEW_VERSION_MARGIN_S = 60
+
 /**
- * How long a bookmark migration waits for the new version's answer after a deploy: Cloudflare's `max_delay` of 300 s,
- * during which the old instance of an active object keeps answering, and a margin.
+ * How long a bookmark migration waits for the new version's answer after a deploy: the code update delay the deploy
+ * reported, during which the old instance of an active object keeps answering, and a margin. A deploy that reported none
+ * (an older runner, or a run another invocation settled) ran at `APPLICATION_CODE_UPDATE_DELAY_S`.
  */
-export const NEW_VERSION_DEADLINE_S = 300 + 60
+export const newVersionDeadlineSeconds = (reported: number | undefined): number =>
+	(reported ?? APPLICATION_CODE_UPDATE_DELAY_S) + NEW_VERSION_MARGIN_S
+
+/** The wait after a deploy that reported no code update delay. */
+export const NEW_VERSION_DEADLINE_S = newVersionDeadlineSeconds(undefined)
 /**
  * How long the object stays `inspect` after a rollback deploy whose provider confirmed that nothing runs the failed
  * version any more: the time Cloudflare's immediate code update takes to reach the object, with a margin.
@@ -405,6 +420,15 @@ export const NEW_VERSION_DEADLINE_S = 300 + 60
 export const REPLACED_VERSION_DEADLINE_S = 30
 /** The pause between `migrate` requests while the old version still answers. */
 const NEW_VERSION_POLL_MS = 10_000
+
+/**
+ * How a failed migration's rollback deploy ended (`revertDeploy`), and the code update delay it reported when this
+ * invocation deployed it.
+ */
+type RevertDeploy = {
+	readonly status: 'succeeded' | 'replaced' | 'failed' | 'not_started' | 'unsettled'
+	readonly codeUpdateDelaySeconds?: number
+}
 
 export type DataOperationOutcome =
 	| { readonly kind: 'busy' }
@@ -530,8 +554,11 @@ export interface StartMigrationInput {
 	readonly actor: string
 	/** The run whose deploy brings the migration: it is the operation's own deploy. */
 	readonly runId: string
-	/** Deploys that run under the operation's lease, and settles it as far as it can; the run's row then says how it ended. */
-	readonly deploy: () => Promise<void>
+	/**
+	 * Deploys that run under the operation's lease, and settles it as far as it can; the run's row then says how it ended.
+	 * Answers the code update delay the deploy reported, when it did.
+	 */
+	readonly deploy: () => Promise<{ readonly codeUpdateDelaySeconds?: number }>
 	/** The candidate records the migration bookmark: the operation restricts nothing and takes no backup (ADR-0069 §3). */
 	readonly recordsBookmark: boolean
 	/** The candidate brings a migration with a `dataLoss` statement: a committed one gets no rollback deploy. */
@@ -1012,7 +1039,7 @@ class OperationDriver {
 		private readonly lease: Lease,
 		private readonly target: OpsTarget,
 		/** The deploy of a migration's run, which only the holder running that run has; a successor reads the run's row. */
-		private runDeploy?: () => Promise<void>,
+		private runDeploy?: () => Promise<{ readonly codeUpdateDelaySeconds?: number }>,
 	) {}
 
 	private get records() {
@@ -1238,8 +1265,8 @@ class OperationDriver {
 			case 'revert': {
 				// A fresh run each time: a rollback run that failed is never resumed.
 				const reverted = await this.revertDeploy(row)
-				if (reverted === 'unsettled') return { kind: 'done', result: 'interrupted' }
-				if (reverted !== 'succeeded' && reverted !== 'replaced') return await this.failed(row, ROLLBACK_FAILED_CODE)
+				if (reverted.status === 'unsettled') return { kind: 'done', result: 'interrupted' }
+				if (reverted.status !== 'succeeded' && reverted.status !== 'replaced') return await this.failed(row, ROLLBACK_FAILED_CODE)
 				return { kind: 'next', row: await this.advance(row, { step: 'check', deadlineAt: this.replacedDeadline(reverted) }) }
 			}
 			case 'check': {
@@ -1441,7 +1468,7 @@ class OperationDriver {
 			case 'deploy': {
 				const deploy = this.runDeploy
 				this.runDeploy = undefined
-				if (deploy !== undefined) await deploy()
+				const deployed = deploy === undefined ? {} : await deploy()
 				const run = await this.migrationRun(row)
 				const current = await this.require(row.id)
 				// Nothing was restricted, so the environment stays open whichever way a deploy that never uploaded ended.
@@ -1450,7 +1477,7 @@ class OperationDriver {
 				}
 				// A provider that failed after it uploaded may have left the new version to migrate: its answer decides.
 				if (run.status !== 'failed' && current.deployed !== 1) return { kind: 'done', result: 'interrupted' }
-				return { kind: 'next', row: await this.advance(current, { step: 'migrate', deadlineAt: this.deadline() }) }
+				return { kind: 'next', row: await this.advance(current, { step: 'migrate', deadlineAt: this.deadline(deployed.codeUpdateDelaySeconds) }) }
 			}
 			case 'migrate': {
 				const files = await this.runMigrationFiles(row)
@@ -1496,10 +1523,10 @@ class OperationDriver {
 				// The migration failed, so its run did; it ends first, as an environment runs one run at a time.
 				await this.finishRun(row, 'failed')
 				const reverted = await this.revertDeploy(row)
-				if (reverted === 'unsettled') return { kind: 'done', result: 'interrupted' }
-				if (reverted !== 'succeeded' && reverted !== 'replaced') return await close(row)
+				if (reverted.status === 'unsettled') return { kind: 'done', result: 'interrupted' }
+				if (reverted.status !== 'succeeded' && reverted.status !== 'replaced') return await close(row)
 				// A rewound object waits in `inspect` for the failed instance to go; otherwise `check` waits for an `ok`.
-				const deadlineAt = row.target_mode === 'inspect' ? this.replacedDeadline(reverted) : this.deadline()
+				const deadlineAt = row.target_mode === 'inspect' ? this.replacedDeadline(reverted) : this.deadline(reverted.codeUpdateDelaySeconds)
 				return { kind: 'next', row: await this.advance(row, { step: 'check', deadlineAt }) }
 			}
 			case 'check': {
@@ -1590,17 +1617,17 @@ class OperationDriver {
 		}
 	}
 
-	/** Unix seconds: when the new version's answer is overdue, counted from now. */
-	private deadline(): number {
-		return Math.ceil(this.now() / 1000) + NEW_VERSION_DEADLINE_S
+	/** Unix seconds: when the new version's answer is overdue, counted from now, after a deploy that reported `delay`. */
+	private deadline(delay?: number): number {
+		return Math.ceil(this.now() / 1000) + newVersionDeadlineSeconds(delay)
 	}
 
 	/**
 	 * Unix seconds: when the failed version's instance is gone after a rollback deploy, counted from now. Only a confirmed
 	 * replacement (`replaced`, from the invocation that deployed) shortens it; anything else waits for the deferred update.
 	 */
-	private replacedDeadline(reverted: 'succeeded' | 'replaced'): number {
-		return reverted === 'replaced' ? Math.ceil(this.now() / 1000) + REPLACED_VERSION_DEADLINE_S : this.deadline()
+	private replacedDeadline(reverted: RevertDeploy): number {
+		return reverted.status === 'replaced' ? Math.ceil(this.now() / 1000) + REPLACED_VERSION_DEADLINE_S : this.deadline(reverted.codeUpdateDelaySeconds)
 	}
 
 	private now(): number {
@@ -1613,9 +1640,9 @@ class OperationDriver {
 	 * restore's deploy: `not_started` when no provider accepted it or there is nothing to redeploy, `unsettled` while no
 	 * outcome is known.
 	 */
-	private async revertDeploy(row: DataOperationRow): Promise<'succeeded' | 'replaced' | 'failed' | 'not_started' | 'unsettled'> {
+	private async revertDeploy(row: DataOperationRow): Promise<RevertDeploy> {
 		const deploys = this.deps.deploys
-		if (deploys === undefined) return 'unsettled'
+		if (deploys === undefined) return { status: 'unsettled' }
 		let runId = row.revert_run_id
 		if (runId === null) {
 			runId = uuidv7()
@@ -1626,21 +1653,22 @@ class OperationDriver {
 		if (run === null) {
 			const source = await redeployable(this.deps, this.target, row.run_id ?? undefined)
 			this.lease.assertHeld()
-			if (source === null) return 'not_started'
+			if (source === null) return { status: 'not_started' }
 			run = await this.deps.repositories.runs.createRun({ id: runId, appId: row.app_id, env: row.env, ...source, trigger: 'manual', actor: row.actor })
 		}
 		// Only this invocation's own deploy can confirm the replacement; a run found settled is unconfirmed.
-		let replaced = false
+		let deployed: OperationDeployed = { replacedRunning: false }
 		if (run.status === 'pending' || run.status === 'running') {
-			replaced = (await deploys.run(this.lease, runId, {})).replacedRunning
+			deployed = await deploys.run(this.lease, runId, {})
 			this.lease.assertHeld()
 			run = await this.deps.repositories.runs.getRun(runId)
 			this.lease.assertHeld()
 			if (run === null) throw new Error("a migration's rollback run vanished")
 		}
-		if (run.status === 'succeeded') return replaced ? 'replaced' : 'succeeded'
-		if (run.status === 'awaiting_approval' || (run.status === 'failed' && run.external_run_id === null)) return 'not_started'
-		return run.status === 'failed' ? 'failed' : 'unsettled'
+		const delay = deployed.codeUpdateDelaySeconds === undefined ? {} : { codeUpdateDelaySeconds: deployed.codeUpdateDelaySeconds }
+		if (run.status === 'succeeded') return { status: deployed.replacedRunning ? 'replaced' : 'succeeded', ...delay }
+		if (run.status === 'awaiting_approval' || (run.status === 'failed' && run.external_run_id === null)) return { status: 'not_started' }
+		return { status: run.status === 'failed' ? 'failed' : 'unsettled' }
 	}
 
 	/**

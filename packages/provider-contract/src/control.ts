@@ -241,7 +241,21 @@ export interface ProviderTerminalOutcome {
 	 * waits for the deferred update.
 	 */
 	readonly replacedRunning?: true
+	/**
+	 * The longest a running instance of the replaced version keeps answering after the deploy, in seconds (Cloudflare: the
+	 * deferred Durable Object code update's `max_delay` the runner deployed with). Absent means the runner did not report
+	 * it, and Control assumes `APPLICATION_CODE_UPDATE_DELAY_S`.
+	 */
+	readonly codeUpdateDelaySeconds?: number
 }
+
+/**
+ * How long a running instance of an application's replaced version may keep answering after a deploy, in seconds: the
+ * deferred Durable Object code update the Cloudflare provider pins for every application Worker, which is also
+ * Cloudflare's default. Control waits this long, plus a margin, for a new version when a deploy reports no delay.
+ * Invariant: a relocation's `confirm`, a resumed operation and `reconcile` assume this value; persist the reported delay before raising it.
+ */
+export const APPLICATION_CODE_UPDATE_DELAY_S = 300
 
 /** Running means external settlement is unresolved, including an ambiguous submission response. */
 export type ProviderDeployOutcome = ProviderTerminalOutcome | { readonly state: 'running' }

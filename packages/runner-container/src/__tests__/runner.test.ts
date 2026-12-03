@@ -5,6 +5,7 @@ import {
 	DEPLOY_VALUES_FILE_ENV,
 	RUNNER_OUTCOME_FILE_ENV,
 } from '@fabrika/provider-cloudflare/runner'
+import { APPLICATION_CODE_UPDATE_DELAY_S } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -1306,6 +1307,7 @@ describe('build sandbox', () => {
 		const rec: RecordedSpawn[] = []
 		const status = await new Runner(baseJob(), withSandbox(makeSpawner(rec, (spec) => ({ exitCode: isBuild(spec) ? 2 : 0 })))).run()
 		expect(status).toMatchObject({ state: 'failed', exitCode: 2, error: 'the build failed (exit 2)', untouched: true })
+		expect(status.codeUpdateDelaySeconds).toBeUndefined()
 		expect(rec.some(({ spec }) => isDeploy(spec))).toBe(false)
 	})
 
@@ -1332,6 +1334,16 @@ describe('build sandbox', () => {
 		expect(budgets[1]).toBe((budgets[0] ?? 0) - 60_000)
 		expect(seen).toContain(stopped)
 		expect(rec.some(({ spec }) => isDeploy(spec))).toBe(false)
+	})
+
+	test('a run whose deploy ran reports the code update delay it deployed the application at, succeeded or failed; a dry run none', async () => {
+		for (const exitCode of [0, 1]) {
+			const status = await new Runner(baseJob(), withSandbox(makeSpawner([], (spec) => ({ exitCode: isDeploy(spec) ? exitCode : 0 })))).run()
+			expect(status).toMatchObject({ state: exitCode === 0 ? 'succeeded' : 'failed', codeUpdateDelaySeconds: APPLICATION_CODE_UPDATE_DELAY_S })
+		}
+		const dry = await new Runner(baseJob({ dryRun: true }), withSandbox(makeSpawner([], () => ({ exitCode: 0 })))).run()
+		expect(dry.state).toBe('succeeded')
+		expect(dry.codeUpdateDelaySeconds).toBeUndefined()
 	})
 
 	test('an output the copier refuses fails the run with its one line, and the deploy never runs', async () => {

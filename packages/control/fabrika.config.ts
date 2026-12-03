@@ -10,7 +10,7 @@
 // ONE place; the two entry points differ only in what surrounds it.
 //
 // Secrets are never inlined: the vault key and the platform credentials are declared by NAME in
-// `pipeline.secrets` and provisioned out-of-band (`wrangler secret put` / `.dev.vars`). GitHub App keys
+// `pipeline.secrets` and uploaded with the Worker's version at deploy (`.dev.vars` locally). GitHub App keys
 // are not among them: each source connection's key lives in the vault (ADR-0029).
 
 import { readAppAgentSkill } from '@fabrika/app/agent-skill'
@@ -151,7 +151,7 @@ export const controlEmailSecrets = (source: EnvironmentSource = process.env): st
 }
 
 /**
- * Runtime Worker secrets fabrika needs, provisioned via `wrangler secret put` at deploy. Their VALUES are read from the
+ * Runtime Worker secrets fabrika needs, uploaded with the Worker's version at deploy. Their VALUES are read from the
  * environment by name at deploy time (never inlined here):
  *   - FABRIKA_CONTROL_VAULT_KEY — the vault master key (KEK) for the encrypted D1 secret vault, which also holds every
  *     GitHub source connection's App key.

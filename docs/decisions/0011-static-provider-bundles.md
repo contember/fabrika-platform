@@ -135,7 +135,7 @@ blobs, locks). The composition root binds one runtime implementation set to one 
   adding a choice. A plain `deploy()` is shorter and equally testable.
 - **One fixed plan with per-step conditionals, or a superset plan with no-op steps.**
   Rejected: the clouds differ in the shape of the sequence, not in step bodies. A no-op
-  `sync-secrets` step is a false entry in the deploy log.
+  secrets step is a false entry in the deploy log.
 - **One shared collaborator bundle passed to `deploy()`.** Rejected: a Zerops deploy has no
   shell or filesystem, so most members would be meaningless to it.
 - **`*WithBinding` variants of `resolveSource`/`deploy`.** Rejected: two entry points for one
