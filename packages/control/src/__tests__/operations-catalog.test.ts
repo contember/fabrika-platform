@@ -369,6 +369,88 @@ describe('Control Operations catalog projection', () => {
 		expect((await harness.repositories.operationsCatalog.getActiveIngestConfig('app-a', 'prod'))?.activated_revision).toBe(2)
 	})
 
+	test('maintenance retries a pending revision although nothing else is due', async () => {
+		let now = 1_000
+		const harness = createHarness(() => now)
+		await harness.repositories.registry.createApp({ id: 'app-a', repoUrl: 'github.com/acme/app-a' })
+		await harness.repositories.registry.upsertAppEnv(providerEnvironment('app-a', 'prod'))
+		const service = new CatalogService()
+		const deps = {
+			catalog: harness.repositories.operationsCatalog,
+			locks: makeFakeLock(harness.repositories),
+			service,
+			syncKey: SYNC_KEY,
+			operationsOrigin: 'https://errors.example.test',
+			now: () => now,
+		}
+		expect(await projectOperationsCatalogChange(deps)).toEqual({ outcome: 'applied', revision: 1 })
+		// A change sync whose delivery failed after an earlier success: the projection, the rows and the last success are
+		// all as the skip wants them; only the pending revision is left.
+		service.acceptThenDrop = true
+		now += 60
+		expect(await projectOperationsCatalogChange(deps)).toEqual({ outcome: 'failed', revision: 2 })
+		const pending = await harness.repositories.operationsCatalog.getState()
+		expect(pending).toMatchObject({ desiredRevision: 2, appliedRevision: 1, lastSuccessAt: 1_000 })
+		expect(pending.lastSnapshotHash).toBe(pending.appliedSnapshotHash)
+
+		now += 300
+		expect(await replayOperationsCatalog(deps)).toEqual({ outcome: 'unchanged', revision: 2 })
+		expect(service.requests.map((request) => request.revision)).toEqual([1, 2, 2])
+		expect(await harness.repositories.operationsCatalog.getState()).toMatchObject({ desiredRevision: 2, appliedRevision: 2 })
+	})
+
+	test('maintenance rewrites the DSNs on its next pass when the Operations origin changed', async () => {
+		let now = 1_000
+		const harness = createHarness(() => now)
+		await harness.repositories.registry.createApp({ id: 'app-a', repoUrl: 'github.com/acme/app-a' })
+		await harness.repositories.registry.upsertAppEnv(providerEnvironment('app-a', 'prod'))
+		const service = new CatalogService()
+		const deps = {
+			catalog: harness.repositories.operationsCatalog,
+			locks: makeFakeLock(harness.repositories),
+			service,
+			syncKey: SYNC_KEY,
+			operationsOrigin: 'https://errors.example.test',
+			now: () => now,
+		}
+		expect(await projectOperationsCatalogChange(deps)).toEqual({ outcome: 'applied', revision: 1 })
+		now += 300
+		expect(await replayOperationsCatalog(deps)).toEqual({ outcome: 'unchanged', revision: 1 })
+		expect(service.requests).toHaveLength(1)
+
+		now += 300
+		const moved = { ...deps, operationsOrigin: 'https://operations.example.test' }
+		expect(await replayOperationsCatalog(moved)).toEqual({ outcome: 'applied', revision: 2 })
+		const config = await harness.repositories.operationsCatalog.getActiveIngestConfig('app-a', 'prod')
+		expect(config?.dsn).toBe(`https://${config?.public_key}@operations.example.test/100000000000000001`)
+		now += 300
+		expect(await replayOperationsCatalog(moved)).toEqual({ outcome: 'unchanged', revision: 2 })
+		expect(service.requests).toHaveLength(2)
+	})
+
+	test('maintenance records a failure on every pass while the Operations origin is invalid', async () => {
+		let now = 1_000
+		const harness = createHarness(() => now)
+		await harness.repositories.registry.createApp({ id: 'app-a', repoUrl: 'github.com/acme/app-a' })
+		await harness.repositories.registry.upsertAppEnv(providerEnvironment('app-a', 'prod'))
+		const deps = {
+			catalog: harness.repositories.operationsCatalog,
+			locks: makeFakeLock(harness.repositories),
+			service: new CatalogService(),
+			syncKey: SYNC_KEY,
+			operationsOrigin: 'https://errors.example.test',
+			now: () => now,
+		}
+		expect(await projectOperationsCatalogChange(deps)).toEqual({ outcome: 'applied', revision: 1 })
+		// A trailing slash is not an origin: `buildOperationsDsn` refuses it.
+		const invalid = { ...deps, operationsOrigin: 'https://errors.example.test/' }
+		now += 300
+		expect((await replayOperationsCatalog(invalid)).outcome).toBe('failed')
+		expect((await harness.repositories.operationsCatalog.getState()).lastError).toBe('operations catalog sync failed')
+		now += 300
+		expect((await replayOperationsCatalog(invalid)).outcome).toBe('failed')
+	})
+
 	test('maintenance without a configured transport still records the failure instead of skipping', async () => {
 		let now = 1_000
 		const harness = createHarness(() => now)

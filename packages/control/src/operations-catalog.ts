@@ -10,6 +10,7 @@ import type { DeployLocks, HttpService } from '@fabrika/platform'
 import { ProviderInvocationAbort } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import type { OperationsCatalogRepository } from './db'
+import type { OperationsCatalogSnapshotRow } from './db/operations-catalog'
 import { acquireLease, CATALOG_LEASE_KEY, type Lease, type LeaseClock } from './lease'
 import { canonicalPublicOrigin, PublicOriginValidationError } from './public-origin'
 
@@ -33,7 +34,9 @@ const MAX_HANDOFF_PASSES = 2
 const RELEASE_TIMEOUT_MS = 5_000
 /**
  * How old the last snapshot Operations accepted may be before maintenance sends a full one although nothing changed.
- * In between, a pass that finds nothing to deliver reads the projection and stops (`settledRevision`).
+ * In between, a pass that finds nothing to deliver reads the projection and stops (`settledRevision`). The full pass
+ * runs on the first maintenance pass at or after this age, so Operations hears from Control at least every
+ * `FULL_PASS_INTERVAL_S` plus one maintenance period (65 minutes on the five-minute cron).
  */
 export const FULL_PASS_INTERVAL_S = 3_600
 
@@ -106,7 +109,7 @@ async function runCatalogSync(
 	try {
 		const transport = catalogTransport(deps)
 		if (mode === 'maintenance' && !('error' in transport)) {
-			const settled = await settledRevision(deps.catalog, deps.now ?? unixSeconds)
+			const settled = await settledRevision(deps.catalog, deps.now ?? unixSeconds, transport.operationsOrigin)
 			if (settled !== null) {
 				logCatalogSync('unchanged', settled)
 				return { outcome: 'unchanged', revision: settled }
@@ -158,17 +161,22 @@ function catalogTransport(
 
 /**
  * The applied revision when the maintenance pass has nothing to deliver, else `null`. Nothing to deliver means: no
- * revision is pending, every source holds an active ingest configuration, the projection hashes to the snapshot
- * Operations last accepted, and Operations accepted a snapshot less than `FULL_PASS_INTERVAL_S` ago. The last condition
- * keeps the replay a repair for what Control cannot see from its own tables: an Operations database that was lost or
- * restored from an older dump (backlog 200) gets the full snapshot again within that interval, as a new revision.
- * A registry change never waits for it: it advances the desired revision and delivers on its own (`markDirty`).
+ * revision is pending, every source holds an active ingest configuration whose DSN is the one the configured Operations
+ * origin builds, the projection hashes to the snapshot Operations last accepted, and Operations accepted a snapshot less
+ * than `FULL_PASS_INTERVAL_S` ago.
+ *
+ * The DSN check covers what the hash does not: the origin is a Control setting, not catalog content, so a changed origin
+ * is rewritten and an invalid one fails, on the next pass. The interval keeps the replay a repair for what Control cannot
+ * see from its own tables: an Operations database that was lost or restored from an older dump (backlog 200) gets the
+ * full snapshot again, as a new revision, on the first pass at or after the interval, so within the interval plus one
+ * maintenance period. A registry change never waits for it: it advances the desired revision and delivers on its own.
  */
-async function settledRevision(catalog: OperationsCatalogRepository, now: () => number): Promise<number | null> {
+async function settledRevision(catalog: OperationsCatalogRepository, now: () => number, operationsOrigin: string): Promise<number | null> {
 	const snapshot = await catalog.snapshot()
 	const { state } = snapshot
-	if (state.desiredRevision !== state.appliedRevision || snapshot.inactive > 0) return null
+	if (state.desiredRevision !== state.appliedRevision) return null
 	if (state.lastSuccessAt === null || now() - state.lastSuccessAt >= FULL_PASS_INTERVAL_S) return null
+	if (!snapshot.sources.every((source) => activeUnder(source, operationsOrigin))) return null
 	let sources: OperationsCatalogSource[]
 	try {
 		sources = snapshot.sources.map(projectSource)
@@ -179,6 +187,17 @@ async function settledRevision(catalog: OperationsCatalogRepository, now: () => 
 	}
 	const snapshotHash = await operationsCatalogSnapshotHash(sources)
 	return snapshotHash === state.appliedSnapshotHash ? state.appliedRevision : null
+}
+
+/** Whether a reconcile activated the source's configuration with the DSN `operationsOrigin` builds for it now. */
+function activeUnder(source: OperationsCatalogSnapshotRow, operationsOrigin: string): boolean {
+	if (source.activated_revision === null || source.ingest_project_id === null || source.dsn === null) return false
+	try {
+		return source.dsn === buildOperationsDsn(operationsOrigin, source.public_key, source.ingest_project_id)
+	} catch {
+		// An origin `buildOperationsDsn` refuses: the full pass records the failure against a revision.
+		return false
+	}
 }
 
 function unixSeconds(): number {

@@ -57,12 +57,17 @@ export interface OperationsCatalogSyncState {
 	lastError: string | null
 }
 
+/** A projected source with the ingest configuration the last reconcile activated for it, if any. */
+export interface OperationsCatalogSnapshotRow extends OperationsCatalogProjectionRow {
+	ingest_project_id: string | null
+	dsn: string | null
+	activated_revision: number | string | null
+}
+
 export interface OperationsCatalogSnapshot {
 	revision: number
 	state: OperationsCatalogSyncState
-	sources: OperationsCatalogProjectionRow[]
-	/** Sources whose ingest configuration no reconcile has activated yet. */
-	inactive: number
+	sources: OperationsCatalogSnapshotRow[]
 }
 
 /**
@@ -100,45 +105,38 @@ export class OperationsCatalogRepository {
 	}
 
 	/**
-	 * Read one transactionally consistent revision + complete source snapshot, with the sync state it was read at and how
-	 * many of its sources hold no active ingest configuration yet.
+	 * Read one transactionally consistent revision + complete source snapshot, with the sync state it was read at and
+	 * each source's activated ingest configuration.
 	 */
 	async snapshot(): Promise<OperationsCatalogSnapshot> {
 		await this.ensureIngestConfigs()
-		const results = await this.db.batch<OperationsCatalogSyncStateRow | OperationsCatalogProjectionRow | { inactive: number | string }>([
+		const results = await this.db.batch<OperationsCatalogSyncStateRow | OperationsCatalogSnapshotRow>([
 			this.db.prepare(`SELECT
 					desired_revision, applied_revision, attempted_revision,
 					last_snapshot_hash, applied_snapshot_hash,
 					last_attempt_at, last_success_at, last_error
 				FROM operations_catalog_sync WHERE singleton = 1`),
 			this.db.prepare(`SELECT e.app_id, e.env, e.domain, e.public_origin,
-					c.service_key, c.credential_id, c.public_key
+					c.service_key, c.credential_id, c.public_key,
+					c.ingest_project_id, c.dsn, c.activated_revision
 				FROM app_envs e
 				JOIN apps a ON a.id = e.app_id
 				JOIN operations_ingest_configs c ON c.app_id = e.app_id AND c.env = e.env
 				ORDER BY e.app_id, e.env`),
-			this.db.prepare(`SELECT COUNT(*) AS inactive
-				FROM app_envs e
-				JOIN apps a ON a.id = e.app_id
-				JOIN operations_ingest_configs c ON c.app_id = e.app_id AND c.env = e.env
-				WHERE c.dsn IS NULL OR c.ingest_project_id IS NULL OR c.activated_revision IS NULL`),
 		])
 		const state = results[0]?.results[0]
 		if (state === undefined || !('desired_revision' in state)) {
 			throw new Error('operations catalog sync state is missing')
 		}
-		const sources: OperationsCatalogProjectionRow[] = []
+		const sources: OperationsCatalogSnapshotRow[] = []
 		for (const row of results[1]?.results ?? []) {
 			if (!('app_id' in row)) throw new Error('invalid operations catalog projection row')
 			sources.push(row)
 		}
-		const count = results[2]?.results[0]
-		if (count === undefined || !('inactive' in count)) throw new Error('invalid operations catalog readiness row')
 		return {
 			revision: catalogInteger(state.desired_revision, 'desired_revision'),
 			state: catalogState(state),
 			sources,
-			inactive: catalogInteger(count.inactive, 'inactive'),
 		}
 	}
 

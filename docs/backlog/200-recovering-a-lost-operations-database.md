@@ -16,9 +16,9 @@ report with), alert rules, notification channels, releases and source maps. Cont
 (`packages/operations/src/catalog.ts`, the sync key), but it is not verified that a reconcile recreates sources and
 ingest credentials that the applications' deployed DSNs still name, or what a restore to an older dump does to them.
 Control's maintenance skips the reconcile while its own projection still hashes to the snapshot Operations last
-accepted, but sends a full snapshot again once that acceptance is `FULL_PASS_INTERVAL_S` (an hour) old
-(`packages/control/src/operations-catalog.ts`). So a lost or rewound `operationsdb` gets its next reconcile within an
-hour, or at once on any registry change. This item has to show what that reconcile restores.
+accepted, but sends a full snapshot again on the first pass after that acceptance is `FULL_PASS_INTERVAL_S` (an hour)
+old (`packages/control/src/operations-catalog.ts`). So a lost or rewound `operationsdb` gets its next reconcile within
+the interval plus one maintenance period (65 minutes on the five-minute cron), or at once on any registry change. This item has to show what that reconcile restores.
 
 ## Approach / acceptance
 
