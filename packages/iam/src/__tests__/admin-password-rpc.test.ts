@@ -86,13 +86,18 @@ function passwordServices(h: Harness, email: EmailSender | null = null, oidc: bo
 	return h.makeServices({ authentication: { oidc, password: true }, email, issuer: ORIGIN })
 }
 
-function directContext(h: Harness, services: Services, adminId: string): AdminContext {
+function directContext(
+	h: Harness,
+	services: Services,
+	adminId: string,
+	administration: AdminContext['administration'] = { kind: 'installation' },
+): AdminContext {
 	return {
 		services,
 		request: new Request(`${ORIGIN}/admin/rpc`, { method: 'POST' }),
 		url: new URL(`${ORIGIN}/admin/rpc`),
 		admin: { id: adminId, type: 'user', label: 'Admin', permissions: [{ action: 'iam.admin', scope: null, source: 'grant' }], session: true },
-		administration: { kind: 'installation' },
+		administration,
 		app: 'fabrika-iam',
 		requestId: 'request-password-admin',
 		client: { ip: null, userAgent: null },
@@ -491,6 +496,38 @@ describe('password administration delivery and audit', () => {
 
 		expect(failure).toEqual({ status: 409, message: 'principal holds no grant at the application' })
 		expect(storedActionApps(h, user)).toEqual([])
+	})
+
+	test('a user administrator names only an application it administers, and learns nothing of any other', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		await h.repositories.handoff.setReturnOrigins(APP, [APP_ORIGIN])
+		await h.repositories.handoff.setReturnOrigins('other-app', ['https://other.example.test'])
+		const user = seedUser(h.sqlite, { sub: null, email: 'scoped-person@example.com' })
+		seedGrant(h.sqlite, user, 'viewer', null, APP)
+		const messages: EmailMessage[] = []
+		const sender: EmailSender = {
+			capabilities: { idempotent: true, confirmation: 'sync', maxBatch: 1 },
+			async send(message) {
+				messages.push(message)
+				return { status: 'accepted', provider: 'test', messageId: `message-${messages.length}` }
+			},
+		}
+		const c = directContext(h, passwordServices(h, sender), adminId, { kind: 'users', apps: [APP] })
+
+		// A registered application outside the scope and an unknown id answer alike.
+		for (const app of ['other-app', 'unknown-app']) {
+			const failure = await failureOf(() => adminUseCases.issuePasswordEnrollment(c, { principalId: user, app }))
+			expect(failure).toEqual({ status: 403, message: `'${app}' is outside the applications you administer` })
+		}
+		expect(storedActionApps(h, user)).toEqual([])
+		expect(messages).toHaveLength(0)
+
+		const result = await adminUseCases.issuePasswordEnrollment(c, { principalId: user, app: APP })
+
+		expect(result).toEqual({ delivery: 'email', email: 'scoped-person@example.com', expiresAt: expect.any(Number) })
+		expect(storedActionApps(h, user)).toEqual([APP])
+		expect(messages[0]?.text).toContain(`/auth/password/enroll?app=${APP}#token=`)
 	})
 
 	test('an empty application id is a malformed request', async () => {

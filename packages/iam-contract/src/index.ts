@@ -652,8 +652,8 @@ export interface UpdatePrincipalInput extends UpdatePrincipalRequest, PrincipalI
  * page and mail name no application, and the completed action lands on the installation's landing (the console).
  * With `app` it is that application's, as an action the application's own forgot-password link issues: its page and
  * mail take the application's words, and the completed action lands on the application's first registered return
- * origin. The application must have a registered return origin and the principal must hold an active grant at it,
- * else the call answers 409 and issues nothing.
+ * origin. The principal must hold an active grant at the application and it must have a registered return origin,
+ * else the call answers 409 and issues nothing; a user administrator names only an application it administers (403).
  */
 export interface IssuePasswordActionInput extends PrincipalIdInput {
 	app?: string

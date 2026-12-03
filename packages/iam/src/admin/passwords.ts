@@ -5,7 +5,7 @@ import { type PrincipalRow } from '../db'
 import { deliverPasswordAction, issuePasswordAction } from '../password-service'
 import { reachesCrossAppAuthority } from '../resolve'
 import { type AdminContext, adminEvent, fail } from './context'
-import { requireActableTarget } from './user-admin'
+import { requireActableTarget, requireManagedApp } from './user-admin'
 
 async function passwordUser(c: AdminContext, id: string, requireActive: boolean = true): Promise<PrincipalRow> {
 	if (!c.services.config.authentication.password.enabled) {
@@ -26,19 +26,22 @@ async function passwordUser(c: AdminContext, id: string, requireActive: boolean 
  * application's, as an action its own forgot-password link issues, and lands on its first registered return origin.
  * `app` picks words and a registered landing, never authority, but the administrator names it for a person who is to
  * end up inside, so both halves are checked here and refused rather than quietly replaced by the installation's:
- * an application with no registered origin would land on the console after all, and a person without an active grant
- * at the application would land on a page that refuses them.
+ * a person without an active grant at the application would land on a page that refuses them, and an application with
+ * no registered origin would land on the console after all.
  */
 async function actionPresentation(c: AdminContext, principal: PrincipalRow, app: string | undefined): Promise<AppPresentation> {
 	if (app === undefined) return INSTALLATION_PRESENTATION
-	// An e-mail shows no brand (`INSTALLATION_PRESENTATION`), and the action keeps only the application and the language.
-	const presentation = await presentationFor(c.services, app, { brand: null })
-	if (presentation.app !== app || presentation.landing === null) return fail(409, 'application has no registered origin')
+	// A user administrator names only an application it administers (ADR-0058), and learns nothing of any other: the
+	// scope and the grant are asked before the registry, so an application it does not reach answers the same either way.
+	requireManagedApp(c, app)
 	// The grants a token for the application would read: a cross-app grant reaches only a platform audience (ADR-0022 rule 6).
 	const grants = await c.services.repositories.grants.getActiveGrantsForApp(principal.id, app, {
 		includeCrossApp: reachesCrossAppAuthority(c.services.config, app),
 	})
 	if (grants.length === 0) return fail(409, 'principal holds no grant at the application')
+	// An e-mail shows no brand (`INSTALLATION_PRESENTATION`), and the action keeps only the application and the language.
+	const presentation = await presentationFor(c.services, app, { brand: null })
+	if (presentation.app !== app || presentation.landing === null) return fail(409, 'application has no registered origin')
 	return presentation
 }
 
