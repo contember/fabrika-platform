@@ -126,7 +126,8 @@ describe('generateSqliteSchema', () => {
 			app(`CREATE TABLE plain (id INTEGER PRIMARY KEY, label TEXT);
 CREATE TABLE ascending (id INTEGER PRIMARY KEY ASC, label TEXT);
 CREATE TABLE constrained (id INTEGER, label TEXT, PRIMARY KEY (id DESC));
-CREATE TABLE descending (id INTEGER PRIMARY KEY DESC, label TEXT);`),
+CREATE TABLE descending (id INTEGER PRIMARY KEY DESC, label TEXT);
+CREATE TABLE strict_descending (id INTEGER PRIMARY KEY DESC, label TEXT) STRICT;`),
 		])
 		for (const [table, name] of [['plain', 'PlainTable'], ['ascending', 'AscendingTable'], ['constrained', 'ConstrainedTable']] as const) {
 			expect(interfaceOf(source, name)).toBe(`export interface ${name} {\n\tid: Generated<number>\n\tlabel: string | null\n}\n`)
@@ -135,6 +136,9 @@ CREATE TABLE descending (id INTEGER PRIMARY KEY DESC, label TEXT);`),
 		// SQLite's documented quirk: this form is no rowid alias and holds NULL.
 		expect(interfaceOf(source, 'DescendingTable')).toBe('export interface DescendingTable {\n\tid: number | null\n\tlabel: string | null\n}\n')
 		expect(entryOf(source, 'descending')).not.toContain('notNull')
+		// STRICT makes a primary key NOT NULL, rowid or not; the insert must name this one.
+		expect(interfaceOf(source, 'StrictDescendingTable')).toBe('export interface StrictDescendingTable {\n\tid: number\n\tlabel: string | null\n}\n')
+		expect(entryOf(source, 'strict_descending')).toContain("\t\tnotNull: ['id'],\n")
 	})
 
 	test('runs every statement of a migration whose first statement adds a column with a CHECK', async () => {
