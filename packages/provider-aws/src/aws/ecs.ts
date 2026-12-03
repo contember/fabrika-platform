@@ -296,6 +296,11 @@ export interface EcsClient {
 	/** The service revision `arn`, or `null` when ECS answers it `MISSING`. Any other failure is an error. */
 	describeServiceRevision(arn: string, signal?: AbortSignal): Promise<EcsServiceRevision | null>
 	/**
+	 * The ARNs of every deployment of the service, newest first: how a call's own deployment is found when ECS named
+	 * none, since the service names no current one once its deployment completed.
+	 */
+	listServiceDeployments(address: EcsServiceAddress, signal?: AbortSignal): Promise<readonly string[]>
+	/**
 	 * Starts one task through the installation's task runner, in the applications' cluster and subnets whatever
 	 * `start` names; a task ECS could not place (`failures`) is the error `task_not_started`.
 	 */
@@ -399,6 +404,15 @@ const tasksSchema = z.object({
 	failures: z.array(z.object({ arn: z.string().optional(), reason: z.string().optional() })).optional(),
 })
 const failuresSchema = z.array(z.object({ arn: z.string().optional(), reason: z.string().optional() })).optional()
+const listedDeploymentsSchema = z.object({
+	serviceDeployments: z.array(z.object({ serviceDeploymentArn: z.string(), createdAt: z.number().optional() })).optional(),
+	nextToken: z.string().nullable().optional(),
+})
+
+/** A page of `ListServiceDeployments` (its largest), and the most pages one listing reads. */
+const LISTED_PAGE_SIZE = 100
+const MAX_LISTED_PAGES = 10
+
 const serviceDeploymentsSchema = z.object({
 	serviceDeployments: z.array(
 		z.object({
@@ -776,6 +790,31 @@ export function ecsClient(options: AwsJsonClientOptions, taskRunner?: AwsFunctio
 			if (found !== undefined) return { arn: found.serviceRevisionArn, taskDefinitionArn: found.taskDefinition }
 			if ((described.failures ?? []).some((failure) => failure.arn === arn && failure.reason === 'MISSING')) return null
 			throw new AwsError(operation, 'invalid_answer', 200, null, false)
+		},
+
+		async listServiceDeployments(where, signal) {
+			const { cluster, service } = address(where)
+			const operation = 'ListServiceDeployments'
+			const deployments: { readonly serviceDeploymentArn: string; readonly createdAt?: number | undefined }[] = []
+			let nextToken: string | undefined
+			for (let page = 0; page < MAX_LISTED_PAGES; page += 1) {
+				const listed = await json.call(
+					operation,
+					{ cluster, service, maxResults: LISTED_PAGE_SIZE, ...(nextToken === undefined ? {} : { nextToken }) },
+					listedDeploymentsSchema,
+					signal,
+				)
+				deployments.push(...(listed.serviceDeployments ?? []))
+				if (listed.nextToken === undefined || listed.nextToken === null || listed.nextToken === '') {
+					if (!deployments.every((deployment) => SERVICE_DEPLOYMENT_ARN.test(deployment.serviceDeploymentArn))) {
+						throw new AwsError(operation, 'invalid_answer', 200, null, false)
+					}
+					return [...deployments].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).map((deployment) => deployment.serviceDeploymentArn)
+				}
+				if (listed.nextToken === nextToken) throw new AwsError(operation, 'invalid_answer', 200, null, false)
+				nextToken = listed.nextToken
+			}
+			throw new AwsError(operation, 'too_many_pages', 200, null, false)
 		},
 
 		async runTask(start, signal) {

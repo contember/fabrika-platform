@@ -104,6 +104,7 @@ export interface AwsDeployClients {
 		| 'describeService'
 		| 'describeServiceDeployment'
 		| 'describeServiceRevision'
+		| 'listServiceDeployments'
 		| 'runTask'
 		| 'describeTask'
 	>

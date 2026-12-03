@@ -14,7 +14,7 @@ import { schemaFromContract } from '../../../app/src/contract/platform'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import type { Certificate } from '../aws/acm'
 import type { CodeBuildBuild } from '../aws/codebuild'
-import type { EcsDeployment, EcsService, EcsServiceDeploymentStatus } from '../aws/ecs'
+import type { EcsService, EcsServiceDeploymentStatus } from '../aws/ecs'
 import type { ListenerRule } from '../aws/elb'
 import type { S3PartWriter } from '../aws/s3'
 import { AwsError } from '../aws/transport'
@@ -85,16 +85,10 @@ const BALANCER = {
 }
 /** What the proxy's image trusts forwarding headers from: the balancer's own subnets, never the VPC's whole range. */
 const TRUSTED = '10.0.240.0/24,10.0.241.0/24'
-const DEPLOYMENT_ARN = 'arn:aws:ecs:eu-central-1:123456789012:service-deployment/fabrika-apps/ns_shared_prod_proxy/deployment1'
-const REVISION = 'arn:aws:ecs:eu-central-1:123456789012:service-revision/fabrika-apps/ns_shared_prod_proxy/revision1'
-const OLDER_REVISION = 'arn:aws:ecs:eu-central-1:123456789012:service-revision/fabrika-apps/ns_shared_prod_proxy/revision0'
-
-/** One of the service's deployments, of the service's revision unless another is named. */
-const deploymentRow = (
-	status: EcsDeployment['status'],
-	rolloutState: EcsDeployment['rolloutState'],
-	taskDefinitionArn: string = service.taskDefinitionArn,
-): EcsDeployment => ({ id: `ecs-svc/${status}`, status, taskDefinitionArn, rolloutState, runningCount: 1, desiredCount: 1, failedTasks: 0 })
+const DEPLOYMENTS = 'arn:aws:ecs:eu-central-1:123456789012:service-deployment/fabrika-apps/ns_shared_prod_proxy/deployment'
+const DEPLOYMENT_ARN = `${DEPLOYMENTS}1`
+const REVISIONS = 'arn:aws:ecs:eu-central-1:123456789012:service-revision/fabrika-apps/ns_shared_prod_proxy/revision'
+const TASK_DEFINITIONS = 'arn:aws:ecs:eu-central-1:123456789012:task-definition/ns_shared_prod_proxy:'
 
 /** One fake of every call: the build answers `pending` for its first `pendingReads` reads, then succeeded. */
 class Fake {
@@ -117,12 +111,17 @@ class Fake {
 	hostsRefused = false
 	/** Whether a balancer forwards to the namespace's target group. */
 	attached = true
-	/** The deployment a create or an update answers with (none by default), and how many reads still name the one before it. */
-	answeredDeployment: string | null = null
-	staleReads = 0
-	/** ECS names no current service deployment; the service lists its deployments, the primary one and these older ones. */
-	unnamed = false
-	olderDeployments: EcsDeployment[] = []
+	/** Whether a create or an update answers with the deployment it started (by default it names none, as live). */
+	answers = false
+	/** The revisions registered, and the service's deployments, newest first: each create or update starts one. */
+	revisions = 0
+	deployments: { readonly arn: string; readonly taskDefinitionArn: string }[] = []
+	/** The deployment a call starts, which it answers with when `answers` is set. */
+	readonly start = (taskDefinitionArn: string): EcsService => {
+		const arn = `${DEPLOYMENTS}${this.deployments.length + 1}`
+		this.deployments.unshift({ arn, taskDefinitionArn })
+		return { ...service, taskDefinitionArn, currentDeploymentArn: this.answers ? arn : null }
+	}
 	readonly context: AwsProxyRepublishContext = {
 		installation,
 		proxySource: PROXY_SOURCE,
@@ -169,45 +168,37 @@ class Fake {
 				ecs: {
 					registerTaskDefinition: async (definition) => {
 						this.calls.push('registerTaskDefinition')
-						return { arn: 'arn:aws:ecs:eu-central-1:123456789012:task-definition/ns_shared_prod_proxy:1', family: definition.family, revision: 1 }
+						this.revisions += 1
+						return { arn: `${TASK_DEFINITIONS}${this.revisions}`, family: definition.family, revision: this.revisions }
 					},
-					createService: async () => {
+					createService: async (create) => {
 						this.calls.push('createService')
 						this.created = true
-						return { ...service, currentDeploymentArn: this.answeredDeployment }
+						return this.start(create.taskDefinitionArn)
 					},
-					updateService: async () => {
+					updateService: async (_address, taskDefinitionArn) => {
 						this.calls.push('updateService')
-						return { ...service, currentDeploymentArn: this.answeredDeployment }
+						return this.start(taskDefinitionArn)
 					},
-					// None until created; then a current deployment in the state `rollouts` says, read by read. `unseen` is
-					// ECS lagging the update: the current deployment is still the older revision's, and successful. A stale read
-					// names the deployment before the answered one.
+					// None until created; then each read moves the newest deployment to the state `rollouts` says. The
+					// service names no current deployment, as live once one completed.
 					describeService: async () => {
 						if (!this.created) return null
 						this.current = this.rollouts.shift() ?? 'successful'
-						const stale = this.staleReads > 0
-						if (stale) this.staleReads -= 1
-						// ECS names no current deployment: the service's own deployments say how the rollout stands.
-						if (this.unnamed) {
-							const rolloutState = this.current === 'successful' ? 'completed' : this.current === 'rollback_in_progress' ? 'failed' : 'in_progress'
-							return { ...service, currentDeploymentArn: null, deployments: [deploymentRow('primary', rolloutState), ...this.olderDeployments] }
-						}
-						return { ...service, currentDeploymentArn: stale ? DEPLOYMENT_ARN : (this.answeredDeployment ?? DEPLOYMENT_ARN) }
+						return { ...service, currentDeploymentArn: null }
 					},
-					describeServiceDeployment: async (arn) => ({
-						arn,
-						serviceArn: service.arn,
-						status: this.current === 'unseen' ? 'successful' : this.current,
-						statusReason: null,
-						targetRevisionArn: this.current === 'unseen' ? OLDER_REVISION : REVISION,
-					}),
-					describeServiceRevision: async (arn) => ({
-						arn,
-						taskDefinitionArn: arn === OLDER_REVISION
-							? 'arn:aws:ecs:eu-central-1:123456789012:task-definition/ns_shared_prod_proxy:0'
-							: service.taskDefinitionArn,
-					}),
+					// `unseen` is ECS lagging the call: its deployment is not listed yet, the older ones (successful) are.
+					listServiceDeployments: async () => this.deployments.slice(this.current === 'unseen' ? 1 : 0).map((deployment) => deployment.arn),
+					describeServiceDeployment: async (arn) => {
+						const index = this.deployments.findIndex((deployment) => deployment.arn === arn)
+						if (index === -1 || (index === 0 && this.current === 'unseen')) return null
+						const status = index === 0 && this.current !== 'unseen' ? this.current : 'successful'
+						return { arn, serviceArn: service.arn, status, statusReason: null, targetRevisionArn: arn.replace(DEPLOYMENTS, REVISIONS) }
+					},
+					describeServiceRevision: async (arn) => {
+						const deployment = this.deployments.find((candidate) => candidate.arn === arn.replace(REVISIONS, DEPLOYMENTS))
+						return deployment === undefined ? null : { arn, taskDefinitionArn: deployment.taskDefinitionArn }
+					},
 				},
 				ssm: {
 					putSecret: async () => 1,
@@ -443,7 +434,7 @@ describe("the proxy service's rollout", () => {
 		expect(fake.calls.some((call) => call.startsWith('deleteSecret'))).toBe(false)
 	})
 
-	test("a read that still shows the older revision's deployment is pending, not a rollback, and deletes nothing yet", async () => {
+	test('a deployment ECS does not list yet is pending, not a rollback, and deletes nothing yet', async () => {
 		const fake = new Fake()
 		fake.rollouts = ['unseen', 'unseen']
 		fake.parameters = [`${ENV}/${proxySecretVariable('gone@prod')}`]
@@ -468,11 +459,10 @@ describe("the proxy service's rollout", () => {
 		expect(fake.calls.filter((call) => call.startsWith('deleteSecret'))).toEqual([`deleteSecret ${ENV}/${proxySecretVariable('gone@prod')}`])
 	})
 
-	test("a balancer added on the same revision is followed by the update's own deployment, not the older successful one", async () => {
+	test('a balancer added is a revision of its own, whose deployment is followed, never the older successful one', async () => {
 		const fake = new Fake()
-		// Created before any rule forwards to the target group, and rolled out so.
+		// Created before any rule forwards to the target group, and rolled out so; ECS named no deployment.
 		fake.attached = false
-		fake.answeredDeployment = DEPLOYMENT_ARN
 		const first = await republishAwsProxy(fake.context, {
 			namespace: built,
 			members: MEMBERS,
@@ -480,19 +470,13 @@ describe("the proxy service's rollout", () => {
 			signal: fake.signal,
 			wait: 'active',
 		})
-		expect(decoded(first.namespace)).toMatchObject({
-			proxyServiceUnbalanced: true,
-			proxyServiceRolledOut: true,
-			proxyServiceDeploymentArn: DEPLOYMENT_ARN,
-		})
+		expect(decoded(first.namespace)).toMatchObject({ proxyServiceUnbalanced: true, proxyServiceRolledOut: true })
+		expect(decoded(first.namespace).proxyServiceDeploymentArn).toBeUndefined()
 
-		// A rule now forwards there: the same revision is updated with the balancer, and ECS answers a new deployment, while
-		// the service's next read still names the older one, successful, of the same revision.
-		const NEWER = 'arn:aws:ecs:eu-central-1:123456789012:service-deployment/fabrika-apps/ns_shared_prod_proxy/deployment2'
+		// A rule now forwards there: a new revision, and an update to it. Both reads of the pass lag the update, so the
+		// service lists only the older deployment, successful, of the older revision.
 		fake.attached = true
-		fake.answeredDeployment = NEWER
-		// Both reads of the pass lag: the service's before the update, and the rollout's after it.
-		fake.staleReads = 2
+		fake.rollouts = ['unseen', 'unseen']
 		const started = await republishAwsProxy(fake.context, {
 			namespace: first.namespace,
 			members: MEMBERS,
@@ -500,14 +484,15 @@ describe("the proxy service's rollout", () => {
 			signal: fake.signal,
 			wait: 'started',
 		})
+		expect(fake.calls.filter((call) => call === 'registerTaskDefinition')).toHaveLength(2)
 		expect(fake.calls.filter((call) => call === 'updateService')).toHaveLength(1)
 		expect(started.settled).toBe(false)
 		const pending = decoded(started.namespace)
 		expect(pending.proxyServiceRolledOut).toBeUndefined()
 		expect(pending.proxyServiceUnbalanced).toBeUndefined()
-		expect(pending.proxyServiceDeploymentArn).toBe(NEWER)
+		expect(pending.proxyServiceTaskDefinitionArn).toBe(`${TASK_DEFINITIONS}2`)
 
-		// The read that names the update's deployment settles it.
+		// The read that lists the update's deployment settles it, with no call again.
 		const active = await republishAwsProxy(fake.context, {
 			namespace: started.namespace,
 			members: MEMBERS,
@@ -517,53 +502,37 @@ describe("the proxy service's rollout", () => {
 		})
 		expect(active.settled).toBe(true)
 		expect(fake.calls.filter((call) => call === 'updateService')).toHaveLength(1)
-	})
 
-	test("with no current service deployment named, the service's primary deployment of the revision gives the verdict", async () => {
-		// A live namespace (2026-12-03): `CreateService` answered no current service deployment, and the service named none
-		// once its only deployment completed, so a reconcile polled until its wait ran out.
-		const settled = new Fake()
-		settled.unnamed = true
-		settled.rollouts = ['in_progress']
-		const result = await republishAwsProxy(settled.context, {
-			namespace: built,
+		// Taken again, and rolled back by the circuit breaker: its own deployment's state fails it, while the older ones of
+		// the service stay successful.
+		fake.attached = false
+		fake.rollouts = ['successful', 'rollback_successful']
+		const failure = await republishAwsProxy(fake.context, {
+			namespace: active.namespace,
 			members: MEMBERS,
-			events: settled.events,
-			signal: settled.signal,
-			wait: 'active',
-		})
-		expect(result.settled).toBe(true)
-		expect(settled.sleeps).toBe(1)
-		expect(decoded(result.namespace)).toMatchObject({ proxyServiceRolledOut: true })
-
-		// An older deployment still running, or a primary one of another revision, is not settled yet.
-		for (const older of [deploymentRow('active', 'completed'), deploymentRow('draining', null)]) {
-			const replacing = new Fake()
-			replacing.unnamed = true
-			replacing.olderDeployments = [older]
-			const pending = await republishAwsProxy(replacing.context, {
-				namespace: built,
-				members: MEMBERS,
-				events: replacing.events,
-				signal: replacing.signal,
-				wait: 'started',
-			})
-			expect(pending.settled, older.status).toBe(false)
-		}
-
-		// Failed by the circuit breaker: the stable code, not retryable.
-		const failed = new Fake()
-		failed.unnamed = true
-		failed.rollouts = ['rollback_in_progress']
-		const failure = await republishAwsProxy(failed.context, {
-			namespace: built,
-			members: MEMBERS,
-			events: failed.events,
-			signal: failed.signal,
+			events: fake.events,
+			signal: fake.signal,
 			wait: 'active',
 		})
 			.catch((error: unknown) => error)
 		expect(failure).toMatchObject({ code: AWS_PROXY_ROLLOUT_FAILED, retryable: false })
+		expect(fake.calls.filter((call) => call === 'registerTaskDefinition')).toHaveLength(3)
+	})
+
+	test('the deployment a call answered with is read directly, not looked up among the service deployments', async () => {
+		const fake = new Fake()
+		fake.answers = true
+		fake.rollouts = ['in_progress']
+		const result = await republishAwsProxy(fake.context, {
+			namespace: built,
+			members: MEMBERS,
+			events: fake.events,
+			signal: fake.signal,
+			wait: 'active',
+		})
+		expect(result.settled).toBe(true)
+		expect(fake.sleeps).toBe(1)
+		expect(decoded(result.namespace)).toMatchObject({ proxyServiceDeploymentArn: DEPLOYMENT_ARN, proxyServiceRolledOut: true })
 	})
 
 	test('a service that is gone drops the update, and the next read of the same wait creates it again', async () => {
@@ -613,6 +582,7 @@ describe("the proxy service's rollout", () => {
 		const { proxyServiceRolledOut: _rolled, ...unrolled } = decoded(set.namespace)
 		const follower = new Fake()
 		follower.created = true
+		follower.deployments = [{ arn: DEPLOYMENT_ARN, taskDefinitionArn: `${TASK_DEFINITIONS}1` }]
 		follower.parameters = [`${ENV}/${proxySecretVariable('notes@prod')}`]
 		const failure = await followAwsProxyRollout({
 			namespace: namespaceOf(unrolled),
