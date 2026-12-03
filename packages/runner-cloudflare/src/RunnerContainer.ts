@@ -29,7 +29,7 @@ import type { Env } from './worker-env'
 
 const DISPATCHED_AT = 'dispatchedAt'
 const DRY_RUN = 'dryRun'
-// Each container read of a settlement; a wedged container must not hold a tick short of the deadline's stop.
+// Each container read of a settlement (a tick makes up to three); a wedged container must not hold a tick short of the deadline's stop.
 const SETTLEMENT_READ_MS = 10_000
 
 export class RunnerContainer extends Container<Env> {
@@ -80,7 +80,9 @@ export class RunnerContainer extends Container<Env> {
 			now: () => Date.now(),
 			containerStatus: async () => {
 				try {
-					const read = async () => (await this.deployFetch(`http://container${RUNNER_STATUS_PATH}`)).json()
+					// The signal also ends a start `containerFetch` began on its own, so a fence cannot miss it.
+					const signal = AbortSignal.timeout(SETTLEMENT_READ_MS)
+					const read = async () => (await this.deployFetch(`http://container${RUNNER_STATUS_PATH}`, { signal })).json()
 					return parseRunnerStatus(await withTimeout(read(), SETTLEMENT_READ_MS), runId)
 				} catch {
 					return null
@@ -89,7 +91,8 @@ export class RunnerContainer extends Container<Env> {
 			// Never log the error object (it may hold a token).
 			flushLogs: async () => {
 				try {
-					const logs = await withTimeout(this.deployFetch(`http://container${RUNNER_LOGS_PATH}`), SETTLEMENT_READ_MS)
+					const signal = AbortSignal.timeout(SETTLEMENT_READ_MS)
+					const logs = await withTimeout(this.deployFetch(`http://container${RUNNER_LOGS_PATH}`, { signal }), SETTLEMENT_READ_MS)
 					const lines = (await readLinesFor(logs, SETTLEMENT_READ_MS)).map((line) => JSON.stringify(parseRunLogLine(line)))
 					if (lines.length > 0) await this.env.RUN_LOGS.put(logsKey(runId), lines.join('\n'))
 				} catch (err) {

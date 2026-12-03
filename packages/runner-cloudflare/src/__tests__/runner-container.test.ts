@@ -17,7 +17,7 @@ mock.module('cloudflare:workers', () => ({
 
 const { RunnerContainer } = await import('../RunnerContainer')
 const { runnerInstanceName } = await import('../runner-key')
-const { DEADLINE_PASSED } = await import('../run-outcome')
+const { DEADLINE_PASSED, RUN_DEADLINE_MS } = await import('../run-outcome')
 
 const RUNNER_KEY = 'test-runner-key'
 const RUN_ID = '0198c0de-0000-7000-8000-000000000001'
@@ -126,8 +126,9 @@ describe('RunnerContainer refuses a run that is not its own', () => {
 })
 
 /** The run's own instance over a running, healthy container whose run is still in flight; records what it does. */
-async function inFlightRun(events: string[]) {
+async function inFlightRun(events: string[], dispatchedAt?: number) {
 	const stored = new Map<string, unknown>([['__CF_CONTAINER_STATE', { status: 'healthy', lastChange: Date.now() }]])
+	if (dispatchedAt !== undefined) stored.set('dispatchedAt', dispatchedAt)
 	const objects = new Map<string, string>()
 	let running = true
 	const exited = Promise.withResolvers<void>()
@@ -216,6 +217,13 @@ describe('RunnerContainer past the deadline', () => {
 		// A relay still polling the container is refused instead of booting a fresh one.
 		await expect(container.deployFetch('http://container/status')).rejects.toThrow('run cancelled')
 		expect(events).not.toContain('container.start')
+	})
+
+	test("Control's recovery stops it the same way when it settles the run first", async () => {
+		const events: string[] = []
+		const { container } = await inFlightRun(events, Date.now() - RUN_DEADLINE_MS - 1)
+		expect(await container.recoverDeploy(RUN_ID)).toMatchObject({ state: 'failed', error: DEADLINE_PASSED })
+		expect(events.slice(-3)).toEqual(['storage.put runCancelled', 'container.destroy', 'r2.put status.json'])
 	})
 
 	test('before the deadline the backstop leaves the container running', async () => {
