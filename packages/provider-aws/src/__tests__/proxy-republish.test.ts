@@ -14,7 +14,7 @@ import { schemaFromContract } from '../../../app/src/contract/platform'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import type { Certificate } from '../aws/acm'
 import type { CodeBuildBuild } from '../aws/codebuild'
-import type { EcsService, EcsServiceDeploymentStatus } from '../aws/ecs'
+import type { EcsDeployment, EcsService, EcsServiceDeploymentStatus } from '../aws/ecs'
 import type { ListenerRule } from '../aws/elb'
 import type { S3PartWriter } from '../aws/s3'
 import { AwsError } from '../aws/transport'
@@ -89,6 +89,13 @@ const DEPLOYMENT_ARN = 'arn:aws:ecs:eu-central-1:123456789012:service-deployment
 const REVISION = 'arn:aws:ecs:eu-central-1:123456789012:service-revision/fabrika-apps/ns_shared_prod_proxy/revision1'
 const OLDER_REVISION = 'arn:aws:ecs:eu-central-1:123456789012:service-revision/fabrika-apps/ns_shared_prod_proxy/revision0'
 
+/** One of the service's deployments, of the service's revision unless another is named. */
+const deploymentRow = (
+	status: EcsDeployment['status'],
+	rolloutState: EcsDeployment['rolloutState'],
+	taskDefinitionArn: string = service.taskDefinitionArn,
+): EcsDeployment => ({ id: `ecs-svc/${status}`, status, taskDefinitionArn, rolloutState, runningCount: 1, desiredCount: 1, failedTasks: 0 })
+
 /** One fake of every call: the build answers `pending` for its first `pendingReads` reads, then succeeded. */
 class Fake {
 	readonly calls: string[] = []
@@ -113,6 +120,9 @@ class Fake {
 	/** The deployment a create or an update answers with (none by default), and how many reads still name the one before it. */
 	answeredDeployment: string | null = null
 	staleReads = 0
+	/** ECS names no current service deployment; the service lists its deployments, the primary one and these older ones. */
+	unnamed = false
+	olderDeployments: EcsDeployment[] = []
 	readonly context: AwsProxyRepublishContext = {
 		installation,
 		proxySource: PROXY_SOURCE,
@@ -178,6 +188,11 @@ class Fake {
 						this.current = this.rollouts.shift() ?? 'successful'
 						const stale = this.staleReads > 0
 						if (stale) this.staleReads -= 1
+						// ECS names no current deployment: the service's own deployments say how the rollout stands.
+						if (this.unnamed) {
+							const rolloutState = this.current === 'successful' ? 'completed' : this.current === 'rollback_in_progress' ? 'failed' : 'in_progress'
+							return { ...service, currentDeploymentArn: null, deployments: [deploymentRow('primary', rolloutState), ...this.olderDeployments] }
+						}
 						return { ...service, currentDeploymentArn: stale ? DEPLOYMENT_ARN : (this.answeredDeployment ?? DEPLOYMENT_ARN) }
 					},
 					describeServiceDeployment: async (arn) => ({
@@ -502,6 +517,53 @@ describe("the proxy service's rollout", () => {
 		})
 		expect(active.settled).toBe(true)
 		expect(fake.calls.filter((call) => call === 'updateService')).toHaveLength(1)
+	})
+
+	test("with no current service deployment named, the service's primary deployment of the revision gives the verdict", async () => {
+		// A live namespace (2026-12-03): `CreateService` answered no current service deployment, and the service named none
+		// once its only deployment completed, so a reconcile polled until its wait ran out.
+		const settled = new Fake()
+		settled.unnamed = true
+		settled.rollouts = ['in_progress']
+		const result = await republishAwsProxy(settled.context, {
+			namespace: built,
+			members: MEMBERS,
+			events: settled.events,
+			signal: settled.signal,
+			wait: 'active',
+		})
+		expect(result.settled).toBe(true)
+		expect(settled.sleeps).toBe(1)
+		expect(decoded(result.namespace)).toMatchObject({ proxyServiceRolledOut: true })
+
+		// An older deployment still running, or a primary one of another revision, is not settled yet.
+		for (const older of [deploymentRow('active', 'completed'), deploymentRow('draining', null)]) {
+			const replacing = new Fake()
+			replacing.unnamed = true
+			replacing.olderDeployments = [older]
+			const pending = await republishAwsProxy(replacing.context, {
+				namespace: built,
+				members: MEMBERS,
+				events: replacing.events,
+				signal: replacing.signal,
+				wait: 'started',
+			})
+			expect(pending.settled, older.status).toBe(false)
+		}
+
+		// Failed by the circuit breaker: the stable code, not retryable.
+		const failed = new Fake()
+		failed.unnamed = true
+		failed.rollouts = ['rollback_in_progress']
+		const failure = await republishAwsProxy(failed.context, {
+			namespace: built,
+			members: MEMBERS,
+			events: failed.events,
+			signal: failed.signal,
+			wait: 'active',
+		})
+			.catch((error: unknown) => error)
+		expect(failure).toMatchObject({ code: AWS_PROXY_ROLLOUT_FAILED, retryable: false })
 	})
 
 	test('a service that is gone drops the update, and the next read of the same wait creates it again', async () => {

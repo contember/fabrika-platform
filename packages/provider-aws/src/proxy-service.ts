@@ -39,7 +39,7 @@ import {
 	type ProviderNamespaceEvents,
 	type ProviderNamespaceMember,
 } from '@fabrika/provider-contract'
-import type { EcsClient, EcsService, EcsTaskDefinition } from './aws/ecs'
+import type { EcsClient, EcsDeployment, EcsService, EcsServiceDeploymentStatus, EcsTaskDefinition } from './aws/ecs'
 import type { ElbClient } from './aws/elb'
 import { parameterArn, type SsmClient } from './aws/ssm'
 import type { AwsAppTarget, AwsNamespaceTarget } from './codecs'
@@ -285,6 +285,19 @@ async function ensure(input: AwsProxyServiceInput): Promise<ProviderDeploymentNa
 	return namespace
 }
 
+/**
+ * A rollout's verdict from the service's deployments, when ECS names no current service deployment: `successful` once
+ * the primary deployment, of `revision`, completed with no older one left running; `stopped` when its circuit breaker
+ * failed it; `null` (not settled, or not shown yet) otherwise, including a primary deployment of another revision.
+ */
+function verdictOfDeployments(deployments: readonly EcsDeployment[], revision: string): EcsServiceDeploymentStatus | null {
+	const primary = deployments.find((deployment) => deployment.status === 'primary')
+	if (primary === undefined || primary.taskDefinitionArn !== revision) return null
+	if (primary.rolloutState === 'failed') return 'stopped'
+	const replacing = deployments.some((deployment) => deployment !== primary && deployment.status !== 'inactive')
+	return primary.rolloutState === 'completed' && !replacing ? 'successful' : null
+}
+
 /** The stable code of a proxy rollout ECS's circuit breaker rolled back: not retryable until a new revision is set. */
 export const AWS_PROXY_ROLLOUT_FAILED = 'awsProxyRollout'
 
@@ -312,9 +325,10 @@ export interface AwsProxyRolloutInput {
  *   now: a rollback would start the older revision, which reads them), and the rollout is recorded, so it is `rolled`.
  * - Stopped or rolled back by the circuit breaker (a state of the same deployment): `AWS_PROXY_ROLLOUT_FAILED`, not
  *   retryable, because the same revision would fail again.
- * - In progress, or not shown yet (no current deployment, one other than the deployment the last call answered with, or
- *   one of another revision: ECS's reads lag an update): `pending`, so a wait polls again and a deadline leaves it to a
- *   reconcile.
+ * - In progress, or not shown yet (one other than the deployment the last call answered with, or one of another
+ *   revision: ECS's reads lag an update): `pending`, so a wait polls again and a deadline leaves it to a reconcile.
+ * - No current service deployment named (ECS names none once the service's only deployment completed): the verdict is
+ *   the service's primary deployment's, read from `DescribeServices` alone.
  * - A service ECS answers `MISSING` (deleted out of band, or just created and not shown yet): the update's mark is
  *   dropped, so the next pass's `ensureAwsProxyService` creates it, a repeat of the same token for a create that landed,
  *   and `pending`. A service already recorded as rolled out is not read again.
@@ -352,17 +366,27 @@ async function rollout(
 		await record(rest)
 		return { namespace, state: 'pending' }
 	}
-	if (found.currentDeploymentArn === null) return { namespace, state: 'pending' }
-	// The deployment the last call started, when ECS named one: an older one of the same revision (a balancer added or
-	// taken keeps it), which the service's lagging reads may still name, is not this call's verdict.
-	if (stored.proxyServiceDeploymentArn !== undefined && found.currentDeploymentArn !== stored.proxyServiceDeploymentArn) {
-		return { namespace, state: 'pending' }
+	let status: EcsServiceDeploymentStatus
+	if (found.currentDeploymentArn === null) {
+		// ECS names no current service deployment: `CreateService` answered none (a live namespace, 2026-12-03), and the
+		// service named none once its only deployment completed, while it did during the rollout. The verdict is then the
+		// service's own deployments: the primary one, of the recorded revision, alone.
+		const verdict = verdictOfDeployments(found.deployments, revision)
+		if (verdict === null) return { namespace, state: 'pending' }
+		status = verdict
+	} else {
+		// The deployment the last call started, when ECS named one: an older one of the same revision (a balancer added or
+		// taken keeps it), which the service's lagging reads may still name, is not this call's verdict.
+		if (stored.proxyServiceDeploymentArn !== undefined && found.currentDeploymentArn !== stored.proxyServiceDeploymentArn) {
+			return { namespace, state: 'pending' }
+		}
+		const deployment = await clients.ecs.describeServiceDeployment(found.currentDeploymentArn, signal)
+		if (deployment === null || deployment.targetRevisionArn === null) return { namespace, state: 'pending' }
+		const target = await clients.ecs.describeServiceRevision(deployment.targetRevisionArn, signal)
+		if (target === null || target.taskDefinitionArn !== revision) return { namespace, state: 'pending' }
+		status = deployment.status
 	}
-	const deployment = await clients.ecs.describeServiceDeployment(found.currentDeploymentArn, signal)
-	if (deployment === null || deployment.targetRevisionArn === null) return { namespace, state: 'pending' }
-	const target = await clients.ecs.describeServiceRevision(deployment.targetRevisionArn, signal)
-	if (target === null || target.taskDefinitionArn !== revision) return { namespace, state: 'pending' }
-	switch (deployment.status) {
+	switch (status) {
 		case 'pending':
 		case 'in_progress':
 		case 'stop_requested':
@@ -373,7 +397,7 @@ async function rollout(
 		case 'rollback_successful':
 		case 'rollback_failed':
 			throw new ProviderNamespaceError(
-				`aws: the proxy service ${resources.service}'s deployment of ${revision} is ${deployment.status}`,
+				`aws: the proxy service ${resources.service}'s deployment of ${revision} is ${status}`,
 				AWS_PROXY_ROLLOUT_FAILED,
 				false,
 			)
