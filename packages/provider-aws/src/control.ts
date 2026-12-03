@@ -32,7 +32,7 @@
 // (`AWS_SOURCE_URL_SECONDS`); a set that does not fails the run before the build, never with a URL that dies early.
 
 import { containerImage } from '@fabrika/app/build'
-import { FABRIKA_CONTRACT_DIGEST, isManagedCredential, isManagedVariableName } from '@fabrika/auth-core'
+import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
 import type { SigningCredentials } from '@fabrika/aws-signing'
 import {
 	cancelRun,
@@ -310,8 +310,8 @@ function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<P
  * the application's own variables, and `FABRIKA_CONTRACT_DIGEST`, the digest of the approved contract, which the
  * application compares at boot and refuses to start without (ADR-0022 rule 5). Control never hands that one, so the
  * provider writes it, as on Zerops and Cloudflare. Secret: the managed credentials (failing closed,
- * `isManagedCredential`) and the application's secrets. An authored name that Control manages, or one both a variable
- * and a secret, is refused.
+ * `isManagedCredential`) and the application's secrets. An authored framework name, or one both a variable and a
+ * secret, is refused.
  */
 export function awsTaskValues(
 	input: Pick<ProviderDeployInput, 'vars' | 'secrets' | 'managedEnvironment'>,
@@ -323,7 +323,8 @@ export function awsTaskValues(
 	const plain: Record<string, string> = {}
 	const secret: Record<string, string> = {}
 	for (const name of [...Object.keys(input.vars), ...Object.keys(input.secrets)]) {
-		if (isManagedVariableName(name)) throw new Error(`aws: \`${name}\` is a variable the platform manages; rename the application's own`)
+		// Every framework name, not only those Control hands: the platform writes FABRIKA_CONTRACT_DIGEST itself.
+		if (isFrameworkVariableName(name)) throw new Error(`aws: \`${name}\` is a variable the platform manages; rename the application's own`)
 	}
 	for (const [name, value] of Object.entries(input.vars)) plain[name] = value
 	for (const [name, value] of Object.entries(input.secrets)) {
