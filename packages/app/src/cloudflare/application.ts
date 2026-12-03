@@ -920,7 +920,7 @@ export class FabrikaApplication {
 			}
 			const cold = this.#barrier === null && this.#outcome === null
 			const reading = this.#maintenance(object)
-			// As in `fetch()`, the record read starts beside the barrier's; an alarm verifies no token, so no key set.
+			// As in `fetch()`, the record read starts beside the barrier's. No key set: a job verifies its workload token after the boot.
 			const ahead = cold ? this.#readAhead(false) : null
 			barrier = await reading
 			if (barrier.mode !== 'open') {

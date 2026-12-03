@@ -304,6 +304,8 @@ interface Started {
 	readonly alarms: (number | null)[]
 	/** Another instance of the same object over the same database and bucket, as after an eviction. */
 	restart(): ObjectStub
+	/** Another instance in a fresh isolate, which has booted no application yet, as when a hibernated object wakes. */
+	restartIsolate(): ObjectStub
 }
 
 interface StartOptions {
@@ -327,13 +329,16 @@ const iam: { held: Promise<void> } = { held: Promise.resolve() }
 async function start(options: StartOptions = {}): Promise<Started> {
 	const implementation = serve(contract, { database: scoped(tables) })
 	const loads = { count: 0 }
-	createContractWorker(() => {
-		loads.count++
-		return options.load?.() ?? Promise.resolve({ default: implementation })
-	}, {
-		migrations: [...(await applicationMigrations(FIXTURE_ROOT)), DOCUMENTS_MIGRATION, ...(options.migrations ?? [])],
-		...(options.clock === undefined ? {} : { clock: options.clock }),
-	})
+	const migrations = [...(await applicationMigrations(FIXTURE_ROOT)), DOCUMENTS_MIGRATION, ...(options.migrations ?? [])]
+	const register = (loaded: ContractImplementation) =>
+		createContractWorker(() => {
+			loads.count++
+			return options.load?.() ?? Promise.resolve({ default: loaded })
+		}, {
+			migrations,
+			...(options.clock === undefined ? {} : { clock: options.clock }),
+		})
+	register(implementation)
 	const database = options.database ?? new BunDatabase(':memory:')
 	const bucket = options.bucket ?? new Bucket()
 	const tokens = workloadTokensFor(implementation)
@@ -380,7 +385,12 @@ async function start(options: StartOptions = {}): Promise<Started> {
 		const object = new FabrikaApplication(state, env)
 		return { fetch: (request) => gate.deliver(() => object.fetch(request)), alarm: () => gate.deliver(() => object.alarm()) }
 	}
-	return { object: instance(), database, bucket, pending, loads, alarms, restart: instance }
+	const restartIsolate = (): ObjectStub => {
+		// A fresh isolate loads the module again, and its data layer binds anew.
+		register(serve(contract, { database: scoped(tables) }))
+		return instance()
+	}
+	return { object: instance(), database, bucket, pending, loads, alarms, restart: instance, restartIsolate }
 }
 
 function opsRequest(operation: string, body: unknown): Request {
@@ -1266,11 +1276,11 @@ describe('the reads of a cold start', () => {
 		}
 	}
 
-	test("an alarm's cold start reads the migration record beside the barrier state and boots with that read; it asks IAM for no key set", async () => {
+	test("an alarm's cold start reads the migration record beside the barrier state and boots with that read; it reads no key set ahead", async () => {
 		await keepingProcessEnvironment(async () => {
 			const bucket = new Bucket()
 			let jwksCalls = 0
-			const { restart, pending } = await bootedWithDueJob({
+			const { restartIsolate, pending, loads } = await bootedWithDueJob({
 				bucket,
 				getJwks: () => {
 					jwksCalls++
@@ -1285,9 +1295,11 @@ describe('the reads of a cold start', () => {
 				await answer.promise
 			}
 			await countingRuns(async (runs) => {
-				const firing = restart().alarm()
+				const firing = restartIsolate().alarm()
 				// In sequence, the record is read only once the state answered.
 				await until(() => reads.includes(STATE_KEY) && reads.includes(RECORD_KEY))
+				// No key set read ahead: the first verification, a job's workload token, comes after the boot.
+				expect(jwksCalls).toBe(before)
 				answer.resolve()
 				await firing
 				await Promise.all(pending.splice(0))
@@ -1295,7 +1307,8 @@ describe('the reads of a cold start', () => {
 			})
 			// The boot took the read started beside the state rather than reading the record again.
 			expect(reads.filter((key) => key === RECORD_KEY)).toHaveLength(1)
-			expect(jwksCalls).toBe(before)
+			// A fresh isolate loaded the application again.
+			expect(loads.count).toBe(2)
 		})
 	})
 
