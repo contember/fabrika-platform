@@ -462,6 +462,22 @@ describe("the installation's access", () => {
 		expect(allows.some((statement) => statement.Action.includes('ecr:SetRepositoryPolicy'))).toBe(false)
 	})
 
+	test("a rollout's reads are granted on the service as well as on its deployment or revision, in the applications' cluster alone", () => {
+		const granted = (action: string, resource: string) =>
+			allows.some((statement) => statement.Action.includes(action) && statement.Resource.some((pattern) => matches(pattern, resource)))
+		const at = `arn:aws:ecs:eu-central-1:123456789012`
+		const reads: readonly (readonly [string, string])[] = [
+			['ecs:DescribeServiceDeployments', 'service-deployment'],
+			['ecs:DescribeServiceRevisions', 'service-revision'],
+		]
+		for (const [action, kind] of reads) {
+			// IAM requires both resource types: a live rollout read was refused on the service's ARN (2026-12-03).
+			expect(granted(action, `${at}:service/${AWS_APPS_CLUSTER}/ns_shared_prod_proxy`), action).toBe(true)
+			expect(granted(action, `${at}:${kind}/${AWS_APPS_CLUSTER}/ns_shared_prod_proxy/abc`), action).toBe(true)
+			expect(granted(action, `${at}:service/fabrika-platform/fabrika-platform-control`), action).toBe(false)
+		}
+	})
+
 	test("an application's secret: Control creates it and writes versions, never reads a value, shares one or copies it out", () => {
 		const appSecrets = 'arn:aws:secretsmanager:eu-central-1:123456789012:secret:fabrika/apps/*'
 		const granted = allows.filter((statement) => statement.Action.some((action) => action.startsWith('secretsmanager:')))
