@@ -1,6 +1,6 @@
 {
 	"name": "agent-canvas",
-	"version": "0.9.0-dev.63",
+	"version": "0.9.0-dev.64",
 	"description": "Interactive visual canvas for Claude Code — rich annotatable documents in the browser",
 	"license": "MIT",
 	"repository": {
