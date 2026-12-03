@@ -27,6 +27,15 @@ export class RunContainerGate {
 		await this.enqueue(destroy)
 	}
 
+	/**
+	 * Fence the run and destroy its container at once, without waiting behind admitted effects: at the
+	 * deadline the container may be wedged, and an effect waiting on it would hold a queued destroy forever.
+	 */
+	async fence(destroy: () => Promise<void>): Promise<void> {
+		await this.marker.write()
+		await destroy()
+	}
+
 	recover(dispatched: () => Promise<boolean>, destroy: () => Promise<void>): Promise<'running' | 'failed'> {
 		return this.enqueue(async () => {
 			if (await dispatched()) return 'running'

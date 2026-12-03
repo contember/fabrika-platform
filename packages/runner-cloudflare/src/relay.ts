@@ -152,10 +152,11 @@ export const relayRun = async (
 	} finally {
 		clearInterval(heartbeatTimer)
 		await writer
+		// Final log flush once the stream closes (the container closes /logs at terminal state), and also when it
+		// breaks: a deadline stop destroys the container after writing its own copy, which keeps fewer lines.
+		requestFlush(true)
+		await writer
 	}
-	// Final log flush once the stream closes (the container closes /logs at terminal state).
-	requestFlush(true)
-	await writer
 	// A recovered final snapshot must not hide an earlier persistence failure from the caller.
 	if (writeFailure !== undefined) {
 		throw writeFailure.error

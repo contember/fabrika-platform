@@ -415,4 +415,18 @@ describe('relayRun', () => {
 			await outcome
 		}
 	})
+	test('a broken log stream still rewrites the full log over a shorter copy, before the error propagates', async () => {
+		const bucket = new FakeR2()
+		const { container, logs } = await makeStreamingContainer()
+		const outcome = relayRun(container, bucket, job, { flushIntervalMs: 60_000 }).catch((error: unknown) => error)
+		logs.enqueue(new TextEncoder().encode(ndjson(sampleLines)))
+		await Bun.sleep(0)
+		// A deadline stop writes the container's own (shorter) copy, then destroys it, breaking the stream.
+		await bucket.put(logsKey(job.runId), JSON.stringify(sampleLines[2]))
+		const destroyed = new Error('container destroyed')
+		logs.error(destroyed)
+		expect(await outcome).toBe(destroyed)
+		expect(bucket.objects.get(logsKey(job.runId))).toBe(sampleLines.map((line) => JSON.stringify(line)).join('\n'))
+		expect(bucket.objects.has(statusKey(job.runId))).toBe(false)
+	})
 })

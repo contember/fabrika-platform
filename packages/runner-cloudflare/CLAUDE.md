@@ -51,6 +51,11 @@ bun run bootstrap
   backstop, whose thrown callbacks `@cloudflare/containers` drops (`backstopTick` reschedules instead).
   A malformed `status.json` reads as failed. The dry-run flag on a persisted status comes from the job
   (relay) or DO storage, never from the container.
+- **Past the deadline the container is stopped before the failure is persisted** (`settleRun`'s `stop`): the gate's
+  tombstone first (`containerFetch` boots a stopped container, and a live relay still polls it), then `destroy()` at
+  once, not queued behind an effect a wedged container holds. A failed stop leaves the run unsettled, so the next tick
+  stops it again. Each settlement read of the container is bounded (`src/bounded.ts`): `/logs` streams until the run
+  is terminal, so a hung run's log is read as a snapshot.
 - The Worker must stay separate from the control plane so self-deploys cannot reset active runs.
 - Each account deployment builds the container from its pinned fabrika checkout. Never restore a
   repository-wide registry tag or an upstream image publisher.

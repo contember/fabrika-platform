@@ -36,21 +36,35 @@ interface Fixture {
 	readonly flushed: string[]
 }
 
-const fixture = (observed: RunnerStatus | null, options: { dryRun?: boolean; failPut?: boolean; persisted?: string } = {}): Fixture => {
+const fixture = (
+	observed: RunnerStatus | null,
+	options: { dryRun?: boolean; failPut?: boolean; failStop?: boolean; persisted?: string } = {},
+): Fixture => {
 	const objects = new Map<string, string>()
 	if (options.persisted !== undefined) objects.set(statusKey(RUN_ID), options.persisted)
 	const flushed: string[] = []
+	const bucket = store(objects, options.failPut === true)
 	return {
 		objects,
 		flushed,
 		ports: {
 			runId: RUN_ID,
 			dryRun: options.dryRun === true,
-			bucket: store(objects, options.failPut === true),
+			bucket: {
+				get: bucket.get,
+				put: async (key, value) => {
+					await bucket.put(key, value)
+					flushed.push('persisted')
+				},
+			},
 			now: () => NOW,
 			containerStatus: async () => observed,
 			flushLogs: async () => {
 				flushed.push('logs')
+			},
+			stop: async () => {
+				if (options.failStop === true) throw new Error('destroy unavailable')
+				flushed.push('stopped')
 			},
 		},
 	}
@@ -90,24 +104,25 @@ describe('settleRun', () => {
 		const settled = await settleRun(ports, NOW + 1)
 		expect(settled).toEqual(status('succeeded', { exitCode: 0, dryRun: true }))
 		expect(persistedStatus(objects)).toEqual(settled)
-		expect(flushed).toEqual(['logs'])
+		expect(flushed).toEqual(['logs', 'persisted'])
 
 		const claimedDry = fixture(status('failed', { exitCode: 1, dryRun: true }))
 		expect(await settleRun(claimedDry.ports, NOW + 1)).toEqual(status('failed', { exitCode: 1 }))
 	})
 
-	test('in flight or unreachable before the deadline stays unsettled and persists nothing', async () => {
+	test('in flight or unreachable before the deadline stays unsettled, persists nothing and leaves the container running', async () => {
 		for (const observed of [status('deploying'), null]) {
-			const { ports, objects } = fixture(observed)
+			const { ports, objects, flushed } = fixture(observed)
 			expect(await settleRun(ports, NOW)).toBeNull()
 			expect(objects.size).toBe(0)
+			expect(flushed).toEqual([])
 		}
 	})
 
 	test('past the deadline (in flight OR unreachable) persists failed rather than dangle forever', async () => {
 		const inFlight = fixture(status('deploying'))
 		expect(await settleRun(inFlight.ports, NOW - 1)).toEqual({ runId: RUN_ID, state: 'failed', error: DEADLINE_PASSED, startedAt: 1, finishedAt: NOW })
-		expect(inFlight.flushed).toEqual(['logs'])
+		expect(inFlight.flushed).toEqual(['logs', 'stopped', 'persisted'])
 		const unreachable = fixture(null)
 		expect(await settleRun(unreachable.ports, NOW - 1)).toEqual({
 			runId: RUN_ID,
@@ -117,7 +132,19 @@ describe('settleRun', () => {
 			finishedAt: NOW,
 		})
 		expect(persistedStatus(unreachable.objects)).toMatchObject({ state: 'failed', error: DEADLINE_PASSED })
-		expect(unreachable.flushed).toEqual([])
+		expect(unreachable.flushed).toEqual(['stopped', 'persisted'])
+	})
+
+	test('past the deadline a failed stop persists nothing, so the next tick stops the container again', async () => {
+		const { ports, objects } = fixture(status('installing'), { failStop: true })
+		await expect(settleRun(ports, NOW - 1)).rejects.toThrow('destroy unavailable')
+		expect(objects.size).toBe(0)
+	})
+
+	test('a terminal container is not stopped, even past the deadline', async () => {
+		const { ports, flushed } = fixture(status('failed', { exitCode: 1 }))
+		expect(await settleRun(ports, NOW - 1)).toEqual(status('failed', { exitCode: 1 }))
+		expect(flushed).toEqual(['logs', 'persisted'])
 	})
 
 	test('a storage failure throws so the caller retries', async () => {

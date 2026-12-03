@@ -17,6 +17,7 @@ mock.module('cloudflare:workers', () => ({
 
 const { RunnerContainer } = await import('../RunnerContainer')
 const { runnerInstanceName } = await import('../runner-key')
+const { DEADLINE_PASSED, RUN_DEADLINE_MS } = await import('../run-outcome')
 
 const RUNNER_KEY = 'test-runner-key'
 const RUN_ID = '0198c0de-0000-7000-8000-000000000001'
@@ -121,5 +122,114 @@ describe('RunnerContainer refuses a run that is not its own', () => {
 			diagnostic.mockRestore()
 		}
 		expect(touched).toContain('r2')
+	})
+})
+
+/** The run's own instance over a running, healthy container whose run is still in flight; records what it does. */
+async function inFlightRun(events: string[], dispatchedAt?: number) {
+	const stored = new Map<string, unknown>([['__CF_CONTAINER_STATE', { status: 'healthy', lastChange: Date.now() }]])
+	if (dispatchedAt !== undefined) stored.set('dispatchedAt', dispatchedAt)
+	const objects = new Map<string, string>()
+	let running = true
+	const exited = Promise.withResolvers<void>()
+	const ctx = {
+		id: id(await runnerInstanceName(RUNNER_KEY, RUN_ID)),
+		container: {
+			get running() {
+				return running
+			},
+			monitor: () => exited.promise,
+			getTcpPort: () => ({
+				fetch: async (url: string) => {
+					const path = new URL(url).pathname
+					events.push(`fetch ${path}`)
+					if (path === '/status') return Response.json({ runId: RUN_ID, state: 'installing', startedAt: 1 })
+					return new Response(`${JSON.stringify({ ts: 1, stream: 'stdout', text: 'bun install' })}\n`)
+				},
+			}),
+			start: () => {
+				events.push('container.start')
+				running = true
+			},
+			destroy: async () => {
+				events.push('container.destroy')
+				running = false
+				exited.resolve()
+			},
+		},
+		storage: {
+			sql: { exec: () => [] },
+			get: async (key: string) => stored.get(key),
+			put: async (key: string, value: unknown) => {
+				if (!key.startsWith('__CF')) events.push(`storage.put ${key}`)
+				stored.set(key, value)
+			},
+			setAlarm: () => Promise.resolve(),
+			getAlarm: () => Promise.resolve(null),
+			deleteAlarm: () => Promise.resolve(),
+			sync: () => Promise.resolve(),
+		},
+		blockConcurrencyWhile: () => Promise.resolve(),
+	}
+	const unused = (): never => {
+		throw new Error('unexpected')
+	}
+	// Untyped like worker.test.ts's: R2's `put` overloads admit no plain fake, and only these members are reached.
+	const env = {
+		RUNNER: { idFromName: (name: string) => id(name), newUniqueId: unused, idFromString: unused, get: unused, getByName: unused, jurisdiction: unused },
+		RUN_LOGS: {
+			head: unused,
+			// No status is persisted yet: the run is in flight.
+			get: async () => null,
+			put: async (key: string, value: string) => {
+				events.push(`r2.put ${key.split('/').at(-1) ?? ''}`)
+				objects.set(key, value)
+			},
+			createMultipartUpload: unused,
+			resumeMultipartUpload: unused,
+			delete: unused,
+			list: unused,
+		},
+		ENVIRONMENT: 'stage',
+		FABRIKA_RUNNER_KEY: RUNNER_KEY,
+	}
+	const created: unknown = Reflect.construct(RunnerContainer, [ctx, env])
+	if (!(created instanceof RunnerContainer)) throw new Error('failed to construct the container DO')
+	return { container: created, objects }
+}
+
+describe('RunnerContainer past the deadline', () => {
+	test('the backstop stops a container still in flight before it persists the failure, and nothing boots it again', async () => {
+		const events: string[] = []
+		const { container, objects } = await inFlightRun(events)
+
+		await container.backstopCheck({ runId: RUN_ID, deadline: Date.now() - 1 })
+
+		expect(events).toEqual([
+			'fetch /status',
+			'fetch /logs',
+			'r2.put logs.ndjson',
+			'storage.put runCancelled',
+			'container.destroy',
+			'r2.put status.json',
+		])
+		expect(JSON.parse(objects.get(`runs/${RUN_ID}/status.json`) ?? 'null')).toMatchObject({ state: 'failed', error: DEADLINE_PASSED })
+		// A relay still polling the container is refused instead of booting a fresh one.
+		await expect(container.deployFetch('http://container/status')).rejects.toThrow('run cancelled')
+		expect(events).not.toContain('container.start')
+	})
+
+	test("Control's recovery stops it the same way when it settles the run first", async () => {
+		const events: string[] = []
+		const { container } = await inFlightRun(events, Date.now() - RUN_DEADLINE_MS - 1)
+		expect(await container.recoverDeploy(RUN_ID)).toMatchObject({ state: 'failed', error: DEADLINE_PASSED })
+		expect(events.slice(-3)).toEqual(['storage.put runCancelled', 'container.destroy', 'r2.put status.json'])
+	})
+
+	test('before the deadline the backstop leaves the container running', async () => {
+		const events: string[] = []
+		const { container } = await inFlightRun(events)
+		await container.backstopCheck({ runId: RUN_ID, deadline: Date.now() + 60_000 })
+		expect(events).toEqual(['fetch /status'])
 	})
 })
