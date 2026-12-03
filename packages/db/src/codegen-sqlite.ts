@@ -127,9 +127,12 @@ function introspect(db: Database): { columns: SqliteColumn[]; foreignKeys: Forei
 				db.query(`SELECT i.name FROM pragma_index_list(?1) l, pragma_index_info(l.name) i WHERE l."unique" = 1`).all(table.name),
 			).map((column) => column.name),
 		)
+		// SQLite indexes a primary key apart (index origin `pk`) unless it is the rowid: not `INTEGER PRIMARY KEY DESC`.
+		const keyIndexed = z.array(z.object({ origin: z.string() })).parse(db.query('SELECT origin FROM pragma_index_list(?)').all(table.name))
+			.some((index) => index.origin === 'pk')
 		for (const column of declared) {
 			// An INTEGER PRIMARY KEY of a rowid table is the rowid: never null, assigned when an insert omits it.
-			const rowid = table.wr === 0 && keyColumns.length === 1 && column.pk === 1 && column.type.trim().toUpperCase() === 'INTEGER'
+			const rowid = table.wr === 0 && !keyIndexed && keyColumns.length === 1 && column.pk === 1 && column.type.trim().toUpperCase() === 'INTEGER'
 			const computed = column.hidden === 2 || column.hidden === 3
 			columns.push({
 				table_name: table.name,

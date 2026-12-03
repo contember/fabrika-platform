@@ -174,7 +174,8 @@ pass a recording one); `Database.fromEngine` takes another engine (`openSqlite`)
   virtual table, is refused; a generated column (`hidden` 2 or 3) of another declared type is left out, as on Postgres
   (and refused in a unique index), but one with no declared type is refused. It reads every table and view but
   `sqlite_*` and `fabrika_*`. A view column has the declared type of the table column it selects, or `INT`, `REAL` or
-  `TEXT` through a `CAST`; one with no type it reads is left out.
+  `TEXT` through a `CAST`; one with no type it reads is left out. An `INTEGER PRIMARY KEY` is NOT NULL and generated
+  only as the rowid, which it is unless SQLite indexes the key apart (index origin `pk`): `INTEGER PRIMARY KEY DESC` holds NULL.
 - **A writing transaction is the object's** (`openSqlite`'s runner is `storage.transaction(() => body(kysely))`): `sql.exec`
   refuses `BEGIN`, `COMMIT` and `SAVEPOINT`, and the Kysely driver refuses Kysely's own transactions. The idle timeout
   has no SQLite form.

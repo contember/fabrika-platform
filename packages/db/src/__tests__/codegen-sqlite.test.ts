@@ -121,6 +121,22 @@ describe('generateSqliteSchema', () => {
 		expect(source).toContain('export interface DB {\n\tnotes: NotesTable\n}\n')
 	})
 
+	test('reads an INTEGER PRIMARY KEY as the rowid, NOT NULL and generated, except one declared DESC on the column', async () => {
+		const { source } = await generateSqliteSchema([
+			app(`CREATE TABLE plain (id INTEGER PRIMARY KEY, label TEXT);
+CREATE TABLE ascending (id INTEGER PRIMARY KEY ASC, label TEXT);
+CREATE TABLE constrained (id INTEGER, label TEXT, PRIMARY KEY (id DESC));
+CREATE TABLE descending (id INTEGER PRIMARY KEY DESC, label TEXT);`),
+		])
+		for (const [table, name] of [['plain', 'PlainTable'], ['ascending', 'AscendingTable'], ['constrained', 'ConstrainedTable']] as const) {
+			expect(interfaceOf(source, name)).toBe(`export interface ${name} {\n\tid: Generated<number>\n\tlabel: string | null\n}\n`)
+			expect(entryOf(source, table)).toContain("\t\tnotNull: ['id'],\n")
+		}
+		// SQLite's documented quirk: this form is no rowid alias and holds NULL.
+		expect(interfaceOf(source, 'DescendingTable')).toBe('export interface DescendingTable {\n\tid: number | null\n\tlabel: string | null\n}\n')
+		expect(entryOf(source, 'descending')).not.toContain('notNull')
+	})
+
 	test('runs every statement of a migration whose first statement adds a column with a CHECK', async () => {
 		// bun:sqlite reports one result column for this ALTER TABLE, which once sent the text down the read path and ran
 		// only its first statement.
