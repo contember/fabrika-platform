@@ -16,7 +16,7 @@ import { Status } from '../../../components/Status'
 import { EmptyState } from '../../../components/Table'
 import { fmtAgo, fmtDate } from '../../../lib/format'
 import { api } from '../../lib/api'
-import { AppName, appText, useAppNames } from '../../lib/app-names'
+import { AppName, appOptionLabel, appText, useAppNames } from '../../lib/app-names'
 import { passwordLinkApps, passwordLinkFailure } from '../../lib/password-link'
 import { SecretModal } from '../SecretModal'
 
@@ -241,8 +241,8 @@ function Authentication({ principal, apps, onDone }: { principal: PrincipalDetai
 							<select value={landingApp ?? ''} disabled={!canIssue} onChange={(event) => setLanding(event.target.value)}>
 								<option value="">Installation console</option>
 								{landingApps.map((app) => {
-									const name = names.get(app)
-									return <option key={app} value={app}>{name === undefined ? app : `${name} (${app})`}</option>
+									const listed = apps?.find((candidate) => candidate.id === app)
+									return <option key={app} value={app}>{listed === undefined ? app : appOptionLabel(listed)}</option>
 								})}
 							</select>
 						</label>

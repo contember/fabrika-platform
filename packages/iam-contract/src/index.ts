@@ -659,6 +659,12 @@ export interface IssuePasswordActionInput extends PrincipalIdInput {
 	app?: string
 }
 
+/** The messages of the two 409s an `IssuePasswordActionInput` with `app` may answer, as the console tells them apart. */
+export const PASSWORD_ACTION_APP_REFUSALS = {
+	noGrant: 'principal holds no grant at the application',
+	noOrigin: 'application has no registered origin',
+} as const
+
 /** Password action sent by email, or a one-time URL shown only in this response. */
 export type PasswordActionDelivery =
 	| { delivery: 'email'; email: string; expiresAt: number }

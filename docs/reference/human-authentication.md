@@ -417,7 +417,8 @@ The application of a request is:
   Sign-in tab asks where the link lands: Installation console (no `app`), or
   one of the applications (by IAM id with its environment, `notes@prod`) where
   the person holds an active grant of its own that the caller administers,
-  never one of the installation's own apps. The fabrika CLI has no command
+  never one of the installation's own apps or an external application, which
+  has no registered return origin. The fabrika CLI has no command
   that issues a password link.
 
 An application IAM does not know, or one without a `locale`, has no language of
