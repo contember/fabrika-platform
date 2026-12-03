@@ -31,6 +31,11 @@ const MAX_COALESCED_PASSES = 20
 const MAX_HANDOFF_PASSES = 2
 /** A release that hangs must not hold up its flush's task, and with it a shutdown's drain. */
 const RELEASE_TIMEOUT_MS = 5_000
+/**
+ * How old the last snapshot Operations accepted may be before maintenance sends a full one although nothing changed.
+ * In between, a pass that finds nothing to deliver reads the projection and stops (`settledRevision`).
+ */
+export const FULL_PASS_INTERVAL_S = 3_600
 
 export type OperationsCatalogSyncOutcome = 'disabled' | 'applied' | 'unchanged' | 'coalesced' | 'failed'
 
@@ -72,6 +77,8 @@ export interface OperationsCatalogSyncDeps {
 	syncKey?: string
 	operationsOrigin?: string
 	leaseClock?: LeaseClock
+	/** Wall clock in unix seconds, the unit of `last_success_at`. */
+	now?: () => number
 }
 
 /** A registry mutation always advances the desired revision before attempting delivery. */
@@ -79,7 +86,10 @@ export function projectOperationsCatalogChange(deps: OperationsCatalogSyncDeps):
 	return runCatalogSync(deps, 'change')
 }
 
-/** Maintenance replays an existing failed revision, or creates one full-snapshot consistency pass. */
+/**
+ * Maintenance replays an existing failed revision, or creates one full-snapshot consistency pass when the projection
+ * changed without one or the last accepted snapshot is older than `FULL_PASS_INTERVAL_S`; otherwise it only reads.
+ */
 export function replayOperationsCatalog(deps: OperationsCatalogSyncDeps): Promise<OperationsCatalogSyncSummary> {
 	return runCatalogSync(deps, 'maintenance')
 }
@@ -94,16 +104,17 @@ async function runCatalogSync(
 
 	let requestedRevision: number | null = null
 	try {
+		const transport = catalogTransport(deps)
+		if (mode === 'maintenance' && !('error' in transport)) {
+			const settled = await settledRevision(deps.catalog, deps.now ?? unixSeconds)
+			if (settled !== null) {
+				logCatalogSync('unchanged', settled)
+				return { outcome: 'unchanged', revision: settled }
+			}
+		}
 		requestedRevision = mode === 'change' ? await deps.catalog.markDirty() : await deps.catalog.ensurePending()
-		const service = deps.service
-		const syncKey = deps.syncKey
-		if (service === undefined || syncKey === undefined || syncKey.length < MIN_SYNC_KEY_LENGTH) {
-			return await failCatalogSync(deps.catalog, requestedRevision, 'operations catalog transport is not configured')
-		}
-		const operationsOrigin = deps.operationsOrigin?.trim()
-		if (operationsOrigin === undefined || operationsOrigin === '') {
-			return await failCatalogSync(deps.catalog, requestedRevision, 'operations public origin is not configured')
-		}
+		if ('error' in transport) return await failCatalogSync(deps.catalog, requestedRevision, transport.error)
+		const { service, syncKey, operationsOrigin } = transport
 
 		let summary = await flushUnderLock(deps, service, syncKey, operationsOrigin)
 		if (summary === null) {
@@ -131,6 +142,47 @@ async function runCatalogSync(
 		logCatalogSync('failed', requestedRevision, cause instanceof CatalogSyncError ? cause.message : undefined)
 		return { outcome: 'failed', revision: requestedRevision }
 	}
+}
+
+function catalogTransport(
+	deps: OperationsCatalogSyncDeps,
+): { service: HttpService; syncKey: string; operationsOrigin: string } | { error: string } {
+	const { service, syncKey } = deps
+	if (service === undefined || syncKey === undefined || syncKey.length < MIN_SYNC_KEY_LENGTH) {
+		return { error: 'operations catalog transport is not configured' }
+	}
+	const operationsOrigin = deps.operationsOrigin?.trim()
+	if (operationsOrigin === undefined || operationsOrigin === '') return { error: 'operations public origin is not configured' }
+	return { service, syncKey, operationsOrigin }
+}
+
+/**
+ * The applied revision when the maintenance pass has nothing to deliver, else `null`. Nothing to deliver means: no
+ * revision is pending, every source holds an active ingest configuration, the projection hashes to the snapshot
+ * Operations last accepted, and Operations accepted a snapshot less than `FULL_PASS_INTERVAL_S` ago. The last condition
+ * keeps the replay a repair for what Control cannot see from its own tables: an Operations database that was lost or
+ * restored from an older dump (backlog 200) gets the full snapshot again within that interval, as a new revision.
+ * A registry change never waits for it: it advances the desired revision and delivers on its own (`markDirty`).
+ */
+async function settledRevision(catalog: OperationsCatalogRepository, now: () => number): Promise<number | null> {
+	const snapshot = await catalog.snapshot()
+	const { state } = snapshot
+	if (state.desiredRevision !== state.appliedRevision || snapshot.inactive > 0) return null
+	if (state.lastSuccessAt === null || now() - state.lastSuccessAt >= FULL_PASS_INTERVAL_S) return null
+	let sources: OperationsCatalogSource[]
+	try {
+		sources = snapshot.sources.map(projectSource)
+	} catch (cause) {
+		// An invalid source fails the full pass, which records it against a revision as a change sync does.
+		if (cause instanceof CatalogSyncError) return null
+		throw cause
+	}
+	const snapshotHash = await operationsCatalogSnapshotHash(sources)
+	return snapshotHash === state.appliedSnapshotHash ? state.appliedRevision : null
+}
+
+function unixSeconds(): number {
+	return Math.floor(Date.now() / 1000)
 }
 
 /** One leased flush. `null` means another holder owns the lease and is delivering the same desired revision. */
