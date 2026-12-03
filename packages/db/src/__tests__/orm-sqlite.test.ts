@@ -429,11 +429,10 @@ describe('a keyset page after a cursor', () => {
 		expect(field(answer, 'names')).toEqual(['b', 'g'])
 		const select = statements.find(([text]) => typeof text === 'string' && text.startsWith('select') && text.includes('from "projects"'))
 		const [text, ...bindings] = select ?? []
-		const plan = storage.sql.exec(
-			`explain query plan ${String(text)}`,
-			...bindings.filter((value) => typeof value === 'string' || typeof value === 'number'),
-		)
-			.toArray().map((row) => String(row['detail'])).join('\n')
+		const values = bindings.filter((value) => typeof value === 'string' || typeof value === 'number')
+		// Every binding is a text or a number, so none is dropped and the plan is the statement's own.
+		expect(values).toHaveLength(bindings.length)
+		const plan = storage.sql.exec(`explain query plan ${String(text)}`, ...values).toArray().map((row) => String(row['detail'])).join('\n')
 		expect(plan).toContain('SEARCH projects USING INDEX projects_archived_name')
 		expect(plan).not.toContain('MULTI-INDEX OR')
 		expect(plan).not.toContain('USE TEMP B-TREE FOR ORDER BY')

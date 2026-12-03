@@ -339,6 +339,44 @@ describe.skipIf(!hasPostgres)('the mini-ORM on Postgres', () => {
 		await expect(transaction.session()).rejects.toThrow('this invocation has ended')
 	})
 
+	test('pages after a cursor read exactly the rows of the whole read, through nulls and ties, in every direction', async () => {
+		await admin((sql) => sql.unsafe(`insert into ${schema}.workspaces (id, organization_id, name, created_by) values ('wk', 'o1', 'WK', 'u')`))
+		const rows = [['a', 'x', 2], ['b', null, 1], ['c', 'y', 2], ['d', null, 2], ['e', 'x', 1], ['f', 'y', 1], ['g', null, 3]] as const
+		for (const [title, body, words] of rows) {
+			const id = Bun.randomUUIDv7()
+			await admin((sql) =>
+				sql.unsafe(
+					`insert into ${schema}.notes (id, workspace_id, organization_id, title, body, word_count, internal, created_by, version) values ($1, 'wk', 'o1', $2, $3, $4, 'internal', 'u', 1)`,
+					[id, title, body, words],
+				)
+			)
+		}
+		const { transaction, handles } = invocation('query')
+		const within = handles.within(alice.within('workspace', 'notes.read', ['wk']))
+		const titles = (items: readonly Record<string, unknown>[]) => items.map((item) => String(item['title']))
+		for (const [first, second] of [['body', 'title'], ['word_count', 'body'], ['word_count', 'title'], ['title', 'word_count']] as const) {
+			for (const one of ['asc', 'desc'] as const) {
+				for (const two of ['asc', 'desc'] as const) {
+					const orderBy = [[first, one], [second, two]]
+					const whole = await call(within, 'notes.all', { orderBy })
+					const expected = Array.isArray(whole) ? titles(whole) : []
+					expect(expected).toHaveLength(7)
+					for (const limit of [1, 2, 3]) {
+						const seen: string[] = []
+						let after: unknown
+						do {
+							const page = await call(within, 'notes.list', { orderBy, limit, ...(after === undefined ? {} : { after }) })
+							seen.push(...titles(itemsOf(page)))
+							after = nextOf(page) ?? undefined
+						} while (after !== undefined)
+						expect({ orderBy, limit, titles: seen }).toEqual({ orderBy, limit, titles: expected })
+					}
+				}
+			}
+		}
+		await transaction.commit()
+	})
+
 	test('a list pages by keyset in the order asked, and never orders or filters by a hidden column', async () => {
 		await admin((sql) => sql.unsafe(`insert into ${schema}.workspaces (id, organization_id, name, created_by) values ('wp', 'o1', 'WP', 'u')`))
 		const titles = ['b', 'a', 'c', 'a', 'b']
