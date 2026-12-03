@@ -1773,11 +1773,6 @@ write, a response that does not parse, or a read-back that differs is a warning 
   (`min hour dom mon dow`); the read-back is compared byte for byte;
 - whether a PUT without `retentionPolicy` resets the retention, and whether `defaultRetentionPolicy` is what applies
   while `retentionPolicy` is absent (sending the default turns it into the service's own);
-- how an hourly backup is tagged. The documentation says every automatic backup gets `daily`; if so, `maxDaily`
-  counts hours instead of days, and `maxTotalFiles` (at most 50 per service) caps it further. The restore points
-  then reach back hours to about two days, and only `minWeekly`/`minMonthly` keep older ones. Read the row's
-  printed default retention before relying on the history: the step may need to raise `maxDaily` or use a coarser
-  period;
 - whether a `backup-config` write restarts the database ("triggers user data sync").
 
 | Behaviour                                                                                            | Row                                  |
@@ -1786,6 +1781,23 @@ write, a response that does not parse, or a read-back that differs is a warning 
 
 The row imports its own database and prints what a fresh one reads, so its log records the format; it runs with
 `FABRIKA_LIVE_ZEROPS_SLOW=1`.
+
+#### Verified live (2026-12-03) — what the automatic backups hold, read for the console
+
+Read on the test installation (`db` hourly at `0 * * * *` since `platform deploy` set it, `operationsdb` at the default
+daily `1 0 * * *`), by the console's backup view (`src/backups.ts`):
+
+| Fact                                 | Observed                                                                                                                                                                                                                    |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An automatic backup's file           | `{ name: "2026-12-03 09:00:06", size, metadata: { file_name, mode: "AUTOMATIC", stack_name, tags } }`; `name` is the UTC start, seconds after the scheduled minute                                                          |
+| The tags of an hourly backup         | `daily` on every one, `weekly` and `monthly` added to some, so `minDaily`/`maxDaily` count backups, not days                                                                                                                |
+| How far an hourly history reaches    | With the default retention (`maxTotalFiles: 50`, `minDaily: 7`, `minWeekly: 4`, `minMonthly: 3`): 51 files, the hourly ones covering the last ~47 hours, older restore points only the backups tagged `weekly` or `monthly` |
+| A service's type and age in the list | `GET /project/{id}/service-stack` gives a managed service's type as `base` (`postgresql:single@18`, `object-storage`) and `created` as ISO 8601 without milliseconds                                                        |
+
+So a lost database restores to the last hour for about two days back, and to a weekly or monthly point before that.
+Object storage has no backup at all; the console's view says so per bucket. The view calls a backup overdue when the
+newest is older than the latest scheduled run that started at least an hour ago and after the service was created; it
+judges only the every-hour and every-day forms, any other period is shown as written.
 
 #### Verified live (2026-11-17) — a tagged backup before migrations that may change stored data
 

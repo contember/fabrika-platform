@@ -200,7 +200,7 @@ namespace resources it owns.
 | A restore                      | Creates a new server: Fabrika needs the same repoint step as on AWS                                        |
 | Before a destructive migration | An on-demand backup of the server from `backupBeforeMigrations` (N11); verify the API on a live server     |
 | Files                          | Soft delete, versioning and point-in-time restore of block blobs; immutable storage for legal holds        |
-| The backup view (backlog 212)  | The server's backup retention and earliest restore time from ARM                                           |
+| The backup view (`backups`)    | The server's backup retention and earliest restore time from ARM                                           |
 
 ## The checklist
 

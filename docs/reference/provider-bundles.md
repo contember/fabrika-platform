@@ -53,7 +53,13 @@ The control plane receives one `ControlProvider`. Every provider implements
 - `namespaces` for provider-owned placement validation, resource claims and the
   read-back that releases them, provisioning, reconciliation, proxy republishing,
   and operator planning;
-- `declaredVariables` to name the variables an artifact declares.
+- `declaredVariables` to name the variables an artifact declares;
+- `backups` to read the backups the provider takes on its own of the installation's and every namespace's
+  databases, and to name the stores it does not back up. Control serves it as `providerBackups` under
+  `namespace.manage`, read live on every call, and judges each database: `ok`, `overdue` (the newest backup is older
+  than the provider's `expectedSince`), `none`, `pending` (scheduled, first run not come), `unscheduled`,
+  `notBackedUp` or `unreadable`. The console shows it at Settings → Database backups. Absent means the console says the
+  provider reports none. Zerops implements it (`src/backups.ts`, [zerops-platform.md](zerops-platform.md)).
 
 The bound-source inputs and credential-free `ProviderSourceBinding` are declared
 once in `@fabrika/provider-contract`. Control loads the exact connection and

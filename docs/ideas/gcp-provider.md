@@ -207,7 +207,7 @@ from the right.
 | A restore                      | A clone or restore into an instance; the same repoint step as on AWS               |
 | Before a destructive migration | An on-demand backup (`backupRuns.insert`) from `backupBeforeMigrations` (N11)      |
 | Files                          | Object versioning and lifecycle rules; soft delete keeps deleted objects 7–90 days |
-| The backup view (backlog 212)  | The instance's backup configuration and the list of backup runs                    |
+| The backup view (`backups`)    | The instance's backup configuration and the list of backup runs                    |
 
 ## The checklist
 
