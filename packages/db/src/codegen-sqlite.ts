@@ -132,6 +132,13 @@ function introspect(db: Database): { columns: SqliteColumn[]; foreignKeys: Forei
 			// Otherwise an INTEGER PRIMARY KEY of a rowid table is the rowid: never null, assigned when an insert omits it.
 			const rowid = table.wr === 0 && !keyIndexed && keyColumns.length === 1 && column.pk === 1 && column.type.trim().toUpperCase() === 'INTEGER'
 			const computed = column.hidden === 2 || column.hidden === 3
+			// A key is a list's tiebreak and a row's address: two NULL keys are two rows no cursor or address tells apart.
+			if (column.pk > 0 && !rowid && column.notnull === 0) {
+				const descending = keyColumns.length === 1 && column.type.trim().toUpperCase() === 'INTEGER' ? ', or drop DESC to make it the rowid' : ''
+				throw new CodegenError(
+					`${table.name}.${column.name} is in the primary key but holds NULL on SQLite (a rowid table's key other than its rowid); declare it NOT NULL or make the table STRICT${descending}`,
+				)
+			}
 			columns.push({
 				table_name: table.name,
 				column_name: column.name,

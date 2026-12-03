@@ -73,7 +73,7 @@ describe('fabrika db on Cloudflare', () => {
 		writeMigration(
 			root,
 			'20261022120000_notes.sql',
-			"create table notes (id text primary key, meta json generated always as (json_object('id', id)));\n",
+			"create table notes (id text primary key not null, meta json generated always as (json_object('id', id)));\n",
 		)
 		const named = 'notes.meta (json, generated) is left out: the data layer does not read it; ctx.sql does\n'
 		expect(await run(root, 'codegen')).toBe(`${named}${SCHEMA}\n`)
