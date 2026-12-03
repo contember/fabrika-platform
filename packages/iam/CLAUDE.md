@@ -754,8 +754,13 @@ fails if that stops being true — it is the guard, not documentation of one.
   string substitution over its source, and never log a template's body. A message or a language without a row is the
   catalog's.
 - **A PASSWORD ACTION AND AN INVITATION THAT KEEP AN APPLICATION END IN IT.** A forgot-password request carries the
-  sign-in's app; the issued action stores it, its link names it, and the completed action's 302 goes to the app's
-  first registered return origin (`landingUrl`), never an address the request gave. An accepted invitation does the
+  sign-in's app, and an administrator's `passwords.issueEnrollment`/`issueReset` may name one (`app`); the issued
+  action stores it, its link names it, and the completed action's 302 goes to the app's
+  first registered return origin (`landingUrl`), never an address the request gave. An administrator's `app` must
+  be one a user administrator administers (`requireManagedApp`, 403), the principal must hold an active grant at it
+  (the grants its token would read) and it must have a registered origin, else 409 and nothing is issued: silently
+  falling back to the installation's landing is what naming the app was meant to avoid. The registry is read last, so
+  a user administrator learns nothing of an application outside its scope (`admin/passwords.ts`, `actionPresentation`). An accepted invitation does the
   same for its app. The application's proxy then signs the browser in through the normal handoff, which asks nothing
   because the IAM session is moments old (`JUST_SIGNED_IN_SECONDS`); `readHandoff` and `safeRedirect` are unchanged. An action without its own
   registered origin lands on the installation's landing, below. An invitation without one answers its outcome page.

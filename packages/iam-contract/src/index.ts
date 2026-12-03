@@ -647,6 +647,18 @@ export interface RevokedSessionsResponse {
 
 export interface UpdatePrincipalInput extends UpdatePrincipalRequest, PrincipalIdInput {}
 
+/**
+ * Whose password action to issue, and the application it is for. Without `app` the action is the installation's: its
+ * page and mail name no application, and the completed action lands on the installation's landing (the console).
+ * With `app` it is that application's, as an action the application's own forgot-password link issues: its page and
+ * mail take the application's words, and the completed action lands on the application's first registered return
+ * origin. The principal must hold an active grant at the application and it must have a registered return origin,
+ * else the call answers 409 and issues nothing; a user administrator names only an application it administers (403).
+ */
+export interface IssuePasswordActionInput extends PrincipalIdInput {
+	app?: string
+}
+
 /** Password action sent by email, or a one-time URL shown only in this response. */
 export type PasswordActionDelivery =
 	| { delivery: 'email'; email: string; expiresAt: number }
@@ -968,8 +980,8 @@ export interface IamAdminRpcContract {
 		revokeAll: RpcProcedure<PrincipalIdInput, RevokedSessionsResponse>
 	}
 	passwords: {
-		issueEnrollment: RpcProcedure<PrincipalIdInput, PasswordActionDelivery>
-		issueReset: RpcProcedure<PrincipalIdInput, PasswordActionDelivery>
+		issueEnrollment: RpcProcedure<IssuePasswordActionInput, PasswordActionDelivery>
+		issueReset: RpcProcedure<IssuePasswordActionInput, PasswordActionDelivery>
 		disable: RpcProcedure<PrincipalIdInput, OkResponse>
 	}
 	/**
