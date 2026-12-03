@@ -94,6 +94,10 @@ describe("the installation's balancers", () => {
 		}
 	})
 
+	test('the HTTPS listeners take the post-quantum policy, which offers hybrid ML-KEM key exchange on TLS 1.3', () => {
+		expect(AWS_TLS_POLICY).toBe('ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09')
+	})
+
 	test('every listener answers a host nothing names with a fixed 404, never a forward; HTTP redirects to HTTPS', () => {
 		for (const [prefix, defaultCertificate] of [['Apps', certificate(4)], ['Platform', certificate(1)]]) {
 			expect(resources[`${prefix}HttpsListener`].Properties).toMatchObject({
