@@ -96,7 +96,7 @@ export default defineApp({
 		// The runner Worker's source lives alongside this config. No build step (no assets).
 		workerDir: '.',
 		// The ONLY runtime secret: the shared key every RPC caller must present (src/runner-key.ts).
-		// Provisioned out-of-band with `wrangler secret put`, same value as fabrika's own.
+		// Uploaded with the runner's version, so no secret write drops its code update delay; same value as Control's.
 		secrets: ['FABRIKA_RUNNER_KEY'],
 	},
 })

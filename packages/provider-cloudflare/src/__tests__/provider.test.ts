@@ -91,6 +91,8 @@ interface Recorded {
 	readonly logs: string[]
 	readonly provisionedVars: Array<Record<string, unknown> | undefined>
 	readonly applicationVars: Array<Record<string, unknown> | undefined>
+	/** What each `wrangler deploy --secrets-file` uploaded, read while the command ran, with the directory it ran in. */
+	readonly uploads: Array<{ readonly cwd: string; readonly secrets: unknown }>
 }
 
 const config = (overrides: Partial<Pick<CloudflareAppConfig, 'id' | 'schema' | 'pipeline' | 'resources'>> = {}): CloudflareAppConfig =>
@@ -144,6 +146,12 @@ const SECRET_LIST = ['wrangler', 'secret', 'list', '--format', 'json']
 /** The application Worker's deploy: its objects take up the new code at most `APPLICATION_CODE_UPDATE_DELAY_S` late. */
 const APPLICATION_DEPLOY = ['wrangler', 'deploy', '--no-upload-source-maps', '--durable-objects-code-update-mode', 'deferred 300s']
 
+/** A command as its argv, without the secrets file's path, which is a fresh temporary directory each time. */
+const commandLine = (spec: CommandSpec): string[] => {
+	const file = spec.args.indexOf('--secrets-file')
+	return [spec.command, ...(file === -1 ? spec.args : [...spec.args.slice(0, file + 1), ...spec.args.slice(file + 2)])]
+}
+
 /** The proxy's deploy, and a platform component's without a delay of its own: wrangler's default code update. */
 const PROXY_DEPLOY = ['wrangler', 'deploy', '--no-upload-source-maps']
 const COMPONENT_DEPLOY = PROXY_DEPLOY
@@ -168,6 +176,9 @@ const makeCollaborators = (
 	},
 	runCommand: async (spec) => {
 		rec.commands.push(spec)
+		const file = spec.args.indexOf('--secrets-file')
+		const path = file === -1 ? undefined : spec.args[file + 1]
+		if (path !== undefined && existsSync(path)) rec.uploads.push({ cwd: spec.cwd, secrets: JSON.parse(await readFile(path, 'utf8')) })
 		// The check step empties `node_modules` and reinstalls: the install links the application's CLI again.
 		if (isReinstall(spec)) {
 			for (const dir of linkedClis) if (dir === spec.cwd || dir.startsWith(`${spec.cwd}/`)) await withApplicationCli(dir)
@@ -338,7 +349,7 @@ const assetsApp = (): CloudflareAppConfig =>
 
 let rec: Recorded
 beforeEach(() => {
-	rec = { commands: [], provisions: [], outcomes: [], reconciled: [], logs: [], provisionedVars: [], applicationVars: [] }
+	rec = { commands: [], provisions: [], outcomes: [], reconciled: [], logs: [], provisionedVars: [], applicationVars: [], uploads: [] }
 })
 
 afterEach(async () => {
@@ -410,18 +421,18 @@ describe('Cloudflare provider', () => {
 			'migrate:APP.DB',
 			'deploy-worker',
 			'reconcile-schema',
-			'sync-secrets',
 		])
 		expect(result.status).toBe('succeeded')
-		expect(rec.commands.map((command) => [command.command, ...command.args])).toEqual([
+		// The secret rides in the application's upload: no `wrangler secret put` deploys after it without the delay.
+		expect(rec.commands.map(commandLine)).toEqual([
 			['sh', '-c', 'bun run build'],
 			...checkCommands(),
 			['wrangler', 'd1', 'migrations', 'apply', 'DB', '--remote'],
-			APPLICATION_DEPLOY,
+			[...APPLICATION_DEPLOY, '--secrets-file'],
 			PROXY_DEPLOY,
 			SECRET_LIST,
-			['wrangler', 'secret', 'put', 'API_KEY'],
 		])
+		expect(rec.uploads).toEqual([{ cwd: `${REPO}/app/worker`, secrets: { API_KEY: 'secret-value' } }])
 		// The build runs in the Worker's directory, the reinstall where the runner installed, and every check in the application's.
 		expect(rec.commands.map((command) => command.cwd)).toEqual([
 			`${REPO}/app/worker`,
@@ -434,13 +445,12 @@ describe('Cloudflare provider', () => {
 			`${REPO}/app/worker`,
 			CLOUDFLARE_PROXY_WORKER_DIR,
 			`${REPO}/app/worker`,
-			`${REPO}/app/worker`,
 		])
 	})
 
 	test('names a stored secret pipeline.secrets does not declare in the run log, never its value, and does not write it', async () => {
 		for (const secrets of [['API_KEY'], []]) {
-			rec = { commands: [], provisions: [], outcomes: [], reconciled: [], logs: [], provisionedVars: [], applicationVars: [] }
+			rec = { commands: [], provisions: [], outcomes: [], reconciled: [], logs: [], provisionedVars: [], applicationVars: [], uploads: [] }
 			const app = config({
 				pipeline: { build: 'bun run build', secrets },
 				resources: () => new Worker({ dir: '.', ...PRIVATE, name: 'demo', compatibility_flags: [], main: ENTRY, bindings: {} }),
@@ -453,7 +463,7 @@ describe('Cloudflare provider', () => {
 				undeclared.map((name) => `  the secret ${name} is stored for this environment but not named in pipeline.secrets, so the Worker does not get it`),
 			)
 			expect(rec.logs.join('\n')).not.toContain('token-value')
-			expect(rec.commands.filter((command) => command.args[1] === 'put').map((command) => command.args[2])).toEqual(secrets)
+			expect(rec.uploads.map((upload) => upload.secrets)).toEqual(secrets.length === 0 ? [] : [{ API_KEY: 'api-key-value' }])
 		}
 	})
 
@@ -480,7 +490,6 @@ describe('Cloudflare provider', () => {
 			'migrate:APP.DB',
 			'deploy-worker',
 			'reconcile-schema',
-			'sync-secrets',
 		])
 	})
 
@@ -498,16 +507,15 @@ describe('Cloudflare provider', () => {
 		expect(rec.provisions[0]?.apiToken).toBe('tok-1')
 		expect(rec.provisions[0]?.cwd).toBe(`${REPO}/app/worker`)
 		expect(rec.provisions[0]?.stateNamespace).toBe('demo-state')
-		expect(rec.commands.map((command) => [command.command, ...command.args])).toEqual([
+		expect(rec.commands.map(commandLine)).toEqual([
 			['sh', '-c', 'bun run build'],
 			...checkCommands(),
-			APPLICATION_DEPLOY,
+			[...APPLICATION_DEPLOY, '--secrets-file'],
 			PROXY_DEPLOY,
 			SECRET_LIST,
-			['wrangler', 'secret', 'put', 'API_KEY'],
 		])
 		expect(rec.commands[7]?.env).toEqual({ CLOUDFLARE_API_TOKEN: 'tok-1', CLOUDFLARE_ACCOUNT_ID: 'acc-1' })
-		expect(rec.commands[10]?.stdin).toBe('secret-value')
+		expect(rec.uploads).toEqual([{ cwd: `${REPO}/app/worker`, secrets: { API_KEY: 'secret-value' } }])
 		expect(rec.outcomes).toEqual([{ iamReconcile: { app: 'demo', schemaJson: '{"scopes":[],"actions":[],"roles":{},"contract":true}' } }])
 	})
 
@@ -570,7 +578,7 @@ describe('Cloudflare provider', () => {
 		})
 		const result = await deploy(rec, app, { dryRun: true, secrets: { API_KEY: 'secret-value' } })
 		expect(result.status).toBe('succeeded')
-		expect(rec.logs[0]).toBe('Deploy demo → stage (dry-run) — 6 step(s):')
+		expect(rec.logs[0]).toBe('Deploy demo → stage (dry-run) — 5 step(s):')
 
 		expect(rec.provisions).toHaveLength(1)
 		expect(rec.provisions[0]?.dryRun).toBe(true)
@@ -580,7 +588,8 @@ describe('Cloudflare provider', () => {
 		expect(rec.logs).toContain(
 			`  [dry-run] would run the checks in ${REPO}/app: tests, bun install --frozen-lockfile into an empty node_modules, fabrika app build --provider=cloudflare --config=fabrika.config.ts, tsc, fabrika-check, fabrika db codegen --verify`,
 		)
-		expect(rec.logs.some((line) => line.includes('wrangler secret put API_KEY'))).toBe(true)
+		expect(rec.logs.some((line) => line.includes('with the secrets API_KEY'))).toBe(true)
+		expect(rec.logs.join('\n')).not.toContain('secret-value')
 	})
 
 	test('fails closed when the loaded config belongs to another app', async () => {
@@ -605,7 +614,7 @@ describe('Cloudflare provider', () => {
 				return new Promise<never>(() => {})
 			},
 		})
-		expect(result.steps.map((step) => step.status)).toEqual(['failed', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped'])
+		expect(result.steps.map((step) => step.status)).toEqual(['failed', 'skipped', 'skipped', 'skipped', 'skipped'])
 		expect(stepError(result, 'build')).toBe('deploy cancelled')
 		expect(rec.provisions).toHaveLength(0)
 		expect(rec.commands.map((command) => command.command)).toEqual(['sh'])
@@ -620,7 +629,7 @@ describe('Cloudflare provider', () => {
 					: { exitCode: 0, stdout: '', stderr: '' },
 		})
 		expect(result.status).toBe('failed')
-		expect(result.steps.map((step) => step.status)).toEqual(['succeeded', 'succeeded', 'failed', 'skipped', 'skipped'])
+		expect(result.steps.map((step) => step.status)).toEqual(['succeeded', 'succeeded', 'failed', 'skipped'])
 		expect(stepError(result, 'deploy-worker')).toBe('wrangler deploy failed (exit 1): deploy failed')
 		// A failed `wrangler deploy` may have published a version: the run is not reported untouched.
 		expect(changedNothing(result.steps)).toBe(false)
@@ -842,7 +851,7 @@ describe('Cloudflare provider', () => {
 
 	test("writes the installation's trace sampling on the application Worker and its proxy, over an authored one", async () => {
 		const observabilityOf = async (worker: Worker, traceSampling?: number) => {
-			rec = { commands: [], provisions: [], outcomes: [], reconciled: [], logs: [], provisionedVars: [], applicationVars: [] }
+			rec = { commands: [], provisions: [], outcomes: [], reconciled: [], logs: [], provisionedVars: [], applicationVars: [], uploads: [] }
 			const result = await deploy(rec, config({ resources: () => worker }), traceSampling === undefined ? {} : { traceSampling })
 			expect(result.status).toBe('succeeded')
 			const configs = (await generateWranglerConfigs(provisioned().root, 'stage')).configs.map((item) => item.config)
@@ -1301,6 +1310,22 @@ describe('Cloudflare provider', () => {
 			['deploy', '--no-upload-source-maps', '--durable-objects-code-update-mode', 'deferred 1200s'],
 		])
 		await expect(deploy(rec, config(), { codeUpdateDelay: 1_200 })).rejects.toThrow("an application Worker deploys at the platform's code update delay")
+	})
+
+	test("the runner's key rides in its pinned upload: nothing deploys after it without the runner's delay", async () => {
+		const runner = config({ pipeline: { workerDir: '.', secrets: ['FABRIKA_RUNNER_KEY'] } })
+		const result = await deploy(rec, runner, {
+			platformResources: 'allow',
+			codeUpdateDelay: 1_200,
+			secrets: { FABRIKA_RUNNER_KEY: 'runner-key-value' },
+		})
+		expect(result.status).toBe('succeeded')
+		expect(result.steps.map((step) => step.id)).toEqual(['provision-resources', 'deploy-worker'])
+		expect(rec.commands.map(commandLine)).toEqual([
+			['wrangler', 'deploy', '--no-upload-source-maps', '--durable-objects-code-update-mode', 'deferred 1200s', '--secrets-file'],
+		])
+		expect(rec.uploads.map((upload) => upload.secrets)).toEqual([{ FABRIKA_RUNNER_KEY: 'runner-key-value' }])
+		expect(rec.logs.join('\n')).not.toContain('runner-key-value')
 	})
 
 	test('walks no assets directory when fabrika is deploying its own components', async () => {
@@ -1835,24 +1860,37 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		expect(rec.logs.join('\n')).not.toContain(CREDENTIALS.FABRIKA_TOKEN_KEYS)
 	})
 
-	test('a managed secret the deploy no longer writes is deleted after the deploy; an operator secret is kept', async () => {
+	test('a managed secret the deploy no longer writes is deleted after the deploy, which then deploys again; an operator secret is kept', async () => {
 		const held = ['FABRIKA_OPERATIONS_DSN', 'FABRIKA_JOB_RETIRED_KEY', 'FABRIKA_TOKEN_KEYS', 'API_KEY'].map((name) => ({ name, type: 'secret_text' }))
 		const result = await deploy(rec, config(), {
 			managedEnvironment: { FABRIKA_OPERATIONS_DSN: CREDENTIALS.FABRIKA_OPERATIONS_DSN, FABRIKA_TOKEN_KEYS: null },
 			commandResult: (spec) => ({ exitCode: 0, stdout: isSecretList(spec) ? JSON.stringify(held) : '', stderr: '' }),
 		})
 		expect(result.status).toBe('succeeded')
-		const commands = rec.commands.map((command) => [command.command, ...command.args.filter((arg) => !arg.startsWith('/'))])
-		expect(commands).toEqual([
+		// Each delete is a deployment that names no code update delay, so the application is deployed again last.
+		expect(rec.commands.map(commandLine)).toEqual([
 			...checkCommands(),
 			[...APPLICATION_DEPLOY, '--secrets-file'],
 			PROXY_DEPLOY,
 			SECRET_LIST,
 			['wrangler', 'secret', 'delete', 'FABRIKA_JOB_RETIRED_KEY'],
 			['wrangler', 'secret', 'delete', 'FABRIKA_TOKEN_KEYS'],
+			[...APPLICATION_DEPLOY, '--secrets-file'],
 		])
 		const deletes = rec.commands.filter((command) => command.args[1] === 'delete')
 		expect(deletes.every((command) => command.stdin === '' && command.cwd === `${REPO}/app`)).toBe(true)
+		const upload = { cwd: `${REPO}/app`, secrets: { FABRIKA_OPERATIONS_DSN: CREDENTIALS.FABRIKA_OPERATIONS_DSN } }
+		expect(rec.uploads).toEqual([upload, upload])
+		expect(rec.logs.join('\n')).not.toContain(CREDENTIALS.FABRIKA_OPERATIONS_DSN)
+	})
+
+	test('a sweep that deletes nothing deploys the application once', async () => {
+		const held = [{ name: 'FABRIKA_OPERATIONS_DSN', type: 'secret_text' }, { name: 'API_KEY', type: 'secret_text' }]
+		await deploy(rec, config(), {
+			managedEnvironment: { FABRIKA_OPERATIONS_DSN: CREDENTIALS.FABRIKA_OPERATIONS_DSN },
+			commandResult: (spec) => ({ exitCode: 0, stdout: isSecretList(spec) ? JSON.stringify(held) : '', stderr: '' }),
+		})
+		expect(rec.commands.map(commandLine).slice(-3)).toEqual([[...APPLICATION_DEPLOY, '--secrets-file'], PROXY_DEPLOY, SECRET_LIST])
 	})
 
 	test('a platform component sweeps no secret: its own carry framework names', async () => {

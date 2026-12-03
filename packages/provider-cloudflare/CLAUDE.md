@@ -181,8 +181,10 @@ this one import.
   Worker's `wrangler deploy` passes `--durable-objects-code-update-mode deferred 300s` (`APPLICATION_CODE_UPDATE_DELAY_S`
   of `@fabrika/provider-contract`, which Control's waits derive from), its proxy and every other Worker pass none. The
   strategy belongs to one deployment: a `wrangler deploy` without the flag gets wrangler's own default (deferred 300 s in
-  4.170, which a wrangler release may change), and a deployment the API creates without one (`wrangler secret put` and
-  `delete` after the deploy, Control's settings `PATCH`) gets Cloudflare's, which Cloudflare has changed before. The runner reports the delay in its status (`codeUpdateDelaySeconds`). A platform component names its
+  4.170, which a wrangler release may change), and a deployment the API creates without one (a secret write, Control's
+  settings `PATCH`) gets Cloudflare's and replaces the delay of the deploy before it (probed live). So a deploy creates
+  no deployment after its pinned one: `pipeline.secrets` ride in the upload (`versionSecrets`), and a stale-secret sweep
+  that deletes anything deploys the application once more. The runner reports the delay in its status (`codeUpdateDelaySeconds`). A platform component names its
   own only through `codeUpdateDelay` (the runner: `RUNNER_ROLLOUT_GRACE_S`, its container's rollout grace); an
   application config that sets `durable_objects.code_update_strategy`, or any `durable_objects` key but `bindings`, is
   refused (`src/bounds.ts`). It needs wrangler 4.141 or newer; an older one refuses the flag and fails the deploy. Every
@@ -319,7 +321,7 @@ this one import.
   deploy restricted. Absent means "may have changed something". Repository code cannot forge the report: the build
   has exited and been reaped before the runner clears the file, and the deploy runs none of its code (ADR-0086).
 - **The plan is ordered step kinds**, not free-form work: `build` → `check` → `provision-resources` →
-  `migrate` → `deploy-worker` → `reconcile-schema` → `sync-secrets`. `build` is present exactly when the config sets
+  `migrate` → `deploy-worker` → `reconcile-schema`. `build` is present exactly when the config sets
   `pipeline.build`, and `check` exactly when Control approved the run (`run.approved`, `platformResources: 'refuse'`):
   a local deploy and fabrika's own components (`allow`) are not checked. `runSteps` executes them in the order supplied
   and never interprets a step's `kind`.
@@ -345,10 +347,11 @@ this one import.
   and only from `SCHEMA_CHECK_CONFIG_SINCE` (`namesSchemaCheckConfig`): an older CLI refuses any argument, so for such a
   config it is left out the same way, and the log says why.
 - **Only declared application secrets reach the Worker.** Control hands the deploy every secret stored for the
-  environment; `sync-secrets` writes those `pipeline.secrets` names, and `deploy-worker` logs every other one by name
+  environment; `deploy-worker` uploads those `pipeline.secrets` names with the config's own Worker's version (one
+  `--secrets-file` with the managed credentials), and logs every other one by name
   (`undeclaredSecrets`), never its value, so a secret set in the console but not declared does not vanish silently. A
   declared one without a value fails the deploy before any step (`assertDeclaredSecrets`), naming every missing name and
-  the environment, never a value; `sync-secrets` would find it only after `deploy-worker` shipped the Worker.
+  the environment, never a value, before any resource is provisioned or migrated.
 - **The proxy topology is: public Worker owns the route, private application Worker is bound to it.**
   IAM remains a global service binding, at its application entrypoint. See ADR-0022.
 - **`deploy-worker` deploys the generated configs in dependency order** (`src/deploy-order.ts`), not oblaka's,
@@ -356,7 +359,8 @@ this one import.
   so on a first deploy every Worker another generated config binds as a service goes before its binder: the
   application Worker, then `<app>-proxy` (Control's Worker, then its proxy). A cycle among them is refused.
   The application's stale secrets are swept only after every Worker is deployed, so a failed sweep fails the run
-  without leaving the new application behind the old proxy.
+  without leaving the new application behind the old proxy. Each `wrangler secret delete` is a deployment without the
+  code update delay, so a sweep that deleted any deploys the application Worker again, pinned.
 - **Every application's proxy Worker is the platform's (ADR-0048).** The config's `resources` returns the
   application Worker; a Worker that binds `APP` (a proxy of its own) is refused. The deployer wraps it in
   `createCloudflareProxyWorker`, named `<app>-proxy`, from this package's own entrypoint and directory — the

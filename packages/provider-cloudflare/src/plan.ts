@@ -1,7 +1,7 @@
 import { Worker } from 'oblaka-iac'
 import type { CloudflareAppConfig } from './authoring'
 
-export type CloudflareStepKind = 'build' | 'check' | 'provision-resources' | 'migrate' | 'deploy-worker' | 'reconcile-schema' | 'sync-secrets'
+export type CloudflareStepKind = 'build' | 'check' | 'provision-resources' | 'migrate' | 'deploy-worker' | 'reconcile-schema'
 
 /** The steps that change neither data nor any Worker: the build and the checks run locally, and provisioning only adds resources. */
 const UNTOUCHING_STEPS: ReadonlySet<string> = new Set(['build', 'check', 'provision-resources'])
@@ -92,18 +92,11 @@ export const buildPlan = (
 		})
 	}
 
+	// `pipeline.secrets` ride in this upload: a `wrangler secret put` after it would deploy without its code update delay.
 	steps.push({ id: 'deploy-worker', kind: 'deploy-worker', description: 'Deploy the Worker (`wrangler deploy`)' })
 
 	if (config.schema !== undefined) {
 		steps.push({ id: 'reconcile-schema', kind: 'reconcile-schema', description: 'Report the authz schema for the control plane to reconcile into IAM' })
-	}
-
-	if (config.pipeline?.secrets !== undefined && config.pipeline.secrets.length > 0) {
-		steps.push({
-			id: 'sync-secrets',
-			kind: 'sync-secrets',
-			description: `Sync ${config.pipeline.secrets.length} secret(s) via \`wrangler secret put\``,
-		})
 	}
 
 	return steps

@@ -81,7 +81,10 @@ it to fact without a probe.
   live (2026-11-26): an object asked about once a second answered from its old instance on the old code until 298 s
   after the deploy finished, then from a new instance on the new code, with no failed request between; an object idle
   for 40 s answered on the new code 30 s after the deploy; a request in flight for 200 s across the deploy finished on
-  the old code, and its write succeeded. Not probed: an event still running when its instance is replaced.
+  the old code, and its write succeeded. Probed live, throwaway Worker (2026-12-03): an event still running when its
+  instance is replaced keeps running on the old code, even after an `immediate` update. A 200 s request finished on the
+  old code 127 s after the reset; only its Durable Object storage access failed ("Durable Object reset because its
+  code was updated"). Not measured: its outbound requests after the reset.
 - **A deployment can update an active object's code at once.** Documented, not probed live: a deployment created with
   `code_update_strategy: { mode: 'immediate' }` (the deployments API, or wrangler's `--durable-objects-code-update-mode`
   from 4.141) resets every active object of the Worker onto the version it deploys, without waiting for it to hibernate.
@@ -95,12 +98,17 @@ it to fact without a probe.
   `max_delay` from it); without the flag or the config key, wrangler 4.170 sends its own default, deferred 300 s
   (`DEFAULT_DURABLE_OBJECTS_CODE_UPDATE_STRATEGY` in its source). Probed locally (2026-12-02): wrangler 4.170.0 accepts `deferred 300s` and `deferred 1200s` on
   `deploy --no-bundle --dry-run` of a Worker with a SQLite-backed class; wrangler 4.74.0 refuses the flag and exits 1.
-  Not probed live: that the deployment records the delay (it is write-only; a deployment response does not return it).
-  So every application deploy names deferred 300 s (`APPLICATION_CODE_UPDATE_DELAY_S`) and the runner Worker's deploy
-  deferred 1200 s, its container's rollout grace (ADR-0069 §3). _Not verified live:_ `wrangler secret put` and `delete`,
-  which the deploy runs after `wrangler deploy` for `pipeline.secrets` and stale managed secrets, create deployments that
-  name no strategy, so Cloudflare's default may govern the last deployment of a deploy; the live probe measures whether
-  an old instance then outlasts 300 s.
+  Probed live, throwaway Worker (2026-12-03): the Create deployment API accepts `code_update_strategy` and returns it
+  nowhere (write-only). An object kept active switched to the new code 300.2 s after a deployment that named none,
+  62.5 s after `{ deferred, 60 }`, and about 1 s after `{ immediate }` (three runs each).
+  **A later deployment replaces the delay:** a secret written 20 s after a deploy pinned at `{ deferred, 600 }` created
+  a deployment of its own (`triggered_by: secret`), and the object switched 300.75 s after that write, at Cloudflare's
+  default. So every application deploy names deferred 300 s (`APPLICATION_CODE_UPDATE_DELAY_S`) and the runner Worker's
+  deploy deferred 1200 s, its container's rollout grace (ADR-0069 §3), and nothing that deploy runs creates a
+  deployment after it: `pipeline.secrets` ride in the version upload with the managed secrets (`--secrets-file`), and a
+  stale managed secret's `wrangler secret delete` is followed by one more pinned `wrangler deploy`, because
+  `wrangler deploy` keeps every secret its file does not name (4.170 always sends `keep_bindings` for secrets).
+  Control's settings `PATCH` (a workload key write) is a deployment of its own between deploys and takes the default.
 - **Every upload is a new Worker version.** Documented, not verified live: a deploy, and also a secret or settings
   change (`wrangler secret put`, the settings `PATCH` Control's key write sends), creates a new version with its own id,
   which the version metadata binding (`version_metadata`) exposes to the Worker. `wrangler deploy` deploys the new

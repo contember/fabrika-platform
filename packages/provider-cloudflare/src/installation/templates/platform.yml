@@ -219,7 +219,7 @@ jobs:
           FABRIKA_IAM_PROVISIONING_KEY: ${{ secrets.FABRIKA_IAM_PROVISIONING_KEY }}
           FABRIKA_IAM_RETURN_ORIGINS: https://${{ vars.FABRIKA_CONTROL_DOMAIN }}
           OPERATIONS_SYNC_KEY: ${{ secrets.OPERATIONS_SYNC_KEY }}
-          # `wrangler secret put FABRIKA_RUNNER_KEY` on BOTH Workers this step deploys: the control plane
+          # Uploaded as FABRIKA_RUNNER_KEY with BOTH Workers this step deploys: the control plane
           # presents it to the deploy runner, and the runner rejects an RPC caller without it. One step,
           # one value, because a mismatched pair breaks every deploy.
           FABRIKA_RUNNER_KEY: ${{ secrets.FABRIKA_RUNNER_KEY }}

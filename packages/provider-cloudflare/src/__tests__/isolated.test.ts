@@ -291,7 +291,7 @@ describe('the deploy of a build', () => {
 		await rm(fx.configRan)
 		const { rec, result, prebuilt } = await runDeploy(fx)
 		expect(result.status).toBe('succeeded')
-		expect(result.steps.map((step) => step.id)).toEqual(['provision-resources', 'migrate:APP.DB', 'deploy-worker', 'sync-secrets'])
+		expect(result.steps.map((step) => step.id)).toEqual(['provision-resources', 'migrate:APP.DB', 'deploy-worker'])
 		// Neither the config nor the bundle ran, and nothing but wrangler was started: no `sh`, no `bun`.
 		expect(existsSync(fx.configRan)).toBe(false)
 		expect(existsSync(fx.bundleRan)).toBe(false)
@@ -299,6 +299,9 @@ describe('the deploy of a build', () => {
 		const deploys = rec.commands.filter((spec) => spec.args[0] === 'deploy')
 		const application = deploys.find((spec) => spec.cwd === prebuilt.appDir)
 		expect(application?.args.slice(0, 2)).toEqual(['deploy', '--no-bundle'])
+		// The build's declared secret rides in the application's upload; no `wrangler secret put` follows it.
+		expect(application?.args).toContain('--secrets-file')
+		expect(rec.commands.some((spec) => spec.args[0] === 'secret' && spec.args[1] === 'put')).toBe(false)
 		// The platform's own proxy is bundled from this package's source, never from the build's output.
 		expect(deploys.filter((spec) => spec.cwd !== prebuilt.appDir).every((spec) => spec.args[1] !== '--no-bundle')).toBe(true)
 		const migrate = rec.commands.find((spec) => spec.args[0] === 'd1')

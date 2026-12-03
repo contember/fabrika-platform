@@ -566,11 +566,9 @@ whose jobs declare `mailer: 'installation'`.
   names) and of Control (`prod-fabrika-control`, or `prod-vozka`); neither
   reads them, and `wrangler secret delete <NAME> --name <worker>` removes each one
   (`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` name the account).
-- **The deploy's order.** Control's deploy uploads the Worker version before it writes
-  the secrets (`deploy-worker`, then `sync-secrets`). On the first rollout the new
-  version briefly holds the provider's vars without its credential: a mailer deploy
-  in that window is refused with the Cloudflare operator step and can be run again.
-  After a rotation the old credential serves for the same moment.
+- **The deploy's order.** Control's deploy uploads the provider's credentials with
+  the Worker version that carries its vars (`deploy-worker`), so no version holds one
+  without the other, and a rotated credential serves from the version that brings it.
 - **Adding or rotating it on Cloudflare.** Re-run `fabrika platform init` with the new
   values: the workflow redeploys IAM and Control. The environments that use it get the
   new set at their next deploy: `fabrika control deploy --app=<id> --env=<name>`, or
