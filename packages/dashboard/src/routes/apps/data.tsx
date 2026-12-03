@@ -31,7 +31,7 @@ import {
 import { holdsAtApp, holdsGlobally, mayDo, opensApplications } from '../../lib/console-access'
 import { useConsoleAccess } from '../../lib/console-caller'
 import { type EnvironmentState, needsDataAttention } from '../../lib/environment-state'
-import { fmtAgo, fmtDate } from '../../lib/format'
+import { fmtAgo, fmtBytes, fmtDate } from '../../lib/format'
 import { consoleSession } from '../../lib/session'
 
 // An application environment's data (ADR-0069, ADR-0070): what its object reports, its backups, the operations Control
@@ -1617,16 +1617,4 @@ function plural(count: number, one: string, many = `${one}s`): string {
 
 function fmtMs(ms: number): string {
 	return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`
-}
-
-function fmtBytes(bytes: number): string {
-	const units = ['KiB', 'MiB', 'GiB', 'TiB']
-	if (bytes < 1024) return `${bytes} B`
-	let value = bytes / 1024
-	let unit = 0
-	while (value >= 1024 && unit < units.length - 1) {
-		value /= 1024
-		unit++
-	}
-	return `${value.toFixed(1)} ${units[unit]}`
 }

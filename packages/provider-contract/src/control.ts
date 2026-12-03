@@ -831,6 +831,51 @@ export interface ProviderFilesRelocation {
 	bound(target: { readonly appId: string; readonly env: string }, signal: AbortSignal): Promise<string | null>
 }
 
+/** Where a data store lives: beside the installation's own services, or in a deployment namespace. */
+export type ProviderDataStorePlacement = { readonly kind: 'installation' } | { readonly kind: 'namespace'; readonly namespaceId: string }
+
+/** What the provider's own backups hold of one data store, as read now. */
+export type ProviderDataStoreBackupState =
+	/** The provider backs nothing of this store up (object storage on Zerops). */
+	| { readonly state: 'notBackedUp' }
+	/** The read failed; `reason` is a short message that carries no credential. */
+	| { readonly state: 'unreadable'; readonly reason: string }
+	| {
+		readonly state: 'read'
+		/** The schedule in the operator's words, or null when the provider runs none. */
+		readonly schedule: string | null
+		/** The retention in the operator's words, or null when the provider does not say. */
+		readonly retention: string | null
+		/**
+		 * The newest backup should be at least this new by now (ISO 8601): the latest run of the schedule that has had time
+		 * to finish since the store was created. Null when the provider cannot tell from the schedule, or no such run has
+		 * come yet, so no backup is judged overdue.
+		 */
+		readonly expectedSince: string | null
+		readonly count: number
+		readonly newest: { readonly at: string; readonly bytes: number | null } | null
+		/** The oldest restore point (ISO 8601), or null with no backup. */
+		readonly oldestAt: string | null
+	}
+
+/** One data store of the installation and what its provider's backups hold of it. */
+export interface ProviderDataStoreBackups {
+	readonly placement: ProviderDataStorePlacement
+	/** The provider's name for the store (a Zerops service hostname). */
+	readonly name: string
+	readonly kind: 'database' | 'objectStorage'
+	readonly backups: ProviderDataStoreBackupState
+}
+
+/** A read-only view of the backups the provider takes on its own, of the installation's and each namespace's stores. */
+export interface ProviderBackups {
+	read(input: {
+		readonly namespaces: readonly ProviderDeploymentNamespace[]
+		readonly now: Date
+		readonly signal: AbortSignal
+	}): Promise<readonly ProviderDataStoreBackups[]>
+}
+
 /**
  * The control-plane capability bundle selected statically by one composition root.
  *
@@ -898,6 +943,8 @@ export interface ControlProvider {
 	 * (ADR-0069 §3). Absent means no environment of this provider does.
 	 */
 	migrationBookmark?(access: ProviderApprovedAccess): boolean
+	/** Absent means the provider reports none of its own backups, and the console says so. */
+	readonly backups?: ProviderBackups
 	/** Absent means no environment of this provider has a files bucket Control can move (ADR-0070 §12). */
 	readonly filesRelocation?: ProviderFilesRelocation
 	/** Absent means the provider deploys public sources only. */

@@ -22,6 +22,13 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
 		pages: [
 			{ to: 'namespaces', title: 'Namespaces', description: 'The runtime boundaries applications are placed into', icon: 'bay', match: '/namespaces' },
 			{
+				to: 'settings/backups',
+				title: 'Database backups',
+				description: "The provider's own backups of each database, and what it does not back up",
+				icon: 'history',
+				match: '/settings/backups',
+			},
+			{
 				to: 'settings/source',
 				title: 'Source connection',
 				description: 'The GitHub App that gives deploys access to repositories',

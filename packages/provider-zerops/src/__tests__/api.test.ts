@@ -1266,10 +1266,10 @@ describe('Zerops upload-backed app versions', () => {
 
 		await expect(api.createBackup({ serviceId: 'db-1', tags: ['run-019a'], signal: signal() })).resolves.toEqual({ success: true, async: false })
 		await expect(api.listBackups({ serviceId: 'db-1', signal: signal() })).resolves.toEqual([
-			{ name: '2026-11-17 00:31:06', tags: ['daily'] },
-			{ name: '2026-11-17 11:18:16', tags: ['run-019a'] },
-			{ name: '2026-11-17 11:20:00', tags: [] },
-			{ name: '2026-11-17 11:30:00', tags: [] },
+			{ name: '2026-11-17 00:31:06', tags: ['daily'], size: 399 },
+			{ name: '2026-11-17 11:18:16', tags: ['run-019a'], size: 2150 },
+			{ name: '2026-11-17 11:20:00', tags: [], size: 403 },
+			{ name: '2026-11-17 11:30:00', tags: [], size: 404 },
 		])
 		expect(requests).toEqual([
 			{ method: 'POST', url: 'https://zerops.test/service-stack/db-1/backup', body: { tags: ['run-019a'] } },
