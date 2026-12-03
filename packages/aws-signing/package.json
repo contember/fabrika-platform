@@ -1,6 +1,6 @@
 {
 	"name": "@fabrika/aws-signing",
-	"version": "0.9.0-dev.65",
+	"version": "0.9.0-dev.66",
 	"type": "module",
 	"repository": {
 		"type": "git",
