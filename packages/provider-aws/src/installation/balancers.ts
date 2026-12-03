@@ -37,8 +37,17 @@ import { type AwsNetworkOutputs, checkAwsNetworksApart } from './network'
 
 /** The balancers' stack's name: under `fabrika-platform-`, which no grant of Control's role names. */
 export const AWS_BALANCERS_STACK = 'fabrika-platform-balancers'
-/** The listeners' TLS policy: TLS 1.3, and 1.2 with forward-secret ciphers only. */
-export const AWS_TLS_POLICY = 'ELBSecurityPolicy-TLS13-1-2-2021-06'
+/**
+ * The listeners' TLS policy: TLS 1.3 with the hybrid post-quantum key exchange groups (`X25519MLKEM768`,
+ * `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) besides the classical ones, and TLS 1.2 with ECDHE AES-GCM ciphers only.
+ * A client that offers no ML-KEM group gets a classical one, and a TLS 1.2 client a classical ECDHE: the post-quantum
+ * groups are TLS 1.3's alone. Against the earlier `ELBSecurityPolicy-TLS13-1-2-2021-06` it adds those groups and drops
+ * TLS 1.2's four CBC ciphers (`ECDHE-*-AES128-SHA256`, `ECDHE-*-AES256-SHA384`), so a TLS 1.2 client that offers nothing
+ * but those is refused. It is the policy Elastic Load Balancing recommends. CloudFormation's own default, for a listener
+ * that names none, is `ELBSecurityPolicy-2016-08`, so it is named here. A change of it on an existing listener is an
+ * update in place ("Some interruptions" in CloudFormation's reference), never a replacement.
+ */
+export const AWS_TLS_POLICY = 'ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09'
 
 /** The platform's services behind its proxy, each at a host of its own. */
 export type AwsPlatformService = 'iam' | 'control' | 'operations'
