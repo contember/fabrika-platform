@@ -39,11 +39,17 @@ ENV FABRIKA_BUILD_UID=10001 FABRIKA_BUILD_GID=10001
 # `isolated` refuses every run instead.
 ENV FABRIKA_RUNNER_BUILD_NETWORK=auto
 
-# Node 22+ — wrangler's CLI shebang is `#!/usr/bin/env node` and it requires Node >= 22.
-# (Ubuntu 24.04's apt nodejs is v18, too old.)
-RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+# Node 24, the active LTS line (supported to April 2028), the major the sidecar workflows already run wrangler on.
+# wrangler's CLI shebang is `#!/usr/bin/env node`; wrangler itself needs Node 20 or later. (Ubuntu 24.04's apt nodejs
+# is v18, too old.) The image carries the Cloudflare API token to Cloudflare's API through wrangler, so its TLS client
+# must offer the hybrid post-quantum key exchange `X25519MLKEM768`: OpenSSL 3.5 offers it by default, and official Node
+# builds bundle 3.5 from 24.5.0 (and 22.20.0). The check below refuses an image whose Node is linked to an older
+# OpenSSL (Ubuntu 24.04's own is 3.0), which would offer only classical groups.
+RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
 	&& apt-get install -y --no-install-recommends nodejs \
 	&& rm -rf /var/lib/apt/lists/*
+RUN node -p 'process.versions.openssl' | grep -Eq '^(3\.([5-9]|[1-9][0-9])|[4-9]|[1-9][0-9])\.' \
+	|| { echo "node is linked to OpenSSL $(node -p 'process.versions.openssl'); the runner needs 3.5 or later" >&2; exit 1; }
 
 # bun — both the runner's own runtime and the tool that installs target apps. The exact release of
 # `.bun-version`, never the installer's default of the newest one: a newer Bun rewrites the lockfile.
