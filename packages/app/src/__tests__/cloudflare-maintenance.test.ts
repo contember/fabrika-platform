@@ -30,7 +30,7 @@ import { z } from 'zod/v4'
 import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
 import { applicationMigrations } from '../build'
 import { type ApplicationState, createContractWorker, FabrikaApplication } from '../cloudflare'
-import { ALARM_SLACK_MS, TICK_HEADER } from '../cloudflare/application'
+import { ALARM_RETRY_MS, ALARM_SLACK_MS, TICK_HEADER } from '../cloudflare/application'
 import { type FrozenRecord, MaintenanceBarrier, type MaintenanceStore } from '../cloudflare/maintenance'
 import { CLOUDFLARE_FILES_BINDING, CLOUDFLARE_VERSION_BINDING } from '../cloudflare/names'
 import { OPS_ENDPOINT } from '../cloudflare/ops'
@@ -304,6 +304,8 @@ interface Started {
 	readonly alarms: (number | null)[]
 	/** Another instance of the same object over the same database and bucket, as after an eviction. */
 	restart(): ObjectStub
+	/** Another instance in a fresh isolate, which has booted no application yet, as when a hibernated object wakes. */
+	restartIsolate(): ObjectStub
 }
 
 interface StartOptions {
@@ -327,13 +329,16 @@ const iam: { held: Promise<void> } = { held: Promise.resolve() }
 async function start(options: StartOptions = {}): Promise<Started> {
 	const implementation = serve(contract, { database: scoped(tables) })
 	const loads = { count: 0 }
-	createContractWorker(() => {
-		loads.count++
-		return options.load?.() ?? Promise.resolve({ default: implementation })
-	}, {
-		migrations: [...(await applicationMigrations(FIXTURE_ROOT)), DOCUMENTS_MIGRATION, ...(options.migrations ?? [])],
-		...(options.clock === undefined ? {} : { clock: options.clock }),
-	})
+	const migrations = [...(await applicationMigrations(FIXTURE_ROOT)), DOCUMENTS_MIGRATION, ...(options.migrations ?? [])]
+	const register = (loaded: ContractImplementation) =>
+		createContractWorker(() => {
+			loads.count++
+			return options.load?.() ?? Promise.resolve({ default: loaded })
+		}, {
+			migrations,
+			...(options.clock === undefined ? {} : { clock: options.clock }),
+		})
+	register(implementation)
 	const database = options.database ?? new BunDatabase(':memory:')
 	const bucket = options.bucket ?? new Bucket()
 	const tokens = workloadTokensFor(implementation)
@@ -357,6 +362,8 @@ async function start(options: StartOptions = {}): Promise<Started> {
 	}
 	let bookmarks = 0
 	const bookmark = () => Promise.resolve(`bm-${String(++bookmarks).padStart(8, '0')}`)
+	// The object's KV outlives an instance, as its SQLite does: a restarted instance knows the name it was reached under.
+	const kv = new Map<string, unknown>()
 	const instance = (): ObjectStub => {
 		const gate = new InputGate()
 		const inner = bunSqliteStorage(database)
@@ -369,6 +376,7 @@ async function start(options: StartOptions = {}): Promise<Started> {
 				setAlarm: (time) => Promise.resolve(void alarms.push(time)),
 				deleteAlarm: () => Promise.resolve(void alarms.push(null)),
 				transaction: (closure) => gate.hold(() => inner.transaction(closure)),
+				kv: { get: (key) => kv.get(key), put: (key, value) => void kv.set(key, value), delete: (key) => kv.delete(key) },
 				...(options.bookmarks === true ? { getCurrentBookmark: bookmark } : {}),
 			},
 			blockConcurrencyWhile: (callback) => gate.hold(callback),
@@ -377,7 +385,12 @@ async function start(options: StartOptions = {}): Promise<Started> {
 		const object = new FabrikaApplication(state, env)
 		return { fetch: (request) => gate.deliver(() => object.fetch(request)), alarm: () => gate.deliver(() => object.alarm()) }
 	}
-	return { object: instance(), database, bucket, pending, loads, alarms, restart: instance }
+	const restartIsolate = (): ObjectStub => {
+		// A fresh isolate loads the module again, and its data layer binds anew.
+		register(serve(contract, { database: scoped(tables) }))
+		return instance()
+	}
+	return { object: instance(), database, bucket, pending, loads, alarms, restart: instance, restartIsolate }
 }
 
 function opsRequest(operation: string, body: unknown): Request {
@@ -1237,6 +1250,139 @@ describe('the reads of a cold start', () => {
 			expect(bucket.records.record('application')).toMatchObject({ outcome: 'committed', booted: expect.any(String) })
 			expect(bucket.records.record('application')?.id).not.toBe(other.id)
 			expect(noteTitles(database)).toEqual(['served'])
+		})
+	})
+
+	/** An object that booted and holds a due wake of `slow`; `restart()` gives its next instance, as after an eviction. */
+	async function bootedWithDueJob(options: StartOptions): Promise<Started> {
+		const started = await start(options)
+		expect((await create(started.object, 'kept')).status).toBe(200)
+		await Promise.all(started.pending.splice(0))
+		makeDue(started.database, 'slow')
+		return started
+	}
+
+	/** Counts the runs of `slow` while `work` runs. */
+	async function countingRuns(work: (runs: { count: number }) => Promise<void>): Promise<void> {
+		const runs = { count: 0 }
+		holds.job = () => {
+			runs.count++
+			return Promise.resolve()
+		}
+		try {
+			await work(runs)
+		} finally {
+			holds.job = null
+		}
+	}
+
+	test("an alarm's cold start reads the migration record beside the barrier state and boots with that read; it reads no key set ahead", async () => {
+		await keepingProcessEnvironment(async () => {
+			const bucket = new Bucket()
+			let jwksCalls = 0
+			const { restartIsolate, pending, loads } = await bootedWithDueJob({
+				bucket,
+				getJwks: () => {
+					jwksCalls++
+					return keySource.getJwks()
+				},
+			})
+			const before = jwksCalls
+			const reads: string[] = []
+			const answer = Promise.withResolvers<void>()
+			bucket.beforeGet = async (key) => {
+				reads.push(key)
+				await answer.promise
+			}
+			await countingRuns(async (runs) => {
+				const firing = restartIsolate().alarm()
+				// In sequence, the record is read only once the state answered.
+				await until(() => reads.includes(STATE_KEY) && reads.includes(RECORD_KEY))
+				// No key set read ahead: the first verification, a job's workload token, comes after the boot.
+				expect(jwksCalls).toBe(before)
+				answer.resolve()
+				await firing
+				await Promise.all(pending.splice(0))
+				expect(runs.count).toBe(1)
+			})
+			// The boot took the read started beside the state rather than reading the record again.
+			expect(reads.filter((key) => key === RECORD_KEY)).toHaveLength(1)
+			// A fresh isolate loaded the application again.
+			expect(loads.count).toBe(2)
+		})
+	})
+
+	test("a record read beside an alarm's barrier that fails is read again by its boot; when that fails too, no job runs and the alarm is armed again", async () => {
+		await keepingProcessEnvironment(async () => {
+			const bucket = new Bucket()
+			const { restart, pending, alarms, database } = await bootedWithDueJob({ bucket })
+			const reads: string[] = []
+			bucket.beforeGet = (key) => Promise.resolve(void reads.push(key))
+			const logged: string[] = []
+			const log = spyOn(console, 'error').mockImplementation((...line: unknown[]) => void logged.push(line.map(String).join(' ')))
+			try {
+				await countingRuns(async (runs) => {
+					bucket.records.failReads(1)
+					await restart().alarm()
+					await Promise.all(pending.splice(0))
+					expect(runs.count).toBe(1)
+					expect(reads.filter((key) => key === RECORD_KEY)).toHaveLength(2)
+
+					makeDue(database, 'slow')
+					const written = bucket.records.written.length
+					bucket.records.failReads(2)
+					const next = restart()
+					const armed = alarms.length
+					const failedAt = Date.now()
+					await next.alarm()
+					await Promise.all(pending.splice(0))
+					expect(runs.count).toBe(1)
+					expect(bucket.records.written).toHaveLength(written)
+					expect(alarms).toHaveLength(armed + 1)
+					expect(alarms.at(-1)).toBeGreaterThanOrEqual(failedAt + ALARM_RETRY_MS)
+					expect(logged).toEqual(['fabrika: the alarm failed: alarm_failed'])
+
+					await next.alarm()
+					await Promise.all(pending.splice(0))
+					expect(runs.count).toBe(2)
+				})
+			} finally {
+				log.mockRestore()
+			}
+		})
+	})
+
+	test("an alarm's cold start whose barrier is not open, or unreadable, boots nothing and runs nothing, whatever the record read beside it answered", async () => {
+		await keepingProcessEnvironment(async () => {
+			const restricted = await start()
+			// An ops request names the object without booting it.
+			await acked(await transition(restricted.object, 1, 'read-only'))
+			const reads: string[] = []
+			restricted.bucket.beforeGet = (key) => Promise.resolve(void reads.push(key))
+			restricted.bucket.records.failReads(1)
+			const armed = restricted.alarms.length
+			// bun:test fails on any unhandled rejection: the record read no boot takes may leave none.
+			await restricted.restart().alarm()
+			expect(reads).toContain(RECORD_KEY)
+			expect(restricted.loads.count).toBe(0)
+			expect(hasTable(restricted.database, 'notes')).toBe(false)
+			expect(restricted.alarms).toHaveLength(armed)
+			expect(restricted.bucket.records.written).toEqual([])
+
+			const unreadable = await start()
+			expect(await maintenance(unreadable.object)).toMatchObject({ mode: 'open' })
+			unreadable.bucket.failReads = 1
+			unreadable.bucket.records.failReads(1)
+			const next = unreadable.restart()
+			const before = unreadable.alarms.length
+			// Fails closed: a state R2 could not give is never read as `open`, and the next alarm reads it again.
+			await next.alarm()
+			expect(unreadable.loads.count).toBe(0)
+			expect(hasTable(unreadable.database, 'notes')).toBe(false)
+			expect(unreadable.alarms).toHaveLength(before)
+			await next.alarm()
+			expect(unreadable.loads.count).toBe(1)
+			expect(hasTable(unreadable.database, 'notes')).toBe(true)
 		})
 	})
 })

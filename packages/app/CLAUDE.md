@@ -1300,9 +1300,10 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   every kicked or scheduled run has been aborted through its admission's signal. A request below the published
   generation is the 409 `stale_generation` naming the published state. A cold start reads the state before it loads,
   boots or serves anything: absent is `open`, any other failure answers 503 to every request, ops included, and is
-  retried by the next one. An ordinary event's cold start reads the migration record and IAM's key set beside it
-  (`#readAhead`): a read that failed is no answer, and the boot or the verification reads again; the record read
-  stands for the boot's own read only when no other boot and no ops request started since it (nor was one under way).
+  retried by the next one. The cold start of an ordinary event or of the alarm reads the migration record beside it, and
+  an ordinary event's also IAM's key set (`#readAhead`): a read that failed is no answer, and the boot or the
+  verification reads again; the record read stands for the boot's own read only when no other boot and no ops request
+  started since it (nor was one under way).
   The isolate's verifier asks IAM through the key source of the instance whose event runs (`ObjectScope.keys`,
   `instanceKeySource`): its concurrent calls share one under way, never another instance's, since in workerd a promise
   another context started may never settle. `@fabrika/jwks` keeps no call under way in its cache for the same reason.

@@ -918,11 +918,15 @@ export class FabrikaApplication {
 				// A half-loaded import runs no job and arms nothing; the repair tick arms the alarm once the object boots.
 				return
 			}
-			barrier = await this.#maintenance(object)
+			const cold = this.#barrier === null && this.#outcome === null
+			const reading = this.#maintenance(object)
+			// As in `fetch()`, the record read starts beside the barrier's. No key set: a job verifies its workload token after the boot.
+			const ahead = cold ? this.#readAhead(false) : null
+			barrier = await reading
 			if (barrier.mode !== 'open') {
 				return
 			}
-			const outcome = await this.#current('apply', null)
+			const outcome = await this.#current('apply', ahead)
 			if (!('booted' in outcome)) {
 				throw new Error('the application did not boot')
 			}
