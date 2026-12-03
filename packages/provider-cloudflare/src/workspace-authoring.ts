@@ -18,8 +18,8 @@ export const CLOUDFLARE_ISOLATED_BUILD: boolean = true
 export const CLOUDFLARE_PROTECTED_FILES: readonly string[] = ['wrangler.json', 'wrangler.jsonc', 'wrangler.toml']
 
 /** The tool error an agent reads from `deploy_stage` while `CLOUDFLARE_ISOLATED_BUILD` is off. */
-export const CLOUDFLARE_STAGE_DEPLOY_REFUSAL = 'deploy_stage is not available on this Cloudflare installation yet: its deploy runner '
-	+ 'is not yet cleared to deploy an unreviewed commit. Your commits are on the '
+export const CLOUDFLARE_STAGE_DEPLOY_REFUSAL = 'deploy_stage is turned off on this Cloudflare installation: its deploy runner '
+	+ 'is not cleared to deploy an unreviewed commit. Your commits are on the '
 	+ 'workspace branch; open a pull request with create_pull_request, and a person reviews, merges and deploys it.'
 
 /** The authoring declaration of the Cloudflare control provider, by whether `deploy_stage` is served. */

@@ -131,7 +131,7 @@ its domain's zone must be there too. It needs an IAM reachable across accounts f
 ## Consequences
 
 - An agent's commit can be built and deployed without its code meeting the account token. This is the runner boundary
-  MCP authoring on Cloudflare needs; ADR-0049 rule 9 is unchanged until the rest of that work lands.
+  MCP authoring on Cloudflare needs; `deploy_stage` there relies on it (ADR-0049 rule 9).
 - `pipeline.build` no longer gets the application's secrets or the managed credentials, which it did. A build that read
   a secret fails; it should read a var, or the value should be the Worker's at runtime.
 - The checks and the bundler run beside the application's own tests in one sandbox, so a hostile test can still make a

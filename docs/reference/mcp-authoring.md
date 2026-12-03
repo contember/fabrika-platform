@@ -623,7 +623,7 @@ platform workflow. Its `platform.yml` passes the switch to IAM's stage and to th
 builds it without any credential and deploys it without running its code
 ([ADR-0086](../decisions/0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)).
 `CLOUDFLARE_ISOLATED_BUILD` (`provider-cloudflare/src/workspace-authoring.ts`) serves it; set to `false`, Control refuses
-`deploy_stage` with a tool error that points to `create_pull_request`, and every other tool works. Register the clients and mark the authoring target as above; turning the switch off removes the `/mcp`
+`deploy_stage` with a tool error that points to `create_pull_request`, and every other tool works. Register the clients and mark the authoring target as above; turning `FABRIKA_PLATFORM_MCP_AUTHORING` off removes the `/mcp`
 row and IAM's resource on the next platform run.
 
 ## Limits

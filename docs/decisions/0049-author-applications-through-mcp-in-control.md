@@ -163,7 +163,7 @@ workspace its own running application, where one pinned service could show only 
    - On Cloudflare `deploy_stage` goes through the runner's isolated build
      ([ADR-0086](0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)): it builds a
      commit without any credential and deploys without running its code, which a workspace commit, unreviewed, needs.
-     It was served only once that build was verified on a live Cloudflare installation (`CLOUDFLARE_ISOLATED_BUILD`).
+     `CLOUDFLARE_ISOLATED_BUILD` turned off refuses it again, every other tool served.
    - Both providers register the same resources, `CONTROL_CLI_RESOURCES` in `@fabrika/control-contract`'s
      `cli-access.ts`, and both recompute IAM's config from them on every deploy, so a release that changes a preset
      converges with no other step. On Zerops the installation's deploy computes it. On Cloudflare IAM's own
