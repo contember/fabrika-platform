@@ -13,9 +13,21 @@ interface GitResult {
 	readonly stdout: Uint8Array
 }
 
-const git = async (root: string, args: readonly string[], stdin?: string): Promise<GitResult> => {
+/**
+ * One git command. A machine without git (a deploy build's Bun image has none) answers as a failed command: the tree is
+ * then in no work tree this bin can read, as when `root` is outside one, never an error.
+ */
+export const git = async (root: string, args: readonly string[], stdin?: string, command = 'git'): Promise<GitResult> => {
 	const input = stdin === undefined ? 'ignore' : new TextEncoder().encode(stdin)
-	const child = Bun.spawn(['git', '-C', root, ...args], { stdin: input, stdout: 'pipe', stderr: 'ignore' })
+	const start = () => {
+		try {
+			return Bun.spawn([command, '-C', root, ...args], { stdin: input, stdout: 'pipe', stderr: 'ignore' })
+		} catch {
+			return null
+		}
+	}
+	const child = start()
+	if (child === null) return { ok: false, stdout: new Uint8Array() }
 	const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).arrayBuffer()])
 	return { ok: code === 0, stdout: new Uint8Array(stdout) }
 }
