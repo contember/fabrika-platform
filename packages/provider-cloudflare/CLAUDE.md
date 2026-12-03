@@ -348,7 +348,8 @@ this one import.
   config it is left out the same way, and the log says why.
 - **Only declared application secrets reach the Worker.** Control hands the deploy every secret stored for the
   environment; `deploy-worker` uploads those `pipeline.secrets` names with the config's own Worker's version (one
-  `--secrets-file` with the managed credentials), and logs every other one by name
+  `--secrets-file` with the managed credentials; a value loses its trailing whitespace, as `wrangler secret put` trimmed
+  it, and a deploy whose generated configs hold no such Worker is refused), and logs every other one by name
   (`undeclaredSecrets`), never its value, so a secret set in the console but not declared does not vanish silently. A
   declared one without a value fails the deploy before any step (`assertDeclaredSecrets`), naming every missing name and
   the environment, never a value, before any resource is provisioned or migrated.

@@ -468,7 +468,8 @@ const assertDeclaredSecrets = (config: CloudflareAppConfig, run: CloudflareDeplo
 /**
  * The secrets the config's own Worker's version is uploaded with: the managed credentials and every value `pipeline.secrets`
  * declares (`withManagedEnvironment` refuses a name in both). One upload, because a deployment a secret write creates
- * after it drops the deploy's code update delay.
+ * after it drops the deploy's code update delay. A `pipeline.secrets` value loses its trailing whitespace, as
+ * `wrangler secret put` trimmed it (`trimEnd`), so an upgraded deploy writes the value the Worker already holds.
  */
 const versionSecrets = (
 	managed: Readonly<Record<string, string>>,
@@ -480,7 +481,7 @@ const versionSecrets = (
 		const value = run.secrets[name]
 		// Unreachable after `assertDeclaredSecrets`; kept so no absent value is uploaded.
 		if (value === undefined) throw new Error(`cloudflare: missing value for secret \`${name}\` (not in run.secrets)`)
-		secrets[name] = value
+		secrets[name] = value.trimEnd()
 	}
 	return secrets
 }
@@ -956,6 +957,11 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				for (const generated of configs) {
 					assertPrebuiltConfig(generated, dirname(resolve(dir, generated.path)), generated.config.name === application, prebuilt.main)
 				}
+			}
+			// Only the config's own Worker gets the secrets and the delay: without it, both would be dropped without a word.
+			const carries = Object.keys(env.versionSecrets).length > 0 || env.codeUpdateDelay !== null
+			if (carries && !configs.some((generated) => generated.config.name === application)) {
+				throw new Error(`cloudflare: no generated config is the Worker \`${application}\` its secrets and code update delay belong to`)
 			}
 			let applicationDir: string | undefined
 			for (const generated of deployOrder(configs)) {

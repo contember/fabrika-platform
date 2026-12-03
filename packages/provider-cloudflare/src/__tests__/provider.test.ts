@@ -165,6 +165,7 @@ const makeCollaborators = (
 	generatedServices?: GeneratedService[],
 	checkoutContract: ContractArtifact | null = null,
 	expectedConfigPath = 'fabrika.config.ts',
+	renameGenerated?: (name: string) => string,
 ): CloudflareCollaborators => ({
 	loadConfig: async (_cwd, configPath) => {
 		expect(configPath).toBe(expectedConfigPath)
@@ -197,6 +198,10 @@ const makeCollaborators = (
 			generatedServices === undefined || generated.config.name?.endsWith('-proxy') === true
 				? generated
 				: { ...generated, config: { ...generated.config, services: generatedServices } }
+		).map((generated) =>
+			renameGenerated === undefined || generated.config.name === undefined
+				? generated
+				: { ...generated, config: { ...generated.config, name: renameGenerated(generated.config.name) } }
 		)
 		return { wranglerConfigs, wranglerConfig: wranglerConfigs[0]?.config ?? {} }
 	},
@@ -230,6 +235,8 @@ const deploy = (
 		readonly cwd?: string
 		readonly configPath?: string
 		readonly generatedServices?: GeneratedService[]
+		/** What oblaka names each generated config, from the name it would have; unchanged by default. */
+		readonly renameGenerated?: (name: string) => string
 		/** What `fabrika.contract.ts` in the checkout reads as; none by default. */
 		readonly checkoutContract?: ContractArtifact
 		/**
@@ -280,6 +287,7 @@ const deploy = (
 				options.generatedServices,
 				options.checkoutContract,
 				options.configPath,
+				options.renameGenerated,
 			),
 			...(options.cloudflareApi === undefined ? {} : { cloudflareApi: options.cloudflareApi }),
 		},
@@ -1882,6 +1890,50 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		const upload = { cwd: `${REPO}/app`, secrets: { FABRIKA_OPERATIONS_DSN: CREDENTIALS.FABRIKA_OPERATIONS_DSN } }
 		expect(rec.uploads).toEqual([upload, upload])
 		expect(rec.logs.join('\n')).not.toContain(CREDENTIALS.FABRIKA_OPERATIONS_DSN)
+	})
+
+	test('a failed second deploy after the sweep fails the run', async () => {
+		const held = [{ name: 'FABRIKA_JOB_RETIRED_KEY', type: 'secret_text' }]
+		let applicationDeploys = 0
+		const result = await deploy(rec, config(), {
+			commandResult: (spec) => {
+				if (isSecretList(spec)) return { exitCode: 0, stdout: JSON.stringify(held), stderr: '' }
+				if (spec.args[0] === 'deploy' && spec.args.includes('deferred 300s') && ++applicationDeploys === 2) {
+					return { exitCode: 1, stdout: '', stderr: 'second upload refused' }
+				}
+				return succeeded(spec)
+			},
+		})
+		expect(result.status).toBe('failed')
+		expect(stepError(result, 'deploy-worker')).toBe('wrangler deploy failed (exit 1): second upload refused')
+		expect(rec.commands.map(commandLine).slice(-2)).toEqual([['wrangler', 'secret', 'delete', 'FABRIKA_JOB_RETIRED_KEY'], APPLICATION_DEPLOY])
+	})
+
+	test('managed credentials and pipeline.secrets share one upload; a pipeline value loses its trailing whitespace, as `secret put` trimmed it', async () => {
+		const authored = config({ pipeline: { secrets: ['API_KEY', 'WEBHOOK_SECRET'] } })
+		await deploy(rec, authored, {
+			secrets: { API_KEY: 'api-key-value\n ', WEBHOOK_SECRET: ' whsec value' },
+			managedEnvironment: { FABRIKA_OPERATIONS_DSN: CREDENTIALS.FABRIKA_OPERATIONS_DSN },
+		})
+		expect(rec.uploads).toEqual([{
+			cwd: `${REPO}/app`,
+			secrets: { FABRIKA_OPERATIONS_DSN: CREDENTIALS.FABRIKA_OPERATIONS_DSN, API_KEY: 'api-key-value', WEBHOOK_SECRET: ' whsec value' },
+		}])
+		expect(rec.commands.filter((command) => command.args[0] === 'deploy' && command.args.includes('--secrets-file'))).toHaveLength(1)
+	})
+
+	test('generated configs without the Worker its secrets and code update delay belong to are refused before any upload', async () => {
+		const away = (name: string): string => name === 'stage-demo' ? 'stage-elsewhere' : name
+		for (const options of [{ secrets: { API_KEY: 'api-key-value' } }, { codeUpdateDelay: 1_200 }]) {
+			rec.commands.length = 0
+			const authored = config({ pipeline: { secrets: 'secrets' in options ? ['API_KEY'] : [] } })
+			const result = await deploy(rec, authored, { platformResources: 'allow', renameGenerated: away, ...options })
+			expect(result.status).toBe('failed')
+			expect(stepError(result, 'deploy-worker')).toBe(
+				'cloudflare: no generated config is the Worker `stage-demo` its secrets and code update delay belong to',
+			)
+			expect(rec.commands.some((command) => command.args[0] === 'deploy')).toBe(false)
+		}
 	})
 
 	test('a sweep that deletes nothing deploys the application once', async () => {

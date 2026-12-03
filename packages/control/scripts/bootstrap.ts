@@ -5,7 +5,7 @@
  * self-deploy (bad self-deploy, wedged D1, a stuck `deploy_locks` row) — it does NOT depend on a running fabrika.
  *
  * IDEMPOTENT — safe to re-run. The provider is declarative (oblaka provision, D1 migrations apply only the
- * new ones, `wrangler deploy` / `secret put` overwrite, IAM reconcile is an idempotent PUT), so a
+ * new ones, `wrangler deploy` overwrites the code and the secrets it uploads, IAM reconcile is an idempotent PUT), so a
  * re-run converges. The ONLY stateful knob is the escape hatch: `FABRIKA_CONTROL_BOOTSTRAP_ADMINS` makes the FIRST
  * operator an admin before IAM has any grant for them, breaking
  * the chicken-and-egg of "you need to be authorized to authorize yourself". It is OPTIONAL, defaulting to
@@ -96,8 +96,8 @@ async function main(): Promise<void> {
 	required('FABRIKA_IAM_PROVISIONING_KEY')
 	required('FABRIKA_CONTROL_VAULT_KEY')
 
-	// The bootstrap admin list is set on the deploy's environment (the engine's `wrangler secret put` /
-	// var path picks up fabrika.config's `FABRIKA_CONTROL_BOOTSTRAP_ADMINS` var. We log
+	// The bootstrap admin list is set on the deploy's environment (the engine's version upload
+	// picks up fabrika.config's `FABRIKA_CONTROL_BOOTSTRAP_ADMINS` var). We log
 	// only the COUNT — never the emails or any secret value.
 	const adminCount = (() => {
 		try {

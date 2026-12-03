@@ -85,9 +85,10 @@ it to fact without a probe.
   instance is replaced keeps running on the old code, even after an `immediate` update. A 200 s request finished on the
   old code 127 s after the reset; only its Durable Object storage access failed ("Durable Object reset because its
   code was updated"). Not measured: its outbound requests after the reset.
-- **A deployment can update an active object's code at once.** Documented, not probed live: a deployment created with
-  `code_update_strategy: { mode: 'immediate' }` (the deployments API, or wrangler's `--durable-objects-code-update-mode`
-  from 4.141) resets every active object of the Worker onto the version it deploys, without waiting for it to hibernate.
+- **A deployment can update an active object's code at once.** Probed live, throwaway Worker (2026-12-03): a deployment
+  created with `code_update_strategy: { mode: 'immediate' }` (the deployments API, or wrangler's
+  `--durable-objects-code-update-mode` from 4.141) reset an active object onto the version it deploys after about 1 s,
+  in three runs, without waiting for it to hibernate.
   The strategy belongs to that deployment alone; a later deployment without it is deferred again. A rollback deploy
   uses it (ADR-0069 §3).
 - **A deployment can name its deferred delay.** Documented: a
@@ -109,9 +110,10 @@ it to fact without a probe.
   stale managed secret's `wrangler secret delete` is followed by one more pinned `wrangler deploy`, because
   `wrangler deploy` keeps every secret its file does not name (4.170 always sends `keep_bindings` for secrets).
   Control's settings `PATCH` (a workload key write) is a deployment of its own between deploys and takes the default.
-- **Every upload is a new Worker version.** Documented, not verified live: a deploy, and also a secret or settings
-  change (`wrangler secret put`, the settings `PATCH` Control's key write sends), creates a new version with its own id,
-  which the version metadata binding (`version_metadata`) exposes to the Worker. `wrangler deploy` deploys the new
+- **Every upload is a new Worker version.** Documented: a deploy, and also a secret or settings change
+  (`wrangler secret put`, the settings `PATCH` Control's key write sends), creates a new version with its own id, which
+  the version metadata binding (`version_metadata`) exposes to the Worker. Probed live for a secret write (2026-12-03):
+  it created a deployment of its own (`triggered_by: secret`, above). `wrangler deploy` deploys the new
   version at 100%; that the settings `PATCH` does too is assumed. An earlier version id runs again only through a
   deployment that names it: a rollback, `wrangler versions deploy`, or a gradual deployment, under which each Durable
   Object runs one of the versions at a time and may move between them as the split changes
