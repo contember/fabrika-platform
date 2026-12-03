@@ -390,7 +390,8 @@ describe('the AWS control provider', () => {
 		// The task names each value of exactly that version, so another run's write changes nothing it reads.
 		expect(fake.registered).toEqual([{
 			family: 'notes_prod',
-			environment: { FABRIKA_APP_ID: 'notes', GREETING: 'hello' },
+			// The approved contract's digest, which the application refuses to boot without.
+			environment: { FABRIKA_APP_ID: 'notes', GREETING: 'hello', FABRIKA_CONTRACT_DIGEST: access.contractDigest },
 			secrets: { API_TOKEN: `${SECRET_ARN}:API_TOKEN::${RUN}`, FABRIKA_IAM_RPC_KEY: `${SECRET_ARN}:FABRIKA_IAM_RPC_KEY::${RUN}` },
 		}])
 		// After the rollout: the secret's current version is the run's, moved from the version that held it.
@@ -853,11 +854,17 @@ describe('the AWS control provider', () => {
 		expect(fake.calls).toContain(`findBuild fabrika_notes_prod ${TOKEN}`)
 	})
 
-	test('the task values split managed credentials from public ones and skip a removed one', () => {
-		expect(awsTaskValues(deployInput())).toEqual({
-			plain: { GREETING: 'hello', FABRIKA_APP_ID: 'notes' },
+	test('the task values split managed credentials from public ones, skip a removed one and carry the approved digest', () => {
+		expect(awsTaskValues(deployInput(), access.contractDigest)).toEqual({
+			plain: { GREETING: 'hello', FABRIKA_APP_ID: 'notes', FABRIKA_CONTRACT_DIGEST: access.contractDigest },
 			secret: { API_TOKEN: 'token-value', FABRIKA_IAM_RPC_KEY: 'rpc-key' },
 		})
+	})
+
+	test('an application cannot set the contract digest itself', () => {
+		expect(() => awsTaskValues(deployInput({ vars: { FABRIKA_CONTRACT_DIGEST: access.contractDigest } }), access.contractDigest)).toThrow(
+			'is a variable the platform manages',
+		)
 	})
 
 	test('a repository URL is read in its one GitHub form', () => {
