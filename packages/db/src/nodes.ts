@@ -167,7 +167,7 @@ function rowSelection(table: string, name: string, days: NameSet): SelectionNode
 	return SelectionNode.create(AliasNode.create(CastNode.create(column(table, name), DataTypeNode.create('text')), IdentifierNode.create(name)))
 }
 
-const NO_DAYS: NameSet = nameSet([])
+const NO_NAMES: NameSet = nameSet([])
 
 /** `returning key as id[, version as version]`: a mutation's acknowledgement, never row data. */
 export function acknowledgement(table: string, key: string, version: string | undefined): ReturningNode {
@@ -197,11 +197,14 @@ function joinedSelections(join: JoinState): SelectionNode[] {
 
 /**
  * One order term. Postgres sorts nulls last ascending and first descending; SQLite the other way, so on SQLite the term
- * states Postgres's order and a keyset page (`orm.ts`) reads the same rows after its cursor on both.
+ * states Postgres's order and a keyset page (`orm.ts`) reads the same rows after its cursor on both. A NOT NULL column
+ * states none: SQLite reads an order from an index only in its own null order, and such a column holds no null.
  */
-function orderItem(table: string, order: SelectState['orderBy'][number], dialect: SqlDialect): OrderByItemNode {
+function orderItem(table: string, order: SelectState['orderBy'][number], dialect: SqlDialect, notNull: NameSet): OrderByItemNode {
 	const item = OrderByItemNode.create(column(table, order.column), RawNode.createWithSql(order.direction))
-	return dialect === 'postgres' ? item : Object.freeze({ ...item, nulls: order.direction === 'asc' ? 'last' : 'first' })
+	return dialect === 'postgres' || inSet(notNull, order.column)
+		? item
+		: Object.freeze({ ...item, nulls: order.direction === 'asc' ? 'last' : 'first' })
 }
 
 /** `after` is a keyset page's position, ANDed to the caller's conditions inside their parenthesis. */
@@ -210,14 +213,15 @@ export function selectNode(
 	visible: readonly string[],
 	scope: OperationNode,
 	after?: OperationNode,
-	days: NameSet = NO_DAYS,
+	days: NameSet = NO_NAMES,
 	dialect: SqlDialect = 'postgres',
+	notNull: NameSet = NO_NAMES,
 ): SelectQueryNode {
 	const table = state.table
 	const columns = state.columns ?? visible
 	const conditions = conditionsNode(table, state.conditions)
 	const filter = after === undefined ? conditions : conditions === undefined ? after : AndNode.create(conditions, ParensNode.create(after))
-	const orderBy = state.orderBy.map((order) => orderItem(table, order, dialect))
+	const orderBy = state.orderBy.map((order) => orderItem(table, order, dialect, notNull))
 	const node: SelectQueryNode = {
 		kind: 'SelectQueryNode',
 		from: FromNode.create([TableNode.create(table)]),
@@ -248,7 +252,7 @@ export function aggregateNode(
 	columns: AggregateColumns,
 	conditions: readonly Condition[],
 	scope: OperationNode,
-	days: NameSet = NO_DAYS,
+	days: NameSet = NO_NAMES,
 ): SelectQueryNode {
 	const selections = [
 		...columns.groupBy.map((name) => rowSelection(table, name, days)),
@@ -434,7 +438,7 @@ export function nextClaimNode(
 }
 
 /** `select <columns> from table where scope for update`: a mutation's precondition read of its own target. */
-export function lockedSelectNode(table: string, columns: readonly string[], scope: OperationNode, days: NameSet = NO_DAYS): SelectQueryNode {
+export function lockedSelectNode(table: string, columns: readonly string[], scope: OperationNode, days: NameSet = NO_NAMES): SelectQueryNode {
 	const node: SelectQueryNode = {
 		kind: 'SelectQueryNode',
 		from: FromNode.create([TableNode.create(table)]),

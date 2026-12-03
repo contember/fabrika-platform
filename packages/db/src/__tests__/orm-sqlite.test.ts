@@ -365,6 +365,92 @@ describe('a keyset page over a nullable column', () => {
 	})
 })
 
+describe('a keyset page after a cursor', () => {
+	const within = () => inOrganizations('projects.read')
+
+	async function list(options: Record<string, unknown>): Promise<{ readonly names: string[]; readonly next: string | null }> {
+		const page = await invoke('query', (db) => call(db.within(within()), 'projects.list', options))
+		const next = field(page, 'next')
+		return { names: itemsOf(page).map((row) => String(row['name'])), next: typeof next === 'string' ? next : null }
+	}
+
+	/** Every page of the list, `limit` rows at a time, as the names of its rows in the order read. */
+	async function walk(orderBy: unknown, limit: number): Promise<string[]> {
+		const names: string[] = []
+		let after: string | null = null
+		do {
+			const page = await list({ orderBy, limit, ...(after === null ? {} : { after }) })
+			names.push(...page.names)
+			after = page.next
+		} while (after !== null)
+		return names
+	}
+
+	/** The SQL texts and bindings of every statement `work` sent, and what it answered. */
+	async function recorded(work: () => Promise<unknown>): Promise<{ readonly answer: unknown; readonly statements: (readonly unknown[])[] }> {
+		const exec = spyOn(storage.sql, 'exec')
+		try {
+			const answer = await work().catch((error: unknown) => error)
+			return { answer, statements: exec.mock.calls.map((args) => [...args]) }
+		} finally {
+			exec.mockRestore()
+		}
+	}
+
+	beforeEach(async () => {
+		// Ties in every column but the name, nulls in the nullable rank, both values of the NOT NULL boolean.
+		const rows = [['a', 2, false], ['b', null, true], ['c', 1, false], ['d', 2, true], ['e', null, false], ['f', 1, true], ['g', 2, false]] as const
+		for (const [name, rank, archived] of rows) {
+			await insertProject({ name, rank, archived })
+		}
+	})
+
+	test('reads, page after page, exactly the rows of the whole read in its order, in every direction', async () => {
+		for (const [first, second] of [['rank', 'name'], ['archived', 'rank'], ['archived', 'name'], ['name', 'rank']] as const) {
+			for (const one of ['asc', 'desc'] as const) {
+				for (const two of ['asc', 'desc'] as const) {
+					const orderBy = [[first, one], [second, two]]
+					const whole = await invoke('query', (db) => call(db.within(within()), 'projects.all', { orderBy }))
+					const expected = Array.isArray(whole) ? whole.map((row) => String(field(row, 'name'))) : []
+					expect(expected).toHaveLength(7)
+					for (const limit of [1, 2, 3]) {
+						expect({ orderBy, limit, names: await walk(orderBy, limit) }).toEqual({ orderBy, limit, names: expected })
+					}
+				}
+			}
+		}
+	})
+
+	test('reads the range of an index on its order, not every row before the cursor', async () => {
+		storage.sql.exec('create index projects_archived_name on projects (archived, name)')
+		const orderBy = [['archived', 'desc'], ['name', 'desc']]
+		const first = await list({ orderBy, limit: 2 })
+		const { answer, statements } = await recorded(() => list({ orderBy, limit: 2, ...(first.next === null ? {} : { after: first.next }) }))
+		expect(field(answer, 'names')).toEqual(['b', 'g'])
+		const select = statements.find(([text]) => typeof text === 'string' && text.startsWith('select') && text.includes('from "projects"'))
+		const [text, ...bindings] = select ?? []
+		const plan = storage.sql.exec(
+			`explain query plan ${String(text)}`,
+			...bindings.filter((value) => typeof value === 'string' || typeof value === 'number'),
+		)
+			.toArray().map((row) => String(row['detail'])).join('\n')
+		expect(plan).toContain('SEARCH projects USING INDEX projects_archived_name')
+		expect(plan).not.toContain('MULTI-INDEX OR')
+		expect(plan).not.toContain('USE TEMP B-TREE FOR ORDER BY')
+	})
+
+	test('a cursor whose values were edited is refused before any statement reads a row', async () => {
+		const first = await list({ orderBy: [['name', 'asc']], limit: 2 })
+		const [, signature = ''] = (first.next ?? '').split('.')
+		const edited = `${Buffer.from(JSON.stringify(['a', 'x'])).toString('base64url')}.${signature}`
+		const { answer, statements } = await recorded(() => list({ orderBy: [['name', 'asc']], limit: 2, after: edited }))
+		expect(answer).toBeInstanceOf(QueryRefusedError)
+		expect(field(answer, 'reason')).toBe('list_cursor')
+		expect(statements.filter(([text]) => typeof text === 'string' && text.includes('from "projects"'))).toEqual([])
+		expect((await list({ orderBy: [['name', 'asc']], limit: 2, ...(first.next === null ? {} : { after: first.next }) })).names).toEqual(['c', 'd'])
+	})
+})
+
 describe('all(): every row of a read, bounded', () => {
 	/** Inserts `count` projects into `org` in one statement, named `<prefix>-<n>`. */
 	function insertMany(count: number, org: string, prefix: string): void {
