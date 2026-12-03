@@ -39,7 +39,7 @@ import {
 	type ProviderNamespaceEvents,
 	type ProviderNamespaceMember,
 } from '@fabrika/provider-contract'
-import type { EcsClient, EcsTaskDefinition } from './aws/ecs'
+import type { EcsClient, EcsService, EcsTaskDefinition } from './aws/ecs'
 import type { ElbClient } from './aws/elb'
 import { parameterArn, type SsmClient } from './aws/ssm'
 import type { AwsAppTarget, AwsNamespaceTarget } from './codecs'
@@ -226,7 +226,13 @@ async function ensure(input: AwsProxyServiceInput): Promise<ProviderDeploymentNa
 			secretNames: Object.keys(secrets),
 		})
 		revision = (await clients.ecs.registerTaskDefinition(definition, signal)).arn
-		const { proxyServiceUpdated: _updated, proxyServiceUnbalanced: _unbalanced, proxyServiceRolledOut: _rolledOut, ...rest } = stored
+		const {
+			proxyServiceUpdated: _updated,
+			proxyServiceUnbalanced: _unbalanced,
+			proxyServiceDeploymentArn: _deployment,
+			proxyServiceRolledOut: _rolledOut,
+			...rest
+		} = stored
 		current = await record({ ...rest, proxyServiceTaskDefinitionArn: revision, proxyServiceFingerprint: fingerprint })
 	}
 
@@ -246,6 +252,7 @@ async function ensure(input: AwsProxyServiceInput): Promise<ProviderDeploymentNa
 	if (existing?.status === 'draining') {
 		throw new ProviderNamespaceError(`aws: the proxy service ${resources.service} is being deleted; try again once it is gone`, 'awsProxyService', true)
 	}
+	let answered: EcsService
 	if (existing === null || existing.status === 'inactive') {
 		const created = await clients.ecs.createService({
 			...address,
@@ -261,12 +268,20 @@ async function ensure(input: AwsProxyServiceInput): Promise<ProviderDeploymentNa
 		if (created.status !== 'active') {
 			throw new ProviderNamespaceError(`aws: the proxy service ${resources.service} was answered ${created.status}; try again`, 'awsProxyService', true)
 		}
+		answered = created
 	} else {
-		await clients.ecs.updateService(address, revision, network, serviceConnect, signal)
+		answered = await clients.ecs.updateService(address, revision, network, serviceConnect, signal)
 	}
-	// A call was made, so the deployment it started is followed again, even of the same revision (a balancer added or taken).
-	const { proxyServiceUnbalanced: _unbalanced, proxyServiceRolledOut: _rolledOut, ...settled } = current
-	await record({ ...settled, proxyServiceUpdated: true, ...(attached ? {} : { proxyServiceUnbalanced: true }) })
+	// A call was made, so the deployment it started is followed, even of the same revision (a balancer added or taken):
+	// by the deployment ECS answered with, as an application's run follows its own, since the service's reads lag the call
+	// and may still name the previous deployment of that revision.
+	const { proxyServiceUnbalanced: _unbalanced, proxyServiceDeploymentArn: _deployment, proxyServiceRolledOut: _rolledOut, ...settled } = current
+	await record({
+		...settled,
+		proxyServiceUpdated: true,
+		...(attached ? {} : { proxyServiceUnbalanced: true }),
+		...(answered.currentDeploymentArn === null ? {} : { proxyServiceDeploymentArn: answered.currentDeploymentArn }),
+	})
 	return namespace
 }
 
@@ -297,8 +312,9 @@ export interface AwsProxyRolloutInput {
  *   now: a rollback would start the older revision, which reads them), and the rollout is recorded, so it is `rolled`.
  * - Stopped or rolled back by the circuit breaker (a state of the same deployment): `AWS_PROXY_ROLLOUT_FAILED`, not
  *   retryable, because the same revision would fail again.
- * - In progress, or not shown yet (no current deployment, or one of another revision: ECS's reads lag an update):
- *   `pending`, so a wait polls again and a deadline leaves it to a reconcile.
+ * - In progress, or not shown yet (no current deployment, one other than the deployment the last call answered with, or
+ *   one of another revision: ECS's reads lag an update): `pending`, so a wait polls again and a deadline leaves it to a
+ *   reconcile.
  * - A service ECS answers `MISSING` (deleted out of band, or just created and not shown yet): the update's mark is
  *   dropped, so the next pass's `ensureAwsProxyService` creates it, a repeat of the same token for a create that landed,
  *   and `pending`. A service already recorded as rolled out is not read again.
@@ -332,11 +348,16 @@ async function rollout(
 
 	const found = await clients.ecs.describeService({ cluster: installation.cluster, service: resources.service }, signal)
 	if (found === null || found.status !== 'active') {
-		const { proxyServiceUpdated: _updated, proxyServiceUnbalanced: _unbalanced, ...rest } = stored
+		const { proxyServiceUpdated: _updated, proxyServiceUnbalanced: _unbalanced, proxyServiceDeploymentArn: _deployment, ...rest } = stored
 		await record(rest)
 		return { namespace, state: 'pending' }
 	}
 	if (found.currentDeploymentArn === null) return { namespace, state: 'pending' }
+	// The deployment the last call started, when ECS named one: an older one of the same revision (a balancer added or
+	// taken keeps it), which the service's lagging reads may still name, is not this call's verdict.
+	if (stored.proxyServiceDeploymentArn !== undefined && found.currentDeploymentArn !== stored.proxyServiceDeploymentArn) {
+		return { namespace, state: 'pending' }
+	}
 	const deployment = await clients.ecs.describeServiceDeployment(found.currentDeploymentArn, signal)
 	if (deployment === null || deployment.targetRevisionArn === null) return { namespace, state: 'pending' }
 	const target = await clients.ecs.describeServiceRevision(deployment.targetRevisionArn, signal)

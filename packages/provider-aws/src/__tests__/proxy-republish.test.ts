@@ -108,6 +108,11 @@ class Fake {
 	template: string | null = null
 	/** CloudFormation refuses the hosts stack's create or update (a quota, a priority taken). */
 	hostsRefused = false
+	/** Whether a balancer forwards to the namespace's target group. */
+	attached = true
+	/** The deployment a create or an update answers with (none by default), and how many reads still name the one before it. */
+	answeredDeployment: string | null = null
+	staleReads = 0
 	readonly context: AwsProxyRepublishContext = {
 		installation,
 		proxySource: PROXY_SOURCE,
@@ -130,7 +135,7 @@ class Fake {
 				},
 				elb: {
 					describeRules: async () => this.rules,
-					targetGroupAttached: async () => true,
+					targetGroupAttached: async () => this.attached,
 				},
 				codeBuild: {
 					startBuild: async (start) => {
@@ -159,15 +164,21 @@ class Fake {
 					createService: async () => {
 						this.calls.push('createService')
 						this.created = true
-						return service
+						return { ...service, currentDeploymentArn: this.answeredDeployment }
 					},
-					updateService: async () => service,
+					updateService: async () => {
+						this.calls.push('updateService')
+						return { ...service, currentDeploymentArn: this.answeredDeployment }
+					},
 					// None until created; then a current deployment in the state `rollouts` says, read by read. `unseen` is
-					// ECS lagging the update: the current deployment is still the older revision's, and successful.
+					// ECS lagging the update: the current deployment is still the older revision's, and successful. A stale read
+					// names the deployment before the answered one.
 					describeService: async () => {
 						if (!this.created) return null
 						this.current = this.rollouts.shift() ?? 'successful'
-						return { ...service, currentDeploymentArn: DEPLOYMENT_ARN }
+						const stale = this.staleReads > 0
+						if (stale) this.staleReads -= 1
+						return { ...service, currentDeploymentArn: stale ? DEPLOYMENT_ARN : (this.answeredDeployment ?? DEPLOYMENT_ARN) }
 					},
 					describeServiceDeployment: async (arn) => ({
 						arn,
@@ -440,6 +451,57 @@ describe("the proxy service's rollout", () => {
 		})
 		expect(active.settled).toBe(true)
 		expect(fake.calls.filter((call) => call.startsWith('deleteSecret'))).toEqual([`deleteSecret ${ENV}/${proxySecretVariable('gone@prod')}`])
+	})
+
+	test("a balancer added on the same revision is followed by the update's own deployment, not the older successful one", async () => {
+		const fake = new Fake()
+		// Created before any rule forwards to the target group, and rolled out so.
+		fake.attached = false
+		fake.answeredDeployment = DEPLOYMENT_ARN
+		const first = await republishAwsProxy(fake.context, {
+			namespace: built,
+			members: MEMBERS,
+			events: fake.events,
+			signal: fake.signal,
+			wait: 'active',
+		})
+		expect(decoded(first.namespace)).toMatchObject({
+			proxyServiceUnbalanced: true,
+			proxyServiceRolledOut: true,
+			proxyServiceDeploymentArn: DEPLOYMENT_ARN,
+		})
+
+		// A rule now forwards there: the same revision is updated with the balancer, and ECS answers a new deployment, while
+		// the service's next read still names the older one, successful, of the same revision.
+		const NEWER = 'arn:aws:ecs:eu-central-1:123456789012:service-deployment/fabrika-apps/ns_shared_prod_proxy/deployment2'
+		fake.attached = true
+		fake.answeredDeployment = NEWER
+		// Both reads of the pass lag: the service's before the update, and the rollout's after it.
+		fake.staleReads = 2
+		const started = await republishAwsProxy(fake.context, {
+			namespace: first.namespace,
+			members: MEMBERS,
+			events: fake.events,
+			signal: fake.signal,
+			wait: 'started',
+		})
+		expect(fake.calls.filter((call) => call === 'updateService')).toHaveLength(1)
+		expect(started.settled).toBe(false)
+		const pending = decoded(started.namespace)
+		expect(pending.proxyServiceRolledOut).toBeUndefined()
+		expect(pending.proxyServiceUnbalanced).toBeUndefined()
+		expect(pending.proxyServiceDeploymentArn).toBe(NEWER)
+
+		// The read that names the update's deployment settles it.
+		const active = await republishAwsProxy(fake.context, {
+			namespace: started.namespace,
+			members: MEMBERS,
+			events: fake.events,
+			signal: fake.signal,
+			wait: 'active',
+		})
+		expect(active.settled).toBe(true)
+		expect(fake.calls.filter((call) => call === 'updateService')).toHaveLength(1)
 	})
 
 	test('a service that is gone drops the update, and the next read of the same wait creates it again', async () => {

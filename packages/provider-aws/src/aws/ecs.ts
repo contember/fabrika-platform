@@ -10,7 +10,10 @@
 // rules, `CreateService`'s 36-character client token and that its answer names `currentServiceDeployment`, and the
 // Service Connect configuration (a named port, its discovery name a DNS label, a client alias of the same name, a port
 // without `appProtocol` proxied as TCP with no per-request timeout) follow
-// ECS's API reference; none was checked against an account.
+// ECS's API reference; none was checked against an account. So do a balancer added to a service by `UpdateService`, and
+// one taken away by `loadBalancers: []` with no `healthCheckGracePeriodSeconds` on a service that has a grace period.
+// What was checked (a live namespace, 2026-12-03): `CreateService` whose `loadBalancers` name a target group no load
+// balancer forwards to is refused with `InvalidParameterException`.
 
 import { z } from 'zod'
 import { AwsError, awsJsonClient, type AwsJsonClientOptions, ECS } from './json'

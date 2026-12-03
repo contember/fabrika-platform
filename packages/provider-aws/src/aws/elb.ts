@@ -9,6 +9,8 @@
 // UNVERIFIED: the action, its parameters, the answer's element names (`HostHeaderConfig`, `ForwardConfig`) and the page
 // size follow Elastic Load Balancing's API reference; none was checked against an account.
 
+// One form of a target group's ARN for both refusals: the group ECS registers tasks in, and the one read here.
+import { TARGET_GROUP_ARN } from './ecs'
 import { awsQueryClient, type AwsQueryService } from './query'
 import { type AwsClientOptions, AwsError } from './transport'
 import { xmlChildren, type XmlElement, xmlOptional, xmlText } from './xml'
@@ -44,9 +46,6 @@ export interface ElbClient {
 	 */
 	targetGroupAttached(targetGroupArn: string, signal?: AbortSignal): Promise<boolean>
 }
-
-/** A target group's ARN: `targetgroup/<name of 1-32>/<16 hex digits>`. */
-const TARGET_GROUP_ARN = /^arn:aws(?:-[a-z]{1,10}){0,2}:elasticloadbalancing:[a-z0-9-]{1,32}:\d{12}:targetgroup\/[A-Za-z0-9-]{1,32}\/[0-9a-f]{16}$/
 
 const RULE_ARN = /^arn:aws(?:-[a-z]{1,10}){0,2}:elasticloadbalancing:[a-z0-9-]{1,32}:\d{12}:listener-rule\/app\/[A-Za-z0-9-/]{1,128}$/
 const PRIORITY = /^[1-9]\d{0,4}$/

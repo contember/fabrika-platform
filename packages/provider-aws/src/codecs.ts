@@ -128,6 +128,12 @@ export interface AwsNamespaceTarget {
 	 * with it, as every service was before this field. A pass that finds the group's state changed sets the service again.
 	 */
 	readonly proxyServiceUnbalanced?: true
+	/**
+	 * The service deployment the last `CreateService` or `UpdateService` answered with, recorded with `proxyServiceUpdated`
+	 * when ECS named one: the rollout follows that deployment alone, never an older one of the same revision (a balancer
+	 * added or taken keeps the revision), which the service's lagging reads may still name.
+	 */
+	readonly proxyServiceDeploymentArn?: string
 	/** Once the service's deployment of the recorded revision completed, and the secrets it no longer names were deleted. */
 	readonly proxyServiceRolledOut?: true
 	/**
@@ -235,6 +241,7 @@ const namespaceTargetSchema = z.object({
 	proxyServiceFingerprint: z.string().regex(SHA256_HEX).optional(),
 	proxyServiceUpdated: z.literal(true).optional(),
 	proxyServiceUnbalanced: z.literal(true).optional(),
+	proxyServiceDeploymentArn: z.string().regex(SERVICE_DEPLOYMENT_ARN).optional(),
 	proxyServiceRolledOut: z.literal(true).optional(),
 	proxyHostsFailure: z.enum(['pending', 'failed', 'defaultForwards']).optional(),
 	proxyCertificates: z
@@ -270,6 +277,9 @@ const namespaceTargetSchema = z.object({
 	path: ['proxyServiceFingerprint'],
 }).refine((target) => target.proxyServiceUnbalanced === undefined || target.proxyServiceUpdated === true, {
 	message: "the proxy service's balancer is recorded with its update",
+	path: ['proxyServiceUpdated'],
+}).refine((target) => target.proxyServiceDeploymentArn === undefined || target.proxyServiceUpdated === true, {
+	message: "the proxy service's deployment is recorded with its update",
 	path: ['proxyServiceUpdated'],
 }).refine((target) => target.proxyServiceUpdated === undefined || target.proxyServiceTaskDefinitionArn !== undefined, {
 	message: "the proxy service's update is recorded with its revision",
