@@ -104,10 +104,21 @@ describe('the generated entrypoint', () => {
 		})
 	})
 
-	test('the Bun entrypoint compiles no contract at build: its boot does', async () => {
+	test('the Bun entrypoint keeps no compiled contract: its boot compiles again', async () => {
 		await withRoot(applicationFiles('bun'), async (root) => {
 			await writeGeneratedEntry(root, 'bun')
 			expect(existsSync(join(root, GENERATED_CONTRACT_FILE))).toBe(false)
+		})
+	})
+
+	test('a contract serve refuses fails the Bun build too, not every boot', async () => {
+		const files = applicationFiles('bun')
+		files.set(
+			CONTRACT_FILE,
+			"import { defineContract } from '@fabrika/app/contract'\n\nexport const contract = defineContract({ app: 'notes', dimensions: {}, actions: {}, roles: {} }, (c) => ({ health: c.health('/healthz') }))\n",
+		)
+		await withRoot(files, async (root) => {
+			await expect(writeGeneratedEntry(root, 'bun')).rejects.toThrow('serve: takes the contract app.contract(…) returned, itself')
 		})
 	})
 })

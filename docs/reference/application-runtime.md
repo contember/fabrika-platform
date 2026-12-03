@@ -328,7 +328,9 @@ file of `db/migrations` by name and text ([On Cloudflare](#on-cloudflare)), and 
 compiled contract in the shared encoding of `@fabrika/auth-core`'s `encodeArtifact`: the canonical artifact with each
 composite schema shape that occurs more than once written once and referenced by index, and no null constraint. The
 build compiles it in a child process that loads `src/app.ts` with no variable but `PATH` and `HOME`; a contract that
-does not compile fails the build. The adapter
+does not compile fails the build. The Bun build (Zerops, AWS) compiles it in the same child and keeps nothing of it,
+because a process has no isolate cap and its boot compiles again: a contract `serve` refuses (one no kit built, an
+endpoint without `.handle(…)`) fails the build there too, instead of every boot. The adapter
 first takes every `FABRIKA_*` variable out of `process.env` and `Bun.env`, then imports
 the application, so no module of it can copy one through `process.env`. The process's original environment
 block (`/proc/self/environ` on Linux) still holds them. The adapter then calls

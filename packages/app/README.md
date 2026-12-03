@@ -4,7 +4,7 @@ The server framework for Fabrika applications: the contract, the runtime that
 serves it, typed RPC, structural errors, and a typed browser client.
 
 An application declares its whole access surface in `fabrika.contract.ts` and
-serves it through `implement`. The platform builds the proxy's endpoint table from
+serves it through `serve`. The platform builds the proxy's endpoint table from
 the same contract, and the proxy is the only enforcement point. The application
 receives a verified Fabrika token and checks application-owned objects through the
 access form of each endpoint.
@@ -20,8 +20,8 @@ bun add @fabrika/app
 | Entrypoint                | What it is                                                                          |
 | ------------------------- | ----------------------------------------------------------------------------------- |
 | `@fabrika/app`            | Typed RPC (`initRpc`, `createRpcClient`), structural errors, `FetchService` type.   |
-| `@fabrika/app/contract`   | `defineContract` and the `c.*` kit; browser-safe.                                   |
-| `@fabrika/app/implement`  | `implement`: the handlers of a contract.                                            |
+| `@fabrika/app/contract`   | `defineVocabulary`, `defineApp` and the `c.*` kit; browser-safe.                    |
+| `@fabrika/app/implement`  | `serve`: the contract with its handlers, ready for boot.                            |
 | `@fabrika/app/client`     | `createClient`: the typed browser client of a contract mount.                       |
 | `@fabrika/app/build`      | The generated entrypoint `fabrika app build` writes.                                |
 | `@fabrika/app/bun`        | `createBunHandler`, `serveContract`.                                                |
@@ -31,52 +31,65 @@ bun add @fabrika/app
 
 ## A contract application
 
+An application declares its vocabulary once, builds its kit from it with `defineApp`, and declares the contract
+with that kit. Each endpoint carries its handler.
+
 ```ts
-// fabrika.contract.ts
-import { defineContract } from '@fabrika/app/contract'
-import { z } from 'zod/v4'
+// src/vocabulary.ts
+import { defineVocabulary } from '@fabrika/app/contract'
 
-export const NoteList = z.strictObject({
-	items: z.array(z.strictObject({ id: z.uuid(), title: z.string() })),
-})
-
-export const contract = defineContract({
+export const vocabulary = defineVocabulary({
 	app: 'notes',
 	dimensions: { workspace: {} },
 	actions: { 'notes.read': 'Read notes' },
 	roles: { reader: { grants: ['notes.read'] } },
-}, (c) => ({
-	api: c.rpc('/api', { callers: ['human', 'machine'] }, {
-		notes: {
-			list: c.query({
-				output: NoteList,
-				access: { action: 'notes.read', over: 'workspace' },
-			}),
-		},
-	}),
+})
+```
+
+```ts
+// src/app-kit.ts
+import { defineApp } from '@fabrika/app/contract'
+import { vocabulary } from './vocabulary'
+
+// With tables: defineApp(vocabulary, tables), and serve(contract, { database: scoped(tables) }).
+export const app = defineApp(vocabulary)
+```
+
+```ts
+// src/notes/endpoints.ts
+import { z } from 'zod/v4'
+import { app } from '../app-kit'
+
+export const notes = app.group({ callers: ['human'] }, (r) => ({
+	readable: r.query({
+		output: z.strictObject({ all: z.boolean() }),
+		access: { action: 'notes.read', over: 'workspace' },
+	})
+		.handle(({ ctx }) => ({ all: ctx.within.values === 'all' })),
+}))
+```
+
+```ts
+// fabrika.contract.ts
+import { app } from './src/app-kit'
+import { notes } from './src/notes/endpoints'
+
+export const contract = app.contract((c) => ({
+	api: c.rpc('/api', { notes }),
 	health: c.health('/healthz'),
 }))
 ```
 
 ```ts
 // src/app.ts
-import { implement } from '@fabrika/app/implement'
+import { serve } from '@fabrika/app/implement'
 import { contract } from '../fabrika.contract'
-import { database } from './db/database'
-import { notes } from './db/stores/notes'
 
-export default implement(contract, {
-	database,
-	deps: () => ({}),
-	handlers: () => ({
-		api: {
-			notes: {
-				list: async ({ ctx }) => ({ items: await notes.list(ctx.within) }),
-			},
-		},
-	}),
-})
+export default serve(contract, { database: null })
 ```
+
+`serve` takes only the object `app.contract(…)` returned. `defineContract` builds the same declaration without a kit
+and is the framework's own form: `serve` refuses its contract, and `fabrika app build` fails on it.
 
 An application has no middleware, no raw routes and no custom server.
 `fabrika app build` writes the generated entrypoint, which boots the

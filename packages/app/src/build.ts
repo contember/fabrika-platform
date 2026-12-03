@@ -75,7 +75,9 @@ export function generatedEntry(runtime: EntryRuntime): string {
 
 /**
  * Writes the entrypoint under `root` and returns its path; the Cloudflare one also writes the migrations and the compiled
- * contract modules it imports.
+ * contract modules it imports. Either compiles the contract first, so an application `serve` refuses (a contract no kit
+ * built, an endpoint without `.handle(…)`) fails the build instead of every boot. The Bun entry keeps no module of it: a
+ * process has no isolate cap, and its boot compiles again.
  */
 export async function writeGeneratedEntry(root: string, runtime: EntryRuntime): Promise<string> {
 	const path = join(root, GENERATED_ENTRY_FILE)
@@ -84,6 +86,8 @@ export async function writeGeneratedEntry(root: string, runtime: EntryRuntime): 
 	if (runtime === 'cloudflare') {
 		await writeGeneratedMigrations(root)
 		await writeGeneratedContract(root)
+	} else {
+		await compileApplicationContract(root)
 	}
 	return path
 }
@@ -99,10 +103,22 @@ export function generatedContract(encoded: string): string {
 }
 
 /**
- * Compiles the application's contract in a child process, which loads `src/app.ts` with no variable but `PATH` and
- * `HOME`, writes the module under `root` and returns its path. A contract that does not compile fails the build.
+ * Compiles the application's contract, writes the module under `root` and returns its path. A contract that does not
+ * compile fails the build.
  */
 export async function writeGeneratedContract(root: string): Promise<string> {
+	const encoded = await compileApplicationContract(root)
+	const path = join(root, GENERATED_CONTRACT_FILE)
+	await mkdir(dirname(path), { recursive: true })
+	await writeFile(path, generatedContract(encoded))
+	return path
+}
+
+/**
+ * The application's compiled contract in the shared encoding, from a child process that loads `src/app.ts` with no
+ * variable but `PATH` and `HOME`; throws when the module does not load, `serve` refuses it, or the contract does not compile.
+ */
+async function compileApplicationContract(root: string): Promise<string> {
 	// Resolved here, not at load: Control's Worker imports this module's constants, and workerd has no file URL.
 	const contractChild = fileURLToPath(new URL('./build-contract-child.ts', import.meta.url))
 	const child = Bun.spawn([process.execPath, contractChild], {
@@ -116,10 +132,7 @@ export async function writeGeneratedContract(root: string): Promise<string> {
 	if (child.exitCode !== 0) {
 		throw new Error(`the contract of ${root} does not compile:\n${stderr.trim()}`)
 	}
-	const path = join(root, GENERATED_CONTRACT_FILE)
-	await mkdir(dirname(path), { recursive: true })
-	await writeFile(path, generatedContract(encoded))
-	return path
+	return encoded
 }
 
 /** The application's migrations under `root`, every `.sql` file of `db/migrations` by name; none without the directory. */
