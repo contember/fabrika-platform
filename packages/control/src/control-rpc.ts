@@ -57,6 +57,7 @@ import {
 	republishAllNamespacesUseCase,
 	updateNamespaceUseCase,
 } from './api/namespaces'
+import { listProviderBackupsUseCase } from './api/provider-backups'
 import { providerEnvelopeSchema } from './api/provider-envelope'
 import { createAppUseCase, deleteAppUseCase, getAppUseCase, listAppsUseCase, updateAppUseCase } from './api/registry/apps'
 import { deleteAppVarUseCase, listAppSecretsUseCase, listAppVarsUseCase, putAppVarUseCase } from './api/registry/configuration'
@@ -558,6 +559,9 @@ export function createControlRpcRouter(
 				)
 			),
 		}),
+		providerBackups: rpc.procedure.require(CONTROL_ACTIONS.NAMESPACE_MANAGE).query(({ ctx }) =>
+			controlCall(() => listProviderBackupsUseCase(namespaceContext(ctx)))
+		),
 		namespaces: rpc.router({
 			list: rpc.procedure.require(CONTROL_ACTIONS.NAMESPACE_MANAGE).query(({ ctx }) => controlCall(() => listNamespacesUseCase(namespaceContext(ctx)))),
 			get: rpc.procedure.input(namespaceId).require(CONTROL_ACTIONS.NAMESPACE_MANAGE).query(({ ctx, input }) =>

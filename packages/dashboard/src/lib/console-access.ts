@@ -13,6 +13,7 @@ export type NavPage =
 	| 'mail'
 	| 'settings'
 	| 'settings/source'
+	| 'settings/backups'
 	| 'settings/branding'
 	| 'settings/passwords'
 	| 'settings/provisioning'
@@ -96,6 +97,8 @@ export function mayOpen(caller: ConsoleCaller, page: NavPage): boolean {
 		case 'apps':
 			return opensApplications(caller.access)
 		case 'namespaces':
+		// The backup view reads every namespace's databases, under the namespace list's rule.
+		case 'settings/backups':
 			return control(caller, (access) => holdsGlobally(access, NAMESPACE_MANAGE))
 		case 'runs':
 			return control(caller, (access) => holdsAnywhere(access, DEPLOY_READ))

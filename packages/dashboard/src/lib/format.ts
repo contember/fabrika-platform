@@ -63,3 +63,16 @@ export function shortRef(ref: string): string {
 export function editableTriggerRef(ref: string): string {
 	return ref.replace(/^refs\/heads\/(?!refs\/)/, '')
 }
+
+/** A byte count in binary units, one decimal from KiB up. */
+export function fmtBytes(bytes: number): string {
+	const units = ['KiB', 'MiB', 'GiB', 'TiB']
+	if (bytes < 1024) return `${bytes} B`
+	let value = bytes / 1024
+	let unit = 0
+	while (value >= 1024 && unit < units.length - 1) {
+		value /= 1024
+		unit++
+	}
+	return `${value.toFixed(1)} ${units[unit]}`
+}

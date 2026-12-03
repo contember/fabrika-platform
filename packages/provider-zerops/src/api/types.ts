@@ -230,9 +230,11 @@ export interface ZeropsBackupConfig {
  * (`file_name`, `stack_name`), not the documented `filename` and `stackname`.
  */
 export interface ZeropsBackupFile {
-	/** The moment the backup was taken, as the platform names the file. */
+	/** The moment the backup was taken, as the platform names the file: `YYYY-MM-DD HH:MM:SS` in UTC (verified live 2026-12-03). */
 	name: string
 	tags: string[]
+	/** The file's size in bytes; absent when the platform sent none. */
+	size?: number
 }
 
 /** What a backup request answers. VERIFIED AS A SHAPE: `ResponseServiceStackBackup`. */
@@ -249,9 +251,14 @@ export interface ZeropsService {
 	name: string
 	projectId?: string
 	status?: ZeropsServiceStatus
-	/** Full service-type identifier, e.g. `alpine/bun@1.3`. VERIFIED: `ResponseServiceStack.base`. */
+	/**
+	 * Full service-type identifier, e.g. `alpine/bun@1.3`. VERIFIED: `ResponseServiceStack.base`; a managed service's is its
+	 * type, e.g. `postgresql:single@18` or `object-storage` (verified live 2026-12-03).
+	 */
 	base?: string
 	activeAppVersionId?: string
+	/** When the service was created, ISO 8601. Verified live 2026-12-03: `ResponseServiceStack.created`. */
+	created?: string
 	/** Whether Zerops' public subdomain routes this service. VERIFIED: `ResponseServiceStack.subdomainAccess`. */
 	subdomainAccess?: boolean
 	/** Provider profile identifier, e.g. `oltp-production`. VERIFIED: `ResponseServiceStack.autoscalingProfileId`. */

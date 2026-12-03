@@ -127,6 +127,41 @@ describe('local Zerops emulator', () => {
 		await expect(api.listServiceEnv({ serviceId, signal })).resolves.toEqual([])
 	})
 
+	test("lists a database's daily automatic backups since it was created, and none of a bucket", async () => {
+		let now = Date.parse('2026-12-01T12:00:00Z')
+		const api = await client({ now: () => now })
+		const imported = await api.importProject({
+			clientId: 'local-client',
+			yaml: [
+				'project:',
+				'  name: backups',
+				'services:',
+				'  - hostname: db',
+				'    type: postgresql:single@18',
+				'  - hostname: files',
+				'    type: object-storage',
+			]
+				.join('\n'),
+			signal,
+		})
+		const [database, bucket] = imported.services
+		if (database === undefined || bucket === undefined) throw new Error('the import created no services')
+		const listed = await api.listProjectServices({ projectId: imported.projectId, signal })
+		expect(listed.map((service) => [service.name, service.base, service.created])).toEqual([
+			['db', 'postgresql:single@18', '2026-12-01T12:00:00Z'],
+			['files', 'object-storage', '2026-12-01T12:00:00Z'],
+		])
+		await expect(api.listBackups({ serviceId: database.id, signal })).resolves.toEqual([])
+
+		now = Date.parse('2026-12-03T09:30:00Z')
+		await expect(api.listBackups({ serviceId: database.id, signal })).resolves.toEqual([
+			{ name: '2026-12-03 00:31:04', tags: ['daily'], size: 2150 },
+			{ name: '2026-12-02 00:31:04', tags: ['daily'], size: 2150 },
+		])
+		await expect(api.listBackups({ serviceId: bucket.id, signal })).resolves.toEqual([])
+		expect((await api.getBackupConfig({ serviceId: database.id, signal })).backupPeriod).toBe('31 0 * * *')
+	})
+
 	test('keeps a pipeline building until its activation deadline', async () => {
 		let now = 1_000
 		const api = await client({ activationDelayMs: 500, now: () => now })

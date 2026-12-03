@@ -16,6 +16,8 @@ export interface ServiceRecord {
 	name: string
 	status: 'ACTIVE'
 	base?: string
+	/** When the import created it, ISO 8601 without milliseconds, as the platform answers; absent in an older state file. */
+	created?: string
 	activeAppVersionId?: string
 	subdomainAccess?: boolean
 	autoscalingProfileId?: string

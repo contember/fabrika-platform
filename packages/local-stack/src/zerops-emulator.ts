@@ -50,6 +50,31 @@ import {
 import { activateRunEnvironment } from './zerops-emulator/runtime-environment'
 import { capabilityDigest, matchesCapability, readUploadedSource } from './zerops-emulator/upload'
 
+/** The period a fresh single PostgreSQL 18 read on 2026-11-17: every day at 00:31 UTC. */
+const DEFAULT_BACKUP_PERIOD = '31 0 * * *'
+const DAY_MS = 24 * 60 * 60_000
+const DEFAULT_BACKUP_OFFSET_MS = 31 * 60_000
+
+/** A moment as the platform writes one: ISO 8601 in UTC, without milliseconds (`created`, verified live 2026-12-03). */
+const platformTime = (ms: number): string => `${new Date(ms).toISOString().slice(0, 19)}Z`
+
+/**
+ * The platform's own daily backups of a PostgreSQL service since it was created, each named by its UTC start. The double
+ * lists only the newest seven (`minDaily`), a simplification: the platform keeps more, up to `maxTotalFiles`. Derived from the clock, never stored, so a run of the double
+ * shows the schedule without a timer. A service from an older state file, with no `created`, has none.
+ */
+const automaticBackupNames = (service: ServiceRecord, now: number): string[] => {
+	if (service.created === undefined || service.base?.startsWith('postgresql') !== true) return []
+	const created = Date.parse(service.created)
+	const names: string[] = []
+	for (let day = Math.floor(now / DAY_MS) * DAY_MS; names.length < DEFAULT_BACKUP_RETENTION.minDaily; day -= DAY_MS) {
+		const due = day + DEFAULT_BACKUP_OFFSET_MS
+		if (due < created) break
+		if (due <= now) names.push(new Date(due + 4_000).toISOString().slice(0, 19).replace('T', ' '))
+	}
+	return names
+}
+
 /** The retention a fresh single PostgreSQL 18 read on 2026-11-17 (`docs/reference/zerops-platform.md`). */
 const DEFAULT_BACKUP_RETENTION = {
 	maxTotalFiles: 50,
@@ -335,18 +360,16 @@ class ZeropsEmulator {
 		if (backup !== null && request.method === 'GET') {
 			const found = this.service(decodeURIComponent(backup[1] ?? ''))
 			if (found === undefined) return serviceStackNotFound()
-			const files = this.state.backups.filter((item) => item.serviceStackId === found.id).map((item) => ({
-				path: `${found.id}/${item.name}`,
-				name: item.name,
+			const file = (name: string, mode: 'AUTOMATIC' | 'MANUAL', tags: string[]) => ({
+				path: `${found.id}/${name}`,
+				name,
 				size: 2150,
-				metadata: {
-					file_name: `backup-${found.name}-${item.name.replace(' ', '-').replaceAll(':', '')}.zip`,
-					mode: 'MANUAL',
-					stack_name: found.name,
-					tags: item.tags,
-				},
-			}))
-			return json({ files, backupPeriod: '31 0 * * *', retentionPolicy: null, defaultRetentionPolicy: DEFAULT_BACKUP_RETENTION })
+				metadata: { file_name: `backup-${found.name}-${name.replace(' ', '-').replaceAll(':', '')}.zip`, mode, stack_name: found.name, tags },
+			})
+			const manual = this.state.backups.filter((item) => item.serviceStackId === found.id).map((item) => file(item.name, 'MANUAL', item.tags))
+			const automatic = automaticBackupNames(found, this.now()).map((name) => file(name, 'AUTOMATIC', ['daily']))
+			const files = [...manual, ...automatic].sort((left, right) => right.name.localeCompare(left.name))
+			return json({ files, backupPeriod: DEFAULT_BACKUP_PERIOD, retentionPolicy: null, defaultRetentionPolicy: DEFAULT_BACKUP_RETENTION })
 		}
 
 		const serviceByName = path.match(/^\/service-stack-by-name\/([^/]+)\/([^/]+)$/)
@@ -614,6 +637,7 @@ class ZeropsEmulator {
 				name: spec.hostname,
 				status: 'ACTIVE',
 				subdomainAccess: false,
+				created: platformTime(this.now()),
 				...(spec.type === undefined ? {} : { base: spec.type }),
 				...(spec.profile === undefined ? {} : { autoscalingProfileId: spec.profile }),
 			}

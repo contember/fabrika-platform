@@ -29,6 +29,7 @@ const serviceSchema = z.object({
 	name: z.string(),
 	status: z.literal('ACTIVE'),
 	base: z.string().optional(),
+	created: z.string().optional(),
 	activeAppVersionId: z.string().optional(),
 	subdomainAccess: z.boolean().optional(),
 	autoscalingProfileId: z.string().optional(),

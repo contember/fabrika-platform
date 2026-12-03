@@ -20,6 +20,7 @@ import type {
 import { cancelRun, decodeEnvelope, ProviderSecretError, reconcileRun } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { createZeropsApi, waitForProcess, type ZeropsApi, ZeropsServiceEnvValueTooLargeError } from './api'
+import { createZeropsBackups } from './backups'
 import { lockfileBuildBaseRefusal } from './build-base'
 import { defaultSleep, defaultZeropsCollaborators, type Sleeper } from './collaborators'
 import { createdServices, type ExposureAlerter, isObjectStorageType, readExposure } from './exposure'
@@ -497,6 +498,11 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 				return findings.flatMap((finding) => finding.absent === true ? [] : [{ service: finding.hostname, reason: finding.reason }])
 			},
 		},
+		/** The backups Zerops takes of every PostgreSQL service, of the installation's project and each namespace's. */
+		backups: createZeropsBackups({
+			api,
+			...(options.namespaces?.installationProjectId === undefined ? {} : { installationProjectId: options.namespaces.installationProjectId }),
+		}),
 		devSandboxes,
 		cancel: async (input): Promise<ProviderCancelOutcome> => {
 			input.signal.throwIfAborted()

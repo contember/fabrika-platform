@@ -575,6 +575,42 @@ export interface RepublishAllNamespacesResponse {
 	readonly namespaceIds: readonly string[]
 }
 
+/**
+ * What a data store's provider backups say now: `ok` and `overdue` judge the newest backup against the
+ * schedule; `none` is a store with no backup that should have one (or whose schedule the provider does not judge);
+ * `pending` a scheduled one whose first run has not come; `unscheduled` one with backups whose schedule the provider
+ * does not judge; `notBackedUp` a store the provider
+ * never backs up (object storage); `unreadable` a read that failed.
+ */
+export type ProviderBackupStatus = 'ok' | 'overdue' | 'none' | 'pending' | 'unscheduled' | 'notBackedUp' | 'unreadable'
+
+/** One database or bucket of the installation or of a namespace, and its provider's own backups of it. */
+export interface ProviderBackupStoreDto {
+	/** Null for the installation's own stores. */
+	readonly namespaceId: string | null
+	readonly name: string
+	readonly kind: 'database' | 'objectStorage'
+	readonly status: ProviderBackupStatus
+	/** Why the read failed, for `unreadable`; never a credential. */
+	readonly reason: string | null
+	readonly schedule: string | null
+	readonly retention: string | null
+	/** The newest backup should be at least this new (ISO 8601); null when the schedule is not judged. */
+	readonly expectedSince: string | null
+	readonly count: number
+	readonly newestAt: string | null
+	readonly newestBytes: number | null
+	/** The oldest restore point (ISO 8601). */
+	readonly oldestAt: string | null
+}
+
+/** `providerBackups`: null `stores` when the installation's provider reports no backups of its own. */
+export interface ProviderBackupsResponse {
+	readonly provider: string
+	readonly readAt: string
+	readonly stores: readonly ProviderBackupStoreDto[] | null
+}
+
 /** The resource keys released; each was confirmed gone at the provider in the same call. */
 export interface ReleaseNamespaceClaimsResponse {
 	readonly released: readonly string[]

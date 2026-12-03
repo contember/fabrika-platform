@@ -66,7 +66,7 @@ describe('the console shows what its caller may use', () => {
 			'Settings',
 		])
 		expect(tiles(caller({ global: EVERYTHING }, { iam: { kind: 'installation' } }))).toEqual([
-			'Delivery: Namespaces, Source connection',
+			'Delivery: Namespaces, Database backups, Source connection',
 			'Access: Branding, Password policy, Provisioning, External applications',
 			'Operations: Telemetry sources',
 		])

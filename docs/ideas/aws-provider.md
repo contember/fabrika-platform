@@ -9,8 +9,7 @@ every cloud shares, and how AWS compares with Azure and Google Cloud, are in [Fa
 - Public-sector and healthcare operators often ask for AWS or Azure in an EU region. A procurement or IT department
   that has never heard of Zerops may refuse it.
 - Zerops keeps hourly PostgreSQL backups for about two days, restore is a manual download and `pg_restore`, and object
-  storage is not backed up at all ([backlog 212](../backlog/212-the-console-shows-no-database-backups.md),
-  [zerops-platform.md](../reference/zerops-platform.md)). A typical service-level target of at most one hour of lost data
+  storage is not backed up at all ([zerops-platform.md](../reference/zerops-platform.md)). A typical service-level target of at most one hour of lost data
   and a restore within a few hours is hard to meet on that. RDS keeps point-in-time recovery for up to 35 days.
 
 ## The short answer
@@ -308,7 +307,7 @@ the resource types it cannot check as `NOT_CHECKED`, so it is a report, not a ga
 | A restore                      | Creates a new instance, which takes the old one's identifier and so its endpoint: `platform restore` ([runbook](../reference/restoring-on-aws.md))      |
 | Before a destructive migration | `CreateDBSnapshot` from the provider's `backupBeforeMigrations` (shared prerequisite N11)                                                               |
 | Files                          | Bucket versioning with a 30-day noncurrent expiry; AWS Backup for longer retention or a copy to a second region                                         |
-| The backup view (backlog 212)  | `DescribeDBInstances` returns the retention and the latest restorable time                                                                              |
+| The backup view (`backups`)    | `DescribeDBInstances` returns the retention and the latest restorable time                                                                              |
 
 ## The checklist
 

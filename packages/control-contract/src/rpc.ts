@@ -59,6 +59,7 @@ import type {
 	ListResponse,
 	PlanDeploymentNamespaceRequest,
 	PlanDeploymentNamespaceResponse,
+	ProviderBackupsResponse,
 	PullRequestAccessDto,
 	PutAppEnvRequest,
 	PutAppSecretRequest,
@@ -287,6 +288,11 @@ export interface ControlRpcContract {
 		 */
 		releaseClaims: RpcProcedure<ReleaseNamespaceClaimsInput, ReleaseNamespaceClaimsResponse>
 	}
+	/**
+	 * The backups the provider takes on its own of the installation's and every namespace's databases, and the stores it
+	 * does not back up; `namespace.manage`, read live on every call.
+	 */
+	providerBackups: RpcProcedure<void, ProviderBackupsResponse>
 	runs: {
 		list: RpcProcedure<RunListInput, CursorList<RunDto>>
 		/** Per app environment, its newest finished run when that run failed: a later finished run supersedes a failure. */
