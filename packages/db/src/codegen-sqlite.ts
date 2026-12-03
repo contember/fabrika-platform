@@ -122,14 +122,15 @@ function introspect(db: Database): { columns: SqliteColumn[]; foreignKeys: Forei
 		if (table.type === 'virtual') throw new CodegenError(`table ${table.name} is a virtual table, which the data layer does not read`)
 		const declared = z.array(columnSchema).parse(db.query('SELECT * FROM pragma_table_xinfo(?) ORDER BY cid').all(table.name))
 		const keyColumns = declared.filter((column) => column.pk > 0)
-		const unique = new Set(
-			z.array(z.object({ name: z.string().nullable() })).parse(
-				db.query(`SELECT i.name FROM pragma_index_list(?1) l, pragma_index_info(l.name) i WHERE l."unique" = 1`).all(table.name),
-			).map((column) => column.name),
+		const indexed = z.array(z.object({ name: z.string().nullable(), unique: z.number(), origin: z.string() })).parse(
+			db.query(`SELECT i.name, l."unique", l.origin FROM pragma_index_list(?1) l, pragma_index_info(l.name) i`).all(table.name),
 		)
+		const unique = new Set(indexed.filter((column) => column.unique === 1).map((column) => column.name))
+		// SQLite indexes a primary key apart (index origin `pk`) unless it is the rowid, which `INTEGER PRIMARY KEY DESC` is not.
+		const keyIndexed = indexed.some((column) => column.origin === 'pk')
 		for (const column of declared) {
-			// An INTEGER PRIMARY KEY of a rowid table is the rowid: never null, assigned when an insert omits it.
-			const rowid = table.wr === 0 && keyColumns.length === 1 && column.pk === 1 && column.type.trim().toUpperCase() === 'INTEGER'
+			// Otherwise an INTEGER PRIMARY KEY of a rowid table is the rowid: never null, assigned when an insert omits it.
+			const rowid = table.wr === 0 && !keyIndexed && keyColumns.length === 1 && column.pk === 1 && column.type.trim().toUpperCase() === 'INTEGER'
 			const computed = column.hidden === 2 || column.hidden === 3
 			columns.push({
 				table_name: table.name,
