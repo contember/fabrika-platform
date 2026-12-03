@@ -32,7 +32,7 @@
 // (`AWS_SOURCE_URL_SECONDS`); a set that does not fails the run before the build, never with a URL that dies early.
 
 import { containerImage } from '@fabrika/app/build'
-import { isManagedCredential, isManagedVariableName } from '@fabrika/auth-core'
+import { FABRIKA_CONTRACT_DIGEST, isManagedCredential, isManagedVariableName } from '@fabrika/auth-core'
 import type { SigningCredentials } from '@fabrika/aws-signing'
 import {
 	cancelRun,
@@ -306,11 +306,17 @@ function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<P
 }
 
 /**
- * The task's plain values and the values it reads as secrets. Plain: the managed variables that carry no credential
- * and the application's own variables. Secret: the managed credentials (failing closed, `isManagedCredential`) and the
- * application's secrets. An authored name that Control manages, or one both a variable and a secret, is refused.
+ * The task's plain values and the values it reads as secrets. Plain: the managed variables that carry no credential,
+ * the application's own variables, and `FABRIKA_CONTRACT_DIGEST`, the digest of the approved contract, which the
+ * application compares at boot and refuses to start without (ADR-0022 rule 5). Control never hands that one, so the
+ * provider writes it, as on Zerops and Cloudflare. Secret: the managed credentials (failing closed,
+ * `isManagedCredential`) and the application's secrets. An authored name that Control manages, or one both a variable
+ * and a secret, is refused.
  */
-export function awsTaskValues(input: Pick<ProviderDeployInput, 'vars' | 'secrets' | 'managedEnvironment'>): {
+export function awsTaskValues(
+	input: Pick<ProviderDeployInput, 'vars' | 'secrets' | 'managedEnvironment'>,
+	contractDigest: string,
+): {
 	readonly plain: Readonly<Record<string, string>>
 	readonly secret: Readonly<Record<string, string>>
 } {
@@ -329,6 +335,7 @@ export function awsTaskValues(input: Pick<ProviderDeployInput, 'vars' | 'secrets
 		if (entry.credential || isManagedCredential(name)) secret[name] = entry.value
 		else plain[name] = entry.value
 	}
+	plain[FABRIKA_CONTRACT_DIGEST] = contractDigest
 	return { plain, secret }
 }
 
@@ -626,7 +633,7 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 			if (namespace === undefined) throw new Error('aws: the environment is placed in no namespace')
 			checkNamespaceTarget(namespace, installation, proxySource)
 			if (!RUN_ID.test(input.runId)) throw new Error('aws: the run id is not one a parameter name carries')
-			const values = awsTaskValues(input)
+			const values = awsTaskValues(input, access.contractDigest)
 			const repository = awsSourceRepository(input.app.source.repoUrl)
 			if (!input.dryRun && !IMMUTABLE_GIT_OBJECT.test(input.app.source.ref)) throw new Error('aws: a deploy takes an exact commit')
 			const image = containerImage({
