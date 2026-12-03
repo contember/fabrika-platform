@@ -236,6 +236,15 @@ describe('ecsClient', () => {
 		// A service with no balancer target is sent none, so an update never drops one set out of band.
 		await ecsClient(updated.options).updateService(address, TASK_DEFINITION, serviceNetwork, { namespaceArn: connect.namespaceArn })
 		expect(updated.calls[1]?.body).not.toHaveProperty('loadBalancers')
+		// A `null` target is none: a create is sent no balancer, and an update takes the service's away.
+		const none = { namespaceArn: connect.namespaceArn, balancer: null }
+		const createdAlone = fakeAws(ECS, { CreateService: () => ({ service }) })
+		await ecsClient(createdAlone.options).createService({ ...create, serviceConnect: none })
+		expect(createdAlone.calls[0]?.body).not.toHaveProperty('loadBalancers')
+		expect(createdAlone.calls[0]?.body).not.toHaveProperty('healthCheckGracePeriodSeconds')
+		await ecsClient(updated.options).updateService(address, TASK_DEFINITION, serviceNetwork, none)
+		expect(updated.calls[2]?.body).toMatchObject({ loadBalancers: [] })
+		expect(updated.calls[2]?.body).not.toHaveProperty('healthCheckGracePeriodSeconds')
 
 		const refused = fakeAws(ECS, {})
 		for (

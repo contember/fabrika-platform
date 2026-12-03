@@ -595,6 +595,8 @@ function targetOf(
 		...(stored?.proxyServiceTaskDefinitionArn === undefined ? {} : { proxyServiceTaskDefinitionArn: stored.proxyServiceTaskDefinitionArn }),
 		...(stored?.proxyServiceFingerprint === undefined ? {} : { proxyServiceFingerprint: stored.proxyServiceFingerprint }),
 		...(stored?.proxyServiceUpdated === undefined ? {} : { proxyServiceUpdated: stored.proxyServiceUpdated }),
+		...(stored?.proxyServiceUnbalanced === undefined ? {} : { proxyServiceUnbalanced: stored.proxyServiceUnbalanced }),
+		...(stored?.proxyServiceDeploymentArn === undefined ? {} : { proxyServiceDeploymentArn: stored.proxyServiceDeploymentArn }),
 		...(stored?.proxyServiceRolledOut === undefined ? {} : { proxyServiceRolledOut: stored.proxyServiceRolledOut }),
 		...(stored?.proxyCertificates === undefined ? {} : { proxyCertificates: stored.proxyCertificates }),
 		...(stored?.proxyHostsFailure === undefined ? {} : { proxyHostsFailure: stored.proxyHostsFailure }),
@@ -710,6 +712,7 @@ export function awsNamespaceCapabilities(options: AwsNamespaceOptions): Provider
 				|| submitted.proxyImageDigest !== undefined || submitted.proxyImageManifestSha256 !== undefined
 				|| submitted.proxyServiceTaskDefinitionArn !== undefined || submitted.proxyServiceFingerprint !== undefined
 				|| submitted.proxyServiceUpdated !== undefined || submitted.proxyServiceRolledOut !== undefined
+				|| submitted.proxyServiceUnbalanced !== undefined || submitted.proxyServiceDeploymentArn !== undefined
 				|| submitted.proxyCertificates !== undefined || submitted.proxyHostsFailure !== undefined
 				|| submitted.proxyBuildTrustedProxies !== undefined || submitted.proxyImageTrustedProxies !== undefined
 			) {

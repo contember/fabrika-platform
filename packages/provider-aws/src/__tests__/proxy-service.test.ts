@@ -1,7 +1,8 @@
 // A namespace proxy's ECS service over a fake of its calls: the task definition of the recorded image (X86_64, the
 // namespace's two roles, the IAM issuer plain and every secret by reference), the secrets written before the revision,
 // the revision recorded before the service is created or updated, a retry reusing it, a service of this image already
-// updated answered with no call, and the refusals: no image, a draining service, a pin of another repository.
+// updated answered with no call, the balancer sent only once one forwards to the target group, and the refusals: no
+// image, a draining service, a pin of another repository.
 
 import { proxySecretVariable } from '@fabrika/auth-core'
 import { contractDigest } from '@fabrika/auth-core'
@@ -10,7 +11,7 @@ import { ProviderNamespaceError } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { schemaFromContract } from '../../../app/src/contract/platform'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
-import type { EcsService, EcsServiceCreate, EcsTaskDefinition } from '../aws/ecs'
+import type { EcsService, EcsServiceConnect, EcsServiceConnectClient, EcsServiceCreate, EcsTaskDefinition } from '../aws/ecs'
 import { awsAppArtifactCodec, type AwsAppTarget, type AwsNamespaceTarget, awsNamespaceTargetCodec } from '../codecs'
 import { awsNamespaceTargetEnvelope } from '../namespace'
 import { sha256Hex } from '../proxy-attempt'
@@ -80,8 +81,12 @@ class Fake {
 	readonly checkpoints: AwsNamespaceTarget[] = []
 	readonly definitions: EcsTaskDefinition[] = []
 	readonly creates: EcsServiceCreate[] = []
+	readonly updates: (EcsServiceConnect | EcsServiceConnectClient)[] = []
 	readonly secrets = new Map<string, string>()
 	existing: EcsService | null = null
+	/** Whether a balancer forwards to the namespace's target group; a read, so not among the calls. */
+	attached = true
+	attachedReads: string[] = []
 
 	input(namespace: ProviderDeploymentNamespace, members: readonly ProviderNamespaceMember[] = [member()]) {
 		return {
@@ -104,8 +109,14 @@ class Fake {
 						this.creates.push(create)
 						return service('active')
 					},
-					updateService: async (address: { readonly service: string }, taskDefinitionArn: string) => {
+					updateService: async (
+						address: { readonly service: string },
+						taskDefinitionArn: string,
+						_network: unknown,
+						serviceConnect: EcsServiceConnect | EcsServiceConnectClient,
+					) => {
 						this.calls.push(`updateService ${address.service} ${taskDefinitionArn}`)
+						this.updates.push(serviceConnect)
 						return service('active')
 					},
 					describeService: async (address: { readonly service: string }) => {
@@ -118,6 +129,12 @@ class Fake {
 						this.calls.push(`putSecret ${name}`)
 						this.secrets.set(name, value)
 						return 1
+					},
+				},
+				elb: {
+					targetGroupAttached: async (targetGroupArn: string) => {
+						this.attachedReads.push(targetGroupArn)
+						return this.attached
 					},
 				},
 			},
@@ -269,6 +286,63 @@ describe('ensureAwsProxyService', () => {
 			expect(fake.calls, what).toContain(`updateService ns_shared_prod_proxy ${REVISION}`)
 			expect(fake.checkpoints.at(-1)?.proxyServiceFingerprint, what).not.toBe(FINGERPRINT)
 		}
+	})
+
+	test('with no balancer forwarding to the target group, the service is created without it, under its own token', async () => {
+		// ECS refuses `loadBalancers` naming a group no load balancer forwards to (a live namespace, 2026-12-03): the group
+		// gets one only with the hosts stack's first rule, once a certificate is issued.
+		const fake = new Fake()
+		fake.attached = false
+		await ensureAwsProxyService(fake.input(namespaceOf(BUILT)))
+		expect(fake.attachedReads).toEqual([outputs.proxyTargetGroupArn])
+		expect(fake.creates[0]?.serviceConnect).toEqual({ namespaceArn: outputs.serviceConnectNamespaceArn, balancer: null })
+		// Another body, so another token than a create with the balancer: one refused with it is not answered again.
+		expect(fake.creates[0]?.clientToken).not.toBe(CREATE_TOKEN)
+		expect(fake.checkpoints.at(-1)).toEqual({
+			...BUILT,
+			proxyServiceTaskDefinitionArn: REVISION,
+			proxyServiceFingerprint: FINGERPRINT,
+			proxyServiceUpdated: true,
+			proxyServiceUnbalanced: true,
+		})
+	})
+
+	test("a change of the group's balancer sets the service again on the same revision, and its rollout is followed anew", async () => {
+		const set: AwsNamespaceTarget = {
+			...BUILT,
+			proxyServiceTaskDefinitionArn: REVISION,
+			proxyServiceFingerprint: FINGERPRINT,
+			proxyServiceUpdated: true,
+		}
+		// A rule now forwards to the group: the balancer is added.
+		const added = new Fake()
+		added.existing = service('active')
+		await ensureAwsProxyService(added.input(namespaceOf({ ...set, proxyServiceUnbalanced: true, proxyServiceRolledOut: true })))
+		expect(added.calls.filter((call) => !call.startsWith('putSecret'))).toEqual([
+			'describeService ns_shared_prod_proxy',
+			`updateService ns_shared_prod_proxy ${REVISION}`,
+			'checkpoint',
+		])
+		expect(added.updates).toEqual([{
+			namespaceArn: outputs.serviceConnectNamespaceArn,
+			balancer: { targetGroupArn: outputs.proxyTargetGroupArn, container: 'proxy', port: 8080 },
+		}])
+		expect(added.checkpoints).toEqual([set])
+
+		// No rule is left: the balancer is taken away, and that is recorded.
+		const taken = new Fake()
+		taken.existing = service('active')
+		taken.attached = false
+		await ensureAwsProxyService(taken.input(namespaceOf({ ...set, proxyServiceRolledOut: true })))
+		expect(taken.updates).toEqual([{ namespaceArn: outputs.serviceConnectNamespaceArn, balancer: null }])
+		expect(taken.checkpoints).toEqual([{ ...set, proxyServiceUnbalanced: true }])
+
+		// Still none: no call.
+		const still = new Fake()
+		still.attached = false
+		const unbalanced = namespaceOf({ ...set, proxyServiceUnbalanced: true })
+		expect(await ensureAwsProxyService(still.input(unbalanced))).toEqual(unbalanced)
+		expect(still.calls).toEqual([])
 	})
 
 	test('a creation answered with a service that is not active is refused, its update not recorded', async () => {

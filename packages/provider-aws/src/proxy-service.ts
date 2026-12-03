@@ -17,7 +17,11 @@
 // - The service lives outside the namespace's stack and holds its security group, roles and log group, so an
 //   operator deletes the service first, then its parameters, then the stack (the namespace's instructions say so).
 // - Behind the balancer: the service registers its tasks in the namespace stack's target group at the public port, on
-//   every create and update; the proxy's group admits only the balancer's group.
+//   every create and update once a balancer forwards to that group; the proxy's group admits only the balancer's group.
+//   ECS refuses a service behind a group no balancer forwards to (`InvalidParameterException`, a live namespace,
+//   2026-12-03), and the group gets one only with the hosts stack's first rule, after a certificate is issued. Until then
+//   the service runs without it (`proxyServiceUnbalanced`); a pass that finds the group's state changed sets the service
+//   again, adding the balancer or, once no rule is left, taking it away.
 //
 // - The rollout (`followAwsProxyRollout`): read through the service's current service deployment, as an application's
 //   run reads its own (`run-attempt.ts`), because the service's reads lag an update. Only a successful deployment of the
@@ -35,7 +39,8 @@ import {
 	type ProviderNamespaceEvents,
 	type ProviderNamespaceMember,
 } from '@fabrika/provider-contract'
-import type { EcsClient, EcsTaskDefinition } from './aws/ecs'
+import type { EcsClient, EcsService, EcsTaskDefinition } from './aws/ecs'
+import type { ElbClient } from './aws/elb'
 import { parameterArn, type SsmClient } from './aws/ssm'
 import type { AwsAppTarget, AwsNamespaceTarget } from './codecs'
 import type { AwsInstallationNetwork } from './environment-stack'
@@ -144,6 +149,8 @@ export function awsProxyTaskDefinition(input: AwsProxyTaskInput): EcsTaskDefinit
 export interface AwsProxyServiceClients {
 	readonly ecs: Pick<EcsClient, 'registerTaskDefinition' | 'createService' | 'updateService' | 'describeService'>
 	readonly ssm: Pick<SsmClient, 'putSecret'>
+	/** Whether a balancer forwards to the namespace's target group yet. */
+	readonly elb: Pick<ElbClient, 'targetGroupAttached'>
 }
 
 export interface AwsProxyServiceInput {
@@ -193,7 +200,11 @@ async function ensure(input: AwsProxyServiceInput): Promise<ProviderDeploymentNa
 	const secrets = awsProxySecrets(input.members, input.iam.key)
 	// Not the image alone: a new IAM key or issuer, or a member's new proxy secret, with the same image is a new revision.
 	const fingerprint = await awsProxyServiceFingerprint(imageDigest, input.iam.issuer, secrets)
-	if (stored.proxyServiceFingerprint === fingerprint && stored.proxyServiceUpdated === true) return namespace
+	// ECS refuses a service behind a target group no load balancer forwards to, and the group gets one only with the
+	// first host rule (its certificate issued, which waits on the operator's DNS). Until then the service runs without it.
+	const attached = await clients.elb.targetGroupAttached(input.outputs.proxyTargetGroupArn, signal)
+	const balanced = stored.proxyServiceUnbalanced !== true
+	if (stored.proxyServiceFingerprint === fingerprint && stored.proxyServiceUpdated === true && balanced === attached) return namespace
 
 	const record = async (target: AwsNamespaceTarget): Promise<AwsNamespaceTarget> => {
 		namespace = { ...namespace, target: awsNamespaceTargetEnvelope(target) }
@@ -215,7 +226,13 @@ async function ensure(input: AwsProxyServiceInput): Promise<ProviderDeploymentNa
 			secretNames: Object.keys(secrets),
 		})
 		revision = (await clients.ecs.registerTaskDefinition(definition, signal)).arn
-		const { proxyServiceUpdated: _updated, proxyServiceRolledOut: _rolledOut, ...rest } = stored
+		const {
+			proxyServiceUpdated: _updated,
+			proxyServiceUnbalanced: _unbalanced,
+			proxyServiceDeploymentArn: _deployment,
+			proxyServiceRolledOut: _rolledOut,
+			...rest
+		} = stored
 		current = await record({ ...rest, proxyServiceTaskDefinitionArn: revision, proxyServiceFingerprint: fingerprint })
 	}
 
@@ -223,24 +240,27 @@ async function ensure(input: AwsProxyServiceInput): Promise<ProviderDeploymentNa
 	const address = { cluster: installation.cluster, service: resources.service }
 	const network = { subnets: input.network.subnets, securityGroups: [input.outputs.proxySecurityGroupId], publicIp: input.network.publicIp }
 	// The balancer's target group is the namespace stack's own, which keeps it for the stack's life (only a changed VPC
-	// replaces it). It is sent with the create and with every update to a new revision, but it is not in the fingerprint,
-	// as the proxy's group and the Service Connect namespace are not: a service already updated to this fingerprint is
-	// answered with no call, so a replaced group (or target group) reaches it only with the next new revision.
+	// replaces it). It is sent with the create and with every update to a new revision once a balancer forwards to it, but
+	// it is not in the fingerprint, as the proxy's group and the Service Connect namespace are not: a service already
+	// updated to this fingerprint is answered with no call, so a replaced group (or target group) reaches it only with the
+	// next new revision. Whether a balancer forwards to it is recorded, so a change of that sets the service again.
 	const serviceConnect = {
 		namespaceArn: input.outputs.serviceConnectNamespaceArn,
-		balancer: { targetGroupArn: input.outputs.proxyTargetGroupArn, container: AWS_PROXY_CONTAINER, port: AWS_PROXY_PORT },
+		balancer: attached ? { targetGroupArn: input.outputs.proxyTargetGroupArn, container: AWS_PROXY_CONTAINER, port: AWS_PROXY_PORT } : null,
 	}
 	const existing = await clients.ecs.describeService(address, signal)
 	if (existing?.status === 'draining') {
 		throw new ProviderNamespaceError(`aws: the proxy service ${resources.service} is being deleted; try again once it is gone`, 'awsProxyService', true)
 	}
+	let answered: EcsService
 	if (existing === null || existing.status === 'inactive') {
 		const created = await clients.ecs.createService({
 			...address,
 			taskDefinitionArn: revision,
 			network,
 			desiredCount: AWS_PROXY_DESIRED_COUNT,
-			clientToken: await createToken(revision),
+			// Another token without the balancer: the body differs, and a create refused for want of a balancer is retried so.
+			clientToken: await createToken(attached ? revision : `${revision} unbalanced`),
 			tags: { 'fabrika:namespace': namespace.id, 'fabrika:env': namespace.env },
 			serviceConnect,
 		}, signal)
@@ -248,10 +268,20 @@ async function ensure(input: AwsProxyServiceInput): Promise<ProviderDeploymentNa
 		if (created.status !== 'active') {
 			throw new ProviderNamespaceError(`aws: the proxy service ${resources.service} was answered ${created.status}; try again`, 'awsProxyService', true)
 		}
+		answered = created
 	} else {
-		await clients.ecs.updateService(address, revision, network, serviceConnect, signal)
+		answered = await clients.ecs.updateService(address, revision, network, serviceConnect, signal)
 	}
-	await record({ ...current, proxyServiceUpdated: true })
+	// A call was made, so the deployment it started is followed, even of the same revision (a balancer added or taken):
+	// by the deployment ECS answered with, as an application's run follows its own, since the service's reads lag the call
+	// and may still name the previous deployment of that revision.
+	const { proxyServiceUnbalanced: _unbalanced, proxyServiceDeploymentArn: _deployment, proxyServiceRolledOut: _rolledOut, ...settled } = current
+	await record({
+		...settled,
+		proxyServiceUpdated: true,
+		...(attached ? {} : { proxyServiceUnbalanced: true }),
+		...(answered.currentDeploymentArn === null ? {} : { proxyServiceDeploymentArn: answered.currentDeploymentArn }),
+	})
 	return namespace
 }
 
@@ -282,8 +312,9 @@ export interface AwsProxyRolloutInput {
  *   now: a rollback would start the older revision, which reads them), and the rollout is recorded, so it is `rolled`.
  * - Stopped or rolled back by the circuit breaker (a state of the same deployment): `AWS_PROXY_ROLLOUT_FAILED`, not
  *   retryable, because the same revision would fail again.
- * - In progress, or not shown yet (no current deployment, or one of another revision: ECS's reads lag an update):
- *   `pending`, so a wait polls again and a deadline leaves it to a reconcile.
+ * - In progress, or not shown yet (no current deployment, one other than the deployment the last call answered with, or
+ *   one of another revision: ECS's reads lag an update): `pending`, so a wait polls again and a deadline leaves it to a
+ *   reconcile.
  * - A service ECS answers `MISSING` (deleted out of band, or just created and not shown yet): the update's mark is
  *   dropped, so the next pass's `ensureAwsProxyService` creates it, a repeat of the same token for a create that landed,
  *   and `pending`. A service already recorded as rolled out is not read again.
@@ -317,11 +348,16 @@ async function rollout(
 
 	const found = await clients.ecs.describeService({ cluster: installation.cluster, service: resources.service }, signal)
 	if (found === null || found.status !== 'active') {
-		const { proxyServiceUpdated: _updated, ...rest } = stored
+		const { proxyServiceUpdated: _updated, proxyServiceUnbalanced: _unbalanced, proxyServiceDeploymentArn: _deployment, ...rest } = stored
 		await record(rest)
 		return { namespace, state: 'pending' }
 	}
 	if (found.currentDeploymentArn === null) return { namespace, state: 'pending' }
+	// The deployment the last call started, when ECS named one: an older one of the same revision (a balancer added or
+	// taken keeps it), which the service's lagging reads may still name, is not this call's verdict.
+	if (stored.proxyServiceDeploymentArn !== undefined && found.currentDeploymentArn !== stored.proxyServiceDeploymentArn) {
+		return { namespace, state: 'pending' }
+	}
 	const deployment = await clients.ecs.describeServiceDeployment(found.currentDeploymentArn, signal)
 	if (deployment === null || deployment.targetRevisionArn === null) return { namespace, state: 'pending' }
 	const target = await clients.ecs.describeServiceRevision(deployment.targetRevisionArn, signal)

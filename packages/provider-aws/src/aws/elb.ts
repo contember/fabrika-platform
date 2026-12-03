@@ -9,6 +9,8 @@
 // UNVERIFIED: the action, its parameters, the answer's element names (`HostHeaderConfig`, `ForwardConfig`) and the page
 // size follow Elastic Load Balancing's API reference; none was checked against an account.
 
+// One form of a target group's ARN for both refusals: the group ECS registers tasks in, and the one read here.
+import { TARGET_GROUP_ARN } from './ecs'
 import { awsQueryClient, type AwsQueryService } from './query'
 import { type AwsClientOptions, AwsError } from './transport'
 import { xmlChildren, type XmlElement, xmlOptional, xmlText } from './xml'
@@ -38,6 +40,11 @@ export interface ListenerRule {
 export interface ElbClient {
 	/** Every rule of the listener `listenerArn`. */
 	describeRules(listenerArn: string, signal?: AbortSignal): Promise<readonly ListenerRule[]>
+	/**
+	 * Whether a load balancer forwards to the target group `targetGroupArn` (a listener's rule or default action names it).
+	 * ECS refuses a service whose `loadBalancers` name a target group no balancer forwards to (`InvalidParameterException`).
+	 */
+	targetGroupAttached(targetGroupArn: string, signal?: AbortSignal): Promise<boolean>
 }
 
 const RULE_ARN = /^arn:aws(?:-[a-z]{1,10}){0,2}:elasticloadbalancing:[a-z0-9-]{1,32}:\d{12}:listener-rule\/app\/[A-Za-z0-9-/]{1,128}$/
@@ -108,6 +115,23 @@ export function elbClient(options: AwsClientOptions): ElbClient {
 				marker = answer.next
 			}
 			throw new AwsError('DescribeRules', 'too_many_pages', 200, null, false)
+		},
+
+		async targetGroupAttached(targetGroupArn, signal) {
+			if (!TARGET_GROUP_ARN.test(targetGroupArn)) throw new Error('Elastic Load Balancing: the target group is not one it takes')
+			return query.call(
+				'DescribeTargetGroups',
+				{ 'TargetGroupArns.member.1': targetGroupArn },
+				(result) => {
+					// An answer that does not name the group asked for is no answer: a missing group is an error of its own.
+					const group = result === null
+						? undefined
+						: members(result, 'TargetGroups').find((member) => xmlText(member, 'TargetGroupArn') === targetGroupArn)
+					if (group === undefined) throw new AwsError('DescribeTargetGroups', 'invalid_answer', 200, null, false)
+					return members(group, 'LoadBalancerArns').length > 0
+				},
+				signal,
+			)
 		},
 	}
 }
