@@ -156,7 +156,10 @@ pass a recording one); `Database.fromEngine` takes another engine (`openSqlite`)
   writes `ilike` as `like` (case-insensitive for ASCII only), and drops every lock modifier (`FOR UPDATE`, `FOR SHARE`,
   `SKIP LOCKED`, `NOWAIT`): while a transaction is open the object serves no other event, so no row lock is needed, and
   the SQLite texts carry none either. An order term states Postgres's null order (`nodes.ts`), so a keyset page reads the
-  same rows on both.
+  same rows on both; in a list and `all()` a NOT NULL column's term (the column list's `notNull`) states none, so
+  SQLite can read the order from an index. A page after a cursor ANDs the first order column's bound before its
+  disjunction (`keysetAfter` in `orm.ts`), so either database reads the index's range from the cursor and stops after
+  the page; a nullable first column ordered ascending bounds by `>= v or is null`, which SQLite still reads in full.
 - **SQLite's stored forms** (the header of `migrations-sqlite.ts`): a timestamp is UTC ISO TEXT
   `YYYY-MM-DDTHH:MM:SS.sssZ`, what `strftime(SQLITE_NOW_FORMAT, 'now')` (`SQLITE_NOW`, the database's clock) and
   `Date#toISOString()` both write, so text order is time order; a boolean is INTEGER 0 or 1; a UUID is TEXT; a BIGINT

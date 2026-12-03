@@ -5,9 +5,9 @@
 
 import { uuidv7 } from '@fabrika/platform'
 import type { OperationNode } from 'kysely'
-import { BinaryOperationNode, OperatorNode, ValueNode } from 'kysely'
+import { AndNode, BinaryOperationNode, OperatorNode, ValueNode } from 'kysely'
 import { refScope } from './authority'
-import { freeze, hasOwn, inSet, isSafeInteger, nameSet, namesOf, ownDescriptor, ownKeys, ownNames, parseList, setOwn } from './builtins'
+import { freeze, hasOwn, inSet, isSafeInteger, type NameSet, nameSet, namesOf, ownDescriptor, ownKeys, ownNames, parseList, setOwn } from './builtins'
 import { type CapabilityGrant, describeGrant, type RefGrant } from './capability'
 import type { InvocationTransaction, Session } from './database'
 import {
@@ -1354,7 +1354,7 @@ function withoutCursor(row: Readonly<Record<string, unknown>>, order: readonly O
 	return item
 }
 
-function compare(table: string, name: string, operator: '>' | '<' | '=', value: Primitive): OperationNode {
+function compare(table: string, name: string, operator: '>' | '>=' | '<' | '<=' | '=', value: Primitive): OperationNode {
 	return BinaryOperationNode.create(column(table, name), OperatorNode.create(operator), ValueNode.create(value))
 }
 
@@ -1362,20 +1362,43 @@ function isNull(table: string, name: string, negated: boolean): OperationNode {
 	return BinaryOperationNode.create(column(table, name), OperatorNode.create(negated ? 'is not' : 'is'), ValueNode.createImmediate(null))
 }
 
-/** Rows after `value` in one order column, where Postgres sorts nulls last ascending and first descending. */
-function after(table: string, order: OrderColumn, value: CursorValue): OperationNode | undefined {
+/**
+ * Rows after `value` in one order column, where Postgres sorts nulls last ascending and first descending. A NOT NULL
+ * column holds no null, so its terms leave the null out.
+ */
+function after(table: string, order: OrderColumn, value: CursorValue, notNull: NameSet): OperationNode | undefined {
 	if (order.direction === 'asc') {
-		return value === null ? undefined : anyOf([compare(table, order.column, '>', value), isNull(table, order.column, false)])
+		if (value === null) {
+			return undefined
+		}
+		const later = compare(table, order.column, '>', value)
+		return inSet(notNull, order.column) ? later : anyOf([later, isNull(table, order.column, false)])
 	}
 	return value === null ? isNull(table, order.column, true) : compare(table, order.column, '<', value)
 }
 
-/** `(c1 after v1) or (c1 = v1 and c2 after v2) or …`: every row the order puts after the cursor's. */
-function keysetAfter(table: string, order: readonly OrderColumn[], values: readonly CursorValue[]): OperationNode {
+/** Rows at or after `value` in one order column, or undefined where that is every row (a null, descending). */
+function atOrAfter(table: string, order: OrderColumn, value: CursorValue, notNull: NameSet): OperationNode | undefined {
+	if (order.direction === 'desc') {
+		return value === null ? undefined : compare(table, order.column, '<=', value)
+	}
+	if (value === null) {
+		return isNull(table, order.column, false)
+	}
+	const later = compare(table, order.column, '>=', value)
+	return inSet(notNull, order.column) ? later : anyOf([later, isNull(table, order.column, false)])
+}
+
+/**
+ * `(c1 after v1) or (c1 = v1 and c2 after v2) or …`: every row the order puts after the cursor's. The first column's
+ * bound is ANDed before it, though every branch implies it: a database reads that bound as a range of an index on the
+ * order and stops after the page, where the disjunction alone makes it fetch and sort every row before the cursor's.
+ */
+function keysetAfter(table: string, order: readonly OrderColumn[], values: readonly CursorValue[], notNull: NameSet): OperationNode {
 	const branches: OperationNode[] = []
 	for (let index = 0; index < order.length; index++) {
 		const term = order[index]
-		const position = term === undefined ? undefined : after(table, term, values[index] ?? null)
+		const position = term === undefined ? undefined : after(table, term, values[index] ?? null, notNull)
 		if (term === undefined || position === undefined) {
 			continue
 		}
@@ -1387,7 +1410,13 @@ function keysetAfter(table: string, order: readonly OrderColumn[], values: reado
 		}
 		branches[branches.length] = equal.length === 0 ? position : allOf([...equal, position])
 	}
-	return branches.length === 0 ? ValueNode.createImmediate(false) : anyOf(branches)
+	if (branches.length === 0) {
+		return ValueNode.createImmediate(false)
+	}
+	const first = order[0]
+	const bound = first === undefined ? undefined : atOrAfter(table, first, values[0] ?? null, notNull)
+	const rows = anyOf(branches)
+	return bound === undefined ? rows : AndNode.create(bound, rows)
 }
 
 /** One keyset page: `limit` rows in the order asked, the tiebreak columns last, and the cursor of the next page. */
@@ -1412,13 +1441,13 @@ async function listRows(
 	const key = (): Promise<CryptoKey> => (read ??= cursorKey(session))
 	const position = options['after'] === undefined
 		? undefined
-		: keysetAfter(table, order, await openCursor(key, cursorList(table, order), options['after'], order.length))
+		: keysetAfter(table, order, await openCursor(key, cursorList(table, order), options['after'], order.length), context.model.notNull)
 	if (scope === undefined || conditions === undefined) {
 		return { items: [], next: null }
 	}
 	const dialect = dialectOf(context)
 	const node = withCursorColumns(
-		selectNode(rowState(table, conditions, order, limit + 1), visible, scope, position, context.model.dates, dialect),
+		selectNode(rowState(table, conditions, order, limit + 1), visible, scope, position, context.model.dates, dialect, context.model.notNull),
 		table,
 		order.map((term) => term.column),
 	)
@@ -1461,7 +1490,15 @@ async function allRows(
 		return []
 	}
 	const dialect = dialectOf(context)
-	const node = selectNode(rowState(table, conditions, order, MAX_ALL_ROWS + 1), visible, scope, undefined, context.model.dates, dialect)
+	const node = selectNode(
+		rowState(table, conditions, order, MAX_ALL_ROWS + 1),
+		visible,
+		scope,
+		undefined,
+		context.model.dates,
+		dialect,
+		context.model.notNull,
+	)
 	const session = await run.read()
 	const rows = await session.run<Readonly<Record<string, unknown>>>(node, {
 		root: 'SelectQueryNode',
