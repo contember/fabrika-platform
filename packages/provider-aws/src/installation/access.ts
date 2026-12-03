@@ -314,8 +314,11 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 				}),
 				allowIf(['ecs:UpdateService'], [services], { 'ForAllValues:StringEquals': { 'ecs:subnet': [...input.taskSubnetIds] } }),
 				allow(['ecs:DescribeServices'], [services]),
-				allow(['ecs:DescribeServiceDeployments'], [`arn:aws:ecs:${r}:${a}:service-deployment/${AWS_APPS_CLUSTER}/*`]),
-				allow(['ecs:DescribeServiceRevisions'], [`arn:aws:ecs:${r}:${a}:service-revision/${AWS_APPS_CLUSTER}/*`]),
+				// Each read is authorized against the service as well as the deployment or revision it names (both resource
+				// types are required): with the deployment's ARN alone, a live namespace proxy's rollout read was refused on the
+				// service's ARN (2026-12-03).
+				allow(['ecs:DescribeServiceDeployments'], [services, `arn:aws:ecs:${r}:${a}:service-deployment/${AWS_APPS_CLUSTER}/*`]),
+				allow(['ecs:DescribeServiceRevisions'], [services, `arn:aws:ecs:${r}:${a}:service-revision/${AWS_APPS_CLUSTER}/*`]),
 				allow(['ecs:DescribeTasks'], [`arn:aws:ecs:${r}:${a}:task/${AWS_APPS_CLUSTER}/*`]),
 				// An init task through the task runner alone: `RunTask` is denied below.
 				allow(['lambda:InvokeFunction'], [awsTaskRunnerArn(a, r)]),
