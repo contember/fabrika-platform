@@ -218,9 +218,13 @@ no answer: the boot reads the record again and the verification calls IAM again,
 admission of its own. The record read stands for the boot's own read only when that boot is the first the instance
 starts after it, no ops request was under way when it started, and none started in between. Only the object writes its
 record, in a boot or in an ops request (`migrate`, a restore's verify), so such a read holds what the boot would have
-read. A key set read ahead serves only the first verification within 10 s; the verifier's own cache and rotation rules
-then apply to it as to any other. The instance's concurrent verifications share its call under way, and only its own: in
-workerd a call another instance's event started may never settle in this one.
+read. The boot takes that read only when it has answered by the time the boot enters `blockConcurrencyWhile`, and reads
+again otherwise: workerd delivers the answer of an I/O started outside a critical section only after the section ends,
+so a boot that awaited it inside would hold the object until workerd resets it after 30 s. Nor does the boot wait for
+the read before it enters: a restricting transition could then be acknowledged before a boot that the state allowed in
+`open` migrates. A key set read ahead serves only the first verification within 10 s; the verifier's own cache and
+rotation rules then apply to it as to any other. The instance's concurrent verifications share its call under way, and
+only its own: in workerd a call another instance's event started may never settle in this one.
 
 **The migrating boot.** A cold start in `open` that finds a pending migration, at a release that records the
 migration bookmark, does all of it inside the `blockConcurrencyWhile` that holds every other event back:

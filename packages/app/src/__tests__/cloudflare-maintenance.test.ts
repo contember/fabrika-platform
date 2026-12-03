@@ -256,11 +256,31 @@ class Bucket {
 
 /**
  * workerd's input gate: while a storage transaction or a `blockConcurrencyWhile` callback runs, no other event is
- * delivered to the object. One nested inside a callback already holds the gate.
+ * delivered to the object, nor the answer of an I/O call started outside it. One nested inside a callback already holds
+ * the gate.
  */
 class InputGate {
 	#closed: Promise<void> | null = null
 	readonly #inside = new AsyncLocalStorage<true>()
+
+	/** Whether a critical section holds the gate. */
+	get held(): boolean {
+		return this.#closed !== null
+	}
+
+	/** An I/O call (R2, IAM): one started outside a critical section is answered only once no section holds the gate. */
+	async io<T>(call: () => Promise<T>): Promise<T> {
+		if (this.#inside.getStore() === true) {
+			return await call()
+		}
+		try {
+			return await call()
+		} finally {
+			while (this.#closed !== null) {
+				await this.#closed
+			}
+		}
+	}
 
 	async hold<T>(work: () => Promise<T>): Promise<T> {
 		if (this.#inside.getStore() === true) {
@@ -291,6 +311,8 @@ class InputGate {
 interface ObjectStub {
 	fetch(request: Request): Promise<Response>
 	alarm(): Promise<void>
+	/** Whether a critical section holds the instance's input gate. */
+	held(): boolean
 }
 
 interface Started {
@@ -344,22 +366,30 @@ async function start(options: StartOptions = {}): Promise<Started> {
 	const tokens = workloadTokensFor(implementation)
 	const pending: Promise<unknown>[] = []
 	const alarms: (number | null)[] = []
-	const env = {
+	const getJwks = options.getJwks ?? (() => keySource.getJwks())
+	// The bindings one instance sees: each call is I/O its input gate delivers.
+	const envFor = (gate: InputGate) => ({
 		...frameworkEnvFor(implementation),
 		FABRIKA_PROXY_SECRET: PROXY_SECRET,
 		IAM: {
-			getJwks: options.getJwks ?? (() => keySource.getJwks()),
-			mintFromKey: async (input: { app: string; key: string }) => {
-				await iam.held
-				return await tokens.exchange(input)
-			},
+			getJwks: () => gate.io(getJwks),
+			mintFromKey: (input: { app: string; key: string }) =>
+				gate.io(async () => {
+					await iam.held
+					return await tokens.exchange(input)
+				}),
 		},
-		[CLOUDFLARE_FILES_BINDING]: bucket,
+		[CLOUDFLARE_FILES_BINDING]: {
+			head: (key: string) => gate.io(() => bucket.head(key)),
+			get: (key: string) => gate.io(() => bucket.get(key)),
+			put: (...args: Parameters<Bucket['put']>) => gate.io(() => bucket.put(...args)),
+			delete: (key: string) => gate.io(() => bucket.delete(key)),
+		},
 		[FABRIKA_OPS_KEY_DIGESTS]: formatOpsKeyDigests([opsKeyDigest(OPS_KEY)]),
 		[FABRIKA_APPLICATION_OBJECT]: 'application',
 		[FABRIKA_APPLICATION_OBJECTS]: 'application',
 		...(options.version === undefined ? {} : { [CLOUDFLARE_VERSION_BINDING]: options.version }),
-	}
+	})
 	let bookmarks = 0
 	const bookmark = () => Promise.resolve(`bm-${String(++bookmarks).padStart(8, '0')}`)
 	// The object's KV outlives an instance, as its SQLite does: a restarted instance knows the name it was reached under.
@@ -382,8 +412,12 @@ async function start(options: StartOptions = {}): Promise<Started> {
 			blockConcurrencyWhile: (callback) => gate.hold(callback),
 			waitUntil: (promise) => void pending.push(promise),
 		}
-		const object = new FabrikaApplication(state, env)
-		return { fetch: (request) => gate.deliver(() => object.fetch(request)), alarm: () => gate.deliver(() => object.alarm()) }
+		const object = new FabrikaApplication(state, envFor(gate))
+		return {
+			fetch: (request) => gate.deliver(() => object.fetch(request)),
+			alarm: () => gate.deliver(() => object.alarm()),
+			held: () => gate.held,
+		}
 	}
 	const restartIsolate = (): ObjectStub => {
 		// A fresh isolate loads the module again, and its data layer binds anew.
@@ -1161,6 +1195,54 @@ describe('the reads of a cold start', () => {
 		})
 	})
 
+	test('a record read beside the barrier that R2 has not answered when the boot takes the gate is not awaited: the boot reads it again', async () => {
+		await keepingProcessEnvironment(async () => {
+			const bucket = new Bucket()
+			const { object, database } = await start({ bucket })
+			let recordReads = 0
+			bucket.beforeGet = async (key) => {
+				// A cold R2 answers the record read ahead only after the boot entered its critical section.
+				if (key === RECORD_KEY && ++recordReads === 1) {
+					await until(() => object.held())
+				}
+			}
+			// In workerd that answer is delivered only once the section ends: a boot that awaited it there never ended.
+			const served = await Promise.race([create(object, 'served'), Bun.sleep(2_000).then(() => null)])
+			expect(served?.status).toBe(200)
+			expect(recordReads).toBe(2)
+			expect(noteTitles(database)).toEqual(['served'])
+		})
+	})
+
+	test("a restriction that arrives while the record read ahead is under way finds the cold start's migration done, never after its acknowledgement", async () => {
+		await keepingProcessEnvironment(async () => {
+			const bucket = new Bucket()
+			const { object, database } = await start({ bucket })
+			const reads: string[] = []
+			const answer = Promise.withResolvers<void>()
+			bucket.beforeGet = async (key) => {
+				reads.push(key)
+				if (key === RECORD_KEY && reads.filter((read) => read === RECORD_KEY).length === 1) {
+					await answer.promise
+				}
+			}
+			const served = create(object, 'served')
+			await until(() => reads.includes(STATE_KEY) && reads.includes(RECORD_KEY))
+			/** Whether the migration had run when the restriction was acknowledged. */
+			const migratedAtAck: boolean[] = []
+			const restricted = transition(object, 1, 'read-only').then((response) => {
+				migratedAtAck.push(hasTable(database, 'notes'))
+				return response
+			})
+			expect(await acked(await restricted)).toEqual({ generation: 1, mode: 'read-only', stillRunning: 0 })
+			answer.resolve()
+			await served
+			// The cold start found the object open: it migrated before the restriction, which ADR-0069 §3 forbids after it.
+			expect(migratedAtAck).toEqual([true])
+			expect(hasTable(database, 'notes')).toBe(true)
+		})
+	})
+
 	test('a barrier read that fails refuses, whatever the reads beside it answered, and the next request reads each again', async () => {
 		await keepingProcessEnvironment(async () => {
 			const bucket = new Bucket()
@@ -1309,6 +1391,29 @@ describe('the reads of a cold start', () => {
 			expect(reads.filter((key) => key === RECORD_KEY)).toHaveLength(1)
 			// A fresh isolate loaded the application again.
 			expect(loads.count).toBe(2)
+		})
+	})
+
+	test("a record read beside an alarm's barrier that R2 has not answered when its boot takes the gate is not awaited: the boot reads it again", async () => {
+		await keepingProcessEnvironment(async () => {
+			const bucket = new Bucket()
+			const { restartIsolate, pending } = await bootedWithDueJob({ bucket })
+			let recordReads = 0
+			await countingRuns(async (runs) => {
+				const object = restartIsolate()
+				bucket.beforeGet = async (key) => {
+					// A cold R2 answers the record read ahead only after the boot entered its critical section.
+					if (key === RECORD_KEY && ++recordReads === 1) {
+						await until(() => object.held())
+					}
+				}
+				// In workerd that answer is delivered only once the section ends: a boot that awaited it there never ended.
+				const fired = await Promise.race([object.alarm().then(() => true), Bun.sleep(2_000).then(() => false)])
+				expect(fired).toBe(true)
+				await Promise.all(pending.splice(0))
+				expect(runs.count).toBe(1)
+			})
+			expect(recordReads).toBe(2)
 		})
 	})
 
