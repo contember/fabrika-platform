@@ -89,7 +89,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ steps.bun.outputs.version }}
-      # wrangler launches under Node even via Bun and needs Node 22+.
+      # wrangler launches under Node even via Bun and needs Node >=20; 24 matches the runner image.
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
