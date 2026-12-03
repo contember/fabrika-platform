@@ -9,7 +9,7 @@ import { statusKey } from './relay'
 export const BACKSTOP_FIRST_DELAY_S = 90
 /** Re-poll interval while a run is still in flight, or after a failed settlement attempt. */
 export const BACKSTOP_POLL_S = 45
-/** Give up this long after dispatch (the container is hard-killed ~15 min in) and persist the run failed. */
+/** Give up this long after dispatch: stop the container and persist the run failed. The build's own budget is 15 min. */
 export const RUN_DEADLINE_MS = 18 * 60 * 1000
 
 export const DEADLINE_PASSED = 'runner deadline passed before the run finished'
@@ -55,22 +55,31 @@ export interface RunSettlementPorts {
 	containerStatus(): Promise<RunnerStatus | null>
 	/** Best-effort: copy the container's remaining log lines to R2. Never throws. */
 	flushLogs(): Promise<void>
+	/** Stop the run's container and fence it against a restart. Idempotent; throws when the stop fails. */
+	stop(): Promise<void>
 }
 
 /**
  * Persist the run's terminal status when one is known: the container's own, or a failure past the
  * deadline. Returns the persisted status, or null while the run is still in flight. Storage errors throw.
+ * Past the deadline the container is stopped BEFORE the failure is persisted, so a failed stop leaves the
+ * run unsettled and the next tick stops it again: a hung run never outlives its persisted failure.
  */
 export const settleRun = async (ports: RunSettlementPorts, deadline: number): Promise<RunnerStatus | null> => {
 	const now = ports.now()
 	const persisted = await readTerminalStatus(ports.bucket, ports.runId, now)
 	if (persisted !== null) return persisted
 	const observed = await ports.containerStatus()
-	let status: RunnerStatus
-	if (observed !== null && isTerminal(observed)) status = stampDryRun(observed, ports.dryRun)
-	else if (now > deadline) status = failure(ports.runId, DEADLINE_PASSED, observed?.startedAt ?? now, now, ports.dryRun)
-	else return null
+	if (observed !== null && isTerminal(observed)) {
+		const status = stampDryRun(observed, ports.dryRun)
+		await ports.flushLogs()
+		await ports.bucket.put(statusKey(ports.runId), JSON.stringify(status))
+		return status
+	}
+	if (now <= deadline) return null
 	if (observed !== null) await ports.flushLogs()
+	await ports.stop()
+	const status = failure(ports.runId, DEADLINE_PASSED, observed?.startedAt ?? now, now, ports.dryRun)
 	await ports.bucket.put(statusKey(ports.runId), JSON.stringify(status))
 	return status
 }

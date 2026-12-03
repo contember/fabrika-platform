@@ -11,6 +11,7 @@
 import { Container } from '@cloudflare/containers'
 import { RUNNER_LOGS_PATH, RUNNER_PORT, RUNNER_RUN_PATH, RUNNER_STATUS_PATH, type RunnerStatus } from '@fabrika/provider-cloudflare/runner'
 import { z } from 'zod'
+import { readLinesFor, withTimeout } from './bounded'
 import { backstopPayloadSchema, parseRunLogLine, parseRunnerStatus } from './protocol'
 import { logsKey } from './relay'
 import { RunContainerGate } from './run-container-gate'
@@ -28,6 +29,8 @@ import type { Env } from './worker-env'
 
 const DISPATCHED_AT = 'dispatchedAt'
 const DRY_RUN = 'dryRun'
+// Each container read of a settlement; a wedged container must not hold a tick short of the deadline's stop.
+const SETTLEMENT_READ_MS = 10_000
 
 export class RunnerContainer extends Container<Env> {
 	private readonly runGate = new RunContainerGate({
@@ -77,8 +80,8 @@ export class RunnerContainer extends Container<Env> {
 			now: () => Date.now(),
 			containerStatus: async () => {
 				try {
-					const res = await this.deployFetch(`http://container${RUNNER_STATUS_PATH}`)
-					return parseRunnerStatus(await res.json(), runId)
+					const read = async () => (await this.deployFetch(`http://container${RUNNER_STATUS_PATH}`)).json()
+					return parseRunnerStatus(await withTimeout(read(), SETTLEMENT_READ_MS), runId)
 				} catch {
 					return null
 				}
@@ -86,14 +89,15 @@ export class RunnerContainer extends Container<Env> {
 			// Never log the error object (it may hold a token).
 			flushLogs: async () => {
 				try {
-					const logs = await this.deployFetch(`http://container${RUNNER_LOGS_PATH}`)
-					const text = await logs.text()
-					const lines = text.split('\n').filter((l) => l.length > 0).map((line) => JSON.stringify(parseRunLogLine(line)))
+					const logs = await withTimeout(this.deployFetch(`http://container${RUNNER_LOGS_PATH}`), SETTLEMENT_READ_MS)
+					const lines = (await readLinesFor(logs, SETTLEMENT_READ_MS)).map((line) => JSON.stringify(parseRunLogLine(line)))
 					if (lines.length > 0) await this.env.RUN_LOGS.put(logsKey(runId), lines.join('\n'))
 				} catch (err) {
 					console.error('runner: final log flush failed', err instanceof Error ? err.message : 'unknown error')
 				}
 			},
+			// Fenced, because `containerFetch` boots a stopped container and the relay may still poll it.
+			stop: () => this.runGate.fence(() => this.destroy()),
 		}
 	}
 

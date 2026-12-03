@@ -547,7 +547,9 @@ An unresolved provider result keeps the run running after the invocation release
 blocks a later deployment until recovery establishes settlement. Cancellation similarly remains
 requested until the provider returns `settled`; acknowledgement alone is insufficient. Cloudflare
 runner recovery fences delayed startup before settling a never-dispatched run, while dispatched work
-retains its detached completion backstop.
+retains its detached completion backstop. Past the run's 18-minute deadline, whichever of the two settles
+the run first fences the container and destroys it before it persists the failure, so a hung build does not
+outlive its run by more than one backstop interval (45 s).
 
 `packages/control/src/__tests__/entrypoint-isolation.test.ts` walks both import
 graphs. It verifies that each root reaches only its selected provider and runtime,

@@ -109,3 +109,26 @@ test('cancellation drains an admitted startup before destruction, refusing later
 	})).rejects.toThrow('run cancelled')
 	expect(effects).toEqual(['started', 'destroyed'])
 })
+
+test('a deadline fence destroys at once, without waiting behind an admitted effect a wedged container holds', async () => {
+	const { gate } = fixture()
+	const effects: string[] = []
+	const wedged = Promise.withResolvers<void>()
+	const relayFetch = gate.run(async () => {
+		effects.push('fetch')
+		await wedged.promise
+	})
+	while (effects.length === 0) await Promise.resolve()
+	await gate.fence(async () => {
+		effects.push('destroyed')
+	})
+	expect(effects).toEqual(['fetch', 'destroyed'])
+	// A later fetch (the relay's next poll would boot the container again) waits its turn, then is refused.
+	const restart = gate.run(async () => {
+		effects.push('restart')
+	})
+	wedged.resolve()
+	await relayFetch
+	await expect(restart).rejects.toThrow('run cancelled')
+	expect(effects).toEqual(['fetch', 'destroyed'])
+})
