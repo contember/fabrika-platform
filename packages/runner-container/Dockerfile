@@ -41,10 +41,14 @@ ENV FABRIKA_RUNNER_BUILD_NETWORK=auto
 
 # Node 24, the active LTS line (supported to April 2028), the major the sidecar workflows already run wrangler on.
 # wrangler's CLI shebang is `#!/usr/bin/env node`; wrangler itself needs Node 20 or later. (Ubuntu 24.04's apt nodejs
-# is v18, too old.) The image carries the Cloudflare API token to Cloudflare's API through wrangler, so its TLS client
-# must offer the hybrid post-quantum key exchange `X25519MLKEM768`: OpenSSL 3.5 offers it by default, and official Node
-# builds bundle 3.5 from 24.5.0 (and 22.20.0). The check below refuses an image whose Node is linked to an older
-# OpenSSL (Ubuntu 24.04's own is 3.0), which would offer only classical groups.
+# is v18, too old.) An application's `pipeline.build` runs here too (`isolated-build.ts`), so a tool it starts with
+# `#!/usr/bin/env node` runs on this Node.
+#
+# The Cloudflare API token leaves this image on two TLS clients. wrangler's connections use Node's OpenSSL, which offers
+# the hybrid post-quantum key exchange `X25519MLKEM768` by default from OpenSSL 3.5; official Node builds bundle 3.5
+# from 24.5.0 (and 22.20.0). The check below refuses an image whose Node is linked to an older OpenSSL (Ubuntu
+# 24.04's own is 3.0), which would offer classical groups only. The executor's own calls to Cloudflare's API run on
+# Bun, whose TLS is BoringSSL, not this OpenSSL: the check does not cover them.
 RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
 	&& apt-get install -y --no-install-recommends nodejs \
 	&& rm -rf /var/lib/apt/lists/*

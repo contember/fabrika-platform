@@ -15,7 +15,8 @@
 		"test": "bun test",
 		"serve": "bun src/serve.ts",
 		"docker:build": "docker build -f Dockerfile -t fabrika-runner ../..",
-		"docker:smoke": "docker run --rm --entrypoint fabrika-cloudflare-executor fabrika-runner --help && docker run --rm -e CLOUDFLARE_API_TOKEN=smoke-token --entrypoint bun fabrika-runner /opt/fabrika/packages/runner-container/docker/smoke/sandbox-smoke.ts && docker run --rm --cap-add SYS_ADMIN --cap-add NET_ADMIN -e CLOUDFLARE_API_TOKEN=smoke-token -e SMOKE_REQUIRE_NETNS=1 --entrypoint bun fabrika-runner /opt/fabrika/packages/runner-container/docker/smoke/sandbox-smoke.ts"
+		"docker:smoke": "docker run --rm --entrypoint fabrika-cloudflare-executor fabrika-runner --help && docker run --rm -e CLOUDFLARE_API_TOKEN=smoke-token --entrypoint bun fabrika-runner /opt/fabrika/packages/runner-container/docker/smoke/sandbox-smoke.ts && docker run --rm --cap-add SYS_ADMIN --cap-add NET_ADMIN -e CLOUDFLARE_API_TOKEN=smoke-token -e SMOKE_REQUIRE_NETNS=1 --entrypoint bun fabrika-runner /opt/fabrika/packages/runner-container/docker/smoke/sandbox-smoke.ts",
+		"docker:check": "git -C ../.. archive --format=tar HEAD | docker build --platform linux/amd64 -f packages/runner-container/Dockerfile -t fabrika-runner - && docker run --rm --entrypoint node fabrika-runner --version && docker run --rm --entrypoint node fabrika-runner -p process.versions.openssl && bun run docker:smoke"
 	},
 	"dependencies": {
 		"zod": "^3.25.76",
