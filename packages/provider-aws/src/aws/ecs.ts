@@ -297,7 +297,9 @@ export interface EcsClient {
 	describeServiceRevision(arn: string, signal?: AbortSignal): Promise<EcsServiceRevision | null>
 	/**
 	 * The ARNs of every deployment of the service, newest first: how a call's own deployment is found when ECS named
-	 * none, since the service names no current one once its deployment completed.
+	 * none, since the service names no current one once its deployment completed. Every page is read and sorted here:
+	 * ECS's reference does not say in which order it lists them, so a first page alone could miss the newest. More than
+	 * `MAX_LISTED_PAGES` pages (1000 deployments of one service) is the error `too_many_pages`, never a partial list.
 	 */
 	listServiceDeployments(address: EcsServiceAddress, signal?: AbortSignal): Promise<readonly string[]>
 	/**

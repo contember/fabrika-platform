@@ -8,8 +8,9 @@
 // - The task definition (`awsProxyTaskDefinition`, pure): the proxy container on :8080, a health check on its own
 //   listener (:8081) through the image's busybox, the namespace's task and execution roles, never one role (ADR-0004).
 // - The service: recorded before the call that sets it (ADR-0044). The revision is registered once per fingerprint (the
-//   image, the IAM issuer, the secrets' names and values: `awsProxyServiceFingerprint`) and recorded with it, so a retry
-//   reuses it and a new key or secret with the same image is a new revision, whose tasks read the new values;
+//   image, the IAM issuer, the secrets' names and values, and whether a balancer forwards to the target group:
+//   `awsProxyServiceFingerprint`) and recorded with it, so a retry reuses it and a new key or secret with the same image
+//   is a new revision, whose tasks read the new values. Each call thus sets a revision of its own;
 //   `CreateService` when there is no service (its token derived from the revision, so a lost answer is settled by
 //   repeating the same call, and an answer that is not an active service is refused) and `UpdateService` otherwise;
 //   `proxyServiceUpdated` once answered. A service of this fingerprint already updated is answered with no call. A
@@ -20,12 +21,14 @@
 //   every create and update once a balancer forwards to that group; the proxy's group admits only the balancer's group.
 //   ECS refuses a service behind a group no balancer forwards to (`InvalidParameterException`, a live namespace,
 //   2026-12-03), and the group gets one only with the hosts stack's first rule, after a certificate is issued. Until then
-//   the service runs without it (`proxyServiceUnbalanced`); a pass that finds the group's state changed sets the service
-//   again, adding the balancer or, once no rule is left, taking it away.
+//   the service runs without it (`proxyServiceUnbalanced`); a pass that finds the group's state changed registers a new
+//   revision and sets the service to it, adding the balancer or, once no rule is left, taking it away.
 //
-// - The rollout (`followAwsProxyRollout`): read through the service's current service deployment, as an application's
-//   run reads its own (`run-attempt.ts`), because the service's reads lag an update. Only a successful deployment of the
-//   recorded revision deletes the secrets of members no longer routed (a rollback to an older revision reads them).
+// - The rollout (`followAwsProxyRollout`): the last call's own service deployment, the one ECS answered it with or else
+//   the newest deployment of its revision (`deploymentOfRevision`), as an application's run follows its own
+//   (`run-attempt.ts`), never the service's current one, which lags a call and is not named once it completed. Only a
+//   successful deployment of the recorded revision deletes the secrets of members no longer routed (a rollback to an
+//   older revision reads them).
 //
 // Not yet: the listener's host rules and certificates, which send each member's host to the target group.
 //
@@ -214,7 +217,12 @@ async function ensure(input: AwsProxyServiceInput): Promise<ProviderDeploymentNa
 	// Not the image alone: a new IAM key or issuer, a member's new proxy secret, or the balancer added or taken, with the
 	// same image is a new revision.
 	const fingerprint = await awsProxyServiceFingerprint(imageDigest, input.iam.issuer, secrets, attached)
-	if (stored.proxyServiceFingerprint === fingerprint && stored.proxyServiceUpdated === true) return namespace
+	// The recorded balancer state too: a namespace recorded unbalanced by a version whose fingerprint left the balancer out
+	// has the balanced fingerprint, and once a balancer forwards to its group it needs a revision of its own all the same.
+	// The state is recorded only with the update, so a revision registered and not yet set is reused on a retry.
+	const recorded = stored.proxyServiceFingerprint === fingerprint
+		&& (stored.proxyServiceUpdated !== true || (stored.proxyServiceUnbalanced === true) === !attached)
+	if (recorded && stored.proxyServiceUpdated === true) return namespace
 
 	const record = async (target: AwsNamespaceTarget): Promise<AwsNamespaceTarget> => {
 		namespace = { ...namespace, target: awsNamespaceTargetEnvelope(target) }
@@ -225,7 +233,7 @@ async function ensure(input: AwsProxyServiceInput): Promise<ProviderDeploymentNa
 	// The secrets first: a revision that names one ECS cannot read would never start.
 	for (const [name, value] of Object.entries(secrets)) await clients.ssm.putSecret(`${resources.parameterPath}/env/${name}`, value, signal)
 
-	let revision = stored.proxyServiceFingerprint === fingerprint ? stored.proxyServiceTaskDefinitionArn : undefined
+	let revision = recorded ? stored.proxyServiceTaskDefinitionArn : undefined
 	let current = stored
 	if (revision === undefined) {
 		const definition = awsProxyTaskDefinition({

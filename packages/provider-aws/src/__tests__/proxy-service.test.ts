@@ -352,6 +352,29 @@ describe('ensureAwsProxyService', () => {
 		expect(taken.updates).toEqual([{ namespaceArn: outputs.serviceConnectNamespaceArn, balancer: null }])
 		expect(taken.checkpoints.at(-1)).toEqual(unbalanced)
 
+		// Recorded unbalanced by a version whose fingerprint left the balancer out, so it holds the balanced one: a rule
+		// forwarding there now still registers a revision of its own and sets the service to it, never answering at once.
+		const older = new Fake()
+		older.existing = service('active')
+		await ensureAwsProxyService(older.input(namespaceOf({ ...set, proxyServiceUnbalanced: true, proxyServiceRolledOut: true })))
+		expect(older.calls.filter((call) => !call.startsWith('putSecret'))).toEqual([
+			'registerTaskDefinition ns_shared_prod_proxy',
+			'checkpoint',
+			'describeService ns_shared_prod_proxy',
+			`updateService ns_shared_prod_proxy ${REVISION}`,
+			'checkpoint',
+		])
+		expect(older.checkpoints.at(-1)).toEqual(set)
+
+		// A revision registered and not yet set is reused on a retry, before any balancer state is recorded.
+		const retried = new Fake()
+		retried.existing = service('active')
+		retried.attached = false
+		const registered: AwsNamespaceTarget = { ...BUILT, proxyServiceTaskDefinitionArn: REVISION, proxyServiceFingerprint: UNBALANCED_FINGERPRINT }
+		await ensureAwsProxyService(retried.input(namespaceOf(registered)))
+		expect(retried.calls).not.toContain('registerTaskDefinition ns_shared_prod_proxy')
+		expect(retried.checkpoints.at(-1)).toEqual(unbalanced)
+
 		// Still none: no call.
 		const still = new Fake()
 		still.attached = false
