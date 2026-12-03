@@ -791,10 +791,10 @@ export type ManifestTextCompiler = (environment: string) => Promise<CompiledMani
 
 const IN_MEMORY_MANIFEST = 'the compiled manifest'
 
-/** The message of a failure that ran with `value` in reach, with `value` cut out and named by `label`. */
+/** The message of a failure that ran with `value` in reach, with `value` cut out and named by `label`; none when empty. */
 const failureMessage = (error: unknown, value: string, label: string): string => {
 	const message = error instanceof RpcError ? `${error.type}: ${error.message}` : error instanceof Error ? error.message : String(error)
-	return message.replaceAll(value, `[${label}]`)
+	return value === '' ? message : message.replaceAll(value, `[${label}]`)
 }
 
 /**
@@ -816,8 +816,10 @@ export const registerCompiledManifest = async (
 		}
 	}
 	const inputs = registrationInputs(flags)
+	// The client checks the credential: the key, or a grant the credential helper holds. The key, when set, is what a
+	// failure could quote; a grant's tokens never reach a compile or a refusal.
 	const client = controlClient(flags, env)
-	const controlKey = secret('FABRIKA_CONTROL_KEY', env)
+	const controlKey = env['FABRIKA_CONTROL_KEY']?.trim() ?? ''
 	let body: RegisterAppRequest
 	try {
 		const compiled = await compile(inputs.env)
