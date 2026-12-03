@@ -152,6 +152,7 @@ CREATE TABLE strict_descending (id INTEGER PRIMARY KEY DESC, label TEXT) STRICT;
 			const error = await generateSqliteSchema([app(migration)]).then(() => undefined, (rejected: unknown) => rejected)
 			expect(error).toBeInstanceOf(CodegenError)
 			expect(String(error)).toContain(`${column} is in the primary key but holds NULL on SQLite`)
+			expect(String(error).endsWith(', or drop DESC to make it the rowid')).toBe(migration.includes('INTEGER PRIMARY KEY DESC'))
 		}
 		const { source } = await generateSqliteSchema([
 			app(`CREATE TABLE declared (id TEXT PRIMARY KEY NOT NULL);

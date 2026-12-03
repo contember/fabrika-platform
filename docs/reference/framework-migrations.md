@@ -210,7 +210,11 @@ lets hold NULL: any key column of a table that is neither `STRICT` nor `WITHOUT 
 but a plain `INTEGER PRIMARY KEY` (the rowid). `id TEXT PRIMARY KEY` and `seq INTEGER PRIMARY KEY DESC` are two such
 forms; two NULL keys are rows no list cursor tells apart. SQLite cannot add `NOT NULL` to a column, so a migration
 rebuilds the table: create it anew with `id TEXT PRIMARY KEY NOT NULL` (or `STRICT`), copy the rows, drop the old
-table and rename the new one; first delete or re-key any row whose key is NULL.
+table and rename the new one; first delete or re-key any row whose key is NULL. The object migrates with foreign keys
+enforced, so dropping a table another table references runs that reference's `ON DELETE` action (a cascade deletes
+the child rows) or fails the migration: copy each referencing table aside first and rebuild it after the parent in
+the same migration. A relation's source or path table cannot be rebuilt this way: Control refuses a rename to its
+name.
 
 From the release after `0.9.0-dev.13`, a `memberReveals` entry holds its actions for an `on` or `in` endpoint too, writes included;
 `0.9.0-dev.13` held them for an `over` list's reads only. The declaration and the approval diff do not change, so
