@@ -7,7 +7,8 @@
 // - The run is submitted once `serviceUpdateRequested` is recorded, before `UpdateService` or `CreateService`: only
 //   those calls activate anything. A build's image and a registered revision run nowhere until one of them.
 // - The verdict of a submitted run is its service deployment's (`DescribeServiceDeployments`), never `DescribeServices`'
-//   deployment list, which drops a rolled-back deployment once the rollback is done.
+//   deployment list, which drops a rolled-back deployment once the rollback is done. One the call's answer did not name
+//   is found by the run's own revision among the service's deployments (`ListServiceDeployments`).
 // - Cancellation never implies rollback: `stop` stops a build, never a service deployment, whose circuit breaker
 //   settles it.
 //
@@ -46,11 +47,13 @@ export const AWS_RUN_DEADLINE_MS = (AWS_BUILD_QUEUED_TIMEOUT_MINUTES + AWS_BUILD
 const UNCONFIRMED = 'update_unconfirmed'
 /** The longest reason a failed deployment reports in the run log. */
 const MAX_REASON_LENGTH = 300
+/** How many of a service's newest deployments are read to find the one of a revision. */
+const MAX_EXAMINED_DEPLOYMENTS = 5
 
 /** What the run attempt reads and stops: the application environment's build project and service. */
 export interface AwsRunAttemptInput {
 	readonly codeBuild: Pick<CodeBuildClient, 'findBuild' | 'stopBuild'>
-	readonly ecs: Pick<EcsClient, 'describeService' | 'describeServiceDeployment' | 'describeServiceRevision'>
+	readonly ecs: Pick<EcsClient, 'describeService' | 'describeServiceDeployment' | 'describeServiceRevision' | 'listServiceDeployments'>
 	readonly buildProject: string
 	readonly service: EcsServiceAddress
 	/**
@@ -81,6 +84,31 @@ export function parseAwsCheckpoint(state: JsonValue | undefined): RecordedCheckp
 	if (checkpoint.deploymentArn !== undefined && checkpoint.serviceUpdateRequested !== true) return null
 	if (checkpoint.serviceCreateRequested === true && checkpoint.serviceUpdateRequested !== true) return null
 	return { ...checkpoint, buildToken }
+}
+
+/**
+ * The newest deployment of the service that deploys `taskDefinitionArn`, or `null` when ECS lists none (yet). A call's
+ * own deployment when ECS named none: `CreateService` answered no current service deployment, and the service names
+ * none once its deployment completed (a live namespace, 2026-12-03). Each call sets its own revision (a run registers
+ * one, and a proxy's balancer change is a new revision too), so a deployment of that revision is that call's, and its
+ * own status (a rollback included) is the verdict, never the service's list, which drops a rolled-back deployment.
+ * Only the newest `MAX_EXAMINED_DEPLOYMENTS` are read: the call is the service's latest, so its deployment is among
+ * them once listed, and a poll while ECS lags does not read the service's whole history each time.
+ */
+export async function deploymentOfRevision(
+	ecs: Pick<EcsClient, 'listServiceDeployments' | 'describeServiceDeployment' | 'describeServiceRevision'>,
+	service: EcsServiceAddress,
+	taskDefinitionArn: string,
+	signal: AbortSignal,
+): Promise<EcsServiceDeployment | null> {
+	const listed = await ecs.listServiceDeployments(service, signal)
+	for (const arn of listed.slice(0, MAX_EXAMINED_DEPLOYMENTS)) {
+		const deployment = await ecs.describeServiceDeployment(arn, signal)
+		if (deployment === null || deployment.targetRevisionArn === null) continue
+		const revision = await ecs.describeServiceRevision(deployment.targetRevisionArn, signal)
+		if (revision !== null && revision.taskDefinitionArn === taskDefinitionArn) return deployment
+	}
+	return null
 }
 
 /** The run log's words for a deployment's state, and whether it settled the run. */
@@ -115,7 +143,7 @@ export function awsRunAttempt(input: AwsRunAttemptInput): RunAttempt<RecordedChe
 	}
 
 	/**
-	 * The run's service deployment: the recorded one, or the service's current one when it deploys this run's revision.
+	 * The run's service deployment: the recorded one, or the newest deployment of this run's revision.
 	 * `unconfirmed` when ECS does not show it (yet). Only a service ECS answers `MISSING` is `absent`: an update whose
 	 * answer was lost can still land, and ECS's reads may lag the update, so everything else waits for the deadline, as
 	 * the shared run's `cancelRun` and `reconcileRun` plan for a submission that never landed. A run that asked for a
@@ -128,11 +156,11 @@ export function awsRunAttempt(input: AwsRunAttemptInput): RunAttempt<RecordedChe
 		}
 		const current = await ecs.describeService(service, signal)
 		if (current === null) return checkpoint.serviceCreateRequested === true ? 'unconfirmed' : 'absent'
-		if (current.currentDeploymentArn === null) return 'unconfirmed'
-		const deployment = await ecs.describeServiceDeployment(current.currentDeploymentArn, signal)
-		if (deployment === null || deployment.targetRevisionArn === null) return 'unconfirmed'
-		const revision = await ecs.describeServiceRevision(deployment.targetRevisionArn, signal)
-		return revision !== null && revision.taskDefinitionArn === checkpoint.taskDefinitionArn ? deployment : 'unconfirmed'
+		const revision = checkpoint.taskDefinitionArn
+		if (revision === undefined) return 'unconfirmed'
+		// The run's revision is its own: the newest deployment of it is this run's, never the service's current one by
+		// position, which ECS stops naming once a deployment completed.
+		return (await deploymentOfRevision(ecs, service, revision, signal)) ?? 'unconfirmed'
 	}
 
 	return {

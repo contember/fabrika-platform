@@ -319,6 +319,9 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 				// service's ARN (2026-12-03).
 				allow(['ecs:DescribeServiceDeployments'], [services, `arn:aws:ecs:${r}:${a}:service-deployment/${AWS_APPS_CLUSTER}/*`]),
 				allow(['ecs:DescribeServiceRevisions'], [services, `arn:aws:ecs:${r}:${a}:service-revision/${AWS_APPS_CLUSTER}/*`]),
+				// How a call's own deployment is found when ECS named none: the service names no current one once its deployment
+				// completed (a live namespace, 2026-12-03). A listing of the service's deployments, nothing else.
+				allow(['ecs:ListServiceDeployments'], [services]),
 				allow(['ecs:DescribeTasks'], [`arn:aws:ecs:${r}:${a}:task/${AWS_APPS_CLUSTER}/*`]),
 				// An init task through the task runner alone: `RunTask` is denied below.
 				allow(['lambda:InvokeFunction'], [awsTaskRunnerArn(a, r)]),

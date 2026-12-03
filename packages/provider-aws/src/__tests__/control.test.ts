@@ -229,6 +229,7 @@ class Fake {
 				targetRevisionArn: null,
 			}),
 			describeServiceRevision: async () => null,
+			listServiceDeployments: async () => [],
 			runTask: async () => {
 				throw new Error('no init task without a database')
 			},

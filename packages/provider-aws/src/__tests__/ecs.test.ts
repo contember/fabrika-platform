@@ -397,6 +397,34 @@ describe('ecsClient', () => {
 		await expect(ecs.describeServiceRevision(DEPLOYMENT)).rejects.toThrow('the service revision')
 	})
 
+	test("lists a service's deployments across pages, newest first", async () => {
+		const OLDER = DEPLOYMENT.replace(/[^/]+$/, 'older')
+		const NEWEST = DEPLOYMENT.replace(/[^/]+$/, 'newest')
+		const pages = [
+			{ serviceDeployments: [{ serviceDeploymentArn: OLDER, createdAt: 1_768_478_400 }], nextToken: 'page-2' },
+			{
+				serviceDeployments: [{ serviceDeploymentArn: NEWEST, createdAt: 1_768_478_500 }, { serviceDeploymentArn: DEPLOYMENT, createdAt: 1_768_478_450 }],
+			},
+		]
+		let page = 0
+		const { options, calls } = fakeAws(ECS, { ListServiceDeployments: () => pages[page++] ?? {} })
+		expect(await ecsClient(options).listServiceDeployments({ cluster: 'fabrika-apps', service: 'notes-prod' })).toEqual([NEWEST, DEPLOYMENT, OLDER])
+		expect(calls.map((call) => call.body)).toEqual([
+			{ cluster: 'fabrika-apps', service: 'notes-prod', maxResults: 100 },
+			{ cluster: 'fabrika-apps', service: 'notes-prod', maxResults: 100, nextToken: 'page-2' },
+		])
+
+		// A token answered again would page forever, and an ARN of another kind is no deployment of the service.
+		const repeated = fakeAws(ECS, { ListServiceDeployments: () => ({ serviceDeployments: [], nextToken: 'same' }) })
+		await expect(ecsClient(repeated.options).listServiceDeployments({ cluster: 'fabrika-apps', service: 'notes-prod' })).rejects.toMatchObject({
+			code: 'invalid_answer',
+		})
+		const odd = fakeAws(ECS, { ListServiceDeployments: () => ({ serviceDeployments: [{ serviceDeploymentArn: REVISION }] }) })
+		await expect(ecsClient(odd.options).listServiceDeployments({ cluster: 'fabrika-apps', service: 'notes-prod' })).rejects.toMatchObject({
+			code: 'invalid_answer',
+		})
+	})
+
 	test("reads the service's awsvpc network, which a one-off task reuses", async () => {
 		const networked = {
 			...service,

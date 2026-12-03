@@ -134,6 +134,8 @@ class FakeAws {
 				this.hit('describeServiceRevision', `describeServiceRevision ${arn}`)
 				return { arn, taskDefinitionArn: REVISION }
 			},
+			// The service's deployments, newest first. A listing, so not among the calls.
+			listServiceDeployments: async () => (this.serviceState === null ? [] : [DEPLOYMENT]),
 			runTask: async (start) => {
 				this.networks.push(start.network)
 				this.hit('runTask', `runTask ${start.clientToken} ${start.command.join(' ')}`)

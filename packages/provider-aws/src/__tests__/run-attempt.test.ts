@@ -58,8 +58,17 @@ class FakeAws {
 				this.calls.push(`describeServiceRevision ${arn}`)
 				return this.revision
 			},
+			// The service's deployments, newest first: by default the one it names as current, if any. A listing, so not
+			// among the calls.
+			listServiceDeployments: async () => {
+				if (this.failure !== null) throw this.failure
+				const current = this.service?.currentDeploymentArn ?? null
+				return this.listed ?? (current === null ? [] : [current])
+			},
 		},
 	})
+	/** The service's deployments as ECS lists them, when they differ from the one it names. */
+	listed: string[] | null = null
 }
 
 const deployment = (status: EcsServiceDeployment['status'], statusReason: string | null = null): EcsServiceDeployment => ({
@@ -130,7 +139,12 @@ describe('awsRunAttempt', () => {
 			buildProject: 'fabrika-apps-build',
 			service: address,
 			codeBuild: { findBuild: async () => null, stopBuild: async () => null },
-			ecs: { describeService: async () => null, describeServiceDeployment: async () => null, describeServiceRevision: async () => null },
+			ecs: {
+				describeService: async () => null,
+				describeServiceDeployment: async () => null,
+				describeServiceRevision: async () => null,
+				listServiceDeployments: async () => [],
+			},
 			sourceUrl: {
 				ssm: {
 					deleteSecret: async (name) => {
@@ -224,6 +238,36 @@ describe('awsRunAttempt', () => {
 		// After the run's own create, MISSING is a create that does not show yet, or may still land: it waits.
 		const creating = new FakeAws()
 		expect(await creating.attempt.observe({ ...requested, serviceUpdateRequested: true, serviceCreateRequested: true }, signal)).toEqual(unconfirmed)
+	})
+
+	test('a deployment the service no longer names is found among its deployments by the run revision, and its own status is the verdict', async () => {
+		// A first create answered no deployment, and the service names none once it completed.
+		const created = parseAwsCheckpoint({ ...requested, serviceCreateRequested: true })
+		if (created === null) throw new Error('the checkpoint should parse')
+		const completed = new FakeAws()
+		completed.service = service(null)
+		completed.listed = [DEPLOYMENT]
+		completed.deployment = deployment('successful')
+		expect(await completed.attempt.observe(created, signal)).toEqual({ state: 'active' })
+		expect(completed.calls).toEqual(['describeService', `describeServiceDeployment ${DEPLOYMENT}`, `describeServiceRevision ${REVISION}`])
+
+		// A rollback leaves the service on the older revision; the run's own deployment still says it failed.
+		const rolledBack = new FakeAws()
+		rolledBack.service = service(null)
+		rolledBack.listed = [DEPLOYMENT]
+		rolledBack.deployment = deployment('rollback_successful', 'tasks failed to start')
+		expect(await rolledBack.attempt.observe(created, signal)).toEqual({
+			state: 'failed',
+			reason: `aws: service deployment ${DEPLOYMENT} is rollback_successful: tasks failed to start`,
+		})
+
+		// An older deployment of another revision is never this run's.
+		const older = new FakeAws()
+		older.service = service(null)
+		older.listed = [DEPLOYMENT]
+		older.deployment = deployment('successful')
+		older.revision = { arn: REVISION, taskDefinitionArn: TASK_DEFINITION.replace(':42', ':41') }
+		expect(await older.attempt.observe(created, signal)).toEqual({ state: 'pending', status: 'update_unconfirmed' })
 	})
 
 	test('a failed read or an answer about another service is unobservable, never a verdict', async () => {

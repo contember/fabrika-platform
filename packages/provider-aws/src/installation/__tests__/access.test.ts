@@ -476,6 +476,9 @@ describe("the installation's access", () => {
 			expect(granted(action, `${at}:${kind}/${AWS_APPS_CLUSTER}/ns_shared_prod_proxy/abc`), action).toBe(true)
 			expect(granted(action, `${at}:service/fabrika-platform/fabrika-platform-control`), action).toBe(false)
 		}
+		// A call's deployment ECS named none of is found in the service's list of them.
+		expect(granted('ecs:ListServiceDeployments', `${at}:service/${AWS_APPS_CLUSTER}/ns_shared_prod_proxy`)).toBe(true)
+		expect(granted('ecs:ListServiceDeployments', `${at}:service/fabrika-platform/fabrika-platform-control`)).toBe(false)
 	})
 
 	test("an application's secret: Control creates it and writes versions, never reads a value, shares one or copies it out", () => {

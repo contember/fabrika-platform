@@ -187,7 +187,12 @@ describe('awsProxyTaskDefinition', () => {
 })
 
 /** What the service's tasks depend on in these tests, and the creation token of the fake's revision. */
-const FINGERPRINT = await awsProxyServiceFingerprint(DIGEST, IAM.issuer, { FABRIKA_IAM_KEY: IAM.key, [NOTES_SECRET]: 'notes-proxy-secret' })
+const FINGERPRINT = await awsProxyServiceFingerprint(DIGEST, IAM.issuer, { FABRIKA_IAM_KEY: IAM.key, [NOTES_SECRET]: 'notes-proxy-secret' }, true)
+/** The same, for a service no balancer forwards to: a revision of its own. */
+const UNBALANCED_FINGERPRINT = await awsProxyServiceFingerprint(DIGEST, IAM.issuer, {
+	FABRIKA_IAM_KEY: IAM.key,
+	[NOTES_SECRET]: 'notes-proxy-secret',
+}, false)
 const CREATE_TOKEN = `p-${(await sha256Hex(REVISION)).slice(0, 32)}`
 
 describe('ensureAwsProxyService', () => {
@@ -266,7 +271,12 @@ describe('ensureAwsProxyService', () => {
 			...BUILT,
 			proxyImageDigest: rebuilt,
 			proxyServiceTaskDefinitionArn: REVISION,
-			proxyServiceFingerprint: await awsProxyServiceFingerprint(rebuilt, IAM.issuer, { FABRIKA_IAM_KEY: IAM.key, [NOTES_SECRET]: 'notes-proxy-secret' }),
+			proxyServiceFingerprint: await awsProxyServiceFingerprint(
+				rebuilt,
+				IAM.issuer,
+				{ FABRIKA_IAM_KEY: IAM.key, [NOTES_SECRET]: 'notes-proxy-secret' },
+				true,
+			),
 		})
 	})
 
@@ -301,24 +311,28 @@ describe('ensureAwsProxyService', () => {
 		expect(fake.checkpoints.at(-1)).toEqual({
 			...BUILT,
 			proxyServiceTaskDefinitionArn: REVISION,
-			proxyServiceFingerprint: FINGERPRINT,
+			proxyServiceFingerprint: UNBALANCED_FINGERPRINT,
 			proxyServiceUpdated: true,
 			proxyServiceUnbalanced: true,
 		})
 	})
 
-	test("a change of the group's balancer sets the service again on the same revision, and its rollout is followed anew", async () => {
+	test("a change of the group's balancer is a new revision, so the call's deployment is that revision's alone", async () => {
 		const set: AwsNamespaceTarget = {
 			...BUILT,
 			proxyServiceTaskDefinitionArn: REVISION,
 			proxyServiceFingerprint: FINGERPRINT,
 			proxyServiceUpdated: true,
 		}
-		// A rule now forwards to the group: the balancer is added.
+		const unbalanced: AwsNamespaceTarget = { ...set, proxyServiceFingerprint: UNBALANCED_FINGERPRINT, proxyServiceUnbalanced: true }
+		expect(UNBALANCED_FINGERPRINT).not.toBe(FINGERPRINT)
+		// A rule now forwards to the group: the balancer is added, on a revision registered for it.
 		const added = new Fake()
 		added.existing = service('active')
-		await ensureAwsProxyService(added.input(namespaceOf({ ...set, proxyServiceUnbalanced: true, proxyServiceRolledOut: true })))
+		await ensureAwsProxyService(added.input(namespaceOf({ ...unbalanced, proxyServiceRolledOut: true })))
 		expect(added.calls.filter((call) => !call.startsWith('putSecret'))).toEqual([
+			'registerTaskDefinition ns_shared_prod_proxy',
+			'checkpoint',
 			'describeService ns_shared_prod_proxy',
 			`updateService ns_shared_prod_proxy ${REVISION}`,
 			'checkpoint',
@@ -327,21 +341,44 @@ describe('ensureAwsProxyService', () => {
 			namespaceArn: outputs.serviceConnectNamespaceArn,
 			balancer: { targetGroupArn: outputs.proxyTargetGroupArn, container: 'proxy', port: 8080 },
 		}])
-		expect(added.checkpoints).toEqual([set])
+		expect(added.checkpoints).toEqual([{ ...BUILT, proxyServiceTaskDefinitionArn: REVISION, proxyServiceFingerprint: FINGERPRINT }, set])
 
-		// No rule is left: the balancer is taken away, and that is recorded.
+		// No rule is left: the balancer is taken away, on a revision of its own again, and that is recorded.
 		const taken = new Fake()
 		taken.existing = service('active')
 		taken.attached = false
 		await ensureAwsProxyService(taken.input(namespaceOf({ ...set, proxyServiceRolledOut: true })))
+		expect(taken.calls).toContain('registerTaskDefinition ns_shared_prod_proxy')
 		expect(taken.updates).toEqual([{ namespaceArn: outputs.serviceConnectNamespaceArn, balancer: null }])
-		expect(taken.checkpoints).toEqual([{ ...set, proxyServiceUnbalanced: true }])
+		expect(taken.checkpoints.at(-1)).toEqual(unbalanced)
+
+		// Recorded unbalanced by a version whose fingerprint left the balancer out, so it holds the balanced one: a rule
+		// forwarding there now still registers a revision of its own and sets the service to it, never answering at once.
+		const older = new Fake()
+		older.existing = service('active')
+		await ensureAwsProxyService(older.input(namespaceOf({ ...set, proxyServiceUnbalanced: true, proxyServiceRolledOut: true })))
+		expect(older.calls.filter((call) => !call.startsWith('putSecret'))).toEqual([
+			'registerTaskDefinition ns_shared_prod_proxy',
+			'checkpoint',
+			'describeService ns_shared_prod_proxy',
+			`updateService ns_shared_prod_proxy ${REVISION}`,
+			'checkpoint',
+		])
+		expect(older.checkpoints.at(-1)).toEqual(set)
+
+		// A revision registered and not yet set is reused on a retry, before any balancer state is recorded.
+		const retried = new Fake()
+		retried.existing = service('active')
+		retried.attached = false
+		const registered: AwsNamespaceTarget = { ...BUILT, proxyServiceTaskDefinitionArn: REVISION, proxyServiceFingerprint: UNBALANCED_FINGERPRINT }
+		await ensureAwsProxyService(retried.input(namespaceOf(registered)))
+		expect(retried.calls).not.toContain('registerTaskDefinition ns_shared_prod_proxy')
+		expect(retried.checkpoints.at(-1)).toEqual(unbalanced)
 
 		// Still none: no call.
 		const still = new Fake()
 		still.attached = false
-		const unbalanced = namespaceOf({ ...set, proxyServiceUnbalanced: true })
-		expect(await ensureAwsProxyService(still.input(unbalanced))).toEqual(unbalanced)
+		expect(await ensureAwsProxyService(still.input(namespaceOf(unbalanced)))).toEqual(namespaceOf(unbalanced))
 		expect(still.calls).toEqual([])
 	})
 
