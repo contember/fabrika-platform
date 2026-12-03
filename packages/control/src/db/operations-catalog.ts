@@ -57,6 +57,19 @@ export interface OperationsCatalogSyncState {
 	lastError: string | null
 }
 
+/** A projected source with the ingest configuration the last reconcile activated for it, if any. */
+export interface OperationsCatalogSnapshotRow extends OperationsCatalogProjectionRow {
+	ingest_project_id: string | null
+	dsn: string | null
+	activated_revision: number | string | null
+}
+
+export interface OperationsCatalogSnapshot {
+	revision: number
+	state: OperationsCatalogSyncState
+	sources: OperationsCatalogSnapshotRow[]
+}
+
 /**
  * Owns the apps⋈app_envs projection and its delivery cursor. The query deliberately excludes
  * provider envelopes: Operations receives only canonical registry coordinates and display metadata.
@@ -91,11 +104,58 @@ export class OperationsCatalogRepository {
 		return catalogInteger(row.desired_revision, 'desired_revision')
 	}
 
-	/** Read one transactionally consistent revision + complete source snapshot. */
-	async snapshot(): Promise<{ revision: number; sources: OperationsCatalogProjectionRow[] }> {
-		const registered = await this.db.prepare('SELECT app_id, env FROM app_envs ORDER BY app_id, env').all<{ app_id: string; env: string }>()
-		for (const row of registered.results) {
-			await this.db
+	/**
+	 * Read one transactionally consistent revision + complete source snapshot, with the sync state it was read at and
+	 * each source's activated ingest configuration.
+	 */
+	async snapshot(): Promise<OperationsCatalogSnapshot> {
+		await this.ensureIngestConfigs()
+		const results = await this.db.batch<OperationsCatalogSyncStateRow | OperationsCatalogSnapshotRow>([
+			this.db.prepare(`SELECT
+					desired_revision, applied_revision, attempted_revision,
+					last_snapshot_hash, applied_snapshot_hash,
+					last_attempt_at, last_success_at, last_error
+				FROM operations_catalog_sync WHERE singleton = 1`),
+			this.db.prepare(`SELECT e.app_id, e.env, e.domain, e.public_origin,
+					c.service_key, c.credential_id, c.public_key,
+					c.ingest_project_id, c.dsn, c.activated_revision
+				FROM app_envs e
+				JOIN apps a ON a.id = e.app_id
+				JOIN operations_ingest_configs c ON c.app_id = e.app_id AND c.env = e.env
+				ORDER BY e.app_id, e.env`),
+		])
+		const state = results[0]?.results[0]
+		if (state === undefined || !('desired_revision' in state)) {
+			throw new Error('operations catalog sync state is missing')
+		}
+		const sources: OperationsCatalogSnapshotRow[] = []
+		for (const row of results[1]?.results ?? []) {
+			if (!('app_id' in row)) throw new Error('invalid operations catalog projection row')
+			sources.push(row)
+		}
+		return {
+			revision: catalogInteger(state.desired_revision, 'desired_revision'),
+			state: catalogState(state),
+			sources,
+		}
+	}
+
+	/**
+	 * Give every registered environment its ingest configuration row. Steady state is one read: only an environment that
+	 * has none is written, all of them in one batch. A concurrent writer's row wins (`DO NOTHING`).
+	 */
+	private async ensureIngestConfigs(): Promise<void> {
+		const missing = await this.db
+			.prepare(`SELECT e.app_id, e.env
+				FROM app_envs e
+				LEFT JOIN operations_ingest_configs c ON c.app_id = e.app_id AND c.env = e.env AND c.service_key = ?
+				WHERE c.app_id IS NULL
+				ORDER BY e.app_id, e.env`)
+			.bind(DEFAULT_OPERATIONS_SERVICE_KEY)
+			.all<{ app_id: string; env: string }>()
+		if (missing.results.length === 0) return
+		await this.db.batch(missing.results.map((row) =>
+			this.db
 				.prepare(`INSERT INTO operations_ingest_configs
 					(app_id, env, service_key, credential_id, public_key, ingest_project_id, dsn, activated_revision, created_at, updated_at)
 					VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)
@@ -109,34 +169,7 @@ export class OperationsCatalogRepository {
 					this.now(),
 					this.now(),
 				)
-				.run()
-		}
-		const results = await this.db.batch<OperationsCatalogSyncStateRow | OperationsCatalogProjectionRow>([
-			this.db.prepare(`SELECT
-					desired_revision, applied_revision, attempted_revision,
-					last_snapshot_hash, applied_snapshot_hash,
-					last_attempt_at, last_success_at, last_error
-				FROM operations_catalog_sync WHERE singleton = 1`),
-			this.db.prepare(`SELECT e.app_id, e.env, e.domain, e.public_origin,
-					c.service_key, c.credential_id, c.public_key
-				FROM app_envs e
-				JOIN apps a ON a.id = e.app_id
-				JOIN operations_ingest_configs c ON c.app_id = e.app_id AND c.env = e.env
-				ORDER BY e.app_id, e.env`),
-		])
-		const state = results[0]?.results[0]
-		if (state === undefined || !('desired_revision' in state)) {
-			throw new Error('operations catalog sync state is missing')
-		}
-		const sources: OperationsCatalogProjectionRow[] = []
-		for (const row of results[1]?.results ?? []) {
-			if (!('app_id' in row)) throw new Error('invalid operations catalog projection row')
-			sources.push(row)
-		}
-		return {
-			revision: catalogInteger(state.desired_revision, 'desired_revision'),
-			sources,
-		}
+		))
 	}
 
 	async getState(): Promise<OperationsCatalogSyncState> {
