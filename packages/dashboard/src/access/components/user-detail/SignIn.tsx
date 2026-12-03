@@ -1,5 +1,6 @@
 import { Link } from '@buzola/router'
 import type {
+	AppDto,
 	CursorList,
 	PasskeyDto,
 	PasswordActionDelivery,
@@ -13,10 +14,10 @@ import { useState } from 'react'
 import { ConfirmDialog } from '../../../components/ConfirmDialog'
 import { Status } from '../../../components/Status'
 import { EmptyState } from '../../../components/Table'
-import { ApiError } from '../../../lib/api'
 import { fmtAgo, fmtDate } from '../../../lib/format'
 import { api } from '../../lib/api'
-import { AppName } from '../../lib/app-names'
+import { AppName, appText, useAppNames } from '../../lib/app-names'
+import { passwordLinkApps, passwordLinkFailure } from '../../lib/password-link'
 import { SecretModal } from '../SecretModal'
 
 const propagation = 'Previously issued tokens can remain valid for up to five minutes.'
@@ -29,8 +30,10 @@ const sessionReasons = {
 	method_disabled: 'Sign-in method disabled',
 }
 
-export function UserSignIn({ principal, secondFactor, passkeys, sessions, connections, before, connectionsBefore, onDone }: {
+export function UserSignIn({ principal, apps, secondFactor, passkeys, sessions, connections, before, connectionsBefore, onDone }: {
 	principal: PrincipalDetail
+	/** The registered applications, to keep the installation's own out of a password link's landing; null when unread. */
+	apps: AppDto[] | null
 	/** Null for a caller who is no installation administrator: only one reads or resets a second factor. */
 	secondFactor: SecondFactorDto | null
 	/** Null for a caller who is no installation administrator, as for `secondFactor`. */
@@ -50,7 +53,7 @@ export function UserSignIn({ principal, secondFactor, passkeys, sessions, connec
 					An installation administrator manages sign-ins for this person because their access extends outside your administration.
 				</p>
 			)}
-			<Authentication principal={principal} onDone={onDone} />
+			<Authentication principal={principal} apps={apps} onDone={onDone} />
 			{secondFactor && <SecondFactor principal={principal} secondFactor={secondFactor} onDone={onDone} />}
 			{passkeys && <Passkeys principal={principal} passkeys={passkeys} onDone={onDone} />}
 			<section>
@@ -144,32 +147,41 @@ export function UserSignIn({ principal, secondFactor, passkeys, sessions, connec
 	)
 }
 
-function Authentication({ principal, onDone }: { principal: PrincipalDetail; onDone: () => void }) {
+function Authentication({ principal, apps, onDone }: { principal: PrincipalDetail; apps: AppDto[] | null; onDone: () => void }) {
+	const names = useAppNames()
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<string | null>(null)
 	const [notice, setNotice] = useState<string | null>(null)
-	const [manual, setManual] = useState<Extract<PasswordActionDelivery, { delivery: 'manual' }> | null>(null)
+	const [manual, setManual] = useState<{ delivery: Extract<PasswordActionDelivery, { delivery: 'manual' }>; opens: string } | null>(null)
 	const [confirmDisable, setConfirmDisable] = useState(false)
+	// The application the completed action opens; '' is the installation's console, an action with no application.
+	const [landing, setLanding] = useState('')
 	const { oidc, password } = principal.authentication
 	const latest = password.latestAction
 	const external = principal.affiliation === 'external'
 	const organizationAvailable = !external && oidc.state !== 'unavailable'
 	const passwordAction = password.state === 'enabled' ? 'reset' : 'enrollment'
+	const landingApps = passwordLinkApps(principal.grants, apps, Date.now() / 1000)
+	const landingApp = landingApps.includes(landing) ? landing : null
+	const canIssue = !busy && principal.status !== 'disabled' && principal.management.passwordLinks
 	async function issue() {
 		setBusy(true)
 		setError(null)
 		setNotice(null)
+		const app = landingApp
+		const input = app === null ? { principalId: principal.id } : { principalId: principal.id, app }
+		const opens = app === null ? '' : ` Once the password is set, it opens ${appText(names, app)}.`
 		try {
-			const result = passwordAction === 'reset'
-				? await api.passwords.issueReset({ principalId: principal.id })
-				: await api.passwords.issueEnrollment({ principalId: principal.id })
-			if (result.delivery === 'manual') setManual(result)
-			else {setNotice(
-					`The ${passwordAction === 'reset' ? 'reset' : 'setup'} link was emailed to ${result.email}. It expires ${fmtDate(result.expiresAt)}.`,
-				)}
+			const result = passwordAction === 'reset' ? await api.passwords.issueReset(input) : await api.passwords.issueEnrollment(input)
+			if (result.delivery === 'manual') setManual({ delivery: result, opens })
+			else {
+				setNotice(
+					`The ${passwordAction === 'reset' ? 'reset' : 'setup'} link was emailed to ${result.email}. It expires ${fmtDate(result.expiresAt)}.${opens}`,
+				)
+			}
 			onDone()
 		} catch (cause) {
-			setError(cause instanceof ApiError ? cause.message : 'Could not issue the password link.')
+			setError(passwordLinkFailure(cause, app === null ? null : appText(names, app)))
 		} finally {
 			setBusy(false)
 		}
@@ -223,8 +235,20 @@ function Authentication({ principal, onDone }: { principal: PrincipalDetail; onD
 			</div>
 			{password.state !== 'unavailable' && (
 				<div className="user-password-actions">
+					{landingApps.length > 0 && (
+						<label className="user-password-landing">
+							After setting the password, open
+							<select value={landingApp ?? ''} disabled={!canIssue} onChange={(event) => setLanding(event.target.value)}>
+								<option value="">Installation console</option>
+								{landingApps.map((app) => {
+									const name = names.get(app)
+									return <option key={app} value={app}>{name === undefined ? app : `${name} (${app})`}</option>
+								})}
+							</select>
+						</label>
+					)}
 					<div className="user-item-actions">
-						<button type="button" disabled={busy || principal.status === 'disabled' || !principal.management.passwordLinks} onClick={issue}>
+						<button type="button" disabled={!canIssue} onClick={issue}>
 							{busy ? 'Issuing link…' : `${password.delivery === 'email' ? 'Send' : 'Create'} ${passwordAction === 'reset' ? 'reset' : 'setup'} link`}
 						</button>
 						{(password.state === 'enabled' || password.state === 'pending') && (
@@ -261,8 +285,12 @@ function Authentication({ principal, onDone }: { principal: PrincipalDetail; onD
 			{manual && (
 				<SecretModal
 					title="Password link created"
-					fields={[{ label: 'Password link', value: manual.url, multiline: true }]}
-					note={<p className="hint">Send this link to the person over a trusted channel. It expires {fmtDate(manual.expiresAt)}.</p>}
+					fields={[{ label: 'Password link', value: manual.delivery.url, multiline: true }]}
+					note={
+						<p className="hint">
+							Send this link to the person over a trusted channel. It expires {fmtDate(manual.delivery.expiresAt)}.{manual.opens}
+						</p>
+					}
 					onClose={() => setManual(null)}
 				/>
 			)}

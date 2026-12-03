@@ -22,8 +22,11 @@ export default createPage()
 		const principal = await api.principals.get({ principalId: params.id })
 		const tab = sections.find((section) => section.id === params.tab)?.id ?? 'access'
 		const activity = params.activity === 'sign-ins' ? 'sign-ins' : params.activity === 'by-user' ? 'by-user' : 'changes'
-		const [sessions, secondFactor, passkeys, connections, audit, authLog] = await Promise.all([
+		const [sessions, apps, secondFactor, passkeys, connections, audit, authLog] = await Promise.all([
 			tab === 'sign-in' ? api.sessions.list({ principalId: params.id, signInsOnly: true, limit: 10, before: params.before }) : null,
+			// Which of the person's applications are the installation's own, kept out of a password link's landing. Without the
+			// list the grants alone decide, and IAM still refuses what it must.
+			tab === 'sign-in' ? api.apps.list().then((list) => list.items, () => null) : null,
 			// An installation administrator's alone: IAM refuses a user administrator.
 			tab === 'sign-in' && principal.management.audit ? api.secondFactor.get({ principalId: params.id }) : null,
 			tab === 'sign-in' && principal.management.audit ? api.passkeys.listOf({ principalId: params.id }) : null,
@@ -42,7 +45,7 @@ export default createPage()
 				: null,
 		])
 		const actors = await resolveActors(actorIdsToResolve(audit?.items ?? []), (principalId) => api.principals.get({ principalId }))
-		return { principal, tab, activity, sessions, secondFactor, passkeys: passkeys?.items ?? null, connections, audit, authLog, actors }
+		return { principal, tab, activity, sessions, apps, secondFactor, passkeys: passkeys?.items ?? null, connections, audit, authLog, actors }
 	})
 	.route('/access/users/:id')
 	.render(({ data, params, invalidate }) => {
@@ -109,6 +112,7 @@ export default createPage()
 					<UserSignIn
 						key={principal.id}
 						principal={principal}
+						apps={data.apps}
 						secondFactor={data.secondFactor}
 						passkeys={data.passkeys}
 						sessions={data.sessions}
