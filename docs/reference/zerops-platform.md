@@ -1797,7 +1797,8 @@ daily `1 0 * * *`), by the console's backup view (`src/backups.ts`):
 So a lost database restores to the last hour for about two days back, and to a weekly or monthly point before that.
 Object storage has no backup at all; the console's view says so per bucket. The view calls a backup overdue when the
 newest is older than the latest scheduled run that started at least an hour ago and after the service was created; it
-judges only the every-hour and every-day forms, any other period is shown as written.
+judges only the every-hour and every-day forms, any other period is shown as written. A tagged backup a deploy took
+before its migrations counts as the newest too: it is a restore point, but it can hide a missed scheduled run.
 
 #### Verified live (2026-11-17) — a tagged backup before migrations that may change stored data
 

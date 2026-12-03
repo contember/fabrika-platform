@@ -577,8 +577,9 @@ export interface RepublishAllNamespacesResponse {
 
 /**
  * What a data store's provider backups say now: `ok` and `overdue` judge the newest backup against the
- * schedule; `none` is a store with no backup that should have one; `pending` a scheduled one whose first run has not
- * come; `unscheduled` one with backups whose schedule the provider does not judge; `notBackedUp` a store the provider
+ * schedule; `none` is a store with no backup that should have one (or whose schedule the provider does not judge);
+ * `pending` a scheduled one whose first run has not come; `unscheduled` one with backups whose schedule the provider
+ * does not judge; `notBackedUp` a store the provider
  * never backs up (object storage); `unreadable` a read that failed.
  */
 export type ProviderBackupStatus = 'ok' | 'overdue' | 'none' | 'pending' | 'unscheduled' | 'notBackedUp' | 'unreadable'

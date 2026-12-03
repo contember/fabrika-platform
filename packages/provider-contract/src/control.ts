@@ -846,10 +846,11 @@ export type ProviderDataStoreBackupState =
 		readonly schedule: string | null
 		/** The retention in the operator's words, or null when the provider does not say. */
 		readonly retention: string | null
+		/** Whether the provider judges this schedule at all; false for a form it does not read, or no schedule. */
+		readonly scheduleJudged: boolean
 		/**
-		 * The newest backup should be at least this new by now (ISO 8601): the latest run of the schedule that has had time
-		 * to finish since the store was created. Null when the provider cannot tell from the schedule, or no such run has
-		 * come yet, so no backup is judged overdue.
+		 * The newest backup should be at least this new by now (ISO 8601): the latest run of a judged schedule that has had
+		 * time to finish since the store was created. Null when no such run has come yet, or the schedule is not judged.
 		 */
 		readonly expectedSince: string | null
 		readonly count: number

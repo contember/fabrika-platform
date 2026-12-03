@@ -31,8 +31,10 @@ const EMPTY: Pick<ProviderBackupStoreDto, 'schedule' | 'retention' | 'expectedSi
 export function backupStatus(store: ProviderDataStoreBackups): ProviderBackupStatus {
 	const backups = store.backups
 	if (backups.state !== 'read') return backups.state
-	if (backups.newest === null) return backups.expectedSince === null && backups.schedule !== null ? 'pending' : 'none'
-	if (backups.expectedSince === null) return 'unscheduled'
+	if (backups.newest === null) return backups.scheduleJudged && backups.expectedSince === null ? 'pending' : 'none'
+	if (!backups.scheduleJudged) return 'unscheduled'
+	// A judged schedule with no run due yet (a store younger than its first run) has missed nothing.
+	if (backups.expectedSince === null) return 'ok'
 	return Date.parse(backups.newest.at) < Date.parse(backups.expectedSince) ? 'overdue' : 'ok'
 }
 

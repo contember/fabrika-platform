@@ -47,17 +47,18 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   ADR-0058) and `appPeople.apps`. `mayOpen` gives each rail page the rule its LOADER needs, so a page in the rail loads: the
   overview needs `app.manage`, `namespace.manage` and `deploy.read` globally, Applications `app.manage` globally,
   Deploy runs `deploy.read` in any scope, Operations `operations.read` in any scope, Access's Users any IAM administration, every other Access page (External applications included) and
-  Settings → Branding, Passwords and Provisioning the installation's, and Settings itself any one of its tiles. The root layout drops the rest,
+  Settings → Branding, Passwords and Provisioning the installation's, Settings → Database backups `namespace.manage` globally, and Settings itself any one of its tiles. The root layout drops the rest,
   answers a hidden page reached by URL with "not available", and shows the no-access page when nothing is left. A
   part no service answered is `null` and reads as usable, so an outage still shows its own page. Controls use
   `mayDo` at the object's app and environment (`ConsoleAccessContext`). The action names come from the contracts:
   `CONTROL_ACTIONS` (`@fabrika/control-contract`) and `OPERATIONS_ACTIONS` (`@fabrika/operations-contract/access`).
 - **The rail holds day-to-day work; Settings holds what is set once** (`routes/settings/index.tsx`, `lib/settings.ts`).
-  Namespaces, Source connection, Branding, Password policy, Provisioning, External applications and Telemetry sources
-  are large tiles on `/settings`, grouped by plane, each with a state read after the page on its own (a failed
+  Namespaces, Database backups, Source connection, Branding, Password policy, Provisioning, External applications and
+  Telemetry sources are large tiles on `/settings`, grouped by plane, each with a state read after the page on its own (a failed
   read leaves the tile without one). Each keeps its address and its own `mayOpen` rule: `workspaceGate` reads the page's
   rule (`PAGES` in `_layout.tsx`), never Settings', and the rail's Settings item stays lit on all of them. Mail stays
-  in the rail: it is a message log with a held-mail queue. A new page that is configured once goes to `SETTINGS_GROUPS`.
+  in the rail: it is a message log with a held-mail queue. Database backups sits beside Namespaces, whose stores it
+  reads: a status read, but of what the installation is set up with. A new page that is configured once goes to `SETTINGS_GROUPS`.
 - **Settings → Branding edits the installation's client logo, which IAM keeps (ADR-0066).** The page calls IAM's
   `brand.set` / `brand.clear`, then Control's `namespaces.republishAll` when the caller holds `namespace.manage`, so the
   proxies of every namespace publish it; IAM's pages show it at once. `lib/branding.ts` holds a chosen file to

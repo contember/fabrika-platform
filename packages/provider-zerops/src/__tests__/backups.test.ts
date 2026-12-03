@@ -40,6 +40,7 @@ describe('readBackupPeriod', () => {
 		expect(readBackupPeriod('0 */6 * * *', NOW)).toEqual({ text: 'cron "0 */6 * * *" (UTC)', expectedSince: null })
 		expect(readBackupPeriod('61 * * * *', NOW)).toEqual({ text: 'cron "61 * * * *" (UTC)', expectedSince: null })
 		expect(readBackupPeriod('', NOW)).toEqual({ text: null, expectedSince: null })
+		expect(summarizeBackups(config('0 */6 * * *'), [], NOW)).toMatchObject({ scheduleJudged: false, expectedSince: null })
 	})
 })
 
@@ -55,6 +56,7 @@ describe('summarizeBackups', () => {
 		expect(summarizeBackups(config('0 * * * *'), files, NOW)).toEqual({
 			state: 'read',
 			schedule: 'every hour at :00 UTC',
+			scheduleJudged: true,
 			retention: 'at most 50 backups and 5 GiB; at least 7 daily, 4 weekly and 3 monthly',
 			expectedSince: '2026-12-03T08:00:00.000Z',
 			count: 3,
@@ -71,7 +73,7 @@ describe('summarizeBackups', () => {
 
 	test('a store created after the due run is not due a backup from it', () => {
 		const young = summarizeBackups(config('31 0 * * *'), [], NOW, new Date('2026-12-03T05:00:00Z'))
-		expect(young).toMatchObject({ schedule: 'every day at 00:31 UTC', expectedSince: null, newest: null })
+		expect(young).toMatchObject({ schedule: 'every day at 00:31 UTC', scheduleJudged: true, expectedSince: null, newest: null })
 		const old = summarizeBackups(config('31 0 * * *'), [], NOW, new Date('2026-12-02T05:00:00Z'))
 		expect(old).toMatchObject({ expectedSince: '2026-12-03T00:31:00.000Z' })
 	})
@@ -145,7 +147,7 @@ describe('createZeropsBackups', () => {
 		expect(read[4]?.backups).toMatchObject({ count: 0, newest: null, schedule: 'every day at 00:31 UTC' })
 	})
 
-	test('a project it cannot read, or none to read, is one unreadable entry of its placement', async () => {
+	test('a project it cannot read is one unreadable entry of its placement; a namespace without one yet holds none', async () => {
 		const read = await createZeropsBackups({ api }).read({
 			namespaces: [namespace('gone', 'missing-project'), namespace('pending', undefined)],
 			now: NOW,
@@ -163,12 +165,6 @@ describe('createZeropsBackups', () => {
 				name: 'project',
 				kind: 'database',
 				backups: { state: 'unreadable', reason: 'the Zerops API answered 404 projectNotFound' },
-			},
-			{
-				placement: { kind: 'namespace', namespaceId: 'pending' },
-				name: 'project',
-				kind: 'database',
-				backups: { state: 'unreadable', reason: 'the namespace has no Zerops project yet' },
 			},
 		])
 	})

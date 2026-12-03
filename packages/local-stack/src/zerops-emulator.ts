@@ -59,8 +59,8 @@ const DEFAULT_BACKUP_OFFSET_MS = 31 * 60_000
 const platformTime = (ms: number): string => `${new Date(ms).toISOString().slice(0, 19)}Z`
 
 /**
- * The platform's own daily backups of a PostgreSQL service since it was created, the newest seven as the default
- * retention keeps (`minDaily`), each named by its UTC start. Derived from the clock, never stored, so a run of the double
+ * The platform's own daily backups of a PostgreSQL service since it was created, each named by its UTC start. The double
+ * lists only the newest seven (`minDaily`), a simplification: the platform keeps more, up to `maxTotalFiles`. Derived from the clock, never stored, so a run of the double
  * shows the schedule without a timer. A service from an older state file, with no `created`, has none.
  */
 const automaticBackupNames = (service: ServiceRecord, now: number): string[] => {

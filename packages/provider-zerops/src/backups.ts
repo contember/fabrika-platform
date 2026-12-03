@@ -105,6 +105,7 @@ export const summarizeBackups = (
 	return {
 		state: 'read',
 		schedule: schedule.text,
+		scheduleJudged: schedule.expectedSince !== null,
 		retention: describeRetention(config.retentionPolicy ?? config.defaultRetentionPolicy),
 		expectedSince: expectedSince?.toISOString() ?? null,
 		count: files.length,
@@ -126,15 +127,16 @@ const unreadable = (error: unknown): ProviderDataStoreBackupState => {
 
 interface Placement {
 	readonly placement: ProviderDataStorePlacement
-	/** The project to read; a reason instead when there is none to read. */
-	readonly project: { readonly id: string } | { readonly missing: string }
+	/** The project to read; a reason instead when it cannot be known, null when there is none yet. */
+	readonly project: { readonly id: string } | { readonly missing: string } | null
 }
 
 const namespacePlacement = (namespace: ProviderDeploymentNamespace): Placement => {
 	const placement: ProviderDataStorePlacement = { kind: 'namespace', namespaceId: namespace.id }
 	try {
 		const projectId = decodeEnvelope('namespace target', 'zerops', namespace.target, zeropsNamespaceTargetCodec).projectId
-		return { placement, project: projectId === undefined ? { missing: 'the namespace has no Zerops project yet' } : { id: projectId } }
+		// A namespace still provisioning, or failed before its project, holds no store yet.
+		return { placement, project: projectId === undefined ? null : { id: projectId } }
 	} catch {
 		return { placement, project: { missing: 'the namespace target could not be read' } }
 	}
@@ -165,6 +167,7 @@ export const createZeropsBackups = (options: ZeropsBackupsOptions): ProviderBack
 	}
 
 	const readPlacement = async ({ placement, project }: Placement, now: Date, signal: AbortSignal): Promise<ProviderDataStoreBackups[]> => {
+		if (project === null) return []
 		if ('missing' in project) {
 			return [{ placement, name: 'project', kind: 'database', backups: { state: 'unreadable', reason: project.missing } }]
 		}

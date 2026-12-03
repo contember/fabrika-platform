@@ -131,7 +131,7 @@ function StoreDetail({ store }: { store: ProviderBackupStoreDto }) {
 			</td>
 			<td>
 				{store.count === 0 ? 'None' : `${store.count} ${store.count === 1 ? 'backup' : 'backups'}`}
-				{store.oldestAt !== null && <>· oldest {fmtDate(isoSeconds(store.oldestAt))}</>}
+				{store.oldestAt !== null && <>{' · '}oldest {fmtDate(isoSeconds(store.oldestAt))}</>}
 				<div className="muted small">
 					{store.schedule === null ? 'No schedule' : `Taken ${store.schedule}`}
 					{store.retention !== null && <>; retention {store.retention}</>}
