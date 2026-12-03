@@ -278,10 +278,12 @@ interface InstanceMigration {
 /**
  * The migration record read at a cold start beside the barrier's state, and how many events that may write the record
  * (`FabrikaApplication`'s count) had started when it was read: only a boot that starts before another one uses it.
+ * `settled`: whether the read has answered, which a boot checks as it enters its critical section.
  */
 interface RecordAhead {
 	readonly read: Promise<StoredRecord | null>
 	readonly writers: number
+	settled: boolean
 }
 
 /** `store`, whose first read takes `ahead`, a read started before the boot; one that failed is no answer, and it reads again. */
@@ -705,9 +707,13 @@ export class FabrikaApplication {
 			return null
 		}
 		const read = r2MigrationRecordStore(this.#env[CLOUDFLARE_FILES_BINDING], this.#object).read()
+		const ahead: RecordAhead = { read, writers: this.#recordWriters, settled: false }
 		// Its failure belongs to the boot that takes it, which reads again; one no boot takes is dropped.
-		read.catch(() => {})
-		return { read, writers: this.#recordWriters }
+		const settle = () => {
+			ahead.settled = true
+		}
+		read.then(settle, settle)
+		return ahead
 	}
 
 	#keySource(): InstanceKeySource {
@@ -791,7 +797,9 @@ export class FabrikaApplication {
 	 */
 	#boot(policy: MigrationPolicy, ahead: RecordAhead | null): Promise<Outcome> {
 		return this.#state.blockConcurrencyWhile(async () => {
-			const read = ahead !== null && ahead.writers === this.#recordWriters ? ahead.read : null
+			// workerd delivers an I/O started outside a critical section only after the section ends: a read ahead still
+			// under way, awaited here, would hold the boot until workerd resets the object (30 s). The boot reads again.
+			const read = ahead !== null && ahead.settled && ahead.writers === this.#recordWriters ? ahead.read : null
 			this.#recordWriters++
 			let instance: InstanceMigration
 			try {

@@ -1303,7 +1303,11 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   retried by the next one. The cold start of an ordinary event or of the alarm reads the migration record beside it, and
   an ordinary event's also IAM's key set (`#readAhead`): a read that failed is no answer, and the boot or the
   verification reads again; the record read stands for the boot's own read only when no other boot and no ops request
-  started since it (nor was one under way).
+  started since it (nor was one under way). The boot takes the record read only when it has answered by the time the
+  boot enters `blockConcurrencyWhile`, and reads again otherwise; it never waits for it before entering, which would let
+  a restriction be acknowledged before a boot allowed in `open` migrates. workerd delivers an I/O started outside a
+  critical section only after the section ends: never await, inside a critical section (a boot, a storage transaction),
+  a call started outside it.
   The isolate's verifier asks IAM through the key source of the instance whose event runs (`ObjectScope.keys`,
   `instanceKeySource`): its concurrent calls share one under way, never another instance's, since in workerd a promise
   another context started may never settle. `@fabrika/jwks` keeps no call under way in its cache for the same reason.
