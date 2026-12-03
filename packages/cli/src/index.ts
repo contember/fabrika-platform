@@ -46,8 +46,9 @@ to its config); on Cloudflare that is all it does.
 Run \`fabrika app dev --help\` for its surface.
 
 \`app register\` compiles the manifest in memory, exactly as \`app build\` would, and sends the request
-\`control register --manifest=<path>\` sends for it. It writes no file, CREATES only, and reads the
-control credential from FABRIKA_CONTROL_KEY alone; a changed manifest is \`control apps environments put\`.
+\`control register --manifest=<path>\` sends for it. It writes no file, CREATES only, and takes the control
+credential as every \`control\` command does: FABRIKA_CONTROL_KEY, or the grant FABRIKA_CONTROL_CREDENTIAL_HELPER
+holds after \`fabrika control auth device\`. A changed manifest is \`control apps environments put\`.
 A bare \`--trigger-ref\` is a branch (\`deploy/prod\` deploys on a push to \`refs/heads/deploy/prod\`); a tag needs
 \`refs/tags/<tag>\` or a glob such as \`refs/tags/v*\`. \`fabrika control --help\` lists every form.
 
