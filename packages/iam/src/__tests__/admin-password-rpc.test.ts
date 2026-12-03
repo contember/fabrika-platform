@@ -12,6 +12,8 @@ import { mintToken } from '../tokens'
 import { CONSOLE_APP, createHarness, type Harness, seedGrant, seedService, seedUser, TEST_SIGNING_ENV, TEST_SIGNING_KEYS } from './helpers/harness'
 
 const ORIGIN = 'https://iam.example.com'
+const APP = 'crm'
+const APP_ORIGIN = 'https://crm.example.test'
 const exec = { waitUntil() {} }
 
 interface EnvOptions {
@@ -96,6 +98,22 @@ function directContext(h: Harness, services: Services, adminId: string): AdminCo
 		client: { ip: null, userAgent: null },
 		ctx: exec,
 	}
+}
+
+function storedActionApps(h: Harness, principalId: string): (string | null)[] {
+	return h.sqlite.query<{ app: string | null }, [string]>('SELECT app FROM password_action_tokens WHERE principal_id = ? ORDER BY created_at, id')
+		.all(principalId)
+		.map((row) => row.app)
+}
+
+async function failureOf(run: () => Promise<unknown>): Promise<{ status: number; message: string }> {
+	try {
+		await run()
+	} catch (cause) {
+		if (cause instanceof AdminUseCaseError) return { status: cause.httpStatus, message: cause.message }
+		throw cause
+	}
+	throw new Error('expected an admin use-case failure')
 }
 
 function storedPassword() {
@@ -378,6 +396,112 @@ describe('password administration delivery and audit', () => {
 		expect(result.delivery).toBe('manual')
 		if (result.delivery !== 'manual') throw new Error('expected manual reset')
 		expect(result.url).toStartWith(`${ORIGIN}/auth/password/reset#token=`)
+	})
+
+	test('an action without an application keeps none and names none in its link', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'no-app@example.com' })
+		const c = directContext(h, passwordServices(h), adminId)
+
+		const result = await adminUseCases.issuePasswordEnrollment(c, { principalId: user })
+
+		if (result.delivery !== 'manual') throw new Error('expected manual enrollment')
+		expect(result.url).toStartWith(`${ORIGIN}/auth/password/enroll#token=`)
+		expect(storedActionApps(h, user)).toEqual([null])
+	})
+
+	test('an action for an application keeps it, names it in its link and lands on its registered origin', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'crm-person@example.com' })
+		seedGrant(h.sqlite, user, 'viewer', null, APP)
+		await h.repositories.handoff.setReturnOrigins(APP, [APP_ORIGIN])
+		const c = directContext(h, passwordServices(h), adminId)
+
+		const result = await adminUseCases.issuePasswordEnrollment(c, { principalId: user, app: APP })
+
+		if (result.delivery !== 'manual') throw new Error('expected manual enrollment')
+		expect(result.url).toStartWith(`${ORIGIN}/auth/password/enroll?app=${APP}#token=`)
+		expect(storedActionApps(h, user)).toEqual([APP])
+		const audit = h.sqlite.query<{ metadata: string | null }, []>(
+			"SELECT metadata FROM audit_events WHERE action = 'iam.password.enrollment.issue'",
+		).get()
+		expect(audit?.metadata).toBe(`{"delivery":"manual","app":"${APP}"}`)
+
+		const token = actionToken(result.url)
+		if (token === null) throw new Error('expected action token')
+		const complete = await createIamApp().fetch(
+			new Request(`${ORIGIN}/auth/password/enroll?app=${APP}`, {
+				method: 'POST',
+				headers: { origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'content-type': 'application/x-www-form-urlencoded' },
+				body: new URLSearchParams({ token, password: 'a secure password for the application' }),
+			}),
+			env(h),
+			exec,
+		)
+		expect(complete.status).toBe(302)
+		expect(complete.headers.get('Location')).toBe(`${APP_ORIGIN}/`)
+	})
+
+	test('a reset for an application keeps it the same way', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'crm-reset@example.com' })
+		await h.repositories.passwords.upsertCredential(user, storedPassword())
+		seedGrant(h.sqlite, user, 'viewer', null, APP)
+		await h.repositories.handoff.setReturnOrigins(APP, [APP_ORIGIN])
+		const c = directContext(h, passwordServices(h), adminId)
+
+		const result = await adminUseCases.issuePasswordReset(c, { principalId: user, app: APP })
+
+		if (result.delivery !== 'manual') throw new Error('expected manual reset')
+		expect(result.url).toStartWith(`${ORIGIN}/auth/password/reset?app=${APP}#token=`)
+		expect(storedActionApps(h, user)).toEqual([APP])
+	})
+
+	test('an application without a registered origin is refused, and nothing is issued', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'no-origin@example.com' })
+		seedGrant(h.sqlite, user, 'viewer', null, APP)
+		const c = directContext(h, passwordServices(h), adminId)
+
+		const failure = await failureOf(() => adminUseCases.issuePasswordEnrollment(c, { principalId: user, app: APP }))
+
+		expect(failure).toEqual({ status: 409, message: 'application has no registered origin' })
+		expect(storedActionApps(h, user)).toEqual([])
+		expect((await h.repositories.passwords.getAccount(user))?.state ?? 'disabled').toBe('disabled')
+	})
+
+	test('a person without an active grant at the application is refused, a cross-app grant included', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		await h.repositories.handoff.setReturnOrigins(APP, [APP_ORIGIN])
+		await h.repositories.handoff.setReturnOrigins('other-app', ['https://other.example.test'])
+		const user = seedUser(h.sqlite, { sub: null, email: 'elsewhere@example.com' })
+		seedGrant(h.sqlite, user, 'viewer', null, 'other-app')
+		// A grant with no app is cross-app, which reaches only a platform audience, never an application's token.
+		seedGrant(h.sqlite, user, 'viewer', null, null)
+		const expired = seedGrant(h.sqlite, user, 'viewer', null, APP)
+		h.sqlite.run('UPDATE grants SET expires_at = ? WHERE id = ?', [Math.floor(Date.now() / 1000) - 60, expired])
+		const c = directContext(h, passwordServices(h), adminId)
+
+		const failure = await failureOf(() => adminUseCases.issuePasswordEnrollment(c, { principalId: user, app: APP }))
+
+		expect(failure).toEqual({ status: 409, message: 'principal holds no grant at the application' })
+		expect(storedActionApps(h, user)).toEqual([])
+	})
+
+	test('an empty application id is a malformed request', async () => {
+		const h = createHarness()
+		const { bearer } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'empty-app@example.com' })
+
+		const response = await call(h, 'passwords.issueEnrollment', { principalId: user, app: '' }, { bearer })
+
+		expect(response.status).toBe(400)
+		expect(storedActionApps(h, user)).toEqual([])
 	})
 
 	test('disable works for a soft-disabled user and revokes only password-origin sessions', async () => {

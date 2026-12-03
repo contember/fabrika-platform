@@ -407,7 +407,12 @@ The application of a request is:
 - a handoff sign-in's `?app=`; its forgot-password link carries the same app;
 - an invitation's application, named in the mailed link;
 - a password action's stored application: the one its forgot-password request
-  came from.
+  came from, or the one an administrator named when issuing it
+  (`passwords.issueEnrollment` and `passwords.issueReset` take an optional
+  `app`). An administrator's action without `app` is the installation's and
+  lands on the console. With `app`, the application must have a registered
+  return origin and the person an active grant at it, or the call answers 409
+  and issues nothing.
 
 An application IAM does not know, or one without a `locale`, has no language of
 its own. Without a `displayName`, the sign-in and password pages and mails name

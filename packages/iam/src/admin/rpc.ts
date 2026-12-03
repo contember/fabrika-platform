@@ -49,6 +49,7 @@ const optionalNullableString = z.string().nullable().optional()
 const appInput = z.object({ app: nonEmpty })
 const pageInput = { before: z.string().optional(), limit: z.number().finite().optional() }
 const principalIdInput = z.object({ principalId: nonEmpty })
+const issuePasswordActionInput = z.object({ principalId: nonEmpty, app: nonEmpty.optional() })
 const shareLinkIdInput = z.object({ id: nonEmpty })
 const authorization = {
 	roleKey: nonEmpty.optional(),
@@ -122,10 +123,10 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 	}),
 	passwords: t.router({
 		issueEnrollment: t.procedure
-			.input(principalIdInput)
+			.input(issuePasswordActionInput)
 			.mutation(({ ctx, input }) => adminUseCases.issuePasswordEnrollment(context(ctx), input)),
 		issueReset: t.procedure
-			.input(principalIdInput)
+			.input(issuePasswordActionInput)
 			.mutation(({ ctx, input }) => adminUseCases.issuePasswordReset(context(ctx), input)),
 		disable: t.procedure
 			.input(principalIdInput)

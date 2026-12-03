@@ -1,8 +1,9 @@
-import { type OkResponse, type PasswordActionDelivery, type PrincipalIdInput } from '@fabrika/iam-contract'
+import { type IssuePasswordActionInput, type OkResponse, type PasswordActionDelivery, type PrincipalIdInput } from '@fabrika/iam-contract'
 
-import { INSTALLATION_PRESENTATION } from '../app-presentation'
+import { type AppPresentation, INSTALLATION_PRESENTATION, presentationFor } from '../app-presentation'
 import { type PrincipalRow } from '../db'
 import { deliverPasswordAction, issuePasswordAction } from '../password-service'
+import { reachesCrossAppAuthority } from '../resolve'
 import { type AdminContext, adminEvent, fail } from './context'
 import { requireActableTarget } from './user-admin'
 
@@ -19,20 +20,44 @@ async function passwordUser(c: AdminContext, id: string, requireActive: boolean 
 	return principal
 }
 
+/**
+ * The application an administrator's action is for. Without one it belongs to the installation: its page and mail
+ * speak the person's language, else IAM's default, and it lands on the installation's landing. With one it is that
+ * application's, as an action its own forgot-password link issues, and lands on its first registered return origin.
+ * `app` picks words and a registered landing, never authority, but the administrator names it for a person who is to
+ * end up inside, so both halves are checked here and refused rather than quietly replaced by the installation's:
+ * an application with no registered origin would land on the console after all, and a person without an active grant
+ * at the application would land on a page that refuses them.
+ */
+async function actionPresentation(c: AdminContext, principal: PrincipalRow, app: string | undefined): Promise<AppPresentation> {
+	if (app === undefined) return INSTALLATION_PRESENTATION
+	// An e-mail shows no brand (`INSTALLATION_PRESENTATION`), and the action keeps only the application and the language.
+	const presentation = await presentationFor(c.services, app, { brand: null })
+	if (presentation.app !== app || presentation.landing === null) return fail(409, 'application has no registered origin')
+	// The grants a token for the application would read: a cross-app grant reaches only a platform audience (ADR-0022 rule 6).
+	const grants = await c.services.repositories.grants.getActiveGrantsForApp(principal.id, app, {
+		includeCrossApp: reachesCrossAppAuthority(c.services.config, app),
+	})
+	if (grants.length === 0) return fail(409, 'principal holds no grant at the application')
+	return presentation
+}
+
 async function passwordDelivery(
 	c: AdminContext,
 	principal: PrincipalRow,
 	purpose: 'enrollment' | 'reset',
+	app: string | undefined,
 ): Promise<PasswordActionDelivery> {
 	const delivery = c.services.email === null ? 'manual' : 'email'
 	// A manual URL lets its holder set the person's password, which outlives a later OIDC claim of that row (ADR-0058).
 	if (delivery === 'manual' && c.administration.kind === 'users') {
 		return fail(403, `without an email sender, only an installation administrator receives a password ${purpose} link`)
 	}
+	const presentation = await actionPresentation(c, principal, app)
+	const metadata = presentation.app === null ? { delivery } : { delivery, app: presentation.app }
 	// The token, the enrollment opt-in and the record commit together; the email is an effect after that.
-	// An administrator's action belongs to the installation: its page and mail speak the person's language, else IAM's default.
-	const action = await issuePasswordAction(c.services, { principal, purpose, issuedBy: c.admin.id, presentation: INSTALLATION_PRESENTATION }, {
-		audit: adminEvent(c, { action: `iam.password.${purpose}.issue`, resourceType: 'principal', resourceId: principal.id, metadata: { delivery } }),
+	const action = await issuePasswordAction(c.services, { principal, purpose, issuedBy: c.admin.id, presentation }, {
+		audit: adminEvent(c, { action: `iam.password.${purpose}.issue`, resourceType: 'principal', resourceId: principal.id, metadata }),
 		enableEnrollment: purpose === 'enrollment',
 	})
 	if (c.services.email === null) {
@@ -54,18 +79,18 @@ async function passwordDelivery(
 	return { delivery: 'email', email: principal.email, expiresAt: action.expiresAt }
 }
 
-export async function issuePasswordEnrollmentUseCase(c: AdminContext, input: PrincipalIdInput): Promise<PasswordActionDelivery> {
+export async function issuePasswordEnrollmentUseCase(c: AdminContext, input: IssuePasswordActionInput): Promise<PasswordActionDelivery> {
 	const principal = await passwordUser(c, input.principalId)
 	const account = await c.services.repositories.passwords.getAccount(principal.id)
 	if (account?.state === 'enabled') return fail(409, 'password authentication is already enabled')
-	return passwordDelivery(c, principal, 'enrollment')
+	return passwordDelivery(c, principal, 'enrollment', input.app)
 }
 
-export async function issuePasswordResetUseCase(c: AdminContext, input: PrincipalIdInput): Promise<PasswordActionDelivery> {
+export async function issuePasswordResetUseCase(c: AdminContext, input: IssuePasswordActionInput): Promise<PasswordActionDelivery> {
 	const principal = await passwordUser(c, input.principalId)
 	const account = await c.services.repositories.passwords.getAccount(principal.id)
 	if (account?.state !== 'enabled') return fail(409, 'password authentication is not enabled')
-	return passwordDelivery(c, principal, 'reset')
+	return passwordDelivery(c, principal, 'reset', input.app)
 }
 
 export async function disablePasswordUseCase(c: AdminContext, input: PrincipalIdInput): Promise<OkResponse> {
