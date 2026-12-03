@@ -142,8 +142,11 @@ export type AwsControlClients = Omit<AwsDeployClients, 'credentials' | 'ssm'> & 
 	readonly cloudFormation: Pick<CloudFormationClient, 'findStack' | 'describeStack' | 'getTemplate' | 'createStack' | 'updateStack'>
 	/** A namespace proxy's certificates (`proxy-certificates.ts`). */
 	readonly acm: Pick<AcmClient, 'requestCertificate' | 'describeCertificate'>
-	/** The installation listener's rules, which a namespace host's rule priority is chosen against (`host-rules.ts`). */
-	readonly elb: Pick<ElbClient, 'describeRules'>
+	/**
+	 * The installation listener's rules, which a namespace host's rule priority is chosen against (`host-rules.ts`), and
+	 * whether a balancer forwards to a namespace's target group yet (`proxy-service.ts`).
+	 */
+	readonly elb: Pick<ElbClient, 'describeRules' | 'targetGroupAttached'>
 }
 
 export interface AwsControlProviderOptions {

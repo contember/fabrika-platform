@@ -38,7 +38,15 @@ export interface ListenerRule {
 export interface ElbClient {
 	/** Every rule of the listener `listenerArn`. */
 	describeRules(listenerArn: string, signal?: AbortSignal): Promise<readonly ListenerRule[]>
+	/**
+	 * Whether a load balancer forwards to the target group `targetGroupArn` (a listener's rule or default action names it).
+	 * ECS refuses a service whose `loadBalancers` name a target group no balancer forwards to (`InvalidParameterException`).
+	 */
+	targetGroupAttached(targetGroupArn: string, signal?: AbortSignal): Promise<boolean>
 }
+
+/** A target group's ARN: `targetgroup/<name of 1-32>/<16 hex digits>`. */
+const TARGET_GROUP_ARN = /^arn:aws(?:-[a-z]{1,10}){0,2}:elasticloadbalancing:[a-z0-9-]{1,32}:\d{12}:targetgroup\/[A-Za-z0-9-]{1,32}\/[0-9a-f]{16}$/
 
 const RULE_ARN = /^arn:aws(?:-[a-z]{1,10}){0,2}:elasticloadbalancing:[a-z0-9-]{1,32}:\d{12}:listener-rule\/app\/[A-Za-z0-9-/]{1,128}$/
 const PRIORITY = /^[1-9]\d{0,4}$/
@@ -108,6 +116,23 @@ export function elbClient(options: AwsClientOptions): ElbClient {
 				marker = answer.next
 			}
 			throw new AwsError('DescribeRules', 'too_many_pages', 200, null, false)
+		},
+
+		async targetGroupAttached(targetGroupArn, signal) {
+			if (!TARGET_GROUP_ARN.test(targetGroupArn)) throw new Error('Elastic Load Balancing: the target group is not one it takes')
+			return query.call(
+				'DescribeTargetGroups',
+				{ 'TargetGroupArns.member.1': targetGroupArn },
+				(result) => {
+					// An answer that does not name the group asked for is no answer: a missing group is an error of its own.
+					const group = result === null
+						? undefined
+						: members(result, 'TargetGroups').find((member) => xmlText(member, 'TargetGroupArn') === targetGroupArn)
+					if (group === undefined) throw new AwsError('DescribeTargetGroups', 'invalid_answer', 200, null, false)
+					return members(group, 'LoadBalancerArns').length > 0
+				},
+				signal,
+			)
 		},
 	}
 }

@@ -82,7 +82,7 @@ export type AwsProxyClients =
 		readonly ssm: AwsProxyBuildClients['ssm'] & AwsProxyServiceClients['ssm'] & AwsProxyRolloutClients['ssm']
 		// The hosts stack's calls (`ensureAwsProxyHosts`), and the listener's rules it reads.
 		readonly cloudFormation: Pick<CloudFormationClient, 'findStack' | 'describeStack' | 'getTemplate' | 'createStack' | 'updateStack'>
-		readonly elb: Pick<ElbClient, 'describeRules'>
+		readonly elb: Pick<ElbClient, 'describeRules' | 'targetGroupAttached'>
 	}
 
 /** What a namespace's proxy is republished with: Control's configuration and calls. */

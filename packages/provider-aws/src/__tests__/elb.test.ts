@@ -1,6 +1,6 @@
 // The Elastic Load Balancing client against the fake query endpoint: a listener's rules read page by page with their
 // priority, host values and forward target groups; an answer of another form refused; a listener of another form
-// refused before anything is sent.
+// refused before anything is sent; whether a load balancer forwards to a target group.
 
 import { describe, expect, test } from 'bun:test'
 import { ELB, elbClient } from '../aws/elb'
@@ -77,6 +77,24 @@ describe('elbClient', () => {
 		await expect(elbClient(denied.options).describeRules(LISTENER)).rejects.toMatchObject({ code: 'ListenerNotFound' })
 		const { options, calls } = fakeAwsQuery(ELB, {})
 		await expect(elbClient(options).describeRules('arn:aws:s3:::bucket')).rejects.toThrow('the listener')
+		expect(calls).toEqual([])
+	})
+
+	test('a target group is attached while a load balancer forwards to it; an answer of another group is no answer', async () => {
+		const group = (balancers: string) =>
+			`<TargetGroups><member><TargetGroupArn>${GROUP}</TargetGroupArn><LoadBalancerArns>${balancers}</LoadBalancerArns></member></TargetGroups>`
+		const balancer = '<member>arn:aws:elasticloadbalancing:eu-central-1:123456789012:loadbalancer/app/fabrika-apps/0123456789abcdef</member>'
+		const attached = fakeAwsQuery(ELB, { DescribeTargetGroups: () => group(balancer) })
+		expect(await elbClient(attached.options).targetGroupAttached(GROUP)).toBe(true)
+		expect(attached.calls).toEqual([{ action: 'DescribeTargetGroups', parameters: { 'TargetGroupArns.member.1': GROUP } }])
+		const alone = fakeAwsQuery(ELB, { DescribeTargetGroups: () => group('') })
+		expect(await elbClient(alone.options).targetGroupAttached(GROUP)).toBe(false)
+		const other = fakeAwsQuery(ELB, {
+			DescribeTargetGroups: () => group(balancer).replace(GROUP, GROUP.replace('0123456789abcdef', 'fedcba9876543210')),
+		})
+		await expect(elbClient(other.options).targetGroupAttached(GROUP)).rejects.toMatchObject({ code: 'invalid_answer' })
+		const { options, calls } = fakeAwsQuery(ELB, {})
+		await expect(elbClient(options).targetGroupAttached('arn:aws:s3:::bucket')).rejects.toThrow('the target group')
 		expect(calls).toEqual([])
 	})
 })

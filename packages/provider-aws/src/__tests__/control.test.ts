@@ -179,7 +179,7 @@ class Fake {
 			},
 			describeCertificate: async () => null,
 		},
-		elb: { describeRules: async () => [] },
+		elb: { describeRules: async () => [], targetGroupAttached: async () => true },
 		ecr: {
 			ensureRepository: async (name) => {
 				this.calls.push(`ensureRepository ${name}`)

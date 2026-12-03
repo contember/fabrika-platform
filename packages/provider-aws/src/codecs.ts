@@ -122,6 +122,12 @@ export interface AwsNamespaceTarget {
 	readonly proxyServiceTaskDefinitionArn?: string
 	readonly proxyServiceFingerprint?: string
 	readonly proxyServiceUpdated?: true
+	/**
+	 * Recorded with `proxyServiceUpdated` when the service was last set without the balancer: no listener rule forwarded to
+	 * the namespace's target group yet, and ECS refuses a service behind a group no load balancer forwards to. Absent: set
+	 * with it, as every service was before this field. A pass that finds the group's state changed sets the service again.
+	 */
+	readonly proxyServiceUnbalanced?: true
 	/** Once the service's deployment of the recorded revision completed, and the secrets it no longer names were deleted. */
 	readonly proxyServiceRolledOut?: true
 	/**
@@ -228,6 +234,7 @@ const namespaceTargetSchema = z.object({
 	proxyServiceTaskDefinitionArn: z.string().regex(TASK_DEFINITION_ARN).optional(),
 	proxyServiceFingerprint: z.string().regex(SHA256_HEX).optional(),
 	proxyServiceUpdated: z.literal(true).optional(),
+	proxyServiceUnbalanced: z.literal(true).optional(),
 	proxyServiceRolledOut: z.literal(true).optional(),
 	proxyHostsFailure: z.enum(['pending', 'failed', 'defaultForwards']).optional(),
 	proxyCertificates: z
@@ -261,6 +268,9 @@ const namespaceTargetSchema = z.object({
 }).refine((target) => (target.proxyServiceTaskDefinitionArn === undefined) === (target.proxyServiceFingerprint === undefined), {
 	message: "the proxy service's revision is recorded with its fingerprint",
 	path: ['proxyServiceFingerprint'],
+}).refine((target) => target.proxyServiceUnbalanced === undefined || target.proxyServiceUpdated === true, {
+	message: "the proxy service's balancer is recorded with its update",
+	path: ['proxyServiceUpdated'],
 }).refine((target) => target.proxyServiceUpdated === undefined || target.proxyServiceTaskDefinitionArn !== undefined, {
 	message: "the proxy service's update is recorded with its revision",
 	path: ['proxyServiceTaskDefinitionArn'],

@@ -130,6 +130,7 @@ class Fake {
 				},
 				elb: {
 					describeRules: async () => this.rules,
+					targetGroupAttached: async () => true,
 				},
 				codeBuild: {
 					startBuild: async (start) => {

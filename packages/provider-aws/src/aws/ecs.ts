@@ -221,9 +221,11 @@ export interface EcsServiceConnectClient {
 	readonly namespaceArn: string
 	/**
 	 * The balancer's target group its tasks register in, by their address, at `port` of `container`; sent with every
-	 * `createService` and `updateService` this client makes. ECS's service-linked role registers them.
+	 * `createService` and `updateService` this client makes. ECS's service-linked role registers them. `null`: none, and
+	 * an update takes away the one the service has (ECS refuses a target group no load balancer forwards to, so a proxy
+	 * runs without one until a listener rule names its group).
 	 */
-	readonly balancer?: EcsBalancerTarget
+	readonly balancer?: EcsBalancerTarget | null
 }
 
 /** Where a service's tasks are registered behind a load balancer. */
@@ -583,9 +585,13 @@ function serviceConnectOf(connect: EcsServiceConnect | EcsServiceConnectClient):
 export const TARGET_GROUP_ARN =
 	/^arn:aws(?:-[a-z]{1,10}){0,2}:elasticloadbalancing:[a-z0-9-]{1,32}:\d{12}:targetgroup\/[A-Za-z0-9-]{1,32}\/[0-9a-f]{16}$/
 
-/** The `loadBalancers` and health check grace a service with a balancer target is sent, after its values were checked. */
-function balancerOf(connect: EcsServiceConnect | EcsServiceConnectClient): Record<string, unknown> {
+/**
+ * The `loadBalancers` and health check grace a service with a balancer target is sent, after its values were checked.
+ * A `null` target is sent as no load balancer on an update, which takes the service's away, and as nothing on a create.
+ */
+function balancerOf(connect: EcsServiceConnect | EcsServiceConnectClient, call: 'create' | 'update'): Record<string, unknown> {
 	if (!('balancer' in connect) || connect.balancer === undefined) return {}
+	if (connect.balancer === null) return call === 'update' ? { loadBalancers: [] } : {}
 	const { targetGroupArn, container, port } = connect.balancer
 	if (!TARGET_GROUP_ARN.test(targetGroupArn)) refuse('the target group')
 	if (!ECS_NAME.test(container)) refuse('the balanced container')
@@ -662,7 +668,7 @@ export function ecsClient(options: AwsJsonClientOptions, taskRunner?: AwsFunctio
 			if (!Number.isInteger(create.desiredCount) || create.desiredCount < 0 || create.desiredCount > MAX_DESIRED_COUNT) refuse('the desired count')
 			const networkConfiguration = awsvpcOf(create.network)
 			const serviceConnectConfiguration = serviceConnectOf(create.serviceConnect)
-			const balancer = balancerOf(create.serviceConnect)
+			const balancer = balancerOf(create.serviceConnect, 'create')
 			const created = await json.call(
 				'CreateService',
 				{
@@ -700,8 +706,9 @@ export function ecsClient(options: AwsJsonClientOptions, taskRunner?: AwsFunctio
 			if (!TASK_DEFINITION_ARN.test(taskDefinitionArn)) refuse('the task definition')
 			const networkConfiguration = awsvpcOf(network)
 			const serviceConnectConfiguration = serviceConnectOf(serviceConnect)
-			// Sent with every update of a service with a balancer target, so an update to another target group moves it there.
-			const balancer = balancerOf(serviceConnect)
+			// Sent with every update of a service with a balancer target, so an update to another target group moves it there,
+			// and a `null` target takes it away.
+			const balancer = balancerOf(serviceConnect, 'update')
 			const updated = await json.call(
 				'UpdateService',
 				{
