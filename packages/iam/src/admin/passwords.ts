@@ -1,4 +1,10 @@
-import { type IssuePasswordActionInput, type OkResponse, type PasswordActionDelivery, type PrincipalIdInput } from '@fabrika/iam-contract'
+import {
+	type IssuePasswordActionInput,
+	type OkResponse,
+	PASSWORD_ACTION_APP_REFUSALS,
+	type PasswordActionDelivery,
+	type PrincipalIdInput,
+} from '@fabrika/iam-contract'
 
 import { type AppPresentation, INSTALLATION_PRESENTATION, presentationFor } from '../app-presentation'
 import { type PrincipalRow } from '../db'
@@ -38,10 +44,10 @@ async function actionPresentation(c: AdminContext, principal: PrincipalRow, app:
 	const grants = await c.services.repositories.grants.getActiveGrantsForApp(principal.id, app, {
 		includeCrossApp: reachesCrossAppAuthority(c.services.config, app),
 	})
-	if (grants.length === 0) return fail(409, 'principal holds no grant at the application')
+	if (grants.length === 0) return fail(409, PASSWORD_ACTION_APP_REFUSALS.noGrant)
 	// An e-mail shows no brand (`INSTALLATION_PRESENTATION`), and the action keeps only the application and the language.
 	const presentation = await presentationFor(c.services, app, { brand: null })
-	if (presentation.app !== app || presentation.landing === null) return fail(409, 'application has no registered origin')
+	if (presentation.app !== app || presentation.landing === null) return fail(409, PASSWORD_ACTION_APP_REFUSALS.noOrigin)
 	return presentation
 }
 
