@@ -791,9 +791,13 @@ export type ManifestTextCompiler = (environment: string) => Promise<CompiledMani
 
 const IN_MEMORY_MANIFEST = 'the compiled manifest'
 
+/** A failure's message, an RPC refusal's with its type. */
+const messageOf = (error: unknown): string =>
+	error instanceof RpcError ? `${error.type}: ${error.message}` : error instanceof Error ? error.message : String(error)
+
 /** The message of a failure that ran with `value` in reach, with `value` cut out and named by `label`; none when empty. */
 const failureMessage = (error: unknown, value: string, label: string): string => {
-	const message = error instanceof RpcError ? `${error.type}: ${error.message}` : error instanceof Error ? error.message : String(error)
+	const message = messageOf(error)
 	return value === '' ? message : message.replaceAll(value, `[${label}]`)
 }
 
@@ -817,23 +821,22 @@ export const registerCompiledManifest = async (
 	}
 	const inputs = registrationInputs(flags)
 	// The client checks the credential: the key, or a grant the credential helper holds. The key, when set, is what a
-	// failure could quote; a grant's tokens never reach a compile or a refusal.
+	// failure could quote (`withoutControlKey` cuts it out); a grant's tokens never reach a compile or a refusal.
 	const client = controlClient(flags, env)
-	const controlKey = env['FABRIKA_CONTROL_KEY']?.trim() ?? ''
 	let body: RegisterAppRequest
 	try {
 		const compiled = await compile(inputs.env)
 		const manifest = parseJsonText(compiled.text, IN_MEMORY_MANIFEST)
 		body = registrationRequest(inputs, compiled.provider, manifest, IN_MEMORY_MANIFEST)
 	} catch (error) {
-		throw new Error(`Compile phase failed; nothing was registered. ${failureMessage(error, controlKey, 'FABRIKA_CONTROL_KEY')}`)
+		throw new Error(`Compile phase failed; nothing was registered. ${withoutControlKey(messageOf(error), env)}`)
 	}
 	let result: RegisterAppResponse
 	try {
 		result = await client.register(await withNamespacePublicOrigin(body, client))
 	} catch (error) {
 		throw new Error(
-			`Register phase failed after a successful compile; no manifest file was written. ${failureMessage(error, controlKey, 'FABRIKA_CONTROL_KEY')}`,
+			`Register phase failed after a successful compile; no manifest file was written. ${withoutControlKey(messageOf(error), env)}`,
 		)
 	}
 	emit(flags, result, () => registrationLine(result))
