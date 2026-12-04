@@ -13,10 +13,8 @@
 	},
 	"dependencies": {
 		"@fabrika/app": "0.9.0-dev.69",
-		"@fabrika/auth-core": "0.9.0-dev.69",
 		"@fabrika/db": "0.9.0-dev.69",
 		"@fabrika/provider-cloudflare": "0.9.0-dev.69",
-		"@fabrika/proxy-core": "0.9.0-dev.69",
 		"kysely": "0.29.6",
 		"zod": "^3.25.76"
 	},
