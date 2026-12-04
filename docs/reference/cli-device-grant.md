@@ -40,11 +40,14 @@ the IAM session that approved it.
 | `read`    | `deploy.read`, `data.read` at the app                  | `operations.read` at the app           |
 | `deploy`  | `read`, and `deploy.trigger`                           | `operations.read`                      |
 | `operate` | `deploy`, and `secret.manage`, `app.manage`            | `operations.read`, `operations.triage` |
+| `data`    | `data.read`, `data.manage` at the app                  | not covered                            |
 | `create`  | `app.manage` wherever the person holds it, with no app | not covered                            |
 
 A token never holds more than the person who approved it. No preset carries access approval, namespaces, source
 connections, mail or data content, and Control refuses a delegated token in every flow that needs the person
-themselves (`isPerson`).
+themselves (`isPerson`). `data` runs `fabrika env maintenance`, `restore`, `recover`, `relocate-files` and
+`backups schedule`. Its token is no person, so on a protected environment whose `data` category waits for a person the
+write becomes an approval request, as for a `px_` key ([ADR-0083](../decisions/0083-an-environment-chooses-what-waits-for-approval.md)).
 
 ### IAM's administration
 

@@ -94,7 +94,8 @@ The control origin takes either form:
 The credential is read from the ENVIRONMENT ONLY and has no flag; one of:
 
   FABRIKA_CONTROL_KEY               a machine \`px_\` credential for the control app
-  FABRIKA_CONTROL_CREDENTIAL_HELPER the helper a \`fabrika control auth device\` grant is stored through
+  FABRIKA_CONTROL_CREDENTIAL_HELPER the helper a \`fabrika control auth device\` grant is stored through:
+                                    \`--preset=read --app=<app>\` reads, \`--preset=data --app=<app>\` also writes
 `
 
 type Environment = Readonly<Record<string, string | undefined>>

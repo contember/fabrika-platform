@@ -98,7 +98,7 @@ const issueKeyResultSchema = z.union([
 const USAGE = `fabrika control — operate the Delivery control plane
 
 Usage:
-  fabrika control auth device --preset=<read|deploy|operate|create|admin> [--app=<id>]
+  fabrika control auth device --preset=<read|deploy|operate|data|create|admin> [--app=<id>]
   fabrika control key issue --label=<name> --permissions=<a,b,c> --expires-in=<seconds> [--iam-url=<origin>]
   fabrika control apps list
   fabrika control apps get --app=<id>
@@ -280,6 +280,8 @@ day or a week). The grant holds the preset's actions at one application, never m
   read      deploy.read, data.read, operations.read
   deploy    read, and deploy.trigger
   operate   deploy, secret.manage, app.manage and operations.triage
+  data      data.read and data.manage: the \`fabrika env\` writes (maintenance, restore, recover,
+            relocate-files, backups schedule); a protected environment's \`data\` category may still wait for a person
   create    app.manage wherever the person holds it, with no --app: it also changes and deletes apps
   admin     iam.admin on IAM's administration API, with no --app, for one hour at most: the whole installation's
             identity and access; \`external-apps\` uses it (below), and every call it makes is recorded with the grant

@@ -78,9 +78,9 @@ workspace its own running application, where one pinned service could show only 
      and picks a lifetime of 1 h, 24 h or 7 days.
    - The grant ends no later than that session, and its tokens act as that person, never as a separate principal.
    - A grant covers the console's RPC resources its preset needs: `read`, `deploy` and `operate` cover `/api/rpc` and
-     `/operations/api/rpc`, `create` covers `/api/rpc` alone. Each token names one resource, and a refresh for a
+     `/operations/api/rpc`, `data` and `create` cover `/api/rpc` alone. Each token names one resource, and a refresh for a
      resource outside the grant is refused (`invalid_target`) without spending the refresh token.
-   - The presets (`read`, `deploy`, `operate` and `create`, from `@fabrika/control-contract`'s `cli-access.ts`) are
+   - The presets (`read`, `deploy`, `operate`, `data` and `create`, from `@fabrika/control-contract`'s `cli-access.ts`) are
      scopes parameterized by app. `deploy:alpha` holds its actions at `alpha` only. `create` holds `app.manage` wherever
      the person does, and the consent page warns about it.
    - No preset carries access approval, namespaces, source connections, mail or data content.

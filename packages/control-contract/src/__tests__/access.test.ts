@@ -1,7 +1,7 @@
 import { type PermissionEntry, permits } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { CONTROL_ACTIONS, CONTROL_SCOPES } from '../access'
-import { CONTROL_CLI_RESOURCES } from '../cli-access'
+import { CONTROL_CLI_PRESET_PARAMETER, CONTROL_CLI_RESOURCES, CONTROL_RPC_PATH, controlCliPresetPaths } from '../cli-access'
 
 const crm = { type: CONTROL_SCOPES.APP, value: 'crm' }
 const scopedToCrm = (action: string): PermissionEntry => ({ action, scope: crm, source: 'grant' })
@@ -39,5 +39,31 @@ describe('the approval actions (ADR-0050 §5, ADR-0083 §8)', () => {
 		}
 		expect(permits([global(CONTROL_ACTIONS.ACCESS_REQUEST)], CONTROL_ACTIONS.ACCESS_APPROVE, crm)).toBe(false)
 		expect(permits([global(CONTROL_ACTIONS.ACCESS_APPROVE)], CONTROL_ACTIONS.ACCESS_REQUEST, crm)).toBe(false)
+	})
+})
+
+describe('the command-line presets (ADR-0049 rule 2)', () => {
+	const grantsOf = (preset: string) =>
+		CONTROL_CLI_RESOURCES.flatMap((resource) =>
+			resource.grants.filter((grant) => grant.scope === preset).map((grant) => ({ path: resource.path, grant }))
+		)
+
+	test("`data` holds exactly data.read and data.manage, at one application, on the console's RPC alone", () => {
+		expect(grantsOf('data')).toEqual([
+			{
+				path: CONTROL_RPC_PATH,
+				grant: { scope: 'data', parameter: CONTROL_CLI_PRESET_PARAMETER, actions: [CONTROL_ACTIONS.DATA_READ, CONTROL_ACTIONS.DATA_MANAGE] },
+			},
+		])
+		expect(controlCliPresetPaths('data')).toEqual([CONTROL_RPC_PATH])
+	})
+
+	test('only `data` carries data.manage, and no preset carries data content', () => {
+		for (const resource of CONTROL_CLI_RESOURCES) {
+			for (const grant of resource.grants) {
+				expect(grant.actions).not.toContain(CONTROL_ACTIONS.DATA_CONTENT_READ)
+				if (grant.scope !== 'data') expect(grant.actions).not.toContain(CONTROL_ACTIONS.DATA_MANAGE)
+			}
+		}
 	})
 })
