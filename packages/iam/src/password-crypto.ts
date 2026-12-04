@@ -204,7 +204,8 @@ export class PasswordHashing implements PasswordHasher {
 			}
 			if (parameters.data.iterations > this.runtime.pbkdf2MaxIterations) {
 				// Spend the current cost anyway, so a verifier this runtime cannot check answers no faster than a wrong password.
-				await this.runtime.argon2id.derive(password, salt, CURRENT)
+				// A fresh salt: the stored one is PBKDF2's and may be shorter than Argon2id takes.
+				await this.runtime.argon2id.derive(password, crypto.getRandomValues(new Uint8Array(PASSWORD_SALT_BYTES)), CURRENT)
 				return REFUSED
 			}
 			const valid = constantTimeEqual(await derivePbkdf2(password, salt, parameters.data), expected)
