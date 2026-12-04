@@ -29,8 +29,8 @@
 		"archiveSha256": "2040d69c8da442a88817c841359ece578e36fd25e1421cb4fdc7f781a95c9858"
 	},
 	"application": {
-		"commitSha": "38f512a6ea5bce566bbba35347162aede560f31c",
-		"treeSha": "7e9e080661e80c330e66a79a103777128390103c",
+		"commitSha": "e42b7368589a3029aafdf765d761af153aebf464",
+		"treeSha": "d5b5653422dc2e5144161b2fe124810dc2777e3c",
 		"tree": [
 			{
 				"path": ".gitignore",
@@ -40,7 +40,7 @@
 			},
 			{
 				"path": "AGENTS.md",
-				"sha": "575035f1514d7b4d9af6edf4e6e7f716a8820948",
+				"sha": "fc73e16e8420b84f7c02c416caa71026a9a1865f",
 				"type": "blob",
 				"mode": "100644"
 			},
@@ -58,7 +58,7 @@
 			},
 			{
 				"path": "bun.lock",
-				"sha": "690703fae7b671a1b1ca37244ee41ef5c2de7db8",
+				"sha": "cb23aa16e66465180a1a4f5a3df0b7cf1aa4d2b6",
 				"type": "blob",
 				"mode": "100644"
 			},
@@ -136,7 +136,7 @@
 			},
 			{
 				"path": "package.json",
-				"sha": "7611990678195f5f8bd299ae26d80b7532a5e46e",
+				"sha": "409167d87953612f2e10fb4af26e63c40f540671",
 				"type": "blob",
 				"mode": "100644"
 			},
@@ -287,12 +287,12 @@
 		],
 		"descriptorContents": "# The build descriptor Zerops reads from the repository root. A contract application authors only `setup`,\n# `build.base`, `build.os` and an SPA's `build.buildCommands`: the platform generates the rest of the build (install,\n# tests, the checker, the type check, `fabrika db codegen --verify` on a throwaway database), the deploy gate and the\n# whole run section: the init command runs `fabrika db migrate` before the server starts, and the crontab runs\n# `fabrika job run purge` (ADR-0043). Any other key is refused at build.\n#\n# `setup` is the runtime's hostname, which `zeropsSetup` in fabrika.config.ts selects. The SPA commands run first and\n# write `dist/web`, which the contract's `site` mount serves.\n\nzerops:\n  - setup: notesapi\n    build:\n      base: alpine/bun@1.3\n      buildCommands:\n        - bun install --frozen-lockfile\n        - bun run build:web\n",
 		"descriptorSha256": "4f366cdbccbd0aad940ac40ff453949e70a25ef242becbd3b28f9ec0011dacd3",
-		"archiveBytes": 24503,
-		"archiveSha256": "acc4745d03a0f4b051b4ad50a57a571b6ecb0bff00a983106e00f5804bf2d314"
+		"archiveBytes": 24495,
+		"archiveSha256": "e14ede90c4576b56a93af42e73a22c6df489c628f6ca6ebe0ad6df9ad086b52e"
 	},
 	"agentChange": {
-		"commitSha": "2b14df77100f54dc9db2be449fe1acd224ce30ee",
-		"treeSha": "a247780e83bc9d701b31fba27d946b8ba5a09c89",
+		"commitSha": "aa6db761939b61450b33cf4cecf53eb1730dfc06",
+		"treeSha": "9bc5ea4448de9ad6a1927d157d89d15af09bb41d",
 		"tree": [
 			{
 				"path": ".gitignore",
@@ -302,7 +302,7 @@
 			},
 			{
 				"path": "AGENTS.md",
-				"sha": "575035f1514d7b4d9af6edf4e6e7f716a8820948",
+				"sha": "fc73e16e8420b84f7c02c416caa71026a9a1865f",
 				"type": "blob",
 				"mode": "100644"
 			},
@@ -320,7 +320,7 @@
 			},
 			{
 				"path": "bun.lock",
-				"sha": "690703fae7b671a1b1ca37244ee41ef5c2de7db8",
+				"sha": "cb23aa16e66465180a1a4f5a3df0b7cf1aa4d2b6",
 				"type": "blob",
 				"mode": "100644"
 			},
@@ -410,7 +410,7 @@
 			},
 			{
 				"path": "package.json",
-				"sha": "7611990678195f5f8bd299ae26d80b7532a5e46e",
+				"sha": "409167d87953612f2e10fb4af26e63c40f540671",
 				"type": "blob",
 				"mode": "100644"
 			},
@@ -561,8 +561,8 @@
 		],
 		"descriptorContents": "# The build descriptor Zerops reads from the repository root. A contract application authors only `setup`,\n# `build.base`, `build.os` and an SPA's `build.buildCommands`: the platform generates the rest of the build (install,\n# tests, the checker, the type check, `fabrika db codegen --verify` on a throwaway database), the deploy gate and the\n# whole run section: the init command runs `fabrika db migrate` before the server starts, and the crontab runs\n# `fabrika job run purge` (ADR-0043). Any other key is refused at build.\n#\n# `setup` is the runtime's hostname, which `zeropsSetup` in fabrika.config.ts selects. The SPA commands run first and\n# write `dist/web`, which the contract's `site` mount serves.\n\nzerops:\n  - setup: notesapi\n    build:\n      base: alpine/bun@1.3\n      buildCommands:\n        - bun install --frozen-lockfile\n        - bun run build:web\n",
 		"descriptorSha256": "4f366cdbccbd0aad940ac40ff453949e70a25ef242becbd3b28f9ec0011dacd3",
-		"archiveBytes": 24936,
-		"archiveSha256": "55d1829c7e571b8e298449e46370cf37c8b84b5f07c2ee110a40ee88167b4b04"
+		"archiveBytes": 24941,
+		"archiveSha256": "c6a5030b92cf56737765aa80533664d8bed7650e11aa4c4e2f0898bb5821c2dc"
 	},
 	"release060": {
 		"commitSha": "f00079d1c614e8e44320136e08283e7a019d8395",
