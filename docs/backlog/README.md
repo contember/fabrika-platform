@@ -185,4 +185,5 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [314](314-isolate-wide-promises-awaited-across-objects.md): `setup.booted` and `WorkloadCredential.#pending` are isolate-wide promises that other Durable Object instances await; one whose I/O context ended may never settle.
 - [315](315-github-review-import-gaps.md): A GitHub review's evidence points to a check row a re-run rewrites, the import runs under the namespace lease, and who counts is judged at the deploy.
 - [316](316-the-runner-container-instance-type-is-deprecated.md): The runner's production container uses the instance type `standard`, which wrangler deprecates in favour of `standard-1`; a later wrangler will refuse it.
+- [317](317-a-failed-migrations-rollback-deploy-gets-no-second-try.md): A failed migration's rollback deploy that changed nothing (a failed build or check) ends the operation `closed` for an operator; one automatic retry of it.
 - [10](10-app-scope-secrets-on-zerops.md) — Control refuses an `app`-scoped secret on Zerops today; record that as the decision, or replicate per service.
