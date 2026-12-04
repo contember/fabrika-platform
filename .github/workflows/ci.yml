@@ -207,7 +207,8 @@ jobs:
   runner-image:
     name: Build the Cloudflare runner image
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Measured over 36 runs up to 2026-12-04: median 109 s, 31 within 1–2.5 min, the slowest 7.3 min.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
 
