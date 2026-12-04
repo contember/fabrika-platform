@@ -1,6 +1,5 @@
 import type { DisplayFrame, SourceContext, StackFrame } from '@fabrika/operations-contract'
-import { SourceMapConsumer } from 'source-map-js'
-import type { RawSourceMap } from 'source-map-js'
+import { decodedMappings, originalPositionFor, sourceContentFor, TraceMap } from '@jridgewell/trace-mapping'
 import { z } from 'zod'
 
 export interface ObjectReader {
@@ -18,19 +17,63 @@ export const MAX_SOURCE_MAP_TEXT_PER_EVENT = 16 * 1024 * 1024
 // Bounds how many map bodies are fetched and held in memory at the same time.
 export const SOURCE_MAP_LOAD_CONCURRENCY = 4
 
+const COMMA = 44
+const SEMICOLON = 59
+const BASE64_DIGIT = new Int8Array(128).fill(-1)
+for (const [digit, char] of [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'].entries()) {
+	BASE64_DIGIT[char.charCodeAt(0)] = digit
+}
+
+// Every segment holds 1, 4 or 5 whole VLQ values; trace-mapping's decoder pads a short or truncated one with zeros.
+function completeSegments(mappings: string): boolean {
+	let values = 0
+	let continued = false
+	for (let index = 0; index <= mappings.length; index++) {
+		const code = index === mappings.length ? SEMICOLON : mappings.charCodeAt(index)
+		if (code === COMMA || code === SEMICOLON) {
+			if (continued || (values !== 0 && values !== 1 && values !== 4 && values !== 5)) return false
+			values = 0
+			continue
+		}
+		const digit = code < 128 ? BASE64_DIGIT[code] ?? -1 : -1
+		if (digit === -1) return false
+		continued = (digit & 32) !== 0
+		if (!continued) values++
+	}
+	return true
+}
+
+// A sectioned (index) map has no top-level `mappings` and stays unresolved.
 const rawSourceMapSchema = z.object({
-	version: z.union([z.string(), z.number()]).transform(String),
+	version: z.union([z.literal(3), z.literal('3')]).transform((): 3 => 3),
 	sources: z.array(z.string()),
 	names: z.array(z.string()),
-	mappings: z.string(),
+	mappings: z.string().refine(completeSegments),
 	file: z.string().optional().catch(undefined),
 	sourceRoot: z.string().optional().catch(undefined),
 	sourcesContent: z.array(z.string()).optional(),
 })
 
-function parseRawSourceMap(value: unknown): RawSourceMap | null {
+// trace-mapping resolves an index outside the map to a position that points nowhere; refuse the whole map instead.
+function segmentsInRange(map: TraceMap): boolean {
+	const sources = map.sources.length
+	const names = map.names.length
+	for (const line of decodedMappings(map)) {
+		for (const segment of line) {
+			if (segment.length === 1) continue
+			const [, source, sourceLine, sourceColumn] = segment
+			if (source < 0 || source >= sources || sourceLine < 0 || sourceColumn < 0) return false
+			if (segment.length === 5 && (segment[4] < 0 || segment[4] >= names)) return false
+		}
+	}
+	return true
+}
+
+function parseSourceMap(value: unknown): TraceMap | null {
 	const result = rawSourceMapSchema.safeParse(value)
-	return result.success ? result.data : null
+	if (!result.success) return null
+	const map = new TraceMap(result.data)
+	return segmentsInRange(map) ? map : null
 }
 
 export function frameBasename(fileReference: string): string {
@@ -98,17 +141,12 @@ function minifiedDisplay(frame: StackFrame): DisplayFrame {
 }
 
 interface EventSourceMaps {
-	consumerFor(fileReference: string): Promise<SourceMapConsumer | null>
-	sourceLinesFor(consumer: SourceMapConsumer, source: string): string[] | null
+	consumerFor(fileReference: string): Promise<TraceMap | null>
+	sourceLinesFor(consumer: TraceMap, source: string): string[] | null
 }
 
-function sourceLines(consumer: SourceMapConsumer, source: string): string[] | null {
-	let content: string | null
-	try {
-		content = consumer.sourceContentFor(source, true)
-	} catch {
-		content = null
-	}
+function sourceLines(consumer: TraceMap, source: string): string[] | null {
+	const content = sourceContentFor(consumer, source) ?? null
 	return content ? content.split('\n') : null
 }
 
@@ -129,7 +167,7 @@ async function resolveOne(
 	const consumer = await maps.consumerFor(fileReference)
 	if (!consumer) return minifiedDisplay(frame)
 	try {
-		const position = consumer.originalPositionFor({
+		const position = originalPositionFor(consumer, {
 			line: frame.line,
 			column: frame.column === undefined ? 0 : Math.max(0, frame.column - 1),
 		})
@@ -200,11 +238,11 @@ export async function resolveEventFrames(
 	const displays = stacks.map((frames) => frames.map(minifiedDisplay))
 	if (!release) return displays
 	const sourceMapRelease = release
-	const consumers = new Map<string, Promise<SourceMapConsumer | null>>()
-	const linesByConsumer = new Map<SourceMapConsumer, Map<string, string[] | null>>()
+	const consumers = new Map<string, Promise<TraceMap | null>>()
+	const linesByConsumer = new Map<TraceMap, Map<string, string[] | null>>()
 	const limitLoad = limitConcurrency(SOURCE_MAP_LOAD_CONCURRENCY)
 	let remainingText = MAX_SOURCE_MAP_TEXT_PER_EVENT
-	async function loadConsumer(key: string, logicalPath: string): Promise<SourceMapConsumer | null> {
+	async function loadConsumer(key: string, logicalPath: string): Promise<TraceMap | null> {
 		try {
 			const object = reader.getSourceMap === undefined
 				? await reader.get(key)
@@ -213,13 +251,12 @@ export async function resolveEventFrames(
 			const text = await object.text()
 			if (text.length > remainingText) return null
 			remainingText -= text.length
-			const map = parseRawSourceMap(JSON.parse(text))
-			return map ? new SourceMapConsumer(map) : null
+			return parseSourceMap(JSON.parse(text))
 		} catch {
 			return null
 		}
 	}
-	function consumerFor(fileReference: string): Promise<SourceMapConsumer | null> {
+	function consumerFor(fileReference: string): Promise<TraceMap | null> {
 		let logicalPath: string
 		try {
 			logicalPath = logicalAssetPath(fileReference)
@@ -234,7 +271,7 @@ export async function resolveEventFrames(
 		consumers.set(key, loading)
 		return loading
 	}
-	function sourceLinesFor(consumer: SourceMapConsumer, source: string): string[] | null {
+	function sourceLinesFor(consumer: TraceMap, source: string): string[] | null {
 		let bySource = linesByConsumer.get(consumer)
 		if (bySource === undefined) {
 			bySource = new Map()
