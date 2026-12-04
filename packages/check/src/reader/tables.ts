@@ -115,6 +115,11 @@ function plainOf(value: LiteralValue, problems: ReaderProblems, schema = false):
 			return Object.fromEntries(entries)
 		}
 		case 'schema':
+			if (schema && value.data) {
+				// Held as data at runtime, which `defineTables` refuses: it takes a zod schema only.
+				problems.add(value.at, "a schema of @fabrika/app/schema's z in json", "z of 'zod/v4' for a JSON column's schema")
+				return undefined
+			}
 			if (schema) {
 				return zodSchemaOf(value.schema)
 			}

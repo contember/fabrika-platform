@@ -23,26 +23,37 @@ export type JsonColumnValue = Exclude<JsonValue, null>
 /** The zod schema a table policy declares for a JSON column (`json: { <column>: schema }`); its output is JSON. */
 export type JsonSchema = z.core.$ZodType
 
-/** The first issue of a failed parse, where it lies in the value and what the schema said of it. */
+/**
+ * What a failed parse says of the value: the first issue's code, and the type it expected. No path, message or key: a
+ * key or a message can quote the value, as a row error of `ctx.sql` never does.
+ */
 function issueText(error: z.core.$ZodError): string {
 	const [issue] = error.issues
 	if (issue === undefined) {
-		return 'the schema refused it'
+		return 'refused'
 	}
-	const path = issue.path.map((key) => (typeof key === 'number' ? `[${key}]` : `.${String(key)}`)).join('')
-	return path === '' ? issue.message : `at ${path.replace(/^\./, '')}: ${issue.message}`
+	return issue.code === 'invalid_type' ? `${issue.code}, expected ${issue.expected}` : issue.code
 }
 
 /**
- * A written value of a column with a declared schema: the schema's output, which the layer then serializes
- * (`jsonInput`). A value the schema refuses is `invalid_value` before anything is sent.
+ * The text a column with a declared schema binds for a written value, or `null` (SQL NULL) where the schema answers
+ * `null`. The value is first read as `jsonInput` reads any JSON column's (plain data only, so no getter, `toJSON` or
+ * class instance reaches the schema), then parsed, and the schema's output is what is stored. A value the schema
+ * refuses, and an output the schema would refuse on read, are `invalid_value` before anything is sent.
  */
-export function schemaInput(schema: JsonSchema, value: unknown, where: string): unknown {
-	const parsed = z.safeParse(schema, value)
+export function schemaInput(schema: JsonSchema, value: unknown, where: string): string | null {
+	const parsed = z.safeParse(schema, parse(jsonInput(value, where)))
 	if (!parsed.success) {
 		throw new QueryRefusedError('invalid_value', `${where} does not match its JSON schema (${issueText(parsed.error)})`)
 	}
-	return parsed.data
+	if (parsed.data === null) {
+		return null
+	}
+	const text = jsonInput(parsed.data, where)
+	if (!z.safeParse(schema, parse(text)).success) {
+		throw new QueryRefusedError('invalid_value', `${where}: its JSON schema refuses its own output, which every read parses again`)
+	}
+	return text
 }
 
 /**

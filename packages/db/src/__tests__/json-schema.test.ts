@@ -124,7 +124,7 @@ describe.skipIf(!hasPostgres)('a jsonb column with a declared schema', () => {
 
 		const error = await refusal(insert({ kind: 'todo' }))
 		expect(error.reason).toBe('invalid_value')
-		expect(error.message).toStartWith('tasks.details does not match its JSON schema (at kind: ')
+		expect(error.message).toBe('tasks.details does not match its JSON schema (invalid_value)')
 		const update = invoke(false, (db) => call(db.target(task('tasks.write', id), 'on'), 'update', { details: { kind: 'x' } }, { expectVersion: 1 }))
 		expect((await refusal(update)).reason).toBe('invalid_value')
 	})

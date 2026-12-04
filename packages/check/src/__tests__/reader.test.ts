@@ -700,6 +700,15 @@ export const tables = defineTables(vocabulary, columns)({
 		expect(tableRefusal(declared('{ title: z.string() }'))).toEqual([
 			'src/db/tables.ts:6:23 contract notes: json names title, which is not a JSON column (jsonb, or JSONB on SQLite; JSON columns: meta)',
 		])
+		const dataSchema = withTables(
+			TABLES.replace(
+				"import { columns } from './schema.generated'",
+				"import { columns } from './schema.generated'\nimport { z } from '@fabrika/app/schema'",
+			)
+				.replace("insert: ['title'],", "insert: ['title'],\n\t\tjson: { meta: z.strictObject({ n: z.number() }).optional() },"),
+			jsonColumns,
+		)
+		expect(tableRefusal(dataSchema)).toEqual(["src/db/tables.ts:11:17 contract a schema of @fabrika/app/schema's z in json"])
 		// The contract's schema subset holds no Date or transform, so the literal rule refuses one before the parse does.
 		expect(tableRefusal(declared('{ meta: z.date() }'))).toEqual(["src/db/tables.ts:11:17 literal 'date' is not in the supported schema subset"])
 	})

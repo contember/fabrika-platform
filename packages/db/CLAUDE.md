@@ -582,9 +582,11 @@ pass a recording one); `Database.fromEngine` takes another engine (`openSqlite`)
   surrogate, and JS `null` is SQL NULL both ways. A policy may declare a zod schema per JSON column
   (`json: { <column>: schema }`, `TableModel.jsonSchemas`): the parse refuses a column the column list's `json` does not
   name, a value that is no `zod/v4` schema, and a schema whose output `z.toJSONSchema` cannot describe (a `Date`, a
-  `bigint`, a transform, a custom check). A write is the schema's output (`readValues` → `schemaInput`, `invalid_value`),
-  serialized by `jsonInput`; every read value but SQL NULL is parsed again (`answerRows` → `schemaOutput`,
-  `unexpected_row`), so the schema's output must be an input it accepts. The handle types read `z.output` and write
+  `bigint`, a transform, `z.custom()`). A write is read as any JSON column's first (`jsonInput`: plain data, no getter
+  runs), then parsed, and the schema's output is stored (`readValues` → `schemaInput`, `invalid_value`; an output
+  `null` is SQL NULL, and an output the schema itself refuses is `invalid_value`); every read value but SQL NULL is
+  parsed again (`answerRows` → `schemaOutput`, `unexpected_row`). A refusal names the column, the issue's code and the
+  expected type, never a path, a key or the issue's message, as a row error of `ctx.sql` does. The handle types read `z.output` and write
   `z.input` (`WithJson`), and a row carries the declared columns in `DeclaredJson`, which keeps them out of
   `ComparableColumn`. The static reader reads the schema (the contract's subset, which the literal rule enforces in
   `src/db/tables.ts`) for the same parse; the artifact leaves it out, so a schema change is no approval change. `json` is refused,

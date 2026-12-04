@@ -1547,7 +1547,7 @@ export function readValues(values: unknown, allowed: NameSet, what: 'insert' | '
 			continue
 		}
 		if (inSet(model.json, key)) {
-			copied.set(key, value === null ? null : jsonInput(jsonValue(model, key, value), `${table}.${key}`))
+			copied.set(key, value === null ? null : jsonText(model, key, value))
 			continue
 		}
 		if (value !== null && !isPrimitive(value)) {
@@ -1558,10 +1558,11 @@ export function readValues(values: unknown, allowed: NameSet, what: 'insert' | '
 	return copied
 }
 
-/** A JSON column's written value: the output of its declared schema, or the value as it is where none is declared. */
-function jsonValue(model: TableModel, column: string, value: unknown): unknown {
+/** A JSON column's bound text: its declared schema's output, or the value itself where none is declared. */
+function jsonText(model: TableModel, column: string, value: unknown): string | null {
 	const schema = ownEntry(model.jsonSchemas, column)
-	return schema === undefined ? value : schemaInput(schema, value, `${model.name}.${column}`)
+	const where = `${model.name}.${column}`
+	return schema === undefined ? jsonInput(value, where) : schemaInput(schema, value, where)
 }
 
 /** A day's or a timestamp's text, checked before it is bound; any other column's text as it is. */
@@ -1682,7 +1683,13 @@ function joinedColumns(context: TableContext, state: SelectState): RowColumns {
 		}
 		return nameSet(names)
 	}
-	const jsonSchemas: Record<string, JsonSchema> = { ...own.jsonSchemas }
+	const jsonSchemas: Record<string, JsonSchema> = {}
+	const owned = ownKeys(own.jsonSchemas)
+	for (let index = 0; index < owned.length; index++) {
+		const column = owned[index] ?? ''
+		const schema = ownEntry(own.jsonSchemas, column)
+		if (schema !== undefined) setOwn(jsonSchemas, column, schema)
+	}
 	for (let index = 0; index < state.joins.length; index++) {
 		const table = state.joins[index]?.join.shape.table ?? ''
 		const schemas = ownEntry(context.children, table)?.jsonSchemas ?? {}

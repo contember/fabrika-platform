@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
 import { QueryRefusedError } from '../errors'
 import { bindScopedDatabase, type DataAccess, dataAccessOf, type DataHandles } from '../framework'
+import { schemaInput } from '../json'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '../migrations-sqlite'
 import type { DataKind } from '../orm-types'
 import { openSqlite } from '../sqlite'
@@ -99,11 +100,38 @@ describe('a write is parsed by the declared schema before it is stored', () => {
 			expect(error.reason).toBe('invalid_value')
 			expect(error.message).toStartWith('projects.settings does not match its JSON schema (')
 		}
-		expect((await refusal(insert({ theme: 'dark', limits: [1, -1] }))).message).toContain('at limits[1]: ')
+		expect((await refusal(insert({ theme: 'dark', limits: [1, 'x'] }))).message).toBe(
+			'projects.settings does not match its JSON schema (invalid_type, expected number)',
+		)
 		expect(storage.sql.exec('select count(*) as n from projects').toArray()).toEqual([{ n: 0 }])
 		const id = await insert({ theme: 'dark' })
 		expect((await refusal(update(id, 1, { theme: 'blue' }))).reason).toBe('invalid_value')
 		expect(stored(id)).toBe('{"theme":"dark","limits":[]}')
+	})
+
+	test('a value no JSON column takes is refused before the schema reads it: a class instance, a getter, an inherited member', async () => {
+		let read = 0
+		const getter = Object.defineProperty({ theme: 'dark' }, 'label', { get: () => `read ${++read}`, enumerable: true })
+		for (
+			const [settings, detail] of [
+				[new Date(0), 'not an instance of a class'],
+				[new Map([['theme', 'dark']]), 'not an instance of a class'],
+				[getter, 'label is an accessor'],
+				[Object.create({ theme: 'dark' }), 'not an instance of a class'],
+			] as const
+		) {
+			const error = await refusal(insert(settings))
+			expect(error.reason).toBe('invalid_value')
+			expect(error.message).toContain(detail)
+		}
+		expect(read).toBe(0)
+	})
+
+	test('an output the schema answers null is SQL NULL, and one the schema refuses on read is never stored', () => {
+		expect(schemaInput(z.preprocess(() => null, z.null()), 7, 't.c')).toBeNull()
+		const coerced = z.string().pipe(z.coerce.number())
+		expect(() => schemaInput(coerced, '42', 't.c')).toThrow('t.c: its JSON schema refuses its own output, which every read parses again')
+		expect(schemaInput(z.strictObject({ n: z.number().default(1) }), {}, 't.c')).toBe('{"n":1}')
 	})
 
 	test('null is SQL NULL, which the schema never sees', async () => {
@@ -119,7 +147,7 @@ describe('a read value is parsed by the declared schema', () => {
 		storage.sql.exec(`update projects set settings = '{"theme":"sepia"}' where id = '${id}'`)
 		const error = await refusal(get(id))
 		expect(error.reason).toBe('unexpected_row')
-		expect(error.message).toStartWith('projects.settings came back in a shape its JSON schema refuses (at theme: ')
+		expect(error.message).toBe('projects.settings came back in a shape its JSON schema refuses (invalid_value)')
 		expect((await refusal(list())).reason).toBe('unexpected_row')
 	})
 
@@ -159,7 +187,7 @@ describe('the policy parse of json', () => {
 		expect(refused([])).toBe('projects: json must be a plain object')
 	})
 
-	test('refuses a schema whose output is not JSON: a Date, a bigint, a transform, a custom check', () => {
+	test('refuses a schema whose output is not JSON: a Date, a bigint, a transform, z.custom()', () => {
 		for (const schema of [z.date(), z.strictObject({ at: z.date() }), z.bigint(), z.string().transform((text) => text.length), z.custom<string>()]) {
 			expect(refused({ settings: schema })).toStartWith("projects: json.settings's schema answers a value that is not JSON (")
 		}

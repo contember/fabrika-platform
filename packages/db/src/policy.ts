@@ -1015,7 +1015,7 @@ function parseFileColumns(
 
 /**
  * The schemas of `json`: each names a JSON column of the column list, with a zod schema whose output is JSON, which
- * `z.toJSONSchema` can describe. A `Date`, a `bigint`, a `Map`, a transform or a custom check is refused: the layer
+ * `z.toJSONSchema` can describe. A `Date`, a `bigint`, a `Map`, a transform or `z.custom()` is refused: the layer
  * stores the output and parses it again on read, so it must be a JSON value the schema accepts.
  */
 function parseJsonSchemas(
