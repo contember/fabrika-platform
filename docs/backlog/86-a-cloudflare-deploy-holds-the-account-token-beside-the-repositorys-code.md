@@ -52,9 +52,9 @@ What is still open:
 
 Two parts, in this order.
 
-1. **Decided and built: ADR-0086.** The config is evaluated in the build sandbox and the deploy consumes its
-   manifest; ADR-0005 stands. Still to verify on a live Cloudflare container: that it allows a network namespace (the
-   run log says `Build network: none` or `open`) and that a deploy of a real application succeeds end to end.
+1. **Decided, built and verified live: ADR-0086.** The config is evaluated in the build sandbox and the deploy consumes
+   its manifest; ADR-0005 stands. A live Cloudflare container isolates the build's network (`Build network: none`), and
+   a real application deploys end to end.
 2. **Give a Cloudflare app an ownership record before provisioning.** Add the `namespaces`
    capability to the Cloudflare control provider so ADR-0014's claims run there: a provider-owned
    name prefix per app plus a route and zone allowlist, validated against the authored graph in
@@ -66,17 +66,17 @@ Acceptance: a provider test in which a config from app A names a resource claime
 `open()` before any command runs; a live run on a throwaway account shows the container's environment
 holds no credential the run's app does not own.
 
-MCP authoring's `deploy_stage` stays refused on Cloudflare until part 1 is verified on a live Cloudflare installation:
-`CLOUDFLARE_ISOLATED_BUILD` in `provider-cloudflare/src/workspace-authoring.ts` gates it, and that verification flips
-it.
+MCP authoring's `deploy_stage` on Cloudflare relies on part 1, verified on a live Cloudflare installation:
+`CLOUDFLARE_ISOLATED_BUILD` in `provider-cloudflare/src/workspace-authoring.ts` serves it, and turning it off refuses it
+again.
 
 ## Touch points
 
 - `packages/provider-cloudflare/src/{provider,plan,control,command}.ts` — claims in `open()`, the
   `namespaces` capability, per-run credentials.
 - `packages/control/src/platform-cf.ts` — where the installation token is composed into the job.
-- `packages/provider-cloudflare/src/workspace-authoring.ts` — `CLOUDFLARE_ISOLATED_BUILD`, which lifts the
-  `deploy_stage` refusal.
+- `packages/provider-cloudflare/src/workspace-authoring.ts` — `CLOUDFLARE_ISOLATED_BUILD`, which serves
+  `deploy_stage`.
 - `packages/runner-container/src/runner.ts` — the build sandbox and the deploy (ADR-0086).
 
 <!-- Origin: security review 2026-09-02, finding C3 (A6-2); the user chose "mitigate now, design later". -->

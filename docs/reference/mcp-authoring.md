@@ -619,18 +619,18 @@ platform workflow. Its `platform.yml` passes the switch to IAM's stage and to th
 - The authoring target is a second, unprotected environment of the app, such as `stage`. In a workspace
   `wrangler.json`, `wrangler.jsonc` and `wrangler.toml` are protected, beside the rules above.
 
-**`deploy_stage` is refused on Cloudflare** with a tool error that points to `create_pull_request`: a workspace commit
-is unreviewed, and the runner's isolated build, which builds it without any credential and deploys it without running
-its code ([ADR-0086](../decisions/0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)),
-is not yet verified on a live Cloudflare installation. Every other tool works. `deploy_stage` is served once that
-verification sets `CLOUDFLARE_ISOLATED_BUILD`. Register the clients and mark the authoring target as above; turning the switch off removes the `/mcp`
+**`deploy_stage` on Cloudflare goes through the isolated build**: a workspace commit is unreviewed, and the runner
+builds it without any credential and deploys it without running its code
+([ADR-0086](../decisions/0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)).
+`CLOUDFLARE_ISOLATED_BUILD` (`provider-cloudflare/src/workspace-authoring.ts`) serves it; set to `false`, Control refuses
+`deploy_stage` with a tool error that points to `create_pull_request`, and every other tool works. Register the clients and mark the authoring target as above; turning `FABRIKA_PLATFORM_MCP_AUTHORING` off removes the `/mcp`
 row and IAM's resource on the next platform run.
 
 ## Limits
 
 - An access token stays valid until it expires, at most 300 s after a grant or session is revoked.
   Revocation stops refresh and new code exchanges.
-- Zerops and Cloudflare; on Cloudflare `deploy_stage` is refused (above).
+- Zerops and Cloudflare; Cloudflare has no dev sandboxes (below).
 - One authoring environment per app, never protected; it shows one workspace at a time.
 - One dev environment per app, never production or protected, on Zerops only; each workspace gets its own sandbox,
   and the sandboxes share one IAM application. In a sandbox jobs do not run.

@@ -14,7 +14,7 @@ import { CONTROL_APP_ID } from '@fabrika/control-contract'
 import { controlMcpResource, controlMcpResourceMetadata } from '@fabrika/control/service'
 import { buildIamWorker } from '@fabrika/iam/fabrika.config'
 import { proxyManifestJson, Worker } from '@fabrika/provider-cloudflare'
-import { CLOUDFLARE_STAGE_DEPLOY_REFUSAL, createCloudflareControlProvider } from '@fabrika/provider-cloudflare/runner'
+import { createCloudflareControlProvider } from '@fabrika/provider-cloudflare/runner'
 import { HttpIamGateway } from '@fabrika/proxy-core'
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { z } from 'zod'
@@ -165,7 +165,7 @@ async function createCloudflareInstallation() {
 		},
 		workerMcpRoute(embeddedSkill(appBinding), () => world.source),
 	)
-	// The provider as the Worker composes it today: the runner does not build in isolation yet.
+	// The provider as the Worker composes it: `deploy_stage` served through the isolated build.
 	const provider = createCloudflareControlProvider({
 		accountId: 'account',
 		apiToken: 'token',
@@ -230,7 +230,8 @@ async function iamEnvironment(harness: ReturnType<typeof createIamHarness>, issu
 }
 
 const toolListSchema = z.object({ result: z.object({ tools: z.array(z.object({ name: z.string() })) }) })
-const workspaceSchema = z.object({ id: z.string() })
+const workspaceSchema = z.object({ id: z.string(), branch: z.string(), headSha: z.string() })
+const runSchema = z.object({ id: z.string(), ref: z.string(), commitSha: z.string(), status: z.string() })
 
 test('a managed MCP client authorizes on a Cloudflare installation and drives the console through its proxy', async () => {
 	const installation = await createCloudflareInstallation()
@@ -259,8 +260,8 @@ test('a managed MCP client authorizes on a Cloudflare installation and drives th
 		await callTool(internet, MCP, token, 'create_workspace', { appId: 'shop', env: 'stage', title: 'Banner' }),
 		workspaceSchema,
 	)
-	// A stage deploy waits until the isolated build is verified live (`CLOUDFLARE_ISOLATED_BUILD`).
-	const deployed = await callTool(internet, MCP, token, 'deploy_stage', { workspaceId: workspace.id })
-	expect(deployed).toEqual({ isError: true, text: CLOUDFLARE_STAGE_DEPLOY_REFUSAL })
-	expect(installation.world.queued).toEqual([])
+	// A stage deploy queues a run of the workspace head; the runner builds it in isolation (`CLOUDFLARE_ISOLATED_BUILD`).
+	const run = toolJson(await callTool(internet, MCP, token, 'deploy_stage', { workspaceId: workspace.id }), runSchema)
+	expect(run).toMatchObject({ ref: `refs/heads/${workspace.branch}`, commitSha: workspace.headSha, status: 'pending' })
+	expect(installation.world.queued).toEqual([{ runId: run.id }])
 })

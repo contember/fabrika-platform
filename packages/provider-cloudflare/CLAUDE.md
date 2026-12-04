@@ -526,9 +526,9 @@ Invariants:
   beside the command-line client's resources, and control's publishes and serves the MCP table. `OAUTH_CONFIG` also lists
   the console's, IAM's and Operations' hostnames as `hosts`, and no client. No deploy writes an OAuth client or an
   external application's roles.
-- **`deploy_stage` waits for the isolated build** (`src/workspace-authoring.ts`). The control provider declares
-  `authoring` (protected files `wrangler.json`, `wrangler.jsonc`, `wrangler.toml`) with `stageDeployRefusal` while
-  `CLOUDFLARE_ISOLATED_BUILD` is `false`, so an agent's unreviewed workspace commit reaches no runner. The isolated build
-  (ADR-0086) is the boundary it waits for; a live Cloudflare deploy through it flips the flag.
+- **`deploy_stage` goes through the isolated build** (`src/workspace-authoring.ts`). The control provider declares
+  `authoring` (protected files `wrangler.json`, `wrangler.jsonc`, `wrangler.toml`). `CLOUDFLARE_ISOLATED_BUILD` is
+  `true`, verified by a live Cloudflare deploy; set to `false`, the provider adds `stageDeployRefusal` and an agent's
+  unreviewed workspace commit reaches no runner. The isolated build (ADR-0086) is the boundary it relies on.
 - **Scaffold pushes never deploy.** Both initial and refresh commits use `[skip ci]`; init dispatches the
   workflow explicitly only after it writes the target GitHub Environment.

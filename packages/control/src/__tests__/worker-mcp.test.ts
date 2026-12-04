@@ -76,7 +76,7 @@ async function fixture(
 		{ FABRIKA_CONTROL_DOMAIN: DOMAIN, FABRIKA_SERVICE_TABLE_DIGEST: digest },
 		workerMcpRoute(embeddedSkill(), () => world.source),
 	)
-	const provider = options.provider ?? cloudflareProvider(false)
+	const provider = options.provider ?? cloudflareProvider()
 	return {
 		world,
 		fetch: (request) =>
@@ -141,8 +141,8 @@ describe('the Worker console with the MCP table', () => {
 		expect(field(answered, 'content')).toEqual([{ type: 'text', text: `fabrika-app ${skill.version}\n\n${skill.body}` }])
 	})
 
-	test('apply_changes and create_pull_request work, and deploy_stage refuses until the runner builds in isolation', async () => {
-		const { fetch, world } = await fixture()
+	test('apply_changes and create_pull_request work, and deploy_stage refuses with the isolated build switched off', async () => {
+		const { fetch, world } = await fixture({ provider: cloudflareProvider(false) })
 		const token = await authorToken()
 		const workspaceId = await createWorkspace(fetch, token)
 		world.source.contents.set('src/app.ts', 'title = "Old"')
@@ -182,7 +182,7 @@ describe('the Worker console with the MCP table', () => {
 	})
 
 	test('with the isolated build, deploy_stage creates a run for the workspace head', async () => {
-		const { fetch, world } = await fixture({ provider: cloudflareProvider(true) })
+		const { fetch, world } = await fixture()
 		const token = await authorToken()
 		const workspaceId = await createWorkspace(fetch, token)
 		const deployed = toolJson(await rpc(fetch, token, 'tools/call', { name: 'deploy_stage', arguments: { workspaceId } }))
