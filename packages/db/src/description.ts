@@ -95,8 +95,20 @@ export interface SelectState {
 
 type Comparable<V> = Exclude<V, null | undefined>
 type Columns<Row> = keyof Row & string
-/** The columns a condition or an order may name: every column but a JSON one, whose read type is `unknown`. */
-export type ComparableColumn<Row> = { [K in Columns<Row>]: unknown extends Row[K] ? never : K }[Columns<Row>]
+declare const declaredJson: unique symbol
+
+/** Type-only: the JSON columns a row types by their declared schema (`json`). No row value has the property. */
+export interface DeclaredJson<C extends string> {
+	readonly [declaredJson]?: C
+}
+
+type DeclaredJsonOf<Row> = typeof declaredJson extends keyof Row ? Row extends DeclaredJson<infer C> ? C : never : never
+
+/**
+ * The columns a condition or an order may name: every column but a JSON one, whose read type is `unknown`, or its
+ * declared schema's output (`DeclaredJson`).
+ */
+export type ComparableColumn<Row> = { [K in Columns<Row>]: unknown extends Row[K] ? never : K extends DeclaredJsonOf<Row> ? never : K }[Columns<Row>]
 type StringColumn<Row> = { [K in Columns<Row>]: Comparable<Row[K]> extends string ? K : never }[Columns<Row>]
 type NullableColumn<Row> = { [K in ComparableColumn<Row>]: null extends Row[K] ? K : never }[ComparableColumn<Row>]
 

@@ -2,10 +2,14 @@
 // a type error; every statement under `// allowed:` must compile (the runtime refuses those, see store.test.ts).
 
 import { type ColumnType, type Generated, sql } from 'kysely'
+import type { z } from 'zod/v4'
 import type { Ref, Within } from '../../capability'
+import type { JsonColumnValue } from '../../json'
 import { defineTables } from '../../policy'
 import { defineChildStore, defineStore, scoped } from '../../store'
+import type { ListOptions, RowOf, TableInsert } from '../../tables'
 import type { TypedColumnList } from '../../vocabulary-tables'
+import type { jsonSchemaTables } from '../fixtures/json-schema'
 import { columns } from '../fixtures/schema'
 import { tables, vocabulary } from '../fixtures/tables'
 
@@ -175,6 +179,24 @@ defineTables(ledgerVocabulary, versionedColumns)({ ledgers: { ...ledger, version
 defineTables(ledgerVocabulary, versionedColumns)({ ledgers: { ...ledger, version: 'counter' } })
 defineTables(ledgerVocabulary, versionedColumns)({ ledgers: { ...ledger, version: 'generated' } })
 
+// attack: a JSON schema for a column that is not a JSON column
+defineTables(ledgerVocabulary, versionedColumns)({ ledgers: { ...ledger, json: { id: settingsSchema } } })
+
+// allowed: a JSON schema for a JSON column
+defineTables(ledgerVocabulary, versionedColumns)({ ledgers: { ...ledger, json: { settings: settingsSchema } } })
+
+// attack: an insert whose JSON value the declared schema's input refuses
+const _badSettings: TableInsert<typeof jsonSchemaTables, 'projects'> = { name: 'p', settings: { theme: 'blue' } }
+
+// allowed: an insert of the declared schema's input
+const _goodSettings: TableInsert<typeof jsonSchemaTables, 'projects'> = { name: 'p', settings: { theme: 'dark' } }
+
+// attack: a condition on a JSON column with a declared schema
+const _onSettings: ListOptions<RowOf<typeof jsonSchemaTables, 'projects'>> = { where: [['settings', '=', { theme: 'dark', limits: [] }]] }
+
+// attack: an order by a JSON column with a declared schema
+const _bySettings: ListOptions<RowOf<typeof jsonSchemaTables, 'projects'>> = { orderBy: [['settings', 'asc']] }
+
 // allowed: excess properties are checked on object literals only (the runtime refuses the key)
 const values = { title: 'x', body: null, workspace_id: 'w9' }
 notes.insert(workspaceWrite, values)
@@ -208,6 +230,7 @@ declare const tables_: {
 interface Versioned {
 	ledgers: {
 		id: string
+		settings: ColumnType<unknown, JsonColumnValue, JsonColumnValue>
 		big: ColumnType<string, bigint | number | string, bigint | number | string>
 		maybe: number | null
 		counter: number
@@ -216,4 +239,5 @@ interface Versioned {
 }
 declare const versionedColumns: TypedColumnList<Versioned>
 declare const ledgerVocabulary: { dimensions: { ledger: {} }; actions: { 'notes.read': 'Read notes' } }
+declare const settingsSchema: z.ZodString
 declare const ledger: { scope: { dimension: 'ledger'; key: 'id' }; actions: { read: 'notes.read' } }

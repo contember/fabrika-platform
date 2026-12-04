@@ -5,10 +5,12 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { z } from 'zod/v4'
 import { CapabilityError, QueryRefusedError } from '../errors'
 import { bindScopedDatabase } from '../framework'
 import { defineTables } from '../policy'
 import { scoped } from '../store'
+import { jsonSample, SeedLimitError } from '../testing-shared'
 import { tableProbe, type TestDatabase, testDatabase, type WorldRow } from '../testing-sqlite'
 import type { TypedColumnList } from '../vocabulary-tables'
 import { TestAuthority } from './fixtures/authority'
@@ -442,5 +444,100 @@ CREATE TABLE blobs (id TEXT PRIMARY KEY, payload BLOB NOT NULL);
 
 	test('a required BLOB is a seed limit naming the column', async () => {
 		await expect(sqlite.seedWorlds(typedTables, 'blobs')).rejects.toThrow('the isolation fixture cannot fill blobs.payload (BLOB)')
+	})
+})
+
+describe('the seed of a JSON column whose policy declares a schema', () => {
+	const migrationText = `
+CREATE TABLE links (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	metadata JSONB NOT NULL,
+	pattern JSONB,
+	version INTEGER NOT NULL
+);
+`
+	interface DB {
+		links: { id: string; project_id: string; metadata: unknown; pattern: unknown; version: number }
+	}
+	const columns: TypedColumnList<DB> = {
+		links: { columns: ['id', 'project_id', 'metadata', 'pattern', 'version'], foreignKeys: [], json: ['metadata', 'pattern'] },
+	}
+	const vocabulary = {
+		dimensions: { project: {}, link: { in: 'project' } },
+		actions: { 'links.read': 'Read links', 'links.write': 'Write links' },
+	} as const
+	const Metadata = z.strictObject({
+		label: z.string().min(8),
+		url: z.url(),
+		at: z.iso.datetime(),
+		owner: z.uuid(),
+		tags: z.array(z.string()).min(1),
+		weight: z.number().int().min(5),
+		kind: z.enum(['web', 'doc']),
+		pinned: z.boolean().default(false),
+		note: z.string().optional(),
+	})
+	const linkTables = (pattern: z.ZodType) =>
+		defineTables(vocabulary, columns)({
+			links: {
+				scope: { dimension: 'link', key: 'id', in: { dimension: 'project', column: 'project_id' } },
+				actions: { read: 'links.read', insert: 'links.write', update: 'links.write' },
+				insert: ['metadata', 'pattern'],
+				update: ['metadata', 'pattern'],
+				version: 'version',
+				json: { metadata: Metadata, pattern },
+			},
+		})
+	const directory = mkdtempSync(join(tmpdir(), 'fabrika-db-testing-sqlite-json-'))
+	writeFileSync(join(directory, '20261204120000_links.sql'), migrationText)
+	let sqlite: TestDatabase
+	const authority = new TestAuthority()
+	const tablesOf = linkTables(z.string().regex(/^x+$/))
+	const layer = scoped(tablesOf)
+
+	beforeAll(async () => {
+		sqlite = await testDatabase({ migrations: directory, label: 'testing-sqlite.test.ts' })
+		bindScopedDatabase(layer, { database: sqlite.database, capabilities: authority })
+	})
+
+	afterAll(async () => {
+		await sqlite.close()
+		rmSync(directory, { recursive: true, force: true })
+	})
+
+	test('a required column is seeded with a sample its schema accepts, which the layer reads back and the update case writes', async () => {
+		const worlds = await sqlite.seedWorlds(tablesOf, 'links')
+		const probe = tableProbe(layer, 'links')
+		const read = authority.within('project', 'links.read', [worlds.own.scope])
+		const [row] = await probe.select(read)
+		const metadata = Metadata.parse(row?.['metadata'])
+		expect(metadata).toMatchObject({ label: expect.stringMatching(/^.{8}$/), tags: [expect.any(String)], weight: 5, kind: 'web', pinned: false })
+		expect(row?.['pattern']).toBeNull()
+		const write = authority.ref('link', 'links.write', worlds.own.key, { project: worlds.own.scope })
+		await probe.update(write, undefined, { metadata: worlds.own.updates['metadata'] }, 1)
+		expect((await probe.select(read))[0]?.['metadata']).toEqual(metadata)
+	})
+
+	test('a seed value of the column is an object, written as the layer writes it', async () => {
+		const given = {
+			label: 'given label',
+			url: 'https://example.test/a',
+			at: '2026-01-01T00:00:00Z',
+			owner: crypto.randomUUID(),
+			tags: ['a'],
+			weight: 9,
+			kind: 'doc',
+		}
+		const worlds = await sqlite.seedWorlds(tablesOf, 'links', { metadata: given })
+		const [row] = await tableProbe(layer, 'links').select(authority.within('project', 'links.read', [worlds.own.scope]))
+		expect(row?.['metadata']).toEqual({ ...given, pinned: false })
+	})
+
+	test('a required column whose schema no built sample passes is a seed limit naming the column', () => {
+		expect(() => jsonSample(z.string().regex(/^x+$/), 'links.pattern')).toThrow(
+			'the isolation fixture cannot fill links.pattern: the sample it builds from its JSON schema does not pass it',
+		)
+		expect(() => jsonSample(z.string().regex(/^x+$/), 'links.pattern')).toThrow(SeedLimitError)
 	})
 })

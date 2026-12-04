@@ -9,10 +9,10 @@
 // and a boolean as 0 or 1: `storedTimestamp` is what a write binds and `answerRows` turns both back into what Postgres's
 // driver answers.
 
-import { defineValue, inSet, type NameSet, ownDescriptor, ownKeys } from './builtins'
+import { defineValue, inSet, type NameSet, ownDescriptor, ownEntry, ownKeys } from './builtins'
 import type { SqlDialect } from './database'
 import { QueryRefusedError } from './errors'
-import { sqliteJson } from './json'
+import { type JsonSchema, schemaOutput, sqliteJson } from './json'
 
 /** The text Postgres prints for a day in 0001–9999 under its default `DateStyle` (ISO). */
 const DAY_TEXT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/
@@ -147,6 +147,8 @@ export interface RowColumns {
 	readonly booleans: NameSet
 	/** JSON columns: the parsed value (SQLite answers its text). */
 	readonly json: NameSet
+	/** The JSON columns with a declared schema, by the name each arrives under: a read value is parsed by it. */
+	readonly jsonSchemas: Readonly<Record<string, JsonSchema>>
 }
 
 function unexpected(where: string, expected: string): QueryRefusedError {
@@ -182,9 +184,35 @@ function sqliteValue(columns: RowColumns, where: string, key: string, value: unk
  * values on both dialects.
  */
 export function answerRows<R>(dialect: SqlDialect, table: string, columns: RowColumns, rows: R[]): R[] {
-	if (dialect === 'postgres') {
-		return answerDays(table, columns.days, rows)
+	return answerJson(table, columns.jsonSchemas, dialect === 'postgres' ? answerDays(table, columns.days, rows) : answerSqlite(table, columns, rows))
+}
+
+/** Each value of a JSON column with a declared schema, in place, as the schema parses it; SQL NULL stays `null`. */
+function answerJson<R>(table: string, schemas: Readonly<Record<string, JsonSchema>>, rows: R[]): R[] {
+	const keys = ownKeys(schemas)
+	if (keys.length === 0) {
+		return rows
 	}
+	for (let index = 0; index < rows.length; index++) {
+		const row = rows[index]
+		if (typeof row !== 'object' || row === null) {
+			continue
+		}
+		for (let position = 0; position < keys.length; position++) {
+			const key = keys[position] ?? ''
+			const schema = ownEntry(schemas, key)
+			const descriptor = ownDescriptor(row, key)
+			const value: unknown = descriptor?.value
+			if (schema === undefined || descriptor === undefined || value === null) {
+				continue
+			}
+			defineValue(row, key, schemaOutput(schema, value, `${table}.${key}`))
+		}
+	}
+	return rows
+}
+
+function answerSqlite<R>(table: string, columns: RowColumns, rows: R[]): R[] {
 	for (let index = 0; index < rows.length; index++) {
 		const row = rows[index]
 		if (typeof row !== 'object' || row === null) {

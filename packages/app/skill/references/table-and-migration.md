@@ -155,8 +155,13 @@ INSERT INTO priorities (code, label, rank) VALUES ('low', 'Low', 1), ('normal', 
   union.
 - Codegen types: `date` is a `YYYY-MM-DD` string; `timestamptz` reads a `Date` and takes a `Date` or a strict ISO 8601 string with `Z` or an offset;
   `int8` and `numeric` are strings; an enum is its literal union. `bytea`, arrays and domains are refused.
-- A column of JSON is `jsonb` (`json` is refused: it keeps whitespace and duplicate keys). It reads as `unknown`: parse it
-  with a zod schema in the handler, never trust its shape. A write takes a JSON value (plain objects and arrays, strings,
+- A column of JSON is `jsonb` (`json` is refused: it keeps whitespace and duplicate keys). Declare its shape in the
+  policy, `json: { metadata: LinkMetadata }`, a `zod/v4` schema of the contract's subset whose output is JSON: the
+  handles then read the schema's output and write its input, the layer parses every write before it is stored (a
+  mismatch is `invalid_value`) and every read value again, so a row `ctx.sql` or a migration wrote in another shape is
+  `unexpected_row`, never a handler's. Tighten a schema only after migrating the rows that break it, or give the field a
+  `.default()` or `.catch()`. Without a declared schema the column reads as `unknown`: parse it in the handler, never
+  trust its shape. A write takes a JSON value (plain objects and arrays, strings,
   finite numbers, booleans; a `Date`, a `Map` or a class instance is refused), and `null` is SQL NULL. Type a value you
   write with a `type` alias or a zod-inferred type: an `interface` has no index signature, so it is not a
   `JsonColumnValue`. Postgres reorders an object's keys; compare values, not their `JSON.stringify` text. A `where`,

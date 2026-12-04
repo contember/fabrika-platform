@@ -636,7 +636,7 @@ export const tables = defineTables(vocabulary, columns)({
 
 	test('a policy the runtime refuses is refused from source, at the defineTables call', () => {
 		expect(tableRefusal(withTables(TABLES.replace("insert: ['title'],", "insrt: ['title'],")))).toEqual([
-			'src/db/tables.ts:5:23 contract notes: the policy: insrt is not a field here (allowed: scope, actions, insert, update, version, createdBy, columns, queue, files, confers, when, relationWhen, reveals, readThrough, writeThrough, memberReveals, access)',
+			'src/db/tables.ts:5:23 contract notes: the policy: insrt is not a field here (allowed: scope, actions, insert, update, version, createdBy, columns, queue, files, json, confers, when, relationWhen, reveals, readThrough, writeThrough, memberReveals, access)',
 		])
 		expect(tableRefusal(withTables(TABLES.replace("column: 'workspace_id'", "column: 'workspace'")))).toEqual([
 			'src/db/tables.ts:5:23 contract notes: scope.in.column names workspace, which is not a column (columns: id, workspace_id, title)',
@@ -681,5 +681,26 @@ export const tables = defineTables(vocabulary, columns)({
 		)
 			.replace("insert: ['title'],", 'insert: [z.string()],')
 		expect(tableRefusal(withTables(schema))).toEqual(['src/db/tables.ts:10:12 contract a schema in a table policy'])
+	})
+
+	test("a JSON column's schema in json is read and checked by the policy parse, and the artifact leaves it out", () => {
+		const jsonColumns = SCHEMA_GENERATED.replace('title: string }', 'title: string; meta: unknown }')
+			.replace(
+				"columns: ['id', 'workspace_id', 'title'], foreignKeys: []",
+				"columns: ['id', 'workspace_id', 'title', 'meta'], foreignKeys: [], json: ['meta']",
+			)
+		const declared = (json: string) =>
+			withTables(
+				TABLES.replace("import { columns } from './schema.generated'", "import { columns } from './schema.generated'\nimport { z } from 'zod/v4'")
+					.replace("insert: ['title'],", `insert: ['title'],\n\t\tjson: ${json},`),
+				jsonColumns,
+			)
+		const plain = readContractSource(withTables(TABLES, jsonColumns))
+		expect(readContractSource(declared("{ meta: z.strictObject({ kind: z.enum(['a', 'b']), n: z.number().int() }) }")).tables).toEqual(plain.tables)
+		expect(tableRefusal(declared('{ title: z.string() }'))).toEqual([
+			'src/db/tables.ts:6:23 contract notes: json names title, which is not a JSON column (jsonb, or JSONB on SQLite; JSON columns: meta)',
+		])
+		// The contract's schema subset holds no Date or transform, so the literal rule refuses one before the parse does.
+		expect(tableRefusal(declared('{ meta: z.date() }'))).toEqual(["src/db/tables.ts:11:17 literal 'date' is not in the supported schema subset"])
 	})
 })

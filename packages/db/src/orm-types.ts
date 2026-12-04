@@ -13,11 +13,13 @@ import type {
 	DimensionOf,
 	DimensionTableName,
 	InsertValues,
+	JsonSchemasOf,
 	ListDimensionOf,
 	ParentOf,
 	ReadsAny,
 	Tables,
 	UpdateValues,
+	WithJson,
 } from './policy'
 import type { AggregateRow, AggregateSpec } from './store'
 import type { VocabularyContainerOf } from './vocabulary-tables'
@@ -74,8 +76,11 @@ type ColumnsWrittenBy<C, A> = { [K in keyof C]: [A] extends [WriteActionsOf<C[K]
 type UpdatesOf<DB, P, T extends keyof DB> =
 	& { readonly [A in ActionOf<P, T, 'update'>]: UpdateValues<DB, P, T> }
 	& {
-		readonly [A in ColumnWriteAction<ColumnPoliciesOf<P, T>>]: Flat<
-			Pick<Updateable<DB[T]>, ColumnsWrittenBy<ColumnPoliciesOf<P, T>, A> & keyof Updateable<DB[T]>>
+		readonly [A in ColumnWriteAction<ColumnPoliciesOf<P, T>>]: WithJson<
+			Flat<Pick<Updateable<DB[T]>, ColumnsWrittenBy<ColumnPoliciesOf<P, T>, A> & keyof Updateable<DB[T]>>>,
+			JsonSchemasOf<P, T>,
+			DB[T],
+			'input'
 		>
 	}
 
@@ -135,7 +140,7 @@ type IndexedTableOf<DB, P, T extends keyof P & keyof DB & string, V = unknown> =
 	readonly readsAny: ReadsAny<P, T>
 	readonly appRead: AppActionsOf<P, T, 'appRead'>
 	readonly appCount: AppActionsOf<P, T, 'appCount'>
-	readonly row: WithFiles<RowType<DB[T]>, FileColumnsOf<P, T>>
+	readonly row: WithJson<WithFiles<RowType<DB[T]>, FileColumnsOf<P, T>>, JsonSchemasOf<P, T>, DB[T], 'output'>
 	readonly reads: ColumnReadsOf<P, T>
 	readonly conditioned: ConditionedOf<P, T>
 	readonly insert: WithFiles<InsertValues<DB, P, T>, FileColumnsOf<P, T>>
