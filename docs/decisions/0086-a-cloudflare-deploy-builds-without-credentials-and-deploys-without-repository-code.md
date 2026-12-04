@@ -143,8 +143,8 @@ its domain's zone must be there too. It needs an IAM reachable across accounts f
   runner before Control (the pair form). The job between Control and the runner is unchanged, generated files and
   environment variables are unchanged, and resource names and the oblaka state namespace are the same, so an existing
   installation converges with no step of its own.
-- Not yet verified on a live Cloudflare container: whether it allows a network namespace (the runner then logs `Build
-  network: open`) and the `setpriv` switch, which the image smoke proves under Docker.
+- On a live Cloudflare container the build gets a network namespace of its own (the runner logs `Build network: none`),
+  the `setpriv` switch to the build user works, and an application deploys end to end from the bundle.
 
 ## Alternatives considered
 

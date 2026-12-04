@@ -52,9 +52,9 @@ What is still open:
 
 Two parts, in this order.
 
-1. **Decided and built: ADR-0086.** The config is evaluated in the build sandbox and the deploy consumes its
-   manifest; ADR-0005 stands. Still to verify on a live Cloudflare container: that it allows a network namespace (the
-   run log says `Build network: none` or `open`) and that a deploy of a real application succeeds end to end.
+1. **Decided, built and verified live: ADR-0086.** The config is evaluated in the build sandbox and the deploy consumes
+   its manifest; ADR-0005 stands. A live Cloudflare container isolates the build's network (`Build network: none`), and
+   a real application deploys end to end.
 2. **Give a Cloudflare app an ownership record before provisioning.** Add the `namespaces`
    capability to the Cloudflare control provider so ADR-0014's claims run there: a provider-owned
    name prefix per app plus a route and zone allowlist, validated against the authored graph in
