@@ -188,6 +188,8 @@ export const en: Catalog = {
 						return `Deploys ${target}, and manages its secrets and settings`
 					case 'data':
 						return `Runs data operations on ${target} (maintenance, restore, recovery, moving its files) and reads their state`
+					case 'request':
+						return `Asks a person for a grant or a key at ${target}, and changes nothing itself`
 					case 'create':
 						return 'Registers applications, and changes or deletes any you may manage'
 				}

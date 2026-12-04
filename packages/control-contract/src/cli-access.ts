@@ -10,7 +10,7 @@ import { CONTROL_ACTIONS, CONTROL_SCOPES } from './access.js'
 export const CONTROL_RPC_PATH = '/api/rpc'
 export const CONTROL_OPERATIONS_RPC_PATH = '/operations/api/rpc'
 
-export const CONTROL_CLI_PRESETS = ['read', 'deploy', 'operate', 'data', 'create'] as const
+export const CONTROL_CLI_PRESETS = ['read', 'deploy', 'operate', 'data', 'request', 'create'] as const
 export type ControlCliPreset = (typeof CONTROL_CLI_PRESETS)[number]
 
 /** The scope dimension every preset but `create` is narrowed by. */
@@ -30,13 +30,15 @@ const DEPLOY = [...READ, CONTROL_ACTIONS.DEPLOY_TRIGGER]
 /**
  * The presets on the console's own RPC. None carries access approval, namespaces, source connections, mail or data
  * content: those stay with a person in the console. `data` runs an environment's data operations (ADR-0069, ADR-0070),
- * which a protected environment's `data` category still holds for a person's approval.
+ * which a protected environment's `data` category still holds for a person's approval. `request` only asks a person for
+ * a grant or a key (ADR-0083 §8), and holds nothing else, so no grant a person approved earlier starts asking.
  */
 export const CONTROL_CLI_RPC_GRANTS: readonly ControlCliScopeGrant[] = [
 	{ scope: 'read', parameter: CONTROL_CLI_PRESET_PARAMETER, actions: READ },
 	{ scope: 'deploy', parameter: CONTROL_CLI_PRESET_PARAMETER, actions: DEPLOY },
 	{ scope: 'operate', parameter: CONTROL_CLI_PRESET_PARAMETER, actions: [...DEPLOY, CONTROL_ACTIONS.SECRET_MANAGE, CONTROL_ACTIONS.APP_MANAGE] },
 	{ scope: 'data', parameter: CONTROL_CLI_PRESET_PARAMETER, actions: [CONTROL_ACTIONS.DATA_READ, CONTROL_ACTIONS.DATA_MANAGE] },
+	{ scope: 'request', parameter: CONTROL_CLI_PRESET_PARAMETER, actions: [CONTROL_ACTIONS.ACCESS_REQUEST] },
 	// Registering an application needs `app.manage` held globally, which also changes and deletes every app and its
 	// environments the person may; IAM's consent page warns about a scope bound to no value.
 	{ scope: 'create', actions: [CONTROL_ACTIONS.APP_MANAGE] },
@@ -44,7 +46,7 @@ export const CONTROL_CLI_RPC_GRANTS: readonly ControlCliScopeGrant[] = [
 
 /**
  * Operations through the console, under the same presets: reading on `read` and `deploy`, triage on `operate`, nothing
- * on `data` or `create`. Managing sources, alerts and retention stays with a person in the console.
+ * on `data`, `request` or `create`. Managing sources, alerts and retention stays with a person in the console.
  */
 export const CONTROL_CLI_OPERATIONS_GRANTS: readonly ControlCliScopeGrant[] = [
 	{ scope: 'read', parameter: CONTROL_CLI_PRESET_PARAMETER, actions: [OPERATIONS_ACTIONS.READ] },

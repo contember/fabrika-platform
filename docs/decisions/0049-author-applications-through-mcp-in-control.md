@@ -78,12 +78,14 @@ workspace its own running application, where one pinned service could show only 
      and picks a lifetime of 1 h, 24 h or 7 days.
    - The grant ends no later than that session, and its tokens act as that person, never as a separate principal.
    - A grant covers the console's RPC resources its preset needs: `read`, `deploy` and `operate` cover `/api/rpc` and
-     `/operations/api/rpc`, `data` and `create` cover `/api/rpc` alone. Each token names one resource, and a refresh for a
+     `/operations/api/rpc`, `data`, `request` and `create` cover `/api/rpc` alone. Each token names one resource, and a refresh for a
      resource outside the grant is refused (`invalid_target`) without spending the refresh token.
-   - The presets (`read`, `deploy`, `operate`, `data` and `create`, from `@fabrika/control-contract`'s `cli-access.ts`) are
+   - The presets (`read`, `deploy`, `operate`, `data`, `request` and `create`, from `@fabrika/control-contract`'s `cli-access.ts`) are
      scopes parameterized by app. `deploy:alpha` holds its actions at `alpha` only. `create` holds `app.manage` wherever
      the person does, and the consent page warns about it.
-   - No preset carries access approval, namespaces, source connections, mail or data content.
+   - No preset carries access approval (`access.approve`), namespaces, source connections, mail or data content.
+     `request` holds `access.request` alone, the right to ask a person for a grant or a key (ADR-0083 §8); a preset of
+     its own, so a grant a person approved as `operate` never starts asking.
    - **`admin` reaches IAM's administration API**, the one preset outside the console. Its resource is
      `<issuer>/admin/rpc`, which IAM serves itself wherever it serves OAuth. No deploy configures it, and a configuration
      that names it fails IAM's boot. The scope `admin` carries `iam.admin` and nothing else, so the token holds the
@@ -342,6 +344,9 @@ was built can be; `deploy_stage` to such a target is refused until an operator c
   its own resource, and one grant covers both.
 - **One resource list for every client.** Lost: an MCP client could then ask for the RPC's `operate` preset, and the CLI
   for `/mcp`.
+- **`access.request` in the `operate` preset.** Lost: IAM resolves a grant's ceiling again at every refresh, so every
+  `operate` grant a person had approved would start asking for grants and keys without that person seeing it. Its cost
+  is the narrow preset's: under `credentialCeiling: requester` a `request` grant asks for no key of another action.
 - **A refresh-token file the CLI writes itself.** Lost: a helper lets the operator choose the custody (a keychain, a
   secret store), and the CLI never handles a file of secrets.
 - **Keep every `fabrika.*` file protected.** Lost: the agent cannot add an endpoint or a table, so
