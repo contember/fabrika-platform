@@ -26,10 +26,8 @@
       "name": "fabrika-example-app",
       "dependencies": {
         "@fabrika/app": "0.9.0-dev.69",
-        "@fabrika/auth-core": "0.9.0-dev.69",
         "@fabrika/db": "0.9.0-dev.69",
         "@fabrika/provider-cloudflare": "0.9.0-dev.69",
-        "@fabrika/proxy-core": "0.9.0-dev.69",
         "kysely": "0.29.6",
         "zod": "^3.25.76",
       },
@@ -104,10 +102,7 @@
         "@fabrika/canvas-kernel": "workspace:*",
         "@fabrika/daemon-kit": "workspace:*",
         "@jridgewell/trace-mapping": "^0.3.31",
-        "marked": "^17.0.4",
-        "mermaid-parser-bundle": "^0.1.2",
         "preact": "^10.25.0",
-        "preact-render-to-string": "^6.6.6",
         "zod": "^3.25.76",
       },
       "devDependencies": {
@@ -116,7 +111,6 @@
         "@types/react": "^19.0.0",
         "@types/react-dom": "^19.0.0",
         "tailwindcss": "4",
-        "typescript": "^7.0.2",
       },
     },
     "packages/annotations": {
@@ -168,7 +162,6 @@
         "lopata": "^0.30.1",
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
-        "typescript": "^7.0.2",
         "typescript-platform": "npm:typescript@5.9.3",
         "workerd": "1.20260312.1",
         "zod": "^3.25.76",
@@ -189,11 +182,11 @@
       "dependencies": {
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/jwks": "workspace:*",
-        "jose": "^5.9.0",
         "zod": "^3.25.76",
       },
       "devDependencies": {
         "@cloudflare/workers-types": "^4.20260702.1",
+        "jose": "^5.9.0",
       },
     },
     "packages/auth-core": {
@@ -218,7 +211,6 @@
         "@fabrika/control-contract": "workspace:*",
         "@fabrika/daemon-kit": "workspace:*",
         "@fabrika/provider-zerops": "workspace:*",
-        "preact": "^10.25.0",
         "zod": "^3.25.76",
       },
       "devDependencies": {
@@ -267,7 +259,6 @@
         "@cloudflare/workers-types": "^4.20260702.1",
         "lopata": "^0.21.0",
         "oblaka-iac": "^0.0.22",
-        "typescript": "^7.0.2",
         "wrangler": "^4.24.0",
       },
     },
@@ -445,7 +436,6 @@
       "devDependencies": {
         "@fabrika/check": "workspace:*",
         "@types/bun": "^1.4.3",
-        "typescript": "^7.0.2",
         "typescript-platform": "npm:typescript@5.9.3",
       },
     },
@@ -547,7 +537,6 @@
         "@fabrika/iam": "workspace:*",
         "@fabrika/iam-contract": "workspace:*",
         "@fabrika/installation-init": "workspace:*",
-        "@fabrika/jwks": "workspace:*",
         "@fabrika/operations": "workspace:*",
         "@fabrika/operations-contract": "workspace:*",
         "@fabrika/platform-artifacts": "workspace:*",
@@ -578,7 +567,7 @@
         "@fabrika/operations-contract": "workspace:*",
         "@fabrika/platform": "workspace:*",
         "@fabrika/platform-node": "workspace:*",
-        "source-map-js": "^1.2.1",
+        "@jridgewell/trace-mapping": "^0.3.31",
         "zod": "^3.25.76",
       },
       "devDependencies": {
@@ -619,7 +608,6 @@
         "@fabrika/proxy-core": "workspace:*",
       },
       "devDependencies": {
-        "@fabrika/app": "workspace:*",
         "@fabrika/iam": "workspace:*",
         "@fabrika/proxy": "workspace:*",
         "@types/bun": "^1.4.3",
@@ -667,11 +655,9 @@
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/aws-signing": "workspace:*",
         "@fabrika/check": "workspace:*",
-        "@fabrika/control-contract": "workspace:*",
         "@fabrika/email": "workspace:*",
         "@fabrika/iam-contract": "workspace:*",
         "@fabrika/installation-init": "workspace:*",
-        "@fabrika/operations-contract": "workspace:*",
         "@fabrika/provider-contract": "workspace:*",
         "@fabrika/proxy-core": "workspace:*",
         "ignore": "^5.3.2",
@@ -734,11 +720,11 @@
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/jwks": "workspace:*",
         "@fabrika/platform": "workspace:*",
-        "jose": "^5.9.0",
         "zod": "^3.25.76",
       },
       "devDependencies": {
         "@types/bun": "^1.4.3",
+        "jose": "^5.9.0",
       },
     },
     "packages/runner-cloudflare": {
@@ -782,7 +768,6 @@
         "altcha": "3.4.0",
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
-        "typescript": "^7.0.2",
       },
       "peerDependencies": {
         "altcha": "^3.4.0",

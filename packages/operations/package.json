@@ -105,7 +105,7 @@
 		"@fabrika/operations-contract": "workspace:*",
 		"@fabrika/platform": "workspace:*",
 		"@fabrika/platform-node": "workspace:*",
-		"source-map-js": "^1.2.1"
+		"@jridgewell/trace-mapping": "^0.3.31"
 	},
 	"devDependencies": {
 		"@cloudflare/workers-types": "^4.20260702.1",

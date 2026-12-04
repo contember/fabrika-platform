@@ -35,7 +35,6 @@
 		"@fabrika/control": "workspace:*",
 		"fabrika-example-zerops": "workspace:*",
 		"@fabrika/github-app": "workspace:*",
-		"@fabrika/jwks": "workspace:*",
 		"@fabrika/platform-artifacts": "workspace:*",
 		"@fabrika/operations": "workspace:*",
 		"@fabrika/operations-contract": "workspace:*",

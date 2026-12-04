@@ -41,10 +41,7 @@
 		"@fabrika/canvas-kernel": "workspace:*",
 		"@fabrika/daemon-kit": "workspace:*",
 		"@jridgewell/trace-mapping": "^0.3.31",
-		"marked": "^17.0.4",
-		"mermaid-parser-bundle": "^0.1.2",
 		"preact": "^10.25.0",
-		"preact-render-to-string": "^6.6.6",
 		"zod": "^3.25.76"
 	},
 	"devDependencies": {
@@ -52,8 +49,7 @@
 		"@types/bun": "^1.4.3",
 		"@types/react": "^19.0.0",
 		"@types/react-dom": "^19.0.0",
-		"tailwindcss": "4",
-		"typescript": "^7.0.2"
+		"tailwindcss": "4"
 	},
 	"keywords": [
 		"claude-code",

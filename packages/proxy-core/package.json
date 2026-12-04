@@ -50,10 +50,10 @@
 		"zod": "^3.25.76",
 		"@fabrika/auth-core": "workspace:*",
 		"@fabrika/jwks": "workspace:*",
-		"jose": "^5.9.0",
 		"@fabrika/platform": "workspace:*"
 	},
 	"devDependencies": {
-		"@types/bun": "^1.4.3"
+		"@types/bun": "^1.4.3",
+		"jose": "^5.9.0"
 	}
 }

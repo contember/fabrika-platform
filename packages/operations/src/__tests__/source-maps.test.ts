@@ -133,3 +133,73 @@ describe('source-map resolution limits', () => {
 		expect(resolved[1]?.source?.lines).toEqual(['throw new Error()'])
 	})
 })
+
+function mapReader(map: unknown): ObjectReader {
+	return {
+		async get() {
+			return null
+		},
+		async getSourceMap() {
+			return {
+				async text() {
+					return JSON.stringify(map)
+				},
+			}
+		},
+	}
+}
+
+const SOURCE = { version: 3, sources: ['src/app.ts'], names: ['renderUserCard'], sourcesContent: ['export function renderUserCard() {}'] }
+
+function columnFrame(column: number): StackFrame {
+	return { absPath: 'https://app.test/assets/index.js', line: 1, column }
+}
+
+describe('source-map resolution semantics', () => {
+	test('a column between two mappings resolves to the mapping before it', async () => {
+		const reader = mapReader({ ...SOURCE, mappings: 'AAAA,SAASA' })
+		const resolved = await resolveFrames([columnFrame(5), columnFrame(10), columnFrame(21)], 'source-a', 'v1', reader)
+		expect(resolved.map(({ file, line, column, function: name }) => ({ file, line, column, name }))).toEqual([
+			{ file: 'src/app.ts', line: 1, column: 1, name: null },
+			{ file: 'src/app.ts', line: 1, column: 10, name: 'renderUserCard' },
+			{ file: 'src/app.ts', line: 1, column: 10, name: 'renderUserCard' },
+		])
+	})
+
+	test('a column before the first mapping of its line stays unresolved', async () => {
+		const resolved = await resolveFrames([columnFrame(1)], 'source-a', 'v1', mapReader({ ...SOURCE, mappings: 'KAAA' }))
+		expect(resolved[0]).toMatchObject({ resolved: false, column: 1 })
+	})
+
+	test('a sectioned map leaves its frames unresolved', async () => {
+		const sectioned = { version: 3, sections: [{ offset: { line: 0, column: 0 }, map: { ...SOURCE, mappings: 'AAAA' } }] }
+		const resolved = await resolveFrames([columnFrame(1)], 'source-a', 'v1', mapReader(sectioned))
+		expect(resolved[0]?.resolved).toBeFalse()
+	})
+
+	test('empty lines resolve the lines around them', async () => {
+		const frames = [{ ...columnFrame(1), line: 1 }, { ...columnFrame(1), line: 3 }]
+		const resolved = await resolveFrames(frames, 'source-a', 'v1', mapReader({ ...SOURCE, mappings: 'AAAA;;AACA;' }))
+		expect(resolved.map(({ resolved: done, line }) => ({ done, line }))).toEqual([{ done: true, line: 1 }, { done: true, line: 2 }])
+	})
+
+	const malformed: Record<string, unknown> = {
+		'an unsupported version': { ...SOURCE, version: 2, mappings: 'AAAA' },
+		'a character outside base64': { ...SOURCE, mappings: 'A!AA' },
+		'a truncated VLQ value': { ...SOURCE, mappings: 'AAAg' },
+		'a segment of two fields': { ...SOURCE, mappings: 'AA' },
+		'a segment of three fields': { ...SOURCE, mappings: 'AAA' },
+		'a source index past the sources': { ...SOURCE, mappings: 'AEAA' },
+		'a name index past the names': { ...SOURCE, mappings: 'AAAAC' },
+		'a negative original line': { ...SOURCE, mappings: 'AAFA' },
+		'an empty segment between commas': { ...SOURCE, mappings: 'AAAA,,CAAA' },
+		'an empty segment before a comma': { ...SOURCE, mappings: ',AAAA' },
+		'an empty segment after a comma': { ...SOURCE, mappings: 'AAAA,' },
+	}
+	for (const [name, map] of Object.entries(malformed)) {
+		test(`a map with ${name} leaves its frames unresolved`, async () => {
+			const resolved = await resolveFrames([columnFrame(1)], 'source-a', 'v1', mapReader(map))
+			expect(resolved[0]?.resolved).toBeFalse()
+		})
+	}
+})
