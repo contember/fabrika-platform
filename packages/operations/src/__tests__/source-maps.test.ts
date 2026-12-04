@@ -177,6 +177,12 @@ describe('source-map resolution semantics', () => {
 		expect(resolved[0]?.resolved).toBeFalse()
 	})
 
+	test('empty lines resolve the lines around them', async () => {
+		const frames = [{ ...columnFrame(1), line: 1 }, { ...columnFrame(1), line: 3 }]
+		const resolved = await resolveFrames(frames, 'source-a', 'v1', mapReader({ ...SOURCE, mappings: 'AAAA;;AACA;' }))
+		expect(resolved.map(({ resolved: done, line }) => ({ done, line }))).toEqual([{ done: true, line: 1 }, { done: true, line: 2 }])
+	})
+
 	const malformed: Record<string, unknown> = {
 		'an unsupported version': { ...SOURCE, version: 2, mappings: 'AAAA' },
 		'a character outside base64': { ...SOURCE, mappings: 'A!AA' },
@@ -186,6 +192,9 @@ describe('source-map resolution semantics', () => {
 		'a source index past the sources': { ...SOURCE, mappings: 'AEAA' },
 		'a name index past the names': { ...SOURCE, mappings: 'AAAAC' },
 		'a negative original line': { ...SOURCE, mappings: 'AAFA' },
+		'an empty segment between commas': { ...SOURCE, mappings: 'AAAA,,CAAA' },
+		'an empty segment before a comma': { ...SOURCE, mappings: ',AAAA' },
+		'an empty segment after a comma': { ...SOURCE, mappings: 'AAAA,' },
 	}
 	for (const [name, map] of Object.entries(malformed)) {
 		test(`a map with ${name} leaves its frames unresolved`, async () => {

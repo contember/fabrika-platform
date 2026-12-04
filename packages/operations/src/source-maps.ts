@@ -24,15 +24,19 @@ for (const [digit, char] of [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu
 	BASE64_DIGIT[char.charCodeAt(0)] = digit
 }
 
-// Every segment holds 1, 4 or 5 whole VLQ values; trace-mapping's decoder pads a short or truncated one with zeros.
+// Every segment holds 1, 4 or 5 whole VLQ values; trace-mapping's decoder pads a short or truncated one with zeros
+// and reads an empty segment beside a comma as a value. Only a whole line may be empty.
 function completeSegments(mappings: string): boolean {
 	let values = 0
 	let continued = false
+	let afterComma = false
 	for (let index = 0; index <= mappings.length; index++) {
 		const code = index === mappings.length ? SEMICOLON : mappings.charCodeAt(index)
 		if (code === COMMA || code === SEMICOLON) {
-			if (continued || (values !== 0 && values !== 1 && values !== 4 && values !== 5)) return false
+			if (continued) return false
+			if (values === 0 ? code === COMMA || afterComma : values !== 1 && values !== 4 && values !== 5) return false
 			values = 0
+			afterComma = code === COMMA
 			continue
 		}
 		const digit = code < 128 ? BASE64_DIGIT[code] ?? -1 : -1
