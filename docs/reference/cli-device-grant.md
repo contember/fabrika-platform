@@ -41,13 +41,18 @@ the IAM session that approved it.
 | `deploy`  | `read`, and `deploy.trigger`                           | `operations.read`                      |
 | `operate` | `deploy`, and `secret.manage`, `app.manage`            | `operations.read`, `operations.triage` |
 | `data`    | `data.read`, `data.manage` at the app                  | not covered                            |
+| `request` | `access.request` at the app                            | not covered                            |
 | `create`  | `app.manage` wherever the person holds it, with no app | not covered                            |
 
-A token never holds more than the person who approved it. No preset carries access approval, namespaces, source
-connections, mail or data content, and Control refuses a delegated token in every flow that needs the person
+A token never holds more than the person who approved it. No preset carries access approval (`access.approve`),
+namespaces, source connections, mail or data content, and Control refuses a delegated token in every flow that needs the person
 themselves (`isPerson`). `data` runs `fabrika env maintenance`, `restore`, `recover`, `relocate-files` and
 `backups schedule`. Its token is no person, so on a protected environment whose `data` category waits for a person the
 write becomes an approval request, as for a `px_` key ([ADR-0083](../decisions/0083-an-environment-chooses-what-waits-for-approval.md)).
+`request` runs `fabrika control access request-grant` and `request-key` and nothing else: the agent asks, and a person
+decides in the console (ADR-0083 §8). Under the default `credentialCeiling: requester` a key it asks for may hold only
+the actions the token holds, so a `request` grant asks for no key of any other action; where every protected
+environment of the application sets `approver`, the page warns of each action the requester lacks instead.
 
 ### IAM's administration
 

@@ -475,7 +475,7 @@ export const PLATFORM_PROXY_MANIFEST_TEMPLATE: PlatformProxyManifestTemplate = {
 				resources: [
 					{
 						path: '/api/rpc',
-						scopes: ['read', 'deploy', 'operate', 'data', 'create'],
+						scopes: ['read', 'deploy', 'operate', 'data', 'request', 'create'],
 						scopeGrants: [
 							{
 								scope: 'read',
@@ -496,6 +496,11 @@ export const PLATFORM_PROXY_MANIFEST_TEMPLATE: PlatformProxyManifestTemplate = {
 								scope: 'data',
 								parameter: 'app',
 								actions: ['data.read', 'data.manage'],
+							},
+							{
+								scope: 'request',
+								parameter: 'app',
+								actions: ['access.request'],
 							},
 							{
 								scope: 'create',

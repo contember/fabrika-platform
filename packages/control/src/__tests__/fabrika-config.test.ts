@@ -250,7 +250,7 @@ describe('defineApp(control config)', () => {
 				resource: 'https://control.test.example.com/api/rpc',
 				resourceMetadata: 'https://control.test.example.com/.well-known/oauth-protected-resource/api/rpc',
 				authorizationServers: [ISSUER],
-				scopesSupported: ['read', 'deploy', 'operate', 'data', 'create'],
+				scopesSupported: ['read', 'deploy', 'operate', 'data', 'request', 'create'],
 			},
 			{
 				resource: 'https://control.test.example.com/operations/api/rpc',

@@ -28,13 +28,16 @@ describe('the data actions (ADR-0069 §2)', () => {
 })
 
 describe('the approval actions (ADR-0050 §5, ADR-0083 §8)', () => {
-	test('neither access.approve nor access.request is under deploy.* or the other, and no command-line preset carries either', () => {
+	test('neither access.approve nor access.request is under deploy.* or the other, no preset carries access.approve, and only `request` carries access.request', () => {
 		const deployer = [global('deploy.*'), global('operations.*')]
 		for (const action of [CONTROL_ACTIONS.ACCESS_APPROVE, CONTROL_ACTIONS.ACCESS_REQUEST]) {
 			expect(permits(deployer, action, crm)).toBe(false)
 			expect(permits([global('*')], action, crm)).toBe(true)
-			for (const resource of CONTROL_CLI_RESOURCES) {
-				for (const grant of resource.grants) expect(grant.actions).not.toContain(action)
+		}
+		for (const resource of CONTROL_CLI_RESOURCES) {
+			for (const grant of resource.grants) {
+				expect(grant.actions).not.toContain(CONTROL_ACTIONS.ACCESS_APPROVE)
+				if (grant.scope !== 'request') expect(grant.actions).not.toContain(CONTROL_ACTIONS.ACCESS_REQUEST)
 			}
 		}
 		expect(permits([global(CONTROL_ACTIONS.ACCESS_REQUEST)], CONTROL_ACTIONS.ACCESS_APPROVE, crm)).toBe(false)
@@ -56,6 +59,13 @@ describe('the command-line presets (ADR-0049 rule 2)', () => {
 			},
 		])
 		expect(controlCliPresetPaths('data')).toEqual([CONTROL_RPC_PATH])
+	})
+
+	test("`request` holds access.request alone, at one application, on the console's RPC alone", () => {
+		expect(grantsOf('request')).toEqual([
+			{ path: CONTROL_RPC_PATH, grant: { scope: 'request', parameter: CONTROL_CLI_PRESET_PARAMETER, actions: [CONTROL_ACTIONS.ACCESS_REQUEST] } },
+		])
+		expect(controlCliPresetPaths('request')).toEqual([CONTROL_RPC_PATH])
 	})
 
 	test('only `data` carries data.manage, and no preset carries data content', () => {

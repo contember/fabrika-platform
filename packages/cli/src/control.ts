@@ -98,7 +98,7 @@ const issueKeyResultSchema = z.union([
 const USAGE = `fabrika control — operate the Delivery control plane
 
 Usage:
-  fabrika control auth device --preset=<read|deploy|operate|data|create|admin> [--app=<id>]
+  fabrika control auth device --preset=<read|deploy|operate|data|request|create|admin> [--app=<id>]
   fabrika control key issue --label=<name> --permissions=<a,b,c> --expires-in=<seconds> [--iam-url=<origin>]
   fabrika control apps list
   fabrika control apps get --app=<id>
@@ -207,7 +207,7 @@ is for every environment of the app, and every protected one judges it. A secret
 environment) is requested for one \`--env\`.
 
 \`access request-grant\` asks a person to give a principal (this agent's own, or another) one role of an application
-environment. It needs \`access.request\` at the app, the role must be one the environment's approved contract declares,
+environment. It needs \`access.request\` at the app (\`auth device --preset=request\`), the role must be one the environment's approved contract declares,
 a membership role takes \`--scope\` with a value of its dimension, and \`--expires-in\` is at most 30 days. An IAM
 administrator of the application approves it at the console link stderr prints; the grant is then theirs, and where
 the application's grants wait for approval, IAM holds it for a second administrator. An environment that does not gate
@@ -224,7 +224,8 @@ instead, and succeeds only when it executed.
 
 \`access request-key\` asks a person for a key holding exact Control actions at one application (each \`--action\`, no
 wildcard), for someone other than this agent, expiring in at most 30 days. It needs \`access.request\` at the app, and
-the protected environments' \`credentialCeiling\` decides whether the key may hold actions this agent does not. It
+the protected environments' \`credentialCeiling\` decides whether the key may hold actions this agent does not: under
+\`requester\`, the default, a \`request\` grant asks only for a key of the actions it holds, which is \`access.request\` alone. It
 makes a key pair in memory, sends only the public key, and prints on stderr the console link and the public key's
 thumbprint, which the page shows: an IAM installation administrator checks it there and approves with a passkey. IAM
 encrypts the key to that public key, and Control hands it out once. \`--wait\` is required: the private key never leaves
@@ -282,6 +283,7 @@ day or a week). The grant holds the preset's actions at one application, never m
   operate   deploy, secret.manage, app.manage and operations.triage
   data      data.read and data.manage: the \`fabrika env\` writes (maintenance, restore, recover,
             relocate-files, backups schedule); a protected environment's \`data\` category may still wait for a person
+  request   access.request: \`access request-grant\` and \`request-key\` ask a person, and nothing else
   create    app.manage wherever the person holds it, with no --app: it also changes and deletes apps
   admin     iam.admin on IAM's administration API, with no --app, for one hour at most: the whole installation's
             identity and access; \`external-apps\` uses it (below), and every call it makes is recorded with the grant
