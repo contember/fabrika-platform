@@ -1,4 +1,5 @@
 import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
+import { z } from 'zod'
 import type { LeaseFence } from '../lease'
 import { firstRow } from './returning'
 
@@ -17,6 +18,8 @@ export interface BackupRow {
 	operation_id: string
 	/** 1 for the backup a migration phase takes before its deploy, 0 for a daily one. */
 	pre_migration: number
+	/** 1 for the backup a side restore takes of its original once rewound: the rows at the target time. */
+	rewound: number
 	/** The object the dump is taken from. */
 	object: string
 	/** The dump id: a UUIDv7 Control generates, which keys the dump in the environment's bucket; a restarted dump gets a new one. */
@@ -37,6 +40,8 @@ export interface BackupRow {
 	parts: number | null
 	/** How many tables the manifest lists, once the upload completed. */
 	tables: number | null
+	/** The JSON array of `{ name, rows }` the dump's tables finished with, in load order, once the upload completed. */
+	table_rows: string | null
 	rehearsal: RehearsalOutcome
 	/** The code the rehearsal failed with; never free text. */
 	rehearsal_code: string | null
@@ -75,13 +80,37 @@ export interface BackupInput {
 	object: string
 	/** Taken by a migration phase before its deploy. */
 	preMigration: boolean
+	/** Taken by a side restore of its rewound original. */
+	rewound: boolean
+}
+
+/** A table's exact row count in a dump, as its export counted it. */
+export interface BackupTableRows {
+	readonly name: string
+	readonly rows: number
+}
+
+const tableRowsSchema = z.array(z.object({ name: z.string().min(1), rows: z.number().int().nonnegative() }).strict())
+
+/** `table_rows` as stored; `null` while it is unset. A value that does not parse is a broken record and throws. */
+export function readTableRows(stored: string | null): BackupTableRows[] | null {
+	if (stored === null) return null
+	let json: unknown
+	try {
+		json = JSON.parse(stored)
+	} catch {
+		throw new Error('a recorded backup table_rows is not JSON')
+	}
+	const parsed = tableRowsSchema.safeParse(json)
+	if (!parsed.success) throw new Error('a recorded backup table_rows does not parse')
+	return parsed.data
 }
 
 /** The completed upload, as its manifest describes it. */
 export interface BackupCompletion {
 	sizeBytes: number
 	parts: number
-	tables: number
+	tables: readonly BackupTableRows[]
 }
 
 export interface RehearsalProgress {
@@ -165,9 +194,9 @@ export class BackupRepository {
 			),
 			this.d1
 				.prepare(`INSERT INTO app_env_backups
-					(id, app_id, env, operation_id, object, dump_id, pre_migration, state, error_code, created_at, finished_at, bookmark, upload_id,
-						size_bytes, parts, tables, rehearsal, rehearsal_code, rehearsal_step, rehearsal_parts, rehearsal_cursor)
-				SELECT ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, NULL, NULL, NULL, NULL, NULL, NULL, 'pending', NULL, NULL, NULL, NULL
+					(id, app_id, env, operation_id, object, dump_id, pre_migration, rewound, state, error_code, created_at, finished_at, bookmark,
+						upload_id, size_bytes, parts, tables, table_rows, rehearsal, rehearsal_code, rehearsal_step, rehearsal_parts, rehearsal_cursor)
+				SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'pending', NULL, NULL, NULL, NULL
 				WHERE EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)
 				RETURNING *`)
 				.bind(
@@ -179,6 +208,7 @@ export class BackupRepository {
 					// The first dump takes the backup's own id.
 					input.id,
 					input.preMigration ? 1 : 0,
+					input.rewound ? 1 : 0,
 					this.now(),
 					key,
 					fence.holder,
@@ -192,8 +222,14 @@ export class BackupRepository {
 		return await this.d1.prepare('SELECT * FROM app_env_backups WHERE id = ?').bind(id).first<BackupRow>()
 	}
 
+	/** The operation's backup of the object it serves or froze; a restore's export of its rewound original is not it. */
 	async getForOperation(operationId: string): Promise<BackupRow | null> {
-		return await this.d1.prepare('SELECT * FROM app_env_backups WHERE operation_id = ?').bind(operationId).first<BackupRow>()
+		return await this.d1.prepare('SELECT * FROM app_env_backups WHERE operation_id = ? AND rewound = 0').bind(operationId).first<BackupRow>()
+	}
+
+	/** A side restore's backup of its rewound original, or `null` before the restore started it. */
+	async getRewoundForOperation(operationId: string): Promise<BackupRow | null> {
+		return await this.d1.prepare('SELECT * FROM app_env_backups WHERE operation_id = ? AND rewound = 1').bind(operationId).first<BackupRow>()
 	}
 
 	/** Newest first. `id` is UUIDv7, so `before` is a sound keyset cursor. */
@@ -207,12 +243,13 @@ export class BackupRepository {
 		return results
 	}
 
+	/** The schedule's history: the serving object's backups only, so a restore's backup of its rewound original counts for nothing. */
 	async history(appId: string, env: string): Promise<BackupHistory> {
 		const row = await firstRow<{ last_succeeded: number | null; last_failed: number | null }>(
 			this.d1
 				.prepare(`SELECT MAX(CASE WHEN state = 'succeeded' THEN created_at END) AS last_succeeded,
 						MAX(CASE WHEN state = 'failed' THEN finished_at END) AS last_failed
-					FROM app_env_backups WHERE app_id = ? AND env = ?`)
+					FROM app_env_backups WHERE app_id = ? AND env = ? AND rewound = 0`)
 				.bind(appId, env),
 		)
 		return { lastSucceeded: row.last_succeeded, lastFailed: row.last_failed }
@@ -267,13 +304,13 @@ export class BackupRepository {
 	}
 
 	async completed(id: string, completion: BackupCompletion, fence: LeaseFence): Promise<boolean> {
-		return await this.mutate(id, 'UPDATE app_env_backups SET size_bytes = ?, parts = ?, tables = ? WHERE id = ? AND state = ? AND parts IS NULL', [
-			completion.sizeBytes,
-			completion.parts,
-			completion.tables,
+		const tableRows = JSON.stringify(completion.tables.map(({ name, rows }) => ({ name, rows })))
+		return await this.mutate(
 			id,
-			'running',
-		], fence)
+			'UPDATE app_env_backups SET size_bytes = ?, parts = ?, tables = ?, table_rows = ? WHERE id = ? AND state = ? AND parts IS NULL',
+			[completion.sizeBytes, completion.parts, completion.tables.length, tableRows, id, 'running'],
+			fence,
+		)
 	}
 
 	/** Moves the rehearsal to `progress.step`, with the part count `begin` answered or the last verify answer. */

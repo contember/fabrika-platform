@@ -151,6 +151,9 @@ export class FakeEnvironments implements OpsTransport {
 	/** Whether an `arm` resets the object, rewinding its KV (so its sentinel) and its ledger to `rewoundLedger`. */
 	resets = true
 	rewoundLedger: OpsMigration[] | null = null
+	/** The rows each table of an object dumps, 3 unless set; a reset sets the rewound object's to `rewoundRows`. */
+	readonly rows = new Map<string, number>()
+	rewoundRows: number | null = null
 	/** The bookmark a failed migration's record names; `null` where the runtime has none. */
 	recordBookmark: string | null = RECORD_BOOKMARK
 	/** Whether the target time lies outside the recovery window. */
@@ -284,6 +287,7 @@ export class FakeEnvironments implements OpsTransport {
 	}
 
 	private exportAnswer(request: OpsExportRequest, since: number): OpsDataAnswer<OpsExportAck> {
+		const rows = this.rows.get(request.object) ?? 3
 		switch (request.step) {
 			case 'begin': {
 				this.begins++
@@ -294,12 +298,12 @@ export class FakeEnvironments implements OpsTransport {
 			case 'part': {
 				expect(request.cursor).toEqual(request.part === 1 ? null : cursorAt(request.part))
 				const next = request.part < this.parts ? cursorAt(request.part + 1) : null
-				return { kind: 'ok', value: { step: 'part', uploaded: uploadedPart(request.part, this.parts), tables: [table(request.part)], next } }
+				return { kind: 'ok', value: { step: 'part', uploaded: uploadedPart(request.part, this.parts), tables: [table(request.part, rows)], next } }
 			}
 			case 'complete': {
 				const parts = Array.from({ length: this.parts }, (_, index) => uploadedPart(index + 1, this.parts))
 				expect(request.parts).toEqual(parts)
-				expect(request.tables).toEqual(parts.map((part) => table(part.part)))
+				expect(request.tables).toEqual(parts.map((part) => table(part.part, rows)))
 				const manifest = parseOpsDumpManifest({
 					format: 1,
 					dump: request.dump,
@@ -471,6 +475,7 @@ export class FakeEnvironments implements OpsTransport {
 				// The next session starts at the target, before `prepare` wrote the sentinel.
 				rewind.sentinels.delete(request.sentinel)
 				if (this.rewoundLedger !== null) this.ledgers.set(request.object, this.rewoundLedger)
+				if (this.rewoundRows !== null) this.rows.set(request.object, this.rewoundRows)
 			}
 			answer = { kind: 'ok', value: { step: 'arm', undo: 'bookmark-undo' } }
 		}
@@ -517,8 +522,8 @@ function refusal(refused: OpsDataRefusalReason): OpsDataAnswer<never> {
 	return { kind: 'refused', refusal: { refused, table: null } }
 }
 
-export function table(part: number): OpsDumpTable {
-	return { name: `t${part}`, rows: 3, hash: digest(`t${part}`) }
+export function table(part: number, rows = 3): OpsDumpTable {
+	return { name: `t${part}`, rows, hash: digest(`t${part} ${rows}`) }
 }
 
 export function cursorAt(part: number): OpsDumpCursor {

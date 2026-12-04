@@ -53,10 +53,12 @@ opens it. It needs \`data.manage\`.
 
 \`backups\` lists the environment's consistent backups, newest first, one row each:
 <id> <object> <state> <created at> <size bytes> <parts> <tables> <rehearsal> <rehearsal code> <error code> <expired>
-<pre-migration>.
+<origin>.
 A backup counts as \`succeeded\` only once its rehearsal, an import into a scratch object, passed. One older than 30
 days is \`expired\` and never offered for a restore. The last column is \`pre-migration\` for the backup a migration
-takes before its deploy, and \`-\` for any other, such as a daily backup or a restore's. It needs \`data.read\`.
+takes before its deploy, \`rewound\` for the backup a restore takes of its original once rewound, which holds the rows
+as they were at the restore's time, and \`-\` for any other, such as a daily backup or the one a restore takes before
+it freezes. \`--json\` also lists each table's exact row count (\`tableRows\`). It needs \`data.read\`.
 
 \`backups schedule\` prints whether the environment takes a daily backup; \`on\` or \`off\` sets it, which needs
 \`data.manage\`. Turning it off stops the daily backup only: the backup before a migration still runs.
@@ -64,8 +66,9 @@ takes before its deploy, and \`-\` for any other, such as a daily backup or a re
 \`restore\` brings back the environment's data as it was at \`--at\`, an ISO 8601 time with an offset in the past. It
 is a side restore: the serving object is frozen read-only and backed up, the backup is imported into a new clone
 object, ordinary traffic is pointed at the clone, which serves the current data from then on, and the original is
-rewound to that time and kept in \`inspect\`, serving nothing, for inspection. It starts a data operation and prints
-it; \`operations\` follows it. It needs \`data.manage\`.
+rewound to that time and kept in \`inspect\`, serving nothing. The restore then backs the rewound original up: that
+backup, \`rewound\` in \`backups\`, holds the rows as they were at that time. It starts a data operation and prints it;
+\`operations\` follows it. It needs \`data.manage\`.
 
 \`relocate-files\` moves the environment's files bucket to the installation's location hint, on a provider that can:
 a new bucket is created there, every object of the old one is copied into it and verified, and the environment is
@@ -220,7 +223,7 @@ const parseOperationPage = (value: unknown, target: Target): { items: DataOperat
 }
 
 /** The known fields of a backup, validated as an operation's are. */
-const dataBackupSchema: z.ZodType<DataBackupDto> = z.object({
+const dataBackupSchema: z.ZodType<DataBackupDto, z.ZodTypeDef, unknown> = z.object({
 	id: z.string().uuid(),
 	appId: z.string(),
 	env: z.string(),
@@ -236,6 +239,9 @@ const dataBackupSchema: z.ZodType<DataBackupDto> = z.object({
 	sizeBytes: z.number().int().nonnegative().nullable(),
 	parts: z.number().int().nonnegative().nullable(),
 	tables: z.number().int().nonnegative().nullable(),
+	// Absent from a Control before the export of a restore's rewound original.
+	rewound: z.boolean().default(false),
+	tableRows: z.array(z.object({ name: z.string(), rows: z.number().int().nonnegative() })).nullable().default(null),
 	rehearsal: z.enum(['pending', 'passed', 'failed']),
 	rehearsalCode: z.string().regex(ERROR_CODE).nullable(),
 	expired: z.boolean(),
@@ -297,7 +303,7 @@ const backupLine = (backup: DataBackupDto): string =>
 		backup.rehearsalCode ?? '-',
 		backup.errorCode ?? '-',
 		backup.expired ? 'expired' : '-',
-		backup.preMigration ? 'pre-migration' : '-',
+		backup.preMigration ? 'pre-migration' : backup.rewound ? 'rewound' : '-',
 	].join('\t')
 
 const scheduleLines = (schedule: DataBackupScheduleDto): string =>

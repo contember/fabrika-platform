@@ -464,7 +464,7 @@ for (const backend of backends) {
 			const [backup] = await backupsOf(b)
 			if (backup === undefined) throw new Error('no backup')
 			const stranger = { holder: uuidv7(), nowMs: Date.now() }
-			const input = { id: uuidv7(), appId: APP, env: ENV, operationId: backup.operation_id, object: 'application', preMigration: false }
+			const input = { id: uuidv7(), appId: APP, env: ENV, operationId: backup.operation_id, object: 'application', preMigration: false, rewound: false }
 			expect(await b.repositories.backups.create(input, stranger)).toBeNull()
 			expect(await b.repositories.backups.settle({ backupId: backup.id, outcome: 'failed', code: 'invalid_answer' }, stranger)).toBe(false)
 			expect(await b.repositories.backups.addPart(backup.id, 4, '{}', stranger)).toBe(false)
@@ -698,6 +698,7 @@ describe('data.backups RPC', () => {
 			object: 'application',
 			dumpId: newest?.dump_id,
 			preMigration: false,
+			rewound: false,
 			state: 'succeeded',
 			errorCode: null,
 			createdAt: newest?.created_at,
@@ -706,6 +707,7 @@ describe('data.backups RPC', () => {
 			sizeBytes: 2 * OPS_DUMP_PART_SIZE + 4096,
 			parts: 3,
 			tables: 3,
+			tableRows: [1, 2, 3].map((part) => ({ name: table(part).name, rows: table(part).rows })),
 			rehearsal: 'passed',
 			rehearsalCode: null,
 			expired: false,

@@ -202,6 +202,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0056_github_user_authorization.sql' },
 			{ bundle: 'control', name: '0057_files_relocation.sql' },
 			{ bundle: 'control', name: '0058_github_review_plans.sql' },
+			{ bundle: 'control', name: '0059_restore_export.sql' },
 		])
 	})
 

@@ -18,6 +18,7 @@ import {
 	BACKUP_FAILED_CODE,
 	BOOKMARK_UNAVAILABLE_CODE,
 	type DataOperationDeps,
+	EXPORT_FAILED_CODE,
 	IMPORT_FAILED_CODE,
 	LIST_FAILED_CODE,
 	OBJECTS_NOT_DEPLOYED_CODE,
@@ -33,7 +34,7 @@ import {
 	startRestore,
 	UNEXPECTED_SCHEMA_CODE,
 } from '../data-operations'
-import { type ControlRepositories, createControlRepositories, type DataOperationStep, type RestoreDeploy } from '../db'
+import { type ControlRepositories, createControlRepositories, type DataOperationStep, readTableRows, type RestoreDeploy } from '../db'
 import { type LeaseFence, runLeaseKey } from '../lease'
 import { VaultOpsKeys } from '../ops-key'
 import { executeDeploy, operationDeploys, type RunDeps } from '../run-lifecycle'
@@ -337,6 +338,8 @@ for (const backend of backends) {
 		test('data.start only records the restore; the maintenance pass drives it in order, with generations, and moves the pointer', async () => {
 			const f = await open()
 			await f.deployFirst()
+			// The rewind takes the original back to the target time, when each table held one row.
+			f.fake.rewoundRows = 1
 			const id = await f.start()
 			const clone = restoreClone(id)
 			expect(f.fake.requests()).toEqual(['inspect'])
@@ -365,6 +368,8 @@ for (const backend of backends) {
 				'restore application verify',
 				'inspect',
 				`inspect ${clone}`,
+				// The rewound original, still `inspect`, is backed up and rehearsed: its export holds the rows at the target time.
+				...backupAndRehearsal(5).slice(1),
 			])
 			expect(f.state.deploys.map((deploy) => deploy.objects)).toEqual([
 				{ object: 'application', objects: ['application', 'rehearsal', clone] },
@@ -378,7 +383,13 @@ for (const backend of backends) {
 				arms: 1,
 				failure: null,
 			})
-			expect(await f.backups()).toMatchObject([{ operation_id: id, object: 'application', state: 'succeeded', rehearsal: 'passed' }])
+			const backups = await f.backups()
+			expect(backups).toMatchObject([
+				{ operation_id: id, object: 'application', state: 'succeeded', rehearsal: 'passed', rewound: 1 },
+				{ operation_id: id, object: 'application', state: 'succeeded', rehearsal: 'passed', rewound: 0 },
+			])
+			const tableRows = (rows: number) => [1, 2, 3].map((part) => ({ name: `t${part}`, rows }))
+			expect(backups.map((backup) => readTableRows(backup.table_rows))).toEqual([tableRows(1), tableRows(3)])
 			expect(await recordedObjects(f.b, TARGET)).toEqual({ object: clone, objects: ['application', 'rehearsal', clone] })
 			expect(f.mode(clone)).toEqual({ generation: 4, mode: 'open' })
 			expect(f.mode('application')).toEqual({ generation: 5, mode: 'inspect' })
@@ -666,6 +677,64 @@ for (const backend of backends) {
 			expect(await f.restore()).toMatchObject({ result: 'failed', operation: { state: 'failed', step: 'check', error_code: UNEXPECTED_SCHEMA_CODE } })
 			expect(f.mode('application')).toEqual({ generation: 5, mode: 'inspect' })
 		})
+
+		const EXPORT_FAULTS: ReadonlyArray<{ readonly name: string; readonly op: 'export' | 'import'; readonly backupFailure: object }> = [
+			{ name: 'export', op: 'export', backupFailure: { error_code: 'verify_mismatch', rehearsal: 'pending' } },
+			{ name: 'rehearsal', op: 'import', backupFailure: { error_code: REHEARSAL_FAILED_CODE, rehearsal: 'failed', rehearsal_code: 'verify_mismatch' } },
+		]
+		for (const { name, op, backupFailure } of EXPORT_FAULTS) {
+			test(`a refused ${name} of the rewound original fails export_failed with the clone serving and the original inspect`, async () => {
+				const f = await open()
+				await f.deployFirst()
+				f.fake.fault = (sent) => (sent.op === op && sent.generation === 5 ? { refused: 'verify_mismatch' } : undefined)
+				const id = await f.start()
+				expect(await f.drive(id)).toMatchObject({ result: 'failed', operation: { state: 'failed', step: 'check', error_code: EXPORT_FAILED_CODE } })
+				const clone = restoreClone(id)
+				expect(await recordedObjects(f.b, TARGET)).toEqual({ object: clone, objects: ['application', 'rehearsal', clone] })
+				expect(f.mode(clone)).toEqual({ generation: 4, mode: 'open' })
+				expect(f.mode('application')).toEqual({ generation: 5, mode: 'inspect' })
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				const rewound = (await f.backups()).find((backup) => backup.rewound === 1)
+				expect(rewound).toMatchObject({ state: 'failed', ...backupFailure })
+				// The schedule reads the serving object's backups only: the failed one of the rewound original delays nothing.
+				expect(await f.b.repositories.backups.history(APP, ENV)).toMatchObject({ lastFailed: null })
+			})
+		}
+
+		for (
+			const point of [{ op: 'export', step: 'part' }, { op: 'export', step: 'complete' }, { op: 'import', step: 'part' }, {
+				op: 'import',
+				step: 'verify',
+			}]
+		) {
+			test(`a successor resumes the rewound original's backup where its holder died at ${point.op} ${point.step}`, async () => {
+				const f = await open()
+				await f.deployFirst()
+				f.fake.rewoundRows = 1
+				const id = await f.start()
+				let crashed = false
+				f.fake.fault = (sent) => {
+					if (crashed || (sent.op !== 'export' && sent.op !== 'import') || sent.op !== point.op) return undefined
+					if (sent.generation !== 5 || sent.step !== point.step || (sent.part !== undefined && sent.part !== 2)) return undefined
+					if (sent.op === 'import' && sent.object !== 'rehearsal') return undefined
+					crashed = true
+					throw new Crash()
+				}
+				await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+				expect(await f.operations()).toMatchObject([{ kind: 'restore', state: 'running', step: 'check' }])
+				const begins = f.fake.sent.filter((sent) => sent.op === 'export' && sent.step === 'begin').length
+				expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { state: 'succeeded', step: 'check' } })
+				// The successor replays the dump's `begin` once, under the recorded dump id, and takes no second backup.
+				expect(f.fake.sent.filter((sent) => sent.op === 'export' && sent.step === 'begin')).toHaveLength(begins + (point.op === 'export' ? 1 : 0))
+				const backups = await f.backups()
+				expect(backups.map((backup) => [backup.rewound, backup.state, backup.rehearsal])).toEqual([[1, 'succeeded', 'passed'], [
+					0,
+					'succeeded',
+					'passed',
+				]])
+				expect(readTableRows(backups[0]?.table_rows ?? null)?.map((table) => table.rows)).toEqual([1, 1, 1])
+			})
+		}
 
 		const STEPS: readonly DataOperationStep[] = ['list', 'restrict', 'backup', 'verify', 'import', 'promote', 'point', 'serve', 'rewind', 'check']
 		for (const step of STEPS) {
@@ -1096,6 +1165,47 @@ describe('migration 0023 (sqlite)', () => {
 		db.exec(`DELETE FROM app_env_data_operations WHERE id = 'c'`)
 		expect(db.query('SELECT operation_id FROM app_env_restores').all()).toEqual([])
 		db.exec(`DELETE FROM app_env_data_operations WHERE id = 'b'`)
+		db.exec(`DELETE FROM app_env_data_operations WHERE id = 'a'`)
+		expect(db.query('SELECT id FROM app_env_backups').all()).toEqual([])
+		expect(db.query('SELECT backup_id FROM app_env_backup_parts').all()).toEqual([])
+		db.close()
+	})
+})
+
+test('a stored table_rows that does not parse is a broken record, not one from before migration 0059', () => {
+	expect(readTableRows(null)).toBeNull()
+	expect(readTableRows('[{"name":"t1","rows":2}]')).toEqual([{ name: 't1', rows: 2 }])
+	expect(() => readTableRows('[{"name":"t1","rows":-1}]')).toThrow('does not parse')
+	expect(() => readTableRows('[')).toThrow('not JSON')
+})
+
+describe('migration 0059 (sqlite)', () => {
+	test('rebuilding the backups table keeps every backup and part, defaults the new columns and allows one rewound backup per operation', () => {
+		const dir = join(import.meta.dir, '..', '..', 'migrations')
+		const files = readdirSync(dir).filter((file) => file.endsWith('.sql')).sort()
+		const db = new Database(':memory:')
+		db.exec('PRAGMA foreign_keys = ON')
+		for (const file of files.filter((name) => name < '0059')) db.exec(readFileSync(join(dir, file), 'utf8'))
+		db.exec(`INSERT INTO apps (id, repo_url) VALUES ('crm', 'github.com/acme/crm')`)
+		db.exec(`INSERT INTO app_envs (app_id, env, provider, provider_target_json, provider_artifact_json) VALUES ('crm', 'prod', 'test', '{}', '{}')`)
+		db.exec(`INSERT INTO app_env_data_operations (id, app_id, env, kind, step, target_mode, generation, state, actor, created_at, updated_at)
+			VALUES ('a', 'crm', 'prod', 'restore', 'check', 'open', 1, 'running', 'user:test', 1, 1)`)
+		db.exec(`INSERT INTO app_env_backups (id, app_id, env, operation_id, object, dump_id, state, created_at, rehearsal, pre_migration, tables)
+			VALUES ('k', 'crm', 'prod', 'a', 'application', 'k', 'succeeded', 1, 'passed', 1, 2)`)
+		db.exec(`INSERT INTO app_env_backup_parts (backup_id, part, ack, linked) VALUES ('k', 1, '{}', 0)`)
+		db.exec(readFileSync(join(dir, '0059_restore_export.sql'), 'utf8'))
+		expect(db.query('SELECT id, operation_id, pre_migration, tables, rewound, table_rows FROM app_env_backups').all()).toEqual([
+			{ id: 'k', operation_id: 'a', pre_migration: 1, tables: 2, rewound: 0, table_rows: null },
+		])
+		expect(db.query('SELECT backup_id, part FROM app_env_backup_parts').all()).toEqual([{ backup_id: 'k', part: 1 }])
+		expect(db.query('PRAGMA foreign_key_check').all()).toEqual([])
+		const insert = (id: string, rewound: number) =>
+			db.exec(`INSERT INTO app_env_backups (id, app_id, env, operation_id, object, dump_id, state, created_at, rehearsal, rewound)
+				VALUES ('${id}', 'crm', 'prod', 'a', 'application', '${id}', 'running', 2, 'pending', ${rewound})`)
+		insert('r', 1)
+		expect(() => insert('s', 1)).toThrow(/UNIQUE/)
+		expect(() => insert('t', 0)).toThrow(/UNIQUE/)
+		expect(() => insert('u', 2)).toThrow(/CHECK/)
 		db.exec(`DELETE FROM app_env_data_operations WHERE id = 'a'`)
 		expect(db.query('SELECT id FROM app_env_backups').all()).toEqual([])
 		expect(db.query('SELECT backup_id FROM app_env_backup_parts').all()).toEqual([])

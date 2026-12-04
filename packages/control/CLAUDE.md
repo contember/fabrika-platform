@@ -639,10 +639,12 @@ other environment, before the provider prepares anything, and the write maps a r
   original is refused as `serving_object` while traffic still reaches it, and its bookmarks are recorded before any
   `arm`; then `migrate` on the clone answers only once it booted while not `inspect`), `rewind` (each `arm` counted
   before it is sent and sent once, then `verify`; at most three arms), `check` (the original's ledger within the
-  clone's). Only a pointer that did not move goes through `revert` (a deploy pointing back) to `open`, which fences the
+  clone's, then a backup of the rewound original, `app_env_backups.rewound = 1`, rehearsed; its `table_rows` are the
+  rows at the target time; migration `0059` lets a restore hold that second backup; the daily schedule's `history`
+  ignores it; while it runs, the restore still refuses every deploy). Only a pointer that did not move goes through `revert` (a deploy pointing back) to `open`, which fences the
   clone `inspect` and opens the original; every such code reads as `open`. A clone that gives no boot answer leaves
   `serve` interrupted, never reverted: a boot failure lives in one instance's memory, so nothing proves the clone never
-  served. `bookmark_unavailable`, `rewind_failed` and `unexpected_schema` leave the clone serving and the original
+  served. `bookmark_unavailable`, `rewind_failed`, `unexpected_schema` and `export_failed` leave the clone serving and the original
   `inspect`. A recovery with resolution `open`, also of an interrupted recovery (the chain resolves to the restore),
   keeps the object that may hold writes, where traffic goes: the clone once a provider accepted the pointer deploy,
   nothing showed the clone served no request, and `prepare` proves the pointer moved (or `serve` recorded that it did);

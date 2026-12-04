@@ -1032,6 +1032,7 @@ export type {
 	DataBackupDto,
 	DataBackupScheduleDto,
 	DataBackupState,
+	DataBackupTableRows,
 	DataOperationDto,
 	DataOperationKind,
 	DataOperationListInput,
