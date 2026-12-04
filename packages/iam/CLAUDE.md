@@ -13,7 +13,7 @@ Its main entry is the Worker (`cloudflare:workers`), so the release's tarball sm
 ## Commands (this package)
 
 ```bash
-bun run dev                 # lopata dev on :18191
+bun run dev                 # lopata dev on :18191 (cannot hash passwords until lopata is raised to 0.30, below)
 bun run oblaka              # regenerate wrangler.jsonc — never hand-edit it
 bun run serve               # the long-running Bun server (src/node/server.ts)
 bun run migrate:postgres    # apply migrations-postgres/
@@ -735,7 +735,10 @@ fails if that stops being true — it is the guard, not documentation of one.
   run time, so never compile bytes in shared code), and `src/node/password-hashing.ts` compiles the package's file. The
   shared code imports only the library's JavaScript. PBKDF2 is verify-only; a proved legacy or off-cost verifier is
   replaced by `rehashCredential`, a compare-and-swap on the verifier the login read, which revokes no session.
-  `@phi-ag/argon2` is pinned exactly; a bump re-runs the reference vector in `password-crypto.test.ts`.
+  `@phi-ag/argon2` is pinned exactly; a bump re-runs the reference vector in `password-crypto.test.ts`. The Worker dev
+  server (`bun run dev`, lopata `^0.21`) cannot hash a password: lopata 0.21 has no `CompiledWasm` rule, so Bun hands
+  the `.wasm` import over as a file path and the first password form fails. lopata 0.30 emulates the rule; until this
+  package's pin is raised to it (and the dev server checked to a password hash), test passwords with `bun run serve`.
 - **THE MINIMUM PASSWORD LENGTH IS AN INSTALLATION ADMINISTRATOR'S, AND EVERY PASSWORD FORM READS IT PER REQUEST**
   (ADR-0020, `password_policy`, `src/password-minimum.ts`). One row, key 1: `passwordPolicy.get` and `.set` of
   `/admin/rpc` require `iam.admin`, never a user administrator; `set` holds the value to

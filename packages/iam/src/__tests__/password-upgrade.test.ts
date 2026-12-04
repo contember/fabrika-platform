@@ -6,7 +6,8 @@
  *      verifies it correctly.
  *   2. A real login against such a verifier SUCCEEDS, replaces it with an Argon2id one, records the rehash, and ends no
  *      session: the password is the same.
- *   3. The replacement is a compare-and-swap, so a password changed between the login's read and its write stays.
+ *   3. A rehash that fails does not fail the login; the next login retries it.
+ *   4. The replacement is a compare-and-swap, so a password changed between the login's read and its write stays.
  */
 
 import { SESSION_COOKIE } from '@fabrika/auth-core'
@@ -154,6 +155,35 @@ describe('a login against a legacy verifier upgrades it in place', () => {
 		// Both pre-existing sessions survive.
 		expect(await h.repositories.sessions.getActiveSessionByHash(passwordSession)).not.toBeNull()
 		expect(await h.repositories.sessions.getActiveSessionByHash(oidcSession)).not.toBeNull()
+	})
+
+	test('a rehash that fails leaves the proven login standing and the legacy verifier in place', async () => {
+		const { h, services } = await setup()
+		services.repositories.passwords.rehashCredential = () => Promise.reject(new Error('the write failed'))
+
+		const ctx = new TestContext()
+		const response = await handleAuth(
+			new Request(`${ISSUER}/auth/login`, {
+				method: 'POST',
+				headers: {
+					Origin: ISSUER,
+					'Sec-Fetch-Site': 'same-origin',
+					'Content-Type': 'application/x-www-form-urlencoded',
+					'CF-Connecting-IP': '192.0.2.11',
+				},
+				body: new URLSearchParams({ email: 'upgrade@example.test', password: PASSWORD }),
+			}),
+			services,
+			AUTH_ENV,
+			ctx,
+		)
+		await ctx.drain()
+
+		expect(response.status).toBe(302)
+		expect(response.headers.getSetCookie().some((header) => header.startsWith(`${SESSION_COOKIE}=`))).toBe(true)
+		const after = await h.repositories.passwords.lookupLogin('upgrade@example.test')
+		if (after.status !== 'found' || after.credential === undefined) throw new Error('expected a stored credential')
+		expect(after.credential.algorithm).toBe(PBKDF2_SHA256_ALGORITHM)
 	})
 
 	test('a rehash never overwrites a verifier that changed after the login read it', async () => {

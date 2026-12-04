@@ -195,13 +195,18 @@ export async function handlePasswordLogin(
 
 	if (!blocked && valid && lookup.status === 'found' && stored !== null) {
 		if (needsRehash) {
-			// The same password under the current algorithm: the person's other sessions stay (ADR-0020).
-			await services.repositories.passwords.rehashCredential(
-				lookup.principal.id,
-				stored,
-				await services.passwordHasher.hash(password),
-				selfEvent(requestId, lookup.principal.id, 'iam.password.rehash'),
-			)
+			// The same password under the current algorithm: the person's other sessions stay (ADR-0020). The rehash is an
+			// optimization the next login retries, so a failed write never turns a proven password into a refused login.
+			try {
+				await services.repositories.passwords.rehashCredential(
+					lookup.principal.id,
+					stored,
+					await services.passwordHasher.hash(password),
+					selfEvent(requestId, lookup.principal.id, 'iam.password.rehash'),
+				)
+			} catch {
+				console.error('Password rehash failed; the login goes on with the stored verifier')
+			}
 		}
 		// The password is proven, so the device's attempts start over; the client bucket is never cleared.
 		await Promise.all([

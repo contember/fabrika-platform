@@ -45,7 +45,10 @@ a cost can change without a migration. Both runtimes run the same WebAssembly bu
 WebAssembly at run time, so the Worker imports the module and wrangler bundles it compiled; Bun compiles the package's
 file. The verifiers older releases wrote, PBKDF2-HMAC-SHA256 (600 000 iterations on Bun, 100 000 on a Worker, whose
 production WebCrypto refuses more), still verify; a login that proves one, or an Argon2id verifier of another cost,
-replaces it with a current one. The replacement keeps the person's sessions, because the password did not change, and
+replaces it with a current one. That includes a costlier Argon2id verifier (an imported row, or one a later release
+wrote before a rollback): the current cost is the one measured to fit a Worker's CPU and memory, so verifiers converge
+on it from both sides, and raising it is a release's decision, not a row's. A rehash that fails to write does not fail
+the login; the next login tries again. The replacement keeps the person's sessions, because the password did not change, and
 happens only while the stored verifier is still the one the login proved, so it never overwrites a password changed in
 the meantime. A Worker cannot check a PBKDF2 verifier above its limit, which only a Bun installation could have written;
 that person resets the password.
@@ -90,6 +93,17 @@ The existing bootstrap-admin email list grants authorization only after identity
   each other instead of adding memory.
 - An existing installation converges without a migration or a variable: each PBKDF2 verifier becomes Argon2id at its
   owner's next successful login, and a principal who never signs in keeps a PBKDF2 verifier that still verifies.
+- Accepted risk: while both kinds of verifier exist, a login's timing can tell an account still on PBKDF2 from an
+  address with no account. A missing account spends one Argon2id derivation (about 45 ms); a PBKDF2 verifier costs its
+  own 600 000 iterations on Bun, several times longer, and 100 000 on a Worker, of the same order as Argon2id. So a
+  wrong-password probe on the Bun process tells a registered account whose owner has not signed in since the upgrade
+  from no account at all, for as long as that owner stays away. It reveals that the address is registered, nothing
+  more, and the login throttles bound the probes. Spending the PBKDF2 cost on a missing account instead would only
+  move the difference onto every account already on Argon2id, and keep the legacy cost on every probe for good.
+- A rollback of IAM to a release before Argon2id refuses every Argon2id verifier, which by then means every password
+  set after the upgrade and every account that signed in once since (its PBKDF2 verifier was replaced). Those people
+  cannot sign in with a password until they reset it or IAM rolls forward; OIDC sign-in and existing sessions are
+  unaffected.
 - An installation that lowers the minimum below 15, and especially below 8, accepts a weaker credential: IAM has no second
   factor, and NIST SP 800-63B asks for 15 when a password is the only one and never fewer than 8. The throttles bound
   online guessing per account, the blocklist removes the guesses that come first, and the console warns below 15 and
