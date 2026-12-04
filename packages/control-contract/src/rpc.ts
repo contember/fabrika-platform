@@ -415,12 +415,12 @@ export type DataOperationKind = 'maintenance' | 'backup' | 'migrate' | 'recovery
  * operation from its recorded step, and `open` publishes the generation that opens the object. A side restore (ADR-0070
  * §9) also `list`s its clone with a deploy, `import`s the backup into it, `promote`s it (the clone `open`, the original
  * `inspect`), `point`s ordinary traffic at it with a deploy, waits for it to `serve`, `rewind`s the original to the
- * target time and `check`s the original's schema; `revert` points traffic back at the original with a deploy. A
- * migration without a read-only window (`recordsBookmark`) runs `deploy` and `migrate`, and on a failure `revert` (the
- * rollback deploy), `check` (its `ok`) or `restrict` (`closed`, for an operator). A files bucket relocation (ADR-0070
- * §12) `create`s the new bucket at the installation's location hint, `scan`s the old one, `restrict`s (`closed`), `copy`s
- * and `verify`s every object, `point`s the deploy at the new bucket, `confirm`s the binding, `seal`s the old bucket and
- * `open`s.
+ * target time and `check`s the original's schema, then backs the rewound original up; `revert` points traffic back at
+ * the original with a deploy. A migration without a read-only window (`recordsBookmark`) runs `deploy` and `migrate`,
+ * and on a failure `revert` (the rollback deploy), `check` (its `ok`) or `restrict` (`closed`, for an operator). A files
+ * bucket relocation (ADR-0070 §12) `create`s the new bucket at the installation's location hint, `scan`s the old one,
+ * `restrict`s (`closed`), `copy`s and `verify`s every object, `point`s the deploy at the new bucket, `confirm`s the
+ * binding, `seal`s the old bucket and `open`s.
  */
 export type DataOperationStep =
 	| 'reconcile'
@@ -576,6 +576,11 @@ export interface DataBackupDto {
 	readonly dumpId: string
 	/** Taken by a deploy's migration phase, not by the daily schedule. */
 	readonly preMigration: boolean
+	/**
+	 * Taken by a side restore of its original once rewound (ADR-0070 §9 step 7): the rows as they were at the restore's
+	 * target time.
+	 */
+	readonly rewound: boolean
 	readonly state: DataBackupState
 	/** A code once it failed, never an error message. */
 	readonly errorCode: string | null
@@ -588,11 +593,22 @@ export interface DataBackupDto {
 	readonly parts: number | null
 	/** How many tables the manifest lists. */
 	readonly tables: number | null
+	/**
+	 * Each table's exact row count, in the manifest's load order, once the upload completed; `null` before that and for a
+	 * backup Control recorded before it kept them.
+	 */
+	readonly tableRows: readonly DataBackupTableRows[] | null
 	readonly rehearsal: DataRehearsalOutcome
 	/** The code the rehearsal failed with. */
 	readonly rehearsalCode: string | null
 	/** Past its 30-day retention: never offered for a restore. */
 	readonly expired: boolean
+}
+
+/** A table of a backup: its name and its exact row count. */
+export interface DataBackupTableRows {
+	readonly name: string
+	readonly rows: number
 }
 
 /** Whether the environment takes daily backups: on unless it opted out. Opting out leaves the pre-migration backup. */

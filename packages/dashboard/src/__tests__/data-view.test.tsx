@@ -734,6 +734,7 @@ describe('backups', () => {
 					expired: true,
 				}),
 				backup('0192f1cc-running', { state: 'running', rehearsal: 'pending', sizeBytes: null, parts: null, object: 'application-0192f1dd' }),
+				backup('0192f1ee-rewound', { rewound: true }),
 			], '0192f1cc-running'),
 		)
 		expect(html).toContain('<code>a-backup</code>')
@@ -746,7 +747,8 @@ describe('backups', () => {
 		expect(html).toContain('expired')
 		expect(html).toContain('pending')
 		expect(html).toContain('<code>application-0192f1dd</code>')
-		expect(html).toContain('The newest 3 backups')
+		expect(html.split('rewound by a restore')).toHaveLength(2)
+		expect(html).toContain('The newest 4 backups')
 	})
 
 	test('no backups reads as none, and a refused list as not allowed', () => {
@@ -993,6 +995,9 @@ describe('following a running operation', () => {
 		// Before the clone is promoted, the original still serves and keeps its data; after it, without a known code, nothing is claimed.
 		expect(renderToStaticMarkup(<RestoreSituation operation={restore({ step: 'import', state: 'failed', errorCode: 'import_failed' })} />)).toContain(
 			'ordinary traffic still goes to the original object, which keeps its data',
+		)
+		expect(renderToStaticMarkup(<RestoreSituation operation={restore({ step: 'check', state: 'failed', errorCode: 'export_failed' })} />)).toContain(
+			'The clone keeps serving',
 		)
 		expect(renderToStaticMarkup(<RestoreSituation operation={restore({ step: 'check', state: 'failed', errorCode: 'schema_check_failed' })} />)).toBe(
 			'',

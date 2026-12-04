@@ -279,6 +279,8 @@ export const POINTER_NOT_DEPLOYED_CODE = 'pointer_not_deployed'
 export const BOOKMARK_UNAVAILABLE_CODE = 'bookmark_unavailable'
 export const REWIND_FAILED_CODE = 'rewind_failed'
 export const UNEXPECTED_SCHEMA_CODE = 'unexpected_schema'
+/** The backup of the rewound original, or its rehearsal, failed: the clone serves and the original stays `inspect`. */
+export const EXPORT_FAILED_CODE = 'export_failed'
 /** The pointer deploy back to the original failed: neither object serves, for an operator to recover. */
 export const REVERT_FAILED_CODE = 'revert_failed'
 
@@ -337,6 +339,7 @@ const REOPENED_CODES: ReadonlySet<string | null> = new Set([
 	BOOKMARK_UNAVAILABLE_CODE,
 	REWIND_FAILED_CODE,
 	UNEXPECTED_SCHEMA_CODE,
+	EXPORT_FAILED_CODE,
 	RELOCATION_LOCATION_MISMATCH_CODE,
 	OBJECT_TOO_LARGE_CODE,
 	OBJECT_KEY_UNADDRESSABLE_CODE,
@@ -1073,6 +1076,18 @@ class OperationDriver {
 		this.lease.assertHeld()
 		if (found !== null) return found
 		const object = operation.kind === 'restore' ? (await this.restoreOf(operation)).original : await this.serving()
+		return await this.createBackup(operation, object, false)
+	}
+
+	/** A side restore's backup of its rewound original (ADR-0070 §9 step 7), recorded the first time it is asked for. */
+	private async rewoundBackupOf(operation: DataOperationRow, restore: RestoreRow): Promise<BackupRow> {
+		const found = await this.backups.getRewoundForOperation(operation.id)
+		this.lease.assertHeld()
+		if (found !== null) return found
+		return await this.createBackup(operation, restore.original, true)
+	}
+
+	private async createBackup(operation: DataOperationRow, object: string, rewound: boolean): Promise<BackupRow> {
 		const created = await this.backups.create(
 			{
 				id: uuidv7(),
@@ -1081,6 +1096,7 @@ class OperationDriver {
 				operationId: operation.id,
 				object,
 				preMigration: operation.kind === 'migrate',
+				rewound,
 			},
 			this.lease.fence(),
 		)
@@ -1677,7 +1693,8 @@ class OperationDriver {
 	 * `import` loads it into the clone, published `inspect`; `promote` publishes the clone `open` and the original
 	 * `inspect` at a new generation; `point` deploys the clone as the serving object; `serve` confirms it booted and that
 	 * the original no longer serves, and records `prepare`'s bookmarks; `rewind` restores the original to the target time;
-	 * `check` compares its ledger with the clone's. Each deploy's pointer is recorded in the batch that advances the step.
+	 * `check` compares its ledger with the clone's, then takes and rehearses a backup of the rewound original, which holds
+	 * the rows at the target time. Each deploy's pointer is recorded in the batch that advances the step.
 	 * A failure before `serve` confirmed the clone goes to `open` (through `revert` once traffic may have moved), which
 	 * opens the original again and fails with the recorded code.
 	 */
@@ -1802,7 +1819,18 @@ class OperationDriver {
 				if (original.maintenance.mode !== 'inspect' || !ledgerWithin(original.migrations, clone.migrations)) {
 					return await this.failed(row, UNEXPECTED_SCHEMA_CODE)
 				}
-				await this.finish(row)
+				// The rewound original holds the rows as they were at the target time: a consistent backup of it, rehearsed like
+				// any other, is how they are read and recovered (ADR-0070 §9 step 7).
+				const exported = await this.rewoundBackupOf(row, restore)
+				const dumped = await this.dump(row, exported)
+				if (dumped.kind === 'paused' || dumped.kind === 'interrupted') return { kind: 'done', result: dumped.kind }
+				if (dumped.kind === 'failed') return await this.failed(row, EXPORT_FAILED_CODE, failedBackup(exported, dumped.code))
+				const rehearsed = await this.rehearse(row, await this.requireBackup(exported.id))
+				if (rehearsed.kind === 'paused' || rehearsed.kind === 'interrupted') return { kind: 'done', result: rehearsed.kind }
+				if (rehearsed.kind === 'failed') {
+					return await this.failed(row, EXPORT_FAILED_CODE, { backupId: exported.id, outcome: 'rehearsal_failed', code: rehearsed.code })
+				}
+				await this.finish(await this.require(row.id), { backupId: exported.id, outcome: 'succeeded' })
 				return { kind: 'done', result: 'succeeded' }
 			}
 			case 'revert': {
@@ -2690,7 +2718,7 @@ class OperationDriver {
 		if (completed.value.step !== 'complete' || !describes(completed.value.manifest, backup, bookmark, uploaded, tables)) return invalidAnswer()
 		const sizeBytes = uploaded.reduce((sum, part) => sum + part.size, 0)
 		this.lease.assertWritten(
-			await this.backups.completed(backup.id, { sizeBytes, parts: uploaded.length, tables: completed.value.manifest.tables.length }, this.lease.fence()),
+			await this.backups.completed(backup.id, { sizeBytes, parts: uploaded.length, tables }, this.lease.fence()),
 		)
 		return { kind: 'ok', value: null }
 	}

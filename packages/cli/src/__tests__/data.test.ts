@@ -441,6 +441,8 @@ const BACKUP: DataBackupDto = {
 	sizeBytes: 52_428_800,
 	parts: 7,
 	tables: 12,
+	rewound: false,
+	tableRows: [{ name: 'notes', rows: 3 }],
 	rehearsal: 'passed',
 	rehearsalCode: null,
 	expired: false,
@@ -462,15 +464,24 @@ describe('env backups', () => {
 			rehearsalCode: 'hash_mismatch',
 			expired: true,
 		}
-		const control = fakeControl({ result: { items: [BACKUP, failed], nextCursor: null } })
+		const rewound: DataBackupDto = { ...BACKUP, id: '0192c4a0-0000-7000-8000-0000000000c1', object: 'application-x', rewound: true }
+		const control = fakeControl({ result: { items: [rewound, BACKUP, failed], nextCursor: null } })
 		const { out, err } = await captureOutput(() => runEnvCli('backups', ['notes', 'prod'], CONTROL_ENV))
 		expect(control.calls[0]?.body).toEqual({ method: 'data.backups.list', input: { appId: 'notes', env: 'prod' } })
 		expect(out).toBe([
+			`${rewound.id}\tapplication-x\tsucceeded\t2025-10-24T12:00:00.000Z\t52428800\t7\t12\tpassed\t-\t-\t-\trewound`,
 			BACKUP_LINE,
 			`${failed.id}\tapplication\tfailed\t2025-10-24T12:00:00.000Z\t-\t-\t-\tfailed\thash_mismatch\trehearsal_failed\texpired\tpre-migration`,
 		].join('\n'))
 		expect(err).toBe('')
-		expect(ENV_USAGE).toContain('<error code> <expired>\n<pre-migration>.')
+		expect(ENV_USAGE).toContain('<error code> <expired>\n<origin>.')
+	})
+
+	test("a Control before the restore's export lists backups without their table counts", async () => {
+		const { rewound: _rewound, tableRows: _tableRows, ...older } = BACKUP
+		fakeControl({ result: { items: [older], nextCursor: null } })
+		const { out } = await captureOutput(() => runEnvCli('backups', ['notes', 'prod', '--json'], CONTROL_ENV))
+		expect(JSON.parse(out)).toEqual({ items: [{ ...BACKUP, rewound: false, tableRows: null }], nextCursor: null })
 	})
 
 	test('an empty list says so on stderr; older backups beyond the page are disclosed; --json prints the parsed page', async () => {
@@ -491,6 +502,7 @@ describe('env backups', () => {
 				{ ...BACKUP, object: 'Application\x1b[2J' },
 				{ ...BACKUP, sizeBytes: -1 },
 				{ ...BACKUP, env: 'staging' },
+				{ ...BACKUP, tableRows: [{ name: 'notes', rows: -1 }] },
 			]
 		) {
 			fakeControl({ result: { items: [item], nextCursor: null } })

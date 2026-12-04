@@ -6,7 +6,7 @@ import type { DataBackupDto, DataBackupScheduleDto } from '@fabrika/control-cont
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { approvedProviderAccess } from './approval/snapshot'
 import { advanceDataOperation, type DataOperationDeps, type DataOperationOutcome, startBackup } from './data-operations'
-import type { AppEnvRow, BackupRow, BackupScheduleRow, ControlRepositories } from './db'
+import { type AppEnvRow, type BackupRow, type BackupScheduleRow, type ControlRepositories, readTableRows } from './db'
 
 /** A backup counts for a day: an environment with a succeeded one younger than this is not due. */
 export const BACKUP_INTERVAL_S = 24 * 60 * 60
@@ -163,6 +163,7 @@ export function toBackupDto(row: BackupRow, now: number): DataBackupDto {
 		object: row.object,
 		dumpId: row.dump_id,
 		preMigration: row.pre_migration === 1,
+		rewound: row.rewound === 1,
 		state: row.state,
 		errorCode: row.error_code,
 		createdAt: row.created_at,
@@ -171,6 +172,7 @@ export function toBackupDto(row: BackupRow, now: number): DataBackupDto {
 		sizeBytes: row.size_bytes,
 		parts: row.parts,
 		tables: row.tables,
+		tableRows: readTableRows(row.table_rows),
 		rehearsal: row.rehearsal,
 		rehearsalCode: row.rehearsal_code,
 		expired: row.created_at <= now - BACKUP_RETENTION_S,

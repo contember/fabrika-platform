@@ -82,7 +82,10 @@ const RESTORE_STEPS: readonly { readonly step: DataOperationStep; readonly effec
 	{ step: 'point', effect: 'A deploy points ordinary traffic at the clone.' },
 	{ step: 'serve', effect: 'The platform waits until the clone serves.' },
 	{ step: 'rewind', effect: 'The original is rewound to the restore time.' },
-	{ step: 'check', effect: "The rewound original's schema is checked." },
+	{
+		step: 'check',
+		effect: "The rewound original's schema is checked, then the original is backed up: that backup holds the rows at the target time.",
+	},
 ]
 
 /** A restore that failed before its clone served goes back to the original. */
@@ -113,7 +116,7 @@ const MIGRATION_FAILURES: Readonly<Record<NonNullable<DataOperationDto['migratio
 }
 
 /** The restore failures that leave the clone serving and the original in inspect (`packages/control/CLAUDE.md`). */
-const CLONE_SERVING_CODES: readonly string[] = ['bookmark_unavailable', 'rewind_failed', 'unexpected_schema']
+const CLONE_SERVING_CODES: readonly string[] = ['bookmark_unavailable', 'rewind_failed', 'unexpected_schema', 'export_failed']
 
 const MAINTENANCE_MODES: readonly { readonly mode: MaintenanceMode; readonly label: string; readonly effect: string; readonly offered: boolean }[] = [
 	{ mode: 'open', label: 'Open', effect: 'everything, as usual', offered: true },
@@ -1299,6 +1302,11 @@ function BackupsTable({ page, daily, reachable }: { page: CursorList<DataBackupD
 							{backup.preMigration && (
 								<div>
 									<Chip>before a migration</Chip>
+								</div>
+							)}
+							{backup.rewound && (
+								<div>
+									<Chip>rewound by a restore</Chip>
 								</div>
 							)}
 							{backup.expired && (

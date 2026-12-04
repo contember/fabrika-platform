@@ -34,6 +34,8 @@ export {
 	type BackupRow,
 	type BackupScheduleRow,
 	type BackupState,
+	type BackupTableRows,
+	readTableRows,
 	type RehearsalOutcome,
 	type RehearsalProgress,
 	type RehearsalStep,

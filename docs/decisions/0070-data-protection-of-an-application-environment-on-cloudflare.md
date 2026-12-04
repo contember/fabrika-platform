@@ -390,8 +390,12 @@ write; Control's maintenance pass owns it and drives it a bounded stretch at a t
    - **`verify`**, after the reset, answers whether the sentinel is still there. Absent means restored. Present means
      the restore did not happen, and the operation arms again. Control then checks the expected schema through the
      view before anything is exported. A retry reconciles against the recorded state and never arms blindly.
-7. **Recover the rows.** A consistent export of the original, which is `inspect`, holds them. An author-written job or
-   migration applies what is needed to the clone; that step is application-specific.
+7. **Recover the rows.** Once the rewind is checked, the operation backs the original up, still `inspect`, as a
+   consistent backup (§2) under `__fabrika/backups/`, and rehearses it (§7). That backup, marked `rewound` in the
+   environment's backups with each table's row count, holds the rows at T. A failed export or rehearsal fails the
+   operation `export_failed` with the clone serving and the original `inspect`, so nothing is lost and a person can
+   take the backup again. An author-written job or migration applies what is needed to the clone; that step is
+   application-specific.
 8. **The clone stays authoritative.** Going back is a new side restore in the other direction, never a pointer flip.
    The original is deleted after the retention period.
 
@@ -613,9 +617,10 @@ above that size at the scan, before anything is frozen.
 - The dump format is versioned, and a reader refuses a format it does not know. A change to the encoding or the hash is
   a new format.
 - A side restore ran on a live account (2026-11-20): point-in-time recovery, its reset and the bookmark format hold on
-  the happy path (the sentinel was gone and the ledger matched; the rows at T were not read, backlog 294). Still built against the probes' dry runs and unconfirmed: its failure boundaries, R2's multipart
-  limits for a dump of more than one part, and workerd decompressing a member with a large header comment (backlog
-  293). No Control verb yet exports the rewound original (§9 step 7, backlog 294).
+  the happy path (the sentinel was gone and the ledger matched; the rows at T were not read then, since Control did not
+  yet back the rewound original up, §9 step 7). Still built against the probes' dry runs and unconfirmed: its failure
+  boundaries, R2's multipart limits for a dump of more than one part, and workerd decompressing a member with a large
+  header comment (backlog 293).
 - Moving a files bucket (§12) closes the environment for the copy, the verification, the deploy and up to six
   minutes after it, and leaves the old bucket, billed, until a person deletes it.
 - On Zerops an application has no object, and nothing changes.
