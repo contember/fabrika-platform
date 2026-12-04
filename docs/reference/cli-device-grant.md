@@ -114,7 +114,7 @@ The grant holds one scope:
 The device page shows the scope, and the narrowed actions for a narrowed one. The person picks the grant's lifetime: an
 hour, a day, a week or thirty days, for `read` and `write` alike. The grant ends earlier when the approving login ends,
 and the page shows when that is. The agent refreshes with rotating refresh tokens and gets a 300 s access token each time.
-The person the person may approve `read` for a
+The person may approve `read` for a
 `write` request, never the reverse. An environment serves `write` where Control's `agent-write` gate in IAM is
 `open`: unprotected, or protected with `agent-write` `off` and no passkey. Under the strict default (`off` with a
 passkey) Allow on a `write` request asks the person's passkey first, bound to the attempt, the scope and the lifetime;

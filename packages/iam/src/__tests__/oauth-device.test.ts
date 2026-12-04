@@ -296,6 +296,20 @@ describe('a device grant', () => {
 		expect(grant?.expires_at).toBeLessThanOrEqual(unixNow() + 3600)
 	})
 
+	test('a command-line grant written for longer than a week refreshes nothing, however it was written', async () => {
+		const { harness, started, poll, page, refresh } = await fixture()
+		const codes = await started()
+		await page({ user_code: codes.user_code, decision: 'approve', lifetime: '604800' })
+		const first = await tokenBody(await poll(codes.device_code))
+		const stretch = (seconds: number) => harness.sqlite.run('UPDATE oauth_grants SET expires_at = created_at + ?', [seconds])
+		stretch(604_800)
+		const week = await refresh(first.refresh_token ?? '', RESOURCE)
+		expect(week.status).toBe(200)
+		const next = await tokenBody(week)
+		stretch(604_801)
+		expect(await errorOf(await refresh(next.refresh_token ?? '', RESOURCE))).toBe('invalid_grant')
+	})
+
 	test('is refused when denied, when it expired, for another lifetime, and for a client other than the CLI', async () => {
 		const { f, harness, started, poll, page } = await fixture()
 		const denied = await started()
