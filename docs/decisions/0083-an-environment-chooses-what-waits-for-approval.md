@@ -290,7 +290,7 @@ agent's own credential comes from the device flow and holds nothing at an applic
 common case, and the person sees for whom. The role must be one the environment's approved contract declares (not
 IAM's built-in `admin`, not a custom policy), granted application-wide or in a value of its dimension as the contract
 says, and the grant ends at most 30 days after it is asked for. The requester holds `access.request` at the
-application, which the command-line device grant's `request` preset carries and nothing else ([ADR-0049](0049-author-applications-through-mcp-in-control.md)); the request binds the principal (its label and its grants at the application) and the role as the
+application, which a key may hold and, of the command-line presets, only `request`, which holds nothing else ([ADR-0049](0049-author-applications-through-mcp-in-control.md)); the request binds the principal (its label and its grants at the application) and the role as the
 approved contract declares it, so a change of either before the execution closes it `stale`. Control reads that with
 its provisioning key, so only the deciders see it, never the requester; and a principal IAM does not know is not refused
 when the request is created, so asking tells the agent nothing about which principals exist. The application's IAM
@@ -351,8 +351,8 @@ checks the approver as it does today.
   action is a new request. A secret value is sealed in the vault under the request's own purpose, and the page shows
   its name, length and fingerprint (the first 8 hex characters of its SHA-256), which the agent prints beside the link.
 - **The requester's right to ask** is checked when the request is created, from the requester's own token: the action
-  itself, or `access.request` at the application for a grant or a key, which the agent cannot execute itself (the
-  device grant's `request` preset).
+  itself, or `access.request` at the application for a grant or a key (a key holding it, or the device grant's `request`
+  preset), which the agent cannot execute itself.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`
   under a fresh decision id, checked against the deadline in the same write; a second tap changes nothing. The
   approver's right to execute is checked at decision time, and the action executes with the approver's authority and

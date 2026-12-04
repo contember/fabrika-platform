@@ -345,8 +345,8 @@ was built can be; `deploy_stage` to such a target is refused until an operator c
 - **One resource list for every client.** Lost: an MCP client could then ask for the RPC's `operate` preset, and the CLI
   for `/mcp`.
 - **`access.request` in the `operate` preset.** Lost: IAM resolves a grant's ceiling again at every refresh, so every
-  `operate` grant a person had approved would start asking for grants and keys without that person seeing it. Its cost
-  is the narrow preset's: under `credentialCeiling: requester` a `request` grant asks for no key of another action.
+  `operate` grant a person had approved would start asking for grants and keys without that person seeing it. The chosen
+  preset costs this: under `credentialCeiling: requester` a `request` grant asks for no key of another action.
 - **A refresh-token file the CLI writes itself.** Lost: a helper lets the operator choose the custody (a keychain, a
   secret store), and the CLI never handles a file of secrets.
 - **Keep every `fabrika.*` file protected.** Lost: the agent cannot add an endpoint or a table, so
