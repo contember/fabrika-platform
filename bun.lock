@@ -189,11 +189,11 @@
       "dependencies": {
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/jwks": "workspace:*",
-        "jose": "^5.9.0",
         "zod": "^3.25.76",
       },
       "devDependencies": {
         "@cloudflare/workers-types": "^4.20260702.1",
+        "jose": "^5.9.0",
       },
     },
     "packages/auth-core": {
@@ -734,11 +734,11 @@
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/jwks": "workspace:*",
         "@fabrika/platform": "workspace:*",
-        "jose": "^5.9.0",
         "zod": "^3.25.76",
       },
       "devDependencies": {
         "@types/bun": "^1.4.3",
+        "jose": "^5.9.0",
       },
     },
     "packages/runner-cloudflare": {
