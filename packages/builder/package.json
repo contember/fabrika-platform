@@ -56,8 +56,7 @@
 		"@fabrika/canvas-kernel": "workspace:*",
 		"@fabrika/control-contract": "workspace:*",
 		"@fabrika/daemon-kit": "workspace:*",
-		"@fabrika/provider-zerops": "workspace:*",
-		"preact": "^10.25.0"
+		"@fabrika/provider-zerops": "workspace:*"
 	},
 	"devDependencies": {
 		"@tailwindcss/cli": "4",

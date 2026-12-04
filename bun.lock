@@ -104,10 +104,7 @@
         "@fabrika/canvas-kernel": "workspace:*",
         "@fabrika/daemon-kit": "workspace:*",
         "@jridgewell/trace-mapping": "^0.3.31",
-        "marked": "^17.0.4",
-        "mermaid-parser-bundle": "^0.1.2",
         "preact": "^10.25.0",
-        "preact-render-to-string": "^6.6.6",
         "zod": "^3.25.76",
       },
       "devDependencies": {
@@ -218,7 +215,6 @@
         "@fabrika/control-contract": "workspace:*",
         "@fabrika/daemon-kit": "workspace:*",
         "@fabrika/provider-zerops": "workspace:*",
-        "preact": "^10.25.0",
         "zod": "^3.25.76",
       },
       "devDependencies": {
