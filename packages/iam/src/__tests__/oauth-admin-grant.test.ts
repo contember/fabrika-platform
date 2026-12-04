@@ -172,7 +172,7 @@ describe('the admin device grant', () => {
 		const codes = await f.start()
 		const refused = await f.page(admin.cookie, { user_code: codes.userCode, decision: 'approve', lifetime: '86400' })
 		expect(refused.status).toBe(400)
-		expect(await refused.text()).toContain('one hour at most')
+		expect(await refused.text()).toContain('1 hour at most')
 		f.harness.sqlite.run('UPDATE oauth_device_authorizations SET next_poll_at = 0')
 		const pending = await f.form('/oauth/token', {
 			grant_type: DEVICE_GRANT,

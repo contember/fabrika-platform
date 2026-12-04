@@ -170,9 +170,17 @@ Several parts follow the spec unchanged:
 
 - `ctx.agent`, the audit actor columns (`IamRpc.audit` reads `act` from the verified token) and the IAM grant records
   with the agent's label;
-- the `read` refusals of IAM writes and the token lifetimes (the grant up to a week and never past the approving
-  login; an access token 300 s);
+- the `read` refusals of IAM writes and the access token's lifetime (300 s);
 - the rollout across proxy releases.
+
+**The grant's lifetime is the person's choice of an hour, a day, a week or thirty days**, for `read` and `write` alike,
+and never past the approving login. The spec stopped at a week. Thirty days serves an operator who runs agents with
+month-long read and triage access and would otherwise approve them again every week. Only `agent-cli` is offered thirty
+days. `fabrika-cli` keeps a week at most, and an `admin` grant an hour (ADR-0049 rule 2). The device page shows when the
+approving login ends and says that the grant ends then if that comes first. A password login lasts thirty days from its
+sign-in, so a thirty-day grant runs its full length only when approved right after a password sign-in. An OIDC login
+lasts the installation's cap (`FABRIKA_IAM_OIDC_SESSION_HOURS`, 12 hours by default, at most 720), so under the default
+cap a thirty-day grant lasts at most 12 hours.
 
 The spec's two later steps, the `agent-write` category of protected environments and the person's own grant list,
 follow this decision. IAM serves a `write` grant at an environment whose `agent-write` gate Control has mirrored as
@@ -203,6 +211,14 @@ exchange in step 3, the scope's kinds in step 5) and "Principal kinds" say so.
   narrowed to that project. Granting them a role at the project, or approving an unnarrowed grant, are the ways out.
   The same holds for a person whose relation access comes only from a global role: a narrowed grant carries none of
   it. The device page shows the narrowed actions, so they see it before approving.
+- A thirty-day grant widens what a leaked refresh token is worth: until the grant is revoked, it refreshes for up to
+  thirty days instead of a week. The refresh token rotates, so a replay revokes the grant. Revocation stays per grant:
+  the person ends it on the account page or by ending the approving login, the agent by RFC 7009, and an administrator
+  ends one grant, or all of a person's by ending their logins or disabling them. Wider levers exist but are not aimed
+  at agent grants: a lower OIDC cap or a login method switched off ends the grants approved under those logins, an
+  environment that stops admitting the caller `agent` ends every agent grant there, and a tightened `agent-write` gate
+  refuses `write` grants. No single switch ends every agent grant of an installation. Every exchange still reads the person's live permissions, the
+  `agent-write` gate and the grant, so a leaked token never reaches more than the person reaches at that moment.
 - An agent writes at an unprotected environment, at a protected one whose `agent-write` is `off` without a passkey,
   and under the strict default once its person confirmed the approval with a passkey.
 - A grant names one resource and one scope. An agent that works on two projects holds two grants. Its credential

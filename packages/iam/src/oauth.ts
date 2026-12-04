@@ -12,6 +12,7 @@ import {
 import {
 	IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS,
 	IAM_ADMIN_RPC_PATH,
+	OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS,
 	OAUTH_DEVICE_CODE_GRANT_TYPE,
 	OAUTH_IDENTITY_SCOPE,
 	type OAuthAuthorizationRequest,
@@ -394,6 +395,8 @@ async function grantCeiling(
 		return { kind: 'application', scope }
 	}
 	const cli = grant.client_id === OAUTH_CLI_CLIENT_ID
+	// The approval page offers the command-line client a week at most; a longer grant mints nothing, however it was written.
+	if (cli && grant.expires_at - grant.created_at > OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS) return null
 	const client = cli ? null : await registeredClient(services, grant.client_id)
 	if (!cli && client === null) return null
 	const identity = client?.identity

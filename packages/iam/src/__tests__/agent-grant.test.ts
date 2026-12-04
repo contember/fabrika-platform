@@ -2,7 +2,7 @@
 // the device page's application case, the resource token, and the exchange for the person's narrowed token with `act`.
 // Postgres runs when FABRIKA_TEST_POSTGRES_URL is set and skips cleanly otherwise.
 
-import { AGENT_CLIENT_ID, buildResourceAccessClaims, OAUTH_CLI_CLIENT_ID, parseAccessClaims, permits } from '@fabrika/auth-core'
+import { AGENT_CLIENT_ID, type AgentScopeMode, buildResourceAccessClaims, OAUTH_CLI_CLIENT_ID, parseAccessClaims, permits } from '@fabrika/auth-core'
 import type { AgentWriteGate } from '@fabrika/iam-contract'
 import { uuidv7 } from '@fabrika/platform'
 import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test'
@@ -29,6 +29,7 @@ if (!hasPostgres) {
 
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code'
 const ACTIONS = ['task.read', 'task.write', 'task.list', 'task.archive']
+const AGENT_MODES: readonly AgentScopeMode[] = ['read', 'write']
 
 let postgres: PostgresFixture | null = null
 let active: Awaited<ReturnType<typeof oauthFixture>> | null = null
@@ -71,8 +72,8 @@ function reconcile(repositories: IamRepositories, app: string, options: { agentC
  * A person with a global `task.list`, `task.read` and `task.write` in project `a` and `task.read` in project `b` at an
  * application environment whose schema admits `agent` and whose origin is registered for it alone.
  */
-async function agentFixture(repositories: IamRepositories) {
-	const f = await oauthFixture(repositories)
+async function agentFixture(repositories: IamRepositories, options: { sessionSeconds?: number } = {}) {
+	const f = await oauthFixture(repositories, options)
 	active = f
 	const tag = uuidv7().slice(-12)
 	const app = `tasks-${tag}@prod`
@@ -325,6 +326,73 @@ for (const engine of engines) {
 			} finally {
 				setSystemTime()
 			}
+		})
+
+		test('a 30-day grant, read or write, refreshes past day 7 within its sign-in and ends on day 30', async () => {
+			const DAY = 86_400
+			const a = await agentFixture(engine.repositories(), { sessionSeconds: 40 * DAY })
+			await a.gate('open')
+			const refresh = (refreshToken: string) =>
+				a.f.post('/oauth/token', { grant_type: 'refresh_token', client_id: AGENT_CLIENT_ID, refresh_token: refreshToken, resource: a.origin })
+			const startedAt = Date.now()
+			const at = (days: number) => setSystemTime(new Date(startedAt + days * DAY * 1000))
+			try {
+				for (const scope of AGENT_MODES) {
+					at(0)
+					const { deviceCode, userCode } = await a.started({ scope })
+					const consent = await (await a.page({ user_code: userCode })).text()
+					expect(consent).toContain('<input type="radio" name="lifetime" value="2592000"> 30 days</label>')
+					expect(consent).toContain('Access ends earlier if this sign-in ends first')
+					const before = unixNow()
+					expect((await a.page({ user_code: userCode, decision: 'approve', lifetime: '2592000', scope })).status).toBe(200)
+					const after = unixNow()
+					const tokens = await json(await a.poll(deviceCode))
+					expect(field(tokens, 'scope')).toBe(scope)
+					const first = field(tokens, 'refresh_token')
+					const grantId = parseAccessClaims(decodeJwt(String(field(tokens, 'access_token'))))?.oauth?.grantId ?? ''
+					const endsAt = (await a.repositories.oauth.grant(grantId))?.expires_at ?? 0
+					expect(endsAt).toBeGreaterThanOrEqual(before + 30 * DAY)
+					expect(endsAt).toBeLessThanOrEqual(after + 30 * DAY)
+					if (typeof first !== 'string') throw new Error('no refresh token')
+
+					// Day 8 and day 29: the rotating refresh token still gives a token, and the exchange the person's.
+					let current = first
+					for (const day of [8, 29]) {
+						at(day)
+						const refreshed = await json(await refresh(current))
+						const access = field(refreshed, 'access_token')
+						const next = field(refreshed, 'refresh_token')
+						if (typeof access !== 'string' || typeof next !== 'string') throw new Error(`no tokens on day ${day}`)
+						const exchanged = await a.exchange(access)
+						if (!exchanged.ok) throw new Error(`refused on day ${day}: ${exchanged.reason}`)
+						expect(parseAccessClaims(decodeJwt(exchanged.token))?.act?.scope.mode).toBe(scope)
+						current = next
+					}
+
+					// Thirty days after the approval the grant has ended.
+					setSystemTime(new Date((endsAt + 1) * 1000))
+					expect(field(await json(await refresh(current)), 'error')).toBe('invalid_grant')
+				}
+			} finally {
+				setSystemTime()
+			}
+		})
+
+		test('a 30-day grant ends with its sign-in when that ends first', async () => {
+			const before = unixNow()
+			const a = await agentFixture(engine.repositories(), { sessionSeconds: 10 * 86_400 })
+			const { deviceCode, userCode } = await a.started({ scope: 'read' })
+			const shown = /Access ends earlier if this sign-in ends first, at <strong>([^<]+)<\/strong>/.exec(
+				await (await a.page({ user_code: userCode })).text(),
+			)
+			const signInEnds = Date.parse(shown?.[1] ?? '') / 1000
+			expect(signInEnds).toBeGreaterThanOrEqual(before + 10 * 86_400)
+			expect(signInEnds).toBeLessThanOrEqual(unixNow() + 10 * 86_400)
+			expect((await a.page({ user_code: userCode, decision: 'approve', lifetime: '2592000', scope: 'read' })).status).toBe(200)
+			const access = field(await json(await a.poll(deviceCode)), 'access_token')
+			const grantId = parseAccessClaims(decodeJwt(String(access)))?.oauth?.grantId ?? ''
+			// The page named the sign-in's end, and the grant ends there rather than 30 days out.
+			expect((await a.repositories.oauth.grant(grantId))?.expires_at).toBe(signInEnds)
 		})
 
 		test('the device start refuses what is no application resource, a scope it cannot hold and a malformed label', async () => {

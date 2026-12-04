@@ -216,6 +216,9 @@ describe('the device page', () => {
 			'<fieldset><legend>Access lasts</legend><label class="choice"><input type="radio" name="lifetime" value="3600" checked> 1 hour</label>',
 		)
 		expect(ownApp.match(/<label class="choice"><input type="radio" name="lifetime"/g)?.length).toBe(3)
+		// Thirty days is an agent's choice at an application; the command-line client keeps a week at most.
+		expect(ownApp).not.toContain('value="2592000"')
+		expect(ownApp).toContain('Access ends earlier if this sign-in ends first')
 		expect(ownApp).toMatch(
 			/<div class="actions"><button name="decision" value="approve">Allow<\/button>\s*<button name="decision" value="deny">Deny<\/button><\/div>/,
 		)
@@ -293,10 +296,27 @@ describe('a device grant', () => {
 		expect(grant?.expires_at).toBeLessThanOrEqual(unixNow() + 3600)
 	})
 
+	test('a command-line grant written for longer than a week refreshes nothing, however it was written', async () => {
+		const { harness, started, poll, page, refresh } = await fixture()
+		const codes = await started()
+		await page({ user_code: codes.user_code, decision: 'approve', lifetime: '604800' })
+		const first = await tokenBody(await poll(codes.device_code))
+		const stretch = (seconds: number) => harness.sqlite.run('UPDATE oauth_grants SET expires_at = created_at + ?', [seconds])
+		stretch(604_800)
+		const week = await refresh(first.refresh_token ?? '', RESOURCE)
+		expect(week.status).toBe(200)
+		const next = await tokenBody(week)
+		stretch(604_801)
+		expect(await errorOf(await refresh(next.refresh_token ?? '', RESOURCE))).toBe('invalid_grant')
+	})
+
 	test('is refused when denied, when it expired, for another lifetime, and for a client other than the CLI', async () => {
 		const { f, harness, started, poll, page } = await fixture()
 		const denied = await started()
 		expect((await page({ user_code: denied.user_code, decision: 'approve', lifetime: '999' })).status).toBe(400)
+		const month = await page({ user_code: denied.user_code, decision: 'approve', lifetime: '2592000' })
+		expect(month.status).toBe(400)
+		expect(await month.text()).toContain('7 days at most')
 		expect((await page({ user_code: denied.user_code, decision: 'deny' })).status).toBe(200)
 		expect(await errorOf(await poll(denied.device_code))).toBe('access_denied')
 
