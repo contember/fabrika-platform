@@ -34,13 +34,23 @@ explicit. What is missing is a second try when the first one provably changed no
 ## Approach / acceptance
 
 - In `revertDeploy`, a rollback run that failed `untouched` (nothing uploaded: a refused job, a failed build, failed
-  checks) gets one more rollback run of the same commit, under a new run id the operation records. A second failure, or
-  any failure after an upload, keeps today's path to `restrict` and `closed`.
-- The retry is bounded at one and survives a Control restart: the operation's record holds how many rollback runs it
-  started, so a resumed operation never starts a third.
-- Acceptance: a data-operations test in which the first rollback run fails `untouched` and the second succeeds ends
-  `migration_reverted` with the environment open; one in which both fail ends `migration_failed` and `closed`; one in
-  which the first fails after an upload does not retry.
+  checks) gets one more rollback run of the same commit. A second failure, or any failure after an upload, keeps today's
+  path to `restrict` and `closed`.
+- The retry's id replaces `revert_run_id`, written under the lease fence and only while the column still holds the first
+  run's id. That column is how a rollback run is recognized (`revertedBy`): it exempts the run from a protected
+  environment's approval and passes `rollback: true` to the provider. A retry recorded elsewhere would lose both.
+- The retry is bounded at one and survives a Control restart: a `revert_attempts` count on the operation's record, so a
+  resumed operation never starts a third.
+- Left out on purpose: a rollback run that failed before the provider accepted it, or that waits for approval
+  (`not_started`). Control's own refusals are mostly deterministic.
+- Some `untouched` failures repeat exactly (a lockfile the build base cannot read, a checker that refuses the old commit).
+  There the retry costs one more build while the failed version stays published; one retry keeps that bounded.
+- Acceptance: data-operations tests in which
+  - the first rollback run fails `untouched` and the second succeeds: the operation ends `migration_reverted` with the
+    environment open;
+  - both fail: it ends `migration_failed` and `closed`;
+  - the first fails after an upload: no retry;
+  - the retry on a protected environment is not parked for approval.
 
 Cheaper alternative, not chosen: raising the test limit of a rollback build. It is the application's setting, not the
 platform's, and covers only a slow test, not a refused job or another transient build failure.
@@ -52,5 +62,7 @@ binds (resources, secrets, Durable Object migrations), which is a design of its 
 ## Touch points
 
 - `packages/control/src/data-operations.ts` — `revertDeploy` and the `revert` step of `bookmarkMigrateStep`.
-- `packages/control/src/db/data-operations.ts` and a Control migration — the count of rollback runs per operation.
+- `packages/control/src/db/data-operations.ts` (`nameRevertRun`, `revertedBy`) and a Control migration —
+  `revert_attempts`, and replacing `revert_run_id` once.
+- `packages/control/src/run-lifecycle.ts` — the callers of `revertedBy`, which must see the retry as a rollback run.
 - `packages/control/src/__tests__/` — the data-operations tests above.
