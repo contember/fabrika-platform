@@ -107,11 +107,12 @@ describe('control credential handling', () => {
 	test('`auth device` checks its preset, its app and the helper before it calls anything', async () => {
 		const env = { FABRIKA_CONTROL_URL: 'https://control.example', FABRIKA_CONTROL_CREDENTIAL_HELPER: 'unused' }
 		await expect(runControlCli('auth', ['device', '--preset=owner', '--app=alpha'], undefined, env)).rejects.toThrow(
-			'--preset must be one of read, deploy, operate, create, admin',
+			'--preset must be one of read, deploy, operate, data, create, admin',
 		)
 		await expect(runControlCli('auth', ['device', '--preset=admin', '--app=alpha'], undefined, env)).rejects.toThrow(
 			'--preset=admin administers the whole installation, and takes no --app',
 		)
+		await expect(runControlCli('auth', ['device', '--preset=data'], undefined, env)).rejects.toThrow('--preset=data needs --app=<application id>')
 		await expect(runControlCli('auth', ['device', '--preset=deploy'], undefined, env)).rejects.toThrow('--preset=deploy needs --app=<application id>')
 		await expect(runControlCli('auth', ['device', '--preset=create', '--app=alpha'], undefined, env)).rejects.toThrow('takes no --app')
 		const withoutHelper = { FABRIKA_CONTROL_URL: 'https://control.example' }

@@ -184,6 +184,8 @@ export const cs: Catalog = {
 						return `Čte a nasazuje ${target}`
 					case 'operate':
 						return `Nasazuje ${target} a spravuje její tajné hodnoty a nastavení`
+					case 'data':
+						return `Spouští datové operace pro ${target} (údržbu, obnovu, zotavení, přesun souborů) a čte jejich stav`
 					case 'create':
 						return 'Registruje aplikace a mění nebo maže ty, které smíte spravovat'
 				}

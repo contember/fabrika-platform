@@ -186,6 +186,8 @@ export const en: Catalog = {
 						return `Reads and deploys ${target}`
 					case 'operate':
 						return `Deploys ${target}, and manages its secrets and settings`
+					case 'data':
+						return `Runs data operations on ${target} (maintenance, restore, recovery, moving its files) and reads their state`
 					case 'create':
 						return 'Registers applications, and changes or deletes any you may manage'
 				}
