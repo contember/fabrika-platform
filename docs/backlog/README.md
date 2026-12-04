@@ -85,7 +85,6 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [198](198-an-in-container-env-write-may-reach-another-services-credentials.md): Measure whether `zsc` can write a `${host_KEY}` reference that Zerops resolves; if so, a `cheap` namespace's superuser is reachable by its applications.
 - [199](199-operations-keeps-every-event-forever.md): Operations prunes nothing; a retention window for occurrences, dead events, observations and raw bodies.
 - [200](200-recovering-a-lost-operations-database.md): What Control re-syncs, and what an operator redoes, when the single-node `operationsdb` is lost or restored.
-- [201](201-cloudflare-passwords-are-hashed-below-the-owasp-work-factor.md): A Worker caps PBKDF2 at 100 000 iterations; Argon2id through WASM on both runtimes.
 - [202](202-relayed-mail-content-is-plaintext-at-rest.md): Control stores relayed mail content, IAM's links included, as plain text until the row is final; seal it under the vault key.
 - [203](203-deleting-an-app-or-env-leaves-its-secrets-and-iam-keys.md): An app or env delete leaves its vault rows, its IAM keys and its IAM schema.
 - [204](204-a-redelivered-push-webhook-creates-a-second-run.md): A redelivered push creates another run; deduplicate over the signed push.
@@ -94,7 +93,7 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [207](207-three-service-log-lines-skip-redaction.md): Three `console.error` calls print an error's text or object without redaction.
 - [208](208-application-framework-and-data-layer-review-follow-ups.md): Six small `@fabrika/app` and `@fabrika/db` findings: two clocks, `bound` insert, `.input()`, prototype methods, insert under `in`, `releaseBytes`.
 - [209](209-a-public-procedure-binds-a-token-id-to-its-purpose.md): Any text of any verified token unlocks a row; bind the id to its purpose and table.
-- [210](210-platform-review-fix-follow-ups.md): Thirteen P3s the reviews of the platform review's fixes left: cost default, device bucket, test gaps, run trigger.
+- [210](210-platform-review-fix-follow-ups.md): Twelve P3s the reviews of the platform review's fixes left: device bucket, test gaps, run trigger.
 - [211](211-zerops-preset-review-follow-ups.md): Minor findings of the Zerops presets review: adoption refusal on republish/update, the backup live row, restore history, hourly on `standard`, the admin hop's request id.
 - [293](293-the-application-objects-probes-on-a-live-account.md): The application object's probes still lack live rows, beyond the happy path of PITR and the upload half of R2 multipart, and the example's opice suite has not run on a Cloudflare installation.
 - [294](294-control-cannot-export-a-restored-original.md): A side restore rewinds the original object, but no Control verb exports or reads it, so its rows at the target time cannot be recovered.

@@ -17,6 +17,7 @@ import {
 	type PrincipalRow,
 } from '../../db'
 import type { Env, RequestContext } from '../../env'
+import { BUN_PASSWORD_HASHING } from '../../node/password-hashing'
 import type { StoredPasswordHash } from '../../password-crypto'
 import type { InvitationAcceptance } from '../../repositories/membership'
 import { resolvePermissionsAt } from '../../resolve'
@@ -246,6 +247,7 @@ export async function membershipFixture(
 				{
 					DB: unusedDatabase,
 					REPOSITORIES: repositories,
+					PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 					HUMAN_EMAIL_DOMAINS: '[]',
 					HUMAN_EMAILS: '[]',
 					IAM_BOOTSTRAP_ADMINS: '[]',

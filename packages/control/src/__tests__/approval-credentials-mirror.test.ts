@@ -18,6 +18,7 @@ import { APP, membershipFixture, NOTES_SCHEMA, ORIGIN as IAM_ORIGIN } from '../.
 import { createPostgres as createIamPostgres, hasPostgres as hasIamPostgres } from '../../../iam/src/__tests__/helpers/postgres'
 import { createIamApp } from '../../../iam/src/app'
 import { createPostgresIamRepositories, type IamRepositories } from '../../../iam/src/db'
+import { BUN_PASSWORD_HASHING } from '../../../iam/src/node/password-hashing'
 import type { RegistryUseCaseContext } from '../api/registry/context'
 import { putAppEnvUseCase } from '../api/registry/environments'
 import { registerAppUseCase } from '../api/registry/registration'
@@ -145,6 +146,7 @@ function iamTransport(repositories: IamRepositories): HttpService {
 			createIamApp().fetch(request, {
 				DB: unusedDatabase,
 				REPOSITORIES: repositories,
+				PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 				HUMAN_EMAIL_DOMAINS: '[]',
 				HUMAN_EMAILS: '[]',
 				IAM_BOOTSTRAP_ADMINS: '[]',

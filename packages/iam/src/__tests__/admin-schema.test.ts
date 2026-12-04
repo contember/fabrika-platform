@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { handleAdmin } from '../admin/router'
 import { createIamApp } from '../app'
 import type { Env, RequestContext } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import type { Services } from '../services'
 import { createHarness, type Harness, seedAppAction, seedGrant, seedUser, TEST_SIGNING_ENV, TEST_SIGNING_KEYS } from './helpers/harness'
 
@@ -42,6 +43,7 @@ function env(h: Harness): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: h.repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

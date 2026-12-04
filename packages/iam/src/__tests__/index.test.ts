@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:
 import { PROVISIONING_ADMIN_ID } from '../auth'
 import { createIamRepositories } from '../db'
 import type { Env, RequestContext } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { pkceChallenge, randomToken } from '../oidc'
 import { createIamRpc } from '../rpc'
 import { handleRpcHttp } from '../rpc-http'
@@ -164,6 +165,7 @@ function makeEnv(db: Database, overrides: Partial<Pick<Env, 'ENVIRONMENT'>> = {}
 	return {
 		DB: sql,
 		REPOSITORIES: createIamRepositories(sql),
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '["contember.com"]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

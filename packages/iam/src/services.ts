@@ -1,5 +1,6 @@
 import { LOCAL_ENVIRONMENT, parseJsonStringArray, readEnvironmentName } from '@fabrika/auth-core'
 import { type EmailSender, emailSenderFromEnv, readEmailTransportConfig } from '@fabrika/email'
+import { PASSWORD_MIN_LENGTH_FLOOR } from '@fabrika/iam-contract'
 import { uuidv7 } from '@fabrika/platform'
 import { parseDataKey } from './data-key'
 import type { IamRepositories } from './db'
@@ -8,8 +9,7 @@ import type { Env } from './env'
 import { type OAuthConfig, parseOAuthConfig, withIamAdminResource } from './oauth-config'
 import { OidcClient } from './oidc'
 import { parseOidcSessionSeconds } from './oidc-session'
-import { BUN_PBKDF2_COST, type PasswordHasher, WebCryptoPasswordHasher } from './password-crypto'
-import { passwordMinLengthFloor } from './password-minimum'
+import { type PasswordHasher, PasswordHashing } from './password-crypto'
 import { relayFallbackEvent, relayWithFallback } from './relay-mail'
 import { parseRetention, type Retention } from './retention'
 
@@ -62,7 +62,10 @@ export interface Config {
 		}
 		readonly password: {
 			readonly enabled: boolean
-			/** The lowest minimum length an administrator may set here (`passwordMinLengthFloor` of the hasher's cost). */
+			/**
+			 * The lowest minimum length an administrator may set here: `PASSWORD_MIN_LENGTH_FLOOR` on both runtimes, since
+			 * both hash with Argon2id at OWASP's cost (ADR-0020). A field so a test can raise it.
+			 */
 			readonly minLengthFloor: number
 		}
 	}
@@ -131,11 +134,10 @@ export function buildServices(env: Env): Services {
 	}
 	const oidc = oidcEnabled ? buildOidc(env) : null
 	const adminAudiences = parseAdminAudiences(env.ADMIN_AUDIENCES)
-	const passwordCost = env.PASSWORD_COST ?? BUN_PBKDF2_COST
 	return {
 		repositories: env.REPOSITORIES,
 		oidc,
-		passwordHasher: new WebCryptoPasswordHasher(passwordCost),
+		passwordHasher: new PasswordHashing(env.PASSWORD_HASHING),
 		email: buildEmailSender(env, environment),
 		dataKey: parseDataKey(env.FABRIKA_IAM_DATA_KEY),
 		config: {
@@ -150,7 +152,7 @@ export function buildServices(env: Env): Services {
 			localDevLogin: environment === LOCAL_ENVIRONMENT && env.LOCAL_DEV_LOGIN === 'true',
 			authentication: {
 				oidc: { enabled: oidcEnabled, sessionCapSeconds: parseOidcSessionSeconds(env.OIDC_SESSION_HOURS) },
-				password: { enabled: passwordEnabled, minLengthFloor: passwordMinLengthFloor(passwordCost) },
+				password: { enabled: passwordEnabled, minLengthFloor: PASSWORD_MIN_LENGTH_FLOOR },
 			},
 			oauth: withIamAdminResource(parseOAuthConfig(env.OAUTH_CONFIG), env.ISSUER),
 			retention: parseRetention({ authLogDays: env.AUTH_LOG_RETENTION_DAYS, auditDays: env.AUDIT_RETENTION_DAYS }),

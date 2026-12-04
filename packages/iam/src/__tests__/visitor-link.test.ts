@@ -34,6 +34,7 @@ import type { DeliveryStep, IntakeWorld } from '../../../app/src/__tests__/fixtu
 import { createIamApp } from '../app'
 import type { Env } from '../env'
 import { prop } from '../json'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { createIamRpc } from '../rpc'
 import { createHarness, type Harness, TEST_SIGNING_KEYS } from './helpers/harness'
 
@@ -79,6 +80,7 @@ function iamEnv(h: Harness): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: h.repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

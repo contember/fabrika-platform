@@ -21,6 +21,7 @@ import { STEP_UP_PATH } from '../auth/passkey-pages'
 import { handleAuth } from '../auth/routes'
 import { createPostgresIamRepositories, type IamRepositories } from '../db'
 import { prop } from '../json'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { randomToken } from '../oidc'
 import { issueRegistrationChallenge, recordMovedPasskeys, relyingParty } from '../passkeys'
 import { unixNow } from '../repositories/sql'
@@ -135,6 +136,7 @@ async function installation(engine: Engine) {
 			{
 				DB: unusedDatabase,
 				REPOSITORIES: repositories,
+				PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 				HUMAN_EMAIL_DOMAINS: '[]',
 				HUMAN_EMAILS: '[]',
 				IAM_BOOTSTRAP_ADMINS: '[]',

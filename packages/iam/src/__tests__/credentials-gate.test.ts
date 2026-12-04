@@ -11,6 +11,7 @@ import { createIamApp } from '../app'
 import { resolveCaller } from '../auth'
 import { createPostgresIamRepositories, type IamRepositories } from '../db'
 import type { Env } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { resolvePermissionsAt } from '../resolve'
 import { createIamRpc } from '../rpc'
 import { getSigner } from '../signing'
@@ -105,6 +106,7 @@ for (const backend of backends) {
 			const env: Env = {
 				DB: unusedDatabase,
 				REPOSITORIES: repositories,
+				PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 				HUMAN_EMAIL_DOMAINS: '[]',
 				HUMAN_EMAILS: '[]',
 				IAM_BOOTSTRAP_ADMINS: '[]',

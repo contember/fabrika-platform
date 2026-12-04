@@ -9,6 +9,7 @@ import { BUILDER_CLI_TOKEN_HEADER, builderDaemonUrl, parseBuilderPlatformStatus 
 import { createHarness as createIamHarness, seedInlineGrant, seedUser } from '../../../../iam/src/__tests__/helpers/harness'
 import { createIamApp } from '../../../../iam/src/app'
 import type { Env as IamEnv } from '../../../../iam/src/env'
+import { BUN_PASSWORD_HASHING } from '../../../../iam/src/node/password-hashing'
 import type { ControlProvider, ProviderDeployInput } from '../../../../provider-contract/src/index'
 import { Authorizer, HttpIamGateway, type ResolvedApp } from '../../../../proxy-core/src/index'
 import { serviceProxyTable } from '../../../../proxy-core/src/manifest'
@@ -75,6 +76,7 @@ export async function integrationFixture() {
 				},
 			},
 			REPOSITORIES: iam.repositories,
+			PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 			HUMAN_EMAIL_DOMAINS: '[]',
 			HUMAN_EMAILS: '["operator@example.test"]',
 			IAM_BOOTSTRAP_ADMINS: '[]',

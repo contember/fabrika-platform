@@ -20,6 +20,7 @@ import { createPostgresIamRepositories, type IamRepositories } from '../db'
 import type { Env } from '../env'
 import { prop } from '../json'
 import { applyMigrations } from '../node/migrate'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import type { Runtime } from '../node/runtime'
 import { createFetchHandler } from '../node/server'
 import { pkceChallenge, randomToken } from '../oidc'
@@ -1030,6 +1031,7 @@ describe.skipIf(!hasPostgres)('the Bun entrypoint, end to end on Postgres', () =
 		const env: Env = {
 			DB: raw,
 			REPOSITORIES: db,
+			PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 			HUMAN_EMAIL_DOMAINS: '[]',
 			HUMAN_EMAILS: '[]',
 			IAM_BOOTSTRAP_ADMINS: '[]',
@@ -1147,6 +1149,7 @@ describe.skipIf(!hasPostgres)('the proxy mint surface, end to end on Postgres', 
 		const env: Env = {
 			DB: raw,
 			REPOSITORIES: db,
+			PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 			HUMAN_EMAIL_DOMAINS: '[]',
 			HUMAN_EMAILS: '[]',
 			IAM_BOOTSTRAP_ADMINS: '[]',
@@ -1320,6 +1323,7 @@ describe.skipIf(!hasPostgres)('the Bun handler never leaks internals on an unhan
 		const env: Env = {
 			DB: raw,
 			REPOSITORIES: db,
+			PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 			HUMAN_EMAIL_DOMAINS: '[]',
 			HUMAN_EMAILS: '[]',
 			IAM_BOOTSTRAP_ADMINS: '[]',

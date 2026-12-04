@@ -21,6 +21,7 @@ import { createIamApp } from '../app'
 import { handleAuth } from '../auth/routes'
 import { readClientAddress } from '../client-address'
 import type { Env, RequestContext } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { createFetchHandler } from '../node/server'
 import type { PasswordHasher, StoredPasswordHash } from '../password-crypto'
 import { UNPROVEN_CLIENT_ADDRESS } from '../proxy-proof'
@@ -259,6 +260,7 @@ function appEnv(h: Harness): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: h.repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

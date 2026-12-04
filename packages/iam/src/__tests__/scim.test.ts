@@ -18,6 +18,7 @@ import { createIamApp } from '../app'
 import { createIamRepositories, createPostgresIamRepositories, type IamRepositories } from '../db'
 import type { Env } from '../env'
 import { prop } from '../json'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { createIamRpc } from '../rpc'
 import { stateOf } from '../scim/resource'
 import { saveUser } from '../scim/users'
@@ -143,6 +144,7 @@ function envOf(engine: Engine): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: engine.repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: JSON.stringify([ROOT, BREAK_GLASS]),

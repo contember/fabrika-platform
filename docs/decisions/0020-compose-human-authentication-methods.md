@@ -32,12 +32,26 @@ Only hashes of action tokens are stored. Fetching an action page does not consum
 (`iam.admin`) sets another through IAM's `passwordPolicy.set`; the value is one row in IAM (`password_policy`), every
 change is audited as `iam.password_policy.update`, and the console sets it under Settings → Passwords. It applies to
 every principal alike, at the next enrollment, reset or invitation enrollment; a stored verifier is never judged again,
-so raising it asks nobody to change a password and lowering it weakens none. The value may go down to a floor that
-depends on how expensive a verifier is to crack: 4 where IAM hashes with OWASP's PBKDF2 cost (the Bun process), 15
-where it hashes below it (a Cloudflare Worker, [backlog 201](../backlog/201-cloudflare-passwords-are-hashed-below-the-owasp-work-factor.md)).
-Whatever the minimum, the whole-password blocklist refuses the 10 000 most common passwords (SecLists) and a few Czech
+so raising it asks nobody to change a password and lowering it weakens none. The value may go down to a floor of 4 on
+both runtimes, because both hash with Argon2id at OWASP's cost (below). Whatever the minimum, the whole-password blocklist refuses the 10 000 most common passwords (SecLists) and a few Czech
 ones, so a short minimum does not admit `12345` or `heslo`. A row outside the runtime's range applies 15; a read that
 fails fails the request, because a fallback would let through a password shorter than a raised minimum.
+
+**Password verifiers.** IAM hashes every new password with Argon2id at OWASP's configuration of 19 MiB, two passes
+and one lane (m = 19456 KiB, t = 2, p = 1, a 32-byte tag, a 16-byte random salt, Argon2 version 1.3), on a Cloudflare
+Worker and in the Bun process alike. A verifier stores its algorithm and its parameters beside the salt and the tag, so
+a cost can change without a migration. Both runtimes run the same WebAssembly build of the reference implementation
+(`@phi-ag/argon2`, pinned exactly), which each composition root loads as its runtime allows: workerd compiles no
+WebAssembly at run time, so the Worker imports the module and wrangler bundles it compiled; Bun compiles the package's
+file. The verifiers older releases wrote, PBKDF2-HMAC-SHA256 (600 000 iterations on Bun, 100 000 on a Worker, whose
+production WebCrypto refuses more), still verify; a login that proves one, or an Argon2id verifier of another cost,
+replaces it with a current one. That includes a costlier Argon2id verifier (an imported row, or one a later release
+wrote before a rollback): the current cost is the one measured to fit a Worker's CPU and memory, so verifiers converge
+on it from both sides, and raising it is a release's decision, not a row's. A rehash that fails to write does not fail
+the login; the next login tries again. The replacement keeps the person's sessions, because the password did not change, and
+happens only while the stored verifier is still the one the login proved, so it never overwrites a password changed in
+the meantime. A Worker cannot check a PBKDF2 verifier above its limit, which only a Bun installation could have written;
+that person resets the password.
 
 Principal activation becomes independent of OIDC linkage. Sessions record their authentication method. Replacing or disabling a password revokes password-origin sessions while preserving valid OIDC-origin sessions in a hybrid installation.
 
@@ -71,6 +85,25 @@ The existing bootstrap-admin email list grants authorization only after identity
 - Password enrollment and reset share one security path, which reduces special cases but makes action-token correctness and throttling load-bearing.
 - Manual delivery remains operationally weaker than email delivery because the administrator must choose another secure channel, but it does not weaken token or password storage.
 - Adding another human method extends the capability set rather than multiplying combined modes.
+- A password login costs one Argon2id derivation, and its first login after the upgrade a second one for the rehash:
+  about 45 ms of CPU each in workerd on a current laptop. A Worker on the Free plan (10 ms of CPU per request) cannot
+  sign anyone in with a password; the platform already needs the Paid plan, whose default limit is 30 s
+  ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)). One derivation holds 19 MiB inside
+  an isolate's 128 MB, once: a derivation runs synchronously to its end, so concurrent logins on one isolate wait for
+  each other instead of adding memory.
+- An existing installation converges without a migration or a variable: each PBKDF2 verifier becomes Argon2id at its
+  owner's next successful login, and a principal who never signs in keeps a PBKDF2 verifier that still verifies.
+- Accepted risk: while both kinds of verifier exist, a login's timing can tell an account still on PBKDF2 from an
+  address with no account. A missing account spends one Argon2id derivation (about 45 ms); a PBKDF2 verifier costs its
+  own 600 000 iterations on Bun, several times longer, and 100 000 on a Worker, of the same order as Argon2id. So a
+  wrong-password probe on the Bun process tells a registered account whose owner has not signed in since the upgrade
+  from no account at all, for as long as that owner stays away. It reveals that the address is registered, nothing
+  more, and the login throttles bound the probes. Spending the PBKDF2 cost on a missing account instead would only
+  move the difference onto every account already on Argon2id, and keep the legacy cost on every probe for good.
+- A rollback of IAM to a release before Argon2id refuses every Argon2id verifier, which by then means every password
+  set after the upgrade and every account that signed in once since (its PBKDF2 verifier was replaced). Those people
+  cannot sign in with a password until they reset it or IAM rolls forward; OIDC sign-in and existing sessions are
+  unaffected.
 - An installation that lowers the minimum below 15, and especially below 8, accepts a weaker credential: IAM has no second
   factor, and NIST SP 800-63B asks for 15 when a password is the only one and never fewer than 8. The throttles bound
   online guessing per account, the blocklist removes the guesses that come first, and the console warns below 15 and
@@ -96,6 +129,26 @@ asked for one rule for everybody.
 
 Rejected for the same client: 8 is NIST's minimum only beside a second factor, which IAM does not have either, so it
 draws no line the installation's own risk decision does not. The floor of 4 keeps a password from becoming a PIN.
+
+### PBKDF2 at each runtime's own cost
+
+Rejected. Production Workers refuse PBKDF2 above 100 000 iterations, a sixth of OWASP's 600 000, so a Worker's
+verifiers were six times cheaper to attack offline than the same installation's on Zerops, and a Worker had to keep 15
+as its floor. Argon2id is memory-hard as well, which takes away most of the advantage of a GPU, and the same cost runs
+on both runtimes.
+
+### Bun's native Argon2id on the Bun process
+
+Not taken for now. Bun's `node:crypto` and `Bun.password` derive Argon2id natively, off the event loop, and the tags
+are the same, so a verifier would not change. The WebAssembly build runs synchronously and holds the process's event
+loop for one derivation (about 45 ms on a current laptop); one build on both runtimes keeps one code path and one set
+of tests. Moving the Bun root to the native engine is local to `src/node/password-hashing.ts`.
+
+### Another WebAssembly Argon2id
+
+`hash-wasm` compiles its embedded WebAssembly at run time, which workerd refuses. `argon2id` (OpenPGP.js) has had no
+release since 2023. A pure-JavaScript Argon2id (`@noble/hashes`) runs everywhere but several times slower, which a
+Worker pays in CPU time on every login.
 
 ### Use `authMode: 'oidc' | 'password' | 'hybrid'`
 

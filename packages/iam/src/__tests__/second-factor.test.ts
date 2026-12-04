@@ -9,6 +9,7 @@ import { SECOND_FACTOR_COOKIE } from '../auth/second-factor-challenge'
 import { issueSession } from '../auth/sessions'
 import { openValue, parseDataKey, sealValue } from '../data-key'
 import type { Env } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import type { PasswordHasher, StoredPasswordHash } from '../password-crypto'
 import { sealedValueOf } from '../repositories/second-factors'
 import type { Services } from '../services'
@@ -391,6 +392,7 @@ describe('operator reset', () => {
 		return {
 			DB: unusedDatabase,
 			REPOSITORIES: f.h.repositories,
+			PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 			HUMAN_EMAIL_DOMAINS: '[]',
 			HUMAN_EMAILS: '[]',
 			IAM_BOOTSTRAP_ADMINS: '[]',

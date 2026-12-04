@@ -13,6 +13,7 @@ import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-a
 import { createHarness as createIamHarness, type Harness as IamHarness, TEST_SIGNING_KEYS } from '../../../iam/src/__tests__/helpers/harness'
 import { createIamApp } from '../../../iam/src/app'
 import { prop } from '../../../iam/src/json'
+import { BUN_PASSWORD_HASHING } from '../../../iam/src/node/password-hashing'
 import { acquireLease, runLeaseKey } from '../lease'
 import { Vault } from '../vault'
 import { type CredentialKind, iamWorkloadKeyIssuer, VaultWorkloadCredentials, type WorkloadKeyIssuer } from '../workload-credentials'
@@ -123,6 +124,7 @@ describe('the maintenance pass renews workload keys without a deploy, against IA
 		return createIamApp().fetch(request, {
 			DB: unusedDatabase,
 			REPOSITORIES: h.repositories,
+			PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 			HUMAN_EMAIL_DOMAINS: '[]',
 			HUMAN_EMAILS: '[]',
 			IAM_BOOTSTRAP_ADMINS: '[]',

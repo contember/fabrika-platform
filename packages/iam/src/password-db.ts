@@ -190,6 +190,33 @@ export class PasswordRepository {
 		])
 	}
 
+	/**
+	 * Replace the verifier a login just proved with `next`, derived from the same password by the current algorithm, and
+	 * write `audit`, exactly when the stored verifier is still `proved`: a password changed or disabled since the login
+	 * read it is never overwritten with the old password. The password is the same, so no session is revoked and the
+	 * account is left as it is. One row, so no principal lock (`principalLockStatements`). True when it replaced it.
+	 */
+	async rehashCredential(principalId: string, proved: StoredPasswordHash, next: StoredPasswordHash, audit?: AuditEventInput): Promise<boolean> {
+		const replace: SqlChange = {
+			sql: `UPDATE password_credentials SET algorithm = ?, parameters = ?, salt = ?, password_hash = ?, updated_at = ?
+				WHERE principal_id = ? AND algorithm = ? AND parameters = ? AND salt = ? AND password_hash = ?
+				RETURNING principal_id`,
+			binds: [
+				next.algorithm,
+				next.parameters,
+				next.salt,
+				next.passwordHash,
+				unixNow(),
+				principalId,
+				proved.algorithm,
+				proved.parameters,
+				proved.salt,
+				proved.passwordHash,
+			],
+		}
+		return (await this.writer.run([replace], audit)).length > 0
+	}
+
 	/** Remove password login and revoke only sessions that originated from a password. */
 	async disableCredential(principalId: string, audit?: AuditEventInput): Promise<void> {
 		const now = unixNow()

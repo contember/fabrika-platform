@@ -8,6 +8,7 @@ import { createIamApp } from '../app'
 import { TERMINAL_COOKIE, TERMINAL_COOKIE_MAX_AGE_SECONDS } from '../auth/terminals'
 import type { Env } from '../env'
 import { prop } from '../json'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { hashToken } from '../secret'
 import { mintToken } from '../tokens'
 import { createHarness, type Harness, seedAppAction, seedGrant, seedInlineGrant, seedUser, TEST_SIGNING_KEYS } from './helpers/harness'
@@ -21,6 +22,7 @@ function env(h: Harness): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: h.repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

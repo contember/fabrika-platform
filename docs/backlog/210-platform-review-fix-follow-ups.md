@@ -11,69 +11,64 @@ fixed hole. P3, size S each.
 
 ## Problem
 
-1. **A Worker composition that omits `PASSWORD_COST` hashes at the Bun cost.** `WebCryptoPasswordHasher` defaults to
-   `BUN_PBKDF2_COST` (`packages/iam/src/password-crypto.ts:110`) and `PASSWORD_COST` is optional
-   (`packages/iam/src/env.ts:80`). A new Cloudflare composition that forgets it writes hashes that Cloudflare cannot
-   derive.
-2. **Control's IAM admin rows still admit `machine`.** `packages/control/fabrika.service.ts:53-54` lists
+1. **Control's IAM admin rows still admit `machine`.** `packages/control/fabrika.service.ts:53-54` lists
    `callers: ['human', 'machine']` for `iam-admin-rpc` and `iam-admin-root`. IAM's JWT branch now requires a session
    token, so a machine caller always reaches a 403 after the proxy admits it.
-3. **The account bucket is check-then-act.** `packages/iam/src/auth/password.ts` reads the account and
+2. **The account bucket is check-then-act.** `packages/iam/src/auth/password.ts` reads the account and
    deployment-wide buckets and records the failure later. A parallel burst against one account can exceed five
    attempts; on Zerops no per-client bucket bounds the burst. (The known-device bucket is atomic.)
-4. **A password reset does not invalidate known-device cookies.** A stolen cookie keeps its own bucket (ten guesses
+3. **A password reset does not invalidate known-device cookies.** A stolen cookie keeps its own bucket (ten guesses
    per fifteen minutes) on the victim's account for up to ninety days after a reset or logout.
-5. **Missing known-device test.** No test pins that failures from a known device do not fill the global bucket.
-6. **`FABRIKA_COOKIE_PREFIX` says the prefix holds every IAM browser credential.** `packages/auth-core/src/token.ts:34`.
+4. **Missing known-device test.** No test pins that failures from a known device do not fill the global bucket.
+5. **`FABRIKA_COOKIE_PREFIX` says the prefix holds every IAM browser credential.** `packages/auth-core/src/token.ts:34`.
    `__Host-fabrika_oidc` and `__Host-fabrika_device` are IAM cookies outside it, because the proxy strips the prefix.
-7. **The live Caddy suite cannot see a duplicated `Authorization` line.** `packages/proxy/src/__tests__/caddy.live.test.ts`
+6. **The live Caddy suite cannot see a duplicated `Authorization` line.** `packages/proxy/src/__tests__/caddy.live.test.ts`
    uses `Bun.serve` upstream, which merges repeated headers. The review's raw-socket probe covered repeated and
    differently cased `Authorization` and an installation row whose auth response carries a token.
-8. **`ProxyOutcome.keepsAuthorization` changed meaning.** `packages/app/src/testing/proxy.ts:34` is false on a
+7. **`ProxyOutcome.keepsAuthorization` changed meaning.** `packages/app/src/testing/proxy.ts:34` is false on a
    credentialed row, and `asserted` may now hold `Authorization`. External users of `endpointProxy` need a migration
    note.
-9. **The Cloudflare provider reads Control's run row to learn a run's trigger.** `ProviderSourceResolutionInput` has no
+8. **The Cloudflare provider reads Control's run row to learn a run's trigger.** `ProviderSourceResolutionInput` has no
    trigger, so `packages/control/src/platform-cf.ts` reads `runs` by id for the branch check of ADR-0048. A `trigger`
    field on the provider contract removes that read.
-10. **Zerops checks the branch for a manual pinned run; Cloudflare does not.** Zerops fetches the branch tarball and
-    compares the commit for every run with an expected commit, so an approved manual run fails on Zerops after the
-    branch moved and deploys on Cloudflare.
-11. **Access that 0.8.0 or 0.8.1 published into a namespace pinned to 0.4–0.6 is never judged again.** Those releases
+9. **Zerops checks the branch for a manual pinned run; Cloudflare does not.** Zerops fetches the branch tarball and
+   compares the commit for every run with an expected commit, so an approved manual run fails on Zerops after the
+   branch moved and deploys on Cloudflare.
+10. **Access that 0.8.0 or 0.8.1 published into a namespace pinned to 0.4–0.6 is never judged again.** Those releases
     judged with the 0.7 parser too, so an approved entry with a 0.7-only form may sit in such a namespace.
     `assertNamespaceProxyReads` (`packages/provider-zerops/src/namespace/proxy-reads.ts`) judges only the entry being
     deployed or approved, so another member's republish fails at the pinned proxy's parser, and the error names neither
     that member's rows nor the re-pin. Fails closed; the old proxy keeps serving.
-12. **An empty `Authorization` is treated differently by the three enforcement points.** Caddy's replace route
+11. **An empty `Authorization` is treated differently by the three enforcement points.** Caddy's replace route
     (`packages/proxy/src/caddy.ts`) does not match an empty header, the Cloudflare proxy Worker and the test kit replace
     it with the minted token. No key leaks; no test pins either behaviour.
-13. **`packages/auth/src/request.ts` still calls the `Authorization` fallback a machine `px_` key.** Behind a current
+12. **`packages/auth/src/request.ts` still calls the `Authorization` fallback a machine `px_` key.** Behind a current
     proxy it carries the minted token; a `px_` key reaches it only on a request that bypasses the proxy.
 
 ## Approach / acceptance
 
-1. Make the cost a required constructor argument, or required in the Worker `iamEnv` type. Witness: typecheck.
-2. Drop `machine` from both rows, after checking that no machine caller of `/iam/admin` exists.
-3. Record the account attempt first and decide from the returned row, as `clientBlocked` does. Witness: a
+1. Drop `machine` from both rows, after checking that no machine caller of `/iam/admin` exists.
+2. Record the account attempt first and decide from the returned row, as `clientBlocked` does. Witness: a
    parallel-burst test.
-4. Sign the credential's `updated_at` into the cookie and compare it at read.
-5. Add the test to `known-device.test.ts`.
-6. Reword the comment to name the two exceptions.
-7. Port the probe's raw-socket upstream cases into the live suite.
-8. Add the note to the framework migration guide of the next minor.
-9. Add `trigger` to `ProviderSourceResolutionInput` and pass it from Control (additive contract change).
-10. Decide one rule for manual pinned runs and apply it on both providers; state it in ADR-0048.
-11. Under the namespace lease, when the pin is not the current source, run `entriesNeedingCurrentProxy` over every member
+3. Sign the credential's `updated_at` into the cookie and compare it at read.
+4. Add the test to `known-device.test.ts`.
+5. Reword the comment to name the two exceptions.
+6. Port the probe's raw-socket upstream cases into the live suite.
+7. Add the note to the framework migration guide of the next minor.
+8. Add `trigger` to `ProviderSourceResolutionInput` and pass it from Control (additive contract change).
+9. Decide one rule for manual pinned runs and apply it on both providers; state it in ADR-0048.
+10. Under the namespace lease, when the pin is not the current source, run `entriesNeedingCurrentProxy` over every member
     before `republishProxy` and refuse with the member ids, row ids and the re-pin. Witness: a test with an already
     published member that carries a 0.7 form.
-12. Replace only when the value is non-empty after trimming, in all three; one test per enforcement point.
-13. Reword the comment.
+11. Replace only when the value is non-empty after trimming, in all three; one test per enforcement point.
+12. Reword the comment.
 
 ## Touch points
 
-`packages/iam/src/{password-crypto,env}.ts`, `packages/iam/src/auth/{password,known-device}.ts`,
+`packages/iam/src/auth/{password,known-device}.ts`,
 `packages/control/fabrika.service.ts`,
 `packages/auth-core/src/token.ts`, `packages/proxy/src/__tests__/caddy.live.test.ts`, `packages/app/src/testing/proxy.ts`,
 `packages/provider-contract`, `packages/control/src/platform-cf.ts`, `packages/provider-zerops`, `packages/proxy/src/caddy.ts`,
 `packages/provider-cloudflare/src/proxy-worker.ts`, `packages/auth/src/request.ts`.
 
-<!-- Origin: the independent reviews of the platform review's fix units, and a second review of PR #35's P1 and security fixes (items 11–13). -->
+<!-- Origin: the independent reviews of the platform review's fix units, and a second review of PR #35's P1 and security fixes (items 10–12). -->

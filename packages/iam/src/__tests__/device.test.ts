@@ -21,6 +21,7 @@ import {
 	startDeviceAuthorization,
 } from '../device'
 import type { Env } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { pkceChallenge, randomToken } from '../oidc'
 import { resolvePermissionsAt } from '../resolve'
 import { createIamRpc } from '../rpc'
@@ -51,6 +52,7 @@ beforeEach(async () => {
 			batch: () => Promise.reject(new Error('unused')),
 		},
 		REPOSITORIES: h.repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

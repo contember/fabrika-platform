@@ -1,5 +1,6 @@
 import { unusedDatabase } from '@fabrika/platform/testing'
 import { describe, expect, test } from 'bun:test'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { createRuntime } from '../node/runtime'
 import { buildServices, DEFAULT_ADMIN_AUDIENCES } from '../services'
 import { createHarness } from './helpers/harness'
@@ -15,6 +16,7 @@ function audiences(adminAudiences?: string): ReadonlySet<string> {
 	return buildServices({
 		DB: unusedDatabase,
 		REPOSITORIES: h.repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

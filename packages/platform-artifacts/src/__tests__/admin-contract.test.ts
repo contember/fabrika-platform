@@ -16,6 +16,7 @@ import { describe, expect, test } from 'bun:test'
 import { createHarness, type Harness } from '../../../iam/src/__tests__/helpers/harness'
 import { createIamApp } from '../../../iam/src/app'
 import type { Env } from '../../../iam/src/env'
+import { BUN_PASSWORD_HASHING } from '../../../iam/src/node/password-hashing'
 
 const ORIGIN = 'https://iam.example.test'
 const PROVISIONING_KEY = 'px_provisioning_key_for_this_test'
@@ -35,6 +36,7 @@ const unusedDatabase: Env['DB'] = {
 const iamEnv = (harness: Harness): Env => ({
 	DB: unusedDatabase,
 	REPOSITORIES: harness.repositories,
+	PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 	HUMAN_EMAIL_DOMAINS: '[]',
 	HUMAN_EMAILS: '[]',
 	IAM_BOOTSTRAP_ADMINS: '[]',

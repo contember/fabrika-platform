@@ -9,7 +9,7 @@ import { INSTALLATION_PRESENTATION } from '../app-presentation'
 import { handleAuth } from '../auth/routes'
 import { createPostgresIamRepositories, type IamRepositories, PasswordPolicyRepository, type PasswordPolicyRow } from '../db'
 import { prop } from '../json'
-import { type PasswordHasher, type StoredPasswordHash, WORKERS_PBKDF2_COST } from '../password-crypto'
+import type { PasswordHasher, StoredPasswordHash } from '../password-crypto'
 import { issuePasswordAction } from '../password-service'
 import { hashToken } from '../secret'
 import { consoleRpc, errorType, result } from './helpers/app-people'
@@ -30,11 +30,6 @@ class PlainHasher implements PasswordHasher {
 const SERVICES = { authentication: { oidc: false, password: true }, passwordHasher: new PlainHasher() }
 /** `adminRpc` builds its own IAM from variables: a Bun one with password sign-in, like the pages' `SERVICES`. */
 const ADMIN_ENV = { PASSWORD_ENABLED: 'true' }
-/** The same on a Worker, whose verifiers are cheaper (backlog 201), so its floor is the default. */
-const WORKER = {
-	services: { ...SERVICES, passwordMinLengthFloor: PASSWORD_DEFAULT_MIN_LENGTH },
-	adminEnv: { ...ADMIN_ENV, PASSWORD_COST: WORKERS_PBKDF2_COST },
-}
 
 async function call(f: MembershipFixture, method: string, input: unknown): Promise<{ status: number; body: unknown }> {
 	const response = await f.adminRpc(method, input)
@@ -167,26 +162,6 @@ function minimumSuite(label: string, engine: () => Promise<IamRepositories>) {
 function field(body: unknown, key: string): unknown {
 	return prop(result(body), key)
 }
-
-describe('the minimum on a runtime with cheaper verifiers', () => {
-	test('a Worker keeps the default as its floor: below it is refused with the reason, above it is stored', async () => {
-		const h = createHarness()
-		const f = await membershipFixture(h.repositories, WORKER)
-		expect(field((await call(f, 'passwordPolicy.get', null)).body, 'minLengthFloor')).toBe(PASSWORD_DEFAULT_MIN_LENGTH)
-		const refused = await call(f, 'passwordPolicy.set', { minLength: 8 })
-		expect(refused.status).toBe(400)
-		expect(JSON.stringify(refused.body)).toContain('cannot be below 15 on this installation')
-		expect(field((await call(f, 'passwordPolicy.set', { minLength: 20 })).body, 'minLength')).toBe(20)
-	})
-
-	test('a stored minimum below the floor applies the default on the page, never the stored value', async () => {
-		const h = createHarness()
-		const f = await membershipFixture(h.repositories, WORKER)
-		await new TestSqlDatabase(h.sqlite).prepare('INSERT INTO password_policy (id, min_length, updated_at) VALUES (1, 6, 1700000000)').run()
-		expect(await (await send(f, new Request(`${ORIGIN}/auth/password/enroll`))).text()).toContain('Use 15–256 characters.')
-		expect(field((await call(f, 'passwordPolicy.get', null)).body, 'minLength')).toBe(PASSWORD_DEFAULT_MIN_LENGTH)
-	})
-})
 
 describe('a minimum that cannot be read', () => {
 	test('fails the request instead of applying a default: no password is stored and the link stays unspent', async () => {

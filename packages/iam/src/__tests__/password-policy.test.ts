@@ -1,8 +1,7 @@
 import { PASSWORD_DEFAULT_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH_FLOOR } from '@fabrika/iam-contract'
 import { describe, expect, test } from 'bun:test'
 import { catalogFor } from '../catalog'
-import { BUN_PBKDF2_COST, WORKERS_PBKDF2_COST } from '../password-crypto'
-import { minLengthProblem, passwordMinLengthFloor, storedMinLength } from '../password-minimum'
+import { minLengthProblem, storedMinLength } from '../password-minimum'
 import { PASSWORD_MAX_CODE_POINTS, validatePassword } from '../password-policy'
 
 describe('password policy', () => {
@@ -39,11 +38,6 @@ describe('password policy', () => {
 })
 
 describe('the minimum an installation may set', () => {
-	test('the floor is low only where verifiers meet OWASP: the Bun process 4, a Worker the default', () => {
-		expect(passwordMinLengthFloor(BUN_PBKDF2_COST)).toBe(PASSWORD_MIN_LENGTH_FLOOR)
-		expect(passwordMinLengthFloor(WORKERS_PBKDF2_COST)).toBe(PASSWORD_DEFAULT_MIN_LENGTH)
-	})
-
 	test('a whole number from the floor to the maximum, nothing else', () => {
 		expect(minLengthProblem(PASSWORD_MIN_LENGTH_FLOOR, PASSWORD_MIN_LENGTH_FLOOR)).toBeNull()
 		expect(minLengthProblem(PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH_FLOOR)).toBeNull()
