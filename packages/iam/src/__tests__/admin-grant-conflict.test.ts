@@ -11,6 +11,7 @@ import { createIamApp } from '../app'
 import { createPostgresIamRepositories, type IamRepositories } from '../db'
 import type { Env } from '../env'
 import { prop } from '../json'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { adminTokenFor, createHarness, seedAppAction, TEST_SIGNING_KEYS } from './helpers/harness'
 import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './helpers/postgres'
 
@@ -27,6 +28,7 @@ function env(repositories: IamRepositories): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

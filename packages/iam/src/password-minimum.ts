@@ -1,16 +1,6 @@
-import { PASSWORD_DEFAULT_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH_FLOOR } from '@fabrika/iam-contract'
-import { PBKDF2_SHA256_ITERATIONS, type Pbkdf2Cost } from './password-crypto'
+import { PASSWORD_DEFAULT_MIN_LENGTH, PASSWORD_MAX_LENGTH } from '@fabrika/iam-contract'
 import type { PasswordPolicyRow } from './repositories/password-policy'
 import type { Services } from './services'
-
-/**
- * The lowest minimum this runtime accepts. A short password survives a leaked database only as long as its verifier is
- * expensive, so the floor is low only where `hash` derives with OWASP's PBKDF2 cost (the Bun process). A Worker derives
- * a sixth of it (backlog 201) and keeps the default as its floor until it hashes with a stronger algorithm.
- */
-export function passwordMinLengthFloor(cost: Pbkdf2Cost): number {
-	return cost.iterations >= PBKDF2_SHA256_ITERATIONS ? PASSWORD_MIN_LENGTH_FLOOR : PASSWORD_DEFAULT_MIN_LENGTH
-}
 
 /** Why a minimum cannot be stored, in the words the administration API answers with; null when it can. */
 export function minLengthProblem(minLength: number, floor: number): string | null {

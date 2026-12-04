@@ -729,11 +729,17 @@ fails if that stops being true — it is the guard, not documentation of one.
   fails draws the fabrika mark, never a failed page. The page CSP adds `img-src data:` and nothing else: the logo is an
   `<img>` of a `data:` URI, an image runs no script and a `data:` URI loads nothing. Never widen `default-src` or
   `script-src` for it, and never render a logo as markup.
+- **PASSWORDS ARE HASHED WITH ARGON2ID THROUGH ONE WEBASSEMBLY BUILD, WHICH EACH ROOT LOADS ITS OWN WAY** (ADR-0020
+  "Password verifiers", `src/password-crypto.ts`). `PASSWORD_HASHING` is a required `Env` port: `src/index.ts` imports
+  `@phi-ag/argon2/argon2.wasm`, which wrangler bundles as a compiled module (workerd refuses to compile WebAssembly at
+  run time, so never compile bytes in shared code), and `src/node/password-hashing.ts` compiles the package's file. The
+  shared code imports only the library's JavaScript. PBKDF2 is verify-only; a proved legacy or off-cost verifier is
+  replaced by `rehashCredential`, a compare-and-swap on the verifier the login read, which revokes no session.
+  `@phi-ag/argon2` is pinned exactly; a bump re-runs the reference vector in `password-crypto.test.ts`.
 - **THE MINIMUM PASSWORD LENGTH IS AN INSTALLATION ADMINISTRATOR'S, AND EVERY PASSWORD FORM READS IT PER REQUEST**
   (ADR-0020, `password_policy`, `src/password-minimum.ts`). One row, key 1: `passwordPolicy.get` and `.set` of
   `/admin/rpc` require `iam.admin`, never a user administrator; `set` holds the value to
-  `Config.authentication.password.minLengthFloor` (4 where the hasher derives with OWASP's PBKDF2 cost, 15 on a Worker,
-  `passwordMinLengthFloor`) and writes `iam.password_policy.update` only when the value changes. `validatePassword` takes
+  `Config.authentication.password.minLengthFloor` (`PASSWORD_MIN_LENGTH_FLOOR`, 4, on both runtimes) and writes `iam.password_policy.update` only when the value changes. `validatePassword` takes
   the minimum as a required argument, so no call site falls back to a constant: the set-password and invitation-password
   forms read `passwordMinLength` once per request, render the rule with it and check the submission against it. No row,
   or a row outside the runtime's range, applies the default 15. A read that fails fails the request (500): a fallback

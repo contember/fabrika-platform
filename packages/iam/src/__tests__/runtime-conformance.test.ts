@@ -15,6 +15,7 @@ import { describe, expect, test } from 'bun:test'
 import { assertAppRuntimeConformance, runAppRuntimeConformance } from '../../../app/src/__tests__/fixtures/runtime-conformance'
 import { createIamApp, iamApp } from '../app'
 import type { Env } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { createHarness } from './helpers/harness'
 
 const ISSUER = 'http://localhost:18191'
@@ -23,6 +24,7 @@ function env(overrides: Partial<Env> = {}): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: createHarness().repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

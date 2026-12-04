@@ -11,6 +11,7 @@ import { createIamApp } from '../app'
 import { type AuditEventInput, createIamRepositories, ExternalAppResourceTaken, type IamRepositories, type RegistryEvents } from '../db'
 import type { Env } from '../env'
 import { prop } from '../json'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { registeredClient } from '../oauth-clients'
 import { type OAuthConfig, parseOAuthConfig } from '../oauth-config'
 import { adminTokenFor, createHarness, makeServicesFor, TEST_SIGNING_KEYS } from './helpers/harness'
@@ -89,6 +90,7 @@ function env(repositories: IamRepositories): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

@@ -15,6 +15,7 @@ import { describe, expect, test } from 'bun:test'
 import { INVITATION_RETENTION_SECONDS, PASSWORD_TRANSIENT_RETENTION_SECONDS, runIamMaintenance } from '../cron'
 import { createIamRepositories } from '../db'
 import type { Env } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { hashToken } from '../secret'
 import { buildServices } from '../services'
 import { createHarness, type Harness, seedUser } from './helpers/harness'
@@ -68,6 +69,7 @@ function env(h: Harness, overrides: Partial<Env> = {}): Env {
 			},
 			batch: () => Promise.reject(new Error('unused')),
 		}, h.repositories),
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

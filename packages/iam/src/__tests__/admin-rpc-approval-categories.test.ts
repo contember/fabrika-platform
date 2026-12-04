@@ -10,6 +10,7 @@ import { grantIdOf } from '../admin/grant-support'
 import { adminRpcRouter } from '../admin/rpc'
 import { createIamApp } from '../app'
 import type { Env } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { routerLeaves } from './helpers/admin-router'
 import { createHarness, TEST_SIGNING_KEYS } from './helpers/harness'
 import { APP, membershipFixture, NOTES_SCHEMA, ORIGIN } from './helpers/membership'
@@ -125,6 +126,7 @@ describe('every IAM administration mutation is judged by an approval category or
 		const env: Env = {
 			DB: unusedDatabase,
 			REPOSITORIES: h.repositories,
+			PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 			HUMAN_EMAIL_DOMAINS: '[]',
 			HUMAN_EMAILS: '[]',
 			IAM_BOOTSTRAP_ADMINS: '[]',

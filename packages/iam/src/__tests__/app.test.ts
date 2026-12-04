@@ -2,12 +2,14 @@ import { unusedDatabase } from '@fabrika/platform/testing'
 import { describe, expect, test } from 'bun:test'
 import { createIamApp, iamApp } from '../app'
 import type { Env } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { createHarness } from './helpers/harness'
 
 function env(): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: createHarness().repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

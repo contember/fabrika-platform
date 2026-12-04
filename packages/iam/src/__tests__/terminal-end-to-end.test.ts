@@ -39,6 +39,7 @@ import { createIamApp } from '../app'
 import { TERMINAL_COOKIE } from '../auth/terminals'
 import type { Env, RequestContext } from '../env'
 import { prop } from '../json'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { pkceChallenge, randomToken } from '../oidc'
 import { createIamRpc } from '../rpc'
 import { hashToken } from '../secret'
@@ -98,6 +99,7 @@ function iamEnv(h: Harness): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: h.repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

@@ -11,6 +11,7 @@ import { describe, expect, test } from 'bun:test'
 import { createIamApp } from '../app'
 import type { Env } from '../env'
 import { prop } from '../json'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { grantAuthority } from '../oauth'
 import { parseOAuthConfig, withIamAdminResource } from '../oauth-config'
 import { randomToken } from '../oidc'
@@ -42,6 +43,7 @@ function env(repositories: Env['REPOSITORIES']): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

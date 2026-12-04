@@ -7,6 +7,7 @@ import { type AdminContext, AdminUseCaseError, adminUseCases } from '../admin/ha
 import { createIamApp } from '../app'
 import type { Env } from '../env'
 import { prop } from '../json'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import type { Services } from '../services'
 import { mintToken } from '../tokens'
 import { CONSOLE_APP, createHarness, type Harness, seedGrant, seedService, seedUser, TEST_SIGNING_ENV, TEST_SIGNING_KEYS } from './helpers/harness'
@@ -28,6 +29,7 @@ function env(h: Harness, options: EnvOptions = {}): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: h.repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: JSON.stringify(options.bootstrapAdmins ?? []),

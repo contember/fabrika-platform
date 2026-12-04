@@ -11,6 +11,7 @@ import { createPostgresIamRepositories, type IamRepositories } from '../db'
 import type { Env, RequestContext } from '../env'
 import { exchangeAuthCode, issueAuthCode } from '../handoff'
 import { listAppMembers } from '../membership'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { pkceChallenge, randomToken } from '../oidc'
 import { createIamRpc } from '../rpc'
 import { hashToken } from '../secret'
@@ -306,6 +307,7 @@ describe('the auth_log of a terminal session', () => {
 		const env: Env = {
 			DB: unusedDatabase,
 			REPOSITORIES: s.h.repositories,
+			PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 			HUMAN_EMAIL_DOMAINS: '[]',
 			HUMAN_EMAILS: '[]',
 			IAM_BOOTSTRAP_ADMINS: '[]',

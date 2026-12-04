@@ -6,10 +6,11 @@ import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { exportJWK, generateKeyPair } from 'jose'
 import { type AuthenticationMethod, createIamRepositories, type IamRepositories, type RequestClient } from '../../db'
 import { normalizeEmailIdentity } from '../../email-identity'
+import { BUN_PASSWORD_HASHING } from '../../node/password-hashing'
 import type { OAuthConfig } from '../../oauth-config'
 import { OidcClient, type OidcMetadata } from '../../oidc'
 import { DEFAULT_OIDC_SESSION_HOURS } from '../../oidc-session'
-import { type PasswordHasher, WebCryptoPasswordHasher } from '../../password-crypto'
+import { type PasswordHasher, PasswordHashing } from '../../password-crypto'
 import { DEFAULT_AUTH_LOG_RETENTION_DAYS, type Retention } from '../../retention'
 import { hashToken } from '../../secret'
 import { type Config, DEFAULT_ADMIN_AUDIENCES, platformAudiencesFor, type Services } from '../../services'
@@ -248,7 +249,7 @@ export function makeServicesFor(repositories: IamRepositories, options: MakeServ
 			},
 			{ metadata: HARNESS_OIDC_METADATA },
 		),
-		passwordHasher: options.passwordHasher ?? new WebCryptoPasswordHasher(),
+		passwordHasher: options.passwordHasher ?? new PasswordHashing(BUN_PASSWORD_HASHING),
 		email: options.email ?? null,
 		dataKey: options.dataKey ?? null,
 		config,

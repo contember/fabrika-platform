@@ -63,14 +63,24 @@ import type {
 import { EmailDeliveryError, type EmailSender, pickEmailEnvironment } from '@fabrika/email'
 import { installationMailSender, PLATFORM_MAIL_CAPABILITIES } from '@fabrika/email/platform'
 import { builtinEmailProviders } from '@fabrika/email/providers'
+import argon2Wasm from '@phi-ag/argon2/argon2.wasm'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { createIamApp } from './app'
 import { bindingApp, isApplicationWorkerBinding } from './binding-identity'
 import { runIamMaintenance } from './cron'
 import { createIamRepositories } from './db'
 import type { Env } from './env'
-import { WORKERS_PBKDF2_COST } from './password-crypto'
+import { type PasswordHashingRuntime, PBKDF2_SHA256_WORKERS_MAX_ITERATIONS, wasmArgon2idEngine } from './password-crypto'
 import { createIamRpc } from './rpc'
+
+/**
+ * The Worker's password hashing. workerd compiles no WebAssembly from bytes at run time, so the module arrives compiled,
+ * as wrangler bundles a `.wasm` import, and is instantiated on the first derivation of the isolate.
+ */
+const WORKER_PASSWORD_HASHING: PasswordHashingRuntime = {
+	argon2id: wasmArgon2idEngine(() => new WebAssembly.Instance(argon2Wasm)),
+	pbkdf2MaxIterations: PBKDF2_SHA256_WORKERS_MAX_ITERATIONS,
+}
 
 /**
  * The IAM Worker — the CLOUDFLARE entrypoint, and nothing more. Two `WorkerEntrypoint`s, reached over
@@ -101,7 +111,7 @@ const workerApp = createIamApp({ clientAddressHeader: 'CF-Connecting-IP', reques
 export interface WorkerBindings extends
 	Omit<
 		Env,
-		'DB' | 'REPOSITORIES' | 'FABRIKA_IAM_SIGNING_KEYS' | 'FABRIKA_IAM_PROVISIONING_KEY' | 'EMAIL_CONFIG' | 'EMAIL_PROVIDERS' | 'PASSWORD_COST'
+		'DB' | 'REPOSITORIES' | 'FABRIKA_IAM_SIGNING_KEYS' | 'FABRIKA_IAM_PROVISIONING_KEY' | 'EMAIL_CONFIG' | 'EMAIL_PROVIDERS' | 'PASSWORD_HASHING'
 	>
 {
 	DB: D1Database
@@ -151,7 +161,7 @@ export function iamEnv(bindings: WorkerBindings): Env {
 		FABRIKA_IAM_PROVISIONING_KEY: bindings.FABRIKA_IAM_PROVISIONING_KEY ?? '',
 		EMAIL_CONFIG: pickEmailEnvironment(bindings),
 		EMAIL_PROVIDERS: builtinEmailProviders,
-		PASSWORD_COST: WORKERS_PBKDF2_COST,
+		PASSWORD_HASHING: WORKER_PASSWORD_HASHING,
 		...(relay === undefined ? {} : { PLATFORM_EMAIL_SENDER: relay }),
 	}
 }

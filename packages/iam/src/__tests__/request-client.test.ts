@@ -10,16 +10,16 @@ import { describe, expect, test } from 'bun:test'
 import { MAX_USER_AGENT_LENGTH, readRequestClient } from '../client-address'
 import type { Env, RequestContext } from '../env'
 import { prop } from '../json'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { clientAddressHeader } from '../node/runtime'
 import { createFetchHandler } from '../node/server'
-import { WebCryptoPasswordHasher } from '../password-crypto'
+import { PasswordHashing } from '../password-crypto'
 import { resolveUserPrincipal } from '../resolve'
 import { createHarness, type Harness, seedGrant, seedUser, TEST_SIGNING_KEYS } from './helpers/harness'
 
 const ISSUER = 'https://iam.example.test'
 const PROXY_SECRET = 'installation-proxy-secret-0123456789abcdef'
 const PASSWORD = 'a valid long password for the client test'
-const COST = { iterations: 1000, maxIterations: 1000 }
 const BROWSER = 'Mozilla/5.0 (X11; Linux x86_64) Test/1.0'
 
 class TestContext implements RequestContext {
@@ -39,7 +39,7 @@ function env(h: Harness): Env {
 		ENVIRONMENT: 'stage',
 		OIDC_ENABLED: 'false',
 		PASSWORD_ENABLED: 'true',
-		PASSWORD_COST: COST,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		ISSUER,
 		FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
 		FABRIKA_IAM_PROVISIONING_KEY: '',
@@ -79,7 +79,7 @@ const PROXIED = {
 
 async function seedPasswordUser(h: Harness, email: string): Promise<string> {
 	const { id } = await h.repositories.principals.createUser(email, email)
-	await h.repositories.passwords.upsertCredential(id, await new WebCryptoPasswordHasher(COST).hash(PASSWORD))
+	await h.repositories.passwords.upsertCredential(id, await new PasswordHashing(BUN_PASSWORD_HASHING).hash(PASSWORD))
 	return id
 }
 

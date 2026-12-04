@@ -10,6 +10,7 @@ import { describe, expect, test } from 'bun:test'
 import { exportJWK, generateKeyPair } from 'jose'
 import { AUDIT_TOKEN_EXPIRY_GRACE_SECONDS } from '../auth'
 import type { Env, RequestContext } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { createIamRpc } from '../rpc'
 import { handleRpcHttp } from '../rpc-http'
 import { getSigner, Signer } from '../signing'
@@ -32,6 +33,7 @@ function env(h: Harness): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: h.repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

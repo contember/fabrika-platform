@@ -1,7 +1,7 @@
 import type { EmailEnvironment, EmailProviderRegistry, EmailSender } from '@fabrika/email'
 import type { SqlDatabase, WaitUntil } from '@fabrika/platform'
 import type { IamRepositories } from './db'
-import type { Pbkdf2Cost } from './password-crypto'
+import type { PasswordHashingRuntime } from './password-crypto'
 
 /**
  * The IAM service's runtime surface: its two capability handles plus vars/secrets. Single source of
@@ -81,10 +81,11 @@ export interface Env {
 	 */
 	PLATFORM_EMAIL_SENDER?: EmailSender
 	/**
-	 * The PBKDF2 cost this runtime can derive: a port the composition root sets, not a variable. Absent is the Bun cost,
-	 * which production Workers refuse, so every Worker composition must pass `WORKERS_PBKDF2_COST`.
+	 * How this runtime hashes passwords: a port the composition root sets, not a variable. The Argon2id engine over the
+	 * WebAssembly module as this runtime loads it, and the most PBKDF2 iterations it derives for a legacy verifier.
+	 * Required, so no composition inherits another runtime's limits.
 	 */
-	PASSWORD_COST?: Pbkdf2Cost
+	PASSWORD_HASHING: PasswordHashingRuntime
 
 	// ── IAM-native auth (IAM issues its own tokens; see token.ts / signing.ts) ──
 

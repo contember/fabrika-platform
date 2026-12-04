@@ -26,10 +26,10 @@ import { createPostgresIamRepositories } from '../db'
 import type { Env, RequestContext } from '../env'
 import { parseOAuthConfig, withIamAdminResource } from '../oauth-config'
 import { parseOidcSessionSeconds } from '../oidc-session'
-import { BUN_PBKDF2_COST } from '../password-crypto'
 import { parseRetention } from '../retention'
 import { parseAdminAudiences } from '../services'
 import { type AuditExportConfig, parseAuditExportConfig } from './audit-export/config'
+import { BUN_PASSWORD_HASHING } from './password-hashing'
 
 /** Config that exists ONLY off Workers — the process's own knobs, not part of the service's `Env`. */
 export interface ProcessConfig {
@@ -173,7 +173,7 @@ export async function createRuntime(source: Record<string, string | undefined> =
 		OIDC_REQUIRE_VERIFIED_EMAIL: source['OIDC_REQUIRE_VERIFIED_EMAIL'] ?? 'true',
 		EMAIL_CONFIG: emailConfig,
 		EMAIL_PROVIDERS: emailProviders,
-		PASSWORD_COST: BUN_PBKDF2_COST,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		...(overrides.emailSender === undefined ? {} : { EMAIL_SENDER: overrides.emailSender }),
 		...(platformEmailSender === undefined ? {} : { PLATFORM_EMAIL_SENDER: platformEmailSender }),
 	}

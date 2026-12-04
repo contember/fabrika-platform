@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { compactDecrypt, decodeProtectedHeader, exportJWK, generateKeyPair } from 'jose'
 import { createIamApp } from '../app'
 import { createPostgresIamRepositories, type IamRepositories } from '../db'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { mintFromKey } from '../tokens'
 import { adminTokenFor, createHarness, makeServicesFor, TEST_SIGNING_KEYS } from './helpers/harness'
 import { membershipFixture, ORIGIN } from './helpers/membership'
@@ -82,6 +83,7 @@ for (const backend of backends) {
 					{
 						DB: unusedDatabase,
 						REPOSITORIES: repositories,
+						PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 						HUMAN_EMAIL_DOMAINS: '[]',
 						HUMAN_EMAILS: '[]',
 						IAM_BOOTSTRAP_ADMINS: '[]',

@@ -9,6 +9,7 @@ import { PROXY_SECRET_HEADER } from '@fabrika/auth-core'
 import { unusedDatabase } from '@fabrika/platform/testing'
 import { describe, expect, test } from 'bun:test'
 import type { Env, RequestContext } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { createFetchHandler } from '../node/server'
 import { createHarness, type Harness } from './helpers/harness'
 
@@ -29,6 +30,7 @@ function env(h: Harness): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: h.repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

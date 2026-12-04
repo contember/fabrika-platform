@@ -318,26 +318,34 @@ installation's minimum to 256 Unicode code points. The minimum is 15 until an
 installation administrator sets another (`passwordPolicy.set`, Settings →
 Passwords in the console, audited as `iam.password_policy.update`); it applies to
 every principal at the next enrollment, reset or invitation enrollment and never
-to a stored password. It may go down to 4 on the Bun target and to 15 on a
-Cloudflare Worker, whose verifiers are cheaper (backlog 201). A stored value
+to a stored password. It may go down to 4 on both targets. A stored value
 outside that range applies 15; a read that fails answers 500 and stores nothing. IAM rejects the 10 000
 most common passwords (SecLists), a few Czech and long common ones, and exact
 account-context values, whatever the minimum. It does not require character
 classes. Stored verifiers
-use versioned PBKDF2-HMAC-SHA256 parameters, a random per-password salt, and no
+hold their algorithm and versioned parameters, a random per-password salt, and no
 reversible password value.
 
-Each composition root picks the PBKDF2 cost its runtime can derive. The Bun
-target (Zerops) uses 600,000 iterations, the OWASP recommendation. The
-Cloudflare Worker uses 100,000 iterations, because production Workers refuse
-PBKDF2 above that count. workerd, miniflare and Bun do not enforce that cap, so
-local runs cannot show the failure. A login rehashes a stored verifier whose
-count differs from the runtime's cost, so verifiers converge. A verifier above
-the runtime's cap, such as one that a Bun installation wrote, never verifies on
-a Worker; that user resets the password. Local lopata and miniflare runs do not
-enforce the cap either, so an account created locally before this cost applied
-holds a 600,000-iteration verifier and cannot sign in until its password is
-reset. Production Cloudflare never stored one, because hashing threw there.
+Both targets hash new passwords with Argon2id at OWASP's configuration
+(m = 19 MiB, t = 2, p = 1; `packages/iam/src/password-crypto.ts`), through one
+WebAssembly build that each composition root loads as its runtime allows
+(`PASSWORD_HASHING` in `src/env.ts`): the Worker imports the `.wasm` module,
+which wrangler bundles compiled, because workerd compiles no WebAssembly at run
+time; the Bun process compiles the package's file. ADR-0020 records the
+choice. One derivation takes about 45 ms of CPU in workerd on a current
+laptop, so a Worker on the Free plan (10 ms per request) cannot complete a
+password login.
+
+Verifiers older releases wrote are PBKDF2-HMAC-SHA256: 600,000 iterations on
+Bun, 100,000 on a Worker, because production Workers refuse PBKDF2 above that
+count (workerd, miniflare and Bun do not, so local runs cannot show it). They
+still verify. A login that proves one, or an Argon2id verifier of another cost
+or salt length, replaces it with a current verifier (`rehashCredential`,
+audited as `iam.password.rehash`). The replacement ends no session, because the
+password is the same, and happens only while the stored verifier is still the
+one the login proved, so a password reset in between is never overwritten. A
+PBKDF2 verifier above the runtime's limit never verifies on a Worker; that user
+resets the password.
 
 Login failures are throttled by separate hashed account and deployment-wide
 abuse keys. Recovery has separate account and deployment-wide buckets. Unknown,

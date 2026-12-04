@@ -18,6 +18,7 @@ import type { Env } from '../env'
 import { exchangeAuthCode, issueAuthCode } from '../handoff'
 import { prop } from '../json'
 import { assignMember, createScope, requestDelegation, revokeMember } from '../membership'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { pkceChallenge, randomToken } from '../oidc'
 import { resolveUserPrincipal } from '../resolve'
 import { hashToken } from '../secret'
@@ -107,6 +108,7 @@ function env(repositories: IamRepositories): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

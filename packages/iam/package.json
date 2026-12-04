@@ -66,6 +66,7 @@
 		"@fabrika/platform-node": "workspace:*",
 		"@fabrika/provider-cloudflare": "workspace:*",
 		"@fabrika/proxy-core": "workspace:*",
+		"@phi-ag/argon2": "0.6.4",
 		"@simplewebauthn/server": "14.1.0",
 		"jose": "^5.9.0",
 		"uqr": "^0.1.3",

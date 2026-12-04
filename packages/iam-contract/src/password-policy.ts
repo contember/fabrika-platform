@@ -6,8 +6,8 @@
 export const PASSWORD_DEFAULT_MIN_LENGTH = 15
 
 /**
- * The lowest minimum IAM accepts on a runtime whose verifiers meet OWASP's PBKDF2 cost. Below it a password is a PIN, and
- * no throttle makes it one a person can be trusted with.
+ * The lowest minimum IAM accepts, on both runtimes, whose verifiers are Argon2id at OWASP's cost. Below it a password is
+ * a PIN, and no throttle makes it one a person can be trusted with.
  */
 export const PASSWORD_MIN_LENGTH_FLOOR = 4
 
@@ -24,9 +24,8 @@ export interface PasswordPolicyDto {
 	/** The minimum of an installation that never set one, `PASSWORD_DEFAULT_MIN_LENGTH`. */
 	defaultMinLength: number
 	/**
-	 * The lowest minimum this IAM accepts. `PASSWORD_MIN_LENGTH_FLOOR` where verifiers meet OWASP's PBKDF2 cost; the
-	 * default on a runtime whose cost is lower (a Cloudflare Worker, backlog 201), where a short password is cheap to
-	 * crack offline.
+	 * The lowest minimum this IAM accepts: `PASSWORD_MIN_LENGTH_FLOOR`. An IAM of an older release answers the default
+	 * here on a Cloudflare Worker, whose verifiers were cheaper then; the console shows whatever IAM answers.
 	 */
 	minLengthFloor: number
 	/** The most code points a password may have. */

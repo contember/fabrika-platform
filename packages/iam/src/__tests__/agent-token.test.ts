@@ -18,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { handleAdmin, resolveAdmin } from '../admin/router'
 import { createPostgresIamRepositories, type IamRepositories } from '../db'
 import { assignMember, createScope, findMember, issueLink, listMembers, requestDelegation, revokeLink, revokeMember } from '../membership'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { resolvePermissionsAt } from '../resolve'
 import { createIamRpc } from '../rpc'
 import { getSigner } from '../signing'
@@ -178,6 +179,7 @@ for (const engine of engines) {
 			const rpc = createIamRpc({
 				DB: unusedDatabase,
 				REPOSITORIES: f.repositories,
+				PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 				HUMAN_EMAIL_DOMAINS: '[]',
 				HUMAN_EMAILS: '[]',
 				IAM_BOOTSTRAP_ADMINS: '[]',

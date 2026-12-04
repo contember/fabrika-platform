@@ -178,9 +178,8 @@ not admit, in this order ([`dispatch.ts`](../../packages/app/src/implement/dispa
   ([`human-authentication.md`](human-authentication.md#two-step-sign-in-for-administrators)). Enrolment is optional,
   and nobody else can enrol. Everyone else has a second factor only where an OIDC provider requires one; a password
   login is one factor. The minimum password length is an installation
-  administrator's setting, at least 4 on Bun and 15 on a Worker, and a Worker hashes with a lower PBKDF2 cost
-  ([`human-authentication.md`](human-authentication.md),
-  [backlog 201](../backlog/201-cloudflare-passwords-are-hashed-below-the-owasp-work-factor.md)). Approving an access
+  administrator's setting, at least 4, and both runtimes hash with Argon2id at OWASP's cost
+  ([`human-authentication.md`](human-authentication.md)). Approving an access
   change needs a console session, not a fresh sign-in ([`approval/human.ts`](../../packages/control/src/approval/human.ts)).
 - **A terminal signs a person in on an application's word.** On an enrolled shared computer, an application that
   declares an identification page asserts who stands there, and IAM signs that person in under the terminal's ceiling

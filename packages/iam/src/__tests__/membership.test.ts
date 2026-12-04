@@ -24,6 +24,7 @@ import {
 	revokeLink,
 	revokeMember,
 } from '../membership'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { pkceChallenge } from '../oidc'
 import { unixNow } from '../repositories/sql'
 import { BUILTIN_ROLES } from '../roles'
@@ -995,6 +996,7 @@ describe('the RPC surface', () => {
 		const rpc = createIamRpc({
 			DB: unusedDatabase,
 			REPOSITORIES: h.repositories,
+			PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 			HUMAN_EMAIL_DOMAINS: '[]',
 			HUMAN_EMAILS: '[]',
 			IAM_BOOTSTRAP_ADMINS: '[]',

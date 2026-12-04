@@ -13,6 +13,7 @@ import { handleAuth } from '../auth/routes'
 import type { Env, RequestContext } from '../env'
 import { exchangeAuthCode, issueAuthCode, normalizeOrigin, resolveReturnUrl } from '../handoff'
 import { prop } from '../json'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { pkceChallenge } from '../oidc'
 import { hashToken } from '../secret'
 import type { Services } from '../services'
@@ -636,6 +637,7 @@ describe('registering return origins', () => {
 		const env: Env = {
 			DB: unusedDatabase,
 			REPOSITORIES: harness.repositories,
+			PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 			HUMAN_EMAIL_DOMAINS: '[]',
 			HUMAN_EMAILS: '[]',
 			IAM_BOOTSTRAP_ADMINS: '[]',

@@ -35,6 +35,7 @@ import { createPostgres as createIamPostgres, hasPostgres as hasIamPostgres } fr
 import { TestAuthenticator } from '../../../iam/src/__tests__/helpers/webauthn'
 import { createIamApp } from '../../../iam/src/app'
 import { createPostgresIamRepositories, type IamRepositories } from '../../../iam/src/db'
+import { BUN_PASSWORD_HASHING } from '../../../iam/src/node/password-hashing'
 import { mintFromKey } from '../../../iam/src/tokens'
 import { controlSchema } from '../../fabrika.schema'
 import { ControlApiError } from '../api/domain'
@@ -125,6 +126,7 @@ function iamTransport(repositories: IamRepositories): HttpService {
 			createIamApp().fetch(request, {
 				DB: unusedDatabase,
 				REPOSITORIES: repositories,
+				PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 				HUMAN_EMAIL_DOMAINS: '[]',
 				HUMAN_EMAILS: '[]',
 				IAM_BOOTSTRAP_ADMINS: '[]',

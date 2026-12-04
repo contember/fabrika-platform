@@ -11,6 +11,7 @@ import { createPostgresIamRepositories, ExternalGrantError, type IamRepositories
 import { approveDeviceAuthorization, startDeviceAuthorization } from '../device'
 import type { Env } from '../env'
 import { acceptInvitation, assignMember, createScope, listMembers, requestDelegation } from '../membership'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { pkceChallenge, randomToken } from '../oidc'
 import { resolvePermissionsAt, resolveUserPrincipal } from '../resolve'
 import { createIamRpc } from '../rpc'
@@ -102,6 +103,7 @@ function rpcEnv(repositories: IamRepositories): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

@@ -8,6 +8,7 @@ import { accessTokenPayload, type AuditInput, buildAccessClaims } from '@fabrika
 import { unusedDatabase } from '@fabrika/platform/testing'
 import { describe, expect, test } from 'bun:test'
 import type { Env, RequestContext } from '../env'
+import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { createIamRpc } from '../rpc'
 import { handleRpcHttp } from '../rpc-http'
 import { getSigner } from '../signing'
@@ -30,6 +31,7 @@ function env(h: Harness): Env {
 	return {
 		DB: unusedDatabase,
 		REPOSITORIES: h.repositories,
+		PASSWORD_HASHING: BUN_PASSWORD_HASHING,
 		HUMAN_EMAIL_DOMAINS: '[]',
 		HUMAN_EMAILS: '[]',
 		IAM_BOOTSTRAP_ADMINS: '[]',

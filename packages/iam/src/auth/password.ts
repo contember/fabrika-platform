@@ -176,13 +176,16 @@ export async function handlePasswordLogin(
 	)
 	let valid = false
 	let needsRehash = false
-	if (!blocked && passwordWithinLimit && lookup.status === 'found') {
-		const verification = await services.passwordHasher.verify(password, {
+	const stored = lookup.status === 'found'
+		? {
 			algorithm: lookup.credential.algorithm,
 			parameters: lookup.credential.parameters,
 			salt: lookup.credential.salt,
 			passwordHash: lookup.credential.password_hash,
-		})
+		}
+		: null
+	if (!blocked && passwordWithinLimit && stored !== null) {
+		const verification = await services.passwordHasher.verify(password, stored)
 		valid = verification.valid
 		needsRehash = verification.needsRehash
 	} else if (!blocked) {
@@ -190,11 +193,12 @@ export async function handlePasswordLogin(
 		await services.passwordHasher.hash(passwordWithinLimit ? password : 'oversized-password-dummy')
 	}
 
-	if (!blocked && valid && lookup.status === 'found') {
+	if (!blocked && valid && lookup.status === 'found' && stored !== null) {
 		if (needsRehash) {
-			// Replacing derived material deliberately revokes older password sessions.
-			await services.repositories.passwords.upsertCredential(
+			// The same password under the current algorithm: the person's other sessions stay (ADR-0020).
+			await services.repositories.passwords.rehashCredential(
 				lookup.principal.id,
+				stored,
 				await services.passwordHasher.hash(password),
 				selfEvent(requestId, lookup.principal.id, 'iam.password.rehash'),
 			)
