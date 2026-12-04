@@ -393,8 +393,8 @@ write; Control's maintenance pass owns it and drives it a bounded stretch at a t
 7. **Recover the rows.** Once the rewind is checked, the operation backs the original up, still `inspect`, as a
    consistent backup (§2) under `__fabrika/backups/`, and rehearses it (§7). That backup, marked `rewound` in the
    environment's backups with each table's row count, holds the rows at T. A failed export or rehearsal fails the
-   operation `export_failed` with the clone serving and the original `inspect`, so nothing is lost and a person can
-   take the backup again. An author-written job or migration applies what is needed to the clone; that step is
+   operation `export_failed` with the clone serving and the original `inspect`, holding the rows at T; no verb takes
+   that backup again yet (backlog 318). An author-written job or migration applies what is needed to the clone; that step is
    application-specific.
 8. **The clone stays authoritative.** Going back is a new side restore in the other direction, never a pointer flip.
    The original is deleted after the retention period.

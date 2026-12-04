@@ -92,15 +92,18 @@ export interface BackupTableRows {
 
 const tableRowsSchema = z.array(z.object({ name: z.string().min(1), rows: z.number().int().nonnegative() }).strict())
 
-/** `table_rows` as stored; `null` while it is unset, and for a value that does not parse, which nothing writes. */
+/** `table_rows` as stored; `null` while it is unset. A value that does not parse is a broken record and throws. */
 export function readTableRows(stored: string | null): BackupTableRows[] | null {
 	if (stored === null) return null
+	let json: unknown
 	try {
-		const parsed = tableRowsSchema.safeParse(JSON.parse(stored))
-		return parsed.success ? parsed.data : null
+		json = JSON.parse(stored)
 	} catch {
-		return null
+		throw new Error('a recorded backup table_rows is not JSON')
 	}
+	const parsed = tableRowsSchema.safeParse(json)
+	if (!parsed.success) throw new Error('a recorded backup table_rows does not parse')
+	return parsed.data
 }
 
 /** The completed upload, as its manifest describes it. */
@@ -240,12 +243,13 @@ export class BackupRepository {
 		return results
 	}
 
+	/** The schedule's history: the serving object's backups only, so a restore's backup of its rewound original counts for nothing. */
 	async history(appId: string, env: string): Promise<BackupHistory> {
 		const row = await firstRow<{ last_succeeded: number | null; last_failed: number | null }>(
 			this.d1
 				.prepare(`SELECT MAX(CASE WHEN state = 'succeeded' THEN created_at END) AS last_succeeded,
 						MAX(CASE WHEN state = 'failed' THEN finished_at END) AS last_failed
-					FROM app_env_backups WHERE app_id = ? AND env = ?`)
+					FROM app_env_backups WHERE app_id = ? AND env = ? AND rewound = 0`)
 				.bind(appId, env),
 		)
 		return { lastSucceeded: row.last_succeeded, lastFailed: row.last_failed }

@@ -696,6 +696,43 @@ for (const backend of backends) {
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 				const rewound = (await f.backups()).find((backup) => backup.rewound === 1)
 				expect(rewound).toMatchObject({ state: 'failed', ...backupFailure })
+				// The schedule reads the serving object's backups only: the failed one of the rewound original delays nothing.
+				expect(await f.b.repositories.backups.history(APP, ENV)).toMatchObject({ lastFailed: null })
+			})
+		}
+
+		for (
+			const point of [{ op: 'export', step: 'part' }, { op: 'export', step: 'complete' }, { op: 'import', step: 'part' }, {
+				op: 'import',
+				step: 'verify',
+			}]
+		) {
+			test(`a successor resumes the rewound original's backup where its holder died at ${point.op} ${point.step}`, async () => {
+				const f = await open()
+				await f.deployFirst()
+				f.fake.rewoundRows = 1
+				const id = await f.start()
+				let crashed = false
+				f.fake.fault = (sent) => {
+					if (crashed || (sent.op !== 'export' && sent.op !== 'import') || sent.op !== point.op) return undefined
+					if (sent.generation !== 5 || sent.step !== point.step || (sent.part !== undefined && sent.part !== 2)) return undefined
+					if (sent.op === 'import' && sent.object !== 'rehearsal') return undefined
+					crashed = true
+					throw new Crash()
+				}
+				await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+				expect(await f.operations()).toMatchObject([{ kind: 'restore', state: 'running', step: 'check' }])
+				const begins = f.fake.sent.filter((sent) => sent.op === 'export' && sent.step === 'begin').length
+				expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { state: 'succeeded', step: 'check' } })
+				// The successor replays the dump's `begin` once, under the recorded dump id, and takes no second backup.
+				expect(f.fake.sent.filter((sent) => sent.op === 'export' && sent.step === 'begin')).toHaveLength(begins + (point.op === 'export' ? 1 : 0))
+				const backups = await f.backups()
+				expect(backups.map((backup) => [backup.rewound, backup.state, backup.rehearsal])).toEqual([[1, 'succeeded', 'passed'], [
+					0,
+					'succeeded',
+					'passed',
+				]])
+				expect(readTableRows(backups[0]?.table_rows ?? null)?.map((table) => table.rows)).toEqual([1, 1, 1])
 			})
 		}
 
@@ -1133,6 +1170,13 @@ describe('migration 0023 (sqlite)', () => {
 		expect(db.query('SELECT backup_id FROM app_env_backup_parts').all()).toEqual([])
 		db.close()
 	})
+})
+
+test('a stored table_rows that does not parse is a broken record, not one from before migration 0059', () => {
+	expect(readTableRows(null)).toBeNull()
+	expect(readTableRows('[{"name":"t1","rows":2}]')).toEqual([{ name: 't1', rows: 2 }])
+	expect(() => readTableRows('[{"name":"t1","rows":-1}]')).toThrow('does not parse')
+	expect(() => readTableRows('[')).toThrow('not JSON')
 })
 
 describe('migration 0059 (sqlite)', () => {

@@ -185,3 +185,4 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [316](316-the-runner-container-instance-type-is-deprecated.md): The runner's production container uses the instance type `standard`, which wrangler deprecates in favour of `standard-1`; a later wrangler will refuse it.
 - [317](317-a-failed-migrations-rollback-deploy-gets-no-second-try.md): A failed migration's rollback deploy that changed nothing (a failed build or check) ends the operation `closed` for an operator; one automatic retry of it.
 - [10](10-app-scope-secrets-on-zerops.md) — Control refuses an `app`-scoped secret on Zerops today; record that as the decision, or replicate per service.
+- [318](318-no-verb-retries-the-backup-of-a-rewound-original.md): When a side restore fails `export_failed`, no verb takes the rewound original's backup again, so its rows at the target time are unreachable through Control.
