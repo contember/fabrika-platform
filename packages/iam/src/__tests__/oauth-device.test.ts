@@ -216,6 +216,9 @@ describe('the device page', () => {
 			'<fieldset><legend>Access lasts</legend><label class="choice"><input type="radio" name="lifetime" value="3600" checked> 1 hour</label>',
 		)
 		expect(ownApp.match(/<label class="choice"><input type="radio" name="lifetime"/g)?.length).toBe(3)
+		// Thirty days is an agent's choice at an application; the command-line client keeps a week at most.
+		expect(ownApp).not.toContain('value="2592000"')
+		expect(ownApp).toContain('Access ends earlier if this sign-in ends first')
 		expect(ownApp).toMatch(
 			/<div class="actions"><button name="decision" value="approve">Allow<\/button>\s*<button name="decision" value="deny">Deny<\/button><\/div>/,
 		)
@@ -297,6 +300,9 @@ describe('a device grant', () => {
 		const { f, harness, started, poll, page } = await fixture()
 		const denied = await started()
 		expect((await page({ user_code: denied.user_code, decision: 'approve', lifetime: '999' })).status).toBe(400)
+		const month = await page({ user_code: denied.user_code, decision: 'approve', lifetime: '2592000' })
+		expect(month.status).toBe(400)
+		expect(await month.text()).toContain('7 days at most')
 		expect((await page({ user_code: denied.user_code, decision: 'deny' })).status).toBe(200)
 		expect(await errorOf(await poll(denied.device_code))).toBe('access_denied')
 

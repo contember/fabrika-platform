@@ -166,9 +166,13 @@ export interface OAuthDeviceAuthorizationResponse {
 	interval: number
 }
 
-/** The lifetimes a person picks between when approving a device: an hour, a day, a week. */
-export const OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS = [3600, 86_400, 604_800] as const
+/** The lifetimes a person picks between when approving a device: an hour, a day, a week, thirty days. */
+export const OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS = [3600, 86_400, 604_800, 2_592_000] as const
 export type OAuthDeviceGrantLifetime = (typeof OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS)[number]
+/** The longest a command-line client's (`fabrika-cli`) device grant lasts: a week. */
+export const OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS = 604_800
+/** The longest an agent's device grant at an application environment lasts: thirty days (ADR-0090 §5). */
+export const AGENT_GRANT_MAX_LIFETIME_SECONDS = 2_592_000
 
 /** How many resources one device grant may name. */
 export const MAX_OAUTH_DEVICE_RESOURCES = 8

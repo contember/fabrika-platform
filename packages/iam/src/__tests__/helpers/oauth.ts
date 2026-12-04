@@ -34,6 +34,8 @@ export async function oauthFixture(
 		extraResources?: readonly OAuthResourceDto[]
 		/** Binds the registered client to its own identity resource; it is then served that one alone. */
 		identity?: OAuthIdentityResource
+		/** How long the person's IAM sign-in lasts from now; an hour when absent. */
+		sessionSeconds?: number
 	} = {},
 ) {
 	const principal = await repositories.principals.createUser(uuidv7(), `${uuidv7()}@example.test`)
@@ -49,7 +51,7 @@ export async function oauthFixture(
 		tokenHash: await hashToken(sessionToken),
 		principalId: principal.id,
 		authenticationMethod: 'password',
-		expiresAt: Math.floor(Date.now() / 1000) + 3600,
+		expiresAt: Math.floor(Date.now() / 1000) + (options.sessionSeconds ?? 3600),
 	})
 	const clientId = `https://claude.example.test/cimd/${uuidv7()}`
 	const jwksUri = `https://claude.example.test/jwks/${uuidv7()}.json`
