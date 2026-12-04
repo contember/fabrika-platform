@@ -35,7 +35,7 @@ export class CapabilityError extends Error {
 export const QUERY_REFUSALS = {
 	invalid_argument: 'a data-layer call took an argument of another shape than its type declares',
 	invalid_value:
-		'a value cannot be bound: undefined, a function, symbol or object of a kind the database does not bind, a list item other than a string or finite number, a date or timestamp that is neither a valid Date nor well-formed text or lies out of range, a non-finite number, or on SQLite a bigint outside the safe integer range',
+		'a value cannot be bound: undefined, a function, symbol or object of a kind the database does not bind, a list item other than a string or finite number, a date or timestamp that is neither a valid Date nor well-formed text or lies out of range, a non-finite number, or on SQLite a bigint outside the safe integer range, or a value of a JSON column that the schema its policy declares refuses',
 	invalid_name: 'a configured name (application, schema, table or file column) breaks its naming rule',
 	unknown_column: 'a column the table does not declare, or one this operation may not set',
 	unknown_table: 'a table src/db/tables.ts does not declare, or one no store, join or locator reaches',
@@ -45,7 +45,7 @@ export const QUERY_REFUSALS = {
 	read_only: 'a read-only request, query or table was asked to write or lock a row',
 	ended: 'the transaction, invocation or handle has ended or belongs to other work',
 	statement_failed: 'a statement of this transaction failed, so nothing it wrote commits',
-	unexpected_row: 'the database answered a row in another shape than its migration declares',
+	unexpected_row: 'the database answered a row in another shape than its migration declares, or a JSON value the schema its policy declares refuses',
 	statement_shape: 'the compiled statement has a form the guard does not admit',
 	scope_predicate: 'the scope predicate is missing or is not a top-level conjunct',
 	list_page: 'a list limit or order outside what a page admits',

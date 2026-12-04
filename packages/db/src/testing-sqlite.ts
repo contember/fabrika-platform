@@ -501,6 +501,9 @@ function binding(value: SampleValue): SqliteValue {
 		if (!Number.isSafeInteger(number)) throw new SeedLimitError('the isolation fixture cannot write a bigint outside the safe integer range on SQLite')
 		return number
 	}
+	if (value !== null && typeof value === 'object') {
+		throw new SeedLimitError("the isolation fixture binds an object or an array only as a JSON column's text")
+	}
 	return value
 }
 

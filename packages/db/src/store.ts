@@ -92,7 +92,7 @@ import { webhookTables } from './framework-tables'
 import type { ForeignKeyPair, GuardContext, RootKind, ViewAccessLink, ViewParentLink } from './guard'
 import { fencedTransaction, jobLeases } from './job-leases'
 import { jobWakes, leaseProjection } from './job-wakes'
-import { jsonInput } from './json'
+import { jsonInput, type JsonSchema, schemaInput } from './json'
 import { linksPredicate, type LinkValue, linkValues } from './links'
 import {
 	acknowledgement,
@@ -230,7 +230,7 @@ export function dialectOf(context: TableContext): SqlDialect {
 
 /** The columns of `model`'s own rows that a read answers in a form of its own (`answerRows`). */
 export function rowColumnsOf(model: TableModel): RowColumns {
-	return { days: model.dates, timestamps: model.timestamps, booleans: model.booleans, json: model.json }
+	return { days: model.dates, timestamps: model.timestamps, booleans: model.booleans, json: model.json, jsonSchemas: model.jsonSchemas }
 }
 
 /** A timestamp's bound value on SQLite: its stored UTC text. Postgres takes a `Date` or ISO text as it is. */
@@ -1547,7 +1547,7 @@ export function readValues(values: unknown, allowed: NameSet, what: 'insert' | '
 			continue
 		}
 		if (inSet(model.json, key)) {
-			copied.set(key, value === null ? null : jsonInput(value, `${table}.${key}`))
+			copied.set(key, value === null ? null : jsonText(model, key, value))
 			continue
 		}
 		if (value !== null && !isPrimitive(value)) {
@@ -1556,6 +1556,13 @@ export function readValues(values: unknown, allowed: NameSet, what: 'insert' | '
 		copied.set(key, typeof value === 'string' ? temporalText(model, key, value) : value)
 	}
 	return copied
+}
+
+/** A JSON column's bound text: its declared schema's output, or the value itself where none is declared. */
+function jsonText(model: TableModel, column: string, value: unknown): string | null {
+	const schema = ownEntry(model.jsonSchemas, column)
+	const where = `${model.name}.${column}`
+	return schema === undefined ? jsonInput(value, where) : schemaInput(schema, value, where)
 }
 
 /** A day's or a timestamp's text, checked before it is bound; any other column's text as it is. */
@@ -1676,11 +1683,29 @@ function joinedColumns(context: TableContext, state: SelectState): RowColumns {
 		}
 		return nameSet(names)
 	}
+	const jsonSchemas: Record<string, JsonSchema> = {}
+	const owned = ownKeys(own.jsonSchemas)
+	for (let index = 0; index < owned.length; index++) {
+		const column = owned[index] ?? ''
+		const schema = ownEntry(own.jsonSchemas, column)
+		if (schema !== undefined) setOwn(jsonSchemas, column, schema)
+	}
+	for (let index = 0; index < state.joins.length; index++) {
+		const table = state.joins[index]?.join.shape.table ?? ''
+		const schemas = ownEntry(context.children, table)?.jsonSchemas ?? {}
+		const columns = ownKeys(schemas)
+		for (let position = 0; position < columns.length; position++) {
+			const column = columns[position] ?? ''
+			const schema = ownEntry(schemas, column)
+			if (schema !== undefined) setOwn(jsonSchemas, `${table}.${column}`, schema)
+		}
+	}
 	return {
 		days: joined((columns) => columns.days),
 		timestamps: joined((columns) => columns.timestamps),
 		booleans: joined((columns) => columns.booleans),
 		json: joined((columns) => columns.json),
+		jsonSchemas: freeze(jsonSchemas),
 	}
 }
 
@@ -2227,6 +2252,7 @@ export async function aggregateRows<Row, O>(
 		timestamps: aggregated(own.timestamps, columns),
 		booleans: aggregated(own.booleans, columns),
 		json: nameSet([]),
+		jsonSchemas: freeze({}),
 	}, rows)
 	return dialect === 'postgres' ? answered : sqliteAggregates(context.model.name, columns, answered)
 }

@@ -1,5 +1,6 @@
 import { READ_ANY } from '@fabrika/auth-core'
-import type { Insertable, Selectable, SelectType, Updateable } from 'kysely'
+import type { Insertable, InsertType, Selectable, SelectType, Updateable } from 'kysely'
+import { z } from 'zod/v4'
 import {
 	freeze,
 	hasOwn,
@@ -27,8 +28,10 @@ import {
 	singleForeignKey,
 	splitPath,
 } from './conditions'
+import type { DeclaredJson } from './description'
 import { PolicyError } from './errors'
 import { isPlainIdentifier } from './identifier'
+import type { JsonColumnValue, JsonSchema } from './json'
 import type { Unavailable } from './orm-types'
 export type { RowOf } from './orm-types'
 import type { ColumnTypes, ColumnViews, DefineVocabularyPolicies, TableVocabulary } from './vocabulary-tables'
@@ -204,6 +207,35 @@ export interface ConfersPolicy<Col extends string> {
 /** A table's file columns: column → the name of a file kind of the contract (`c.files`). */
 export type FilePolicies<Col extends string> = { readonly [C in Col]?: string }
 
+/** A table's JSON columns with a declared shape: column → a zod schema whose output is JSON. */
+export type JsonPolicies<Col extends string> = { readonly [C in Col]?: JsonSchema }
+
+/** The JSON columns of a generated row type: those whose write type is a JSON value (`JsonColumnValue`). */
+export type JsonColumn<Row> = {
+	[K in keyof Row & string]: [Exclude<InsertType<Row[K]>, null | undefined>] extends [JsonColumnValue]
+		? [JsonColumnValue] extends [Exclude<InsertType<Row[K]>, null | undefined>] ? K : never
+		: never
+}[keyof Row & string]
+
+/** The schemas table `T`'s policy declares for its JSON columns (`json`); none when it declares none. */
+export type JsonSchemasOf<P, T> = PolicyOf<P, T> extends { readonly json: infer J } ? J : Record<never, never>
+
+/** `null` where column `K` of the generated row is nullable. */
+type NullOf<Row, K> = K extends keyof Row ? (null extends InsertType<Row[K]> ? null : never) : never
+
+/**
+ * A row (`'output'`) or a write (`'input'`) of a table whose policy declares JSON schemas `J`: each declared column is
+ * the schema's output or input, and `null` where the column is nullable. A row also carries the declared columns in
+ * `DeclaredJson`, which keeps them out of a condition and an order (`ComparableColumn`).
+ */
+export type WithJson<R, J, Row, Io extends 'input' | 'output'> = [keyof J] extends [never] ? R
+	:
+		& {
+			[K in keyof R]: K extends keyof J ? J[K] extends JsonSchema ? (Io extends 'output' ? z.output<J[K]> : z.input<J[K]>) | NullOf<Row, K> : R[K]
+				: R[K]
+		}
+		& (Io extends 'output' ? DeclaredJson<keyof J & string> : unknown)
+
 /**
  * A column's own actions. `read`: only a capability of one of those actions reads, filters or sorts by the column;
  * without one it falls back to the table's read action. `write`: only a capability of one of those actions updates the
@@ -354,6 +386,8 @@ export interface TableModel {
 	readonly booleans: NameSet
 	/** The JSON columns: a write binds a JSON value's text, and no condition, order or aggregate names one. */
 	readonly json: NameSet
+	/** The JSON columns the policy declares a schema for: each write is parsed by it, and each read value too. */
+	readonly jsonSchemas: Readonly<Record<string, JsonSchema>>
 	/** The columns the column list declares NOT NULL. */
 	readonly notNull: NameSet
 	/** The table's foreign keys, from the column list; a containment column must be one to its container's key. */
@@ -646,6 +680,7 @@ const POLICY_FIELDS = nameSet([
 	'columns',
 	'queue',
 	'files',
+	'json',
 	'confers',
 	'when',
 	'relationWhen',
@@ -879,6 +914,8 @@ function parseTable(table: string, columnList: unknown, policyInput: unknown, vo
 	const timestamps = parseColumnSet(table, ownEntry(entry, 'timestamps'), column, 'timestamps')
 	const booleans = parseColumnSet(table, ownEntry(entry, 'booleans'), column, 'booleans')
 	const json = parseColumnSet(table, ownEntry(entry, 'json'), column, 'json')
+	const jsonPolicy = ownEntry(policy, 'json')
+	const jsonSchemas = jsonPolicy === undefined ? freeze({}) : parseJsonSchemas(table, jsonPolicy, column, json)
 	const notNull = parseColumnSet(table, ownEntry(entry, 'notNull'), column, 'notNull')
 	const queue = queueInput === undefined
 		? undefined
@@ -909,6 +946,7 @@ function parseTable(table: string, columnList: unknown, policyInput: unknown, vo
 		timestamps,
 		booleans,
 		json,
+		jsonSchemas,
 		notNull,
 		foreignKeys,
 		view,
@@ -971,6 +1009,44 @@ function parseFileColumns(
 			throw new PolicyError(`${table}: files.${name} names no file kind (allowed: the name of a c.files({ … }) kind of the contract)`)
 		}
 		setOwn(parsed, name, kind)
+	}
+	return freeze(parsed)
+}
+
+/**
+ * The schemas of `json`: each names a JSON column of the column list, with a zod schema whose output is JSON, which
+ * `z.toJSONSchema` can describe. A `Date`, a `bigint`, a `Map`, a transform or `z.custom()` is refused: the layer
+ * stores the output and parses it again on read, so it must be a JSON value the schema accepts.
+ */
+function parseJsonSchemas(
+	table: string,
+	input: unknown,
+	column: (name: unknown, field: string) => string,
+	jsonColumns: NameSet,
+): Readonly<Record<string, JsonSchema>> {
+	const schemas = plainRecord(input, `${table}: json`)
+	const names = ownKeys(schemas)
+	if (names.length === 0) {
+		throw new PolicyError(`${table}: json declares no column; remove it or name a JSON column and its zod schema`)
+	}
+	const parsed: Record<string, JsonSchema> = {}
+	for (let index = 0; index < names.length; index++) {
+		const name = column(names[index], 'json')
+		if (!inSet(jsonColumns, name)) {
+			const listed = namesOf(jsonColumns).join(', ') || 'none'
+			throw new PolicyError(`${table}: json names ${name}, which is not a JSON column (jsonb, or JSONB on SQLite; JSON columns: ${listed})`)
+		}
+		const schema = ownEntry(schemas, name)
+		if (!(schema instanceof z.core.$ZodType)) {
+			throw new PolicyError(`${table}: json.${name} is not a zod schema (import z from 'zod/v4')`)
+		}
+		try {
+			z.toJSONSchema(schema, { io: 'output' })
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : 'it cannot be described'
+			throw new PolicyError(`${table}: json.${name}'s schema answers a value that is not JSON (${reason})`)
+		}
+		setOwn(parsed, name, schema)
 	}
 	return freeze(parsed)
 }
@@ -3148,10 +3224,14 @@ type RestrictedColumns<P, T> = [ColumnPoliciesOf<P, T>] extends [never] ? never
 	}[keyof ColumnPoliciesOf<P, T>]
 
 /** A row of table `T` as a store reads it, by the table's read action. */
-export type PolicyRow<DB, P, T> = T extends keyof DB ? Flat<Omit<Selectable<DB[T]>, RestrictedColumns<P, T>>> : never
-export type InsertValues<DB, P, T> = T extends keyof DB ? Flat<Pick<Insertable<DB[T]>, ListedColumns<P, T, 'insert'> & keyof Insertable<DB[T]>>>
+export type PolicyRow<DB, P, T> = T extends keyof DB
+	? WithJson<Flat<Omit<Selectable<DB[T]>, RestrictedColumns<P, T>>>, JsonSchemasOf<P, T>, DB[T], 'output'>
 	: never
-export type UpdateValues<DB, P, T> = T extends keyof DB ? Flat<Pick<Updateable<DB[T]>, ListedColumns<P, T, 'update'> & keyof Updateable<DB[T]>>>
+export type InsertValues<DB, P, T> = T extends keyof DB
+	? WithJson<Flat<Pick<Insertable<DB[T]>, ListedColumns<P, T, 'insert'> & keyof Insertable<DB[T]>>>, JsonSchemasOf<P, T>, DB[T], 'input'>
+	: never
+export type UpdateValues<DB, P, T> = T extends keyof DB
+	? WithJson<Flat<Pick<Updateable<DB[T]>, ListedColumns<P, T, 'update'> & keyof Updateable<DB[T]>>>, JsonSchemasOf<P, T>, DB[T], 'input'>
 	: never
 
 /** The values a store inserts into table `T` of a `defineTables` result: `TableInsert<typeof tables, 'deals'>`. */

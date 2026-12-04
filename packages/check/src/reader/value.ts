@@ -46,6 +46,8 @@ export type LiteralValue =
 		readonly depth: number
 		/** The chain that built it, factory first (`iso` for `z.iso.*`), across a const and the methods applied to it. */
 		readonly steps: readonly string[]
+		/** Built by `@fabrika/app/schema`'s `z`, held as data at runtime, not a zod schema; across a const too. */
+		readonly data: boolean
 		readonly at: Located
 	}
 	/** `c.rpc(…)` or `l.query(…)`, with its arguments read. */
@@ -305,7 +307,7 @@ export class ValueReader {
 		const imported = builder === 'value' ? this.#graph.index(located.module).imports.get(name)?.imported : undefined
 		const exported = imported === undefined || !Object.hasOwn(PACKAGE_SCHEMAS, imported) ? undefined : PACKAGE_SCHEMAS[imported]
 		if (exported !== undefined) {
-			return { kind: 'schema', schema: exported, nodes: 4, depth: 2, steps: [name], at: located }
+			return { kind: 'schema', schema: exported, nodes: 4, depth: 2, steps: [name], data: false, at: located }
 		}
 		if (scope.has(name) || builder !== undefined || isKitName(this.#graph, located.module, name)) {
 			this.#problems.add(located, `'${name}' used as a value`, `${name}.<builder>(…) calls only`)
@@ -550,7 +552,7 @@ export class ValueReader {
 			this.#problems.add(located, 'signedToken used other than as one call with the purpose', "signedToken('<purpose>')")
 			return null
 		}
-		return { kind: 'schema', schema: signedToken(purpose.value), nodes: 1, depth: 1, steps: ['signedToken'], at: located }
+		return { kind: 'schema', schema: signedToken(purpose.value), nodes: 1, depth: 1, steps: ['signedToken'], data: false, at: located }
 	}
 
 	/** `file('<kind>')`: the schema `@fabrika/app`'s `file` builds, so the artifact reads the file field as the runtime does. */
@@ -562,7 +564,7 @@ export class ValueReader {
 			this.#problems.add(located, 'file used other than as one call with the kind', "file('<kind>')")
 			return null
 		}
-		return { kind: 'schema', schema: file(kind.value), nodes: 1, depth: 1, steps: ['file'], at: located }
+		return { kind: 'schema', schema: file(kind.value), nodes: 1, depth: 1, steps: ['file'], data: false, at: located }
 	}
 
 	#contractCall(located: Located, links: readonly Link[], scope: Scope): LiteralValue | null {
@@ -638,7 +640,9 @@ export class ValueReader {
 			}
 			schema = built.schema
 		}
-		return schema === undefined ? null : { kind: 'schema', schema, nodes: size.nodes, depth: size.depth, steps: names, at: located }
+		const data = receiver?.data ?? this.#graph.index(located.module).imports.get(identifierName(decompose(located.node).root) ?? '')?.specifier
+				=== '@fabrika/app/schema'
+		return schema === undefined ? null : { kind: 'schema', schema, nodes: size.nodes, depth: size.depth, steps: names, data, at: located }
 	}
 
 	#arguments(module: ParsedModule, call: AstNode, scope: Scope, roleAt: (position: number) => Role): LiteralValue[] | null {

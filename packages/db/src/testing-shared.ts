@@ -3,27 +3,127 @@
 // probe. Not a subpath: each kit refuses a production process before it imports this module.
 
 import { createHash } from 'node:crypto'
+import { z } from 'zod/v4'
 import { type ApplicationRowRefusal, applicationRowRefusalText, type ApplicationRowsPlan, planApplicationRows } from './application-rows'
-import { inSet, namesOf } from './builtins'
+import { inSet, namesOf, ownEntry } from './builtins'
 import type { Database } from './database'
-import type { Primitive } from './description'
-import { jsonInput } from './json'
+import { isPrimitive, type Primitive } from './description'
+import { isJsonColumnValue, type JsonColumnValue, jsonInput, type JsonSchema } from './json'
 import { FILES_TABLE } from './migrations'
 import { type Container, type ForeignKey, modelOf, type TableModel, type TableModels, tableModels, type Tables } from './policy'
 import { refuseInProduction } from './production'
 import { frameworkSideOf } from './registry'
 import type { TableProbe } from './store'
 
-/** A value a test row holds in a column; `null` for a nullable column the fixture left empty. */
-export type SampleValue = Primitive | null
+/**
+ * A value a test row holds in a column; `null` for a nullable column the fixture left empty. Only a JSON column holds
+ * an object or an array: the sample of one whose policy declares a schema (`jsonSample`).
+ */
+export type SampleValue = Primitive | JsonColumnValue | null
 
 /**
  * A seeded value as a backend binds it: a JSON column's value as the JSON text the layer would write for it, so a
  * seeded row and the kits' cases that write the same value through the layer hold the same JSON.
  */
-export function seedBinding(columns: readonly SeedColumn[], table: string, name: string, value: SampleValue): SampleValue {
-	if (value === null || !columns.some((column) => column.table === table && column.name === name && column.json)) return value
-	return jsonInput(value, `${table}.${name}`)
+export function seedBinding(columns: readonly SeedColumn[], table: string, name: string, value: SampleValue): Primitive | null {
+	if (value !== null && columns.some((column) => column.table === table && column.name === name && column.json)) {
+		return jsonInput(value, `${table}.${name}`)
+	}
+	if (value === null || isPrimitive(value)) return value
+	throw new SeedLimitError(`the isolation fixture cannot write an object or an array into ${table}.${name}, which is no JSON column`)
+}
+
+/** A string of a JSON Schema `format` zod emits, which a plain sample would not pass. */
+const FORMAT_SAMPLES: Readonly<Record<string, string>> = {
+	uuid: '00000000-0000-4000-8000-000000000000',
+	email: 'sample@example.test',
+	uri: 'https://example.test/',
+	'date-time': '2026-01-01T00:00:00.000Z',
+	date: '2026-01-01',
+	time: '12:00:00',
+	duration: 'PT1H',
+}
+
+/** How deep a sample follows nested schemas and references: a recursive schema's sample stops at its optional members. */
+const MAX_SAMPLE_DEPTH = 16
+
+/**
+ * A value JSON Schema `node` admits, built the plain way (`const`, a default, the first enum member or branch, an
+ * object's required members, the least array, a string or number its bounds admit); `undefined` where none is built.
+ */
+function jsonSchemaSample(node: z.core.JSONSchema._JSONSchema, root: z.core.JSONSchema.JSONSchema, depth: number): unknown {
+	if (typeof node === 'boolean') return node ? 'sample' : undefined
+	if (depth > MAX_SAMPLE_DEPTH) return undefined
+	if (node.$ref !== undefined) {
+		const name = node.$ref.startsWith('#/$defs/') ? node.$ref.slice('#/$defs/'.length) : undefined
+		const target = node.$ref === '#' ? root : name === undefined ? undefined : root.$defs?.[name]
+		return target === undefined ? undefined : jsonSchemaSample(target, root, depth + 1)
+	}
+	if (node.const !== undefined) return node.const
+	if (node.default !== undefined) return node.default
+	if (node.enum !== undefined) return node.enum[0]
+	for (const branch of node.anyOf ?? node.oneOf ?? []) {
+		const sample = jsonSchemaSample(branch, root, depth + 1)
+		if (sample !== undefined) return sample
+	}
+	if (node.allOf !== undefined) {
+		const parts = node.allOf.map((part) => jsonSchemaSample(part, root, depth + 1))
+		return parts.every((part) => typeof part === 'object' && part !== null && !Array.isArray(part)) ? Object.assign({}, ...parts) : parts[0]
+	}
+	switch (node.type) {
+		case 'object': {
+			const sample: Record<string, unknown> = {}
+			for (const key of node.required ?? []) {
+				const member = node.properties?.[key]
+				const value = member === undefined ? undefined : jsonSchemaSample(member, root, depth + 1)
+				if (value === undefined) return undefined
+				sample[key] = value
+			}
+			return sample
+		}
+		case 'array': {
+			if (node.prefixItems !== undefined) return node.prefixItems.map((item) => jsonSchemaSample(item, root, depth + 1))
+			const items = node.items
+			const item = items === undefined || Array.isArray(items) ? 'sample' : jsonSchemaSample(items, root, depth + 1)
+			return Array.from({ length: node.minItems ?? 0 }, () => item)
+		}
+		case 'string': {
+			if (node.format !== undefined) return FORMAT_SAMPLES[node.format]
+			const least = node.minLength ?? 0
+			return 'sample'.padEnd(least, 'x').slice(0, Math.max(least, node.maxLength ?? 6))
+		}
+		case 'number':
+		case 'integer': {
+			const least = node.minimum ?? (node.exclusiveMinimum === undefined ? undefined : node.exclusiveMinimum + 1)
+			const most = node.maximum ?? (node.exclusiveMaximum === undefined ? undefined : node.exclusiveMaximum - 1)
+			const value = least ?? (most !== undefined && most < 0 ? most : 0)
+			return node.type === 'integer' ? Math.ceil(value) : value
+		}
+		case 'boolean':
+			return false
+		case 'null':
+			return null
+		default:
+			return 'sample'
+	}
+}
+
+/**
+ * The sample of a JSON column whose policy declares `schema`: built from the schema's JSON Schema and parsed by the
+ * schema, which answers the value the layer would store. A `SeedLimitError` when the sample does not pass (a pattern,
+ * a refinement), as for a type the fixture has no sample of.
+ */
+export function jsonSample(schema: JsonSchema, where: string): JsonColumnValue {
+	const described = z.toJSONSchema(schema, { io: 'input' })
+	const parsed = z.safeParse(schema, jsonSchemaSample(described, described, 0))
+	if (!parsed.success) {
+		throw new SeedLimitError(`the isolation fixture cannot fill ${where}: the sample it builds from its JSON schema does not pass it`)
+	}
+	const value: unknown = parsed.data
+	if (!isJsonColumnValue(value)) {
+		throw new SeedLimitError(`the isolation fixture cannot fill ${where}: its JSON schema answers no JSON value for the sample`)
+	}
+	return value
 }
 
 /** One seeded row and where it lies. */
@@ -626,10 +726,16 @@ export function testSeeding(backend: SeedingBackend): TestSeeding {
 	}
 
 	/** A required column's sample where the row is not at hand: an `IN` list's first value where a CHECK names one, else a sample of its type. */
-	async function requiredSample(table: string, column: SeedColumn): Promise<SampleValue> {
-		const checked = await checkedValue(table, column)
+	async function requiredSample(model: TableModel, column: SeedColumn): Promise<SampleValue> {
+		const checked = await checkedValue(model.name, column)
 		if (checked !== undefined) return checked
-		return (await numbered(table, column)) ? nextNumberOf(table, column, new Map()) : column.sample(0)
+		return (await numbered(model.name, column)) ? nextNumberOf(model.name, column, new Map()) : sampleOf(model, column, 0)
+	}
+
+	/** A sample of `column`'s type; of a JSON column whose policy declares a schema, one the schema accepts (`jsonSample`). */
+	function sampleOf(model: TableModel | undefined, column: SeedColumn, variant: number): SampleValue {
+		const schema = model === undefined ? undefined : ownEntry(model.jsonSchemas, column.name)
+		return model === undefined || schema === undefined ? column.sample(variant) : jsonSample(schema, `${model.name}.${column.name}`)
 	}
 
 	function columnsOf(table: string): readonly SeedColumn[] {
@@ -649,9 +755,9 @@ export function testSeeding(backend: SeedingBackend): TestSeeding {
 	}
 
 	/** A column the seeded row left to its default: null only where the column admits it. */
-	async function updateSample(table: string, name: string): Promise<SampleValue> {
-		const column = columnOf(table, name)
-		return column.nullable ? null : requiredSample(table, column)
+	async function updateSample(model: TableModel, name: string): Promise<SampleValue> {
+		const column = columnOf(model.name, name)
+		return column.nullable ? null : requiredSample(model, column)
 	}
 
 	/** Whether the fixture writes a marker into `column`: text that holds no foreign key and that no CHECK names. */
@@ -828,7 +934,7 @@ export function testSeeding(backend: SeedingBackend): TestSeeding {
 	): Promise<Slot> {
 		const name = column.name
 		const single = (value: SampleValue): ReadonlyMap<string, SampleValue> => new Map([[name, value]])
-		const sampled = (variant: number): SlotOption => ({ grouped: false, values: async () => single(column.sample(variant)) })
+		const sampled = (variant: number): SlotOption => ({ grouped: false, values: async () => single(sampleOf(model, column, variant)) })
 		const samples = Array.from({ length: SAMPLE_VARIANTS }, (_, variant) => sampled(variant))
 		const next: SlotOption = { grouped: true, values: async (row) => single(await nextNumberOf(table, column, row, ungrouped)) }
 		const kind = model !== undefined && Object.hasOwn(model.files, name) ? model.files[name] : undefined
@@ -1210,7 +1316,7 @@ export function testSeeding(backend: SeedingBackend): TestSeeding {
 		for (const name of namesOf(model.update)) {
 			const written = row.get(name)
 			const kept = written === undefined ? plainValue(stored[name]) : written
-			updates[name] = kept === undefined ? await updateSample(model.name, name) : kept
+			updates[name] = kept === undefined ? await updateSample(model, name) : kept
 		}
 		return updates
 	}

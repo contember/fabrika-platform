@@ -3,8 +3,10 @@
 // an untyped text parameter into `jsonb`, SQLite stores the text. A read answers the parsed value: `Bun.SQL` decodes
 // `jsonb` itself, and `sqliteJson` parses SQLite's text. JS `null` is SQL NULL in both directions, so a top-level JSON
 // `null` written by `ctx.sql` reads as `null` too. A JSON column is never compared, ordered, grouped or aggregated by
-// the layer; a path condition is `ctx.sql`'s (`->>`).
+// the layer; a path condition is `ctx.sql`'s (`->>`). A column the policy declares a zod schema for (`json`) is checked
+// against it: a write's value is parsed before it is serialized, and every value a read answers is parsed again.
 
+import { z } from 'zod/v4'
 import { hasOwn, isArray, OBJECT_PROTOTYPE, ownDescriptor, ownNames, ownSymbols, parseList, prototypeOf } from './builtins'
 import { QueryRefusedError } from './errors'
 
@@ -17,6 +19,54 @@ export type JsonValue = string | number | boolean | null | readonly JsonValue[] 
 
 /** What a JSON column takes: a JSON value other than a top-level `null`, which the layer writes as SQL NULL. */
 export type JsonColumnValue = Exclude<JsonValue, null>
+
+/** The zod schema a table policy declares for a JSON column (`json: { <column>: schema }`); its output is JSON. */
+export type JsonSchema = z.core.$ZodType
+
+/**
+ * What a failed parse says of the value: the first issue's code, and the type it expected. No path, message or key: a
+ * key or a message can quote the value, as a row error of `ctx.sql` never does.
+ */
+function issueText(error: z.core.$ZodError): string {
+	const [issue] = error.issues
+	if (issue === undefined) {
+		return 'refused'
+	}
+	return issue.code === 'invalid_type' ? `${issue.code}, expected ${issue.expected}` : issue.code
+}
+
+/**
+ * The text a column with a declared schema binds for a written value, or `null` (SQL NULL) where the schema answers
+ * `null`. The value is first read as `jsonInput` reads any JSON column's (plain data only, so no getter, `toJSON` or
+ * class instance reaches the schema), then parsed, and the schema's output is what is stored. A value the schema
+ * refuses, and an output the schema would refuse on read, are `invalid_value` before anything is sent.
+ */
+export function schemaInput(schema: JsonSchema, value: unknown, where: string): string | null {
+	const parsed = z.safeParse(schema, parse(jsonInput(value, where)))
+	if (!parsed.success) {
+		throw new QueryRefusedError('invalid_value', `${where} does not match its JSON schema (${issueText(parsed.error)})`)
+	}
+	if (parsed.data === null) {
+		return null
+	}
+	const text = jsonInput(parsed.data, where)
+	if (!z.safeParse(schema, parse(text)).success) {
+		throw new QueryRefusedError('invalid_value', `${where}: its JSON schema refuses its own output, which every read parses again`)
+	}
+	return text
+}
+
+/**
+ * A read value of a column with a declared schema, parsed by it: a stored value the schema refuses (written by
+ * `ctx.sql`, a migration, or before the schema tightened) is `unexpected_row`, so no handler sees it.
+ */
+export function schemaOutput(schema: JsonSchema, value: unknown, where: string): unknown {
+	const parsed = z.safeParse(schema, value)
+	if (!parsed.success) {
+		throw new QueryRefusedError('unexpected_row', `${where} came back in a shape its JSON schema refuses (${issueText(parsed.error)})`)
+	}
+	return parsed.data
+}
 
 /** How deep a written value may nest; deeper is refused, and so is a value that contains itself. */
 export const MAX_JSON_DEPTH = 64
@@ -103,6 +153,19 @@ function written(value: unknown, where: string, depth: number): string {
  */
 export function jsonInput(value: unknown, where: string): string {
 	return written(value, where, 0)
+}
+
+/** Whether `value` is one a JSON column takes: a JSON value `jsonInput` serializes, other than `null`. */
+export function isJsonColumnValue(value: unknown): value is JsonColumnValue {
+	if (value === null) {
+		return false
+	}
+	try {
+		written(value, '', 0)
+		return true
+	} catch {
+		return false
+	}
 }
 
 /**

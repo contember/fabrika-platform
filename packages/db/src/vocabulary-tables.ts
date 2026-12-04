@@ -9,6 +9,8 @@ import type {
 	ColumnPolicies,
 	ConfersPolicy,
 	FilePolicies,
+	JsonColumn,
+	JsonPolicies,
 	MemberRevealsPolicy,
 	RecordActions,
 	ReferencePolicy,
@@ -276,13 +278,25 @@ type AnyViewPolicy<DB, V, T extends keyof DB & string> = VocabularyViewPolicy<ke
  */
 export type VocabularyPolicyMap<DB, V, P = unknown, Views extends string = never> =
 	& {
-		readonly [T in Exclude<keyof DB & string, Views>]: AnyTablePolicy<DB, V, T> extends (T extends keyof P ? P[T] : unknown) ? AnyTablePolicy<DB, V, T>
-			: VocabularyTablePolicy<keyof DB & string, keyof DB[T] & string, VocabularyAction<V>, V, VersionColumn<DB[T]>, StatedScope<P, T>, P>
+		readonly [T in Exclude<keyof DB & string, Views>]:
+			& (AnyTablePolicy<DB, V, T> extends (T extends keyof P ? P[T] : unknown) ? AnyTablePolicy<DB, V, T>
+				: VocabularyTablePolicy<keyof DB & string, keyof DB[T] & string, VocabularyAction<V>, V, VersionColumn<DB[T]>, StatedScope<P, T>, P>)
+			& JsonField<DB[T]>
 	}
 	& {
-		readonly [T in Views & keyof DB & string]?: AnyViewPolicy<DB, V, T> extends (T extends keyof P ? P[T] : unknown) ? AnyViewPolicy<DB, V, T>
-			: VocabularyViewPolicy<keyof DB & string, keyof DB[T] & string, VocabularyAction<V>, StatedScope<P, T>, P>
+		readonly [T in Views & keyof DB & string]?:
+			& (AnyViewPolicy<DB, V, T> extends (T extends keyof P ? P[T] : unknown) ? AnyViewPolicy<DB, V, T>
+				: VocabularyViewPolicy<keyof DB & string, keyof DB[T] & string, VocabularyAction<V>, StatedScope<P, T>, P>)
+			& JsonField<DB[T]>
 	}
+
+/**
+ * Column → the zod schema of a JSON column (`jsonb`, or `JSONB` on SQLite): each write is parsed by it before it is
+ * stored, and each read value too; the handle types read its output and write its input.
+ */
+interface JsonField<Row> {
+	readonly json?: JsonPolicies<JsonColumn<Row>>
+}
 
 type Flat<T> = { [K in keyof T]: T[K] }
 

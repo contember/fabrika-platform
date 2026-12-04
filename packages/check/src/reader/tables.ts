@@ -2,6 +2,7 @@
 // `defineTables(vocabulary, columns)({ … })` are read as literals, then parsed by `@fabrika/db`'s own policy parse,
 // which derives each table's containment from the vocabulary as `defineTables` does.
 
+import { zodSchemaOf } from '@fabrika/app/schema'
 import { PolicyError, readTables, type Tables } from '@fabrika/db/tables'
 import { children, identifierName, type ParsedModule } from '../ast'
 import type { Located, ModuleGraph } from '../graph'
@@ -78,8 +79,12 @@ function soleArgument(call: Located['node']): Located['node'] | undefined {
 	return args.length === 1 && only !== null && only !== undefined && only.type !== 'SpreadElement' ? only : undefined
 }
 
-/** The value as `defineTables` would receive it at runtime; `undefined` after recording a value it cannot hold. */
-function plainOf(value: LiteralValue, problems: ReaderProblems): unknown {
+/**
+ * The value as `defineTables` would receive it at runtime; `undefined` after recording a value it cannot hold. A schema
+ * stands only as a column's schema in a policy's `json` (`schema` is true there): the policy parse checks it, and the
+ * artifact leaves it out.
+ */
+function plainOf(value: LiteralValue, problems: ReaderProblems, schema = false): unknown {
 	switch (value.kind) {
 		case 'string':
 		case 'number':
@@ -101,7 +106,7 @@ function plainOf(value: LiteralValue, problems: ReaderProblems): unknown {
 		case 'object': {
 			const entries: [string, unknown][] = []
 			for (const [key, entry] of value.entries) {
-				const plain = plainOf(entry, problems)
+				const plain = key === 'json' && entry.kind === 'object' ? jsonSchemasOf(entry.entries, problems) : plainOf(entry, problems)
 				if (plain === undefined) {
 					return undefined
 				}
@@ -109,8 +114,32 @@ function plainOf(value: LiteralValue, problems: ReaderProblems): unknown {
 			}
 			return Object.fromEntries(entries)
 		}
+		case 'schema':
+			if (schema && value.data) {
+				// Held as data at runtime, which `defineTables` refuses: it takes a zod schema only.
+				problems.add(value.at, "a schema of @fabrika/app/schema's z in json", "z of 'zod/v4' for a JSON column's schema")
+				return undefined
+			}
+			if (schema) {
+				return zodSchemaOf(value.schema)
+			}
+			problems.add(value.at, 'a schema in a table policy', "a z.* schema only as a column's in json: { <column>: schema }")
+			return undefined
 		default:
 			problems.add(value.at, `a ${value.kind} in a table policy`, 'strings, arrays and objects of them')
 			return undefined
 	}
+}
+
+/** A `json` entry: column → its schema, each read as the zod schema the module would hold. */
+function jsonSchemasOf(entries: ReadonlyMap<string, LiteralValue>, problems: ReaderProblems): Record<string, unknown> | undefined {
+	const schemas: [string, unknown][] = []
+	for (const [column, entry] of entries) {
+		const plain = plainOf(entry, problems, true)
+		if (plain === undefined) {
+			return undefined
+		}
+		schemas.push([column, plain])
+	}
+	return Object.fromEntries(schemas)
 }
