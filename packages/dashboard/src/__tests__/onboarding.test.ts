@@ -10,21 +10,21 @@ import {
 	triggerRefFor,
 } from '../lib/onboarding'
 
-const repository = (owner: string, name: string, appId: string | null = null) => ({
+const repository = (owner: string, name: string, appIds: readonly string[] = []) => ({
 	owner,
 	name,
 	repoUrl: `https://github.com/${owner}/${name}`,
 	private: true,
 	archived: false,
 	defaultBranch: 'trunk',
-	appId,
+	appIds,
 })
 
 const connections: OnboardingConnectionRepositoriesDto[] = [
 	{
 		connectionId: 'c1',
 		owner: 'acme',
-		repositories: [repository('acme', 'Store-Front'), repository('acme', 'notes', 'notes')],
+		repositories: [repository('acme', 'Store-Front'), repository('acme', 'notes', ['notes'])],
 		truncated: false,
 		error: null,
 	},

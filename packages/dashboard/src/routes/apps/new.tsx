@@ -154,6 +154,13 @@ function RepositoryPicker({ read, onPick }: { read: RepositoriesRead; onPick: (r
 										<div className="muted small">
 											{repository.private ? 'Private' : 'Public'}
 											{repository.archived ? ' · archived' : ''}
+											{repository.appIds.length > 0 && ' · registered as '}
+											{repository.appIds.map((appId, index) => (
+												<span key={appId}>
+													{index > 0 && ', '}
+													<Link to="apps/detail" params={{ id: appId }}>{appId}</Link>
+												</span>
+											))}
 										</div>
 									</td>
 									<td>
@@ -163,13 +170,7 @@ function RepositoryPicker({ read, onPick }: { read: RepositoriesRead; onPick: (r
 										</Chip>
 									</td>
 									<td className="nowrap">
-										{repository.appId !== null
-											? (
-												<Link to="apps/detail" params={{ id: repository.appId }} className="small">
-													Registered as {repository.appId}
-												</Link>
-											)
-											: repository.archived
+										{repository.archived
 											? <span className="muted small">Archived</span>
 											: (
 												<button type="button" className="small" onClick={() => onPick(listedRepository(repository))}>
@@ -393,21 +394,25 @@ function RegistrationForm({ provider, repository, appIds, namespaces, connection
 			)}
 			{provider === 'zerops' && (
 				<div>
-					<CopyField
-						label="Register from a checkout of the repository"
-						multiline
-						value={registerCommand({
-							controlOrigin: window.location.origin,
-							appId: id,
-							repoUrl: repository.repoUrl,
-							env,
-							namespaceId,
-							domain,
-							publicOrigin,
-							triggerRef: deployOnPush && triggerOverride.trim() !== '' ? triggerOverride.trim() : deployOnPush ? branch : null,
-							connected: repository.connected,
-						})}
-					/>
+					{deployOnPush && triggerRef === null
+						? <p className="hint">Name the branch above, and the command to register the app appears here.</p>
+						: (
+							<CopyField
+								label="Register from a checkout of the repository"
+								multiline
+								value={registerCommand({
+									controlOrigin: window.location.origin,
+									appId: id,
+									repoUrl: repository.repoUrl,
+									env,
+									namespaceId,
+									domain,
+									publicOrigin,
+									triggerRef: !deployOnPush ? null : triggerOverride.trim() !== '' ? triggerOverride.trim() : branch,
+									connected: repository.connected,
+								})}
+							/>
+						)}
 					<p className="hint">
 						It builds the app's manifest and registers it, with the credential every <code>fabrika control</code>{' '}
 						command takes (<code>fabrika control auth device</code>).
