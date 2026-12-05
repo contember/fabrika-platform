@@ -375,7 +375,7 @@ const loadSourceBinding = async (deps: Pick<RunDeps, 'repositories' | 'provider'
 	if (bound !== null) return bound
 	if (deps.provider.source.anonymous !== 'refused') return undefined
 	const owner = await ownerConnectionBinding(deps.repositories.githubConnections, app.repo_url)
-	if (owner === null) throw new Error(anonymousSourceRefusal(deps.provider.id, app.repo_url))
+	if (owner === null) throw new Error(anonymousSourceRefusal(app.repo_url))
 	return owner
 }
 

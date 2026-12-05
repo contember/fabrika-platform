@@ -143,6 +143,7 @@ async function readRequestedMessage(
 		return read.message
 	} catch (error) {
 		if (error instanceof ControlApiError) throw error
+		if (error instanceof SourceFailure && error.code === 'connection_required') fail(409, error.message)
 		// Under `any` the message is context only: the deploy reads the commit itself and fails if it cannot.
 		if (mergedInto === null) return null
 		const cause = error instanceof SourceFailure ? error.code : 'internal'

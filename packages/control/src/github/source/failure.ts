@@ -16,6 +16,8 @@ export type SourceFailureCode =
 	/** A personal account's setup got an App GitHub created on another account. */
 	| 'app_owner_mismatch'
 	| 'rate_limited'
+	/** The installation reads no repository anonymously, and no connection of the repository's owner reads it. */
+	| 'connection_required'
 	| 'cancelled'
 	| 'internal'
 

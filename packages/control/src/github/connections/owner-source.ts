@@ -12,15 +12,22 @@ export async function ownerConnectionBinding(
 	repoUrl: string,
 ): Promise<ProviderSourceBinding | null> {
 	const repository = parseGitHubRepo(repoUrl)
-	if (repository === null) return null
-	const connection = await connections.getConnectionByOwner(repository.owner)
-	if (connection === null || connection.installationAccountLogin.toLowerCase() !== repository.owner.toLowerCase()) return null
+	return repository === null ? null : await ownerConnection(connections, repository.owner)
+}
+
+/** The connection of `owner`, as a binding, or null when it has none. */
+export async function ownerConnection(
+	connections: Pick<GitHubConnectionStore, 'getConnectionByOwner'>,
+	owner: string,
+): Promise<ProviderSourceBinding | null> {
+	const connection = await connections.getConnectionByOwner(owner)
+	if (connection === null || connection.installationAccountLogin.toLowerCase() !== owner.toLowerCase()) return null
 	return { connectionId: connection.connectionId, installationId: connection.installationId }
 }
 
-/** Why a provider that refuses anonymous reads refuses a repository whose owner has no connection, and the fix. */
-export function anonymousSourceRefusal(providerId: string, repoUrl: string): string {
+/** Why an installation that refuses anonymous reads refuses a repository whose owner has no connection, and the fix. */
+export function anonymousSourceRefusal(repoUrl: string): string {
 	const owner = parseGitHubRepo(repoUrl)?.owner ?? repoUrl
-	return `provider ${providerId} does not read a GitHub repository anonymously, and ${owner} has no GitHub source connection: `
+	return `this installation does not read a GitHub repository anonymously, and ${owner} has no GitHub source connection: `
 		+ `connect the GitHub App for ${owner} in Settings → Source, so ${repoUrl} is read through it`
 }

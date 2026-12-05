@@ -162,12 +162,15 @@ asks whether the repository is readable WITHOUT a token, so it stays anonymous.
 **A provider whose egress spends the anonymous budget refuses anonymous reads.** A provider declares it with
 `ProviderSourceCapabilities.anonymous: 'refused'`; Cloudflare does, Zerops does not. Control then registers
 (`register`, `apps.create`, and `apps.update` when the repository or the binding changes) a repository without a
-binding only when its owner has a connection, and refuses it with a 409 that names the fix: connect the GitHub App for
-the owner in **Settings → Source**. The anonymous probe is skipped there. At deploy, an application without a binding
+binding only when it is on GitHub and its owner has a connection, and refuses it with a 409 that names the fix: connect
+the GitHub App for the owner in **Settings → Source**. The anonymous probe is skipped there. The composition's
+credentials refuse the anonymous fallback too (`vaultGitHubCredentials` with `anonymous: 'refused'`), so a deploy
+request's commit read and an approval plan's snapshot read fail with the same message instead of reading anonymously. At deploy, an application without a binding
 reads through its owner's connection as a bound read, so a token GitHub refuses fails the run instead of falling back
 to anonymous; an application registered before the refusal whose owner has no connection fails before any provider
-step with the same message. An installation whose App does not include the repository fails naming that (GitHub's 422
-on the token). A public repository of an account the operator cannot install an App on is not deployable on such a
+step with the same message. An installation whose App does not include the repository, or lacks Contents read on it,
+fails naming that (GitHub's 422 on the token). The cron poller still reads an unbound application's Atom feed
+anonymously; GitHub does not count it against the REST limit. A public repository of an account the operator cannot install an App on is not deployable on such a
 provider.
 
 **Cloudflare delivery.** For each deploy, Control resolves the requested ref to one exact commit with a

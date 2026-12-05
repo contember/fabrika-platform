@@ -206,8 +206,10 @@ other environment, before the provider prepares anything, and the write maps a r
   with 409, so a private repository is not found only at deploy as `ref_not_found`; an inconclusive probe registers. A provider that declares
   `source.anonymous: 'refused'` (Cloudflare, whose shared egress spends GitHub's anonymous budget) gets no anonymous
   source: registration refuses a repository whose owner has no connection (`assertSourceReadable`, `api/registry/apps.ts`,
-  no probe), and `loadSourceBinding` hands an unbound app its owner's connection as the binding, or fails the run with
-  the same message (`github/connections/owner-source.ts`). Origins are fixed; seams come only from code
+  no probe), `loadSourceBinding` hands an unbound app its owner's connection as the binding, or fails the run with
+  the same message (`github/connections/owner-source.ts`), and the Worker's `COMMITS` credentials refuse the anonymous
+  fallback (`vaultGitHubCredentials` with `anonymous: 'refused'`, from `CLOUDFLARE_SOURCE`), so deploy requests and
+  approval plans fail the same way. Origins are fixed; seams come only from code
   (the local stack's `control-server.ts`, tests), never from env. `source/archive.ts`, `source/repository.ts`,
   `source/transport.ts` are process-only; the Worker and the shared layer reach `connections/port.ts`,
   `connections/credentials.ts`, and `source/metadata.ts`. **GitHub's anonymous REST limit (60 an hour) is shared by every

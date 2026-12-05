@@ -717,7 +717,7 @@ describe('onboarding + registry CRUD', () => {
 		const register = (id: string, owner: string) =>
 			registerAppUseCase(context, { id, repoUrl: `https://github.com/${owner}/${id}`, env: 'prod', ...registrationEnvelopes() })
 		const refusal = (owner: string, id: string) =>
-			`provider harbor does not read a GitHub repository anonymously, and ${owner} has no GitHub source connection: `
+			`this installation does not read a GitHub repository anonymously, and ${owner} has no GitHub source connection: `
 			+ `connect the GitHub App for ${owner} in Settings → Source, so github.com/${owner}/${id} is read through it`
 
 		await expect(register('notes', 'gamma')).rejects.toMatchObject({ httpStatus: 409, message: refusal('gamma', 'notes') })
@@ -734,6 +734,12 @@ describe('onboarding + registry CRUD', () => {
 			message: refusal('gamma', 'wiki'),
 		})
 		expect((await deps.repositories.registry.getApp('wiki'))?.repo_url).toBe('github.com/acme/wiki')
+		// An app registered before the refusal keeps its other fields editable (unprotected, so no person is needed).
+		sqlite.query(`UPDATE apps SET repo_url = 'github.com/gamma/legacy' WHERE id = 'wiki'`).run()
+		sqlite.query(`UPDATE app_envs SET protected = 0 WHERE app_id = 'wiki'`).run()
+		expect((await updateAppUseCase(context, 'wiki', { buildCmd: 'bun run build' })).buildCmd).toBe('bun run build')
+		await expect(registerAppUseCase(context, { id: 'mirror', repoUrl: 'https://gitlab.com/gamma/mirror', env: 'prod', ...registrationEnvelopes() }))
+			.rejects.toMatchObject({ httpStatus: 400 })
 	})
 
 	test('registerApp rejects a missing field (400) and a duplicate id (409)', async () => {

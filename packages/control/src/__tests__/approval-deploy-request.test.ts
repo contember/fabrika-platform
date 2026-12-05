@@ -406,6 +406,13 @@ describe('a requested commit must be merged by default', () => {
 		expect(refused.message).toContain('the source did not answer whether commit')
 		expect(refused.message).toContain('(rate_limited)')
 		expect(w.requested.map((input) => input.mergedInto)).toEqual(['refs/heads/main'])
+
+		// An installation that reads no repository anonymously refuses with the fix, not a retry.
+		const fix = 'this installation does not read a GitHub repository anonymously, and acme has no GitHub source connection: '
+			+ 'connect the GitHub App for acme in Settings → Source, so github.com/acme/notes is read through it'
+		w.answer = () => Promise.reject(new SourceFailure('connection_required', 'credentials', fix))
+		const unconnected = await status(triggerDeployUseCase(runs(w, 'oauth'), { appId: 'notes', env: 'prod', ref: COMMIT }))
+		expect(unconnected).toMatchObject({ status: 409, message: fix })
 	})
 
 	test('any: an unmerged commit is admitted, and an unreadable message leaves it unread', async () => {

@@ -18,6 +18,7 @@ import type {
 	ProviderRegistrationInput,
 	ProviderSource,
 	ProviderSourceBinding,
+	ProviderSourceCapabilities,
 	ProviderSourceResolution,
 	ProviderSourceResolutionInput,
 	ProviderTerminalOutcome,
@@ -477,6 +478,9 @@ const rollbackCodeUpdate = async (
 }
 
 /** Build the Cloudflare control capability over its runner and source-resolution ports. */
+/** Cloudflare's egress addresses share GitHub's 60 anonymous reads an hour with other tenants (ADR-0029). */
+export const CLOUDFLARE_SOURCE: ProviderSourceCapabilities = { binding: 'connection', anonymous: 'refused' }
+
 export const createCloudflareControlProvider = (options: CloudflareControlOptions): ControlProvider => ({
 	id: 'cloudflare',
 	// The application's Worker forwards each request to its Durable Object with the environment's proxy secret.
@@ -495,8 +499,7 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	filesRelocation: createCloudflareFilesRelocation({ ...cloudflareApi(options), locationHint: options.locationHint }),
 	applicationRoot: (source) => checkoutRelativeDirectory(source.workerDir),
 	applicationDialect: 'sqlite',
-	// Cloudflare's egress addresses share GitHub's 60 anonymous reads an hour with other tenants (ADR-0029).
-	source: { binding: 'connection', anonymous: 'refused' },
+	source: CLOUDFLARE_SOURCE,
 	// MCP authoring (ADR-0049): a second, unprotected environment of the app is its stage. `deploy_stage` waits for the
 	// runner to build a workspace commit apart from the account token.
 	authoring: cloudflareAuthoring(options.isolatedBuild),

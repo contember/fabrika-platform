@@ -15,6 +15,7 @@ import { builtinEmailProviders } from '@fabrika/email/providers'
 import type { GitHubAppFetch } from '@fabrika/github-app'
 import type { BlobStore, HttpService, JobQueue } from '@fabrika/platform'
 import {
+	CLOUDFLARE_SOURCE,
 	type CloudflareControlOptions,
 	type CloudflareRunnerJob,
 	type CloudflareRunOutcome,
@@ -152,7 +153,11 @@ export function controlEnv(bindings: WorkerBindings, waitUntil: Env['WAIT_UNTIL'
 		MAIL_TRANSPORT: installationMail(bindings),
 		...relayOf(bindings),
 	}
-	return { ...env, COMMITS: gitHubCommitSource(new GitHubMetadataClient({}), vaultGitHubCredentials(env, { createClient: gitHubAppClientFactory() })) }
+	const credentials = vaultGitHubCredentials(env, {
+		createClient: gitHubAppClientFactory(),
+		...(CLOUDFLARE_SOURCE.anonymous === undefined ? {} : { anonymous: CLOUDFLARE_SOURCE.anonymous }),
+	})
+	return { ...env, COMMITS: gitHubCommitSource(new GitHubMetadataClient({}), credentials) }
 }
 
 /** Present an R2 bucket as a `BlobStore` (the control plane reads run logs; the runner Worker writes them). */

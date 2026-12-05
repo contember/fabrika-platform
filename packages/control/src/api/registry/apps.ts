@@ -215,7 +215,8 @@ export async function sourceBindingFields(
  */
 export async function assertSourceReadable(c: RegistryUseCaseContext, repoUrl: string, githubConnectionId: string | null): Promise<void> {
 	if (githubConnectionId !== null || c.provider.source?.anonymous !== 'refused') return
-	if ((await ownerConnectionBinding(c.repositories.githubConnections, repoUrl)) === null) fail(409, anonymousSourceRefusal(c.provider.id, repoUrl))
+	if (parseGitHubRepo(repoUrl) === null) fail(400, "this installation reads only GitHub repositories, each through its owner's GitHub App connection")
+	if ((await ownerConnectionBinding(c.repositories.githubConnections, repoUrl)) === null) fail(409, anonymousSourceRefusal(repoUrl))
 }
 
 function repoOwnerChanged(currentRepoUrl: string, nextRepoUrl: string): boolean {

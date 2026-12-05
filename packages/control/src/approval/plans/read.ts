@@ -54,6 +54,7 @@ export function planCommitReader(deps: {
 			if (error instanceof SnapshotRefused) fail(409, `the commit cannot be planned: ${error.message}; \`fabrika-check\` names the problems`)
 			if (error instanceof AppliedMigrationsChanged) fail(409, `the commit cannot be planned: ${error.lines.join('; ')}`)
 			if (error instanceof SourceRateLimited) fail(503, `the commit's files cannot be read: ${error.message}`)
+			if (error instanceof SourceFailure && error.code === 'connection_required') fail(409, `the commit cannot be planned: ${error.message}`)
 			if (error instanceof SourceFailure) fail(409, `the commit's files cannot be read (${error.code})`)
 			throw error
 		}

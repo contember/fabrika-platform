@@ -362,7 +362,7 @@ describe('provider-neutral run lifecycle', () => {
 				expect(seen).toEqual([])
 				const log = await getRunLogUseCase({ repositories: db, logs: stored.logs, auth: allowAllAuth() }, runId)
 				expect(log.lines.map((line) => line.text)).toEqual([
-					'deploy failed: provider zerops does not read a GitHub repository anonymously, and acme has no GitHub source connection: '
+					'deploy failed: this installation does not read a GitHub repository anonymously, and acme has no GitHub source connection: '
 					+ 'connect the GitHub App for acme in Settings → Source, so https://github.com/acme/app.git is read through it',
 				])
 			}
