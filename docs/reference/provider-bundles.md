@@ -155,13 +155,14 @@ Custom compositions use `CloudflareCloneSource` for clone authorization. The
 The GitHub composition resolves the requested ref, or a recorded commit, with one
 `GET /commits/{ref}`; GitHub resolves branch-versus-tag names and peels annotated
 tags.
-A public repository is read with a repository-scoped token from the connection of the account that
-owns it, when that connection's installation covers the repository, and anonymously otherwise; private resolution
+Cloudflare reads no repository anonymously (its egress addresses share GitHub's anonymous limit with other tenants;
+the provider declares `source.anonymous: 'refused'`). An application without a binding is read with a
+repository-scoped token from the connection of the account that owns the repository, and registration refuses a
+repository whose owner has no connection; private resolution
 uses a repository-scoped read-only token minted from the app's bound GitHub
 connection — its App key read from Control's vault (see
 [GitHub source connections](#github-source-connections)). The clone URL handed to
-the runner carries a second such token as `x-access-token`; a public clone URL
-carries none.
+the runner carries a second such token as `x-access-token`.
 
 Control persists the selected commit under its ownership fence before creating
 the release context. The original requested ref remains in run history. Non-dry
@@ -336,7 +337,8 @@ GitHub, GitLab or public-Git source.
 
 GitHub App setup runs in the authenticated Control console at **Settings → Source**
 ([ADR-0029](../decisions/0029-github-app-sources.md)), the same way on Cloudflare and Zerops. Fresh
-installations boot with anonymous source access; neither `platform init` creates an App. The page lists stable connections in bounded pages and presents the
+Zerops installations boot with anonymous source access, and fresh Cloudflare installations deploy nothing until a
+connection exists; neither `platform init` creates an App. The page lists stable connections in bounded pages and presents the
 one global setup or repair workflow separately. A human principal holding `source.connection.manage`
 can add another private App, owned by an organization or by a personal account, while stable rows remain.
 Only one nonterminal workflow may exist, and the same owner cannot be connected twice, but Fabrika imposes no total
@@ -511,7 +513,8 @@ and secret. It never changes the App, webhook secret, connection id or applicati
 A private application is registered against the connection whose canonical owner (an organization or a
 personal account) owns its repository. Control persists both the connection id and GitHub installation id or neither. Deploy
 resolution and scoped webhooks require that exact pair. Changing the repository owner of an already
-bound application is refused; re-registration is required. Public repositories need no pair.
+bound application is refused; re-registration is required. Public repositories need no pair; on Cloudflare their
+owner still needs a connection, which reads them.
 
 Verified live on 2026-08-20: after a webhook repair, the next private repository push reached that
 connection's scoped webhook route, passed HMAC verification and created run

@@ -108,6 +108,7 @@ import {
 	workspacePublication,
 } from './dev/sandbox-keys'
 import { declaresPublicEgress, installationHosts } from './egress-hosts'
+import { anonymousSourceRefusal, ownerConnectionBinding } from './github/connections/owner-source'
 import type { CommitSource } from './github/source/commit-files'
 import { SourceDescriptorMismatch, type SourceDescriptorMismatchDetail } from './github/source/failure'
 import { narrowingOf } from './iam-narrowing'
@@ -359,7 +360,10 @@ const providerApp = (app: AppRow, run: RunRow): ProviderApp => ({
 	},
 })
 
-/** The app's private-source selector (ADR-0029); undefined for a public source. */
+/**
+ * The app's private-source selector (ADR-0029); undefined for a public source. A provider that refuses anonymous reads
+ * reads an app without one through its owner's connection, and refuses the run when the owner has none.
+ */
 const loadSourceBinding = async (deps: Pick<RunDeps, 'repositories' | 'provider'>, app: AppRow): Promise<ProviderSourceBinding | undefined> => {
 	if (deps.provider.source === undefined) {
 		if (app.github_connection_id !== null || app.github_installation_id !== null) {
@@ -367,7 +371,12 @@ const loadSourceBinding = async (deps: Pick<RunDeps, 'repositories' | 'provider'
 		}
 		return undefined
 	}
-	return (await deps.repositories.registry.getSourceBinding(app.id)) ?? undefined
+	const bound = await deps.repositories.registry.getSourceBinding(app.id)
+	if (bound !== null) return bound
+	if (deps.provider.source.anonymous !== 'refused') return undefined
+	const owner = await ownerConnectionBinding(deps.repositories.githubConnections, app.repo_url)
+	if (owner === null) throw new Error(anonymousSourceRefusal(app.repo_url))
+	return owner
 }
 
 /** Convert one validated namespace row into the provider contract. */

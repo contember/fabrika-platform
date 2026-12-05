@@ -7,6 +7,7 @@ import {
 	type GitHubAppWebhookUpdate,
 	type GitHubInstallationToken,
 	type GitHubRepositoryTokenRequest,
+	GitHubRequestError,
 } from '@fabrika/github-app'
 import { z } from 'zod'
 import type { Env } from '../../env'
@@ -14,7 +15,7 @@ import { vault as openVault } from '../../services'
 import type { Vault } from '../../vault'
 import { cancelled, SourceFailure } from '../source/failure'
 import type { SourcePrivateBinding, SourceRepository } from '../source/types'
-import type { GitHubSourceConnection } from './model'
+import { anonymousSourceRefusal, ownerConnection } from './owner-source'
 import { githubAppCredentialSecretLabel } from './secrets'
 
 const MAX_APP_CREDENTIAL_BYTES = 72 * 1024
@@ -103,13 +104,16 @@ export interface GitHubSourceCredentials {
 	repositoryToken(input: GitHubSourceCredentialRequest): Promise<string>
 	/**
 	 * For a read no binding names: a repository-scoped token from the connection of the account that owns the
-	 * repository, when that connection's installation can read it. `undefined` leaves the read anonymous.
+	 * repository, when that connection's installation can read it. `undefined` leaves the read anonymous; with
+	 * `anonymous: 'refused'` there is no anonymous read, and the failure is thrown instead.
 	 */
 	ownerConnectionToken(input: GitHubSourceOwnerRequest): Promise<string | undefined>
 }
 
 export interface VaultGitHubCredentialsOptions {
 	readonly createClient?: SourceGitHubClientFactory
+	/** The provider's `ProviderSourceCapabilities.anonymous`: `refused` turns every anonymous fallback into a failure. */
+	readonly anonymous?: 'refused'
 }
 
 /**
@@ -144,23 +148,24 @@ export function vaultGitHubCredentials(env: Env, options: VaultGitHubCredentials
 		 */
 		async ownerConnectionToken(input) {
 			const { owner, name } = input.repository
-			let connection: GitHubSourceConnection | null
+			const refused = options.anonymous === 'refused'
+			let binding: SourcePrivateBinding | null
 			try {
-				connection = await env.REPOSITORIES.githubConnections.getConnectionByOwner(owner)
+				binding = await ownerConnection(env.REPOSITORIES.githubConnections, owner)
 			} catch {
+				if (refused) throw new SourceFailure('internal', 'credentials')
 				return undefined
 			}
-			if (connection === null || connection.installationAccountLogin.toLowerCase() !== owner.toLowerCase()) return undefined
+			if (binding === null) {
+				if (refused) throw new SourceFailure('connection_required', 'credentials', anonymousSourceRefusal(`github.com/${owner}/${name}`))
+				return undefined
+			}
 			try {
-				return await credentials.repositoryToken({
-					connectionId: connection.connectionId,
-					installationId: connection.installationId,
-					repository: input.repository,
-					signal: input.signal,
-				})
+				return await credentials.repositoryToken({ ...binding, repository: input.repository, signal: input.signal })
 			} catch (error) {
 				if (input.signal.aborted || (error instanceof SourceFailure && error.code === 'cancelled')) throw cancelled('credentials')
-				console.warn(`GitHub connection ${connection.connectionId} cannot read ${owner}/${name}; reading it anonymously`)
+				if (refused) throw error
+				console.warn(`GitHub connection ${binding.connectionId} cannot read ${owner}/${name}; reading it anonymously`)
 				return undefined
 			}
 		},
@@ -182,6 +187,16 @@ export function vaultGitHubCredentials(env: Env, options: VaultGitHubCredentials
 				return token.token
 			} catch (error) {
 				if (input.signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw cancelled('credentials')
+				// GitHub answers 422 to a token for a repository the installation does not include, or a permission it lacks.
+				if (error instanceof GitHubRequestError && error.status === 422) {
+					const { owner, name } = input.repository
+					throw new SourceFailure(
+						'installation_not_found',
+						'credentials',
+						`the GitHub App installation of ${owner} does not include ${owner}/${name}, or does not grant it Contents read: `
+							+ 'add the repository to that installation on GitHub, or accept the permission',
+					)
+				}
 				throw new SourceFailure('internal', 'credentials')
 			}
 		},

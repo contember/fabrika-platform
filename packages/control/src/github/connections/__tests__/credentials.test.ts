@@ -184,6 +184,36 @@ describe('vault-held keyed GitHub credentials', () => {
 		expect(warned).toEqual(['GitHub connection alpha cannot read acme/not-installed; reading it anonymously'])
 	})
 
+	test('a bound read of a repository its installation does not include names the fix', async () => {
+		const f = await twoConnections()
+		await expect(
+			f.credentials.repositoryToken({
+				connectionId: 'alpha',
+				installationId: 11,
+				repository: { owner: 'acme', name: 'not-installed' },
+				signal: signal(),
+			}),
+		).rejects.toMatchObject({
+			code: 'installation_not_found',
+			stage: 'credentials',
+			message: 'the GitHub App installation of acme does not include acme/not-installed, or does not grant it Contents read: '
+				+ 'add the repository to that installation on GitHub, or accept the permission',
+		})
+	})
+
+	test('with anonymous reads refused, an unbound read fails instead of reading anonymously', async () => {
+		const f = await twoConnections()
+		const credentials = vaultGitHubCredentials(environment(f.harness), { createClient: gitHubAppClientFactory(f.github.fetch), anonymous: 'refused' })
+		expect(await credentials.ownerConnectionToken({ repository: { owner: 'acme', name: 'app' }, signal: signal() })).toBe('ghs_1001_11')
+		await expect(credentials.ownerConnectionToken({ repository: { owner: 'gamma', name: 'site' }, signal: signal() })).rejects.toMatchObject({
+			code: 'connection_required',
+			message: 'this installation does not read a GitHub repository anonymously, and gamma has no GitHub source connection: '
+				+ 'connect the GitHub App for gamma in Settings → Source, so github.com/gamma/site is read through it',
+		})
+		await expect(credentials.ownerConnectionToken({ repository: { owner: 'acme', name: 'not-installed' }, signal: signal() })).rejects
+			.toMatchObject({ code: 'installation_not_found' })
+	})
+
 	test('refuses a key stored under another purpose', async () => {
 		const f = await twoConnections()
 		f.harness.sqlite.query(`UPDATE vault SET label = ? WHERE id = ?`).run(githubAppCredentialSecretLabel('beta'), f.alphaRef.slice('vault:'.length))

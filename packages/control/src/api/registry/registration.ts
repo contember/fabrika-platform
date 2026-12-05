@@ -12,7 +12,7 @@ import { appEnvCrossOrigins, AppEnvDomainConflictError, type AppEnvRow, type App
 import { normalizeRepoUrl } from '../../github/triggers/push-event'
 import { fail } from '../domain'
 import { parseStoredEnvelope } from '../provider-envelope'
-import { sourceBindingFields, toAppDto } from './apps'
+import { assertSourceReadable, sourceBindingFields, toAppDto } from './apps'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertDomainAvailable } from './domain-ownership'
 import {
@@ -39,6 +39,7 @@ export async function registerAppUseCase(c: RegistryUseCaseContext, input: Regis
 	assertCrossOrigins(crossOrigins, input.domain ?? null)
 	const normalized = normalizeRepoUrl(repoUrl)
 	const sourceBinding = await sourceBindingFields(c, input, normalized)
+	await assertSourceReadable(c, normalized, sourceBinding.githubConnectionId ?? null)
 	if ((sourceBinding.githubConnectionId ?? null) === null) await assertAnonymouslyReadable(c, normalized)
 	const publicOrigin = canonicalOrigin(input.publicOrigin, null)
 	await requirePersonToPointPublicOrigin(c, { appId: id, env, existing: null, publicOrigin })
@@ -147,7 +148,8 @@ export async function registerAppUseCase(c: RegistryUseCaseContext, input: Regis
  * here. A probe that could not answer leaves the registration to the deploy.
  */
 async function assertAnonymouslyReadable(c: RegistryUseCaseContext, repoUrl: string): Promise<void> {
-	if (c.commits === undefined) return
+	// A provider that refuses anonymous reads reads the repository through its owner's connection instead.
+	if (c.commits === undefined || c.provider.source?.anonymous === 'refused') return
 	if ((await c.commits.anonymousReadability({ repoUrl, signal: c.signal })) !== 'unreadable') return
 	fail(
 		409,
