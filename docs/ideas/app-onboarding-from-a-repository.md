@@ -14,7 +14,7 @@ The form sends one `register` call (`RegisterAppRequest`, handled by `registerAp
 | App id                                 | `apps.id`, every coordinate, Zerops service names                             | **Yes.** The repository name, lowercased, every run of other characters turned into `-`; a suffix when the id is taken. Editable inline.                                                                                 |
 | GitHub repo URL                        | `apps.repo_url` (normalized), webhook matching                                | **Yes.** The picked repository.                                                                                                                                                                                          |
 | Repository access (public/private)     | `resolveInstallationId` → `github_connection_id`, `github_installation_id`    | **Yes.** A repository picked from a connection's list binds that connection. On Cloudflare the "public" option never applies: the provider refuses anonymous reads (`CLOUDFLARE_SOURCE.anonymous: 'refused'`).           |
-| Default branch (not in the form)       | `apps.default_branch`, the ref a manual deploy resolves                       | **Yes.** GitHub's `default_branch` of the repository. Today the form never sends it, so Control stores `main` even for a repository whose default branch is `master`.                                                    |
+| Default branch (not in the form)       | `apps.default_branch`, the ref a manual deploy resolves                       | **Yes.** GitHub's `default_branch` of the repository. Neither the form nor `fabrika app register` sends it, so Control stores `main` even for a repository whose default branch is `master`.                             |
 | Environment                            | `app_envs.env`; on Zerops the namespace filter and the manifest's coordinates | **Default.** `prod`, as today; an override in Advanced.                                                                                                                                                                  |
 | Config path (Cloudflare)               | the artifact envelope `{ configPath }`, the file the runner builds            | **Yes.** The repository tree at the default branch's head: one `fabrika.config.ts` → prefilled; several (a monorepo) → a choice between them; none → the picker marks the repository "no fabrika config" and refuses it. |
 | Target envelope (both)                 | `provider_target_json`                                                        | **Already derived.** Cloudflare sends `{}`; Zerops' provider builds it during `prepareRegistration`.                                                                                                                     |
@@ -36,7 +36,7 @@ The form sends one `register` call (`RegisterAppRequest`, handled by `registerAp
    - Advanced (collapsed): environment, config path (prefilled, a select in a monorepo), public origin, trigger ref
      other than the default branch, and a pasted repository URL for a public repository no connection covers (Zerops
      only; Cloudflare refuses it anyway).
-3. **Register.** The same `register` call as today, now with `defaultBranch` and `resolveInstallationId: true`.
+3. **Register.** The same `register` call as today, now with `resolveInstallationId: true`.
 
 On Cloudflare a typical registration is one click on a repository and one on "Register", plus a domain if the app
 needs one now.
@@ -53,7 +53,8 @@ needs one now.
 - **`source.repositories.inspect`** (requires `app.manage`): for one repository, the default branch, its head tree
   (one repository-scoped Contents-read token, the same as a deploy mints) and from it the `fabrika.config.ts` paths
   and whether `fabrika.contract.ts` and `zerops.yaml` sit at the root. No file contents are read, nothing is evaluated.
-- **`register`**: unchanged. Server-side defaults stay as they are, so the CLI and agents keep working.
+- **`register`**: when `defaultBranch` is absent, read the repository's `default_branch` from GitHub instead of assuming
+  `main`. Fixing it there covers the console, the CLI and agents in one place; an explicit `defaultBranch` still wins.
 
 The picker shows private repository names to anyone with global `app.manage`; such a person can register those
 repositories today, so no new authority is granted. A grant scoped to one application gets no list.
