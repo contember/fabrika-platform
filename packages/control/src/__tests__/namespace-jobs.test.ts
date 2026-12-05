@@ -14,7 +14,7 @@ import { type NamespaceJobDeps, republishNamespace, runNamespaceJob } from '../a
 import { decodeControlJobMessage, runControlJob } from '../consumer'
 import type { Env } from '../env'
 import { acquireLease, runLeaseKey } from '../lease'
-import type { ControlJobMessage, NamespaceJobMessage, PullRequestAccessJobMessage } from '../run-lifecycle'
+import { type ControlJobMessage, MAX_RUN_RESTARTS, type NamespaceJobMessage, type PullRequestAccessJobMessage } from '../run-lifecycle'
 import type { ControlRpcDeps } from '../services'
 import { createHarness, type Harness } from './helpers/harness'
 import { heldLeases, makeFakeLock } from './helpers/lock'
@@ -446,6 +446,9 @@ describe('namespace provisioning outlives the request that asked for it', () => 
 		const operation = '01a237f8-507b-70c1-8ead-da3516d7a228'
 		expect(decodeControlJobMessage({ runId: 'run-1', waitingOn: operation })).toEqual({ runId: 'run-1', waitingOn: operation })
 		expect(decodeControlJobMessage({ runId: 'run-1', waitingOn: 'not an id' })).toEqual({ runId: 'run-1' })
+		// A restart count rides along; a malformed one restarts nothing more, never drops the delivery.
+		expect(decodeControlJobMessage({ runId: 'run-1', restarts: 1 })).toEqual({ runId: 'run-1', restarts: 1 })
+		expect(decodeControlJobMessage({ runId: 'run-1', restarts: 'many' })).toEqual({ runId: 'run-1', restarts: MAX_RUN_RESTARTS })
 		expect(decodeControlJobMessage({ kind: 'namespace', namespaceId: 'apps-prod', mutation: 'reconcile' })).toEqual({
 			kind: 'namespace',
 			namespaceId: 'apps-prod',

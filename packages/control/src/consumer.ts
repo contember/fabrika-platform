@@ -20,6 +20,7 @@
 //   * a `deferred` return is also handled and also acked — the re-enqueue already happened HERE (see
 //     below), so a caller that retried instead would double-schedule the work. A pull request check defers
 //     when its connection's check slot is taken (`CHECK_SLOT_COOLDOWN_MS`).
+//   * a `restarted` deploy is acked too: its run is pending again, and HERE queues it with its restart count.
 //   * a THROW means something unexpected happened before/around the lifecycle — retry it.
 
 import type { ControlProvider } from '@fabrika/provider-contract'
@@ -33,6 +34,7 @@ import {
 	type ControlJobMessage,
 	type DeployJobMessage,
 	executeDeploy,
+	MAX_RUN_RESTARTS,
 	type NamespaceJobMessage,
 	type PullRequestAccessJobMessage,
 } from './run-lifecycle'
@@ -110,8 +112,11 @@ export async function runDeployJob(
 	const result = await executeDeploy(deps, message)
 	if (result.status === 'deferred') {
 		const next = result.waitingOn === undefined ? message : { ...message, waitingOn: result.waitingOn }
-		await env.DEPLOY_QUEUE.send(next, { delaySeconds: DEPLOY_LOCK_REQUEUE_DELAY_S })
+		await env.DEPLOY_QUEUE.send(next, { delaySeconds: result.delaySeconds ?? DEPLOY_LOCK_REQUEUE_DELAY_S })
 	}
+	// The run is pending again; a failed send throws, and the redelivery of this message runs the pending run. That
+	// redelivery carries the old count, so the count can lag, but the queue's retry limit still bounds the restarts.
+	if (result.status === 'restarted') await env.DEPLOY_QUEUE.send({ ...message, restarts: result.restarts })
 	return result
 }
 
@@ -158,10 +163,18 @@ const deployJobSchema = z.object({
 	runId: z.string().min(1),
 	dryRun: z.unknown(),
 	waitingOn: z.unknown(),
-}).transform(({ runId, dryRun, waitingOn }): DeployJobMessage => {
+	restarts: z.unknown(),
+}).transform(({ runId, dryRun, waitingOn, restarts }): DeployJobMessage => {
 	// Only a log line reads it, so a malformed one is dropped rather than losing the run's delivery.
 	const operation = z.string().uuid().safeParse(waitingOn)
-	return { runId, ...(dryRun === true ? { dryRun: true } : {}), ...(operation.success ? { waitingOn: operation.data } : {}) }
+	// A malformed count restarts nothing more, rather than losing the run's delivery.
+	const restarted = restarts === undefined ? undefined : z.number().int().positive().max(MAX_RUN_RESTARTS).catch(MAX_RUN_RESTARTS).parse(restarts)
+	return {
+		runId,
+		...(dryRun === true ? { dryRun: true } : {}),
+		...(operation.success ? { waitingOn: operation.data } : {}),
+		...(restarted === undefined ? {} : { restarts: restarted }),
+	}
 })
 
 const namespaceJobSchema = z.object({

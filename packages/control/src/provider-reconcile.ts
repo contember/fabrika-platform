@@ -1,6 +1,6 @@
 import { appEnvSettings } from './approval/categories'
 import { acquireLease, runLeaseKey } from './lease'
-import { logSettlement, type RunDeps, RunInvocation, type RunSettleDeps, settleUnfinishedRun } from './run-lifecycle'
+import { awaitsRestart, logSettlement, RESTART_GRACE_S, type RunDeps, RunInvocation, type RunSettleDeps, settleUnfinishedRun } from './run-lifecycle'
 
 export interface ProviderReconcileSummary {
 	checked: number
@@ -14,7 +14,13 @@ export type ProviderReconcileDeps = RunSettleDeps & Pick<RunDeps, 'lock' | 'leas
 
 export async function reconcileProviderRuns(deps: ProviderReconcileDeps): Promise<ProviderReconcileSummary> {
 	const summary: ProviderReconcileSummary = { checked: 0, succeeded: 0, failed: 0, inProgress: 0, waiting: 0 }
+	const nowS = Math.floor((deps.leaseClock?.now() ?? Date.now()) / 1000)
 	for (const candidate of await deps.repositories.runs.listInFlightRuns(deps.provider.id)) {
+		// Its queue message may still restart it (ADR-0044); failed here, the redelivery would find it settled.
+		if (awaitsRestart(candidate) && (candidate.started_at ?? candidate.created_at) > nowS - RESTART_GRACE_S) {
+			summary.waiting++
+			continue
+		}
 		const invocation = await RunInvocation.acquire(deps, candidate)
 		if (invocation === null) {
 			summary.inProgress++

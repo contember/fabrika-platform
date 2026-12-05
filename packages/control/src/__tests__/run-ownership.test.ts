@@ -3,7 +3,15 @@ import type { ControlProvider } from '@fabrika/provider-contract'
 import { expect, test } from 'bun:test'
 import { acquireLease, LEASE_RENEW_MS, LEASE_TTL_MS } from '../lease'
 import { reconcileProviderRuns, sweepStaleRuns } from '../provider-reconcile'
-import { cancelDeploy, executeDeploy, RUN_INTERRUPTED_REASON, type RunDeps } from '../run-lifecycle'
+import {
+	cancelDeploy,
+	executeDeploy,
+	INTERRUPTED_RUN_RETRY_S,
+	MAX_RUN_RESTARTS,
+	RESTART_GRACE_S,
+	RUN_INTERRUPTED_REASON,
+	type RunDeps,
+} from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
 import { contractCommits } from './helpers/commits'
 import { createHarness } from './helpers/harness'
@@ -173,6 +181,9 @@ test('a no-id crash is settled only after takeover, while pending queue work is 
 	locks.renewal = 'hanging'
 	await advance(LEASE_TTL_MS + 1)
 	locks.renewal = 'live'
+	// Its queue message may still restart it (ADR-0044), so the pass waits out the restart grace first.
+	expect(await reconcileProviderRuns(deps)).toMatchObject({ failed: 0, waiting: 2 })
+	await advance(RESTART_GRACE_S * 1000)
 	expect(await reconcileProviderRuns(deps)).toMatchObject({ failed: 1, waiting: 1 })
 	expect((await db.runs.getRun('queued'))?.status).toBe('pending')
 	expect(lastLogLine('logs')).toBe(RUN_INTERRUPTED_REASON)
@@ -314,4 +325,106 @@ test('the next deploy defers while the run it would settle still has external wo
 	deps.provider.deploy = async () => ({ state: 'succeeded' })
 	expect(await executeDeploy(deps, { runId: 'run-next' })).toEqual({ runId: 'run-next', status: 'succeeded' })
 	expect((await db.runs.getRun(row.id))?.status).toBe('succeeded')
+})
+
+/** The run as a dead invocation leaves it before any provider step: started, its lease held and never renewed again. */
+async function interruptedBeforeProvider() {
+	const context = await fixture()
+	const { db, clock, row, locks } = context
+	const crashed = await acquireLease(locks, 'app:prod', clock)
+	if (crashed === null) throw new Error('lease missing')
+	expect(await db.runs.markRunStarted(row.id, 'logs', crashed.fence())).toBe(true)
+	locks.renewal = 'hanging'
+	return { ...context, crashed }
+}
+
+test('a redelivery restarts a run whose invocation stopped before the provider and before publishing', async () => {
+	const { db, deps, advance, row, locks, crashed } = await interruptedBeforeProvider()
+	// Redelivered while the dead holder's lease still runs: asked again after one TTL, the run untouched.
+	expect(await executeDeploy(deps, { runId: row.id })).toEqual({ runId: row.id, status: 'deferred', delaySeconds: INTERRUPTED_RUN_RETRY_S })
+	expect((await db.runs.getRun(row.id))?.status).toBe('running')
+	await advance(INTERRUPTED_RUN_RETRY_S * 1000)
+	locks.renewal = 'live'
+	expect(await executeDeploy(deps, { runId: row.id })).toEqual({ runId: row.id, status: 'restarted', restarts: 1 })
+	expect((await db.runs.getRun(row.id))?.status).toBe('pending')
+	// The restart released its lease; the queued message runs the pending run to its end.
+	expect(await executeDeploy(deps, { runId: row.id, restarts: 1 })).toEqual({ runId: row.id, status: 'succeeded' })
+	await crashed.release()
+})
+
+test('a redelivery leaves a run that published to the next owner, which fails it as interrupted', async () => {
+	const { db, deps, advance, row, locks } = await fixture()
+	const entered = Promise.withResolvers<void>()
+	const proceed = Promise.withResolvers<void>()
+	deps.provider.deploy = async () => {
+		entered.resolve()
+		await proceed.promise
+		return { state: 'succeeded' }
+	}
+	const deploying = executeDeploy(deps, { runId: row.id })
+	await entered.promise
+	// The invocation loses its lease after the publication, in a provider step that recorded no external id.
+	locks.renewal = 'refused'
+	await advance(LEASE_RENEW_MS)
+	proceed.resolve()
+	expect(await deploying).toEqual({ runId: row.id, status: 'running' })
+	expect((await db.registry.getAppEnv('app', 'prod'))?.published_run_id).toBe(row.id)
+	await advance(LEASE_TTL_MS)
+	locks.renewal = 'live'
+	expect(await executeDeploy(deps, { runId: row.id })).toEqual({ runId: row.id, status: 'skipped' })
+	expect((await db.runs.getRun(row.id))?.status).toBe('running')
+	await advance(RESTART_GRACE_S * 1000)
+	expect(await reconcileProviderRuns(deps)).toMatchObject({ failed: 1 })
+})
+
+test('a redelivery restarts a run at most MAX_RUN_RESTARTS times, then leaves it to be failed', async () => {
+	const { db, deps, advance, row, locks, crashed, lastLogLine } = await interruptedBeforeProvider()
+	await advance(LEASE_TTL_MS)
+	locks.renewal = 'live'
+	expect(await executeDeploy(deps, { runId: row.id, restarts: MAX_RUN_RESTARTS })).toEqual({ runId: row.id, status: 'skipped' })
+	expect((await db.runs.getRun(row.id))?.status).toBe('running')
+	await advance(RESTART_GRACE_S * 1000)
+	expect(await reconcileProviderRuns(deps)).toMatchObject({ failed: 1 })
+	expect(lastLogLine('logs')).toBe(RUN_INTERRUPTED_REASON)
+	await crashed.release()
+})
+
+test('a redelivery restarts no run whose provider took the work, whose cancellation was asked for, of a lane, or named by a data operation', async () => {
+	const { db, deps, advance, row, locks, crashed } = await interruptedBeforeProvider()
+	await advance(LEASE_TTL_MS)
+	locks.renewal = 'live'
+	// Only the request is recorded: settling it is the next owner's.
+	expect(await db.runs.requestRunCancellation(row.id)).not.toBeNull()
+	expect(await executeDeploy(deps, { runId: row.id })).toEqual({ runId: row.id, status: 'skipped' })
+	expect((await db.runs.getRun(row.id))?.status).toBe('running')
+	await crashed.release()
+
+	const bootstrap = await interruptedBeforeProvider()
+	bootstrap.sqlite.run('UPDATE runs SET lane = ? WHERE id = ?', ['workspace', bootstrap.row.id])
+	await bootstrap.advance(LEASE_TTL_MS)
+	bootstrap.locks.renewal = 'live'
+	expect(await executeDeploy(bootstrap.deps, { runId: bootstrap.row.id })).toEqual({ runId: bootstrap.row.id, status: 'skipped' })
+	expect((await bootstrap.db.runs.getRun(bootstrap.row.id))?.status).toBe('running')
+	await bootstrap.crashed.release()
+
+	const restoring = await interruptedBeforeProvider()
+	restoring.db.restores.namesRun = async (_appId, _env, runId) => runId === restoring.row.id
+	await restoring.advance(LEASE_TTL_MS)
+	restoring.locks.renewal = 'live'
+	expect(await executeDeploy(restoring.deps, { runId: restoring.row.id })).toEqual({ runId: restoring.row.id, status: 'skipped' })
+	expect((await restoring.db.runs.getRun(restoring.row.id))?.status).toBe('running')
+	await restoring.crashed.release()
+
+	const accepted = await interruptedBeforeProvider()
+	const held = await acquireLease(accepted.locks, 'app:prod', accepted.clock)
+	expect(held).toBeNull()
+	await accepted.advance(LEASE_TTL_MS)
+	accepted.locks.renewal = 'live'
+	const owner = await acquireLease(accepted.locks, 'app:prod', accepted.clock)
+	if (owner === null) throw new Error('lease missing')
+	expect(await accepted.db.runs.recordInitialRunExternalId(accepted.row.id, 'version', undefined, owner.fence())).toBe(true)
+	await owner.release()
+	expect(await executeDeploy(accepted.deps, { runId: accepted.row.id })).toEqual({ runId: accepted.row.id, status: 'skipped' })
+	expect((await accepted.db.runs.getRun(accepted.row.id))?.status).toBe('running')
+	await accepted.crashed.release()
 })

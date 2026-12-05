@@ -1923,11 +1923,18 @@ describe('provider-neutral run lifecycle', () => {
 		expect(inputs).toEqual([])
 	})
 
-	test('skips redelivery and defers while another run owns the lock', async () => {
+	test('restarts a redelivered run no provider took, skips one a provider took, and defers while another run owns the lock', async () => {
 		const { db } = createHarness()
 		const runningId = await seedRun(db)
 		await fixtureRuns(db.runs, makeFakeLock(db)).start(runningId, `runs/${runningId}/logs.ndjson`)
 		const inputs: ProviderDeployInput[] = []
+		// Nothing holds its lease, no provider took it and nothing was published (ADR-0044).
+		expect(
+			(await executeDeploy(makeDeps(db, makeProvider(inputs, { state: 'succeeded' })), { runId: runningId })).status,
+		).toBe('restarted')
+		expect((await requireRun(db, runningId)).status).toBe('pending')
+		await fixtureRuns(db.runs, makeFakeLock(db)).start(runningId, `runs/${runningId}/logs.ndjson`)
+		await fixtureRuns(db.runs, makeFakeLock(db)).externalId(runningId, 'version')
 		expect(
 			(await executeDeploy(makeDeps(db, makeProvider(inputs, { state: 'succeeded' })), { runId: runningId })).status,
 		).toBe('skipped')
