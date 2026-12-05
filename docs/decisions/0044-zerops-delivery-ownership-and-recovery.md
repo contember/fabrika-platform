@@ -77,10 +77,15 @@ and no data operation names it. Every step before the publication reads, or writ
 (its commit, its stored snapshot, an imported review plan, which is keyed by its review).
 
 - While the dead holder's lease still runs, the message is sent again after one lease TTL.
-- Under the free lease, one fenced write returns the run to `pending`, with the same conditions in SQL, and the message
-  is sent again carrying its restart count. The run then starts as any pending run does, and its log says it restarted.
+- Under the free lease, one fenced write returns the run to `pending`, and the message is sent again carrying its
+  restart count. The write itself rechecks the provider, publication and cancellation conditions; the dev-bootstrap and
+  data-operation checks run before it, under the same lease. The run then starts as any pending run does, and its log
+  says it restarted.
 - A message restarts its run at most twice. After that, or for any other unfinished run, the next owner settles it as
   below.
+- The maintenance reconcile leaves a run that could restart alone for ten minutes after it started, so the redelivery
+  reaches it first. A redelivery that comes later finds the run settled. On Workers it comes within minutes; the Bun
+  queue redelivers only after its 30-minute visibility timeout, so there a dropped invocation is still failed.
 
 Every cloud's provider applies these rules through one shared deploy run in `@fabrika/provider-contract`
 (`src/deploy-run.ts`): it records each checkpoint, waits for the candidate, discards an unsubmitted one when the
@@ -133,8 +138,9 @@ external work.
   before any effect (above): past the publication, the run's snapshot publication, its Operations projection and the
   provider checkpoint would each need a replay rule (see the rejected resume below). A run failed this way ends its log
   with `deploy interrupted: …; run the deploy again`, so the user knows to redeploy.
-- A run the queue dropped before its publication deploys by itself, at the cost of up to two lease TTLs. A run that
-  ends its invocation every time (a limit it always exceeds) runs three times before it fails.
+- On Workers, a run the queue dropped before its publication deploys by itself, at the cost of up to two lease TTLs.
+  A run that ends its invocation every time (a limit it always exceeds) runs three times before it fails. A run failed
+  in the reconcile's ten minutes waits that much longer before the console shows it failed.
 - Rollout: nothing to converge. A message queued by an older Control carries no restart count and restarts as one
   that never restarted; an older Control ignores the count.
 - A dead holder blocks its key for at most about 90 seconds.

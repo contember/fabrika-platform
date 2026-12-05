@@ -440,8 +440,10 @@ other environment, before the provider prepares anything, and the write maps a r
   (ADR-0044): every composition hands `runLogs`, or the reason reaches the console only. Only a redelivered message
   restarts its run (`restartInterruptedRun`): one left `running` with no external id, no provider state, no publication,
   no cancellation request, no lane and no data operation naming it. While the dead holder's lease runs it is deferred one
-  lease TTL (`INTERRUPTED_RUN_RETRY_S`); under the free lease `markRunRestarted` returns it to `pending` with the same
-  conditions in SQL, and the consumer queues it again with `restarts`, at most `MAX_RUN_RESTARTS`.
+  lease TTL (`INTERRUPTED_RUN_RETRY_S`); under the free lease `markRunRestarted` returns it to `pending` (its SQL
+  rechecks the external id, provider state, publication and cancellation; the lane and data-operation checks are
+  TypeScript under the same lease), and the consumer queues it again with `restarts`, at most `MAX_RUN_RESTARTS`.
+  `reconcileProviderRuns` leaves such a run alone for `RESTART_GRACE_S` after it started, so the redelivery wins.
   A pending run older than a run of the same environment and lane that already `succeeded` never starts (`runs.lane`
   is null except on a dev bootstrap, whose lane is its workspace): `markRunStarted`
   refuses it, also after `startRun` settled a newer run to succeeded, and then `markRunSuperseded` fails it, records

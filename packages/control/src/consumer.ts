@@ -114,7 +114,8 @@ export async function runDeployJob(
 		const next = result.waitingOn === undefined ? message : { ...message, waitingOn: result.waitingOn }
 		await env.DEPLOY_QUEUE.send(next, { delaySeconds: result.delaySeconds ?? DEPLOY_LOCK_REQUEUE_DELAY_S })
 	}
-	// The run is pending again; a failed send throws, and the redelivery of this message runs the pending run.
+	// The run is pending again; a failed send throws, and the redelivery of this message runs the pending run. That
+	// redelivery carries the old count, so the count can lag, but the queue's retry limit still bounds the restarts.
 	if (result.status === 'restarted') await env.DEPLOY_QUEUE.send({ ...message, restarts: result.restarts })
 	return result
 }

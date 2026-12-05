@@ -741,14 +741,24 @@ export const MAX_RUN_RESTARTS = 2
 export const INTERRUPTED_RUN_RETRY_S = LEASE_TTL_MS / 1000
 
 /**
- * Whether a redelivered message may restart its run (ADR-0044): one left `running` before any provider took its work, not
- * a dev bootstrap, with no cancellation asked for, and under `MAX_RUN_RESTARTS`. The lease and the publication are judged
- * by `restartInterruptedRun`.
+ * A run a redelivery may restart (ADR-0044): left `running` before any provider took its work, not a dev bootstrap, with
+ * no cancellation asked for. The publication and a data operation naming it are judged under the lease.
  */
-function mayRestart(run: RunRow, message: DeployJobMessage): boolean {
+export function awaitsRestart(run: RunRow): boolean {
 	return run.status === 'running' && run.external_run_id === null && run.provider_state_json === null
-		&& run.cancel_requested_at === null && run.lane === null && (message.restarts ?? 0) < MAX_RUN_RESTARTS
+		&& run.cancel_requested_at === null && run.lane === null
 }
+
+/** `awaitsRestart`, for a message under `MAX_RUN_RESTARTS`. */
+function mayRestart(run: RunRow, message: DeployJobMessage): boolean {
+	return awaitsRestart(run) && (message.restarts ?? 0) < MAX_RUN_RESTARTS
+}
+
+/**
+ * How long after its start the maintenance pass leaves a run `awaitsRestart` describes to its redelivery: past the dead
+ * holder's lease and one deferral (`INTERRUPTED_RUN_RETRY_S`), with room for a pre-provider phase of a few minutes.
+ */
+export const RESTART_GRACE_S = 10 * 60
 
 /**
  * Under the run's lease, which no live holder renews any more: return a run its invocation left before the provider and
