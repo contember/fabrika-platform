@@ -361,8 +361,9 @@ export const updateAppKind = requestKind<UpdateAppInput, AppBefore>({
 			summary: [ownText(`Change how ${input.appId} is built, for every environment it deploys to`)],
 			facts: [
 				...(patch.repoUrl === undefined ? [] : [change('Repository', before?.repoUrl ?? '', normalizeRepoUrl(patch.repoUrl))]),
-				// `apps.update` reads a moved app's branch from the new repository unless the request names one.
-				...(patch.repoUrl === undefined || patch.defaultBranch !== undefined || before?.repoUrl === normalizeRepoUrl(patch.repoUrl)
+				// `apps.update` reads a moved app's branch from the new repository unless the request names one; only a
+				// reader shown the before-state can tell a move from the same repository named again.
+				...(patch.repoUrl === undefined || patch.defaultBranch !== undefined || before === null || before.repoUrl === normalizeRepoUrl(patch.repoUrl)
 					? []
 					: [{ label: 'Default branch', value: ownText("the new repository's default branch, read from GitHub when approved") }]),
 				...(patch.githubInstallationId === undefined

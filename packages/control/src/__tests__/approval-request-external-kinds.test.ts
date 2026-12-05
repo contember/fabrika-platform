@@ -663,6 +663,17 @@ for (const backend of backends) {
 					label: 'Default branch',
 					value: { text: "the new repository's default branch, read from GitHub when approved", agent: false },
 				})
+				// A branch the request names, or the same repository named again, reads nothing.
+				const readsNoBranch = async (app: JsonValue) => {
+					const asked = await ask(w, 'apps.update', { appId: 'notes', app })
+					return (await getApprovalRequestUseCase(context(w, BOB), asked.id)).description.facts.map((fact) => fact.value.text)
+				}
+				expect(await readsNoBranch({ repoUrl: 'github.com/acme/notes-next', defaultBranch: 'release' })).not.toContain(
+					"the new repository's default branch, read from GitHub when approved",
+				)
+				expect(await readsNoBranch({ repoUrl: 'github.com/acme/notes.git', buildCmd: 'make' })).not.toContain(
+					"the new repository's default branch, read from GitHub when approved",
+				)
 				const approverAtApp: Who = { ...BOB, id: 'p-cy', global: false }
 				expect((await status(decide(w, id, 'approve', approverAtApp))).status).toBe(403)
 				expect((await decide(w, id, 'approve')).state).toBe('executed')
