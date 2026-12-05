@@ -53,9 +53,8 @@ exports.make = (deps) => async (event) => {
 		if (event.RequestType === 'Delete') {
 			const [l, c] = id.split('|')
 			if (l === listener && c) {
-				// Never an installation host's: the shared listener carries the platform's (ADR-0095). A certificate ACM no
-				// longer answers for is not one the listener can be serving for a platform host.
-				const names = await deps.names(c).catch(() => [])
+				// Never a platform host's (ADR-0095); only a certificate ACM lacks reads as nameless.
+				const names = await deps.names(c).catch((e) => (e && e.name === 'ResourceNotFoundException' ? [] : Promise.reject(e)))
 				const hit = reserved().find((host) => names.some((name) => covers(name, host)))
 				if (hit) throw new Error('the certificate names an installation host: ' + hit)
 				await deps.remove(listener, c)
