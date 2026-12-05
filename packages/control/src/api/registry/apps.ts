@@ -244,7 +244,25 @@ export async function newAppDefaultBranch(
 		})
 	} catch (cause) {
 		if (!(cause instanceof SourceFailure)) throw cause
-		fail(502, `could not read the default branch of ${repoUrl} from GitHub (${cause.code}); retry, or name it with defaultBranch`)
+		fail(...defaultBranchFailure(cause, repoUrl))
+	}
+}
+
+/** A refusal a retry cannot change is a 409 that names the remedy; a failure that may pass on retry is a 502. */
+function defaultBranchFailure(cause: SourceFailure, repoUrl: string): [409 | 502, string] {
+	const instead = 'or name the branch with defaultBranch'
+	switch (cause.code) {
+		// The message is Control's own (`anonymousSourceRefusal`), never GitHub's text.
+		case 'connection_required':
+			return [409, cause.message]
+		case 'installation_not_found':
+			return [409, `the GitHub App installation of the repository's owner does not cover ${repoUrl}: add the repository to it, ${instead}`]
+		case 'credentials_invalid':
+			return [409, `GitHub refused the source connection's App key for ${repoUrl}: reconcile the connection in Settings → Source, ${instead}`]
+		case 'ref_not_found':
+			return [409, `GitHub shows no repository ${repoUrl} to this installation: check the URL and the GitHub App's access, ${instead}`]
+		default:
+			return [502, `could not read the default branch of ${repoUrl} from GitHub (${cause.code}); retry, ${instead}`]
 	}
 }
 

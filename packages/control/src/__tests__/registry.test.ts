@@ -785,6 +785,13 @@ describe('onboarding + registry CRUD', () => {
 		expect(await deps.repositories.registry.getApp('unread')).toBeNull()
 		await expect(createAppUseCase(unread, { id: 'unread', repoUrl: 'https://github.com/acme/unread' })).rejects.toMatchObject({ httpStatus: 502 })
 		expect(await deps.repositories.registry.getApp('unread')).toBeNull()
+		// A refusal a retry cannot change is a 409 that names the remedy.
+		const uncovered = context(commits(() => Promise.reject(new SourceFailure('installation_not_found', 'credentials'))))
+		await expect(register(uncovered, 'uncovered', { resolveInstallationId: true })).rejects.toMatchObject({
+			httpStatus: 409,
+			message: expect.stringContaining('does not cover github.com/acme/uncovered: add the repository to it'),
+		})
+		expect(await deps.repositories.registry.getApp('uncovered')).toBeNull()
 	})
 
 	test('registerApp rejects a missing field (400) and a duplicate id (409)', async () => {
