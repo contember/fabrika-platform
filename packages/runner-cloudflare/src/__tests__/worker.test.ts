@@ -165,10 +165,11 @@ describe('VozkaRunner.startRun', () => {
 		expect(touched).toEqual([])
 	})
 
-	test("the right key proceeds to the run's container", async () => {
+	test("the right key proceeds to the run's container, and a start that gets no answer addresses it once more", async () => {
 		const { worker, touched } = harness(RUNNER_KEY)
 		await expect(worker.startRun(job)).rejects.toThrow(REACHED_CONTAINER)
-		expect(touched).toEqual([`idFromName:${await runnerInstanceName(RUNNER_KEY, RUN_ID)}`])
+		const keyed = `idFromName:${await runnerInstanceName(RUNNER_KEY, RUN_ID)}`
+		expect(touched).toEqual([keyed, keyed])
 	})
 })
 
@@ -214,14 +215,14 @@ function relayHarness(options: { postError?: Error; recovery?: RunnerStatus | nu
 }
 
 describe('VozkaRunner.startRun relay settlement', () => {
-	test('ambiguous post-POST errors still throw and leave the accepted run in flight for recovery', async () => {
+	test('a /run that throws is posted once more, then the error stands and the run is left in flight for recovery', async () => {
 		const error = new Error('POST response lost')
 		const { worker, paths, objects } = relayHarness({ postError: error, recovery: null })
 		await expect(worker.startRun(job)).rejects.toBe(error)
-		expect(paths).toEqual(['/run'])
+		expect(paths).toEqual(['/run', '/run'])
 		expect(objects.size).toBe(0)
 		expect(await worker.recoverRun(RUN_ID, RUNNER_KEY)).toBeNull()
-		expect(paths).toEqual(['/run', `recover:${RUN_ID}`])
+		expect(paths).toEqual(['/run', '/run', `recover:${RUN_ID}`])
 	})
 })
 
@@ -316,7 +317,8 @@ describe("a run's container is addressed by a keyed name", () => {
 		await expect(worker.recoverRun(RUN_ID, RUNNER_KEY)).rejects.toThrow(REACHED_CONTAINER)
 
 		const keyed = `get:${await runnerInstanceName(RUNNER_KEY, RUN_ID)}`
-		expect(touched).toEqual([keyed, keyed, keyed])
+		// startRun's second attempt addresses the same keyed instance through a fresh stub.
+		expect(touched).toEqual([keyed, keyed, keyed, keyed])
 		expect(keyed).not.toContain(RUN_ID)
 	})
 })
