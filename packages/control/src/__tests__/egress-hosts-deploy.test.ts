@@ -14,6 +14,7 @@ import { memoryCommits } from './helpers/commits'
 import { createHarness, harnessDatabase } from './helpers/harness'
 import { kitFiles, NOTES_MIGRATION } from './helpers/kit-contract'
 import { fixtureProtect, makeFakeLock } from './helpers/lock'
+import { noRunLogs } from './helpers/run-logs'
 
 const COMMIT = 'c'.repeat(40)
 const ENVELOPE = JSON.stringify({ provider: 'harbor', version: 1, payload: {} })
@@ -92,7 +93,7 @@ async function handed(crawler: boolean): Promise<string | null | undefined> {
 		secrets: new VaultSecretResolver({}),
 		lock: makeFakeLock(db),
 		queue: { send: () => Promise.resolve() },
-		logs: { put: () => Promise.resolve() },
+		logs: noRunLogs,
 		commits: { ...memoryCommits(), open: (input) => memoryCommits(files(crawler)).open(input) },
 		controlOrigin: 'https://control.acme.cz',
 		iamIssuer: 'https://iam.acme.cz',

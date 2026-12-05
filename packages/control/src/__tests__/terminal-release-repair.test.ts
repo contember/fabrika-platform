@@ -20,6 +20,7 @@ import { createHarness } from './helpers/harness'
 import { fixtureProtect, fixtureRuns } from './helpers/lock'
 import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
 import { fakeControlProvider, providerEnvironment } from './helpers/provider'
+import { noRunLogs } from './helpers/run-logs'
 
 const NOW_S = 1_700_000_000
 const NOW_MS = NOW_S * 1_000
@@ -308,7 +309,7 @@ for (const backend of ['sqlite', 'postgres']) {
 				await executeDeploy({
 					repositories,
 					lock,
-					logs: { put: async () => {} },
+					logs: noRunLogs,
 					secrets: new VaultSecretResolver({}),
 					operations,
 					commits: contractCommits('notes'),
@@ -349,7 +350,7 @@ for (const backend of ['sqlite', 'postgres']) {
 				(await executeDeploy({
 					repositories,
 					lock,
-					logs: { put: async () => {} },
+					logs: noRunLogs,
 					secrets: new VaultSecretResolver({}),
 					provider: publishingProvider,
 					commits: contractCommits('notes'),

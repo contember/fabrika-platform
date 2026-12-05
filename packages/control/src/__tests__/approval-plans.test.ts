@@ -6,7 +6,7 @@
 import type { AuthContext } from '@fabrika/auth'
 import { permits } from '@fabrika/auth-core'
 import { type ApprovalPolicy, type ApprovalSettings, STRICT_POLICY, STRICT_SETTINGS } from '@fabrika/control-contract'
-import { type BlobStore, uuidv7 } from '@fabrika/platform'
+import { uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { ControlApiError } from '../api/domain'
@@ -37,6 +37,7 @@ import { createHarness, harnessDatabase } from './helpers/harness'
 import { kitFiles } from './helpers/kit-contract'
 import { makeFakeLock } from './helpers/lock'
 import { answerChallenge, consoleTokenHeaders, type FakePasskeyIam, fakePasskeyIam, protectAsConsole } from './helpers/passkeys'
+import { noRunLogs } from './helpers/run-logs'
 
 const ORIGIN = 'https://console.example.test'
 const ENVELOPE = JSON.stringify({ provider: 'harbor', version: 1, payload: {} })
@@ -124,7 +125,7 @@ function provider(w: World, commit: { sha: string }): ControlProvider {
 }
 
 function deps(w: World, sha: string): RunDeps {
-	const logs: Pick<BlobStore, 'put'> = { put: () => Promise.resolve() }
+	const logs = noRunLogs
 	return {
 		repositories: w.db,
 		provider: provider(w, { sha }),

@@ -14,6 +14,7 @@ import {
 	type ApprovalCategory,
 	type ApprovalPolicy,
 	changeCategories,
+	CONTROL_ACTIONS,
 	DEFAULT_APPROVAL_CATEGORIES,
 	PERMISSIVE_POLICY,
 	policyFromCategories,
@@ -31,6 +32,7 @@ import { republishNamespace } from '../api/namespaces'
 import { deleteAppUseCase } from '../api/registry/apps'
 import type { RegistryUseCaseContext } from '../api/registry/context'
 import { deleteAppEnvUseCase } from '../api/registry/environments'
+import { getRunLogUseCase } from '../api/runs'
 import {
 	type ApprovalUseCaseContext,
 	completeApprovalUseCase,
@@ -66,6 +68,7 @@ import { fixtureProtect, makeFakeLock } from './helpers/lock'
 import { consoleTokenHeaders, type FakePasskeyIam, fakePasskeyIam, protectAsConsole } from './helpers/passkeys'
 import { protectionRaceScenario } from './helpers/protection-race'
 import { refusedClaimScenario } from './helpers/refused-claims'
+import { mapRunLogs } from './helpers/run-logs'
 import { fixedProxySecrets } from './helpers/vault'
 
 const COMMIT = 'c'.repeat(40)
@@ -173,12 +176,7 @@ function provider(w: World): ControlProvider {
 }
 
 function deps(w: World): RunDeps {
-	const logs: Pick<BlobStore, 'put'> = {
-		put: (key, value) => {
-			if (typeof value === 'string') w.logs.set(key, value)
-			return Promise.resolve()
-		},
-	}
+	const logs = mapRunLogs(w.logs)
 	return {
 		repositories: w.db,
 		provider: provider(w),
@@ -373,7 +371,7 @@ describe('approved access through the run lifecycle', () => {
 		expect(w.republished).toHaveLength(1)
 		expect(w.deploys).toHaveLength(1)
 		expect(w.queued).toEqual([])
-		expect(w.logs.get(`runs/${refused.runId}/logs.ndjson`)).toContain('re-pin it first')
+		expect(w.logs.get(`runs/${refused.runId}/control.ndjson`)).toContain('re-pin it first')
 		compatible = true
 		expect((await attempt()).status).toBe('succeeded')
 		expect(checks).toBe(2)
@@ -411,7 +409,7 @@ describe('approved access through the run lifecycle', () => {
 		expect(await published(w, 'stage')).toEqual({ runId: null, generation: 0 })
 		expect(w.republished).toEqual([])
 		expect(w.deploys).toEqual([])
-		expect(w.logs.get(`runs/${refused.runId}/logs.ndjson`)).toContain(`deploy failed: ${reason}`)
+		expect(w.logs.get(`runs/${refused.runId}/control.ndjson`)).toContain(`deploy failed: ${reason}`)
 
 		readable = true
 		expect((await attempt()).status).toBe('succeeded')
@@ -471,7 +469,7 @@ describe('approved access through the run lifecycle', () => {
 		expect((await published(w, 'prod')).runId).toBe(wider.runId)
 		const classification = parseClassification((await run(w, wider.runId)).classification_json ?? '')
 		expect(classification).toMatchObject({ outcome: 'widening', protected: true, baselineRunId: first.runId })
-		expect(w.logs.get(`runs/${wider.runId}/logs.ndjson`)).not.toContain('waiting for a human')
+		expect(w.logs.get(`runs/${wider.runId}/control.ndjson`)).not.toContain('waiting for a human')
 		expect(w.deploys.map((input) => input.environment.access?.contractDigest)).toEqual([DIGEST, expect.any(String)])
 	})
 
@@ -499,7 +497,7 @@ describe('approved access through the run lifecycle', () => {
 		expect(classification.baselineRunId).toBeNull()
 		expect(classification.changes.map((change) => change.line)).toContain('The application becomes the contract application `notes`')
 		expect(classification.changes.map((change) => change.line)).toContain(DELETES_NOTES_LINE)
-		expect(w.logs.get(`runs/${parked.runId}/logs.ndjson`)).toContain('waiting for a human with access.approve')
+		expect(w.logs.get(`runs/${parked.runId}/control.ndjson`)).toContain('waiting for a human with access.approve')
 		expect(await published(w, 'prod')).toEqual({ runId: null, generation: 0 })
 		expect(w.deploys).toHaveLength(1)
 		expect(w.republished.map((entry) => entry.namespace)).toEqual(['apps-stage'])
@@ -617,7 +615,7 @@ describe('approved access through the run lifecycle', () => {
 		w.contract = null
 		expect((await executeDeploy(deps(w), { runId: parked })).status).toBe('succeeded')
 		expect(w.deploys.at(-1)?.backupBeforeMigrations).toEqual({ migrations: ['0001_extra.sql', '0002_purge.sql'] })
-		expect(w.logs.get(`runs/${parked}/logs.ndjson`)).toContain('every new migration file counts as one that may change stored data')
+		expect(w.logs.get(`runs/${parked}/control.ndjson`)).toContain('every new migration file counts as one that may change stored data')
 	})
 
 	test('a migration that only overwrites data, or is not known to keep every value, is backed up too', async () => {
@@ -661,7 +659,7 @@ describe('approved access through the run lifecycle', () => {
 		for (const env of ['stage', 'prod']) {
 			const refused = await deploy(w, env)
 			expect(refused.status).toBe('failed')
-			expect(w.logs.get(`runs/${refused.runId}/logs.ndjson`)).toContain(MISSING_CONTRACT)
+			expect(w.logs.get(`runs/${refused.runId}/control.ndjson`)).toContain(MISSING_CONTRACT)
 			expect(await published(w, env)).toEqual({ runId: null, generation: 0 })
 		}
 		expect(w.deploys).toEqual([])
@@ -677,7 +675,7 @@ describe('approved access through the run lifecycle', () => {
 		w.contract = null
 		const dropped = await deploy(w, 'prod')
 		expect(dropped.status).toBe('failed')
-		expect(w.logs.get(`runs/${dropped.runId}/logs.ndjson`)).toContain(MISSING_CONTRACT)
+		expect(w.logs.get(`runs/${dropped.runId}/control.ndjson`)).toContain(MISSING_CONTRACT)
 		expect(await published(w, 'prod')).toEqual(before)
 		expect(approvedSnapshotOf(await w.db.registry.getAppEnv('notes', 'prod'))?.contract?.app).toBe('notes')
 	})
@@ -689,7 +687,7 @@ describe('approved access through the run lifecycle', () => {
 		await w.db.runs.createRun({ id: runId, appId: 'notes', env: 'stage', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
 		w.sqlite.query('UPDATE runs SET snapshot_json = ? WHERE id = ?').run(ARTIFACT_PUBLICATION, runId)
 		expect((await executeDeploy(deps(w), { runId })).status).toBe('failed')
-		expect(w.logs.get(`runs/${runId}/logs.ndjson`)).toContain(MISSING_CONTRACT)
+		expect(w.logs.get(`runs/${runId}/control.ndjson`)).toContain(MISSING_CONTRACT)
 		expect(w.deploys).toEqual([])
 	})
 
@@ -736,7 +734,7 @@ describe('approved access through the run lifecycle', () => {
 		await seed(w, 'a/../b')
 		const refused = await deploy(w, 'stage')
 		expect(refused.status).toBe('failed')
-		expect(w.logs.get(`runs/${refused.runId}/logs.ndjson`)).toContain('access: snapshot refused (root-invalid, 1 problem)')
+		expect(w.logs.get(`runs/${refused.runId}/control.ndjson`)).toContain('access: snapshot refused (root-invalid, 1 problem)')
 		expect(await published(w, 'stage')).toEqual({ runId: null, generation: 0 })
 		expect(w.deploys).toEqual([])
 	})
@@ -939,7 +937,7 @@ describe('approved access through the run lifecycle', () => {
 		const loser = await deploy(w, 'stage')
 		expect(loser.status).toBe('succeeded')
 		expect(await published(w, 'stage')).toEqual({ runId: loser.runId, generation: 3 })
-		expect(w.logs.get(`runs/${loser.runId}/logs.ndjson`)).toContain(
+		expect(w.logs.get(`runs/${loser.runId}/control.ndjson`)).toContain(
 			'another publication, registry write or protection change landed first; classifying again',
 		)
 		expect(parseClassification((await run(w, loser.runId)).classification_json ?? '').baselineRunId).toBe(winner.runId)
@@ -1001,7 +999,7 @@ describe('approved access through the run lifecycle', () => {
 		w.contract = edited("app: 'notes',", 'app: `notes${1}`,')
 		const refused = await deploy(w, 'stage')
 		expect(refused.status).toBe('failed')
-		expect(w.logs.get(`runs/${refused.runId}/logs.ndjson`)).toContain('access: snapshot refused (contract-invalid, 1 problem)')
+		expect(w.logs.get(`runs/${refused.runId}/control.ndjson`)).toContain('access: snapshot refused (contract-invalid, 1 problem)')
 		expect(await published(w, 'stage')).toEqual({ runId: null, generation: 0 })
 		expect(w.deploys).toEqual([])
 	})
@@ -2051,7 +2049,7 @@ describe('the framework release an application pins (ADR-0062)', () => {
 		w.files['bun.lock'] = frameworkLockfile('0.3.9')
 		const refused = await deploy(w, 'stage')
 		expect(refused.status).toBe('failed')
-		expect(w.logs.get(`runs/${refused.runId}/logs.ndjson`)).toContain(
+		expect(w.logs.get(`runs/${refused.runId}/control.ndjson`)).toContain(
 			`access: the application pins @fabrika/app 0.3.9, outside this platform's window; the oldest release it deploys is 0.4.0. Raise the pin as ${MIGRATION_GUIDE} describes`,
 		)
 		expect(await published(w, 'stage')).toEqual(before)
@@ -2064,7 +2062,7 @@ describe('the framework release an application pins (ADR-0062)', () => {
 		w.files['bun.lock'] = frameworkLockfile('9.0.0')
 		const refused = await deploy(w, 'stage')
 		expect(refused.status).toBe('failed')
-		expect(w.logs.get(`runs/${refused.runId}/logs.ndjson`)).toContain(
+		expect(w.logs.get(`runs/${refused.runId}/control.ndjson`)).toContain(
 			`access: the application pins @fabrika/app 9.0.0, newer than this platform's ${CHECKER_VERSION}; upgrade the platform first`,
 		)
 		expect(w.deploys).toEqual([])
@@ -2239,7 +2237,7 @@ describe('a protected environment is checked again when its run starts', () => {
 		expect(await executeDeploy(deps(w), { runId })).toEqual({ runId, status: 'failed' })
 		expect(w.deploys).toEqual([])
 		expect(w.republished).toEqual([])
-		expect(w.logs.get(`runs/${runId}/logs.ndjson`)).toContain(NOT_A_PERSON)
+		expect(w.logs.get(`runs/${runId}/control.ndjson`)).toContain(NOT_A_PERSON)
 		expect((await run(w, runId)).commit_sha).toBeNull()
 	})
 
@@ -2334,7 +2332,7 @@ describe('a protected environment is checked again when its run starts', () => {
 		// The approval queues it as an ordinary run; the restore's record, not that invocation, exempts it.
 		expect(await executeDeploy(deps(w), { runId })).toEqual({ runId, status: 'succeeded' })
 		expect(w.deploys.map((input) => input.runId)).toEqual([runId])
-		expect(w.logs.get(`runs/${runId}/logs.ndjson`) ?? '').not.toContain('is protected')
+		expect(w.logs.get(`runs/${runId}/control.ndjson`) ?? '').not.toContain('is protected')
 	})
 
 	test("a restore's deploy queued again by an approval is still refused a migration that changes stored data", async () => {
@@ -2349,7 +2347,7 @@ describe('a protected environment is checked again when its run starts', () => {
 		// knows it for a restore's deploy, where no backup can run.
 		expect(await executeDeploy(deps(w), { runId })).toEqual({ runId, status: 'failed' })
 		expect(w.deploys).toEqual([])
-		const log = w.logs.get(`runs/${runId}/logs.ndjson`) ?? ''
+		const log = w.logs.get(`runs/${runId}/control.ndjson`) ?? ''
 		expect(log).not.toContain('is protected')
 		expect(log).toContain(
 			"`0001_purge.sql` may change stored data, and the version running does not hold it: a restore's deploy brings no such migration",
@@ -2367,7 +2365,7 @@ describe('a protected environment is checked again when its run starts', () => {
 			await lease.release()
 		}
 		expect(w.deploys).toEqual([])
-		expect(w.logs.get(`runs/${runId}/logs.ndjson`)).toContain(NOT_A_PERSON)
+		expect(w.logs.get(`runs/${runId}/control.ndjson`)).toContain(NOT_A_PERSON)
 	})
 })
 
@@ -2409,7 +2407,7 @@ describe('a large application on D1', () => {
 		w.files = { ...large.files, 'db/migrations/0001_purge.sql': 'DELETE FROM notes WHERE true;' }
 		const edit = await deploy(w, 'prod')
 		expect(edit.status).toBe('failed')
-		expect(w.logs.get(`runs/${edit.runId}/logs.ndjson`)).toContain('0001_purge.sql: an applied migration changed')
+		expect(w.logs.get(`runs/${edit.runId}/control.ndjson`)).toContain('0001_purge.sql: an applied migration changed')
 		expect(w.deploys).toHaveLength(1)
 	}, 60_000)
 
@@ -2892,5 +2890,45 @@ describe('approval categories', () => {
 		expect(await status(choose(w, 'prod', [...DEFAULT_APPROVAL_CATEGORIES, 'grants'], gate))).toBe(409)
 		expect(gate.calls).toEqual([])
 		await lease?.release()
+	})
+})
+
+describe("a run's log keeps Control's lines beside the executor's (ADR-0044)", () => {
+	test('a parked, approved and restarted run keeps every Control line, in time order with the log the executor puts whole', async () => {
+		const w = world()
+		await seed(w)
+		const executing = (): RunDeps => {
+			const base = deps(w)
+			const { deploy } = base.provider
+			return {
+				...base,
+				provider: {
+					...base.provider,
+					// As the Cloudflare runner's relay does: the executor's whole log, put over its own key.
+					deploy: async (input) => {
+						await base.logs.put(`runs/${input.runId}/logs.ndjson`, `${JSON.stringify({ ts: Date.now(), stream: 'stdout', text: 'runner: deployed' })}\n`)
+						return deploy(input)
+					},
+				},
+			}
+		}
+
+		const parked = await deploy(w, 'prod')
+		expect(parked.status).toBe('awaiting_approval')
+		await approve(w, parked.runId)
+		// The approved run's message delivered again after its invocation stopped before the provider was called.
+		expect((await executeDeploy(executing(), { runId: parked.runId, restarts: 1 })).status).toBe('succeeded')
+
+		const reader = auth({ permissions: [{ action: CONTROL_ACTIONS.DEPLOY_READ, scope: null }] })
+		const { lines } = await getRunLogUseCase({ repositories: w.db, logs: mapRunLogs(w.logs), auth: reader }, parked.runId)
+		const texts = lines.map((line) => line.text)
+		const waiting = texts.findIndex((text) => text.includes('waiting for a human with access.approve'))
+		const restarted = texts.findIndex((text) => text.startsWith('restarted (1 of '))
+		const runner = texts.indexOf('runner: deployed')
+		expect(texts.filter((text) => text.startsWith('access: ')).length).toBeGreaterThan(1)
+		expect(waiting).toBeGreaterThan(0)
+		expect(restarted).toBeGreaterThan(waiting)
+		expect(runner).toBeGreaterThan(restarted)
+		expect(lines.every((line, i) => i === 0 || (lines[i - 1]?.ts ?? 0) <= line.ts)).toBe(true)
 	})
 })

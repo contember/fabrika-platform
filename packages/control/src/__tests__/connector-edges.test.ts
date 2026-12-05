@@ -17,6 +17,7 @@ import { VaultWorkloadCredentials, type WorkloadKeyIssuer } from '../workload-cr
 import { memoryCommits } from './helpers/commits'
 import { createHarness, harnessDatabase } from './helpers/harness'
 import { makeFakeLock } from './helpers/lock'
+import { mapRunLogs } from './helpers/run-logs'
 
 const COMMIT = 'c'.repeat(40)
 const ENV = 'stage'
@@ -150,12 +151,7 @@ function deps(w: World): RunDeps {
 		secrets: new VaultSecretResolver({}),
 		lock: makeFakeLock(w.db),
 		workloadCredentials: w.workloadCredentials,
-		logs: {
-			put: (key, value) => {
-				if (typeof value === 'string') w.logs.set(key, value)
-				return Promise.resolve()
-			},
-		},
+		logs: mapRunLogs(w.logs),
 		commits: {
 			...memoryCommits(),
 			open: (input) => {

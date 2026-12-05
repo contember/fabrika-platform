@@ -21,6 +21,7 @@ import type { ControlRpcDeps } from '../services'
 import { createHarness, harnessDatabase } from './helpers/harness'
 import { makeFakeLock } from './helpers/lock'
 import { rpcRequest, rpcResult } from './helpers/rpc'
+import { noRunLogs } from './helpers/run-logs'
 
 const PIN: ZeropsNamespaceOptions['proxySource'] = {
 	repository: { owner: 'example', name: 'platform' },
@@ -741,7 +742,7 @@ describe('a namespace whose update is unconfirmed', () => {
 
 		try {
 			const result = await executeDeploy(
-				{ ...republishDeps(harness), secrets: new VaultSecretResolver({}), logs: { put: () => Promise.resolve() } },
+				{ ...republishDeps(harness), secrets: new VaultSecretResolver({}), logs: noRunLogs },
 				{ runId: 'run-notes' },
 			)
 

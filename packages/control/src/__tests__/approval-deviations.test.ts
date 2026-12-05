@@ -5,7 +5,6 @@
 import { canonicalArtifactJson, canonicalJson, sha256Hex } from '@fabrika/auth-core'
 import { readContractSource } from '@fabrika/check/contract'
 import { type AccessChangeDto, type ApprovalCategory, DEFAULT_APPROVAL_CATEGORIES, gate, policyFromCategories } from '@fabrika/control-contract'
-import type { BlobStore } from '@fabrika/platform'
 import { uuidv7 } from '@fabrika/platform'
 import { migrationChecksum, readPostgresMigrationBundle } from '@fabrika/platform-node'
 import type { DataLossStatement, MigrationDataLoss } from '@fabrika/platform-node/sql'
@@ -39,6 +38,7 @@ import { BASE } from './helpers/contracts'
 import { createHarness } from './helpers/harness'
 import { AUDIT_TRIGGER_MIGRATION, kitFiles, type KitOptions, NOTES_MIGRATION } from './helpers/kit-contract'
 import { makeFakeLock } from './helpers/lock'
+import { mapRunLogs } from './helpers/run-logs'
 
 /** Whether a change waits under a category list, through the gate. */
 function waitsForApproval(changes: readonly AccessChangeDto[], categories: readonly ApprovalCategory[]): boolean {
@@ -86,12 +86,7 @@ function provider(w: World): ControlProvider {
 }
 
 function deps(w: World): RunDeps {
-	const logs: Pick<BlobStore, 'put'> = {
-		put: (key, value) => {
-			if (typeof value === 'string') w.logs.set(key, value)
-			return Promise.resolve()
-		},
-	}
+	const logs = mapRunLogs(w.logs)
 	return {
 		repositories: w.db,
 		provider: provider(w),
@@ -431,7 +426,7 @@ describe('database code in the reviewed snapshot', () => {
 		const refused = await deploy(w, 'stage')
 		expect(refused.status).toBe('failed')
 		expect(refused.classification).toBeNull()
-		const log = w.logs.get(`runs/${refused.runId}/logs.ndjson`) ?? ''
+		const log = w.logs.get(`runs/${refused.runId}/control.ndjson`) ?? ''
 		expect(log).toContain(
 			'access: snapshot refused (migrations-refused, 1 problem); `fabrika-check` names each refused statement by file and line (rule migration-refused)',
 		)
@@ -521,7 +516,7 @@ describe('a migration the environment applied, changed since', () => {
 			const refused = await deploy(w, 'stage')
 			expect({ dialect, status: refused.status, classification: refused.classification }).toEqual({ dialect, status: 'failed', classification: null })
 			expect(w.deploys).toBe(1)
-			const log = w.logs.get(`runs/${refused.runId}/logs.ndjson`) ?? ''
+			const log = w.logs.get(`runs/${refused.runId}/control.ndjson`) ?? ''
 			expect(log).toContain(`access: db/migrations/${NOTES_MIGRATION.name}: an applied migration changed; leave it ${allowed}`)
 			expect(log).toContain(`deploy failed: an applied migration changed: db/migrations/${NOTES_MIGRATION.name}; leave it ${allowed}`)
 			expect((await environment(w, 'stage')).published_run_id).toBe(published)
@@ -535,7 +530,7 @@ describe('a migration the environment applied, changed since', () => {
 		w.files = commitOf({}, [edited])
 		await publish(w, 'prod')
 		const prod = await environment(w, 'prod')
-		const log = w.logs.get(`runs/${prod.published_run_id ?? ''}/logs.ndjson`) ?? ''
+		const log = w.logs.get(`runs/${prod.published_run_id ?? ''}/control.ndjson`) ?? ''
 		expect(log).not.toContain('an applied migration changed')
 	})
 
@@ -612,7 +607,7 @@ describe("SQLite's table options in the provider's dialect", () => {
 			postgres.files = commitOf({}, [NOTES_MIGRATION, STRICT_MIGRATION])
 			const refused = await deploy(postgres, 'stage')
 			expect({ dialect, status: refused.status }).toEqual({ dialect, status: 'failed' })
-			expect(postgres.logs.get(`runs/${refused.runId}/logs.ndjson`) ?? '').toContain('access: snapshot refused (migrations-refused, 1 problem)')
+			expect(postgres.logs.get(`runs/${refused.runId}/control.ndjson`) ?? '').toContain('access: snapshot refused (migrations-refused, 1 problem)')
 		}
 	})
 })

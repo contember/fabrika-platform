@@ -18,6 +18,7 @@ import { createHarness } from './helpers/harness'
 import { flush, ManualClock, RecordingLocks } from './helpers/lease'
 import { fixtureProtect, makeFakeLock } from './helpers/lock'
 import { providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
+import { noRunLogs } from './helpers/run-logs'
 
 async function fixture() {
 	const clock = new ManualClock()
@@ -44,7 +45,7 @@ async function fixture() {
 		leaseClock: clock,
 		provider,
 		secrets: new VaultSecretResolver({}),
-		logs: { put: async () => {} },
+		logs: noRunLogs,
 		runLogs: {
 			put: async (key, value) => {
 				if (typeof value !== 'string') throw new Error('test log store accepts strings only')
@@ -57,8 +58,9 @@ async function fixture() {
 		},
 		commits: contractCommits('app'),
 	}
-	const lastLogLine = (key: string): unknown => {
-		const lines = (runLogs.get(key) ?? '').trim().split('\n')
+	/** The last line Control wrote to the run's log. */
+	const lastLogLine = (): unknown => {
+		const lines = (runLogs.get(`runs/${row.id}/control.ndjson`) ?? '').trim().split('\n')
 		const last = lines[lines.length - 1]
 		return last === undefined || last === '' ? undefined : JSON.parse(last).text
 	}
@@ -186,7 +188,7 @@ test('a no-id crash is settled only after takeover, while pending queue work is 
 	await advance(RESTART_GRACE_S * 1000)
 	expect(await reconcileProviderRuns(deps)).toMatchObject({ failed: 1, waiting: 1 })
 	expect((await db.runs.getRun('queued'))?.status).toBe('pending')
-	expect(lastLogLine('logs')).toBe(RUN_INTERRUPTED_REASON)
+	expect(lastLogLine()).toBe(RUN_INTERRUPTED_REASON)
 	await crashed.release()
 })
 
@@ -302,7 +304,7 @@ test('the next deploy settles a run a dead holder left running, within one TTL a
 	locks.renewal = 'live'
 	expect(await executeDeploy(deps, { runId: 'run-next' })).toEqual({ runId: 'run-next', status: 'succeeded' })
 	expect((await db.runs.getRun(row.id))?.status).toBe('failed')
-	expect(lastLogLine('logs')).toBe(RUN_INTERRUPTED_REASON)
+	expect(lastLogLine()).toBe(RUN_INTERRUPTED_REASON)
 	await crashed.release()
 })
 
@@ -385,7 +387,7 @@ test('a redelivery restarts a run at most MAX_RUN_RESTARTS times, then leaves it
 	expect((await db.runs.getRun(row.id))?.status).toBe('running')
 	await advance(RESTART_GRACE_S * 1000)
 	expect(await reconcileProviderRuns(deps)).toMatchObject({ failed: 1 })
-	expect(lastLogLine('logs')).toBe(RUN_INTERRUPTED_REASON)
+	expect(lastLogLine()).toBe(RUN_INTERRUPTED_REASON)
 	await crashed.release()
 })
 

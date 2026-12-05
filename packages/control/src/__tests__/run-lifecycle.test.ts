@@ -46,6 +46,7 @@ import { healthOnly } from './helpers/contracts'
 import { createHarness, harnessDatabase, queryRows } from './helpers/harness'
 import { allowAllAuth } from './helpers/iam'
 import { fixtureCatalogApplied, fixtureProtect, fixtureRuns, heldLeases, makeFakeLock } from './helpers/lock'
+import { noRunLogs } from './helpers/run-logs'
 import { createTestVault, fixedProxySecrets, testVaultKey } from './helpers/vault'
 
 const vault = await createTestVault()
@@ -219,7 +220,7 @@ function makeDeps(
 	secrets: SecretResolver = vaultSecrets,
 	lock = makeFakeLock(db),
 ): RunDeps {
-	return { repositories: db, provider, secrets, lock, logs: { put: () => Promise.resolve() }, commits: contractCommits('app') }
+	return { repositories: db, provider, secrets, lock, logs: noRunLogs, commits: contractCommits('app') }
 }
 
 /** A provider that accepts a deploy and leaves it in flight, for a later settlement to finish. */
@@ -592,7 +593,7 @@ describe('provider-neutral run lifecycle', () => {
 		expect(response.lines.map((line) => line.text)).toEqual([
 			'deploy failed: source resolve failed (ref_not_found) at https://github.com/acme/notes.git',
 		])
-		expect(stored.objects.get(`runs/${runId}/logs.ndjson`)).not.toContain('ghs_leaked')
+		expect(stored.objects.get(`runs/${runId}/control.ndjson`)).not.toContain('ghs_leaked')
 	})
 
 	test.each([
@@ -1087,11 +1088,11 @@ describe('provider-neutral run lifecycle', () => {
 
 		const deploy = executeDeploy(deps, { runId })
 		await firstStarted
-		expect(stored.puts).toEqual([`runs/${runId}/logs.ndjson`])
+		expect(stored.puts).toEqual([`runs/${runId}/control.ndjson`])
 		expect((await requireRun(db, runId)).status).toBe('running')
 		finishFirst()
 		await secondStarted
-		expect(stored.puts).toEqual([`runs/${runId}/logs.ndjson`, `runs/${runId}/logs.ndjson`])
+		expect(stored.puts).toEqual([`runs/${runId}/control.ndjson`, `runs/${runId}/control.ndjson`])
 		expect((await requireRun(db, runId)).status).toBe('running')
 		finishSecond()
 		expect(await deploy).toEqual({ runId, status: 'succeeded' })
@@ -1143,6 +1144,7 @@ describe('provider-neutral run lifecycle', () => {
 		}
 		const deps = makeDeps(db, provider)
 		deps.logs = {
+			get: () => Promise.resolve(null),
 			put: async () => {
 				startWrite()
 				await writeFinished
@@ -1167,7 +1169,7 @@ describe('provider-neutral run lifecycle', () => {
 			return { state: 'succeeded' }
 		}
 		const deps = makeDeps(db, provider)
-		deps.logs = { put: () => Promise.reject(new Error('credential-must-not-leak')) }
+		deps.logs = { get: () => Promise.resolve(null), put: () => Promise.reject(new Error('credential-must-not-leak')) }
 		const errors: string[] = []
 		const originalError = console.error
 		console.error = (...values) => errors.push(values.map(String).join(' '))
@@ -1253,7 +1255,7 @@ describe('provider-neutral run lifecycle', () => {
 		const deps = { ...makeDeps(db, unpinned), logs: stored.logs }
 		expect((await executeDeploy(deps, { runId })).status).toBe('failed')
 		expect(inputs).toEqual([])
-		expect(stored.objects.get(`runs/${runId}/logs.ndjson`)).toContain('a deploy needs the access Control approved for this environment')
+		expect(stored.objects.get(`runs/${runId}/control.ndjson`)).toContain('a deploy needs the access Control approved for this environment')
 		// A dry run deploys nothing, so it needs no approval.
 		expect((await executeDeploy(deps, { runId: await createNextRun(db), dryRun: true })).status).toBe('succeeded')
 	})
@@ -1279,7 +1281,7 @@ describe('provider-neutral run lifecycle', () => {
 		const runId = await seedRun(db)
 		expect((await executeDeploy(deps, { runId })).status).toBe('failed')
 		expect(inputs).toEqual([])
-		expect(stored.objects.get(`runs/${runId}/logs.ndjson`)).toContain('needs its proxy secret')
+		expect(stored.objects.get(`runs/${runId}/control.ndjson`)).toContain('needs its proxy secret')
 		expect((await executeDeploy(deps, { runId: await createNextRun(db), dryRun: true })).status).toBe('succeeded')
 		expect(inputs[0]?.managedEnvironment[FABRIKA_PROXY_SECRET]?.value).toBeNull()
 	})
@@ -1423,7 +1425,7 @@ describe('provider-neutral run lifecycle', () => {
 		const runId = await seedRun(db)
 		expect((await executeDeploy(deps, { runId })).status).toBe('failed')
 		expect(inputs).toEqual([])
-		expect(stored.objects.get(`runs/${runId}/logs.ndjson`)).toContain('FABRIKA_CONTROL_VAULT_KEY')
+		expect(stored.objects.get(`runs/${runId}/control.ndjson`)).toContain('FABRIKA_CONTROL_VAULT_KEY')
 		expect((await executeDeploy(deps, { runId: await createNextRun(db), dryRun: true })).status).toBe('succeeded')
 		expect(inputs[0]?.managedEnvironment[FABRIKA_OPS_KEY_DIGESTS]?.value).toBeNull()
 	})
@@ -1482,7 +1484,7 @@ describe('provider-neutral run lifecycle', () => {
 
 			expect(`${name}: ${(await executeDeploy(deps, { runId })).status}`).toBe(`${name}: failed`)
 			expect(refused).toEqual([])
-			expect(stored.objects.get(`runs/${runId}/logs.ndjson`)).toContain(
+			expect(stored.objects.get(`runs/${runId}/control.ndjson`)).toContain(
 				`delete it with \`fabrika control apps secrets delete --app=app --name=${name}\``,
 			)
 			await db.registry.deleteAppSecret('app', 'prod', name)
@@ -1875,7 +1877,7 @@ describe('provider-neutral run lifecycle', () => {
 		await db.runs.createRun({ id: runId, appId: 'app', env: 'prod', ref: 'main', trigger: 'manual', actor: 'user:test' })
 
 		expect((await executeDeploy(deps, { runId })).status).toBe('failed')
-		expect(stored.objects.get(`runs/${runId}/logs.ndjson`)).toContain(
+		expect(stored.objects.get(`runs/${runId}/control.ndjson`)).toContain(
 			'host shop.example.com is already routed to other/prod in deployment namespace apps-prod',
 		)
 		expect(inputs).toEqual([])
@@ -1976,7 +1978,7 @@ describe('provider-neutral run lifecycle', () => {
 		expect(older.status).toBe('failed')
 		expect(older.started_at).toBeNull()
 		expect(typeof older.finished_at).toBe('number')
-		const lines = (objects.get(`runs/${olderId}/logs.ndjson`) ?? '').trim().split('\n').map((line) => JSON.parse(line).text)
+		const lines = (objects.get(`runs/${olderId}/control.ndjson`) ?? '').trim().split('\n').map((line) => JSON.parse(line).text)
 		expect(lines).toEqual([`superseded by run ${newerId}`])
 		expect(await heldLeases(db)).toEqual([])
 	})
@@ -2005,7 +2007,7 @@ describe('provider-neutral run lifecycle', () => {
 		const older = await requireRun(db, olderId)
 		expect(older.status).toBe('failed')
 		expect(older.started_at).toBeNull()
-		const lines = (objects.get(`runs/${olderId}/logs.ndjson`) ?? '').trim().split('\n').map((line) => JSON.parse(line).text)
+		const lines = (objects.get(`runs/${olderId}/control.ndjson`) ?? '').trim().split('\n').map((line) => JSON.parse(line).text)
 		expect(lines).toEqual([`superseded by run ${newerId}`])
 		expect(await heldLeases(db)).toEqual([])
 	})
@@ -2029,7 +2031,7 @@ describe('provider-neutral run lifecycle', () => {
 
 		expect(inputs).toEqual([])
 		expect((await requireRun(db, olderId)).status).toBe('failed')
-		expect(objects.get(`runs/${olderId}/logs.ndjson`) ?? '').not.toContain('superseded')
+		expect(objects.get(`runs/${olderId}/control.ndjson`) ?? '').not.toContain('superseded')
 	})
 
 	test('a newer run that failed, or is still pending, supersedes nothing', async () => {

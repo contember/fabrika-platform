@@ -17,6 +17,7 @@ import { memoryCommits } from './helpers/commits'
 import { BASE } from './helpers/contracts'
 import { createHarness, type Harness } from './helpers/harness'
 import { fixtureProtect, fixtureRuns, makeFakeLock } from './helpers/lock'
+import { noRunLogs } from './helpers/run-logs'
 import { fixedProxySecrets } from './helpers/vault'
 
 // Control is the only writer of a Cloudflare run's row (ADR-0044). The runner persists its terminal
@@ -110,7 +111,7 @@ function deps(
 		proxySecrets: fixedProxySecrets,
 		secrets: new VaultSecretResolver({}),
 		lock: makeFakeLock(db),
-		logs: { put: () => Promise.resolve() },
+		logs: noRunLogs,
 		commits: memoryCommits(files),
 	}
 }

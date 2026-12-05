@@ -248,7 +248,7 @@ export const buildControlApplicationWorker = (ctx: ResourceContext, options: Con
 				: { OPERATIONS_ARTIFACT_ORIGIN: operationsArtifactOrigin }),
 		},
 		bindings: {
-			// Run logs + terminal status, keyed by run id (runs/<id>/logs.ndjson, runs/<id>/status.json).
+			// Run logs + terminal status, keyed by run id (runs/<id>/logs.ndjson, runs/<id>/control.ndjson, runs/<id>/status.json).
 			RUN_LOGS: new R2Bucket({ name: names.runLogs }),
 			// Registry + run history + the per-app-env deploy LOCKS: a `deploy_locks` row per `<app>:<env>`
 			// serializes deploys of the same target (it replaced a Durable Object — see src/deploy-locks.ts),

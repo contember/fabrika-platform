@@ -160,7 +160,7 @@ export interface RunDeps {
 	opsClock?: LeaseClock
 	/** Where a namespace rebuild a deploy could not settle is handed to a `reconcile` job. */
 	queue?: Pick<JobQueue<ControlJobMessage>, 'send'>
-	logs: Pick<BlobStore, 'put'>
+	logs: Pick<BlobStore, 'get' | 'put'>
 	/** The run-log store a settlement appends to after the run's own writer is gone; absent, its lines go to the console only. */
 	runLogs?: Pick<BlobStore, 'get' | 'put'>
 	/**
@@ -277,6 +277,11 @@ export interface PullRequestAccessJobMessage {
 export type ControlJobMessage = DeployJobMessage | NamespaceJobMessage | PullRequestAccessJobMessage
 
 export const logsKey = (runId: string): string => `runs/${runId}/logs.ndjson`
+/**
+ * Control's own lines of a run. The executor (the Cloudflare runner's relay) rewrites `logsKey` whole from its buffer, so
+ * Control never writes there; the run-log reads merge both objects by time.
+ */
+export const controlLogKey = (runId: string): string => `runs/${runId}/control.ndjson`
 
 const immutableGitObjectId = (value: string, label: string): string => {
 	const normalized = value.toLowerCase()
@@ -305,14 +310,14 @@ export function redactKnownSecrets(text: string, secrets: readonly string[]): st
 }
 
 class RunLogWriter {
-	readonly #lines: RunLogLine[] = []
+	/** Lines not yet persisted, kept across a failed write so the next one carries them. */
+	#pending: RunLogLine[] = []
 	#writeQueue: Promise<void> = Promise.resolve()
 	/** The secret values this run handed the provider. */
 	#secrets: readonly string[] = []
 
 	constructor(
-		private readonly logs: Pick<BlobStore, 'put'>,
-		private readonly key: string,
+		private readonly logs: Pick<BlobStore, 'get' | 'put'>,
 		private readonly runId: string,
 	) {}
 
@@ -324,15 +329,24 @@ class RunLogWriter {
 	log(line: string): void {
 		const text = redactKnownSecrets(line, this.#secrets)
 		console.info(`deploy run ${this.runId}: ${text}`)
-		this.#lines.push({ ts: Date.now(), stream: 'meta', text })
-		const contents = `${this.#lines.map((line) => JSON.stringify(line)).join('\n')}\n`
-		this.#writeQueue = this.#writeQueue
-			.then(() => this.logs.put(this.key, contents))
-			.catch(() => console.error(`deploy run ${this.runId}: failed to persist log output`))
+		this.#pending.push({ ts: Date.now(), stream: 'meta', text })
+		this.#writeQueue = this.#writeQueue.then(() => this.#write())
 	}
 
 	async flush(): Promise<void> {
 		await this.#writeQueue
+	}
+
+	async #write(): Promise<void> {
+		const lines = this.#pending
+		if (lines.length === 0) return
+		this.#pending = []
+		try {
+			await appendRunLog(this.logs, this.runId, lines)
+		} catch {
+			this.#pending = [...lines, ...this.#pending]
+			console.error(`deploy run ${this.runId}: failed to persist log output`)
+		}
 	}
 }
 
@@ -945,7 +959,7 @@ async function deployUnder(
 		let startedRun = await invocation.boundary()
 		if (startedRun.log_key === null) throw new Error('started run has no log key')
 		const startedLogKey = startedRun.log_key
-		const runLogs = new RunLogWriter(deps.logs, startedLogKey, runId)
+		const runLogs = new RunLogWriter(deps.logs, runId)
 		logWriter = runLogs
 		if (message.waitingOn !== undefined) {
 			runLogs.log(`waited for the backup ${message.waitingOn} to end; started ${pendingSeconds(deps, run)} s after the run was created`)
@@ -1480,7 +1494,8 @@ async function deployUnder(
 			await projectTerminalRun(deps, runId, dryRun, 'failed')
 			return { runId, status: 'failed' }
 		}
-		// The provider may have written the run's log since: append to it rather than rewrite it.
+		// The operation's outcome is the log's last line: the writer's queued lines go first.
+		await runLogs.flush()
 		await logSettlement(deps, { id: runId, log_key: startedLogKey }, line)
 		const settled = await runs.getRun(runId)
 		return { runId, status: settled?.status === 'succeeded' || settled?.status === 'failed' ? settled.status : 'running' }
@@ -2066,13 +2081,28 @@ async function projectSettled(
 	}
 }
 
-/** Append one meta line to a run's log, keeping what the provider's executor already wrote there. */
-async function appendRunLog(logs: Pick<BlobStore, 'get' | 'put'>, key: string, text: string): Promise<void> {
-	const existing = await logs.get(key)
-	const before = existing === null ? '' : await existing.text()
-	const line: RunLogLine = { ts: Date.now(), stream: 'meta', text }
-	const separator = before === '' || before.endsWith('\n') ? '' : '\n'
-	await logs.put(key, `${before}${separator}${JSON.stringify(line)}\n`)
+/** Appends in flight per run, so two writers of one process never read the same object and drop each other's lines. */
+const appending = new Map<string, Promise<void>>()
+
+/**
+ * Append lines to Control's log of a run, keeping every line an earlier invocation or settlement wrote there. Only the
+ * run's lease holder writes it, so appends serialized within the process are all the ordering it needs.
+ */
+function appendRunLog(logs: Pick<BlobStore, 'get' | 'put'>, runId: string, lines: readonly RunLogLine[]): Promise<void> {
+	const key = controlLogKey(runId)
+	const append = async (): Promise<void> => {
+		const existing = await logs.get(key)
+		const before = existing === null ? '' : await existing.text()
+		const separator = before === '' || before.endsWith('\n') ? '' : '\n'
+		await logs.put(key, `${before}${separator}${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
+	}
+	const written = (appending.get(key) ?? Promise.resolve()).then(append)
+	const settled = written.catch(() => {})
+	appending.set(key, settled)
+	void settled.then(() => {
+		if (appending.get(key) === settled) appending.delete(key)
+	})
+	return written
 }
 
 /**
@@ -2168,7 +2198,9 @@ export async function settleUnfinishedRun(deps: RunSettleDeps, invocation: RunIn
 export async function logSettlement(deps: Pick<RunDeps, 'runLogs'>, run: Pick<RunRow, 'id' | 'log_key'>, line: string): Promise<void> {
 	console.info(`deploy run ${run.id}: ${line}`)
 	if (deps.runLogs === undefined || run.log_key === null) return
-	await appendRunLog(deps.runLogs, run.log_key, line).catch(() => console.error(`deploy run ${run.id}: failed to persist log output`))
+	await appendRunLog(deps.runLogs, run.id, [{ ts: Date.now(), stream: 'meta', text: line }]).catch(() =>
+		console.error(`deploy run ${run.id}: failed to persist log output`)
+	)
 }
 
 export async function projectTerminalRun(

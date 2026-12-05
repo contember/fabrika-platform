@@ -19,7 +19,7 @@ import {
 	GitHubRequestError,
 } from '@fabrika/github-app'
 import type { GitHubReviewerDto } from '@fabrika/iam-contract'
-import { type BlobStore, uuidv7 } from '@fabrika/platform'
+import { uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import type { Database } from 'bun:sqlite'
 import { describe, expect, test } from 'bun:test'
@@ -41,6 +41,7 @@ import { BASE, edited } from './helpers/contracts'
 import { createHarness } from './helpers/harness'
 import { makeFakeLock } from './helpers/lock'
 import { consoleTokenHeaders, type FakePasskeyIam, fakePasskeyIam, protectAsConsole } from './helpers/passkeys'
+import { mapRunLogs } from './helpers/run-logs'
 
 const ORIGIN = 'https://console.example.test'
 const ENVELOPE = JSON.stringify({ provider: 'harbor', version: 1, payload: {} })
@@ -236,12 +237,7 @@ function importDeps(w: World): GitHubReviewImportDeps {
 }
 
 function deps(w: World, sha: string): RunDeps {
-	const logs: Pick<BlobStore, 'put'> = {
-		put: (key, body) => {
-			if (typeof body === 'string') w.logs.set(key, body)
-			return Promise.resolve()
-		},
-	}
+	const logs = mapRunLogs(w.logs)
 	return {
 		repositories: w.db,
 		provider: provider({ sha }),

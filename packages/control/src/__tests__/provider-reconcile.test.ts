@@ -343,11 +343,11 @@ describe('reconcileProviderRuns', () => {
 		).toMatchObject({ checked: 1, succeeded: 1 })
 
 		expect(projections).toEqual([{ runId: 'previewed', dryRun: true, outcome: 'succeeded', artifactState: 'not_applicable' }])
-		const lines = (objects.get('runs/previewed/logs.ndjson') ?? '').trim().split('\n').map((line) => JSON.parse(line))
-		expect(lines).toEqual([
-			{ ts: 1, stream: 'stdout', text: 'executor output' },
-			expect.objectContaining({ stream: 'meta', text: 'settled by reconcile' }),
-		])
+		// The executor's object stays its own; Control's line goes to Control's object, after it in time.
+		expect(objects.get('runs/previewed/logs.ndjson')).toBe(executorLine)
+		const lines = (objects.get('runs/previewed/control.ndjson') ?? '').trim().split('\n').map((line) => JSON.parse(line))
+		expect(lines).toEqual([expect.objectContaining({ stream: 'meta', text: 'settled by reconcile' })])
+		expect(lines[0].ts).toBeGreaterThan(1)
 	})
 
 	test('keeps provider-owned runs in progress when reconciliation is not a provider capability', async () => {

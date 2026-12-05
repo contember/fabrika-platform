@@ -14,6 +14,7 @@ import { VaultSecretResolver } from '../secret-resolver'
 import { contractCommits } from './helpers/commits'
 import { createHarness } from './helpers/harness'
 import { fixtureProtect, makeFakeLock } from './helpers/lock'
+import { noRunLogs } from './helpers/run-logs'
 
 const SYNC_KEY = 'release-sync-key-that-is-at-least-32-bytes'
 const COMMIT = 'a'.repeat(40)
@@ -302,7 +303,7 @@ describe('Control release projection', () => {
 			provider: controlProvider,
 			secrets: new VaultSecretResolver({}),
 			lock: makeFakeLock(harness.repositories),
-			logs: { put: () => Promise.resolve() },
+			logs: noRunLogs,
 			commits: contractCommits('notes'),
 			operations: { repository: harness.repositories.operationsReleases },
 		}
@@ -329,7 +330,7 @@ describe('Control release projection', () => {
 			provider: provider(inputs),
 			secrets: new VaultSecretResolver({}),
 			lock: makeFakeLock(harness.repositories),
-			logs: { put: () => Promise.resolve() },
+			logs: noRunLogs,
 			commits: contractCommits('notes'),
 			operations,
 		}
@@ -378,6 +379,7 @@ describe('Control release projection', () => {
 			secrets: new VaultSecretResolver({}),
 			lock: makeFakeLock(harness.repositories),
 			logs: {
+				get: () => Promise.resolve(null),
 				put: (_key, value) => {
 					if (typeof value === 'string') stored.push(value)
 					return Promise.resolve()
@@ -415,7 +417,7 @@ describe('Control release projection', () => {
 			provider: provider(inputs),
 			secrets: new VaultSecretResolver({}),
 			lock: makeFakeLock(harness.repositories),
-			logs: { put: () => Promise.resolve() },
+			logs: noRunLogs,
 			commits: contractCommits('notes'),
 			operations: {
 				repository: harness.repositories.operationsReleases,
@@ -437,7 +439,7 @@ describe('Control release projection', () => {
 				provider: provider(inputs),
 				secrets: new VaultSecretResolver({}),
 				lock: makeFakeLock(harness.repositories),
-				logs: { put: () => Promise.resolve() },
+				logs: noRunLogs,
 				commits: contractCommits('notes'),
 				operations: {
 					repository: harness.repositories.operationsReleases,
