@@ -495,33 +495,49 @@ records each of its calls.
 ## Remove an installation
 
 There is no `fabrika platform uninstall` for AWS yet. A removal is done with your own administrator credentials, in
-dependency order. This is what removing a test installation of 0.9.0-dev.66 with one application took:
+dependency order. If the service control policy from [Keep the audit trail out of reach](#keep-the-audit-trail-out-of-reach)
+is attached, it denies those credentials the trail, the `/fabrika/audit/*` log groups and the trail and audit buckets:
+delete `-ceilings` and those retained resources as the break-glass role, or after detaching the policy. This is what
+removing a test installation of 0.9.0-dev.66 with one application took:
 
-1. **Each application environment**: its ECS service in `fabrika-apps` and its namespace's proxy service (Control
+1. **The sidecar**, if the installation has one: disable its workflow, or delete the repository's Environment, so a
+   push to `fabrika.ref` cannot upgrade a half-removed installation. The GitHub OIDC provider `init` ensured is
+   account-wide: leave it unless nothing else uses it.
+2. **Each application environment**: its ECS service in `fabrika-apps` and its namespace's proxy service (Control
    created both, outside every stack), then the ECR repositories of the application and of the namespace's proxy
    (`aws ecr delete-repository --force`: CloudFormation does not delete a repository that holds images), then the
    stacks `fabrika-nh-*` (the namespace's hosts), `fabrika-app-*` and `fabrika-ns-*`, the environment's secret
-   `fabrika/apps/<app>/<env>` and the certificate of its domain.
-2. **The platform's stacks**, newest dependency first: `fabrika-platform-services`, `-setup`, `-images` (after its two
-   ECR repositories), `-runtime` (after emptying the operations and run-log buckets), `-access` (after emptying the
-   sources bucket), `-database` (after turning off the instance's deletion protection; its `DeletionPolicy: Snapshot`
-   leaves a final snapshot to delete), `-balancers`, `-network-platform`, `-network-apps`, and `-ceilings` last (after
-   stopping the `fabrika-platform` trail and deleting every object version in its bucket). Wait for each with
-   `aws cloudformation wait stack-delete-complete`. The Service Connect services of Cloud Map go with their ECS services.
-3. **What the stacks do not hold**: the four certificates of the installation's hosts, the SSM parameters under
+   `fabrika/apps/<app>/<env>` (with `--force-delete-without-recovery`: without it the secret is only scheduled for
+   deletion, and Control refuses its name until then) and the certificate of its domain.
+3. **The platform's stacks**, newest dependency first: `fabrika-platform-services`, `-setup`, `-images` (after its two
+   ECR repositories), `-runtime`, `-access`, `-database` (after turning off the instance's deletion protection; its
+   `DeletionPolicy: Snapshot` leaves a final snapshot to delete), `-balancers`, `-network-platform`, `-network-apps`,
+   then `fabrika-platform-deployer` (when there is a sidecar) and `fabrika-platform-backup` and
+   `fabrika-platform-backup-copy` (the latter in the copy region, when `--aws-backup=on`), whose roles carry the
+   boundary `-ceilings` holds, and `-ceilings` last. Wait for each with `aws cloudformation wait stack-delete-complete`.
+   The Service Connect services of Cloud Map go with their ECS services.
+4. **What the stacks do not hold**: the four certificates of the installation's hosts, the SSM parameters under
    `/fabrika/`, and the DNS records you added (each host and its certificate's validation record).
-4. **What the stacks keep on purpose** (`DeletionPolicy: Retain`): the buckets `fabrika-operations-<account id>`,
-   `fabrika-run-logs-<account id>`, `fabrika-sources-<account id>` and `fabrika-trail-<account id>`, and the log group
-   `/fabrika/audit/iam`, which also has deletion protection. Delete them yourself once nothing in them is needed, and
-   deregister the task definition revisions Control registered for each environment. An installation with the audit
-   bucket under Object Lock cannot empty it before its retention ends.
+5. **What the stacks keep on purpose** (`DeletionPolicy: Retain`): the buckets `fabrika-operations-<account id>`,
+   `fabrika-run-logs-<account id>`, `fabrika-sources-<account id>`, `fabrika-trail-<account id>` and, when
+   `--audit-bucket-retention-days` was named, `fabrika-audit-<account id>`; the log group `/fabrika/audit/iam`, which
+   also has deletion protection; and with `--aws-backup=on` the two backup vaults named `fabrika-platform`. A full
+   bucket does not hold up its stack, so none of this has to go before the stacks do. Delete them yourself once nothing
+   in them is needed, the trail's bucket last (stop the `fabrika-platform` trail if `-ceilings` is still there, delete
+   every object version, then the bucket). An audit bucket under Object Lock in compliance mode cannot be emptied or
+   deleted until its last object's retention ends, nor a compliance-locked vault while it holds a recovery point. Also
+   deregister the task definition revisions Control registered for each environment; `aws ecs delete-task-definitions`
+   then removes the inactive revisions.
 
 ## Install again
 
 A removed installation is installed again from scratch: [What you need first](#what-you-need-first), then
 [Install](#install) with the release's commit and base image, the four hosts (their certificates are requested anew,
 so add the validation records it prints), then [Point the hosts](#point-the-hosts) and
-[Admit the first administrator](#admit-the-first-administrator). The retained buckets and log group above keep their
-names, so delete them first or the stacks that create them fail. Applications are registered and deployed again; an
-environment's domain needs its certificate's validation record and a record pointing at the applications' load
-balancer before its first deploy, or the proxy has no rule for it and answers 404.
+[Admit the first administrator](#admit-the-first-administrator). The retained buckets, log group and vaults above keep
+their names, so delete them first or the stacks that create them fail. When one cannot be deleted yet (a locked audit
+bucket or vault), install without the option that creates it (`--audit-bucket-retention-days`, `--aws-backup=on`) until
+its retention ends, or install into another account. Applications are registered and deployed again; a secret deleted
+without `--force-delete-without-recovery` must be restored first (`aws secretsmanager restore-secret`, which brings back
+its old values) or its deletion awaited. An environment's domain needs its certificate's validation record and a record
+pointing at the applications' load balancer before its first deploy, or the proxy has no rule for it and answers 404.
