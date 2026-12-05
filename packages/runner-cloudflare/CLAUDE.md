@@ -51,6 +51,11 @@ bun run bootstrap
   backstop, whose thrown callbacks `@cloudflare/containers` drops (`backstopTick` reschedules instead).
   A malformed `status.json` reads as failed. The dry-run flag on a persisted status comes from the job
   (relay) or DO storage, never from the container.
+- **Until the container answers `/run`, a start that gets no answer is retried once on a fresh stub** (`src/dispatch.ts`):
+  a Durable Object call Cloudflare leaves unsettled would otherwise get `startRun` cancelled as hung and the run
+  recovered as never dispatched. Each call before that answer is bounded by a timer. After the answer nothing is
+  retried, and every call goes to the stub that answered. `RunnerContainer.deployFetch` answers a `/run` 409 once the
+  dispatch is stored, so a retry never hands the job to a fresh or finished container.
 - **Past the deadline the container is stopped before the failure is persisted** (`settleRun`'s `stop`): the gate's
   tombstone first (`containerFetch` boots a stopped container, and a live relay still polls it), then `destroy()` at
   once, not queued behind an effect a wedged container holds. A failed stop leaves the run unsettled, so the next tick

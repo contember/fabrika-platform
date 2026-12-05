@@ -16,7 +16,8 @@
 
 import { type CloudflareRunnerJob, cloudflareRunnerJobSchema, runnerJobRefusal, type RunnerStatus } from '@fabrika/provider-cloudflare/runner'
 import { WorkerEntrypoint } from 'cloudflare:workers'
-import { type ContainerLike, type RelayResult, relayRun } from './relay'
+import { dispatchingContainer, type RunContainerStub } from './dispatch'
+import { type RelayResult, relayRun } from './relay'
 import { readTerminalStatus } from './run-outcome'
 import { assertRunnerKey, runnerInstanceId } from './runner-key'
 import type { RunnerContainer } from './RunnerContainer'
@@ -34,7 +35,8 @@ const runContainer = async (env: Env, runId: string): Promise<DurableObjectStub<
 export class VozkaRunner extends WorkerEntrypoint<Env> {
 	/**
 	 * Execute one deploy run: address the container instance keyed to this `runId`, wait for its server
-	 * to come up, relay the job through it (logs + status → R2), and return the terminal status. The
+	 * to come up, relay the job through it (logs + status → R2), and return the terminal status. Until the
+	 * container answers the job, a stub that gets no answer is replaced once (`dispatch.ts`). The
 	 * caller may have been reset mid-deploy; the persisted status and the container's backstop are what
 	 * let the control plane settle the run on its next reconcile.
 	 *
@@ -54,13 +56,16 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 		}
 		await assertRunnerKey(this.env.FABRIKA_RUNNER_KEY, job.runnerKey)
 
-		const container = await runContainer(this.env, job.runId)
-		await container.startDeploy(job.runId, job.dryRun === true)
-		const relayable: ContainerLike = {
-			containerFetch: (input, init) => container.deployFetch(input, init),
-			heartbeat: () => container.heartbeat(),
+		const env = this.env
+		const open = async (): Promise<RunContainerStub> => {
+			const container = await runContainer(env, job.runId)
+			return {
+				startDeploy: () => container.startDeploy(job.runId, job.dryRun === true),
+				deployFetch: (input, init) => container.deployFetch(input, init),
+				heartbeat: () => container.heartbeat(),
+			}
 		}
-		return relayRun(relayable, this.env.RUN_LOGS, job)
+		return relayRun(dispatchingContainer(job.runId, open), env.RUN_LOGS, job)
 	}
 
 	/**

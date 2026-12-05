@@ -1,11 +1,15 @@
 // Time bounds for what a settlement reads from a container that may be wedged: a tick that waits on it
 // forever never reaches the deadline's stop.
 
-/** `work`'s result, or a rejection once `ms` have passed. The work itself is left to finish or be torn down. */
+export class TimeoutError extends Error {
+	override readonly name = 'TimeoutError'
+}
+
+/** `work`'s result, or a `TimeoutError` once `ms` have passed. The work itself is left to finish or be torn down. */
 export const withTimeout = async <T>(work: Promise<T>, ms: number): Promise<T> => {
 	let timer: ReturnType<typeof setTimeout> | undefined
 	const expired = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms)
+		timer = setTimeout(() => reject(new TimeoutError(`timed out after ${ms} ms`)), ms)
 	})
 	try {
 		return await Promise.race([work, expired])
