@@ -1,6 +1,6 @@
 {
 	"name": "@fabrika/runner-cloudflare",
-	"version": "0.9.0-dev.76",
+	"version": "0.9.0-dev.77",
 	"private": true,
 	"type": "module",
 	"exports": {
