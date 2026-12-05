@@ -114,7 +114,7 @@ import { SourceDescriptorMismatch, type SourceDescriptorMismatchDetail } from '.
 import { narrowingOf } from './iam-narrowing'
 import { type IamSchemaPort, isIamUnavailable } from './iam-schema'
 import type { InstallationBrandSource } from './installation-brand'
-import { acquireLease, type Lease, type LeaseClock, type LeaseFence, namespaceLeaseKey, runLeaseKey } from './lease'
+import { acquireLease, type Lease, LEASE_TTL_MS, type LeaseClock, type LeaseFence, namespaceLeaseKey, runLeaseKey } from './lease'
 import {
 	type InstallationMail,
 	installationMailEnvironment,
@@ -239,6 +239,8 @@ export interface DeployJobMessage {
 	dryRun?: boolean
 	/** The backup the run was deferred for (`DATA_OPERATION_WAIT_S`), which its log names once it starts. */
 	waitingOn?: string
+	/** How many times a redelivery restarted this run after its invocation stopped (`MAX_RUN_RESTARTS`); absent for none. */
+	restarts?: number
 	/** Absent on a deploy job — declared so the union discriminates and pre-namespace payloads still decode. */
 	kind?: undefined
 }
@@ -656,7 +658,7 @@ export class RunInvocation {
 	}
 }
 
-type DeployStatus = 'running' | 'awaiting_approval' | 'succeeded' | 'failed' | 'skipped' | 'deferred'
+type DeployStatus = 'running' | 'awaiting_approval' | 'succeeded' | 'failed' | 'skipped' | 'deferred' | 'restarted'
 
 /**
  * How long a run waits for a running backup of its environment before it fails as one that is not open: below
@@ -708,13 +710,21 @@ async function refreshPullRequestChecks(
 export async function executeDeploy(
 	deps: RunDeps,
 	message: DeployJobMessage,
-): Promise<{ runId: string; status: DeployStatus; waitingOn?: string }> {
+): Promise<{ runId: string; status: DeployStatus; waitingOn?: string; delaySeconds?: number; restarts?: number }> {
 	const candidate = await deps.repositories.runs.getRun(message.runId)
 	if (candidate === null) {
 		return { runId: message.runId, status: 'skipped' }
 	}
 	if (candidate.status !== 'pending') {
-		return { runId: candidate.id, status: 'skipped' }
+		if (!mayRestart(candidate, message)) return { runId: candidate.id, status: 'skipped' }
+		// The holder may still be alive; once it has not renewed for a lease TTL, its lease is free.
+		const holder = await RunInvocation.acquire(deps, candidate)
+		if (holder === null) return { runId: candidate.id, status: 'deferred', delaySeconds: INTERRUPTED_RUN_RETRY_S }
+		try {
+			return await restartInterruptedRun(deps, holder, message)
+		} finally {
+			await holder.release()
+		}
 	}
 
 	const invocation = await RunInvocation.acquire(deps, candidate)
@@ -722,6 +732,47 @@ export async function executeDeploy(
 		return { runId: candidate.id, status: 'deferred' }
 	}
 	return await deployUnder(deps, message, candidate, invocation, false)
+}
+
+/** How many times redeliveries restart one run, so a run that keeps ending its invocation fails instead of looping. */
+export const MAX_RUN_RESTARTS = 2
+
+/** A redelivery that finds its running run's lease held asks again after one lease TTL, when a dead holder's lease is free. */
+export const INTERRUPTED_RUN_RETRY_S = LEASE_TTL_MS / 1000
+
+/**
+ * Whether a redelivered message may restart its run (ADR-0044): one left `running` before any provider took its work, not
+ * a dev bootstrap, with no cancellation asked for, and under `MAX_RUN_RESTARTS`. The lease and the publication are judged
+ * by `restartInterruptedRun`.
+ */
+function mayRestart(run: RunRow, message: DeployJobMessage): boolean {
+	return run.status === 'running' && run.external_run_id === null && run.provider_state_json === null
+		&& run.cancel_requested_at === null && run.lane === null && (message.restarts ?? 0) < MAX_RUN_RESTARTS
+}
+
+/**
+ * Under the run's lease, which no live holder renews any more: return a run its invocation left before the provider and
+ * before publishing to `pending`, for the queue to run again. A data operation's run is its operation's to resume.
+ */
+async function restartInterruptedRun(
+	deps: RunDeps,
+	holder: RunInvocation,
+	message: DeployJobMessage,
+): Promise<{ runId: string; status: DeployStatus; restarts?: number }> {
+	const runId = holder.runId
+	const run = await holder.read()
+	if (run === null || !mayRestart(run, message)) return { runId, status: 'skipped' }
+	const repositories = deps.repositories
+	const operationRun = (await repositories.restores.namesRun(run.app_id, run.env, run.id))
+		|| (await repositories.relocations.namesRun(run.app_id, run.env, run.id))
+		|| (await repositories.dataOperations.revertedBy(run.app_id, run.env, run.id)) !== null
+		|| (await repositories.dataOperations.bookmarkMigrationOfRun(run.id)) !== null
+	if (operationRun) return { runId, status: 'skipped' }
+	// The write refuses a run that published: a publication's effects (proxy, IAM, Operations) are not replayed.
+	if (!(await repositories.runs.markRunRestarted(run.id, holder.lease.fence()))) return { runId, status: 'skipped' }
+	const restarts = (message.restarts ?? 0) + 1
+	console.info(`deploy run ${runId}: restart ${restarts} of ${MAX_RUN_RESTARTS}: its invocation stopped before the provider was called`)
+	return { runId, status: 'restarted', restarts }
 }
 
 /**
@@ -888,6 +939,11 @@ async function deployUnder(
 		logWriter = runLogs
 		if (message.waitingOn !== undefined) {
 			runLogs.log(`waited for the backup ${message.waitingOn} to end; started ${pendingSeconds(deps, run)} s after the run was created`)
+		}
+		if (message.restarts !== undefined) {
+			runLogs.log(
+				`restarted (${message.restarts} of ${MAX_RUN_RESTARTS}): Control's previous invocation of this run stopped before the provider was called and before anything was published`,
+			)
 		}
 		const app = await deps.repositories.registry.getApp(run.app_id)
 		const appEnv = await deps.repositories.registry.getAppEnv(run.app_id, run.env)

@@ -67,6 +67,21 @@ not replay steps. It settles the run in one of two ways:
 **Invariant:** a version whose build may have been submitted is settled only by polling it, never by
 deletion.
 
+### A run cut off before any effect starts again
+
+A queue invocation can end with no failure of Control's own: the runtime or the queue drops it (on Workers the
+invocation reads `clientDisconnected`), and the queue delivers the message again. A redelivery that finds its run
+`running` restarts it only when nothing that run did needs a replay: no provider took its work (no external run id, no
+checkpoint), the environment does not publish its snapshot, no cancellation was asked for, it is no dev bootstrap,
+and no data operation names it. Every step before the publication reads, or writes only what the run itself reads back
+(its commit, its stored snapshot, an imported review plan, which is keyed by its review).
+
+- While the dead holder's lease still runs, the message is sent again after one lease TTL.
+- Under the free lease, one fenced write returns the run to `pending`, with the same conditions in SQL, and the message
+  is sent again carrying its restart count. The run then starts as any pending run does, and its log says it restarted.
+- A message restarts its run at most twice. After that, or for any other unfinished run, the next owner settles it as
+  below.
+
 Every cloud's provider applies these rules through one shared deploy run in `@fabrika/provider-contract`
 (`src/deploy-run.ts`): it records each checkpoint, waits for the candidate, discards an unsubmitted one when the
 run fails, and implements `cancel` and `reconcile`. A provider supplies its checkpoint and its few calls on the
@@ -114,10 +129,14 @@ external work.
   keys. A newer issuer, DSN, service key or name reaching older code is benign.
 - No ownership markers, no admission of a prior binding, and no per-version service secrets. Nothing
   accumulates on the service, so nothing needs reclamation.
-- A Control restart fails or finishes an in-flight deploy; it never continues it, and it never requeues one:
-  the run's snapshot publication, its Operations projection and the provider checkpoint would each need a
-  replay rule (see the rejected resume below). A run failed this way ends its log with
-  `deploy interrupted: …; run the deploy again`, so the user knows to redeploy.
+- A Control restart fails or finishes an in-flight deploy; it never continues it. It requeues only a run cut off
+  before any effect (above): past the publication, the run's snapshot publication, its Operations projection and the
+  provider checkpoint would each need a replay rule (see the rejected resume below). A run failed this way ends its log
+  with `deploy interrupted: …; run the deploy again`, so the user knows to redeploy.
+- A run the queue dropped before its publication deploys by itself, at the cost of up to two lease TTLs. A run that
+  ends its invocation every time (a limit it always exceeds) runs three times before it fails.
+- Rollout: nothing to converge. A message queued by an older Control carries no restart count and restarts as one
+  that never restarted; an older Control ignores the count.
 - A dead holder blocks its key for at most about 90 seconds.
 - Deletion does not guarantee upload-URL revocation, stopped transfers or physical blob cleanup.
 - A long step must check the lease and cancellation at its own boundaries; a step that never yields
@@ -134,6 +153,11 @@ external work.
   build failed and did not bind values to the uploaded version.
 - **Compensating writes after a failure.** Old code can restart inside the failure window, and a late
   compensation can overwrite a newer run.
+- **Fail every run cut off before the provider, and let the person redeploy.** A dropped queue invocation then
+  failed a deploy whose redelivery was already on its way, and the restart repeats only steps before the publication,
+  which repeat safely.
+- **Restart the run inside the redelivery that frees it.** That delivery cannot record that it restarted, so a run
+  that ends every invocation would restart on every redelivery; the restart count rides on a new message instead.
 - **Resume from a multi-phase checkpoint** (staging, staged, uploaded, trigger requested, triggered)
   with checkpoint compare-and-swap and a confirmed-absence settlement protocol. Resuming saves one
   redeploy after a rare crash; it cost a replay path per phase and fenced writes on every checkpoint.

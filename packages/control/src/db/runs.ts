@@ -374,6 +374,23 @@ export class RunRepository {
 		)
 	}
 
+	/**
+	 * Return a running run to `pending` for a restart (ADR-0044): only while no provider took its work (no external id,
+	 * no provider state), nothing was published from it and no cancellation was asked for.
+	 */
+	async markRunRestarted(id: string, fence: LeaseFence): Promise<boolean> {
+		return this.mutateRun(
+			id,
+			`UPDATE runs SET status = 'pending'
+			WHERE id = ? AND status = 'running' AND cancel_requested_at IS NULL
+				AND external_run_id IS NULL AND provider_state_json IS NULL
+				AND NOT EXISTS (SELECT 1 FROM app_envs
+					WHERE app_envs.app_id = runs.app_id AND app_envs.env = runs.env AND app_envs.published_run_id = runs.id)`,
+			[id],
+			fence,
+		)
+	}
+
 	/** The newest run of the same environment and lane, created after this one, that succeeded: the run that supersedes it. */
 	async getSupersedingRun(id: string): Promise<RunRow | null> {
 		return this.d1.prepare(`SELECT newer.* FROM runs newer
