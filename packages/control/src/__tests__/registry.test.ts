@@ -1728,11 +1728,12 @@ describe('onboarding from a repository', () => {
 		defaultBranch: extra.defaultBranch ?? 'main',
 	})
 
-	test("lists each connection's repositories, marks the registered one, and reports a failed installation on its own", async () => {
+	test("lists each connection's repositories, marks every app registered from one, and reports a failed installation on its own", async () => {
 		const { deps, sqlite } = makeDeps({ provider: zeropsProvider })
 		insertSourceConnection(sqlite, 'connection-acme', 'Acme', 101)
 		insertSourceConnection(sqlite, 'connection-beta', 'Beta', 202)
 		await rpcResult(rpcRequest('apps.create', { id: 'shop', repoUrl: 'https://github.com/acme/Storefront' }), deps)
+		await rpcResult(rpcRequest('apps.create', { id: 'shop-api', repoUrl: 'https://github.com/acme/storefront' }), deps)
 		const asked: Array<{ connectionId: string; installationId: number; accountLogin: string; credentialRef: string }> = []
 		const source: SourceConnectionPort = {
 			...unusedSourceConnection('zerops'),
@@ -1768,10 +1769,10 @@ describe('onboarding from a repository', () => {
 		])
 		const [acme, beta] = listed.connections
 		expect(acme).toMatchObject({ connectionId: 'connection-acme', owner: 'acme', truncated: true, error: null })
-		expect(acme?.repositories.map((r) => [r.name, r.appId, r.defaultBranch])).toEqual([
-			['api', null, 'main'],
-			['storefront', 'shop', 'master'],
-			['wiki', null, 'main'],
+		expect(acme?.repositories.map((r) => [r.name, r.appIds, r.defaultBranch])).toEqual([
+			['api', [], 'main'],
+			['storefront', ['shop', 'shop-api'], 'master'],
+			['wiki', [], 'main'],
 		])
 		expect(acme?.repositories[0]?.repoUrl).toBe('https://github.com/acme/api')
 		expect(beta).toEqual({
@@ -1824,6 +1825,10 @@ describe('onboarding from a repository', () => {
 		})
 		await expect(inspectOnboardingRepositoryUseCase(context(commits(new SourceFailure('ref_not_found', 'resolve'))), { owner: 'acme', name: 'empty' }))
 			.rejects.toMatchObject({ httpStatus: 409, message: 'the default branch trunk of github.com/acme/empty has no commit to inspect' })
+		await expect(
+			inspectOnboardingRepositoryUseCase(context(commits(new SourceFailure('archive_rejected', 'resolve'))), { owner: 'acme', name: 'huge' }),
+		)
+			.rejects.toMatchObject({ httpStatus: 409, message: 'github.com/acme/huge is too large to inspect: name its config path instead' })
 		await expect(inspectOnboardingRepositoryUseCase(context(commits(new SourceFailure('internal', 'resolve'))), { owner: 'acme', name: 'shop' }))
 			.rejects.toMatchObject({ httpStatus: 502 })
 	})

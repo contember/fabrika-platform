@@ -32,14 +32,18 @@ export async function listOnboardingRepositoriesUseCase(c: OnboardingRepositorie
 		if (page.nextCursor === null) break
 		cursor = page.nextCursor
 	}
-	const registered = new Map((await c.repositories.registry.listApps()).map((app) => [app.repo_url.toLowerCase(), app.id]))
+	const registered = new Map<string, string[]>()
+	for (const app of await c.repositories.registry.listApps()) {
+		const key = app.repo_url.toLowerCase()
+		registered.set(key, [...(registered.get(key) ?? []), app.id].sort())
+	}
 	return { connections: await Promise.all(connections.map((connection) => connectionRepositories(c, connection, registered))) }
 }
 
 async function connectionRepositories(
 	c: OnboardingRepositoriesContext,
 	connection: GitHubSourceConnection,
-	registered: ReadonlyMap<string, string>,
+	registered: ReadonlyMap<string, readonly string[]>,
 ): Promise<OnboardingConnectionRepositoriesDto> {
 	const entry = { connectionId: connection.connectionId, owner: connection.installationAccountLogin }
 	try {
@@ -59,7 +63,7 @@ async function connectionRepositories(
 				private: repository.private,
 				archived: repository.archived,
 				defaultBranch: repository.defaultBranch,
-				appId: registered.get(normalizeRepoUrl(repoUrl).toLowerCase()) ?? null,
+				appIds: registered.get(normalizeRepoUrl(repoUrl).toLowerCase()) ?? [],
 			}
 		}).sort((a, b) => Number(a.archived) - Number(b.archived) || a.name.localeCompare(b.name))
 		return { ...entry, repositories, truncated: listed.truncated, error: null }
@@ -100,6 +104,8 @@ export async function inspectOnboardingRepositoryUseCase(
 	} catch (cause) {
 		if (!(cause instanceof SourceFailure)) throw cause
 		if (cause.code === 'ref_not_found') fail(409, `the default branch ${defaultBranch} of ${repoUrl} has no commit to inspect`)
+		// A tree past the reader's bounds stays past them on a retry.
+		if (cause.code === 'archive_rejected') fail(409, `${repoUrl} is too large to inspect: name its config path instead`)
 		const refusal = sourceRefusal(cause, repoUrl)
 		fail(refusal === null ? 502 : 409, refusal ?? `could not read ${repoUrl} from GitHub (${cause.code}); retry`)
 	}

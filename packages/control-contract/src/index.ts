@@ -68,8 +68,8 @@ export interface OnboardingRepositoryDto {
 	readonly private: boolean
 	readonly archived: boolean
 	readonly defaultBranch: string
-	/** The application already registered from this repository, if one is. */
-	readonly appId: string | null
+	/** The applications already registered from this repository; a monorepo may back several. */
+	readonly appIds: readonly string[]
 }
 
 /** One connection's installation and the repositories it can read. */
