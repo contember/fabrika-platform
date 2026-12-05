@@ -1134,7 +1134,7 @@ platform, Operations and the application, each under 10 GB; 50 GB of files, 5,00
 
 The table predates the second balancer and the installation's trail. A test installation measured in December 2026,
 with almost nothing running, cost about $100 a month in fixed costs alone (two balancers ~$39, ten addresses ~$36, a
-`db.t4g.micro` ~$17, a second CloudTrail trail $6–10); with no trail of its own by default it is about $92
+`db.t4g.micro` ~$17, a second CloudTrail trail $6–10); without that second trail (`--cloudtrail=off` where the account has its own) it is about $92
 ([ADR-0095](../decisions/0095-what-an-aws-installation-pays-for-at-rest.md), which weighs the rest).
 
 Against Zerops (about $27 single-node, $85–146 HA, 2026-11-11 figures) AWS is five to six times more for the small

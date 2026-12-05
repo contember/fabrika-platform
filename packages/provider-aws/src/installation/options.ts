@@ -11,9 +11,9 @@
 //   Backup (`backup.ts`); and how people sign in and the outbound mail. A certificate left out is the run's to find or
 //   request for exactly its host (`certificates.ts`); a retention left out is IAM's default (30 days of sign-ins, every
 //   audit event) or 30 days of log groups; the database left out is a single-zone one with 7 days of backups in the
-//   installation's region alone, the task count one, the buckets unversioned, no AWS Backup, and no CloudTrail trail of
-//   the installation's own (`--cloudtrail=on` adds one, ADR-0095). AWS Backup named takes a copy region, and a
-//   governance-mode lock and 35 days unless named.
+//   installation's region alone, the task count one, the buckets unversioned, and no AWS Backup. Whether the
+//   installation keeps a CloudTrail trail of its own (`--cloudtrail`) has no default: it is required (ADR-0095). AWS
+//   Backup named takes a copy region, and a governance-mode lock and 35 days unless named.
 // - **AWS Backup is never undone by an upgrade.** It is not turned off, its copy region does not move (the locked vault
 //   there keeps its recovery points), and a compliance-mode lock is never loosened nor its days changed: AWS refuses
 //   both once the lock's grace period ends. Governance mode may become compliance mode, and its days may change.
@@ -341,7 +341,7 @@ export function awsChoicesFrom(
 			bucketVersioning,
 			backup: backupFrom(common.region, named, held?.backup ?? null, appliedBackup),
 			auditBucketDays,
-			// Off unless named: the account's own trail, or CloudTrail's event history, is the record (ADR-0095).
+			// An install names it (`parseAwsInstallArgs`); an upgrade keeps the record's (ADR-0095).
 			cloudTrail: named.cloudTrail === undefined ? held?.cloudTrail ?? false : named.cloudTrail === 'on',
 		},
 		environment: pick('environment', base?.environment),
@@ -442,6 +442,15 @@ export function parseAwsInstallArgs(argv: readonly string[], env: Env): AwsInsta
 		return value
 	}
 	present('environment')
+	// No default: off saves money only where the account already has a trail, and where it has none (a dedicated
+	// account) it gives up everything past 90 days. The operator knows which; the run does not guess (ADR-0095).
+	if (named.cloudTrail === undefined) {
+		throw new Error(
+			`${CHOICE_FLAGS.cloudTrail[0]}=<on|off> or ${
+				CHOICE_FLAGS.cloudTrail[1]
+			} is required: on where the account and its organization keep no trail of management events, off where one already records them`,
+		)
+	}
 	const hosts = { iam: present('iamHost'), control: present('controlHost'), operations: present('operationsHost'), apps: present('appsHost') }
 	const certificates: Partial<Record<AwsCertificateSlot, string>> = {}
 	for (const slot of AWS_CERTIFICATE_SLOTS) {

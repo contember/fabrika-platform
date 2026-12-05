@@ -33,6 +33,7 @@ const RECORD = encodeAwsInstallationRecord(awsInstallChoices(
 		`--operations-certificate=${certificate(3)}`,
 		'--apps-host=apps.example.com',
 		`--apps-certificate=${certificate(4)}`,
+		'--cloudtrail=off',
 		`--commit=${'a'.repeat(40)}`,
 		`--base-image=docker.io/oven/bun@sha256:${'b'.repeat(64)}`,
 	], {}),

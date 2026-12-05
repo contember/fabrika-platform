@@ -94,9 +94,10 @@ The installation's choices (an install names each but the certificates; an upgra
                                     keeping each object that many days (FABRIKA_AWS_AUDIT_BUCKET_RETENTION_DAYS); off
                                     unless named, and never off again once made
   --cloudtrail=<on|off>             a CloudTrail trail of the installation's own, every management event in every region
-                                    (FABRIKA_AWS_CLOUDTRAIL); an install's off unless named: the account's trail, or
-                                    CloudTrail's 90 days of event history, is the record. Name on where the account
-                                    has no trail and you need more. An earlier install keeps the trail it has
+                                    (FABRIKA_AWS_CLOUDTRAIL); required by an install, no default: on where the account
+                                    and its organization keep no trail (a dedicated account: the first trail is free),
+                                    off where one already records the account (a second copy is charged per event).
+                                    An earlier install keeps the trail it has
 
 Install only: --auth-methods=<oidc|password|oidc,password> (password unless named), --oidc-issuer and
 --oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET in the environment, and --email-provider,

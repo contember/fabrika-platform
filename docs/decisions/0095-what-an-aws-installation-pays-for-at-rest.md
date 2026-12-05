@@ -42,11 +42,13 @@ Each of those is there for a reason, written down where it was decided:
 
 ## Decision
 
-1. **No CloudTrail trail of the installation's own unless the operator names one.** `--cloudtrail=on`
-   (`FABRIKA_AWS_CLOUDTRAIL`) adds the trail and its bucket to the ceilings stack, as before; an install leaves it out
-   by default. Without it, the account's own trail (or its organization's) is the record of what happened in the
-   account, and in an account with none, CloudTrail's event history: 90 days of management events in each region,
-   free, which nobody can change or delete.
+1. **The installation's own CloudTrail trail is a choice the install must name, with no default.** `--cloudtrail=on`
+   (`FABRIKA_AWS_CLOUDTRAIL`) adds the trail and its bucket to the ceilings stack, as before; `--cloudtrail=off` leaves
+   them out, and the account's own trail (or its organization's) is the record of what happened in the account. Off
+   saves money only where such a trail exists. In an account with none, which the operator guide's dedicated account
+   usually is, the installation's trail is the account's first and costs only its bucket, while off would leave only
+   CloudTrail's event history. The operator knows which account it is; the install refuses to start until the choice
+   is named.
 2. **The platform's boundary protects every trail of the account, not the installation's alone**, and every CloudTrail
    Lake event data store: no platform role, the sidecar workflow's deployer included, stops, deletes or changes one.
    An installation that relies on the account's trail has it out of the platform's reach. The account trail's bucket,
@@ -67,14 +69,19 @@ What it costs, at the same prices:
 | The installation's own CloudTrail trail |     6–10 |                     0 |
 | **Total**                               | **~100** |               **~92** |
 
-An installation that names `--cloudtrail=on` in an account without another trail pays only for its bucket, cents a
-month. Fargate, logs, S3 and traffic come on top and grow with what runs.
+"After" is an install with `--cloudtrail=off` in an account whose own trail already records it, as the test account's
+did. An installation that names `--cloudtrail=on` in an account without another trail pays only for its bucket, cents a
+month, so it costs about 92 as well. Fargate, logs, S3 and traffic come on top and grow with what runs.
 
 ## Consequences
 
-- An install records the account in its own trail only when asked. An operator whose account has no trail and needs
-  more than 90 days names `--cloudtrail=on`; the run says which record it relies on, and the operator guide's "Keep the
-  audit trail out of reach" says when to choose which.
+- Every install names `--cloudtrail`; an upgrade keeps the record's choice. The operator guide's install step and "Keep
+  the audit trail out of reach" say when to choose which, and the run says which record it relies on.
+- **What `off` gives up where no other trail records the account:** everything older than 90 days, which is the window
+  for showing who touched the audit sink (ADR-0094's guarantee against IAM's own operators); the digest-validated copy
+  (`aws cloudtrail validate-logs`); and one place to query, since event history is searched region by region. Where
+  the account's own trail records it, `off` gives up nothing of that, except that the platform's boundary cannot keep
+  the platform's roles from that trail's bucket, whose name the installation does not know.
 - The ceilings change for every installation (the trail deny now names `trail/*` and `eventdatastore/*`), so the release
   that carries this stops the sidecar workflow once and is applied with the operator's own credentials, like any
   release that changes the ceilings.
@@ -98,11 +105,21 @@ month. Fargate, logs, S3 and traffic come on top and grow with what runs.
 
 - **Keep the trail by default (rejected).** About 6–10 USD a month in an account that already has a trail, which is
   most of them, for a second copy of the same events.
+- **Off by default (rejected).** It saves the second copy where the account has a trail, but in a dedicated account
+  with none it gives up everything past 90 days to save cents, silently.
 - **Detect the account's trail at install time (rejected for now).** `DescribeTrails`, `GetTrailStatus` and
-  `GetEventSelectors` could tell whether a multi-region trail of management events is logging, and make the trail
-  only where none is. It is a new client with organization and shadow trails and advanced event selectors to read, none
-  of which could be checked against an account, and the answer can change after the install. The explicit option and
-  the guide's two cases carry the same choice without the guess.
+  `GetEventSelectors` could tell whether a multi-region trail of management events is logging, and choose for the
+  operator, or only warn. It is a new client with organization and shadow trails and advanced event selectors to read,
+  none of which could be checked against an account, and the answer can change after the install. A required choice
+  puts the same question to the operator, who knows the account, without a new call to trust. A read-only warning
+  could be added on top once a live account can check it.
+- **A trail of write events only (rejected).** `ReadWriteType: WriteOnly` (or an advanced selector with
+  `readOnly = false`) still records every stop, delete and policy change, and an idle installation's events are mostly
+  reads (`Describe*` and `List*` polling), so a second copy would cost a fraction. But the reads are evidence too:
+  `GetSecretValue`, `GetParameter` with decryption and `GetObject` on the audit buckets' configuration show who read
+  what, and the installation's own trail is meant for an account with no other, where all events cost nothing. Where
+  the account already has a trail, that trail holds the reads and the writes. The read and write split of the test
+  installation was not measured.
 
 ### One balancer for the platform and the applications (rejected, ~27 USD a month)
 
@@ -110,7 +127,9 @@ month. Fargate, logs, S3 and traffic come on top and grow with what runs.
   priorities 1–3 match their hosts before any rule Control writes, and a deny of `ModifyRule`, `DeleteRule` and
   `SetRulePriorities` on those three rule ARNs keeps them there. The target group cannot be held. With the platform
   proxy's target group in the applications' VPC, Control's role joins an application's service to it, and ECS registers
-  that application's tasks with its own role. No listener rule and no security group stops it: the balancer's group
+  that application's tasks with its own role: in the Service Authorization Reference, `ecs:CreateService` and
+  `ecs:UpdateService` take no condition key that names a load balancer or a target group, and `ecs:subnet`, which they
+  do take, cannot tell the two sides apart in one VPC. No listener rule and no security group stops it: the balancer's group
   must reach the applications' proxies, and the targets of a group are ECS's to choose. A compromised Control, or a
   bug in its scoping, then receives sign-ins and tokens with no DNS change. It would also put the platform's security
   groups and the database in the network the task runner starts tasks in.

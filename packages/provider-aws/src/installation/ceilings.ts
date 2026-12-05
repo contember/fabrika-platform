@@ -74,8 +74,8 @@ export const AWS_PASSED_TO_SERVICES: readonly string[] = ['ecs-tasks.amazonaws.c
 
 /**
  * The installation's CloudTrail trail, where it keeps one (`--cloudtrail=on`): every management event of the account,
- * in every region. Off by default: an account's first trail of management events is free, a second copy is not, and
- * most accounts already have one (ADR-0095).
+ * in every region. An install names it, with no default: an account's first trail of management events is free, a
+ * second copy is not, and only the operator knows whether the account already has one (ADR-0095).
  */
 export const AWS_AUDIT_TRAIL = 'fabrika-platform'
 /** The most days an audit bucket's Object Lock keeps an object: a hundred years, S3's own bound. */

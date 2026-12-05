@@ -44,6 +44,7 @@ const INSTALL = [
 	`--operations-certificate=${certificate(3)}`,
 	'--apps-host=apps.example.com',
 	`--apps-certificate=${certificate(4)}`,
+	'--cloudtrail=off',
 ]
 /** The certificates `INSTALL` names. */
 const NAMED = { iam: certificate(1), control: certificate(2), operations: certificate(3), apps: certificate(4) }
@@ -631,7 +632,7 @@ describe("the AWS installation's commands", () => {
 		const withoutMcp = [...INSTALL, '--apps-vpc-cidr=10.80.0.0/16', '--platform-vpc-cidr=10.81.0.0/16']
 		const retentions = '--iam-auth-log-retention-days, --iam-audit-retention-days, --log-retention-days'
 		const stacks =
-			'--database-multi-az, --database-backup-days, --database-backup-copy-region, --platform-tasks, --bucket-versioning, --aws-backup, --aws-backup-lock, --aws-backup-days, --aws-backup-copy-region, --audit-bucket-retention-days, --cloudtrail'
+			'--database-multi-az, --database-backup-days, --database-backup-copy-region, --platform-tasks, --bucket-versioning, --aws-backup, --aws-backup-lock, --aws-backup-days, --aws-backup-copy-region, --audit-bucket-retention-days'
 		await expect(run('upgrade', withoutMcp, account).result).rejects.toThrow(`(missing: --mcp-authoring, --ses-identity, ${retentions}, ${stacks})`)
 		// So is the SES identity: `none` names that there is none.
 		await expect(run('upgrade', [...withoutMcp, '--mcp-authoring=off'], account).result).rejects.toThrow(
@@ -656,7 +657,6 @@ describe("the AWS installation's commands", () => {
 			// AWS Backup named off needs nothing more of it.
 			'--aws-backup=off',
 			'--audit-bucket-retention-days=off',
-			'--cloudtrail=off',
 		]
 		const swap = (flag: string, value: string) => everything.map((arg) => (arg.startsWith(`${flag}=`) ? `${flag}=${value}` : arg))
 		// A range the network does not hold is refused, even with the record gone.

@@ -122,6 +122,7 @@ describe('the SES identity as an installation choice', () => {
 		'--region=eu-central-1',
 		`--commit=${COMMIT}`,
 		`--base-image=${BASE_IMAGE}`,
+		'--cloudtrail=off',
 		'--environment=production',
 		'--iam-host=iam.example.com',
 		'--control-host=control.example.com',
