@@ -116,16 +116,21 @@ Independently of the function, two EventBridge rules send the calls that open ei
 - a `ModifyRule`, `DeleteRule` or `SetRulePriorities` on a platform rule;
 - a `CreateRule` naming a platform host.
 
-EventBridge receives write management events as `AWS API Call via CloudTrail` whether or not a trail exists, so
-`--cloudtrail=off` does not silence them, and the minute's state check depends on no event at all. None of the guard's
-resources is reached by a grant of Control's role: no Lambda write, no EventBridge, no SNS. Their stack is under
-`fabrika-platform-`.
+EventBridge's documentation ("AWS service events delivered via AWS CloudTrail") says it receives the
+`AWS API Call via CloudTrail` events only while a trail logs the region. So the direct reports and the guard's runs on
+write calls need a trail: the installation's own (`--cloudtrail=on`) or the account's, which is what `off` assumes.
+Without one, the minute's schedule alone detects, since it reads the state and depends on no event. The guard's own
+failure is reported too: a CloudWatch alarm on the function's errors, and one on five minutes without a run, notify the
+same topic. None of the guard's resources is reached by a grant of Control's role: no Lambda write, no EventBridge, no
+CloudWatch alarm, no SNS. Their stack is under `fabrika-platform-`.
 
 **What the guard costs in availability.** ECS does not register the proxy's tasks in a group of another VPC, so the
-guard does, and ECS does not wait for that group when it replaces a task. During a platform proxy deployment on the
-shared balancer, requests can fail for about ten seconds: the new task is not yet healthy, and the one it replaces is
-already stopping. A proxy that kept serving for a few seconds after `SIGTERM` would close that gap, and is a candidate
-follow-up. The guard's Lambda runs about 45,000 times a month, within the free tier.
+guard does, and ECS does not wait for that group when it replaces a task. During every platform proxy deployment on the
+shared balancer (each platform release), requests can fail for about ten seconds, plus the delivery of the task's
+state change event and the guard's run: the new task is not yet healthy, and the one it replaces is already stopping.
+A proxy that keeps serving for a few seconds after `SIGTERM`, with a matching `stopTimeout`, would close that gap
+([backlog 319](../backlog/319-the-aws-platform-proxy-stops-without-draining.md)). The guard's Lambda runs about 45,000 times a month, and its two
+alarms cost cents.
 
 **Migration of an installation with two balancers** takes two upgrades, with no downtime when the operator moves DNS
 between them:
@@ -135,15 +140,18 @@ between them:
    balancer's subnets to the platform proxy, and the platform proxy's image trusts both balancers' subnets. The services
    add the guard while ECS still fills the old group. Both balancers serve the platform's hosts.
 2. The operator points the platform's three hosts at the applications' balancer and waits out the old record's TTL.
-3. **`--platform-balancer=shared`.** The run applies the balancers' stack unchanged (still `both`). The runtime drops
-   the old balancer's ingress, and the services drop the proxy service's `LoadBalancers`. Then the balancers' stack is
-   applied as `shared`, which deletes the platform's balancer, its group and its target group last, once nothing names
-   them.
+3. **`--platform-balancer=shared`.** The run applies the balancers' and the runtime's stacks unchanged (still `both`),
+   so the platform proxy keeps passing the old target group's health checks. The services drop the proxy service's
+   `LoadBalancers`. Only then does the runtime drop the old balancer's ingress, and then the balancers' stack is applied
+   as `shared`, which deletes the platform's balancer, its group and its target group, once nothing names them.
 
 `own` to `shared` in one step is refused, since the hosts would still point at a balancer about to go. `both` to `own`
 goes back. A namespace whose rule an earlier release put at priority 1, 2 or 3 makes step 1 fail (CloudFormation
 answers that the priority is in use, and rolls the stack back). Redeploying that namespace with this release moves its
-rule.
+rule. In step 1 the three platform rules exist on the applications' listener for the few minutes before the access
+stack adds Control's deny on them (it needs their ARNs, which the balancers' stack answers). The platform's hosts still
+point at its own balancer then, so a rule changed in that window serves nobody, and the guard, which starts with the
+services, reports it.
 
 What it costs, at the same prices:
 

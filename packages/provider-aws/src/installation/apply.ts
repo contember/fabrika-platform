@@ -255,24 +255,24 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 		await operatorOnly(AWS_BACKUP_COPY_STACK, () => apply(awsBackupCopyStack(plan, backup), undefined, input.cloudFormationIn(backup.copyRegion)))
 		await operatorOnly(AWS_BACKUP_STACK, () => apply(awsBackupStack(plan, database, backup)))
 	}
-	const runtime = awsRuntimeOutputs(
-		await apply(
-			awsRuntimeStack({
-				accountId: plan.accountId,
-				region: plan.region,
-				platform,
-				balancers: {
-					...(keepsOwn ? { platformBalancerGroupId: balancers.platformBalancerGroupId } : {}),
-					...(shared ? { sharedBalancerSubnetCidrs: apps.balancerSubnetCidrs } : {}),
-				},
-				logRetentionDays: plan.logRetentionDays,
-				bucketVersioning: plan.bucketVersioning,
-				noncurrentVersionDays: plan.database.backupDays,
-				auditBucket: plan.auditBucketDays !== null,
-				...(plan.sesIdentity === undefined ? {} : { sesIdentity: plan.sesIdentity }),
-			}),
-		),
-	)
+	// While retiring, the platform proxy keeps admitting the old balancer until the services leave its target group:
+	// dropped earlier, its health checks would fail for the minutes in between and ECS would replace the proxy's tasks.
+	const runtimeStack = (admitsOwn: boolean): AwsStack =>
+		awsRuntimeStack({
+			accountId: plan.accountId,
+			region: plan.region,
+			platform,
+			balancers: {
+				...(admitsOwn ? { platformBalancerGroupId: balancers.platformBalancerGroupId } : {}),
+				...(shared ? { sharedBalancerSubnetCidrs: apps.balancerSubnetCidrs } : {}),
+			},
+			logRetentionDays: plan.logRetentionDays,
+			bucketVersioning: plan.bucketVersioning,
+			noncurrentVersionDays: plan.database.backupDays,
+			auditBucket: plan.auditBucketDays !== null,
+			...(plan.sesIdentity === undefined ? {} : { sesIdentity: plan.sesIdentity }),
+		})
+	const runtime = awsRuntimeOutputs(await apply(runtimeStack(keepsOwn || retiring)))
 	await apply(awsAccessStack(awsPlatformAccessInput({ plan, apps, balancers, runtime }), plan.logRetentionDays))
 	await apply(awsImagesStack({ accountId: plan.accountId, region: plan.region }, plan.logRetentionDays))
 	const state: AwsPlatformState = { plan, apps, platform, balancers, database, runtime }
@@ -299,8 +299,12 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 			tasks: plan.platformTasks,
 		}),
 	)
-	// The migration's last step: nothing names the platform's balancer any more, so its stack drops it.
-	if (retiring) awsBalancersOutputs(await apply(balancersStack('shared')))
+	// The migration's last steps, once the proxy's service names only the shared balancer: the proxy's group stops
+	// naming the old balancer's (its deletion would otherwise fail on the reference), then the old balancer goes.
+	if (retiring) {
+		await apply(runtimeStack(false))
+		awsBalancersOutputs(await apply(balancersStack('shared')))
+	}
 	for (const name of parameters.withdrawn) {
 		if (await input.secrets.deleteSecret(name, signal)) log(`aws: deleted ${name}, which no task names any more`)
 	}

@@ -535,9 +535,10 @@ describe('one balancer for the platform and the applications (ADR-0095)', () => 
 		const events: string[] = []
 		await applyAwsPlatform(run({ events, cloudFormation, ecs, plan: { ...plan, platformBalancer: 'shared' } }).input)
 		const stacks = events.filter((event) => event.startsWith('update '))
-		// The balancers' stack unchanged first; the runtime and the services drop the old balancer; then it goes.
-		expect(stacks.indexOf(`update ${AWS_SERVICES_STACK}`)).toBeLessThan(stacks.lastIndexOf(`update ${AWS_BALANCERS_STACK}`))
-		expect(stacks.indexOf(`update ${AWS_RUNTIME_STACK}`)).toBeLessThan(stacks.lastIndexOf(`update ${AWS_BALANCERS_STACK}`))
+		// The services leave the old target group first; only then does the proxy's group stop admitting the old balancer,
+		// and the old balancer goes last. Before that, the runtime is unchanged: the proxy keeps passing its health checks.
+		expect(stacks.slice(-3)).toEqual([`update ${AWS_SERVICES_STACK}`, `update ${AWS_RUNTIME_STACK}`, `update ${AWS_BALANCERS_STACK}`])
+		expect(stacks.filter((event) => event === `update ${AWS_RUNTIME_STACK}`)).toHaveLength(1)
 		expect(proxyService(cloudFormation).Properties.LoadBalancers).toBeUndefined()
 		expect(template(cloudFormation, AWS_BALANCERS_STACK).Resources.PlatformBalancer).toBeUndefined()
 		expect(template(cloudFormation, AWS_BALANCERS_STACK).Resources.SharedIamRule).toBeDefined()

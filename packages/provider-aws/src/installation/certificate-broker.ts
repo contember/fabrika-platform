@@ -52,7 +52,14 @@ exports.make = (deps) => async (event) => {
 	try {
 		if (event.RequestType === 'Delete') {
 			const [l, c] = id.split('|')
-			if (l === listener && c) await deps.remove(listener, c)
+			if (l === listener && c) {
+				// Never an installation host's: the shared listener carries the platform's (ADR-0095). A certificate ACM no
+				// longer answers for is not one the listener can be serving for a platform host.
+				const names = await deps.names(c).catch(() => [])
+				const hit = reserved().find((host) => names.some((name) => covers(name, host)))
+				if (hit) throw new Error('the certificate names an installation host: ' + hit)
+				await deps.remove(listener, c)
+			}
 		} else {
 			// Fail closed on its own checks: no configuration refuses everything, as does a certificate of another form,
 			// account or region than the listener's.

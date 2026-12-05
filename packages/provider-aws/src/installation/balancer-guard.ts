@@ -13,11 +13,14 @@
 //   and no other rule may forward to it. Control's role may not change, move or delete the three (`access.ts`); the guard
 //   reports what any other principal did.
 // - **When.** Every minute, on every task state change of the platform proxy's service, and on every write call that
-//   touches the shared listener's rules, the group's targets or an ECS service's balancers (`AWS API Call via CloudTrail`,
-//   which EventBridge receives for write management events with or without a trail). It reads the state each time, so
-//   a lost event costs at most a minute. The calls that open either way in (a change of the platform's rules, a join to
-//   its target group) also go to the alert topic directly from EventBridge, so their report does not depend on the
-//   function.
+//   touches the shared listener's rules, the group's targets or an ECS service's balancers (`AWS API Call via CloudTrail`).
+//   It reads the state each time, so a lost event costs at most a minute. The calls that open either way in (a change of
+//   the platform's rules, a join to its target group) also go to the alert topic directly from EventBridge, so their
+//   report does not depend on the function. EventBridge's documentation says it receives those calls only while a trail
+//   logs the region, the installation's own (`--cloudtrail=on`) or the account's: without one, the schedule alone
+//   detects, within a minute.
+// - **Its own failure.** A run that fails, or five minutes without a run, raises an alarm on the same topic: the
+//   accepted risk rests on the guard running.
 //
 // It reports; it does not prevent. An application's task that ECS joins is sent the platform's requests from when it
 // passes the group's health check (10 seconds) until the guard removes it, which is ADR-0095's accepted risk.
@@ -25,9 +28,9 @@
 // The source is plain CommonJS, inline (at most 4,096 characters), over the SDK the runtime carries; `make` takes its
 // calls as a parameter, so the tests run it against a fake.
 //
-// UNVERIFIED: that the Lambda runtime carries the ECS, Elastic Load Balancing and SNS clients, that EventBridge receives
-// those write calls without a trail, the event patterns' matching of fields inside arrays, and that a target outside the
-// VPC takes `AvailabilityZone: all`, follow AWS's documentation; none was checked against an account.
+// UNVERIFIED: that the Lambda runtime carries the ECS, Elastic Load Balancing and SNS clients, the event patterns'
+// matching of fields inside arrays, that CloudWatch publishes to a topic whose policy names it as here, and that a target
+// outside the VPC takes `AvailabilityZone: all`, follow AWS's documentation; none was checked against an account.
 
 import type { JsonValue } from '@fabrika/provider-contract'
 import { AWS_PLATFORM_PATH, awsPlatformBoundaryArn } from './access'
@@ -38,7 +41,10 @@ export const AWS_BALANCER_GUARD = 'fabrika-balancer-guard'
 /** The topic the guard and the event rules report to; the operator subscribes to it. */
 export const AWS_ALERT_TOPIC = 'fabrika-platform-alerts'
 
-/** The guard's source: `index.handler` over the SDK, `make` over any call. */
+/**
+ * The guard's source: `index.handler` over the SDK, `make` over any call. It reads the targets before the tasks, so runs
+ * may overlap: a target another run registers in between is already among the tasks read, and is never removed.
+ */
 export const AWS_BALANCER_GUARD_SOURCE = String.raw`'use strict'
 const list = (key) => (process.env[key] || '').split(',').filter(Boolean)
 const number = (ip) => ip.split('.').reduce((n, part) => n * 256 + Number(part), 0)
@@ -59,6 +65,7 @@ exports.make = (call) => async () => {
 		throw new Error('the guard is not configured')
 	}
 	const alerts = []
+	const targets = ((await call('elb', 'DescribeTargetHealth', { TargetGroupArn: group })).TargetHealthDescriptions || []).map((d) => d.Target)
 	const arns = (await call('ecs', 'ListTasks', { cluster, serviceName: service, desiredStatus: 'RUNNING' })).taskArns || []
 	const tasks = arns.length === 0 ? [] : (await call('ecs', 'DescribeTasks', { cluster, tasks: arns })).tasks || []
 	const own = new Set()
@@ -70,7 +77,6 @@ exports.make = (call) => async () => {
 			}
 		}
 	}
-	const targets = ((await call('elb', 'DescribeTargetHealth', { TargetGroupArn: group })).TargetHealthDescriptions || []).map((d) => d.Target)
 	const extra = targets.filter((target) => !own.has(target.Id))
 	for (const target of extra) if (!cidrs.some((cidr) => inside(target.Id, cidr))) alerts.push('a foreign target ' + target.Id + ' was in the platform proxy target group; removed')
 	const missing = [...own].filter((ip) => !targets.some((target) => target.Id === ip))
@@ -187,8 +193,8 @@ export function awsBalancerGuardResources(input: AwsBalancerGuardInput): Record<
 				Role: { 'Fn::GetAtt': ['BalancerGuardRole', 'Arn'] },
 				Timeout: 30,
 				MemorySize: 128,
-				// One run at a time: the schedule and the events never race over the same targets.
-				ReservedConcurrentExecutions: 1,
+				// No reserved concurrency, which a new account's quota may not leave room for: runs that overlap are safe,
+				// since each reads the targets before the tasks.
 				Code: { ZipFile: AWS_BALANCER_GUARD_SOURCE },
 				Environment: {
 					Variables: {
@@ -265,22 +271,46 @@ export function awsBalancerGuardResources(input: AwsBalancerGuardInput): Record<
 			}),
 		],
 	}, 'topic')
-	// EventBridge publishes the two reporting rules' events; nothing else may.
+	// The detection rests on the guard running: a run that fails, or five minutes without one, is reported too.
+	const alarm = (logical: string, description: string, metric: string, comparison: string, threshold: number): void => {
+		resources[logical] = {
+			Type: 'AWS::CloudWatch::Alarm',
+			Properties: {
+				AlarmDescription: `fabrika: ${description}`,
+				Namespace: 'AWS/Lambda',
+				MetricName: metric,
+				Dimensions: [{ Name: 'FunctionName', Value: { Ref: 'BalancerGuard' } }],
+				Statistic: 'Sum',
+				Period: 300,
+				EvaluationPeriods: 1,
+				Threshold: threshold,
+				ComparisonOperator: comparison,
+				TreatMissingData: metric === 'Invocations' ? 'breaching' : 'notBreaching',
+				AlarmActions: [topic],
+			},
+		}
+	}
+	alarm('GuardFailing', 'the balancer guard fails', 'Errors', 'GreaterThanOrEqualToThreshold', 1)
+	alarm('GuardSilent', 'the balancer guard has not run for five minutes', 'Invocations', 'LessThanThreshold', 1)
+	const from = (service: string, logicals: readonly string[]): JsonValue => ({
+		Effect: 'Allow',
+		Principal: { Service: service },
+		Action: 'sns:Publish',
+		Resource: topic,
+		Condition: { ArnEquals: { 'aws:SourceArn': logicals.map((logical) => ({ 'Fn::GetAtt': [logical, 'Arn'] })) } },
+	})
+	// EventBridge publishes the two reporting rules' events and CloudWatch the two alarms; besides them only the guard's
+	// role, through its own policy.
 	resources['AlertTopicPolicy'] = {
 		Type: 'AWS::SNS::TopicPolicy',
 		Properties: {
 			Topics: [topic],
 			PolicyDocument: {
 				Version: '2012-10-17',
-				Statement: [{
-					Effect: 'Allow',
-					Principal: { Service: 'events.amazonaws.com' },
-					Action: 'sns:Publish',
-					Resource: topic,
-					Condition: {
-						ArnEquals: { 'aws:SourceArn': ['AlertPlatformRules', 'AlertProxyTargets'].map((logical) => ({ 'Fn::GetAtt': [logical, 'Arn'] })) },
-					},
-				}],
+				Statement: [
+					from('events.amazonaws.com', ['AlertPlatformRules', 'AlertProxyTargets']),
+					from('cloudwatch.amazonaws.com', ['GuardFailing', 'GuardSilent']),
+				],
 			},
 		},
 	}

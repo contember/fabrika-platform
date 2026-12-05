@@ -100,6 +100,13 @@ describe("the shared balancer's guard", () => {
 		expect(fake.of('Publish')).toEqual([{ TopicArn: TOPIC, Subject: 'fabrika: the shared balancer', Message: expect.stringContaining('10.80.0.7') }])
 	})
 
+	test('reads the targets before the tasks, so an overlapping run never removes a target another run just registered', async () => {
+		const fake = account({ tasks: [task('10.81.0.10')], targets: [], rules: PLATFORM_RULES })
+		await make(fake.call)({})
+		const order = fake.calls.map((c) => c.command)
+		expect(order.indexOf('DescribeTargetHealth')).toBeLessThan(order.indexOf('ListTasks'))
+	})
+
 	test("a task's address outside the platform's subnets is never registered", async () => {
 		const fake = account({ tasks: [task('10.80.0.5')], targets: [], rules: PLATFORM_RULES })
 		expect(await make(fake.call)({})).toMatchObject({ registered: [] })
@@ -178,5 +185,20 @@ describe("the guard's resources", () => {
 		expect(JSON.stringify(resources.AlertPlatformRules.Properties.EventPattern)).toContain(RULE(1))
 		expect(resources.AlertPlatformRules.Properties.Targets).toEqual([{ Id: 'topic', Arn: { Ref: 'AlertTopic' } }])
 		expect(resources.AlertTopic.Properties.TopicName).toBe(AWS_ALERT_TOPIC)
+	})
+
+	test('a failing or silent guard raises an alarm on the topic; no reserved concurrency to outgrow a new account', () => {
+		expect(resources.GuardFailing.Properties).toMatchObject({ MetricName: 'Errors', Threshold: 1, AlarmActions: [{ Ref: 'AlertTopic' }] })
+		expect(resources.GuardSilent.Properties).toMatchObject({
+			MetricName: 'Invocations',
+			ComparisonOperator: 'LessThanThreshold',
+			TreatMissingData: 'breaching',
+			AlarmActions: [{ Ref: 'AlertTopic' }],
+		})
+		const principals = resources.AlertTopicPolicy.Properties.PolicyDocument.Statement.map((s: { Principal: { Service: string } }) =>
+			s.Principal.Service
+		)
+		expect(principals).toEqual(['events.amazonaws.com', 'cloudwatch.amazonaws.com'])
+		expect(resources.BalancerGuard.Properties.ReservedConcurrentExecutions).toBeUndefined()
 	})
 })

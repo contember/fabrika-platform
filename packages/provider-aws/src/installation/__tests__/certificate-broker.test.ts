@@ -160,6 +160,22 @@ describe('the certificate broker', () => {
 		expect(nothing.calls.some((call) => call.startsWith('remove'))).toBe(false)
 	})
 
+	test("a delete never removes an installation host's certificate, which the shared listener carries (ADR-0095)", async () => {
+		for (const names of [['iam.example.com'], ['*.example.com']]) {
+			const forged = fake(names)
+			await make(forged.deps)(event('Delete', { ListenerArn: LISTENER, CertificateArn: CERTIFICATE }, `${LISTENER}|${CERTIFICATE}`))
+			expect(forged.calls.some((call) => call.startsWith('remove'))).toBe(false)
+			expect(forged.answers[0]).toMatchObject({ Status: 'FAILED', Reason: expect.stringContaining('installation host') })
+		}
+		// One ACM no longer answers for is removed: it serves no platform host.
+		const gone = fake([])
+		const missing = async (): Promise<readonly string[]> => {
+			throw new Error('ResourceNotFoundException')
+		}
+		await make({ ...gone.deps, names: missing })(event('Delete', { ListenerArn: LISTENER, CertificateArn: CERTIFICATE }, `${LISTENER}|${CERTIFICATE}`))
+		expect(gone.calls).toContain(`remove ${LISTENER} ${CERTIFICATE}`)
+	})
+
 	test('a failing call still answers CloudFormation, with its reason', async () => {
 		const { answers, deps } = fake(['notes.example.org'])
 		await make({ ...deps, add: async () => Promise.reject(new Error('TooManyCertificates')) })(

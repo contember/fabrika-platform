@@ -42,8 +42,10 @@ events in every region: another would be a second copy, charged per event. See
 (`FABRIKA_AWS_PLATFORM_BALANCER`). One balancer saves about 27 USD a month. In exchange, the platform proxy's target
 group is one that Control's role, used against its code, could join an application's task to. A guard detects and
 removes such a target within a minute, but nothing prevents it. With `own`, the platform keeps a balancer of its own in
-its own network, where that join is impossible. ADR-0095 weighs the two. The guard reports to the SNS topic
-`fabrika-platform-alerts`. Subscribe an address that somebody reads:
+its own network, where that join is impossible. ADR-0095 weighs the two. The guard checks every minute. It also reacts
+at once to the calls that open the hole, but only while a CloudTrail trail logs the region: the installation's own
+(`--cloudtrail=on`) or the account's. The guard reports to the SNS topic `fabrika-platform-alerts`, and so do two
+alarms, for a guard that fails or stops running. Subscribe an address that somebody reads:
 `aws sns subscribe --topic-arn arn:aws:sns:<region>:<account id>:fabrika-platform-alerts --protocol email --notification-endpoint <address>`,
 then confirm it from the message SNS sends.
 
@@ -230,6 +232,10 @@ to one without an outage, in three steps:
 
 `--platform-balancer=own` from `both` goes back. From `own`, `shared` is refused, since the hosts would still point at
 the balancer it deletes. Subscribe to the alert topic (see [Install](#install)) at step 1.
+
+**Expect a short gap on every upgrade with one balancer.** When an upgrade replaces the platform proxy's task, IAM,
+Control and the console can fail requests for about ten seconds, plus the guard's run, because ECS does not wait for
+the shared balancer's target group (backlog 319).
 
 ### Retention
 
