@@ -709,8 +709,12 @@ export const assertWorkspaceImports = async (): Promise<void> => {
 			workspaces.push(parseWorkspace(await readFile(join(ROOT, manifest), 'utf8'), dirname(manifest)))
 		}
 	}
+	// A tracked file deleted in the working tree has nothing to import; an empty list would pass vacuously.
 	const tracked = (await run(['git', 'ls-files', '-z'])).stdout.split('\0').filter((path) => WORKSPACE_SOURCE_FILE.test(path))
-	const files = await Promise.all(tracked.map(async (path) => ({ path, text: await readFile(join(ROOT, path), 'utf8') })))
+	const present = (await Promise.all(tracked.map(async (path) => (await Bun.file(join(ROOT, path)).exists()) ? path : null)))
+		.filter((path) => path !== null)
+	if (workspaces.length === 0 || present.length === 0) throw new Error('No workspace sources found to check for undeclared imports')
+	const files = await Promise.all(present.map(async (path) => ({ path, text: await readFile(join(ROOT, path), 'utf8') })))
 	const violations = undeclaredWorkspaceImports(root, workspaces, files)
 	if (violations.length > 0) throw new Error(`Workspaces import @fabrika/* packages they do not declare:\n  ${violations.join('\n  ')}`)
 }

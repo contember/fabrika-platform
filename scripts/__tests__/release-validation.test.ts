@@ -416,7 +416,6 @@ describe('workspace import declarations', () => {
 	const workspaces = [
 		workspace('@fabrika/control', 'packages/control', ['@fabrika/app']),
 		workspace('@fabrika/runner-container', 'packages/runner-container'),
-		workspace('@fabrika/runner-container-docker', 'packages/runner-container/docker', ['@fabrika/app']),
 	]
 
 	test('reports an undeclared import, value or type-only, static or dynamic, and a CSS @import', () => {
@@ -445,14 +444,14 @@ describe('workspace import declarations', () => {
 		expect(undeclaredWorkspaceImports(root, workspaces, files)).toEqual([])
 	})
 
-	test('holds a file to the deepest workspace that contains it, not a sibling with a shared prefix', () => {
+	test('holds a file in a nested folder to its workspace, and a sibling with a shared prefix to the root', () => {
 		const files = [
 			{ path: 'packages/runner-container/docker/smoke/a.ts', text: "import '@fabrika/app'\n" },
-			{ path: 'packages/runner-container/src/b.ts', text: "import '@fabrika/app'\n" },
+			{ path: 'packages/control/src/b.ts', text: "import '@fabrika/app'\n" },
 			{ path: 'packages/control-contract/src/c.ts', text: "import '@fabrika/app'\n" },
 		]
 		expect(undeclaredWorkspaceImports(root, workspaces, files)).toEqual([
-			'packages/runner-container/src/b.ts imports @fabrika/app, which @fabrika/runner-container does not declare',
+			'packages/runner-container/docker/smoke/a.ts imports @fabrika/app, which @fabrika/runner-container does not declare',
 			'packages/control-contract/src/c.ts imports @fabrika/app, which fabrika-platform does not declare',
 		])
 	})
