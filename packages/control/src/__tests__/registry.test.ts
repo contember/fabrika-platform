@@ -553,7 +553,7 @@ describe('onboarding + registry CRUD', () => {
 		audited.length = 0
 		const installationWide = recording(authWithActions([CONTROL_ACTIONS.APP_MANAGE]))
 		expect((await update('unbound', { repoUrl: 'https://github.com/acme/other', resolveInstallationId: true }, installationWide)).status).toBe(200)
-		expect(await stored('unbound')).toEqual({ repo: 'github.com/acme/other', connection: 'connection-acme', branch: 'next' })
+		expect(await stored('unbound')).toEqual({ repo: 'github.com/acme/other', connection: 'connection-acme', branch: 'main' })
 		expect(audited).toEqual([
 			expect.objectContaining({
 				action: 'app.update',
@@ -795,6 +795,65 @@ describe('onboarding + registry CRUD', () => {
 			message: expect.stringContaining('does not cover github.com/acme/uncovered: add the repository to it'),
 		})
 		expect(await deps.repositories.registry.getApp('uncovered')).toBeNull()
+	})
+
+	test("an app moved to another repository takes that repository's default branch unless the request names one", async () => {
+		const { deps, sqlite } = makeDeps({ provider: zeropsProvider })
+		insertSourceConnection(sqlite, 'connection-acme', 'Acme', 101)
+		const asked: { repoUrl: string; binding: string | null }[] = []
+		const context = (answer: () => Promise<string>): RegistryUseCaseContext => ({
+			repositories: deps.repositories,
+			reservedHosts: [],
+			provider: deps.provider,
+			auth: deps.auth,
+			signal: new AbortController().signal,
+			commits: {
+				...memoryCommits(),
+				defaultBranch: (input) => {
+					asked.push({ repoUrl: input.repoUrl, binding: input.sourceBinding?.connectionId ?? null })
+					return answer()
+				},
+			},
+		})
+		const master = context(() => Promise.resolve('master'))
+		const trunk = context(() => Promise.resolve('trunk'))
+		await createAppUseCase(master, { id: 'moved', repoUrl: 'https://github.com/acme/old', resolveInstallationId: true })
+		asked.length = 0
+		const stored = async () => {
+			const row = await deps.repositories.registry.getApp('moved')
+			return { repo: row?.repo_url, branch: row?.default_branch }
+		}
+
+		// The same repository keeps its stored branch and reads nothing.
+		expect((await updateAppUseCase(trunk, 'moved', { repoUrl: 'https://github.com/acme/old.git', buildCmd: 'bun run build' })).defaultBranch)
+			.toBe('master')
+		expect(asked).toEqual([])
+
+		// A branch Control cannot read is never guessed: the move is refused and nothing changes.
+		const unread = context(() => Promise.reject(new SourceFailure('internal', 'resolve')))
+		await expect(updateAppUseCase(unread, 'moved', { repoUrl: 'https://github.com/acme/new' })).rejects.toMatchObject({
+			httpStatus: 502,
+			message: expect.stringContaining('could not read the default branch of github.com/acme/new'),
+		})
+		const uncovered = context(() => Promise.reject(new SourceFailure('installation_not_found', 'credentials')))
+		await expect(updateAppUseCase(uncovered, 'moved', { repoUrl: 'https://github.com/acme/new' })).rejects.toMatchObject({
+			httpStatus: 409,
+			message: expect.stringContaining('does not cover github.com/acme/new: add the repository to it'),
+		})
+		expect(await stored()).toEqual({ repo: 'github.com/acme/old', branch: 'master' })
+
+		// A new repository's branch is read through the app's binding.
+		asked.length = 0
+		expect((await updateAppUseCase(trunk, 'moved', { repoUrl: 'https://github.com/acme/new' })).defaultBranch).toBe('trunk')
+		expect(asked).toEqual([{ repoUrl: 'github.com/acme/new', binding: 'connection-acme' }])
+		expect(await stored()).toEqual({ repo: 'github.com/acme/new', branch: 'trunk' })
+
+		// A branch the request names is taken as it is.
+		asked.length = 0
+		expect((await updateAppUseCase(trunk, 'moved', { repoUrl: 'https://github.com/acme/other', defaultBranch: 'release' })).defaultBranch)
+			.toBe('release')
+		expect(asked).toEqual([])
+		expect(await stored()).toEqual({ repo: 'github.com/acme/other', branch: 'release' })
 	})
 
 	test('registerApp rejects a missing field (400) and a duplicate id (409)', async () => {
