@@ -1,5 +1,5 @@
 import { GITHUB_SOURCE_APP_EVENTS, type GitHubCheckRunsState, type GitHubSourceAppEvent, type GitHubSourceOwnerType } from '@fabrika/control-contract'
-import { type GitHubAppIdentity, type GitHubAppInstallation, GitHubRateLimitError } from '@fabrika/github-app'
+import { type GitHubAppIdentity, type GitHubAppInstallation, type GitHubInstallationRepositories, GitHubRateLimitError } from '@fabrika/github-app'
 import type { Vault } from '../../vault'
 import { cancelled, SourceFailure, SourceRateLimited, throwIfAborted } from '../source/failure'
 import { readGitHubAppCredential, type SourceGitHubClient, type SourceGitHubClientFactory } from './credentials'
@@ -65,6 +65,8 @@ export interface SourceConnectionPort {
 	verifyInstallations(input: SourceInstallationVerificationInput): Promise<SourceInstallationVerification>
 	/** One installation by id, as GitHub holds it now: `missing` once it is gone; a throw when another account owns it. */
 	readInstallation(input: SourceInstallationReadInput): Promise<SourceInstallationVerification>
+	/** The repositories the installation can read, through a token that holds `metadata: read` only. */
+	listRepositories(input: SourceInstallationReadInput): Promise<GitHubInstallationRepositories>
 }
 
 export interface SourceConnectionsOptions {
@@ -121,6 +123,11 @@ export function createSourceConnections(options: SourceConnectionsOptions): Sour
 				input,
 				async (client) =>
 					installationVerification(await abortable(client.getInstallation(input.installationId, input.accountLogin, input.signal), input.signal)),
+			),
+		listRepositories: (input) =>
+			withClient(
+				input,
+				(client) => abortable(client.listInstallationRepositories(input.installationId, input.accountLogin, input.signal), input.signal),
 			),
 	}
 }

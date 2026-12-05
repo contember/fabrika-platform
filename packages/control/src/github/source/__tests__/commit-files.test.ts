@@ -80,3 +80,44 @@ describe("the repository's default branch", () => {
 		await expect((await read(() => new Response(null, { status: 404 }), true)).branch).rejects.toMatchObject({ code: 'ref_not_found' })
 	})
 })
+
+describe("a branch's paths", () => {
+	test('resolve the branch once, then read its tree, with the bound token', async () => {
+		const sha = 'a'.repeat(40)
+		const tree = 'b'.repeat(40)
+		const calls: Array<[string, string | null]> = []
+		const metadata = new GitHubMetadataClient({
+			fetch: async (input, init) => {
+				const url = input.toString()
+				calls.push([url, new Headers(init?.headers).get('authorization')])
+				if (url.endsWith('/commits/trunk')) return Response.json({ sha, commit: { tree: { sha: tree } } })
+				if (url.endsWith(`/commits/${sha}`)) return Response.json({ sha, commit: { tree: { sha: tree } } })
+				if (url.includes(`/git/trees/${tree}`)) {
+					return Response.json({
+						sha: tree,
+						truncated: false,
+						tree: [
+							{ path: 'apps', type: 'tree', mode: '040000', sha: tree },
+							{ path: 'apps/fabrika.config.ts', type: 'blob', mode: '100644', sha },
+							{ path: 'link', type: 'blob', mode: '120000', sha },
+						],
+					})
+				}
+				return new Response(null, { status: 404 })
+			},
+		})
+		const paths = await gitHubCommitSource(metadata, {
+			repositoryToken: () => Promise.resolve('bound-token'),
+			ownerConnectionToken: () => Promise.reject(new Error('a bound read names its connection')),
+		}).branchPaths({
+			repoUrl: 'github.com/acme/notes',
+			branch: 'trunk',
+			sourceBinding: { connectionId: 'connection-acme', installationId: 101 },
+			signal: new AbortController().signal,
+		})
+
+		expect([...paths]).toEqual(['apps/fabrika.config.ts'])
+		expect(calls[0]).toEqual(['https://api.github.com/repos/acme/notes/commits/trunk', 'Bearer bound-token'])
+		expect(calls.every(([, authorization]) => authorization === 'Bearer bound-token')).toBe(true)
+	})
+})

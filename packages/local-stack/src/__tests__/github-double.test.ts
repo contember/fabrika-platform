@@ -81,6 +81,24 @@ describe('the GitHub App double', () => {
 		expect(github.canRead(`Bearer ${token}`, { owner: BETA.owner, name: LOCAL_SOURCE_APPLICATION_REPOSITORY.name })).toBe(false)
 		expect(github.canRead('Bearer ghs_unminted', LOCAL_SOURCE_APPLICATION_REPOSITORY)).toBe(false)
 	})
+
+	test("lists the installation's repositories to the production client through a token that reads none of them", async () => {
+		const github = await double()
+		const alpha = await client(github, ALPHA.githubAppId, localGitHubAppKey(apps, ALPHA.connectionId))
+		expect(await alpha.listInstallationRepositories(ALPHA.installationId, ALPHA.owner)).toEqual({
+			repositories: [{
+				owner: LOCAL_SOURCE_APPLICATION_REPOSITORY.owner,
+				name: LOCAL_SOURCE_APPLICATION_REPOSITORY.name,
+				private: true,
+				archived: false,
+				defaultBranch: 'main',
+			}],
+			truncated: false,
+		})
+		const beta = await client(github, BETA.githubAppId, localGitHubAppKey(apps, BETA.connectionId))
+		expect(await beta.listInstallationRepositories(BETA.installationId, BETA.owner)).toEqual({ repositories: [], truncated: false })
+		expect((await github.appFetch(`${API}/installation/repositories`, { headers: { authorization: 'Bearer ghs_unminted' } })).status).toBe(401)
+	})
 })
 
 describe('a private fixture repository behind the double', () => {

@@ -1,0 +1,114 @@
+import type {
+	InspectOnboardingRepositoryRequest,
+	OnboardingConnectionRepositoriesDto,
+	OnboardingRepositoriesResponse,
+	OnboardingRepositoryInspectionDto,
+} from '@fabrika/control-contract'
+import type { GitHubSourceConnection } from '../../github/connections/model'
+import { ownerConnection } from '../../github/connections/owner-source'
+import type { SourceConnectionPort } from '../../github/connections/port'
+import { SourceFailure } from '../../github/source/failure'
+import { normalizeRepoUrl } from '../../github/triggers/push-event'
+import { fail } from '../domain'
+import { newAppDefaultBranch, sourceRefusal } from './apps'
+import type { RegistryUseCaseContext } from './context'
+
+const CONFIG_FILE = 'fabrika.config.ts'
+const CONNECTION_PAGE_SIZE = 100
+
+export interface OnboardingRepositoriesContext extends RegistryUseCaseContext {
+	readonly source: SourceConnectionPort
+}
+
+/**
+ * Every repository the installations of the connected GitHub Apps can read, per connection. One installation GitHub
+ * does not list is reported on its own entry and never fails the others.
+ */
+export async function listOnboardingRepositoriesUseCase(c: OnboardingRepositoriesContext): Promise<OnboardingRepositoriesResponse> {
+	const connections: GitHubSourceConnection[] = []
+	for (let cursor: string | undefined;;) {
+		const page = await c.repositories.githubConnections.listConnections({ limit: CONNECTION_PAGE_SIZE, ...(cursor === undefined ? {} : { cursor }) })
+		connections.push(...page.items)
+		if (page.nextCursor === null) break
+		cursor = page.nextCursor
+	}
+	const registered = new Map((await c.repositories.registry.listApps()).map((app) => [app.repo_url.toLowerCase(), app.id]))
+	return { connections: await Promise.all(connections.map((connection) => connectionRepositories(c, connection, registered))) }
+}
+
+async function connectionRepositories(
+	c: OnboardingRepositoriesContext,
+	connection: GitHubSourceConnection,
+	registered: ReadonlyMap<string, string>,
+): Promise<OnboardingConnectionRepositoriesDto> {
+	const entry = { connectionId: connection.connectionId, owner: connection.installationAccountLogin }
+	try {
+		const listed = await c.source.listRepositories({
+			credentialRef: connection.appCredentialRef,
+			connectionId: connection.connectionId,
+			installationId: connection.installationId,
+			accountLogin: connection.installationAccountLogin,
+			signal: c.signal,
+		})
+		const repositories = listed.repositories.map((repository) => {
+			const repoUrl = `https://github.com/${repository.owner}/${repository.name}`
+			return {
+				owner: repository.owner,
+				name: repository.name,
+				repoUrl,
+				private: repository.private,
+				archived: repository.archived,
+				defaultBranch: repository.defaultBranch,
+				appId: registered.get(normalizeRepoUrl(repoUrl).toLowerCase()) ?? null,
+			}
+		}).sort((a, b) => Number(a.archived) - Number(b.archived) || a.name.localeCompare(b.name))
+		return { ...entry, repositories, truncated: listed.truncated, error: null }
+	} catch (cause) {
+		if (c.signal.aborted) throw cause
+		return { ...entry, repositories: [], truncated: false, error: listingFailure(cause) }
+	}
+}
+
+function listingFailure(cause: unknown): string {
+	if (cause instanceof SourceFailure && cause.code === 'rate_limited') return 'GitHub is rate-limiting this installation; retry in a minute'
+	if (cause instanceof SourceFailure && cause.code === 'credentials_invalid') {
+		return "GitHub refused this connection's App key or installation: reconcile the connection in Settings → Source"
+	}
+	return 'GitHub did not list the repositories of this installation; retry'
+}
+
+/**
+ * What registration derives from a repository: its default branch and the paths of its fabrika config modules, read
+ * through the owner's connection at the head of that branch. Nothing is evaluated.
+ */
+export async function inspectOnboardingRepositoryUseCase(
+	c: RegistryUseCaseContext,
+	input: InspectOnboardingRepositoryRequest,
+): Promise<OnboardingRepositoryInspectionDto> {
+	const commits = c.commits
+	if (commits === undefined) fail(503, 'Control has no source reader to inspect the repository with')
+	const repoUrl = normalizeRepoUrl(`https://github.com/${input.owner}/${input.name}`)
+	const binding = await ownerConnection(c.repositories.githubConnections, input.owner)
+	if (binding === null) fail(409, `${input.owner} has no GitHub source connection: connect its GitHub App in Settings → Source`)
+	const defaultBranch = await newAppDefaultBranch(c, undefined, repoUrl, {
+		githubConnectionId: binding.connectionId,
+		githubInstallationId: binding.installationId,
+	})
+	let paths: ReadonlySet<string>
+	try {
+		paths = await commits.branchPaths({ repoUrl, branch: defaultBranch, sourceBinding: binding, signal: c.signal })
+	} catch (cause) {
+		if (!(cause instanceof SourceFailure)) throw cause
+		if (cause.code === 'ref_not_found') fail(409, `the default branch ${defaultBranch} of ${repoUrl} has no commit to inspect`)
+		const refusal = sourceRefusal(cause, repoUrl)
+		fail(refusal === null ? 502 : 409, refusal ?? `could not read ${repoUrl} from GitHub (${cause.code}); retry`)
+	}
+	return { owner: input.owner, name: input.name, defaultBranch, configPaths: configPaths(paths) }
+}
+
+/** The root's config module first, then by depth and path; a vendored copy under `node_modules` is no application's. */
+function configPaths(paths: ReadonlySet<string>): string[] {
+	return [...paths]
+		.filter((path) => (path === CONFIG_FILE || path.endsWith(`/${CONFIG_FILE}`)) && !path.split('/').includes('node_modules'))
+		.sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))
+}

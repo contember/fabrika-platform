@@ -56,8 +56,11 @@ import type {
 	GitHubSourceConnectionListInput,
 	GitHubSourceConnectionListResponse,
 	GitHubSourceConnectionStatusDto,
+	InspectOnboardingRepositoryRequest,
 	InstallationDto,
 	ListResponse,
+	OnboardingRepositoriesResponse,
+	OnboardingRepositoryInspectionDto,
 	PlanDeploymentNamespaceRequest,
 	PlanDeploymentNamespaceResponse,
 	ProviderBackupsResponse,
@@ -222,6 +225,11 @@ export interface ControlRpcContract {
 		unlink: RpcProcedure<void, GitHubAccountLinkDto>
 	}
 	apps: {
+		/** What onboarding offers and derives: global `app.manage`, the same right `register` takes. */
+		repositories: {
+			list: RpcProcedure<void, OnboardingRepositoriesResponse>
+			inspect: RpcProcedure<InspectOnboardingRepositoryRequest, OnboardingRepositoryInspectionDto>
+		}
 		list: RpcProcedure<void, ListResponse<AppDto>>
 		get: RpcProcedure<AppIdInput, AppDto>
 		create: RpcProcedure<CreateAppRequest, AppDto>

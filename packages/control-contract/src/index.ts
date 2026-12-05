@@ -59,6 +59,49 @@ export interface GitHubSourceRepositoryDto {
 	readonly name: string
 }
 
+/** A repository a connection's GitHub App installation can read, as onboarding offers it. */
+export interface OnboardingRepositoryDto {
+	readonly owner: string
+	readonly name: string
+	/** `https://github.com/<owner>/<name>`, what `register` takes. */
+	readonly repoUrl: string
+	readonly private: boolean
+	readonly archived: boolean
+	readonly defaultBranch: string
+	/** The application already registered from this repository, if one is. */
+	readonly appId: string | null
+}
+
+/** One connection's installation and the repositories it can read. */
+export interface OnboardingConnectionRepositoriesDto {
+	readonly connectionId: string
+	/** The account the installation belongs to: an organization or a personal account. */
+	readonly owner: string
+	readonly repositories: readonly OnboardingRepositoryDto[]
+	/** The installation holds more repositories than one listing returns. */
+	readonly truncated: boolean
+	/** Why GitHub did not list this installation's repositories; `null` when it did. */
+	readonly error: string | null
+}
+
+export interface OnboardingRepositoriesResponse {
+	readonly connections: readonly OnboardingConnectionRepositoriesDto[]
+}
+
+export interface InspectOnboardingRepositoryRequest {
+	readonly owner: string
+	readonly name: string
+}
+
+/** What registration derives from a repository's default branch; nothing of it is evaluated. */
+export interface OnboardingRepositoryInspectionDto {
+	readonly owner: string
+	readonly name: string
+	readonly defaultBranch: string
+	/** Every `fabrika.config.ts` at the head of the default branch, the repository root's first. */
+	readonly configPaths: readonly string[]
+}
+
 /** Who owns a connection's GitHub App: an organization, or a personal account. */
 export type GitHubSourceOwnerType = 'Organization' | 'User'
 

@@ -1,6 +1,6 @@
 import type { AuthContext, DomainEvent } from '@fabrika/auth'
 import { gitHubAccountCallbackUrl, type GitHubSourceAppEvent } from '@fabrika/control-contract'
-import type { CreatedGitHubApp } from '@fabrika/github-app'
+import type { CreatedGitHubApp, GitHubInstallationRepositories } from '@fabrika/github-app'
 import { describe, expect, test } from 'bun:test'
 import { GitHubAccountRepository } from '../db/github-accounts'
 import type { Env } from '../env'
@@ -131,6 +131,10 @@ class FakeSourceConnection implements SourceConnectionPort {
 				? this.installation
 				: { status: 'missing' },
 		)
+	}
+
+	listRepositories(): Promise<GitHubInstallationRepositories> {
+		return Promise.reject(new Error('the setup workflow lists no repositories'))
 	}
 }
 

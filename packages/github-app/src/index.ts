@@ -61,6 +61,8 @@ export type {
 	GitHubAppManifestInput,
 	GitHubAppWebhookConfig,
 	GitHubAppWebhookUpdate,
+	GitHubInstallationRepositories,
+	GitHubInstallationRepository,
 	GitHubInstallationToken,
 	GitHubRepositoryTokenRequest,
 	GitHubUser,
