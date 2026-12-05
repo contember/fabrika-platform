@@ -135,6 +135,8 @@ describe('a private fixture repository behind the double', () => {
 		const { token } = await mint(github)
 		const branch = await metadataFetch(`${APPLICATION}/commits/${encodeURIComponent('refs/heads/main')}`, withToken(token))
 		expect(await branch.json()).toMatchObject({ sha: FIXTURE.commitSha })
+		expect(await (await metadataFetch(APPLICATION, withToken(token))).json()).toEqual({ default_branch: 'main' })
+		expect((await metadataFetch(APPLICATION, withToken(undefined))).status).toBe(404)
 		const redirect = await downloadFetch(`${APPLICATION}/tarball/${FIXTURE.commitSha}`, { redirect: 'manual', ...withToken(token) })
 		expect(redirect.status).toBe(302)
 		const location = redirect.headers.get('location') ?? ''
