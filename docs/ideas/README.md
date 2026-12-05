@@ -30,3 +30,6 @@ decided work or status.
 - [Approvals an agent asks for](agent-requested-approvals.md) — one approval gate with a mode per environment and change
   category (off, plan, person, refuse): one-off requests a person approves from one link, and plans approved with the
   pull request and matched at deploy; decided defaults, the settings for the alternatives and a ten-PR plan.
+- [App onboarding from a repository](app-onboarding-from-a-repository.md) — pick a repository the GitHub App can read,
+  derive id, access, branch and config path, and ask only for the rest; the Zerops manifest is the one field Control
+  cannot derive.
