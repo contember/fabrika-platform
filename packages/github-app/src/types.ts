@@ -24,6 +24,20 @@ export interface GitHubInstallationToken {
 	expiresAt: number
 }
 
+export interface GitHubInstallationRepository {
+	readonly owner: string
+	readonly name: string
+	readonly private: boolean
+	readonly archived: boolean
+	readonly defaultBranch: string
+}
+
+export interface GitHubInstallationRepositories {
+	readonly repositories: readonly GitHubInstallationRepository[]
+	/** The installation holds more repositories than one listing returns. */
+	readonly truncated: boolean
+}
+
 export interface GitHubAppInstallation {
 	readonly id: number
 	readonly accountLogin: string
