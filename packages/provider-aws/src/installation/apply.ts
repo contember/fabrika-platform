@@ -111,6 +111,11 @@ export interface AwsPlatformPlan {
 	readonly backup: AwsBackupSettings | null
 	/** The audit bucket's Object Lock retention in days, which IAM then exports to (`ceilings.ts`); null: none. */
 	readonly auditBucketDays: number | null
+	/**
+	 * Whether the installation keeps a CloudTrail trail of its own (`ceilings.ts`); off, the account's own trail, or
+	 * CloudTrail's 90 days of event history, is the record (ADR-0095).
+	 */
+	readonly cloudTrail: boolean
 }
 
 /** What the platform's stacks answered, as far as the run got: what the images and the parameters are made from. */
@@ -207,7 +212,10 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 	// is only read; a release that changes a ceiling is refused there, and the operator applies it.
 	await operatorOnly(
 		AWS_CEILINGS_STACK,
-		() => apply(awsCeilingsStack({ accountId: plan.accountId, region: plan.region, auditBucketDays: plan.auditBucketDays })),
+		() =>
+			apply(
+				awsCeilingsStack({ accountId: plan.accountId, region: plan.region, auditBucketDays: plan.auditBucketDays, cloudTrail: plan.cloudTrail }),
+			),
 	)
 	const apps = awsNetworkOutputs(await apply(awsNetworkStack(layouts.apps, 'apps')))
 	const platform = awsNetworkOutputs(await apply(awsNetworkStack(layouts.platform, 'platform')))

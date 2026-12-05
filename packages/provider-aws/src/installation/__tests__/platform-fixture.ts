@@ -23,6 +23,7 @@ export const PLAN: AwsPlatformPlan = {
 	bucketVersioning: 'off',
 	backup: null,
 	auditBucketDays: null,
+	cloudTrail: false,
 }
 
 export const SETUP_DEFINITION = 'arn:aws:ecs:eu-central-1:123456789012:task-definition/fabrika_platform_setup:1'

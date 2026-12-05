@@ -267,10 +267,18 @@ describe("the platform's ceiling", () => {
 		}
 		expect(denied('logs:PutLogEvents', `arn:aws:logs:eu-central-1:${A}:log-group:/fabrika/platform/iam:log-stream:x`, deployer)).toBe(false)
 
-		const trail = `arn:aws:cloudtrail:eu-central-1:${A}:trail/fabrika-platform`
-		for (const action of ['cloudtrail:StopLogging', 'cloudtrail:DeleteTrail', 'cloudtrail:UpdateTrail', 'cloudtrail:PutEventSelectors']) {
-			expect({ action, denied: denied(action, trail) }).toEqual({ action, denied: true })
+		// The installation's own trail and the account's, which an installation without one relies on (ADR-0095).
+		for (const trail of [`arn:aws:cloudtrail:eu-central-1:${A}:trail/fabrika-platform`, `arn:aws:cloudtrail:us-east-1:${A}:trail/management-events`]) {
+			for (const action of ['cloudtrail:StopLogging', 'cloudtrail:DeleteTrail', 'cloudtrail:UpdateTrail', 'cloudtrail:PutEventSelectors']) {
+				expect({ trail, action, denied: denied(action, trail) }).toEqual({ trail, action, denied: true })
+			}
 		}
+		const store = `arn:aws:cloudtrail:eu-central-1:${A}:eventdatastore/0b5a6c1e-0000-4000-8000-000000000000`
+		for (const action of ['cloudtrail:DeleteEventDataStore', 'cloudtrail:UpdateEventDataStore', 'cloudtrail:StopEventDataStoreIngestion']) {
+			expect({ action, denied: denied(action, store) }).toEqual({ action, denied: true })
+		}
+		// Reading the record stays open.
+		expect(denied('cloudtrail:LookupEvents', '*')).toBe(false)
 		for (const bucket of [`fabrika-trail-${A}`, `fabrika-audit-${A}`]) {
 			for (const action of ['s3:DeleteBucket', 's3:PutBucketPolicy', 's3:PutBucketObjectLockConfiguration', 's3:PutLifecycleConfiguration']) {
 				expect({ bucket, action, denied: denied(action, `arn:aws:s3:::${bucket}`) }).toEqual({ bucket, action, denied: true })
@@ -299,17 +307,23 @@ describe("the applications' ceiling", () => {
 
 describe('the ceilings stack', () => {
 	test('both ceilings at the ARNs every role names', () => {
-		const resources = JSON.parse(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: null }).template)).Resources
+		const resources =
+			JSON.parse(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: null, cloudTrail: false }).template))
+				.Resources
 		expect(resources.PlatformBoundary.Properties).toMatchObject({ ManagedPolicyName: 'fabrika-platform-boundary', Path: '/fabrika/platform/' })
 		expect(resources.AppsBoundary.Properties).toMatchObject({ ManagedPolicyName: 'fabrika-apps-boundary', Path: '/fabrika/' })
 		expect(resources.AppsBoundary.Properties.PolicyDocument.Statement).toEqual(
 			JSON.parse(JSON.stringify(awsAppsBoundaryStatements({ accountId: A, region: 'eu-central-1' }))),
 		)
-		expect(Object.keys(resources).sort()).toEqual(['AppsBoundary', 'PlatformBoundary', 'Trail', 'TrailBucket', 'TrailBucketPolicy'])
+		// No trail of its own unless chosen: the account's, or CloudTrail's event history, is the record (ADR-0095).
+		expect(Object.keys(resources).sort()).toEqual(['AppsBoundary', 'PlatformBoundary'])
 	})
 
-	test('a trail of every region with log file validation, into a kept, versioned bucket only that trail writes', () => {
-		const resources = JSON.parse(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: null }).template)).Resources
+	test('a trail only where chosen: of every region with log file validation, into a kept, versioned bucket only that trail writes', () => {
+		const resources =
+			JSON.parse(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: null, cloudTrail: true }).template))
+				.Resources
+		expect(Object.keys(resources).sort()).toEqual(['AppsBoundary', 'PlatformBoundary', 'Trail', 'TrailBucket', 'TrailBucketPolicy'])
 		const trail = `arn:aws:cloudtrail:eu-central-1:${A}:trail/fabrika-platform`
 		expect(resources.Trail).toEqual({
 			Type: 'AWS::CloudTrail::Trail',
@@ -339,8 +353,12 @@ describe('the ceilings stack', () => {
 	})
 
 	test('an audit bucket only where chosen: Object Lock in compliance mode for its days, versioned, private and kept', () => {
-		expect(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: null }).template)).not.toContain('AuditBucket')
-		const resources = JSON.parse(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: 2555 }).template)).Resources
+		expect(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: null, cloudTrail: true }).template)).not.toContain(
+			'AuditBucket',
+		)
+		const resources =
+			JSON.parse(JSON.stringify(awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: 2555, cloudTrail: false }).template))
+				.Resources
 		expect(resources.AuditBucket).toMatchObject({
 			DeletionPolicy: 'Retain',
 			UpdateReplacePolicy: 'Retain',
@@ -359,7 +377,7 @@ describe('the ceilings stack', () => {
 		const by = (role: string) => deniedBy(policy, 's3:PutObject', object, { 'aws:PrincipalArn': `arn:aws:iam::${A}:role/fabrika/platform/${role}` })
 		expect([by('fabrika-platform-iam'), by('fabrika-platform-deployer'), deniedBy(policy, 's3:PutObject', object)]).toEqual([false, true, true])
 		for (const days of [0, 36_501, 1.5]) {
-			expect(() => awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: days })).toThrow('1 to 36500 days')
+			expect(() => awsCeilingsStack({ accountId: A, region: 'eu-central-1', auditBucketDays: days, cloudTrail: false })).toThrow('1 to 36500 days')
 		}
 	})
 

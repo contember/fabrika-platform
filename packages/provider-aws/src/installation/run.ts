@@ -63,7 +63,7 @@ import { AwsIamUnreachableError, awsProvisioningKey, awsSchemaReconciler, regist
 import { applyAwsPlatform, type AwsPlatformApplied, type AwsPlatformApplyInput, type AwsPlatformPlan } from './apply'
 import { AWS_BACKUP_COMPLIANCE_GRACE_DAYS, AWS_BACKUP_STACK } from './backup'
 import { awsInstallationHosts } from './balancers'
-import { AWS_CEILINGS_STACK } from './ceilings'
+import { AWS_AUDIT_TRAIL, AWS_CEILINGS_STACK } from './ceilings'
 import {
 	awsCertificatesIssued,
 	type AwsCertificateSlot,
@@ -232,12 +232,13 @@ const HELD_TEMPLATES = {
 			}),
 		}),
 	}),
-	// A ceilings template an earlier release applied has no audit bucket.
+	// A ceilings template an earlier release applied has no audit bucket, and always the trail.
 	ceilings: z.object({
 		Resources: z.object({
 			AuditBucket: z.object({
 				Properties: z.object({ ObjectLockConfiguration: z.object({ Rule: z.object({ DefaultRetention: z.object({ Days: z.number() }) }) }) }),
 			}).optional(),
+			Trail: z.object({ Type: z.literal('AWS::CloudTrail::Trail') }).optional(),
 		}),
 	}),
 }
@@ -265,12 +266,13 @@ async function heldTemplate<T>(
 async function heldStackChoices(
 	clients: AwsPlatformClients,
 	signal: AbortSignal,
-): Promise<Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning' | 'backup' | 'auditBucketDays'>> {
+): Promise<Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning' | 'backup' | 'auditBucketDays' | 'cloudTrail'>> {
 	const database = (await heldTemplate(clients.cloudFormation, AWS_DATABASE_STACK, HELD_TEMPLATES.database, signal)).Resources.Database.Properties
 	const bucket = (await heldTemplate(clients.cloudFormation, AWS_RUNTIME_STACK, HELD_TEMPLATES.runtime, signal)).Resources.OperationsBucket.Properties
 	const services = (await heldTemplate(clients.cloudFormation, AWS_SERVICES_STACK, HELD_TEMPLATES.services, signal)).Resources.IamService.Properties
 	const status = bucket.VersioningConfiguration?.Status
-	const audit = (await heldTemplate(clients.cloudFormation, AWS_CEILINGS_STACK, HELD_TEMPLATES.ceilings, signal)).Resources.AuditBucket
+	const ceilings = (await heldTemplate(clients.cloudFormation, AWS_CEILINGS_STACK, HELD_TEMPLATES.ceilings, signal)).Resources
+	const audit = ceilings.AuditBucket
 	return {
 		backup: await heldBackup(clients, signal),
 		database: {
@@ -281,6 +283,7 @@ async function heldStackChoices(
 		platformTasks: services.DesiredCount,
 		bucketVersioning: status === undefined ? 'off' : status === 'Enabled' ? 'on' : 'suspended',
 		auditBucketDays: audit?.Properties.ObjectLockConfiguration.Rule.DefaultRetention.Days ?? null,
+		cloudTrail: ceilings.Trail !== undefined,
 	}
 }
 
@@ -370,6 +373,7 @@ async function rebuiltChoices(input: AwsPlatformRunInput & { readonly kind: 'upg
 			holds: stacks.auditBucketDays === null ? 'off' : String(stacks.auditBucketDays),
 			value: choices.plan.auditBucketDays === null ? 'off' : String(choices.plan.auditBucketDays),
 		},
+		{ what: "the installation's own CloudTrail trail", holds: stacks.cloudTrail ? 'on' : 'off', value: choices.plan.cloudTrail ? 'on' : 'off' },
 	]
 	for (const { what, holds, value } of settings) {
 		if (holds !== value) {
@@ -521,6 +525,11 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 		plan.auditBucketDays === null
 			? 'aws: IAM exports its audit records to the log group /fabrika/audit/iam'
 			: `aws: IAM exports its audit records to the audit bucket, which keeps each object ${plan.auditBucketDays} days under Object Lock`,
+	)
+	log(
+		plan.cloudTrail
+			? `aws: the installation's own CloudTrail trail ${AWS_AUDIT_TRAIL} records every management event of the account`
+			: `aws: no CloudTrail trail of the installation's own: the account's trail, or CloudTrail's 90 days of event history, records the account's management events (--cloudtrail=on adds one)`,
 	)
 	for (const change of named) log(`aws: changing ${change}`)
 	if (plan.backup?.lock === 'compliance' && appliedBackup?.lock !== 'compliance') {

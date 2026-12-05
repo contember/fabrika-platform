@@ -630,7 +630,9 @@ the RDS bundle; N5's credential source reads the container credentials endpoint
     operator guide. Decided (2026-11-26): the installation is built for AWS now, not from the neutral installation
     model (N9) first, and kept as data the model can absorb later; it creates its own VPC rather than adopting the
     operator's; and the platform's own hosts (IAM, Control with the console, Operations) get a balancer of their own, apart from the
-    applications' (about $16 a month), so no grant of Control's role reaches a listener that routes them. An
+    applications' (about $16 a month; ~27 with its hours, LCUs and two addresses, weighed again and kept in
+    [ADR-0095](../decisions/0095-what-an-aws-installation-pays-for-at-rest.md)), so no grant of Control's role reaches a
+    listener that routes them. An
     installation is one AWS account (the tags name no installation). Its stacks are under `fabrika-platform-`, which
     no grant of Control's role names, and the operator applies them with their own credentials. In order, each its
     own change:
@@ -1129,6 +1131,11 @@ platform, Operations and the application, each under 10 GB; 50 GB of files, 5,00
 | Backups (PITR, 7–35 days) | free up to the provisioned storage                   | $0.103/GB-month beyond           |         0 |
 | Outbound traffic          | 20 GB, inside the free 100 GB                        | $0.09/GB beyond                  |         0 |
 | **Total**                 |                                                      |                                  | **≈ 151** |
+
+The table predates the second balancer and the installation's trail. A test installation measured in December 2026,
+with almost nothing running, cost about $100 a month in fixed costs alone (two balancers ~$39, ten addresses ~$36, a
+`db.t4g.micro` ~$17, a second CloudTrail trail $6–10); without that second trail (`--cloudtrail=off` where the account has its own) it is about $92
+([ADR-0095](../decisions/0095-what-an-aws-installation-pays-for-at-rest.md), which weighs the rest).
 
 Against Zerops (about $27 single-node, $85–146 HA, 2026-11-11 figures) AWS is five to six times more for the small
 shape; its fixed costs are the balancer and the public addresses or a NAT gateway. HA (Fargate doubled, a regional NAT

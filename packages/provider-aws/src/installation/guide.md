@@ -28,8 +28,15 @@ admit the first administrator.
 fabrika platform install --provider=aws \
   --account-id=<12 digits> --region=<region> --environment=production \
   --iam-host=<host> --control-host=<host> --operations-host=<host> --apps-host=<host> \
+  --cloudtrail=<on|off> \
   --commit=<40 hex> --base-image=<image@sha256:...>
 ```
+
+**`--cloudtrail` has no default.** Name `on` in an account that neither it nor its organization records with a trail
+(an account kept for the installation alone, as recommended below, usually is one): the installation's trail is then
+the account's first, which costs only its bucket. Name `off` where a trail already records the account's management
+events in every region: another would be a second copy, charged per event. See
+[Keep the audit trail out of reach](#keep-the-audit-trail-out-of-reach).
 
 **The certificates first.** For each host the run takes the account's certificate of exactly that host (an
 issued one before one waiting for its record, the newest of each); for a host with none it asks, then requests one. Until every one is issued it prints
@@ -360,17 +367,34 @@ moves. Run that one upgrade yourself, with your own credentials; the workflow ru
 
 The installation keeps a record of what happens in the account and makes it hard to remove (ADR-0094):
 
-- **A CloudTrail trail**, `fabrika-platform`, records every management event in every region into the versioned bucket
-  `fabrika-trail-<account id>`. Log file validation signs each hour's files in a digest, so a changed or removed file is
-  found: `aws cloudtrail validate-logs --trail-arn arn:aws:cloudtrail:<region>:<account id>:trail/fabrika-platform
-  --start-time <time>`. If your organization already records the account with an organization trail, this one is a
-  second copy, which CloudTrail charges for. The bucket has no lifecycle and grows with the account's activity; the
-  platform's roles may not add one, so any expiry of the trail's files is yours to set, with your own credentials.
+- **CloudTrail records the account's management events.** Every account keeps 90 days of them in CloudTrail's event
+  history, in each region, free and beyond anyone's reach to change or delete. A trail keeps them longer, in a bucket.
+  The installation makes no trail of its own unless you name `--cloudtrail=on` (`FABRIKA_AWS_CLOUDTRAIL`): an
+  account's first trail of management events costs nothing but its bucket, and a second copy is charged per event
+  (about 6 to 10 USD a month for a small installation, ADR-0095). An install has no default for it; choose:
+  - **The account or its organization already has a trail** of management events in every region: `--cloudtrail=off`.
+    That trail is the record. The platform's boundary keeps every platform role from stopping, deleting or
+    changing any trail of the account (an organization trail is out of the account's reach anyway), but not from
+    deleting the files in that trail's bucket when the bucket is in this account: deliver the trail to another
+    account, or add your bucket to the service control policy below.
+  - **The account has no trail** (a dedicated account usually has none): `--cloudtrail=on`. Off would leave only the
+    event history: nothing older than 90 days, no signed copy, and a search region by region. The trail
+    `fabrika-platform` records every management event in every region into the versioned bucket
+    `fabrika-trail-<account id>`. Log file validation signs each hour's files in a digest, so a changed or removed file
+    is found: `aws cloudtrail validate-logs --trail-arn arn:aws:cloudtrail:<region>:<account id>:trail/fabrika-platform
+    --start-time <time>`. The bucket has no lifecycle and grows with the account's activity; the platform's roles may
+    not add one, so any expiry of the trail's files is yours to set, with your own credentials.
+
+  An installation an earlier release made has the trail and keeps it until an upgrade names `--cloudtrail=off`, which
+  is an upgrade with your own credentials (the ceilings stack changes). CloudFormation then deletes the trail and
+  leaves its bucket with every file in it; delete the bucket yourself once you no longer need them. To turn the trail
+  on again later, delete that bucket first: the stack makes it anew under the same name.
 - **IAM's audit export** goes to a log group with deletion protection, or to the audit bucket under Object Lock
   ([The audit export](#the-audit-export)).
 - **The platform's boundary** keeps every platform role, the sidecar workflow's deployer included, from deleting a log
   group under `/fabrika/audit/` or changing its retention, key or data protection policy, and every one but IAM's from
-  writing to it; from stopping, deleting or changing the trail; from changing
+  writing to it; from stopping, deleting or changing any trail of the account or a CloudTrail Lake event data store;
+  from changing
   the trail's or the audit bucket's policy, Object Lock, versioning, lifecycle, ownership, encryption or public access
   block, or deleting either bucket; and from deleting an object or an object version in them or changing its retention.
   The trail and both buckets belong to the ceilings stack, which only your own credentials apply. A release that adds
@@ -382,7 +406,10 @@ Lock. To hold them too, put the account in an AWS Organization, not as its manag
 policy does not apply there), and attach this service control policy to the account from the management account.
 Replace `<account id>`, and name a break-glass role that alone may still change these resources, with its path: a role
 of IAM Identity Center lives under `aws-reserved/sso.amazonaws.com/<region>/`, so its pattern is
-`arn:aws:iam::<account id>:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_<permission set>_*`:
+`arn:aws:iam::<account id>:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_<permission set>_*`.
+`KeepTheTrail` holds every trail and CloudTrail Lake event data store of the account, not only the installation's:
+where other automation owns one (a security baseline deployed by StackSets, a landing zone's trail), add its execution
+role to that statement's exception beside the break-glass role, or it can no longer update its trail:
 
 ```json
 {
@@ -396,9 +423,15 @@ of IAM Identity Center lives under `aws-reserved/sso.amazonaws.com/<region>/`, s
 				"cloudtrail:DeleteTrail",
 				"cloudtrail:UpdateTrail",
 				"cloudtrail:PutEventSelectors",
-				"cloudtrail:PutInsightSelectors"
+				"cloudtrail:PutInsightSelectors",
+				"cloudtrail:DeleteEventDataStore",
+				"cloudtrail:UpdateEventDataStore",
+				"cloudtrail:StopEventDataStoreIngestion"
 			],
-			"Resource": "arn:aws:cloudtrail:*:<account id>:trail/fabrika-platform",
+			"Resource": [
+				"arn:aws:cloudtrail:*:<account id>:trail/*",
+				"arn:aws:cloudtrail:*:<account id>:eventdatastore/*"
+			],
 			"Condition": {
 				"ArnNotLike": {
 					"aws:PrincipalArn": "arn:aws:iam::<account id>:role/<break-glass role>"
@@ -488,7 +521,8 @@ of IAM Identity Center lives under `aws-reserved/sso.amazonaws.com/<region>/`, s
 }
 ```
 
-Attach it after the upgrade that made the trail and the buckets. From then on, a release that changes them, and a
+Without the installation's own trail, put your account trail's bucket (when it is in this account) in place of
+`fabrika-trail-<account id>`. Attach it after the upgrade that made the trail and the buckets. From then on, a release that changes them, and a
 changed `--audit-bucket-retention-days`, run as the break-glass role. Keep that role's use rare and watched: the trail
 records each of its calls.
 
