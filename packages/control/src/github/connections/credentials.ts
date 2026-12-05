@@ -5,6 +5,7 @@ import {
 	type GitHubAppInstallation,
 	type GitHubAppWebhookConfig,
 	type GitHubAppWebhookUpdate,
+	type GitHubInstallationRepositories,
 	type GitHubInstallationToken,
 	type GitHubRepositoryTokenRequest,
 	GitHubRequestError,
@@ -71,6 +72,7 @@ export interface SourceGitHubClient {
 	resolveRepositoryInstallation(owner: string, repository: string, signal?: AbortSignal): Promise<GitHubAppInstallation | null>
 	getInstallation(installationId: number, accountLogin: string, signal?: AbortSignal): Promise<GitHubAppInstallation | null>
 	mintRepositoryToken(input: GitHubRepositoryTokenRequest): Promise<GitHubInstallationToken>
+	listInstallationRepositories(installationId: number, accountLogin: string, signal?: AbortSignal): Promise<GitHubInstallationRepositories>
 }
 
 export type SourceGitHubClientFactory = (credential: GitHubAppCredential) => Promise<SourceGitHubClient>

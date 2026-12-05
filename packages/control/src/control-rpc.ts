@@ -67,6 +67,7 @@ import { type RegistryUseCaseContext } from './api/registry/context'
 import { reservedInstallationHosts } from './api/registry/domain-ownership'
 import { deleteAppEnvUseCase, listAppEnvsUseCase, putAppEnvUseCase, rotateTokenKeyUseCase } from './api/registry/environments'
 import { registerAppUseCase } from './api/registry/registration'
+import { inspectOnboardingRepositoryUseCase, listOnboardingRepositoriesUseCase } from './api/registry/repositories'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from './api/registry/suspension'
 import { APP_VAR_VALUE_MAX_LENGTH, assertAppVarValue } from './api/registry/validation'
 import {
@@ -307,6 +308,7 @@ const describeConnectorInput = z.object({
 }).strict()
 const githubOwner = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/)
 const githubRepositoryName = z.string().regex(/^[A-Za-z0-9._-]{1,100}$/)
+const onboardingRepositoryInput = z.object({ owner: githubOwner, name: githubRepositoryName }).strict()
 const sourceConnectionId = z.object({ connectionId: z.string().min(1).max(128) }).strict()
 const sourceConnectionHandoffInput = z.object({
 	connectionId: z.string().min(1).max(128),
@@ -407,6 +409,14 @@ export function createControlRpcRouter(
 			unlink: rpc.procedure.mutation(({ ctx }) => controlCall(() => unlinkGitHubAccountUseCase(githubAccountContext(ctx)))),
 		}),
 		apps: rpc.router({
+			repositories: rpc.router({
+				list: rpc.procedure.require(CONTROL_ACTIONS.APP_MANAGE).query(({ ctx }) =>
+					controlCall(() => listOnboardingRepositoriesUseCase({ ...registryContext(ctx), source: ctx.sourceConnection }))
+				),
+				inspect: rpc.procedure.input(onboardingRepositoryInput).require(CONTROL_ACTIONS.APP_MANAGE).query(({ ctx, input }) =>
+					controlCall(() => inspectOnboardingRepositoryUseCase(registryContext(ctx), input))
+				),
+			}),
 			list: rpc.procedure.require(CONTROL_ACTIONS.APP_MANAGE).query(({ ctx }) => controlCall(() => listAppsUseCase(registryContext(ctx)))),
 			get: rpc.procedure.input(appId).require(CONTROL_ACTIONS.APP_MANAGE, ({ appId }) => appScope(appId)).query(({ ctx, input }) =>
 				controlCall(() => getAppUseCase(registryContext(ctx), input.appId))

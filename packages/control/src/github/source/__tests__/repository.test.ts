@@ -306,6 +306,25 @@ describe('the GitHub tarball repository', () => {
 		expect(authorizations).toEqual(['Bearer ghs_bound', 'Bearer ghs_owner_connection'])
 	})
 
+	test("lists a branch's files from one archive pass of the branch, through the binding", async () => {
+		const fixture = await gitFixture()
+		const authorizations: Array<[string, string | null]> = []
+		const source = sourceFor(fixture, {
+			credentials: { repositoryToken: async () => 'ghs_bound', ownerConnectionToken: () => Promise.reject(new Error('bound')) },
+			onDownloadAuthorization: (url, value) => authorizations.push([url, value]),
+		})
+		const commits = archiveCommitSource(source, new GitHubMetadataClient({ fetch: () => Promise.reject(new Error('only the archive is read')) }))
+		const paths = await commits.branchPaths({
+			repoUrl: 'github.com/contember/fixture',
+			branch: 'main',
+			sourceBinding: { connectionId: 'c', installationId: 1 },
+			signal: new AbortController().signal,
+		})
+
+		expect(paths.has('zerops.yaml')).toBe(true)
+		expect(authorizations[0]).toEqual(['https://api.github.com/repos/contember/fixture/tarball/main', 'Bearer ghs_bound'])
+	})
+
 	test('a short name is refused before GitHub is asked', async () => {
 		const fixture = await gitFixture()
 		let metadata = 0

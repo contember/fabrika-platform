@@ -73,6 +73,22 @@ export function archiveCommitSource(source: TarballRepositorySource, metadata: G
 				...(input.sourceBinding === undefined ? {} : { privateBinding: input.sourceBinding }),
 				signal: input.signal,
 			}),
+		// One archive pass of the branch that keeps no file: the tarball endpoint is not counted by the REST limit.
+		async branchPaths(input) {
+			try {
+				const summary = await source.read({
+					repository: repositoryOf(input.repoUrl),
+					ref: input.branch,
+					...(input.sourceBinding === undefined ? {} : { privateBinding: input.sourceBinding }),
+					collect: { keep: () => false, maxFileBytes: 0, maxBytes: 0 },
+					signal: AbortSignal.any([input.signal, AbortSignal.timeout(SOURCE_TIMEOUTS_MS.resolve)]),
+				})
+				return collected(summary).paths
+			} catch (error) {
+				if (input.signal.aborted) throw cancelled('resolve')
+				throw atStage(error, 'resolve')
+			}
+		},
 	}
 }
 

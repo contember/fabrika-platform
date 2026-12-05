@@ -58,6 +58,12 @@ export interface CommitSource {
 	requestedCommit(input: RequestedCommitInput): Promise<RequestedCommit>
 	/** The repository's default branch, read through the same credentials as its files; a failure is a `SourceFailure`. */
 	defaultBranch(input: DefaultBranchInput): Promise<string>
+	/** Every regular file at the head of a branch, read through the same credentials; a failure is a `SourceFailure`. */
+	branchPaths(input: BranchPathsInput): Promise<ReadonlySet<string>>
+}
+
+export interface BranchPathsInput extends DefaultBranchInput {
+	readonly branch: string
 }
 
 export interface DefaultBranchInput {
@@ -94,6 +100,12 @@ export function gitHubCommitSource(metadata: GitHubMetadataClient, credentials: 
 		async defaultBranch(input) {
 			const repository = repositoryOf(input.repoUrl)
 			return await metadata.defaultBranch(repository, await tokenFor(credentials, repository, input), input.signal)
+		},
+		async branchPaths(input) {
+			const repository = repositoryOf(input.repoUrl)
+			const token = await tokenFor(credentials, repository, input)
+			const commitSha = await metadata.commit(repository, input.branch, token, input.signal, 'resolve')
+			return await metadata.commitFiles(repository, commitSha, token, input.signal, 'resolve')
 		},
 	}
 }
