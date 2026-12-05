@@ -17,10 +17,11 @@ import { providerEnvironment } from '../run-lifecycle'
 import { fail } from './domain'
 
 /**
- * How long a fresh backup is waited for. The answer must leave before the Bun server's 255 s idle timeout; a backup
- * still running then goes on, and the next call without `fresh` hands it out.
+ * How long a fresh backup is waited for. The answer must leave before a hop in front of Control gives up on a silent
+ * request: the Zerops L7 balancer is nginx, whose default read timeout is 60 s. A backup still running then goes on,
+ * and the next call without `fresh` hands it out once it is stored.
  */
-export const DATA_DUMP_FRESH_WAIT_MS = 180_000
+export const DATA_DUMP_FRESH_WAIT_MS = 50_000
 /** A call without `fresh` reads the list and makes the link: two platform calls. */
 const DATA_DUMP_TIMEOUT_MS = 30_000
 

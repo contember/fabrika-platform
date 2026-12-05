@@ -244,7 +244,7 @@ export const createZeropsBackups = (options: ZeropsBackupsOptions): ProviderBack
 			? options.environmentDatabase(subject.environment)
 			: { projectId: options.installationProjectId, hostname: subject.store, shared: false }
 		if (projectId === undefined) {
-			throw new ProviderBackupDownloadError('zerops: Control does not know the installation project until the next platform deploy', 'unavailable')
+			throw new ProviderBackupDownloadError('zerops: Control does not know the installation project until the next platform deploy', 'noDatabase')
 		}
 		let service: ZeropsService | null
 		try {
@@ -269,11 +269,12 @@ export const createZeropsBackups = (options: ZeropsBackupsOptions): ProviderBack
 		const { service, shared } = await subjectService(input.subject, signal)
 		let backup: { file: ZeropsBackupFile; at: Date | null }
 		if (input.fresh !== null) {
+			const clock = options.clock ?? systemClock
 			try {
 				const file = await storeTaggedBackup({
 					api: options.api,
 					sleep: options.sleep,
-					clock: options.clock ?? systemClock,
+					clock,
 					budgetEndMs: input.fresh.waitUntilMs,
 					signal,
 					boundary: async () => {},
@@ -287,7 +288,9 @@ export const createZeropsBackups = (options: ZeropsBackupsOptions): ProviderBack
 			} catch (error) {
 				signal.throwIfAborted()
 				const message = error instanceof Error ? error.message : `zerops: the backup of ${service.name} failed`
-				throw new ProviderBackupDownloadError(message, error instanceof ZeropsBackupNotStoredError ? 'backupPending' : 'backupFailed')
+				// A request the wait's end cut off may still have started the backup: pending, not failed.
+				const pending = error instanceof ZeropsBackupNotStoredError || clock.now() >= input.fresh.waitUntilMs
+				throw new ProviderBackupDownloadError(message, pending ? 'backupPending' : 'backupFailed')
 			}
 		} else {
 			let files: ZeropsBackupFile[]

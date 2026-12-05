@@ -455,7 +455,7 @@ this procedure does not copy it.
 ```
 
 `data.dump` is granted on the whole installation: a key holding it downloads every database, IAM's users and
-Control's vault rows included. It reads nothing else and changes nothing. Every download is recorded in IAM's audit
+Control's vault rows included. It reads nothing else, and changes nothing but the backup `--fresh` adds. Every download is recorded in IAM's audit
 log as `data.dump`. A key expires after 30 days, so mint the next one before then. No `auth device` preset carries
 the action.
 
@@ -469,8 +469,9 @@ FABRIKA_CONTROL_KEY="$(cat dump.key)" fabrika control dump --app=<id> --env=<env
 ```
 
 - Without `--fresh` it downloads the newest backup Zerops stored. `--fresh` takes a new one first, which is right
-  before a risky change; it waits up to 3 minutes, and a larger database answers 504 while its backup goes on: run
-  the command again without `--fresh` a few minutes later.
+  before a risky change, and adds one backup to the database's backup storage. It waits up to 50 seconds; a larger
+  database answers 504 while its backup goes on: run the command again without `--fresh` a few minutes later, and
+  check that the backup's name is the new one, not the one before it.
 - An application of a `cheap` namespace shares the namespace's database, so its file holds every application of that
   namespace, and stderr says so. One such file per namespace is enough. An application with its own database needs its
   own file.
@@ -485,15 +486,18 @@ scheduled workflow in a repository of its own (not the sidecar, whose Environmen
 ```bash
 set -eu
 umask 077
+export FABRIKA_CONTROL_URL=https://<console host>
+FABRIKA_CONTROL_KEY="$(cat dump.key)"
+export FABRIKA_CONTROL_KEY
 day=$(date -u +%Y-%m-%d)
 dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
 for store in db operationsdb; do
   fabrika control dump --store="$store" --out="$dir/$store-$day.zip"
 done
 fabrika control dump --app=<id> --env=<env> --out="$dir/<id>-<env>-$day.zip"
 for file in "$dir"/*.zip; do age -r <recipient> -o "$file.age" "$file"; done
 # upload "$dir"/*.age to the off-account store
-rm -rf "$dir"
 ```
 
 **4. Where to keep the copies.** Each copy holds secrets-grade data: hashed passwords and enrolled authenticators,

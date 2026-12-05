@@ -527,7 +527,7 @@ other environment, before the provider prepares anything, and the write maps a r
 - **`data.dump` hands out a provider-stored database backup for a copy outside the account (`src/api/data-dump.ts`).**
   The provider's optional `backups.download` (Zerops) answers a single-use link to the newest backup of one of the
   installation's databases (`kind: 'installation'`, by name) or of an environment's (`providerEnvironment`), or, with
-  `fresh`, of a backup it takes first, waited for `DATA_DUMP_FRESH_WAIT_MS` (inside the Bun server's idle timeout).
+  `fresh`, of a backup it takes first, waited for `DATA_DUMP_FRESH_WAIT_MS` (50 s, inside nginx's default 60 s read timeout).
   `data.dump` is checked as a global grant only, no device preset carries it, and no approval gate judges it, so a key
   holding only it runs a scheduled copy. The hand-out is audited (`data.dump`) before the answer leaves, and a failed
   audit hands out nothing. The link is a credential: it is in the answer and nowhere else, never in the audit row, a

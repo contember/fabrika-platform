@@ -51,11 +51,12 @@ describe('downloadDump', () => {
 	test('writes a new 0600 file without following a redirect, and leaves no partial file', async () => {
 		const out = join(await scratch(), 'db.zip')
 		const seen: RequestInit[] = []
-		const written = await downloadDump(dto(), out, async (url, init) => {
+		const { dump, written } = await downloadDump(out, async () => dto(), async (url, init) => {
 			expect(url).toBe(LINK)
 			seen.push(init)
 			return new Response(BODY, { headers: { 'content-type': 'application/zip' } })
 		})
+		expect(dump.store).toBe('db')
 		expect(written).toEqual({ path: out, bytes: BODY.byteLength })
 		expect(new Uint8Array(await readFile(out))).toEqual(BODY)
 		expect((await stat(out)).mode & 0o777).toBe(0o600)
@@ -63,16 +64,19 @@ describe('downloadDump', () => {
 		expect(await readdir(dir)).toEqual(['db.zip'])
 	})
 
-	test('refuses an existing file before the link is spent', async () => {
-		const out = join(await scratch(), 'db.zip')
-		await writeFile(out, 'an earlier copy')
-		let fetched = false
-		await expect(downloadDump(dto(), out, async () => {
-			fetched = true
-			return new Response(BODY)
-		})).rejects.toThrow('EEXIST')
-		expect(fetched).toBe(false)
-		expect(await readFile(out, 'utf8')).toBe('an earlier copy')
+	test('refuses an existing file, or a partial one an earlier run left, before Control is asked', async () => {
+		const root = await scratch()
+		for (const [name, words] of [['db.zip', 'is never overwritten'], ['db.zip.partial', 'broke off: remove it']] as const) {
+			await writeFile(join(root, name), 'an earlier copy')
+			let asked = false
+			await expect(downloadDump(join(root, 'db.zip'), async () => {
+				asked = true
+				return dto()
+			}, async () => new Response(BODY))).rejects.toThrow(words)
+			expect(asked).toBe(false)
+			expect(await readFile(join(root, name), 'utf8')).toBe('an earlier copy')
+			await rm(join(root, name))
+		}
 	})
 
 	test('a refused link, a redirect, a short or a broken body leaves no file and names no link', async () => {
@@ -87,7 +91,7 @@ describe('downloadDump', () => {
 		]
 		for (const [answer, words] of answers) {
 			const out = join(await scratch(), 'db.zip')
-			const error = await downloadDump(dto(), out, async () => answer()).catch((caught: unknown) => caught)
+			const error = await downloadDump(out, async () => dto(), async () => answer()).catch((caught: unknown) => caught)
 			expect(String(error)).toContain(words)
 			expect(String(error)).not.toContain('link-secret')
 			expect(await readdir(dir)).toEqual([])
@@ -125,7 +129,7 @@ describe('fabrika control dump', () => {
 		expect(sent[0]?.url).toBe('https://control.example/api/rpc')
 		expect(sent[0]?.authorization).toBe('Bearer px_test')
 		expect(sent[0]?.body).toMatchObject({ method: 'data.dump', input: { kind: 'environment', appId: 'notes', env: 'prod', fresh: true } })
-		expect(lines).toEqual([`${out} ${BODY.byteLength} postgres 2026-12-05 09:00:06 2026-12-05T09:00:06.000Z`])
+		expect(lines).toEqual([`${out}\t${BODY.byteLength}\tpostgres\t2026-12-05 09:00:06\t2026-12-05T09:00:06.000Z`])
 		expect(warnings.join('\n')).toContain("postgres is the namespace's shared database")
 		expect([...lines, ...warnings].join('\n')).not.toContain('link-secret')
 	})

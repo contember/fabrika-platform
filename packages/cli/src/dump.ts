@@ -2,7 +2,7 @@
 // installation's account. Control hands a one-time link (`data.dump`); this downloads it at once and never prints it.
 
 import type { DataDumpDto, DataDumpInput } from '@fabrika/control-contract'
-import { open, rename, unlink } from 'node:fs/promises'
+import { lstat, open, rename, unlink } from 'node:fs/promises'
 
 export const DUMP_USAGE = `\`dump\` downloads a database backup the provider stored, to a new file, for a copy outside the installation's
 account:
@@ -13,10 +13,11 @@ account:
 \`--store\` names one of the installation's own databases (on Zerops \`db\` holds IAM and Control, \`operationsdb\`
 Operations); \`--app\` and \`--env\` an application environment's. A \`cheap\` namespace's applications share one
 database, and its backup holds all of them. Without \`--fresh\` the newest stored backup is downloaded; \`--fresh\`
-takes one first and waits up to 3 minutes for it (one still running then is a 504: run again without \`--fresh\` once
-it is stored). On Zerops the file is a zip of one \`pg_dump\` custom-format file per database, restored with
-\`pg_restore\`. The file is created with mode 0600 and never overwritten, and a download that breaks off leaves none.
-stdout prints <file> <bytes> <database> <backup> <taken at>, and \`--json\` the answer with the file and its size;
+takes one first and waits up to 50 seconds for it (one still running then is a 504: run again without \`--fresh\`
+once it is stored, and check the backup's name). On Zerops the file is a zip of one \`pg_dump\` custom-format file
+per database, restored with \`pg_restore\`. The file is created with mode 0600 and never overwritten. A failed
+download leaves no file; a killed one leaves <file>.partial, which the next run refuses until it is removed. stdout
+prints <file> <bytes> <database> <backup> <taken at>, tab-separated, and \`--json\` the answer with the file and its size;
 neither prints the link, which works once and only for minutes. It needs \`data.dump\` granted globally, which no
 \`auth device\` preset carries: issue a key holding only it (\`key issue --permissions=data.dump\`) and pass it as
 FABRIKA_CONTROL_KEY.`
@@ -37,24 +38,38 @@ export interface DumpWritten {
 	readonly bytes: number
 }
 
+/** Refuse a name that exists; any other failure to look is the caller's to see. */
+const refuseExisting = async (name: string, why: string): Promise<void> => {
+	try {
+		await lstat(name)
+	} catch (error) {
+		if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return
+		throw error
+	}
+	throw new Error(`${name} exists; ${why}`)
+}
+
 /**
- * Download the link into `path`: a new file with mode 0600, written under `<path>.partial` and renamed only once the
- * whole body arrived (its `Content-Length`, when sent). The provider's listed size is not the body's: Zerops lists the
- * stored, encrypted file. No redirect is followed: the link is the whole credential, and a redirect would hand it on.
- * No error carries the link: a transport error's own message may quote it, so only the fact is reported.
+ * Ask Control for the link (`ask`) and download it into `path`: a new file with mode 0600, written under
+ * `<path>.partial`, synced, and renamed only once the whole body arrived (its `Content-Length`, when sent). Both names
+ * are refused before Control is asked, because asking takes a fresh backup, writes the audit row and mints the link.
+ * The provider's listed size is not the body's: Zerops lists the stored, encrypted file. No redirect is followed: the
+ * link is the whole credential, and a redirect would hand it on. No error carries the link: a transport error's own
+ * message may quote it, so only the fact is reported.
  */
-export const downloadDump = async (
-	dump: Pick<DataDumpDto, 'url'>,
+export const downloadDump = async <T extends Pick<DataDumpDto, 'url'>>(
 	path: string,
+	ask: () => Promise<T>,
 	fetchImpl: (url: string, init: RequestInit) => Promise<Response>,
-): Promise<DumpWritten> => {
+): Promise<{ dump: T; written: DumpWritten }> => {
 	const partial = `${path}.partial`
-	// Refuse an existing file before the one-time link is spent.
-	const target = await open(path, 'wx', 0o600)
-	await target.close()
+	await refuseExisting(path, 'a copy is never overwritten')
+	await refuseExisting(partial, 'an earlier download into it broke off: remove it and run again')
+	const dump = await ask()
+	// `wx`: a file that appeared since the check is someone else's and is left alone.
+	const file = await open(partial, 'wx', 0o600)
 	let written = 0
 	try {
-		const file = await open(partial, 'wx', 0o600)
 		try {
 			let response: Response
 			try {
@@ -76,27 +91,33 @@ export const downloadDump = async (
 					throw new Error(`the backup download broke off after ${written} bytes`)
 				}
 				if (chunk.done) break
-				await file.write(chunk.value)
-				written += chunk.value.byteLength
+				let offset = 0
+				while (offset < chunk.value.byteLength) {
+					const { bytesWritten } = await file.write(chunk.value, offset)
+					if (bytesWritten === 0) throw new Error(`writing ${partial} stopped after ${written + offset} bytes`)
+					offset += bytesWritten
+				}
+				written += offset
 			}
 			if (length !== null && Number(length) !== written) {
 				throw new Error(`the backup download ended at ${written} bytes of ${length}`)
 			}
+			await file.sync()
 		} finally {
 			await file.close()
 		}
+		await refuseExisting(path, 'a copy is never overwritten')
 		await rename(partial, path)
 	} catch (error) {
 		await unlink(partial).catch(() => {})
-		await unlink(path).catch(() => {})
 		throw error
 	}
-	return { path, bytes: written }
+	return { dump, written: { path, bytes: written } }
 }
 
 /** The row stdout prints; never the link. */
 export const dumpLine = (dto: DataDumpDto, written: DumpWritten): string =>
-	[written.path, written.bytes, dto.store, dto.backup, dto.takenAt ?? '-'].join(' ')
+	[written.path, written.bytes, dto.store, dto.backup, dto.takenAt ?? '-'].join('\t')
 
 /** What `--json` prints: the answer without the link, and where it went. */
 export const dumpJson = (dto: DataDumpDto, written: DumpWritten): Omit<DataDumpDto, 'url'> & DumpWritten => {

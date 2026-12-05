@@ -209,7 +209,14 @@ describe('download', () => {
 		artifact: namespace('apps', 'apps').target,
 	})
 
-	const harness = (input: { files?: ZeropsBackupFile[]; start?: ZeropsBackupStart; listedAfter?: number; installationProjectId?: string } = {}) => {
+	const harness = (
+		input: {
+			files?: ZeropsBackupFile[]
+			start?: ZeropsBackupStart | 'refused' | 'cutOff'
+			listedAfter?: number
+			installationProjectId?: string | null
+		} = {},
+	) => {
 		const calls: string[] = []
 		let lists = 0
 		let now = 1_000_000
@@ -229,6 +236,12 @@ describe('download', () => {
 				},
 				createBackup: async ({ serviceId, tags }) => {
 					calls.push(`backup:${serviceId}:${tags.join(',')}`)
+					if (input.start === 'refused') throw new ZeropsApiError('zerops: create a backup failed (400)', 400, 'serviceStackIsNotReady')
+					if (input.start === 'cutOff') {
+						// The request outlives the whole wait, and its timeout aborts it.
+						now += 60_000
+						throw new DOMException('timed out', 'TimeoutError')
+					}
 					tagged.push({ name: '2026-12-05 10:00:01', tags, size: 2048 })
 					return input.start ?? { success: true, async: false }
 				},
@@ -311,10 +324,34 @@ describe('download', () => {
 		const result = await refusal(
 			backups.download!({ subject: { kind: 'installation', store: 'db' }, fresh: { id: 'a'.repeat(32), waitUntilMs: 1_000_000 + 180_000 }, signal }),
 		)
-		expect(result).toMatchObject({ code: 'backupPending' })
-		expect(String((result as { message: string }).message)).toContain('so no link was made')
+		expect(result).toMatchObject({ code: 'backupPending', message: expect.stringContaining('so no link was made') })
 		expect(at()).toBeLessThanOrEqual(1_000_000 + 180_000)
 		expect(calls.some((call) => call.startsWith('link:'))).toBe(false)
+	})
+
+	test('fresh: a backup answered finished is confirmed by one list read and linked', async () => {
+		const { calls, backups } = harness({ files: [{ name: '2026-12-05 09:00:06', tags: ['daily'] }] })
+		const link = await backups.download?.({
+			subject: { kind: 'installation', store: 'db' },
+			fresh: { id: 'b'.repeat(32), waitUntilMs: 1_050_000 },
+			signal,
+		})
+		expect(link).toMatchObject({ backup: '2026-12-05 10:00:01', fresh: true })
+		expect(calls).toEqual(['find:installation/db', `backup:db-1:dump-${'b'.repeat(19)}`, 'list:db-1', 'link:db-1:2026-12-05 10:00:01'])
+	})
+
+	test('fresh: a refused backup has failed, and one the wait cut off is pending', async () => {
+		const fresh = { id: 'c'.repeat(32), waitUntilMs: 1_050_000 }
+		const refused = harness({ start: 'refused' })
+		expect(await refusal(refused.backups.download!({ subject: { kind: 'installation', store: 'db' }, fresh, signal }))).toEqual({
+			code: 'backupFailed',
+			message: 'zerops: the backup of db was refused (serviceStackIsNotReady); no link was made',
+		})
+		const cutOff = harness({ start: 'cutOff' })
+		expect(await refusal(cutOff.backups.download!({ subject: { kind: 'installation', store: 'db' }, fresh, signal }))).toMatchObject({
+			code: 'backupPending',
+		})
+		expect([...refused.calls, ...cutOff.calls].some((call) => call.startsWith('link:'))).toBe(false)
 	})
 
 	test('refuses, naming no link: an unknown or non-PostgreSQL store, no database, no backup, an unknown project', async () => {
@@ -334,6 +371,12 @@ describe('download', () => {
 			code: 'noBackup',
 			message: 'zerops: db has no stored backup yet',
 		})
+		const unknownProject = harness({ installationProjectId: null })
+		expect(await refusal(unknownProject.backups.download!({ subject: { kind: 'installation', store: 'db' }, fresh: null, signal }))).toEqual({
+			code: 'noDatabase',
+			message: 'zerops: Control does not know the installation project until the next platform deploy',
+		})
+		expect(unknownProject.calls).toEqual([])
 	})
 
 	test("a refused link call names the platform's status only", async () => {

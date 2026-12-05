@@ -1529,8 +1529,8 @@ const runDump = async (flags: Flags, env: Readonly<Record<string, string | undef
 		...(app === undefined ? {} : { app }),
 		...(environment === undefined ? {} : { env: environment }),
 	})
-	const dto = await controlClient(flags, env).data.dump(input)
-	const written = await downloadDump(dto, out, fetch)
+	const client = controlClient(flags, env)
+	const { dump: dto, written } = await downloadDump(out, () => client.data.dump(input), fetch)
 	if (dto.shared) console.warn(`${dto.store} is the namespace's shared database: the file holds every application that shares it`)
 	emit(flags, dumpJson(dto, written), () => dumpLine(dto, written))
 }
