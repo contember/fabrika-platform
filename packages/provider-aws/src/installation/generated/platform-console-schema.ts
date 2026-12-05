@@ -34,6 +34,7 @@ export const PLATFORM_CONSOLE_APP_SCHEMA: AppSchema = {
 		{ action: 'data.read', description: 'Read the sizes, counts, state and backup list of environment data' },
 		{ action: 'data.content.read', description: 'Read the row contents, exports and backups of every tenant (global grant only)' },
 		{ action: 'data.manage', description: 'Run maintenance, backups and restores, and recover an interrupted operation' },
+		{ action: 'data.dump', description: 'Download a database backup for a copy outside the installation (global grant only)' },
 		{ action: 'operations.read', description: 'Read Operations errors and activity' },
 		{ action: 'operations.triage', description: 'Triage Operations errors' },
 		{ action: 'operations.manage', description: 'Manage Operations sources, alerts, and retention' },

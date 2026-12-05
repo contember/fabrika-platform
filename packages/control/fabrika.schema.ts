@@ -46,6 +46,7 @@ export const controlSchema: AppSchema = {
 		{ action: CONTROL_ACTIONS.DATA_READ, description: 'Read the sizes, counts, state and backup list of environment data' },
 		{ action: CONTROL_ACTIONS.DATA_CONTENT_READ, description: 'Read the row contents, exports and backups of every tenant (global grant only)' },
 		{ action: CONTROL_ACTIONS.DATA_MANAGE, description: 'Run maintenance, backups and restores, and recover an interrupted operation' },
+		{ action: CONTROL_ACTIONS.DATA_DUMP, description: 'Download a database backup for a copy outside the installation (global grant only)' },
 		{ action: OPERATIONS_ACTIONS.READ, description: 'Read Operations errors and activity' },
 		{ action: OPERATIONS_ACTIONS.TRIAGE, description: 'Triage Operations errors' },
 		{ action: OPERATIONS_ACTIONS.MANAGE, description: 'Manage Operations sources, alerts, and retention' },

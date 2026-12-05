@@ -22,6 +22,19 @@ describe('the data actions (ADR-0069 §2)', () => {
 		expect(permits([global(CONTROL_ACTIONS.DATA_CONTENT_READ)], CONTROL_ACTIONS.DATA_CONTENT_READ)).toBe(true)
 	})
 
+	test('data.dump is checked as a global grant, is implied by no other data action, and no command-line preset carries it', () => {
+		for (const grant of [scopedToCrm(CONTROL_ACTIONS.DATA_DUMP), scopedToCrm('data.*'), scopedToCrm('*')]) {
+			expect(permits([grant], CONTROL_ACTIONS.DATA_DUMP)).toBe(false)
+		}
+		expect(permits([global(CONTROL_ACTIONS.DATA_DUMP)], CONTROL_ACTIONS.DATA_DUMP)).toBe(true)
+		const others = [CONTROL_ACTIONS.DATA_READ, CONTROL_ACTIONS.DATA_MANAGE, CONTROL_ACTIONS.DATA_CONTENT_READ].map(global)
+		expect(permits(others, CONTROL_ACTIONS.DATA_DUMP)).toBe(false)
+		expect(permits([global(CONTROL_ACTIONS.DATA_DUMP)], CONTROL_ACTIONS.DATA_CONTENT_READ)).toBe(false)
+		for (const resource of CONTROL_CLI_RESOURCES) {
+			for (const grant of resource.grants) expect(grant.actions).not.toContain(CONTROL_ACTIONS.DATA_DUMP)
+		}
+	})
+
 	test('data.content.read is its own action: data.read does not imply it', () => {
 		expect(permits([global(CONTROL_ACTIONS.DATA_READ), global(CONTROL_ACTIONS.DATA_MANAGE)], CONTROL_ACTIONS.DATA_CONTENT_READ)).toBe(false)
 	})

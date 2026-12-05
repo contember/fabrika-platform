@@ -63,6 +63,12 @@ export const CONTROL_ACTIONS = Object.freeze({
 	DATA_CONTENT_READ: 'data.content.read',
 	/** Run maintenance transitions, backups and restores, and recover an interrupted operation. Scoped by app/environment. */
 	DATA_MANAGE: 'data.manage',
+	/**
+	 * Fetch a one-time link to a database backup the provider stored, of the installation's own databases or of any
+	 * application's, for a copy outside the installation's account. Checked as a global grant only: a backup holds every
+	 * tenant, and a namespace's shared database every application of it. Nothing else reads with it.
+	 */
+	DATA_DUMP: 'data.dump',
 })
 
 /**
@@ -75,6 +81,7 @@ export const CONTROL_GLOBAL_ACTIONS: readonly string[] = Object.freeze([
 	CONTROL_ACTIONS.MAIL_CONTENT_READ,
 	CONTROL_ACTIONS.MAIL_MANAGE,
 	CONTROL_ACTIONS.DATA_CONTENT_READ,
+	CONTROL_ACTIONS.DATA_DUMP,
 ])
 
 /**

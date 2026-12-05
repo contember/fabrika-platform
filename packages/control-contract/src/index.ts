@@ -611,6 +611,27 @@ export interface ProviderBackupsResponse {
 	readonly stores: readonly ProviderBackupStoreDto[] | null
 }
 
+/** `data.dump`: a one-time link to one database backup the provider stored. */
+export interface DataDumpDto {
+	/** Works once and dies within minutes. A credential: download it at once; never print, log or store it. */
+	readonly url: string
+	/** The provider's name of the database. */
+	readonly store: string
+	/** The namespace of an application environment's database; null for one of the installation's own. */
+	readonly namespaceId: string | null
+	/** The database is the namespace's, shared by its other applications, and the backup holds all of them. */
+	readonly shared: boolean
+	/** The provider's name of the backup. */
+	readonly backup: string
+	/** When the backup was taken (ISO 8601), or null when the provider does not say. */
+	readonly takenAt: string | null
+	readonly bytes: number | null
+	/** The backup was taken by this call. */
+	readonly fresh: boolean
+	/** The file's form, and how to restore it. */
+	readonly format: string
+}
+
 /** The resource keys released; each was confirmed gone at the provider in the same call. */
 export interface ReleaseNamespaceClaimsResponse {
 	readonly released: readonly string[]
@@ -1033,6 +1054,7 @@ export type {
 	DataBackupScheduleDto,
 	DataBackupState,
 	DataBackupTableRows,
+	DataDumpInput,
 	DataOperationDto,
 	DataOperationKind,
 	DataOperationListInput,
@@ -1048,6 +1070,7 @@ export type {
 export {
 	DATA_OPERATION_MAX_PAGE_SIZE,
 	DATA_OPERATION_RESOLUTIONS,
+	dataDumpInputSchema,
 	dataOperationListInputSchema,
 	recoverDataOperationInputSchema,
 	startDataOperationInputSchema,

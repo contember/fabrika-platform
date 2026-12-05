@@ -97,6 +97,9 @@ const CONTROL: Readonly<Record<string, Judged>> = {
 	'data.start': { category: 'data' },
 	'data.recover': { category: 'data' },
 	'data.backups.setSchedule': { category: 'data' },
+	'data.dump': {
+		exempt: 'hands out a link to a backup the provider already keeps, under a global grant no preset carries, audited; changes no data',
+	},
 }
 
 /** Every mutation of a shipped router, as `a.b.c`. */
