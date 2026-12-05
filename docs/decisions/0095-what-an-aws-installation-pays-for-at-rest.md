@@ -116,7 +116,7 @@ month, so it costs about 92 as well. Fargate, logs, S3 and traffic come on top a
 - **A trail of write events only (rejected).** `ReadWriteType: WriteOnly` (or an advanced selector with
   `readOnly = false`) still records every stop, delete and policy change, and an idle installation's events are mostly
   reads (`Describe*` and `List*` polling), so a second copy would cost a fraction. But the reads are evidence too:
-  `GetSecretValue`, `GetParameter` with decryption and `GetObject` on the audit buckets' configuration show who read
+  `GetSecretValue`, `GetParameter` with decryption and `GetBucketPolicy` on the audit buckets show who read
   what, and the installation's own trail is meant for an account with no other, where all events cost nothing. Where
   the account already has a trail, that trail holds the reads and the writes. The read and write split of the test
   installation was not measured.
