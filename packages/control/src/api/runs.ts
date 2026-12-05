@@ -169,7 +169,7 @@ export async function tailRunLogUseCase(c: RunsUseCaseContext, id: string, after
 
 /**
  * A run's two log objects merged by time: the executor's (`log_key`, which a relay rewrites whole) and Control's own
- * (`controlLogKey`). Each object keeps its own order; on a tie Control's line goes first.
+ * (`controlLogKey`). The sort is stable, so lines of one time keep their order, Control's first.
  */
 async function readRunLog(logs: LogReader, run: Pick<RunRow, 'id' | 'log_key'>): Promise<RunLogLine[]> {
 	const read = async (key: string): Promise<RunLogLine[]> => {
@@ -177,22 +177,7 @@ async function readRunLog(logs: LogReader, run: Pick<RunRow, 'id' | 'log_key'>):
 		return object === null ? [] : parseNdjsonLogs(await object.text())
 	}
 	const [executor, control] = await Promise.all([read(run.log_key ?? logsKey(run.id)), read(controlLogKey(run.id))])
-	const merged: RunLogLine[] = []
-	let e = 0
-	let k = 0
-	for (;;) {
-		const fromExecutor = executor[e]
-		const fromControl = control[k]
-		if (fromControl !== undefined && (fromExecutor === undefined || fromControl.ts <= fromExecutor.ts)) {
-			merged.push(fromControl)
-			k++
-		} else if (fromExecutor !== undefined) {
-			merged.push(fromExecutor)
-			e++
-		} else {
-			return merged
-		}
-	}
+	return [...control, ...executor].sort((a, b) => a.ts - b.ts)
 }
 
 /** Parse a run log's NDJSON into typed lines (skips blanks; tolerant of a trailing partial line). */

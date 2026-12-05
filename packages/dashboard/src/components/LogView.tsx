@@ -1,8 +1,8 @@
-// Live-ish run log viewer. Calls `runs.tail({ runId, after })` on an interval, appending
-// the new lines past the cursor it already holds, until the run is terminal (`done: true`). Mirrors
-// how the worker re-flushes the whole accumulated NDJSON to one R2 object and serves the slice past
-// the cursor (see worker src/api/runs.ts tailRunLog). Each fetch is sequential (a poll never starts
-// before the previous one settles), so a slow flush can't pile up overlapping requests.
+// Live-ish run log viewer. Calls `runs.tail({ runId, after })` on an interval, appending the new lines past the cursor it
+// already holds, until the run is terminal (`done: true`). Control merges two objects by time (the executor's log and
+// its own lines), so a line written late can sort in before the cursor; a tail that ran more than once ends with one
+// full `runs.log` read. Each fetch is sequential (a poll never starts before the previous one settles), so a slow flush
+// can't pile up overlapping requests.
 
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, type LogLine, type RunStatus } from '../lib/api'
@@ -37,9 +37,11 @@ export function LogView({ runId, initialStatus, onStatusChange }: LogViewProps) 
 	useEffect(() => {
 		let cancelled = false
 		let timer: ReturnType<typeof setTimeout> | undefined
+		let polls = 0
 
 		async function poll() {
 			try {
+				polls += 1
 				const res = await api.runs.tail({ runId, after: cursorRef.current })
 				if (cancelled) return
 				if (res.lines.length > 0) {
@@ -53,6 +55,10 @@ export function LogView({ runId, initialStatus, onStatusChange }: LogViewProps) 
 				}
 				setError(null)
 				if (res.done || isTerminal(res.status)) {
+					if (polls > 1) {
+						const full = await api.runs.log({ runId })
+						if (!cancelled) setLines(full.lines)
+					}
 					return // Terminal: stop polling.
 				}
 			} catch (cause) {

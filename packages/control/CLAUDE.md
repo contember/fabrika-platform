@@ -437,7 +437,9 @@ other environment, before the provider prepares anything, and the write maps a r
   The executor's is `runs.log_key` (`runs/<id>/logs.ndjson`): the Cloudflare runner's relay puts it whole from its own
   buffer. Control's own lines (access, waiting for approval, restart, settlement, and on Zerops the provider's lines it
   relays) go only to `controlLogKey` (`runs/<id>/control.ndjson`), and every Control write appends to what earlier
-  invocations wrote (`appendRunLog`, serialized per run in the process; the run lease keeps other processes out). Never
+  invocations wrote (`appendRunLog`, serialized per run in the process; the run lease keeps other processes out while it
+  is held, though a holder that lost it may still flush its queued lines). An append whose `put` landed but reported
+  an error is written again by the next one, so such a failure can repeat lines. Never
   write Control's lines to `log_key`, and never let Control rewrite its object from an invocation's buffer: either drops
   the other writer's lines.
 - **Run lifecycle is status-guarded + idempotent** (`src/run-lifecycle.ts`): `markRunStarted` only moves

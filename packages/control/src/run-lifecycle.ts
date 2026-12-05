@@ -1494,6 +1494,8 @@ async function deployUnder(
 			await projectTerminalRun(deps, runId, dryRun, 'failed')
 			return { runId, status: 'failed' }
 		}
+		// The operation's outcome is the log's last line: the writer's queued lines go first.
+		await runLogs.flush()
 		await logSettlement(deps, { id: runId, log_key: startedLogKey }, line)
 		const settled = await runs.getRun(runId)
 		return { runId, status: settled?.status === 'succeeded' || settled?.status === 'failed' ? settled.status : 'running' }
