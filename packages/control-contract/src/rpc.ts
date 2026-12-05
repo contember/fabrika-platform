@@ -47,6 +47,7 @@ import type {
 	ConsoleAccessDto,
 	CreateDeploymentNamespaceRequest,
 	CursorList,
+	DataDumpDto,
 	DeploymentNamespaceDetailDto,
 	DeploymentNamespaceListResponse,
 	GitHubSourceConnectionCancelDto,
@@ -380,6 +381,11 @@ export interface ControlRpcContract {
 		content: RpcProcedure<AppEnvironmentInput, OpsContentView>
 		start: RpcProcedure<StartDataOperationInput, DataOperationDto>
 		recover: RpcProcedure<RecoverDataOperationInput, DataOperationDto>
+		/**
+		 * A one-time link to a database backup the provider stored, for a copy outside the installation's account;
+		 * `data.dump`, held globally, audited. The link is a credential that works once and dies within minutes.
+		 */
+		dump: RpcProcedure<DataDumpInput, DataDumpDto>
 		/** Consistent backups (ADR-0070): listed and their schedule read under `data.read`, the schedule set under `data.manage`. */
 		backups: {
 			list: RpcProcedure<DataOperationListInput, CursorList<DataBackupDto>>
@@ -553,6 +559,17 @@ export const recoverDataOperationInputSchema = z.object({
 }).strict()
 
 export type RecoverDataOperationInput = z.infer<typeof recoverDataOperationInputSchema>
+
+/**
+ * A database dump: one of the installation's own databases by its provider name (`db`, `operationsdb` on Zerops), or an
+ * application environment's. `fresh` takes a backup first; without it the newest stored one is handed out.
+ */
+export const dataDumpInputSchema = z.discriminatedUnion('kind', [
+	z.object({ kind: z.literal('installation'), store: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), fresh: z.boolean().optional() }).strict(),
+	z.object({ kind: z.literal('environment'), appId: nonEmpty, env: nonEmpty, fresh: z.boolean().optional() }).strict(),
+])
+
+export type DataDumpInput = z.infer<typeof dataDumpInputSchema>
 
 /** `succeeded` only once its rehearsal passed. */
 export type DataBackupState = 'running' | 'succeeded' | 'failed'

@@ -1800,6 +1800,23 @@ newest is older than the latest scheduled run that started at least an hour ago 
 judges only the every-hour and every-day forms, any other period is shown as written. A tagged backup a deploy took
 before its migrations counts as the newest too: it is a restore point, but it can hide a missed scheduled run.
 
+#### Verified live (2026-12-05) — a backup's download link, for a copy outside the account
+
+Read on the test installation by `fabrika control dump`'s provider half (`download`, `src/backups.ts`) and by hand:
+
+| Fact                                                  | Observed                                                                                                                                                       |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /service-stack/{id}/backup/download-url/{name}` | `{ url }`, the backup named as the list names it (`2026-12-04 23:00:06`); the link is `https://proxy.app-prg1.zerops.io/api/rest/…?token=…`                    |
+| A second download through one link                    | 401: a link works once                                                                                                                                         |
+| A link not used for 5 minutes                         | 401: it is dead within 5 minutes (shorter lifetimes were not measured)                                                                                         |
+| What the link serves                                  | 200 `application/zip`, `Content-Disposition: attachment; filename="backup-db-2026-12-04-230006.zip"`, no `Content-Length`, no redirect                         |
+| What the zip holds                                    | one `pg_dump` custom-format file per database: `db.dump`, `postgres.dump`, `template1.dump` for `db` and for `operationsdb` alike                              |
+| The listed `size` against the download                | the list names about 200 bytes more than the link serves (`db`: 94172 listed, 93956 served; `operationsdb`: 21691 and 21491): the stored file is encrypted     |
+| A restore                                             | `pg_restore --no-owner --no-acl` of both into an empty PostgreSQL 18 exits 0: `db` holds 110 tables with IAM's and Control's ledgers, `operationsdb` 28 tables |
+
+The link is a credential while it lives: Control returns it to the caller that holds `data.dump` and logs it nowhere,
+and the CLI uses it at once without following a redirect.
+
 #### Verified live (2026-11-17) — a tagged backup before migrations that may change stored data
 
 An application's migrations run in its init commands, when a new version's containers start. When Control hands a

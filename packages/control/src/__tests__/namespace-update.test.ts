@@ -161,6 +161,7 @@ function fakeZerops(): FakeZerops {
 		configureBackup: () => Promise.reject(new Error('a namespace update never changes a backup schedule')),
 		createBackup: () => Promise.reject(new Error('a namespace update never takes a backup')),
 		listBackups: () => Promise.reject(new Error('a namespace update never lists backups')),
+		createBackupDownloadUrl: () => Promise.reject(new Error('a namespace update downloads no backup')),
 		startService: () => Promise.reject(new Error('a namespace update never starts a service')),
 		stopService: () => Promise.reject(new Error('a namespace update never stops a service')),
 		getProcess: async ({ processId }) => {

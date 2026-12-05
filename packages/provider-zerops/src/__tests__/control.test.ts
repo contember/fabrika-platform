@@ -9,7 +9,7 @@ import type {
 	ProviderRegistrationInput,
 	ProviderSourceBinding,
 } from '@fabrika/provider-contract'
-import { ProviderInvocationAbort, ProviderSecretError } from '@fabrika/provider-contract'
+import { ProviderBackupDownloadError, ProviderInvocationAbort, ProviderSecretError } from '@fabrika/provider-contract'
 import { describeControlProviderConformance } from '@fabrika/provider-contract/conformance'
 import { contractProxyTable } from '@fabrika/proxy-core/manifest'
 import { beforeEach, describe, expect, test } from 'bun:test'
@@ -225,6 +225,7 @@ const makeApi = (
 		configureBackup: () => Promise.reject(new Error('the control provider must not change a backup schedule')),
 		createBackup: () => Promise.reject(new Error('this deploy deletes no data, so it takes no backup')),
 		listBackups: () => Promise.reject(new Error('this deploy deletes no data, so it lists no backup')),
+		createBackupDownloadUrl: () => Promise.reject(new Error('a deploy downloads no backup')),
 		startService: async ({ serviceId }) => {
 			recorded.calls.push(`startService:${serviceId}`)
 			return { id: 'process-start', status: 'PENDING' }
@@ -2256,5 +2257,70 @@ describe('Zerops ControlProvider exposure check', () => {
 		const findings = await check({ ...api, findService: async () => null })
 
 		expect(findings).toEqual([])
+	})
+})
+
+describe('Zerops ControlProvider database dump', () => {
+	const LINK = 'https://proxy.app-prg1.zerops.io/api/rest/public/backup/download?token=dump-token'
+	const sharedConfig: ZeropsAppConfig = {
+		id: 'notes',
+		target: {
+			platform: 'zerops',
+			services: () => [{ hostname: 'notesapi', type: 'alpine/bun@1.3' }],
+			deployService: 'notesapi',
+			namespaceResources: [useSharedPostgres()],
+		},
+	}
+	const dumping = () => {
+		const calls: string[] = []
+		const api = makeApi(recorded)
+		const control = createTestControlProvider({
+			accessToken: 'zt-secret',
+			api: {
+				...api,
+				findService: async ({ projectId, hostname }) => {
+					calls.push(`find:${projectId}/${hostname}`)
+					return { id: 'postgres-service-1', name: hostname, base: 'postgresql:ha@18', projectId, status: 'ACTIVE' }
+				},
+				listBackups: async () => [{ name: '2026-12-05 00:01:00', tags: ['daily'] }],
+				createBackupDownloadUrl: async ({ serviceId, name }) => {
+					calls.push(`link:${serviceId}:${name}`)
+					return LINK
+				},
+			},
+			sleep: () => Promise.resolve(),
+		})
+		const download = control.backups?.download
+		if (download === undefined) throw new Error('the Zerops provider hands out database backups')
+		return { calls, download }
+	}
+
+	test("an application on the namespace's shared PostgreSQL dumps that database, and says it is shared", async () => {
+		const { calls, download } = dumping()
+		const link = await download({
+			subject: {
+				kind: 'environment',
+				environment: environment({
+					artifact: {
+						provider: 'zerops',
+						version: zeropsArtifactCodec.version,
+						payload: zeropsArtifactCodec.encode(compileFabrikaManifest(sharedConfig, 'prod', SOURCE_DESCRIPTOR)),
+					},
+				}),
+			},
+			fresh: null,
+			signal: new AbortController().signal,
+		})
+		expect(link).toMatchObject({ url: LINK, store: 'postgres', shared: true, backup: '2026-12-05 00:01:00' })
+		expect(calls).toEqual(['find:project-1/postgres', 'link:postgres-service-1:2026-12-05 00:01:00'])
+	})
+
+	test('an application that declares no database has nothing to dump, and the platform is not asked', async () => {
+		const { calls, download } = dumping()
+		const refused = await download({ subject: { kind: 'environment', environment: environment() }, fresh: null, signal: new AbortController().signal })
+			.then(() => null, (error: unknown) => error)
+		expect(refused).toBeInstanceOf(ProviderBackupDownloadError)
+		expect(refused).toMatchObject({ code: 'noDatabase', message: 'zerops: notes/prod declares no database' })
+		expect(calls).toEqual([])
 	})
 })

@@ -260,6 +260,7 @@ export const fakeZerops = (options: {
 		readBuildLog: NEVER('readBuildLog'),
 		createBackup: NEVER('createBackup'),
 		listBackups: NEVER('listBackups'),
+		createBackupDownloadUrl: NEVER('createBackupDownloadUrl'),
 		listProjects: NEVER('listProjects'),
 		findService: NEVER('findService'),
 

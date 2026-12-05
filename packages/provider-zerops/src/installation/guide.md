@@ -440,6 +440,95 @@ Invalidate build cache); the next deploy of each builds clean. The platform `pro
 deploy no `node_modules`, so only their build cache would shrink; invalidating it is optional and costs one full
 build of Caddy.
 
+## Copy the databases outside the account
+
+Zerops keeps every backup inside the installation's own Zerops account: losing the account, or a mistake in it, loses
+the backups too. Keep a copy elsewhere. Control hands out the backups Zerops already takes (`db` hourly, `operationsdb`
+and each namespace's database daily); it takes no other backup of its own. Object storage is not backed up at all, and
+this procedure does not copy it.
+
+**1. Mint a key that can do nothing else.** Run it like Step 4, with only `data.dump`:
+
+```bash
+( umask 077 && set -a && . <secrets file> && set +a && FABRIKA_IAM_RPC_URL=https://<IAM host> \
+  fabrika control key issue --label=off-account-copy --permissions=data.dump --expires-in=2592000 > dump.key )
+```
+
+`data.dump` is granted on the whole installation: a key holding it downloads every database, IAM's users and
+Control's vault rows included. It reads nothing else, and changes nothing but the backup `--fresh` adds. Every download is recorded in IAM's audit
+log as `data.dump`. A key expires after 30 days, so mint the next one before then. No `auth device` preset carries
+the action.
+
+**2. Download.** One file per database, never overwritten, mode `0600`:
+
+```bash
+export FABRIKA_CONTROL_URL=https://<console host>
+FABRIKA_CONTROL_KEY="$(cat dump.key)" fabrika control dump --store=db --out=db-<date>.zip
+FABRIKA_CONTROL_KEY="$(cat dump.key)" fabrika control dump --store=operationsdb --out=operationsdb-<date>.zip
+FABRIKA_CONTROL_KEY="$(cat dump.key)" fabrika control dump --app=<id> --env=<env> --out=<id>-<env>-<date>.zip
+```
+
+- Without `--fresh` it downloads the newest backup Zerops stored. `--fresh` takes a new one first, which is right
+  before a risky change, and adds one backup to the database's backup storage. It waits up to 50 seconds; a larger
+  database answers 504 while its backup goes on: run the command again without `--fresh` a few minutes later, and
+  check that the backup's name is the new one, not the one before it.
+- An application of a `cheap` namespace shares the namespace's database, so its file holds every application of that
+  namespace, and stderr says so. One such file per namespace is enough. An application with its own database needs its
+  own file.
+- stdout prints the file, its size, the database, the backup's name and when it was taken. Control's answer carries
+  a download link that works once and dies within 5 minutes unused; the command uses it at once and never prints it.
+
+**3. Schedule it.** Once a day is a sensible default, at 02:00 UTC, after the namespaces' and `operationsdb`'s daily
+backups (00:00–01:00 UTC). Run it where the Zerops account's credentials do not reach: a machine of yours, or a
+scheduled workflow in a repository of its own (not the sidecar, whose Environment holds the Zerops token) with
+`dump.key` as its only secret. A sketch (the recipient and the upload are yours to fill in):
+
+```bash
+set -eu
+umask 077
+export FABRIKA_CONTROL_URL=https://<console host>
+FABRIKA_CONTROL_KEY="$(cat dump.key)"
+export FABRIKA_CONTROL_KEY
+day=$(date -u +%Y-%m-%d)
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+for store in db operationsdb; do
+  fabrika control dump --store="$store" --out="$dir/$store-$day.zip"
+done
+fabrika control dump --app=<id> --env=<env> --out="$dir/<id>-<env>-$day.zip"
+for file in "$dir"/*.zip; do age -r <recipient> -o "$file.age" "$file"; done
+# upload "$dir"/*.age to the off-account store
+```
+
+**4. Where to keep the copies.** Each copy holds secrets-grade data: hashed passwords and enrolled authenticators,
+Control's vault rows (sealed by the vault key, which is in the secrets file, not in the dump) and every application's
+data. Keep them:
+
+- **outside this Zerops account and outside the people who administer it**: object storage at another provider, or
+  another account whose credentials the Zerops administrators do not hold;
+- **encrypted before they leave the machine** (`age` or `gpg` to a key kept offline), so the store never sees a
+  database in the clear;
+- **append-only**: a bucket with versioning and object lock, or credentials that can write but not delete, so a
+  stolen upload credential cannot erase the history;
+- **for long enough to notice a problem**: for example 30 daily copies and 12 monthly ones;
+- **apart from the secrets file**, which holds the keys the dumps need (vault, IAM data and signing keys). Keep a copy
+  of it off-account as well, but never in the same place as the dumps.
+
+**5. Restore.** Each file is a zip of one `pg_dump` custom-format file per database, `<database>.dump` (Zerops also
+includes `postgres.dump` and `template1.dump`; skip them). The platform's `db.dump` holds IAM's and Control's tables,
+each service's migration ledger among them (`iam_schema_migrations`, `control_schema_migrations`).
+
+- **Test a copy** each month, in a throwaway PostgreSQL 18 that nothing can reach: unzip under `umask 077`,
+  `createdb db`, `pg_restore --no-owner --no-acl -d db db.dump`, and check that the tables and their rows are there.
+  Delete it afterwards.
+- **Recover a lost database.** Zerops has no restore API, and no recovery from such a copy has been rehearsed yet
+  (backlog 05 of the fabrika repository, item 4), so treat this as the outline: stop the services that use the
+  database (for `db`: `iam` and `control`), connect to the project with `zcli vpn up <project id>`, restore with
+  `pg_restore` into an empty database of the service or of a new PostgreSQL service you point the services at, and
+  start them again. A restored `db` needs the vault key and IAM keys it was written with; they are in the secrets file.
+  A restored `operationsdb` lacks what Operations received after the copy, and what Control's catalog sync restores
+  there is not verified (backlog 200).
+
 ## Set or rotate the mail transport
 
 The installation's mail transport lives on the `iam` and `control` services. Zerops is its record (ADR-0004),

@@ -15,6 +15,7 @@ import {
 	DATA_OPERATION_MAX_PAGE_SIZE,
 	type DataBackupDto,
 	type DataBackupScheduleDto,
+	dataDumpInputSchema,
 	type DataOperationDto,
 	type DataOperationListInput,
 	dataOperationListInputSchema,
@@ -41,6 +42,7 @@ import {
 	listOwnBuilderPairings,
 	revokeBuilderPairing,
 } from './api/builder-pairing'
+import { dataDumpUseCase } from './api/data-dump'
 import { failUnavailable } from './api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from './api/data-operations'
 import { fail } from './api/domain'
@@ -722,6 +724,14 @@ export function createControlRpcRouter(
 						{ kind: 'data.recover', category: 'data', coordinates: { appId: input.appId, env: input.env }, input },
 						() => recoverDataOperationUseCase(dataContext(ctx), input),
 					)
+				})
+			),
+			// The installation's and every application's databases, for a copy outside the account: a global grant, never a
+			// preset's, and no approval gate, so a scheduled copy under a key holding only `data.dump` runs unattended.
+			dump: rpc.procedure.input(dataDumpInputSchema).require(CONTROL_ACTIONS.DATA_DUMP).mutation(({ ctx, input }) =>
+				controlCall(() => {
+					const deps = buildDeps(ctx.env, ctx.provider, ctx.auth)
+					return dataDumpUseCase({ repositories: deps.repositories, provider: deps.provider, auth: ctx.auth, signal: ctx.request.signal }, input)
 				})
 			),
 			backups: rpc.router({

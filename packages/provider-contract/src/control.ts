@@ -882,6 +882,41 @@ export interface ProviderDataStoreBackups {
 	readonly backups: ProviderDataStoreBackupState
 }
 
+/** The database a backup download is of: one of the installation's own, by name, or an application environment's. */
+export type ProviderBackupSubject =
+	| { readonly kind: 'installation'; readonly store: string }
+	| { readonly kind: 'environment'; readonly environment: ProviderEnvironment }
+
+/** A one-time download of one backup the provider stored. */
+export interface ProviderBackupDownload {
+	/** A credential while it lives: the provider's single-use, short-lived link. Never logged, stored or put in an error. */
+	readonly url: string
+	/** The database service the backup is of. */
+	readonly store: string
+	/** The database is the namespace's, shared by its other applications too, and the backup holds all of them. */
+	readonly shared: boolean
+	/** The provider's name for the backup. */
+	readonly backup: string
+	/** When the backup was taken (ISO 8601), or null when its name does not say. */
+	readonly takenAt: string | null
+	readonly bytes: number | null
+	/** The backup was taken by this call. */
+	readonly fresh: boolean
+	/** The file's form in the operator's words, and how to restore it. */
+	readonly format: string
+}
+
+/** Why a backup download was refused. Its message names no credential and quotes no response body. */
+export class ProviderBackupDownloadError extends Error {
+	constructor(
+		message: string,
+		readonly code: 'unknownStore' | 'noDatabase' | 'noBackup' | 'backupFailed' | 'backupPending' | 'unavailable',
+	) {
+		super(message)
+		this.name = 'ProviderBackupDownloadError'
+	}
+}
+
 /** A read-only view of the backups the provider takes on its own, of the installation's and each namespace's stores. */
 export interface ProviderBackups {
 	read(input: {
@@ -889,6 +924,16 @@ export interface ProviderBackups {
 		readonly now: Date
 		readonly signal: AbortSignal
 	}): Promise<readonly ProviderDataStoreBackups[]>
+	/**
+	 * A one-time download link of the subject's newest backup. With `fresh`, a backup is taken first under a tag derived
+	 * from `fresh.id`, and waited for until `fresh.waitUntilMs` (epoch ms); one still running then is `backupPending`.
+	 * Absent means the provider hands out no backup.
+	 */
+	download?(input: {
+		readonly subject: ProviderBackupSubject
+		readonly fresh: { readonly id: string; readonly waitUntilMs: number } | null
+		readonly signal: AbortSignal
+	}): Promise<ProviderBackupDownload>
 }
 
 /**

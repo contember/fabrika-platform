@@ -2,13 +2,16 @@
 // database on its service's cron schedule and backs no object storage up; restore is the operator's, in the Zerops GUI.
 
 import type {
+	ProviderBackupDownload,
 	ProviderBackups,
+	ProviderBackupSubject,
 	ProviderDataStoreBackups,
 	ProviderDataStoreBackupState,
 	ProviderDataStorePlacement,
 	ProviderDeploymentNamespace,
+	ProviderEnvironment,
 } from '@fabrika/provider-contract'
-import { decodeEnvelope } from '@fabrika/provider-contract'
+import { decodeEnvelope, ProviderBackupDownloadError } from '@fabrika/provider-contract'
 import {
 	type ZeropsApi,
 	ZeropsApiError,
@@ -17,8 +20,10 @@ import {
 	type ZeropsBackupRetentionPolicy,
 	type ZeropsService,
 } from './api'
+import { type Sleeper, systemClock, type ZeropsClock } from './collaborators'
 import { isObjectStorageType } from './exposure'
 import { zeropsNamespaceTargetCodec } from './namespace'
+import { storeTaggedBackup, ZeropsBackupNotStoredError } from './provider'
 
 const HOUR_MS = 60 * 60_000
 const DAY_MS = 24 * HOUR_MS
@@ -142,10 +147,53 @@ const namespacePlacement = (namespace: ProviderDeploymentNamespace): Placement =
 	}
 }
 
+/** An application environment's PostgreSQL service, or null when the application declares none. */
+export interface ZeropsEnvironmentDatabase {
+	readonly projectId: string
+	readonly hostname: string
+	/** The namespace's `postgres`, shared by every application of a `cheap` namespace. */
+	readonly shared: boolean
+}
+
 export interface ZeropsBackupsOptions {
-	readonly api: Pick<ZeropsApi, 'listProjectServices' | 'getBackupConfig' | 'listBackups'>
+	readonly api: Pick<
+		ZeropsApi,
+		'listProjectServices' | 'getBackupConfig' | 'listBackups' | 'findService' | 'createBackup' | 'createBackupDownloadUrl'
+	>
 	/** The installation's own project; absent on an installation whose Control has not been handed it yet. */
 	readonly installationProjectId?: string
+	/** Where an environment's database is; it throws a `ProviderBackupDownloadError` for one that has none. */
+	readonly environmentDatabase: (environment: ProviderEnvironment) => ZeropsEnvironmentDatabase
+	readonly sleep: Sleeper
+	readonly clock?: ZeropsClock
+}
+
+/** What Zerops stores of a PostgreSQL service (verified live 2026-12-05) and how it is restored. */
+export const ZEROPS_POSTGRES_BACKUP_FORMAT = 'a zip of one pg_dump custom-format file per database (<database>.dump); restore each with pg_restore'
+
+/** A tag of at most 24 characters of `[A-Za-z0-9:_-]`, from the id Control generated for the download. */
+export const zeropsDumpTag = (id: string): string => `dump-${id.replace(/[^A-Za-z0-9]/g, '').slice(0, 19)}`
+
+/** The newest file by the time its name gives; a file named otherwise is never taken for a backup. */
+const newestBackup = (files: readonly ZeropsBackupFile[]): { file: ZeropsBackupFile; at: Date } | null => {
+	let newest: { file: ZeropsBackupFile; at: Date } | null = null
+	for (const file of files) {
+		const at = backupFileTime(file.name)
+		if (at !== null && (newest === null || at > newest.at)) newest = { file, at }
+	}
+	return newest
+}
+
+/** A failed platform call in a short message that names no credential and quotes no response body. */
+const refusedBy = (action: string, error: unknown): ProviderBackupDownloadError => {
+	if (error instanceof ProviderBackupDownloadError) return error
+	if (error instanceof ZeropsApiError) {
+		return new ProviderBackupDownloadError(
+			`zerops: ${action} failed (${error.status}${error.code === '' ? '' : ` ${error.code}`})`,
+			'unavailable',
+		)
+	}
+	return new ProviderBackupDownloadError(`zerops: ${action} got no usable answer`, 'unavailable')
 }
 
 /**
@@ -187,7 +235,94 @@ export const createZeropsBackups = (options: ZeropsBackupsOptions): ProviderBack
 		))
 	}
 
+	/** The subject's PostgreSQL service. An installation store must be a PostgreSQL service of the installation's project. */
+	const subjectService = async (
+		subject: ProviderBackupSubject,
+		signal: AbortSignal,
+	): Promise<{ service: ZeropsService; shared: boolean }> => {
+		const { projectId, hostname, shared } = subject.kind === 'environment'
+			? options.environmentDatabase(subject.environment)
+			: { projectId: options.installationProjectId, hostname: subject.store, shared: false }
+		if (projectId === undefined) {
+			throw new ProviderBackupDownloadError('zerops: Control does not know the installation project until the next platform deploy', 'noDatabase')
+		}
+		let service: ZeropsService | null
+		try {
+			service = await options.api.findService({ projectId, hostname, signal })
+		} catch (error) {
+			throw refusedBy(`reading the service ${hostname}`, error)
+		}
+		if (service === null || !isPostgresType(service.base)) {
+			throw subject.kind === 'installation'
+				? new ProviderBackupDownloadError(`zerops: the installation has no PostgreSQL service named ${hostname}`, 'unknownStore')
+				: new ProviderBackupDownloadError(`zerops: the database ${hostname} does not exist yet; deploy the environment first`, 'noDatabase')
+		}
+		return { service, shared }
+	}
+
+	const download = async (input: {
+		readonly subject: ProviderBackupSubject
+		readonly fresh: { readonly id: string; readonly waitUntilMs: number } | null
+		readonly signal: AbortSignal
+	}): Promise<ProviderBackupDownload> => {
+		const { signal } = input
+		const { service, shared } = await subjectService(input.subject, signal)
+		let backup: { file: ZeropsBackupFile; at: Date | null }
+		if (input.fresh !== null) {
+			const clock = options.clock ?? systemClock
+			try {
+				const file = await storeTaggedBackup({
+					api: options.api,
+					sleep: options.sleep,
+					clock,
+					budgetEndMs: input.fresh.waitUntilMs,
+					signal,
+					boundary: async () => {},
+					log: () => {},
+					serviceId: service.id,
+					hostname: service.name,
+					tag: zeropsDumpTag(input.fresh.id),
+					consequence: 'no link was made',
+				})
+				backup = { file, at: backupFileTime(file.name) }
+			} catch (error) {
+				signal.throwIfAborted()
+				const message = error instanceof Error ? error.message : `zerops: the backup of ${service.name} failed`
+				// A request the wait's end cut off may still have started the backup: pending, not failed.
+				const pending = error instanceof ZeropsBackupNotStoredError || clock.now() >= input.fresh.waitUntilMs
+				throw new ProviderBackupDownloadError(message, pending ? 'backupPending' : 'backupFailed')
+			}
+		} else {
+			let files: ZeropsBackupFile[]
+			try {
+				files = await options.api.listBackups({ serviceId: service.id, signal })
+			} catch (error) {
+				throw refusedBy(`listing the backups of ${service.name}`, error)
+			}
+			const newest = newestBackup(files)
+			if (newest === null) throw new ProviderBackupDownloadError(`zerops: ${service.name} has no stored backup yet`, 'noBackup')
+			backup = newest
+		}
+		let url: string
+		try {
+			url = await options.api.createBackupDownloadUrl({ serviceId: service.id, name: backup.file.name, signal })
+		} catch (error) {
+			throw refusedBy(`making a link to the backup ${backup.file.name} of ${service.name}`, error)
+		}
+		return {
+			url,
+			store: service.name,
+			shared,
+			backup: backup.file.name,
+			takenAt: backup.at?.toISOString() ?? null,
+			bytes: backup.file.size ?? null,
+			fresh: input.fresh !== null,
+			format: ZEROPS_POSTGRES_BACKUP_FORMAT,
+		}
+	}
+
 	return {
+		download,
 		read: async ({ namespaces, now, signal }) => {
 			const placements: Placement[] = [
 				{

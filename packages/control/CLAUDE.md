@@ -524,6 +524,14 @@ other environment, before the provider prepares anything, and the write maps a r
   its last failed backup ended. An environment opts out in `app_env_backup_schedules` under
   `data.manage`; `data.read` lists its backups, one older than 30 days as expired. `data.start` with kind `backup` still
   answers 501.
+- **`data.dump` hands out a provider-stored database backup for a copy outside the account (`src/api/data-dump.ts`).**
+  The provider's optional `backups.download` (Zerops) answers a single-use link to the newest backup of one of the
+  installation's databases (`kind: 'installation'`, by name) or of an environment's (`providerEnvironment`), or, with
+  `fresh`, of a backup it takes first, waited for `DATA_DUMP_FRESH_WAIT_MS` (50 s, inside nginx's default 60 s read timeout).
+  `data.dump` is checked as a global grant only, no device preset carries it, and no approval gate judges it, so a key
+  holding only it runs a scheduled copy. The hand-out is audited (`data.dump`) before the answer leaves, and a failed
+  audit hands out nothing. The link is a credential: it is in the answer and nowhere else, never in the audit row, a
+  log or an error; a provider error that is not a `ProviderBackupDownloadError` is a bare 502.
 - **A deploy that brings a pending application migration is a `migrate` data operation (`startMigration`, driven from
   `deployUnder`; ADR-0069 §3, ADR-0070 §8).** Every non-dry run records `runs.migration_barrier`: whether the version it
   deploys installs the maintenance barrier (a domain, at a release the provider's `opsChannel` and `dataOperations` both

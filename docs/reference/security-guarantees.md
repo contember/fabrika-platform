@@ -165,7 +165,9 @@ route but deletes no cloud resource and leaves its keys valid for up to 30 days
   database (it replaces only an empty or once-a-day schedule, skips an older `light` installation without
   `operationsdb`, and a failure only warns), Operations' stays daily;
   restoring is download and `pg_restore`, and a single-node database (the default `light` tier) loses what was
-  written since its last backup ([`guide.md`](../../packages/provider-zerops/src/installation/guide.md)). No
+  written since its last backup ([`guide.md`](../../packages/provider-zerops/src/installation/guide.md)). An operator
+  copies those backups outside the Zerops account with `fabrika control dump`, under a key holding only the global
+  `data.dump`, each download audited (the guide's "Copy the databases outside the account"). No
   recovery rehearsal of a whole installation is recorded
   ([backlog 05](../backlog/05-bring-up-on-a-real-zerops-account.md)).
 - **Keys.** Losing the vault key loses every secret Control holds; it cannot be re-derived. On Zerops the operator's

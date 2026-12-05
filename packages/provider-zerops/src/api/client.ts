@@ -6,6 +6,7 @@ import {
 	appVersionListSchema,
 	appVersionSchema,
 	backupConfigSchema,
+	backupDownloadUrlSchema,
 	backupFilesSchema,
 	backupStartSchema,
 	importResultSchema,
@@ -391,6 +392,17 @@ export const createZeropsApi = (options: ZeropsApiOptions): ZeropsApi => {
 
 		listBackups: async ({ serviceId, signal }) =>
 			readResponse('list backups', backupFilesSchema, await request('list backups', 'GET', `/service-stack/${serviceId}/backup`, { signal })),
+
+		createBackupDownloadUrl: async ({ serviceId, name, signal }) => {
+			// The answer is the link itself, so an error must carry nothing of the response.
+			const payload = await request('create a backup link', 'POST', `/service-stack/${serviceId}/backup/download-url/${encodeURIComponent(name)}`, {
+				signal,
+				omitErrorResponseDetails: true,
+			})
+			const parsed = backupDownloadUrlSchema.safeParse(payload)
+			if (!parsed.success) throw invalidResponse('create a backup link')
+			return parsed.data.url
+		},
 
 		getService: async ({ serviceId, signal }) =>
 			readResponse('get service', serviceSchema, await request('get service', 'GET', `/service-stack/${serviceId}`, { signal })),
