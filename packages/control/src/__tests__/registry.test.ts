@@ -7,13 +7,14 @@ import { FABRIKA_RELEASE } from '@fabrika/operations-contract/releases'
 import { uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, JsonValue, ProviderEnvelope, ProviderRegistrationInput } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
-import { deleteAppUseCase, updateAppUseCase } from '../api/registry/apps'
+import { createAppUseCase, deleteAppUseCase, updateAppUseCase } from '../api/registry/apps'
 import { type RegistryUseCaseContext } from '../api/registry/context'
 import { deleteAppEnvUseCase, putAppEnvUseCase } from '../api/registry/environments'
 import { registerAppUseCase } from '../api/registry/registration'
 import { normalizeRegistration } from '../api/registry/registration'
 import { AppEnvTriggerRefConflictError } from '../db'
 import type { AnonymousReadability, CommitSource } from '../github/source/commit-files'
+import { SourceFailure } from '../github/source/failure'
 import { ConnectionWebhookVerifier } from '../github/triggers/push-event'
 import { handleWebhook } from '../github/triggers/webhook'
 import { type ControlJobMessage, type DeployJobMessage, logsKey, type PullRequestAccessJobMessage } from '../run-lifecycle'
@@ -740,6 +741,50 @@ describe('onboarding + registry CRUD', () => {
 		expect((await updateAppUseCase(context, 'wiki', { buildCmd: 'bun run build' })).buildCmd).toBe('bun run build')
 		await expect(registerAppUseCase(context, { id: 'mirror', repoUrl: 'https://gitlab.com/gamma/mirror', env: 'prod', ...registrationEnvelopes() }))
 			.rejects.toMatchObject({ httpStatus: 400 })
+	})
+
+	test("an app takes its repository's default branch from GitHub unless the request names one", async () => {
+		const { deps, sqlite } = makeDeps({ provider: zeropsProvider })
+		insertSourceConnection(sqlite, 'connection-acme', 'Acme', 101)
+		const asked: { repoUrl: string; binding: string | null }[] = []
+		const commits = (answer: () => Promise<string>): CommitSource => ({
+			...memoryCommits(),
+			defaultBranch: (input) => {
+				asked.push({ repoUrl: input.repoUrl, binding: input.sourceBinding?.connectionId ?? null })
+				return answer()
+			},
+		})
+		const context = (source: CommitSource): RegistryUseCaseContext => ({
+			repositories: deps.repositories,
+			reservedHosts: [],
+			provider: deps.provider,
+			auth: deps.auth,
+			signal: new AbortController().signal,
+			commits: source,
+		})
+		const master = context(commits(() => Promise.resolve('master')))
+		const register = (c: RegistryUseCaseContext, id: string, extra: { defaultBranch?: string; resolveInstallationId?: true } = {}) =>
+			registerAppUseCase(c, { id, repoUrl: `https://github.com/acme/${id}`, env: 'prod', ...extra, ...zeropsRegistrationEnvelopes() })
+
+		expect((await register(master, 'legacy')).app.defaultBranch).toBe('master')
+		expect((await register(master, 'private', { resolveInstallationId: true })).app.defaultBranch).toBe('master')
+		expect(asked).toEqual([
+			{ repoUrl: 'github.com/acme/legacy', binding: null },
+			{ repoUrl: 'github.com/acme/private', binding: 'connection-acme' },
+		])
+		expect((await register(master, 'named', { defaultBranch: 'release' })).app.defaultBranch).toBe('release')
+		expect(asked).toHaveLength(2)
+		expect((await createAppUseCase(master, { id: 'created', repoUrl: 'https://github.com/acme/created' })).defaultBranch).toBe('master')
+
+		// A branch Control cannot read is never guessed: nothing is created, and the caller may name it instead.
+		const unread = context(commits(() => Promise.reject(new SourceFailure('internal', 'resolve'))))
+		await expect(register(unread, 'unread')).rejects.toMatchObject({
+			httpStatus: 502,
+			message: expect.stringContaining('could not read the default branch of github.com/acme/unread'),
+		})
+		expect(await deps.repositories.registry.getApp('unread')).toBeNull()
+		await expect(createAppUseCase(unread, { id: 'unread', repoUrl: 'https://github.com/acme/unread' })).rejects.toMatchObject({ httpStatus: 502 })
+		expect(await deps.repositories.registry.getApp('unread')).toBeNull()
 	})
 
 	test('registerApp rejects a missing field (400) and a duplicate id (409)', async () => {

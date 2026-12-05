@@ -21,6 +21,8 @@ const commitSchema = z.object({
 	commit: z.object({ tree: z.object({ sha: objectIdSchema }) }).optional().catch(undefined),
 })
 const messageCommitSchema = z.object({ sha: objectIdSchema, commit: z.object({ message: z.string() }) })
+// A branch name as git allows it, bounded: it is stored and later read as `refs/heads/<name>`.
+const repositorySchema = z.object({ default_branch: z.string().min(1).max(255).regex(/^[^\s\p{Cc}~^:?*[\\]+$/u) })
 const compareSchema = z.object({ status: z.enum(['identical', 'ahead', 'behind', 'diverged']), merge_base_commit: z.object({ sha: objectIdSchema }) })
 const treeResponseSchema = z.object({ sha: z.string(), truncated: z.literal(false), tree: z.array(z.unknown()) })
 const treeEntrySchema = z.object({
@@ -76,6 +78,13 @@ export class GitHubMetadataClient {
 		stage: GitHubMetadataStage,
 	): Promise<string> {
 		return (await this.readCommit(repository, ref, token, signal, stage)).sha
+	}
+
+	/** The repository's default branch, as GitHub reports it. */
+	async defaultBranch(repository: SourceRepository, token: string | undefined, signal: AbortSignal): Promise<string> {
+		const parsed = repositorySchema.safeParse(await this.requestJson(prefix(repository), token, signal, 'resolve', GITHUB_COMMIT_MAX_RESPONSE_BYTES))
+		if (!parsed.success) throw rejected('resolve')
+		return parsed.data.default_branch
 	}
 
 	/** The message of an exact commit. */

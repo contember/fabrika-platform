@@ -4,10 +4,12 @@ import type { ProviderEnvelope } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { controlApp } from '../app'
 import type { Env } from '../env'
-import { gitHubAppClientFactory } from '../github/connections/credentials'
+import { gitHubAppClientFactory, vaultGitHubCredentials } from '../github/connections/credentials'
 import { verifySourceInstallation } from '../github/connections/installation'
 import { manifestCallback, startSourceConnection } from '../github/connections/manifest'
 import { createSourceConnections } from '../github/connections/port'
+import { gitHubCommitSource } from '../github/source/commit-files'
+import { GitHubMetadataClient } from '../github/source/metadata'
 import { cloudflareControlProvider, cloudflareGitHubSource, type CloudflareSourceSeams, controlEnv, type WorkerBindings } from '../platform-cf'
 import type { ControlJobMessage } from '../run-lifecycle'
 import { vault } from '../services'
@@ -160,7 +162,8 @@ describe('Cloudflare vault-backed GitHub connections', () => {
 		}
 		const sent: ControlJobMessage[] = []
 		const bindings = workerBindings(harness)
-		const env: Env = {
+		const repositoryReads: Array<{ path: string; authorization: string | null }> = []
+		const composed: Env = {
 			...controlEnv(bindings, () => {}),
 			...testIamEnv,
 			DEPLOY_QUEUE: {
@@ -169,6 +172,20 @@ describe('Cloudflare vault-backed GitHub connections', () => {
 					return Promise.resolve()
 				},
 			},
+		}
+		// Registration reads the repository's default branch through the connection, from this GitHub double.
+		const env: Env = {
+			...composed,
+			COMMITS: gitHubCommitSource(
+				new GitHubMetadataClient({
+					fetch: async (input, init) => {
+						const url = new URL(String(input))
+						repositoryReads.push({ path: url.pathname, authorization: new Headers(init?.headers).get('authorization') })
+						return url.pathname === '/repos/acme/app' ? Response.json({ default_branch: 'trunk' }) : new Response(null, { status: 404 })
+					},
+				}),
+				vaultGitHubCredentials(composed, { createClient: gitHubAppClientFactory(github.fetch), anonymous: 'refused' }),
+			),
 		}
 		const sourceConnection = createSourceConnections({
 			provider: 'cloudflare',
@@ -224,7 +241,9 @@ describe('Cloudflare vault-backed GitHub connections', () => {
 			expect(await env.REPOSITORIES.registry.getApp('app')).toMatchObject({
 				github_connection_id: started.connectionId,
 				github_installation_id: INSTALLATION_ID,
+				default_branch: 'trunk',
 			})
+			expect(repositoryReads).toEqual([{ path: '/repos/acme/app', authorization: `Bearer ghs_${APP_ID}_${INSTALLATION_ID}` }])
 
 			const push = async (path: string) => {
 				const signed = await pushWebhookRequest({
@@ -260,6 +279,7 @@ describe('Cloudflare vault-backed GitHub connections', () => {
 			const clone = await cloudflareGitHubSource(env, seams).prepareClone({ ...app.source, ref: COMMIT }, signal, sourceBinding)
 			expect(clone.repoUrl).toBe(`https://x-access-token:ghs_${APP_ID}_${INSTALLATION_ID}@github.com/acme/app`)
 			expect(github.mints).toEqual([
+				{ installationId: INSTALLATION_ID, body: { repositories: ['app'], permissions: { contents: 'read' } } },
 				{ installationId: INSTALLATION_ID, body: { repositories: ['app'], permissions: { contents: 'read' } } },
 				{ installationId: INSTALLATION_ID, body: { repositories: ['app'], permissions: { contents: 'read' } } },
 			])

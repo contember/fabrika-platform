@@ -177,6 +177,14 @@ export class TarballRepositorySource {
 		return await readRequestedCommit(this.metadata, input.repository, token, input)
 	}
 
+	/** The repository's default branch, through the same token as its archive (`CommitSource.defaultBranch`). */
+	async defaultBranch(
+		input: { readonly repository: SourceRepository; readonly privateBinding?: SourcePrivateBinding; readonly signal: AbortSignal },
+	): Promise<string> {
+		const token = await this.token(input.repository, input.privateBinding, input.signal, 'resolve')
+		return await this.metadata.defaultBranch(input.repository, token, input.signal)
+	}
+
 	async archive(input: RepositoryArchiveInput): Promise<RepositoryArchive> {
 		throwIfAborted(input.signal, 'archive')
 		if (!OBJECT_ID_PATTERN.test(input.commitSha)) {

@@ -297,6 +297,7 @@ for (const backend of backends) {
 			const tree = { 'fabrika.contract.ts': healthOnly(appId), [`db/migrations/${FIRST}`]: FIRST_TEXT }
 			const commits: CommitSource = {
 				anonymousReadability: () => Promise.resolve('readable'),
+				defaultBranch: () => Promise.resolve('main'),
 				requestedCommit: (input) => memoryCommits().requestedCommit(input),
 				open: (input) => memoryCommits(tree).open(input),
 			}

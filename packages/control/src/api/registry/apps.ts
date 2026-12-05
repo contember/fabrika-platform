@@ -3,6 +3,7 @@ import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { gatePasses, isConsolePerson, requireHumanForProtectedDelete, requirePersonToRedirect } from '../../approval/human'
 import { AppEnvChangedError, type AppEnvRow, type AppRow, type NamespaceResourceClaimRow } from '../../db'
 import { anonymousSourceRefusal, ownerConnectionBinding } from '../../github/connections/owner-source'
+import { SourceFailure } from '../../github/source/failure'
 import { normalizeRepoUrl, parseGitHubRepo } from '../../github/triggers/push-event'
 import { fail } from '../domain'
 import { syncChangedNamespaceProxies } from '../namespaces'
@@ -25,10 +26,12 @@ export async function createAppUseCase(c: RegistryUseCaseContext, input: CreateA
 	const normalized = normalizeRepoUrl(input.repoUrl)
 	const sourceBinding = await sourceBindingFields(c, input, normalized)
 	await assertSourceReadable(c, normalized, sourceBinding.githubConnectionId ?? null)
+	const defaultBranch = await newAppDefaultBranch(c, input.defaultBranch, normalized, sourceBinding)
 	const row = await c.repositories.registry.createApp({
 		id: input.id,
 		repoUrl: normalized,
 		...appFields(input),
+		defaultBranch,
 		...sourceBinding,
 	})
 	await c.auth.audit({ action: 'app.create', resourceType: 'app', resourceId: input.id, metadata: { repoUrl: row.repo_url } })
@@ -217,6 +220,32 @@ export async function assertSourceReadable(c: RegistryUseCaseContext, repoUrl: s
 	if (githubConnectionId !== null || c.provider.source?.anonymous !== 'refused') return
 	if (parseGitHubRepo(repoUrl) === null) fail(400, "this installation reads only GitHub repositories, each through its owner's GitHub App connection")
 	if ((await ownerConnectionBinding(c.repositories.githubConnections, repoUrl)) === null) fail(409, anonymousSourceRefusal(repoUrl))
+}
+
+/**
+ * The branch a manual deploy of a new app resolves: the one the request names, else the repository's default branch on
+ * GitHub, read through the binding the app gets. Only a source Control has no reader for keeps `main`.
+ */
+export async function newAppDefaultBranch(
+	c: RegistryUseCaseContext,
+	requested: string | undefined,
+	repoUrl: string,
+	binding: { readonly githubConnectionId?: string | null; readonly githubInstallationId?: number | null },
+): Promise<string> {
+	if (requested !== undefined) return requested
+	if (c.commits === undefined || parseGitHubRepo(repoUrl) === null) return 'main'
+	const connectionId = binding.githubConnectionId ?? null
+	const installationId = binding.githubInstallationId ?? null
+	try {
+		return await c.commits.defaultBranch({
+			repoUrl,
+			...(connectionId === null || installationId === null ? {} : { sourceBinding: { connectionId, installationId } }),
+			signal: c.signal,
+		})
+	} catch (cause) {
+		if (!(cause instanceof SourceFailure)) throw cause
+		fail(502, `could not read the default branch of ${repoUrl} from GitHub (${cause.code}); retry, or name it with defaultBranch`)
+	}
 }
 
 function repoOwnerChanged(currentRepoUrl: string, nextRepoUrl: string): boolean {

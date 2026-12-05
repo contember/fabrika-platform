@@ -12,7 +12,7 @@ import { appEnvCrossOrigins, AppEnvDomainConflictError, type AppEnvRow, type App
 import { normalizeRepoUrl } from '../../github/triggers/push-event'
 import { fail } from '../domain'
 import { parseStoredEnvelope } from '../provider-envelope'
-import { assertSourceReadable, sourceBindingFields, toAppDto } from './apps'
+import { assertSourceReadable, newAppDefaultBranch, sourceBindingFields, toAppDto } from './apps'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertDomainAvailable } from './domain-ownership'
 import {
@@ -43,11 +43,12 @@ export async function registerAppUseCase(c: RegistryUseCaseContext, input: Regis
 	if ((sourceBinding.githubConnectionId ?? null) === null) await assertAnonymouslyReadable(c, normalized)
 	const publicOrigin = canonicalOrigin(input.publicOrigin, null)
 	await requirePersonToPointPublicOrigin(c, { appId: id, env, existing: null, publicOrigin })
+	const defaultBranch = await newAppDefaultBranch(c, input.defaultBranch, normalized, sourceBinding)
 	const providerApp: ProviderApp = {
 		id,
 		source: {
 			repoUrl: normalized,
-			ref: input.defaultBranch ?? 'main',
+			ref: defaultBranch,
 			...(input.workerDir === undefined || input.workerDir === null ? {} : { workerDir: input.workerDir }),
 			...(input.buildCmd === undefined || input.buildCmd === null ? {} : { buildCommand: input.buildCmd }),
 			...(input.configPath === undefined || input.configPath === null ? {} : { configPath: input.configPath }),
