@@ -491,3 +491,37 @@ of IAM Identity Center lives under `aws-reserved/sso.amazonaws.com/<region>/`, s
 Attach it after the upgrade that made the trail and the buckets. From then on, a release that changes them, and a
 changed `--audit-bucket-retention-days`, run as the break-glass role. Keep that role's use rare and watched: the trail
 records each of its calls.
+
+## Remove an installation
+
+There is no `fabrika platform uninstall` for AWS yet. A removal is done with your own administrator credentials, in
+dependency order. This is what removing a test installation of 0.9.0-dev.66 with one application took:
+
+1. **Each application environment**: its ECS service in `fabrika-apps` and its namespace's proxy service (Control
+   created both, outside every stack), then the ECR repositories of the application and of the namespace's proxy
+   (`aws ecr delete-repository --force`: CloudFormation does not delete a repository that holds images), then the
+   stacks `fabrika-nh-*` (the namespace's hosts), `fabrika-app-*` and `fabrika-ns-*`, the environment's secret
+   `fabrika/apps/<app>/<env>` and the certificate of its domain.
+2. **The platform's stacks**, newest dependency first: `fabrika-platform-services`, `-setup`, `-images` (after its two
+   ECR repositories), `-runtime` (after emptying the operations and run-log buckets), `-access` (after emptying the
+   sources bucket), `-database` (after turning off the instance's deletion protection; its `DeletionPolicy: Snapshot`
+   leaves a final snapshot to delete), `-balancers`, `-network-platform`, `-network-apps`, and `-ceilings` last (after
+   stopping the `fabrika-platform` trail and deleting every object version in its bucket). Wait for each with
+   `aws cloudformation wait stack-delete-complete`. The Service Connect services of Cloud Map go with their ECS services.
+3. **What the stacks do not hold**: the four certificates of the installation's hosts, the SSM parameters under
+   `/fabrika/`, and the DNS records you added (each host and its certificate's validation record).
+4. **What the stacks keep on purpose** (`DeletionPolicy: Retain`): the buckets `fabrika-operations-<account id>`,
+   `fabrika-run-logs-<account id>`, `fabrika-sources-<account id>` and `fabrika-trail-<account id>`, and the log group
+   `/fabrika/audit/iam`, which also has deletion protection. Delete them yourself once nothing in them is needed, and
+   deregister the task definition revisions Control registered for each environment. An installation with the audit
+   bucket under Object Lock cannot empty it before its retention ends.
+
+## Install again
+
+A removed installation is installed again from scratch: [What you need first](#what-you-need-first), then
+[Install](#install) with the release's commit and base image, the four hosts (their certificates are requested anew,
+so add the validation records it prints), then [Point the hosts](#point-the-hosts) and
+[Admit the first administrator](#admit-the-first-administrator). The retained buckets and log group above keep their
+names, so delete them first or the stacks that create them fail. Applications are registered and deployed again; an
+environment's domain needs its certificate's validation record and a record pointing at the applications' load
+balancer before its first deploy, or the proxy has no rule for it and answers 404.
