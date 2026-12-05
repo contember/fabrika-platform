@@ -81,7 +81,9 @@ A user principal with `source.connection.manage` (service tokens are refused) cr
    commits to workspace branches and opens pull requests; Checks write and the two other events serve the access
    check on a pull request ([spec](../specs/access-diff-as-a-github-check.md)). Each token is narrower than the App:
    a deploy mints a repository-scoped token with Contents read only, and only a workspace operation mints one with
-   both write permissions. Control accepts an App subscribed to `push` alone or with any of `pull_request` and
+   both write permissions. The one installation-wide token holds Metadata read alone: onboarding lists the
+   repositories an installation can read (`apps.repositories.list`, global `app.manage`), and the token never leaves
+   Control. Control accepts an App subscribed to `push` alone or with any of `pull_request` and
    `check_run`, and refuses any other event, since a wider subscription delivers data nothing here reads. The
    connection records the App's verified events and Checks write, and its check state: `on` when the App holds
    Checks write and `pull_request` and the installation accepted them, `awaiting_acceptance` when the installation
