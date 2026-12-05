@@ -43,6 +43,7 @@ import { type ControlRepositories, createControlRepositories } from '../db'
 import { appScope } from '../iam'
 import { LEASE_TTL_MS, runLeaseKey } from '../lease'
 import { Vault } from '../vault'
+import { memoryCommits } from './helpers/commits'
 import { createHarness, harnessDatabase } from './helpers/harness'
 import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
 import { fakeControlProvider, TEST_PROVIDER_ID } from './helpers/provider'
@@ -370,6 +371,7 @@ for (const backend of backends) {
 					return Promise.resolve()
 				},
 				consoleOrigin: ORIGIN,
+				commits: { ...memoryCommits(), defaultBranch: () => Promise.resolve('trunk') },
 				now: () => w.now,
 			}
 		}
@@ -655,14 +657,17 @@ for (const backend of backends) {
 				expect((await ask(w, 'apps.update', { appId: 'notes', app: { buildCmd: 'make' } }, atApp)).state).toBe('pending')
 
 				const { id } = await ask(w, 'apps.update', { appId: 'notes', app: { repoUrl: 'github.com/acme/notes-next', githubInstallationId: null } })
-				expect((await getApprovalRequestUseCase(context(w, BOB), id)).description.facts).toContainEqual({
-					label: 'Repository',
-					value: { text: 'github.com/acme/notes → github.com/acme/notes-next', agent: true },
+				const facts = (await getApprovalRequestUseCase(context(w, BOB), id)).description.facts
+				expect(facts).toContainEqual({ label: 'Repository', value: { text: 'github.com/acme/notes → github.com/acme/notes-next', agent: true } })
+				expect(facts).toContainEqual({
+					label: 'Default branch',
+					value: { text: "the new repository's default branch, read from GitHub when approved", agent: false },
 				})
 				const approverAtApp: Who = { ...BOB, id: 'p-cy', global: false }
 				expect((await status(decide(w, id, 'approve', approverAtApp))).status).toBe(403)
 				expect((await decide(w, id, 'approve')).state).toBe('executed')
-				expect((await w.db.registry.getApp('notes'))?.repo_url).toBe('github.com/acme/notes-next')
+				// The moved app takes the new repository's default branch, read when the request executes.
+				expect(await w.db.registry.getApp('notes')).toMatchObject({ repo_url: 'github.com/acme/notes-next', default_branch: 'trunk' })
 			})
 
 			test('a repository moved since the request closes it stale', async () => {

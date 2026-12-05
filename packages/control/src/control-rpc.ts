@@ -929,6 +929,7 @@ export function controlApprovalRequestContext(
 		...(deps.lock === undefined || deps.opsTransport === undefined ? {} : { maintenance: { lock: deps.lock, ops: deps.opsTransport } }),
 		...(runDeps === undefined ? {} : { deploys: async () => operationDeploys(await runDeps()) }),
 		...(deps.grantApproval === undefined ? {} : { grantApproval: deps.grantApproval }),
+		...(deps.commits === undefined ? {} : { commits: deps.commits }),
 		...(consoleOrigin === undefined ? {} : { consoleOrigin }),
 		...passkeyStepUp(ctx),
 		...iamGrantsDeps(ctx.env),

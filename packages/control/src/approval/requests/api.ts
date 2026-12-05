@@ -411,6 +411,7 @@ function executionContext(c: ApprovalRequestContext): RequestExecutionContext {
 		...(c.maintenance === undefined ? {} : { maintenance: c.maintenance }),
 		...(c.deploys === undefined ? {} : { deploys: c.deploys }),
 		...(c.grantApproval === undefined ? {} : { grantApproval: c.grantApproval }),
+		...(c.commits === undefined ? {} : { commits: c.commits }),
 	}
 }
 

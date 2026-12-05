@@ -55,6 +55,7 @@ export function registryContext(c: RequestExecutionContext, execution: RequestEx
 		...(c.catalogChanged === undefined ? {} : { catalogChanged: c.catalogChanged }),
 		...(c.namespaceProxyChanged === undefined ? {} : { namespaceProxyChanged: c.namespaceProxyChanged }),
 		...(c.grantApproval === undefined ? {} : { grantApproval: c.grantApproval }),
+		...(c.commits === undefined ? {} : { commits: c.commits }),
 	}
 }
 
