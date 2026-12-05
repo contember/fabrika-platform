@@ -184,6 +184,22 @@ describe('vault-held keyed GitHub credentials', () => {
 		expect(warned).toEqual(['GitHub connection alpha cannot read acme/not-installed; reading it anonymously'])
 	})
 
+	test('a bound read of a repository its installation does not include names the fix', async () => {
+		const f = await twoConnections()
+		await expect(
+			f.credentials.repositoryToken({
+				connectionId: 'alpha',
+				installationId: 11,
+				repository: { owner: 'acme', name: 'not-installed' },
+				signal: signal(),
+			}),
+		).rejects.toMatchObject({
+			code: 'installation_not_found',
+			stage: 'credentials',
+			message: 'the GitHub App installation of acme does not include acme/not-installed: add the repository to that installation on GitHub',
+		})
+	})
+
 	test('refuses a key stored under another purpose', async () => {
 		const f = await twoConnections()
 		f.harness.sqlite.query(`UPDATE vault SET label = ? WHERE id = ?`).run(githubAppCredentialSecretLabel('beta'), f.alphaRef.slice('vault:'.length))

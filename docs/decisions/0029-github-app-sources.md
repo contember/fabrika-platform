@@ -38,6 +38,12 @@ live acceptance run failed deploys and namespace reconciles on the limit. The ta
 count against it: measured on 2026-10-15, `x-ratelimit-used` stayed `0` across tarball requests while
 `/commits` and `/contents` each spent one, and the archive's pax header names the commit a ref resolves to.
 
+Cloudflare's Workers leave through egress addresses that other Cloudflare customers share, and there the budget is
+usually gone before a deploy starts: on a throwaway installation three deploys of a public probe application failed on
+the anonymous limit, one of them seconds after the hourly reset. A Cloudflare deploy reads the commit and its files
+through `/commits`, `/git/trees` and `/contents`: 15 counted requests for an 18-file probe (measured 2026-12-05), and
+more for every source file the contract reaches.
+
 ## Decision
 
 **Ownership.** Each installation uses GitHub Apps that its operator owns. There is no central
@@ -61,7 +67,8 @@ credential, not an application secret, so the vault does not conflict with
 or an installation-time value: `platform init` creates no App on either cloud. Control, which resolves
 sources, holds the App keys and nothing else does.
 
-**Setup from the console.** A fresh installation starts anonymous and deploys public repositories.
+**Setup from the console.** A fresh Zerops installation starts anonymous and deploys public repositories. A fresh
+Cloudflare installation deploys nothing until a connection exists (see **Public repositories**).
 A user principal with `source.connection.manage` (service tokens are refused) creates a connection from the console:
 
 1. Control records a bounded, expiring, one-use setup state bound to the administrator, the exact
@@ -142,7 +149,7 @@ connection's secret before reading the body, verifies the HMAC, requires the pay
 to equal the connection's, and triggers only applications bound to that pair and repository. There is
 no unscoped `/webhooks/github` route.
 
-**Public repositories** need no connection, and the cron poller triggers them from the repository's Atom
+**Public repositories** need no connection on a provider that reads anonymously, and the cron poller triggers them from the repository's Atom
 feed instead of a webhook. A read that names no binding still carries a token when it can: Control takes
 the connection of the account that owns the repository and mints a token scoped to that repository.
 GitHub refuses that token for a repository the installation does not cover, so minting it is the access
@@ -152,8 +159,20 @@ application's repository could bind the same connection, and that is global `app
 repository change). Webhooks, the poller and the registration probe are unchanged: the probe
 asks whether the repository is readable WITHOUT a token, so it stays anonymous.
 
+**A provider whose egress spends the anonymous budget refuses anonymous reads.** A provider declares it with
+`ProviderSourceCapabilities.anonymous: 'refused'`; Cloudflare does, Zerops does not. Control then registers
+(`register`, `apps.create`, and `apps.update` when the repository or the binding changes) a repository without a
+binding only when its owner has a connection, and refuses it with a 409 that names the fix: connect the GitHub App for
+the owner in **Settings → Source**. The anonymous probe is skipped there. At deploy, an application without a binding
+reads through its owner's connection as a bound read, so a token GitHub refuses fails the run instead of falling back
+to anonymous; an application registered before the refusal whose owner has no connection fails before any provider
+step with the same message. An installation whose App does not include the repository fails naming that (GitHub's 422
+on the token). A public repository of an account the operator cannot install an App on is not deployable on such a
+provider.
+
 **Cloudflare delivery.** For each deploy, Control resolves the requested ref to one exact commit with a
-repository-scoped, read-only installation token minted from the bound connection's vault key. It mints a
+repository-scoped, read-only installation token minted from the bound connection's vault key (the owner's connection
+for an application without a binding). It mints a
 second such token for the runner job and hands the container a clone URL that carries it as
 `x-access-token`. The runner redacts every form of that URL and token from its logs and never persists
 them.
@@ -204,10 +223,10 @@ them.
   Removing a repository from the App removes future deploy access at once.
 - Installations have no source service, no source RPC key and no GitHub credential in their
   environment, on either cloud. Source handling is Control code, testable in-process.
-- A fresh installation deploys public repositories only, until an administrator connects GitHub from
-  the console. Once an account's App is connected and installed on a repository, every read of that
-  repository is authenticated, bound application or not; reads of other accounts' public
-  repositories stay anonymous. Not verified against a live App: whether an installation token reads a
+- A fresh Zerops installation deploys public repositories only, until an administrator connects GitHub from
+  the console; a fresh Cloudflare installation deploys nothing until then. Once an account's App is connected and installed on a repository, every read of that
+  repository is authenticated, bound application or not; on Zerops, reads of other accounts' public
+  repositories stay anonymous, and on Cloudflare they are refused. Not verified against a live App: whether an installation token reads a
   public repository outside its installation. Control never relies on it.
 - Losing the vault KEK loses every connection; each must be recreated, which creates a new App.
 - Peak memory per upload is one chunk; no disk scales with repository size. A snapshot pass keeps at most
@@ -260,6 +279,13 @@ them.
 - **Keep Cloudflare's single App in Worker secrets.** It needed a second webhook route with a static
   secret, a second application-binding mode keyed by installation id alone, and a second token-minting
   path. It also capped a Cloudflare installation at one organization's private repositories.
+- **Read a Cloudflare deploy through the tarball too, with an R2 cache, and keep anonymous sources there.** It spends
+  no counted request, but codeload and anonymous `git fetch` have limits GitHub does not publish, and Cloudflare's
+  shared egress is the traffic GitHub's anonymous protections target. The process-only archive pass would also have to
+  run in the Worker or the runner. Refusing anonymous sources is small and can be reverted by dropping the capability.
+- **Read public repositories with an installation token of any connection.** It still needs a connection, so a fresh
+  installation gains nothing, and whether GitHub accepts that token for another account's public repository is
+  unverified. A personal access token is never asked for.
 - **Read the snapshot and the descriptor file by file through `/contents`.** Exact and cheap in bandwidth,
   but each file spends one anonymous request of a budget that a cloud's tenants share.
 - **Download the archive once and keep it for all three passes.** Needs memory or disk that scales with the

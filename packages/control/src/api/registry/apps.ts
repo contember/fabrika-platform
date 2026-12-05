@@ -2,6 +2,7 @@ import type { AppDto, AppOptionalFields, CreateAppRequest, ListResponse, OkRespo
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { gatePasses, isConsolePerson, requireHumanForProtectedDelete, requirePersonToRedirect } from '../../approval/human'
 import { AppEnvChangedError, type AppEnvRow, type AppRow, type NamespaceResourceClaimRow } from '../../db'
+import { anonymousSourceRefusal, ownerConnectionBinding } from '../../github/connections/owner-source'
 import { normalizeRepoUrl, parseGitHubRepo } from '../../github/triggers/push-event'
 import { fail } from '../domain'
 import { syncChangedNamespaceProxies } from '../namespaces'
@@ -23,6 +24,7 @@ export async function createAppUseCase(c: RegistryUseCaseContext, input: CreateA
 	if (await c.repositories.registry.getApp(input.id)) fail(409, 'an app with this id already exists')
 	const normalized = normalizeRepoUrl(input.repoUrl)
 	const sourceBinding = await sourceBindingFields(c, input, normalized)
+	await assertSourceReadable(c, normalized, sourceBinding.githubConnectionId ?? null)
 	const row = await c.repositories.registry.createApp({
 		id: input.id,
 		repoUrl: normalized,
@@ -50,6 +52,7 @@ export async function updateAppUseCase(c: RegistryUseCaseContext, id: string, in
 	const githubConnectionId = sourceBinding.githubConnectionId === undefined ? existing.github_connection_id : sourceBinding.githubConnectionId
 	const githubInstallationId = sourceBinding.githubInstallationId === undefined ? existing.github_installation_id : sourceBinding.githubInstallationId
 	const bindingChanged = githubConnectionId !== existing.github_connection_id || githubInstallationId !== existing.github_installation_id
+	if (repoUrlChanged || bindingChanged) await assertSourceReadable(c, repoUrl, githubConnectionId)
 	// Only the fields that change are written, so a value resent from a stale read never undoes a change made since.
 	const fields = changedAppFields(existing, input)
 	const patch = { ...(repoUrlChanged ? { repoUrl } : {}), ...fields, ...(bindingChanged ? sourceBinding : {}) }
@@ -204,6 +207,15 @@ export async function sourceBindingFields(
 		fail(409, 'the GitHub installation does not match the repository owner')
 	}
 	return { githubConnectionId: connection.connectionId, githubInstallationId: connection.installationId }
+}
+
+/**
+ * A provider that refuses anonymous reads takes a repository without a binding only when its owner has a connection to
+ * read it through (ADR-0029).
+ */
+export async function assertSourceReadable(c: RegistryUseCaseContext, repoUrl: string, githubConnectionId: string | null): Promise<void> {
+	if (githubConnectionId !== null || c.provider.source?.anonymous !== 'refused') return
+	if ((await ownerConnectionBinding(c.repositories.githubConnections, repoUrl)) === null) fail(409, anonymousSourceRefusal(c.provider.id, repoUrl))
 }
 
 function repoOwnerChanged(currentRepoUrl: string, nextRepoUrl: string): boolean {

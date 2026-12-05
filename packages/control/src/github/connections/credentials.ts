@@ -7,6 +7,7 @@ import {
 	type GitHubAppWebhookUpdate,
 	type GitHubInstallationToken,
 	type GitHubRepositoryTokenRequest,
+	GitHubRequestError,
 } from '@fabrika/github-app'
 import { z } from 'zod'
 import type { Env } from '../../env'
@@ -182,6 +183,15 @@ export function vaultGitHubCredentials(env: Env, options: VaultGitHubCredentials
 				return token.token
 			} catch (error) {
 				if (input.signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw cancelled('credentials')
+				// GitHub answers 422 to a token for a repository the installation does not include.
+				if (error instanceof GitHubRequestError && error.status === 422) {
+					const { owner, name } = input.repository
+					throw new SourceFailure(
+						'installation_not_found',
+						'credentials',
+						`the GitHub App installation of ${owner} does not include ${owner}/${name}: add the repository to that installation on GitHub`,
+					)
+				}
 				throw new SourceFailure('internal', 'credentials')
 			}
 		},

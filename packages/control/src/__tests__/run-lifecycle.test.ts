@@ -324,6 +324,51 @@ describe('provider-neutral run lifecycle', () => {
 		])
 	})
 
+	test('a provider that refuses anonymous reads reads an unbound app through its owner connection, or refuses the run', async () => {
+		for (const connected of [true, false]) {
+			const { db, sqlite } = createHarness()
+			if (connected) insertSourceConnection(sqlite, { connectionId: 'connection-1', installationId: 42 })
+			const runId = await seedRun(db, { provider: 'zerops' })
+			const seen: Array<{ phase: string; binding: ProviderSourceBinding | undefined }> = []
+			const provider: ControlProvider = {
+				id: 'zerops',
+				normalizeRegistration: (input) => normalize('zerops', input),
+				source: { binding: 'connection', anonymous: 'refused' },
+				resolveSource: (input) => {
+					seen.push({ phase: 'resolve', binding: input.sourceBinding })
+					return Promise.resolve({ commitSha: 'a'.repeat(40) })
+				},
+				deploy: async (input) => {
+					seen.push({ phase: 'deploy', binding: input.sourceBinding })
+					await input.events.externalId('version-1')
+					return { state: 'succeeded' }
+				},
+			}
+			const deps = makeDeps(db, provider)
+			const stored = memoryLogs()
+			deps.logs = stored.logs
+
+			const result = await executeDeploy(deps, { runId })
+
+			if (connected) {
+				expect(result.status).toBe('succeeded')
+				expect(seen).toEqual([
+					{ phase: 'resolve', binding: { connectionId: 'connection-1', installationId: 42 } },
+					{ phase: 'deploy', binding: { connectionId: 'connection-1', installationId: 42 } },
+				])
+				expect((await db.registry.getApp('app'))?.github_connection_id).toBeNull()
+			} else {
+				expect(result.status).toBe('failed')
+				expect(seen).toEqual([])
+				const log = await getRunLogUseCase({ repositories: db, logs: stored.logs, auth: allowAllAuth() }, runId)
+				expect(log.lines.map((line) => line.text)).toEqual([
+					'deploy failed: provider zerops does not read a GitHub repository anonymously, and acme has no GitHub source connection: '
+					+ 'connect the GitHub App for acme in Settings → Source, so https://github.com/acme/app.git is read through it',
+				])
+			}
+		}
+	})
+
 	test('fails before provider source effects on partial, missing, stale, or swapped connection bindings', async () => {
 		const cases: Array<{
 			kind: string

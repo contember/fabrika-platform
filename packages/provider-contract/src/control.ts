@@ -156,6 +156,12 @@ export interface ProviderSourceBinding {
 /** How private GitHub sources reach a provider (ADR-0029): one keyed connection's App and installation. */
 export interface ProviderSourceCapabilities {
 	readonly binding: 'connection'
+	/**
+	 * `refused`: the provider reads no repository anonymously, because its egress addresses share GitHub's anonymous rate
+	 * limit with other tenants. Control then registers and deploys a repository only through its owner's connection.
+	 * Absent means a repository without a connection is read anonymously.
+	 */
+	readonly anonymous?: 'refused'
 }
 
 /** One control-plane deploy invocation. */

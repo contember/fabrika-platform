@@ -276,7 +276,9 @@ async function joinedSourceWitness(trigger: RunTrigger, selectedObjectUnavailabl
 		})
 		const result = await executeDeploy({
 			repositories: db,
-			provider,
+			// The witness is the commit's identity, read from an anonymous source; the Cloudflare provider refuses one at
+			// deploy (ADR-0029), which run-lifecycle.test.ts covers.
+			provider: { ...provider, source: { binding: 'connection' } },
 			proxySecrets: fixedProxySecrets,
 			secrets: new VaultSecretResolver({}),
 			lock: makeFakeLock(db),

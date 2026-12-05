@@ -495,7 +495,8 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	filesRelocation: createCloudflareFilesRelocation({ ...cloudflareApi(options), locationHint: options.locationHint }),
 	applicationRoot: (source) => checkoutRelativeDirectory(source.workerDir),
 	applicationDialect: 'sqlite',
-	source: { binding: 'connection' },
+	// Cloudflare's egress addresses share GitHub's 60 anonymous reads an hour with other tenants (ADR-0029).
+	source: { binding: 'connection', anonymous: 'refused' },
 	// MCP authoring (ADR-0049): a second, unprotected environment of the app is its stage. `deploy_stage` waits for the
 	// runner to build a workspace commit apart from the account token.
 	authoring: cloudflareAuthoring(options.isolatedBuild),

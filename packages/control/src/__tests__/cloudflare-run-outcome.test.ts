@@ -15,7 +15,7 @@ import { executeDeploy, type RunDeps } from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
 import { memoryCommits } from './helpers/commits'
 import { BASE } from './helpers/contracts'
-import { createHarness } from './helpers/harness'
+import { createHarness, type Harness } from './helpers/harness'
 import { fixtureProtect, fixtureRuns, makeFakeLock } from './helpers/lock'
 import { fixedProxySecrets } from './helpers/vault'
 
@@ -26,7 +26,16 @@ import { fixedProxySecrets } from './helpers/vault'
 const COMMIT = 'abcdef1234567890abcdef1234567890abcdef12'
 const RUNNER_KEY = 'test-runner-key'
 
-async function seedCloudflareRun(db: ControlRepositories): Promise<string> {
+async function seedCloudflareRun(db: ControlRepositories, sqlite: Harness['sqlite']): Promise<string> {
+	// Cloudflare reads no repository anonymously (ADR-0029): the app reads through its owner's connection.
+	sqlite.query(`INSERT INTO github_source_connections_keyed (
+		connection_id, app_id, app_slug, app_html_url, app_owner, app_name, app_public,
+		app_credential_ref, webhook_url, webhook_secret_ref, installation_id,
+		installation_account_login, installation_selection, verified_repositories_json,
+		requested_repositories_json, connected_by, connected_at, verified_at, version
+	) VALUES ('connection-acme', '11', 'acme-fabrika', 'https://github.com/apps/acme-fabrika', 'acme', 'acme-fabrika', 0,
+		'vault:credential', 'https://control.test/webhooks/github/connection-acme', 'vault:webhook', 42,
+		'acme', 'all', '[]', '[]', 'test', 1, 1, 1)`).run()
 	await db.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes', configPath: 'fabrika.config.ts' })
 	await db.registry.upsertAppEnv({
 		appId: 'notes',
@@ -108,8 +117,8 @@ function deps(
 
 describe('Cloudflare run outcome through Control', () => {
 	test('a commit without `fabrika.contract.ts` fails its run before the runner starts, and applies nothing', async () => {
-		const { db } = createHarness()
-		const runId = await seedCloudflareRun(db)
+		const { db, sqlite } = createHarness()
+		const runId = await seedCloudflareRun(db, sqlite)
 		const iamCalls: string[] = []
 		const { service, persisted } = fakeRunner({ callerLost: false })
 
@@ -120,8 +129,8 @@ describe('Cloudflare run outcome through Control', () => {
 	})
 
 	test('the awaited result applies the IAM reconcile once and marks the run terminal once; redelivery and reconcile add nothing', async () => {
-		const { db } = createHarness()
-		const runId = await seedCloudflareRun(db)
+		const { db, sqlite } = createHarness()
+		const runId = await seedCloudflareRun(db, sqlite)
 		const iamCalls: string[] = []
 		const { service } = fakeRunner({ callerLost: false })
 		const provider = cloudflareProvider(service)
@@ -138,8 +147,8 @@ describe('Cloudflare run outcome through Control', () => {
 	})
 
 	test('a runner that finishes while Control is unavailable is settled by the next reconcile, applying its IAM reconcile once', async () => {
-		const { db } = createHarness()
-		const runId = await seedCloudflareRun(db)
+		const { db, sqlite } = createHarness()
+		const runId = await seedCloudflareRun(db, sqlite)
 		const iamCalls: string[] = []
 		const { service, persisted } = fakeRunner({ callerLost: true })
 
@@ -162,8 +171,8 @@ describe('Cloudflare run outcome through Control', () => {
 	})
 
 	test('a reconcile of a run still in flight leaves it running and applies nothing', async () => {
-		const { db } = createHarness()
-		const runId = await seedCloudflareRun(db)
+		const { db, sqlite } = createHarness()
+		const runId = await seedCloudflareRun(db, sqlite)
 		const owned = fixtureRuns(db.runs, makeFakeLock(db))
 		await owned.start(runId, `runs/${runId}/logs.ndjson`)
 		await owned.externalId(runId, runId, null)
@@ -177,7 +186,7 @@ describe('Cloudflare run outcome through Control', () => {
 
 	test('a lease lost after the IAM apply re-applies the same schema on the next reconcile and settles the run once', async () => {
 		const { db, sqlite } = createHarness()
-		const runId = await seedCloudflareRun(db)
+		const runId = await seedCloudflareRun(db, sqlite)
 		const iamCalls: string[] = []
 		const { service } = fakeRunner({ callerLost: true })
 		expect(await executeDeploy(deps(db, cloudflareProvider(service), iam(iamCalls)), { runId })).toEqual({ runId, status: 'running' })
@@ -211,8 +220,8 @@ describe('Cloudflare run outcome through Control', () => {
 	})
 
 	test('a human cannot protect the environment while a Cloudflare job runs under the old flag, nor while its outcome is unsettled', async () => {
-		const { db } = createHarness()
-		const runId = await seedCloudflareRun(db)
+		const { db, sqlite } = createHarness()
+		const runId = await seedCloudflareRun(db, sqlite)
 		const ORIGIN = 'https://control.example.test'
 		const human: AuthContext = {
 			ok: true,
