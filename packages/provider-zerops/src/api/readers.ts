@@ -211,6 +211,9 @@ const backupFileSchema = z.object({
 
 export const backupFilesSchema = z.object({ files: z.array(backupFileSchema).nullable() }).transform(({ files }) => files ?? [])
 
+/** Only an https link is one; anything else is refused before it reaches a caller that would fetch it. */
+export const backupDownloadUrlSchema = z.object({ url: z.string().url().refine((url) => url.startsWith('https://')) })
+
 export const backupStartSchema = z.object({ success: z.boolean(), async: z.boolean() }) satisfies z.ZodType<ZeropsBackupStart, z.ZodTypeDef, unknown>
 
 export const projectSchema = z.object({

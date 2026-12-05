@@ -836,8 +836,17 @@ const backupDatabase = async (env: StepEnv): Promise<void> => {
 		serviceId: service.id,
 		hostname: database.hostname,
 		tag,
+		consequence: 'nothing was deployed',
 	})
 	log(`  ${database.hostname}: backup \`${stored.name}\` is stored`)
+}
+
+/** The backup was requested and is not listed by the deadline: it may still be stored later, or never. */
+export class ZeropsBackupNotStoredError extends Error {
+	constructor(message: string) {
+		super(message)
+		this.name = 'ZeropsBackupNotStoredError'
+	}
 }
 
 /**
@@ -860,6 +869,8 @@ export const storeTaggedBackup = async (input: {
 	serviceId: string
 	hostname: string
 	tag: string
+	/** What a failure means for the caller, ending each message: `nothing was deployed`. */
+	consequence: string
 }): Promise<ZeropsBackupFile> => {
 	const { api, clock, signal, hostname, tag, serviceId } = input
 	const startedMs = clock.now()
@@ -869,8 +880,8 @@ export const storeTaggedBackup = async (input: {
 	const within = (ms: number): AbortSignal => AbortSignal.any([signal, clock.timeout(Math.max(0, Math.min(ms, remaining())))])
 	const notStored = (): Error => {
 		const minutes = Math.round((deadlineMs - startedMs) / 60_000)
-		return new Error(
-			`zerops: the backup of ${hostname} was not stored within ${minutes} minutes, so nothing was deployed; `
+		return new ZeropsBackupNotStoredError(
+			`zerops: the backup of ${hostname} was not stored within ${minutes} minutes, so ${input.consequence}; `
 				+ "a backup larger than the project's backup storage is never stored",
 		)
 	}
@@ -892,20 +903,20 @@ export const storeTaggedBackup = async (input: {
 	} catch (error) {
 		assertRunning(signal)
 		if (error instanceof ZeropsApiError) {
-			throw new Error(`zerops: the backup of ${hostname} was refused (${error.code === '' ? error.status : error.code}); nothing was deployed`)
+			throw new Error(`zerops: the backup of ${hostname} was refused (${error.code === '' ? error.status : error.code}); ${input.consequence}`)
 		}
-		throw new Error(`zerops: the backup request for ${hostname} got no answer; nothing was deployed`)
+		throw new Error(`zerops: the backup request for ${hostname} got no answer; ${input.consequence}`)
 	}
-	if (!started.success) throw new Error(`zerops: the backup of ${hostname} did not start; nothing was deployed`)
+	if (!started.success) throw new Error(`zerops: the backup of ${hostname} did not start; ${input.consequence}`)
 	if (!started.async) {
 		await input.boundary()
 		assertRunning(signal)
 		const stored = await listTagged()
 		if (stored === null) {
-			throw new Error(`zerops: the backup of ${hostname} finished, and its list could not be read to confirm it; nothing was deployed`)
+			throw new Error(`zerops: the backup of ${hostname} finished, and its list could not be read to confirm it; ${input.consequence}`)
 		}
 		if (stored === undefined || remaining() < 0) {
-			throw new Error(`zerops: the backup of ${hostname} finished, and the list does not show it; nothing was deployed`)
+			throw new Error(`zerops: the backup of ${hostname} finished, and the list does not show it; ${input.consequence}`)
 		}
 		return stored
 	}

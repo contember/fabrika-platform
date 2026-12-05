@@ -225,6 +225,7 @@ const makeApi = (
 		configureBackup: () => Promise.reject(new Error('the control provider must not change a backup schedule')),
 		createBackup: () => Promise.reject(new Error('this deploy deletes no data, so it takes no backup')),
 		listBackups: () => Promise.reject(new Error('this deploy deletes no data, so it lists no backup')),
+		createBackupDownloadUrl: () => Promise.reject(new Error('a deploy downloads no backup')),
 		startService: async ({ serviceId }) => {
 			recorded.calls.push(`startService:${serviceId}`)
 			return { id: 'process-start', status: 'PENDING' }

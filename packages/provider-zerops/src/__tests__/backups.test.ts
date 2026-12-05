@@ -1,7 +1,20 @@
-import type { ProviderDeploymentNamespace } from '@fabrika/provider-contract'
+import {
+	type ProviderBackupDownload,
+	ProviderBackupDownloadError,
+	type ProviderDeploymentNamespace,
+	type ProviderEnvironment,
+} from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
-import { ZeropsApiError, type ZeropsBackupConfig, type ZeropsBackupFile, type ZeropsService } from '../api'
-import { backupFileTime, createZeropsBackups, readBackupPeriod, summarizeBackups } from '../backups'
+import { ZeropsApiError, type ZeropsBackupConfig, type ZeropsBackupFile, type ZeropsBackupStart, type ZeropsService } from '../api'
+import {
+	backupFileTime,
+	createZeropsBackups,
+	readBackupPeriod,
+	summarizeBackups,
+	ZEROPS_POSTGRES_BACKUP_FORMAT,
+	type ZeropsBackupsOptions,
+	zeropsDumpTag,
+} from '../backups'
 import { createZeropsArtifactSourceDescriptor } from '../manifest'
 import { envelope } from '../namespace/codec'
 
@@ -128,10 +141,21 @@ describe('createZeropsBackups', () => {
 			return found.config
 		},
 		listBackups: async ({ serviceId }: { serviceId: string }) => backups[serviceId]?.files ?? [],
+		findService: () => Promise.reject(new Error('the read finds no single service')),
+		createBackup: () => Promise.reject(new Error('the read takes no backup')),
+		createBackupDownloadUrl: () => Promise.reject(new Error('the read makes no link')),
 	}
+	const readOnly = (installationProjectId?: string): ZeropsBackupsOptions => ({
+		api,
+		...(installationProjectId === undefined ? {} : { installationProjectId }),
+		environmentDatabase: () => {
+			throw new Error('the read resolves no environment')
+		},
+		sleep: async () => {},
+	})
 
 	test("reads every database and bucket of the installation's and each namespace's project", async () => {
-		const read = await createZeropsBackups({ api, installationProjectId: 'installation' }).read({
+		const read = await createZeropsBackups(readOnly('installation')).read({
 			namespaces: [namespace('apps', 'apps')],
 			now: NOW,
 			signal,
@@ -148,7 +172,7 @@ describe('createZeropsBackups', () => {
 	})
 
 	test('a project it cannot read is one unreadable entry of its placement; a namespace without one yet holds none', async () => {
-		const read = await createZeropsBackups({ api }).read({
+		const read = await createZeropsBackups(readOnly()).read({
 			namespaces: [namespace('gone', 'missing-project'), namespace('pending', undefined)],
 			now: NOW,
 			signal,
@@ -167,5 +191,170 @@ describe('createZeropsBackups', () => {
 				backups: { state: 'unreadable', reason: 'the Zerops API answered 404 projectNotFound' },
 			},
 		])
+	})
+})
+
+describe('download', () => {
+	const LINK = 'https://proxy.app-prg1.zerops.io/api/rest/public/backup/download?token=secret-token'
+	const services: Record<string, ZeropsService> = {
+		'installation/db': service('db-1', 'db', 'postgresql:single@18', 'installation'),
+		'installation/control': service('control-1', 'control', 'alpine/bun@1.3', 'installation'),
+		'apps/postgres': service('pg-1', 'postgres', 'postgresql:single@18', 'apps'),
+	}
+	const environment = (appId: string): ProviderEnvironment => ({
+		appId,
+		env: 'prod',
+		// The harness resolves the database itself, so neither envelope is decoded.
+		target: namespace('apps', 'apps').target,
+		artifact: namespace('apps', 'apps').target,
+	})
+
+	const harness = (input: { files?: ZeropsBackupFile[]; start?: ZeropsBackupStart; listedAfter?: number; installationProjectId?: string } = {}) => {
+		const calls: string[] = []
+		let lists = 0
+		let now = 1_000_000
+		const tagged: ZeropsBackupFile[] = []
+		const options: ZeropsBackupsOptions = {
+			api: {
+				listProjectServices: () => Promise.reject(new Error('a download lists no project')),
+				getBackupConfig: () => Promise.reject(new Error('a download reads no schedule')),
+				findService: async ({ projectId, hostname }) => {
+					calls.push(`find:${projectId}/${hostname}`)
+					return services[`${projectId}/${hostname}`] ?? null
+				},
+				listBackups: async ({ serviceId }) => {
+					calls.push(`list:${serviceId}`)
+					lists++
+					return [...(input.files ?? []), ...(lists > (input.listedAfter ?? 0) ? tagged : [])]
+				},
+				createBackup: async ({ serviceId, tags }) => {
+					calls.push(`backup:${serviceId}:${tags.join(',')}`)
+					tagged.push({ name: '2026-12-05 10:00:01', tags, size: 2048 })
+					return input.start ?? { success: true, async: false }
+				},
+				createBackupDownloadUrl: async ({ serviceId, name }) => {
+					calls.push(`link:${serviceId}:${name}`)
+					return LINK
+				},
+			},
+			...(input.installationProjectId === null ? {} : { installationProjectId: input.installationProjectId ?? 'installation' }),
+			environmentDatabase: (env) => {
+				if (env.appId === 'nodb') throw new ProviderBackupDownloadError('zerops: nodb/prod declares no database', 'noDatabase')
+				return { projectId: 'apps', hostname: env.appId === 'notes' ? 'postgres' : `${env.appId}db`, shared: env.appId === 'notes' }
+			},
+			sleep: async (ms) => {
+				now += ms
+			},
+			clock: { now: () => now, timeout: () => new AbortController().signal },
+		}
+		return { calls, backups: createZeropsBackups(options), at: () => now }
+	}
+	const refusal = (promise: Promise<ProviderBackupDownload>) =>
+		promise.then(
+			() => null,
+			(error: unknown) => error instanceof ProviderBackupDownloadError ? { code: error.code, message: error.message } : error,
+		)
+
+	test("an installation database's newest backup, by the time its name gives", async () => {
+		const { calls, backups } = harness({
+			files: [
+				{ name: '2026-12-04 23:00:06', tags: ['daily'], size: 94347 },
+				{ name: '2026-12-05 09:00:06', tags: ['daily'], size: 95000 },
+				{ name: 'manual', tags: [] },
+				{ name: '2026-12-01 00:00:04', tags: ['daily', 'monthly'], size: 85700 },
+			],
+		})
+		const link = await backups.download?.({ subject: { kind: 'installation', store: 'db' }, fresh: null, signal })
+		expect(link).toEqual({
+			url: LINK,
+			store: 'db',
+			shared: false,
+			backup: '2026-12-05 09:00:06',
+			takenAt: '2026-12-05T09:00:06.000Z',
+			bytes: 95000,
+			fresh: false,
+			format: ZEROPS_POSTGRES_BACKUP_FORMAT,
+		})
+		expect(calls).toEqual(['find:installation/db', 'list:db-1', 'link:db-1:2026-12-05 09:00:06'])
+	})
+
+	test("an application's database, and the namespace's shared one says so", async () => {
+		const { calls, backups } = harness({ files: [{ name: '2026-12-05 00:01:00', tags: ['daily'] }] })
+		const link = await backups.download?.({ subject: { kind: 'environment', environment: environment('notes') }, fresh: null, signal })
+		expect(link).toMatchObject({ store: 'postgres', shared: true, bytes: null })
+		expect(calls[0]).toBe('find:apps/postgres')
+	})
+
+	test('fresh: takes a tagged backup, waits until it is listed, and links that one, not the newest scheduled', async () => {
+		const { calls, backups } = harness({
+			files: [{ name: '2026-12-05 11:00:00', tags: ['daily'] }],
+			start: { success: true, async: true },
+			listedAfter: 2,
+		})
+		const id = '019aeb1c-7d2e-7a10-9c3b-5f6e7d8c9b0a'
+		const link = await backups.download?.({ subject: { kind: 'installation', store: 'db' }, fresh: { id, waitUntilMs: 1_000_000 + 180_000 }, signal })
+		expect(zeropsDumpTag(id)).toBe('dump-019aeb1c7d2e7a109c3')
+		expect(zeropsDumpTag(id).length).toBeLessThanOrEqual(24)
+		expect(link).toMatchObject({ backup: '2026-12-05 10:00:01', fresh: true, bytes: 2048 })
+		expect(calls).toEqual([
+			'find:installation/db',
+			'backup:db-1:dump-019aeb1c7d2e7a109c3',
+			'list:db-1',
+			'list:db-1',
+			'list:db-1',
+			'link:db-1:2026-12-05 10:00:01',
+		])
+	})
+
+	test('fresh: a backup not listed by the wait is pending, and no link is made', async () => {
+		const { calls, backups, at } = harness({ start: { success: true, async: true }, listedAfter: 1_000 })
+		const result = await refusal(
+			backups.download!({ subject: { kind: 'installation', store: 'db' }, fresh: { id: 'a'.repeat(32), waitUntilMs: 1_000_000 + 180_000 }, signal }),
+		)
+		expect(result).toMatchObject({ code: 'backupPending' })
+		expect(String((result as { message: string }).message)).toContain('so no link was made')
+		expect(at()).toBeLessThanOrEqual(1_000_000 + 180_000)
+		expect(calls.some((call) => call.startsWith('link:'))).toBe(false)
+	})
+
+	test('refuses, naming no link: an unknown or non-PostgreSQL store, no database, no backup, an unknown project', async () => {
+		const { backups } = harness()
+		expect(await refusal(backups.download!({ subject: { kind: 'installation', store: 'missing' }, fresh: null, signal }))).toEqual({
+			code: 'unknownStore',
+			message: 'zerops: the installation has no PostgreSQL service named missing',
+		})
+		expect(await refusal(backups.download!({ subject: { kind: 'installation', store: 'control' }, fresh: null, signal }))).toMatchObject({
+			code: 'unknownStore',
+		})
+		expect(await refusal(backups.download!({ subject: { kind: 'environment', environment: environment('nodb') }, fresh: null, signal })))
+			.toMatchObject({ code: 'noDatabase' })
+		expect(await refusal(backups.download!({ subject: { kind: 'environment', environment: environment('crm') }, fresh: null, signal })))
+			.toEqual({ code: 'noDatabase', message: 'zerops: the database crmdb does not exist yet; deploy the environment first' })
+		expect(await refusal(backups.download!({ subject: { kind: 'installation', store: 'db' }, fresh: null, signal }))).toEqual({
+			code: 'noBackup',
+			message: 'zerops: db has no stored backup yet',
+		})
+	})
+
+	test("a refused link call names the platform's status only", async () => {
+		const failing = createZeropsBackups({
+			api: {
+				listProjectServices: () => Promise.reject(new Error('unused')),
+				getBackupConfig: () => Promise.reject(new Error('unused')),
+				findService: async () => services['installation/db'] ?? null,
+				listBackups: async () => [{ name: '2026-12-05 09:00:06', tags: ['daily'] }],
+				createBackup: () => Promise.reject(new Error('unused')),
+				createBackupDownloadUrl: () => Promise.reject(new ZeropsApiError('zerops: create a backup link failed (403)', 403, '')),
+			},
+			installationProjectId: 'installation',
+			environmentDatabase: () => {
+				throw new Error('unused')
+			},
+			sleep: async () => {},
+		})
+		expect(await refusal(failing.download!({ subject: { kind: 'installation', store: 'db' }, fresh: null, signal }))).toEqual({
+			code: 'unavailable',
+			message: 'zerops: making a link to the backup 2026-12-05 09:00:06 of db failed (403)',
+		})
 	})
 })

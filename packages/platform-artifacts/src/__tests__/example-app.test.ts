@@ -165,6 +165,7 @@ const makeApi = (rec: Recorded, statuses: ZeropsAppVersionStatus[]): ZeropsApi =
 		configureBackup: () => Promise.reject(new Error('an application deploy must not change a backup schedule')),
 		createBackup: () => Promise.reject(new Error('this application deploy deletes no data, so it takes no backup')),
 		listBackups: () => Promise.reject(new Error('this application deploy deletes no data, so it lists no backup')),
+		createBackupDownloadUrl: () => Promise.reject(new Error('a deploy downloads no backup')),
 		startService: () => Promise.reject(new Error('an application deploy never starts a service')),
 		stopService: () => Promise.reject(new Error('an application deploy never stops a service')),
 		configureCustomAutoscaling: ({ serviceId, autoscaling: sent }) => {

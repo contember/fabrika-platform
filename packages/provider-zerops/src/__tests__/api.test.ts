@@ -1277,6 +1277,32 @@ describe('Zerops upload-backed app versions', () => {
 		])
 	})
 
+	test('makes a one-time backup link without following a redirect, and an error carries nothing of the answer', async () => {
+		const requests: { method: string; url: string; redirect: string | undefined }[] = []
+		const link = 'https://proxy.app-prg1.zerops.io/api/rest/public/backup/download?token=link-secret'
+		let answer: Response = jsonResponse({ url: link })
+		const fetchImpl: FetchLike = async (url, init) => {
+			requests.push({ method: init?.method ?? 'GET', url, redirect: init?.redirect })
+			return answer
+		}
+		const api = createZeropsApi({ token: 'zerops-secret', baseUrl: 'https://zerops.test', fetchImpl })
+
+		await expect(api.createBackupDownloadUrl({ serviceId: 'db-1', name: '2026-12-05 09:00:06', signal: signal() })).resolves.toBe(link)
+		expect(requests).toEqual([
+			{ method: 'POST', url: 'https://zerops.test/service-stack/db-1/backup/download-url/2026-12-05%2009%3A00%3A06', redirect: 'manual' },
+		])
+
+		answer = jsonResponse({ url: 'http://proxy.app-prg1.zerops.io/plain?token=link-secret' })
+		const plain = await api.createBackupDownloadUrl({ serviceId: 'db-1', name: 'x', signal: signal() }).catch((error: unknown) => error)
+		expect(String(plain)).toContain('zerops: create a backup link returned an invalid response')
+		expect(String(plain)).not.toContain('link-secret')
+
+		answer = jsonResponse({ error: { code: 'forbidden', message: 'token link-secret refused' } }, 403)
+		const refused = await api.createBackupDownloadUrl({ serviceId: 'db-1', name: 'x', signal: signal() }).catch((error: unknown) => error)
+		expect(String(refused)).toContain('create a backup link failed (403)')
+		expect(String(refused)).not.toContain('link-secret')
+	})
+
 	test('a null list of protected tags reads as the empty list', async () => {
 		const retention = {
 			maxTotalFiles: 50,

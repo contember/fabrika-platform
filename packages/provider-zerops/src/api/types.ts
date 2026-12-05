@@ -603,6 +603,14 @@ export interface ZeropsApi {
 	 */
 	listBackups(input: { serviceId: string; signal: AbortSignal }): Promise<ZeropsBackupFile[]>
 
+	/**
+	 * A temporary link to one stored backup, by its name. VERIFIED: `POST /service-stack/{id}/backup/download-url/{name}`
+	 * (`CreateDownloadBackupUrl`) answers `{ url }`. Verified live 2026-12-05: the link is on `proxy.app-prg1.zerops.io`
+	 * with a `token` query, downloads once (a second use is 401), is dead within 5 minutes unused, and serves
+	 * `application/zip`. The link is a credential: never log it or put it in an error.
+	 */
+	createBackupDownloadUrl(input: { serviceId: string; name: string; signal: AbortSignal }): Promise<string>
+
 	// ── service-stack / project: reading state ────────────────────────────────────
 
 	/** One service by id. VERIFIED: `GET /service-stack/{id}`. */

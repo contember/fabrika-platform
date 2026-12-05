@@ -308,6 +308,7 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 			recorded.timeline.push('backup-listed')
 			return [daily, { name: '2026-11-17 10:17:07', tags: requested.tags }]
 		},
+		createBackupDownloadUrl: () => Promise.reject(new Error('a deploy downloads no backup')),
 		startService: () => Promise.reject(new Error('the deploy driver never starts a service')),
 		stopService: () => Promise.reject(new Error('the deploy driver never stops a service')),
 		configureCustomAutoscaling: async ({ serviceId, autoscaling }) => {
@@ -1549,6 +1550,7 @@ describe('the backup wait is bounded in elapsed time', () => {
 			serviceId: DATABASE_SERVICE_ID,
 			hostname: 'db',
 			tag: TAG,
+			consequence: 'nothing was deployed',
 		}).then((file) => ({ file }), (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
 		return { outcome, lists, elapsedMs: clock.now() - startedMs }
 	}

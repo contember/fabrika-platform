@@ -217,6 +217,11 @@ bun test
   timeout. A tag a late answer shows is a failure. A refusal or no such file fails the run with nothing deployed; never
   move the step after `reserve-version` or let a timeout pass. The tag stays unprotected
   (`docs/reference/zerops-platform.md`). The provider computes no data loss itself: Control decides.
+- **`backups.download` hands Control a single-use link to a stored backup (`src/backups.ts`, verified live 2026-12-05).**
+  An installation store must be a PostgreSQL service of the installation's project; an environment's is
+  `applicationDatabaseOf` its manifest, the namespace's shared `postgres` included (`shared: true`). `fresh` reuses
+  `storeTaggedBackup` under `zeropsDumpTag(id)`, bounded by Control's wait; one not listed then is `backupPending`.
+  The link comes from `createBackupDownloadUrl`, whose errors carry nothing of the answer. Never log the link.
 - **Before a version can activate, `verify-exposure` reads every declared service back (`src/exposure.ts`).**
   `subdomainAccess` must be exactly `false` (absent or unreadable is a refusal), and every object-storage
   service must be created by this run's import (`stack.create`) or named by the `FABRIKA_STORAGE_PROVENANCE`

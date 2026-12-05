@@ -17,15 +17,16 @@ import type {
 	ProviderSourceResolution,
 	ProviderSourceResolutionInput,
 } from '@fabrika/provider-contract'
-import { cancelRun, decodeEnvelope, ProviderSecretError, reconcileRun } from '@fabrika/provider-contract'
+import { cancelRun, decodeEnvelope, ProviderBackupDownloadError, ProviderSecretError, reconcileRun } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { createZeropsApi, waitForProcess, type ZeropsApi, ZeropsServiceEnvValueTooLargeError } from './api'
-import { createZeropsBackups } from './backups'
+import { createZeropsBackups, type ZeropsEnvironmentDatabase } from './backups'
 import { lockfileBuildBaseRefusal } from './build-base'
 import { defaultSleep, defaultZeropsCollaborators, type Sleeper } from './collaborators'
 import { createdServices, type ExposureAlerter, isObjectStorageType, readExposure } from './exposure'
 import { assertApplicationSecretName, assertAuthoredManagedInputs, assertAuthoredManagedName, assertNoFrameworkReference } from './managed-env'
 import {
+	applicationDatabaseOf,
 	assertFabrikaManifestCoordinates,
 	createZeropsArtifactSourceDescriptor,
 	type FabrikaManifest,
@@ -246,6 +247,19 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 		const artifact = decodeEnvelope('artifact', 'zerops', environment.artifact, zeropsArtifactCodec)
 		assertFabrikaManifestCoordinates(artifact.app, { appId: environment.appId, env: environment.env })
 		return artifact
+	}
+
+	/** The environment's own PostgreSQL service, or the namespace's shared one; a dev environment's sandboxes have neither. */
+	const environmentDatabase = (environment: ProviderEnvironment): ZeropsEnvironmentDatabase => {
+		const placement = resolvedEnvironment(environment, { requireReady: false })
+		if ('kind' in placement.target) {
+			throw new ProviderBackupDownloadError('zerops: a dev environment runs in workspace sandboxes and has no backed-up database', 'noDatabase')
+		}
+		const database = applicationDatabaseOf(artifactFor(environment))
+		if (database === null) {
+			throw new ProviderBackupDownloadError(`zerops: ${environment.appId}/${environment.env} declares no database`, 'noDatabase')
+		}
+		return { projectId: placement.projectId, hostname: database.hostname, shared: database.shared }
 	}
 
 	/**
@@ -502,6 +516,8 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 		backups: createZeropsBackups({
 			api,
 			...(options.namespaces?.installationProjectId === undefined ? {} : { installationProjectId: options.namespaces.installationProjectId }),
+			environmentDatabase,
+			sleep: options.sleep ?? defaultSleep,
 		}),
 		devSandboxes,
 		cancel: async (input): Promise<ProviderCancelOutcome> => {

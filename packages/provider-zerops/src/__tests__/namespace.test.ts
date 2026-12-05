@@ -335,6 +335,7 @@ const makeApi = (state: FakeState): ZeropsApi => ({
 	configureBackup: () => Promise.reject(new Error('a namespace never changes a backup schedule')),
 	createBackup: () => Promise.reject(new Error('a namespace never takes a backup')),
 	listBackups: () => Promise.reject(new Error('a namespace never lists backups')),
+	createBackupDownloadUrl: () => Promise.reject(new Error('a namespace downloads no backup')),
 	startService: () => Promise.reject(new Error('a namespace never starts a service')),
 	stopService: () => Promise.reject(new Error('a namespace never stops a service')),
 	getService: async ({ serviceId }) => {
