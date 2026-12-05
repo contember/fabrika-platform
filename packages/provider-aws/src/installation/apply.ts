@@ -46,12 +46,16 @@ import { AwsError } from '../aws/transport'
 import { type AwsStack, ensureStack, readAgainLater, UNREAD } from '../stack'
 import { AWS_PLATFORM_CLUSTER, type AwsAccessInput, awsAccessStack } from './access'
 import { AWS_BACKUP_COPY_STACK, AWS_BACKUP_STACK, awsBackupCopyStack, type AwsBackupSettings, awsBackupStack } from './backup'
+import { AWS_ALERT_TOPIC } from './balancer-guard'
 import {
+	AWS_BALANCERS_STACK,
 	AWS_PLATFORM_SERVICES,
 	type AwsBalancersInput,
 	type AwsBalancersOutputs,
 	awsBalancersOutputs,
 	awsBalancersStack,
+	type AwsPlatformBalancer,
+	awsPlatformHostsTarget,
 	type AwsPlatformRecord,
 } from './balancers'
 import { AWS_CEILINGS_STACK, awsCeilingsStack } from './ceilings'
@@ -116,6 +120,8 @@ export interface AwsPlatformPlan {
 	 * CloudTrail's 90 days of event history, is the record (ADR-0095).
 	 */
 	readonly cloudTrail: boolean
+	/** Where the platform's hosts are served (`balancers.ts`, ADR-0095). */
+	readonly platformBalancer: AwsPlatformBalancer
 }
 
 /** What the platform's stacks answered, as far as the run got: what the images and the parameters are made from. */
@@ -171,7 +177,16 @@ export function awsPlatformAccessInput(state: Pick<AwsPlatformState, 'plan' | 'a
 		installationHosts: [...AWS_PLATFORM_SERVICES.map((service) => plan.hosts[service]), plan.appsDefault.host],
 		platformNamespaceArn: state.runtime.namespaceArn,
 		...(plan.sesIdentity === undefined ? {} : { sesIdentity: plan.sesIdentity }),
+		...sharedOf(state.balancers),
 	}
+}
+
+/** The shared balancer's platform rules and target group, when the balancers' stack holds them. */
+function sharedOf(
+	balancers: AwsBalancersOutputs,
+): { readonly shared: { readonly ruleArns: readonly string[]; readonly targetGroupArn: string } } | null {
+	const { sharedRuleArns: ruleArns, sharedProxyTargetGroupArn: targetGroupArn } = balancers
+	return ruleArns === undefined || targetGroupArn === undefined ? null : { shared: { ruleArns, targetGroupArn } }
 }
 
 /** A password of letters and digits from the platform's random source, without the bias of a modulo. */
@@ -219,9 +234,16 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 	)
 	const apps = awsNetworkOutputs(await apply(awsNetworkStack(layouts.apps, 'apps')))
 	const platform = awsNetworkOutputs(await apply(awsNetworkStack(layouts.platform, 'platform')))
-	const balancers = awsBalancersOutputs(
-		await apply(awsBalancersStack({ apps, platform, hosts: plan.hosts, certificates: plan.certificates, appsDefault: plan.appsDefault })),
-	)
+	// `shared` named over a stack that still holds the platform's balancer (the migration's last step) keeps it, as
+	// `both`, until the platform proxy's service and group no longer name it; it is retired last, below.
+	const held = await input.cloudFormation.findStack(AWS_BALANCERS_STACK, signal)
+	const retiring = plan.platformBalancer === 'shared' && held !== null
+		&& (await input.cloudFormation.describeStack(held.stackId, signal)).outputs['PlatformBalancerDnsName'] !== undefined
+	const balancersStack = (platformBalancer: AwsPlatformBalancer): AwsStack =>
+		awsBalancersStack({ apps, platform, hosts: plan.hosts, certificates: plan.certificates, appsDefault: plan.appsDefault, platformBalancer })
+	const balancers = awsBalancersOutputs(await apply(balancersStack(retiring ? 'both' : plan.platformBalancer)))
+	const keepsOwn = plan.platformBalancer !== 'shared'
+	const shared = plan.platformBalancer !== 'own'
 
 	for (const name of [AWS_DATABASE_ADMIN_PASSWORD_PARAMETER, ...AWS_DATABASE_SERVICES.map(awsDatabasePasswordParameter)]) {
 		if (await input.secrets.putSecretOnce(name, newPassword(), signal)) log(`aws: wrote the database password ${name}`)
@@ -233,21 +255,24 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 		await operatorOnly(AWS_BACKUP_COPY_STACK, () => apply(awsBackupCopyStack(plan, backup), undefined, input.cloudFormationIn(backup.copyRegion)))
 		await operatorOnly(AWS_BACKUP_STACK, () => apply(awsBackupStack(plan, database, backup)))
 	}
-	const runtime = awsRuntimeOutputs(
-		await apply(
-			awsRuntimeStack({
-				accountId: plan.accountId,
-				region: plan.region,
-				platform,
-				balancers: { platformBalancerGroupId: balancers.platformBalancerGroupId },
-				logRetentionDays: plan.logRetentionDays,
-				bucketVersioning: plan.bucketVersioning,
-				noncurrentVersionDays: plan.database.backupDays,
-				auditBucket: plan.auditBucketDays !== null,
-				...(plan.sesIdentity === undefined ? {} : { sesIdentity: plan.sesIdentity }),
-			}),
-		),
-	)
+	// While retiring, the platform proxy keeps admitting the old balancer until the services leave its target group:
+	// dropped earlier, its health checks would fail for the minutes in between and ECS would replace the proxy's tasks.
+	const runtimeStack = (admitsOwn: boolean): AwsStack =>
+		awsRuntimeStack({
+			accountId: plan.accountId,
+			region: plan.region,
+			platform,
+			balancers: {
+				...(admitsOwn ? { platformBalancerGroupId: balancers.platformBalancerGroupId } : {}),
+				...(shared ? { sharedBalancerSubnetCidrs: apps.balancerSubnetCidrs } : {}),
+			},
+			logRetentionDays: plan.logRetentionDays,
+			bucketVersioning: plan.bucketVersioning,
+			noncurrentVersionDays: plan.database.backupDays,
+			auditBucket: plan.auditBucketDays !== null,
+			...(plan.sesIdentity === undefined ? {} : { sesIdentity: plan.sesIdentity }),
+		})
+	const runtime = awsRuntimeOutputs(await apply(runtimeStack(keepsOwn || retiring)))
 	await apply(awsAccessStack(awsPlatformAccessInput({ plan, apps, balancers, runtime }), plan.logRetentionDays))
 	await apply(awsImagesStack({ accountId: plan.accountId, region: plan.region }, plan.logRetentionDays))
 	const state: AwsPlatformState = { plan, apps, platform, balancers, database, runtime }
@@ -267,20 +292,43 @@ export async function applyAwsPlatform(input: AwsPlatformApplyInput): Promise<Aw
 			platform,
 			runtime,
 			database,
-			balancers,
+			balancers: keepsOwn ? { platformProxyTargetGroupArn: balancers.platformProxyTargetGroupArn } : {},
+			...(shared ? { guard: awsGuardInput(plan, balancers) } : {}),
 			images,
 			variables,
 			tasks: plan.platformTasks,
 		}),
 	)
+	// The migration's last steps, once the proxy's service names only the shared balancer: the proxy's group stops
+	// naming the old balancer's (its deletion would otherwise fail on the reference), then the old balancer goes.
+	if (retiring) {
+		await apply(runtimeStack(false))
+		awsBalancersOutputs(await apply(balancersStack('shared')))
+	}
 	for (const name of parameters.withdrawn) {
 		if (await input.secrets.deleteSecret(name, signal)) log(`aws: deleted ${name}, which no task names any more`)
 	}
 	await connectServices(input, parameters.modifiedAt)
-	log(
-		`aws: the platform serves; point ${AWS_PLATFORM_SERVICES.map((service) => plan.hosts[service]).join(', ')} at ${balancers.platformBalancerDnsName}`,
-	)
+	const target = awsPlatformHostsTarget(balancers, plan.platformBalancer)
+	log(`aws: the platform serves; point ${AWS_PLATFORM_SERVICES.map((service) => plan.hosts[service]).join(', ')} at ${target}`)
+	if (plan.platformBalancer === 'both') {
+		log("aws: once the platform's hosts answer from the shared balancer, upgrade with --platform-balancer=shared to retire the platform's own")
+	}
+	if (shared) log(`aws: the shared balancer's guard reports to the SNS topic ${AWS_ALERT_TOPIC}; subscribe the operator's address to it`)
 	return { ...state, images }
+}
+
+/** The guard's part of the services' stack, from the balancers' stack's shared outputs. */
+function awsGuardInput(plan: AwsPlatformPlan, balancers: AwsBalancersOutputs): NonNullable<AwsServicesInput['guard']> {
+	const { sharedProxyTargetGroupArn: targetGroupArn, sharedRuleArns: ruleArns } = balancers
+	if (targetGroupArn === undefined || ruleArns === undefined) throw new Error("aws: the balancers' stack holds no shared balancer")
+	return {
+		targetGroupArn,
+		listenerArn: balancers.appsListenerArn,
+		ruleArns,
+		hosts: AWS_PLATFORM_SERVICES.map((service) => plan.hosts[service]),
+		logRetentionDays: plan.logRetentionDays,
+	}
 }
 
 /**

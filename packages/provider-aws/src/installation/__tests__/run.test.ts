@@ -17,10 +17,12 @@ import type { SsmPlatformSecrets } from '../../aws/ssm'
 import { AWS_PROVISIONING_KEY_PARAMETER, AwsIamUnreachableError } from '../admin'
 import type { AwsPlatformApplied, AwsPlatformApplyInput, AwsPlatformPlan } from '../apply'
 import { AWS_BACKUP_STACK, type AwsBackupSettings, awsBackupStack } from '../backup'
+import { AWS_BALANCERS_STACK, awsBalancersStack } from '../balancers'
 import { AWS_CEILINGS_STACK, awsCeilingsStack } from '../ceilings'
 import { AWS_DATABASE_STACK, AWS_DEFAULT_DATABASE_SETTINGS, awsDatabaseStack } from '../database'
 import { PLATFORM_PROXY_MANIFEST_TEMPLATE } from '../generated/platform-proxy-manifest'
 import { installationCli, readAwsInstallationGuide } from '../index'
+import type { AwsNetworkOutputs } from '../network'
 import { awsInstallChoices, parseAwsInstallArgs, parseAwsUpgradeArgs } from '../options'
 import { awsPlatformManifest } from '../platform-manifest'
 import { AWS_INSTALLATION_RECORD, encodeAwsInstallationRecord, parseAwsInstallationRecord } from '../record'
@@ -45,6 +47,8 @@ const INSTALL = [
 	'--apps-host=apps.example.com',
 	`--apps-certificate=${certificate(4)}`,
 	'--cloudtrail=off',
+	// As the fixture's stacks are: two balancers, which an earlier release made.
+	'--platform-balancer=own',
 ]
 /** The certificates `INSTALL` names. */
 const NAMED = { iam: certificate(1), control: certificate(2), operations: certificate(3), apps: certificate(4) }
@@ -122,6 +126,16 @@ function appliedTemplate(stack: string, applied: FakeAccount['applied']): string
 		return JSON.stringify(services.template)
 	}
 	if (stack === AWS_BACKUP_STACK && plan.backup !== null) return JSON.stringify(awsBackupStack(plan, state.database, plan.backup).template)
+	if (stack === AWS_BALANCERS_STACK) {
+		const routes = (side: AwsNetworkOutputs, id: string) => ({ ...side, routeTableId: id })
+		return JSON.stringify(
+			awsBalancersStack({
+				...plan,
+				apps: routes(state.apps, 'rtb-0123456789abcdef0'),
+				platform: routes(state.platform, 'rtb-0123456789abcdef9'),
+			}).template,
+		)
+	}
 	throw new Error(`no template of ${stack}`)
 }
 

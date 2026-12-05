@@ -85,6 +85,8 @@ const record = z.object({
 		// Absent in a record an earlier release wrote: every earlier release made the installation's own trail, which an
 		// upgrade keeps until the operator names `--cloudtrail=off` (ADR-0095).
 		cloudTrail: z.boolean().optional(),
+		// Absent in a record an earlier release wrote: every earlier release gave the platform a balancer of its own.
+		platformBalancer: z.enum(['own', 'both', 'shared']).optional(),
 	}),
 	environment: z.string(),
 	mcpAuthoring: z.boolean(),
@@ -114,7 +116,7 @@ export function parseAwsInstallationRecord(text: string): AwsInstallationChoices
 	const read = record.safeParse(parsed)
 	if (!read.success) throw new Error(`aws: ${AWS_INSTALLATION_RECORD} is not an installation record this release reads`)
 	const {
-		plan: { sesIdentity, logRetentionDays, database, platformTasks, bucketVersioning, backup, auditBucketDays, cloudTrail, ...held },
+		plan: { sesIdentity, logRetentionDays, database, platformTasks, bucketVersioning, backup, auditBucketDays, cloudTrail, platformBalancer, ...held },
 		environment,
 		mcpAuthoring,
 		iamRetention,
@@ -130,6 +132,7 @@ export function parseAwsInstallationRecord(text: string): AwsInstallationChoices
 			backup: backup ?? null,
 			auditBucketDays: auditBucketDays ?? null,
 			cloudTrail: cloudTrail ?? true,
+			platformBalancer: platformBalancer ?? 'own',
 		},
 		environment,
 		mcpAuthoring,
@@ -173,6 +176,7 @@ const FIELDS: readonly ChoiceField[] = [
 	{ name: "AWS Backup's copy region", of: (c) => c.plan.backup?.copyRegion ?? 'none', change: 'named' },
 	{ name: 'the audit bucket', of: (c) => (c.plan.auditBucketDays === null ? 'none' : `${c.plan.auditBucketDays} days`), change: 'named' },
 	{ name: "the installation's own CloudTrail trail", of: (c) => (c.plan.cloudTrail ? 'on' : 'off'), change: 'named' },
+	{ name: "the platform's balancer", of: (c) => c.plan.platformBalancer, change: 'named' },
 ]
 
 /**

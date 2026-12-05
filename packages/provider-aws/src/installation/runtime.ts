@@ -36,6 +36,7 @@
 import { PLATFORM_PROXY_HEALTH_PORT, PLATFORM_PROXY_PORT, PLATFORM_SERVICE_PORT } from '@fabrika/installation-init'
 import type { JsonValue } from '@fabrika/provider-contract'
 import { checkLogRetentionDays } from '../aws/logs'
+import { isNetworkAddress, VPC_CIDR } from '../cidr'
 import { allow, policy, trust } from '../environment-stack'
 import type { AwsStack } from '../stack'
 import { AWS_PLATFORM_FAMILY_PREFIX, AWS_PLATFORM_NAMESPACE, AWS_PLATFORM_PATH, awsPlatformBoundaryArn, awsRunLogsBucket } from './access'
@@ -119,8 +120,11 @@ export interface AwsRuntimeInput {
 	readonly region: string
 	/** The platform's network (`network.ts`), the only one any of these tasks runs in. */
 	readonly platform: AwsNetworkOutputs
-	/** The balancers' outputs: the platform balancer's group, the only one the platform proxy admits. */
-	readonly balancers: Pick<AwsBalancersOutputs, 'platformBalancerGroupId'>
+	/**
+	 * What the platform proxy admits, and nothing else: the platform balancer's group while there is one, and the shared
+	 * balancer's subnets in the applications' VPC, over the peering, while there is that (`balancers.ts`). At least one.
+	 */
+	readonly balancers: Pick<AwsBalancersOutputs, 'platformBalancerGroupId'> & { readonly sharedBalancerSubnetCidrs?: readonly string[] }
 	/** How long each task's log group keeps its events: the installation's retention. */
 	readonly logRetentionDays: number
 	/** The SES identity IAM may send as (`mail.ts`): with one, IAM's task role holds that grant alone. */
@@ -218,7 +222,16 @@ export function awsPrivateBucketResources(
 export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 	const { accountId: a, region: r, platform } = input
 	if (!AWS_ACCOUNT_ID_FORM.test(a) || !AWS_REGION_FORM.test(r)) throw new Error('aws: the account id or region is of another form')
-	if (!SECURITY_GROUP_ID.test(input.balancers.platformBalancerGroupId)) throw new Error("aws: the platform balancer's group id is of another form")
+	const { platformBalancerGroupId, sharedBalancerSubnetCidrs } = input.balancers
+	if (platformBalancerGroupId !== undefined && !SECURITY_GROUP_ID.test(platformBalancerGroupId)) {
+		throw new Error("aws: the platform balancer's group id is of another form")
+	}
+	if (sharedBalancerSubnetCidrs !== undefined && !sharedBalancerSubnetCidrs.every((cidr) => VPC_CIDR.test(cidr) && isNetworkAddress(cidr))) {
+		throw new Error("aws: the shared balancer's subnets are not network ranges")
+	}
+	if (platformBalancerGroupId === undefined && sharedBalancerSubnetCidrs === undefined) {
+		throw new Error('aws: the platform proxy is admitted from no balancer')
+	}
 	const databaseSubnets = awsDatabaseSubnetCidrs(platform)
 	const logRetentionDays = checkLogRetentionDays(input.logRetentionDays)
 	if (!isAwsDatabaseBackupDays(input.noncurrentVersionDays)) throw new Error("aws: the buckets' earlier versions are not kept 1 to 35 days")
@@ -271,15 +284,33 @@ export function awsRuntimeStack(input: AwsRuntimeInput): AwsStack {
 		ingress(to, AWS_PLATFORM_SERVICE_PORT, groupId(from), `from ${from}, ${why}`)
 	}
 
-	// The platform proxy: from the platform balancer alone, to the three services.
+	// The platform proxy: from the balancers alone, to the three services. The platform balancer's rules keep their
+	// logical ids, so a stack that gains or loses the shared balancer's renames none of the others.
 	for (const port of [AWS_PLATFORM_PROXY_PORT, AWS_PLATFORM_PROXY_HEALTH_PORT]) {
-		ingress(
-			'proxy',
-			port,
-			input.balancers.platformBalancerGroupId,
-			port === AWS_PLATFORM_PROXY_PORT ? 'the platform balancer' : 'the balancer health checks',
-		)
-	}
+		if (platformBalancerGroupId === undefined) {
+			rule += 1
+			continue
+		}
+		ingress('proxy', port, platformBalancerGroupId, port === AWS_PLATFORM_PROXY_PORT ? 'the platform balancer' : 'the balancer health checks')
+	} // The shared balancer's nodes sit in the applications' VPC, whose groups a rule here does not name, so their subnets
+	// are admitted: nothing but the balancers' nodes runs in them (`network.ts`), and the platform's VPC routes back to
+	// them alone (`balancers.ts`). An application's task, though its VPC routes to the peering, is admitted by no rule.
+
+	;(sharedBalancerSubnetCidrs ?? []).forEach((cidr, index) => {
+		for (const port of [AWS_PLATFORM_PROXY_PORT, AWS_PLATFORM_PROXY_HEALTH_PORT]) {
+			resources[`SharedBalancerIngress${index}${port === AWS_PLATFORM_PROXY_PORT ? 'Requests' : 'Health'}`] = {
+				Type: 'AWS::EC2::SecurityGroupIngress',
+				Properties: {
+					GroupId: groupId('proxy'),
+					IpProtocol: 'tcp',
+					FromPort: port,
+					ToPort: port,
+					CidrIp: cidr,
+					Description: port === AWS_PLATFORM_PROXY_PORT ? 'the shared balancer' : 'the shared balancer health checks',
+				},
+			}
+		}
+	})
 	for (const service of SERVICE_TASKS) dials('proxy', service, 'behind the proxy')
 	dials('control', 'iam', 'its RPC')
 	dials('operations', 'iam', 'its RPC')

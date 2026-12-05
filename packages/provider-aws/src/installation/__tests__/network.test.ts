@@ -98,6 +98,8 @@ describe("the installation's network", () => {
 		expect(template.Outputs).toEqual({
 			VpcId: { Value: { Ref: 'Vpc' } },
 			VpcCidr: { Value: range('Vpc') },
+			// The shared balancer's peering routes go in it (`balancers.ts`).
+			PublicRouteTableId: { Value: { Ref: 'PublicRouteTable' } },
 			TaskSubnetIds: { Value: { 'Fn::Join': [',', [{ Ref: 'TaskSubnet0' }, { Ref: 'TaskSubnet1' }]] } },
 			TaskSubnetCidrs: { Value: { 'Fn::Join': [',', [range('TaskSubnet0'), range('TaskSubnet1')]] } },
 			BalancerSubnetIds: { Value: { 'Fn::Join': [',', [{ Ref: 'BalancerSubnet0' }, { Ref: 'BalancerSubnet1' }]] } },

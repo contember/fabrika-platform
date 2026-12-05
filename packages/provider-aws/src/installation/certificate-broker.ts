@@ -52,7 +52,13 @@ exports.make = (deps) => async (event) => {
 	try {
 		if (event.RequestType === 'Delete') {
 			const [l, c] = id.split('|')
-			if (l === listener && c) await deps.remove(listener, c)
+			if (l === listener && c) {
+				// Never a platform host's (ADR-0095); only a certificate ACM lacks reads as nameless.
+				const names = await deps.names(c).catch((e) => (e && e.name === 'ResourceNotFoundException' ? [] : Promise.reject(e)))
+				const hit = reserved().find((host) => names.some((name) => covers(name, host)))
+				if (hit) throw new Error('the certificate names an installation host: ' + hit)
+				await deps.remove(listener, c)
+			}
 		} else {
 			// Fail closed on its own checks: no configuration refuses everything, as does a certificate of another form,
 			// account or region than the listener's.

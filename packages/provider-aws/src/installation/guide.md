@@ -38,6 +38,17 @@ the account's first, which costs only its bucket. Name `off` where a trail alrea
 events in every region: another would be a second copy, charged per event. See
 [Keep the audit trail out of reach](#keep-the-audit-trail-out-of-reach).
 
+**One balancer serves the platform and the applications** unless you name `--platform-balancer=own`
+(`FABRIKA_AWS_PLATFORM_BALANCER`). One balancer saves about 27 USD a month. In exchange, the platform proxy's target
+group is one that Control's role, used against its code, could join an application's task to. A guard detects and
+removes such a target within a minute, but nothing prevents it. With `own`, the platform keeps a balancer of its own in
+its own network, where that join is impossible. ADR-0095 weighs the two. The guard checks every minute. It also reacts
+at once to the calls that open the hole, but only while a CloudTrail trail logs the region: the installation's own
+(`--cloudtrail=on`) or the account's. The guard reports to the SNS topic `fabrika-platform-alerts`, and so do two
+alarms, for a guard that fails or stops running. Subscribe an address that somebody reads:
+`aws sns subscribe --topic-arn arn:aws:sns:<region>:<account id>:fabrika-platform-alerts --protocol email --notification-endpoint <address>`,
+then confirm it from the message SNS sends.
+
 **The certificates first.** For each host the run takes the account's certificate of exactly that host (an
 issued one before one waiting for its record, the newest of each); for a host with none it asks, then requests one. Until every one is issued it prints
 the DNS records to add (`CNAME <name> -> <value>`) and stops before anything else. Add them, and keep them: ACM renews
@@ -102,9 +113,10 @@ broadcast mail, kept apart from sign-in mail's reputation. Without it SES sends 
 
 ## Point the hosts
 
-The run ends by naming the platform balancer's DNS name. Point IAM's, Control's and Operations' hosts at it (a CNAME,
-or an alias record in Route 53). The applications' hosts go to the applications' balancer, named in the CloudFormation
-stack `fabrika-platform-balancers`'s outputs.
+The run ends by naming the DNS name to point IAM's, Control's and Operations' hosts at (a CNAME, or an alias record in
+Route 53). With one balancer it is the applications' balancer, which every application's host points at as well. With
+`own`, the platform's hosts go to the platform's balancer, and the applications' hosts to the applications' balancer.
+Both are named in the outputs of the CloudFormation stack `fabrika-platform-balancers`.
 
 ## Admit the first administrator
 
@@ -202,6 +214,28 @@ Name a certificate (`--control-certificate=<ARN>`, after renewing it under a new
 `--ses-identity`, a retention or a setting of availability and backups to change it; the run names the change before it asks. A changed network range, host or environment name is refused: those
 would replace the networks or rewrite what every service derives. An upgrade requests no certificate: each one, the
 record's or the one named, must be issued, so one that expired or was revoked is refused until you name another.
+
+### One balancer for an installation that has two
+
+An installation made before the shared balancer has two balancers (`own`), and keeps them through upgrades. To move
+to one without an outage, in three steps:
+
+1. **`platform upgrade ... --platform-balancer=both`.** The networks are joined by a peering, and the applications'
+   balancer takes the platform's three hosts as well, with their certificates. The platform's own balancer keeps
+   serving. Upgrade with this release once first, without the flag: a namespace whose host rule an earlier release
+   put at priority 1, 2 or 3 makes this step fail ("priority in use", and the balancers' stack rolls back). Deploying
+   that namespace again moves its rule.
+2. **Move the platform's hosts** to the applications' balancer's DNS name, which the run names. Wait until the old
+   records' TTL has passed and the hosts answer from it.
+3. **`platform upgrade ... --platform-balancer=shared`.** The platform proxy leaves the old balancer, and then the old
+   balancer, its group and its target group are deleted.
+
+`--platform-balancer=own` from `both` goes back. From `own`, `shared` is refused, since the hosts would still point at
+the balancer it deletes. Subscribe to the alert topic (see [Install](#install)) at step 1.
+
+**Expect a short gap on every upgrade with one balancer.** When an upgrade replaces the platform proxy's task, IAM,
+Control and the console can fail requests for about ten seconds, plus the guard's run, because ECS does not wait for
+the shared balancer's target group (backlog 319).
 
 ### Retention
 
@@ -549,7 +583,8 @@ removing a test installation of 0.9.0-dev.66 with one application took:
    then `fabrika-platform-deployer` (when there is a sidecar) and `fabrika-platform-backup` and
    `fabrika-platform-backup-copy` (the latter in the copy region, when `--aws-backup=on`), whose roles carry the
    boundary `-ceilings` holds, and `-ceilings` last. Wait for each with `aws cloudformation wait stack-delete-complete`.
-   The Service Connect services of Cloud Map go with their ECS services.
+   The Service Connect services of Cloud Map go with their ECS services, and the balancers' guard and its alert topic
+   go with `-services`.
 4. **What the stacks do not hold**: the four certificates of the installation's hosts, the SSM parameters under
    `/fabrika/`, and the DNS records you added (each host and its certificate's validation record).
 5. **What the stacks keep on purpose** (`DeletionPolicy: Retain`): the buckets `fabrika-operations-<account id>`,

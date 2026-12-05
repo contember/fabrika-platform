@@ -285,4 +285,30 @@ describe("the platform services' foundation", () => {
 		expect(() => awsRuntimeOutputs({ ...outputs, NamespaceArn: 'fabrika-platform' })).toThrow('NamespaceArn')
 		expect(() => awsRuntimeOutputs({ ...outputs, SetupGroupId: outputs.IamGroupId })).toThrow('one group twice')
 	})
+
+	test("the shared balancer: the proxy admits its subnets alone, and the platform balancer's rules keep their ids (ADR-0095)", () => {
+		const cidrs = ['10.80.240.0/24', '10.80.241.0/24']
+		const resourcesOf = (balancers: AwsRuntimeInput['balancers']) =>
+			JSON.parse(JSON.stringify(awsRuntimeStack({ ...input, balancers }).template)).Resources
+		const own = resourcesOf(input.balancers)
+		const both = resourcesOf({ ...input.balancers, sharedBalancerSubnetCidrs: cidrs })
+		const shared = resourcesOf({ sharedBalancerSubnetCidrs: cidrs })
+		// Every rule of `own` is in `both` under the same id, so adding the shared balancer replaces none.
+		for (const [logical, resource] of Object.entries(own)) expect(both[logical]).toEqual(resource)
+		const added = Object.keys(both).filter((logical) => !(logical in own))
+		expect(added.sort()).toEqual([
+			'SharedBalancerIngress0Health',
+			'SharedBalancerIngress0Requests',
+			'SharedBalancerIngress1Health',
+			'SharedBalancerIngress1Requests',
+		])
+		expect(both.SharedBalancerIngress1Requests.Properties).toMatchObject({ FromPort: 8080, ToPort: 8080, CidrIp: '10.80.241.0/24' })
+		// Shared alone: the platform balancer's group is named nowhere, and no other rule's id moves.
+		expect(JSON.stringify(shared)).not.toContain(BALANCER_GROUP)
+		for (const logical of Object.keys(shared)) {
+			if (logical.startsWith('Ingress') || logical.startsWith('Egress')) expect(shared[logical]).toEqual(own[logical])
+		}
+		expect(() => awsRuntimeStack({ ...input, balancers: {} })).toThrow('no balancer')
+		expect(() => awsRuntimeStack({ ...input, balancers: { sharedBalancerSubnetCidrs: ['10.80.240.1/24'] } })).toThrow('network ranges')
+	})
 })
