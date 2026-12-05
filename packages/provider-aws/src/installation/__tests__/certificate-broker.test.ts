@@ -151,7 +151,8 @@ describe('the certificate broker', () => {
 	test('a delete removes what it attached, and a delete of a failed create removes nothing', async () => {
 		const removed = fake([])
 		await make(removed.deps)(event('Delete', { ListenerArn: LISTENER, CertificateArn: CERTIFICATE }, `${LISTENER}|${CERTIFICATE}`))
-		expect(removed.calls[0]).toBe(`remove ${LISTENER} ${CERTIFICATE}`)
+		// The broker reads the certificate's names first (the next test), then removes it.
+		expect(removed.calls).toEqual([`names ${CERTIFICATE}`, `remove ${LISTENER} ${CERTIFICATE}`])
 		expect(removed.answers[0]?.['Status']).toBe('SUCCESS')
 		const nothing = fake([])
 		await make(nothing.deps)(event('Delete', { ListenerArn: LISTENER, CertificateArn: CERTIFICATE }, 'none'))
