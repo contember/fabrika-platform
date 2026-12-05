@@ -198,6 +198,25 @@ async function inFlightRun(events: string[], dispatchedAt?: number) {
 	return { container: created, objects }
 }
 
+describe('RunnerContainer dispatches a run once', () => {
+	test('a second /run is refused from storage, without reaching any container', async () => {
+		const events: string[] = []
+		const { container } = await inFlightRun(events, Date.now())
+		const refused = await container.deployFetch('http://container/run', { method: 'POST', body: '{}' })
+		expect(refused.status).toBe(409)
+		expect(events).toEqual([])
+	})
+
+	test('the first /run records the dispatch before it reaches the container', async () => {
+		const events: string[] = []
+		const { container } = await inFlightRun(events)
+		await container.deployFetch('http://container/run', { method: 'POST', body: '{}' })
+		expect(events).toEqual(['storage.put dispatchedAt', 'fetch /run'])
+		expect((await container.deployFetch('http://container/run', { method: 'POST', body: '{}' })).status).toBe(409)
+		expect(events).toEqual(['storage.put dispatchedAt', 'fetch /run'])
+	})
+})
+
 describe('RunnerContainer past the deadline', () => {
 	test('the backstop stops a container still in flight before it persists the failure, and nothing boots it again', async () => {
 		const events: string[] = []

@@ -6,10 +6,11 @@
 // is recovered as never dispatched. Until `/run` answers, nothing has run, so each call is bounded by a timer (a
 // pending timer also keeps workerd from cancelling the request) and the start is retried once on a fresh stub.
 // Once `/run` answers, every later call goes to the stub that answered and nothing is retried: a run in flight is
-// settled by the backstop and `recoverRun`, and a late duplicate `/run` gets the container's 409.
+// settled by the backstop and `recoverRun`. A retried `/run` that finds the dispatch already stored by the object is
+// answered 409 by `RunnerContainer.deployFetch`, so a job reaches a container at most once.
 
 import { RUNNER_RUN_PATH } from '@fabrika/provider-cloudflare/runner'
-import { withTimeout } from './bounded'
+import { TimeoutError, withTimeout } from './bounded'
 import type { ContainerLike } from './relay'
 
 /** What the dispatch needs of one stub of the run's `RunnerContainer`. */
@@ -51,9 +52,9 @@ export const dispatchingContainer = (runId: string, open: () => Promise<RunConta
 				return response
 			} catch (error) {
 				failure = error
-				// The name only: never an error object, which may quote what the call carried.
-				const kind = error instanceof Error ? error.name : 'unknown error'
-				console.error(`runner: run ${runId}: start attempt ${attempt} of ${ATTEMPTS} got no answer from the container (${kind})`)
+				// Never the error's text or object, which may quote what the call carried.
+				const kind = error instanceof TimeoutError ? 'timed out' : 'failed'
+				console.error(`runner: run ${runId}: start attempt ${attempt} of ${ATTEMPTS} ${kind} before the container answered`)
 			}
 		}
 		throw failure

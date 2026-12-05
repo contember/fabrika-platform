@@ -55,7 +55,11 @@ export class RunnerContainer extends Container<Env> {
 
 	deployFetch(input: string, init?: RequestInit): Promise<Response> {
 		return this.runGate.run(async () => {
-			if (new URL(input).pathname === RUNNER_RUN_PATH) await this.ctx.storage.put(DISPATCHED_AT, Date.now())
+			if (new URL(input).pathname === RUNNER_RUN_PATH) {
+				// The dispatch is the run's durable fence: a retried start must not hand the job to a fresh or finished container.
+				if ((await this.dispatchedAt()) !== null) return Response.json({ error: 'the run was already dispatched' }, { status: 409 })
+				await this.ctx.storage.put(DISPATCHED_AT, Date.now())
+			}
 			return this.containerFetch(input, init)
 		})
 	}
