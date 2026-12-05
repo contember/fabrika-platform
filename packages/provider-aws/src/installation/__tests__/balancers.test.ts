@@ -11,6 +11,7 @@ import {
 	type AwsBalancersInput,
 	awsBalancersOutputs,
 	awsBalancersStack,
+	awsPlatformHostsTarget,
 	checkAwsBalancersInput,
 } from '../balancers'
 import { AWS_DEFAULT_PLATFORM_VPC_CIDR, type AwsNetworkLayout, awsNetworkLayout, awsNetworkOutputs } from '../network'
@@ -30,6 +31,7 @@ const input: AwsBalancersInput = {
 		TaskSubnetCidrs: '10.80.0.0/20,10.80.16.0/20',
 		BalancerSubnetIds: APPS_BALANCER_SUBNETS.join(','),
 		BalancerSubnetCidrs: '10.80.240.0/24,10.80.241.0/24',
+		PublicRouteTableId: 'rtb-0123456789abcdef0',
 	}),
 	platform: awsNetworkOutputs({
 		VpcId: 'vpc-0123456789abcdef9',
@@ -38,11 +40,16 @@ const input: AwsBalancersInput = {
 		TaskSubnetCidrs: '10.81.0.0/20,10.81.16.0/20',
 		BalancerSubnetIds: PLATFORM_BALANCER_SUBNETS.join(','),
 		BalancerSubnetCidrs: '10.81.240.0/24,10.81.241.0/24',
+		PublicRouteTableId: 'rtb-0123456789abcdef9',
 	}),
 	hosts: { iam: 'iam.example.com', control: 'control.example.com', operations: 'operations.example.com' },
 	certificates: { iam: certificate(1), control: certificate(2), operations: certificate(3) },
 	appsDefault: { host: 'apps.example.com', certificate: certificate(4) },
+	platformBalancer: 'own',
 }
+const RULE = (n: number) =>
+	`arn:aws:elasticloadbalancing:eu-central-1:123456789012:listener-rule/app/fabrika-apps/0123456789abcdef/fedcba9876543210/00000000000000${n}0`
+const SHARED_GROUP = 'arn:aws:elasticloadbalancing:eu-central-1:123456789012:targetgroup/fabri-Share-1A2B3C4D/0123456789abcdef'
 const OUTPUTS = {
 	AppsBalancerGroupId: 'sg-0123456789abcdef1',
 	AppsHttpsListenerArn: LISTENER,
@@ -187,5 +194,125 @@ describe("the installation's balancers", () => {
 				balancerSubnetCidrs: layout.balancerSubnetCidrs,
 			}).listenerArn,
 		).toBe(LISTENER)
+	})
+})
+
+describe('one balancer for the platform and the applications (ADR-0095)', () => {
+	const of = (platformBalancer: AwsBalancersInput['platformBalancer']) =>
+		JSON.parse(JSON.stringify(awsBalancersStack({ ...input, platformBalancer }).template))
+	const shared = of('shared')
+	const resources = shared.Resources
+
+	test('shared: no platform balancer, group or target group of its own', () => {
+		for (const logical of ['PlatformBalancer', 'PlatformBalancerGroup', 'PlatformHttpsListener', 'PlatformProxyTargetGroup', 'PlatformIamRule']) {
+			expect(resources[logical]).toBeUndefined()
+		}
+		expect(Object.keys(shared.Outputs).sort()).toEqual(
+			['AppsBalancerDnsName', 'AppsBalancerGroupId', 'AppsHttpsListenerArn', 'SharedProxyTargetGroupArn', 'SharedRuleArns'],
+		)
+	})
+
+	test("the platform's rules take priorities 1 to 3 on the applications' listener, each its host alone, its certificate on first", () => {
+		const services = ['Iam', 'Control', 'Operations']
+		const hosts = ['iam.example.com', 'control.example.com', 'operations.example.com']
+		services.forEach((service, index) => {
+			expect(resources[`Shared${service}Rule`]).toEqual({
+				Type: 'AWS::ElasticLoadBalancingV2::ListenerRule',
+				DependsOn: [`Shared${service}Certificate`],
+				Properties: {
+					ListenerArn: { Ref: 'AppsHttpsListener' },
+					Priority: index + 1,
+					Conditions: [{ Field: 'host-header', HostHeaderConfig: { Values: [hosts[index]] } }],
+					Actions: [{ Type: 'forward', TargetGroupArn: { Ref: 'SharedProxyTargetGroup' } }],
+				},
+			})
+			expect(resources[`Shared${service}Certificate`].Properties).toEqual({
+				ListenerArn: { Ref: 'AppsHttpsListener' },
+				Certificates: [{ CertificateArn: certificate(index + 1) }],
+			})
+		})
+		// The listener's default stays the applications' own: no platform host's certificate is its fallback.
+		expect(resources.AppsHttpsListener.Properties.Certificates).toEqual([{ CertificateArn: certificate(4) }])
+	})
+
+	test("the platform proxy's target group is in the applications' VPC, with a short health check", () => {
+		expect(resources.SharedProxyTargetGroup.Properties).toMatchObject({
+			TargetType: 'ip',
+			Port: 8080,
+			VpcId: 'vpc-0123456789abcdef0',
+			HealthCheckPort: '8081',
+			HealthCheckIntervalSeconds: 5,
+			HealthyThresholdCount: 2,
+		})
+	})
+
+	test("a peering routes the applications' VPC to the platform's tasks, and the platform's back to the balancers' subnets alone", () => {
+		expect(resources.Peering.Properties).toMatchObject({ VpcId: 'vpc-0123456789abcdef0', PeerVpcId: 'vpc-0123456789abcdef9' })
+		const all: Record<string, { Type: string; Properties: unknown }> = resources
+		const routes = Object.entries(all).filter(([, resource]) => resource.Type === 'AWS::EC2::Route')
+		expect(routes.map(([logical, resource]) => [logical, resource.Properties]))
+			.toEqual([
+				['AppsPeeringRoute0', {
+					RouteTableId: 'rtb-0123456789abcdef0',
+					DestinationCidrBlock: '10.81.0.0/20',
+					VpcPeeringConnectionId: { Ref: 'Peering' },
+				}],
+				['AppsPeeringRoute1', {
+					RouteTableId: 'rtb-0123456789abcdef0',
+					DestinationCidrBlock: '10.81.16.0/20',
+					VpcPeeringConnectionId: { Ref: 'Peering' },
+				}],
+				['PlatformPeeringRoute0', {
+					RouteTableId: 'rtb-0123456789abcdef9',
+					DestinationCidrBlock: '10.80.240.0/24',
+					VpcPeeringConnectionId: { Ref: 'Peering' },
+				}],
+				['PlatformPeeringRoute1', {
+					RouteTableId: 'rtb-0123456789abcdef9',
+					DestinationCidrBlock: '10.80.241.0/24',
+					VpcPeeringConnectionId: { Ref: 'Peering' },
+				}],
+			])
+		// The shared balancer's group reaches the platform's tasks too, on the proxy's two ports.
+		const reached = resources.AppsBalancerGroup.Properties.SecurityGroupEgress.map((rule: { CidrIp: string }) => rule.CidrIp)
+		expect([...new Set(reached)]).toEqual(['10.80.0.0/20', '10.80.16.0/20', '10.81.0.0/20', '10.81.16.0/20'])
+	})
+
+	test('both: the platform keeps its balancer beside the shared one, while its hosts move', () => {
+		const both = of('both')
+		expect(both.Resources.PlatformBalancer).toBeDefined()
+		expect(both.Resources.PlatformIamRule).toBeDefined()
+		expect(both.Resources.SharedIamRule).toBeDefined()
+		expect(both.Outputs.PlatformBalancerDnsName).toBeDefined()
+		expect(both.Outputs.SharedRuleArns).toBeDefined()
+		// `own` is the earlier stack, unchanged: nothing shared.
+		const own = of('own')
+		expect(Object.keys(own.Resources).filter((logical) => logical.startsWith('Shared') || logical.includes('Peering'))).toEqual([])
+	})
+
+	test("the shared balancer needs both networks' route tables, which an earlier network stack does not output", () => {
+		const { routeTableId: _, ...apps } = input.apps
+		expect(() => checkAwsBalancersInput({ ...input, apps, platformBalancer: 'both' })).toThrow('route tables')
+		expect(() => checkAwsBalancersInput({ ...input, apps, platformBalancer: 'own' })).not.toThrow()
+	})
+
+	test('the outputs of each shape are read back; the hosts go to the shared balancer from both on', () => {
+		const sharedOutputs = {
+			AppsBalancerGroupId: OUTPUTS.AppsBalancerGroupId,
+			AppsHttpsListenerArn: LISTENER,
+			AppsBalancerDnsName: OUTPUTS.AppsBalancerDnsName,
+			SharedProxyTargetGroupArn: SHARED_GROUP,
+			SharedRuleArns: [RULE(1), RULE(2), RULE(3)].join(','),
+		}
+		const read = awsBalancersOutputs(sharedOutputs)
+		expect(read.sharedRuleArns).toEqual([RULE(1), RULE(2), RULE(3)])
+		expect(read.platformBalancerDnsName).toBeUndefined()
+		expect(awsPlatformHostsTarget(read, 'shared')).toBe(OUTPUTS.AppsBalancerDnsName)
+		const both = awsBalancersOutputs({ ...OUTPUTS, ...sharedOutputs })
+		expect(awsPlatformHostsTarget(both, 'both')).toBe(OUTPUTS.AppsBalancerDnsName)
+		expect(awsPlatformHostsTarget(awsBalancersOutputs(OUTPUTS), 'own')).toBe(OUTPUTS.PlatformBalancerDnsName)
+		expect(() => awsBalancersOutputs({ ...sharedOutputs, SharedRuleArns: RULE(1) })).toThrow('SharedRuleArns')
+		const { SharedProxyTargetGroupArn: _, SharedRuleArns: __, ...neither } = sharedOutputs
+		expect(() => awsBalancersOutputs(neither)).toThrow('neither')
 	})
 })

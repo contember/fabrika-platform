@@ -54,24 +54,113 @@ Each of those is there for a reason, written down where it was decided:
    An installation that relies on the account's trail has it out of the platform's reach. The account trail's bucket,
    whose name the installation does not know, is the operator's to protect: in another account, or in the service
    control policy the operator guide gives.
-3. **The two balancers stay.** One shared balancer would save about 27 USD a month (one balancer's hours, ~19.7, and
-   its two addresses, ~7.3) and give up the boundary above; see the alternatives.
+3. **One balancer serves the platform and the applications** (`--platform-balancer=shared`, the default of a new
+   install; `installation/balancers.ts`). It saves about 27 USD a month: one balancer's hours (~19.7) and its two
+   addresses (~7.3). It keeps the two VPCs, joined by a peering that carries the balancer's traffic to the platform
+   proxy and nothing else, and it gives up one part of the 2026-11-26 boundary, which a guard reports and does not
+   prevent. "One balancer, two VPCs" below gives the shape, what it keeps and what it loses.
 4. **A public address per task stays.** None of the ways to fewer addresses is cheaper for a small installation, or
    each needs a live account to settle first; see the alternatives.
 
+### One balancer, two VPCs
+
+**The network: two VPCs and a peering, not one VPC.** The shared balancer stands in the applications' VPC, where
+Control's namespace rules already live. A target group belongs to its balancer's VPC, so the platform proxy's group is
+there too. An ip target group still takes addresses from a peered VPC (`AvailabilityZone: all`), so the proxy's tasks
+stay in the platform's VPC. Against one VPC for both, the peering keeps three parts of the boundary:
+
+- **The database stays out of the applications' network.** Its subnets are in the platform's VPC. No route leads there
+  from the applications', and its group admits the platform's groups alone.
+- **The task runner cannot attach a platform group.** A task's network interface takes groups of its own VPC only. The
+  runner starts tasks in the applications' subnets, so a platform group is refused there (in one VPC, `RunTask` takes no
+  key on the groups).
+- **An application's task reaches nothing of the platform's.** The applications' VPC has one route table for tasks and
+  balancers, so its route to the platform's tasks' subnets serves both. The platform's VPC routes back to the
+  applications' balancers' subnets alone, and the platform proxy's group admits those subnets alone, on the proxy's two
+  ports. A packet from an application's task is dropped by that group, and even an admitted one would get no answer.
+  Nothing but the balancer's nodes runs in those subnets (`network.ts`), which is also why the proxy already trusts
+  them for `X-Forwarded-For`.
+
+The other two VPCs' guarantee does not survive with either shape, because one balancer's target groups sit in one VPC.
+One VPC would give up the first two parts as well, so two VPCs and a peering is chosen.
+
+**The listener.** The platform's three rules hold priorities 1 to 3 on the applications' listener. Each names its host
+alone and forwards to the platform proxy's group, and each host's certificate is added to the listener. The listener's
+default certificate stays the applications' own, so the balancer never completes TLS for a platform host whose
+certificate is gone. No namespace rule takes a priority from 1 to 10 (`host-rules.ts`). A namespace recorded at one
+that an earlier release chose moves on its next deploy. Control's role is denied `ModifyRule`, `DeleteRule` and
+`SetRulePriorities` on the three rules' ARNs, and every Elastic Load Balancing action on the proxy's group (`access.ts`).
+A rule Control creates is always evaluated after the three, so it cannot take a platform host.
+
+**What is given up (the accepted risk).** The hole the 2026-11-26 split closed is open again: Control's role creates
+and updates the applications' ECS services, and ECS registers a service's tasks in whatever target group the service
+names, with ECS's own role. No condition key of `ecs:CreateService` or `ecs:UpdateService` names a target group. A
+Control used against its code, or a bug in its scoping, can join an application's task to the platform proxy's group.
+Once that task passes the group's health check (two checks five seconds apart), the balancer sends it a share of IAM's,
+Control's and Operations' requests: sign-ins, tokens, the console. Nothing prevents this. The guard **detects** it, and
+detection takes at most a minute.
+
+**The guard** (`installation/balancer-guard.ts`) is a Lambda function of the platform's, beside the services. It runs
+every minute, on every task state change of the platform proxy's service, and on every write call to the balancers'
+rules and targets or to an ECS service. Each run reads the state:
+
+- It registers the platform proxy's running tasks, and removes every other target.
+- It reports a removed target from outside the platform's tasks' subnets.
+- It reports a platform rule that is moved, changed or gone, and any other rule that forwards to the proxy's group.
+
+Independently of the function, two EventBridge rules send the calls that open either hole straight to the alert topic
+(`fabrika-platform-alerts`, which the operator subscribes to):
+
+- a `CreateService` or `UpdateService` naming the proxy's group;
+- a `RegisterTargets` on it by anyone but the guard;
+- a `ModifyRule`, `DeleteRule` or `SetRulePriorities` on a platform rule;
+- a `CreateRule` naming a platform host.
+
+EventBridge receives write management events as `AWS API Call via CloudTrail` whether or not a trail exists, so
+`--cloudtrail=off` does not silence them, and the minute's state check depends on no event at all. None of the guard's
+resources is reached by a grant of Control's role: no Lambda write, no EventBridge, no SNS. Their stack is under
+`fabrika-platform-`.
+
+**What the guard costs in availability.** ECS does not register the proxy's tasks in a group of another VPC, so the
+guard does, and ECS does not wait for that group when it replaces a task. During a platform proxy deployment on the
+shared balancer, requests can fail for about ten seconds: the new task is not yet healthy, and the one it replaces is
+already stopping. A proxy that kept serving for a few seconds after `SIGTERM` would close that gap, and is a candidate
+follow-up. The guard's Lambda runs about 45,000 times a month, within the free tier.
+
+**Migration of an installation with two balancers** takes two upgrades, with no downtime when the operator moves DNS
+between them:
+
+1. **`--platform-balancer=both`.** The network stacks output their route tables. The balancers' stack adds the peering,
+   the routes, the shared group and the three rules, and keeps the platform's own balancer. The runtime admits the shared
+   balancer's subnets to the platform proxy, and the platform proxy's image trusts both balancers' subnets. The services
+   add the guard while ECS still fills the old group. Both balancers serve the platform's hosts.
+2. The operator points the platform's three hosts at the applications' balancer and waits out the old record's TTL.
+3. **`--platform-balancer=shared`.** The run applies the balancers' stack unchanged (still `both`). The runtime drops
+   the old balancer's ingress, and the services drop the proxy service's `LoadBalancers`. Then the balancers' stack is
+   applied as `shared`, which deletes the platform's balancer, its group and its target group last, once nothing names
+   them.
+
+`own` to `shared` in one step is refused, since the hosts would still point at a balancer about to go. `both` to `own`
+goes back. A namespace whose rule an earlier release put at priority 1, 2 or 3 makes step 1 fail (CloudFormation
+answers that the priority is in use, and rolls the stack back). Redeploying that namespace with this release moves its
+rule.
+
 What it costs, at the same prices:
 
-| Item                                    |   Before | After (a new install) |
-| --------------------------------------- | -------: | --------------------: |
-| Two Application Load Balancers          |      ~39 |                   ~39 |
-| Ten public IPv4 addresses               |      ~36 |                   ~36 |
-| RDS `db.t4g.micro`, 20 GB               |      ~17 |                   ~17 |
-| The installation's own CloudTrail trail |     6–10 |                     0 |
-| **Total**                               | **~100** |               **~92** |
+| Item                                    |   Before | After the trail choice | After one balancer (a new install) |
+| --------------------------------------- | -------: | ---------------------: | ---------------------------------: |
+| Application Load Balancers              |  ~39 (2) |                ~39 (2) |                            ~20 (1) |
+| Public IPv4 addresses                   | ~36 (10) |               ~36 (10) |                            ~29 (8) |
+| RDS `db.t4g.micro`, 20 GB               |      ~17 |                    ~17 |                                ~17 |
+| The installation's own CloudTrail trail |     6–10 |                      0 |                                  0 |
+| The guard (Lambda, EventBridge, SNS)    |        – |                      – |                         under 0.10 |
+| **Total**                               | **~100** |                **~92** |                            **~65** |
 
 "After" is an install with `--cloudtrail=off` in an account whose own trail already records it, as the test account's
-did. An installation that names `--cloudtrail=on` in an account without another trail pays only for its bucket, cents a
-month, so it costs about 92 as well. Fargate, logs, S3 and traffic come on top and grow with what runs.
+did. An installation that names `--cloudtrail=on` in an account without another trail pays only for its bucket, cents
+a month, which changes neither total. The peering itself costs nothing; traffic over it between zones costs as any
+traffic between zones does. An installation that keeps two balancers (`own`) stays at about 92. Fargate, logs, S3 and
+traffic come on top and grow with what runs.
 
 ## Consequences
 
@@ -96,6 +185,16 @@ month, so it costs about 92 as well. Fargate, logs, S3 and traffic come on top a
      name. A lost record, written back from the choices named, is checked against the ceilings template: `off` named
      over a template that holds the trail is refused.
   4. _Floating pins_: none.
+- **How an existing installation converges on the shared balancer:**
+  1. _Generated files_: an earlier record has no `platformBalancer`, which reads as `own`, so an upgrade changes no
+     balancer. Each network stack gains a `PublicRouteTableId` output, and nothing else. Every later step is the
+     operator's, named: `--platform-balancer=both`, then the DNS move, then `--platform-balancer=shared` (the migration
+     above). Neither step changes the ceilings, so the sidecar workflow can apply them.
+  2. _Environment variables_: none. Control's `FABRIKA_AWS_BALANCER_*` name the applications' balancer, which stays.
+  3. _Provider state_: a namespace whose rule holds a priority from 1 to 10 keeps it until it is deployed again with
+     this release, which moves the rule (an in-place `SetRulePriorities`). Only a rule at 1, 2 or 3 blocks the `both`
+     step. A lost record is checked against the balancers' template: the mode named must be the one the template holds.
+  4. _Floating pins_: the guard runs on the same Lambda runtime as the certificate broker.
 - The cost floor stays well above Zerops' and above the single-EC2 shape (the AWS idea, "Running cost of one small
   installation"). What is left is the price of the boundaries that were chosen, stated here so an operator can weigh it.
 
@@ -121,33 +220,23 @@ month, so it costs about 92 as well. Fargate, logs, S3 and traffic come on top a
   the account already has a trail, that trail holds the reads and the writes. The read and write split of the test
   installation was not measured.
 
-### One balancer for the platform and the applications (rejected, ~27 USD a month)
+### The balancers
 
-- **One VPC, one balancer, host rules for both sides.** The listener itself could be held: the platform's three rules at
-  priorities 1–3 match their hosts before any rule Control writes, and a deny of `ModifyRule`, `DeleteRule` and
-  `SetRulePriorities` on those three rule ARNs keeps them there. The target group cannot be held. With the platform
-  proxy's target group in the applications' VPC, Control's role joins an application's service to it, and ECS registers
-  that application's tasks with its own role: in the Service Authorization Reference, `ecs:CreateService` and
-  `ecs:UpdateService` take no condition key that names a load balancer or a target group, and `ecs:subnet`, which they
-  do take, cannot tell the two sides apart in one VPC. No listener rule and no security group stops it: the balancer's group
-  must reach the applications' proxies, and the targets of a group are ECS's to choose. A compromised Control, or a
-  bug in its scoping, then receives sign-ins and tokens with no DNS change. It would also put the platform's security
-  groups and the database in the network the task runner starts tasks in.
-- **One balancer in the applications' VPC, the platform reached over peering.** A target group belongs to its
-  balancer's VPC, so the platform proxy's group would still sit in the applications' VPC, open to the same join; and
-  the peering is the route the split rules out. ECS registers a service's tasks only into a target group of the tasks'
-  own VPC (UNVERIFIED against an account, as the AWS references read), so the platform proxy's targets would be
-  registered by hand.
+- **Keep two balancers (rejected, ~27 USD a month).** It is the only shape in which no Control role used against its
+  code can join an application's task to the platform proxy's group. The operator chose to pay that with detection
+  instead of prevention, and the guard reports and removes a join within a minute. `--platform-balancer=own` keeps two
+  balancers for an installation that weighs it the other way.
+- **One VPC, one balancer, host rules for both sides (rejected).** The same listener and the same open target group as
+  the shape chosen, and the platform's security groups and the database also in the network where the task runner
+  starts tasks: `RunTask` takes no key on the groups, and `ecs:subnet` cannot tell the two sides apart in one VPC.
+- **ECS registering the platform proxy's tasks in the shared group (not possible as read).** ECS registers a service's
+  tasks only in a target group of the tasks' own VPC (UNVERIFIED against an account, as the AWS references read), so
+  the guard registers them.
 - **The platform behind API Gateway (HTTP API and a VPC link to Cloud Map), no second balancer.** About a dollar a
   million requests, but a 30-second integration timeout, no WebSocket and no streamed answers on an HTTP API: Control's
   run log, a long deploy request and the console's live views break.
 - **No platform balancer: the platform proxy serves TLS on its own public address.** Fargate takes no Elastic IP, so the
   address changes with every task, and DNS would have to follow it.
-
-**Migration, were it ever chosen:** two balancers become one only through a new network shape, not an in-place update:
-a shared balancer's stack beside the old ones, every application's hosts stack moved to its listener, the platform's
-hosts and the applications' pointed at its DNS name, then the old balancers' stack deleted. Because it means giving up
-the network split, it would be its own ADR, with the boundary's loss accepted in it.
 
 ### Fewer public IPv4 addresses
 

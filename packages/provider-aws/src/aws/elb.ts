@@ -47,7 +47,8 @@ export interface ElbClient {
 	targetGroupAttached(targetGroupArn: string, signal?: AbortSignal): Promise<boolean>
 }
 
-const RULE_ARN = /^arn:aws(?:-[a-z]{1,10}){0,2}:elasticloadbalancing:[a-z0-9-]{1,32}:\d{12}:listener-rule\/app\/[A-Za-z0-9-/]{1,128}$/
+/** A listener rule's ARN: `listener-rule/app/<balancer>/<id>/<id>/<id>`. */
+export const LISTENER_RULE_ARN = /^arn:aws(?:-[a-z]{1,10}){0,2}:elasticloadbalancing:[a-z0-9-]{1,32}:\d{12}:listener-rule\/app\/[A-Za-z0-9-/]{1,128}$/
 const PRIORITY = /^[1-9]\d{0,4}$/
 
 /** The `member` texts of `parent`'s list `name`, or none when it has no such list. */
@@ -59,7 +60,7 @@ function members(parent: XmlElement, name: string): readonly XmlElement[] {
 function ruleOf(member: XmlElement): ListenerRule {
 	const arn = xmlText(member, 'RuleArn') ?? ''
 	const raw = xmlText(member, 'Priority') ?? ''
-	if (!RULE_ARN.test(arn)) throw new Error('a rule of another form')
+	if (!LISTENER_RULE_ARN.test(arn)) throw new Error('a rule of another form')
 	const priority = raw === 'default' ? 'default' : PRIORITY.test(raw) && Number(raw) <= MAX_RULE_PRIORITY ? Number(raw) : null
 	if (priority === null) throw new Error('a priority of another form')
 	const hosts: string[] = []

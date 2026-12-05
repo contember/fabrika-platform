@@ -13,7 +13,8 @@
 //   audit event) or 30 days of log groups; the database left out is a single-zone one with 7 days of backups in the
 //   installation's region alone, the task count one, the buckets unversioned, and no AWS Backup. Whether the
 //   installation keeps a CloudTrail trail of its own (`--cloudtrail`) has no default: it is required (ADR-0095). AWS
-//   Backup named takes a copy region, and a governance-mode lock and 35 days unless named.
+//   Backup named takes a copy region, and a governance-mode lock and 35 days unless named. The platform's hosts go on
+//   the applications' balancer (`--platform-balancer=shared`) unless the operator names `own` (ADR-0095).
 // - **AWS Backup is never undone by an upgrade.** It is not turned off, its copy region does not move (the locked vault
 //   there keeps its recovery points), and a compliance-mode lock is never loosened nor its days changed: AWS refuses
 //   both once the lock's grace period ends. Governance mode may become compliance mode, and its days may change.
@@ -53,6 +54,7 @@ import {
 	type AwsBackupSettings,
 	isAwsBackupDays,
 } from './backup'
+import { AWS_PLATFORM_BALANCERS } from './balancers'
 import { AWS_MAX_AUDIT_BUCKET_DAYS, isAwsAuditBucketDays } from './ceilings'
 import { AWS_CERTIFICATE_SLOTS, type AwsCertificateSlot } from './certificates'
 import { AWS_DATABASE_MAX_BACKUP_DAYS, AWS_DEFAULT_DATABASE_SETTINGS, isAwsDatabaseBackupDays } from './database'
@@ -106,6 +108,7 @@ const CHOICE_FLAGS = {
 	awsBackupCopyRegion: ['--aws-backup-copy-region', 'FABRIKA_AWS_BACKUP_COPY_REGION'],
 	auditBucket: ['--audit-bucket-retention-days', 'FABRIKA_AWS_AUDIT_BUCKET_RETENTION_DAYS'],
 	cloudTrail: ['--cloudtrail', 'FABRIKA_AWS_CLOUDTRAIL'],
+	platformBalancer: ['--platform-balancer', 'FABRIKA_AWS_PLATFORM_BALANCER'],
 } satisfies Record<string, readonly [string, string]>
 type CommonKey = keyof typeof COMMON_FLAGS
 type ChoiceKey = keyof typeof CHOICE_FLAGS
@@ -239,6 +242,7 @@ function readNamedChoices(argv: readonly string[], env: Env): Partial<Record<Cho
 			checked(value, ON_OFF, flag, 'on or off')
 		}
 		if (key === 'awsBackupLock') checked(value, BACKUP_LOCK, flag, 'governance or compliance')
+		if (key === 'platformBalancer') checked(value, /^(?:own|both|shared)$/, flag, 'own, both or shared')
 		if (key === 'awsBackupDays' && !isAwsBackupDays(wholeNumber(value))) {
 			throw new Error(`${flag} is not a whole number of days from ${AWS_MIN_BACKUP_DAYS} to ${AWS_MAX_BACKUP_DAYS}`)
 		}
@@ -311,6 +315,16 @@ export function awsChoicesFrom(
 		throw new Error(`${CHOICE_FLAGS.auditBucket[0]}: the installation has an audit bucket, which stays; name its days instead`)
 	}
 	const auditBucketDays = named.auditBucket === undefined || named.auditBucket === AWS_AUDIT_BUCKET_OFF ? heldAudit : Number(named.auditBucket)
+	// A new install shares one balancer; an upgrade keeps the record's. From `own`, `shared` only through `both`: the
+	// platform's hosts still point at its own balancer until the operator moves them (ADR-0095).
+	const platformBalancer = AWS_PLATFORM_BALANCERS.find((mode) => mode === named.platformBalancer) ?? held?.platformBalancer ?? 'shared'
+	if (held?.platformBalancer === 'own' && platformBalancer === 'shared') {
+		throw new Error(
+			`${
+				CHOICE_FLAGS.platformBalancer[0]
+			}=shared: the platform's hosts still point at its own balancer; upgrade with both, move them to the shared balancer, then name shared`,
+		)
+	}
 	return {
 		plan: {
 			accountId: common.accountId,
@@ -343,6 +357,7 @@ export function awsChoicesFrom(
 			auditBucketDays,
 			// An install names it (`parseAwsInstallArgs`); an upgrade keeps the record's (ADR-0095).
 			cloudTrail: named.cloudTrail === undefined ? held?.cloudTrail ?? false : named.cloudTrail === 'on',
+			platformBalancer,
 		},
 		environment: pick('environment', base?.environment),
 		mcpAuthoring: parseMcpAuthoring(named.mcpAuthoring, CHOICE_FLAGS.mcpAuthoring[0]) ?? base?.mcpAuthoring ?? false,

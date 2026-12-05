@@ -88,7 +88,8 @@
 
 import type { JsonValue } from '@fabrika/provider-contract'
 import { CERTIFICATE_HOST } from '../aws/acm'
-import { LISTENER_ARN } from '../aws/elb'
+import { TARGET_GROUP_ARN } from '../aws/ecs'
+import { LISTENER_ARN, LISTENER_RULE_ARN } from '../aws/elb'
 import { checkLogRetentionDays } from '../aws/logs'
 import { allow, awsAppsPermissionsBoundary } from '../environment-stack'
 import type { AwsStack } from '../stack'
@@ -172,6 +173,11 @@ export interface AwsAccessInput {
 	readonly platformNamespaceArn: string
 	/** The SES identity Control may send the relay's mail as (`mail.ts`); absent: no SES grant. */
 	readonly sesIdentity?: string
+	/**
+	 * The platform's on the applications' listener, while it is the shared balancer (`balancers.ts`): its three rules,
+	 * which Control's role may not change, move or delete, and the platform proxy's target group, which it may not write.
+	 */
+	readonly shared?: { readonly ruleArns: readonly string[]; readonly targetGroupArn: string }
 }
 
 const ACCOUNT_ID = /^\d{12}$/
@@ -187,6 +193,13 @@ export function checkAwsAccessInput(input: AwsAccessInput): AwsAccessInput {
 		throw new Error("aws: the applications' listener is not a listener of this account and region")
 	}
 	if (!/^vpc-[0-9a-f]{8,17}$/.test(input.vpcId)) throw new Error("aws: the installation's VPC id is of another form")
+	if (
+		input.shared !== undefined
+		&& (input.shared.ruleArns.length === 0 || !input.shared.ruleArns.every((arn) => LISTENER_RULE_ARN.test(arn))
+			|| !TARGET_GROUP_ARN.test(input.shared.targetGroupArn))
+	) {
+		throw new Error("aws: the shared balancer's platform rules or target group are of another form")
+	}
 	const subnets = input.taskSubnetIds
 	if (subnets.length === 0 || !subnets.every((id) => /^subnet-[0-9a-f]{8,17}$/.test(id)) || new Set(subnets).size !== subnets.length) {
 		throw new Error("aws: the applications' task subnets are none, one twice, or one of another form")
@@ -514,6 +527,16 @@ export function awsControlPolicies(input: AwsAccessInput): readonly AwsManagedPo
 				{ Effect: 'Deny', NotAction: ['lambda:InvokeFunction'], Resource: [awsCertificateBrokerArn(appsListenerArn)] },
 				// No listener certificate, whatever else is granted: only the broker attaches one.
 				deny(['elasticloadbalancing:AddListenerCertificates', 'elasticloadbalancing:RemoveListenerCertificates'], ['*']),
+				// On the shared balancer, the platform's rules hold priorities 1 to 3 ahead of every rule Control writes:
+				// never changed, moved or deleted by Control, nor its target group written. What ECS joins to that group on a
+				// service Control names, no key of Control's can refuse; the guard reports and removes it (`balancer-guard.ts`).
+				...(input.shared === undefined ? [] : [
+					deny(
+						['elasticloadbalancing:ModifyRule', 'elasticloadbalancing:DeleteRule', 'elasticloadbalancing:SetRulePriorities'],
+						input.shared.ruleArns,
+					),
+					deny(['elasticloadbalancing:*'], [input.shared.targetGroupArn]),
+				]),
 				// No task Control starts itself, whatever else is granted: neither call takes a key on the network.
 				deny(['ecs:RunTask', 'ecs:StartTask'], ['*']),
 				// The task runner: invoked, nothing else.

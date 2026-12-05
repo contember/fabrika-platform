@@ -41,6 +41,21 @@ interface Sink {
 	events: string[]
 }
 
+const SHARED_OUTPUTS: Readonly<Record<string, string>> = {
+	SharedProxyTargetGroupArn: 'arn:aws:elasticloadbalancing:eu-central-1:123456789012:targetgroup/fabri-Share-1A2B3C4D/0123456789abcdef',
+	SharedRuleArns: [1, 2, 3].map((n) =>
+		`arn:aws:elasticloadbalancing:eu-central-1:123456789012:listener-rule/app/fabrika-apps/0123456789abcdef/fedcba9876543210/00000000000000${n}0`
+	).join(','),
+}
+
+/** A stack's outputs as `OUTPUTS` names them; the balancers' only those its template declares, the shared ones too. */
+function outputsOf(name: string, body: string): Readonly<Record<string, string>> {
+	const outputs = OUTPUTS[name] ?? {}
+	if (name !== AWS_BALANCERS_STACK) return outputs
+	const declared = Object.keys(JSON.parse(body).Outputs ?? {})
+	return Object.fromEntries(Object.entries({ ...outputs, ...SHARED_OUTPUTS }).filter(([key]) => declared.includes(key)))
+}
+
 /** One account's CloudFormation in memory: every write settles at once, with the outputs `OUTPUTS` names. */
 function fakeCloudFormation(events: string[], region = 'eu-central-1') {
 	const sink: Sink = { events }
@@ -56,7 +71,7 @@ function fakeCloudFormation(events: string[], region = 'eu-central-1') {
 			const name = nameOf(id)
 			const stack = stacks.get(name)
 			if (stack === undefined) throw new Error(`no stack ${id}`)
-			return { stackId: id, status: stack.status, outputs: OUTPUTS[name] ?? {} }
+			return { stackId: id, status: stack.status, outputs: outputsOf(name, stack.body) }
 		},
 		getTemplate: async (name) => stacks.get(name)?.body ?? '',
 		createStack: async ({ name, templateBody }) => {
@@ -477,6 +492,55 @@ describe("the platform's stacks in order", () => {
 			'overlap',
 		)
 		expect(events).toEqual([])
+	})
+})
+
+describe('one balancer for the platform and the applications (ADR-0095)', () => {
+	const template = (cloudFormation: ReturnType<typeof fakeCloudFormation>, name: string) => JSON.parse(cloudFormation.stacks.get(name)?.body ?? '{}')
+	const proxyService = (cloudFormation: ReturnType<typeof fakeCloudFormation>) => template(cloudFormation, AWS_SERVICES_STACK).Resources.ProxyService
+
+	test("a shared install: no platform balancer, the guard beside the services, the hosts pointed at the applications' balancer", async () => {
+		const { input, cloudFormation, lines } = run({ events: [], plan: { ...plan, platformBalancer: 'shared' } })
+		await applyAwsPlatform(input)
+		expect(template(cloudFormation, AWS_BALANCERS_STACK).Resources.PlatformBalancer).toBeUndefined()
+		expect(proxyService(cloudFormation).Properties.LoadBalancers).toBeUndefined()
+		expect(template(cloudFormation, AWS_SERVICES_STACK).Resources.BalancerGuard).toBeDefined()
+		// The proxy admits the shared balancer's subnets alone, and Control may not touch the platform's rules.
+		const runtime = JSON.stringify(template(cloudFormation, AWS_RUNTIME_STACK).Resources)
+		expect(runtime).toContain('SharedBalancerIngress0Requests')
+		expect(runtime).not.toContain('the platform balancer')
+		expect(template(cloudFormation, AWS_ACCESS_STACK).Resources.ControlPolicy4.Properties.PolicyDocument.Statement).toContainEqual({
+			Effect: 'Deny',
+			Action: ['elasticloadbalancing:ModifyRule', 'elasticloadbalancing:DeleteRule', 'elasticloadbalancing:SetRulePriorities'],
+			Resource: (SHARED_OUTPUTS['SharedRuleArns'] ?? '').split(','),
+		})
+		expect(lines).toContain(
+			'aws: the platform serves; point iam.example.com, control.example.com, operations.example.com at fabrika-apps-1234567890.eu-central-1.elb.amazonaws.com',
+		)
+		expect(lines.at(-1)).toContain('fabrika-platform-alerts')
+	})
+
+	test('the migration: both keeps the two balancers; shared then retires the platform one after nothing names it', async () => {
+		const cloudFormation = fakeCloudFormation([])
+		const ecs = fakeEcs([])
+		await applyAwsPlatform(run({ events: [], cloudFormation, ecs }).input)
+		const both = run({ events: [], cloudFormation, ecs, plan: { ...plan, platformBalancer: 'both' } })
+		await applyAwsPlatform(both.input)
+		expect(template(cloudFormation, AWS_BALANCERS_STACK).Resources.PlatformBalancer).toBeDefined()
+		expect(template(cloudFormation, AWS_BALANCERS_STACK).Resources.SharedIamRule).toBeDefined()
+		expect(proxyService(cloudFormation).Properties.LoadBalancers).toHaveLength(1)
+		expect(template(cloudFormation, AWS_SERVICES_STACK).Resources.BalancerGuard).toBeDefined()
+		expect(both.lines.join('\n')).toContain('--platform-balancer=shared')
+
+		const events: string[] = []
+		await applyAwsPlatform(run({ events, cloudFormation, ecs, plan: { ...plan, platformBalancer: 'shared' } }).input)
+		const stacks = events.filter((event) => event.startsWith('update '))
+		// The balancers' stack unchanged first; the runtime and the services drop the old balancer; then it goes.
+		expect(stacks.indexOf(`update ${AWS_SERVICES_STACK}`)).toBeLessThan(stacks.lastIndexOf(`update ${AWS_BALANCERS_STACK}`))
+		expect(stacks.indexOf(`update ${AWS_RUNTIME_STACK}`)).toBeLessThan(stacks.lastIndexOf(`update ${AWS_BALANCERS_STACK}`))
+		expect(proxyService(cloudFormation).Properties.LoadBalancers).toBeUndefined()
+		expect(template(cloudFormation, AWS_BALANCERS_STACK).Resources.PlatformBalancer).toBeUndefined()
+		expect(template(cloudFormation, AWS_BALANCERS_STACK).Resources.SharedIamRule).toBeDefined()
 	})
 })
 

@@ -245,6 +245,7 @@ describe("the installation's access", () => {
 				hosts: { iam: 'iam.example.com', control: 'control.example.com', operations: 'operations.example.com' },
 				certificates: { iam: certificate(1), control: certificate(2), operations: certificate(3) },
 				appsDefault: { host: 'apps.example.com', certificate: certificate(4) },
+				platformBalancer: 'own',
 			}),
 			// The platform services' groups, roles and namespace.
 			runtimeStack(),
