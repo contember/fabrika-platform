@@ -15,10 +15,12 @@ import {
 	parseRegistryIntegrity,
 	parseRegistryPackageName,
 	parseReleaseManifest,
+	parseWorkspace,
 	readPackages,
 	stagedManifest,
 	stagedSkill,
 	stagePackage,
+	undeclaredWorkspaceImports,
 } from '../release'
 
 const publicManifest = {
@@ -400,6 +402,58 @@ describe('the packages a Zerops application installs', () => {
 			'@fabrika/provider-contract',
 			'@fabrika/provider-zerops',
 			'@fabrika/proxy-core',
+		])
+	})
+})
+
+describe('workspace import declarations', () => {
+	const workspace = (name: string, directory: string, declared: readonly string[] = []) =>
+		parseWorkspace(
+			JSON.stringify({ name, private: true, devDependencies: Object.fromEntries(declared.map((item) => [item, 'workspace:*'])) }),
+			directory,
+		)
+	const root = workspace('fabrika-platform', '', ['@fabrika/cli'])
+	const workspaces = [
+		workspace('@fabrika/control', 'packages/control', ['@fabrika/app']),
+		workspace('@fabrika/runner-container', 'packages/runner-container'),
+		workspace('@fabrika/runner-container-docker', 'packages/runner-container/docker', ['@fabrika/app']),
+	]
+
+	test('reports an undeclared import, value or type-only, static or dynamic, and a CSS @import', () => {
+		const files = [
+			{ path: 'packages/control/src/a.ts', text: "import { x } from '@fabrika/auth-core'\nimport type { Y } from '@fabrika/db/tables'\n" },
+			{ path: 'packages/control/src/b.ts', text: "export * from '@fabrika/check'\nawait import('@fabrika/ui')\n" },
+			{ path: 'packages/control/src/c.css', text: '@import "@fabrika/ui/styles.css";\n' },
+			{ path: 'scripts/d.ts', text: "import '@fabrika/app'\n" },
+		]
+		expect(undeclaredWorkspaceImports(root, workspaces, files)).toEqual([
+			'packages/control/src/a.ts imports @fabrika/auth-core, which @fabrika/control does not declare',
+			'packages/control/src/a.ts imports @fabrika/db/tables, which @fabrika/control does not declare',
+			'packages/control/src/b.ts imports @fabrika/check, which @fabrika/control does not declare',
+			'packages/control/src/b.ts imports @fabrika/ui, which @fabrika/control does not declare',
+			'packages/control/src/c.css imports @fabrika/ui/styles.css, which @fabrika/control does not declare',
+			'scripts/d.ts imports @fabrika/app, which fabrika-platform does not declare',
+		])
+	})
+
+	test('accepts a declared import, a subpath of one, a self import and a name in a comment or string', () => {
+		const files = [
+			{ path: 'packages/control/src/a.ts', text: "import { x } from '@fabrika/app/contract'\nimport { y } from '@fabrika/control/vault'\n" },
+			{ path: 'packages/control/src/b.ts', text: '// @fabrika/db reaches it\nconst source = "import { z } from \'@fabrika/check\'"\n' },
+			{ path: 'scripts/c.ts', text: "import { run } from '@fabrika/cli'\n" },
+		]
+		expect(undeclaredWorkspaceImports(root, workspaces, files)).toEqual([])
+	})
+
+	test('holds a file to the deepest workspace that contains it, not a sibling with a shared prefix', () => {
+		const files = [
+			{ path: 'packages/runner-container/docker/smoke/a.ts', text: "import '@fabrika/app'\n" },
+			{ path: 'packages/runner-container/src/b.ts', text: "import '@fabrika/app'\n" },
+			{ path: 'packages/control-contract/src/c.ts', text: "import '@fabrika/app'\n" },
+		]
+		expect(undeclaredWorkspaceImports(root, workspaces, files)).toEqual([
+			'packages/runner-container/src/b.ts imports @fabrika/app, which @fabrika/runner-container does not declare',
+			'packages/control-contract/src/c.ts imports @fabrika/app, which fabrika-platform does not declare',
 		])
 	})
 })

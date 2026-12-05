@@ -606,6 +606,9 @@ export const packedFiles = async (item: PackageInfo): Promise<readonly string[]>
 	return [...found].sort()
 }
 
+/** The `@fabrika/*` package `specifier` names, or null for any other specifier. */
+const fabrikaPackageOf = (specifier: string): string | null => specifier.startsWith('@fabrika/') ? specifier.split('/').slice(0, 2).join('/') : null
+
 /**
  * The imports of `files` (absolute paths inside `directory`) that a consumer of `item` cannot resolve: one outside the
  * package, or of a `@fabrika/*` package that is not a declared public dependency.
@@ -622,9 +625,8 @@ const importViolations = async (item: PackageInfo, publicNames: ReadonlySet<stri
 				}
 				continue
 			}
-			if (!specifier.startsWith('@fabrika/')) continue
-			const dependency = specifier.split('/').slice(0, 2).join('/')
-			if (dependency === item.name) continue
+			const dependency = fabrikaPackageOf(specifier)
+			if (dependency === null || dependency === item.name) continue
 			if (!declared.has(dependency)) violations.push(`${file} imports ${specifier}, which is not a declared dependency`)
 			else if (!publicNames.has(dependency)) violations.push(`${file} imports ${specifier}, which is a private package`)
 		}
@@ -640,6 +642,77 @@ export const assertPackedImports = async (item: PackageInfo, publicNames: Readon
 	const files = (await packedFiles(item)).filter((file) => SCRIPT_FILE.test(file)).map((file) => join(item.directory, file))
 	const violations = await importViolations(item, publicNames, item.directory, files)
 	if (violations.length > 0) throw new Error(`${item.name}: packed files import what a consumer cannot resolve:\n  ${violations.join('\n  ')}`)
+}
+
+const workspaceManifestSchema = packageManifestSchema.merge(dependencyMapsSchema).extend({ devDependencies: stringRecordSchema.optional() })
+	.passthrough()
+const workspacesSchema = z.object({ workspaces: z.array(nonEmptyString) }).passthrough()
+const WORKSPACE_SOURCE_FILE = /\.(?:[cm]?[jt]sx?|css)$/
+const CSS_IMPORT = /@import\s+(?:url\(\s*)?['"]([^'"]+)['"]/g
+
+export interface Workspace {
+	readonly name: string
+	/** Repository-relative, `''` for the root. */
+	readonly directory: string
+	/** Every name in `dependencies`, `devDependencies`, `optionalDependencies` and `peerDependencies`. */
+	readonly declared: ReadonlySet<string>
+}
+
+export const parseWorkspace = (text: string, directory: string): Workspace => {
+	const source = join(directory, 'package.json')
+	const manifest = workspaceManifestSchema.parse(parsePackageManifest(text, source), { path: [source] })
+	const declared = new Set([
+		...Object.keys(manifest.dependencies ?? {}),
+		...Object.keys(manifest.devDependencies ?? {}),
+		...Object.keys(manifest.optionalDependencies ?? {}),
+		...Object.keys(manifest.peerDependencies ?? {}),
+	])
+	return { name: manifest.name, directory, declared }
+}
+
+const importedSpecifiers = (path: string, text: string): readonly string[] =>
+	path.endsWith('.css')
+		? [...text.matchAll(CSS_IMPORT)].flatMap((match) => match[1] ?? [])
+		: ts.preProcessFile(text, true, true).importedFiles.map((file) => file.fileName)
+
+/**
+ * The `@fabrika/*` imports in `files` (repository-relative) that the workspace owning the file does not declare. A file
+ * belongs to the deepest workspace that contains it, or to the root; tests and scripts count, so a devDependency
+ * satisfies them.
+ */
+export const undeclaredWorkspaceImports = (
+	root: Workspace,
+	workspaces: readonly Workspace[],
+	files: readonly { readonly path: string; readonly text: string }[],
+): readonly string[] => {
+	const byDepth = [...workspaces].sort((left, right) => right.directory.length - left.directory.length)
+	const violations: string[] = []
+	for (const { path, text } of files) {
+		const owner = byDepth.find((workspace) => path.startsWith(`${workspace.directory}/`)) ?? root
+		for (const specifier of importedSpecifiers(path, text)) {
+			const dependency = fabrikaPackageOf(specifier)
+			if (dependency === null || dependency === owner.name || owner.declared.has(dependency)) continue
+			violations.push(`${path} imports ${specifier}, which ${owner.name} does not declare`)
+		}
+	}
+	return violations
+}
+
+/** Every workspace of the repository declares each `@fabrika/*` package its tracked sources import. */
+export const assertWorkspaceImports = async (): Promise<void> => {
+	const rootText = await readFile(join(ROOT, 'package.json'), 'utf8')
+	const root = parseWorkspace(rootText, '')
+	const patterns = workspacesSchema.parse(parsePackageManifest(rootText, 'package.json'), { path: ['package.json'] }).workspaces
+	const workspaces: Workspace[] = []
+	for (const pattern of patterns) {
+		for await (const manifest of new Bun.Glob(`${pattern}/package.json`).scan({ cwd: ROOT, onlyFiles: true })) {
+			workspaces.push(parseWorkspace(await readFile(join(ROOT, manifest), 'utf8'), dirname(manifest)))
+		}
+	}
+	const tracked = (await run(['git', 'ls-files', '-z'])).stdout.split('\0').filter((path) => WORKSPACE_SOURCE_FILE.test(path))
+	const files = await Promise.all(tracked.map(async (path) => ({ path, text: await readFile(join(ROOT, path), 'utf8') })))
+	const violations = undeclaredWorkspaceImports(root, workspaces, files)
+	if (violations.length > 0) throw new Error(`Workspaces import @fabrika/* packages they do not declare:\n  ${violations.join('\n  ')}`)
 }
 
 /**
@@ -1481,6 +1554,7 @@ const main = async (): Promise<void> => {
 	if (options.command === 'validate' || options.command === 'pack') {
 		const publicNames = new Set(publicPackages.map((item) => item.name))
 		for (const item of publicPackages) await assertPackedImports(item, publicNames)
+		await assertWorkspaceImports()
 	}
 	console.info(`validated ${publicPackages.length} public packages for ${options.tag}`)
 	if (options.command === 'validate') {

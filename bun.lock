@@ -754,6 +754,7 @@
         "zod": "^3.25.76",
       },
       "devDependencies": {
+        "@fabrika/app": "workspace:*",
         "@types/bun": "^1.4.3",
       },
     },
