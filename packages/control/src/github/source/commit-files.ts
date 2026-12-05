@@ -56,6 +56,15 @@ export interface CommitSource {
 	anonymousReadability(input: { readonly repoUrl: string; readonly signal: AbortSignal }): Promise<AnonymousReadability>
 	/** The requested commit, read through the same credentials as its files; a failure is a `SourceFailure`. */
 	requestedCommit(input: RequestedCommitInput): Promise<RequestedCommit>
+	/** The repository's default branch, read through the same credentials as its files; a failure is a `SourceFailure`. */
+	defaultBranch(input: DefaultBranchInput): Promise<string>
+}
+
+export interface DefaultBranchInput {
+	readonly repoUrl: string
+	/** Absent for a repository without a binding, read through its owner's connection or anonymously (ADR-0029). */
+	readonly sourceBinding?: ProviderSourceBinding
+	readonly signal: AbortSignal
 }
 
 /** A commit's files through one connection's repository token, minted once per opened commit. */
@@ -63,15 +72,7 @@ export function gitHubCommitSource(metadata: GitHubMetadataClient, credentials: 
 	return {
 		async open(input) {
 			const repository = repositoryOf(input.repoUrl)
-			const binding = input.sourceBinding
-			const token = binding === undefined
-				? await credentials.ownerConnectionToken({ repository, signal: input.signal })
-				: await credentials.repositoryToken({
-					connectionId: binding.connectionId,
-					installationId: binding.installationId,
-					repository,
-					signal: input.signal,
-				})
+			const token = await tokenFor(credentials, repository, input)
 			const paths = await metadata.commitFiles(repository, input.commitSha, token, input.signal, 'resolve')
 			return {
 				paths,
@@ -88,18 +89,30 @@ export function gitHubCommitSource(metadata: GitHubMetadataClient, credentials: 
 		anonymousReadability: (input) => anonymousReadability(metadata, input),
 		async requestedCommit(input) {
 			const repository = repositoryOf(input.repoUrl)
-			const binding = input.sourceBinding
-			const token = binding === undefined
-				? await credentials.ownerConnectionToken({ repository, signal: input.signal })
-				: await credentials.repositoryToken({
-					connectionId: binding.connectionId,
-					installationId: binding.installationId,
-					repository,
-					signal: input.signal,
-				})
-			return await readRequestedCommit(metadata, repository, token, input)
+			return await readRequestedCommit(metadata, repository, await tokenFor(credentials, repository, input), input)
+		},
+		async defaultBranch(input) {
+			const repository = repositoryOf(input.repoUrl)
+			return await metadata.defaultBranch(repository, await tokenFor(credentials, repository, input), input.signal)
 		},
 	}
+}
+
+/** A bound read names its one connection; an unbound one asks for the owner's connection, else reads anonymously. */
+async function tokenFor(
+	credentials: GitHubSourceCredentials,
+	repository: SourceRepository,
+	input: { readonly sourceBinding?: ProviderSourceBinding; readonly signal: AbortSignal },
+): Promise<string | undefined> {
+	const binding = input.sourceBinding
+	return binding === undefined
+		? await credentials.ownerConnectionToken({ repository, signal: input.signal })
+		: await credentials.repositoryToken({
+			connectionId: binding.connectionId,
+			installationId: binding.installationId,
+			repository,
+			signal: input.signal,
+		})
 }
 
 /** A requested commit's message, and whether the branch that must hold it does: one compare beside the commit read. */

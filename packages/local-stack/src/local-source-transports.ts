@@ -73,7 +73,9 @@ export function createFixtureTransports(
 			for (const source of sources) {
 				const { repository, fixture } = source
 				const prefix = `https://api.github.com/repos/${repository.owner}/${repository.name}`
-				if (!url.startsWith(`${prefix}/`) || !readable(source, authorization)) continue
+				if (!readable(source, authorization)) continue
+				if (url === prefix) return Response.json({ default_branch: FIXTURE_BRANCH })
+				if (!url.startsWith(`${prefix}/`)) continue
 				if (refsOf(source).some((ref) => url === `${prefix}/commits/${ref}`)) {
 					return Response.json({ sha: fixture.commitSha, commit: { tree: { sha: fixture.treeSha } } })
 				}

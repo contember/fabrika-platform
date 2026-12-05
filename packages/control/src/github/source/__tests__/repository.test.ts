@@ -3,7 +3,9 @@ import { mergeTarget } from '../../../approval/request'
 import type { GitHubSourceCredentialRequest, GitHubSourceCredentials } from '../../connections/credentials'
 import { createGitHubSource, createUnboundGitHubSource } from '..'
 import type { SourceBytes } from '../archive'
+import { archiveCommitSource } from '../commit-archive'
 import { SourceDescriptorMismatch, SourceFailure, SourceRateLimited } from '../failure'
+import { GitHubMetadataClient } from '../metadata'
 import type { SourceResolveInput } from '../types'
 import {
 	codeloadUrl,
@@ -283,6 +285,25 @@ describe('the GitHub tarball repository', () => {
 		const branchHolds = { 'deploy/prod': 'identical', 'refs/heads/deploy/prod': 'identical', 'refs/tags/deploy/prod': 'diverged' } as const
 		expect(await merged(branchHolds, 'refs/tags/deploy/prod')).toBe(false)
 		expect(await merged(branchHolds, 'refs/heads/deploy/prod')).toBe(true)
+	})
+
+	test("reads the repository's default branch through the binding, else the owner's connection", async () => {
+		const fixture = await gitFixture()
+		const authorizations: Array<string | null> = []
+		const source = sourceFor(fixture, {
+			credentials: {
+				repositoryToken: async () => 'ghs_bound',
+				ownerConnectionToken: async () => 'ghs_owner_connection',
+			},
+			onMetadataAuthorization: (value) => authorizations.push(value),
+		})
+		const signal = new AbortController().signal
+		const commits = archiveCommitSource(source, new GitHubMetadataClient({ fetch: () => Promise.reject(new Error('only the source reads')) }))
+
+		expect(await commits.defaultBranch({ repoUrl: 'github.com/contember/fixture', sourceBinding: { connectionId: 'c', installationId: 1 }, signal }))
+			.toBe('trunk')
+		expect(await commits.defaultBranch({ repoUrl: 'github.com/contember/fixture', signal })).toBe('trunk')
+		expect(authorizations).toEqual(['Bearer ghs_bound', 'Bearer ghs_owner_connection'])
 	})
 
 	test('a short name is refused before GitHub is asked', async () => {

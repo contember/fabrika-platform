@@ -67,6 +67,12 @@ export function archiveCommitSource(source: TarballRepositorySource, metadata: G
 				mergedInto: input.mergedInto,
 				signal: input.signal,
 			}),
+		defaultBranch: (input) =>
+			source.defaultBranch({
+				repository: repositoryOf(input.repoUrl),
+				...(input.sourceBinding === undefined ? {} : { privateBinding: input.sourceBinding }),
+				signal: input.signal,
+			}),
 	}
 }
 

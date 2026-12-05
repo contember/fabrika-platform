@@ -211,6 +211,7 @@ export function sourceFor(fixture: Fixture, options: SourceOptions = {}): Tarbal
 				const url = input.toString()
 				options.onMetadataRequest?.(url)
 				options.onMetadataAuthorization?.(new Headers(init?.headers).get('authorization'))
+				if (new URL(url).pathname === `/repos/${repository.owner}/${repository.name}`) return Response.json({ default_branch: 'trunk' })
 				if (url.includes('/commits/')) return Response.json({ sha: fixture.commitSha, commit: { message: 'fixture', tree: { sha: fixture.treeSha } } })
 				if (url.includes('/git/trees/')) return options.treeResponse?.() ?? Response.json({ sha: fixture.treeSha, truncated: false, tree: fixture.tree })
 				if (url.includes('/contents/')) return options.descriptorResponse?.() ?? new Response(descriptor)
