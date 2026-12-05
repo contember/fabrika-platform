@@ -12,12 +12,15 @@ import type {
 	GitHubAppInstallation,
 	GitHubAppWebhookConfig,
 	GitHubAppWebhookUpdate,
+	GitHubInstallationRepositories,
+	GitHubInstallationRepository,
 	GitHubInstallationToken,
 	GitHubRepositoryTokenRequest,
 } from './types'
 import {
 	decodeAppIdentity,
 	decodeWebhookConfig,
+	installationRepositoriesSchema,
 	installationSchema,
 	installationTokenSchema,
 	isPositiveSafeInteger,
@@ -39,6 +42,14 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 const MAX_REQUEST_TIMEOUT_MS = 120_000
 const APP_ID_PATTERN = /^[1-9][0-9]*$/
 const NOT_FOUND = Symbol('not-found')
+/** The most repositories one listing returns: ten of GitHub's largest pages. */
+const MAX_LISTED_REPOSITORIES = 1000
+const REPOSITORY_PAGE_SIZE = 100
+/** A page of a hundred repository objects runs to several hundred KiB. */
+const REPOSITORY_PAGE_MAX_BYTES = 4 * 1024 * 1024
+
+/** How a request authenticates: the App's JWT, nothing (a public read), or an installation token. */
+type RequestAuth = 'app' | 'anonymous' | { readonly token: string }
 
 /** GitHub App machine identity. Webhook authentication belongs to the receiving service. */
 export class GitHubAppClient {
@@ -105,7 +116,7 @@ export class GitHubAppClient {
 	private async publicApp(slug: string, signal?: AbortSignal): Promise<unknown | typeof NOT_FOUND> {
 		for (let attempt = 1;; attempt++) {
 			try {
-				return await this.requestJson(`/apps/${slug}`, {}, signal, true, false)
+				return await this.requestJson(`/apps/${slug}`, {}, signal, true, 'anonymous')
 			} catch (error) {
 				if (!(error instanceof GitHubRateLimitError) || attempt >= this.publicAppAttempts) throw error
 				const wait = error.retryAfterMs ?? PUBLIC_APP_BACKOFF_MS * 2 ** (attempt - 1)
@@ -194,6 +205,45 @@ export class GitHubAppClient {
 		return installation
 	}
 
+	/**
+	 * The repositories one installation of this App can read, bound to the account that must own them, at most
+	 * `MAX_LISTED_REPOSITORIES`. Its token holds `metadata: read` only and never leaves the client.
+	 */
+	async listInstallationRepositories(installationId: number, accountLogin: string, signal?: AbortSignal): Promise<GitHubInstallationRepositories> {
+		validateRepositoryComponent(accountLogin)
+		const token = await this.mintInstallationToken(installationId, { permissions: { metadata: 'read' } }, signal)
+		const repositories: GitHubInstallationRepository[] = []
+		for (let page = 1;; page++) {
+			const body = await this.requestJson(
+				`/installation/repositories?per_page=${REPOSITORY_PAGE_SIZE}&page=${page}`,
+				{},
+				signal,
+				false,
+				{ token: token.token },
+				REPOSITORY_PAGE_MAX_BYTES,
+			)
+			if (body === NOT_FOUND) throw responseError()
+			const parsed = installationRepositoriesSchema.safeParse(body)
+			if (!parsed.success) throw responseError()
+			for (const repository of parsed.data.repositories) {
+				if (repository.owner.login.toLowerCase() !== accountLogin.toLowerCase()) throw responseError()
+				validateRepositoryComponent(repository.owner.login)
+				validateRepositoryComponent(repository.name)
+				repositories.push({
+					owner: repository.owner.login,
+					name: repository.name,
+					private: repository.private,
+					archived: repository.archived,
+					defaultBranch: repository.default_branch,
+				})
+			}
+			const done = parsed.data.repositories.length < REPOSITORY_PAGE_SIZE || repositories.length >= parsed.data.total_count
+			if (done || repositories.length >= MAX_LISTED_REPOSITORIES) {
+				return { repositories: repositories.slice(0, MAX_LISTED_REPOSITORIES), truncated: !done || repositories.length > MAX_LISTED_REPOSITORIES }
+			}
+		}
+	}
+
 	/** Mint a read-only token restricted to one repository in the selected installation. */
 	async mintRepositoryToken(input: GitHubRepositoryTokenRequest): Promise<GitHubInstallationToken> {
 		return this.mintToken(input, { contents: 'read' })
@@ -254,19 +304,28 @@ export class GitHubAppClient {
 		input: GitHubRepositoryTokenRequest,
 		permissions: Readonly<Record<string, 'read' | 'write'>>,
 	): Promise<GitHubInstallationToken> {
-		if (!isPositiveSafeInteger(input.installationId)) {
-			throw configurationError()
-		}
 		validateRepositoryComponent(input.owner)
 		validateRepositoryComponent(input.repository)
+		return await this.mintInstallationToken(input.installationId, { repositories: [input.repository], permissions }, input.signal)
+	}
+
+	/** `scope` names the repositories; without them the token reaches every repository of the installation. */
+	private async mintInstallationToken(
+		installationId: number,
+		scope: { readonly repositories?: readonly string[]; readonly permissions: Readonly<Record<string, 'read' | 'write'>> },
+		signal: AbortSignal | undefined,
+	): Promise<GitHubInstallationToken> {
+		if (!isPositiveSafeInteger(installationId)) {
+			throw configurationError()
+		}
 		const body = await this.requestJson(
-			`/app/installations/${input.installationId}/access_tokens`,
+			`/app/installations/${installationId}/access_tokens`,
 			{
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ repositories: [input.repository], permissions }),
+				body: JSON.stringify(scope),
 			},
-			input.signal,
+			signal,
 			false,
 		)
 		if (body === NOT_FOUND) {
@@ -286,13 +345,15 @@ export class GitHubAppClient {
 		init: RequestInit,
 		callerSignal: AbortSignal | undefined,
 		allowNotFound: boolean,
-		authenticate = true,
+		auth: RequestAuth = 'app',
+		maxResponseBytes?: number,
 	): Promise<unknown | typeof NOT_FOUND> {
 		const cancellation = createCancellation(callerSignal, this.timeoutMs)
 		try {
 			cancellation.throwIfCancelled()
 			const headers = new Headers(init.headers)
-			if (authenticate) {
+			if (typeof auth === 'object') headers.set('authorization', `Bearer ${auth.token}`)
+			if (auth === 'app') {
 				let jwt: string
 				try {
 					jwt = await signAppJwt(this.appId, this.privateKey, () => this.now())
@@ -326,9 +387,9 @@ export class GitHubAppClient {
 			if (!response.ok) {
 				// An unread body holds its connection open on workerd, and a retried read would hold another.
 				void response.body?.cancel().catch(() => {})
-				throw requestStatusError(response.status, response.headers, !authenticate, () => this.now())
+				throw requestStatusError(response.status, response.headers, auth === 'anonymous', () => this.now())
 			}
-			return await readBoundedJson(response, cancellation)
+			return await readBoundedJson(response, cancellation, maxResponseBytes)
 		} finally {
 			cancellation.dispose()
 		}

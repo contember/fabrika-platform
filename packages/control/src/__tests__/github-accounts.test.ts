@@ -163,6 +163,7 @@ function source(clientId: string | undefined = CLIENT_ID): SourceConnectionPort 
 		configureWebhook: () => Promise.reject(new Error('unused')),
 		verifyInstallations: () => Promise.reject(new Error('unused')),
 		readInstallation: () => Promise.reject(new Error('unused')),
+		listRepositories: () => Promise.reject(new Error('unused')),
 	}
 }
 

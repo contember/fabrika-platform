@@ -12,7 +12,9 @@ import { type RegistryUseCaseContext } from '../api/registry/context'
 import { deleteAppEnvUseCase, putAppEnvUseCase } from '../api/registry/environments'
 import { registerAppUseCase } from '../api/registry/registration'
 import { normalizeRegistration } from '../api/registry/registration'
+import { inspectOnboardingRepositoryUseCase, listOnboardingRepositoriesUseCase } from '../api/registry/repositories'
 import { AppEnvTriggerRefConflictError } from '../db'
+import type { SourceConnectionPort } from '../github/connections/port'
 import type { AnonymousReadability, CommitSource } from '../github/source/commit-files'
 import { SourceFailure } from '../github/source/failure'
 import { ConnectionWebhookVerifier } from '../github/triggers/push-event'
@@ -25,6 +27,7 @@ import { createHarness, type Harness, pushWebhookRequest } from './helpers/harne
 import { allowAllAuth, authWithActions, authWithPermissions } from './helpers/iam'
 import { fixtureRuns, makeFakeLock } from './helpers/lock'
 import { rpcRequest, rpcResult } from './helpers/rpc'
+import { unusedSourceConnection } from './helpers/source-connection'
 import { testVaultKey } from './helpers/vault'
 
 // Registry + onboarding row creation, and run-history reads, driven through the RPC
@@ -1713,5 +1716,128 @@ describe('trigger refs are stored in their full form', () => {
 		const [message] = sent
 		if (message === undefined || message.kind !== undefined) throw new Error('no deploy was enqueued')
 		expect(await deps.repositories.runs.getRun(message.runId)).toMatchObject({ env: 'prod', ref: 'refs/heads/deploy/prod', trigger: 'webhook' })
+	})
+})
+
+describe('onboarding from a repository', () => {
+	const repository = (name: string, extra: { archived?: boolean; defaultBranch?: string } = {}) => ({
+		owner: 'acme',
+		name,
+		private: true,
+		archived: extra.archived ?? false,
+		defaultBranch: extra.defaultBranch ?? 'main',
+	})
+
+	test("lists each connection's repositories, marks every app registered from one, and reports a failed installation on its own", async () => {
+		const { deps, sqlite } = makeDeps({ provider: zeropsProvider })
+		insertSourceConnection(sqlite, 'connection-acme', 'Acme', 101)
+		insertSourceConnection(sqlite, 'connection-beta', 'Beta', 202)
+		await rpcResult(rpcRequest('apps.create', { id: 'shop', repoUrl: 'https://github.com/acme/Storefront' }), deps)
+		await rpcResult(rpcRequest('apps.create', { id: 'shop-api', repoUrl: 'https://github.com/acme/storefront' }), deps)
+		const asked: Array<{ connectionId: string; installationId: number; accountLogin: string; credentialRef: string }> = []
+		const source: SourceConnectionPort = {
+			...unusedSourceConnection('zerops'),
+			listRepositories: (input) => {
+				asked.push({
+					connectionId: input.connectionId,
+					installationId: input.installationId,
+					accountLogin: input.accountLogin,
+					credentialRef: input.credentialRef,
+				})
+				return input.connectionId === 'connection-beta'
+					? Promise.reject(new SourceFailure('credentials_invalid', 'credentials'))
+					: Promise.resolve({
+						repositories: [repository('wiki', { archived: true }), repository('storefront', { defaultBranch: 'master' }), repository('api')],
+						truncated: true,
+					})
+			},
+		}
+		const context = {
+			repositories: deps.repositories,
+			reservedHosts: [],
+			provider: deps.provider,
+			auth: deps.auth,
+			signal: new AbortController().signal,
+			source,
+		}
+
+		const listed = await listOnboardingRepositoriesUseCase(context)
+
+		expect(asked).toEqual([
+			{ connectionId: 'connection-acme', installationId: 101, accountLogin: 'acme', credentialRef: 'vault:connection-acme-credential' },
+			{ connectionId: 'connection-beta', installationId: 202, accountLogin: 'beta', credentialRef: 'vault:connection-beta-credential' },
+		])
+		const [acme, beta] = listed.connections
+		expect(acme).toMatchObject({ connectionId: 'connection-acme', owner: 'acme', truncated: true, error: null })
+		expect(acme?.repositories.map((r) => [r.name, r.appIds, r.defaultBranch])).toEqual([
+			['api', [], 'main'],
+			['storefront', ['shop', 'shop-api'], 'master'],
+			['wiki', [], 'main'],
+		])
+		expect(acme?.repositories[0]?.repoUrl).toBe('https://github.com/acme/api')
+		expect(beta).toEqual({
+			connectionId: 'connection-beta',
+			owner: 'beta',
+			repositories: [],
+			truncated: false,
+			error: "GitHub refused this connection's App key or installation: reconcile the connection in Settings → Source",
+		})
+	})
+
+	test("inspects a repository through its owner's connection: default branch and config paths, root first", async () => {
+		const { deps, sqlite } = makeDeps({ provider: zeropsProvider })
+		insertSourceConnection(sqlite, 'connection-acme', 'Acme', 101)
+		const read: Array<{ branch: string; binding: string | undefined }> = []
+		const commits = (paths: readonly string[] | Error): CommitSource => ({
+			...memoryCommits(),
+			defaultBranch: () => Promise.resolve('trunk'),
+			branchPaths: (input) => {
+				read.push({ branch: input.branch, binding: input.sourceBinding?.connectionId })
+				return paths instanceof Error ? Promise.reject(paths) : Promise.resolve(new Set(paths))
+			},
+		})
+		const context = (source: CommitSource): RegistryUseCaseContext => ({
+			repositories: deps.repositories,
+			reservedHosts: [],
+			provider: deps.provider,
+			auth: deps.auth,
+			signal: new AbortController().signal,
+			commits: source,
+		})
+		const monorepo = commits([
+			'apps/web/fabrika.config.ts',
+			'README.md',
+			'fabrika.config.ts',
+			'node_modules/x/fabrika.config.ts',
+			'apps/api/fabrika.config.ts',
+		])
+
+		expect(await inspectOnboardingRepositoryUseCase(context(monorepo), { owner: 'acme', name: 'shop' })).toEqual({
+			owner: 'acme',
+			name: 'shop',
+			defaultBranch: 'trunk',
+			configPaths: ['fabrika.config.ts', 'apps/api/fabrika.config.ts', 'apps/web/fabrika.config.ts'],
+		})
+		expect(read).toEqual([{ branch: 'trunk', binding: 'connection-acme' }])
+		await expect(inspectOnboardingRepositoryUseCase(context(monorepo), { owner: 'gamma', name: 'shop' })).rejects.toMatchObject({
+			httpStatus: 409,
+			message: 'gamma has no GitHub source connection: connect its GitHub App in Settings → Source',
+		})
+		await expect(inspectOnboardingRepositoryUseCase(context(commits(new SourceFailure('ref_not_found', 'resolve'))), { owner: 'acme', name: 'empty' }))
+			.rejects.toMatchObject({ httpStatus: 409, message: 'the default branch trunk of github.com/acme/empty has no commit to inspect' })
+		await expect(
+			inspectOnboardingRepositoryUseCase(context(commits(new SourceFailure('archive_rejected', 'resolve'))), { owner: 'acme', name: 'huge' }),
+		)
+			.rejects.toMatchObject({ httpStatus: 409, message: 'github.com/acme/huge is too large to inspect: name its config path instead' })
+		await expect(inspectOnboardingRepositoryUseCase(context(commits(new SourceFailure('internal', 'resolve'))), { owner: 'acme', name: 'shop' }))
+			.rejects.toMatchObject({ httpStatus: 502 })
+	})
+
+	test('both procedures take global app.manage', async () => {
+		const { deps } = makeDeps()
+		const scoped = { ...deps, auth: authWithPermissions([{ action: CONTROL_ACTIONS.APP_MANAGE, scope: { type: 'app', value: 'shop' } }]) }
+		expect((await rpcResult(rpcRequest('apps.repositories.list', undefined), scoped)).status).toBe(403)
+		expect((await rpcResult(rpcRequest('apps.repositories.inspect', { owner: 'acme', name: 'shop' }), scoped)).status).toBe(403)
+		expect((await rpcResult(rpcRequest('apps.repositories.inspect', { owner: 'acme', name: '../x' }), deps)).status).toBe(400)
 	})
 })

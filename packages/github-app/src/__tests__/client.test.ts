@@ -722,3 +722,60 @@ describe('GitHubAppClient check runs', () => {
 		expect(capture.requests).toHaveLength(3)
 	})
 })
+
+describe('installation repositories', () => {
+	const listed = (name: string, overrides: Readonly<Record<string, unknown>> = {}): Record<string, unknown> => ({
+		name,
+		owner: { login: 'contember' },
+		private: true,
+		archived: false,
+		default_branch: 'main',
+		...overrides,
+	})
+	const token = () => Response.json({ token: SECRET_TOKEN, expires_at: EXPIRES_AT }, { status: 201 })
+
+	test('mints an installation-wide metadata-only token and reads every page with it', async () => {
+		const firstPage = Array.from({ length: 100 }, (_, index) => listed(`repo-${index}`))
+		const capture = capturingFetch([
+			token(),
+			Response.json({ total_count: 101, repositories: firstPage }),
+			Response.json({ total_count: 101, repositories: [listed('storefront', { private: false, default_branch: 'master' })] }),
+		])
+		const result = await (await client(capture.fetch)).listInstallationRepositories(77, 'Contember')
+
+		expect(result.truncated).toBe(false)
+		expect(result.repositories).toHaveLength(101)
+		expect(result.repositories[100]).toEqual({ owner: 'contember', name: 'storefront', private: false, archived: false, defaultBranch: 'master' })
+		const mint = requestAt(capture.requests, 0)
+		expect(mint.url).toBe('https://github.example/api/v3/app/installations/77/access_tokens')
+		expect(JSON.parse(String(mint.init?.body))).toEqual({ permissions: { metadata: 'read' } })
+		for (const [index, page] of [[1, 1], [2, 2]] as const) {
+			const request = requestAt(capture.requests, index)
+			expect(request.url).toBe(`https://github.example/api/v3/installation/repositories?per_page=100&page=${page}`)
+			expect(new Headers(request.init?.headers).get('authorization')).toBe(`Bearer ${SECRET_TOKEN}`)
+			expect(request.init?.redirect).toBe('manual')
+		}
+	})
+
+	test('stops at a thousand repositories and says so', async () => {
+		const page = (offset: number) => Array.from({ length: 100 }, (_, index) => listed(`repo-${offset + index}`))
+		const capture = capturingFetch([
+			token(),
+			...Array.from({ length: 10 }, (_, index) => Response.json({ total_count: 1500, repositories: page(index * 100) })),
+		])
+		const result = await (await client(capture.fetch)).listInstallationRepositories(77, 'contember')
+
+		expect(result).toMatchObject({ truncated: true })
+		expect(result.repositories).toHaveLength(1000)
+		expect(capture.requests).toHaveLength(11)
+	})
+
+	test('refuses a repository of another account and an answer that is no repository list', async () => {
+		const other = capturingFetch([token(), Response.json({ total_count: 1, repositories: [listed('x', { owner: { login: 'intruder' } })] })])
+		await expect((await client(other.fetch)).listInstallationRepositories(77, 'contember')).rejects.toThrow('GitHub App response is invalid')
+		const branch = capturingFetch([token(), Response.json({ total_count: 1, repositories: [listed('x', { default_branch: 'a b' })] })])
+		await expect((await client(branch.fetch)).listInstallationRepositories(77, 'contember')).rejects.toThrow('GitHub App response is invalid')
+		const status = capturingFetch([token(), new Response(SECRET_BODY, { status: 403 })])
+		await expect((await client(status.fetch)).listInstallationRepositories(77, 'contember')).rejects.toBeInstanceOf(GitHubRequestError)
+	})
+})

@@ -51,6 +51,7 @@ function client(overrides: Partial<SourceGitHubClient> = {}): SourceGitHubClient
 		resolveRepositoryInstallation: async () => installation(42),
 		getInstallation: async (id) => installation(id),
 		mintRepositoryToken: async () => ({ token: 'ghs_unused', expiresAt: Date.now() + 60_000 }),
+		listInstallationRepositories: async () => ({ repositories: [], truncated: false }),
 		...overrides,
 	}
 }

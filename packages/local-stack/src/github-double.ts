@@ -31,7 +31,7 @@ export interface GitHubDoubleOptions {
 
 /**
  * The slice of GitHub's App API Control uses on the keyed path: an App JWT exchanged for a
- * repository-scoped installation token. It checks what GitHub checks — the JWT signature against that
+ * repository-scoped installation token, or for a metadata-only one that lists the installation's repositories. It checks what GitHub checks — the JWT signature against that
  * App's own public key, that the installation belongs to the App, the token's repository scope — so a
  * local deploy cannot pass on a credential GitHub would refuse.
  */
@@ -43,16 +43,21 @@ export interface GitHubDouble {
 
 interface InstallationToken {
 	readonly owner: string
-	readonly repositories: ReadonlySet<string>
+	/** `null` for an installation-wide token, which holds `metadata: read` only and reads no repository's content. */
+	readonly repositories: ReadonlySet<string> | null
 	readonly expiresAt: number
 }
 
 const jwtHeaderSchema = z.object({ alg: z.literal('RS256') })
 const jwtPayloadSchema = z.object({ iss: z.string(), iat: z.number().int(), exp: z.number().int() })
-const tokenRequestSchema = z.object({
-	repositories: z.array(z.string().min(1)).min(1),
-	permissions: z.object({ contents: z.literal('read') }).strict(),
-}).strict()
+const tokenRequestSchema = z.union([
+	z.object({
+		repositories: z.array(z.string().min(1)).min(1),
+		permissions: z.object({ contents: z.literal('read') }).strict(),
+	}).strict(),
+	z.object({ permissions: z.object({ metadata: z.literal('read') }).strict() }).strict(),
+])
+const REPOSITORY_PAGE_MAX = 100
 
 /** The double's App registry for the local fixture connections, from the keys the vault was seeded with. */
 export function localGitHubDoubleApps(apps: LocalGitHubApps): GitHubDoubleApp[] {
@@ -108,24 +113,51 @@ export async function createGitHubDouble(options: GitHubDoubleOptions): Promise<
 		const owner = app.installations.get(installationId)
 		if (owner === undefined) return githubError(404, 'Not Found')
 		const body = tokenRequestSchema.safeParse(await request.json().catch(() => undefined))
-		if (!body.success || !body.data.repositories.every((name) => privateRepositories.has(repositoryKey(owner, name)))) {
+		const named = body.success && 'repositories' in body.data ? body.data.repositories : null
+		if (!body.success || (named !== null && !named.every((name) => privateRepositories.has(repositoryKey(owner, name))))) {
 			return githubError(422, 'The permissions or repositories requested are not granted to this installation.')
 		}
 		const token = `ghs_${randomBytes(24).toString('hex')}`
 		const expiresAt = now() + INSTALLATION_TOKEN_TTL_MS
-		tokens.set(token, { owner, repositories: new Set(body.data.repositories.map((name) => name.toLowerCase())), expiresAt })
+		tokens.set(token, { owner, repositories: named === null ? null : new Set(named.map((name) => name.toLowerCase())), expiresAt })
 		return Response.json({
 			token,
 			expires_at: new Date(expiresAt).toISOString(),
-			permissions: { contents: 'read' },
+			permissions: named === null ? { metadata: 'read' } : { contents: 'read' },
 			repository_selection: 'selected',
 		}, { status: 201 })
+	}
+
+	/** `GET /installation/repositories`: the repositories of the token's installation, one page at a time. */
+	const listRepositories = (request: Request, url: URL): Response => {
+		const token = bearer(request.headers.get('authorization'))
+		const grant = token === undefined ? undefined : tokens.get(token)
+		if (grant === undefined || grant.expiresAt <= now()) return githubError(401, 'Bad credentials')
+		const perPage = Number(url.searchParams.get('per_page') ?? '30')
+		const page = Number(url.searchParams.get('page') ?? '1')
+		if (!Number.isSafeInteger(perPage) || perPage < 1 || perPage > REPOSITORY_PAGE_MAX || !Number.isSafeInteger(page) || page < 1) {
+			return githubError(422, 'Invalid pagination')
+		}
+		const covered = options.privateRepositories.filter((repository) => repository.owner.toLowerCase() === grant.owner)
+		return Response.json({
+			total_count: covered.length,
+			repositories: covered.slice((page - 1) * perPage, page * perPage).map((repository) => ({
+				name: repository.name,
+				owner: { login: repository.owner },
+				private: true,
+				archived: false,
+				default_branch: 'main',
+			})),
+		})
 	}
 
 	return {
 		appFetch: async (input, init) => {
 			const request = new Request(input, init)
 			const url = new URL(request.url)
+			if (url.origin === GITHUB_API_ORIGIN && request.method === 'GET' && url.pathname === '/installation/repositories') {
+				return listRepositories(request, url)
+			}
 			const match = /^\/app\/installations\/([1-9][0-9]{0,15})\/access_tokens$/.exec(url.pathname)
 			if (url.origin !== GITHUB_API_ORIGIN || request.method !== 'POST' || match?.[1] === undefined || url.search !== '') {
 				return githubError(404, 'Not Found')
@@ -136,7 +168,7 @@ export async function createGitHubDouble(options: GitHubDoubleOptions): Promise<
 			const token = bearer(authorization)
 			const grant = token === undefined ? undefined : tokens.get(token)
 			return grant !== undefined && grant.expiresAt > now() && grant.owner === repository.owner.toLowerCase()
-				&& grant.repositories.has(repository.name.toLowerCase())
+				&& grant.repositories?.has(repository.name.toLowerCase()) === true
 		},
 	}
 }

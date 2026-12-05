@@ -46,6 +46,17 @@ export const installationSchema = z.object({
 	events: z.array(z.string().max(100)).max(100).optional().catch(undefined),
 })
 
+export const installationRepositoriesSchema = z.object({
+	total_count: z.number().int().min(0),
+	repositories: z.array(z.object({
+		name: z.string().min(1).max(100),
+		owner: z.object({ login: z.string().min(1).max(39) }),
+		private: z.boolean(),
+		archived: z.boolean(),
+		default_branch: z.string().min(1).max(255).regex(/^[^\s\p{Cc}~^:?*[\\]+$/u),
+	})).max(100),
+})
+
 export const installationTokenSchema = z.object({
 	token: z.string().min(1).max(4096).refine((token) => !/\s/.test(token)),
 	expires_at: z.string().transform((value) => Date.parse(value)),
