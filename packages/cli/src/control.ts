@@ -77,6 +77,7 @@ import {
 	parseControlCliPreset,
 } from './control-oauth.js'
 import { credentialOrigin, type OriginSource } from './credential-origin.js'
+import { downloadDump, DUMP_USAGE, dumpInput, dumpJson, dumpLine } from './dump.js'
 
 const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
 	z.union([z.null(), z.string(), z.number(), z.boolean(), z.array(jsonValueSchema), z.record(jsonValueSchema)])
@@ -136,6 +137,7 @@ Usage:
                            --expires-in=<seconds> --wait
   fabrika control external-apps list | get <app> | put --file=<app.json> | delete <app>   [--iam-url=<origin>]
   fabrika control oauth-clients list | put --file=<client.json> | delete <client id>   [--iam-url=<origin>]
+  fabrika control dump --store=<name> | --app=<id> --env=<name>  --out=<file> [--fresh]
 
 \`register\` CREATES an app and refuses a second one with the same id. Re-registering a changed
 manifest — a new import document, or a new \`zerops.yaml\` of an app without a contract — is
@@ -261,6 +263,8 @@ with until you do — and queues the reconcile that rebuilds the proxy from it; 
 environment or app delete otherwise refuses over. Delete those resources at the provider first: the release
 reads each one back and refuses, naming it, while any still exists. It prints one released key per line.
 
+${DUMP_USAGE}
+
 Every command accepts --json, which prints the procedure's result verbatim.
 
 The control origin is not a credential and takes either form:
@@ -357,12 +361,14 @@ interface Flags {
 	readonly wait: boolean
 	/** `--request`: a secret or variable write asks a person to approve it instead of making it (ADR-0083 §8). */
 	readonly request: boolean
+	/** `--fresh`: `dump` takes a backup first instead of downloading the newest stored one. */
+	readonly fresh: boolean
 	readonly positional: readonly string[]
 }
 
 /**
- * Split `--key=value` options from positional words; `--json` is the one flag every verb shares, `--not-secret`, `--wait`
- * and `--request` the other bare ones.
+ * Split `--key=value` options from positional words; `--json` is the one flag every verb shares, `--not-secret`, `--wait`,
+ * `--request` and `--fresh` the other bare ones.
  */
 export const parseControlFlags = (argv: readonly string[]): Flags => {
 	const values = new Map<string, string>()
@@ -372,6 +378,7 @@ export const parseControlFlags = (argv: readonly string[]): Flags => {
 	let notSecret = false
 	let wait = false
 	let request = false
+	let fresh = false
 	for (const arg of argv) {
 		if (arg === '--json') {
 			json = true
@@ -381,6 +388,8 @@ export const parseControlFlags = (argv: readonly string[]): Flags => {
 			wait = true
 		} else if (arg === '--request') {
 			request = true
+		} else if (arg === '--fresh') {
+			fresh = true
 		} else if (arg.startsWith('--')) {
 			const eq = arg.indexOf('=')
 			if (eq === -1) {
@@ -394,7 +403,7 @@ export const parseControlFlags = (argv: readonly string[]): Flags => {
 			positional.push(arg)
 		}
 	}
-	return { values, repeated, json, notSecret, wait, request, positional }
+	return { values, repeated, json, notSecret, wait, request, fresh, positional }
 }
 
 const required = (flags: Flags, name: string): string => {
@@ -1509,6 +1518,23 @@ const runOAuthClients = async (verb: string | undefined, flags: Flags, env: Read
 	throw new Error(`Unknown \`control oauth-clients\` verb: ${verb ?? '(missing)'}`)
 }
 
+const runDump = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+	const out = required(flags, 'out')
+	const store = optional(flags, 'store')
+	const app = optional(flags, 'app')
+	const environment = optional(flags, 'env')
+	const input = dumpInput({
+		fresh: flags.fresh,
+		...(store === undefined ? {} : { store }),
+		...(app === undefined ? {} : { app }),
+		...(environment === undefined ? {} : { env: environment }),
+	})
+	const dto = await controlClient(flags, env).data.dump(input)
+	const written = await downloadDump(dto, out, fetch)
+	if (dto.shared) console.warn(`${dto.store} is the namespace's shared database: the file holds every application that shares it`)
+	emit(flags, dumpJson(dto, written), () => dumpLine(dto, written))
+}
+
 const runDeploy = async (flags: Flags, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
 	const ref = optional(flags, 'ref')
 	const client = controlClient(flags, env)
@@ -1898,6 +1924,9 @@ export const runControlCli = async (
 				return
 			case 'oauth-clients':
 				await runOAuthClients(verb, flags, env)
+				return
+			case 'dump':
+				await runDump(flags, env)
 				return
 			default:
 				throw new Error(`Unknown control command: ${command}\n\n${USAGE}`)

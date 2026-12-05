@@ -85,6 +85,9 @@ label the envelope a registration carries.
   area — provider inference included — and hands over only the provider and the compiled text; the
   `control` area still loads no app code. That code can read the environment, so either phase's
   message has `FABRIKA_CONTROL_KEY`'s value cut out before it is reported.
+- `control dump` (`src/dump.ts`) is one `data.dump` call and a download of the link it answers: into a new `0600` file
+  (refused before the link is spent when the path exists), under `<file>.partial` until the body is whole, with no
+  redirect followed. The link reaches no output and no error; a transport error is reported as the fact only.
 - **Do not add source-connection verbs.** Creating a GitHub App connection needs a
   human principal (ADR-0029); the console owns it.
 
