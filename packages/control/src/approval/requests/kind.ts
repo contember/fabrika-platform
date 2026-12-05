@@ -12,6 +12,7 @@ import type { z } from 'zod'
 import type { NamespaceProxyChanged } from '../../api/namespaces'
 import type { OperationDeploys, OpsTransport } from '../../data-operations'
 import type { ApprovalRequestRow, ControlRepositories } from '../../db'
+import type { CommitSource } from '../../github/source/commit-files'
 import type { Lease } from '../../lease'
 import type { Vault } from '../../vault'
 import type { GrantApprovalPort } from '../api'
@@ -44,6 +45,8 @@ export interface RequestActionContext extends RequestKindContext {
 	readonly grantApproval?: GrantApprovalPort
 	/** The installation's own hosts, which no environment's domain may be or lie under (`reservedInstallationHosts`). */
 	readonly reservedHosts: readonly string[]
+	/** The repository reads a registry write makes: a moved app's default branch (`newAppDefaultBranch`). */
+	readonly commits?: CommitSource
 }
 
 /** An execution acts as the approver, a person in the console, under the environment's lease (`RequestExecution.signal`). */

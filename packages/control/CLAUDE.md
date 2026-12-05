@@ -205,7 +205,8 @@ other environment, before the provider prepares anything, and the write maps a r
   source: `register` probes it once through `CommitSource.anonymousReadability` (`HEAD`, no token) and refuses a 404
   with 409, so a private repository is not found only at deploy as `ref_not_found`; an inconclusive probe registers. `register` and `apps.create` store the
   repository's own default branch when the request names none (`newAppDefaultBranch`, through
-  `CommitSource.defaultBranch` and the binding the app gets); a failed read is a 502 and creates nothing, never a guessed `main`. A provider that declares
+  `CommitSource.defaultBranch` and the binding the app gets), and `apps.update` reads it again when it moves the app to
+  another repository; a failed read is a 502 (409 for a refusal a retry cannot change) and writes nothing, never a guessed `main`. A provider that declares
   `source.anonymous: 'refused'` (Cloudflare, whose shared egress spends GitHub's anonymous budget) gets no anonymous
   source: registration refuses a repository whose owner has no connection (`assertSourceReadable`, `api/registry/apps.ts`,
   no probe), `loadSourceBinding` hands an unbound app its owner's connection as the binding, or fails the run with

@@ -56,8 +56,12 @@ export async function updateAppUseCase(c: RegistryUseCaseContext, id: string, in
 	const githubInstallationId = sourceBinding.githubInstallationId === undefined ? existing.github_installation_id : sourceBinding.githubInstallationId
 	const bindingChanged = githubConnectionId !== existing.github_connection_id || githubInstallationId !== existing.github_installation_id
 	if (repoUrlChanged || bindingChanged) await assertSourceReadable(c, repoUrl, githubConnectionId)
+	// The stored branch is the old repository's: a new one takes its own, read as registration reads it.
+	const defaultBranch = repoUrlChanged
+		? await newAppDefaultBranch(c, input.defaultBranch, repoUrl, { githubConnectionId, githubInstallationId })
+		: input.defaultBranch
 	// Only the fields that change are written, so a value resent from a stale read never undoes a change made since.
-	const fields = changedAppFields(existing, input)
+	const fields = changedAppFields(existing, { ...input, defaultBranch })
 	const patch = { ...(repoUrlChanged ? { repoUrl } : {}), ...fields, ...(bindingChanged ? sourceBinding : {}) }
 	// Every field the update takes decides what a deploy of the app runs, or where it comes from.
 	const changed = [...(repoUrlChanged ? ['repoUrl'] : []), ...(bindingChanged ? ['GitHub source binding'] : []), ...Object.keys(fields)]
@@ -223,8 +227,9 @@ export async function assertSourceReadable(c: RegistryUseCaseContext, repoUrl: s
 }
 
 /**
- * The branch a manual deploy of a new app resolves: the one the request names, else the repository's default branch on
- * GitHub, read through the binding the app gets. Only a source Control has no reader for keeps `main`.
+ * The branch a manual deploy of a new app, or of an app moved to another repository, resolves: the one the request names,
+ * else the repository's default branch on GitHub, read through the binding the app gets. Only a source Control has no
+ * reader for keeps `main`.
  */
 export async function newAppDefaultBranch(
 	c: RegistryUseCaseContext,
