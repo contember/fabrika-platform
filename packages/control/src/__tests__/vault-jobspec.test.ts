@@ -8,6 +8,7 @@ import { Vault } from '../vault'
 import { contractCommits } from './helpers/commits'
 import { createHarness } from './helpers/harness'
 import { fixtureProtect, makeFakeLock } from './helpers/lock'
+import { noRunLogs } from './helpers/run-logs'
 
 function testKey(): string {
 	const raw = new Uint8Array(32).fill(11)
@@ -55,7 +56,7 @@ const deps = (db: ControlRepositories, vault: Vault, inputs: ProviderDeployInput
 	provider: provider(inputs),
 	secrets: new VaultSecretResolver({ vault }),
 	lock: makeFakeLock(db),
-	logs: { put: () => Promise.resolve() },
+	logs: noRunLogs,
 	commits: contractCommits('app'),
 })
 

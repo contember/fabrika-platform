@@ -3,7 +3,7 @@
 // once per head and baseline. Runs on the in-memory harness with a fake GitHub Checks API.
 
 import type { GitHubCheckRunInput, GitHubChecksClient } from '@fabrika/github-app'
-import { type BlobStore, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
+import { SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { getPullRequestAccessUseCase } from '../approval/pull-request-access'
@@ -32,6 +32,7 @@ import { BASE, edited, WITH_EXPORT } from './helpers/contracts'
 import { createHarness, harnessDatabase } from './helpers/harness'
 import { authWithPermissions } from './helpers/iam'
 import { makeFakeLock } from './helpers/lock'
+import { noRunLogs } from './helpers/run-logs'
 
 const ENVELOPE = JSON.stringify({ provider: 'harbor', version: 1, payload: {} })
 const CONSOLE = 'https://console.example.test'
@@ -161,7 +162,7 @@ const provider = (sha: string): ControlProvider => ({
 
 async function deploy(w: World, env: string, sha: string): Promise<string> {
 	const run = await w.db.runs.createRun({ id: uuidv7(), appId: 'notes', env, ref: sha, trigger: 'webhook', actor: 'github' })
-	const logs: Pick<BlobStore, 'put'> = { put: () => Promise.resolve() }
+	const logs = noRunLogs
 	const result = await executeDeploy({
 		repositories: w.db,
 		provider: provider(sha),

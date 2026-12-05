@@ -48,6 +48,7 @@ import { fixtureProtect } from './helpers/lock'
 import { FakeEnvironments, key } from './helpers/ops-environments'
 import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
 import { providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
+import { noRunLogs } from './helpers/run-logs'
 import { createTestVault } from './helpers/vault'
 
 if (!hasPostgres) console.warn(`migration-recovery-exits.test.ts Postgres half ${skipReason}`)
@@ -330,7 +331,7 @@ for (const backend of backends) {
 				lock: locks,
 				secrets: new VaultSecretResolver({}),
 				provider,
-				logs: { put: () => Promise.resolve() },
+				logs: noRunLogs,
 				commits,
 				opsKeys: new VaultOpsKeys(b.repositories.opsKeys, () => Promise.resolve(vault)),
 				ops: fake,

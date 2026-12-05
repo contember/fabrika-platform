@@ -32,6 +32,7 @@ import { contractCommits } from './helpers/commits'
 import { createHarness, harnessDatabase } from './helpers/harness'
 import { fixtureNamespaceWrite, fixtureProtect, fixtureRuns, heldLeases, makeFakeLock } from './helpers/lock'
 import { rpcRequest, rpcResult } from './helpers/rpc'
+import { noRunLogs } from './helpers/run-logs'
 import { fixedProxySecrets } from './helpers/vault'
 
 const target = (phase: string): ProviderEnvelope => ({
@@ -1171,7 +1172,7 @@ describe('a namespace republish rebuilds the entry point from the registry under
 			...republishDeps(harness),
 			proxySecrets: fixedProxySecrets,
 			secrets: new VaultSecretResolver({}),
-			logs: { put: () => Promise.resolve() },
+			logs: noRunLogs,
 			commits: contractCommits('alpha'),
 		}
 		const release = Promise.withResolvers<void>()
@@ -1212,7 +1213,7 @@ describe('a namespace republish rebuilds the entry point from the registry under
 			...republishDeps(harness),
 			proxySecrets: fixedProxySecrets,
 			secrets: new VaultSecretResolver({}),
-			logs: { put: () => Promise.resolve() },
+			logs: noRunLogs,
 			commits: contractCommits('alpha'),
 		}, { runId: run })
 
@@ -1226,7 +1227,7 @@ describe('a namespace republish rebuilds the entry point from the registry under
 		...republishDeps(harness),
 		proxySecrets: fixedProxySecrets,
 		secrets: new VaultSecretResolver({}),
-		logs: { put: () => Promise.resolve() },
+		logs: noRunLogs,
 		commits: contractCommits('alpha'),
 	})
 
@@ -1272,7 +1273,7 @@ describe('a namespace republish rebuilds the entry point from the registry under
 			await harness.deps.repositories.runs.createRun({ id: 'run-1', appId: 'alpha', env: 'prod', ref: 'main', trigger: 'manual', actor: 'user:test' })
 			const deps = {
 				...runDepsOf(harness),
-				logs: { put: (_key: string, contents: string) => Promise.resolve(void stored.push(contents)) },
+				logs: { get: () => Promise.resolve(null), put: (_key: string, contents: string) => Promise.resolve(void stored.push(contents)) },
 				proxySecrets: new VaultProxySecrets(harness.deps.repositories.registry, () => Promise.resolve(vault)),
 			}
 			expect(await executeDeploy(deps, { runId: 'run-1' })).toEqual({ runId: 'run-1', status: 'succeeded' })

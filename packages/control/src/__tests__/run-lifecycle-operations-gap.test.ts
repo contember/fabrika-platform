@@ -131,11 +131,7 @@ describe('deploy run log names a missing Operations ingest configuration', () =>
 		])
 	})
 
-	test('replaces a pre-existing log object with the gap line, and completes that write before the provider starts', async () => {
-		// The sibling of run-lifecycle.test.ts's "does not overwrite an existing runner log": with no active
-		// ingest config control DOES write, so the object it replaces must not be a live runner log. It cannot
-		// be — `executeDeploy` refuses a run that is not `pending`, so no relay has written for this run yet —
-		// and the write completes BEFORE the provider is invoked, so a later relay flush always wins the key.
+	test("writes the gap line to Control's own log object, leaves the executor's untouched, and completes before the provider starts", async () => {
 		const { db } = createHarness()
 		const runId = await seedRun(db)
 		const key = `runs/${runId}/logs.ndjson`
@@ -172,8 +168,8 @@ describe('deploy run log names a missing Operations ingest configuration', () =>
 		expect(writes.at(-1)).toBe('deploy')
 		expect(writes.slice(0, -1).length).toBeGreaterThan(0)
 		expect(writes.slice(0, -1).every((write) => write === 'put')).toBe(true)
-		expect(objects.get(key)).toContain('operations ingest not injected')
-		expect(objects.get(key)).not.toContain('runner-owned')
+		expect(objects.get(`runs/${runId}/control.ndjson`)).toContain('operations ingest not injected')
+		expect(objects.get(key)).toBe('{"ts":1,"stream":"stdout","text":"runner-owned"}')
 	})
 
 	test('reports an applied revision that carries no configuration for this environment', async () => {

@@ -19,16 +19,16 @@ import { DEV_RUN_NEEDS_WORKSPACE } from '../dev/sandbox-keys'
 import type { CommitSource } from '../github/source/commit-files'
 import { appScope, envScope } from '../iam'
 import { isRefPattern } from '../ref-match'
-import { type ControlJobMessage, logsKey } from '../run-lifecycle'
+import { type ControlJobMessage, controlLogKey, logsKey } from '../run-lifecycle'
 import { fail } from './domain'
 
 /** The one control queue producer. This surface only ever sends the run pointer; namespaces share it. */
 export type DeployQueue = JobQueue<ControlJobMessage>
 
 /**
- * The blob-store slice the log reads need. Narrowed to `get` on purpose: the control plane only READS
- * run logs (the runner Worker's relay is what writes them), so a handler that could overwrite a log would be
- * a wider dependency than the code has any use for.
+ * The blob-store slice the log reads need. Narrowed to `get` on purpose: an RPC handler only READS run logs (the run's
+ * invocation and the executor write them), so a handler that could overwrite a log would be a wider dependency than
+ * the code has any use for.
  */
 export type LogReader = Pick<BlobStore, 'get'>
 
@@ -143,30 +143,20 @@ export async function cancelRunUseCase(c: RunsUseCaseContext, id: string): Promi
 	return toRunDto(updated)
 }
 
-/**
- * The full streamed log for a run, read from R2 (runs/<id>/logs.ndjson). Returns the parsed lines so
- * the dashboard renders them without re-parsing NDJSON. 404 when the run / its log doesn't exist yet.
- */
+/** The full log for a run: the executor's lines and Control's own, merged by time. Empty while the run has written none. */
 export async function getRunLogUseCase(c: RunReadContext, id: string): Promise<RunLogResponse> {
 	const run = await requireVisibleRun(c, id, CONTROL_ACTIONS.DEPLOY_READ)
-	const object = await c.logs.get(run.log_key ?? logsKey(id))
-	if (!object) {
-		return { lines: [] }
-	}
-	const text = await object.text()
-	const lines = parseNdjsonLogs(text)
-	return { lines, status: run.status }
+	return { lines: await readRunLog(c.logs, run), status: run.status }
 }
 
 /**
- * Live-ish log tail: the lines after the line cursor `after`. Polled by the dashboard while a run
- * is `running`. The relay re-flushes the whole accumulated NDJSON to one R2 object, so a "tail" is the
- * slice of lines past the cursor the dashboard already has. Returns the new lines + the next cursor.
+ * Live-ish log tail: the lines after the line cursor `after`. Polled by the dashboard while a run is `running`. Each
+ * writer only appends to its object, so a "tail" is the slice of the merged lines past the cursor the dashboard already
+ * has. Returns the new lines + the next cursor.
  */
 export async function tailRunLogUseCase(c: RunsUseCaseContext, id: string, after: number): Promise<RunTailResponse> {
 	const run = await requireVisibleRun(c, id, CONTROL_ACTIONS.DEPLOY_READ)
-	const object = await c.logs.get(run.log_key ?? logsKey(id))
-	const all = object ? parseNdjsonLogs(await object.text()) : []
+	const all = await readRunLog(c.logs, run)
 	const lines = all.slice(after)
 	return {
 		lines,
@@ -177,7 +167,35 @@ export async function tailRunLogUseCase(c: RunsUseCaseContext, id: string, after
 	}
 }
 
-/** Parse the relay's NDJSON log into typed lines (skips blanks; tolerant of a trailing partial line). */
+/**
+ * A run's two log objects merged by time: the executor's (`log_key`, which a relay rewrites whole) and Control's own
+ * (`controlLogKey`). Each object keeps its own order; on a tie Control's line goes first.
+ */
+async function readRunLog(logs: LogReader, run: Pick<RunRow, 'id' | 'log_key'>): Promise<RunLogLine[]> {
+	const read = async (key: string): Promise<RunLogLine[]> => {
+		const object = await logs.get(key)
+		return object === null ? [] : parseNdjsonLogs(await object.text())
+	}
+	const [executor, control] = await Promise.all([read(run.log_key ?? logsKey(run.id)), read(controlLogKey(run.id))])
+	const merged: RunLogLine[] = []
+	let e = 0
+	let k = 0
+	for (;;) {
+		const fromExecutor = executor[e]
+		const fromControl = control[k]
+		if (fromControl !== undefined && (fromExecutor === undefined || fromControl.ts <= fromExecutor.ts)) {
+			merged.push(fromControl)
+			k++
+		} else if (fromExecutor !== undefined) {
+			merged.push(fromExecutor)
+			e++
+		} else {
+			return merged
+		}
+	}
+}
+
+/** Parse a run log's NDJSON into typed lines (skips blanks; tolerant of a trailing partial line). */
 function parseNdjsonLogs(text: string): RunLogLine[] {
 	const out: RunLogLine[] = []
 	for (const raw of text.split('\n')) {

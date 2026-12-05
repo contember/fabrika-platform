@@ -62,11 +62,9 @@ describe('sweepStaleRuns', () => {
 
 		expect(await sweepStaleRuns({ repositories: db, lock: makeFakeLock(db), runLogs }, 30 * 60, () => NOW)).toBe(1)
 
-		const lines = (stored.get('runs/stuck/logs.ndjson') ?? '').trim().split('\n').map((line) => JSON.parse(line).text)
-		expect(lines).toEqual([
-			'resolving source',
-			'deploy failed: no provider accepted the run within 30 minutes of its start; run the deploy again',
-		])
+		expect(stored.get('runs/stuck/logs.ndjson')).toBe(`${JSON.stringify({ ts: 1, stream: 'meta', text: 'resolving source' })}\n`)
+		const lines = (stored.get('runs/stuck/control.ndjson') ?? '').trim().split('\n').map((line) => JSON.parse(line).text)
+		expect(lines).toEqual(['deploy failed: no provider accepted the run within 30 minutes of its start; run the deploy again'])
 	})
 
 	test('a fresh run loop is never reaped (the age guard protects in-flight deploys)', async () => {

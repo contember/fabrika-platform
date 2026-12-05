@@ -225,7 +225,7 @@ for (const backend of backends) {
 				await b.repositories.runs.createRun({ id, appId: APP, env: ENV, ref: 'main', trigger: 'manual', actor: 'user:test' })
 				return id
 			}
-			const log = (runId: string): string => logs.get(`runs/${runId}/logs.ndjson`) ?? ''
+			const log = (runId: string): string => logs.get(`runs/${runId}/control.ndjson`) ?? ''
 			/** The first deploy publishes `FIRST`, and the object, open, applies it on its cold start. */
 			const deployFirst = async (): Promise<void> => {
 				const first = await run()

@@ -293,6 +293,7 @@ for (const backend of backends) {
 				secrets: new VaultSecretResolver({}),
 				provider: fakeControlProvider,
 				logs: {
+					get: () => Promise.resolve(null),
 					put: (_key, contents) => {
 						if (typeof contents === 'string') lines.push(contents)
 						return Promise.resolve()
@@ -420,6 +421,7 @@ for (const backend of backends) {
 					secrets: new VaultSecretResolver({}),
 					provider: fakeControlProvider,
 					logs: {
+						get: () => Promise.resolve(null),
 						put: (_key, contents) => {
 							if (typeof contents === 'string') lines.push(contents)
 							return Promise.resolve()

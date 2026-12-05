@@ -13,7 +13,6 @@ import {
 	STRICT_POLICY,
 	STRICT_SETTINGS,
 } from '@fabrika/control-contract'
-import type { BlobStore } from '@fabrika/platform'
 import { uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
@@ -43,6 +42,7 @@ import { BASE, WITH_EXPORT } from './helpers/contracts'
 import { createHarness, harnessDatabase } from './helpers/harness'
 import { fixtureProtect, makeFakeLock } from './helpers/lock'
 import { answerChallenge, consoleTokenHeaders, type FakePasskeyIam, fakePasskeyIam, protectAsConsole } from './helpers/passkeys'
+import { mapRunLogs } from './helpers/run-logs'
 
 const COMMIT = 'c'.repeat(40)
 const ORIGIN = 'https://console.example.test'
@@ -126,12 +126,7 @@ function provider(w: World): ControlProvider {
 }
 
 function deps(w: World): RunDeps {
-	const logs: Pick<BlobStore, 'put'> = {
-		put: (key, value) => {
-			if (typeof value === 'string') w.logs.set(key, value)
-			return Promise.resolve()
-		},
-	}
+	const logs = mapRunLogs(w.logs)
 	return {
 		repositories: w.db,
 		provider: provider(w),
@@ -447,7 +442,7 @@ describe('a request deploys the commit that passed the check', () => {
 		}
 		expect((await executeDeploy(moved, { runId: created.id })).status).toBe('failed')
 		expect(expected).toEqual([COMMIT])
-		expect(w.logs.get(`runs/${created.id}/logs.ndjson`)).toContain('does not match the recorded commit')
+		expect(w.logs.get(`runs/${created.id}/control.ndjson`)).toContain('does not match the recorded commit')
 		expect(w.deploys).toBe(0)
 
 		// A person's run of a ref records no commit until the source resolves it.
@@ -471,7 +466,7 @@ describe('a manual deploy of a protected environment deploys only a commit its t
 		expect((await executeDeploy(resolvingTo(w, FEATURE), { runId: person.id })).status).toBe('failed')
 		expect(w.requested.at(-1)).toMatchObject({ commitSha: FEATURE, mergedInto: 'refs/heads/deploy/prod' })
 		expect(w.deploys).toBe(0)
-		expect(w.logs.get(`runs/${person.id}/logs.ndjson`)).toContain(
+		expect(w.logs.get(`runs/${person.id}/control.ndjson`)).toContain(
 			`a manual deploy must be a commit reachable from \`refs/heads/deploy/prod\`; commit ${FEATURE} is not`,
 		)
 		expect((await w.db.runs.getLatestSucceededRun({ appId: 'notes', env: 'prod' }))?.commit_sha).toBe(COMMIT)
@@ -488,7 +483,7 @@ describe('a manual deploy of a protected environment deploys only a commit its t
 		const unanswered = await triggerDeployUseCase(runs(w, 'console'), { appId: 'notes', env: 'prod', ref: FEATURE })
 		expect((await executeDeploy(resolvingTo(w, FEATURE), { runId: unanswered.id })).status).toBe('failed')
 		expect(w.deploys).toBe(1)
-		expect(w.logs.get(`runs/${unanswered.id}/logs.ndjson`)).toContain('the source did not answer whether commit')
+		expect(w.logs.get(`runs/${unanswered.id}/control.ndjson`)).toContain('the source did not answer whether commit')
 	})
 
 	test('an unprotected environment and a request under `deployRequestCommits: any` are not asked', async () => {
@@ -523,7 +518,7 @@ describe('a manual deploy of a protected environment deploys only a commit its t
 		const unresolved: RunDeps = { ...deps(w), provider: { ...provider(w), resolveSource: undefined } }
 		const person = await triggerDeployUseCase(runs(w, 'console'), { appId: 'notes', env: 'prod', ref: 'refs/heads/main' })
 		expect((await executeDeploy(unresolved, { runId: person.id })).status).toBe('failed')
-		expect(w.logs.get(`runs/${person.id}/logs.ndjson`)).toContain('the provider resolves no commit to check')
+		expect(w.logs.get(`runs/${person.id}/control.ndjson`)).toContain('the provider resolves no commit to check')
 		expect(w.deploys).toBe(0)
 	})
 })
@@ -540,7 +535,7 @@ describe('the restart check judges the environment as it is when the run starts'
 		await choose(w, 'prod', { ...STRICT_POLICY, 'deploy-request': 'refuse' })
 		expect((await executeDeploy(deps(w), { runId })).status).toBe('failed')
 		expect(w.deploys).toBe(0)
-		expect(w.logs.get(`runs/${runId}/logs.ndjson`)).toContain('deploy-request: refuse')
+		expect(w.logs.get(`runs/${runId}/control.ndjson`)).toContain('deploy-request: refuse')
 	})
 
 	test('off deploys it, and person parks it unless an approval covers it', async () => {
@@ -590,7 +585,7 @@ describe('a parked run has an absolute deadline', () => {
 		w.now += 24 * HOUR
 		expect(await sweepParkedRuns(deps(w))).toEqual({ deadlines: 0, expired: 1 })
 		expect(await run(w, runId)).toMatchObject({ status: 'failed', failure_cause: 'expired' })
-		expect(w.logs.get(`runs/${runId}/logs.ndjson`)).toContain('so it expired')
+		expect(w.logs.get(`runs/${runId}/control.ndjson`)).toContain('so it expired')
 		expect((await getRunUseCase(runs(w, 'oauth'), runId)).failureCause).toBe('expired')
 		expect((await status(decide(w, runId, 'approve'))).status).toBe(410)
 		expect(w.deploys).toBe(0)

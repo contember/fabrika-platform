@@ -433,6 +433,13 @@ other environment, before the provider prepares anything, and the write maps a r
   nested `${…${…}}`; `frameworkVariableReference` in `@fabrika/auth-core`). `RunLogWriter` passes every
   provider line through `redactKnownSecrets` — the run's resolved app secrets and its proxy secret — before
   it prints or stores it, because a provider relays what the application printed.
+- **A run's log is two objects, each with one writer, merged by time when read** (`readRunLog`, `src/api/runs.ts`).
+  The executor's is `runs.log_key` (`runs/<id>/logs.ndjson`): the Cloudflare runner's relay puts it whole from its own
+  buffer. Control's own lines (access, waiting for approval, restart, settlement, and on Zerops the provider's lines it
+  relays) go only to `controlLogKey` (`runs/<id>/control.ndjson`), and every Control write appends to what earlier
+  invocations wrote (`appendRunLog`, serialized per run in the process; the run lease keeps other processes out). Never
+  write Control's lines to `log_key`, and never let Control rewrite its object from an invocation's buffer: either drops
+  the other writer's lines.
 - **Run lifecycle is status-guarded + idempotent** (`src/run-lifecycle.ts`): `markRunStarted` only moves
   pending→running, so a redelivered queue message is a no-op. ack handled runs; retry only on an unexpected throw.
   A run that fails before the provider accepted it writes `deploy failed: <reason>` to its run log before the row

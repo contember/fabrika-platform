@@ -29,6 +29,7 @@ import { VaultSecretResolver } from '../secret-resolver'
 import { contractCommits, memoryCommits } from './helpers/commits'
 import { createHarness, type Harness } from './helpers/harness'
 import { fixtureProtect, makeFakeLock } from './helpers/lock'
+import { noRunLogs } from './helpers/run-logs'
 import { fixedProxySecrets } from './helpers/vault'
 
 const REPO_URL = 'https://github.com/acme/source-identity'
@@ -282,7 +283,7 @@ async function joinedSourceWitness(trigger: RunTrigger, selectedObjectUnavailabl
 			proxySecrets: fixedProxySecrets,
 			secrets: new VaultSecretResolver({}),
 			lock: makeFakeLock(db),
-			logs: { put: async () => {} },
+			logs: noRunLogs,
 			commits: contractCommits('app', 'worker'),
 			operations: {
 				repository: db.operationsReleases,

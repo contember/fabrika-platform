@@ -4,7 +4,6 @@
 
 import { ReconcileSchemaError } from '@fabrika/auth'
 import type { AppSchema } from '@fabrika/auth-core'
-import type { BlobStore } from '@fabrika/platform'
 import { uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, ProviderDeployInput, ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
@@ -17,6 +16,7 @@ import { memoryCommits } from './helpers/commits'
 import { BASE, edited } from './helpers/contracts'
 import { createHarness } from './helpers/harness'
 import { makeFakeLock } from './helpers/lock'
+import { mapRunLogs } from './helpers/run-logs'
 import { fixedProxySecrets } from './helpers/vault'
 
 const OWNER_GRANTS = `owner: { grants: ['notes.read', 'notes.write', 'notes.delete']`
@@ -81,12 +81,7 @@ function provider(w: World): ControlProvider {
 }
 
 function deps(w: World): RunDeps {
-	const logs: Pick<BlobStore, 'put'> = {
-		put: (key, value) => {
-			if (typeof value === 'string') w.logs.set(key, value)
-			return Promise.resolve()
-		},
-	}
+	const logs = mapRunLogs(w.logs)
 	return {
 		repositories: w.db,
 		provider: provider(w),
@@ -125,8 +120,7 @@ async function deploy(w: World): Promise<{ runId: string; status: string; log: s
 	const runId = uuidv7()
 	await w.db.runs.createRun({ id: runId, appId: 'notes', env: 'stage', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
 	const { status } = await executeDeploy(deps(w), { runId })
-	const row = await w.db.runs.getRun(runId)
-	return { runId, status, log: row?.log_key === null || row === null ? '' : w.logs.get(row.log_key) ?? '' }
+	return { runId, status, log: w.logs.get(`runs/${runId}/control.ndjson`) ?? '' }
 }
 
 const grantsOf = (schema: AppSchema | null | undefined, role: string): readonly string[] | undefined => schema?.roles[role]?.permissions

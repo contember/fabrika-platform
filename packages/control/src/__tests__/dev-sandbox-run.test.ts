@@ -4,7 +4,7 @@
 
 import { FABRIKA_APP_ORIGIN, FABRIKA_PROXY_SECRET, platformTransportVariables } from '@fabrika/auth-core'
 import { hashPlatformKey } from '@fabrika/email/platform'
-import { type BlobStore, uuidv7 } from '@fabrika/platform'
+import { uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, ProviderDeployInput, ProviderDevSandboxes, ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { ControlApiError } from '../api/domain'
@@ -35,6 +35,7 @@ import { BASE, edited } from './helpers/contracts'
 import { createHarness, queryRows } from './helpers/harness'
 import { allowAllAuth } from './helpers/iam'
 import { makeFakeLock } from './helpers/lock'
+import { mapRunLogs } from './helpers/run-logs'
 import { testVaultKey } from './helpers/vault'
 
 const COMMIT = 'c'.repeat(40)
@@ -127,12 +128,7 @@ const CRM = edited("app: 'notes'", "app: 'crm'")
 const keyDeps = (w: World): DevSandboxKeyDeps => ({ repositories: w.db, vault: () => Promise.resolve(w.vault) })
 
 function deps(w: World): RunDeps {
-	const logs: Pick<BlobStore, 'put'> = {
-		put: (key, value) => {
-			if (typeof value === 'string') w.logs.set(key, value)
-			return Promise.resolve()
-		},
-	}
+	const logs = mapRunLogs(w.logs)
 	const iamSchema: IamSchemaPort = {
 		apply: (input) => Promise.resolve(void w.iam.push({ app: input.app, returnOrigins: input.returnOrigins })),
 	}
@@ -336,7 +332,7 @@ describe('a dev bootstrap', () => {
 		expect((await bootstrap(w, first, at(tags))).status).toBe('succeeded')
 		const edited = await bootstrap(w, second, at(`${tags}-- labels\n`))
 		expect(edited.status).toBe('succeeded')
-		expect(w.logs.get(`runs/${edited.runId}/logs.ndjson`) ?? '').not.toContain('an applied migration changed')
+		expect(w.logs.get(`runs/${edited.runId}/control.ndjson`) ?? '').not.toContain('an applied migration changed')
 	})
 
 	test('a workspace without a ready sandbox fails the run in one line and deploys nothing', async () => {

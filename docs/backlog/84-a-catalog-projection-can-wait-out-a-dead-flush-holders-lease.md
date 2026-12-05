@@ -23,10 +23,6 @@ findings of the same reproduction, none changed yet. Effort S.
 - The handoff passes narrow the coalescing window rather than close it: after the last pass there is
   no final `getState`, so a change that lands in that pass's own release window still waits for the
   maintenance replay.
-- The deploy's run-log line lives on `runs/<id>/logs.ndjson`, which a relay-backed provider re-flushes
-  in full from its own buffer (`packages/runner-cloudflare/src/relay.ts`). Control writes the line
-  before the provider starts, so it can never truncate a relay log — but on those providers the line
-  survives only in the control-plane log, not in the run log an operator opens in the console.
 - `OperationsCatalogRepository.markApplied` updates each ingest row by
   `(app_id, env, service_key, credential_id)` and advances `applied_revision` regardless of how many
   rows the update matched. A configuration whose credential changed between the snapshot and the

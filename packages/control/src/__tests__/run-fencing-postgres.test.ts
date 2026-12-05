@@ -9,6 +9,7 @@ import { contractCommits } from './helpers/commits'
 import { fixtureProtect } from './helpers/lock'
 import { createPostgres, hasPostgres, type PostgresFixture, postgresUrl, skipReason } from './helpers/postgres'
 import { runFencingContract } from './helpers/run-fencing'
+import { noRunLogs } from './helpers/run-logs'
 
 if (!hasPostgres) console.warn(`run-fencing-postgres.test.ts ${skipReason}`)
 
@@ -46,7 +47,7 @@ describe.skipIf(!hasPostgres)('run fencing on Postgres', () => {
 			repositories,
 			lock: locks,
 			secrets: new VaultSecretResolver({}),
-			logs: { put: async () => {} },
+			logs: noRunLogs,
 			commits: contractCommits(appId),
 			provider: {
 				id: 'runtime-test',
