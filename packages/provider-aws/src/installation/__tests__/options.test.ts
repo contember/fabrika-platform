@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { AWS_PLATFORM_REPOSITORY, awsChoicesFrom, awsInstallChoices, parseAwsInstallArgs, parseAwsUpgradeArgs } from '../options'
-import { encodeAwsInstallationRecord, parseAwsInstallationRecord } from '../record'
+import { awsChoiceChanges, encodeAwsInstallationRecord, parseAwsInstallationRecord } from '../record'
 
 const certificate = (n: number) => `arn:aws:acm:eu-central-1:123456789012:certificate/00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 /** The certificates `ARGV` names, as the run settles them. */
@@ -47,6 +47,8 @@ describe("the AWS installation's options", () => {
 			// Unless named: no AWS Backup.
 			backup: null,
 			auditBucketDays: null,
+			// Unless named: no trail of its own; the account's, or CloudTrail's event history, is the record (ADR-0095).
+			cloudTrail: false,
 		})
 		// Unless named: IAM's own defaults, 30 days of sign-ins and every audit event.
 		expect(choices.iamRetention).toEqual({ authLogDays: 30, auditDays: null })
@@ -278,6 +280,35 @@ describe("the AWS installation's options", () => {
 		const { auditBucketDays: _dropped, ...earlier } = days([]).plan
 		const text = JSON.stringify({ ...JSON.parse(encodeAwsInstallationRecord(held)), plan: earlier })
 		expect(parseAwsInstallationRecord(text).plan.auditBucketDays).toBeNull()
+	})
+
+	test("the installation's own trail is off unless named; an upgrade keeps it, an earlier release's record holds one", () => {
+		const install = (argv: readonly string[], env: Record<string, string> = {}) =>
+			awsInstallChoices(parseAwsInstallArgs([...ARGV, ...argv], env), SETTLED)
+		expect(install([]).plan.cloudTrail).toBe(false)
+		const on = install(['--cloudtrail=on'])
+		expect(on.plan.cloudTrail).toBe(true)
+		expect(install([], { FABRIKA_AWS_CLOUDTRAIL: 'on' }).plan.cloudTrail).toBe(true)
+		expect(() => install(['--cloudtrail=yes'])).toThrow('--cloudtrail is not on or off')
+		const upgrade = (argv: readonly string[], base: typeof on) => {
+			const options = parseAwsUpgradeArgs([
+				'--account-id=123456789012',
+				'--region=eu-central-1',
+				`--commit=${COMMIT}`,
+				`--base-image=${BASE_IMAGE}`,
+				...argv,
+			], {})
+			return awsChoicesFrom(options, options.named, base)
+		}
+		expect(upgrade([], on).plan.cloudTrail).toBe(true)
+		expect(upgrade(['--cloudtrail=off'], on).plan.cloudTrail).toBe(false)
+		expect(upgrade([], install([])).plan.cloudTrail).toBe(false)
+		expect(awsChoiceChanges(on, upgrade(['--cloudtrail=off'], on)).named).toEqual(["the installation's own CloudTrail trail from on to off"])
+		// Every earlier release made the trail: its record, without the choice, reads as on, so an upgrade keeps it.
+		expect(parseAwsInstallationRecord(encodeAwsInstallationRecord(install([]))).plan.cloudTrail).toBe(false)
+		const { cloudTrail: _dropped, ...earlier } = install([]).plan
+		const text = JSON.stringify({ ...JSON.parse(encodeAwsInstallationRecord(on)), plan: earlier })
+		expect(parseAwsInstallationRecord(text).plan.cloudTrail).toBe(true)
 	})
 
 	test('an upgrade names only what it changes; sign-in and mail are no arguments of it', () => {

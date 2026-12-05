@@ -11,8 +11,9 @@
 //   Backup (`backup.ts`); and how people sign in and the outbound mail. A certificate left out is the run's to find or
 //   request for exactly its host (`certificates.ts`); a retention left out is IAM's default (30 days of sign-ins, every
 //   audit event) or 30 days of log groups; the database left out is a single-zone one with 7 days of backups in the
-//   installation's region alone, the task count one, the buckets unversioned, and no AWS Backup. AWS Backup named takes
-//   a copy region, and a governance-mode lock and 35 days unless named.
+//   installation's region alone, the task count one, the buckets unversioned, no AWS Backup, and no CloudTrail trail of
+//   the installation's own (`--cloudtrail=on` adds one, ADR-0095). AWS Backup named takes a copy region, and a
+//   governance-mode lock and 35 days unless named.
 // - **AWS Backup is never undone by an upgrade.** It is not turned off, its copy region does not move (the locked vault
 //   there keeps its recovery points), and a compliance-mode lock is never loosened nor its days changed: AWS refuses
 //   both once the lock's grace period ends. Governance mode may become compliance mode, and its days may change.
@@ -104,6 +105,7 @@ const CHOICE_FLAGS = {
 	awsBackupDays: ['--aws-backup-days', 'FABRIKA_AWS_BACKUP_DAYS'],
 	awsBackupCopyRegion: ['--aws-backup-copy-region', 'FABRIKA_AWS_BACKUP_COPY_REGION'],
 	auditBucket: ['--audit-bucket-retention-days', 'FABRIKA_AWS_AUDIT_BUCKET_RETENTION_DAYS'],
+	cloudTrail: ['--cloudtrail', 'FABRIKA_AWS_CLOUDTRAIL'],
 } satisfies Record<string, readonly [string, string]>
 type CommonKey = keyof typeof COMMON_FLAGS
 type ChoiceKey = keyof typeof CHOICE_FLAGS
@@ -233,7 +235,9 @@ function readNamedChoices(argv: readonly string[], env: Env): Partial<Record<Cho
 			checked(value, IAM_DAYS, flag, `a whole number of days from 1 to 99999, or ${AWS_AUDIT_RETENTION_FOREVER}`)
 		}
 		if (key === 'logRetention') value = String(parseLogRetentionDays(value, flag))
-		if (key === 'databaseMultiAz' || key === 'bucketVersioning' || key === 'awsBackup') checked(value, ON_OFF, flag, 'on or off')
+		if (key === 'databaseMultiAz' || key === 'bucketVersioning' || key === 'awsBackup' || key === 'cloudTrail') {
+			checked(value, ON_OFF, flag, 'on or off')
+		}
 		if (key === 'awsBackupLock') checked(value, BACKUP_LOCK, flag, 'governance or compliance')
 		if (key === 'awsBackupDays' && !isAwsBackupDays(wholeNumber(value))) {
 			throw new Error(`${flag} is not a whole number of days from ${AWS_MIN_BACKUP_DAYS} to ${AWS_MAX_BACKUP_DAYS}`)
@@ -337,6 +341,8 @@ export function awsChoicesFrom(
 			bucketVersioning,
 			backup: backupFrom(common.region, named, held?.backup ?? null, appliedBackup),
 			auditBucketDays,
+			// Off unless named: the account's own trail, or CloudTrail's event history, is the record (ADR-0095).
+			cloudTrail: named.cloudTrail === undefined ? held?.cloudTrail ?? false : named.cloudTrail === 'on',
 		},
 		environment: pick('environment', base?.environment),
 		mcpAuthoring: parseMcpAuthoring(named.mcpAuthoring, CHOICE_FLAGS.mcpAuthoring[0]) ?? base?.mcpAuthoring ?? false,

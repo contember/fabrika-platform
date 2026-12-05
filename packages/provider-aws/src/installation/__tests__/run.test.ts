@@ -66,8 +66,21 @@ interface FakeAccount {
 	readonly requested: string[]
 	/** Its log groups and their retentions. */
 	readonly logGroups: Map<string, number | null>
-	/** What the last run applied of the database's settings, the task count, the buckets' versioning, AWS Backup and the audit bucket. */
-	applied: Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning' | 'backup' | 'auditBucketDays'>
+	/**
+	 * What the last run applied of the database's settings, the task count, the buckets' versioning, AWS Backup, the audit
+	 * bucket and the installation's own trail.
+	 */
+	applied: Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning' | 'backup' | 'auditBucketDays' | 'cloudTrail'>
+}
+
+/** What an install applies when it names none of those settings. */
+const DEFAULT_APPLIED: FakeAccount['applied'] = {
+	database: AWS_DEFAULT_DATABASE_SETTINGS,
+	platformTasks: 1,
+	bucketVersioning: 'off',
+	backup: null,
+	auditBucketDays: null,
+	cloudTrail: false,
 }
 
 /** The database's, the runtime's, the services' and the backup's templates, as a run with `applied` renders them. */
@@ -76,7 +89,9 @@ function appliedTemplate(stack: string, applied: FakeAccount['applied']): string
 	const plan = { ...state.plan, ...applied }
 	if (stack === AWS_DATABASE_STACK) return JSON.stringify(awsDatabaseStack(state.platform, plan, plan.database).template)
 	if (stack === AWS_CEILINGS_STACK) {
-		return JSON.stringify(awsCeilingsStack({ accountId: plan.accountId, region: plan.region, auditBucketDays: plan.auditBucketDays }).template)
+		return JSON.stringify(
+			awsCeilingsStack({ accountId: plan.accountId, region: plan.region, auditBucketDays: plan.auditBucketDays, cloudTrail: plan.cloudTrail }).template,
+		)
 	}
 	if (stack === AWS_RUNTIME_STACK) {
 		const runtime = awsRuntimeStack({
@@ -128,7 +143,7 @@ function fakeAccount(): FakeAccount {
 		certificates,
 		requested: [],
 		logGroups: new Map(),
-		applied: { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'off', backup: null, auditBucketDays: null },
+		applied: DEFAULT_APPLIED,
 	}
 }
 
@@ -616,7 +631,7 @@ describe("the AWS installation's commands", () => {
 		const withoutMcp = [...INSTALL, '--apps-vpc-cidr=10.80.0.0/16', '--platform-vpc-cidr=10.81.0.0/16']
 		const retentions = '--iam-auth-log-retention-days, --iam-audit-retention-days, --log-retention-days'
 		const stacks =
-			'--database-multi-az, --database-backup-days, --database-backup-copy-region, --platform-tasks, --bucket-versioning, --aws-backup, --aws-backup-lock, --aws-backup-days, --aws-backup-copy-region, --audit-bucket-retention-days'
+			'--database-multi-az, --database-backup-days, --database-backup-copy-region, --platform-tasks, --bucket-versioning, --aws-backup, --aws-backup-lock, --aws-backup-days, --aws-backup-copy-region, --audit-bucket-retention-days, --cloudtrail'
 		await expect(run('upgrade', withoutMcp, account).result).rejects.toThrow(`(missing: --mcp-authoring, --ses-identity, ${retentions}, ${stacks})`)
 		// So is the SES identity: `none` names that there is none.
 		await expect(run('upgrade', [...withoutMcp, '--mcp-authoring=off'], account).result).rejects.toThrow(
@@ -641,6 +656,7 @@ describe("the AWS installation's commands", () => {
 			// AWS Backup named off needs nothing more of it.
 			'--aws-backup=off',
 			'--audit-bucket-retention-days=off',
+			'--cloudtrail=off',
 		]
 		const swap = (flag: string, value: string) => everything.map((arg) => (arg.startsWith(`${flag}=`) ? `${flag}=${value}` : arg))
 		// A range the network does not hold is refused, even with the record gone.
@@ -671,6 +687,7 @@ describe("the AWS installation's commands", () => {
 			bucketVersioning: 'on',
 			backup: null,
 			auditBucketDays: null,
+			cloudTrail: false,
 		}
 		const fewer = run('upgrade', everything, account)
 		await expect(fewer.result).rejects.toThrow(
@@ -686,6 +703,7 @@ describe("the AWS installation's commands", () => {
 			bucketVersioning: 'off',
 			backup: { lock: 'compliance', days: 90, copyRegion: 'eu-west-1' },
 			auditBucketDays: null,
+			cloudTrail: false,
 		}
 		const unbacked = run('upgrade', everything, account)
 		await expect(unbacked.result).rejects.toThrow(
@@ -707,17 +725,22 @@ describe("the AWS installation's commands", () => {
 		})
 		account.store.delete(AWS_INSTALLATION_RECORD)
 		// So is the audit bucket, against the ceilings' template: `off` named over a bucket would point IAM away from it.
-		account.applied = { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'off', auditBucketDays: 2555, backup: null }
+		account.applied = { ...DEFAULT_APPLIED, auditBucketDays: 2555 }
 		const unlocked = run('upgrade', everything, account)
 		await expect(unlocked.result).rejects.toThrow('the installation holds 2555 as the audit bucket')
 		expect(unlocked.applied).toEqual([])
 		// A bucket versioned once and turned off is suspended: `off` names it, and the record keeps it suspended.
-		account.applied = { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'suspended', backup: null, auditBucketDays: null }
+		account.applied = { ...DEFAULT_APPLIED, bucketVersioning: 'suspended' }
 		const suspended = run('upgrade', everything, account)
 		await suspended.result
 		expect(parseAwsInstallationRecord(account.store.get(AWS_INSTALLATION_RECORD) ?? '').plan.bucketVersioning).toBe('suspended')
 		account.store.delete(AWS_INSTALLATION_RECORD)
-		account.applied = { database: AWS_DEFAULT_DATABASE_SETTINGS, platformTasks: 1, bucketVersioning: 'off', backup: null, auditBucketDays: null }
+		// So is the installation's own trail: `off` named over one an earlier release made would delete it.
+		account.applied = { ...DEFAULT_APPLIED, cloudTrail: true }
+		const untrailed = run('upgrade', everything, account)
+		await expect(untrailed.result).rejects.toThrow("the installation holds on as the installation's own CloudTrail trail")
+		expect(untrailed.applied).toEqual([])
+		account.applied = DEFAULT_APPLIED
 		const rebuilt = run('upgrade', everything, account)
 		await rebuilt.result
 		expect(rebuilt.lines).toContain('aws: changing the installation record, written back from the choices named')

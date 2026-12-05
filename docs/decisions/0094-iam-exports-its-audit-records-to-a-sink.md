@@ -72,10 +72,12 @@ QLDB is not an option: AWS ended it.
   logged by IAM on every attempt.
 - Cloudflare and Zerops installations name no sink and behave as before; the columns stay NULL.
 - The guarantee against IAM's own operators lies in the sink and its account's policies. On AWS the ceilings stack,
-  which only the operator's own credentials apply, holds them: a CloudTrail trail of every management event in every
-  region with log file validation, into its own versioned bucket; the audit bucket under Object Lock in compliance mode
-  where `--audit-bucket-retention-days` names its days; and the platform boundary's denies on deleting a log group under
-  `/fabrika/audit/` or changing its retention, on stopping, deleting or changing the trail, on changing either bucket's
+  which only the operator's own credentials apply, holds them: where `--cloudtrail=on` names it, a CloudTrail trail of
+  every management event in every region with log file validation, into its own versioned bucket (otherwise the
+  account's trail, or CloudTrail's 90 days of event history, records the account: ADR-0095); the audit bucket under
+  Object Lock in compliance mode where `--audit-bucket-retention-days` names its days; and the platform boundary's denies
+  on deleting a log group under `/fabrika/audit/` or changing its retention, on stopping, deleting or changing any trail
+  of the account or a CloudTrail Lake event data store, on changing either bucket's
   policy, lock, versioning, lifecycle or ownership, and on deleting their objects. Only IAM's task role writes the
   export: the boundary refuses every other platform role `PutLogEvents` on the audit groups, and the audit bucket's own
   policy refuses every other principal `PutObject`. A line or an object another principal planted could carry a later

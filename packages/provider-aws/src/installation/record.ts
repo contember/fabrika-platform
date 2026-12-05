@@ -9,12 +9,13 @@
 //   changes, and everything in it after. A host or the environment's name is refused too: either rewrites what the
 //   services derive and the balancers route, which an upgrade does not do by the way. A certificate, MCP authoring,
 //   the SES identity, the retentions (IAM's sign-in and audit logs, the log groups'), the database's availability and
-//   backups, the platform's task count, the buckets' versioning and AWS Backup may change on purpose, and the run names
+//   backups, the platform's task count, the buckets' versioning, AWS Backup and the installation's own CloudTrail trail
+//   may change on purpose, and the run names
 //   each change before it asks; what of AWS Backup may not change is refused where the choices are read (`options.ts`).
 // - **A record an earlier release wrote** holds none of the later choices: its installation kept the defaults then
 //   fixed, which the record reads as its choice: IAM's retentions (30 days of sign-ins, every audit event), 30 days of
 //   log groups, a single-zone database with 7 days of backups in its own region, one task per service, buckets never
-//   versioned, and no AWS Backup.
+//   versioned, no AWS Backup, and a CloudTrail trail of its own (which every release made until ADR-0095).
 // - **Not a secret, and no task's.** It sits under `/fabrika/platform/installation/`, which no task's execution role
 //   and no grant of Control's names.
 
@@ -81,6 +82,9 @@ const record = z.object({
 		}).nullable().optional(),
 		// Absent in a record an earlier release wrote: that installation has no audit bucket.
 		auditBucketDays: z.number().refine(isAwsAuditBucketDays).nullable().optional(),
+		// Absent in a record an earlier release wrote: every earlier release made the installation's own trail, which an
+		// upgrade keeps until the operator names `--cloudtrail=off` (ADR-0095).
+		cloudTrail: z.boolean().optional(),
 	}),
 	environment: z.string(),
 	mcpAuthoring: z.boolean(),
@@ -110,7 +114,7 @@ export function parseAwsInstallationRecord(text: string): AwsInstallationChoices
 	const read = record.safeParse(parsed)
 	if (!read.success) throw new Error(`aws: ${AWS_INSTALLATION_RECORD} is not an installation record this release reads`)
 	const {
-		plan: { sesIdentity, logRetentionDays, database, platformTasks, bucketVersioning, backup, auditBucketDays, ...held },
+		plan: { sesIdentity, logRetentionDays, database, platformTasks, bucketVersioning, backup, auditBucketDays, cloudTrail, ...held },
 		environment,
 		mcpAuthoring,
 		iamRetention,
@@ -125,6 +129,7 @@ export function parseAwsInstallationRecord(text: string): AwsInstallationChoices
 			bucketVersioning: bucketVersioning ?? 'off',
 			backup: backup ?? null,
 			auditBucketDays: auditBucketDays ?? null,
+			cloudTrail: cloudTrail ?? true,
 		},
 		environment,
 		mcpAuthoring,
@@ -167,6 +172,7 @@ const FIELDS: readonly ChoiceField[] = [
 	{ name: "AWS Backup's days", of: (c) => (c.plan.backup === null ? 'none' : `${c.plan.backup.days} days`), change: 'named' },
 	{ name: "AWS Backup's copy region", of: (c) => c.plan.backup?.copyRegion ?? 'none', change: 'named' },
 	{ name: 'the audit bucket', of: (c) => (c.plan.auditBucketDays === null ? 'none' : `${c.plan.auditBucketDays} days`), change: 'named' },
+	{ name: "the installation's own CloudTrail trail", of: (c) => (c.plan.cloudTrail ? 'on' : 'off'), change: 'named' },
 ]
 
 /**
