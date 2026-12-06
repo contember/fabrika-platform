@@ -140,7 +140,8 @@ shared balancer (each platform release), requests can fail for about ten seconds
 state change event and the guard's run: the new task is not yet healthy, and the one it replaces is already stopping.
 A proxy that keeps serving for a few seconds after `SIGTERM`, with a matching `stopTimeout`, would close that gap
 ([backlog 319](../backlog/319-the-aws-platform-proxy-stops-without-draining.md)). The guard's Lambda runs about 45,000 times a month, and its two
-alarms cost cents.
+alarms cost cents. One balancer also carries the console and every application, so an incident on it, or on its
+listener, takes away the console that would be used to repair it; `own` keeps them apart.
 
 **Migration of an installation with two balancers** takes two upgrades, with the operator's DNS move between them. The
 move itself costs nothing, since both balancers serve then; step 3 redeploys the platform proxy on the shared balancer,
