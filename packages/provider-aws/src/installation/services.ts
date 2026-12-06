@@ -411,8 +411,9 @@ export function awsServicesStack(input: AwsServicesInput): AwsStack {
 		// A client of the namespace alone: it dials the three services and publishes nothing.
 		ServiceConnectConfiguration: { Enabled: true, Namespace: runtime.namespaceArn },
 		// ECS joins the tasks to the platform balancer's group, in their own VPC; the shared balancer's, in the
-		// applications' VPC, is the guard's to fill.
-		...(input.balancers.platformProxyTargetGroupArn === undefined ? {} : {
+		// applications' VPC, is the guard's to fill. An empty list, not an absent one, so the update that leaves the old
+		// group clears it (ADR-0095, migration step 3).
+		...(input.balancers.platformProxyTargetGroupArn === undefined ? { LoadBalancers: [] } : {
 			LoadBalancers: [{ ContainerName: 'proxy', ContainerPort: AWS_PLATFORM_PROXY_PORT, TargetGroupArn: input.balancers.platformProxyTargetGroupArn }],
 			HealthCheckGracePeriodSeconds: 60,
 		}),

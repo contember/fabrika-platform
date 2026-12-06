@@ -52,11 +52,17 @@ afterAll(() => {
 	for (const key of Object.keys(ENV)) delete process.env[key]
 })
 
+// DescribeRules' shape for a forward to one group: the group twice, as `TargetGroupArn` and in `ForwardConfig`.
+const forward = (group: string) => ({
+	Type: 'forward',
+	TargetGroupArn: group,
+	ForwardConfig: { TargetGroups: [{ TargetGroupArn: group, Weight: 1 }], TargetGroupStickinessConfig: { Enabled: false } },
+})
 const rule = (n: number, host: string, group = GROUP, priority = String(n)) => ({
 	RuleArn: RULE(n),
 	Priority: priority,
 	Conditions: [{ Field: 'host-header', HostHeaderConfig: { Values: [host] } }],
-	Actions: [{ Type: 'forward', TargetGroupArn: group }],
+	Actions: [forward(group)],
 })
 const task = (ip: string, lastStatus = 'RUNNING') => ({ lastStatus, attachments: [{ details: [{ name: 'privateIPv4Address', value: ip }] }] })
 
@@ -126,6 +132,19 @@ describe("the shared balancer's guard", () => {
 			expect(answer).toMatchObject({ alerts: [expect.any(String)] })
 			expect(fake.of('Publish')).toHaveLength(1)
 		}
+	})
+
+	test('a healthy listener in the shape DescribeRules returns raises nothing; a forward split with another group does', async () => {
+		const quiet = account({ tasks: [task('10.81.0.10')], targets: ['10.81.0.10'], rules: PLATFORM_RULES })
+		expect(await make(quiet.call)({})).toEqual({ registered: [], removed: [], alerts: [] })
+		expect(quiet.of('Publish')).toEqual([])
+		const other = GROUP.replace('Share', 'Other')
+		const split = {
+			...rule(1, HOSTS[0] ?? ''),
+			Actions: [{ Type: 'forward', ForwardConfig: { TargetGroups: [{ TargetGroupArn: GROUP, Weight: 1 }, { TargetGroupArn: other, Weight: 1 }] } }],
+		}
+		const loud = account({ tasks: [], targets: [], rules: [split, ...PLATFORM_RULES.slice(1)] })
+		expect(await make(loud.call)({})).toMatchObject({ alerts: [expect.stringContaining(HOSTS[0] ?? '')] })
 	})
 
 	test('reads every page of the rules', async () => {

@@ -503,7 +503,7 @@ describe('one balancer for the platform and the applications (ADR-0095)', () => 
 		const { input, cloudFormation, lines } = run({ events: [], plan: { ...plan, platformBalancer: 'shared' } })
 		await applyAwsPlatform(input)
 		expect(template(cloudFormation, AWS_BALANCERS_STACK).Resources.PlatformBalancer).toBeUndefined()
-		expect(proxyService(cloudFormation).Properties.LoadBalancers).toBeUndefined()
+		expect(proxyService(cloudFormation).Properties.LoadBalancers).toEqual([])
 		expect(template(cloudFormation, AWS_SERVICES_STACK).Resources.BalancerGuard).toBeDefined()
 		// The proxy admits the shared balancer's subnets alone, and Control may not touch the platform's rules.
 		const runtime = JSON.stringify(template(cloudFormation, AWS_RUNTIME_STACK).Resources)
@@ -539,7 +539,8 @@ describe('one balancer for the platform and the applications (ADR-0095)', () => 
 		// and the old balancer goes last. Before that, the runtime is unchanged: the proxy keeps passing its health checks.
 		expect(stacks.slice(-3)).toEqual([`update ${AWS_SERVICES_STACK}`, `update ${AWS_RUNTIME_STACK}`, `update ${AWS_BALANCERS_STACK}`])
 		expect(stacks.filter((event) => event === `update ${AWS_RUNTIME_STACK}`)).toHaveLength(1)
-		expect(proxyService(cloudFormation).Properties.LoadBalancers).toBeUndefined()
+		// An empty list, which CloudFormation applies as a change, where an absent property may be left as it was.
+		expect(proxyService(cloudFormation).Properties.LoadBalancers).toEqual([])
 		expect(template(cloudFormation, AWS_BALANCERS_STACK).Resources.PlatformBalancer).toBeUndefined()
 		expect(template(cloudFormation, AWS_BALANCERS_STACK).Resources.SharedIamRule).toBeDefined()
 	})

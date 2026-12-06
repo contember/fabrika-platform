@@ -356,6 +356,10 @@ describe("the AWS installation's options", () => {
 		const both = { ...held, plan: { ...held.plan, platformBalancer: 'both' as const } }
 		expect(awsChoicesFrom(options, { platformBalancer: 'shared' }, both).plan.platformBalancer).toBe('shared')
 		expect(awsChoicesFrom(options, { platformBalancer: 'own' }, both).plan.platformBalancer).toBe('own')
+		// Back from shared, likewise through both: own would delete the rules the hosts point at.
+		const onShared = { ...held, plan: { ...held.plan, platformBalancer: 'shared' as const } }
+		expect(() => awsChoicesFrom(options, { platformBalancer: 'own' }, onShared)).toThrow('upgrade with both, move them to the platform')
+		expect(awsChoicesFrom(options, { platformBalancer: 'both' }, onShared).plan.platformBalancer).toBe('both')
 		expect(() => parseAwsInstallArgs([...ARGV, '--platform-balancer=one'], {})).toThrow('own, both or shared')
 		// A record an earlier release wrote names none: that installation has two balancers.
 		const shared = awsInstallChoices(options, SETTLED)

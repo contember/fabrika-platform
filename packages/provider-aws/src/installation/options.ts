@@ -325,6 +325,14 @@ export function awsChoicesFrom(
 			}=shared: the platform's hosts still point at its own balancer; upgrade with both, move them to the shared balancer, then name shared`,
 		)
 	}
+	// The other way, likewise through `both`: `own` deletes the shared rules while the hosts point at the shared balancer.
+	if (held?.platformBalancer === 'shared' && platformBalancer === 'own') {
+		throw new Error(
+			`${
+				CHOICE_FLAGS.platformBalancer[0]
+			}=own: the platform's hosts point at the shared balancer; upgrade with both, move them to the platform's own balancer, then name own`,
+		)
+	}
 	return {
 		plan: {
 			accountId: common.accountId,

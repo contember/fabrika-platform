@@ -44,6 +44,8 @@ export const AWS_ALERT_TOPIC = 'fabrika-platform-alerts'
 /**
  * The guard's source: `index.handler` over the SDK, `make` over any call. It reads the targets before the tasks, so runs
  * may overlap: a target another run registers in between is already among the tasks read, and is never removed.
+ * `forwards` counts each group once: DescribeRules names a forward's group twice, as `TargetGroupArn` and in
+ * `ForwardConfig`, and a platform rule must forward to exactly one.
  */
 export const AWS_BALANCER_GUARD_SOURCE = String.raw`'use strict'
 const list = (key) => (process.env[key] || '').split(',').filter(Boolean)
@@ -53,8 +55,7 @@ const inside = (ip, cidr) => {
 	const size = 2 ** (32 - Number(bits))
 	return Math.floor(number(ip) / size) === Math.floor(number(base) / size)
 }
-const forwards = (rule) =>
-	(rule.Actions || []).flatMap((a) => [a.TargetGroupArn, ...((a.ForwardConfig || {}).TargetGroups || []).map((g) => g.TargetGroupArn)]).filter(Boolean)
+const forwards = (rule) => [...new Set((rule.Actions || []).flatMap((a) => [a.TargetGroupArn, ...((a.ForwardConfig || {}).TargetGroups || []).map((g) => g.TargetGroupArn)]))].filter(Boolean)
 const hostsOf = (rule) =>
 	(rule.Conditions || []).filter((c) => c.Field === 'host-header').flatMap((c) => (c.HostHeaderConfig || {}).Values || c.Values || [])
 exports.make = (call) => async () => {

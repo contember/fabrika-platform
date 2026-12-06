@@ -100,6 +100,16 @@ Once that task passes the group's health check (two checks five seconds apart), 
 Control's and Operations' requests: sign-ins, tokens, the console. Nothing prevents this. The guard **detects** it, and
 detection takes at most a minute.
 
+This relaxes an invariant of [ADR-0022](0022-the-proxy-is-the-only-enforcement-point.md), which now names the
+exception: fabrika browser credentials terminate at the proxy. A joined task receives the platform hosts' requests
+unproxied, with IAM's login cookie and the console's session, for as long as it is a target. The minute bounds
+detection, not exposure: the task is healthy after about ten seconds and removed at the next scheduled run, so a join
+is exposed for up to about fifty seconds, and a Control used against its code can join a task again after each
+removal, each time reported. The event-driven runs do not shorten this. Their trigger is the join's write call, which
+precedes the task, and the platform proxy's task changes, which an application's task is not. With
+`--platform-balancer=own` the invariant holds as before: the platform's group is in the platform's VPC, where ECS does
+not place an application's task (UNVERIFIED, as the network's other platform facts).
+
 **The guard** (`installation/balancer-guard.ts`) is a Lambda function of the platform's, beside the services. It runs
 every minute, on every task state change of the platform proxy's service, and on every write call to the balancers'
 rules and targets or to an ECS service. Each run reads the state:
@@ -132,8 +142,9 @@ A proxy that keeps serving for a few seconds after `SIGTERM`, with a matching `s
 ([backlog 319](../backlog/319-the-aws-platform-proxy-stops-without-draining.md)). The guard's Lambda runs about 45,000 times a month, and its two
 alarms cost cents.
 
-**Migration of an installation with two balancers** takes two upgrades, with no downtime when the operator moves DNS
-between them:
+**Migration of an installation with two balancers** takes two upgrades, with the operator's DNS move between them. The
+move itself costs nothing, since both balancers serve then; step 3 redeploys the platform proxy on the shared balancer,
+with the gap of every proxy deployment described above:
 
 1. **`--platform-balancer=both`.** The network stacks output their route tables. The balancers' stack adds the peering,
    the routes, the shared group and the three rules, and keeps the platform's own balancer. The runtime admits the shared
@@ -145,8 +156,9 @@ between them:
    `LoadBalancers`. Only then does the runtime drop the old balancer's ingress, and then the balancers' stack is applied
    as `shared`, which deletes the platform's balancer, its group and its target group, once nothing names them.
 
-`own` to `shared` in one step is refused, since the hosts would still point at a balancer about to go. `both` to `own`
-goes back. A namespace whose rule an earlier release put at priority 1, 2 or 3 makes step 1 fail (CloudFormation
+`own` to `shared` in one step is refused, since the hosts would still point at a balancer about to go, and so is
+`shared` to `own`, the same the other way. `both` to `own` goes back while the hosts still point at the platform's own
+balancer. A namespace whose rule an earlier release put at priority 1, 2 or 3 makes step 1 fail (CloudFormation
 answers that the priority is in use, and rolls the stack back). Redeploying that namespace with this release moves its
 rule. In step 1 the three platform rules exist on the applications' listener for the few minutes before the access
 stack adds Control's deny on them (it needs their ARNs, which the balancers' stack answers). The platform's hosts still
@@ -232,7 +244,8 @@ traffic come on top and grow with what runs.
 
 - **Keep two balancers (rejected, ~27 USD a month).** It is the only shape in which no Control role used against its
   code can join an application's task to the platform proxy's group. The operator chose to pay that with detection
-  instead of prevention, and the guard reports and removes a join within a minute. `--platform-balancer=own` keeps two
+  instead of prevention: the guard reports a join and removes it at its next minute, so each join is exposed for up to
+  about fifty seconds, and ADR-0022's credential invariant holds on AWS only with `own`. `--platform-balancer=own` keeps two
   balancers for an installation that weighs it the other way.
 - **One VPC, one balancer, host rules for both sides (rejected).** The same listener and the same open target group as
   the shape chosen, and the platform's security groups and the database also in the network where the task runner
