@@ -105,8 +105,10 @@ exception: fabrika browser credentials terminate at the proxy. A joined task rec
 unproxied, with IAM's login cookie and the console's session, for as long as it is a target. The minute bounds
 detection, not exposure: the task is healthy after about ten seconds and removed at the next scheduled run, so a join
 is exposed for up to about fifty seconds, and a Control used against its code can join a task again after each
-removal, each time reported. The event-driven runs do not shorten this. Their trigger is the join's write call, which
-precedes the task, and the platform proxy's task changes, which an application's task is not. With
+removal, each time reported. The event-driven runs may shorten this, never lengthen it: ECS's own `RegisterTargets`
+of the joined task is a write call the guard runs on, when a trail delivers it (in seconds to minutes, unmeasured). The
+service's `CreateService` or `UpdateService` precedes the task, and the platform proxy's task changes do not include an
+application's, so neither helps. With
 `--platform-balancer=own` the invariant holds as before: the platform's group is in the platform's VPC, where ECS does
 not place an application's task (UNVERIFIED, as the network's other platform facts).
 
