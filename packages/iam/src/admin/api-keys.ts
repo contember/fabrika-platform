@@ -24,10 +24,10 @@ import { PROVISIONING_ADMIN_ID } from '../auth'
 import { contractGrantProblem } from '../contract-rules'
 import type { KeyReach } from '../credentials-gate'
 import { type CredentialRow, type GrantRow, type PrincipalRow, principalStatus, type RequestedApiKeyRow } from '../db'
-import { keyExpiryProblem } from '../issue'
+import { futureExpiryProblem, keyExpiryProblem } from '../issue'
 import { encryptToRecipient } from '../key-delivery'
 import { generateToken, hashToken } from '../secret'
-import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
+import { type AdminContext, adminEvent, adminIssuer, fail, requireCredentialsMode } from './context'
 import { appField, grantAuthorLabels, parseRoleOrInline, parseScope, RoleKnownCache, toGrantDtos } from './grant-support'
 import { cursorOf, groupBy, normalizeLimit } from './pagination'
 
@@ -115,15 +115,21 @@ async function toApiKeyDto(c: AdminContext, principal: PrincipalRow, grants: Gra
 }
 
 /**
- * Provision a key with its service principal and grant. It expires at most 30 days ahead, and a machine caller meets
- * the `credentials` mode of where it acts (ADR-0083 §8). The provisioning key, which bootstraps the first machine caller
- * over `POST /admin/api-keys` before any console exists, keeps its rule: no mode and no ceiling.
+ * Provision a key with its service principal and grant, and a machine caller meets the `credentials` mode of where it
+ * acts (ADR-0083 §8). A machine caller's key expires at most 30 days ahead. A person in a signed-in session chooses any
+ * future expiry or none, and the grant ends with the key. The provisioning key, which bootstraps the first machine
+ * caller over `POST /admin/api-keys` before any console exists, keeps its rule: no mode and no ceiling.
  */
 export async function provisionApiKeyUseCase(c: AdminContext, input: ProvisionApiKeyRequest): Promise<ProvisionApiKeyResponse> {
-	if (c.admin.id !== PROVISIONING_ADMIN_ID) {
-		const problem = input.expiresAt === undefined || input.expiresAt === null
-			? 'a key expires: expiresAt is required, at most 30 days ahead'
-			: keyExpiryProblem(input.expiresAt, Math.floor(Date.now() / 1000))
+	const nowSeconds = Math.floor(Date.now() / 1000)
+	const stated = input.expiresAt === undefined || input.expiresAt === null ? null : input.expiresAt
+	if (adminIssuer(c).person) {
+		const problem = stated === null ? null : futureExpiryProblem(stated, nowSeconds)
+		if (problem !== null) {
+			return fail(400, problem)
+		}
+	} else if (c.admin.id !== PROVISIONING_ADMIN_ID) {
+		const problem = stated === null ? 'a key expires: expiresAt is required, at most 30 days ahead' : keyExpiryProblem(stated, nowSeconds)
 		if (problem !== null) {
 			return fail(400, problem)
 		}
@@ -365,7 +371,7 @@ export async function rotateApiKeyUseCase(c: AdminContext, input: RotateApiKeyIn
 	if (input.expiresAt !== undefined && input.expiresAt !== null && input.expiresAt <= nowSeconds) {
 		return fail(400, 'expiresAt must be in the future')
 	}
-	// A key keeps the expiry it has, so an existing key is untouched; a stated one takes the ceiling provisioning takes.
+	// A key keeps the expiry it has, so a key without one keeps none; a stated one takes the 30-day ceiling.
 	if (input.expiresAt !== undefined && c.admin.id !== PROVISIONING_ADMIN_ID) {
 		const problem = input.expiresAt === null
 			? 'a rotated key keeps its expiry, or takes one at most 30 days ahead; a key is never made to last forever'

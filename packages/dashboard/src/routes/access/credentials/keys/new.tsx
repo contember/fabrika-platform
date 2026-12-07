@@ -27,7 +27,7 @@ export default createPage()
 		const navigate = useNavigate()
 		const [label, setLabel] = useState('')
 		const composer = useGrantComposerState()
-		// IAM issues a key for at most 30 days, so the form starts at the longest it may ask for.
+		// A person may provision a key that never expires; the form starts at 30 days, and "No expiry" clears it.
 		const [expiry, setExpiry] = useState(() => toDateTimeLocal(Math.floor(Date.now() / 1000) + MAX_KEY_LIFETIME_SECONDS - 3600))
 		const [busy, setBusy] = useState(false)
 		const [error, setError] = useState<string | null>(null)
@@ -84,7 +84,7 @@ export default createPage()
 						idPrefix="apikey"
 						expiry={expiry}
 						onExpiryChange={setExpiry}
-						expiryHint="The key and its access expire together, at most 30 days from now."
+						expiryHint="The key and its access expire together. Without a date, neither expires."
 					/>
 					{error && <p className="error-text" role="alert">{error}</p>}
 					<div className="form-actions">

@@ -222,6 +222,20 @@ describe('the admin device grant', () => {
 		expect((await f.rpc(access, 'scim.get', null)).status).toBe(403)
 	})
 
+	test('a key provisioned through the grant expires at most 30 days ahead: only the person in the console chooses none', async () => {
+		const f = await setup()
+		const admin = await f.person(true)
+		const { access } = await f.adminGrant(admin.cookie)
+		const key = { label: 'nightly export', type: 'service', app: null, permissions: ['report.read'] }
+		const inDays = (days: number) => Math.floor(Date.now() / 1000) + days * 24 * 3600
+		const services = async () => (await f.repositories.principals.listPrincipals({ type: 'service', limit: 100 })).length
+		const before = await services()
+		for (const expiresAt of [undefined, null, inDays(31)]) {
+			expect((await f.rpc(access, 'apiKeys.provision', { ...key, expiresAt })).status).toBe(400)
+		}
+		expect(await services()).toBe(before)
+	})
+
 	test('a person without iam.admin gets a token that reaches no procedure, not even their own grant requests', async () => {
 		const f = await setup()
 		const user = await f.person(false)

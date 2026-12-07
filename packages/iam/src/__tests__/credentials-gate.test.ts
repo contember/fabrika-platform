@@ -1,5 +1,5 @@
 // ADR-0083 §8: IAM's own key issuance to a machine caller meets the `credentials` mode Control mirrors for each
-// application environment, and `apiKeys.provision` keys expire within 30 days. On SQLite always, and on Postgres when
+// application environment, and a machine caller's `apiKeys.provision` keys expire within 30 days. On SQLite always, and on Postgres when
 // FABRIKA_TEST_POSTGRES_URL is set.
 
 import { accessTokenPayload, type AppSchema, buildAccessClaims, type IssueKeyInput } from '@fabrika/auth-core'
@@ -423,15 +423,14 @@ for (const backend of backends) {
 			expect(await rpc.issueKey(ask(holder.apiKey, service))).toMatchObject({ ok: true })
 		})
 
-		test("`apiKeys.provision` takes an expiry at most 30 days ahead; rotation keeps a key's own or takes one inside it", async () => {
+		test("`apiKeys.provision` from a machine caller takes an expiry at most 30 days ahead; rotation keeps a key's own or takes one inside it", async () => {
 			const w = await world()
 			await w.mirror(APP, 'off')
-			const noExpiry = await w.asAda('apiKeys.provision', w.notesKey({ expiresAt: undefined }))
+			const noExpiry = await w.rpc(w.machine, 'apiKeys.provision', w.notesKey({ expiresAt: undefined }))
 			expect([noExpiry.status, noExpiry.message]).toEqual([400, 'a key expires: expiresAt is required, at most 30 days ahead'])
-			expect((await w.asAda('apiKeys.provision', w.notesKey({ expiresAt: null }))).status).toBe(400)
-			expect((await w.asAda('apiKeys.provision', w.notesKey({ expiresAt: now() + 31 * DAY }))).status).toBe(400)
+			expect((await w.rpc(w.machine, 'apiKeys.provision', w.notesKey({ expiresAt: null }))).status).toBe(400)
 			expect((await w.rpc(w.machine, 'apiKeys.provision', w.notesKey({ expiresAt: now() + 31 * DAY }))).status).toBe(400)
-			expect((await w.asAda('apiKeys.provision', w.notesKey({ expiresAt: now() + 30 * DAY - 60 }))).status).toBe(200)
+			expect((await w.rpc(w.machine, 'apiKeys.provision', w.notesKey({ expiresAt: now() + 30 * DAY - 60 }))).status).toBe(200)
 
 			// A key from before the ceiling, which never expires, is untouched: rotation keeps its expiry.
 			const old = w.keyOf(await w.bootstrap(PROVISIONING_KEY, { label: 'old', type: 'service', app: APP, roleKey: 'support' }))
@@ -441,6 +440,34 @@ for (const backend of backends) {
 			expect((await w.asAda('apiKeys.rotate', { principalId: old.principalId, expiresAt: null })).status).toBe(400)
 			expect((await w.asAda('apiKeys.rotate', { principalId: old.principalId, expiresAt: now() + 31 * DAY })).status).toBe(400)
 			expect((await w.asAda('apiKeys.rotate', { principalId: old.principalId, expiresAt: now() + 7 * DAY })).status).toBe(200)
+		})
+
+		test('a person in the console provisions a key with no expiry, or any future one, and its grant ends with the key', async () => {
+			const w = await world()
+			await w.mirror(APP, 'person')
+			const expiries = async (principalId: string) => ({
+				key: (await w.repositories.credentials.listCredentialsForPrincipal(principalId)).map((row) => row.expires_at),
+				grant: (await w.repositories.grants.listGrants(principalId)).map((row) => row.expires_at),
+			})
+
+			for (const expiresAt of [undefined, null]) {
+				const forever = w.keyOf(await w.asAda('apiKeys.provision', w.notesKey({ expiresAt })))
+				expect(await expiries(forever.principalId)).toEqual({ key: [null], grant: [null] })
+				expect(await w.holds(forever.apiKey)).toEqual(['notes.admin', 'notes.read'])
+			}
+			const yearAhead = now() + 365 * DAY
+			const year = w.keyOf(await w.asAda('apiKeys.provision', w.notesKey({ expiresAt: yearAhead })))
+			expect(await expiries(year.principalId)).toEqual({ key: [yearAhead], grant: [yearAhead] })
+
+			// A stated expiry is still a future unix time in seconds.
+			for (const expiresAt of [now() - 60, now() + DAY + 0.5]) {
+				const refused = await w.asAda('apiKeys.provision', w.notesKey({ expiresAt }))
+				expect([refused.status, refused.message]).toEqual([400, 'expiresAt must be a future unix time in seconds'])
+			}
+			// The machine caller keeps the ceiling, whatever the mode.
+			await w.mirror(APP, 'off')
+			expect((await w.rpc(w.machine, 'apiKeys.provision', w.notesKey({ expiresAt: null }))).status).toBe(400)
+			expect((await w.rpc(w.machine, 'apiKeys.provision', w.notesKey({ expiresAt: yearAhead }))).status).toBe(400)
 		})
 
 		test("a machine caller's grant to a key at a protected environment meets the mode; a person and the provisioning key make it", async () => {

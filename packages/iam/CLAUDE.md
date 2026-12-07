@@ -278,8 +278,10 @@ fails if that stops being true — it is the guard, not documentation of one.
   asks for (the builder's device-authorized key; `fabrika control key issue` requires
   `--expires-in`). The device repository caps its keys with the same constant,
   and an approval caps the key further at the approver's authority deadline (S8). `apiKeys.provision` (and
-  `POST /admin/api-keys`) refuses an expiry later than the same bound, or none, except from `provisioning-admin`, whose
-  local-stack machine key does not expire; `apiKeys.rotate` keeps the key's expiry, and a stated one meets the bound.
+  `POST /admin/api-keys`) refuses a machine caller (a key, the admin device grant) an expiry later than the same bound,
+  or none; a person in a signed-in session (`adminIssuer(c).person`) chooses any future expiry or none, and the grant
+  takes the key's (ADR-0083 §8); `provisioning-admin` is exempt, and its local-stack machine key does not expire;
+  `apiKeys.rotate` keeps the key's expiry, and a stated one meets the bound.
 - **A MACHINE CALLER'S KEY ISSUANCE MEETS THE ENVIRONMENT'S `credentials` MODE** (ADR-0083 §8,
   `src/credentials-gate.ts`, `requireCredentialsMode` in `src/admin/context.ts`). Every issuing path
   (`apiKeys.provision`/`rotate`, `shareLinks.issue`, `workloads.issueKey`, `membershipKeys.issue`, `issueKey` for
