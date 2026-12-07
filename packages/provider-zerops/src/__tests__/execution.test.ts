@@ -176,8 +176,10 @@ describe('the generated execution descriptor of a contract application', () => {
 		expect(commands.some((command) => String(command).includes('postgresql18'))).toBe(false)
 		const verify = commands.find((command) => String(command).includes('verify.generated.sh'))
 		expect(String(verify)).toMatch(
-			/'set -eu' 'cd \/var\/www' 'FABRIKA_APP_ID=notes exec \S+ db codegen --verify'/,
+			/'set -eu' 'cd \/var\/www' 'export FABRIKA_APP_ID=notes' 'if ! \S+ db codegen --verify; then'/,
 		)
+		// A stale schema prints the regenerated types at container start, as the build check does.
+		expect(String(verify)).toContain('\'if awk "END { exit (NR > 1500) }" src/db/schema.generated.ts; then\'')
 	})
 
 	test('only build bases known to be Alpine 3.23 or later check the schema in the build; anything else at start', () => {

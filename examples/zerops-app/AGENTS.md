@@ -320,13 +320,17 @@ bun test --isolate                                          # no database URL; t
 
 A generated file changes only through its command (`codegen`); running it is the loop, not an edit.
 
-**Without a shell** (an MCP workspace) `codegen` cannot run, and a schema change takes two stage deploys. Commit the
-migration without the policy of a table or column it adds: the deploy reads `src/db/tables.ts` against the committed
-schema types and refuses a table or column they lack. The build fails with `schema types are stale`, and its log prints
-the regenerated `src/db/schema.generated.ts` between two `fabrika: the regenerated …` lines, each line of the file
-numbered (`00001|`). Read every line between them (page back with `before`, not `failuresOnly`), commit as that file
-the text after the first `|` of each line, in order, ending with a newline, then write the policy and deploy again.
-A `dev` sandbox's check prints nothing: deploy to stage for the file.
+**Without a shell** (an MCP workspace) `codegen` cannot run, and a schema change takes two stage deploys. First
+commit the migration alone, with code that still passes the tests, tsc and the checker against the old schema types:
+no policy, query or column of the new schema yet, and a dropped or renamed column still unused. The deploy reads
+`src/db/tables.ts` against the committed schema types and refuses a table or column they lack. Deploy to stage: the
+build prints the regenerated `src/db/schema.generated.ts` between `fabrika: the regenerated schema types follow` and
+`… end`, and fails with `schema types are stale` (an application without a table policy yet deploys, and prints them
+all the same). Read every line between the two (page back with `before`, not `failuresOnly`). Each line is a
+five-digit number, `|` and a piece of the file: keep only the text after that `00001|`, join the pieces of one number
+without a break, put the numbers in order, one line each, and end with a newline. Commit that as the file, then the
+policy and the code that uses the new schema, and deploy again. A `***` in a piece is a value the run log masked: stop
+and tell the human. A `dev` sandbox's check prints nothing: deploy to stage for the file.
 Format and lint only the files you wrote, with the repository's own tools: in the fabrika-platform repository
 `bunx dprint fmt <files>` and `bunx oxlint <files>`, and never a generated file. An application outside that
 repository has neither configuration: use the formatter its own repository configures, or none, and never add a configuration unasked; tsc and `fabrika-check` are its gates. `FABRIKA_APP_ID` is lowercase letters, digits and `-`. An applied file is immutable: while you still

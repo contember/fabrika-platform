@@ -9,6 +9,7 @@ import {
 	printedSchemaTypes,
 	SCHEMA_TYPES_CHECK,
 	SCHEMA_TYPES_FILE,
+	SCHEMA_TYPES_UNWRITTEN,
 	SCHEMA_TYPES_WRITE,
 } from '@fabrika/app/build'
 import {
@@ -44,7 +45,7 @@ import { isPolicyOrigin } from '@fabrika/proxy-core/headers'
 import { contractProxyTable, FABRIKA_PROXY_MANIFEST_JSON } from '@fabrika/proxy-core/manifest'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { mkdir, open, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { DurableObject, type GeneratedConfig, R2Bucket, ServiceReference, VersionMetadata, Worker } from 'oblaka-iac'
 import { assertLiteralAssets } from './assets'
@@ -350,8 +351,20 @@ const checkError = (subject: CheckSubject, result: { exitCode: number; stdout: s
 	return new Error(`check failed: ${subject} (exit ${result.exitCode}): ${detail}`)
 }
 
-/** What the check step reads of a run: the build half of an isolated deploy has no other part of one. */
-export type CheckRun = Pick<CloudflareDeployRun, 'approved' | 'dryRun' | 'log' | 'signal'>
+/**
+ * What the check step reads of a run: the build half of an isolated deploy has no other part of one. `masked` holds the
+ * run's public values the runner masks in its log (`printedSchemaTypes`).
+ */
+export type CheckRun = Pick<CloudflareDeployRun, 'approved' | 'dryRun' | 'log' | 'signal'> & { readonly masked: readonly string[] }
+
+/** The values of a run the runner masks in its log and the check step may print around: its variables and public managed values. */
+const publicValuesOf = (run: Pick<CloudflareDeployRun, 'vars' | 'managedEnvironment'>): readonly string[] => [
+	...Object.values(run.vars),
+	...Object.keys(run.managedEnvironment).flatMap((name) => {
+		const value = managedValue(run.managedEnvironment, name)
+		return value === null || isManagedCredential(name) ? [] : [value]
+	}),
+]
 
 /** One checkout command in `cwd`, with only what `entryBuildEnvironment` passes on. */
 const runCheckoutCommand = async (
@@ -384,7 +397,7 @@ const readRegularFile = async (path: string, maxBytes: number): Promise<string |
 /**
  * After a failed schema check the application's CLI writes the schema types afresh in the build sandbox, and the log
  * prints them (`printedSchemaTypes`), so an author without a shell (an MCP workspace) commits the file from the run's
- * log. The run still fails: the commit Control approved holds the stale file, and its table policies were read with it.
+ * log. The caller decides whether the run fails.
  */
 const printRegeneratedSchemaTypes = async (
 	cf: Pick<CloudflareCollaborators, 'runCommand'>,
@@ -398,11 +411,13 @@ const printRegeneratedSchemaTypes = async (
 	await rm(path, { force: true }).catch(() => undefined)
 	const written = await runCheckoutCommand(cf, run, target.cwd, cli, [...SCHEMA_TYPES_WRITE, ...config])
 	const source = written.exitCode === 0 ? await readRegularFile(path, MAX_PRINTED_SCHEMA_BYTES) : null
-	if (source === null) {
-		run.log('  the schema types could not be regenerated')
-		return
-	}
-	for (const line of printedSchemaTypes(relative(target.root, path), source)) run.log(line)
+	for (const line of source === null ? [SCHEMA_TYPES_UNWRITTEN] : printedSchemaTypes(source, run.masked)) run.log(line)
+}
+
+/** Whether the application directory holds a migration: `fabrika db codegen` reads `db/migrations`. */
+const holdsMigrations = async (cwd: string): Promise<boolean> => {
+	const entries = await readdir(resolve(cwd, 'db', 'migrations'), { withFileTypes: true }).catch(() => [])
+	return entries.some((entry) => entry.isFile() && entry.name.endsWith('.sql'))
 }
 
 /** Why the CLI of `release` cannot run the schema checks of the config `config`, or null when it can (ADR-0062). */
@@ -481,6 +496,12 @@ export const runChecks = async (target: CheckTarget, run: CheckRun, cf: Pick<Clo
 	}
 	if (schemaTypes === null) {
 		run.log('  the contract declares no table, so there are no schema types to check')
+		// A migration lands before the policy of its table, which needs the table's schema types: print them, failing nothing.
+		if (!(await holdsMigrations(target.cwd))) return
+		const result = await runCheckoutCommand(cf, run, target.cwd, cli, [...SCHEMA_TYPES_CHECK, ...config])
+		if (result.exitCode === 0) return
+		await printRegeneratedSchemaTypes(cf, run, target, cli, config)
+		run.log('  commit these schema types with the first table policy')
 		return
 	}
 	const result = await runCheckoutCommand(cf, run, target.cwd, cli, schemaTypes)
@@ -944,7 +965,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 		}
 		case 'check': {
 			if (env.checks === null) throw new Error('check: the deploy checks only an application deploy Control approved')
-			await runChecks(env.checks, run, cf)
+			await runChecks(env.checks, { approved: run.approved, dryRun: run.dryRun, log: run.log, signal: run.signal, masked: publicValuesOf(run) }, cf)
 			return
 		}
 		case 'provision-resources': {
