@@ -886,7 +886,9 @@ other environment, before the provider prepares anything, and the write maps a r
 - **An application is read by the reader of the framework release it pins (ADR-0062, `readers.ts`, `formats.ts`).**
   `readAccessSnapshot` reads the `@fabrika/app` release from `<root>/bun.lock` and picks this release's reader for its
   own minor, or the bundled npm alias of an older one (`@fabrika/check-0.4`, `@fabrika/check-0.5`,
-  `@fabrika/check-0.6`, `@fabrika/check-0.7`, `@fabrika/check-0.8`). A release outside the window, newer than the platform, or a root without a registry `bun.lock`
+  `@fabrika/check-0.6`, `@fabrika/check-0.7`, `@fabrika/check-0.8`), each its own module under `older-readers/` that
+  `readerFor` imports only when an application pins its minor, so no cold start evaluates one; never import an older
+  `@fabrika/check` elsewhere. A release outside the window, newer than the platform, or a root without a registry `bun.lock`
   entry fails the run with `FrameworkReleaseRefused`, one line of versions and fixed names. The snapshot keeps an older
   release's artifact in `older` and stores and digests that one; `contract` is it upcast to this release's model, which
   the diff, the proxy table and the IAM schema read. `approvedAccess` hands the provider the digest the application's
