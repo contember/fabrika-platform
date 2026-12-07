@@ -25,6 +25,9 @@ export interface SnapshotContract {
 	readonly older?: OlderArtifact
 }
 
+/** A release before relation grants (ADR-0073) declares no table that hands out access. */
+export const OLDER_ACCESS_TABLES: readonly string[] = []
+
 /** The 0.5 artifact carries no `format`. */
 const isFormat05 = (value: unknown): boolean => typeof value === 'object' && value !== null && !('format' in value)
 

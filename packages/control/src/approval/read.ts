@@ -189,7 +189,7 @@ export async function readAccessSnapshot(
 	const exists = (path: string): boolean => commit.paths.has(inRepository(path))
 	if (!exists(CONTRACT_FILE)) throw new ContractMissing()
 	const framework = await readFrameworkRelease(commit, inRepository)
-	const reader = readerFor(framework)
+	const reader = await readerFor(framework)
 	const migrations = await readMigrations(commit, root)
 	const changed = changedAppliedMigrations(applied, migrations)
 	if (changed.length > 0) throw new AppliedMigrationsChanged(changed.map((name) => `${MIGRATIONS_DIR}${name}`))

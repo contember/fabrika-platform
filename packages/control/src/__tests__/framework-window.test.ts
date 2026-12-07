@@ -4,21 +4,34 @@
 import { CONTRACT_FORMAT } from '@fabrika/auth-core'
 import { CHECKER_VERSION } from '@fabrika/check/contract'
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { parseStoredArtifact } from '../approval/formats'
 import { readAccessSnapshot } from '../approval/read'
-import { type ContractReader, FrameworkReleaseRefused, MIGRATION_GUIDE, readerFor, type ReaderWindow } from '../approval/readers'
+import {
+	FrameworkReleaseRefused,
+	MIGRATION_GUIDE,
+	parseRelease,
+	PLATFORM_WINDOW,
+	readerFor,
+	type ReaderWindow,
+	type WindowReader,
+} from '../approval/readers'
 import { frameworkLockfile, memoryCommits } from './helpers/commits'
 import { healthOnly } from './helpers/contracts'
 
-const reader = (checker: string): ContractReader => ({ checker, inputs: () => [], read: () => ({ ok: false, problems: 1 }) })
+const reader = (minor: string, checker: string): WindowReader => ({
+	minor,
+	load: async () => ({ checker, inputs: () => [], read: () => ({ ok: false, problems: 1 }) }),
+})
 
 /** A platform on 0.9.0 that bundles the 0.7 reader and, past the window's rule, not the 0.8 one. */
-const WINDOW: ReaderWindow = { platform: '0.9.0', readers: [reader('0.9.0'), reader('0.7.4')] }
+const WINDOW: ReaderWindow = { platform: '0.9.0', readers: [reader('0.9', '0.9.0'), reader('0.7', '0.7.4')] }
 
-const refusal = (release: string, window?: ReaderWindow): string => {
+const refusal = async (release: string, window?: ReaderWindow): Promise<string> => {
 	try {
-		readerFor(release, window)
+		await readerFor(release, window)
 	} catch (error) {
 		if (error instanceof FrameworkReleaseRefused) return error.message
 		throw error
@@ -27,36 +40,64 @@ const refusal = (release: string, window?: ReaderWindow): string => {
 }
 
 describe('the reader of a framework release', () => {
-	test("is the one of the release's minor, any patch of it", () => {
-		expect(readerFor('0.9.0', WINDOW).checker).toBe('0.9.0')
-		expect(readerFor('0.9.0-next.2', WINDOW).checker).toBe('0.9.0')
-		expect(readerFor('0.7.0', WINDOW).checker).toBe('0.7.4')
-		expect(readerFor('0.7.9', WINDOW).checker).toBe('0.7.4')
+	test("is the one of the release's minor, any patch of it", async () => {
+		expect((await readerFor('0.9.0', WINDOW)).checker).toBe('0.9.0')
+		expect((await readerFor('0.9.0-next.2', WINDOW)).checker).toBe('0.9.0')
+		expect((await readerFor('0.7.0', WINDOW)).checker).toBe('0.7.4')
+		expect((await readerFor('0.7.9', WINDOW)).checker).toBe('0.7.4')
 	})
 
-	test("is this platform's own for its own release, and the bundled newest patch for 0.8, 0.7, 0.6, 0.5 and 0.4", () => {
-		expect(readerFor(CHECKER_VERSION).checker).toBe(CHECKER_VERSION)
-		expect(readerFor('0.8.0').checker).toBe('0.8.2')
-		expect(readerFor('0.7.0').checker).toBe('0.7.0')
-		expect(readerFor('0.6.0').checker).toBe('0.6.0')
-		expect(readerFor('0.5.1').checker).toBe('0.5.5')
-		expect(readerFor('0.4.1').checker).toBe('0.4.8')
+	test("is this platform's own for its own release, and the bundled newest patch for 0.8, 0.7, 0.6, 0.5 and 0.4", async () => {
+		expect((await readerFor(CHECKER_VERSION)).checker).toBe(CHECKER_VERSION)
+		expect((await readerFor('0.8.0')).checker).toBe('0.8.2')
+		expect((await readerFor('0.7.0')).checker).toBe('0.7.0')
+		expect((await readerFor('0.6.0')).checker).toBe('0.6.0')
+		expect((await readerFor('0.5.1')).checker).toBe('0.5.5')
+		expect((await readerFor('0.4.1')).checker).toBe('0.4.8')
 	})
 
-	test('this platform refuses 0.3, below its window of 0.4, 0.5, 0.6, 0.7, 0.8 and its own minor', () => {
-		expect(refusal('0.3.9')).toContain('the oldest release it deploys is 0.4.0')
+	test('each reader of the window loads a release of the minor it is chosen for', async () => {
+		for (const { minor, load } of PLATFORM_WINDOW.readers) {
+			const release = parseRelease((await load()).checker)
+			expect(release === null ? null : `${release.major}.${release.minor}`).toBe(minor)
+		}
 	})
 
-	test('a release outside the window is refused with the oldest release the platform deploys and the migration guide', () => {
+	test('a refused release loads no reader', async () => {
+		const unloadable = (minor: string): WindowReader => ({ minor, load: () => Promise.reject(new Error(`loaded ${minor}`)) })
+		const window: ReaderWindow = { platform: '0.9.0', readers: [unloadable('0.9'), unloadable('0.7')] }
+		expect(await refusal('0.8.1', window)).toContain('the oldest release it deploys is 0.7.0')
+		expect(await refusal('0.9.1', window)).toContain('upgrade the platform first')
+	})
+
+	test('an older @fabrika/check is imported only by the reader modules readerFor loads on demand', async () => {
+		const src = resolve(import.meta.dir, '..')
+		const importers: string[] = []
+		const staticLoaders: string[] = []
+		for await (const file of new Bun.Glob('**/*.ts').scan(src)) {
+			if (file.startsWith('__tests__/')) continue
+			const source = readFileSync(join(src, file), 'utf8')
+			if (/\bfrom\s*'@fabrika\/check-0\./.test(source)) importers.push(file)
+			if (/\bfrom\s*'[./]+(?:approval\/)?older-readers\//.test(source)) staticLoaders.push(file)
+		}
+		expect(importers.sort()).toEqual(PLATFORM_WINDOW.readers.slice(1).map(({ minor }) => `approval/older-readers/check-${minor}.ts`).sort())
+		expect(staticLoaders).toEqual([])
+	})
+
+	test('this platform refuses 0.3, below its window of 0.4, 0.5, 0.6, 0.7, 0.8 and its own minor', async () => {
+		expect(await refusal('0.3.9')).toContain('the oldest release it deploys is 0.4.0')
+	})
+
+	test('a release outside the window is refused with the oldest release the platform deploys and the migration guide', async () => {
 		const line =
 			`the application pins @fabrika/app 0.6.2, outside this platform's window; the oldest release it deploys is 0.7.0. Raise the pin as ${MIGRATION_GUIDE} describes`
-		expect(refusal('0.6.2', WINDOW)).toBe(line)
-		expect(refusal('0.8.3', WINDOW)).toContain("the application pins @fabrika/app 0.8.3, outside this platform's window")
+		expect(await refusal('0.6.2', WINDOW)).toBe(line)
+		expect(await refusal('0.8.3', WINDOW)).toContain("the application pins @fabrika/app 0.8.3, outside this platform's window")
 	})
 
-	test('a release newer than the platform is refused, a newer patch too: the platform is upgraded first', () => {
-		expect(refusal('0.9.1', WINDOW)).toBe("the application pins @fabrika/app 0.9.1, newer than this platform's 0.9.0; upgrade the platform first")
-		expect(refusal('1.0.0', WINDOW)).toBe("the application pins @fabrika/app 1.0.0, newer than this platform's 0.9.0; upgrade the platform first")
+	test('a release newer than the platform is refused, a newer patch too: the platform is upgraded first', async () => {
+		expect(await refusal('0.9.1', WINDOW)).toBe("the application pins @fabrika/app 0.9.1, newer than this platform's 0.9.0; upgrade the platform first")
+		expect(await refusal('1.0.0', WINDOW)).toBe("the application pins @fabrika/app 1.0.0, newer than this platform's 0.9.0; upgrade the platform first")
 	})
 })
 
