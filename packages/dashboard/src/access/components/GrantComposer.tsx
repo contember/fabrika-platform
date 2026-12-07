@@ -196,6 +196,7 @@ export function GrantComposer(
 						<input type="datetime-local" value={expiry} onChange={(event) => onExpiryChange(event.target.value)} />
 						<span className="hint">{expiryHint ?? 'Leave empty for access that does not expire.'}</span>
 					</label>
+					{expiry !== '' && <button type="button" className="small grant-expiry-clear" onClick={() => onExpiryChange('')}>No expiry</button>}
 				</div>
 			</details>
 		</div>

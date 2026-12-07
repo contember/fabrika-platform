@@ -453,10 +453,18 @@ whoever may deploy, so an environment's `deploy-request` should be at least as s
 connector key lands at the owner environment from a consumer's deploy, bounded by the export the owner approved
 ([backlog 305](../backlog/305-deploy-request-looser-than-credentials.md)).
 
-`apiKeys.provision` takes an expiry at most 30 days ahead, as every other issuance does; a later one or none is refused
-(400), not clamped, so the caller sees what it gets. The provisioning key is exempt: the local stack's machine key is
-made with it and does not expire. Control's own workload and membership keys already take at most 30 days. A rotation
-keeps the key's expiry, so an existing key is untouched; one that states a new expiry meets the same ceiling.
+`apiKeys.provision` from a machine caller (a key, the admin device grant) takes an expiry at most 30 days ahead, as
+every issuance by an application or a machine does; a later one or none is refused (400), not clamped, so the caller
+sees what it gets. A person in a signed-in session chooses any future expiry or none, and the key's grant takes the
+same: such a person already holds `iam.admin`, is exempt from the `credentials` mode, and decides a standing key (an
+installation's own reader, say) as they decide a standing grant; the key is revoked in the console like any other. It
+holds no more than its issuer covers at each exchange (S8): everything while the issuer holds `iam.admin`, then what
+they hold at the key's application, and nothing once they are disabled; a rotation makes the rotating administrator its
+issuer. An expiry is at most 2038-01-19, the largest IAM stores. The provisioning key is exempt too: the local stack's
+machine key is made with it and does not expire. Control's own workload and membership keys, an application's keys (`issueKey`, share links) and an agent's requested key keep at most
+30 days. A rotation keeps the key's expiry unless it states a new one, under the same rule: a person rotates to any
+future expiry or none, and a machine caller only to one at most 30 days ahead, stated or kept, so it never turns a key
+without expiry into a fresh secret of its own.
 
 ### 9. What no mode and no request reaches
 
@@ -506,8 +514,8 @@ per pass, and records nothing, so the pass writes the mode once IAM is upgraded 
 re-upgrade, a tightening made while IAM was older is missing from IAM, which reads the mode it held before, until the
 next pass writes it. An installation without the provisioning
 key cannot write the mirror, and its IAM keeps reading `person`; an installation with IAM and no Control has the operator
-write it with the provisioning key ([`security-deployment.md`](../reference/security-deployment.md)). From then on, `apiKeys.provision` takes an expiry at
-most 30 days ahead; existing keys keep theirs.
+write it with the provisioning key ([`security-deployment.md`](../reference/security-deployment.md)). From then on, a machine caller's `apiKeys.provision` takes an
+expiry at most 30 days ahead; existing keys keep theirs.
 
 Before D8 a non-person's secret, variable and data write applied at once, its write of the trigger ref, domain, public
 origin or an application's source and build fields was refused, and its write of the cross-origin list, provider
@@ -554,7 +562,8 @@ whose policy is null reads the defaults, `person` for the four, from the upgrade
   on a protected environment waits for a person; deciding a `credentials` item takes a passkey, and so does unprotecting
   an environment or loosening its `credentials` (the first passkey needs only the session); a machine key holding
   `iam.admin` that issues keys meets the `credentials` mode, refused everywhere until Control's first maintenance pass
-  mirrors it, and `apiKeys.provision` takes an expiry at most 30 days ahead. No generated file and no environment variable changes.
+  mirrors it, and a machine caller's `apiKeys.provision` takes an expiry at most 30 days ahead (a person's takes any
+  or none). No generated file and no environment variable changes.
   One operator step, for `planEvidence: console+github` only: an existing GitHub App gets the user-authorization
   callback URL and a client secret in its GitHub settings, and the secret is stored on the console's source page
   ([`provider-bundles.md`](../reference/provider-bundles.md), "Linking a person's GitHub account"); an App created from

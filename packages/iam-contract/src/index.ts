@@ -482,6 +482,7 @@ export interface ProvisionApiKeyRequest {
 	scopeValues?: string[]
 	/** App id (a registered app id); null / omitted = all apps. */
 	app?: string | null
+	/** Unix seconds. A machine caller: required, at most 30 days ahead. A person in the console: any future time, or none. */
 	expiresAt?: number | null
 }
 
