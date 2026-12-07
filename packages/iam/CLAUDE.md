@@ -1027,7 +1027,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   person-started GET sets `__Host-fabrika_device_link` (the code's hash, 10 min) on its redirect to sign in, so the
   return from an OIDC provider, which arrives `cross-site`, does the same; the next GET spends it. Any other GET
   renders the code form and spends nothing: a link on another site opened while signed in cannot burn the budget, and
-  one that leads through a password sign-in costs one entry per completed sign-in, as the person's own link. The same-origin POST
+  one that leads through a sign-in (or a sign-out, then a sign-in) costs one entry per completed sign-in, as the person's own link. The same-origin POST
   counts the entry before it looks the code up, at most twenty entries per person per 10 minutes (then
   even a right code is refused), shows the scopes, the resulting actions narrowed by the person's live permissions, a warning for a scope bound
   to no value, the end of the approving login, and a lifetime of 1 h, 24 h or 7 days, 1 h only for `admin`, and

@@ -240,25 +240,46 @@ describe('the device page', () => {
 	})
 
 	test("carries the person's own link across a sign-in that returns through another site, for that code only", async () => {
-		const { f, started, call } = await fixture()
+		const { f, started, call, page } = await fixture()
 		const codes = await started()
 		const other = await started()
-		// Signed out, opened from the terminal: the redirect to sign in carries the link in a cookie.
-		const signedOut = await call(new Request(codes.verification_uri_complete, { headers: { 'sec-fetch-site': 'none' } }))
-		expect(signedOut.status).toBe(302)
-		const set = signedOut.headers.get('set-cookie') ?? ''
-		expect(set).toMatch(/^__Host-fabrika_device_link=[^;]+; Path=\/; Max-Age=600; HttpOnly; Secure; SameSite=Lax$/)
-		const link = set.split(';')[0] ?? ''
-		// A signed-out link from another site carries nothing.
-		const foreign = await call(new Request(codes.verification_uri_complete, { headers: { 'sec-fetch-site': 'cross-site' } }))
-		expect(foreign.headers.get('set-cookie')).toBeNull()
-		// The cookie names one code: another code's link from another site still gets the entry form, and spends the cookie.
+		// Signed out, opened from the terminal or sent back by IAM's own page: the redirect to sign in carries the link.
+		const signedOutLink = async (site: string): Promise<string> => {
+			const signedOut = await call(new Request(codes.verification_uri_complete, { headers: { 'sec-fetch-site': site } }))
+			expect(signedOut.status).toBe(302)
+			const set = signedOut.headers.get('set-cookie') ?? ''
+			expect(set).toMatch(/^__Host-fabrika_device_link=[^;]+; Path=\/; Max-Age=600; HttpOnly; Secure; SameSite=Lax$/)
+			return set.split(';')[0] ?? ''
+		}
+		await signedOutLink('same-origin')
+		// A signed-out link from another site, or one without a well-formed code, carries nothing.
+		for (const url of [codes.verification_uri_complete, `${ISSUER}/oauth/device?user_code=not-a-code`, `${ISSUER}/oauth/device`]) {
+			const site = url === codes.verification_uri_complete ? 'cross-site' : 'none'
+			expect((await call(new Request(url, { headers: { 'sec-fetch-site': site } }))).headers.get('set-cookie')).toBeNull()
+		}
+		// The cookie names one code: another code's link from another site gets the entry form, spends the cookie and no entry.
 		const mismatch = await call(
-			new Request(other.verification_uri_complete, { headers: { cookie: `${f.cookie}; ${link}`, 'sec-fetch-site': 'cross-site' } }),
+			new Request(other.verification_uri_complete, {
+				headers: { cookie: `${f.cookie}; ${await signedOutLink('none')}`, 'sec-fetch-site': 'cross-site' },
+			}),
 		)
 		expect(await mismatch.text()).toContain('<h1>Connect a device</h1>')
 		expect(mismatch.headers.get('set-cookie')).toStartWith('__Host-fabrika_device_link=; Path=/; Max-Age=0')
-		// Back from an OIDC provider (`cross-site`) with the cookie: the decision, and the cookie is spent.
+		for (let attempt = 0; attempt < 20; attempt++) expect((await page({ user_code: 'BBBB-BBBB' })).status).toBe(400)
+		// Twenty wrong entries spent the budget exactly: the next entry, the link included, is refused.
+		const back = await call(
+			new Request(codes.verification_uri_complete, {
+				headers: { cookie: `${f.cookie}; ${await signedOutLink('none')}`, 'sec-fetch-site': 'cross-site' },
+			}),
+		)
+		expect(back.status).toBe(429)
+	})
+
+	test('back from an OIDC provider with the carried link, goes to the decision and spends the cookie', async () => {
+		const { f, started, call } = await fixture()
+		const codes = await started()
+		const signedOut = await call(new Request(codes.verification_uri_complete, { headers: { 'sec-fetch-site': 'none' } }))
+		const link = (signedOut.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
 		const back = await call(
 			new Request(codes.verification_uri_complete, { headers: { cookie: `${f.cookie}; ${link}`, 'sec-fetch-site': 'cross-site' } }),
 		)
