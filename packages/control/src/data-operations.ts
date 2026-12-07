@@ -1882,7 +1882,7 @@ class OperationDriver {
 	 * there. The clone, once a provider accepted the pointer deploy, the restore did not record that the clone served no
 	 * request, and `prepare` proves the pointer moved off the original (or `serve` recorded that it did); then the
 	 * original stays `inspect`. The clone's boot is not awaited: one that fails is a broken deploy, which an ordinary
-	 * deploy of a fixed version repairs. A `prepare` refused as `serving_object` keeps the original instead. The original is pointed back first by a deploy wherever traffic may have moved, with the clone fenced
+	 * deploy of a fixed version repairs. A `prepare` refused as `serving_object` past the pointer deploy's deadline keeps the original instead. The original is pointed back first by a deploy wherever traffic may have moved, with the clone fenced
 	 * `inspect`. A deploy without an outcome or an unclear answer leaves the recovery interrupted. The pointer is recorded
 	 * in the batch that moves the recovery to `open`.
 	 */

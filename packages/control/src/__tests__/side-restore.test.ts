@@ -595,6 +595,28 @@ for (const backend of backends) {
 			expect(await f.restoreRow()).toMatchObject({ failure: null })
 		})
 
+		test("a pass that ends in the wait leaves it to the next, which counts to the same deadline from the pointer deploy's end", async () => {
+			const f = await open()
+			await f.deployFirst()
+			f.state.ignoresServing = true
+			const asked: number[] = []
+			f.fake.fault = (sent) => {
+				if (sent.op === 'restore' && sent.step === 'prepare') asked.push(f.clock.ms)
+				return undefined
+			}
+			const id = await f.start()
+			const pass = () => runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+			// BACKUP_PASS_MS (4 min) ends the first pass inside the wait (6 min).
+			expect(await pass()).toMatchObject({ resumed: 1, unfinished: 1 })
+			expect(await f.operations()).toMatchObject([{ id, state: 'running', step: 'serve' }])
+			expect(await pass()).toMatchObject({ resumed: 1, failed: 1 })
+			expect(await f.operations()).toMatchObject([{ id, state: 'failed', error_code: POINTER_NOT_DEPLOYED_CODE }])
+			// One deadline across both passes: counted from the resumed pass instead, the asking would span at least 4 + 6 minutes.
+			const span = (asked.at(-1) ?? 0) - (asked[0] ?? 0)
+			expect(span).toBeGreaterThan((NEW_VERSION_DEADLINE_S - 30) * 1000)
+			expect(span).toBeLessThan((NEW_VERSION_DEADLINE_S + 30) * 1000)
+		})
+
 		test('a pointer deploy that failed after its version went live goes on once the clone is confirmed', async () => {
 			const f = await open()
 			await f.deployFirst()
