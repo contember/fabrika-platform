@@ -23,6 +23,10 @@
 	overflow-wrap: anywhere;
 }
 
+.grant-expiry-clear {
+	align-self: flex-start;
+}
+
 .role-picker {
 	margin: 0;
 	padding: 0;
