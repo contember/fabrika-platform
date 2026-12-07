@@ -385,8 +385,10 @@ write; Control's maintenance pass owns it and drives it a bounded stretch at a t
    - **`prepare`** writes the sentinel, the operation's id, into the original's KV storage, and answers the current
      bookmark and the bookmark of T (`getBookmarkForTime`). When the operation restores to a migration's record, it
      names the record's bookmark instead of a time, and `prepare` answers it as the target: `getBookmarkForTime` is
-     approximate, and the record's bookmark is the exact point before the migration's transaction. Control persists
-     the target bookmark, the pre-restore bookmark and the sentinel before it arms anything.
+     approximate, and the record's bookmark is the exact point before the migration's transaction. It can resolve T
+     to a bookmark up to about a minute early, so a restore to T may lack rows written within about a minute before
+     it ([measured](../reference/cloudflare-platform.md#a-durable-objects-sqlite)). Control persists the target
+     bookmark, the pre-restore bookmark and the sentinel before it arms anything.
    - **`arm`** calls `onNextSessionRestoreBookmark(target)`, answers the undo bookmark, and then aborts the object, so
      its next session starts restored. The answer may be lost to the reset.
    - **`verify`**, after the reset, answers whether the sentinel is still there. Absent means restored. Present means
