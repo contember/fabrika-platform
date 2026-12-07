@@ -416,8 +416,10 @@ const cleanScanner: FileScanner = {
 
 /**
  * The variables `boot` requires of `app` that a case of the kit never uses: each challenge's secret and site key, since
- * no case solves a challenge, and each SPA mount's `public` variables, since no case reads a page's config. The kit's
- * challenge stand-in refuses every token, so no verification leaves the process.
+ * no case solves a challenge, each SPA mount's `public` variables, since no case reads a page's config, and each client
+ * certificate's (ADR-0093), since a request handler calls no outside service. The kit's challenge stand-in refuses every
+ * token, so no verification leaves the process; a certificate's placeholder is a PEM block that holds no certificate or
+ * key, so a handler that calls the partner anyway fails before any handshake, as it fails without a variable it reads.
  */
 function unusedVariables(app: ContractImplementation<AnyContract>): ApplicationEnvironment {
 	const artifact = compileContract(app.contract, app.database?.tables ?? {})
@@ -427,9 +429,21 @@ function unusedVariables(app: ContractImplementation<AnyContract>): ApplicationE
 	const procedures = Object.values(artifact.procedures ?? {}).flatMap((procedure) =>
 		procedure.challenge === null ? [] : challengeVariables(procedure.challenge)
 	)
-	// Long enough for an ALTCHA key, which boot refuses under 32 characters.
-	return Object.fromEntries([...names, ...procedures].map((name) => [name, 'unused-by-every-generated-case-of-the-kit']))
+	const certificates = Object.values(artifact.declared ?? {}).flatMap((reach) =>
+		Object.values(reach.clientCertificates ?? {}).flatMap(({ cert, key, passphrase, ca }) => [
+			[cert, UNUSED_PEM],
+			[key, UNUSED_PEM],
+			...(ca === undefined ? [] : [[ca, UNUSED_PEM]]),
+			...(passphrase === undefined ? [] : [[passphrase, UNUSED_VALUE]]),
+		])
+	)
+	return Object.fromEntries([...[...names, ...procedures].map((name) => [name, UNUSED_VALUE]), ...certificates])
 }
+
+// Long enough for an ALTCHA key, which boot refuses under 32 characters.
+const UNUSED_VALUE = 'unused-by-every-generated-case-of-the-kit'
+/** What `boot` reads as a certificate, key or CA (a PEM block), with no DER inside it for TLS to load. */
+const UNUSED_PEM = `-----BEGIN UNUSED-----\n${UNUSED_VALUE}\n-----END UNUSED-----\n`
 
 /**
  * The least a member manager holds in `scope` for IAM to let it give or remove the roles a case may ask for: the
