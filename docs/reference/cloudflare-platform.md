@@ -131,6 +131,9 @@ it to fact without a probe.
   bookmark is refused ("Bookmark is not valid for this object."); an object of 1,000,000 rows (about 70 MB) answered
   restored 1.2 s after the arm. Not probed: an abort before the undo bookmark persists, restore time at 1 GB (backlog
   293).
+- **`getBookmarkForTime` can resolve a time up to about a minute early.** Probed live (2026-12-07), through side
+  restores: an object idle for hours took writes at T−45 s to T−43 s, and the restore to T lacked all of them. With the
+  writes 5.5 min before T and the object idle across T, the restore to T held exactly the rows of T.
 
 ## R2
 
