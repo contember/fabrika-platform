@@ -117,8 +117,8 @@ digest change at the pin raise. A job that needs more on Zerops declares it.
 An application on Cloudflare that raises its pin to 0.9:
 
 1. Regenerates its entry with `fabrika app build`. `fabrika/entry.generated.ts` now exports `FabrikaApplication` and
-   imports `fabrika/migrations.generated.ts`, which the build writes from `db/migrations/`. Commit both where the
-   application commits its entry.
+   imports `fabrika/migrations.generated.ts`, which every build rewrites from `db/migrations/`; add
+   `/fabrika/migrations.generated.ts` to `.gitignore`, and remove a committed copy with `git rm --cached`.
    From `0.9.0-dev.15` the build also compiles the contract into `fabrika/contract.generated.ts`, which the entry
    imports and every build rewrites; add `/fabrika/contract.generated.ts` to `.gitignore`. It compiles in a child
    process whose environment holds only `PATH` and `HOME`, so a module of the application that needs another variable
