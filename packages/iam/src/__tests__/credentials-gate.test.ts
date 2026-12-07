@@ -475,11 +475,17 @@ for (const backend of backends) {
 			const year = w.keyOf(await w.asAda('apiKeys.provision', w.notesKey({ expiresAt: yearAhead })))
 			expect(await expiries(year.principalId)).toEqual({ key: [yearAhead], grant: [yearAhead] })
 
-			// A stated expiry is still a future unix time in seconds.
+			// A stated expiry is still a future unix time in seconds, one IAM can store.
 			for (const expiresAt of [now() - 60, now() + DAY + 0.5]) {
 				const refused = await w.asAda('apiKeys.provision', w.notesKey({ expiresAt }))
 				expect([refused.status, refused.message]).toEqual([400, 'expiresAt must be a future unix time in seconds'])
+				const rotated = await w.asAda('apiKeys.rotate', { principalId: year.principalId, expiresAt })
+				expect([rotated.status, rotated.message]).toEqual([400, 'expiresAt must be a future unix time in seconds'])
 			}
+			const pastStorable = await w.asAda('apiKeys.provision', w.notesKey({ expiresAt: 2_147_483_648 }))
+			expect([pastStorable.status, pastStorable.message]).toEqual([400, 'expiresAt must be at most 2038-01-19 (2147483647)'])
+			expect((await w.asAda('apiKeys.rotate', { principalId: year.principalId, expiresAt: 2_147_483_648 })).status).toBe(400)
+			expect((await w.asAda('apiKeys.provision', w.notesKey({ expiresAt: 2_147_483_647 }))).status).toBe(200)
 			// The machine caller keeps the ceiling under every mode, before the mode is judged.
 			for (const mode of ['off', 'person', 'refuse'] as const) {
 				await w.mirror(APP, mode)

@@ -89,9 +89,15 @@ async function delegatedExpiry(services: Services, issuer: Issuer, app: string, 
 	return expiresAt > unixNow() ? expiresAt : null
 }
 
-/** Why `expiresAt` is not a future unix time in seconds at `now`, or null when it is. */
+/** The latest expiry IAM stores: Postgres keeps `expires_at` as a 32-bit `INTEGER`. */
+const LATEST_STORED_EXPIRY = 2_147_483_647
+
+/** Why `expiresAt` is not a future unix time in seconds at `now` that IAM can store, or null when it is. */
 export function futureExpiryProblem(expiresAt: number, now: number): string | null {
-	return Number.isSafeInteger(expiresAt) && expiresAt > now ? null : 'expiresAt must be a future unix time in seconds'
+	if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) {
+		return 'expiresAt must be a future unix time in seconds'
+	}
+	return expiresAt > LATEST_STORED_EXPIRY ? 'expiresAt must be at most 2038-01-19 (2147483647)' : null
 }
 
 /** Why `expiresAt` is not an acceptable key expiry at `now` (both unix seconds), or null when it is. */

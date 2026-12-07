@@ -458,10 +458,10 @@ every issuance by an application or a machine does; a later one or none is refus
 sees what it gets. A person in a signed-in session chooses any future expiry or none, and the key's grant takes the
 same: such a person already holds `iam.admin`, is exempt from the `credentials` mode, and decides a standing key (an
 installation's own reader, say) as they decide a standing grant; the key is revoked in the console like any other. It
-still holds no more than the person covers at each exchange (S8), so it narrows when their own grants end and stops
-when they are disabled. The
-provisioning key is exempt too: the local stack's machine key is made with it and does not expire. Control's own
-workload and membership keys, an application's keys (`issueKey`, share links) and an agent's requested key keep at most
+holds no more than its issuer covers at each exchange (S8): everything while the issuer holds `iam.admin`, then what
+they hold at the key's application, and nothing once they are disabled; a rotation makes the rotating administrator its
+issuer. An expiry is at most 2038-01-19, the largest IAM stores. The provisioning key is exempt too: the local stack's
+machine key is made with it and does not expire. Control's own workload and membership keys, an application's keys (`issueKey`, share links) and an agent's requested key keep at most
 30 days. A rotation keeps the key's expiry unless it states a new one, under the same rule: a person rotates to any
 future expiry or none, and a machine caller only to one at most 30 days ahead, stated or kept, so it never turns a key
 without expiry into a fresh secret of its own.

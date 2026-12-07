@@ -373,10 +373,13 @@ export async function rotateApiKeyUseCase(c: AdminContext, input: RotateApiKeyIn
 		return fail(409, 'principal is disabled')
 	}
 	const nowSeconds = Math.floor(Date.now() / 1000)
-	if (input.expiresAt !== undefined && input.expiresAt !== null && input.expiresAt <= nowSeconds) {
-		return fail(400, 'expiresAt must be in the future')
-	}
 	// A stated expiry takes the rule provisioning takes: a machine caller's at most 30 days ahead, a person's any or none.
+	if (input.expiresAt !== undefined && input.expiresAt !== null && !boundsKeyExpiry(c)) {
+		const problem = futureExpiryProblem(input.expiresAt, nowSeconds)
+		if (problem !== null) {
+			return fail(400, problem)
+		}
+	}
 	if (input.expiresAt !== undefined && boundsKeyExpiry(c)) {
 		const problem = input.expiresAt === null
 			? 'a machine caller rotates a key to an expiry at most 30 days ahead, never to none'
