@@ -57,8 +57,9 @@ const LIFETIME_LABELS: Record<OAuthDeviceGrantLifetime, string> = {
  * `/oauth/device`: a signed-in person enters the code a device shows, reads what it asks for and decides. A GET never
  * decides. It looks up the code its URL carries (`verification_uri_complete`) only when the person started the
  * navigation (`personStarted`, a click on another site's link included) or carried it across their sign-in
- * (`DEVICE_LINK_COOKIE`). Another site's page reaches the lookup only through the person's click or a completed
- * sign-in, one entry each; anything it navigates by script gets the entry form and spends nothing.
+ * (`DEVICE_LINK_COOKIE`). Another site's page reaches the lookup only through a user activation on it (a click or a
+ * keypress, which its script may turn into the navigation) or a completed sign-in, one entry each; a navigation without
+ * one gets the entry form and spends nothing.
  */
 export async function handleDevicePage(request: Request, services: Services, config: OAuthConfig): Promise<Response> {
 	if (request.method !== 'GET' && request.method !== 'POST') {
@@ -200,9 +201,10 @@ function tooManyEntries(services: Services): Promise<Response> {
 
 /**
  * A navigation the person started: a link opened from the terminal or typed (`none`), IAM's own password or passkey
- * sign-in sending them back (`same-origin`), or a click on a link in another site's page, which the browser alone marks
- * user-activated (`cross-site` with `Sec-Fetch-User: ?1`, a top-level document navigation), so a script there cannot
- * spend an entry without the person's click. Anything else, a browser without `Sec-Fetch-*` included, gets the entry form.
+ * sign-in sending them back (`same-origin`), or a top-level document navigation from another site's page that the
+ * browser alone marks user-activated (`cross-site` with `Sec-Fetch-User: ?1`): a click on a link there, or a script
+ * acting on the person's click or keypress, one navigation per activation. Anything else, a browser without
+ * `Sec-Fetch-*` included, gets the entry form.
  */
 function personStarted(request: Request): boolean {
 	const site = request.headers.get('Sec-Fetch-Site')

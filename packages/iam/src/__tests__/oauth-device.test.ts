@@ -236,7 +236,7 @@ describe('the device page', () => {
 			}
 		}
 		expect((await page({ user_code: codes.user_code })).status).toBe(200)
-		// Signed out, a click on another site's link carries the link across the sign-in; a scripted navigation does not.
+		// Signed out, a click on another site's link sets the cookie that carries the link; a navigation without activation sets none.
 		const clicked = await call(new Request(codes.verification_uri_complete, { headers: click }))
 		expect(clicked.headers.get('set-cookie')).toStartWith('__Host-fabrika_device_link=')
 		expect((await call(new Request(codes.verification_uri_complete, { headers: scripted }))).headers.get('set-cookie')).toBeNull()

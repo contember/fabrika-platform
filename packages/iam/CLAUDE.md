@@ -1030,8 +1030,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   goes straight to the decision, the code shown large to compare with the terminal (RFC 8628 §5.4). A signed-out
   person-started GET sets `__Host-fabrika_device_link` (the code's hash, 10 min) on its redirect to sign in, so the
   return from an OIDC provider, which arrives `cross-site`, does the same; the next GET spends it. Any other GET
-  renders the code form and spends nothing: another site's page cannot burn the budget by script, since each entry it
-  causes takes the person's click or a completed sign-in (or a sign-out, then a sign-in), as the person's own link. The same-origin POST
+  renders the code form and spends nothing: another site's page cannot burn the budget by script alone, since each entry
+  it causes takes a user activation on it (a click or a keypress) or a completed sign-in (or a sign-out, then a sign-in).
+  The cookie matters only for a sign-in return the browser does not mark user-activated. The same-origin POST
   counts the entry before it looks the code up, at most twenty entries per person per 10 minutes (then
   even a right code is refused), shows the scopes, the resulting actions narrowed by the person's live permissions, a warning for a scope bound
   to no value, the end of the approving login, and a lifetime of 1 h, 24 h or 7 days, 1 h only for `admin`, and
