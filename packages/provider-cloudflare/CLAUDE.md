@@ -340,7 +340,9 @@ this one import.
   The sandbox may have no network: `build --fetch-tools` fetches TypeScript and the checker at their pinned releases
   into the build user's `bun x` cache while it still has network.
   The error names the check (`tests`, `tsc`, `fabrika-check`, `schema types are stale`) and keeps
-  the last 2,000 characters of its output. The checker release is `approvedAccess.checker`: a Control older than the
+  the last 2,000 characters of its output. A stale schema first runs the CLI's `SCHEMA_TYPES_WRITE` and logs the file it
+  wrote as `printedSchemaTypes` (`printRegeneratedSchemaTypes`: the file removed before, read without following a link,
+  at most 1 MiB), so an MCP author commits it from the run log; the run still fails. The checker release is `approvedAccess.checker`: a Control older than the
   runner sends none, and the step then fails saying to upgrade Control; it never skips the checker. A release before
   `checksSqliteSchema` (`0.9.0-dev.5`; every `cloudflare.<n>`) has a CLI that checks no SQLite schema, so that check is
   left out and the log says so (ADR-0062). The schema check gets `--config=<config>` only for a config of another name,

@@ -258,6 +258,7 @@ Which promise the types, the checker, boot, the runtime or the approver keeps, a
 - Never log an error object, a request, headers or the environment.
 - Never edit a generated file (`src/db/schema.generated.ts`, `fabrika/entry.generated.ts`,
   `fabrika/migrations.generated.ts`, `fabrika/contract.generated.ts`, `fabrika/connect/`) or a committed migration. Regenerate the file; write a new migration.
+  Without a shell, commit the schema types a failed build printed, as "The loop" says; that copy is no edit.
 
 ## Ask the human first
 
@@ -318,6 +319,14 @@ bun test --isolate                                          # no database URL; t
 ```
 
 A generated file changes only through its command (`codegen`); running it is the loop, not an edit.
+
+**Without a shell** (an MCP workspace) `codegen` cannot run, and a schema change takes two stage deploys. Commit the
+migration without the policy of a table or column it adds: the deploy reads `src/db/tables.ts` against the committed
+schema types and refuses a table or column they lack. The build fails with `schema types are stale`, and its log prints
+the regenerated `src/db/schema.generated.ts` between two `fabrika: the regenerated …` lines, each line of the file
+numbered (`00001|`). Read every line between them (page back with `before`, not `failuresOnly`), commit as that file
+the text after the first `|` of each line, in order, ending with a newline, then write the policy and deploy again.
+A `dev` sandbox's check prints nothing: deploy to stage for the file.
 Format and lint only the files you wrote, with the repository's own tools: in the fabrika-platform repository
 `bunx dprint fmt <files>` and `bunx oxlint <files>`, and never a generated file. An application outside that
 repository has neither configuration: use the formatter its own repository configures, or none, and never add a configuration unasked; tsc and `fabrika-check` are its gates. `FABRIKA_APP_ID` is lowercase letters, digits and `-`. An applied file is immutable: while you still
@@ -355,8 +364,6 @@ conditions, `readThrough`, `reveals` and `memberReveals`).
 - Jobs are cron only and app-wide: no `ctx.jobs.enqueue`, no job per scope. A `ctx.kick` starts a run of its job, now
   or at `{ at }`; it carries nothing, and the job finds its work in a queue table with `claim`. A list write is off the road (`sql`).
 - A read across tables (a join, a filter over a related table, an aggregate over several) is off the road (`sql`).
-- An MCP workspace has no shell, so `codegen` cannot run there. Tell the human; never write a
-  generated file by hand.
 
 ---
 

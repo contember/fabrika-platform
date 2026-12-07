@@ -237,6 +237,18 @@ namespace whose proxy is pinned to a release that cannot serve sandboxes is refu
 nothing. When the Box host has no room for one more running sandbox, `bind_dev` says so: abandon idle workspaces,
 or ask the operator to size the `zbox` service.
 
+## Generated files
+
+A workspace has no shell, so its author cannot run `fabrika db codegen`, and `src/db/schema.generated.ts` must be right
+in the commit itself: the deploy reads the table policies of `src/db/tables.ts` against it. When the build's schema
+check finds it stale, the build writes it afresh with the application's own CLI and prints it in the run log between two
+`fabrika: the regenerated …` lines, each line numbered (`00001|`), because the run log drops an empty line and the
+Zerops relay a repeated one; then the check fails (`printedSchemaTypes` of `@fabrika/app/build`: the check step on
+Cloudflare, the throwaway database command of a Zerops build). The author reads it with `get_deployment`, commits it,
+then the policy of a new table, and deploys again: a schema change costs one failed stage deploy. A Zerops build that
+checks the schema at container start (a base without `postgresql18`) and a dev sandbox print nothing.
+`fabrika/migrations.generated.ts` is not committed on Cloudflare: every build writes it from `db/migrations/`.
+
 ## Failures
 
 A refused call is a tool error with one short line. A failure the client did not cause says what failed and whether a

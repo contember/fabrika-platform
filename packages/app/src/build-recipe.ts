@@ -29,6 +29,28 @@ const PLATFORM_TSCONFIG = 'fabrika/tsconfig.platform.json'
 /** The application CLI's arguments that fail when the committed schema types are stale, run from the application root. */
 export const SCHEMA_TYPES_CHECK: readonly string[] = ['db', 'codegen', '--verify']
 
+/** The application CLI's arguments that write the schema types afresh, run from the application root. */
+export const SCHEMA_TYPES_WRITE: readonly string[] = ['db', 'codegen']
+
+/** What `SCHEMA_TYPES_WRITE` writes, relative to the application root (`SCHEMA_FILE` of `@fabrika/db/codegen`). */
+export const SCHEMA_TYPES_FILE = 'src/db/schema.generated.ts'
+
+/** The line before the schema types a failed build prints. */
+export const schemaTypesBegin = (path: string): string =>
+	`fabrika: the regenerated ${path} follows; commit the text after the first "| " of each line`
+
+/** The line after them. */
+export const schemaTypesEnd = (path: string): string => `fabrika: the regenerated ${path} ends; commit it as that file, then deploy again`
+
+/**
+ * The schema types a failed build prints, so an author without a shell (an MCP workspace) commits the file from the
+ * log. Each line is numbered: the run log drops an empty line, and the Zerops relay drops a repeated one.
+ */
+export function printedSchemaTypes(path: string, source: string): readonly string[] {
+	const lines = source.endsWith('\n') ? source.slice(0, -1).split('\n') : source.split('\n')
+	return [schemaTypesBegin(path), ...lines.map((line, index) => `${String(index + 1).padStart(5, '0')}| ${line}`), schemaTypesEnd(path)]
+}
+
 /** The Alpine package of the throwaway PostgreSQL: the major of the platform's application databases (`postgresql:*@18`). */
 const BUILD_POSTGRES_PACKAGE = 'postgresql18'
 /** The throwaway cluster's directory, outside the source root, so nothing of it is deployed. */
@@ -220,6 +242,24 @@ const CLI_RELEASE_CHECK = 'bun -e "'
 	+ '"'
 
 /**
+ * After a failed schema check: the application CLI writes the schema types afresh, and the build log prints them as
+ * `printedSchemaTypes` does. The file is removed first, so a link left in its place is not written through.
+ */
+const printSchemaTypesCommand = ((): string => {
+	const file = SCHEMA_TYPES_FILE
+	const markers = [schemaTypesBegin(file), schemaTypesEnd(file)]
+	if (markers.some((marker) => marker.includes("'"))) throw new Error('a schema types marker must hold no single quote')
+	return [
+		`rm -f ${file}`,
+		`if ${[FABRIKA_BIN, ...SCHEMA_TYPES_WRITE].join(' ')} >/dev/null && [ -f ${file} ] && [ ! -L ${file} ]; then`,
+		`{ echo '${markers[0]}'; awk '{ printf "%05d| %s\\n", NR, $0 }' ${file}; echo '${markers[1]}'; } >&2`,
+		'else',
+		`echo "fabrika: the schema types could not be regenerated" >&2`,
+		'fi',
+	].join('\n')
+})()
+
+/**
  * One build command that migrates a throwaway PostgreSQL from scratch with the application's migrations, runs the schema
  * check on it and stops it. It is one command because each build command runs in its own shell. The cluster listens on
  * a unix socket in a private directory only, behind a random password. A failed step names itself. The cleanup is armed
@@ -247,7 +287,11 @@ const buildSchemaChecksCommand = (appId: string): string => {
 		`pg_ctl --pgdata=${data} --log=${BUILD_POSTGRES_DIR}/server.log --wait --options="-c listen_addresses= -c unix_socket_directories=${BUILD_POSTGRES_DIR} -c fsync=off" start >/dev/null || { cat ${BUILD_POSTGRES_DIR}/server.log >&2; exit 1; }`,
 		`export FABRIKA_APP_ID=${appId} FABRIKA_APP_DATABASE_URL="postgresql://fabrika:$PW@localhost/postgres?path=${BUILD_POSTGRES_DIR}"`,
 		`${MIGRATE.join(' ')} ${failed('the migrations (fabrika db migrate)')}`,
-		`${[FABRIKA_BIN, ...SCHEMA_TYPES_CHECK].join(' ')} ${failed('schema types are stale (fabrika db codegen --verify)')}`,
+		`if ! ${[FABRIKA_BIN, ...SCHEMA_TYPES_CHECK].join(' ')}; then`,
+		printSchemaTypesCommand,
+		`echo "fabrika: the build check failed: schema types are stale (fabrika db codegen --verify)" >&2`,
+		'exit 1',
+		'fi',
 		`${stop('fast')} || ${stop('immediate')}`,
 	].join('\n')
 	// Zerops may resolve a braced `${name}` in a build command as its own variable; an unbraced `$NAME` reaches the shell.

@@ -113,7 +113,7 @@ describe('the generated execution descriptor of a contract application', () => {
 					`cd /tmp && bun x --bun -p @fabrika/check@${FABRIKA_CHECK_VERSION} fabrika-check /build/source`,
 					expect.stringMatching(/^bun -e ".*release\('@fabrika\/cli'\).*Bun\.semver\.order\(cli, app\) < 0.*"$/),
 					expect.stringMatching(
-						/^set -eu\n.*sudo apk add --no-cache --quiet postgresql18\n.*fabrika db codegen --verify .*--mode=fast stop >\/dev\/null \|\| pg_ctl \S+ --mode=immediate stop >\/dev\/null$/s,
+						/^set -eu\n.*sudo apk add --no-cache --quiet postgresql18\n.*fabrika db codegen --verify;.*fabrika db codegen >\/dev\/null .*--mode=fast stop >\/dev\/null \|\| pg_ctl \S+ --mode=immediate stop >\/dev\/null$/s,
 					),
 					"printf '%s\\n' '#!/bin/sh' 'set -eu' 'cd /var/www' 'FABRIKA_APP_ID=notes exec ./node_modules/.bin/fabrika db migrate' > fabrika/migrate.generated.sh",
 					"printf '%s\\n' '#!/bin/sh' 'set -eu' 'cd /var/www' 'exec bun --max-http-header-size=65536 fabrika/entry.generated.ts' > fabrika/start.generated.sh",

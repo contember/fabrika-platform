@@ -155,7 +155,8 @@ bun test
   Postgres-backed test files did not run …`: the tests run before any database, and no later step runs them. With a
   database, the build's last check is one command that installs `postgresql18`, starts a throwaway cluster on a unix
   socket behind a random password, migrates it from scratch, runs `fabrika db codegen --verify` on it and stops it, so
-  a failed one fails the build; the init command runs only `fabrika db migrate`, which checks the live schema for
+  a failed one fails the build, after the CLI wrote the schema types afresh and the log printed them as
+  `printedSchemaTypes` does; the init command runs only `fabrika db migrate`, which checks the live schema for
   database code no migration declares on every run, so code created outside a migration still stops the activation.
   That holds only for an application whose `migrate` does it (`MIGRATE_CHECKS_DATABASE_CODE_SINCE`, read from
   `ProviderApprovedAccess.framework`); an older one, or one whose pin Control has not recorded, keeps `codegen --verify`

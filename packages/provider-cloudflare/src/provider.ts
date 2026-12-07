@@ -6,7 +6,10 @@ import {
 	type ContractCheck,
 	contractChecks,
 	GENERATED_ENTRY_FILE,
+	printedSchemaTypes,
 	SCHEMA_TYPES_CHECK,
+	SCHEMA_TYPES_FILE,
+	SCHEMA_TYPES_WRITE,
 } from '@fabrika/app/build'
 import {
 	API_KEY_PREFIX,
@@ -40,7 +43,8 @@ import {
 import { isPolicyOrigin } from '@fabrika/proxy-core/headers'
 import { contractProxyTable, FABRIKA_PROXY_MANIFEST_JSON } from '@fabrika/proxy-core/manifest'
 import { createHash } from 'node:crypto'
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { mkdir, open, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { DurableObject, type GeneratedConfig, R2Bucket, ServiceReference, VersionMetadata, Worker } from 'oblaka-iac'
 import { assertLiteralAssets } from './assets'
@@ -361,6 +365,46 @@ const runCheckoutCommand = async (
 	return await cf.runCommand({ command, args: [...args], cwd, ...entryBuildEnvironment(), signal: run.signal })
 }
 
+/** The largest schema types file a failed check prints. */
+const MAX_PRINTED_SCHEMA_BYTES = 1024 * 1024
+
+/** A regular file's text, never through a link, or null for anything else or a file over `maxBytes`. */
+const readRegularFile = async (path: string, maxBytes: number): Promise<string | null> => {
+	const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null)
+	if (handle === null) return null
+	try {
+		const stats = await handle.stat()
+		if (!stats.isFile() || stats.size > maxBytes) return null
+		return await handle.readFile('utf8')
+	} finally {
+		await handle.close()
+	}
+}
+
+/**
+ * After a failed schema check the application's CLI writes the schema types afresh in the build sandbox, and the log
+ * prints them (`printedSchemaTypes`), so an author without a shell (an MCP workspace) commits the file from the run's
+ * log. The run still fails: the commit Control approved holds the stale file, and its table policies were read with it.
+ */
+const printRegeneratedSchemaTypes = async (
+	cf: Pick<CloudflareCollaborators, 'runCommand'>,
+	run: CheckRun,
+	target: CheckTarget,
+	cli: string,
+	config: readonly string[],
+): Promise<void> => {
+	const path = resolve(target.cwd, SCHEMA_TYPES_FILE)
+	// Removed first, so a link the tests left in its place is neither written through nor read.
+	await rm(path, { force: true }).catch(() => undefined)
+	const written = await runCheckoutCommand(cf, run, target.cwd, cli, [...SCHEMA_TYPES_WRITE, ...config])
+	const source = written.exitCode === 0 ? await readRegularFile(path, MAX_PRINTED_SCHEMA_BYTES) : null
+	if (source === null) {
+		run.log('  the schema types could not be regenerated')
+		return
+	}
+	for (const line of printedSchemaTypes(relative(target.root, path), source)) run.log(line)
+}
+
 /** Why the CLI of `release` cannot run the schema checks of the config `config`, or null when it can (ADR-0062). */
 const schemaCheckGap = (release: string | undefined, config: string): string | null => {
 	if (release === undefined || !checksSqliteSchema(release)) return `the CLI of framework ${release ?? '(unnamed)'} does not check a SQLite schema`
@@ -440,7 +484,10 @@ export const runChecks = async (target: CheckTarget, run: CheckRun, cf: Pick<Clo
 		return
 	}
 	const result = await runCheckoutCommand(cf, run, target.cwd, cli, schemaTypes)
-	if (result.exitCode !== 0) throw checkError('schema types are stale', result)
+	if (result.exitCode !== 0) {
+		await printRegeneratedSchemaTypes(cf, run, target, cli, config)
+		throw checkError('schema types are stale', result)
+	}
 }
 
 /**

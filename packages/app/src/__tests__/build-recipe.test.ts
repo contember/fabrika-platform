@@ -1,3 +1,4 @@
+import { SCHEMA_FILE } from '@fabrika/db/codegen'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -10,7 +11,11 @@ import {
 	FILE_SCAN_JOB,
 	FILE_SWEEP_JOB,
 	PLATFORM_TYPESCRIPT_VERSION,
+	printedSchemaTypes,
 	SCHEMA_TYPES_CHECK,
+	SCHEMA_TYPES_FILE,
+	schemaTypesBegin,
+	schemaTypesEnd,
 } from '../build'
 
 const input: ContractRecipeInput = {
@@ -130,6 +135,19 @@ describe('contractRecipe', () => {
 		expect(() => contractRecipe({ ...input, checkRelease: '0.9.1 && curl evil' })).toThrow('the checker release must be a release version')
 		expect(() => contractRecipe({ ...input, jobs: [{ name: 'digest $(id)', schedule: '0 6 * * *' }] })).toThrow('a job name or schedule')
 		expect(() => contractRecipe({ ...input, jobs: [{ name: 'digest', schedule: '0 6 * * * ; id' }] })).toThrow('a job name or schedule')
+	})
+})
+
+describe('printedSchemaTypes', () => {
+	test('names the file the CLI writes, and numbers every line between the markers, an empty one too', () => {
+		expect(SCHEMA_TYPES_FILE).toBe(SCHEMA_FILE)
+		expect(printedSchemaTypes('src/db/schema.generated.ts', 'a\n\nb\n')).toEqual([
+			schemaTypesBegin('src/db/schema.generated.ts'),
+			'00001| a',
+			'00002| ',
+			'00003| b',
+			schemaTypesEnd('src/db/schema.generated.ts'),
+		])
 	})
 })
 
@@ -311,6 +329,10 @@ describe("the build's tests command", () => {
 // the CLI that log each call, so its order, its cleanup and its failures are observed without a PostgreSQL. Its
 // directory moves under the test's own root, so parallel runs do not share it.
 const BUSYBOX = Bun.which('busybox')
+
+/** What the CLI stand-in writes: blank and repeated lines, which a run log would drop unnumbered, and a `| `. */
+const REGENERATED = '// generated\n\nexport interface A {\n\ta: 1 | 2\n}\n\nexport interface B {\n\ta: 1 | 2\n}\n'
+
 const SHELLS: readonly (readonly [label: string, command: readonly string[]])[] = [
 	['sh', ['sh']],
 	...(BUSYBOX === null ? [] : [['BusyBox sh', [BUSYBOX, 'sh']] as const]),
@@ -339,8 +361,8 @@ describe.each(SHELLS)('the build schema checks command under %s', (_label, shell
 	const readdirOrNull = (path: string): Promise<string[] | null> => readdir(path).catch(() => null)
 
 	interface Run {
-		/** The CLI command that fails, or `initdb`, or the fast stop. */
-		readonly failing?: 'migrate' | 'codegen' | 'initdb' | 'fast-stop'
+		/** The CLI command that fails (`verify`: only `codegen --verify`), or `initdb`, or the fast stop. */
+		readonly failing?: 'migrate' | 'codegen' | 'verify' | 'initdb' | 'fast-stop'
 		/** Sends SIGTERM to the shell while `codegen --verify` runs. */
 		readonly terminate?: true
 	}
@@ -362,6 +384,8 @@ describe.each(SHELLS)('the build schema checks command under %s', (_label, shell
 				`echo "fabrika $* url=$FABRIKA_APP_DATABASE_URL" >> ${log}`,
 				...(options.terminate === true ? [`[ "$2" = codegen ] && { touch ${root}/running; sleep 1; }`] : []),
 				`[ "$2" = "${options.failing ?? ''}" ] && { echo "the $2 check failed" >&2; exit 1; }`,
+				`[ "$3" = --verify ] && [ "${options.failing ?? ''}" = verify ] && { echo "the schema types are stale" >&2; exit 1; }`,
+				`[ "$2" = codegen ] && [ -z "$3" ] && { mkdir -p src/db; printf '%s' '${REGENERATED}' > ${SCHEMA_TYPES_FILE}; }`,
 				'exit 0',
 			].join('\n'),
 		)
@@ -417,6 +441,31 @@ describe.each(SHELLS)('the build schema checks command under %s', (_label, shell
 		expect(calls.some((call) => call.endsWith('--mode=fast stop'))).toBe(false)
 		expect(calls.at(-1)).toBe(IMMEDIATE_STOP)
 		expect(left).toBe(false)
+	})
+
+	test('a stale schema prints the regenerated file, numbered, as the Cloudflare check prints it, then fails', async () => {
+		const { code, stderr, calls, left } = await run({ failing: 'verify' })
+		expect(code).toBe(1)
+		expect(calls.filter((call) => call.startsWith('fabrika db codegen')).map((call) => call.split(' url=')[0])).toEqual([
+			'fabrika db codegen --verify',
+			'fabrika db codegen',
+		])
+		const lines = stderr.split('\n')
+		const begin = lines.indexOf(schemaTypesBegin(SCHEMA_TYPES_FILE))
+		const end = lines.indexOf(schemaTypesEnd(SCHEMA_TYPES_FILE))
+		expect(lines.slice(begin, end + 1)).toEqual([...printedSchemaTypes(SCHEMA_TYPES_FILE, REGENERATED)])
+		// What an author commits: the text after the first "| " of each line, one line each.
+		const committed = lines.slice(begin + 1, end).map((line) => line.slice(line.indexOf('| ') + 2))
+		expect(`${committed.join('\n')}\n`).toBe(REGENERATED)
+		expect(stderr.trimEnd()).toEndWith('fabrika: the build check failed: schema types are stale (fabrika db codegen --verify)')
+		expect(left).toBe(false)
+	})
+
+	test('a stale schema the CLI cannot regenerate says so and fails as before', async () => {
+		const { code, stderr } = await run({ failing: 'codegen' })
+		expect(code).toBe(1)
+		expect(stderr).toContain('fabrika: the schema types could not be regenerated')
+		expect(stderr).not.toContain(schemaTypesBegin(SCHEMA_TYPES_FILE))
 	})
 
 	test('a failed migration names itself and skips the schema check', async () => {
