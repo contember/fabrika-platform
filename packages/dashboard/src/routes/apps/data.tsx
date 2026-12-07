@@ -1183,6 +1183,9 @@ export function RestoreEffect({ time }: { time: RestoreInstant }) {
 				</li>
 			</ol>
 			<p>
+				The rewind lands only approximately at that time: rows written within about a minute before it may be missing from the original.
+			</p>
+			<p>
 				Bringing rows from the rewound original into the clone is the application's own step. Going back is a new restore, never a switch.
 			</p>
 		</>

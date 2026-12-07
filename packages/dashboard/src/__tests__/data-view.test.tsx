@@ -892,6 +892,7 @@ describe('the side restore', () => {
 		expect(html).toContain('rewinds the original')
 		expect(html).toContain('<code>inspect</code>')
 		expect(html).toContain('kept for inspection')
+		expect(html).toContain('rows written within about a minute before it may be missing')
 	})
 
 	test('the restore shows only to a data.manage holder at the environment, as a button that opens its dialog', () => {
