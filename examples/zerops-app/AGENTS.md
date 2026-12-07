@@ -1,4 +1,4 @@
-<!-- Generated from skill/ of @fabrika/app 0.9.0-dev.78. Change those files, not this one. -->
+<!-- Generated from skill/ of @fabrika/app 0.9.0-dev.79. Change those files, not this one. -->
 
 # Fabrika application rules
 

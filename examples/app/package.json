@@ -12,17 +12,17 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@fabrika/app": "0.9.0-dev.78",
-		"@fabrika/db": "0.9.0-dev.78",
-		"@fabrika/provider-cloudflare": "0.9.0-dev.78",
+		"@fabrika/app": "0.9.0-dev.79",
+		"@fabrika/db": "0.9.0-dev.79",
+		"@fabrika/provider-cloudflare": "0.9.0-dev.79",
 		"kysely": "0.29.6",
 		"zod": "^3.25.76"
 	},
 	"devDependencies": {
 		"@cloudflare/workers-types": "^4.20260702.1",
-		"@fabrika/check": "0.9.0-dev.78",
-		"@fabrika/cli": "0.9.0-dev.78",
-		"@fabrika/platform": "0.9.0-dev.78",
+		"@fabrika/check": "0.9.0-dev.79",
+		"@fabrika/cli": "0.9.0-dev.79",
+		"@fabrika/platform": "0.9.0-dev.79",
 		"@types/bun": "^1.4.3",
 		"lopata": "^0.30.1",
 		"oblaka-iac": "^0.0.22",
