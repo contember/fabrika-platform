@@ -272,6 +272,24 @@ code {
 	overflow-wrap: anywhere;
 }
 
+/* A device's code, large enough to compare with the terminal at a glance. */
+.user-code {
+	padding: 0.75rem 1rem;
+	border: 1px solid var(--rule);
+	border-radius: var(--r-2);
+	font-size: 0.875rem;
+}
+
+.user-code code {
+	display: block;
+	margin-top: 0.25rem;
+	padding: 0;
+	color: var(--ink);
+	font-size: 1.75rem;
+	letter-spacing: 0.08em;
+	background: none;
+}
+
 ul {
 	margin: 0 0 0.75rem;
 	padding: 0;

@@ -1021,8 +1021,11 @@ fails if that stops being true — it is the guard, not documentation of one.
   (`OAUTH_DEVICE_ATTEMPT_TTL_SECONDS`), each polled every five seconds. Starts are counted per client address first, where the composition names one (30 per 10 minutes), and only
   an admitted start counts against the client's bucket (10 000 per 10 minutes, then one minute refused): with one client
   that bucket is installation-wide and bounds a flood's rows, so it must never be small enough for a burst to fill.
-  `/oauth/device` needs an IAM login: GET only renders the code form, so a link neither decides nor spends anything; the
-  same-origin POST counts the entry before it looks the code up, at most twenty entries per person per 10 minutes (then
+  `/oauth/device` needs an IAM login. A GET never decides. With a well-formed `user_code` in the URL and a navigation the
+  person started (`Sec-Fetch-Site` `none` or `same-origin`, `personStarted`) it counts an entry, looks the code up and
+  goes straight to the decision, the code shown large to compare with the terminal (RFC 8628 §5.4); any other GET
+  renders the code form and spends nothing, so a link on another site cannot burn the budget. The same-origin POST
+  counts the entry before it looks the code up, at most twenty entries per person per 10 minutes (then
   even a right code is refused), shows the scopes, the resulting actions narrowed by the person's live permissions, a warning for a scope bound
   to no value, the end of the approving login, and a lifetime of 1 h, 24 h or 7 days, 1 h only for `admin`, and
   30 days too for `agent-cli` (`maxLifetime`, refused above it at approval); for `agent-cli` it shows the application case (ADR-0090: the

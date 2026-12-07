@@ -53,8 +53,10 @@ const LIFETIME_LABELS: Record<OAuthDeviceGrantLifetime, string> = {
 }
 
 /**
- * `/oauth/device`: a signed-in person enters the code a device shows, reads what it asks for and decides. GET only
- * renders the entry form, so a link can neither decide nor spend the person's code-entry budget.
+ * `/oauth/device`: a signed-in person enters the code a device shows, reads what it asks for and decides. A GET never
+ * decides. It looks up the code its URL carries (`verification_uri_complete`) only when the person started the
+ * navigation (`personStarted`), so a link on another site can neither skip the entry form nor spend the person's
+ * code-entry budget.
  */
 export async function handleDevicePage(request: Request, services: Services, config: OAuthConfig): Promise<Response> {
 	if (request.method !== 'GET' && request.method !== 'POST') {
@@ -70,18 +72,22 @@ export async function handleDevicePage(request: Request, services: Services, con
 		return new Response(null, { status: 302, headers: redirectHeaders(`${services.config.issuer}/auth/login?redirect=${encodeURIComponent(back)}`) })
 	}
 	if (signedIn === 'refused') return page(services, 'Not allowed', '<p>This account cannot authorize devices.</p>', 403)
+	const sessionEnd = sessionEndsAt(signedIn.session, services.config)
 	if (request.method === 'GET') {
 		const offered = new URL(request.url).searchParams.get('user_code')
 		const code = offered === null ? null : normalizeUserCode(offered)
-		return entryPage(services, signedIn.principal, code === null ? '' : formatUserCode(code), null)
+		if (code === null || !personStarted(request)) return entryPage(services, signedIn.principal, code === null ? '' : formatUserCode(code), null)
+		const linked = await enterUserCode(services, signedIn.principal.id, code)
+		if (linked.kind === 'throttled') return tooManyEntries(services)
+		if (linked.kind === 'unknown') return entryPage(services, signedIn.principal, '', CODE_NOT_VALID)
+		return consentPage(services, config, signedIn.principal, linked.attempt, linked.userCode, sessionEnd)
 	}
 	const form = await readForm(request)
 	const rawCode = form?.get('user_code') ?? ''
 	const entry = await enterUserCode(services, signedIn.principal.id, rawCode)
-	if (entry.kind === 'throttled') return page(services, 'Too many attempts', '<p>Too many wrong codes. Wait ten minutes and try again.</p>', 429)
-	if (entry.kind === 'unknown') return entryPage(services, signedIn.principal, '', 'That code is not valid, or it has expired.')
+	if (entry.kind === 'throttled') return tooManyEntries(services)
+	if (entry.kind === 'unknown') return entryPage(services, signedIn.principal, '', CODE_NOT_VALID)
 	const decision = form?.get('decision')
-	const sessionEnd = sessionEndsAt(signedIn.session, services.config)
 	if (decision === null || decision === undefined) {
 		return consentPage(services, config, signedIn.principal, entry.attempt, entry.userCode, sessionEnd)
 	}
@@ -134,6 +140,26 @@ export async function handleDevicePage(request: Request, services: Services, con
 		`<p>The device has access. Return to your terminal; you can close this page.</p>
 		<p>Your <a href="${ACCOUNT_PATH}">account page</a> lists what has access to your account, and ends it.</p>`,
 	)
+}
+
+const CODE_NOT_VALID = 'That code is not valid, or it has expired.'
+
+function tooManyEntries(services: Services): Promise<Response> {
+	return page(services, 'Too many attempts', '<p>Too many wrong codes. Wait ten minutes and try again.</p>', 429)
+}
+
+/**
+ * A navigation the person started: a link opened from the terminal or typed (`none`), or IAM's own sign-in sending them
+ * back (`same-origin`). A browser without `Sec-Fetch-Site` gets the entry form.
+ */
+function personStarted(request: Request): boolean {
+	const site = request.headers.get('Sec-Fetch-Site')
+	return site === 'none' || site === 'same-origin'
+}
+
+/** The code, large, for the person to compare with the one their terminal shows (RFC 8628 §5.4). */
+function codeToCompare(userCode: string): string {
+	return `<p class="user-code">Check that your terminal shows this code: <code>${escapeHtml(formatUserCode(userCode))}</code></p>`
 }
 
 async function signedInPerson(
@@ -198,9 +224,9 @@ async function consentPage(
 		'Authorize device',
 		`<h1>Authorize the fabrika command-line client</h1>
 		<p>Signed in as <strong>${escapeHtml(principal.label)}</strong>.</p>
+		${codeToCompare(userCode)}
 		<p>A device asks to act as you in <strong>${escapeHtml(attempt.app)}</strong>. It started this request at
-		<strong>${new Date(attempt.created_at * 1000).toISOString()}</strong> with the code <code>${escapeHtml(formatUserCode(userCode))}</code>.
-		Allow it only if you started it yourself.</p>
+		<strong>${new Date(attempt.created_at * 1000).toISOString()}</strong>. Allow it only if you started it yourself.</p>
 		<p>Scopes: ${request.scopes.map((token) => `<code>${escapeHtml(token)}</code>`).join(' ')}</p>
 		${admin ? ADMIN_WARNING : ''}
 		${warning}
@@ -376,11 +402,11 @@ async function agentConsentPage(
 		'Authorize agent',
 		`<h1>Authorize an agent in ${escapeHtml(name)}</h1>
 		<p>Signed in as <strong>${escapeHtml(principal.label)}</strong>.</p>
+		${codeToCompare(userCode)}
 		<p>An agent asks to act as you in <strong>${escapeHtml(name)}</strong>${
 			environment === null ? '' : `, environment <strong>${escapeHtml(environment.env)}</strong>`
 		}, at <code>${escapeHtml(resource.resource)}</code>. It started this request at
-		<strong>${new Date(attempt.created_at * 1000).toISOString()}</strong> with the code <code>${escapeHtml(formatUserCode(userCode))}</code>.
-		Allow it only if you started it yourself.</p>
+		<strong>${new Date(attempt.created_at * 1000).toISOString()}</strong>. Allow it only if you started it yourself.</p>
 		${label}
 		<p>Client: <code>${escapeHtml(attempt.client_id)}</code></p>
 		${downgrade}
