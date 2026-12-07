@@ -50,11 +50,11 @@ export const SCHEMA_TYPES_UNWRITTEN = 'fabrika: the schema types could not be re
 
 /** Printed instead of a file over `MAX_PRINTED_SCHEMA_LINES` lines. */
 export const SCHEMA_TYPES_TOO_LARGE =
-	`fabrika: the regenerated schema types have more than ${MAX_PRINTED_SCHEMA_LINES} lines, too many to print; run fabrika db codegen in a shell`
+	`fabrika: the regenerated schema types have more than ${MAX_PRINTED_SCHEMA_LINES} lines, too many to print; someone with a shell runs fabrika db codegen`
 
 /** Printed instead when a line holds a value the run log masks and no split keeps it whole. */
 export const SCHEMA_TYPES_MASKED =
-	'fabrika: the regenerated schema types hold a value the run log masks, so they are not printed; run fabrika db codegen in a shell'
+	'fabrika: the regenerated schema types hold a value the run log masks, so they are not printed; someone with a shell runs fabrika db codegen'
 
 /** The Cloudflare runner masks, line by line, every variable value of at least this many characters (`makeRedactor`). */
 const MASKED_VALUE_MIN_LENGTH = 4
@@ -296,25 +296,31 @@ const CLI_RELEASE_CHECK = 'bun -e "'
 
 /**
  * After a failed schema check: the application CLI writes the schema types afresh, and the log prints them as
- * `printedSchemaTypes` does with nothing masked. The file is removed first, so a link left in its place is not written
- * through. The lines hold no `'` and no `$`: the init script writes each one with `printf` in single quotes.
+ * `printedSchemaTypes` does with nothing masked. The committed file is moved aside first, so a link left in its place is
+ * not written through, and put back after: the init script runs in the deployed directory. The lines hold no `'` and no
+ * `$`: the init script writes each one with `printf` in single quotes.
  */
 const printSchemaTypesLines = ((): readonly string[] => {
 	const file = SCHEMA_TYPES_FILE
+	const kept = `${file}.fabrika-kept`
+	const present = (path: string): string => `[ -e ${path} ] || [ -L ${path} ]`
 	const messages = [SCHEMA_TYPES_BEGIN, SCHEMA_TYPES_END, SCHEMA_TYPES_UNWRITTEN, SCHEMA_TYPES_TOO_LARGE]
 	if (messages.some((message) => /['"$`\\]/.test(message))) throw new Error('a schema types message must hold no quote, $, backquote or backslash')
-	const printed = 'fabrika: the schema types could not be printed'
 	return [
-		`rm -f ${file}`,
+		`rm -rf ${kept}`,
+		`if ${present(file)}; then mv ${file} ${kept}; fi`,
 		`if ${[FABRIKA_BIN, ...SCHEMA_TYPES_WRITE].join(' ')} >/dev/null && [ -f ${file} ] && [ ! -L ${file} ]; then`,
 		`if awk "END { exit (NR > ${MAX_PRINTED_SCHEMA_LINES}) }" ${file}; then`,
-		`{ echo "${SCHEMA_TYPES_BEGIN}"; awk "{ printf \\"%05d|\\", NR; print }" ${file}; echo "${SCHEMA_TYPES_END}"; } >&2 || echo "${printed}" >&2`,
+		// A command of an `||` list does not stop `set -e`, so the chain itself must say when the print broke off.
+		`{ echo "${SCHEMA_TYPES_BEGIN}" && awk "{ printf \\"%05d|\\", NR; print }" ${file} && echo "${SCHEMA_TYPES_END}"; } >&2 || echo "fabrika: the schema types could not be printed" >&2`,
 		'else',
 		`echo "${SCHEMA_TYPES_TOO_LARGE}" >&2`,
 		'fi',
 		'else',
 		`echo "${SCHEMA_TYPES_UNWRITTEN}" >&2`,
 		'fi',
+		`rm -rf ${file}`,
+		`if ${present(kept)}; then mv ${kept} ${file}; fi`,
 	]
 })()
 

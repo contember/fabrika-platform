@@ -45,7 +45,7 @@ import { isPolicyOrigin } from '@fabrika/proxy-core/headers'
 import { contractProxyTable, FABRIKA_PROXY_MANIFEST_JSON } from '@fabrika/proxy-core/manifest'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { DurableObject, type GeneratedConfig, R2Bucket, ServiceReference, VersionMetadata, Worker } from 'oblaka-iac'
 import { assertLiteralAssets } from './assets'
@@ -397,7 +397,8 @@ const readRegularFile = async (path: string, maxBytes: number): Promise<string |
 /**
  * After a failed schema check the application's CLI writes the schema types afresh in the build sandbox, and the log
  * prints them (`printedSchemaTypes`), so an author without a shell (an MCP workspace) commits the file from the run's
- * log. The caller decides whether the run fails.
+ * log. The caller decides whether the run fails; the committed file is put back either way, so a run that goes on
+ * bundles the commit Control approved.
  */
 const printRegeneratedSchemaTypes = async (
 	cf: Pick<CloudflareCollaborators, 'runCommand'>,
@@ -407,11 +408,19 @@ const printRegeneratedSchemaTypes = async (
 	config: readonly string[],
 ): Promise<void> => {
 	const path = resolve(target.cwd, SCHEMA_TYPES_FILE)
-	// Removed first, so a link the tests left in its place is neither written through nor read.
-	await rm(path, { force: true }).catch(() => undefined)
-	const written = await runCheckoutCommand(cf, run, target.cwd, cli, [...SCHEMA_TYPES_WRITE, ...config])
-	const source = written.exitCode === 0 ? await readRegularFile(path, MAX_PRINTED_SCHEMA_BYTES) : null
-	for (const line of source === null ? [SCHEMA_TYPES_UNWRITTEN] : printedSchemaTypes(source, run.masked)) run.log(line)
+	const aside = await mkdtemp(resolve(target.cwd, '.fabrika-schema-'))
+	const kept = resolve(aside, basename(path))
+	// Moved aside, so a link the tests left in its place is neither written through nor read.
+	const moved = await rename(path, kept).then(() => true, () => false)
+	try {
+		const written = await runCheckoutCommand(cf, run, target.cwd, cli, [...SCHEMA_TYPES_WRITE, ...config])
+		const source = written.exitCode === 0 ? await readRegularFile(path, MAX_PRINTED_SCHEMA_BYTES) : null
+		for (const line of source === null ? [SCHEMA_TYPES_UNWRITTEN] : printedSchemaTypes(source, run.masked)) run.log(line)
+	} finally {
+		await rm(path, { force: true })
+		if (moved) await rename(kept, path)
+		await rm(aside, { recursive: true, force: true })
+	}
 }
 
 /** Whether the application directory holds a migration: `fabrika db codegen` reads `db/migrations`. */

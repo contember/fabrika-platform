@@ -408,6 +408,8 @@ describe.each(SHELLS)('the build schema checks command under %s', (_label, shell
 		readonly regenerated?: string
 		/** Runs the init mode's verify script instead of the build command. */
 		readonly init?: true
+		/** The schema types the checkout commits; none by default. */
+		readonly committed?: string
 	}
 
 	const buildSchemaChecks = (root: string): string => {
@@ -424,9 +426,15 @@ describe.each(SHELLS)('the build schema checks command under %s', (_label, shell
 		return step.lines.map((line) => line === `cd ${input.runtimeRoot}` ? `cd ${root}` : line).join('\n')
 	}
 
-	const run = async (options: Run = {}): Promise<{ code: number; stderr: string; calls: string[]; left: boolean }> => {
+	const run = async (
+		options: Run = {},
+	): Promise<{ code: number; stderr: string; calls: string[]; left: boolean; schema: string | null; files: string[] }> => {
 		const root = await mkdtemp(join(tmpdir(), 'fabrika-build-schema-checks-'))
 		roots.push(root)
+		if (options.committed !== undefined) {
+			await mkdir(join(root, 'src', 'db'), { recursive: true })
+			await writeFile(join(root, SCHEMA_TYPES_FILE), options.committed)
+		}
 		const bin = join(root, 'bin')
 		await mkdir(bin)
 		await mkdir(join(root, 'node_modules', '.bin'), { recursive: true })
@@ -464,6 +472,8 @@ describe.each(SHELLS)('the build schema checks command under %s', (_label, shell
 			stderr,
 			calls,
 			left: (await readdirOrNull(join(root, 'postgres'))) !== null,
+			schema: await readFile(join(root, SCHEMA_TYPES_FILE), 'utf8').catch(() => null),
+			files: (await readdirOrNull(join(root, 'src', 'db'))) ?? [],
 		}
 	}
 
@@ -529,6 +539,19 @@ describe.each(SHELLS)('the build schema checks command under %s', (_label, shell
 		expect(stderr).toContain(SCHEMA_TYPES_TOO_LARGE)
 		expect(stderr).not.toContain(SCHEMA_TYPES_BEGIN)
 		expect(stderr.trimEnd()).toEndWith('schema types are stale (fabrika db codegen --verify)')
+	})
+
+	test('a stale schema leaves the committed file as it was, and nothing beside it', async () => {
+		for (const init of [undefined, true] as const) {
+			const { code, stderr, schema, files } = await run({ failing: 'verify', committed: 'stale\n', ...(init === undefined ? {} : { init }) })
+			expect(code).toBe(1)
+			expect(stderr).toContain(SCHEMA_TYPES_BEGIN)
+			expect(schema).toBe('stale\n')
+			expect(files).toEqual(['schema.generated.ts'])
+		}
+		const unwritten = await run({ failing: 'codegen', committed: 'stale\n' })
+		expect(unwritten.stderr).toContain(SCHEMA_TYPES_UNWRITTEN)
+		expect(unwritten.schema).toBe('stale\n')
 	})
 
 	test('the init mode verify script prints the same lines and stops the activation', async () => {

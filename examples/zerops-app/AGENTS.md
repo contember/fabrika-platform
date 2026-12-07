@@ -326,9 +326,7 @@ no policy, query or column of the new schema yet, and a dropped or renamed colum
 `src/db/tables.ts` against the committed schema types and refuses a table or column they lack. Deploy to stage: the
 build prints the regenerated `src/db/schema.generated.ts` between `fabrika: the regenerated schema types follow` and
 `… end`, and fails with `schema types are stale` (an application without a table policy yet deploys, and prints them
-all the same). Read every line between the two (page back with `before`, not `failuresOnly`). Each line is a
-five-digit number, `|` and a piece of the file: keep only the text after that `00001|`, join the pieces of one number
-without a break, put the numbers in order, one line each, and end with a newline. Commit that as the file, then the
+all the same). Read every line between the two (page back with `before`, not `failuresOnly`). Each line ends in a five-digit number, `|` and a piece of the file, after whatever prefix the log adds: keep only the text after that `00001|`, join the pieces of one number without a break, put the numbers in order, one line each, and end with a newline. The numbers run from `00001` without a gap; a gap is a lost line, so read again. Commit that as the file, then the
 policy and the code that uses the new schema, and deploy again. A `***` in a piece is a value the run log masked: stop
 and tell the human. A `dev` sandbox's check prints nothing: deploy to stage for the file.
 Format and lint only the files you wrote, with the repository's own tools: in the fabrika-platform repository

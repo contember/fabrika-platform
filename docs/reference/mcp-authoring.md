@@ -249,8 +249,7 @@ change costs one failed stage deploy.
 - **Every line is numbered** (`00001|`): the runner drops an empty log line, and the Zerops relay a repeated one.
 - **Cloudflare** prints from the check step, after `--verify` failed. The runner masks every variable and managed value
   of four characters or more in its log, public ones such as the application id included, so a line that holds one is
-  cut into pieces of the same number, none holding the whole value; the author joins them. A value no cut avoids prints
-  nothing. A contract without a table yet runs the check whenever `db/migrations` holds a file, and prints without
+  cut into pieces of the same number, none holding the whole value; the author joins them. A value no cut avoids (a four- or five-digit value that a line number holds, such as `0010`) prints nothing, and someone with a shell regenerates the file. A contract without a table yet runs the check whenever `db/migrations` holds a file, and prints without
   failing: the first table policy needs the types.
 - **Zerops** prints from the throwaway database command of the build, or from the verify script at container start on a
   base without `postgresql18`, which stops the activation as before. A print over 1,500 lines is refused, because the

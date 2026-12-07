@@ -376,6 +376,12 @@ const requireVersion = (deployRun: DeployRunContext<ZeropsRunState>, step: strin
 }
 
 /**
+ * The newest records each relay read asks for. A failed schema check prints up to `MAX_PRINTED_SCHEMA_LINES` lines at
+ * once, which must fit one window; the log service answered 10,000 (measured 2026-12-07).
+ */
+const RELAY_LOG_WINDOW = 2000
+
+/**
  * Relay ONE app version's build log into the run's progress sink.
  *
  * Scoped to the version being deployed: the runtime service's log window mixes every version that ever ran
@@ -393,12 +399,6 @@ const requireVersion = (deployRun: DeployRunContext<ZeropsRunState>, step: strin
  * the run log from repeating itself. Two genuinely identical lines with no timestamp collapse into one —
  * an acceptable trade for not printing the same window every three seconds.
  */
-/**
- * The newest records each relay read asks for. A failed schema check prints up to `MAX_PRINTED_SCHEMA_LINES` lines at
- * once, which must fit one window; the log service answered 10,000 (measured 2026-12-07).
- */
-const RELAY_LOG_WINDOW = 2000
-
 const relayLog = async (
 	env: StepEnv,
 	access: ZeropsLogAccess | null,

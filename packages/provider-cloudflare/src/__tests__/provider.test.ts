@@ -14,7 +14,7 @@ import type { SchemaReconcileInput } from '@fabrika/provider-contract'
 import { contractProxyTable, isApplicationEntry, OPS_ROW_MAX_BYTES, opsProxyRow, parseProxyManifestJson } from '@fabrika/proxy-core/manifest'
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, symlinkSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { D1Database, DurableObject, type GeneratedConfig, KVNamespace, Queue, R2Bucket, ServiceReference, VersionMetadata, Worker } from 'oblaka-iac'
@@ -2629,6 +2629,8 @@ describe("the check step: the application's tests, types, checker and schema bef
 		const regenerated = 'export interface Tasks {\n\tid: string\n}\n'
 		await mkdir(migrations, { recursive: true })
 		await writeFile(join(migrations, '20261207000000_tasks.sql'), 'create table tasks (id text primary key);\n')
+		await mkdir(dirname(path), { recursive: true })
+		await writeFile(path, 'export interface Stale {}\n')
 		try {
 			const result = await deploy(rec, config(), {
 				contract: tableless,
@@ -2646,6 +2648,9 @@ describe("the check step: the application's tests, types, checker and schema bef
 			const start = rec.logs.indexOf(SCHEMA_TYPES_BEGIN)
 			expect(rec.logs.slice(start, start + printed.length)).toEqual([...printed])
 			expect(rec.logs).toContain('  commit these schema types with the first table policy')
+			// The run goes on to bundle the commit Control approved, so its file is put back.
+			expect(await readFile(path, 'utf8')).toBe('export interface Stale {}\n')
+			expect((await readdir(join(REPO, 'app'))).filter((name) => name.startsWith('.fabrika-schema-'))).toEqual([])
 		} finally {
 			await rm(join(REPO, 'app', 'db'), { recursive: true, force: true })
 			await rm(path, { force: true })
