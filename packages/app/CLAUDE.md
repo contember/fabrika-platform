@@ -1221,7 +1221,10 @@ vocabulary (`packages/db/CLAUDE.md`).
   `testKit` on a `scoped(tables)` layer of its own: it proves the policy, not the
   application. `endpointAccessKit` boots the application's own `serve(…)` through
   `standInIamKit`, once per file (a later kit in the process takes the application's layer over), with in-memory object
-  storage: `kit.file` seeds one file per scope through the real upload endpoint. A case's file input is `sampleFile`'s file
+  storage: `kit.file` seeds one file per scope through the real upload endpoint. It boots the application with only the
+  variables `boot` requires and no case uses (`unusedVariables`): a challenge's secret and site key, an SPA mount's
+  `public` ones, and a client certificate's, whose certificate, key and CA get a PEM block with nothing inside, which no
+  partner could accept; a handler that calls the partner answers 500, as one that calls out does. A case's file input is `sampleFile`'s file
   of its kind (the type's leading bytes and a marker), or the author's file fixture (`EndpointAccessOptions.files`, by
   endpoint and field, read once and typed by its bytes), for a handler that inspects the content. A 400 whose type the
   author declares for the endpoint (`EndpointAccessOptions.refusals`, never `validation`) is the handler's answer in

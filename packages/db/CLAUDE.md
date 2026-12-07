@@ -332,6 +332,9 @@ pass a recording one); `Database.fromEngine` takes another engine (`openSqlite`)
   opened and retries on a fresh schema (`withConnectionCapacity` of `@fabrika/platform-node`, up to
   `connectionWaitMs`, 60 s); then the file fails with `CONNECTION_CAPACITY_MESSAGE`, and every later file of the process fails at once. `close` ends the runtime role's and the seeder's
   connections before the drop, which waits the same way.
+- **The seeder connects with the application's schema as its `search_path`**, as the data layer and the migration
+  runner do. Its inserts and removals fire the application's triggers, which may name the schema's tables without it:
+  a migration can pin no `search_path` on a function (the runner refuses `SET`, ADR-0017), so the session's decides.
 - **`@fabrika/db/framework` imports no Bun API and no driver**: the Worker adapter imports `boot`, which imports it.
   It takes only types from the modules that need the driver (`framework-tables.ts`, `job-leases.ts`, `admissions.ts`,
   `stored-files.ts`); `store.ts` builds their implementations. `framework-tables.ts` reads a unique violation off
