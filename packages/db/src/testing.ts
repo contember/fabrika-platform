@@ -571,7 +571,9 @@ async function openTestDatabase(url: string, directory: string): Promise<OpenedT
 	})
 	const runtimeUrl = applicationRuntimeUrl(url, appId)
 	const admin = new SQL({ url, adapter: 'postgres', max: 1, prepare: false })
-	const seeder = new SQL({ url: runtimeUrl, adapter: 'postgres', max: 1, prepare: false })
+	// The seeder's writes fire the application's triggers, which name its tables without the schema: it connects with the
+	// schema as its search_path, as the data layer and the migration runner do, so a trigger resolves names as at runtime.
+	const seeder = new SQL({ url: runtimeUrl, adapter: 'postgres', max: 1, prepare: false, connection: { search_path: schema } })
 	const database = openPostgres({ url: runtimeUrl, schema, max: RUNTIME_CONNECTIONS })
 	let lock: ReservedSQL | undefined
 	try {
