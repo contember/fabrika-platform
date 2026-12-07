@@ -1,7 +1,7 @@
 {
 	"name": "@fabrika/provider-aws",
 	"private": true,
-	"version": "0.9.0-dev.79",
+	"version": "0.9.0-dev.80",
 	"type": "module",
 	"exports": {
 		".": {
