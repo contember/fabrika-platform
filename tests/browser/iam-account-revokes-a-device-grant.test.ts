@@ -52,12 +52,12 @@ browserTest(
 		})
 
 		await step('the person approves it on IAM', {
-			intent: 'the signed-in person enters the code and allows the device',
-			manual: 'Open the link. Choose "Continue", then "Allow".',
+			intent: 'the signed-in person opens the link, compares the code and allows the device',
+			manual: 'Open the link. Check that the code matches the terminal, then choose "Allow".',
 		}, async () => {
 			await getPage().goto(verification)
-			await byRole('button', 'Continue', { exact: true }).click()
 			await expect(byRole('heading', 'Authorize the fabrika command-line client', { exact: true, level: 1 })).toBeVisible()
+			await expect(getPage().locator('.user-code code')).toHaveText(new URL(verification).searchParams.get('user_code') ?? '')
 			await byRole('button', 'Allow', { exact: true }).click()
 			await expect(byRole('heading', 'Access granted', { exact: true, level: 1 })).toBeVisible()
 		})

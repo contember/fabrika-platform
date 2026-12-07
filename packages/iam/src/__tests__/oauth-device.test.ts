@@ -187,9 +187,105 @@ describe('the device page', () => {
 		const signedOut = await call(new Request(codes.verification_uri_complete))
 		expect(signedOut.status).toBe(302)
 		expect(signedOut.headers.get('location')).toBe(`${ISSUER}/auth/login?redirect=${encodeURIComponent(codes.verification_uri_complete)}`)
-		const form = await call(new Request(codes.verification_uri_complete, { headers: { cookie: f.cookie } }))
+		// A link on another site gets the entry form prefilled.
+		const form = await call(new Request(codes.verification_uri_complete, { headers: { cookie: f.cookie, 'sec-fetch-site': 'cross-site' } }))
 		expect(form.status).toBe(200)
-		expect(await form.text()).toContain(`value="${codes.user_code}"`)
+		const html = await form.text()
+		expect(html).toContain('<h1>Connect a device</h1>')
+		expect(html).toContain(`value="${codes.user_code}"`)
+	})
+
+	test('opened from the terminal or after a password sign-in, goes straight to the decision and shows the code to compare', async () => {
+		const { f, started, call, page } = await fixture()
+		for (const site of ['none', 'same-origin']) {
+			const codes = await started()
+			const consent = await call(new Request(codes.verification_uri_complete, { headers: { cookie: f.cookie, 'sec-fetch-site': site } }))
+			expect(consent.status).toBe(200)
+			const html = await consent.text()
+			expect(html).not.toContain('Connect a device')
+			expect(html).toContain(`<p class="user-code">Check that your terminal shows this code: <code>${codes.user_code}</code></p>`)
+			expect(html).toContain(`<input type="hidden" name="user_code" value="${codes.user_code}">`)
+			expect(html).toContain('<button name="decision" value="approve">Allow</button>')
+		}
+		// An unknown code lands on the entry form with the refusal, prefilled with nothing.
+		const unknown = await call(new Request(`${ISSUER}/oauth/device?user_code=BBBB-BBBB`, { headers: { cookie: f.cookie, 'sec-fetch-site': 'none' } }))
+		expect(unknown.status).toBe(400)
+		expect(await unknown.text()).toContain('That code is not valid, or it has expired.')
+		// The link's lookup is an entry like a typed one: 2 lookups and 1 wrong code above, 17 more reach the block.
+		for (let attempt = 0; attempt < 17; attempt++) expect((await page({ user_code: 'BBBB-BBBB' })).status).toBe(400)
+		const blocked = await started()
+		const refused = await call(new Request(blocked.verification_uri_complete, { headers: { cookie: f.cookie, 'sec-fetch-site': 'none' } }))
+		expect(refused.status).toBe(429)
+	})
+
+	test('a link from another site, one without a well-formed code, and the bare page spend nothing', async () => {
+		const { f, started, call, page } = await fixture()
+		const codes = await started()
+		const gets: [string, Record<string, string>][] = [
+			[`${ISSUER}/oauth/device?user_code=not-a-code`, { cookie: f.cookie, 'sec-fetch-site': 'none' }],
+			[`${ISSUER}/oauth/device`, { cookie: f.cookie, 'sec-fetch-site': 'none' }],
+			[codes.verification_uri_complete, { cookie: f.cookie, 'sec-fetch-site': 'cross-site' }],
+			[codes.verification_uri_complete, { cookie: f.cookie, 'sec-fetch-site': 'same-site' }],
+			[codes.verification_uri_complete, { cookie: f.cookie }],
+		]
+		for (const [url, headers] of gets) {
+			for (let attempt = 0; attempt < 25; attempt++) {
+				const form = await call(new Request(url, { headers }))
+				expect(form.status).toBe(200)
+				expect(await form.text()).toContain('<h1>Connect a device</h1>')
+			}
+		}
+		// 125 GETs above, and the person's first entry still finds the code.
+		expect((await page({ user_code: codes.user_code })).status).toBe(200)
+	})
+
+	test("carries the person's own link across a sign-in that returns through another site, for that code only", async () => {
+		const { f, started, call, page } = await fixture()
+		const codes = await started()
+		const other = await started()
+		// Signed out, opened from the terminal or sent back by IAM's own page: the redirect to sign in carries the link.
+		const signedOutLink = async (site: string): Promise<string> => {
+			const signedOut = await call(new Request(codes.verification_uri_complete, { headers: { 'sec-fetch-site': site } }))
+			expect(signedOut.status).toBe(302)
+			const set = signedOut.headers.get('set-cookie') ?? ''
+			expect(set).toMatch(/^__Host-fabrika_device_link=[^;]+; Path=\/; Max-Age=600; HttpOnly; Secure; SameSite=Lax$/)
+			return set.split(';')[0] ?? ''
+		}
+		await signedOutLink('same-origin')
+		// A signed-out link from another site, or one without a well-formed code, carries nothing.
+		for (const url of [codes.verification_uri_complete, `${ISSUER}/oauth/device?user_code=not-a-code`, `${ISSUER}/oauth/device`]) {
+			const site = url === codes.verification_uri_complete ? 'cross-site' : 'none'
+			expect((await call(new Request(url, { headers: { 'sec-fetch-site': site } }))).headers.get('set-cookie')).toBeNull()
+		}
+		// The cookie names one code: another code's link from another site gets the entry form, spends the cookie and no entry.
+		const mismatch = await call(
+			new Request(other.verification_uri_complete, {
+				headers: { cookie: `${f.cookie}; ${await signedOutLink('none')}`, 'sec-fetch-site': 'cross-site' },
+			}),
+		)
+		expect(await mismatch.text()).toContain('<h1>Connect a device</h1>')
+		expect(mismatch.headers.get('set-cookie')).toStartWith('__Host-fabrika_device_link=; Path=/; Max-Age=0')
+		for (let attempt = 0; attempt < 20; attempt++) expect((await page({ user_code: 'BBBB-BBBB' })).status).toBe(400)
+		// Twenty wrong entries spent the budget exactly: the next entry, the link included, is refused.
+		const back = await call(
+			new Request(codes.verification_uri_complete, {
+				headers: { cookie: `${f.cookie}; ${await signedOutLink('none')}`, 'sec-fetch-site': 'cross-site' },
+			}),
+		)
+		expect(back.status).toBe(429)
+	})
+
+	test('back from an OIDC provider with the carried link, goes to the decision and spends the cookie', async () => {
+		const { f, started, call } = await fixture()
+		const codes = await started()
+		const signedOut = await call(new Request(codes.verification_uri_complete, { headers: { 'sec-fetch-site': 'none' } }))
+		const link = (signedOut.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+		const back = await call(
+			new Request(codes.verification_uri_complete, { headers: { cookie: `${f.cookie}; ${link}`, 'sec-fetch-site': 'cross-site' } }),
+		)
+		expect(back.status).toBe(200)
+		expect(await back.text()).toContain(`<p class="user-code">Check that your terminal shows this code: <code>${codes.user_code}</code></p>`)
+		expect(back.headers.get('set-cookie')).toStartWith('__Host-fabrika_device_link=; Path=/; Max-Age=0')
 	})
 
 	test('shows what the device asks for, narrowed to what the person holds, and warns about a scope bound to no value', async () => {
