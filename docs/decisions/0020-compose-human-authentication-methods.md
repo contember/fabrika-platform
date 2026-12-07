@@ -26,7 +26,36 @@ Each user has an explicit password state: disabled, pending enrollment, or enabl
 - with email, IAM sends the action URL;
 - without email, IAM returns the URL once to an authorized administrator for delivery through another channel.
 
-Only hashes of action tokens are stored. Fetching an action page does not consume its token because mail scanners may follow links; the state-changing form submission consumes it. Login and recovery responses do not disclose whether an email or password credential exists. Password attempts are rate-limited and password selection applies length and common/context password checks without composition rules.
+Only hashes of action tokens are stored. Fetching an action page does not consume its token because mail scanners may follow links; the state-changing form submission consumes it. Login and recovery responses do not disclose whether an email or password credential exists.
+
+**How long an action's link works.** One hour, with one exception: an enrollment an administrator issues for a person
+who has never signed in (`activated_at` is NULL) works for 7 days, as long as an invitation's enrollment below. An
+administrator invites people by handing them an enrollment link, and one hour is too short for a person who reads mail
+once a day. A reset, an enrollment a public recovery request mails, and an administrator's enrollment for a person who
+has signed in before (a password beside an IdP sign-in) keep one hour. The long link is safe for the same reasons the
+invitation's is, and only because of these limits, each of which the store enforces at the submission:
+
+- it sets a first password and nothing else: an enrollment is refused once the principal holds a password, whatever set
+  it, so a leaked link never replaces a password in use;
+- it is for the person as they were when it was issued: an enrollment is refused once the principal has signed in by
+  another route after its issuance (an IdP claim activates the row), so a link handed to someone who has not started
+  yet never reaches an account that is in use since;
+- one link per person and purpose: issuing a new one consumes the earlier one, so an administrator ends a link it sent
+  to the wrong place by issuing another, or by disabling password login, which consumes every pending action;
+- one use, consumed atomically by the submission; the page a `GET` renders consumes nothing, so a mail scanner neither
+  spends nor shortens it; only the token's hash is stored, and the plaintext travels in the URL's fragment, which no
+  HTTP request or access log carries;
+- the issuing administrator is recorded on the action (`issued_by`) and in the audit log (`iam.password.enrollment.issue`),
+  the completion as `iam.password.enrollment.complete`, and the console shows the link's issue time and expiry.
+
+What a leaked long link allows, for up to 7 days: whoever holds it sets the person's first password and signs in as
+them, with every grant the administrator gave that principal. That is the invitation's exposure too, whose acceptance
+creates the principal with the invited role. It is bounded by the limits above: it never reaches an account the person
+already uses, and the person learns of it at the latest when their own link is refused, so the administrator can
+disable the account and look at its audit trail; this is the same response a leaked invitation needs. With e-mail delivery the length adds exposure only for a link that leaks without its mailbox
+(a forwarded or archived mail, a scanner's record, a shared browser history): whoever controls the mailbox can already
+ask public recovery for a fresh enrollment of a pending principal, so the lifetime adds nothing for them. With manual
+delivery, which only an installation administrator receives, the link waits 7 days in whatever channel carried it. Password attempts are rate-limited and password selection applies length and common/context password checks without composition rules.
 
 **One minimum password length per installation.** It is 15 code points unless an installation administrator
 (`iam.admin`) sets another through IAM's `passwordPolicy.set`; the value is one row in IAM (`password_policy`), every
@@ -62,7 +91,7 @@ membership role declared external, for a mailbox no principal holds, creates not
 mailbox's owner opens the link, IAM asks for a password instead of a sign-in, and that form's submission creates the
 external principal, its enabled password account and verifier, and the membership grant, consumes the invitation and
 writes their records in one transaction, then signs the browser in. This enrollment lives as long as the invitation,
-7 days, instead of an action's one hour, because the invitation's own one-time token is the action token: it is mailed
+7 days, like an administrator's enrollment for a person who has never signed in, because the invitation's own one-time token is the action token: it is mailed
 to the mailbox and stored only as a hash, its page is scanner-safe, and only the submission consumes it. It exists only
 for a principal the invitation creates. An invitation never sets, replaces or re-enables the password of an existing
 principal, a disabled one or one whose password is disabled included; such a mailbox signs in and accepts. A browser already signed in on IAM, as anyone, is refused this enrollment and told
@@ -76,6 +105,9 @@ The existing bootstrap-admin email list grants authorization only after identity
 **Invariant:** Enabling a human authentication method globally never provisions that credential for a principal, and disabling or resetting password authentication never revokes an independent OIDC session.
 
 **Invariant:** An invitation sets a password only for the principal its acceptance creates, in the same transaction.
+
+**Invariant:** A password action that lives longer than one hour is an enrollment, and it sets a password only for a
+principal that holds none and has not signed in since the action was issued.
 
 ## Consequences
 
@@ -111,7 +143,48 @@ The existing bootstrap-admin email list grants authorization only after identity
   in its audit log. A client whose people sign in rarely (partners, candidates) asked for it, and the alternative was
   passwords written down.
 
+- An administrator's enrollment for a person who has never signed in carries an expiry 7 days out; an existing
+  installation needs no migration or variable, because the lifetime is decided when a link is issued: links issued
+  before the upgrade keep their hour. The two refusals at the submission (a password already held, a sign-in since the
+  issuance) apply to every enrollment, short ones included, so a person who signs in through the IdP first and opens
+  the administrator's older link afterwards asks for a new one.
+- Accepted risk: the console's link metadata still shows such a refused link open until it expires or a new one
+  replaces it; the store, not the metadata, decides.
+- Accepted risk: a link handed to a principal that holds broad grants (an administrator-to-be) is worth as much as
+  those grants for 7 days. The administrator who issues it chooses the channel, and ends it by issuing another.
+- A public recovery request for a pending principal issues a one-hour enrollment, which replaces the administrator's
+  7-day link. Anyone who knows the address can do that, as before; the new link goes to the same mailbox, and the
+  recovery throttles bound how often.
+
 ## Alternatives considered
+
+### Keep every action at one hour
+
+Rejected for an administrator's first enrollment: people who read mail once a day miss it, the administrator reissues,
+and each reissue is one more link in the mailbox. The invitation, which carries the same enrollment, already lives 7
+days under the same threat model.
+
+### 72 hours
+
+Not taken. It covers a person who reads mail once a day, but not one away over a long weekend, and a second lifetime
+for the same enrollment, beside the invitation's, would be a rule to explain without a threat it answers: the limits
+above, not the length, are what keep a leaked link from reaching an account in use.
+
+### A configurable lifetime
+
+Rejected. IAM configures no other link's lifetime (the invitation's and a handoff code's are constants too), and a
+value an installation can raise without a ceiling turns the bound above into a setting.
+
+### 7 days for every administrator's action
+
+Rejected. A reset, or an enrollment for a person who already signs in through the IdP, would let a leaked link take
+over an account in use; those keep one hour.
+
+### Spend pending enrollments when an IdP claims the principal
+
+Not taken: the claim would need to know about password actions, and an enrollment issued after a sign-in (a password
+beside the IdP) must still work. Comparing the principal's activation with the action's issuance at the submission
+refuses exactly the links issued before the person started using the account.
 
 ### Set the minimum through an environment variable
 

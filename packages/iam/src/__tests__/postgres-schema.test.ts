@@ -977,6 +977,32 @@ describe.skipIf(!hasPostgres)('password repository on Postgres', () => {
 		expect(await db.sessions.getActiveSessionByHash('postgres-password-session')).toBeNull()
 	})
 
+	test('an enrollment is refused once the person has a password or has signed in since it was issued', async () => {
+		await reset()
+		const password = { algorithm: 'test', parameters: '{}', salt: 'salt', passwordHash: 'derived' }
+		const enrollment = async (email: string, tokenHash: string) => {
+			const principal = await db.principals.inviteUser(email)
+			await db.passwords.enableEnrollment(principal.id)
+			await db.passwords.issueActionToken({ principalId: principal.id, purpose: 'enrollment', tokenHash, expiresAt: now() + 7 * 86_400 })
+			return principal
+		}
+
+		const enrolled = await enrollment('enrolled@example.com', 'postgres-enrolled')
+		await db.passwords.upsertCredential(enrolled.id, { ...password, passwordHash: 'own' })
+		expect(await db.passwords.inspectActionToken('postgres-enrolled', 'enrollment')).toBeNull()
+		expect(await db.passwords.completeAction({ tokenHash: 'postgres-enrolled', purpose: 'enrollment', password })).toBeNull()
+		expect((await db.passwords.getCredential(enrolled.id))?.password_hash).toBe('own')
+
+		const claimed = await enrollment('claimed@example.com', 'postgres-claimed')
+		await raw.prepare('UPDATE password_action_tokens SET created_at = created_at - 3600 WHERE token_hash = ?').bind('postgres-claimed').run()
+		expect(await db.principals.claimInvitedUser(claimed.id, 'sub-claimed', 'Claimed')).not.toBeNull()
+		expect(await db.passwords.inspectActionToken('postgres-claimed', 'enrollment')).toBeNull()
+		expect(await db.passwords.completeAction({ tokenHash: 'postgres-claimed', purpose: 'enrollment', password })).toBeNull()
+
+		const fresh = await enrollment('fresh@example.com', 'postgres-fresh')
+		expect(await db.passwords.completeAction({ tokenHash: 'postgres-fresh', purpose: 'enrollment', password })).toEqual({ principalId: fresh.id })
+	})
+
 	test('serializes concurrent action issuance and applies the throttle UPSERT', async () => {
 		await reset()
 		const principal = await db.principals.inviteUser('race@example.com')
