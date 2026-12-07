@@ -373,9 +373,11 @@ write; Control's maintenance pass owns it and drives it a bounded stretch at a t
    again. The operation's pointer deploy then writes `FABRIKA_APPLICATION_OBJECT=application-<op>` and keeps both names
    in `FABRIKA_APPLICATION_OBJECTS`. The clone boots, finds an equal ledger, repairs its scheduler and serves. Before
    anything is rewound Control confirms it. First `prepare` on the original: it is refused as `serving_object` while
-   the deployed version still sends traffic there, and that refusal alone points traffic back, which loses nothing,
-   since the clone served no ordinary request. Then `migrate` on the clone, which answers only once it booted, and only
-   while it is published in a mode other than `inspect`. A view without a boot failure proves nothing, since `inspect`
+   the deployed version still sends traffic there. The original's running instance keeps the replaced version, which
+   still names it the serving object, until Cloudflare's deferred code update reaches it, so Control asks again every
+   10 s until the pointer deploy's end plus `NEW_VERSION_DEADLINE_S`. Only a refusal past that deadline points traffic
+   back, which loses nothing, since the clone served no ordinary request. Then `migrate` on the clone, which answers
+   only once it booted, and only while it is published in a mode other than `inspect`. A view without a boot failure proves nothing, since `inspect`
    never boots. Nor does a view with one, or a lost answer: the failure lives in one instance's memory, and an earlier
    instance may have booted and served writes. So once traffic moved, nothing points it back, and the operation waits
    for the clone's boot.
@@ -415,23 +417,23 @@ outcome, or an answer is unclear, the recovery waits.
 committed and never booted.** The object refuses `prepare` and `arm` as `serving_object` while it is
 `FABRIKA_APPLICATION_OBJECT`, and as `wrong_mode` unless it is `inspect`. The one exception is below.
 
-| Failure                                          | Outcome                                                                                                  |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| Control dies mid-operation                       | The next maintenance pass fences each object at its step's mode and resumes from the recorded step       |
-| The listing deploy fails                         | Nothing is frozen; the operation fails and the environment is as before                                  |
-| The backup or its rehearsal fails                | The original reopens at a new generation; the operation fails                                            |
-| The import into the clone fails                  | The clone is discarded and the original reopens; the operation fails: a retry of that backup would too   |
-| The pointer deploy fails                         | Not accepted: the original opens again, the clone `inspect`. Accepted: the confirmation decides          |
-| The clone does not boot after the pointer deploy | Traffic stays, nothing is rewound; an `open` recovery settles on the clone, a fixed deploy repairs it    |
-| Traffic did not move after the pointer deploy    | `prepare` is refused as `serving_object`; the same deploy back, and the original opens                   |
-| T lies outside the recovery window               | `prepare` is refused as `bookmark_unavailable`; the clone keeps serving; nothing is lost                 |
-| The answer to `arm` is lost                      | `verify` decides: an absent sentinel is a restore; a present one arms again                              |
-| The object did not reset after `arm`             | `verify` finds the sentinel; the operation arms again, three times at most, then fails; the clone serves |
-| The rewound original shows an unexpected schema  | It stays `inspect`; the clone keeps serving; an operator investigates                                    |
-| A write arrives during the window                | Fenced by generation (ADR-0069 §3); a webhook gets 503 and retries                                       |
-| Two objects in one isolate                       | Per-object runtime state keeps them apart; the original is `inspect` and never boots                     |
-| The files bucket is shared                       | The original runs no sweep; the tombstones keep the bytes its rows at T reference, for the window        |
-| The original keeps billing storage               | Until it is deleted                                                                                      |
+| Failure                                          | Outcome                                                                                                                                     |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Control dies mid-operation                       | The next maintenance pass fences each object at its step's mode and resumes from the recorded step                                          |
+| The listing deploy fails                         | Nothing is frozen; the operation fails and the environment is as before                                                                     |
+| The backup or its rehearsal fails                | The original reopens at a new generation; the operation fails                                                                               |
+| The import into the clone fails                  | The clone is discarded and the original reopens; the operation fails: a retry of that backup would too                                      |
+| The pointer deploy fails                         | Not accepted: the original opens again, the clone `inspect`. Accepted: the confirmation decides                                             |
+| The clone does not boot after the pointer deploy | Traffic stays, nothing is rewound; an `open` recovery settles on the clone, a fixed deploy repairs it                                       |
+| Traffic did not move after the pointer deploy    | `prepare` is refused as `serving_object` past the deadline, the original `inspect` until then; the same deploy back, and the original opens |
+| T lies outside the recovery window               | `prepare` is refused as `bookmark_unavailable`; the clone keeps serving; nothing is lost                                                    |
+| The answer to `arm` is lost                      | `verify` decides: an absent sentinel is a restore; a present one arms again                                                                 |
+| The object did not reset after `arm`             | `verify` finds the sentinel; the operation arms again, three times at most, then fails; the clone serves                                    |
+| The rewound original shows an unexpected schema  | It stays `inspect`; the clone keeps serving; an operator investigates                                                                       |
+| A write arrives during the window                | Fenced by generation (ADR-0069 §3); a webhook gets 503 and retries                                                                          |
+| Two objects in one isolate                       | Per-object runtime state keeps them apart; the original is `inspect` and never boots                                                        |
+| The files bucket is shared                       | The original runs no sweep; the tombstones keep the bytes its rows at T reference, for the window                                           |
+| The original keeps billing storage               | Until it is deleted                                                                                                                         |
 
 **The in-place rewind of a failed migration.** A migration that committed but whose version never booted
 (ADR-0069 §3) is rewound on the object that serves, to the bookmark its migration record holds, by the same three

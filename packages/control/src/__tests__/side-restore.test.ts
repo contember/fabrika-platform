@@ -21,6 +21,7 @@ import {
 	EXPORT_FAILED_CODE,
 	IMPORT_FAILED_CODE,
 	LIST_FAILED_CODE,
+	NEW_VERSION_DEADLINE_S,
 	OBJECTS_NOT_DEPLOYED_CODE,
 	type OpsTarget,
 	POINT_FAILED_CODE,
@@ -231,6 +232,8 @@ for (const backend of backends) {
 				opsKeys: new VaultOpsKeys(b.repositories.opsKeys, () => Promise.resolve(vault)),
 				ops: fake,
 			})
+			/** The operation's clock, which only its waits move. */
+			const clock = { ms: Date.now() }
 			/** Control dying right before or right after one of the restore's deploys ran, before it recorded anything about it. */
 			let crash: { deploy: RestoreDeploy; when: 'before' | 'after' } | null = null
 			const deps = (): DataOperationDeps => {
@@ -239,7 +242,11 @@ for (const backend of backends) {
 					repositories: b.repositories,
 					lock: locks,
 					ops: fake,
-					wait: () => Promise.resolve(),
+					clock: () => clock.ms,
+					wait: (ms) => {
+						clock.ms += ms
+						return Promise.resolve()
+					},
 					deploys: {
 						servesDataOperations: (target) => real.servesDataOperations(target),
 						finishRun: (lease, runId, status) => real.finishRun(lease, runId, status),
@@ -321,6 +328,7 @@ for (const backend of backends) {
 				locks,
 				provider,
 				logs,
+				clock,
 			}
 		}
 
@@ -548,23 +556,66 @@ for (const backend of backends) {
 				// A provider failed the deploy after accepting it, or the deployed version did not take the serving object.
 				if (variant === 'failed') f.state.verdict = (objects) => objects?.object === 'application' ? 'succeeded' : 'failed'
 				else f.state.ignoresServing = true
+				const started = f.clock.ms
 				expect(await f.restore()).toMatchObject({
 					result: 'failed',
 					operation: { state: 'failed', step: 'open', generation: 5, error_code: POINTER_NOT_DEPLOYED_CODE },
 				})
 				const clone = restoreClone((await f.operations())[0]?.id ?? '')
-				expect(f.timeline().slice(-5)).toEqual([
-					`deploy ${clone}`,
-					'restore application prepare @4',
-					'deploy application',
-					`state ${clone} inspect @5`,
-					'state application open @5',
-				])
+				// The original is asked again until the replaced version's deadline, past which its answer refutes the deploy.
+				const timeline = f.timeline()
+				const pointed = timeline.indexOf(`deploy ${clone}`)
+				const asked = timeline.slice(pointed + 1, timeline.indexOf('deploy application', pointed))
+				expect(asked.length).toBeGreaterThan(1)
+				expect(new Set(asked)).toEqual(new Set(['restore application prepare @4']))
+				expect(f.clock.ms - started).toBeGreaterThanOrEqual((NEW_VERSION_DEADLINE_S - 1) * 1000)
+				expect(timeline.slice(-3)).toEqual(['deploy application', `state ${clone} inspect @5`, 'state application open @5'])
 				expect(await f.restoreRow()).toMatchObject({ failure: POINTER_NOT_DEPLOYED_CODE, target_bookmark: null, arms: 0 })
 				expect(await recordedObjects(f.b, TARGET)).toEqual({ object: 'application', objects: ['application', 'rehearsal', clone] })
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 			})
 		}
+
+		test("the original's instance that keeps the replaced version for a while does not refute the pointer deploy", async () => {
+			const f = await open()
+			await f.deployFirst()
+			// Cloudflare's deferred code update: the original's running instance answers as the serving object until it restarts.
+			f.state.ignoresServing = true
+			let prepares = 0
+			f.fake.fault = (sent) => {
+				// The sentinel is the restore's operation id, which names the clone.
+				if (sent.op === 'restore' && sent.step === 'prepare' && ++prepares === 3) f.fake.serving = restoreClone(sent.sentinel)
+				return undefined
+			}
+			expect(await f.restore()).toMatchObject({ result: 'succeeded' })
+			const clone = restoreClone((await f.operations())[0]?.id ?? '')
+			expect(prepares).toBe(3)
+			expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual(['application', clone])
+			expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: clone })
+			expect(await f.restoreRow()).toMatchObject({ failure: null })
+		})
+
+		test("a pass that ends in the wait leaves it to the next, which counts to the same deadline from the pointer deploy's end", async () => {
+			const f = await open()
+			await f.deployFirst()
+			f.state.ignoresServing = true
+			const asked: number[] = []
+			f.fake.fault = (sent) => {
+				if (sent.op === 'restore' && sent.step === 'prepare') asked.push(f.clock.ms)
+				return undefined
+			}
+			const id = await f.start()
+			const pass = () => runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+			// BACKUP_PASS_MS (4 min) ends the first pass inside the wait (6 min).
+			expect(await pass()).toMatchObject({ resumed: 1, unfinished: 1 })
+			expect(await f.operations()).toMatchObject([{ id, state: 'running', step: 'serve' }])
+			expect(await pass()).toMatchObject({ resumed: 1, failed: 1 })
+			expect(await f.operations()).toMatchObject([{ id, state: 'failed', error_code: POINTER_NOT_DEPLOYED_CODE }])
+			// One deadline across both passes: counted from the resumed pass instead, the asking would span at least 4 + 6 minutes.
+			const span = (asked.at(-1) ?? 0) - (asked[0] ?? 0)
+			expect(span).toBeGreaterThan((NEW_VERSION_DEADLINE_S - 30) * 1000)
+			expect(span).toBeLessThan((NEW_VERSION_DEADLINE_S + 30) * 1000)
+		})
 
 		test('a pointer deploy that failed after its version went live goes on once the clone is confirmed', async () => {
 			const f = await open()
