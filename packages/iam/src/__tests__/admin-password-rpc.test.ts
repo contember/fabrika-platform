@@ -736,14 +736,29 @@ describe("the lifetime of an administrator's enrollment link (ADR-0020)", () => 
 		expect((await h.repositories.passwords.getCredential(user))?.password_hash).toBe('the-person-s-own')
 	})
 
-	test('the link stops working once the person signs in another way after it was issued', async () => {
+	test('the link stops working once the person signs in another way, in the same second as its issuance too', async () => {
 		const h = createHarness()
 		const { id: adminId } = await admin(h)
 		const user = seedUser(h.sqlite, { sub: null, email: 'signed-in-by-idp-later@example.com' })
 		const link = await issued(adminUseCases.issuePasswordEnrollment(directContext(h, passwordServices(h), adminId), { principalId: user }))
-		age(h, link.tokenHash, HOUR)
 
 		expect(await h.repositories.principals.claimInvitedUser(user, 'idp-subject-later', 'Later')).not.toBeNull()
+
+		expect(await h.repositories.passwords.inspectActionToken(link.tokenHash, 'enrollment')).toBeNull()
+		expect(await complete(h, link.tokenHash)).toBeNull()
+		expect(await h.repositories.passwords.getCredential(user)).toBeNull()
+	})
+
+	test('a long link stays refused when the first sign-in was recorded before its issuance, as a race leaves it', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'signed-in-while-issued@example.com' })
+		const link = await issued(adminUseCases.issuePasswordEnrollment(directContext(h, passwordServices(h), adminId), { principalId: user }))
+		// The administrator's read saw no sign-in, so the link got 7 days; the IdP claim committed before the token row.
+		h.sqlite.run(
+			"UPDATE principals SET external_id = 'idp-subject-racing', activated_at = (SELECT created_at - 10 FROM password_action_tokens WHERE token_hash = ?) WHERE id = ?",
+			[link.tokenHash, user],
+		)
 
 		expect(await h.repositories.passwords.inspectActionToken(link.tokenHash, 'enrollment')).toBeNull()
 		expect(await complete(h, link.tokenHash)).toBeNull()

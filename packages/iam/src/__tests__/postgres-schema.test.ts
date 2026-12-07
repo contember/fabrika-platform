@@ -993,11 +993,19 @@ describe.skipIf(!hasPostgres)('password repository on Postgres', () => {
 		expect(await db.passwords.completeAction({ tokenHash: 'postgres-enrolled', purpose: 'enrollment', password })).toBeNull()
 		expect((await db.passwords.getCredential(enrolled.id))?.password_hash).toBe('own')
 
+		// Claimed in the second the link was issued.
 		const claimed = await enrollment('claimed@example.com', 'postgres-claimed')
-		await raw.prepare('UPDATE password_action_tokens SET created_at = created_at - 3600 WHERE token_hash = ?').bind('postgres-claimed').run()
 		expect(await db.principals.claimInvitedUser(claimed.id, 'sub-claimed', 'Claimed')).not.toBeNull()
 		expect(await db.passwords.inspectActionToken('postgres-claimed', 'enrollment')).toBeNull()
 		expect(await db.passwords.completeAction({ tokenHash: 'postgres-claimed', purpose: 'enrollment', password })).toBeNull()
+
+		// A first sign-in recorded before a long link's issuance, as a race leaves it, still refuses the long link; a one-hour
+		// link issued after a sign-in (a password beside the IdP) completes.
+		const raced = await enrollment('raced@example.com', 'postgres-raced')
+		await raw.prepare('UPDATE principals SET activated_at = ? WHERE id = ?').bind(now() - 10, raced.id).run()
+		expect(await db.passwords.completeAction({ tokenHash: 'postgres-raced', purpose: 'enrollment', password })).toBeNull()
+		await db.passwords.issueActionToken({ principalId: raced.id, purpose: 'enrollment', tokenHash: 'postgres-hybrid', expiresAt: now() + 3_600 })
+		expect(await db.passwords.completeAction({ tokenHash: 'postgres-hybrid', purpose: 'enrollment', password })).toEqual({ principalId: raced.id })
 
 		const fresh = await enrollment('fresh@example.com', 'postgres-fresh')
 		expect(await db.passwords.completeAction({ tokenHash: 'postgres-fresh', purpose: 'enrollment', password })).toEqual({ principalId: fresh.id })

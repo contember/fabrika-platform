@@ -26,7 +26,7 @@ Each user has an explicit password state: disabled, pending enrollment, or enabl
 - with email, IAM sends the action URL;
 - without email, IAM returns the URL once to an authorized administrator for delivery through another channel.
 
-Only hashes of action tokens are stored. Fetching an action page does not consume its token because mail scanners may follow links; the state-changing form submission consumes it. Login and recovery responses do not disclose whether an email or password credential exists.
+Only hashes of action tokens are stored. Fetching an action page does not consume its token because mail scanners may follow links; the state-changing form submission consumes it. Login and recovery responses do not disclose whether an email or password credential exists. Password attempts are rate-limited and password selection applies length and common/context password checks without composition rules.
 
 **How long an action's link works.** One hour, with one exception: an enrollment an administrator issues for a person
 who has never signed in (`activated_at` is NULL) works for 7 days, as long as an invitation's enrollment below. An
@@ -37,9 +37,10 @@ invitation's is, and only because of these limits, each of which the store enfor
 
 - it sets a first password and nothing else: an enrollment is refused once the principal holds a password, whatever set
   it, so a leaked link never replaces a password in use;
-- it is for the person as they were when it was issued: an enrollment is refused once the principal has signed in by
-  another route after its issuance (an IdP claim activates the row), so a link handed to someone who has not started
-  yet never reaches an account that is in use since;
+- it is for a person who has not started yet: an enrollment that lives longer than one hour is refused as soon as the
+  principal has signed in by any route (an IdP claim activates the row), whenever that happened, so a sign-in that
+  races the issuance cannot keep it; a one-hour enrollment is refused once the principal has signed in after (or in
+  the second of) its issuance. A long link therefore never reaches an account that is in use;
 - one link per person and purpose: issuing a new one consumes the earlier one, so an administrator ends a link it sent
   to the wrong place by issuing another, or by disabling password login, which consumes every pending action;
 - one use, consumed atomically by the submission; the page a `GET` renders consumes nothing, so a mail scanner neither
@@ -52,10 +53,11 @@ What a leaked long link allows, for up to 7 days: whoever holds it sets the pers
 them, with every grant the administrator gave that principal. That is the invitation's exposure too, whose acceptance
 creates the principal with the invited role. It is bounded by the limits above: it never reaches an account the person
 already uses, and the person learns of it at the latest when their own link is refused, so the administrator can
-disable the account and look at its audit trail; this is the same response a leaked invitation needs. With e-mail delivery the length adds exposure only for a link that leaks without its mailbox
-(a forwarded or archived mail, a scanner's record, a shared browser history): whoever controls the mailbox can already
-ask public recovery for a fresh enrollment of a pending principal, so the lifetime adds nothing for them. With manual
-delivery, which only an installation administrator receives, the link waits 7 days in whatever channel carried it. Password attempts are rate-limited and password selection applies length and common/context password checks without composition rules.
+disable the account and look at its audit trail; this is the same response a leaked invitation needs. With e-mail
+delivery the length adds exposure only for a link that leaks without its mailbox (a forwarded or archived mail, a
+scanner's record, a shared browser history): whoever controls the mailbox can already ask public recovery for a fresh
+enrollment of a pending principal, so the lifetime adds nothing for them. With manual delivery, which only an
+installation administrator receives, the link waits 7 days in whatever channel carried it.
 
 **One minimum password length per installation.** It is 15 code points unless an installation administrator
 (`iam.admin`) sets another through IAM's `passwordPolicy.set`; the value is one row in IAM (`password_policy`), every
@@ -107,7 +109,7 @@ The existing bootstrap-admin email list grants authorization only after identity
 **Invariant:** An invitation sets a password only for the principal its acceptance creates, in the same transaction.
 
 **Invariant:** A password action that lives longer than one hour is an enrollment, and it sets a password only for a
-principal that holds none and has not signed in since the action was issued.
+principal that holds none and has never signed in, checked when the password is submitted.
 
 ## Consequences
 
@@ -146,7 +148,7 @@ principal that holds none and has not signed in since the action was issued.
 - An administrator's enrollment for a person who has never signed in carries an expiry 7 days out; an existing
   installation needs no migration or variable, because the lifetime is decided when a link is issued: links issued
   before the upgrade keep their hour. The two refusals at the submission (a password already held, a sign-in since the
-  issuance) apply to every enrollment, short ones included, so a person who signs in through the IdP first and opens
+  issuance, for a long link any sign-in) apply to every enrollment, short ones included, so a person who signs in through the IdP first and opens
   the administrator's older link afterwards asks for a new one.
 - Accepted risk: the console's link metadata still shows such a refused link open until it expires or a new one
   replaces it; the store, not the metadata, decides.
@@ -183,8 +185,9 @@ over an account in use; those keep one hour.
 ### Spend pending enrollments when an IdP claims the principal
 
 Not taken: the claim would need to know about password actions, and an enrollment issued after a sign-in (a password
-beside the IdP) must still work. Comparing the principal's activation with the action's issuance at the submission
-refuses exactly the links issued before the person started using the account.
+beside the IdP) must still work. The submission decides instead: a link longer than an hour is refused once the
+principal is activated at all, so the check never depends on which of the issuance and a racing first sign-in came
+first, and a one-hour link once the activation is not older than its issuance.
 
 ### Set the minimum through an environment variable
 

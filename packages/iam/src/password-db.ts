@@ -69,15 +69,20 @@ export type PasswordActionUserLookup =
 	| { status: 'ambiguous' }
 	| { status: 'found'; principal: PrincipalRow; account: PasswordAccountRow | null }
 
+/** A password action's lifetime, unless it is an administrator's enrollment for a person who has never signed in. */
+export const ACTION_TTL_SECONDS = 60 * 60
+
 /**
- * An enrollment sets a first password for the person as they were when it was issued, so it is refused once the
- * principal holds a password (whatever set it) or has signed in by another route since (an OIDC claim activates it).
- * Activated at or before the issuance is the hybrid case: an administrator adds a password beside an IdP sign-in, and
- * such a link lives one hour (`passwordActionLifetime`). Over the token `t` and its principal `p` (ADR-0020).
+ * An enrollment sets a first password, so it is refused once the principal holds one, whatever set it. A link that lives
+ * longer than an hour exists only for a person who had never signed in (`passwordActionLifetime`), and it is refused
+ * once the principal is activated at all (an OIDC claim activates it), however that activation and the issuance
+ * interleaved. A one-hour link may serve a person who signed in before it was issued (a password beside an IdP
+ * sign-in), and is refused once the activation is not older than its issuance. Over the token `t` and its principal `p`
+ * (ADR-0020).
  */
 const ENROLLMENT_STILL_FIRST = `(t.purpose <> 'enrollment' OR (
 	NOT EXISTS (SELECT 1 FROM password_credentials c WHERE c.principal_id = t.principal_id)
-	AND (p.activated_at IS NULL OR p.activated_at <= t.created_at)
+	AND (p.activated_at IS NULL OR (p.activated_at < t.created_at AND t.expires_at - t.created_at <= ${ACTION_TTL_SECONDS}))
 ))`
 
 function unixNow(): number {
