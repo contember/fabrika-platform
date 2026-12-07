@@ -1,7 +1,8 @@
 // An application that declares a client certificate (`clientCertificates`, ADR-0093) under the endpoint access kit. Boot
 // refuses to start without the variables a certificate names, so the kit fills them with a placeholder PEM, as it fills a
 // challenge's secret: no case presents the certificate, and a handler that calls the partner answers 500 there, as any
-// handler that calls out does. Skips cleanly when FABRIKA_TEST_POSTGRES_URL is unset.
+// handler that calls out does (the partner here never resolves, so the case shows the answer, not where the call stops).
+// Skips cleanly when FABRIKA_TEST_POSTGRES_URL is unset.
 
 import { defineApp } from '@fabrika/app/contract'
 import { serve } from '@fabrika/app/implement'
@@ -68,7 +69,7 @@ if (postgres !== null) {
 			expect(await kit.denied('api.deals.sync', { id: 'x' })).toEqual({ status: 404 })
 		})
 
-		test('a handler that calls the partner answers 500: the placeholder is no certificate', async () => {
+		test('a handler that calls the partner answers 500 under the kit', async () => {
 			const log = spyOn(console, 'error').mockImplementation(() => {})
 			try {
 				expect(await kit.own('api.deals.syncNow', { id: 'x' })).toEqual({ status: 500 })

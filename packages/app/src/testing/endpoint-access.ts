@@ -419,7 +419,7 @@ const cleanScanner: FileScanner = {
  * no case solves a challenge, each SPA mount's `public` variables, since no case reads a page's config, and each client
  * certificate's (ADR-0093), since a request handler calls no outside service. The kit's challenge stand-in refuses every
  * token, so no verification leaves the process; a certificate's placeholder is a PEM block that holds no certificate or
- * key, so a handler that calls the partner anyway fails before any handshake, as it fails without a variable it reads.
+ * key, so no partner could accept it, and a handler that calls one anyway answers 500, as one that calls out does.
  */
 function unusedVariables(app: ContractImplementation<AnyContract>): ApplicationEnvironment {
 	const artifact = compileContract(app.contract, app.database?.tables ?? {})
