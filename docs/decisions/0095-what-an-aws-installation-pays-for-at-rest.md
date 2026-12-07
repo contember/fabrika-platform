@@ -250,6 +250,10 @@ traffic come on top and grow with what runs.
   instead of prevention: the guard reports a join and removes it at its next minute, so each join is exposed for up to
   about fifty seconds, and ADR-0022's credential invariant holds on AWS only with `own`. `--platform-balancer=own` keeps two
   balancers for an installation that weighs it the other way.
+- **`own` as the default, `shared` as an opt-in (rejected).** Proposed in review once that exposure window was stated.
+  The operator, knowing that window, kept `shared` as the default and the guard as it is. A guard that runs every few
+  seconds and on the applications' task changes (about 10 to 15 seconds of exposure, a few USD a month) was not chosen
+  either; it can be added later without changing the decision.
 - **One VPC, one balancer, host rules for both sides (rejected).** The same listener and the same open target group as
   the shape chosen, and the platform's security groups and the database also in the network where the task runner
   starts tasks: `RunTask` takes no key on the groups, and `ecs:subnet` cannot tell the two sides apart in one VPC.
