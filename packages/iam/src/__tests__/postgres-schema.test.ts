@@ -977,6 +977,40 @@ describe.skipIf(!hasPostgres)('password repository on Postgres', () => {
 		expect(await db.sessions.getActiveSessionByHash('postgres-password-session')).toBeNull()
 	})
 
+	test('an enrollment is refused once the person has a password or has signed in since it was issued', async () => {
+		await reset()
+		const password = { algorithm: 'test', parameters: '{}', salt: 'salt', passwordHash: 'derived' }
+		const enrollment = async (email: string, tokenHash: string) => {
+			const principal = await db.principals.inviteUser(email)
+			await db.passwords.enableEnrollment(principal.id)
+			await db.passwords.issueActionToken({ principalId: principal.id, purpose: 'enrollment', tokenHash, expiresAt: now() + 7 * 86_400 })
+			return principal
+		}
+
+		const enrolled = await enrollment('enrolled@example.com', 'postgres-enrolled')
+		await db.passwords.upsertCredential(enrolled.id, { ...password, passwordHash: 'own' })
+		expect(await db.passwords.inspectActionToken('postgres-enrolled', 'enrollment')).toBeNull()
+		expect(await db.passwords.completeAction({ tokenHash: 'postgres-enrolled', purpose: 'enrollment', password })).toBeNull()
+		expect((await db.passwords.getCredential(enrolled.id))?.password_hash).toBe('own')
+
+		// Claimed in the second the link was issued.
+		const claimed = await enrollment('claimed@example.com', 'postgres-claimed')
+		expect(await db.principals.claimInvitedUser(claimed.id, 'sub-claimed', 'Claimed')).not.toBeNull()
+		expect(await db.passwords.inspectActionToken('postgres-claimed', 'enrollment')).toBeNull()
+		expect(await db.passwords.completeAction({ tokenHash: 'postgres-claimed', purpose: 'enrollment', password })).toBeNull()
+
+		// A first sign-in recorded before a long link's issuance, as a race leaves it, still refuses the long link; a one-hour
+		// link issued after a sign-in (a password beside the IdP) completes.
+		const raced = await enrollment('raced@example.com', 'postgres-raced')
+		await raw.prepare('UPDATE principals SET activated_at = ? WHERE id = ?').bind(now() - 10, raced.id).run()
+		expect(await db.passwords.completeAction({ tokenHash: 'postgres-raced', purpose: 'enrollment', password })).toBeNull()
+		await db.passwords.issueActionToken({ principalId: raced.id, purpose: 'enrollment', tokenHash: 'postgres-hybrid', expiresAt: now() + 3_600 })
+		expect(await db.passwords.completeAction({ tokenHash: 'postgres-hybrid', purpose: 'enrollment', password })).toEqual({ principalId: raced.id })
+
+		const fresh = await enrollment('fresh@example.com', 'postgres-fresh')
+		expect(await db.passwords.completeAction({ tokenHash: 'postgres-fresh', purpose: 'enrollment', password })).toEqual({ principalId: fresh.id })
+	})
+
 	test('serializes concurrent action issuance and applies the throttle UPSERT', async () => {
 		await reset()
 		const principal = await db.principals.inviteUser('race@example.com')

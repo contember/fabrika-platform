@@ -1,13 +1,17 @@
 import { SESSION_COOKIE } from '@fabrika/auth-core'
 import type { EmailMessage, EmailSender } from '@fabrika/email'
 import { builtinEmailProviders } from '@fabrika/email/providers'
+import type { PasswordActionDelivery } from '@fabrika/iam-contract'
 import { unusedDatabase } from '@fabrika/platform/testing'
 import { describe, expect, test } from 'bun:test'
 import { type AdminContext, AdminUseCaseError, adminUseCases } from '../admin/handlers'
 import { createIamApp } from '../app'
+import { INSTALLATION_PRESENTATION } from '../app-presentation'
 import type { Env } from '../env'
 import { prop } from '../json'
 import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
+import { FIRST_ENROLLMENT_TTL_SECONDS, issuePasswordAction } from '../password-service'
+import { hashToken } from '../secret'
 import type { Services } from '../services'
 import { mintToken } from '../tokens'
 import { CONSOLE_APP, createHarness, type Harness, seedGrant, seedService, seedUser, TEST_SIGNING_ENV, TEST_SIGNING_KEYS } from './helpers/harness'
@@ -578,5 +582,199 @@ describe('password administration delivery and audit', () => {
 		expect(sessions.find((session) => session.authentication_method === 'password')?.revoked_at).not.toBeNull()
 		const audit = h.sqlite.query<{ action: string }, []>("SELECT action FROM audit_events WHERE action = 'iam.password.disable'").get()
 		expect(audit?.action).toBe('iam.password.disable')
+	})
+})
+
+describe("the lifetime of an administrator's enrollment link (ADR-0020)", () => {
+	const HOUR = 60 * 60
+	const DAY = 24 * HOUR
+
+	function nowSeconds(): number {
+		return Math.floor(Date.now() / 1000)
+	}
+
+	/** A manual link, as an installation without mail hands it to the administrator, and the hash its token is stored by. */
+	async function issued(run: Promise<PasswordActionDelivery>): Promise<{ expiresAt: number; token: string; tokenHash: string }> {
+		const result = await run
+		if (result.delivery !== 'manual') throw new Error('expected a manual link')
+		const token = actionToken(result.url)
+		if (token === null) throw new Error('expected an action token')
+		return { expiresAt: result.expiresAt, token, tokenHash: await hashToken(token) }
+	}
+
+	function complete(h: Harness, tokenHash: string, purpose: 'enrollment' | 'reset' = 'enrollment') {
+		return h.repositories.passwords.completeAction({ tokenHash, purpose, password: storedPassword() })
+	}
+
+	/** Move an action's issuance and expiry into the past, as if `seconds` had gone by since it was issued. */
+	function age(h: Harness, tokenHash: string, seconds: number): void {
+		h.sqlite.run('UPDATE password_action_tokens SET created_at = created_at - ?, expires_at = expires_at - ? WHERE token_hash = ?', [
+			seconds,
+			seconds,
+			tokenHash,
+		])
+	}
+
+	test('an enrollment for a person who has never signed in lives seven days, names its administrator, and still works on day six', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'reads-mail-weekly@example.com' })
+		const c = directContext(h, passwordServices(h), adminId)
+
+		const before = nowSeconds()
+		const link = await issued(adminUseCases.issuePasswordEnrollment(c, { principalId: user }))
+
+		expect(FIRST_ENROLLMENT_TTL_SECONDS).toBe(7 * DAY)
+		expect(link.expiresAt).toBeGreaterThanOrEqual(before + 7 * DAY)
+		expect(link.expiresAt).toBeLessThanOrEqual(nowSeconds() + 7 * DAY)
+		const row = h.sqlite.query<{ expires_at: number; issued_by: string | null }, [string]>(
+			'SELECT expires_at, issued_by FROM password_action_tokens WHERE token_hash = ?',
+		).get(link.tokenHash)
+		expect(row).toEqual({ expires_at: link.expiresAt, issued_by: adminId })
+
+		age(h, link.tokenHash, 6 * DAY)
+		const enrollment = await createIamApp().fetch(
+			new Request(`${ORIGIN}/auth/password/enroll`, {
+				method: 'POST',
+				headers: { origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'content-type': 'application/x-www-form-urlencoded' },
+				body: new URLSearchParams({ token: link.token, password: 'a first password chosen six days later' }),
+			}),
+			env(h),
+			exec,
+		)
+		expect(cookieValue(enrollment, SESSION_COOKIE)).not.toBeNull()
+		expect((await h.repositories.passwords.getAccount(user))?.state).toBe('enabled')
+	})
+
+	test('past its seven days the link is refused', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'too-late@example.com' })
+		const link = await issued(adminUseCases.issuePasswordEnrollment(directContext(h, passwordServices(h), adminId), { principalId: user }))
+
+		age(h, link.tokenHash, 7 * DAY + 1)
+
+		expect(await h.repositories.passwords.inspectActionToken(link.tokenHash, 'enrollment')).toBeNull()
+		expect(await complete(h, link.tokenHash)).toBeNull()
+	})
+
+	test('a reset still lives one hour', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'has-a-password@example.com' })
+		await h.repositories.passwords.upsertCredential(user, storedPassword())
+
+		const before = nowSeconds()
+		const link = await issued(adminUseCases.issuePasswordReset(directContext(h, passwordServices(h), adminId), { principalId: user }))
+
+		expect(link.expiresAt).toBeGreaterThanOrEqual(before + HOUR)
+		expect(link.expiresAt).toBeLessThanOrEqual(nowSeconds() + HOUR)
+	})
+
+	test('an enrollment for a person who has signed in before lives one hour, and still adds a password beside the IdP', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: 'idp-subject', email: 'signed-in-by-idp@example.com', createdAt: nowSeconds() - DAY })
+
+		const before = nowSeconds()
+		const link = await issued(adminUseCases.issuePasswordEnrollment(directContext(h, passwordServices(h), adminId), { principalId: user }))
+
+		expect(link.expiresAt).toBeGreaterThanOrEqual(before + HOUR)
+		expect(link.expiresAt).toBeLessThanOrEqual(nowSeconds() + HOUR)
+		expect(await complete(h, link.tokenHash)).toEqual({ principalId: user })
+	})
+
+	test("a recovery request's enrollment lives one hour", async () => {
+		const h = createHarness()
+		const services = passwordServices(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'asked-for-a-link@example.com' })
+		await h.repositories.passwords.enableEnrollment(user)
+		const principal = await h.repositories.principals.getPrincipalById(user)
+		if (principal === null) throw new Error('missing seeded principal')
+
+		const before = nowSeconds()
+		const action = await issuePasswordAction(services, { principal, purpose: 'enrollment', presentation: INSTALLATION_PRESENTATION }, {
+			audit: {
+				requestId: 'recovery',
+				principalId: null,
+				principalLabel: 'password-recovery',
+				app: 'propustka',
+				action: 'iam.password.enrollment.issue',
+				resourceType: 'principal',
+			},
+			enableEnrollment: false,
+		})
+
+		expect(action.expiresAt).toBeGreaterThanOrEqual(before + HOUR)
+		expect(action.expiresAt).toBeLessThanOrEqual(nowSeconds() + HOUR)
+	})
+
+	test('a reissued link ends the earlier one', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'lost-the-first-mail@example.com' })
+		const c = directContext(h, passwordServices(h), adminId)
+		const first = await issued(adminUseCases.issuePasswordEnrollment(c, { principalId: user }))
+		const second = await issued(adminUseCases.issuePasswordEnrollment(c, { principalId: user }))
+
+		expect(await h.repositories.passwords.inspectActionToken(first.tokenHash, 'enrollment')).toBeNull()
+		expect(await complete(h, first.tokenHash)).toBeNull()
+		expect(await complete(h, second.tokenHash)).toEqual({ principalId: user })
+		expect(await complete(h, second.tokenHash)).toBeNull()
+	})
+
+	test('the link stops working once the person has a password, whatever set it', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'enrolled-elsewhere@example.com' })
+		const link = await issued(adminUseCases.issuePasswordEnrollment(directContext(h, passwordServices(h), adminId), { principalId: user }))
+
+		await h.repositories.passwords.upsertCredential(user, { ...storedPassword(), passwordHash: 'the-person-s-own' })
+
+		expect(await h.repositories.passwords.inspectActionToken(link.tokenHash, 'enrollment')).toBeNull()
+		expect(await complete(h, link.tokenHash)).toBeNull()
+		expect((await h.repositories.passwords.getCredential(user))?.password_hash).toBe('the-person-s-own')
+	})
+
+	test('the link stops working once the person signs in another way, in the same second as its issuance too', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'signed-in-by-idp-later@example.com' })
+		const link = await issued(adminUseCases.issuePasswordEnrollment(directContext(h, passwordServices(h), adminId), { principalId: user }))
+
+		expect(await h.repositories.principals.claimInvitedUser(user, 'idp-subject-later', 'Later')).not.toBeNull()
+
+		expect(await h.repositories.passwords.inspectActionToken(link.tokenHash, 'enrollment')).toBeNull()
+		expect(await complete(h, link.tokenHash)).toBeNull()
+		expect(await h.repositories.passwords.getCredential(user)).toBeNull()
+	})
+
+	test('a long link stays refused when the first sign-in was recorded before its issuance, as a race leaves it', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'signed-in-while-issued@example.com' })
+		const link = await issued(adminUseCases.issuePasswordEnrollment(directContext(h, passwordServices(h), adminId), { principalId: user }))
+		// The administrator's read saw no sign-in, so the link got 7 days; the IdP claim committed before the token row.
+		h.sqlite.run(
+			"UPDATE principals SET external_id = 'idp-subject-racing', activated_at = (SELECT created_at - 10 FROM password_action_tokens WHERE token_hash = ?) WHERE id = ?",
+			[link.tokenHash, user],
+		)
+
+		expect(await h.repositories.passwords.inspectActionToken(link.tokenHash, 'enrollment')).toBeNull()
+		expect(await complete(h, link.tokenHash)).toBeNull()
+		expect(await h.repositories.passwords.getCredential(user)).toBeNull()
+	})
+
+	test('disabling password login ends the link', async () => {
+		const h = createHarness()
+		const { id: adminId } = await admin(h)
+		const user = seedUser(h.sqlite, { sub: null, email: 'sent-to-the-wrong-person@example.com' })
+		const c = directContext(h, passwordServices(h), adminId)
+		const link = await issued(adminUseCases.issuePasswordEnrollment(c, { principalId: user }))
+
+		await adminUseCases.disablePassword(c, { principalId: user })
+
+		expect(await complete(h, link.tokenHash)).toBeNull()
+		expect(await h.repositories.passwords.getCredential(user)).toBeNull()
 	})
 })

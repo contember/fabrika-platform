@@ -1,14 +1,31 @@
 import type { EmailMessage } from '@fabrika/email'
 import { type AppPresentation, appQuery, withPersonLocale } from './app-presentation'
 import type { PrincipalRow } from './db'
+import { INVITATION_TTL_SECONDS } from './membership'
 import { EMAIL_SEND_DEADLINE_MS, renderEmail } from './messages'
 import { randomToken } from './oidc'
-import type { ActionIssuance, PasswordActionPurpose } from './password-db'
+import { ACTION_TTL_SECONDS, type ActionIssuance, type PasswordActionPurpose } from './password-db'
 import { parseLocale } from './person-locale'
 import { hashToken } from './secret'
 import type { Services } from './services'
 
-const ACTION_TTL_SECONDS = 60 * 60
+/**
+ * An administrator's enrollment for a person who has never signed in lives as long as an invitation, which carries the
+ * same first enrollment (ADR-0020): the person may read mail once a day, and nothing can be taken over that the person
+ * has already made their own. The store keeps the rest of the bargain: the link is refused once the person has a
+ * password or has signed in at all (`ENROLLMENT_STILL_FIRST` in `password-db.ts`).
+ */
+export const FIRST_ENROLLMENT_TTL_SECONDS = INVITATION_TTL_SECONDS
+
+/** How long an action's link works; `issuedBy` names the administrator, and a recovery request has none. */
+export function passwordActionLifetime(input: {
+	readonly principal: Pick<PrincipalRow, 'activated_at'>
+	readonly purpose: PasswordActionPurpose
+	readonly issuedBy?: string | null
+}): number {
+	const first = input.purpose === 'enrollment' && input.issuedBy != null && input.principal.activated_at === null
+	return first ? FIRST_ENROLLMENT_TTL_SECONDS : ACTION_TTL_SECONDS
+}
 
 export interface IssuedPasswordAction {
 	readonly id: string
@@ -35,7 +52,7 @@ export async function issuePasswordAction(
 ): Promise<IssuedPasswordAction> {
 	const presentation = withPersonLocale(input.presentation, parseLocale(input.principal.locale))
 	const token = randomToken(32)
-	const expiresAt = Math.floor(Date.now() / 1000) + ACTION_TTL_SECONDS
+	const expiresAt = Math.floor(Date.now() / 1000) + passwordActionLifetime(input)
 	const id = await services.repositories.passwords.issueActionToken({
 		principalId: input.principal.id,
 		purpose: input.purpose,

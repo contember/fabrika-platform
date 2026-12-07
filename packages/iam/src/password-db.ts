@@ -69,6 +69,22 @@ export type PasswordActionUserLookup =
 	| { status: 'ambiguous' }
 	| { status: 'found'; principal: PrincipalRow; account: PasswordAccountRow | null }
 
+/** A password action's lifetime, unless it is an administrator's enrollment for a person who has never signed in. */
+export const ACTION_TTL_SECONDS = 60 * 60
+
+/**
+ * An enrollment sets a first password, so it is refused once the principal holds one, whatever set it. A link that lives
+ * longer than an hour exists only for a person who had never signed in (`passwordActionLifetime`), and it is refused
+ * once the principal is activated at all (an OIDC claim activates it), however that activation and the issuance
+ * interleaved. A one-hour link may serve a person who signed in before it was issued (a password beside an IdP
+ * sign-in), and is refused once the activation is not older than its issuance. Over the token `t` and its principal `p`
+ * (ADR-0020).
+ */
+const ENROLLMENT_STILL_FIRST = `(t.purpose <> 'enrollment' OR (
+	NOT EXISTS (SELECT 1 FROM password_credentials c WHERE c.principal_id = t.principal_id)
+	AND (p.activated_at IS NULL OR (p.activated_at < t.created_at AND t.expires_at - t.created_at <= ${ACTION_TTL_SECONDS}))
+))`
+
 function unixNow(): number {
 	return Math.floor(Date.now() / 1000)
 }
@@ -314,7 +330,8 @@ export class PasswordRepository {
 			JOIN principals p ON p.id = t.principal_id
 			JOIN password_accounts a ON a.principal_id = t.principal_id
 			WHERE t.token_hash = ? AND t.purpose = ? AND t.consumed_at IS NULL AND t.expires_at > ?
-				AND p.disabled_at IS NULL AND a.state <> 'disabled'`)
+				AND p.disabled_at IS NULL AND a.state <> 'disabled'
+				AND ${ENROLLMENT_STILL_FIRST}`)
 			.bind(tokenHash, purpose, unixNow())
 			.first<PasswordActionTokenRow>()
 	}
@@ -334,10 +351,12 @@ export class PasswordRepository {
 			sql: `UPDATE password_action_tokens SET consumed_at = ?, consumption_id = ?
 				WHERE token_hash = ? AND purpose = ? AND consumed_at IS NULL AND expires_at > ?
 					AND EXISTS (
-						SELECT 1 FROM principals p
-						JOIN password_accounts a ON a.principal_id = p.id
-						WHERE p.id = password_action_tokens.principal_id
+						SELECT 1 FROM password_action_tokens t
+						JOIN principals p ON p.id = t.principal_id
+						JOIN password_accounts a ON a.principal_id = t.principal_id
+						WHERE t.id = password_action_tokens.id
 							AND p.disabled_at IS NULL AND a.state <> 'disabled'
+							AND ${ENROLLMENT_STILL_FIRST}
 					)
 				RETURNING *`,
 			binds: [now, consumptionId, input.tokenHash, input.purpose, now],

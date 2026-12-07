@@ -364,7 +364,8 @@ function durableAuditSuite(backend: () => Backend): void {
 	describe('every change of security state carries its own record', () => {
 		test('a password completion records itself; a fault in the record leaves the token unspent and no credential', async () => {
 			const b = backend()
-			const user = await b.repositories.principals.createUser(`sub-${unique('user')}`, `${unique('user')}@example.test`)
+			// Invited, not yet signed in: an enrollment issued in the second of a first sign-in is refused (ADR-0020).
+			const user = await b.repositories.principals.inviteUser(`${unique('user')}@example.test`)
 			await b.repositories.passwords.enableEnrollment(user.id)
 			const tokenHash = await hashToken(unique('action'))
 			await b.repositories.passwords.issueActionToken({

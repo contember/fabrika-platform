@@ -291,9 +291,15 @@ application. See [Session handoff](cross-host-sso.md) for the rules.
 
 Enrollment and reset share one action-token flow:
 
-1. IAM creates a random, one-hour token and stores only its hash. The browser URL
-   carries the plaintext in its fragment, which is not sent in HTTP requests or
-   access logs; the action page copies it into the same-origin POST form.
+1. IAM creates a random token and stores only its hash. It works for one hour,
+   except an enrollment an administrator issues for a person who has never
+   signed in, which works for 7 days, as long as an invitation
+   ([ADR-0020](../decisions/0020-compose-human-authentication-methods.md)). The
+   browser URL carries the plaintext in its fragment, which is not sent in HTTP
+   requests or access logs; the action page copies it into the same-origin POST
+   form. A new link of the same kind ends the earlier one, and so does disabling
+   password login. An enrollment link stops working once the person holds a
+   password, whatever set it, or has signed in another way since it was issued.
 2. With an email sender, IAM sends the action URL and the admin API returns the
    destination address and expiry.
 3. Without a sender, the admin API returns the URL in that response only so the
