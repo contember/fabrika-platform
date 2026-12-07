@@ -4,6 +4,8 @@
 import { CONTRACT_FORMAT } from '@fabrika/auth-core'
 import { CHECKER_VERSION } from '@fabrika/check/contract'
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { parseStoredArtifact } from '../approval/formats'
 import { readAccessSnapshot } from '../approval/read'
@@ -66,6 +68,20 @@ describe('the reader of a framework release', () => {
 		const window: ReaderWindow = { platform: '0.9.0', readers: [unloadable('0.9'), unloadable('0.7')] }
 		expect(await refusal('0.8.1', window)).toContain('the oldest release it deploys is 0.7.0')
 		expect(await refusal('0.9.1', window)).toContain('upgrade the platform first')
+	})
+
+	test('an older @fabrika/check is imported only by the reader modules readerFor loads on demand', async () => {
+		const src = resolve(import.meta.dir, '..')
+		const importers: string[] = []
+		const staticLoaders: string[] = []
+		for await (const file of new Bun.Glob('**/*.ts').scan(src)) {
+			if (file.startsWith('__tests__/')) continue
+			const source = readFileSync(join(src, file), 'utf8')
+			if (/\bfrom\s*'@fabrika\/check-0\./.test(source)) importers.push(file)
+			if (/\bfrom\s*'[./]+(?:approval\/)?older-readers\//.test(source)) staticLoaders.push(file)
+		}
+		expect(importers.sort()).toEqual(PLATFORM_WINDOW.readers.slice(1).map(({ minor }) => `approval/older-readers/check-${minor}.ts`).sort())
+		expect(staticLoaders).toEqual([])
 	})
 
 	test('this platform refuses 0.3, below its window of 0.4, 0.5, 0.6, 0.7, 0.8 and its own minor', async () => {
