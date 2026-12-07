@@ -237,6 +237,27 @@ namespace whose proxy is pinned to a release that cannot serve sandboxes is refu
 nothing. When the Box host has no room for one more running sandbox, `bind_dev` says so: abandon idle workspaces,
 or ask the operator to size the `zbox` service.
 
+## Generated files
+
+A workspace has no shell, so its author cannot run `fabrika db codegen`, and `src/db/schema.generated.ts` must be right
+in the commit itself: the deploy reads the table policies of `src/db/tables.ts` against it. When the build's schema
+check finds it stale, the build writes it afresh with the application's own CLI and prints it in the run log between two
+`fabrika: the regenerated schema types …` lines, then the check fails (`printedSchemaTypes` of `@fabrika/app/build`).
+The author reads it with `get_deployment`, commits it, then the policy of a new table, and deploys again: a schema
+change costs one failed stage deploy.
+
+- **Every line is numbered** (`00001|`): the runner drops an empty log line, and the Zerops relay a repeated one.
+- **Cloudflare** prints from the check step, after `--verify` failed. The runner masks every variable and managed value
+  of four characters or more in its log, public ones such as the application id included, so a line that holds one is
+  cut into pieces of the same number, none holding the whole value; the author joins them. A value no cut avoids (a four- or five-digit value that a line number holds, such as `0010`) prints nothing, and someone with a shell regenerates the file. A contract without a table yet runs the check whenever `db/migrations` holds a file, and prints without
+  failing: the first table policy needs the types.
+- **Zerops** prints from the throwaway database command of the build, or from the verify script at container start on a
+  base without `postgresql18`, which stops the activation as before. A print over 1,500 lines is refused, because the
+  relay reads the newest 2,000 records of each window. UNVERIFIED: whether the log service keeps a tab in a line.
+- A dev sandbox prints nothing.
+
+`fabrika/migrations.generated.ts` is not committed on Cloudflare: every build writes it from `db/migrations/`.
+
 ## Failures
 
 A refused call is a tool error with one short line. A failure the client did not cause says what failed and whether a

@@ -1220,7 +1220,9 @@ describe('Zerops provider', () => {
 	test('relays only the deployed version, never a line an earlier release left in the runtime window', async () => {
 		const PIPELINE_START = '2026-08-21T10:00:00.000000000Z'
 		const windows: string[] = []
+		const limits = new Set<string | null>()
 		const logFetch: FetchLike = async (url) => {
+			limits.add(new URL(url).searchParams.get('limit'))
 			windows.push(new URL(url).searchParams.get('tags') ?? `serviceStackId=${new URL(url).searchParams.get('serviceStackId')}`)
 			if (url.includes('zbuilder%40version-1')) return new Response('2026-08-21T09:20:00.000000000Z zbuilder@version-1 stale build line\n')
 			if (url.includes('zbuilder%40version-2')) return new Response('2026-08-21T10:00:02.000000000Z zbuilder@version-2 bun install\n')
@@ -1238,6 +1240,8 @@ describe('Zerops provider', () => {
 		await execute(deployRun(recorded), provider)
 
 		expect(windows).toEqual(['zbuilder@version-2', 'serviceStackId=service-1'])
+		// A failed schema check prints up to 1,500 lines at once; each read's window must hold them all.
+		expect([...limits]).toEqual(['2000'])
 		expect(recorded.logs.filter((line) => line.startsWith('  │ '))).toEqual([
 			'  │ 2026-08-21T10:00:02.000000000Z zbuilder@version-2 bun install',
 			'  │ 2026-08-21T10:00:12.000000000Z zerops@zerops notes-api listening',

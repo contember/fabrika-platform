@@ -29,6 +29,81 @@ const PLATFORM_TSCONFIG = 'fabrika/tsconfig.platform.json'
 /** The application CLI's arguments that fail when the committed schema types are stale, run from the application root. */
 export const SCHEMA_TYPES_CHECK: readonly string[] = ['db', 'codegen', '--verify']
 
+/** The application CLI's arguments that write the schema types afresh, run from the application root. */
+export const SCHEMA_TYPES_WRITE: readonly string[] = ['db', 'codegen']
+
+/** What `SCHEMA_TYPES_WRITE` writes, relative to the application root (`SCHEMA_FILE` of `@fabrika/db/codegen`). */
+export const SCHEMA_TYPES_FILE = 'src/db/schema.generated.ts'
+
+/** The most lines of schema types a failed build prints: the Zerops relay reads a window of the newest log records. */
+export const MAX_PRINTED_SCHEMA_LINES = 1500
+
+/** The line before the schema types a failed build prints. */
+export const SCHEMA_TYPES_BEGIN =
+	`fabrika: the regenerated schema types follow; commit them as ${SCHEMA_TYPES_FILE} in the application directory: of each line keep the text after its number and bar (00001|), and join lines of one number without a break`
+
+/** The line after them. */
+export const SCHEMA_TYPES_END = 'fabrika: the regenerated schema types end; commit them, then deploy again'
+
+/** Printed instead when the CLI could not write the file, or it is no regular file. */
+export const SCHEMA_TYPES_UNWRITTEN = 'fabrika: the schema types could not be regenerated'
+
+/** Printed instead of a file over `MAX_PRINTED_SCHEMA_LINES` lines. */
+export const SCHEMA_TYPES_TOO_LARGE =
+	`fabrika: the regenerated schema types have more than ${MAX_PRINTED_SCHEMA_LINES} lines, too many to print; someone with a shell runs fabrika db codegen`
+
+/** Printed instead when a line holds a value the run log masks and no split keeps it whole. */
+export const SCHEMA_TYPES_MASKED =
+	'fabrika: the regenerated schema types hold a value the run log masks, so they are not printed; someone with a shell runs fabrika db codegen'
+
+/** The Cloudflare runner masks, line by line, every variable value of at least this many characters (`makeRedactor`). */
+const MASKED_VALUE_MIN_LENGTH = 4
+
+/**
+ * `prefix` plus `line`, cut into pieces that each keep the prefix and hold no value of `values` whole, or null when no
+ * cut does. A cut never splits a code point.
+ */
+const piecesOf = (prefix: string, line: string, values: readonly string[]): readonly string[] | null => {
+	// Whether a value ends at `end` in the printed piece `prefix` + `line[start, end)`.
+	const endsInPiece = (start: number, end: number): boolean =>
+		values.some((value) =>
+			value.length <= end - start ? line.startsWith(value, end - value.length) : `${prefix}${line.slice(start, end)}`.endsWith(value)
+		)
+	if (values.some((value) => prefix.includes(value))) return null
+	const pieces: string[] = []
+	let start = 0
+	for (let end = 0; end < line.length;) {
+		const next = end + ((line.codePointAt(end) ?? 0) > 0xffff ? 2 : 1)
+		if (endsInPiece(start, next)) {
+			if (start === end || endsInPiece(end, next)) return null
+			pieces.push(`${prefix}${line.slice(start, end)}`)
+			start = end
+		}
+		end = next
+	}
+	return [...pieces, `${prefix}${line.slice(start)}`]
+}
+
+/**
+ * The log lines a failed schema check prints, so an author without a shell (an MCP workspace) commits the file from
+ * the log. Each line is numbered: the run log drops an empty line, and the Zerops relay drops a repeated one. `masked`
+ * names values the run log masks; a line that holds one is cut into several of the same number, so the log keeps it
+ * whole. They are public values (application variables, the platform's public ones), and the file is derived from the
+ * checkout's own migrations, which the author reads anyway.
+ */
+export function printedSchemaTypes(source: string, masked: readonly string[] = []): readonly string[] {
+	const lines = source === '' ? [] : (source.endsWith('\n') ? source.slice(0, -1) : source).split('\n')
+	if (lines.length > MAX_PRINTED_SCHEMA_LINES) return [SCHEMA_TYPES_TOO_LARGE]
+	const values = masked.filter((value) => value.length >= MASKED_VALUE_MIN_LENGTH)
+	const printed = [SCHEMA_TYPES_BEGIN]
+	for (const [index, line] of lines.entries()) {
+		const pieces = piecesOf(`${String(index + 1).padStart(5, '0')}|`, line, values)
+		if (pieces === null) return [SCHEMA_TYPES_MASKED]
+		printed.push(...pieces)
+	}
+	return [...printed, SCHEMA_TYPES_END]
+}
+
 /** The Alpine package of the throwaway PostgreSQL: the major of the platform's application databases (`postgresql:*@18`). */
 const BUILD_POSTGRES_PACKAGE = 'postgresql18'
 /** The throwaway cluster's directory, outside the source root, so nothing of it is deployed. */
@@ -220,6 +295,45 @@ const CLI_RELEASE_CHECK = 'bun -e "'
 	+ '"'
 
 /**
+ * After a failed schema check: the application CLI writes the schema types afresh, and the log prints them as
+ * `printedSchemaTypes` does with nothing masked. The committed file is moved aside first, so a link left in its place is
+ * not written through, and put back after: the init script runs in the deployed directory. The lines hold no `'` and no
+ * `$`: the init script writes each one with `printf` in single quotes.
+ */
+const printSchemaTypesLines = ((): readonly string[] => {
+	const file = SCHEMA_TYPES_FILE
+	const kept = `${file}.fabrika-kept`
+	const present = (path: string): string => `[ -e ${path} ] || [ -L ${path} ]`
+	const messages = [SCHEMA_TYPES_BEGIN, SCHEMA_TYPES_END, SCHEMA_TYPES_UNWRITTEN, SCHEMA_TYPES_TOO_LARGE]
+	if (messages.some((message) => /['"$`\\]/.test(message))) throw new Error('a schema types message must hold no quote, $, backquote or backslash')
+	return [
+		`rm -rf ${kept}`,
+		`if ${present(file)}; then mv ${file} ${kept}; fi`,
+		`if ${[FABRIKA_BIN, ...SCHEMA_TYPES_WRITE].join(' ')} >/dev/null && [ -f ${file} ] && [ ! -L ${file} ]; then`,
+		`if awk "END { exit (NR > ${MAX_PRINTED_SCHEMA_LINES}) }" ${file}; then`,
+		// A command of an `||` list does not stop `set -e`, so the chain itself must say when the print broke off.
+		`{ echo "${SCHEMA_TYPES_BEGIN}" && awk "{ printf \\"%05d|\\", NR; print }" ${file} && echo "${SCHEMA_TYPES_END}"; } >&2 || echo "fabrika: the schema types could not be printed" >&2`,
+		'else',
+		`echo "${SCHEMA_TYPES_TOO_LARGE}" >&2`,
+		'fi',
+		'else',
+		`echo "${SCHEMA_TYPES_UNWRITTEN}" >&2`,
+		'fi',
+		`rm -rf ${file}`,
+		`if ${present(kept)}; then mv ${kept} ${file}; fi`,
+	]
+})()
+
+/** The schema check, printing the regenerated schema types before it fails with `stale`. */
+const schemaCheckLines = (stale: string): readonly string[] => [
+	`if ! ${[FABRIKA_BIN, ...SCHEMA_TYPES_CHECK].join(' ')}; then`,
+	...printSchemaTypesLines,
+	`echo "${stale}" >&2`,
+	'exit 1',
+	'fi',
+]
+
+/**
  * One build command that migrates a throwaway PostgreSQL from scratch with the application's migrations, runs the schema
  * check on it and stops it. It is one command because each build command runs in its own shell. The cluster listens on
  * a unix socket in a private directory only, behind a random password. A failed step names itself. The cleanup is armed
@@ -247,7 +361,7 @@ const buildSchemaChecksCommand = (appId: string): string => {
 		`pg_ctl --pgdata=${data} --log=${BUILD_POSTGRES_DIR}/server.log --wait --options="-c listen_addresses= -c unix_socket_directories=${BUILD_POSTGRES_DIR} -c fsync=off" start >/dev/null || { cat ${BUILD_POSTGRES_DIR}/server.log >&2; exit 1; }`,
 		`export FABRIKA_APP_ID=${appId} FABRIKA_APP_DATABASE_URL="postgresql://fabrika:$PW@localhost/postgres?path=${BUILD_POSTGRES_DIR}"`,
 		`${MIGRATE.join(' ')} ${failed('the migrations (fabrika db migrate)')}`,
-		`${[FABRIKA_BIN, ...SCHEMA_TYPES_CHECK].join(' ')} ${failed('schema types are stale (fabrika db codegen --verify)')}`,
+		...schemaCheckLines('fabrika: the build check failed: schema types are stale (fabrika db codegen --verify)'),
 		`${stop('fast')} || ${stop('immediate')}`,
 	].join('\n')
 	// Zerops may resolve a braced `${name}` in a build command as its own variable; an unbraced `$NAME` reaches the shell.
@@ -281,7 +395,10 @@ export function contractRecipe(input: ContractRecipeInput): ContractRecipe {
 			{ path: MIGRATE_SCRIPT, lines: script([`FABRIKA_APP_ID=${appId} exec ${MIGRATE.join(' ')}`]) },
 			// The committed schema types must match the migrated schema.
 			...(database.schemaChecks === 'init'
-				? [{ path: VERIFY_SCRIPT, lines: script([`FABRIKA_APP_ID=${appId} exec ${[FABRIKA_BIN, ...SCHEMA_TYPES_CHECK].join(' ')}`]) }]
+				? [{
+					path: VERIFY_SCRIPT,
+					lines: script([`export FABRIKA_APP_ID=${appId}`, ...schemaCheckLines('fabrika: schema types are stale (fabrika db codegen --verify)')]),
+				}]
 				: []),
 		]
 	const { tsconfig, checks } = contractChecks(sourceRoot, checkRelease)

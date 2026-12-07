@@ -1,4 +1,4 @@
-import { contractChecks } from '@fabrika/app/build'
+import { contractChecks, printedSchemaTypes, SCHEMA_TYPES_BEGIN, SCHEMA_TYPES_UNWRITTEN } from '@fabrika/app/build'
 import { schemaFromContract } from '@fabrika/app/contract'
 import {
 	type AppActionDef,
@@ -14,7 +14,7 @@ import type { SchemaReconcileInput } from '@fabrika/provider-contract'
 import { contractProxyTable, isApplicationEntry, OPS_ROW_MAX_BYTES, opsProxyRow, parseProxyManifestJson } from '@fabrika/proxy-core/manifest'
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, symlinkSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { D1Database, DurableObject, type GeneratedConfig, KVNamespace, Queue, R2Bucket, ServiceReference, VersionMetadata, Worker } from 'oblaka-iac'
@@ -2548,8 +2548,68 @@ describe("the check step: the application's tests, types, checker and schema bef
 			expect(error).toEndWith('the cause')
 			expect(result.steps.find((step) => step.id === 'provision-resources')?.status).toBe('skipped')
 			expect(rec.provisions).toEqual([])
-			// No later check runs.
-			expect(rec.commands).toHaveLength(index + 1)
+			// No later check runs; a stale schema only writes its types afresh, to print them.
+			expect(rec.commands).toHaveLength(subject === 'schema types are stale' ? index + 2 : index + 1)
+		}
+	})
+
+	test('a stale schema prints the types the CLI writes afresh, numbered and cut around the values the runner masks, and still fails the run', async () => {
+		const path = join(REPO, 'app', 'src', 'db', 'schema.generated.ts')
+		// The runner masks every variable and managed value in its log, public ones such as the application id included.
+		const regenerated = '// generated\n\nexport interface Tasks {\n\tschema: "app_tasksapp"\n}\n'
+		const managedEnvironment = { FABRIKA_APP_ID: 'tasksapp', FABRIKA_ENVIRONMENT: 'stage' }
+		try {
+			const result = await deploy(rec, config(), {
+				managedEnvironment,
+				runCommand: async (spec) => {
+					if (spec.command !== APP_CLI || spec.args[1] !== 'codegen') return succeeded(spec)
+					if (spec.args[2] === '--verify') return { exitCode: 1, stdout: '', stderr: 'src/db/schema.generated.ts is stale' }
+					await mkdir(dirname(path), { recursive: true })
+					await writeFile(path, regenerated)
+					return succeeded(spec)
+				},
+			})
+			expect(result.status).toBe('failed')
+			expect(stepError(result, 'check')).toBe('check failed: schema types are stale (exit 1): src/db/schema.generated.ts is stale')
+			expect(rec.commands.filter((command) => command.command === APP_CLI).map((command) => command.args)).toEqual([
+				['app', 'build', '--provider=cloudflare', '--config=fabrika.config.ts'],
+				['db', 'codegen', '--verify'],
+				['db', 'codegen'],
+			])
+			const printed = printedSchemaTypes(regenerated, Object.values(managedEnvironment))
+			const start = rec.logs.indexOf(SCHEMA_TYPES_BEGIN)
+			expect(rec.logs.slice(start, start + printed.length)).toEqual([...printed])
+			expect(printed.filter((line) => line.includes('tasksapp'))).toEqual([])
+			expect(rec.provisions).toEqual([])
+		} finally {
+			await rm(path, { force: true })
+		}
+	})
+
+	test('a stale schema whose types cannot be written afresh, or are a link, prints nothing of them', async () => {
+		const path = join(REPO, 'app', 'src', 'db', 'schema.generated.ts')
+		const outside = await mkdtemp(join(tmpdir(), 'fabrika-outside-'))
+		fixtures.push(outside)
+		await writeFile(join(outside, 'secret'), 'outside')
+		for (const write of ['fails', 'links'] as const) {
+			rec.logs.splice(0)
+			try {
+				const result = await deploy(rec, config(), {
+					runCommand: async (spec) => {
+						if (spec.command !== APP_CLI || spec.args[1] !== 'codegen') return succeeded(spec)
+						if (spec.args[2] === '--verify') return { exitCode: 1, stdout: '', stderr: 'stale' }
+						if (write === 'fails') return { exitCode: 1, stdout: '', stderr: 'no such table' }
+						await mkdir(dirname(path), { recursive: true })
+						await symlink(join(outside, 'secret'), path)
+						return succeeded(spec)
+					},
+				})
+				expect(stepError(result, 'check')).toBe('check failed: schema types are stale (exit 1): stale')
+				expect(rec.logs).toContain(SCHEMA_TYPES_UNWRITTEN)
+				expect(rec.logs.some((line) => line.includes('outside'))).toBe(false)
+			} finally {
+				await rm(path, { force: true })
+			}
 		}
 	})
 
@@ -2560,6 +2620,41 @@ describe("the check step: the application's tests, types, checker and schema bef
 		expect(rec.commands.slice(0, 5).map((command) => [command.command, ...command.args])).toEqual(checkCommands(`${REPO}/app`, false))
 		expect(rec.commands.some((command) => command.args.includes('codegen'))).toBe(false)
 		expect(rec.logs).toContain('  the contract declares no table, so there are no schema types to check')
+	})
+
+	test('a contract without a table whose migrations changed the schema prints its types, and deploys', async () => {
+		const tableless: ContractArtifact = { ...notesArtifact, tables: {} }
+		const migrations = join(REPO, 'app', 'db', 'migrations')
+		const path = join(REPO, 'app', 'src', 'db', 'schema.generated.ts')
+		const regenerated = 'export interface Tasks {\n\tid: string\n}\n'
+		await mkdir(migrations, { recursive: true })
+		await writeFile(join(migrations, '20261207000000_tasks.sql'), 'create table tasks (id text primary key);\n')
+		await mkdir(dirname(path), { recursive: true })
+		await writeFile(path, 'export interface Stale {}\n')
+		try {
+			const result = await deploy(rec, config(), {
+				contract: tableless,
+				runCommand: async (spec) => {
+					if (spec.command !== APP_CLI || spec.args[1] !== 'codegen') return succeeded(spec)
+					if (spec.args[2] === '--verify') return { exitCode: 1, stdout: '', stderr: 'stale' }
+					await mkdir(dirname(path), { recursive: true })
+					await writeFile(path, regenerated)
+					return succeeded(spec)
+				},
+			})
+			// The policy of the migration's table comes in a later commit, and it needs these types.
+			expect(result.status).toBe('succeeded')
+			const printed = printedSchemaTypes(regenerated)
+			const start = rec.logs.indexOf(SCHEMA_TYPES_BEGIN)
+			expect(rec.logs.slice(start, start + printed.length)).toEqual([...printed])
+			expect(rec.logs).toContain('  commit these schema types with the first table policy')
+			// The run goes on to bundle the commit Control approved, so its file is put back.
+			expect(await readFile(path, 'utf8')).toBe('export interface Stale {}\n')
+			expect((await readdir(join(REPO, 'app'))).filter((name) => name.startsWith('.fabrika-schema-'))).toEqual([])
+		} finally {
+			await rm(join(REPO, 'app', 'db'), { recursive: true, force: true })
+			await rm(path, { force: true })
+		}
 	})
 
 	test('a config of another name is the one the entry build and the schema checks read', async () => {

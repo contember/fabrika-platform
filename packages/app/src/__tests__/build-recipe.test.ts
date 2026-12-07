@@ -1,3 +1,4 @@
+import { SCHEMA_FILE } from '@fabrika/db/codegen'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -9,8 +10,16 @@ import {
 	type ContractRecipeInput,
 	FILE_SCAN_JOB,
 	FILE_SWEEP_JOB,
+	MAX_PRINTED_SCHEMA_LINES,
 	PLATFORM_TYPESCRIPT_VERSION,
+	printedSchemaTypes,
+	SCHEMA_TYPES_BEGIN,
 	SCHEMA_TYPES_CHECK,
+	SCHEMA_TYPES_END,
+	SCHEMA_TYPES_FILE,
+	SCHEMA_TYPES_MASKED,
+	SCHEMA_TYPES_TOO_LARGE,
+	SCHEMA_TYPES_UNWRITTEN,
 } from '../build'
 
 const input: ContractRecipeInput = {
@@ -106,12 +115,7 @@ describe('contractRecipe', () => {
 		expect(recipe.init).toEqual(['fabrika/migrate.generated.sh', 'fabrika/verify.generated.sh'])
 		expect(recipe.build.find((step) => 'write' in step && step.write === 'fabrika/verify.generated.sh')).toEqual({
 			write: 'fabrika/verify.generated.sh',
-			lines: [
-				'#!/bin/sh',
-				'set -eu',
-				'cd /app',
-				'FABRIKA_APP_ID=notes exec ./node_modules/.bin/fabrika db codegen --verify',
-			],
+			lines: expect.arrayContaining(['#!/bin/sh', 'set -eu', 'cd /app', 'export FABRIKA_APP_ID=notes']),
 		})
 		expect(commands(recipe).some((step) => step.includes('postgresql18') || step.includes('@fabrika/cli'))).toBe(false)
 	})
@@ -130,6 +134,60 @@ describe('contractRecipe', () => {
 		expect(() => contractRecipe({ ...input, checkRelease: '0.9.1 && curl evil' })).toThrow('the checker release must be a release version')
 		expect(() => contractRecipe({ ...input, jobs: [{ name: 'digest $(id)', schedule: '0 6 * * *' }] })).toThrow('a job name or schedule')
 		expect(() => contractRecipe({ ...input, jobs: [{ name: 'digest', schedule: '0 6 * * * ; id' }] })).toThrow('a job name or schedule')
+	})
+})
+
+/** Schema types with an empty line, a repeated one, a tab and a bar. */
+const REGENERATED = '// generated\n\nexport interface A {\n\ta: 1 | 2\n}\n\nexport interface B {\n\ta: 1 | 2\n}\n'
+
+/** What the author commits: between the markers, the text after each line's first `00001|`, lines of one number joined. */
+const committedFrom = (log: readonly string[]): string => {
+	const begin = log.indexOf(SCHEMA_TYPES_BEGIN)
+	const end = log.indexOf(SCHEMA_TYPES_END)
+	if (begin === -1 || end < begin) throw new Error('expected the printed schema types between their markers')
+	const lines = new Map<string, string>()
+	for (const line of log.slice(begin + 1, end)) {
+		const match = /(\d{5})\|/.exec(line)
+		if (match === null) throw new Error(`expected a numbered line: ${line}`)
+		lines.set(match[1] ?? '', (lines.get(match[1] ?? '') ?? '') + line.slice(match.index + match[0].length))
+	}
+	return [...lines.values()].map((line) => `${line}\n`).join('')
+}
+
+describe('printedSchemaTypes', () => {
+	test('names the file the CLI writes, and numbers every line between the markers, an empty one too', () => {
+		expect(SCHEMA_TYPES_FILE).toBe(SCHEMA_FILE)
+		expect(SCHEMA_TYPES_BEGIN).toContain(SCHEMA_TYPES_FILE)
+		expect(printedSchemaTypes('a\n\nb\n')).toEqual([SCHEMA_TYPES_BEGIN, '00001|a', '00002|', '00003|b', SCHEMA_TYPES_END])
+		expect(printedSchemaTypes('')).toEqual([SCHEMA_TYPES_BEGIN, SCHEMA_TYPES_END])
+		expect(committedFrom(printedSchemaTypes(REGENERATED))).toBe(REGENERATED)
+	})
+
+	test('cuts a line around every value the run log masks, so no printed line holds one and the file comes back whole', () => {
+		const source = 'export interface AppNotes {\n\tnotes_id: string // notes of stage\n}\n'
+		const masked = ['notes', 'stage', 'abc']
+		const printed = printedSchemaTypes(source, masked)
+		expect(printed.filter((line) => line.includes('notes') || line.includes('stage'))).toEqual([])
+		expect(printed.filter((line) => line.startsWith('00002|')).length).toBeGreaterThan(1)
+		// A value under four characters is not masked, so it is not cut around.
+		expect(printed).toContain('00001|export interface AppNotes {')
+		expect(committedFrom(printed)).toBe(source)
+	})
+
+	test('never cuts a code point, and prints nothing when a masked value cannot be avoided', () => {
+		const source = 'a😀b😀c\n'
+		const printed = printedSchemaTypes(source, ['😀b😀'])
+		expect(printed.some((line) => line.includes('\uFFFD') || /[\uD800-\uDBFF]$/.test(line))).toBe(false)
+		expect(committedFrom(printed)).toBe(source)
+		// The value is the line number itself, or spans it and the first character.
+		expect(printedSchemaTypes(source, ['00001'])).toEqual([SCHEMA_TYPES_MASKED])
+		expect(printedSchemaTypes('xyz\n', ['01|x'])).toEqual([SCHEMA_TYPES_MASKED])
+	})
+
+	test(`prints at most ${MAX_PRINTED_SCHEMA_LINES} lines`, () => {
+		const lines = (count: number): string => Array.from({ length: count }, (_, index) => `line ${index}\n`).join('')
+		expect(printedSchemaTypes(lines(MAX_PRINTED_SCHEMA_LINES))).toHaveLength(MAX_PRINTED_SCHEMA_LINES + 2)
+		expect(printedSchemaTypes(lines(MAX_PRINTED_SCHEMA_LINES + 1))).toEqual([SCHEMA_TYPES_TOO_LARGE])
 	})
 })
 
@@ -153,15 +211,16 @@ describe('contractChecks', () => {
 		expect(recipe.checks).toEqual(checks)
 		expect(recipe.build).toContainEqual(tsconfig)
 		const verify = recipe.build.find((step) => 'write' in step && step.write === 'fabrika/verify.generated.sh')
-		expect(verify).toEqual({
-			write: 'fabrika/verify.generated.sh',
-			lines: [
-				'#!/bin/sh',
-				'set -eu',
-				'cd /app',
-				`FABRIKA_APP_ID=notes exec ./node_modules/.bin/fabrika ${SCHEMA_TYPES_CHECK.join(' ')}`,
-			],
-		})
+		if (verify === undefined || !('lines' in verify)) throw new Error('expected the verify script')
+		expect(verify.lines.slice(0, 5)).toEqual([
+			'#!/bin/sh',
+			'set -eu',
+			'cd /app',
+			'export FABRIKA_APP_ID=notes',
+			`if ! ./node_modules/.bin/fabrika ${SCHEMA_TYPES_CHECK.join(' ')}; then`,
+		])
+		// Zerops writes each line with printf in single quotes.
+		expect(verify.lines.filter((line) => line.includes("'") || line.includes('$'))).toEqual([])
 		expect(SCHEMA_TYPES_CHECK).toEqual(['db', 'codegen', '--verify'])
 	})
 
@@ -311,6 +370,8 @@ describe("the build's tests command", () => {
 // the CLI that log each call, so its order, its cleanup and its failures are observed without a PostgreSQL. Its
 // directory moves under the test's own root, so parallel runs do not share it.
 const BUSYBOX = Bun.which('busybox')
+
+/** What the CLI stand-in writes: blank and repeated lines, which a run log would drop unnumbered, and a `| `. */
 const SHELLS: readonly (readonly [label: string, command: readonly string[]])[] = [
 	['sh', ['sh']],
 	...(BUSYBOX === null ? [] : [['BusyBox sh', [BUSYBOX, 'sh']] as const]),
@@ -339,15 +400,41 @@ describe.each(SHELLS)('the build schema checks command under %s', (_label, shell
 	const readdirOrNull = (path: string): Promise<string[] | null> => readdir(path).catch(() => null)
 
 	interface Run {
-		/** The CLI command that fails, or `initdb`, or the fast stop. */
-		readonly failing?: 'migrate' | 'codegen' | 'initdb' | 'fast-stop'
+		/** The CLI command that fails (`verify`: only `codegen --verify`), or `initdb`, or the fast stop. */
+		readonly failing?: 'migrate' | 'codegen' | 'verify' | 'initdb' | 'fast-stop'
 		/** Sends SIGTERM to the shell while `codegen --verify` runs. */
 		readonly terminate?: true
+		/** What `fabrika db codegen` writes; `REGENERATED` by default. */
+		readonly regenerated?: string
+		/** Runs the init mode's verify script instead of the build command. */
+		readonly init?: true
+		/** The schema types the checkout commits; none by default. */
+		readonly committed?: string
 	}
 
-	const run = async (options: Run = {}): Promise<{ code: number; stderr: string; calls: string[]; left: boolean }> => {
+	const buildSchemaChecks = (root: string): string => {
+		const step = contractRecipe(input).build.find((candidate) => 'run' in candidate && candidate.run.includes('postgresql18'))
+		if (step === undefined || !('run' in step)) throw new Error('expected the schema checks command')
+		return step.run.replaceAll('/tmp/fabrika-build-postgres', `${root}/postgres`)
+	}
+
+	const initVerifyScript = (root: string): string => {
+		const step = contractRecipe({ ...input, database: { schemaChecks: 'init' } }).build.find((candidate) =>
+			'write' in candidate && candidate.write === 'fabrika/verify.generated.sh'
+		)
+		if (step === undefined || !('lines' in step)) throw new Error('expected the verify script')
+		return step.lines.map((line) => line === `cd ${input.runtimeRoot}` ? `cd ${root}` : line).join('\n')
+	}
+
+	const run = async (
+		options: Run = {},
+	): Promise<{ code: number; stderr: string; calls: string[]; left: boolean; schema: string | null; files: string[] }> => {
 		const root = await mkdtemp(join(tmpdir(), 'fabrika-build-schema-checks-'))
 		roots.push(root)
+		if (options.committed !== undefined) {
+			await mkdir(join(root, 'src', 'db'), { recursive: true })
+			await writeFile(join(root, SCHEMA_TYPES_FILE), options.committed)
+		}
 		const bin = join(root, 'bin')
 		await mkdir(bin)
 		await mkdir(join(root, 'node_modules', '.bin'), { recursive: true })
@@ -362,12 +449,13 @@ describe.each(SHELLS)('the build schema checks command under %s', (_label, shell
 				`echo "fabrika $* url=$FABRIKA_APP_DATABASE_URL" >> ${log}`,
 				...(options.terminate === true ? [`[ "$2" = codegen ] && { touch ${root}/running; sleep 1; }`] : []),
 				`[ "$2" = "${options.failing ?? ''}" ] && { echo "the $2 check failed" >&2; exit 1; }`,
+				`[ "$3" = --verify ] && [ "${options.failing ?? ''}" = verify ] && { echo "the schema types are stale" >&2; exit 1; }`,
+				`[ "$2" = codegen ] && [ -z "$3" ] && { mkdir -p src/db; printf '%s' '${options.regenerated ?? REGENERATED}' > ${SCHEMA_TYPES_FILE}; }`,
 				'exit 0',
 			].join('\n'),
 		)
-		const step = contractRecipe(input).build.find((candidate) => 'run' in candidate && candidate.run.includes('postgresql18'))
-		if (step === undefined || !('run' in step)) throw new Error('expected the schema checks command')
-		const child = Bun.spawn([...shell, '-c', step.run.replaceAll('/tmp/fabrika-build-postgres', `${root}/postgres`)], {
+		const command = options.init === true ? initVerifyScript(root) : buildSchemaChecks(root)
+		const child = Bun.spawn([...shell, '-c', command], {
 			cwd: root,
 			env: { PATH: `${bin}:${process.env['PATH'] ?? ''}` },
 			stdout: 'pipe',
@@ -384,6 +472,8 @@ describe.each(SHELLS)('the build schema checks command under %s', (_label, shell
 			stderr,
 			calls,
 			left: (await readdirOrNull(join(root, 'postgres'))) !== null,
+			schema: await readFile(join(root, SCHEMA_TYPES_FILE), 'utf8').catch(() => null),
+			files: (await readdirOrNull(join(root, 'src', 'db'))) ?? [],
 		}
 	}
 
@@ -417,6 +507,61 @@ describe.each(SHELLS)('the build schema checks command under %s', (_label, shell
 		expect(calls.some((call) => call.endsWith('--mode=fast stop'))).toBe(false)
 		expect(calls.at(-1)).toBe(IMMEDIATE_STOP)
 		expect(left).toBe(false)
+	})
+
+	test('a stale schema prints the regenerated file, numbered, as the Cloudflare check prints it, then fails', async () => {
+		const { code, stderr, calls, left } = await run({ failing: 'verify' })
+		expect(code).toBe(1)
+		expect(calls.filter((call) => call.startsWith('fabrika db codegen')).map((call) => call.split(' url=')[0])).toEqual([
+			'fabrika db codegen --verify',
+			'fabrika db codegen',
+		])
+		const lines = stderr.split('\n')
+		const begin = lines.indexOf(SCHEMA_TYPES_BEGIN)
+		expect(lines.slice(begin, lines.indexOf(SCHEMA_TYPES_END) + 1)).toEqual([...printedSchemaTypes(REGENERATED)])
+		// The run log drops an empty line; what the author commits is still the file, byte for byte.
+		expect(committedFrom(lines.filter((line) => line !== ''))).toBe(REGENERATED)
+		expect(stderr.trimEnd()).toEndWith('fabrika: the build check failed: schema types are stale (fabrika db codegen --verify)')
+		expect(left).toBe(false)
+	})
+
+	test('a stale schema the CLI cannot regenerate says so and fails as before', async () => {
+		const { code, stderr } = await run({ failing: 'codegen' })
+		expect(code).toBe(1)
+		expect(stderr).toContain(SCHEMA_TYPES_UNWRITTEN)
+		expect(stderr).not.toContain(SCHEMA_TYPES_BEGIN)
+	})
+
+	test(`a stale schema of more than ${MAX_PRINTED_SCHEMA_LINES} lines is not printed, and fails as before`, async () => {
+		const regenerated = Array.from({ length: MAX_PRINTED_SCHEMA_LINES + 1 }, (_, index) => `line ${index}\n`).join('')
+		const { code, stderr } = await run({ failing: 'verify', regenerated })
+		expect(code).toBe(1)
+		expect(stderr).toContain(SCHEMA_TYPES_TOO_LARGE)
+		expect(stderr).not.toContain(SCHEMA_TYPES_BEGIN)
+		expect(stderr.trimEnd()).toEndWith('schema types are stale (fabrika db codegen --verify)')
+	})
+
+	test('a stale schema leaves the committed file as it was, and nothing beside it', async () => {
+		for (const init of [undefined, true] as const) {
+			const { code, stderr, schema, files } = await run({ failing: 'verify', committed: 'stale\n', ...(init === undefined ? {} : { init }) })
+			expect(code).toBe(1)
+			expect(stderr).toContain(SCHEMA_TYPES_BEGIN)
+			expect(schema).toBe('stale\n')
+			expect(files).toEqual(['schema.generated.ts'])
+		}
+		const unwritten = await run({ failing: 'codegen', committed: 'stale\n' })
+		expect(unwritten.stderr).toContain(SCHEMA_TYPES_UNWRITTEN)
+		expect(unwritten.schema).toBe('stale\n')
+	})
+
+	test('the init mode verify script prints the same lines and stops the activation', async () => {
+		const { code, stderr, calls } = await run({ failing: 'verify', init: true })
+		expect(code).toBe(1)
+		expect(calls.map((call) => call.split(' url=')[0])).toEqual(['fabrika db codegen --verify', 'fabrika db codegen'])
+		const lines = stderr.split('\n')
+		expect(lines.slice(lines.indexOf(SCHEMA_TYPES_BEGIN), lines.indexOf(SCHEMA_TYPES_END) + 1)).toEqual([...printedSchemaTypes(REGENERATED)])
+		expect(stderr.trimEnd()).toEndWith('fabrika: schema types are stale (fabrika db codegen --verify)')
+		expect((await run({ init: true })).code).toBe(0)
 	})
 
 	test('a failed migration names itself and skips the schema check', async () => {

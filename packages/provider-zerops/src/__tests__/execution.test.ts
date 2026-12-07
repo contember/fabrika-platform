@@ -113,7 +113,7 @@ describe('the generated execution descriptor of a contract application', () => {
 					`cd /tmp && bun x --bun -p @fabrika/check@${FABRIKA_CHECK_VERSION} fabrika-check /build/source`,
 					expect.stringMatching(/^bun -e ".*release\('@fabrika\/cli'\).*Bun\.semver\.order\(cli, app\) < 0.*"$/),
 					expect.stringMatching(
-						/^set -eu\n.*sudo apk add --no-cache --quiet postgresql18\n.*fabrika db codegen --verify .*--mode=fast stop >\/dev\/null \|\| pg_ctl \S+ --mode=immediate stop >\/dev\/null$/s,
+						/^set -eu\n.*sudo apk add --no-cache --quiet postgresql18\n.*fabrika db codegen --verify;.*fabrika db codegen >\/dev\/null .*--mode=fast stop >\/dev\/null \|\| pg_ctl \S+ --mode=immediate stop >\/dev\/null$/s,
 					),
 					"printf '%s\\n' '#!/bin/sh' 'set -eu' 'cd /var/www' 'FABRIKA_APP_ID=notes exec ./node_modules/.bin/fabrika db migrate' > fabrika/migrate.generated.sh",
 					"printf '%s\\n' '#!/bin/sh' 'set -eu' 'cd /var/www' 'exec bun --max-http-header-size=65536 fabrika/entry.generated.ts' > fabrika/start.generated.sh",
@@ -176,8 +176,10 @@ describe('the generated execution descriptor of a contract application', () => {
 		expect(commands.some((command) => String(command).includes('postgresql18'))).toBe(false)
 		const verify = commands.find((command) => String(command).includes('verify.generated.sh'))
 		expect(String(verify)).toMatch(
-			/'set -eu' 'cd \/var\/www' 'FABRIKA_APP_ID=notes exec \S+ db codegen --verify'/,
+			/'set -eu' 'cd \/var\/www' 'export FABRIKA_APP_ID=notes' 'if ! \S+ db codegen --verify; then'/,
 		)
+		// A stale schema prints the regenerated types at container start, as the build check does.
+		expect(String(verify)).toContain('\'if awk "END { exit (NR > 1500) }" src/db/schema.generated.ts; then\'')
 	})
 
 	test('only build bases known to be Alpine 3.23 or later check the schema in the build; anything else at start', () => {
