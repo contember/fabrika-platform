@@ -151,13 +151,47 @@ describe('the certificate broker', () => {
 	test('a delete removes what it attached, and a delete of a failed create removes nothing', async () => {
 		const removed = fake([])
 		await make(removed.deps)(event('Delete', { ListenerArn: LISTENER, CertificateArn: CERTIFICATE }, `${LISTENER}|${CERTIFICATE}`))
-		expect(removed.calls[0]).toBe(`remove ${LISTENER} ${CERTIFICATE}`)
+		// The broker reads the certificate's names first (the next test), then removes it.
+		expect(removed.calls).toEqual([
+			`names ${CERTIFICATE}`,
+			`remove ${LISTENER} ${CERTIFICATE}`,
+			'respond https://cloudformation-custom-resource-response.example/presigned',
+		])
 		expect(removed.answers[0]?.['Status']).toBe('SUCCESS')
 		const nothing = fake([])
 		await make(nothing.deps)(event('Delete', { ListenerArn: LISTENER, CertificateArn: CERTIFICATE }, 'none'))
 		// Nor one whose physical id names another listener.
 		await make(nothing.deps)(event('Delete', { ListenerArn: LISTENER, CertificateArn: CERTIFICATE }, `${OTHER_LISTENER}|${CERTIFICATE}`))
 		expect(nothing.calls.some((call) => call.startsWith('remove'))).toBe(false)
+	})
+
+	test("a delete never removes an installation host's certificate, which the shared listener carries (ADR-0095)", async () => {
+		for (const names of [['iam.example.com'], ['*.example.com']]) {
+			const forged = fake(names)
+			await make(forged.deps)(event('Delete', { ListenerArn: LISTENER, CertificateArn: CERTIFICATE }, `${LISTENER}|${CERTIFICATE}`))
+			expect(forged.calls.some((call) => call.startsWith('remove'))).toBe(false)
+			expect(forged.answers[0]).toMatchObject({ Status: 'FAILED', Reason: expect.stringContaining('installation host') })
+		}
+		// One ACM no longer has is removed: it serves no platform host.
+		const gone = fake([])
+		const missing = async (): Promise<readonly string[]> => {
+			throw Object.assign(new Error('not found'), { name: 'ResourceNotFoundException' })
+		}
+		await make({ ...gone.deps, names: missing })(event('Delete', { ListenerArn: LISTENER, CertificateArn: CERTIFICATE }, `${LISTENER}|${CERTIFICATE}`))
+		expect(gone.calls).toContain(`remove ${LISTENER} ${CERTIFICATE}`)
+	})
+
+	test('a delete whose names cannot be read removes nothing: any error but a missing certificate fails closed', async () => {
+		// Control holds acm:DescribeCertificate on every certificate, so it can throttle the broker's own lookup.
+		const throttled = fake([])
+		const throttle = async (): Promise<readonly string[]> => {
+			throw Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' })
+		}
+		await make({ ...throttled.deps, names: throttle })(
+			event('Delete', { ListenerArn: LISTENER, CertificateArn: CERTIFICATE }, `${LISTENER}|${CERTIFICATE}`),
+		)
+		expect(throttled.calls.some((call) => call.startsWith('remove'))).toBe(false)
+		expect(throttled.answers[0]).toMatchObject({ Status: 'FAILED', Reason: 'Rate exceeded' })
 	})
 
 	test('a failing call still answers CloudFormation, with its reason', async () => {

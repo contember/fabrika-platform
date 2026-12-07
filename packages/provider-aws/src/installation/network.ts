@@ -6,8 +6,11 @@
 //   the applications' services, and ECS joins a service's tasks to whatever target group it names with ECS's own role:
 //   no condition key of Control's policy names a target group. In one VPC an application's task could so join the
 //   platform proxy's target group and be sent IAM's, Control's and Operations' requests. Two VPCs whose ranges share no
-//   address, with no route between them (`checkAwsNetworksApart`), leave such a target unreachable, keep every security
-//   group of the platform's VPC off an application's task, and keep the database out of the applications' network.
+//   address (`checkAwsNetworksApart`) keep every security group of the platform's VPC off an application's task and the
+//   database out of the applications' network. With two balancers no route joins them; with one shared balancer
+//   (ADR-0095) a peering carries the balancer's traffic to the platform proxy: the platform's VPC routes back to the
+//   applications' balancers' subnets alone, and the platform proxy's group admits those alone (`balancers.ts`,
+//   `runtime.ts`), so an application's task reaches nothing of the platform's even though its route table names the peering.
 // - **Two kinds of subnet, apart, in each.** The tasks' subnets and the balancers' subnets, which hold nothing but the
 //   balancers' nodes (and a NAT gateway, if an installation ever adds one). A namespace proxy trusts `X-Forwarded-For` from the balancers' subnets alone
 //   (`AwsInstallationBalancer.balancerSubnetCidrs`); a task in one of them could choose the client address its requests
@@ -153,6 +156,8 @@ export function awsNetworkStack(layout: AwsNetworkLayout, side: AwsNetworkSide):
 			// (`awsNetworkEnvironment`), never only what the layout meant them to be.
 			Outputs: {
 				VpcId: { Value: { Ref: 'Vpc' } },
+				// The balancers' stack routes the shared balancer's peering through it (`balancers.ts`).
+				PublicRouteTableId: { Value: { Ref: 'PublicRouteTable' } },
 				VpcCidr: { Value: { 'Fn::GetAtt': ['Vpc', 'CidrBlock'] } },
 				TaskSubnetIds: { Value: join('TaskSubnet', layout.taskSubnetCidrs.length, ids) },
 				TaskSubnetCidrs: { Value: join('TaskSubnet', layout.taskSubnetCidrs.length, ranges) },
@@ -168,6 +173,8 @@ export function awsNetworkStack(layout: AwsNetworkLayout, side: AwsNetworkSide):
 export interface AwsNetworkOutputs {
 	readonly vpcId: string
 	readonly vpcCidr: string
+	/** The one route table of its subnets; absent from a stack an earlier release applied, until it is applied again. */
+	readonly routeTableId?: string
 	readonly taskSubnetIds: readonly string[]
 	readonly taskSubnetCidrs: readonly string[]
 	readonly balancerSubnetIds: readonly string[]
@@ -196,9 +203,14 @@ export function awsNetworkOutputs(outputs: Readonly<Record<string, string>>): Aw
 	if (new Set(all).size !== all.length) {
 		throw new Error("aws: the network stack's outputs name one subnet twice, or one as both a task's and a balancer's")
 	}
+	const routeTableId = outputs['PublicRouteTableId']
+	if (routeTableId !== undefined && !/^rtb-[0-9a-f]{8,17}$/.test(routeTableId)) {
+		throw new Error("aws: the network stack's PublicRouteTableId output is not a route table id")
+	}
 	const network: AwsNetworkOutputs = {
 		vpcId,
 		vpcCidr: outputs['VpcCidr'] ?? '',
+		...(routeTableId === undefined ? {} : { routeTableId }),
 		taskSubnetIds,
 		taskSubnetCidrs: list('TaskSubnetCidrs'),
 		balancerSubnetIds,

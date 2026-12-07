@@ -246,6 +246,12 @@ refuses a row with the profile instead of serving it without the treatment.
 header and its own cookies, never a fabrika session or handoff cookie. The one exception is the
 platform proxy's route to IAM, which keeps IAM's own login cookie.
 
+On AWS with one balancer for the platform and the applications (`--platform-balancer=shared`,
+[ADR-0095](0095-what-an-aws-installation-pays-for-at-rest.md#one-balancer-two-vpcs)), the invariant is detected, not
+held: Control's role can name the platform proxy's target group in an application's ECS service, and ECS then sends
+that task the platform hosts' requests, credentials included, until the balancer guard removes it at its next run (up
+to about a minute). The guard reports every such join. With `own`, and on Zerops and Cloudflare, it holds as stated.
+
 ### 3. The endpoint decision is made once, in TypeScript, by the proxy
 
 An endpoint row never compiles into a route matcher, a firewall rule or any other engine's

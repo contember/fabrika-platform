@@ -52,6 +52,7 @@ import type { JsonValue } from '@fabrika/provider-contract'
 import { TARGET_GROUP_ARN } from '../aws/ecs'
 import type { AwsStack } from '../stack'
 import { AWS_CONTROL_ROLE, AWS_PLATFORM_CLUSTER, AWS_PLATFORM_PATH } from './access'
+import { type AwsBalancerGuardInput, awsBalancerGuardResources } from './balancer-guard'
 import type { AwsBalancersOutputs } from './balancers'
 import { AWS_DATABASE_ADMIN_PASSWORD_PARAMETER, AWS_DATABASE_SERVICES, type AwsDatabaseOutputs, awsDatabasePasswordParameter } from './database'
 import { AWS_DATABASE_SETUP_VARIABLES, awsDatabaseSetupPasswordVariable } from './database-setup-main'
@@ -174,7 +175,10 @@ export interface AwsServicesInput extends AwsPlace {
 	readonly platform: AwsNetworkOutputs
 	readonly runtime: AwsRuntimeOutputs
 	readonly database: AwsDatabaseOutputs
+	/** The platform balancer's target group, which ECS joins the proxy's tasks to, while the platform has its own. */
 	readonly balancers: Pick<AwsBalancersOutputs, 'platformProxyTargetGroupArn'>
+	/** The shared balancer's guard (`balancer-guard.ts`), while the platform's hosts are on the shared balancer. */
+	readonly guard?: Pick<AwsBalancerGuardInput, 'targetGroupArn' | 'listenerArn' | 'ruleArns' | 'hosts' | 'logRetentionDays'>
 	/** The digests the images were pushed under (`images.ts`). */
 	readonly images: { readonly services: string; readonly proxy: string }
 	/**
@@ -203,7 +207,12 @@ export function checkAwsSetupInput(input: AwsSetupInput): AwsSetupInput {
 export function checkAwsServicesInput(input: AwsServicesInput): AwsServicesInput {
 	checkPlace(input)
 	if (!IMAGE_DIGEST.test(input.images.services) || !IMAGE_DIGEST.test(input.images.proxy)) throw new Error("aws: an image's digest is of another form")
-	if (!TARGET_GROUP_ARN.test(input.balancers.platformProxyTargetGroupArn)) throw new Error("aws: the platform proxy's target group is of another form")
+	const own = input.balancers.platformProxyTargetGroupArn
+	if (own !== undefined && !TARGET_GROUP_ARN.test(own)) throw new Error("aws: the platform proxy's target group is of another form")
+	if (input.guard !== undefined && !TARGET_GROUP_ARN.test(input.guard.targetGroupArn)) {
+		throw new Error("aws: the shared balancer's target group is of another form")
+	}
+	if (own === undefined && input.guard === undefined) throw new Error('aws: the platform proxy is behind no balancer')
 	if (!isAwsPlatformTaskCount(input.tasks)) throw new Error(`aws: the platform's task count is not a whole number from 1 to ${AWS_MAX_PLATFORM_TASKS}`)
 	for (const task of ['iam', 'control', 'operations', 'proxy'] satisfies AwsPlatformTask[]) {
 		const names = input.variables[task]
@@ -401,9 +410,28 @@ export function awsServicesStack(input: AwsServicesInput): AwsStack {
 		NetworkConfiguration: network('proxy', []),
 		// A client of the namespace alone: it dials the three services and publishes nothing.
 		ServiceConnectConfiguration: { Enabled: true, Namespace: runtime.namespaceArn },
-		LoadBalancers: [{ ContainerName: 'proxy', ContainerPort: AWS_PLATFORM_PROXY_PORT, TargetGroupArn: input.balancers.platformProxyTargetGroupArn }],
-		HealthCheckGracePeriodSeconds: 60,
+		// ECS joins the tasks to the platform balancer's group, in their own VPC; the shared balancer's, in the
+		// applications' VPC, is the guard's to fill. An empty list, not an absent one, so the update that leaves the old
+		// group clears it (ADR-0095, migration step 3).
+		...(input.balancers.platformProxyTargetGroupArn === undefined ? { LoadBalancers: [] } : {
+			LoadBalancers: [{ ContainerName: 'proxy', ContainerPort: AWS_PLATFORM_PROXY_PORT, TargetGroupArn: input.balancers.platformProxyTargetGroupArn }],
+			HealthCheckGracePeriodSeconds: 60,
+		}),
 	}, published)
+	if (input.guard !== undefined) {
+		Object.assign(
+			resources,
+			awsBalancerGuardResources({
+				...input.guard,
+				accountId: input.accountId,
+				region: input.region,
+				cluster: AWS_PLATFORM_CLUSTER,
+				service: awsPlatformServiceName('proxy'),
+				proxyCidrs: input.platform.taskSubnetCidrs,
+				port: AWS_PLATFORM_PROXY_PORT,
+			}),
+		)
+	}
 
 	return {
 		stackName: AWS_SERVICES_STACK,

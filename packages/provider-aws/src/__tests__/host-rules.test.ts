@@ -7,6 +7,7 @@ import type { ListenerRule } from '../aws/elb'
 import type { AwsProxyCertificate } from '../codecs'
 import {
 	assignHostRulePriorities,
+	AWS_RESERVED_RULE_PRIORITIES,
 	awsHostRules,
 	awsHostsStack,
 	hostMatches,
@@ -108,13 +109,21 @@ describe('host rules', () => {
 		expect(taken?.priority).not.toBe('7')
 		expect(taken?.priority).not.toBe('8')
 		const [one, two] = assignHostRulePriorities(
-			[issued('a.example.com', 1, 9), issued('b.example.com', 2, 9)],
+			[issued('a.example.com', 1, 19), issued('b.example.com', 2, 19)],
 			['a.example.com', 'b.example.com'],
 			[],
 			OURS,
 		)
-		expect(one?.priority).toBe('9')
-		expect(two?.priority).not.toBe('9')
+		expect(one?.priority).toBe('19')
+		expect(two?.priority).not.toBe('19')
+	})
+
+	test("the platform's priorities are never a namespace's: a recorded one moves, and none is chosen (ADR-0095)", () => {
+		const [moved] = assignHostRulePriorities([issued('a.example.com', 1, 2)], ['a.example.com'], [rule(2, ['a.example.com'])], OURS)
+		expect(Number(moved?.priority)).toBeGreaterThan(AWS_RESERVED_RULE_PRIORITIES)
+		const hosts = Array.from({ length: 200 }, (_, n) => `h${n}.example.com`)
+		const chosen = assignHostRulePriorities(hosts.map((host, n) => issued(host, n + 1)), hosts, [], OURS)
+		expect(chosen.every((certificate) => Number(certificate.priority) > AWS_RESERVED_RULE_PRIORITIES)).toBe(true)
 	})
 
 	test('a host no longer served loses its priority', () => {

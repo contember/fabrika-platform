@@ -97,6 +97,10 @@ The installation's choices (an install names each but the certificates; an upgra
                                     (FABRIKA_AWS_CLOUDTRAIL); required by an install, no default: on where the account
                                     and its organization keep no trail (a dedicated account: the first trail is free),
                                     off where one already records the account (a second copy is charged per event).
+  --platform-balancer=<own|both|shared>
+                                    where the platform's hosts are served (FABRIKA_AWS_PLATFORM_BALANCER): shared, the
+                                    applications' balancer, the default of an install; own, a balancer of its own; both,
+                                    the migration from own to shared (ADR-0095)
                                     An earlier install keeps the trail it has
 
 Install only: --auth-methods=<oidc|password|oidc,password> (password unless named), --oidc-issuer and

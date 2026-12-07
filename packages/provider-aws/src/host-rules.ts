@@ -19,6 +19,9 @@
 //   certificate, so it stays put; one some other rule has taken since is chosen anew before the stack is rendered.
 // - The rule is named by its host and the certificate by its ARN, so a priority chosen anew is an in-place update of the
 //   rule (`SetRulePriorities`), never a replacement that would take the certificate off the listener.
+// - Priorities 1 to `AWS_RESERVED_RULE_PRIORITIES` are never a namespace's: with one balancer for both sides, the
+//   platform's own rules hold the first of them (`installation/balancers.ts`), so the listener evaluates them before any
+//   rule Control writes. A namespace recorded at one of them (chosen by an earlier release) is chosen anew.
 //
 // UNVERIFIED: the resources' properties, that a rule's priority is unique per listener and at most 50,000, that a
 // host-header value's wildcards are `*` and `?` and match case-insensitively, and that removing a certificate's custom
@@ -30,6 +33,9 @@ import { type ListenerRule, MAX_RULE_PRIORITY } from './aws/elb'
 import type { AwsProxyCertificate } from './codecs'
 import { awsCertificateBrokerArn } from './installation/certificate-broker'
 import type { AwsStack } from './stack'
+
+/** The listener's first priorities, the platform's alone: no namespace's rule takes one. */
+export const AWS_RESERVED_RULE_PRIORITIES = 10
 
 /** One host the listener serves for the namespace: its certificate and its rule's priority. */
 export interface AwsHostRule {
@@ -124,15 +130,17 @@ export function assignHostRulePriorities(
 	for (const certificate of certificates) {
 		if (!served.has(certificate.host) || certificate.priority === undefined) continue
 		const priority = Number(certificate.priority)
-		if (ownAt(priority, certificate.host) && !claimed.has(priority)) {
+		// A recorded priority in the platform's range (an earlier release chose from 1) is chosen anew, so the rule moves.
+		if (priority > AWS_RESERVED_RULE_PRIORITIES && ownAt(priority, certificate.host) && !claimed.has(priority)) {
 			kept.set(certificate.host, priority)
 			claimed.add(priority)
 		}
 	}
 	const free = (host: string): number => {
-		const start = spread(host) % MAX_RULE_PRIORITY
-		for (let step = 0; step < MAX_RULE_PRIORITY; step += 1) {
-			const priority = ((start + step) % MAX_RULE_PRIORITY) + 1
+		const range = MAX_RULE_PRIORITY - AWS_RESERVED_RULE_PRIORITIES
+		const start = spread(host) % range
+		for (let step = 0; step < range; step += 1) {
+			const priority = ((start + step) % range) + AWS_RESERVED_RULE_PRIORITIES + 1
 			if (!at.has(priority) && !claimed.has(priority)) return priority
 		}
 		throw new Error("aws: the installation's listener has no free rule priority left")

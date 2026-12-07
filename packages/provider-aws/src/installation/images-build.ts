@@ -48,7 +48,7 @@ export const AWS_IMAGES_POLL_MS = 20_000
 const BUILD_WAIT_MS = (AWS_IMAGES_QUEUED_TIMEOUT_MINUTES + AWS_IMAGES_TIMEOUT_MINUTES + 5) * 60_000
 
 export interface AwsImagesBuildRun {
-	readonly state: Pick<AwsPlatformState, 'plan' | 'platform'>
+	readonly state: Pick<AwsPlatformState, 'plan' | 'apps' | 'platform'>
 	/** The public platform repository (`owner/name`) and the release's full commit. */
 	readonly release: { readonly repository: string; readonly commitSha: string }
 	readonly manifest: Pick<AwsPlatformManifest, 'json' | 'sha256'>
@@ -78,7 +78,13 @@ export async function buildAwsPlatformImages(run: AwsImagesBuildRun): Promise<Aw
 	const proxy: AwsPlatformImage = {
 		kind: 'proxy',
 		manifestSha256: manifest.sha256,
-		trustedProxies: awsTrustedProxies(run.state.platform),
+		// The shared balancer's nodes are in the applications' balancers' subnets, the platform's own in the platform's.
+		trustedProxies: awsTrustedProxies({
+			balancerSubnetCidrs: [
+				...(run.state.plan.platformBalancer === 'shared' ? [] : run.state.platform.balancerSubnetCidrs),
+				...(run.state.plan.platformBalancer === 'own' ? [] : run.state.apps.balancerSubnetCidrs),
+			],
+		}),
 		sessionOwner: awsProxySessionOwner(run.state.plan),
 	}
 	if ((await run.ecr.findImage(AWS_PLATFORM_PROXY_REPOSITORY, { tag: awsPlatformImageTag(release.commitSha, proxy) }, run.signal)) === null) {

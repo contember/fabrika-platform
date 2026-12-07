@@ -62,7 +62,7 @@ import { awsSourcesBucket } from './access'
 import { AwsIamUnreachableError, awsProvisioningKey, awsSchemaReconciler, registerAwsPlatformApps } from './admin'
 import { applyAwsPlatform, type AwsPlatformApplied, type AwsPlatformApplyInput, type AwsPlatformPlan } from './apply'
 import { AWS_BACKUP_COMPLIANCE_GRACE_DAYS, AWS_BACKUP_STACK } from './backup'
-import { awsInstallationHosts } from './balancers'
+import { AWS_BALANCERS_STACK, awsInstallationHosts, awsPlatformHostsTarget } from './balancers'
 import { AWS_AUDIT_TRAIL, AWS_CEILINGS_STACK } from './ceilings'
 import {
 	awsCertificatesIssued,
@@ -241,6 +241,13 @@ const HELD_TEMPLATES = {
 			Trail: z.object({ Type: z.literal('AWS::CloudTrail::Trail') }).optional(),
 		}),
 	}),
+	// The platform's own balancer, the shared one's target group, or both (`balancers.ts`).
+	balancers: z.object({
+		Resources: z.object({
+			PlatformBalancer: z.object({ Type: z.literal('AWS::ElasticLoadBalancingV2::LoadBalancer') }).optional(),
+			SharedProxyTargetGroup: z.object({ Type: z.literal('AWS::ElasticLoadBalancingV2::TargetGroup') }).optional(),
+		}),
+	}),
 }
 
 /** The template `stack` was last applied with, read through `schema`, or an error naming the stack. */
@@ -266,14 +273,19 @@ async function heldTemplate<T>(
 async function heldStackChoices(
 	clients: AwsPlatformClients,
 	signal: AbortSignal,
-): Promise<Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning' | 'backup' | 'auditBucketDays' | 'cloudTrail'>> {
+): Promise<
+	Pick<AwsPlatformPlan, 'database' | 'platformTasks' | 'bucketVersioning' | 'backup' | 'auditBucketDays' | 'cloudTrail' | 'platformBalancer'>
+> {
 	const database = (await heldTemplate(clients.cloudFormation, AWS_DATABASE_STACK, HELD_TEMPLATES.database, signal)).Resources.Database.Properties
 	const bucket = (await heldTemplate(clients.cloudFormation, AWS_RUNTIME_STACK, HELD_TEMPLATES.runtime, signal)).Resources.OperationsBucket.Properties
 	const services = (await heldTemplate(clients.cloudFormation, AWS_SERVICES_STACK, HELD_TEMPLATES.services, signal)).Resources.IamService.Properties
 	const status = bucket.VersioningConfiguration?.Status
 	const ceilings = (await heldTemplate(clients.cloudFormation, AWS_CEILINGS_STACK, HELD_TEMPLATES.ceilings, signal)).Resources
 	const audit = ceilings.AuditBucket
+	const balancers = (await heldTemplate(clients.cloudFormation, AWS_BALANCERS_STACK, HELD_TEMPLATES.balancers, signal)).Resources
+	const own = balancers.PlatformBalancer !== undefined
 	return {
+		platformBalancer: own && balancers.SharedProxyTargetGroup !== undefined ? 'both' : own ? 'own' : 'shared',
 		backup: await heldBackup(clients, signal),
 		database: {
 			multiAz: database.MultiAZ,
@@ -374,6 +386,7 @@ async function rebuiltChoices(input: AwsPlatformRunInput & { readonly kind: 'upg
 			value: choices.plan.auditBucketDays === null ? 'off' : String(choices.plan.auditBucketDays),
 		},
 		{ what: "the installation's own CloudTrail trail", holds: stacks.cloudTrail ? 'on' : 'off', value: choices.plan.cloudTrail ? 'on' : 'off' },
+		{ what: "the platform's balancer", holds: stacks.platformBalancer, value: choices.plan.platformBalancer },
 	]
 	for (const { what, holds, value } of settings) {
 		if (holds !== value) {
@@ -616,10 +629,18 @@ export async function runAwsPlatform(input: AwsPlatformRunInput): Promise<AwsPla
 		} catch (error) {
 			if (!(error instanceof AwsIamUnreachableError)) throw error
 			log(`${error.message}; the release is applied, but the console and IAM's vocabulary are not registered`)
-			log(`aws: next, point the hosts at ${applied.balancers.platformBalancerDnsName}, then \`platform admin --provider=aws\` registers them`)
+			log(
+				`aws: next, point the hosts at ${
+					awsPlatformHostsTarget(applied.balancers, applied.plan.platformBalancer)
+				}, then \`platform admin --provider=aws\` registers them`,
+			)
 		}
 	} else {
-		log(`aws: next, point the hosts at ${applied.balancers.platformBalancerDnsName}, then \`platform admin --provider=aws\` registers the console and`)
+		log(
+			`aws: next, point the hosts at ${
+				awsPlatformHostsTarget(applied.balancers, applied.plan.platformBalancer)
+			}, then \`platform admin --provider=aws\` registers the console and`,
+		)
 		log('aws: admits the first administrator')
 	}
 	return applied

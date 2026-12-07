@@ -50,6 +50,8 @@ describe("the AWS installation's options", () => {
 			auditBucketDays: null,
 			// As named: an install has no default for it (ADR-0095).
 			cloudTrail: false,
+			// Unless named: one balancer for the platform and the applications (ADR-0095).
+			platformBalancer: 'shared',
 		})
 		// Unless named: IAM's own defaults, 30 days of sign-ins and every audit event.
 		expect(choices.iamRetention).toEqual({ authLogDays: 30, auditDays: null })
@@ -341,5 +343,28 @@ describe("the AWS installation's options", () => {
 			'--iam-host=<value> or FABRIKA_PLATFORM_IAM_HOST is required',
 		)
 		expect(() => parseAwsInstallArgs(ARGV.filter((arg) => !arg.startsWith('--environment')), {})).toThrow('--environment=<value>')
+	})
+
+	test("the platform's balancer: shared unless named, kept by an upgrade, and from own only through both (ADR-0095)", () => {
+		const options = parseAwsInstallArgs(ARGV, {})
+		const held = awsInstallChoices(parseAwsInstallArgs([...ARGV, '--platform-balancer=own'], {}), SETTLED)
+		expect(held.plan.platformBalancer).toBe('own')
+		const upgrade = (value?: string) => awsChoicesFrom(options, value === undefined ? {} : { platformBalancer: value }, held).plan.platformBalancer
+		expect(upgrade()).toBe('own')
+		expect(upgrade('both')).toBe('both')
+		expect(() => upgrade('shared')).toThrow('upgrade with both, move them to the shared balancer, then name shared')
+		const both = { ...held, plan: { ...held.plan, platformBalancer: 'both' as const } }
+		expect(awsChoicesFrom(options, { platformBalancer: 'shared' }, both).plan.platformBalancer).toBe('shared')
+		expect(awsChoicesFrom(options, { platformBalancer: 'own' }, both).plan.platformBalancer).toBe('own')
+		// Back from shared, likewise through both: own would delete the rules the hosts point at.
+		const onShared = { ...held, plan: { ...held.plan, platformBalancer: 'shared' as const } }
+		expect(() => awsChoicesFrom(options, { platformBalancer: 'own' }, onShared)).toThrow('upgrade with both, move them to the platform')
+		expect(awsChoicesFrom(options, { platformBalancer: 'both' }, onShared).plan.platformBalancer).toBe('both')
+		expect(() => parseAwsInstallArgs([...ARGV, '--platform-balancer=one'], {})).toThrow('own, both or shared')
+		// A record an earlier release wrote names none: that installation has two balancers.
+		const shared = awsInstallChoices(options, SETTLED)
+		const earlier = encodeAwsInstallationRecord(shared).replace(',"platformBalancer":"shared"', '')
+		expect(earlier).not.toContain('platformBalancer')
+		expect(parseAwsInstallationRecord(earlier).plan.platformBalancer).toBe('own')
 	})
 })
