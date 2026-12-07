@@ -668,8 +668,9 @@ other environment, before the provider prepares anything, and the write maps a r
   runner that did not forward the pointer, `objects_not_deployed`, before anything is frozen), `restrict`/`backup`/
   `verify` as a backup, `import` into the clone (`inspect`), `promote` (clone `open`, original `inspect`), `point` (the
   pointer deploy; one no provider accepted reopens the original), `serve` (positive confirmation: `prepare` on the
-  original is refused as `serving_object` while traffic still reaches it, and its bookmarks are recorded before any
-  `arm`; then `migrate` on the clone answers only once it booted while not `inspect`), `rewind` (each `arm` counted
+  original is refused as `serving_object` while traffic still reaches it, asked again until the pointer deploy's
+  success plus `NEW_VERSION_DEADLINE_S`, since the original's instance keeps the replaced version until the deferred
+  code update; an `open` recovery reads it the same way; its bookmarks are recorded before any `arm`; then `migrate` on the clone answers only once it booted while not `inspect`), `rewind` (each `arm` counted
   before it is sent and sent once, then `verify`; at most three arms), `check` (the original's ledger within the
   clone's, then a backup of the rewound original, `app_env_backups.rewound = 1`, rehearsed; its `table_rows` are the
   rows at the target time; migration `0059` lets a restore hold that second backup; the daily schedule's `history`

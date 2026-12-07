@@ -373,8 +373,10 @@ write; Control's maintenance pass owns it and drives it a bounded stretch at a t
    again. The operation's pointer deploy then writes `FABRIKA_APPLICATION_OBJECT=application-<op>` and keeps both names
    in `FABRIKA_APPLICATION_OBJECTS`. The clone boots, finds an equal ledger, repairs its scheduler and serves. Before
    anything is rewound Control confirms it. First `prepare` on the original: it is refused as `serving_object` while
-   the deployed version still sends traffic there, and that refusal alone points traffic back, which loses nothing,
-   since the clone served no ordinary request. Then `migrate` on the clone, which answers only once it booted, and only
+   the deployed version still sends traffic there. The original's running instance keeps the replaced version, which
+   still names it the serving object, until Cloudflare's deferred code update reaches it, so Control asks again every
+   10 s until the pointer deploy's success plus `NEW_VERSION_DEADLINE_S`. Only a refusal past that deadline points
+   traffic back, which loses nothing, since the clone served no ordinary request. Then `migrate` on the clone, which answers only once it booted, and only
    while it is published in a mode other than `inspect`. A view without a boot failure proves nothing, since `inspect`
    never boots. Nor does a view with one, or a lost answer: the failure lives in one instance's memory, and an earlier
    instance may have booted and served writes. So once traffic moved, nothing points it back, and the operation waits
@@ -423,7 +425,7 @@ committed and never booted.** The object refuses `prepare` and `arm` as `serving
 | The import into the clone fails                  | The clone is discarded and the original reopens; the operation fails: a retry of that backup would too   |
 | The pointer deploy fails                         | Not accepted: the original opens again, the clone `inspect`. Accepted: the confirmation decides          |
 | The clone does not boot after the pointer deploy | Traffic stays, nothing is rewound; an `open` recovery settles on the clone, a fixed deploy repairs it    |
-| Traffic did not move after the pointer deploy    | `prepare` is refused as `serving_object`; the same deploy back, and the original opens                   |
+| Traffic did not move after the pointer deploy    | `prepare` is refused as `serving_object` past the deadline; the same deploy back, and the original opens |
 | T lies outside the recovery window               | `prepare` is refused as `bookmark_unavailable`; the clone keeps serving; nothing is lost                 |
 | The answer to `arm` is lost                      | `verify` decides: an absent sentinel is a restore; a present one arms again                              |
 | The object did not reset after `arm`             | `verify` finds the sentinel; the operation arms again, three times at most, then fails; the clone serves |

@@ -1794,7 +1794,7 @@ class OperationDriver {
 			case 'serve': {
 				if (restore.failure !== null) return { kind: 'next', row: await this.advance(row, { step: 'revert' }) }
 				if (restore.target_bookmark === null) {
-					const pointer = await this.pointer(restore, row.generation)
+					const pointer = await this.pointedPointer(restore, row.generation)
 					if (pointer.kind === 'failed') return await this.failed(row, REWIND_FAILED_CODE)
 					if (pointer.kind !== 'ok') return { kind: 'done', result: pointer.kind }
 					// Traffic still reaches the original, so the clone served no ordinary request and the original takes it back.
@@ -1904,7 +1904,7 @@ class OperationDriver {
 			// `serve` recorded the bookmarks only once `prepare` proved the pointer moved.
 			let onOriginal = false
 			if (restore.target_bookmark === null) {
-				const pointer = await this.pointer(restore, current.generation)
+				const pointer = await this.pointedPointer(restore, current.generation)
 				if (pointer.kind !== 'ok') return { kind: 'done', result: pointer.kind === 'paused' ? 'paused' : 'interrupted' }
 				onOriginal = pointer.value.kind === 'original'
 			}
@@ -2199,6 +2199,23 @@ class OperationDriver {
 			if (answer.reason !== 'unreachable') return { kind: 'failed', code: answer.reason }
 		}
 		return { kind: 'interrupted' }
+	}
+
+	/**
+	 * `pointer` after the pointer deploy. The original's running instance keeps the replaced version, which still names it
+	 * the serving object, for up to the deferred code update: only an answer past that deadline refutes the deploy.
+	 */
+	private async pointedPointer(restore: RestoreRow, generation: number): Promise<DataResult<Pointer>> {
+		const runId = restoreRun(restore, 'point')
+		const run = runId === null ? null : await this.deps.repositories.runs.getRun(runId)
+		this.lease.assertHeld()
+		const deadline = (run?.finished_at ?? Math.floor(this.now() / 1000)) + NEW_VERSION_DEADLINE_S
+		for (;;) {
+			const pointer = await this.pointer(restore, generation)
+			if (pointer.kind !== 'ok' || pointer.value.kind !== 'original' || this.now() >= deadline * 1000) return pointer
+			if (this.deps.passSpent?.() === true) return { kind: 'paused' }
+			await (this.deps.wait ?? abortableWait)(NEW_VERSION_POLL_MS, this.lease.signal)
+		}
 	}
 
 	/** The object's answer to `inspect`, repeating a lost one. */
