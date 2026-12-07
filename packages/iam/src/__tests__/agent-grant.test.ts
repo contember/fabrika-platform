@@ -236,6 +236,7 @@ for (const engine of engines) {
 			const consent = await a.page({ user_code: userCode })
 			const html = await consent.text()
 			expect(consent.status).toBe(200)
+			expect(html).toContain(`<p class="user-code">Check that your terminal shows this code: <code>${userCode}</code></p>`)
 			expect(html).toContain('<q>release bot</q>')
 			expect(html).toContain('These are its own words')
 			expect(html).toContain('<strong>Alpha</strong> (<code>a</code>)')
