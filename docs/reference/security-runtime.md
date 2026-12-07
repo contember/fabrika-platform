@@ -171,8 +171,8 @@ not admit, in this order ([`dispatch.ts`](../../packages/app/src/implement/dispa
   derived from it, is usable only for the installation's cap after its sign-in (`FABRIKA_IAM_OIDC_SESSION_HOURS`,
   12 h by default, [`auth.ts`](../../packages/iam/src/auth.ts)); then IAM sends the browser back to the provider. A
   token minted from it ends at the cap too. So a person disabled only at the OIDC provider keeps their sign-in until the
-  cap, unless an administrator disables or signs out the principal first; a key they issued or approved (up to 30 days)
-  lasts until it is revoked or the person is disabled in IAM.
+  cap, unless an administrator disables or signs out the principal first; a key they issued or approved (up to 30 days,
+  or with no expiry for one they provisioned in the console) lasts until it is revoked or the person is disabled in IAM.
 - **Only an enrolled administrator has a second factor in IAM.** An administrator may enrol an authenticator app
   (TOTP); every later sign-in then asks for a code, an OIDC one included
   ([`human-authentication.md`](human-authentication.md#two-step-sign-in-for-administrators)). Enrolment is optional,

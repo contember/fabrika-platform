@@ -174,9 +174,9 @@ describe('rotate / revoke invalidate the native key', () => {
 		const restated = (await h.repositories.credentials.listCredentialsForPrincipal(provisioned.principalId)).find((row) => row.revoked_at === null)
 		expect(restated?.expires_at).toBe(later)
 
-		// A past expiry, or one past 30 days, is refused exactly as provisioning refuses one.
+		// A past expiry is refused exactly as provisioning refuses one; the 30-day ceiling is a machine caller's
+		// (credentials-gate.test.ts), and this is a person in the console.
 		expect((await rotate(h, token, provisioned.principalId, 1)).status).toBe(400)
-		expect((await rotate(h, token, provisioned.principalId, Math.floor(Date.now() / 1000) + 31 * 24 * 60 * 60)).status).toBe(400)
 	})
 
 	test('rotate refuses a DISABLED principal', async () => {

@@ -281,7 +281,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   `POST /admin/api-keys`) refuses a machine caller (a key, the admin device grant) an expiry later than the same bound,
   or none; a person in a signed-in session (`adminIssuer(c).person`) chooses any future expiry or none, and the grant
   takes the key's (ADR-0083 §8); `provisioning-admin` is exempt, and its local-stack machine key does not expire;
-  `apiKeys.rotate` keeps the key's expiry, and a stated one meets the bound.
+  `apiKeys.rotate` keeps the key's expiry unless it states one, under the same rule for the caller, and refuses a
+  machine caller a kept expiry that is none or past the bound.
 - **A MACHINE CALLER'S KEY ISSUANCE MEETS THE ENVIRONMENT'S `credentials` MODE** (ADR-0083 §8,
   `src/credentials-gate.ts`, `requireCredentialsMode` in `src/admin/context.ts`). Every issuing path
   (`apiKeys.provision`/`rotate`, `shareLinks.issue`, `workloads.issueKey`, `membershipKeys.issue`, `issueKey` for

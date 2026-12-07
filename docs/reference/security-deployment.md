@@ -320,8 +320,9 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   key at an application environment acts there; one at Control's console audience in every environment of the
   application its `app` scope names, or of every application; a cross-app key everywhere. A key at IAM or Operations is
   installation administration and keeps its rule. The provisioning key is exempt, which keeps Control's own workload,
-  membership and connector keys and the bootstrap's first machine caller. `apiKeys.provision` refuses an expiry later
-  than 30 days ahead, or none, except from the provisioning key; a rotation keeps the key's expiry. A machine caller's
+  membership and connector keys and the bootstrap's first machine caller. `apiKeys.provision` refuses a machine caller an
+  expiry later than 30 days ahead, or none; a person in a signed-in console session chooses any future expiry or none,
+  and so does the provisioning key; a rotation keeps the key's expiry, which for a machine caller must be within 30 days. A machine caller's
   grant to a key (`grants.create`, `grants.update` to a service principal) meets the mode with the grant's reach, before
   it applies or waits; `policies.update` and `PUT /admin/apps/:app/schema` refuse a machine caller wherever the
   application's mode is not `off`, without judging whether the change widens a key.

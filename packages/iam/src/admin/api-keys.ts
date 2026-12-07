@@ -1,4 +1,4 @@
-import { API_KEY_PREFIX, canonicalJson, sha256Hex } from '@fabrika/auth-core'
+import { API_KEY_PREFIX, canonicalJson, MAX_KEY_LIFETIME_SECONDS, sha256Hex } from '@fabrika/auth-core'
 
 import {
 	type ApiKeyDetail,
@@ -128,7 +128,7 @@ export async function provisionApiKeyUseCase(c: AdminContext, input: ProvisionAp
 		if (problem !== null) {
 			return fail(400, problem)
 		}
-	} else if (c.admin.id !== PROVISIONING_ADMIN_ID) {
+	} else if (boundsKeyExpiry(c)) {
 		const problem = stated === null ? 'a key expires: expiresAt is required, at most 30 days ahead' : keyExpiryProblem(stated, nowSeconds)
 		if (problem !== null) {
 			return fail(400, problem)
@@ -139,6 +139,11 @@ export async function provisionApiKeyUseCase(c: AdminContext, input: ProvisionAp
 	await c.services.repositories.audit.commit(plan.statements)
 	const response: ProvisionApiKeyResponse = { principalId: plan.principalId, apiKey: plan.apiKey }
 	return response
+}
+
+/** Whether a key this admin provisions or rotates expires at most 30 days ahead: a machine caller's, not a person's or the provisioning key's. */
+function boundsKeyExpiry(c: AdminContext): boolean {
+	return !adminIssuer(c).person && c.admin.id !== PROVISIONING_ADMIN_ID
 }
 
 /** A key with its service principal and grant, checked and written as statements of one transaction, with their records. */
@@ -354,7 +359,7 @@ export async function revokeApiKeyUseCase(c: AdminContext, input: { principalId:
  * Two things the old implementation got wrong. It DROPPED the credential's expiry — a key provisioned
  * to die in 30 days came back immortal, and an operator rotating a key on schedule was quietly
  * removing its bound (CORR-5); the replacement carries the old expiry forward unless the caller states
- * a new one, and a stated one must be in the future exactly as provisioning requires. And it rotated a
+ * a new one, and the expiry, stated or kept, meets the rule provisioning applies to the caller. And it rotated a
  * DISABLED principal's key, handing out a working secret for an account somebody had just revoked —
  * the same guard `passwordUser` already applies.
  */
@@ -371,10 +376,10 @@ export async function rotateApiKeyUseCase(c: AdminContext, input: RotateApiKeyIn
 	if (input.expiresAt !== undefined && input.expiresAt !== null && input.expiresAt <= nowSeconds) {
 		return fail(400, 'expiresAt must be in the future')
 	}
-	// A key keeps the expiry it has, so a key without one keeps none; a stated one takes the 30-day ceiling.
-	if (input.expiresAt !== undefined && c.admin.id !== PROVISIONING_ADMIN_ID) {
+	// A stated expiry takes the rule provisioning takes: a machine caller's at most 30 days ahead, a person's any or none.
+	if (input.expiresAt !== undefined && boundsKeyExpiry(c)) {
 		const problem = input.expiresAt === null
-			? 'a rotated key keeps its expiry, or takes one at most 30 days ahead; a key is never made to last forever'
+			? 'a machine caller rotates a key to an expiry at most 30 days ahead, never to none'
 			: keyExpiryProblem(input.expiresAt, nowSeconds)
 		if (problem !== null) {
 			return fail(400, problem)
@@ -386,6 +391,10 @@ export async function rotateApiKeyUseCase(c: AdminContext, input: RotateApiKeyIn
 	// binding. `listCredentialsForPrincipal` is newest-first, so this is the live one.
 	const existing = (await c.services.repositories.credentials.listCredentialsForPrincipal(principalId)).find((row) => row.revoked_at === null)
 	const expiresAt = input.expiresAt !== undefined ? input.expiresAt : existing?.expires_at ?? null
+	// An inherited expiry too, or a machine caller would turn a person's key without expiry into a fresh secret of its own.
+	if (boundsKeyExpiry(c) && (expiresAt === null || expiresAt - nowSeconds > MAX_KEY_LIFETIME_SECONDS)) {
+		return fail(400, 'this key has no expiry, or one more than 30 days ahead: a machine caller states one at most 30 days ahead')
+	}
 	const apiKey = `${API_KEY_PREFIX}${generateToken()}`
 	const { credentials, audit } = c.services.repositories
 	// The old keys go, the new one comes and the record is written in one transaction: a failure leaves the old key.
