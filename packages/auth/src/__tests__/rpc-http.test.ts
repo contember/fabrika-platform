@@ -90,7 +90,6 @@ describe('JWKS response boundary', () => {
 		['missing kty', { keys: [{ crv: 'P-256' }] }],
 		['a null member', { keys: [null] }],
 		['a malformed EC field', { keys: [...PUBLIC_JWKS.keys, { kty: 'EC', x: 42 }] }],
-		['mixed EC and RSA', { keys: [...PUBLIC_JWKS.keys, { kty: 'RSA', n: 'modulus', e: 'AQAB', kid: 'r1', alg: 'RS256', use: 'sig' }] }],
 	]
 	for (const [name, body] of malformed) {
 		test(`${name} raises IamTransportError`, async () => {
@@ -103,11 +102,11 @@ describe('JWKS response boundary', () => {
 		await expect(rpc.getJwks()).rejects.toThrow(IamTransportError)
 	})
 
-	test('the verifier reports an unsupported set as unavailable even when its EC member could verify', async () => {
-		const body = { keys: [...PUBLIC_JWKS.keys, { kty: 'RSA', n: 'modulus', e: 'AQAB' }] }
+	test('the verifier verifies with the EC member of a set that also carries a key of another kty', async () => {
+		const body = { keys: [...PUBLIC_JWKS.keys, { kty: 'AKP', alg: 'ML-DSA-44', pub: 'cHVibGlj', kid: 'pq-1' }] }
 		const { rpc, calls } = stub(200, body)
 		const verifier = new TokenVerifier(rpc, ISSUER, APP)
-		expect(await verifier.verify(await signToken())).toEqual({ ok: false, reason: 'unavailable' })
+		expect((await verifier.verify(await signToken())).ok).toBe(true)
 		expect(calls).toHaveLength(1)
 	})
 

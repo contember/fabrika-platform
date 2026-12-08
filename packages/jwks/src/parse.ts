@@ -1,18 +1,20 @@
 import type { Jwks } from '@fabrika/auth-core'
 import { z } from 'zod'
 
+function ownFields(raw: unknown): unknown {
+	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw
+	// Binding responses can carry prototypes; inherited fields are not part of a public key.
+	const fields = Object.fromEntries(
+		['kty', 'crv', 'x', 'y', 'kid', 'alg', 'use']
+			.filter(field => Object.hasOwn(raw, field))
+			.map(field => [field, Reflect.get(raw, field)]),
+	)
+	Object.setPrototypeOf(fields, null)
+	return fields
+}
+
 const publicJwkSchema = z.preprocess(
-	(raw) => {
-		if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw
-		// Binding responses can carry prototypes; inherited fields are not part of a public key.
-		const fields = Object.fromEntries(
-			['kty', 'crv', 'x', 'y', 'kid', 'alg', 'use']
-				.filter(field => Object.hasOwn(raw, field))
-				.map(field => [field, Reflect.get(raw, field)]),
-		)
-		Object.setPrototypeOf(fields, null)
-		return fields
-	},
+	ownFields,
 	z.object({
 		kty: z.literal('EC'),
 		crv: z.string().optional(),
@@ -24,12 +26,21 @@ const publicJwkSchema = z.preprocess(
 	}).refine(key => Object.values(key).every(value => value !== undefined)),
 )
 
-const jwksSchema = z.preprocess((body) => {
-	if (typeof body !== 'object' || body === null || Array.isArray(body)) return body
-	return { keys: Object.hasOwn(body, 'keys') ? Reflect.get(body, 'keys') : undefined }
-}, z.object({ keys: z.array(publicJwkSchema) }))
+/** A key of a type this release verifies nothing with (RSA, OKP, ML-DSA's `AKP`, …): an issuer may publish it beside its EC keys. */
+const foreignJwkSchema = z.preprocess(ownFields, z.object({ kty: z.string().refine(kty => kty !== 'EC') }).transform(() => null))
 
-/** Reject the whole set when a member cannot be represented; dropping one would misreport an outage as an invalid token. */
+const jwksSchema = z.preprocess(
+	(body) => {
+		if (typeof body !== 'object' || body === null || Array.isArray(body)) return body
+		return { keys: Object.hasOwn(body, 'keys') ? Reflect.get(body, 'keys') : undefined }
+	},
+	z.object({ keys: z.array(z.union([publicJwkSchema, foreignJwkSchema])) }).transform(({ keys }) => ({ keys: keys.filter(key => key !== null) })),
+)
+
+/**
+ * Skip a key of another `kty`, so one new key type does not break verification everywhere. Reject the whole set when an
+ * EC member, or a member without a string `kty`, cannot be represented: dropping it would misreport an outage as an invalid token.
+ */
 export function parseJwks(body: unknown): Jwks | null {
 	const result = jwksSchema.safeParse(body)
 	return result.success ? result.data : null

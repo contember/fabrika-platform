@@ -275,11 +275,14 @@ describe('a hostile or broken IAM always denies', () => {
 		await expect(gatewayReturning(200, { keys: [...PUBLIC_JWKS.keys, { kty: 'EC', x: 42 }] }).gateway.getJwks()).rejects.toThrow(IamUnavailableError)
 	})
 
-	test('a key we cannot represent raises rather than silently shrinking the key set', async () => {
-		// `PublicJwk` carries the EC members only, so copying an RSA key would drop `n`/`e` and yield a
-		// verifier missing it — reported as "this token is invalid" instead of "we could not check".
-		const withRsa = { keys: [...PUBLIC_JWKS.keys, { kty: 'RSA', n: 'modulus', e: 'AQAB', kid: 'r1', alg: 'RS256', use: 'sig' }] }
-		await expect(gatewayReturning(200, withRsa).gateway.getJwks()).rejects.toThrow(IamUnavailableError)
+	test('a malformed EC key raises rather than silently shrinking the key set', async () => {
+		const malformed = { keys: [...PUBLIC_JWKS.keys, { kty: 'EC', x: 42, kid: 'k2' }] }
+		await expect(gatewayReturning(200, malformed).gateway.getJwks()).rejects.toThrow(IamUnavailableError)
+	})
+
+	test('a key of another kty is skipped, so the EC keys beside it are served', async () => {
+		const withMlDsa = { keys: [{ kty: 'AKP', alg: 'ML-DSA-44', pub: 'cHVibGlj', kid: 'pq-1' }, ...PUBLIC_JWKS.keys] }
+		expect(await gatewayReturning(200, withMlDsa).gateway.getJwks()).toStrictEqual(PUBLIC_JWKS)
 	})
 })
 
@@ -296,11 +299,11 @@ describe('JWKS response boundary', () => {
 		await expect(gateway.getJwks()).rejects.toThrow(IamUnavailableError)
 	})
 
-	test('the verifier reports an unsupported set as unavailable even when its EC member could verify', async () => {
-		const body = { keys: [...PUBLIC_JWKS.keys, { kty: 'RSA', n: 'modulus', e: 'AQAB' }] }
+	test('the verifier verifies with the EC member of a set that also carries a key of another kty', async () => {
+		const body = { keys: [...PUBLIC_JWKS.keys, { kty: 'AKP', alg: 'ML-DSA-44', pub: 'cHVibGlj', kid: 'pq-1' }] }
 		const { gateway, recorded } = gatewayReturning(200, body)
 		const verifier = new TokenVerifier(() => gateway.getJwks(), ISSUER, () => Math.floor(Date.now() / 1000))
-		expect(await verifier.verify(await signToken(), APP)).toEqual({ ok: false, reason: 'unavailable' })
+		expect((await verifier.verify(await signToken(), APP)).ok).toBe(true)
 		expect(recorded).toHaveLength(1)
 	})
 
