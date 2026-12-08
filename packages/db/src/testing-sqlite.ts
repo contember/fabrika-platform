@@ -449,8 +449,8 @@ function readNextNumber(exec: Exec, table: string, column: string, groups: reado
 const foreignKeyRows = z.array(z.object({ id: z.number(), seq: z.number(), table: z.string(), from: z.string(), to: z.string().nullable() }))
 const keyRows = z.array(z.object({ name: z.string(), pk: z.number() }))
 const rowidRows = z.array(z.object({ id: z.number() }))
-/** The rows `PRAGMA foreign_key_check` finds breaking a foreign key, by their table. */
-const brokenKeyRows = z.array(z.object({ table: z.string() }))
+/** The rows `PRAGMA foreign_key_check` finds breaking a foreign key, by their table and the table the key references. */
+const brokenKeyRows = z.array(z.object({ table: z.string(), parent: z.string() }))
 
 /** A foreign key of `table` and the columns of the table it references, in order. */
 interface Referrer {
@@ -593,7 +593,8 @@ async function openTestDatabase(
 			storage.transactionSync(() => {
 				const value = statement()
 				const [broken] = brokenKeyRows.parse(exec('PRAGMA foreign_key_check'))
-				if (broken !== undefined) throw foreignKeyLimit('unnamed', broken.table)
+				// SQLite names no foreign key: the refusal names the table it references.
+				if (broken !== undefined) throw foreignKeyLimit(`(to ${broken.parent})`, broken.table)
 				outcome.answered = { value }
 				throw rollback
 			})

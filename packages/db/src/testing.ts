@@ -428,18 +428,21 @@ export async function testDatabase(options: TestDatabaseOptions): Promise<TestDa
 	 * Outside a transaction a deferred constraint is judged at the statement's own commit: here, at the statement.
 	 */
 	const rolledBack = async (statement: string, bindings: unknown[]): Promise<unknown> => {
-		const connection = await seeder.reserve()
+		// The transaction always ends by throwing this, so `begin` rolls it back.
+		const rollback = new Error('the statement is rolled back')
+		const outcome: { answered?: { readonly value: unknown } } = {}
 		try {
-			await connection.unsafe('BEGIN')
-			try {
-				await connection.unsafe('SET CONSTRAINTS ALL IMMEDIATE')
-				return await connection.unsafe(statement, bindings)
-			} finally {
-				await connection.unsafe('ROLLBACK')
-			}
-		} finally {
-			connection.release()
+			await seeder.begin(async (tx) => {
+				await tx.unsafe('SET CONSTRAINTS ALL IMMEDIATE')
+				const value: unknown = await tx.unsafe(statement, bindings)
+				outcome.answered = { value }
+				throw rollback
+			})
+		} catch (error) {
+			if (error !== rollback) throw error
 		}
+		if (outcome.answered === undefined) throw new Error('the rolled-back statement answered nothing')
+		return outcome.answered.value
 	}
 	let types: Promise<ReadonlyMap<string, string>> | undefined
 	const seedColumns = catalog.map(seedColumn)
