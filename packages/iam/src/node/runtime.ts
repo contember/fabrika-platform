@@ -21,7 +21,7 @@ import { type EmailProviderRegistry, type EmailSender, emailSenderFromEnv, pickE
 import { installationMailSender, isHttpOrigin } from '@fabrika/email/platform'
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import { createBackgroundTasks, PostgresDatabase } from '@fabrika/platform-node'
-import { parseDataKey } from '../data-key'
+import { parseDataKeys } from '../data-key'
 import { createPostgresIamRepositories } from '../db'
 import type { Env, RequestContext } from '../env'
 import { parseOAuthConfig, withIamAdminResource } from '../oauth-config'
@@ -127,7 +127,7 @@ export async function createRuntime(source: Record<string, string | undefined> =
 	)
 	const oidcSessionHours = source['FABRIKA_IAM_OIDC_SESSION_HOURS']
 	parseOidcSessionSeconds(oidcSessionHours, 'FABRIKA_IAM_OIDC_SESSION_HOURS')
-	parseDataKey(source['FABRIKA_IAM_DATA_KEY'])
+	parseDataKeys(source['FABRIKA_IAM_DATA_KEY'])
 
 	const proxySecret = sharedSecret(source, IAM_PROXY_SECRET_VARIABLE)
 	const config: ProcessConfig = {

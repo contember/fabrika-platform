@@ -1,6 +1,6 @@
-# Rotating keys: the proxy secret, IAM's signing keys, the vault key
+# Rotating keys: the proxy secret, IAM's signing keys and data key, the vault key
 
-The operator's procedure for the three installation credentials that no `fabrika` command rotates. The others are in
+The operator's procedure for the four installation credentials that no `fabrika` command rotates. The others are in
 [Revoking and rotating](security-guarantees.md#revoking-and-rotating). Each step names the command, the setting or the
 file it changes.
 
@@ -161,6 +161,34 @@ expires.
 After each change, replace the readable copy too: in the Zerops secrets file or the Cloudflare env file, replace the
 `FABRIKA_IAM_SIGNING_KEYS='…'` line with `FABRIKA_IAM_SIGNING_KEYS='<the value just set>'`, so a procedure resumed later,
 or a re-run of `platform init`, starts from what IAM holds.
+
+## IAM's data key
+
+`FABRIKA_IAM_DATA_KEY` wraps the data key of every administrator's sealed TOTP secret
+([`data-key.ts`](../../packages/iam/src/data-key.ts)). It is a comma-separated list: the first key seals, every listed
+key opens. A sealed secret names the key that wraps it. A rotation re-wraps only each secret's data key; no secret is
+decrypted to anything but memory, none changes, and nobody enrols again.
+
+1. **Generate the new key** into the scratch directory: `head -c 32 /dev/urandom | base64 | tr -d '\n' > new.key`.
+
+2. **List it first:** set `FABRIKA_IAM_DATA_KEY` to `<new>,<old>` and restart IAM. Build the value without printing it:
+   `( cat new.key && printf ',%s' "$FABRIKA_IAM_DATA_KEY" ) > rotate.key`, with `FABRIKA_IAM_DATA_KEY` loaded from the
+   Zerops secrets file or the Cloudflare installer env file as in [IAM's signing keys](#planned-rotation). Set it as
+   [Setting the value](#setting-the-value) shows, with `FABRIKA_IAM_DATA_KEY` and `rotate.key` in place of the signing
+   keys. IAM refuses to boot on a list with an empty entry, a key that is not 32 bytes, or the same key twice.
+
+3. **Wait for the drain.** An administrator's next sign-in re-wraps their secret under the new key. The daily
+   maintenance at 03:00 UTC re-wraps the rest and logs one line:
+   `FABRIKA_IAM_DATA_KEY (2 keys): … authenticators re-wrapped, 0 not wrapped by the first key; every one is wrapped by
+   the first key, so the other keys can be removed`. A count above zero after a maintenance run names secrets no
+   listed key opens; those people sign in with a recovery code or get an operator reset
+   ([Human authentication](human-authentication.md)).
+
+4. **Drop the old key:** set the variable to `new.key` alone and restart IAM. Replace the readable copy in the secrets
+   file or the env file, and delete the scratch directory.
+
+A leaked data key needs the same steps: the database rows it unwraps are re-wrapped by the drain, and step 4 removes it.
+Until then, whoever holds the key and a copy of IAM's database can open the secrets.
 
 ## The vault key (KEK)
 

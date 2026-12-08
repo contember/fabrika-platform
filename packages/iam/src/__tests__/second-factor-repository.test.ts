@@ -1,10 +1,12 @@
 // The second-factor repository on both engines: a confirmation that replaces its recovery codes only when it confirmed,
-// a code step and a recovery code accepted once, and a reset recorded only when it removed something. Postgres runs
+// a code step and a recovery code accepted once, a reset recorded only when it removed something, and a re-wrap under a
+// rotated data key that names its key and loses no concurrent change. Postgres runs
 // when FABRIKA_TEST_POSTGRES_URL is set and skips cleanly otherwise.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { sealValue } from '../data-key'
+import { DataKeyring } from '../data-key'
 import { type AuditEventInput, createPostgresIamRepositories, type IamRepositories } from '../db'
+import { sealedValueOf } from '../repositories/second-factors'
 import { generateTotpSecret, recoveryCodeHash } from '../totp'
 import { createHarness } from './helpers/harness'
 import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './helpers/postgres'
@@ -23,7 +25,11 @@ afterAll(async () => {
 	await postgres?.close()
 })
 
-const DATA_KEY = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))
+function randomKey(): Uint8Array<ArrayBuffer> {
+	return crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))
+}
+
+const DATA_KEY = new DataKeyring([randomKey()])
 let seq = 0
 
 function event(principalId: string, action: string): AuditEventInput {
@@ -62,7 +68,7 @@ for (const engine of engines) {
 			seq += 1
 			const principal = await repositories.principals.createUser(`sf-sub-${seq}`, `sf-${seq}@example.com`)
 			const id = principal.id
-			const sealed = await sealValue(DATA_KEY, id, generateTotpSecret())
+			const sealed = await DATA_KEY.seal(id, generateTotpSecret())
 			expect(await repositories.secondFactors.begin(id, sealed)).toBe(true)
 			const hashes = await Promise.all(['aaaa-bbbb-cccc-dddd', 'eeee-ffff-gggg-hhhh'].map((code) => recoveryCodeHash(id, code)))
 
@@ -102,7 +108,7 @@ for (const engine of engines) {
 			expect((await repositories.secondFactors.status(id)).recoveryCodesLeft).toBe(2)
 			expect(await repositories.secondFactors.spendRecoveryCode(id, repeated, event(id, 'iam.second_factor.recovery_code.use'))).toBe(false)
 			// A confirmed factor is not replaced by a new start.
-			expect(await repositories.secondFactors.begin(id, await sealValue(DATA_KEY, id, generateTotpSecret()))).toBe(false)
+			expect(await repositories.secondFactors.begin(id, await DATA_KEY.seal(id, generateTotpSecret()))).toBe(false)
 
 			expect(await repositories.secondFactors.acceptStep(id, 100)).toBe(false)
 			expect(await repositories.secondFactors.acceptStep(id, 101)).toBe(true)
@@ -118,6 +124,43 @@ for (const engine of engines) {
 			expect(await repositories.secondFactors.reset(id, event(id, 'iam.second_factor.reset'))).toBe(false)
 			expect(await repositories.secondFactors.isConfirmed(id)).toBe(false)
 			expect(await actions(repositories, id)).toEqual(['iam.second_factor.enrol', 'iam.second_factor.recovery_code.use', 'iam.second_factor.reset'])
+		})
+
+		test('a re-wrap stores the new wrapping and its key id, only over the wrapping it read, and records nothing', async () => {
+			const repositories = engine.repositories()
+			const [a, b] = [randomKey(), randomKey()]
+			const rotated = new DataKeyring([b, a])
+			const activeId = await rotated.activeId()
+			const ids: string[] = []
+			for (let index = 0; index < 2; index++) {
+				seq += 1
+				const id = (await repositories.principals.createUser(`sf-sub-${seq}`, `sf-${seq}@example.com`)).id
+				expect(await repositories.secondFactors.begin(id, await new DataKeyring([a]).seal(id, generateTotpSecret()))).toBe(true)
+				ids.push(id)
+			}
+			const mine = async () => (await repositories.secondFactors.sealedUnderOtherKeys(activeId, 500)).filter((row) => ids.includes(row.principal_id))
+			const othersBefore = (await repositories.secondFactors.countUnderOtherKeys(activeId)) - ids.length
+			expect((await mine()).map((row) => row.principal_id).sort()).toEqual([...ids].sort())
+
+			const [first, second] = ids
+			if (first === undefined || second === undefined) throw new Error('ids')
+			const read = await repositories.secondFactors.get(first)
+			if (read === null) throw new Error('no factor')
+			const before = sealedValueOf(read)
+			const after = await rotated.rewrap(first, before)
+			if (after === null) throw new Error('not re-wrapped')
+			expect(await repositories.secondFactors.rewrap(first, before, after)).toBe(true)
+			// The wrapping it read is gone: a second writer that read the same row changes nothing.
+			expect(await repositories.secondFactors.rewrap(first, before, after)).toBe(false)
+			expect(await repositories.secondFactors.rewrap(second, before, after)).toBe(false)
+
+			const stored = await repositories.secondFactors.get(first)
+			expect(stored?.key_id).toBe(activeId)
+			expect(stored?.ciphertext).toBe(read.ciphertext)
+			expect(stored?.wrapped_dek).toBe(after.wrappedDek)
+			expect((await mine()).map((row) => row.principal_id)).toEqual([second])
+			expect(await repositories.secondFactors.countUnderOtherKeys(activeId)).toBe(othersBefore + 1)
+			expect(await actions(repositories, first)).toEqual([])
 		})
 	})
 }
