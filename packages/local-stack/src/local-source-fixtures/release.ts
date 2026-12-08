@@ -1,8 +1,8 @@
 // `bun run fixtures:release <tag>`: records the Notes example as a released tag holds it, for ADR-0062's compatibility
 // suite (`local:compat`). The files are the tag's `examples/zerops-app`, except its `bun.lock`: the example's own is the
 // standalone mirror's, which its job regenerates, so the recorded one is what a `bun install` of the tag's pins writes
-// from npm today. The record is committed, because a CI checkout holds no tags. A new record moves the pin
-// (`bun run fixtures:pin`).
+// from npm today. The record is committed, because a CI checkout holds no tags. A prepared local stack needs
+// `local:reset` to take a new record.
 
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'

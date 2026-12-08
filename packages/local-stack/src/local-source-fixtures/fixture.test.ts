@@ -1,3 +1,4 @@
+import { readAppAgentSkill, renderAgentsFile } from '@fabrika/app/agent-skill'
 import { createTarRewrite } from '@fabrika/control/source'
 import { ZEROPS_SOURCE_DESCRIPTOR_MAX_BYTES } from '@fabrika/provider-zerops'
 import { afterEach, describe, expect, test } from 'bun:test'
@@ -17,7 +18,7 @@ import {
 	LOCAL_SOURCE_RELEASE_TAGS,
 	type LocalSourceManifest,
 } from '../local-source-contract'
-import { loadLocalSourceFixtures, prepareLocalSourceFixtures, readFixtureFiles } from './fixture'
+import { loadLocalSourceFixtures, prepareLocalSourceFixtures, readFixtureFiles, verifyLocalSourceFixtures } from './fixture'
 import { applicationFixtureSource, generateFixture, releaseFixtureSource, sha256 } from './generate'
 
 const roots: string[] = []
@@ -196,6 +197,24 @@ describe('local immutable source fixtures', () => {
 			expect(await readFile(join(root, LOCAL_SOURCE_MANIFEST_FILE), 'utf8')).toBe(bytes)
 		})
 	}
+
+	test('a self-consistent identity that the inputs no longer generate passes only the container check; host commands need a reset', async () => {
+		const root = await directory()
+		const manifest = await prepareLocalSourceFixtures(root)
+		manifest.application.commitSha = 'a'.repeat(40)
+		await writeFile(join(root, LOCAL_SOURCE_MANIFEST_FILE), JSON.stringify(manifest))
+		expect(await verifyLocalSourceFixtures(root)).toEqual(manifest)
+		await expect(loadLocalSourceFixtures(root)).rejects.toThrow('explicit reset required')
+		await expect(prepareLocalSourceFixtures(root)).rejects.toThrow('explicit reset required')
+	})
+
+	test("the application fixture carries the skill's rendered AGENTS.md, never a file left in the example", async () => {
+		const root = await directory()
+		await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { '@fabrika/app': '1.0.0' } }))
+		await writeFile(join(root, 'AGENTS.md'), 'a stale copy\n')
+		const files = await applicationFixtureSource(root)
+		expect(new TextDecoder().decode(files.get('AGENTS.md'))).toBe(renderAgentsFile(readAppAgentSkill()))
+	})
 
 	test('rejects corrupted or symlinked archives and incomplete publication', async () => {
 		const root = await directory()

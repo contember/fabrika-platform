@@ -3,6 +3,7 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { readAppAgentSkill, renderAgentsFile } from '../../packages/app/src/agent-skill'
 import {
 	assertBumpForward,
 	assertMigrationBookmarkGate,
@@ -14,6 +15,7 @@ import {
 	bumpedDecision,
 	bumpedManifest,
 	entryImportSmoke,
+	exampleAgentsFile,
 	LOCAL_INSTALL_FILE,
 	LOCAL_TARBALL_DIRECTORY,
 	localInstallBlock,
@@ -561,6 +563,13 @@ describe('pinning the examples in the lockfile', () => {
 })
 
 describe('pinning an example checkout to a released version', () => {
+	test("renders the example's AGENTS.md from the skill of the release, and refuses a skill of another release", () => {
+		const skill = readAppAgentSkill()
+
+		expect(exampleAgentsFile(skill, skill.version)).toBe(renderAgentsFile(skill))
+		expect(() => exampleAgentsFile(skill, `${skill.version}9`)).toThrow('run example-pin from a checkout of the released tag')
+	})
+
 	test('pins every fabrika dependency exactly and leaves every other dependency alone', () => {
 		const rewrite = rewriteExamplePins(EXAMPLE_MANIFEST, '0.0.26')
 

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import ts from 'typescript-platform'
 import { z } from 'zod'
+import { type AppAgentSkill, readAppAgentSkill, renderAgentsFile } from '../packages/app/src/agent-skill'
 import { PUBLISH_FLOORS } from '../packages/control/src/approval/floors'
 import { MIGRATION_BOOKMARK_SINCE } from '../packages/provider-cloudflare/src/migration-bookmark-gate'
 import { checkConsumerDeclarations, declarationManifest, emitDeclarations, shipsDeclarations, tsconfigTypes } from './declarations'
@@ -1313,6 +1314,17 @@ const findManifests = async (directory: string): Promise<readonly string[]> => {
 	return found
 }
 
+/**
+ * The example repository's `AGENTS.md` for the release `version`: the skill rendered as an application renders it. This
+ * repository does not commit the file, so two changes of the skill never conflict on it; the export writes it instead.
+ */
+export const exampleAgentsFile = (skill: AppAgentSkill, version: string): string => {
+	if (skill.version !== version) {
+		throw new Error(`the workspace skill is @fabrika/app ${skill.version}, not ${version}: run example-pin from a checkout of the released tag`)
+	}
+	return renderAgentsFile(skill)
+}
+
 const examplePin = async (options: Options): Promise<void> => {
 	const argument = options.positional[0]
 	if (argument === undefined || options.positional.length > 1) {
@@ -1322,6 +1334,7 @@ const examplePin = async (options: Options): Promise<void> => {
 	assertStandaloneCheckout(checkout, ROOT)
 	const manifests = await findManifests(checkout)
 	if (manifests.length === 0) throw new Error(`${checkout}: no package.json found`)
+	const agents = exampleAgentsFile(readAppAgentSkill(), options.version)
 	let changed = 0
 	for (const path of manifests) {
 		const before = await readFile(path, 'utf8')
@@ -1331,6 +1344,8 @@ const examplePin = async (options: Options): Promise<void> => {
 		changed += rewrite.changed
 		console.info(unifiedDiff(path.slice(checkout.length + 1), before, rewrite.text))
 	}
+	await writeFile(join(checkout, 'AGENTS.md'), agents)
+	console.info(`rendered AGENTS.md from the skill of @fabrika/app ${options.version}`)
 	console.info(
 		changed === 0
 			? `${manifests.length} manifest(s) already pin ${options.version}`
@@ -1372,14 +1387,10 @@ export const assertBumpForward = (sourceVersion: string, version: string): void 
 	throw new Error(`bump must move forward: the source is already ${sourceVersion}, so ${version} is not a next release`)
 }
 
-/** The template whose `AGENTS.md` is the rendered skill of the workspace `@fabrika/app`. */
-const AGENTS_TEMPLATE = join(ROOT, 'examples', 'zerops-app')
-
 /**
  * Set the version the next tag publishes, in the source: every workspace package that declares one, the
- * examples' `@fabrika/*` ranges (which keep bun linking the workspace), the builder decisions' `npm:` ranges, the application skill and the template's
- * `AGENTS.md` rendered from it, then the examples' ranges in `bun.lock`, `bun install` for the rest of the lockfile, and the local stack's source fixture pin.
- * Commits nothing.
+ * examples' `@fabrika/*` ranges (which keep bun linking the workspace), the builder decisions' `npm:` ranges, the application skill,
+ * then the examples' ranges in `bun.lock` and `bun install` for the rest of the lockfile. Commits nothing.
  */
 const bump = async (options: Options, packages: readonly PackageInfo[], sourceVersion: string): Promise<void> => {
 	assertBumpForward(sourceVersion, options.version)
@@ -1402,18 +1413,11 @@ const bump = async (options: Options, packages: readonly PackageInfo[], sourceVe
 		if (after !== before) await writeFile(path, after)
 	}
 	await writeAppSkill(join(ROOT, 'packages', 'app', 'skill'), options.version, options.version)
-	await run([
-		'bun',
-		'-e',
-		"const { readAppAgentSkill, renderAgentsFile } = await import('@fabrika/app/agent-skill'); await Bun.write('AGENTS.md', renderAgentsFile(readAppAgentSkill()))",
-	], { cwd: AGENTS_TEMPLATE })
 	const lockfile = join(ROOT, 'bun.lock')
 	const lockBefore = await readFile(lockfile, 'utf8')
 	const lockAfter = rewriteLockfileExamplePins(lockBefore, options.version)
 	if (lockAfter !== lockBefore) await writeFile(lockfile, lockAfter)
 	await run(['bun', 'install'])
-	// The local stack's Notes fixture is the template pinned by tree, and the bump moved its manifest and AGENTS.md.
-	await run(['bun', 'run', 'fixtures:pin'], { cwd: join(ROOT, 'packages', 'local-stack') })
 	console.info(`the source is now ${options.version}; review the diff, commit it, and tag that commit ${options.tag}`)
 }
 

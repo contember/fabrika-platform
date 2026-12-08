@@ -316,8 +316,8 @@ src/
   pinned `@fabrika/app`, Control's MCP tool `get_app_rules` answers its body or one reference file by topic, and an
   application's `AGENTS.md` is `renderAgentsFile`; each test compares against `readAppAgentSkill()`. Describe what is
   built and say what is not; a change to a rule the skill states (a command, a refusal, an API, a provider gap)
-  updates the skill in the same change, and regenerates the template's `examples/zerops-app/AGENTS.md`
-  (`agent-skill.test.ts` fails until it is the rendered file). The frontmatter `version` is this package's; the
+  updates the skill in the same change. The template's `AGENTS.md` is not committed here: the example export
+  (`release.ts example-pin`) and the local stack's Notes fixture render it. The frontmatter `version` is this package's; the
   release rewrites it in the tarball.
 - **Every `ts`, `tsx`, `sql` and `json` block of the skill names its file** (`` ```ts src/tasks/endpoints.ts ``).
   `skill-code.test.ts` compiles the blocks as one application against the workspace (the base files: `SKILL.md`,

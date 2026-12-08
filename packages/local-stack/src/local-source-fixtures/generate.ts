@@ -1,3 +1,4 @@
+import { readAppAgentSkill, renderAgentsFile } from '@fabrika/app/agent-skill'
 import { GENERATED_ENTRY_FILE, generatedEntry } from '@fabrika/app/build'
 import { createZeropsArtifactSourceDescriptor } from '@fabrika/provider-zerops'
 import { createHash } from 'node:crypto'
@@ -20,14 +21,17 @@ export const fixtureInputs = fileURLToPath(new URL('../../fixtures/source/', imp
 /** The application fixture is the Notes example itself, so the contract Control approves is the one the container serves. */
 export const applicationFixtureRoot = fileURLToPath(new URL('../../../../examples/zerops-app/', import.meta.url))
 
-/** What the example's `.gitignore` keeps out of its repository; the generated entry is added as the build writes it. */
-const UNCOMMITTED = new Set(['node_modules', 'fabrika', 'dist', '.env', 'fabrika.manifest.json'])
+/**
+ * What the example's `.gitignore` keeps out of its repository; the generated entry is added as the build writes it.
+ * `AGENTS.md` is committed in the example's repository but not in this one, so it is rendered from the skill below.
+ */
+const UNCOMMITTED = new Set(['node_modules', 'fabrika', 'dist', '.env', 'fabrika.manifest.json', 'AGENTS.md'])
 
 /**
- * The complete application commit: every file of the example an author pushes, the entrypoint the platform build
- * writes, and a `bun.lock` of the packages the composed container runs (`sourceVersionLockfile`), so the archive is what
- * a production build checks and what the container runs. The tree is pinned in `fixtures/source/manifest.json`; an
- * edit to any of these files moves it (`bun run fixtures:pin`).
+ * The complete application commit: every file of the example an author pushes, its `AGENTS.md` rendered from the
+ * workspace skill as the export writes it, the entrypoint the platform build writes, and a `bun.lock` of the packages
+ * the composed container runs (`sourceVersionLockfile`), so the archive is what a production build checks and what the
+ * container runs. Its identity is computed at prepare, never committed; an edit to any of these inputs needs a reset.
  */
 export async function applicationFixtureSource(root: string = applicationFixtureRoot): Promise<ReadonlyMap<string, Uint8Array<ArrayBuffer>>> {
 	const files = new Map<string, Uint8Array<ArrayBuffer>>()
@@ -41,6 +45,7 @@ export async function applicationFixtureSource(root: string = applicationFixture
 		}
 	}
 	await visit('')
+	files.set('AGENTS.md', new TextEncoder().encode(renderAgentsFile(readAppAgentSkill())))
 	files.set(GENERATED_ENTRY_FILE, new TextEncoder().encode(generatedEntry('bun')))
 	const manifest = files.get('package.json')
 	if (manifest === undefined) throw new Error('the application fixture has no package.json')
@@ -171,7 +176,7 @@ async function fixtureSource(kind: LocalSourceFixtureKind): Promise<ReadonlyMap<
 
 /**
  * One fixture repository and its archive. The agent change commits the application fixture first, so its parent is
- * exactly the pinned application commit, then applies the patch as the agent's commit.
+ * exactly the application fixture's commit, then applies the patch as the agent's commit.
  */
 export interface GeneratedFixture {
 	fixture: LocalSourceFixture
@@ -180,7 +185,7 @@ export interface GeneratedFixture {
 	files: ReadonlyMap<string, Uint8Array<ArrayBuffer>>
 }
 
-/** Every fixture, each in its own repository under `staging`, and the manifest that pins them. */
+/** Every fixture, each in its own repository under `staging`, and the manifest of their identities. */
 export async function generateFixtures(staging: string): Promise<{
 	manifest: LocalSourceManifest
 	generated: Readonly<Record<LocalSourceFixtureKind, GeneratedFixture>>
@@ -240,8 +245,8 @@ export async function generateFixture(directory: string, kind: LocalSourceFixtur
 	const descriptor = await createZeropsArtifactSourceDescriptor(descriptorContents)
 	const tar = await git(directory, ['archive', '--format=tar', `--prefix=fabrika-local-${archivePrefix(kind)}-${commitSha}/`, commitSha])
 	const archive = Bun.gzipSync(tar)
-	// The gzip header's OS byte is the compressing zlib's platform (3 on Linux, 19 on macOS), so the pinned archive hash
-	// would hold on one platform only. Stamp it Unix, as the pins were made, so every machine builds the same bytes.
+	// The gzip header's OS byte is the compressing zlib's platform (3 on Linux, 19 on macOS), so the archive hash would
+	// differ between platforms. Stamp it Unix, so every machine builds the same bytes.
 	archive[9] = 3
 	return {
 		archive,

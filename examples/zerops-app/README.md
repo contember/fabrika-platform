@@ -2,8 +2,9 @@
 
 A small notes application, deployed by fabrika **to Zerops**. It is the template an agent starts from, in the
 builder and over MCP: every file here is one an author writes or a command generates, and nothing in it is a stub.
-The rules an agent follows are in [`AGENTS.md`](./AGENTS.md), rendered from the `fabrika-app` skill of `@fabrika/app`.
-Do not edit it here; it is regenerated from the skill.
+The rules an agent follows are in `AGENTS.md`, rendered from the `fabrika-app` skill of `@fabrika/app`. Do not edit
+it; it is regenerated from the skill. In fabrika-platform the file is not committed: `example-pin` writes it into the
+standalone repository.
 
 This directory is both a fabrika-platform workspace member and the complete root of the standalone
 [`contember/fabrika-example-zerops`](https://github.com/contember/fabrika-example-zerops) repository. Zerops requires
@@ -81,7 +82,7 @@ it from a composed container with the variables a deploy writes (`docs/reference
 ## Updating the standalone repository
 
 The monorepo directory is the source of truth and the mirror's tree must equal it at the release tag byte for byte,
-except for the `@fabrika/*` pins and `bun.lock`. The mirror's history is curated rather than replayed, so an update is
+except for the `@fabrika/*` pins, `bun.lock` and `AGENTS.md`, which the monorepo does not commit. The mirror's history is curated rather than replayed, so an update is
 one commit on top of what is there. The `example-mirror` job of fabrika-platform's release workflow runs these steps
 after every release
 ([`release-process.md`](https://github.com/contember/fabrika-platform/blob/main/docs/reference/release-process.md#pinning-the-standalone-example)).
@@ -98,6 +99,7 @@ git add -A . && git commit -m "chore: sync with fabrika-platform <released tag>"
 ```
 
 `example-pin` pins every `@fabrika/*` package to exactly the released version, so the example installs the release
-that an installation of the same tag runs. A fresh export must pass `bun install --frozen-lockfile`,
+that an installation of the same tag runs, and renders `AGENTS.md` from the skill of that release; it refuses a
+fabrika-platform checkout whose skill is another release's. A fresh export must pass `bun install --frozen-lockfile`,
 `bun run typecheck`, `bunx fabrika-check .` and `bun run test` from its repository root. Do not edit the mirror
 directly, and do not use `git subtree split`: it replays the monorepo's history into a public repository.
