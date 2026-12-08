@@ -189,6 +189,21 @@ describe('internal cookies', () => {
 		expect(await verifyInternal(signer, hmac, AUDIENCE)).not.toBeNull()
 	})
 
+	test('an installation upgraded on 2027-03-10 keeps its ES256 known-device cookies for their whole 90 days', async () => {
+		const jwk = await privateJwk('active')
+		const signer = await Signer.fromPrivateJwks([jwk])
+		// The last ES256 cookie this installation issued, a minute before its upgrade on 2027-03-10.
+		const issuedAt = Date.parse('2027-03-09T23:59:00Z')
+		setSystemTime(new Date(issuedAt))
+		const issuedBeforeUpgrade = await legacyInternal(jwk, 90 * 24 * 60 * 60)
+
+		setSystemTime(new Date(issuedAt + 90 * DAY_MS - 60_000))
+		expect(await verifyInternal(signer, issuedBeforeUpgrade, AUDIENCE)).not.toBeNull()
+		setSystemTime(new Date(issuedAt + 90 * DAY_MS))
+		expect(await verifyInternal(signer, issuedBeforeUpgrade, AUDIENCE)).toBeNull()
+		expect(issuedAt + 90 * DAY_MS).toBeLessThanOrEqual(ES256_INTERNAL_ACCEPTED_UNTIL)
+	})
+
 	test('an ES256 cookie under a key IAM no longer lists is refused during the transition too', async () => {
 		const retired = await privateJwk('retired')
 		const signer = await Signer.fromPrivateJwks([await privateJwk('active')])

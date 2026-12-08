@@ -30,7 +30,7 @@ describe('parseJwks', () => {
 	test('skips a key of another kty and keeps the EC keys in order', () => {
 		const foreign = [ML_DSA_KEY, { kty: 'RSA', n: 'modulus', e: 'AQAB' }, { kty: 'OKP', crv: 'Ed25519', x: 'x' }, { kty: 'oct', k: 'secret' }]
 		expect(parseJwks({ keys: [foreign[0], ...PUBLIC_JWKS.keys, ...foreign.slice(1)] })).toStrictEqual(PUBLIC_JWKS)
-		expect(parseJwks({ keys: foreign })).toStrictEqual({ keys: [] })
+		expect(parseJwks({ keys: foreign })).toBeNull()
 	})
 
 	test('a token signed with a published EC key verifies while the set also carries an ML-DSA key', async () => {

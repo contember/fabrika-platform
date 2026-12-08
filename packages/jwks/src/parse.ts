@@ -34,12 +34,21 @@ const jwksSchema = z.preprocess(
 		if (typeof body !== 'object' || body === null || Array.isArray(body)) return body
 		return { keys: Object.hasOwn(body, 'keys') ? Reflect.get(body, 'keys') : undefined }
 	},
-	z.object({ keys: z.array(z.union([publicJwkSchema, foreignJwkSchema])) }).transform(({ keys }) => ({ keys: keys.filter(key => key !== null) })),
+	z.object({ keys: z.array(z.union([publicJwkSchema, foreignJwkSchema])) }).transform(({ keys }, ctx) => {
+		const usable = keys.filter(key => key !== null)
+		// A set of foreign keys alone verifies nothing: an outage, never a verdict that every token is invalid.
+		if (keys.length > 0 && usable.length === 0) {
+			ctx.addIssue({ code: 'custom', message: 'No key of a supported kty' })
+			return z.NEVER
+		}
+		return { keys: usable }
+	}),
 )
 
 /**
  * Skip a key of another `kty`, so one new key type does not break verification everywhere. Reject the whole set when an
- * EC member, or a member without a string `kty`, cannot be represented: dropping it would misreport an outage as an invalid token.
+ * EC member, or a member without a string `kty`, cannot be represented, or when only foreign keys remain: dropping it
+ * would misreport an outage as an invalid token.
  */
 export function parseJwks(body: unknown): Jwks | null {
 	const result = jwksSchema.safeParse(body)

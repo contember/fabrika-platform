@@ -58,10 +58,11 @@ interface LoadedKey {
 const INTERNAL_ALG = 'HS256'
 
 /**
- * Until this instant `verifyInternal` still accepts an internal cookie signed ES256 by a release before HMAC: 90 days, the
- * known-device cookie's lifetime, from 2026-12-08. Remove the ES256 branch after it.
+ * Until this instant `verifyInternal` still accepts an internal cookie signed ES256 by a release before HMAC. Such a
+ * cookie was issued before its installation upgraded and expires on its own within 90 days of that, so each upgrade keeps
+ * its 90 days; this backstop is 90 days past the last upgrade that keeps all of them (2027-03-10). Remove the branch after it.
  */
-export const ES256_INTERNAL_ACCEPTED_UNTIL = Date.parse('2027-03-08T00:00:00Z')
+export const ES256_INTERNAL_ACCEPTED_UNTIL = Date.parse('2027-06-08T00:00:00Z')
 
 const INTERNAL_KEY_INFO = new TextEncoder().encode('fabrika:iam:internal-cookie:hs256')
 
