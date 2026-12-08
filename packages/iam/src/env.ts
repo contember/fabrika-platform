@@ -113,9 +113,10 @@ export interface Env {
 	FABRIKA_IAM_PROVISIONING_KEY: string
 	/**
 	 * **Secret.** Base64 of 32 random bytes: the key that seals the one value IAM must read back, a person's TOTP secret
-	 * (`src/data-key.ts`). Unset makes TOTP enrolment unavailable; a value that is not 32 bytes fails the boot. Losing it
-	 * makes every enrolled authenticator unreadable, so those people sign in with a recovery code or an administrator's
-	 * reset. Never placed in `vars`.
+	 * (`src/data-key.ts`). During a rotation, a comma-separated list: the first key seals, every one opens, and the daily
+	 * maintenance re-wraps the rest under the first (`docs/reference/key-rotation.md`). Unset makes TOTP enrolment
+	 * unavailable; a key that is not 32 bytes fails the boot. Losing it makes every enrolled authenticator unreadable, so
+	 * those people sign in with a recovery code or an administrator's reset. Never placed in `vars`.
 	 */
 	FABRIKA_IAM_DATA_KEY?: string
 	/**

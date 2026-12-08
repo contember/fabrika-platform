@@ -1,17 +1,18 @@
 import { SESSION_COOKIE } from '@fabrika/auth-core'
 import { unusedDatabase } from '@fabrika/platform/testing'
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { createIamApp } from '../app'
 import { KNOWN_DEVICE_COOKIE } from '../auth/known-device'
 import { handleAuth } from '../auth/routes'
 import { SECOND_FACTOR_MAX_ATTEMPTS } from '../auth/second-factor'
 import { SECOND_FACTOR_COOKIE } from '../auth/second-factor-challenge'
 import { issueSession } from '../auth/sessions'
-import { openValue, parseDataKey, sealValue } from '../data-key'
+import { dataKeyId, DataKeyring, parseDataKeys } from '../data-key'
 import type { Env } from '../env'
 import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import type { PasswordHasher, StoredPasswordHash } from '../password-crypto'
 import { sealedValueOf } from '../repositories/second-factors'
+import { rewrapSecondFactors } from '../second-factor-keys'
 import type { Services } from '../services'
 import { base32, generateTotpSecret, recoveryCodeHash, totpCode, totpStep } from '../totp'
 import { createHarness, type Harness, seedGrant, seedUser, TEST_SIGNING_ENV, TEST_SIGNING_KEYS } from './helpers/harness'
@@ -34,10 +35,16 @@ function randomDataKey(): Uint8Array<ArrayBuffer> {
 	return crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))
 }
 
+function keyBase64(key: Uint8Array<ArrayBuffer>): string {
+	return btoa(String.fromCharCode(...key))
+}
+
 interface Fixture {
 	h: Harness
 	services: Services
-	dataKey: Uint8Array<ArrayBuffer>
+	/** The raw keys of `FABRIKA_IAM_DATA_KEY`, the one that seals first. */
+	keys: readonly Uint8Array<ArrayBuffer>[]
+	keyring: DataKeyring
 	send(request: Request): Promise<Response>
 	/** A user with a password who holds `admin` at the installation. */
 	admin(email: string): Promise<string>
@@ -49,15 +56,17 @@ interface Fixture {
 	authLog(): { decision: string; reason: string | null; principal_id: string | null }[]
 }
 
-function fixture(options: { dataKey?: boolean } = {}): Fixture {
-	const h = createHarness()
-	const dataKey = randomDataKey()
+/** `keys` configures `FABRIKA_IAM_DATA_KEY` (one fresh key by default); `h` reuses another fixture's database, as a restart would. */
+function fixture(options: { dataKey?: boolean; keys?: readonly Uint8Array<ArrayBuffer>[]; h?: Harness } = {}): Fixture {
+	const h = options.h ?? createHarness()
+	const keys = options.keys ?? [randomDataKey()]
+	const keyring = new DataKeyring(keys)
 	const services = h.makeServices({
 		issuer: ISSUER,
 		environment: 'stage',
 		authentication: { oidc: false, password: true },
 		passwordHasher: new PlainHasher(),
-		dataKey: options.dataKey === false ? null : dataKey,
+		dataKey: options.dataKey === false ? null : keyring,
 	})
 	const hasher = new PlainHasher()
 	const send = (request: Request) => handleAuth(request, services, TEST_SIGNING_ENV, exec)
@@ -69,7 +78,8 @@ function fixture(options: { dataKey?: boolean } = {}): Fixture {
 	return {
 		h,
 		services,
-		dataKey,
+		keys,
+		keyring,
 		send,
 		admin: async (email) => {
 			const id = seedUser(h.sqlite, { sub: `sub-${email}`, email })
@@ -80,7 +90,7 @@ function fixture(options: { dataKey?: boolean } = {}): Fixture {
 		},
 		enrol: async (principalId, codes = []) => {
 			const secret = generateTotpSecret()
-			const sealed = await sealValue(dataKey, principalId, secret)
+			const sealed = await keyring.seal(principalId, secret)
 			expect(await h.repositories.secondFactors.begin(principalId, sealed)).toBe(true)
 			const confirmed = await h.repositories.secondFactors.confirm({
 				principalId,
@@ -156,21 +166,80 @@ describe('TOTP', () => {
 })
 
 describe('the data key', () => {
-	test('a sealed secret opens only for its owner and only under its key', async () => {
+	test('a sealed secret opens only for its owner and only under its key, and names that key', async () => {
 		const key = randomDataKey()
+		const keyring = new DataKeyring([key])
 		const secret = generateTotpSecret()
-		const sealed = await sealValue(key, 'user-a', secret)
-		expect(await openValue(key, 'user-a', sealed)).toEqual(secret)
-		expect(openValue(key, 'user-b', sealed)).rejects.toThrow()
-		expect(openValue(randomDataKey(), 'user-a', sealed)).rejects.toThrow()
+		const sealed = await keyring.seal('user-a', secret)
+		expect(sealed.keyId).toBe(await dataKeyId(key))
+		expect(await keyring.open('user-a', sealed)).toEqual({ value: secret, stale: false })
+		expect(keyring.open('user-b', sealed)).rejects.toThrow()
+		expect(new DataKeyring([randomDataKey()]).open('user-a', sealed)).rejects.toThrow('no configured FABRIKA_IAM_DATA_KEY')
 	})
 
-	test('the boot refuses a key that is not 32 bytes of base64, and unset is no key', () => {
-		expect(parseDataKey(undefined)).toBeNull()
-		expect(parseDataKey('  ')).toBeNull()
-		expect(() => parseDataKey(btoa('short'))).toThrow('32 bytes')
-		expect(() => parseDataKey('not base64 !')).toThrow('base64')
-		expect(parseDataKey(btoa('x'.repeat(32)))?.length).toBe(32)
+	test('a keyring seals with its first key, opens with any, and re-wraps only the data key under the first', async () => {
+		const [a, b] = [randomDataKey(), randomDataKey()]
+		const secret = generateTotpSecret()
+		const underA = await new DataKeyring([a]).seal('user-a', secret)
+		const rotated = new DataKeyring([b, a])
+
+		expect(await rotated.open('user-a', underA)).toEqual({ value: secret, stale: true })
+		expect((await rotated.seal('user-a', secret)).keyId).toBe(await dataKeyId(b))
+
+		const underB = await rotated.rewrap('user-a', underA)
+		if (underB === null) throw new Error('a value under the old key was not re-wrapped')
+		expect(underB.keyId).toBe(await dataKeyId(b))
+		expect(underB.ciphertext).toBe(underA.ciphertext)
+		expect(underB.valueIv).toBe(underA.valueIv)
+		expect(await rotated.rewrap('user-a', underB)).toBeNull()
+		expect(await new DataKeyring([b]).open('user-a', underB)).toEqual({ value: secret, stale: false })
+		expect(new DataKeyring([a]).open('user-a', underB)).rejects.toThrow()
+		expect(rotated.rewrap('user-b', underA)).rejects.toThrow()
+	})
+
+	test('a value is opened by the key its id names, without trying the others first', async () => {
+		const [a, b, c] = [randomDataKey(), randomDataKey(), randomDataKey()]
+		const secret = generateTotpSecret()
+		const underA = await new DataKeyring([a]).seal('user-a', secret)
+		const rotated = new DataKeyring([c, b, a])
+		await rotated.activeId()
+		const decrypt = spyOn(crypto.subtle, 'decrypt')
+		try {
+			expect((await rotated.open('user-a', underA)).value).toEqual(secret)
+			// One unwrap under A, the key the id names, and the value itself; trying the list in order would be four.
+			expect(decrypt).toHaveBeenCalledTimes(2)
+		} finally {
+			decrypt.mockRestore()
+		}
+	})
+
+	test('a value is opened by the key that wraps it, whatever key id it carries', async () => {
+		const [a, b] = [randomDataKey(), randomDataKey()]
+		const secret = generateTotpSecret()
+		const underA = await new DataKeyring([a]).seal('user-a', secret)
+		const rotated = new DataKeyring([b, a])
+		// Sealed before key ids were stored: no id, so every key is tried; stale, because the id is missing.
+		expect(await rotated.open('user-a', { ...underA, keyId: null })).toEqual({ value: secret, stale: true })
+		expect(await new DataKeyring([a]).open('user-a', { ...underA, keyId: null })).toEqual({ value: secret, stale: true })
+		const named = await new DataKeyring([a]).rewrap('user-a', { ...underA, keyId: null })
+		expect(named?.keyId).toBe(await dataKeyId(a))
+		// An id that names the other key costs one failed try, not the value.
+		expect(await rotated.open('user-a', { ...underA, keyId: await dataKeyId(b) })).toEqual({ value: secret, stale: true })
+	})
+
+	test('the boot parses a list of distinct 32-byte base64 keys, and unset is no key', async () => {
+		const [a, b] = [randomDataKey(), randomDataKey()]
+		expect(parseDataKeys(undefined)).toBeNull()
+		expect(parseDataKeys('  ')).toBeNull()
+		expect(() => parseDataKeys(btoa('short'))).toThrow('32 bytes')
+		expect(() => parseDataKeys('not base64 !')).toThrow('base64')
+		expect(parseDataKeys(keyBase64(a))?.size).toBe(1)
+		const list = parseDataKeys(` ${keyBase64(b)} , ${keyBase64(a)} `)
+		expect(list?.size).toBe(2)
+		expect(await list?.activeId()).toBe(await dataKeyId(b))
+		expect(() => parseDataKeys(`${keyBase64(b)},${btoa('short')}`)).toThrow('FABRIKA_IAM_DATA_KEY entry 2 must be 32 bytes')
+		expect(() => parseDataKeys(`${keyBase64(b)},`)).toThrow('entry 2 is empty')
+		expect(() => parseDataKeys(`${keyBase64(a)},${keyBase64(a)}`)).toThrow('the same key twice')
 	})
 })
 
@@ -204,7 +273,7 @@ describe('enrolment', () => {
 		if (stored === null) throw new Error('no stored factor')
 		expect(stored.confirmed_at).toBeNull()
 		expect(JSON.stringify(stored)).not.toContain(key.replaceAll(' ', ''))
-		expect(await openValue(f.dataKey, admin, sealedValueOf(stored))).toEqual(secret)
+		expect((await f.keyring.open(admin, sealedValueOf(stored))).value).toEqual(secret)
 
 		const refused = await f.send(request('confirm', await wrongCode(secret)))
 		expect(refused.status).toBe(400)
@@ -225,7 +294,7 @@ describe('enrolment', () => {
 		// A confirmed factor is not replaced by starting again.
 		const again = await f.send(request('start'))
 		expect(await again.text()).toContain('Two-step sign-in is on')
-		expect(await openValue(f.dataKey, admin, sealedValueOf((await f.h.repositories.secondFactors.get(admin)) ?? stored))).toEqual(secret)
+		expect((await f.keyring.open(admin, sealedValueOf((await f.h.repositories.secondFactors.get(admin)) ?? stored))).value).toEqual(secret)
 	})
 
 	test('a person who administers nothing cannot enrol, and without the data key nobody can', async () => {
@@ -387,6 +456,135 @@ describe('sign-in with a second factor', () => {
 	})
 })
 
+describe('rotating the data key', () => {
+	function storedKeyIds(f: Fixture): (string | null)[] {
+		return f.h.sqlite.query<{ key_id: string | null }, []>('SELECT key_id FROM second_factors ORDER BY principal_id').all().map((row) => row.key_id)
+	}
+
+	/** A sign-in with the code of the current step plus `ahead`: a step is accepted once, so a second sign-in uses the next. */
+	async function signIn(f: Fixture, email: string, secret: Uint8Array<ArrayBuffer>, ahead = 0): Promise<Response> {
+		return f.submitCode(challengeOf(await f.login(email)), await totpCode(secret, totpStep(Date.now() / 1000) + ahead))
+	}
+
+	test('A to B: an enrolled administrator signs in with the same authenticator throughout, and the old key can go', async () => {
+		const [a, b] = [randomDataKey(), randomDataKey()]
+		const before = fixture({ keys: [a] })
+		const admin = await before.admin('admin@example.com')
+		const secret = await before.enrol(admin)
+		const sealedUnderA = await before.h.repositories.secondFactors.get(admin)
+		expect(storedKeyIds(before)).toEqual([await dataKeyId(a)])
+
+		// The operator sets FABRIKA_IAM_DATA_KEY=B,A: the sign-in opens the secret under A and re-wraps it under B.
+		const rotating = fixture({ keys: [b, a], h: before.h })
+		const signedIn = await signIn(rotating, 'admin@example.com', secret)
+		expect(signedIn.status).toBe(302)
+		expect(setCookie(signedIn, SESSION_COOKIE)).not.toBeNull()
+		const rewrapped = await rotating.h.repositories.secondFactors.get(admin)
+		expect(storedKeyIds(rotating)).toEqual([await dataKeyId(b)])
+		expect(rewrapped?.ciphertext).toBe(sealedUnderA?.ciphertext)
+		expect(rewrapped?.wrapped_dek).not.toBe(sealedUnderA?.wrapped_dek)
+		expect(await rotating.h.repositories.secondFactors.isConfirmed(admin)).toBe(true)
+
+		// Then FABRIKA_IAM_DATA_KEY=B: A is gone, and the authenticator still works. No reset was recorded.
+		const after = fixture({ keys: [b], h: before.h })
+		expect((await signIn(after, 'admin@example.com', secret, 1)).status).toBe(302)
+		expect(after.auditActions()).toEqual(['iam.second_factor.enrol'])
+	})
+
+	test('during a rotation a new enrolment is sealed under the first key', async () => {
+		const [a, b] = [randomDataKey(), randomDataKey()]
+		const f = fixture({ keys: [b, a] })
+		const admin = await f.admin('admin@example.com')
+		const cookie = `${SESSION_COOKIE}=${await f.h.signSession(admin, { idpSub: null, authenticationMethod: 'password' })}`
+		const started = await f.send(
+			new Request(`${ISSUER}/auth/second-factor/enrol`, {
+				method: 'POST',
+				headers: { Cookie: cookie, Origin: ISSUER, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded' },
+				body: new URLSearchParams({ step: 'start' }),
+			}),
+		)
+		expect(started.status).toBe(200)
+		expect(storedKeyIds(f)).toEqual([await dataKeyId(b)])
+		const stored = await f.h.repositories.secondFactors.get(admin)
+		if (stored === null) throw new Error('no stored factor')
+		expect(new DataKeyring([a]).open(admin, sealedValueOf(stored))).rejects.toThrow()
+	})
+
+	test('the maintenance pass re-wraps every secret the first key does not wrap, then logs that the old key can go', async () => {
+		const [a, b] = [randomDataKey(), randomDataKey()]
+		const before = fixture({ keys: [a] })
+		const enrolled: [string, Uint8Array<ArrayBuffer>][] = []
+		for (const email of ['one@example.com', 'two@example.com', 'three@example.com']) {
+			const id = await before.admin(email)
+			enrolled.push([email, await before.enrol(id)])
+		}
+		// One secret sealed before key ids were stored.
+		before.h.sqlite.run('UPDATE second_factors SET key_id = NULL WHERE principal_id = (SELECT MIN(principal_id) FROM second_factors)')
+
+		const rotating = fixture({ keys: [b, a], h: before.h })
+		const logged = spyOn(console, 'info').mockImplementation(() => {})
+		try {
+			expect(await rewrapSecondFactors(rotating.services)).toEqual({ rewrapped: 3, unreadable: 0, remaining: 0 })
+			expect(storedKeyIds(rotating)).toEqual(Array(3).fill(await dataKeyId(b)))
+			expect(logged.mock.calls.map((call) => String(call[0]))).toEqual([
+				'FABRIKA_IAM_DATA_KEY (2 keys): 3 authenticators re-wrapped, 0 not wrapped by the first key; every one is wrapped by the first key, so the other keys can be removed',
+			])
+			expect(await rewrapSecondFactors(rotating.services)).toEqual({ rewrapped: 0, unreadable: 0, remaining: 0 })
+
+			// With one key and nothing left the pass is silent.
+			logged.mockClear()
+			const after = fixture({ keys: [b], h: before.h })
+			expect(await rewrapSecondFactors(after.services)).toEqual({ rewrapped: 0, unreadable: 0, remaining: 0 })
+			expect(logged).not.toHaveBeenCalled()
+			for (const [email, secret] of enrolled) expect((await signIn(after, email, secret)).status).toBe(302)
+		} finally {
+			logged.mockRestore()
+		}
+	})
+
+	test('a secret no configured key opens stays as it is, counted, and the rest are still re-wrapped', async () => {
+		const [a, b, lost] = [randomDataKey(), randomDataKey(), randomDataKey()]
+		const before = fixture({ keys: [a] })
+		await before.enrol(await before.admin('one@example.com'))
+		const orphaned = fixture({ keys: [lost], h: before.h })
+		await orphaned.enrol(await orphaned.admin('two@example.com'))
+
+		const rotating = fixture({ keys: [b, a], h: before.h })
+		const logged = spyOn(console, 'info').mockImplementation(() => {})
+		try {
+			expect(await rewrapSecondFactors(rotating.services)).toEqual({ rewrapped: 1, unreadable: 1, remaining: 1 })
+			expect(logged.mock.calls.map((call) => String(call[0]))).toEqual([
+				'FABRIKA_IAM_DATA_KEY (2 keys): 1 authenticators re-wrapped, 1 not wrapped by the first key, 1 of them opened by no configured key',
+			])
+		} finally {
+			logged.mockRestore()
+		}
+		expect(storedKeyIds(rotating).sort()).toEqual([await dataKeyId(b), await dataKeyId(lost)].sort())
+	})
+
+	test('the pass pages through every row, past the ones no key opens', async () => {
+		const [a, b, lost] = [randomDataKey(), randomDataKey(), randomDataKey()]
+		const lostKey = fixture({ keys: [lost] })
+		const h = lostKey.h
+		const readable = fixture({ keys: [a], h })
+		for (const email of ['lost-1@example.com', 'lost-2@example.com']) await lostKey.enrol(await lostKey.admin(email))
+		for (const email of ['one@example.com', 'two@example.com', 'three@example.com']) await readable.enrol(await readable.admin(email))
+
+		const rotating = fixture({ keys: [b, a], h })
+		const logged = spyOn(console, 'info').mockImplementation(() => {})
+		try {
+			// A page of one row: every row is a page of its own, the unreadable ones included, and none stops the pass.
+			expect(await rewrapSecondFactors(rotating.services, 1)).toEqual({ rewrapped: 3, unreadable: 2, remaining: 2 })
+		} finally {
+			logged.mockRestore()
+		}
+	})
+
+	test('without a data key the pass does nothing', async () => {
+		expect(await rewrapSecondFactors(fixture({ dataKey: false }).services)).toBeNull()
+	})
+})
+
 describe('operator reset', () => {
 	function env(f: Fixture): Env {
 		return {
@@ -402,7 +600,7 @@ describe('operator reset', () => {
 			ISSUER,
 			FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
 			FABRIKA_IAM_PROVISIONING_KEY: '',
-			FABRIKA_IAM_DATA_KEY: btoa(String.fromCharCode(...f.dataKey)),
+			FABRIKA_IAM_DATA_KEY: f.keys.map(keyBase64).join(','),
 		}
 	}
 

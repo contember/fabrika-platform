@@ -18,6 +18,8 @@ export interface SecondFactorRow {
 	last_step: number | null
 	/** The confirmation that wrote the recovery codes; NULL until one did. */
 	confirmation_id: string | null
+	/** The fingerprint of the data key that wraps the secret (migration 0053); NULL on a row sealed before it. */
+	key_id: string | null
 }
 
 /** What an administrator sees of a principal's second factor. */
@@ -27,7 +29,7 @@ export interface SecondFactorStatus {
 }
 
 export function sealedValueOf(row: SecondFactorRow): SealedValue {
-	return { ciphertext: row.ciphertext, valueIv: row.value_iv, wrappedDek: row.wrapped_dek, dekIv: row.dek_iv }
+	return { ciphertext: row.ciphertext, valueIv: row.value_iv, wrappedDek: row.wrapped_dek, dekIv: row.dek_iv, keyId: row.key_id }
 }
 
 /**
@@ -72,14 +74,14 @@ export class SecondFactorRepository {
 	 */
 	async begin(principalId: string, sealed: SealedValue): Promise<boolean> {
 		const row = await this.db
-			.prepare(`INSERT INTO second_factors (principal_id, ciphertext, value_iv, wrapped_dek, dek_iv, created_at, confirmed_at, last_step)
-				VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)
+			.prepare(`INSERT INTO second_factors (principal_id, ciphertext, value_iv, wrapped_dek, dek_iv, key_id, created_at, confirmed_at, last_step)
+				VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)
 				ON CONFLICT (principal_id) DO UPDATE SET
 					ciphertext = excluded.ciphertext, value_iv = excluded.value_iv, wrapped_dek = excluded.wrapped_dek,
-					dek_iv = excluded.dek_iv, created_at = excluded.created_at, last_step = NULL
+					dek_iv = excluded.dek_iv, key_id = excluded.key_id, created_at = excluded.created_at, last_step = NULL
 					WHERE second_factors.confirmed_at IS NULL
 				RETURNING principal_id`)
-			.bind(principalId, sealed.ciphertext, sealed.valueIv, sealed.wrappedDek, sealed.dekIv, unixNow())
+			.bind(principalId, sealed.ciphertext, sealed.valueIv, sealed.wrappedDek, sealed.dekIv, sealed.keyId, unixNow())
 			.first<{ principal_id: string }>()
 		return row !== null
 	}
@@ -146,6 +148,41 @@ export class SecondFactorRepository {
 			binds: [unixNow(), codeHash, principalId, principalId],
 		}], audit)
 		return rows.length > 0
+	}
+
+	/**
+	 * Store the same secret wrapped by another data key (`DataKeyring.rewrap`), only while the row still holds the
+	 * wrapping the caller read: a reset or a new enrolment in between keeps its own. Nothing is recorded: the secret,
+	 * and what it lets anyone do, is unchanged.
+	 */
+	async rewrap(principalId: string, before: SealedValue, after: SealedValue): Promise<boolean> {
+		const row = await this.db
+			.prepare(`UPDATE second_factors SET wrapped_dek = ?, dek_iv = ?, key_id = ?
+				WHERE principal_id = ? AND ciphertext = ? AND wrapped_dek = ? RETURNING principal_id`)
+			.bind(after.wrappedDek, after.dekIv, after.keyId, principalId, before.ciphertext, before.wrappedDek)
+			.first<{ principal_id: string }>()
+		return row !== null
+	}
+
+	/**
+	 * The rows whose secret is not wrapped by the key `activeKeyId` names, a row sealed before key ids included: a page in
+	 * principal order after `afterPrincipalId` ('' for the first).
+	 */
+	async sealedUnderOtherKeys(activeKeyId: string, afterPrincipalId: string, limit: number): Promise<SecondFactorRow[]> {
+		const { results } = await this.db
+			.prepare('SELECT * FROM second_factors WHERE (key_id IS NULL OR key_id <> ?) AND principal_id > ? ORDER BY principal_id LIMIT ?')
+			.bind(activeKeyId, afterPrincipalId, limit)
+			.all<SecondFactorRow>()
+		return results
+	}
+
+	/** How many rows the key `activeKeyId` does not wrap. */
+	async countUnderOtherKeys(activeKeyId: string): Promise<number> {
+		const row = await this.db
+			.prepare('SELECT COUNT(*) AS stale FROM second_factors WHERE key_id IS NULL OR key_id <> ?')
+			.bind(activeKeyId)
+			.first<{ stale: number | string }>()
+		return Number(row?.stale ?? 0)
 	}
 
 	/**

@@ -797,8 +797,11 @@ fails if that stops being true — it is the guard, not documentation of one.
   `repositories/second-factors.ts`). Enrolment (`/auth/second-factor/enrol`) needs a current login whose principal
   `administersIam`. The secret is sealed with Control's vault construction (AES-256-GCM envelope), with the principal
   id as associated data on both layers. It is never stored in the clear, and a sealed value moved to another row
-  opens nothing. The key is optional: `parseDataKey` is null when it is unset, which makes enrolment unavailable and
-  TOTP refused, while recovery codes and the reset still work. A malformed key fails the boot. The confirmation
+  opens nothing. The key is optional: `parseDataKeys` is null when it is unset, which makes enrolment unavailable and
+  TOTP refused, while recovery codes and the reset still work. A malformed key fails the boot. It rotates as a list,
+  `new,old`: each row names its key (`key_id`, migration 0053), the first key seals, any listed key opens, and a row
+  under another key is re-wrapped (its data key only) at the next sign-in and by the daily maintenance
+  (`src/second-factor-keys.ts`), with no audit record. The confirmation
   writes the authenticator, its ten recovery codes and `iam.second_factor.enrol` in one guarded change, a recovery
   code's use records `iam.second_factor.recovery_code.use`, and `secondFactor.reset` (`iam.admin` only) records
   `iam.second_factor.reset`, each in its change's own transaction.

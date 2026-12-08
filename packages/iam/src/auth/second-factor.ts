@@ -4,15 +4,14 @@ import type { RequestClient } from '../repositories/audit'
 
 import { IAM_APP } from '../admin/router'
 import { type AppPresentation, INSTALLATION_PRESENTATION, installationLanding } from '../app-presentation'
-import { openValue, sealValue } from '../data-key'
 import type { AuditEventInput, PrincipalRow } from '../db'
 import type { RequestContext } from '../env'
 import { installationBrand } from '../installation-brand'
 import { logError } from '../log'
 import { authFailurePage } from '../password-pages'
 import { readerLocale } from '../person-locale'
-import { sealedValueOf } from '../repositories/second-factors'
 import { unixNow } from '../repositories/sql'
+import { openSecondFactor } from '../second-factor-keys'
 import {
 	type EnrolPageBase,
 	recoveryCodesPage,
@@ -170,7 +169,7 @@ async function verifySecondFactor(
 		if (services.dataKey === null) return 'app_codes_unavailable'
 		let secret: Uint8Array<ArrayBuffer>
 		try {
-			secret = await openValue(services.dataKey, pending.principalId, sealedValueOf(factor))
+			secret = await openSecondFactor(services.dataKey, services, factor)
 		} catch (err) {
 			logError(`the authenticator of request '${requestId}' could not be opened with FABRIKA_IAM_DATA_KEY`, err)
 			return 'app_codes_unavailable'
@@ -225,7 +224,7 @@ export async function handleSecondFactorEnrolment(request: Request, services: Se
 	const step = stringValue(form?.get('step') ?? null)
 	if (step === 'start') {
 		const secret = generateTotpSecret()
-		if (!await services.repositories.secondFactors.begin(login.principal.id, await sealValue(dataKey, login.principal.id, secret))) {
+		if (!await services.repositories.secondFactors.begin(login.principal.id, await dataKey.seal(login.principal.id, secret))) {
 			return authFailurePage(readerFailure, { kind: 'second_factor_unavailable' }, 409)
 		}
 		return enrolPage(services, login, secret, page)
@@ -236,7 +235,7 @@ export async function handleSecondFactorEnrolment(request: Request, services: Se
 	if (factor === null) return secondFactorIntroPage(page)
 	let secret: Uint8Array<ArrayBuffer>
 	try {
-		secret = await openValue(dataKey, login.principal.id, sealedValueOf(factor))
+		secret = await openSecondFactor(dataKey, services, factor)
 	} catch (err) {
 		logError(`a waiting authenticator could not be opened for request '${requestId}'`, err)
 		return authFailurePage(readerFailure, { kind: 'second_factor_unavailable' }, 503)

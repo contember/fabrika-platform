@@ -118,7 +118,8 @@ before you reset.
 key wrapped by the installation's `FABRIKA_IAM_DATA_KEY`. This is Control's vault construction, with the person's
 principal id as associated data on both layers. A recovery code is stored only as a hash bound to its principal.
 
-**The data key** is base64 of 32 random bytes. Where it comes from:
+**The data key** is base64 of 32 random bytes, or a comma-separated list of such keys during a rotation. Where it
+comes from:
 
 - **Zerops:** `platform install` writes it to the `iam` service as a sensitive variable. On an installation from
   before it, the next `platform deploy` or `upgrade` writes one once, because `iam` lacks the name. After that, no
@@ -131,8 +132,11 @@ principal id as associated data on both layers. A recovery code is stored only a
 
 Without the key, IAM boots and signs people in as before, and the enrolment page says two-step sign-in is unavailable.
 A person who enrolled while the key was set is still asked for a code at sign-in. Their app code is then refused as
-unavailable, but a recovery code still works, and so does an operator reset. Never replace the key: a new key opens
-nothing sealed under the old one. There is no rotation: reset each person, and let them enrol again.
+unavailable, but a recovery code still works, and so does an operator reset. Never replace the key outright: a new key
+opens nothing sealed under the old one. Rotate it instead ([Rotating keys](key-rotation.md#iams-data-key)): list the
+new key first and the old one after it. Every sealed secret names the key that wraps it. IAM seals with the first key,
+opens with any listed key, and re-wraps a secret under the first key at its owner's next sign-in. The daily maintenance
+re-wraps the rest and logs how many are left, so the old key can be dropped the next day. Nobody enrols again.
 
 A stolen administrator session can enrol an authenticator of its own for an administrator who has none. The
 enrolment is audited, and a reset removes it. Asking for a fresh sign-in before enrolment is not built. A passkey

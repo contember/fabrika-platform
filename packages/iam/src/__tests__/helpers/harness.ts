@@ -4,6 +4,7 @@ import { PASSWORD_MIN_LENGTH_FLOOR } from '@fabrika/iam-contract'
 import type { SqlDatabase, SqlQueryResult, SqlRunResult, SqlStatement } from '@fabrika/platform'
 import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { exportJWK, generateKeyPair } from 'jose'
+import type { DataKeyring } from '../../data-key'
 import { type AuthenticationMethod, createIamRepositories, type IamRepositories, type RequestClient } from '../../db'
 import { normalizeEmailIdentity } from '../../email-identity'
 import { BUN_PASSWORD_HASHING } from '../../node/password-hashing'
@@ -203,7 +204,7 @@ export interface MakeServicesOptions {
 	/** `auth_log` and `audit_events` retention. Defaults to IAM's: 30 days, audit kept. */
 	retention?: Retention
 	/** `FABRIKA_IAM_DATA_KEY`, parsed. Defaults to none, which leaves TOTP enrolment unavailable. */
-	dataKey?: Uint8Array<ArrayBuffer> | null
+	dataKey?: DataKeyring | null
 }
 
 /**
