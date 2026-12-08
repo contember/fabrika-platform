@@ -134,7 +134,10 @@ starts as its copy, refusing a template of other migrations. There are no roles 
 seeding plan, the worlds and the probe are `testing-shared.ts`, each kit giving it a `SeedingBackend` (its columns,
 CHECKs, inserts and the removal of seeded application rows). On SQLite that removal finds rows by their rowid (a
 `WITHOUT ROWID` table it reaches is a `SeedLimitError`) and defers the foreign keys to its commit; the object's one
-writer needs no lock.
+writer needs no lock. An insert with `rolledBack` (the probe row of `sampleInsert`) runs in a transaction of its own
+that is always rolled back, judged as a row inserted outside a transaction: Postgres runs it under
+`SET CONSTRAINTS ALL IMMEDIATE`, and SQLite runs `PRAGMA foreign_key_check` before the rollback, because SQLite has no
+immediate mode for a deferred foreign key.
 
 ## Two dialects (ADR-0065)
 
@@ -311,7 +314,8 @@ pass a recording one); `Database.fromEngine` takes another engine (`openSqlite`)
   `NaN` or infinite are a `SeedLimitError` naming the index. A seeded row's own unique violation (23505, or SQLite's
   `UNIQUE constraint failed`) and a CHECK violation (23514) are a `ConstraintLimitError` with the constraint, which the
   seeding answers with another row (see above) and reports once none passes. `sampleInsert` inserts a probe row placed
-  as the insert will place it, judged by the database, removes it, and answers its values (every required insert
+  as the insert will place it, judged by the database, rolls it back (never a `DELETE`, which an application's trigger
+  may refuse: a row kept while its parent exists), removes the fresh containers it placed it in, and answers its values (every required insert
   column, and each one a CHECK names); it reads the number when it samples, so the caller inserts the values before
   the next sample. A seeded row's `updates` are the values it holds, as written or as the database stored them (a
   default), so the update case writes a row its CHECKs accepted; only a stored value it cannot write back (JSON, bytes)

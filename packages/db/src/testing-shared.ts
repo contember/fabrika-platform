@@ -388,9 +388,15 @@ export interface SeedingBackend {
 	nextNumber(table: string, column: string, groups: readonly ReadonlyMap<string, SampleValue>[]): Promise<Primitive | undefined>
 	/**
 	 * Inserts one row and answers it as stored; a CHECK, foreign key or unique index it fails is a `SeedLimitError`
-	 * (`checkLimit`, `foreignKeyLimit`, `uniqueValueLimit`).
+	 * (`checkLimit`, `foreignKeyLimit`, `uniqueValueLimit`). `rolledBack` inserts it in a transaction of its own that is
+	 * rolled back once the database judged the row, by every constraint a deferred one included, as it judges a row
+	 * inserted outside a transaction: the row never stays, and no DELETE runs, which an application's trigger may refuse.
 	 */
-	insert(table: string, values: ReadonlyMap<string, SampleValue>): Promise<Readonly<Record<string, unknown>>>
+	insert(
+		table: string,
+		values: ReadonlyMap<string, SampleValue>,
+		options?: { readonly rolledBack?: boolean },
+	): Promise<Readonly<Record<string, unknown>>>
 	/** One row of `table` that holds `where` (column → value; every row when empty), of `columns`, or `undefined` when none does. */
 	firstRow(
 		table: string,
@@ -987,7 +993,8 @@ export function testSeeding(backend: SeedingBackend): TestSeeding {
 	 * them when it names none it can read), up to `MAX_ROW_ATTEMPTS` rows; the last refusal is the `SeedLimitError`.
 	 * Answers what the fixture wrote, and the row as stored (its database defaults filled). `inserted` records every row
 	 * a foreign key or a file column made it insert, not the row itself. A number a unique index covers is numbered within
-	 * its group without the columns in `ungrouped` (a container the row will not lie in).
+	 * its group without the columns in `ungrouped` (a container the row will not lie in). A `rolledBack` row is judged and
+	 * rolled back (`SeedingBackend.insert`); the rows a foreign key made it insert stay, so the values it answers name them.
 	 */
 	async function insert(
 		models: TableModels,
@@ -997,6 +1004,7 @@ export function testSeeding(backend: SeedingBackend): TestSeeding {
 		depth = 0,
 		inserted?: InsertedRow[],
 		ungrouped: ReadonlySet<string> = new Set(),
+		rolledBack = false,
 	): Promise<{ readonly row: ReadonlyMap<string, SampleValue>; readonly stored: Readonly<Record<string, unknown>> }> {
 		const model = modelOf(models, table)
 		const columns = columnsOf(table)
@@ -1040,7 +1048,7 @@ export function testSeeding(backend: SeedingBackend): TestSeeding {
 			}
 			if (complete) {
 				try {
-					return { row, stored: await backend.insert(table, row) }
+					return { row, stored: await backend.insert(table, row, { rolledBack }) }
 				} catch (error) {
 					if (!(error instanceof ConstraintLimitError) || error.violation.kind === 'foreign') throw error
 					refused ??= error
@@ -1420,16 +1428,18 @@ export function testSeeding(backend: SeedingBackend): TestSeeding {
 				throw new Error(`${table} is a ${scope.mode} table; no store inserts into it`)
 			}
 			// A probe row the database judges, placed as the insert will place it (in `beside`'s containers, else in fresh
-			// ones it removes with the probe), numbered within the containers known; its values are the sample.
+			// ones it removes after the probe), numbered within the containers known; its values are the sample. The row is
+			// rolled back, never deleted: an application may refuse to delete it (a BEFORE DELETE trigger that keeps a row
+			// while its parent exists). A row a foreign key made it insert stays, so the sample's key names a row.
 			const values = new Map((beside?.chain ?? []).map((link) => [link.type, link.value]))
 			const ungrouped = new Set(model.chain.filter((link) => !values.has(link.dimension)).map((link) => link.column))
 			const placed: InsertedRow[] = []
 			const key = scopeValue(table, scope.key, scope.mode === 'dimension' ? scope.dimension : table, 'probe')
 			const { row } = await removedOnFailure(placed, 'insert a probe row', async () => {
 				await placeContainers(models, model, values, 'probe', 0, placed)
-				return insert(models, table, placement(model, values, key), [], 0, undefined, ungrouped)
+				return insert(models, table, placement(model, values, key), [], 0, undefined, ungrouped, true)
 			})
-			await backend.remove([{ table, match: new Map([[scope.key, key]]) }, ...placed])
+			if (placed.length > 0) await backend.remove(placed)
 			const sample: Record<string, SampleValue> = {}
 			for (const column of columnsOf(table)) {
 				if (!inSet(model.insert, column.name) || !row.has(column.name)) continue
