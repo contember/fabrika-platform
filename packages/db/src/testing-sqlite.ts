@@ -449,6 +449,8 @@ function readNextNumber(exec: Exec, table: string, column: string, groups: reado
 const foreignKeyRows = z.array(z.object({ id: z.number(), seq: z.number(), table: z.string(), from: z.string(), to: z.string().nullable() }))
 const keyRows = z.array(z.object({ name: z.string(), pk: z.number() }))
 const rowidRows = z.array(z.object({ id: z.number() }))
+/** The rows `PRAGMA foreign_key_check` finds breaking a foreign key, by their table. */
+const brokenKeyRows = z.array(z.object({ table: z.string() }))
 
 /** A foreign key of `table` and the columns of the table it references, in order. */
 interface Referrer {
@@ -579,19 +581,43 @@ async function openTestDatabase(
 			throw new SeedLimitError(`the isolation fixture cannot remove the rows of ${table}, a WITHOUT ROWID table; declare it with a rowid`)
 		}
 	}
+	/**
+	 * Runs `statement` in a transaction of its own that it always rolls back, and answers what it returned. Outside a
+	 * transaction a deferred foreign key is checked at the statement's own commit; SQLite has no immediate mode, so
+	 * `PRAGMA foreign_key_check` checks it before the rollback.
+	 */
+	const rolledBack = <T>(statement: () => T): T => {
+		const rollback = new Error('the statement is rolled back')
+		const outcome: { answered?: { readonly value: T } } = {}
+		try {
+			storage.transactionSync(() => {
+				const value = statement()
+				const [broken] = brokenKeyRows.parse(exec('PRAGMA foreign_key_check'))
+				if (broken !== undefined) throw foreignKeyLimit('unnamed', broken.table)
+				outcome.answered = { value }
+				throw rollback
+			})
+		} catch (error) {
+			if (error !== rollback) throw error
+		}
+		if (outcome.answered === undefined) throw new Error('the rolled-back statement answered nothing')
+		return outcome.answered.value
+	}
 	const backend: SeedingBackend = {
 		columns,
 		checks: async () => readChecks(exec, columns),
 		uniqueIndexes: async () => readUniqueIndexes(exec, [...new Set(columns.map((column) => column.table))]),
 		nextNumber: async (table, column, groups) => readNextNumber(exec, table, column, groups),
-		async insert(table, row) {
+		async insert(table, row, options) {
 			const names = [...row.keys()]
 			const target = quoted(table)
 			const statement = names.length === 0
 				? `INSERT INTO ${target} DEFAULT VALUES RETURNING *`
 				: `INSERT INTO ${target} (${names.map(quoted).join(', ')}) VALUES (${names.map(() => '?').join(', ')}) RETURNING *`
 			try {
-				return exec(statement, ...names.map((name) => binding(seedBinding(columns, table, name, row.get(name) ?? null))))[0] ?? {}
+				const bindings = names.map((name) => binding(seedBinding(columns, table, name, row.get(name) ?? null)))
+				const run = () => exec(statement, ...bindings)[0] ?? {}
+				return options?.rolledBack === true ? rolledBack(run) : run()
 			} catch (error) {
 				throw seedLimit(error, table) ?? error
 			}

@@ -423,6 +423,24 @@ export async function testDatabase(options: TestDatabaseOptions): Promise<TestDa
 		)
 		await tx.unsafe(`WITH ${deletes.join(', ')} SELECT 1`, tables.map(([, ctids]) => tidArray(ctids)))
 	}
+	/**
+	 * Runs `statement` on the seeder in a transaction of its own that it always rolls back, and answers what it returned.
+	 * Outside a transaction a deferred constraint is judged at the statement's own commit: here, at the statement.
+	 */
+	const rolledBack = async (statement: string, bindings: unknown[]): Promise<unknown> => {
+		const connection = await seeder.reserve()
+		try {
+			await connection.unsafe('BEGIN')
+			try {
+				await connection.unsafe('SET CONSTRAINTS ALL IMMEDIATE')
+				return await connection.unsafe(statement, bindings)
+			} finally {
+				await connection.unsafe('ROLLBACK')
+			}
+		} finally {
+			connection.release()
+		}
+	}
 	let types: Promise<ReadonlyMap<string, string>> | undefined
 	const seedColumns = catalog.map(seedColumn)
 	const backend: SeedingBackend = {
@@ -471,16 +489,17 @@ export async function testDatabase(options: TestDatabaseOptions): Promise<TestDa
 			if (found === undefined || found.next === null) return undefined
 			return typeof found.next === 'bigint' ? String(found.next) : found.next
 		},
-		async insert(table, row) {
+		async insert(table, row, options) {
 			const names = [...row.keys()]
 			const placeholders = names.map((_, index) => `$${index + 1}`)
 			const target = `${quoted(schema)}.${quoted(table)}`
 			const statement = names.length === 0
 				? `INSERT INTO ${target} DEFAULT VALUES RETURNING *`
 				: `INSERT INTO ${target} (${names.map(quoted).join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING *`
+			const bindings = names.map((name) => seedBinding(seedColumns, table, name, row.get(name) ?? null))
 			let stored: unknown
 			try {
-				stored = await seeder.unsafe(statement, names.map((name) => seedBinding(seedColumns, table, name, row.get(name) ?? null)))
+				stored = options?.rolledBack === true ? await rolledBack(statement, bindings) : await seeder.unsafe(statement, bindings)
 			} catch (error) {
 				throw seedLimit(error, table) ?? error
 			}
