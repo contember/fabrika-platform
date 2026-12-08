@@ -21,7 +21,7 @@ import {
 	LOCAL_SOURCE_RELEASE_KINDS,
 	localSourceBranchHeadSchema,
 } from './local-source-contract'
-import { loadLocalSourceFixtures, readFixtureFiles } from './local-source-fixtures/fixture'
+import { readFixtureFiles, verifyLocalSourceFixtures } from './local-source-fixtures/fixture'
 import { applicationFixtureSource, releaseFixtureSource } from './local-source-fixtures/generate'
 import { createFixtureTransports, type FixtureTransportSource } from './local-source-transports'
 import { LOCAL_EMAIL_PROVIDERS } from './mail-capture'
@@ -34,7 +34,7 @@ import { readLocalGitHubApps } from './source-connection-fixture'
  */
 export async function localSourceSeams(stateDirectory: string): Promise<NonNullable<RuntimeOverrides['sourceSeams']>> {
 	const fixtureDirectory = resolve(stateDirectory, LOCAL_SOURCE_FIXTURE_DIRECTORY)
-	const manifest = await loadLocalSourceFixtures(fixtureDirectory)
+	const manifest = await verifyLocalSourceFixtures(fixtureDirectory)
 	// Notes as each released tag holds it, which `local:compat` pushes (ADR-0062's compatibility suite).
 	const releases = await Promise.all(LOCAL_SOURCE_RELEASE_KINDS.map(async (kind): Promise<FixtureTransportSource> => ({
 		repository: LOCAL_SOURCE_APPLICATION_REPOSITORY,

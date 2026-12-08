@@ -10,7 +10,6 @@
 	"scripts": {
 		"emulator": "bun src/emulator-server.ts",
 		"prepare-stack": "bun src/prepare.ts",
-		"fixtures:pin": "bun src/local-source-fixtures/pin.ts && dprint fmt fixtures/source/manifest.json",
 		"fixtures:release": "bun src/local-source-fixtures/release.ts",
 		"up": "bun src/cli.ts up",
 		"status": "bun src/cli.ts status",

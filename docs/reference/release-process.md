@@ -51,7 +51,7 @@ When the development of a minor that breaks the framework starts, the source ver
 bun run release:bump --tag=v1.2.3
 ```
 
-`bump` refuses a version that is not newer than the source. It writes the version into every workspace package that declares one, pins the `@fabrika/*` dependencies of `examples/*` to exactly `1.2.3`, which keeps bun linking the workspace, and stamps the application skill: `SKILL.md`'s version and the example pins of its references. It renders the template's `AGENTS.md` from that skill again, runs `bun install` for the lockfile, and re-pins the local stack's Notes source fixture (`fixtures:pin`), whose tree holds that template. It commits nothing.
+`bump` refuses a version that is not newer than the source. It writes the version into every workspace package that declares one, pins the `@fabrika/*` dependencies of `examples/*` to exactly `1.2.3`, which keeps bun linking the workspace, and stamps the application skill: `SKILL.md`'s version and the example pins of its references. It runs `bun install` for the lockfile and commits nothing. The template's `AGENTS.md` is not committed in this repository: `example-pin` renders it from the skill when it exports the example.
 
 Between the bump commit and the publish of its tag, the source names a version npm does not have yet. On Zerops `fabrika platform install` and `deploy` refuse such a checkout ([`zerops-platform.md`](zerops-platform.md#the-checker-version)), so a source install from `main` works again once the tag is published.
 
@@ -223,7 +223,7 @@ The standalone example repository described in [`examples/zerops-app/README.md`]
 bun scripts/release.ts example-pin /path/to/example-checkout --tag=v0.0.26
 ```
 
-It pins every `@fabrika/*` dependency in every `package.json` under the given path to exactly `<released version>`, prints a unified diff of exactly the lines it changed, and commits and pushes nothing.
+It pins every `@fabrika/*` dependency in every `package.json` under the given path to exactly `<released version>`, prints a unified diff of exactly the lines it changed, and commits and pushes nothing. It also writes the example's `AGENTS.md`, which this repository does not commit, rendered from the skill of the checkout it runs from; run it from a checkout of the released tag, as the `example-mirror` job does. It refuses a skill whose version is not `<released version>`, before it changes anything.
 
 The command **refuses a path inside this repository**, and leaves a `workspace:` range alone wherever it finds one. Both guards exist for the same reason: `examples/*` are workspace members whose pins match the workspace's own version so that bun links the local packages. Stamping a released version on them is silent: the next install fetches those packages from npm and the example stops exercising the working tree.
 

@@ -47,11 +47,6 @@ describe('the agent skill', () => {
 		}
 	})
 
-	test("the template's AGENTS.md is the rendered file: regenerate it, never edit it", () => {
-		const template = readFileSync(new URL('../../../../examples/zerops-app/AGENTS.md', import.meta.url), 'utf-8')
-		expect(template).toBe(renderAgentsFile(readAppAgentSkill()))
-	})
-
 	test('an application reads the skill of the @fabrika/app it installed, from its directory or above it', () => {
 		const root = mkdtempSync(join(tmpdir(), 'fabrika-skill-'))
 		try {

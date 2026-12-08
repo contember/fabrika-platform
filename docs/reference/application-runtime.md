@@ -2223,8 +2223,9 @@ each: `start`, `app-setup`, `table-and-migration`, `endpoint`, `jobs`, `files`, 
   an `@fabrika/app` range the version is outside;
 - the template's `AGENTS.md` is `renderAgentsFile`: the body under a generated-file marker, then an index of the
   reference files, each with its topic, its heading and its path in the installed `@fabrika/app`.
-  The template is `examples/zerops-app`, and `packages/app`'s `agent-skill.test.ts` fails when its `AGENTS.md` is not
-  the rendered file.
+  The template is `examples/zerops-app`. This repository does not commit its `AGENTS.md`, so two changes of the skill
+  never conflict on it: `release.ts example-pin` renders it into the standalone repository, and the local stack's
+  Notes fixture renders it the same way.
 
 Every code block names its file and is checked: `skill-code.test.ts` compiles the blocks as one application with the
 skill's own `tsconfig.json`, classifies its migrations as the runner does, and on Postgres migrates them. Change the

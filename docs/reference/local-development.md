@@ -215,9 +215,12 @@ The local control process uses control's real in-process source and archive
 admission (`packages/local-stack/src/control-server.ts`). Injected metadata/download
 transports (`local-source-transports.ts`) serve only these exact fixture coordinates,
 and each file of the application commit only when its bytes on disk still have the
-pinned blob id (`readFixtureFiles`). The pinned tree is
-`fixtures/source/manifest.json`: an edit of the example moves it, and `fixture.test.ts`
-fails until `bun run fixtures:pin` (in `packages/local-stack`) regenerates it.
+blob id the stack was prepared with (`readFixtureFiles`). Nothing pins the fixtures in the repository: prepare
+generates them (`generateFixtures`) and records their identities in `.state/`, and every later host command (`smoke`,
+`seed`, `compat`, the browser seeds) generates them again and refuses to run when they differ, so an edit of the
+example or the skill needs a `local:reset`. Control's container has no Git and checks only that the prepared set is
+consistent with itself. The template's `AGENTS.md` is not committed here; the fixture renders it from the skill as the
+example export does.
 The double answers the application repository's `main` with the commit the last push
 moved it to: `triggerByScopedWebhook` writes `.state/github-branch-head.json` before it
 sends the push event, because Control resolves the pushed ref and refuses a different
@@ -287,8 +290,8 @@ A release fixture is the example as its tag holds it, recorded in
 `packages/local-stack/fixtures/source/releases/notes-<tag>.json`, except its `bun.lock`: the example's own is the
 standalone mirror's, so the record holds the one a `bun install` of the tag's pins writes from npm.
 `bun run fixtures:release <tag>` (in `packages/local-stack`) records one, from the tag of the enclosing checkout; it is
-committed because a CI checkout holds no tags. Each is a commit of the application repository of its own, pinned in
-`fixtures/source/manifest.json` like the others, so a new record needs `fixtures:pin` and a `local:reset`.
+committed because a CI checkout holds no tags. Each is a commit of the application repository of its own, generated
+like the others, so a prepared stack needs a `local:reset` to take a new record.
 
 The suite needs npm to install the release's packages. It ends with Notes on the workspace example, as `local:smoke`
 expects it. It leaves the Notes database holding the suite's rows; `local:up` keeps them.

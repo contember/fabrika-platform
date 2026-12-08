@@ -91,9 +91,12 @@ bun run test:browser  # the opice suites in tests/browser/
   `local:reset` and `browser:up` only.
 - **Notes is the example, deployed and served as a contract application.** The application source fixture is the
   complete example as its repository holds it, plus the generated entrypoint and a `bun.lock` that resolves its
-  `@fabrika/*` pins at the source version the container runs (`applicationFixtureSource`), pinned by
-  tree in `fixtures/source/manifest.json`, so Control approves the contract the composed container serves. An edit of
-  the example moves the pin: run `bun run fixtures:pin` here. `deployable.test.ts` runs the build's checker and, on
+  `@fabrika/*` pins at the source version the container runs (`applicationFixtureSource`), with its `AGENTS.md`
+  rendered from the skill (the repository does not commit it), so Control approves the contract the composed container
+  serves. No identity is committed: prepare generates the fixtures and records them in `.state/`, and
+  `loadLocalSourceFixtures` generates them again for every host command and refuses a difference, so an edit of the
+  example or the skill needs `local:reset`. Control's container has no Git, so it runs `verifyLocalSourceFixtures`,
+  which checks the prepared set against itself only. `deployable.test.ts` runs the build's checker and, on
   Postgres, the build's schema check over the archive itself. The container runs
   the platform's init-command step (`fabrika db migrate`) and the generated entrypoint with the variables `prepare.ts` writes. Never give it
   a variable the platform would not write: the apps proxy serves its endpoint table.
@@ -146,7 +149,7 @@ bun run test:browser  # the opice suites in tests/browser/
   verifies every App JWT against that fixture App's own public key; keep it refusing what GitHub refuses.
 - **`local:compat` deploys released code, not the workspace's.** A release fixture is the example as its tag holds it,
   recorded in `fixtures/source/releases/` with the `bun.lock` npm resolves for it (`bun run fixtures:release <tag>`,
-  then `fixtures:pin`), because a CI checkout holds no tags. `followNotesDeploy` stages such a commit as its platform
+  then `local:reset`), because a CI checkout holds no tags. `followNotesDeploy` stages such a commit as its platform
   build does: `bun install --frozen-lockfile` from npm, the entrypoint its own framework writes, its SPA; then it runs
   the build's schema check with the release's own `./node_modules/.bin/fabrika` in a one-off Notes container
   (`checkReleaseSchema`: `db migrate`, `db codegen --verify`), because the emulator runs no build,
