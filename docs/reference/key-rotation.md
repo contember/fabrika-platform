@@ -82,7 +82,11 @@ an unknown key id ([`verifier.ts`](../../packages/jwks/src/verifier.ts)). What I
 | ------------------------------------ | -------- | ----------------------------------------------------------------------------------- |
 | Access tokens, OAuth resource tokens | 300 s    | Refused until it expires                                                            |
 | The OIDC sign-in flight cookie       | 600 s    | A sign-in started before the key went fails and is started again                    |
+| The second-factor challenge cookie   | 300 s    | A sign-in waiting for its code fails and is started again                           |
 | The known-device cookie              | 90 days  | The browser's next password sign-in is throttled by the shared buckets, not its own |
+
+The three cookies are HMAC (HS256) under a key derived from the signing key, so they follow it through the steps below
+like a signature; releases before HMAC signed them ES256, which IAM accepts until 2027-03-08.
 
 Sessions and API keys are not signed with it and survive every step below.
 

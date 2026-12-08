@@ -9,6 +9,9 @@
  * configured, an EPHEMERAL key is generated per isolate — fine for dev (sessions reset on restart),
  * refused on stage/prod (a real deploy must provision durable keys).
  *
+ * IAM's own cookies (the OIDC flight, the second-factor challenge, the known-device cookie) are HS256 under a key
+ * derived from each signing key, never ES256: only IAM reads them back.
+ *
  * One Signer per isolate, memoised like the `JwtValidator` (jose imports the key once).
  */
 
@@ -22,6 +25,7 @@ import {
 	TOKEN_ALG,
 } from '@fabrika/auth-core'
 import {
+	base64url,
 	calculateJwkThumbprint,
 	createLocalJWKSet,
 	exportJWK,
@@ -30,6 +34,7 @@ import {
 	type JWK,
 	type JWTPayload,
 	jwtVerify,
+	type JWTVerifyGetKey,
 	type KeyLike,
 	SignJWT,
 } from 'jose'
@@ -45,6 +50,35 @@ interface LoadedKey {
 	key: SignKey
 	/** Public half, for the JWKS. */
 	publicJwk: PublicJwk
+	/** The HMAC key of IAM's internal cookies, derived from this key's private scalar (`deriveInternalKey`). */
+	internalKey: CryptoKey
+}
+
+/** IAM's internal cookies are HMAC: IAM alone signs and reads them, and an ML-DSA signature would not fit a 4 kB cookie. */
+const INTERNAL_ALG = 'HS256'
+
+/**
+ * Until this instant `verifyInternal` still accepts an internal cookie signed ES256 by a release before HMAC: 90 days, the
+ * known-device cookie's lifetime, from 2026-12-08. Remove the ES256 branch after it.
+ */
+export const ES256_INTERNAL_ACCEPTED_UNTIL = Date.parse('2027-03-08T00:00:00Z')
+
+const INTERNAL_KEY_INFO = new TextEncoder().encode('fabrika:iam:internal-cookie:hs256')
+
+/**
+ * HKDF-SHA-256 over the signing key's private scalar, so no installation needs a new secret and a cookie's key rotates
+ * with the signing key it was derived from. HKDF output reveals nothing of its input, so the ES256 key stays as strong.
+ */
+async function deriveInternalKey(d: string | undefined): Promise<CryptoKey> {
+	if (d === undefined) throw new Error('A signing key has no private scalar')
+	const ikm = await crypto.subtle.importKey('raw', new Uint8Array(base64url.decode(d)), 'HKDF', false, ['deriveKey'])
+	return crypto.subtle.deriveKey(
+		{ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: INTERNAL_KEY_INFO },
+		ikm,
+		{ name: 'HMAC', hash: 'SHA-256', length: 256 },
+		false,
+		['sign', 'verify'],
+	)
 }
 
 export class Signer {
@@ -79,9 +113,9 @@ export class Signer {
 	}
 
 	/**
-	 * Sign a short-lived INTERNAL payload — state IAM hands to a browser and expects back unaltered,
-	 * such as the OIDC flight cookie. Not an access token: no `iss`, no `perms`, and an `aud` that is
-	 * never an app id, so the two can never be mistaken for each other in either direction.
+	 * Sign an INTERNAL payload — state IAM hands to a browser and expects back unaltered: the OIDC flight, the
+	 * second-factor challenge and the known-device cookie. Not an access token: HMAC, no `iss`, no `perms`, and an `aud`
+	 * that is never an app id, so the two can never be mistaken for each other in either direction.
 	 */
 	signInternal(payload: JWTPayload, audience: string, ttlSeconds: number): Promise<string> {
 		const active = this.keys[0]
@@ -89,11 +123,18 @@ export class Signer {
 			throw new Error('Signer has no keys')
 		}
 		return new SignJWT(payload)
-			.setProtectedHeader({ alg: TOKEN_ALG, kid: active.kid })
+			.setProtectedHeader({ alg: INTERNAL_ALG, kid: active.kid })
 			.setAudience(audience)
 			.setIssuedAt()
 			.setExpirationTime(`${ttlSeconds}s`)
-			.sign(active.key)
+			.sign(active.internalKey)
+	}
+
+	/** The HMAC key derived from the signing key `kid` names; a verification of an unknown `kid` fails. */
+	internalKey(kid: string | undefined): CryptoKey {
+		const found = this.keys.find((key) => key.kid === kid)
+		if (!found) throw new Error('Unknown internal key')
+		return found.internalKey
 	}
 
 	/** The public key set — active key first, then any rotation keys. */
@@ -107,7 +148,7 @@ export class Signer {
 		for (const jwk of jwks) {
 			const key = await importJWK(jwk, TOKEN_ALG)
 			const kid = jwk.kid ?? (await calculateJwkThumbprint(jwk))
-			keys.push({ kid, key, publicJwk: toPublicJwk(jwk, kid) })
+			keys.push({ kid, key, publicJwk: toPublicJwk(jwk, kid), internalKey: await deriveInternalKey(jwk.d) })
 		}
 		if (keys.length === 0) {
 			throw new Error('No signing keys configured')
@@ -120,7 +161,8 @@ export class Signer {
 		const { publicKey, privateKey } = await generateKeyPair(TOKEN_ALG, { extractable: true })
 		const publicJwk = await exportJWK(publicKey)
 		const kid = await calculateJwkThumbprint(publicJwk)
-		return new Signer([{ kid, key: privateKey, publicJwk: toPublicJwk(publicJwk, kid) }])
+		const internalKey = await deriveInternalKey((await exportJWK(privateKey)).d)
+		return new Signer([{ kid, key: privateKey, publicJwk: toPublicJwk(publicJwk, kid), internalKey }])
 	}
 }
 
@@ -178,11 +220,16 @@ async function verifySigned(
 /**
  * Verify a payload `signInternal` produced, against this signer's own keys; null on any failure
  * (bad signature, wrong audience, expired). The counterpart of `verifyAccessToken`, and deliberately
- * separate: it demands the internal audience, so an access token never verifies here.
+ * separate: it demands the internal audience, so an access token never verifies here. Until
+ * `ES256_INTERNAL_ACCEPTED_UNTIL` it also accepts the ES256 form an earlier release signed.
  */
 export async function verifyInternal(signer: Signer, token: string, audience: string): Promise<JWTPayload | null> {
+	const legacy = Date.now() < ES256_INTERNAL_ACCEPTED_UNTIL
+	const publicKeys = createLocalJWKSet(signer.jwks())
+	// jose refuses an `alg` outside `algorithms` before it asks for a key, and a key of the wrong type for the `alg`.
+	const key: JWTVerifyGetKey = (header, token) => header.alg === INTERNAL_ALG ? signer.internalKey(header.kid) : publicKeys(header, token)
 	try {
-		const { payload } = await jwtVerify(token, createLocalJWKSet(signer.jwks()), { audience })
+		const { payload } = await jwtVerify(token, key, { audience, algorithms: legacy ? [INTERNAL_ALG, TOKEN_ALG] : [INTERNAL_ALG] })
 		return payload
 	} catch {
 		return null

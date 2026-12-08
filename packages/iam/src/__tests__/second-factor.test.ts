@@ -1,6 +1,7 @@
 import { SESSION_COOKIE } from '@fabrika/auth-core'
 import { unusedDatabase } from '@fabrika/platform/testing'
 import { describe, expect, spyOn, test } from 'bun:test'
+import { decodeProtectedHeader } from 'jose'
 import { createIamApp } from '../app'
 import { KNOWN_DEVICE_COOKIE } from '../auth/known-device'
 import { handleAuth } from '../auth/routes'
@@ -324,11 +325,12 @@ describe('sign-in with a second factor', () => {
 		expect(setCookie(first, SESSION_COOKIE)).toBeNull()
 		expect(setCookie(first, KNOWN_DEVICE_COOKIE)).toBeNull()
 		expect(f.authLog()).toEqual([])
+		expect(decodeProtectedHeader(challengeOf(first)).alg).toBe('HS256')
 
 		const verified = await f.submitCode(challengeOf(first), await currentCode(secret))
 		expect(verified.status).toBe(302)
 		expect(setCookie(verified, SESSION_COOKIE)).not.toBeNull()
-		expect(setCookie(verified, KNOWN_DEVICE_COOKIE)).not.toBeNull()
+		expect(decodeProtectedHeader(setCookie(verified, KNOWN_DEVICE_COOKIE) ?? '').alg).toBe('HS256')
 		expect(setCookie(verified, SECOND_FACTOR_COOKIE)).toBe('')
 		expect(f.authLog()).toEqual([{ decision: 'allow', reason: 'password_login', principal_id: admin }])
 	})
