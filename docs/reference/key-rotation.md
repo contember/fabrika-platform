@@ -76,7 +76,8 @@ removed and created again gets a new one.
 `<IAM origin>/.well-known/jwks.json` ([`signing.ts`](../../packages/iam/src/signing.ts)). Every verifier (the proxies,
 Control, Operations, the applications) caches that set for up to 600 s (610 s for an application object on Cloudflare,
 whose cold start may read it up to 10 s before its first verification) and refetches it at most every 30 s when it meets
-an unknown key id ([`verifier.ts`](../../packages/jwks/src/verifier.ts)). What IAM signs with the key:
+an unknown key id ([`verifier.ts`](../../packages/jwks/src/verifier.ts)). IAM serves the set with `max-age=600`, so an
+outside verifier (an identity client) that honours the header holds it no longer. What IAM signs with the key:
 
 | What                                 | Lifetime | When its key is gone                                                                |
 | ------------------------------------ | -------- | ----------------------------------------------------------------------------------- |

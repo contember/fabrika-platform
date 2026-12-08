@@ -57,6 +57,13 @@ describe('GET /.well-known/jwks.json', () => {
 		const keys = body && typeof body === 'object' && 'keys' in body ? body.keys : undefined
 		expect(Array.isArray(keys) && keys.length).toBeGreaterThan(0)
 	})
+
+	test('lets a cache hold the set no longer than the key-rotation runbook waits before a new key signs', async () => {
+		const h = createHarness()
+		const res = await handleAuth(new Request(`${ISSUER}/.well-known/jwks.json`), h.makeServices(), AUTH_ENV, ctx())
+		const maxAge = /(?:^|,)\s*max-age=(\d+)/.exec(res.headers.get('cache-control') ?? '')?.[1]
+		expect(Number(maxAge)).toBeLessThanOrEqual(600)
+	})
 })
 
 describe('GET /auth/login', () => {
