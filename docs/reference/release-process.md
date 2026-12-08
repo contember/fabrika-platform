@@ -223,7 +223,7 @@ The standalone example repository described in [`examples/zerops-app/README.md`]
 bun scripts/release.ts example-pin /path/to/example-checkout --tag=v0.0.26
 ```
 
-It pins every `@fabrika/*` dependency in every `package.json` under the given path to exactly `<released version>`, prints a unified diff of exactly the lines it changed, and commits and pushes nothing.
+It pins every `@fabrika/*` dependency in every `package.json` under the given path to exactly `<released version>`, prints a unified diff of exactly the lines it changed, and commits and pushes nothing. It also writes the example's `AGENTS.md`, which this repository does not commit, rendered from the skill of the checkout it runs from; run it from a checkout of the released tag, as the `example-mirror` job does. It refuses a skill whose version is not `<released version>`, before it changes anything.
 
 The command **refuses a path inside this repository**, and leaves a `workspace:` range alone wherever it finds one. Both guards exist for the same reason: `examples/*` are workspace members whose pins match the workspace's own version so that bun links the local packages. Stamping a released version on them is silent: the next install fetches those packages from npm and the example stops exercising the working tree.
 

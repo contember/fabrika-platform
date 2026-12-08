@@ -198,7 +198,7 @@ describe('local immutable source fixtures', () => {
 		})
 	}
 
-	test('a self-consistent identity that the inputs no longer generate passes only the container check; host commands need a reset', async () => {
+	test('a persisted identity that the inputs no longer generate passes the container check, which reads no inputs; host commands need a reset', async () => {
 		const root = await directory()
 		const manifest = await prepareLocalSourceFixtures(root)
 		manifest.application.commitSha = 'a'.repeat(40)

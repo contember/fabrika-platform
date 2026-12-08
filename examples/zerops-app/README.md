@@ -93,13 +93,14 @@ git clone git@github.com:contember/fabrika-example-zerops.git /tmp/fabrika-examp
 cd /tmp/fabrika-example-zerops
 git fetch /path/to/fabrika-platform <released tag>
 git read-tree -u --reset FETCH_HEAD:examples/zerops-app
-bun /path/to/fabrika-platform/scripts/release.ts example-pin . --tag=<released tag>   # pin exactly the released packages
+bun /path/to/fabrika-platform/scripts/release.ts example-pin . --tag=<released tag>   # pin the released packages, render AGENTS.md
 bun install                                             # refresh bun.lock against them
 git add -A . && git commit -m "chore: sync with fabrika-platform <released tag>" && git push origin main
 ```
 
 `example-pin` pins every `@fabrika/*` package to exactly the released version, so the example installs the release
-that an installation of the same tag runs, and renders `AGENTS.md` from the skill of that release; it refuses a
-fabrika-platform checkout whose skill is another release's. A fresh export must pass `bun install --frozen-lockfile`,
+that an installation of the same tag runs, and renders `AGENTS.md` from the skill of the fabrika-platform checkout it runs from. Run it from a
+checkout of the released tag: it refuses a skill of another version, but a checkout of `main` between a release and the
+next bump still carries the released version. A fresh export must pass `bun install --frozen-lockfile`,
 `bun run typecheck`, `bunx fabrika-check .` and `bun run test` from its repository root. Do not edit the mirror
 directly, and do not use `git subtree split`: it replays the monorepo's history into a public repository.
