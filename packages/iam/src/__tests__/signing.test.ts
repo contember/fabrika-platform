@@ -1,7 +1,9 @@
 import { accessTokenPayload, buildAccessClaims, parseAccessClaims, type PermissionEntry, TOKEN_ALG } from '@fabrika/auth-core'
-import { describe, expect, test } from 'bun:test'
-import { createLocalJWKSet, exportJWK, generateKeyPair, jwtVerify } from 'jose'
-import { parseSigningKeys, Signer } from '../signing'
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
+import { createLocalJWKSet, decodeProtectedHeader, exportJWK, generateKeyPair, importJWK, type JWK, jwtVerify, SignJWT } from 'jose'
+import { knownDeviceCookie } from '../auth/known-device'
+import { encodeFlight } from '../auth/oidc-flight'
+import { ES256_INTERNAL_ACCEPTED_UNTIL, parseSigningKeys, Signer, verifyInternal } from '../signing'
 
 const ISS = 'https://iam.test'
 const perms: PermissionEntry[] = [{ action: 'project.read', scope: { type: 'project', value: 'demo' }, source: 'grant' }]
@@ -114,5 +116,98 @@ describe('parseSigningKeys', () => {
 	test('throws on a non-EC / incomplete key', () => {
 		expect(() => parseSigningKeys('[{"kty":"RSA","n":"x","e":"AQAB","d":"y"}]')).toThrow(/EC P-256 private JWK/)
 		expect(() => parseSigningKeys('[{"kty":"EC","crv":"P-256","x":"a","y":"b"}]')).toThrow(/EC P-256 private JWK/)
+	})
+})
+
+describe('internal cookies', () => {
+	const AUDIENCE = 'fabrika:iam:known-device'
+	const DAY_MS = 24 * 60 * 60 * 1000
+
+	afterEach(() => {
+		setSystemTime()
+	})
+
+	/** The ES256 form `signInternal` wrote before HMAC: the signing key itself, its kid in the header. */
+	async function legacyInternal(jwk: JWK, ttlSeconds: number): Promise<string> {
+		return new SignJWT({ sub: 'user-1', dev: 'device-1' })
+			.setProtectedHeader({ alg: TOKEN_ALG, kid: jwk.kid })
+			.setAudience(AUDIENCE)
+			.setIssuedAt()
+			.setExpirationTime(`${ttlSeconds}s`)
+			.sign(await importJWK(jwk, TOKEN_ALG))
+	}
+
+	test('a new internal cookie is HMAC under the active kid, and the published keys do not verify it', async () => {
+		const signer = await Signer.fromPrivateJwks([await privateJwk('active'), await privateJwk('next')])
+		const token = await signer.signInternal({ sub: 'user-1' }, AUDIENCE, 60)
+		expect(decodeProtectedHeader(token)).toEqual({ alg: 'HS256', kid: 'active' })
+		expect((await verifyInternal(signer, token, AUDIENCE))?.sub).toBe('user-1')
+		expect(await verifyInternal(signer, token, 'fabrika:iam:oidc-flight')).toBeNull()
+		await expect(jwtVerify(token, createLocalJWKSet(signer.jwks()))).rejects.toThrow()
+	})
+
+	test('the known-device and OIDC flight cookies are HMAC', async () => {
+		const env = { ENVIRONMENT: 'local', FABRIKA_IAM_SIGNING_KEYS: '' }
+		const device = (await knownDeviceCookie(env, 'user-1')).split(';')[0]?.split('=')[1] ?? ''
+		expect(decodeProtectedHeader(device).alg).toBe('HS256')
+		expect(decodeProtectedHeader(await encodeFlight(env, { state: 's', verifier: 'v' })).alg).toBe('HS256')
+	})
+
+	test('the HMAC key is derived from the signing key: a restart keeps it, a rotation keeps the old one while it is listed', async () => {
+		const old = await privateJwk('old')
+		const rotated = await privateJwk('new')
+		const token = await (await Signer.fromPrivateJwks([old])).signInternal({ sub: 'user-1' }, AUDIENCE, 60)
+		expect(await verifyInternal(await Signer.fromPrivateJwks([old]), token, AUDIENCE)).not.toBeNull()
+		expect(await verifyInternal(await Signer.fromPrivateJwks([rotated, old]), token, AUDIENCE)).not.toBeNull()
+		expect(await verifyInternal(await Signer.fromPrivateJwks([rotated]), token, AUDIENCE)).toBeNull()
+		expect(await verifyInternal(await Signer.fromPrivateJwks([{ ...rotated, kid: 'old' }]), token, AUDIENCE)).toBeNull()
+	})
+
+	test('an HMAC cookie under a key IAM does not hold is refused', async () => {
+		const signer = await Signer.fromPrivateJwks([await privateJwk('active')])
+		const forged = await new SignJWT({ sub: 'user-1' })
+			.setProtectedHeader({ alg: 'HS256', kid: 'active' })
+			.setAudience(AUDIENCE)
+			.setExpirationTime('60s')
+			.sign(crypto.getRandomValues(new Uint8Array(32)))
+		expect(await verifyInternal(signer, forged, AUDIENCE)).toBeNull()
+	})
+
+	test('an ES256 cookie of an earlier release is accepted until the transition ends and refused after it', async () => {
+		const jwk = await privateJwk('active')
+		const signer = await Signer.fromPrivateJwks([jwk])
+		setSystemTime(new Date(ES256_INTERNAL_ACCEPTED_UNTIL - DAY_MS))
+		const legacy = await legacyInternal(jwk, 90 * 24 * 60 * 60)
+		const hmac = await signer.signInternal({ sub: 'user-1' }, AUDIENCE, 90 * 24 * 60 * 60)
+		expect((await verifyInternal(signer, legacy, AUDIENCE))?.['dev']).toBe('device-1')
+
+		setSystemTime(new Date(ES256_INTERNAL_ACCEPTED_UNTIL - 1))
+		expect(await verifyInternal(signer, legacy, AUDIENCE)).not.toBeNull()
+
+		setSystemTime(new Date(ES256_INTERNAL_ACCEPTED_UNTIL))
+		expect(await verifyInternal(signer, legacy, AUDIENCE)).toBeNull()
+		expect(await verifyInternal(signer, hmac, AUDIENCE)).not.toBeNull()
+	})
+
+	test('an installation upgraded just before 2027-03-10 keeps its ES256 known-device cookies for their whole 90 days', async () => {
+		const jwk = await privateJwk('active')
+		const signer = await Signer.fromPrivateJwks([jwk])
+		// The last ES256 cookie this installation issued, a minute before its upgrade at 2027-03-10T00:00Z.
+		const issuedAt = Date.parse('2027-03-09T23:59:00Z')
+		setSystemTime(new Date(issuedAt))
+		const issuedBeforeUpgrade = await legacyInternal(jwk, 90 * 24 * 60 * 60)
+
+		setSystemTime(new Date(issuedAt + 90 * DAY_MS - 60_000))
+		expect(await verifyInternal(signer, issuedBeforeUpgrade, AUDIENCE)).not.toBeNull()
+		setSystemTime(new Date(issuedAt + 90 * DAY_MS))
+		expect(await verifyInternal(signer, issuedBeforeUpgrade, AUDIENCE)).toBeNull()
+		expect(issuedAt + 90 * DAY_MS).toBeLessThanOrEqual(ES256_INTERNAL_ACCEPTED_UNTIL)
+	})
+
+	test('an ES256 cookie under a key IAM no longer lists is refused during the transition too', async () => {
+		const retired = await privateJwk('retired')
+		const signer = await Signer.fromPrivateJwks([await privateJwk('active')])
+		setSystemTime(new Date(ES256_INTERNAL_ACCEPTED_UNTIL - DAY_MS))
+		expect(await verifyInternal(signer, await legacyInternal(retired, 60), AUDIENCE)).toBeNull()
 	})
 })

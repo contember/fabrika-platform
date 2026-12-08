@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import { parseJwks } from '../index'
-import { PUBLIC_JWKS } from './helpers'
+import { TokenVerifier } from '../verifier'
+import { APP, ISSUER, PUBLIC_JWKS, signToken } from './helpers'
+
+/** An ML-DSA public key as `draft-ietf-cose-dilithium` publishes it: `kty` `AKP`, no `crv`, `x` or `y`. */
+const ML_DSA_KEY = { kty: 'AKP', alg: 'ML-DSA-44', pub: 'cHVibGlj', kid: 'pq-1', use: 'sig' }
 
 describe('parseJwks', () => {
 	test('requires own keys and kty, ignores inherited optional fields, and rejects own undefined', () => {
@@ -23,6 +27,26 @@ describe('parseJwks', () => {
 		expect(parseJwks({ keys: keys.map(key => ({ ...key, extra: true, d: 'private' })), extra: true })).toStrictEqual({ keys })
 	})
 
+	test('skips a key of another kty and keeps the EC keys in order', () => {
+		const foreign = [ML_DSA_KEY, { kty: 'RSA', n: 'modulus', e: 'AQAB' }, { kty: 'OKP', crv: 'Ed25519', x: 'x' }, { kty: 'oct', k: 'secret' }]
+		expect(parseJwks({ keys: [foreign[0], ...PUBLIC_JWKS.keys, ...foreign.slice(1)] })).toStrictEqual(PUBLIC_JWKS)
+		expect(parseJwks({ keys: foreign })).toBeNull()
+	})
+
+	test('a token signed with a published EC key verifies while the set also carries an ML-DSA key', async () => {
+		const served = { keys: [ML_DSA_KEY, ...PUBLIC_JWKS.keys] }
+		const verifier = new TokenVerifier({
+			getJwks: () => {
+				const jwks = parseJwks(served)
+				return jwks === null ? Promise.reject(new Error('no usable key set')) : Promise.resolve(jwks)
+			},
+			issuer: ISSUER,
+			now: () => Math.floor(Date.now() / 1000),
+		})
+		expect((await verifier.verify(await signToken({}), APP)).ok).toBe(true)
+		expect(await verifier.verify(await signToken({ kid: 'pq-1' }), APP)).toEqual({ ok: false, reason: 'invalid' })
+	})
+
 	test('an empty set remains empty', () => {
 		expect(parseJwks({ keys: [] })).toStrictEqual({ keys: [] })
 	})
@@ -38,9 +62,8 @@ describe('parseJwks', () => {
 		['an array member', { keys: [[]] }],
 		['missing kty', { keys: [{ crv: 'P-256' }] }],
 		['non-string kty', { keys: [{ kty: 42 }] }],
-		['mixed EC and RSA', { keys: [...PUBLIC_JWKS.keys, { kty: 'RSA', n: 'modulus', e: 'AQAB' }] }],
-		['mixed EC and OKP', { keys: [...PUBLIC_JWKS.keys, { kty: 'OKP', crv: 'Ed25519', x: 'x' }] }],
-		['a symmetric key', { keys: [{ kty: 'oct', k: 'secret' }] }],
+		['an EC key beside a key of another kty', { keys: [{ kty: 'EC', kid: 42 }, ML_DSA_KEY] }],
+		['a key of another kty without an own kty', { keys: [...PUBLIC_JWKS.keys, Object.create(ML_DSA_KEY)] }],
 	]
 	for (const [name, body] of malformed) {
 		test(`rejects ${name}`, () => {
