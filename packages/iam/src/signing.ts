@@ -60,7 +60,7 @@ const INTERNAL_ALG = 'HS256'
 /**
  * Until this instant `verifyInternal` still accepts an internal cookie signed ES256 by a release before HMAC. Such a
  * cookie was issued before its installation upgraded and expires on its own within 90 days of that, so each upgrade keeps
- * its 90 days; this backstop is 90 days past the last upgrade that keeps all of them (2027-03-10). Remove the branch after it.
+ * its 90 days; this backstop is 90 days past 2027-03-10T00:00Z, so an upgrade before then keeps all of them. Remove the branch after it.
  */
 export const ES256_INTERNAL_ACCEPTED_UNTIL = Date.parse('2027-06-08T00:00:00Z')
 

@@ -189,10 +189,10 @@ describe('internal cookies', () => {
 		expect(await verifyInternal(signer, hmac, AUDIENCE)).not.toBeNull()
 	})
 
-	test('an installation upgraded on 2027-03-10 keeps its ES256 known-device cookies for their whole 90 days', async () => {
+	test('an installation upgraded just before 2027-03-10 keeps its ES256 known-device cookies for their whole 90 days', async () => {
 		const jwk = await privateJwk('active')
 		const signer = await Signer.fromPrivateJwks([jwk])
-		// The last ES256 cookie this installation issued, a minute before its upgrade on 2027-03-10.
+		// The last ES256 cookie this installation issued, a minute before its upgrade at 2027-03-10T00:00Z.
 		const issuedAt = Date.parse('2027-03-09T23:59:00Z')
 		setSystemTime(new Date(issuedAt))
 		const issuedBeforeUpgrade = await legacyInternal(jwk, 90 * 24 * 60 * 60)

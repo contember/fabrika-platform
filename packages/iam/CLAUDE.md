@@ -877,7 +877,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   selected by its `kid`, so they need no secret of their own and rotate with the signing keys. Nobody but IAM reads
   them, and an ML-DSA signature would not fit a 4 kB cookie. `verifyInternal` still accepts the ES256 form an earlier
   release wrote, each until its own `exp` (at most 90 days after its installation upgraded), and none after
-  `ES256_INTERNAL_ACCEPTED_UNTIL` (2027-06-08, 90 days past an upgrade on 2027-03-10); remove that branch after it.
+  `ES256_INTERNAL_ACCEPTED_UNTIL` (2027-06-08, so only an upgrade before 2027-03-10 keeps all 90 days); remove that branch after it.
 - **NO KEY MEANS NO SURFACE.** An unset `rpcKey`/`proxyKey` makes the HTTP transports 404 as if they
   were never mounted. There is no path in which the check is skipped, and a misconfigured deploy
   loses RPC rather than publishing it.

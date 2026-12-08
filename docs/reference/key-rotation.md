@@ -87,7 +87,9 @@ an unknown key id ([`verifier.ts`](../../packages/jwks/src/verifier.ts)). What I
 
 The three cookies are HMAC (HS256) under a key derived from the signing key, so they follow it through the steps below
 like a signature. Releases before HMAC signed them ES256; IAM accepts such a cookie until it expires (90 days after the
-upgrade at most), and none after 2027-06-08.
+upgrade at most), and none after 2027-06-08. An installation that upgrades from such a release on or after 2027-03-10 keeps
+its known-device cookies only until 2027-06-08; each browser's next password sign-in is then throttled once by the shared
+buckets.
 
 Sessions and API keys are not signed with it and survive every step below.
 
