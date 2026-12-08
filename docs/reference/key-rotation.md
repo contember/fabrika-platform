@@ -174,26 +174,34 @@ decrypted to anything but memory, none changes, and nobody enrols again.
    with the installer env file in place of the secrets file. On a Zerops installation from before IAM's data key, a
    deploy generated it and no file holds it: reveal the secret variable `FABRIKA_IAM_DATA_KEY` of `iam` in the Zerops
    GUI, which asks you to re-authenticate (sudo mode), and write it to `current.key`
-   ([zerops-platform.md](zerops-platform.md)). Check that it is one key before going on; a missing key here would leave
-   the old key nowhere once step 3 replaces the variable:
+   ([zerops-platform.md](zerops-platform.md)). On Cloudflare neither the GitHub secret nor the Worker secret can be read
+   back: without the env file's copy the key cannot be rotated, only replaced, which resets every authenticator.
+   `current.key` must hold exactly one key; a list means an earlier rotation is unfinished, so finish it (steps 4 and 5)
+   first.
 
-   ```bash
-   [ "$(base64 -d < current.key | wc -c)" = 32 ] || echo 'current.key is not one key: stop'
-   ```
-
-2. **Generate the new key and build the two values** the rotation goes through:
+2. **Generate the new key and build the two values** the rotation goes through. The second line writes `rotate.key`
+   only when `current.key` is one 32-byte key, so a missing old key never reaches the variable:
 
    ```bash
    head -c 32 /dev/urandom | base64 | tr -d '\n' > new.key
-   ( cat new.key && printf ',' && cat current.key ) > rotate.key   # the new key seals, the old one still opens
+   [ "$(tr -d ' \n' < current.key | base64 -d | wc -c | tr -d ' ')" = 32 ] && ( cat new.key && printf ',' && tr -d ' \n' < current.key ) > rotate.key
    ```
 
-3. **List the new key first:** set `FABRIKA_IAM_DATA_KEY` to `rotate.key` as [Setting the value](#setting-the-value)
-   shows, with `FABRIKA_IAM_DATA_KEY` and `rotate.key` in place of the signing keys, and write the same value into the
-   secrets file or the env file. A list with an empty entry, a key that is not 32 bytes or the same key twice stops IAM
-   from starting on Zerops, and fails every IAM request on Cloudflare. While the old instances are replaced, one that
-   still holds the old key alone cannot open a secret a new one has already re-wrapped: that sign-in is refused as
-   unavailable, and a retry or a recovery code works.
+3. **List the new key first**, only when `rotate.key` exists, and write the same value into the secrets file or the env
+   file:
+
+   ```bash
+   # Zerops: an existing sensitive variable cannot be updated, so it is deleted and created again (Setting the value)
+   test -s rotate.key && zops env unset FABRIKA_IAM_DATA_KEY iam && zops env set FABRIKA_IAM_DATA_KEY - iam --sensitive --restart < rotate.key
+   # Cloudflare
+   test -s rotate.key && gh secret set FABRIKA_IAM_DATA_KEY --env <account> --repo <owner>/<sidecar repository> < rotate.key \
+     && gh workflow run platform.yml --repo <owner>/<sidecar repository>
+   ```
+
+   A list with an empty entry, a key that is not 32 bytes or the same key twice stops IAM from starting on Zerops, and
+   fails every IAM request on Cloudflare. While the old instances are replaced, one that still holds the old key alone
+   cannot open a secret a new one has already re-wrapped: that sign-in is refused as unavailable, and a retry or a
+   recovery code works.
 
 4. **Wait for the drain.** An administrator's next sign-in re-wraps their secret under the new key. The daily
    maintenance at 03:00 UTC re-wraps the rest and logs one line:
@@ -201,8 +209,8 @@ decrypted to anything but memory, none changes, and nobody enrols again.
    the first key, so the other keys can be removed`. When the line says some were `opened by no configured key`, those
    people sign in with a recovery code or get an operator reset ([Human authentication](human-authentication.md)).
 
-5. **Drop the old key:** set the variable to `new.key` alone, write it into the secrets file or the env file, and
-   delete the scratch directory.
+5. **Drop the old key:** set the variable to `new.key` alone, with the commands of step 3 and `new.key` in place of
+   `rotate.key`, write it into the secrets file or the env file, and delete the scratch directory.
 
 The rotation protects the database copies made after it. A re-wrap keeps each TOTP secret, so whoever holds the old
 key and a copy of IAM's database made before step 5 (a backup, a dump) can still open those secrets, and they stay
