@@ -124,7 +124,7 @@ export async function handleAuth(
 async function handleJwks(env: AuthEnv): Promise<Response> {
 	const signer = await getSigner(env)
 	return Response.json(signer.jwks(), {
-		// No longer than the 600 s the key-rotation runbook waits for (610 s) before a new key signs.
+		// At most the 610 s the key-rotation runbook waits before a new key signs.
 		headers: { 'cache-control': 'public, max-age=600', 'access-control-allow-origin': '*' },
 	})
 }
