@@ -115,6 +115,8 @@ for (const [dialect, database] of [['SQLite', sqlite], ['Postgres', postgres]] a
 			const sampled = database.sampleInsert(tables, 'claims')
 			await expect(sampled).rejects.toThrow(SeedLimitError)
 			await expect(sampled).rejects.toThrow(/the isolation fixture's row of claims breaks the foreign key/)
+			// SQLite names no foreign key; its refusal names the table the key references.
+			if (dialect === 'SQLite') await expect(sampled).rejects.toThrow('breaks the foreign key (to owners)')
 		})
 	})
 }
