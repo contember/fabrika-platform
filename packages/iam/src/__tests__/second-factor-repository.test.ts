@@ -138,9 +138,15 @@ for (const engine of engines) {
 				expect(await repositories.secondFactors.begin(id, await new DataKeyring([a]).seal(id, generateTotpSecret()))).toBe(true)
 				ids.push(id)
 			}
-			const mine = async () => (await repositories.secondFactors.sealedUnderOtherKeys(activeId, 500)).filter((row) => ids.includes(row.principal_id))
+			const mine = async () => (await repositories.secondFactors.sealedUnderOtherKeys(activeId, '', 500)).filter((row) => ids.includes(row.principal_id))
 			const othersBefore = (await repositories.secondFactors.countUnderOtherKeys(activeId)) - ids.length
 			expect((await mine()).map((row) => row.principal_id).sort()).toEqual([...ids].sort())
+			// A page starts after the principal it names, in principal order.
+			const [lower, higher] = [...ids].sort()
+			if (lower === undefined || higher === undefined) throw new Error('ids')
+			const nextPage = await repositories.secondFactors.sealedUnderOtherKeys(activeId, lower, 500)
+			expect(nextPage.map((row) => row.principal_id)).toContain(higher)
+			expect(nextPage.map((row) => row.principal_id)).not.toContain(lower)
 
 			const [first, second] = ids
 			if (first === undefined || second === undefined) throw new Error('ids')

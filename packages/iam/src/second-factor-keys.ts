@@ -7,8 +7,8 @@ import { logWarn } from './log'
 import { sealedValueOf, type SecondFactorRow } from './repositories/second-factors'
 import type { Services } from './services'
 
-/** Rows one maintenance pass re-wraps at most; an installation has a handful of administrators. */
-const REWRAP_BATCH = 500
+/** Rows read per page; the pass pages through all of them, past the ones no key opens. */
+const REWRAP_PAGE = 500
 
 /**
  * Open a principal's sealed secret, and re-wrap it under the first key when another one wraps it. A failed re-wrap is
@@ -38,26 +38,33 @@ export interface RewrapOutcome {
 }
 
 /**
- * The maintenance pass: re-wrap every secret the first key does not wrap, then log what is left. Silent when there is
+ * The maintenance pass: re-wrap every secret the first key does not wrap, a page at a time, then log what is left. Silent when there is
  * nothing to do and one key is configured; with more than one it says when the others may be dropped.
  */
-export async function rewrapSecondFactors(services: Services): Promise<RewrapOutcome | null> {
+export async function rewrapSecondFactors(services: Services, pageSize: number = REWRAP_PAGE): Promise<RewrapOutcome | null> {
 	const keyring = services.dataKey
 	if (keyring === null) return null
 	const repository = services.repositories.secondFactors
 	const activeId = await keyring.activeId()
 	let rewrapped = 0
 	let unreadable = 0
-	for (const row of await repository.sealedUnderOtherKeys(activeId, REWRAP_BATCH)) {
-		const sealed = sealedValueOf(row)
-		let after: SealedValue | null
-		try {
-			after = await keyring.rewrap(row.principal_id, sealed)
-		} catch {
-			unreadable++
-			continue
+	let afterPrincipalId = ''
+	for (;;) {
+		const page = await repository.sealedUnderOtherKeys(activeId, afterPrincipalId, pageSize)
+		for (const row of page) {
+			const sealed = sealedValueOf(row)
+			let after: SealedValue | null
+			try {
+				after = await keyring.rewrap(row.principal_id, sealed)
+			} catch {
+				unreadable++
+				continue
+			}
+			if (after !== null && await repository.rewrap(row.principal_id, sealed, after)) rewrapped++
 		}
-		if (after !== null && await repository.rewrap(row.principal_id, sealed, after)) rewrapped++
+		const last = page.at(-1)
+		if (page.length < pageSize || last === undefined) break
+		afterPrincipalId = last.principal_id
 	}
 	const remaining = await repository.countUnderOtherKeys(activeId)
 	if (remaining > 0 || keyring.size > 1) {

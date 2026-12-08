@@ -164,11 +164,14 @@ export class SecondFactorRepository {
 		return row !== null
 	}
 
-	/** The rows whose secret is not wrapped by the key `activeKeyId` names, a row sealed before key ids included. */
-	async sealedUnderOtherKeys(activeKeyId: string, limit: number): Promise<SecondFactorRow[]> {
+	/**
+	 * The rows whose secret is not wrapped by the key `activeKeyId` names, a row sealed before key ids included: a page in
+	 * principal order after `afterPrincipalId` ('' for the first).
+	 */
+	async sealedUnderOtherKeys(activeKeyId: string, afterPrincipalId: string, limit: number): Promise<SecondFactorRow[]> {
 		const { results } = await this.db
-			.prepare('SELECT * FROM second_factors WHERE key_id IS NULL OR key_id <> ? ORDER BY principal_id LIMIT ?')
-			.bind(activeKeyId, limit)
+			.prepare('SELECT * FROM second_factors WHERE (key_id IS NULL OR key_id <> ?) AND principal_id > ? ORDER BY principal_id LIMIT ?')
+			.bind(activeKeyId, afterPrincipalId, limit)
 			.all<SecondFactorRow>()
 		return results
 	}

@@ -169,26 +169,45 @@ or a re-run of `platform init`, starts from what IAM holds.
 key opens. A sealed secret names the key that wraps it. A rotation re-wraps only each secret's data key; no secret is
 decrypted to anything but memory, none changes, and nobody enrols again.
 
-1. **Generate the new key** into the scratch directory: `head -c 32 /dev/urandom | base64 | tr -d '\n' > new.key`.
+1. **Write the current key** to `current.key`. Zerops:
+   `( set -a && . <secrets file> && set +a && printf '%s' "$FABRIKA_IAM_DATA_KEY" ) > current.key`. Cloudflare: the same
+   with the installer env file in place of the secrets file. On a Zerops installation from before IAM's data key, a
+   deploy generated it and no file holds it: reveal the secret variable `FABRIKA_IAM_DATA_KEY` of `iam` in the Zerops
+   GUI, which asks you to re-authenticate (sudo mode), and write it to `current.key`
+   ([zerops-platform.md](zerops-platform.md)). Check that it is one key before going on; a missing key here would leave
+   the old key nowhere once step 3 replaces the variable:
 
-2. **List it first:** set `FABRIKA_IAM_DATA_KEY` to `<new>,<old>` and restart IAM. Build the value without printing it:
-   `( cat new.key && printf ',%s' "$FABRIKA_IAM_DATA_KEY" ) > rotate.key`, with `FABRIKA_IAM_DATA_KEY` loaded from the
-   Zerops secrets file or the Cloudflare installer env file as in [IAM's signing keys](#planned-rotation). Set it as
-   [Setting the value](#setting-the-value) shows, with `FABRIKA_IAM_DATA_KEY` and `rotate.key` in place of the signing
-   keys. IAM refuses to boot on a list with an empty entry, a key that is not 32 bytes, or the same key twice.
+   ```bash
+   [ "$(base64 -d < current.key | wc -c)" = 32 ] || echo 'current.key is not one key: stop'
+   ```
 
-3. **Wait for the drain.** An administrator's next sign-in re-wraps their secret under the new key. The daily
+2. **Generate the new key and build the two values** the rotation goes through:
+
+   ```bash
+   head -c 32 /dev/urandom | base64 | tr -d '\n' > new.key
+   ( cat new.key && printf ',' && cat current.key ) > rotate.key   # the new key seals, the old one still opens
+   ```
+
+3. **List the new key first:** set `FABRIKA_IAM_DATA_KEY` to `rotate.key` as [Setting the value](#setting-the-value)
+   shows, with `FABRIKA_IAM_DATA_KEY` and `rotate.key` in place of the signing keys, and write the same value into the
+   secrets file or the env file. A list with an empty entry, a key that is not 32 bytes or the same key twice stops IAM
+   from starting on Zerops, and fails every IAM request on Cloudflare. While the old instances are replaced, one that
+   still holds the old key alone cannot open a secret a new one has already re-wrapped: that sign-in is refused as
+   unavailable, and a retry or a recovery code works.
+
+4. **Wait for the drain.** An administrator's next sign-in re-wraps their secret under the new key. The daily
    maintenance at 03:00 UTC re-wraps the rest and logs one line:
    `FABRIKA_IAM_DATA_KEY (2 keys): … authenticators re-wrapped, 0 not wrapped by the first key; every one is wrapped by
-   the first key, so the other keys can be removed`. A count above zero after a maintenance run names secrets no
-   listed key opens; those people sign in with a recovery code or get an operator reset
-   ([Human authentication](human-authentication.md)).
+   the first key, so the other keys can be removed`. When the line says some were `opened by no configured key`, those
+   people sign in with a recovery code or get an operator reset ([Human authentication](human-authentication.md)).
 
-4. **Drop the old key:** set the variable to `new.key` alone and restart IAM. Replace the readable copy in the secrets
-   file or the env file, and delete the scratch directory.
+5. **Drop the old key:** set the variable to `new.key` alone, write it into the secrets file or the env file, and
+   delete the scratch directory.
 
-A leaked data key needs the same steps: the database rows it unwraps are re-wrapped by the drain, and step 4 removes it.
-Until then, whoever holds the key and a copy of IAM's database can open the secrets.
+The rotation protects the database copies made after it. A re-wrap keeps each TOTP secret, so whoever holds the old
+key and a copy of IAM's database made before step 5 (a backup, a dump) can still open those secrets, and they stay
+valid authenticators. After a leaked key, rotate it and, if such a copy may have leaked as well, reset the affected
+administrators' two-step sign-in and have them enrol again.
 
 ## The vault key (KEK)
 

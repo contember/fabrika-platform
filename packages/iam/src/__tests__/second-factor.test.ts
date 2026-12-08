@@ -197,6 +197,22 @@ describe('the data key', () => {
 		expect(rotated.rewrap('user-b', underA)).rejects.toThrow()
 	})
 
+	test('a value is opened by the key its id names, without trying the others first', async () => {
+		const [a, b, c] = [randomDataKey(), randomDataKey(), randomDataKey()]
+		const secret = generateTotpSecret()
+		const underA = await new DataKeyring([a]).seal('user-a', secret)
+		const rotated = new DataKeyring([c, b, a])
+		await rotated.activeId()
+		const decrypt = spyOn(crypto.subtle, 'decrypt')
+		try {
+			expect((await rotated.open('user-a', underA)).value).toEqual(secret)
+			// One unwrap under A, the key the id names, and the value itself; trying the list in order would be four.
+			expect(decrypt).toHaveBeenCalledTimes(2)
+		} finally {
+			decrypt.mockRestore()
+		}
+	})
+
 	test('a value is opened by the key that wraps it, whatever key id it carries', async () => {
 		const [a, b] = [randomDataKey(), randomDataKey()]
 		const secret = generateTotpSecret()
@@ -544,6 +560,24 @@ describe('rotating the data key', () => {
 			logged.mockRestore()
 		}
 		expect(storedKeyIds(rotating).sort()).toEqual([await dataKeyId(b), await dataKeyId(lost)].sort())
+	})
+
+	test('the pass pages through every row, past the ones no key opens', async () => {
+		const [a, b, lost] = [randomDataKey(), randomDataKey(), randomDataKey()]
+		const lostKey = fixture({ keys: [lost] })
+		const h = lostKey.h
+		const readable = fixture({ keys: [a], h })
+		for (const email of ['lost-1@example.com', 'lost-2@example.com']) await lostKey.enrol(await lostKey.admin(email))
+		for (const email of ['one@example.com', 'two@example.com', 'three@example.com']) await readable.enrol(await readable.admin(email))
+
+		const rotating = fixture({ keys: [b, a], h })
+		const logged = spyOn(console, 'info').mockImplementation(() => {})
+		try {
+			// A page of one row: every row is a page of its own, the unreadable ones included, and none stops the pass.
+			expect(await rewrapSecondFactors(rotating.services, 1)).toEqual({ rewrapped: 3, unreadable: 2, remaining: 2 })
+		} finally {
+			logged.mockRestore()
+		}
 	})
 
 	test('without a data key the pass does nothing', async () => {
