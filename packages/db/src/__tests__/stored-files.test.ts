@@ -9,7 +9,7 @@ import { Database, type Session } from '../database'
 import { QueryRefusedError } from '../errors'
 import type { FileBinding } from '../file-columns'
 import { fileReference } from '../file-references'
-import { bindScopedDatabase, type DataAccess, dataAccessOf, type DataSite, type StoredFiles } from '../framework'
+import { bindScopedDatabase, type DataAccess, dataAccessOf, type DataSite, type StoredFiles, type SweepCursor } from '../framework'
 import { FRAMEWORK_MIGRATIONS } from '../migrations'
 import type { DataKind } from '../orm-types'
 import { readTables } from '../policy'
@@ -311,6 +311,59 @@ describeDb('a file column', () => {
 })
 
 describeDb('the sweep', () => {
+	test('walks the files past the grace in windows, oldest first, and answers the unreferenced ones of each', async () => {
+		const work = request()
+		const ids: string[] = []
+		for (let n = 0; n < 5; n++) ids.push(idOf(await staged(work, 'attachments')))
+		const kept = await staged(work, 'attachments')
+		ids.push(idOf(kept))
+		await inTransaction(
+			work.binding,
+			(tx) => call(tx.target(authority.ref('deal', 'deals.write', 'd1', { org: 'o1' }), 'on'), 'deal_attachments.insert', { file: kept, name: 'a' }),
+		)
+		// Oldest first, an hour apart: ids[5] is referenced, ids[4] within the grace.
+		for (const [n, id] of ids.entries()) {
+			const hours = n === 4 ? 0 : 10 - n
+			await admin((sql) =>
+				sql.unsafe(`update ${schema}.fabrika_files set created_at = now() - make_interval(hours => $2::int) where id = $1::uuid`, [id, hours])
+			)
+		}
+		const columns = [{ table: 'deal_attachments', column: 'file' }, { table: 'products', column: 'image' }]
+		const found: string[] = []
+		let windows = 0
+		for (let after: SweepCursor | null = null, first = true; (first || after !== null) && windows < 20; first = false) {
+			const window = await files.unreferencedWindow(columns, after, 2, GRACE)
+			found.push(...window.ids)
+			after = window.next
+			windows++
+		}
+		// Walked once in creation order: every unreferenced file past the grace, none twice, the referenced and fresh ones left.
+		const mine = found.filter((id) => ids.includes(id))
+		expect(mine).toEqual(ids.slice(0, 4))
+		expect(new Set(found).size).toBe(found.length)
+	})
+
+	test('a walk through files that share their creation instant visits each once, while the sweep deletes the cursor row', async () => {
+		const work = request()
+		const ids: string[] = []
+		for (let n = 0; n < 5; n++) ids.push(idOf(await staged(work, 'attachments')))
+		// One instant, with microseconds, older than every other file of the schema: the walk starts with these five.
+		await admin((sql) =>
+			sql.unsafe(`update ${schema}.fabrika_files set created_at = '2000-01-01 00:00:00.123456+00' where id = any($1::uuid[])`, [`{${ids.join(',')}}`])
+		)
+		const seen: string[] = []
+		let after: SweepCursor | null = null
+		for (let windows = 0; windows < 10; windows++) {
+			const window = await files.unreferencedWindow([], after, 2, GRACE)
+			seen.push(...window.ids.filter((id) => ids.includes(id)))
+			after = window.next
+			if (after === null || !ids.includes(after.id)) break
+			// The row the cursor names is gone before the next window, as when the sweep removed it.
+			expect(await files.remove(after.id, GRACE)).toBe(`attachments/${after.id}`)
+		}
+		expect(seen).toEqual([...ids].sort())
+	})
+
 	test('deletes an unreferenced file past the grace in three steps, and keeps a referenced, a fresh and a legacy one', async () => {
 		const work = request()
 		const kept = await staged(work, 'attachments')

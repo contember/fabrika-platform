@@ -9,7 +9,16 @@ import { QueryRefusedError } from '../errors'
 import { storedRowScope } from '../file-columns'
 import { jobLeases } from '../job-leases'
 import { modelOf, readTables, tableModels } from '../policy'
-import { claimStoredFile, lockStoredFile, stampStoredFile, type StoredFiles, storedFiles, storedFilesMetadata } from '../stored-files'
+import {
+	claimStoredFile,
+	lockStoredFile,
+	stampStoredFile,
+	type StoredFiles,
+	storedFiles,
+	storedFilesMetadata,
+	type SweepCursor,
+	unreferencedWindowStatement,
+} from '../stored-files'
 import { TestAuthority } from './fixtures/authority'
 import { type SqliteFramework, sqliteFramework } from './fixtures/sqlite-framework'
 
@@ -246,6 +255,68 @@ describe('the sweep on SQLite', () => {
 		await files.forgetDeletion(`attachments/${orphan}`)
 		expect(await due(10, 0)).toEqual([])
 		expect(fileRow(orphan)).toBeUndefined()
+	})
+
+	test('walks the files past the grace in windows, oldest first, and answers the unreferenced ones of each', async () => {
+		const [first, second, referenced, third, legacy, image, fourth] = [
+			await staged('attachments'),
+			await staged('attachments'),
+			await staged('attachments'),
+			await staged('attachments'),
+			await staged('attachments'),
+			await staged('attachments'),
+			await staged('attachments'),
+		]
+		// Oldest first, an hour apart: `first` is ten hours old, `fourth` four.
+		for (const [n, id] of [first, second, referenced, third, legacy, image, fourth].entries()) backdate(id, 10 - n)
+		db.exec(`insert into deal_attachments (id, deal_id, org_id, file, name) values ('a1', 'd1', 'o1', ?, 'a')`, referenced)
+		db.exec(`insert into products (id, name, image) values ('p1', 'P', ?)`, image)
+		db.exec(`update fabrika_files set legacy = 'attachments' where id = ?`, legacy)
+		const fresh = await staged('attachments')
+		const columns = [{ table: 'deal_attachments', column: 'file' }, { table: 'products', column: 'image' }]
+		const windows: (readonly string[])[] = []
+		let after: SweepCursor | null = null
+		do {
+			const window = await files.unreferencedWindow(columns, after, 2, GRACE)
+			windows.push(window.ids)
+			after = window.next
+		} while (after !== null && windows.length < 10)
+		// Six files past the grace and not legacy, two to a window: the third window is full, so a fourth, empty one ends it.
+		expect(windows).toEqual([[first, second], [third], [fourth], []])
+		expect(windows.flat()).not.toContain(fresh)
+		await expect(files.unreferencedWindow(columns, { createdAt: '', id: 'not a uuid' }, 2, GRACE)).rejects.toBeInstanceOf(QueryRefusedError)
+		await expect(files.unreferencedWindow(columns, null, 0, GRACE)).rejects.toBeInstanceOf(QueryRefusedError)
+	})
+
+	test('a walk through files that share their creation instant visits each once, while the sweep deletes the cursor row', async () => {
+		const ids: string[] = []
+		for (let n = 0; n < 5; n++) ids.push(await staged('attachments'))
+		for (const id of ids) db.exec(`update fabrika_files set created_at = '2026-01-01T00:00:00.000Z' where id = ?`, id)
+		const seen: string[] = []
+		let after: SweepCursor | null = null
+		for (let windows = 0; windows < 10; windows++) {
+			const window = await files.unreferencedWindow([], after, 2, GRACE)
+			seen.push(...window.ids)
+			after = window.next
+			if (after === null) break
+			// The row the cursor names is gone before the next window, as when the sweep removed it.
+			expect(await files.remove(after.id, GRACE)).toBe(`attachments/${after.id}`)
+		}
+		expect(seen).toEqual([...ids].sort())
+	})
+
+	test('a window of the walk is cut through the created_at index, in its order', () => {
+		const columns = [{ table: 'deal_attachments', column: 'file' }, { table: 'products', column: 'image' }]
+		const plan = db.exec(
+			`explain query plan ${unreferencedWindowStatement('sqlite', columns, true)}`,
+			GRACE,
+			10,
+			'2026-01-01T00:00:00.000Z',
+			'01900000-0000-7000-8000-000000000001',
+		)
+		// The files table is read by a range of the index from the cursor; `SCAN f` is the window itself.
+		const details = plan.map((row) => String(row['detail']))
+		expect(details).toContain('SEARCH f USING INDEX fabrika_files_created_at (created_at>? AND created_at<?)')
 	})
 
 	test('adopts a legacy file a declared column references, and only that one', async () => {

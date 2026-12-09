@@ -16,6 +16,8 @@ import {
 	isScopedDatabase,
 	QueryRefusedError,
 	type StoredFiles,
+	type SweepCursor,
+	type UnreferencedWindow,
 } from '@fabrika/db/framework'
 import { type FileObjectStore, type StoredObject, uuidv7 } from '@fabrika/platform'
 import { RESERVED_FILE_KIND_PREFIX } from '../contract/artifact-schema'
@@ -42,6 +44,12 @@ export const FILE_PENDING_GRACE_MS = 60 * 60 * 1000
 export const FILE_TOMBSTONE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 /** How many files one sweep batch handles; the next batch, or the next run, takes the rest. */
 const SWEEP_BATCH = 20
+/**
+ * How many files one step of the sweep's walk looks at. The walk visits each file past the grace once per run; between
+ * steps it yields, so on a Durable Object, whose SQLite is synchronous, the requests queued meanwhile are served.
+ */
+const SWEEP_WINDOW = 500
+const yieldToQueuedWork = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
 /** One file part of a multipart body, as the multipart reader hands it over. */
 export interface FilePart {
@@ -353,22 +361,28 @@ export class StoredFileKinds {
 	}
 
 	/**
-	 * The sweep: it adopts the migrated files a declared column references, then removes, batch by batch, every file past
-	 * the grace that no declared column references: its row and the record of its object in one transaction (the foreign
-	 * key keeps a referenced one). Last it claims each recorded object past the retention window, then deletes it.
+	 * The sweep: it adopts the migrated files a declared column references, then walks the files past the grace once, a
+	 * window at a time, and removes every one that no declared column references: its row and the record of its object in
+	 * one transaction (the foreign key keeps a referenced one). Last it claims each recorded object past the retention
+	 * window, then deletes it.
 	 */
 	async sweep(signal: AbortSignal): Promise<void> {
 		let step = 'rows_read_failed'
 		try {
 			await this.#files.adoptReferenced(this.#columns)
-			for (let more = true; more && !signal.aborted;) {
+			let after: SweepCursor | null = null
+			while (!signal.aborted) {
 				step = 'rows_read_failed'
-				const batch = await this.#files.unreferenced(this.#columns, SWEEP_BATCH, FILE_PENDING_GRACE_MS)
-				for (const id of batch) {
+				const window: UnreferencedWindow = await this.#files.unreferencedWindow(this.#columns, after, SWEEP_WINDOW, FILE_PENDING_GRACE_MS)
+				for (const id of window.ids) {
 					step = 'row_delete_failed'
 					await this.#files.remove(id, FILE_PENDING_GRACE_MS)
 				}
-				more = batch.length === SWEEP_BATCH
+				after = window.next
+				if (after === null) {
+					break
+				}
+				await yieldToQueuedWork()
 			}
 			const cutoff = new Date(Date.now() - this.#retentionMs)
 			for (let more = true; more && !signal.aborted;) {
