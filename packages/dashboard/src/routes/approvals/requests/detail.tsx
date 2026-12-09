@@ -7,10 +7,10 @@ import { DecisionFailureNotice, StepUpHint } from '../../../components/DecisionF
 import { Icon } from '../../../components/Icon'
 import { PasskeyCheckPrompt } from '../../../components/PasskeyCheckPrompt'
 import { Chip, type Lamp, Status } from '../../../components/Status'
-import { type AccessMapRoleDto, api, type ApprovalRequestDto, type ApprovalRequestText } from '../../../lib/api'
+import { type AccessMapRoleDto, api, ApiError, type ApprovalRequestDto, type ApprovalRequestText } from '../../../lib/api'
 import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision } from '../../../lib/decision-step-up'
 import { categoryLabel, requesterBlocks, requesterBlockText } from '../../../lib/environment-protection'
-import { fmtDate } from '../../../lib/format'
+import { fmtBytes, fmtDate } from '../../../lib/format'
 import { consoleSession } from '../../../lib/session'
 
 // One approval request (ADR-0083 §8), mobile-first: who asks, through which client or key, exactly what its kind says
@@ -49,6 +49,7 @@ export default createPage()
 					</div>
 				</div>
 				<ApprovalRequestView request={request} />
+				{request.raw !== undefined && <RequestRaw id={request.id} raw={request.raw} />}
 				<RequestOutcome request={request} />
 				{request.state === 'pending' && <RequestDecision request={request} me={data.me} now={Math.floor(Date.now() / 1000)} onDone={invalidate} />}
 			</>
@@ -152,6 +153,45 @@ export function ApprovalRequestView({ request }: { request: ApprovalRequestDto }
 					</p>
 				)}
 			</div>
+		</section>
+	)
+}
+
+/**
+ * The part of the input the request shows as it was sent (an environment's manifest), read only when asked for: the
+ * summary above is what a person decides on, and this is the whole of it, written by the agent.
+ */
+function RequestRaw({ id, raw }: { id: string; raw: NonNullable<ApprovalRequestDto['raw']> }) {
+	const [text, setText] = useState<string | null>(null)
+	const [busy, setBusy] = useState(false)
+	const [error, setError] = useState<string | null>(null)
+
+	async function show() {
+		setBusy(true)
+		setError(null)
+		try {
+			setText((await api.approvals.requests.raw({ id })).text)
+		} catch (cause) {
+			setError(cause instanceof ApiError ? cause.message : `The ${raw.label.toLowerCase()} could not be read.`)
+		}
+		setBusy(false)
+	}
+
+	return (
+		<section className="request-raw">
+			{text === null
+				? (
+					<button type="button" className="ghost" disabled={busy} onClick={() => void show()}>
+						{busy ? 'Reading…' : `Show the ${raw.label.toLowerCase()} (${fmtBytes(raw.bytes)})`}
+					</button>
+				)
+				: (
+					<>
+						<p className="muted small">{raw.label}, as the agent sent it</p>
+						<pre className="agent-text" title="Written by the agent, not by Fabrika">{text}</pre>
+					</>
+				)}
+			{error !== null && <p className="error-text">{error}</p>}
 		</section>
 	)
 }
