@@ -49,6 +49,18 @@ export {
 	azureRunCheckpointCodec,
 } from './codecs'
 export {
+	AZURE_APP_CPU,
+	AZURE_APP_REPLICAS,
+	azureAppValues,
+	type AzureControlClients,
+	type AzureControlProviderOptions,
+	type AzureSourcePort,
+	type AzureSourceRepository,
+	azureSourceRepository,
+	checkAzureNamespaceTarget,
+	createAzureControlProvider,
+} from './control'
+export {
 	AZURE_DEPLOY_STEPS,
 	azureDeploy,
 	type AzureDeployClients,

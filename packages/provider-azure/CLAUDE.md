@@ -43,6 +43,11 @@ bun test
   a schedule that named no run fails the run, a start that named no execution is found as the job's new execution of
   the run's image. The app's PUT names its revision, so it is repeatable, and one whose answer is unknown is left to
   the rollout. The registry run's log is not relayed yet.
+- **`control.ts`**: `createAzureControlProvider(options)`: the `ControlProvider`. The target is the installation's
+  (Control's composition), never a registrant's; the Container Apps environment comes from the environment's
+  namespace (`checkAzureNamespaceTarget`); secrets are the container app's own, carried by the revision's PUT. It
+  deploys a contract application without a database, jobs or files. Not built yet: the namespace capability and the
+  environment's identity, so no installation deploys with it alone.
 - **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container
   runs as, for one resource (`ARM_TOKEN_RESOURCE`). One `GET` to `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, both read
   from the environment at each fetch; `http:` only to the loopback or a link-local address (`isIdentityEndpoint`). A
