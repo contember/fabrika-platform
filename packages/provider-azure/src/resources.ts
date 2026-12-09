@@ -16,7 +16,7 @@ const REVISION_SUFFIX_LENGTH = 24
 const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const REGISTRY = /^[a-z0-9]{5,50}$/
 const REPOSITORY = /^(?=.{1,255}$)[a-z0-9]+(?:[._/-][a-z0-9]+)*$/
-const DIGEST =/^sha256:[0-9a-f]{64}$/
+const DIGEST = /^sha256:[0-9a-f]{64}$/
 
 /** One application environment's own Azure resources, each named from its application id and environment alone. */
 export interface AzureEnvironmentResources {
