@@ -17,11 +17,11 @@ export const AZURE_PROVIDER = 'azure'
 /** A subscription's id: a UUID, lowercase as Resource Manager writes it. */
 const SUBSCRIPTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /**
- * A resource group's name: letters, digits, underscores, hyphens and periods, at most 90, not ending in a period. Azure
- * also takes parentheses and letters outside ASCII; the installation never writes them, and a name is part of every
- * request's path.
+ * A resource group's name: a letter or digit, then letters, digits, underscores, hyphens and periods, at most 90, not
+ * ending in a period. Azure also takes parentheses, letters outside ASCII and another first character; the installation
+ * never writes them, and a name is a segment of every request's path.
  */
-const RESOURCE_GROUP = /^[A-Za-z0-9_.-]{0,89}[A-Za-z0-9_-]$/
+const RESOURCE_GROUP = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,88}[A-Za-z0-9_-])?$/
 /** A location's name as Resource Manager spells it: `germanywestcentral`, `westeurope`, `eastus2`. */
 const LOCATION = /^[a-z][a-z0-9]{1,31}$/
 /** A container registry's name: 5 to 50 letters and digits, lowercase as its login server spells it. */
