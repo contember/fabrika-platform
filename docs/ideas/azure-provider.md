@@ -209,7 +209,7 @@ namespace resources it owns.
 ### A. Shared prerequisites
 
 All of [the shared list](cloud-providers.md#the-shared-prerequisites), N6 included. For Azure in particular: N2's part
-writer is `Put Block`/`Put Block List` under the ACR upload SAS with an explicit `x-ms-version`; N3's image is
+writer is `Put Block`/`Put Block List` under the ACR upload SAS in blocks of 4 MiB with no `x-ms-version` of its own (ADR-0096); N3's image is
 `linux/amd64` with the two Azure roots; N5's credential source is an Entra token from the managed identity endpoint; N6
 is the Blob adapter itself.
 
@@ -221,7 +221,7 @@ derived from its ids and never registered, and a marker is recorded before each 
 
 1. **`packages/provider-azure/`**: package, `CLAUDE.md`, `tsconfig` files, root reference; `.` first, `/cli` and
    `/installation` with their steps.
-2. **`src/codecs.ts`**: target (subscription, resource group, location, registry, environment; the app's own names are
+2. **`src/codecs.ts`**: target (subscription, resource group, location, registry; the app's own names are
    derived), artifact (the contract only), namespace target, checkpoint
    `{ buildToken?, runId?, migrationRequested?, jobExecution?, appUpdateRequested? }` under 16 KiB (the revision's
    suffix is derived from `buildToken`).
