@@ -23,19 +23,19 @@ const NAMESPACE = 'Microsoft.App'
 const IDENTITY_NAMESPACE = 'Microsoft.ManagedIdentity'
 
 /** A container app's or a job's name: lowercase letters, digits and single hyphens, a letter first, 2 to 32. */
-const APP_NAME = /^[a-z](?:-?[a-z0-9]){1,31}$/
+const APP_NAME = /^(?=.{2,32}$)[a-z](?:-?[a-z0-9])+$/
 /** A revision's name: its app's, `--`, and a suffix of lowercase letters, digits and single hyphens. */
-const REVISION_NAME = /^[a-z](?:-?[a-z0-9]){1,31}--[a-z](?:-?[a-z0-9]){0,63}$/
+const REVISION_NAME = /^(?=.{2,32}--)[a-z](?:-?[a-z0-9])+--(?=.{1,64}$)[a-z](?:-?[a-z0-9])*$/
 /** A revision's suffix as a deploy derives one. */
 const REVISION_SUFFIX = /^[a-z][a-z0-9]{0,23}$/
 /** A job execution's name, which Container Apps chooses from the job's. */
-const EXECUTION_NAME = /^[a-z](?:-?[a-z0-9]){1,62}$/
+const EXECUTION_NAME = /^(?=.{2,63}$)[a-z](?:-?[a-z0-9])+$/
 /** A location. */
 const LOCATION = /^[a-z][a-z0-9]{1,31}$/
 /** A user-assigned identity's name. */
 const IDENTITY_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/
 /** A container's name inside a template. */
-const CONTAINER_NAME = /^[a-z](?:-?[a-z0-9]){0,62}$/
+const CONTAINER_NAME = /^(?=.{1,63}$)[a-z](?:-?[a-z0-9])*$/
 /** A registry's login server in the public cloud. */
 const REGISTRY_SERVER = /^[a-z0-9]{5,50}\.azurecr\.io$/
 /** An image by digest: `<registry>.azurecr.io/<repository>@sha256:<64 hex>`. */
@@ -43,7 +43,7 @@ const IMAGE_BY_DIGEST = /^[a-z0-9]{5,50}\.azurecr\.io\/(?=[^@]{1,255}@)[a-z0-9]+
 /** An environment variable's name. */
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,254}$/
 /** A secret's name inside an app: lowercase letters, digits and single hyphens. */
-const SECRET_NAME = /^[a-z0-9](?:-?[a-z0-9]){0,62}$/
+const SECRET_NAME = /^(?=.{1,63}$)[a-z0-9](?:-?[a-z0-9])*$/
 /** A probe's path: an absolute path without a query. */
 const PROBE_PATH = /^\/[A-Za-z0-9._~/-]{0,255}$/
 const MAX_VALUE_BYTES = 64 * 1024
