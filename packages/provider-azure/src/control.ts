@@ -20,7 +20,7 @@
 //   it. They belong to the app, not to a revision (Microsoft's "Manage secrets"): the PUT replaces the app's whole set
 //   at once, and a revision that already runs reads a changed value when its replicas next restart. So while a deploy
 //   rolls out, and after one whose revision never became ready, the old revision may come to read the new values, and
-//   a secret the new deploy dropped is gone for it too. Names kept per run would end that; it is an open decision.
+//   a secret the new deploy dropped is gone for it too. Names stay stable across deploys all the same: decided, and checked live first.
 //   No value reaches a log, an error or a checkpoint.
 // - No dev environment, no workspace sandbox, no managed secrets capability: Control refuses what a provider does not
 //   offer.

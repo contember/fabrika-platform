@@ -120,7 +120,9 @@ them in older API versions), which is why the guide says to deploy it once.
 - Secrets of a container app belong to the app, not to a revision: a `PUT` replaces the whole set, it makes no
   revision by itself, and a revision that already runs reads a changed value when its replicas restart. A deploy
   therefore changes what the old revision may read while it still serves, and a deploy that failed leaves its secrets
-  behind. Whether to name secrets per run is an open decision.
+  behind. The decision: a secret keeps one stable name across deploys, and nothing is named per run. What that means
+  for a revision that serves again after a failed or reverted deploy is unverified; live checks 6 and 7 settle it, and
+  the naming is revisited only if they show the old revision reading values it must not.
 - The naming rules: an app's and a job's name of at most 32 lowercase letters, digits and single hyphens; a
   registry's of 5 to 50; a resource group's of at most 90.
 
@@ -133,10 +135,11 @@ them in older API versions), which is why the guide says to deploy it once.
 4. A job's `start` with an override, and that its answer names the execution.
 5. A container app's `PUT` twice with one suffix, and the revision's states through a failed start.
 6. A `PUT` that changes a secret's value while the old revision serves: what the old revision reads before and after
-   a restart of its replicas.
+   a restart of its replicas. Then a deploy that fails after writing its secrets: which values the previous revision,
+   still serving, reads after a restart. This is what the stable secret names rest on.
 7. A `PUT` that drops a secret the old revision still references: whether Azure refuses it, and what the old
    revision does if not.
-8. A pull by an environment's identity from a registry in the `rbac-abac` mode: that its own repository is read, and
+8. A pull by an environment's identity from a registry in the `AbacRepositoryPermissions` mode: that its own repository is read, and
    that another environment's is refused.
 9. A managed environment's `PUT` in a delegated /27 subnet, its provisioning states on the way, and a second
    environment's subnet with an overlapping prefix.
