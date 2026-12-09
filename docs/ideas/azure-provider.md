@@ -215,9 +215,14 @@ is the Blob adapter itself.
 
 ### B. The Azure package, in order
 
-Steps 1 to 3 are built (`packages/provider-azure`, private until it can deploy). Where the AWS provider, built since
-this page was written, learned something this list did not know, the AWS code wins: an environment's own resources are
-derived from its ids and never registered, and a marker is recorded before each submitting call.
+Steps 1 to 5 are built (`packages/provider-azure`, private until it can deploy), and of steps 6 to 8 the clients and
+the pure renderers: the Container Registry and Container Apps clients over a fake Resource Manager, an environment's
+derived names, and its container app and job rendered from the image. Not built: the build step itself (how the
+rendered `Dockerfile` and the source-map bearer reach a registry task needs a live registry to settle) and everything
+from step 9 on. The file names below are the plan's; the package's `CLAUDE.md` lists the modules as they are. Where
+the AWS provider, built since this page was written, learned something this list did not know, the AWS code wins: an
+environment's own resources are derived from its ids and never registered, a marker is recorded before each submitting
+call, and the init commands run as one-off executions, never in every replica.
 
 1. **`packages/provider-azure/`**: package, `CLAUDE.md`, `tsconfig` files, root reference; `.` first, `/cli` and
    `/installation` with their steps.
