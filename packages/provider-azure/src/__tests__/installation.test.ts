@@ -4,7 +4,7 @@
 import { describe, expect, test } from 'bun:test'
 import { REPOSITORY_READER_ROLE } from '../azure/placement'
 import { azurePlanOutput, installationCli, parseAzurePlanArgs, readAzureInstallationGuide } from '../installation'
-import { type AzureInstallationChoices, azureControlVariables, azureInstallationModel } from '../installation/model'
+import { azureControlVariables, type AzureInstallationChoices, azureInstallationModel } from '../installation/model'
 import { azureFoundationTemplate, CONTRIBUTOR_ROLE, ROLE_ASSIGNER_ROLE, roleAssignerCondition } from '../installation/template'
 
 const choices: AzureInstallationChoices = {
@@ -103,9 +103,9 @@ describe('the foundation template', () => {
 		const condition = roleAssignerCondition()
 		const constrained = (attribute: string): string =>
 			`(${attribute}[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${REPOSITORY_READER_ROLE}} AND ${attribute}[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})`
-		expect(condition).toBe(
-			`((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR ${constrained('@Request')}) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR ${constrained('@Resource')})`,
-		)
+		const guarded = (action: string, attribute: string): string =>
+			`((!(ActionMatches{'Microsoft.Authorization/roleAssignments/${action}'})) OR ${constrained(attribute)})`
+		expect(condition).toBe([guarded('write', '@Request'), guarded('delete', '@Resource')].join(' AND '))
 	})
 })
 

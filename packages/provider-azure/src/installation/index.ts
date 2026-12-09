@@ -113,5 +113,5 @@ export const installationCli: InstallationCli = {
 	},
 }
 
-export { type AzureInstallationChoices, type AzureInstallationModel, azureControlVariables, azureInstallationModel } from './model'
+export { azureControlVariables, type AzureInstallationChoices, type AzureInstallationModel, azureInstallationModel } from './model'
 export { type AzureFoundationTemplate, azureFoundationTemplate, roleAssignerCondition } from './template'
