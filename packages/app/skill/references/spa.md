@@ -372,6 +372,9 @@ export function EditTask(
   `useDownload(api.reports.exportProject)`:
   `mutate(input)` saves the file and answers it, with the same state and error union. It runs on the provider's client,
   so a screen test downloads over the kit; never call `download(api.…)` of the module's client from a screen.
+  `fetchFile(api.…, input)` of `@fabrika/app/client` answers the same file and saves nothing, for code that builds one
+  file of several (a ZIP of exports); it has no hook, so run it in a function that takes the client and call that
+  through `useAction`.
 
 ## Who is signed in: useCaller and Can
 

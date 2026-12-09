@@ -2023,7 +2023,11 @@ const shared = createClient(contract, 'shared', { key }) // POST /s/api/<procedu
 - **Files.** An input whose fields hold a `Blob` goes as `multipart/form-data`: the JSON of the other fields first,
   then each file under its field's name; an input with none stays JSON. A file field's type is a `Blob` on the client.
   A procedure whose output is a file (or an `attachment()`) is no function: `download(api.x, input)` fetches it with
-  the caller's credential and answers a `DownloadedFile` (a `File` with `blob()`, `stream()` and `save()`), and a `GET`
+  the caller's credential and answers a `DownloadedFile` (a `File` with `blob()`, `stream()` and `save()`). In a browser
+  `download` also offers an `attachment()` as a download under its declared name; a file output it only answers.
+  `fetchFile(api.x, input)` is the same call, with the same input, credential and refusal, that offers nothing: a page
+  that packs several attachments into one archive, or shows one, reads the bytes (`arrayBuffer()`) and saves only its
+  own result. A `GET`
   one also has `api.x.url(input)`, the URL a same-origin page links to (`<img src>`, `<a download>`). A client with a
   key has no `url`: a key never goes into a URL, so a link page downloads.
 - **`redirect()`.** The client sends `Accept: application/json`, so a `redirect()` procedure answers it `{ to }`
