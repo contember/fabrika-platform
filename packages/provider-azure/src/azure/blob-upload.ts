@@ -40,7 +40,14 @@ const RETRYABLE_STATUS: ReadonlySet<number> = new Set([408, 429, 500, 502, 503, 
 /** A storage account's name as a host label: 3 to 24 lowercase letters and digits. */
 const ACCOUNT = /^[a-z0-9]{3,24}$/
 
+/** The wait before the first repeat of a request; each further repeat waits as much longer again. */
+export const BLOB_RETRY_BACKOFF_MS = 500
+/** A host suffix: a period, then a host name. */
+const HOST_SUFFIX = /^(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){2,8}$/
+
 export interface BlobBlockWriterOptions {
+	/** `BLOB_RETRY_BACKOFF_MS` by default; a test's shorter one. */
+	readonly retryBackoffMs?: number
 	readonly fetch?: (input: string, init: RequestInit) => Promise<Response>
 	/** The deadline of one request. */
 	readonly timeoutMs?: number
@@ -61,6 +68,7 @@ export interface BlobBlockWriter {
  * (`<account><suffix>`), a container and a blob in the path, a signature in the query, no credentials and no fragment.
  */
 export function isBlobUploadUrl(uploadUrl: string, hostSuffix: string = BLOB_HOST_SUFFIX): boolean {
+	if (!HOST_SUFFIX.test(hostSuffix)) return false
 	if (!uploadUrl.startsWith('https://') || uploadUrl.includes('#') || uploadUrl.length > 4096) return false
 	let url: URL
 	try {
@@ -91,6 +99,10 @@ async function drained(response: Response): Promise<void> {
  * failed request is an `AzureError` with Blob Storage's error code, the status and the request id, never the URL.
  */
 export function blobBlockWriter(uploadUrl: string, options: BlobBlockWriterOptions = {}): BlobBlockWriter {
+	// A suffix without its leading period would take `evilblob.core.windows.net` for the account `evil`.
+	if (options.hostSuffix !== undefined && !HOST_SUFFIX.test(options.hostSuffix)) {
+		throw new Error('Blob Storage: the host suffix is not a period and a host name')
+	}
 	if (!isBlobUploadUrl(uploadUrl, options.hostSuffix)) throw new Error('Blob Storage: the upload URL is not a signed blob URL')
 	const send = options.fetch ?? ((input: string, init: RequestInit) => fetch(input, init))
 	let written = 0
@@ -132,6 +144,21 @@ export function blobBlockWriter(uploadUrl: string, options: BlobBlockWriterOptio
 		throw fail(ERROR_CODE.test(code) ? code : 'unknown', response.status, requestId, RETRYABLE_STATUS.has(response.status))
 	}
 
+	/** Waits `ms`, or fails as `aborted` once `signal` aborts. */
+	const backoff = (ms: number, signal: AbortSignal, operation: string): Promise<void> =>
+		new Promise((resolve, reject) => {
+			const aborted = (): void => {
+				clearTimeout(timer)
+				reject(new AzureError(operation, 'aborted', 0, null, false))
+			}
+			const timer = setTimeout(() => {
+				signal.removeEventListener('abort', aborted)
+				resolve()
+			}, ms)
+			if (signal.aborted) aborted()
+			else signal.addEventListener('abort', aborted, { once: true })
+		})
+
 	/** `put`, sent again while Blob Storage answers a retryable error: each of these requests is idempotent. */
 	const repeated = async (
 		operation: string,
@@ -147,6 +174,8 @@ export function blobBlockWriter(uploadUrl: string, options: BlobBlockWriterOptio
 				return
 			} catch (error) {
 				if (!(error instanceof AzureError) || !error.retryable || attempt >= BLOB_BLOCK_ATTEMPTS) throw error
+				// A throttling account refuses an immediate repeat too: wait, longer each time, under the caller's signal.
+				await backoff(attempt * (options.retryBackoffMs ?? BLOB_RETRY_BACKOFF_MS), signal, operation)
 				attempt += 1
 			}
 		}
@@ -180,12 +209,14 @@ export function blobBlockWriter(uploadUrl: string, options: BlobBlockWriterOptio
 			if (upload.last.byteLength > BLOB_BLOCK_BYTES || (written > 0 && upload.last.byteLength === 0)) {
 				throw new Error('Blob Storage: a last part of another size')
 			}
-			completeCalled = true
+			// Marked only once it succeeded: every request below leaves the same blob when sent again, so a `complete` that
+			// failed may be called again with the same upload.
 			if (written === 0) {
 				// The whole archive in one request: no block, no list.
 				const { body, md5 } = block(upload.last)
 				const headers = { 'x-ms-blob-type': 'BlockBlob', 'content-md5': md5, 'content-type': 'application/gzip' }
 				await repeated('Blob.PutBlob', '', headers, body, signal)
+				completeCalled = true
 				return
 			}
 			await putBlock(written, upload.last, signal)
@@ -194,6 +225,7 @@ export function blobBlockWriter(uploadUrl: string, options: BlobBlockWriterOptio
 			// The same list committed twice leaves the same blob, so a retryable answer is sent again.
 			const headers = { 'content-type': 'application/xml', 'x-ms-blob-content-type': 'application/gzip' }
 			await repeated('Blob.PutBlockList', 'comp=blocklist', headers, list, signal)
+			completeCalled = true
 		},
 		abort() {
 			return Promise.resolve()

@@ -10,6 +10,8 @@
 
 import { type JsonValue, MAX_PROVIDER_STATE_BYTES, type ProviderCodec } from '@fabrika/provider-contract'
 import { z } from 'zod'
+// A registry's name and a run's id are the registry client's forms: one rule for what is stored and what is sent.
+import { REGISTRY, RUN_ID } from './azure/acr'
 
 /** The provider id an envelope and an authored config carry. */
 export const AZURE_PROVIDER = 'azure'
@@ -24,18 +26,11 @@ const SUBSCRIPTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const RESOURCE_GROUP = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,88}[A-Za-z0-9_-])?$/
 /** A location's name as Resource Manager spells it: `germanywestcentral`, `westeurope`, `eastus2`. */
 const LOCATION = /^[a-z][a-z0-9]{1,31}$/
-/** A container registry's name: 5 to 50 letters and digits, lowercase as its login server spells it. */
-const REGISTRY = /^[a-z0-9]{5,50}$/
 /**
  * A Container Apps environment's name as the installation creates one: lowercase letters, digits and single hyphens, a
  * letter first, a letter or digit last, 2 to 32 (the rule of a container app's name, narrower than an environment's).
  */
 const MANAGED_ENVIRONMENT = /^(?=.{2,32}$)[a-z](?:-?[a-z0-9])+$/
-/**
- * A registry run's id, which ACR Tasks chooses: the reference's sample is a UUID, the CLI shows short ones (`cf1`), so
- * letters, digits and hyphens, at most 64.
- */
-const RUN_ID = /^(?=.{1,64}$)[A-Za-z0-9](?:-?[A-Za-z0-9])*$/
 /** A job execution's name: its job's name and a suffix Container Apps adds, a container app's characters, at most 63. */
 const JOB_EXECUTION = /^(?=.{2,63}$)[a-z](?:-?[a-z0-9])+$/
 /** A caller-chosen token: a lowercase UUID. */
@@ -95,7 +90,8 @@ export interface AzureNamespaceTarget {
  *
  * - `buildToken`, written before `scheduleRun`: the tag of the image the run pushes, and the name of the source it
  *   builds from. `runId` once the registry answered. `scheduleRun` takes no idempotency token, so a successor that
- *   finds the token without a `runId` must find the run the token started, never schedule a second one blindly.
+ *   finds the token without a `runId` never schedules a second one, and cannot find the first either (a run names
+ *   nothing of its request until it has pushed): the deploy fails, and the image the lost run may push runs nowhere.
  * - `migrationRequested`, written before the migration job's `start`; `jobExecution` once Container Apps answered with
  *   the execution's name. `start` takes no token either: a successor reads the job's executions for the run's image.
  * - `appUpdateRequested`, written before the container app's PUT. The PUT names its revision `<app>--<suffix>` with a

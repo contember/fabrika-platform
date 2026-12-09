@@ -204,6 +204,13 @@ describe('the Container Registry client', () => {
 		expect(calls).toHaveLength(1)
 	})
 
+	test('a run the client cannot read is left out of the listing, never a failure of the whole', async () => {
+		const later = { properties: { runId: 'cf3', status: 'Paused' } }
+		const odd = { properties: { runId: 'not a run id', status: 'Running' } }
+		const { acr } = client({ [`GET ${BASE}/runs`]: () => ({ value: [later, run('cf2', 'Running'), odd, 'text'] }) })
+		expect(await acr.listRuns(20)).toEqual([{ runId: 'cf2', state: 'running', images: [] }])
+	})
+
 	test('cancels a run, and an unknown one needs no cancel', async () => {
 		const { acr, calls } = client({
 			[`POST ${BASE}/runs/cf1/cancel`]: () => armAnswer(202),
