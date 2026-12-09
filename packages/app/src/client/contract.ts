@@ -391,7 +391,7 @@ export type DownloadInput<I> = [I] extends [InputSchema] ? [input: SchemaInput<I
 /**
  * Calls a procedure that answers a file (an attachment, or a `file('<kind>')` output) with the caller's credential, and
  * answers the file: `blob()`, `stream()`, `save()`. An attachment is also offered as a download in a browser, under the
- * declared name. A refusal is an `RpcError`.
+ * declared name; `fetchFile` is the same call without that offer. A refusal is an `RpcError`.
  */
 export function download<I>(procedure: AttachmentProcedure<I> | FileProcedure<I>, ...input: DownloadInput<I>): Promise<DownloadedFile> {
 	if (!downloads.has(procedure)) {
@@ -400,8 +400,23 @@ export function download<I>(procedure: AttachmentProcedure<I> | FileProcedure<I>
 	return downloadFile(procedure, input[0])
 }
 
-/** `download` of any file procedure of a client, its input unchecked: the provider's `useDownload` runs it. */
-export async function downloadFile(procedure: object, input: unknown): Promise<DownloadedFile> {
+/**
+ * `download` that never offers the file as a download: the same call, credential and refusal, and the answer is the file
+ * alone. For a page that does something else with an attachment than save it (packs several into one archive, shows a
+ * preview); the file's own `save()` still offers it.
+ */
+export function fetchFile<I>(procedure: AttachmentProcedure<I> | FileProcedure<I>, ...input: DownloadInput<I>): Promise<DownloadedFile> {
+	if (!downloads.has(procedure)) {
+		return Promise.reject(new Error(`'${procedure.id}' answers no file`))
+	}
+	return downloadFile(procedure, input[0], false)
+}
+
+/**
+ * `download` of any file procedure of a client, its input unchecked: the provider's `useDownload` runs it. `save: false`
+ * is `fetchFile`: an attachment is not offered as a download.
+ */
+export async function downloadFile(procedure: object, input: unknown, save = true): Promise<DownloadedFile> {
 	const request = downloads.get(procedure)
 	if (request === undefined) {
 		throw new Error('download takes a procedure of a client createClient or createGroupClient made that answers a file')
@@ -411,7 +426,7 @@ export async function downloadFile(procedure: object, input: unknown): Promise<D
 		? await exchangeFile(doFetch, withParams(request.url, input), getRequestOf(request.options), request.bounce)
 		: await exchangeFile(doFetch, request.url, requestOf(request.options, input, undefined), request.bounce)
 	const file = new DownloadedFile([body], request.filename ?? dispositionName(disposition) ?? 'download', { type: body.type })
-	if (request.filename !== null) {
+	if (save && request.filename !== null) {
 		saveFile(file)
 	}
 	return file

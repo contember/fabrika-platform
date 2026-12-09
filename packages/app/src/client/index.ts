@@ -15,6 +15,7 @@ export {
 	download,
 	DownloadedFile,
 	type DownloadInput,
+	fetchFile,
 	type FileProcedure,
 	type GroupClient,
 	type GroupMount,

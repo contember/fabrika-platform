@@ -173,7 +173,9 @@ export const attachments = app.group({ callers: ['human'] }, (r) => ({
 The SPA calls them through the typed client, never a hand-written `fetch`. `api.attachments.download.url(input)` is
 the URL of a `GET` file procedure for a same-origin page (`<img src>`, `<a download>`), and
 `download(api.attachments.download, input)` of `@fabrika/app/client` fetches it with the caller's credential and
-answers a file (`blob()`, `stream()`, `save()`).
+answers a file (`blob()`, `stream()`, `save()`). `fetchFile(api.<procedure>, input)` is the same call for an
+`attachment()` procedure whose file the page must not save (it goes into a ZIP the page builds): `download` offers an
+attachment as a download, `fetchFile` only answers it.
 
 ```ts web/attachments.ts
 import { createClient, RpcError } from '@fabrika/app/client'

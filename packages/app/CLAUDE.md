@@ -159,7 +159,7 @@ src/
   react/              @fabrika/app/react — browser-safe; React is an optional peer dependency (ADR-0052)
     provider.tsx      FabrikaProvider: the clients by mount, the cache, the caller document, the page's error reporting
                       (reportErrors); a procedure's input checked first
-    hooks.ts          useQuery (keepPrevious: an offset list), useInfiniteQuery, useMutation, useAction, useDownload,
+    hooks.ts          useQuery (keepPrevious: an offset list), useInfiniteQuery, useMutation, useAction, useDownload, useFetchFile,
                       useInvalidate, skip
     testing.ts        @fabrika/app/react/testing: installDom (happy-dom over Bun's web platform, no navigation),
                       type, controlByLabel, waitForText; happy-dom's registrator is an optional peer dependency
@@ -716,7 +716,8 @@ vocabulary (`packages/db/CLAUDE.md`).
   it too. The answer
   takes the header policy like any procedure (the proxy applies it there too); `Content-Type` and the
   `Content-Disposition` of `files/treatment.ts`'s `contentDisposition` stay. The client's attachment procedure is
-  not a function: `download(api.<procedure>, input)` posts, saves the file in a browser and answers it as a `File`.
+  not a function: `download(api.<procedure>, input)` posts, saves the file in a browser and answers it as a `File`;
+  `fetchFile(api.<procedure>, input)` is the same call that saves nothing.
 - **Every handler's `ctx.signal` ends with its request** (`handlerSignal` in `bounded.ts`): the request's own signal
   (the client left, the runtime closed the connection) or `REQUEST_BUDGET_MS`, which equals `Bun.serve`'s default
   `idleTimeout`. A procedure commits only while it is live (`request_cancelled` otherwise). A webhook delivery gets one

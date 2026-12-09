@@ -1,7 +1,7 @@
 // An `attachment()` output: the handler returns rows and the framework answers a CSV file, quoted per RFC 4180, every
 // text cell that a spreadsheet would run as a formula escaped first, and nothing sent when the file outgrows its limit.
 
-import { createClient, download, RpcError } from '@fabrika/app/client'
+import { createClient, download, DownloadedFile, fetchFile, RpcError } from '@fabrika/app/client'
 import { attachment, compileContract, ContractError, defineContract, parseContractArtifact } from '@fabrika/app/contract'
 import { testKit } from '@fabrika/app/testing'
 import type { AttachmentShape } from '@fabrika/auth-core'
@@ -411,5 +411,66 @@ describe('the client downloads the file', () => {
 
 	test('download takes only a client procedure that answers a file', async () => {
 		await expect(download({ id: 'api.forged', filename: 'x.csv' })).rejects.toThrow("'api.forged' answers no file")
+	})
+})
+
+/** Runs `run` on a page whose document records the downloads its links offer, by file name. */
+async function onPage<T>(run: () => Promise<T>): Promise<{ readonly offered: string[]; readonly answer: T }> {
+	const offered: string[] = []
+	const page = {
+		createElement: () => ({
+			href: '',
+			download: '',
+			click(): void {
+				offered.push(this.download)
+			},
+		}),
+	}
+	const before: unknown = Reflect.get(globalThis, 'document')
+	Reflect.set(globalThis, 'document', page)
+	try {
+		return { offered, answer: await run() }
+	} finally {
+		if (before === undefined) {
+			Reflect.deleteProperty(globalThis, 'document')
+		} else {
+			Reflect.set(globalThis, 'document', before)
+		}
+	}
+}
+
+describe('the client fetches the file without saving it', () => {
+	const client = () => {
+		const kit = testKit(app)
+		const caller = kit.testCaller([{ role: 'reviewer', scope: { type: 'workspace', value: 'w1' } }])
+		return createClient(contract, 'api', { fetch: kit.browser(caller) })
+	}
+
+	test('download(api.<procedure>, input) offers the attachment as a download on a page', async () => {
+		const api = client()
+		const { offered, answer } = await onPage(() => download(api.candidates, { workspaceId: 'w1', names: NAMES }))
+		expect(offered).toEqual(['candidates.csv'])
+		expect(decoded(new Uint8Array(await answer.arrayBuffer()))).toBe(EXPECTED)
+	})
+
+	test('fetchFile(api.<procedure>, input) answers the same file and offers nothing; its save() offers it', async () => {
+		const api = client()
+		const { offered, answer: file } = await onPage(() => fetchFile(api.candidates, { workspaceId: 'w1', names: NAMES }))
+		expect(offered).toEqual([])
+		expect(file).toBeInstanceOf(DownloadedFile)
+		expect(file.name).toBe('candidates.csv')
+		expect(file.type).toStartWith('text/csv')
+		expect(decoded(new Uint8Array(await file.arrayBuffer()))).toBe(EXPECTED)
+		const saved = await onPage(() => Promise.resolve(file.save()))
+		expect(saved.offered).toEqual(['candidates.csv'])
+	})
+
+	test('a refused fetchFile is an RpcError, and it takes only a client procedure that answers a file', async () => {
+		const kit = testKit(app)
+		const guest = kit.testCaller([{ role: 'guest', scope: { type: 'workspace', value: 'w1' } }])
+		const api = createClient(contract, 'api', { fetch: kit.browser(guest) })
+		const refusal = await fetchFile(api.candidates, { workspaceId: 'w1', names: NAMES }).catch((error: unknown) => error)
+		expect(refusal instanceof RpcError ? refusal.httpStatus : null).toBe(403)
+		await expect(fetchFile({ id: 'api.forged', filename: 'x.csv' })).rejects.toThrow("'api.forged' answers no file")
 	})
 })

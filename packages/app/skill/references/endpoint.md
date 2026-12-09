@@ -626,6 +626,11 @@ above is one. `format: 'xlsx'` writes a spreadsheet instead, from the same rows.
 - A mutation may declare `sql: 'read'`: its statements only read, and its handles still write.
 - The SPA calls `download(api.reports.exportProject, { projectId })` from `@fabrika/app/client`: it saves the file and
   answers it as a `File`. `api.reports.exportProject` is not a function. A refusal is an `RpcError`.
+- A page that does something else with the file than save it (packs several exports into one ZIP, shows a preview)
+  calls `fetchFile(api.reports.exportProject, { projectId })` from `@fabrika/app/client` instead (a screen, through
+  `useFetchFile` of `@fabrika/app/react`): the same call and the same `File`, and the browser saves nothing. Pass it on
+  as the `Blob` it is or read a large one through `stream()`; `arrayBuffer()` copies the whole file into memory. Its
+  `save()` still offers it.
 - An export (`app.export`) answers JSON only; an `attachment()` is for an RPC or a link procedure.
 
 ## Rows outside the capability: `unscoped`

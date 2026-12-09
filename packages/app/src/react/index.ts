@@ -14,6 +14,7 @@ export {
 	skip,
 	useAction,
 	useDownload,
+	useFetchFile,
 	useInfiniteQuery,
 	useInvalidate,
 	useMutation,

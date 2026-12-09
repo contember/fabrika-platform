@@ -11,12 +11,13 @@ import {
 	skip,
 	useAction,
 	useDownload,
+	useFetchFile,
 	useInfiniteQuery,
 	useInvalidate,
 	useMutation,
 	useQuery,
 } from '@fabrika/app/react'
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { act, Component, type ReactNode, useState } from 'react'
 import { z } from 'zod/v4'
 import { contract } from './fixture'
@@ -552,6 +553,49 @@ describe('useDownload', () => {
 		expect(files.map((file) => file.name)).toEqual(['notes.csv'])
 		expect(await files[0]?.text()).toBe('title\r\nFirst\r\n')
 		await view.unmount()
+	})
+})
+
+describe('useFetchFile', () => {
+	test("fetches an attachment through the provider's client, never the module's, and offers no download", async () => {
+		const calls: string[] = []
+		const fetch: RpcFetch = (url, init) => {
+			calls.push(`${new URL(String(url), 'http://app.test').pathname} ${typeof init?.body === 'string' ? init.body : ''}`)
+			return Promise.resolve(new Response('title\r\nFirst\r\n', { headers: { 'Content-Type': 'text/csv; charset=utf-8' } }))
+		}
+		const api = createClient(contract, 'api', { fetch })
+		const packed: string[] = []
+		function Pack(): ReactNode {
+			const fetchExport = useFetchFile(names.notes.export)
+			const pack = useAction(async (workspaces: readonly string[]) => {
+				for (const workspaceId of workspaces) {
+					const file = await fetchExport({ workspaceId })
+					packed.push(`${file.name} ${await file.text()}`)
+				}
+			})
+			return (
+				<button type="button" data-status={pack.status} onClick={() => void pack.mutate(['w1', 'w2'])}>
+					Pack
+				</button>
+			)
+		}
+		const offers = spyOn(URL, 'createObjectURL')
+		try {
+			const view = await mount(
+				<FabrikaProvider clients={[api]}>
+					<Pack />
+				</FabrikaProvider>,
+			)
+			await press(view.container.querySelector('button'))
+			await settle()
+			expect(calls).toEqual(['/api/notes.export {"workspaceId":"w1"}', '/api/notes.export {"workspaceId":"w2"}'])
+			expect(view.container.querySelector('button')?.getAttribute('data-status')).toBe('success')
+			expect(packed).toEqual(['notes.csv title\r\nFirst\r\n', 'notes.csv title\r\nFirst\r\n'])
+			expect(offers).not.toHaveBeenCalled()
+			await view.unmount()
+		} finally {
+			offers.mockRestore()
+		}
 	})
 })
 

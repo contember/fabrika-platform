@@ -4,7 +4,7 @@
 // everywhere; the requests skip cleanly when FABRIKA_TEST_POSTGRES_URL is unset. A real bucket backs the object store
 // when FABRIKA_TEST_S3_* is set.
 
-import { createClient, download, DownloadedFile } from '@fabrika/app/client'
+import { createClient, download, DownloadedFile, fetchFile } from '@fabrika/app/client'
 import { compileContract, GENERATED_FILE_PREFIX, GENERATED_ROW_PREFIX } from '@fabrika/app/contract'
 import { serve } from '@fabrika/app/implement'
 import { testKit } from '@fabrika/app/testing'
@@ -229,6 +229,11 @@ if (postgres !== null) {
 			expect(file).toBeInstanceOf(DownloadedFile)
 			expect(file.name).toBe('brief.pdf')
 			expect(new Uint8Array(await file.blob().arrayBuffer())).toEqual(PDF)
+			// A file output is never offered as a download, so `fetchFile` answers what `download` does.
+			const fetched = await fetchFile(api.attachments.download, { dealId: 'd1', id: saved.id })
+			expect(fetched).toBeInstanceOf(DownloadedFile)
+			expect(fetched.name).toBe('brief.pdf')
+			expect(new Uint8Array(await fetched.arrayBuffer())).toEqual(PDF)
 		})
 
 		test('sends an input whose every file is left out as JSON', async () => {
