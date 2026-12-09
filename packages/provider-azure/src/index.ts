@@ -48,5 +48,16 @@ export {
 	type AzureRunCheckpoint,
 	azureRunCheckpointCodec,
 } from './codecs'
+export {
+	AZURE_DEPLOY_STEPS,
+	azureDeploy,
+	type AzureDeployClients,
+	type AzureDeployInput,
+	type AzureDeployResult,
+	type AzureDeployStep,
+	type AzureDeployStepId,
+	type AzureSourceUpload,
+} from './deploy'
 export { type AzureEnvironmentResources, azureEnvironmentResources, azureImageReference, azureRevisionSuffix } from './resources'
+export { AZURE_RUN_DEADLINE_MS, azureRunAttempt, type AzureRunAttemptInput, parseAzureCheckpoint, type RecordedCheckpoint } from './run-attempt'
 export { AZURE_APPLICATION_PORT, azureSecretName, type AzureWorkloadInput, type AzureWorkloads, azureWorkloads } from './workloads'

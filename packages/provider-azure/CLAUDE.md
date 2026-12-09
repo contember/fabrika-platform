@@ -33,6 +33,16 @@ bun test
   `<repository>:run-<buildToken>`. The source-map bearer is a secret value of the run and a BuildKit secret of the
   build, never a build argument. The registry renders values into the YAML as text, so each is held to a form that
   cannot leave its quotes. Unverified against a registry (the list is at the head of the file).
+- **`run-attempt.ts`**: `azureRunAttempt(input)`: the Azure candidate of the shared deploy run (ADR-0044). The external
+  id is `buildToken`; the run is submitted once `appUpdateRequested` is recorded; its verdict is its own revision's
+  (`<app>--<suffix derived from the token>`), read by name, and a revision Azure does not show is waited for until
+  the deadline, never read as absent. `discard` and `stop` cancel the registry run and nothing else: an init
+  execution is never stopped, and a revision is never rolled back.
+- **`deploy.ts`**: `azureDeploy(input)`: the steps `token`, `upload`, `build`, `init`, `update`, `rollout` over
+  `runDeploy`. Neither `scheduleRun` nor a job's `start` is repeated blindly (only a refusal for rate is sent again):
+  a schedule that named no run fails the run, a start that named no execution is found as the job's new execution of
+  the run's image. The app's PUT names its revision, so it is repeatable, and one whose answer is unknown is left to
+  the rollout. The registry run's log is not relayed yet.
 - **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container
   runs as, for one resource (`ARM_TOKEN_RESOURCE`). One `GET` to `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, both read
   from the environment at each fetch; `http:` only to the loopback or a link-local address (`isIdentityEndpoint`). A
