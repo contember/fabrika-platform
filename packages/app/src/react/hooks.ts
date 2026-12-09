@@ -1,4 +1,4 @@
-// The data hooks over the typed client: `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload` and
+// The data hooks over the typed client: `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload`, `useFetchFile` and
 // `useInvalidate`. Each takes a client procedure (`api.deals.get`) as the typed name of the call; the answer comes back
 // through the procedure's own output schema, so its type is the contract's.
 
@@ -177,7 +177,18 @@ export function useDownload<I>(procedure: AttachmentProcedure<I> | FileProcedure
 	return useRun(run, NOTHING_AFTER)
 }
 
-const NOTHING_AFTER = (): Promise<void> => Promise.resolve()
+/**
+ * `fetchFile` of an attachment or file procedure through the provider's client of its mount: a function that answers
+ * the file and saves nothing, for a screen that makes one file of several (a ZIP of exports). It keeps no state and
+ * rejects with the refusal; run the whole of the work through `useAction` for the state and the error union.
+ */
+export function useFetchFile<I>(procedure: AttachmentProcedure<I> | FileProcedure<I>): (...input: DownloadInput<I>) => Promise<DownloadedFile> {
+	const fabrika = useFabrika('useFetchFile')
+	const run = useMemo(() => fabrika.attachment(procedure, 'useFetchFile', false), [fabrika, procedure])
+	return useCallback((...input) => run(input[0]), [run])
+}
+
+const NOTHING_AFTER =(): Promise<void> => Promise.resolve()
 
 export type MutationResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: FabrikaError }
 

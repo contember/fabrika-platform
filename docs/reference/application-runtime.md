@@ -2026,10 +2026,12 @@ const shared = createClient(contract, 'shared', { key }) // POST /s/api/<procedu
   the caller's credential and answers a `DownloadedFile` (a `File` with `blob()`, `stream()` and `save()`). In a browser
   `download` also offers an `attachment()` as a download under its declared name; a file output it only answers.
   `fetchFile(api.x, input)` is the same call, with the same input, credential and refusal, that offers nothing: a page
-  that packs several attachments into one archive, or shows one, reads the bytes (`arrayBuffer()`) and saves only its
-  own result. A `GET`
-  one also has `api.x.url(input)`, the URL a same-origin page links to (`<img src>`, `<a download>`). A client with a
-  key has no `url`: a key never goes into a URL, so a link page downloads.
+  that packs several attachments into one archive, or shows one, reads the file and saves only its own result. The
+  answer is one `Blob` of the whole body: pass it on as it is or read a large one through `stream()`, because
+  `arrayBuffer()` copies it into memory. In a screen, `useFetchFile(api.x)` of `@fabrika/app/react` answers that
+  function on the provider's client. A `GET` file procedure also has `api.x.url(input)`, the URL a same-origin page
+  links to (`<img src>`, `<a download>`). A client with a key has no `url`: a key never goes into a URL, so a link page
+  downloads.
 - **`redirect()`.** The client sends `Accept: application/json`, so a `redirect()` procedure answers it `{ to }`
   instead of a redirect that `fetch` would follow; the caller decides whether to navigate.
 - **`requestKey`.** `api.x(input, { requestKey })` sends the key as `Idempotency-Key`: a repeat with the same key and

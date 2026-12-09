@@ -62,8 +62,8 @@ export interface Fabrika {
 	readonly caller: CallerSource
 	/** The call of `procedure` on the provider's client of its mount. */
 	target(procedure: unknown, hook: string): ResolvedProcedure
-	/** The download of attachment `procedure` on the provider's client of its mount. */
-	attachment(procedure: unknown, hook: string): (input: unknown) => Promise<DownloadedFile>
+	/** The download of attachment `procedure` on the provider's client of its mount; `save: false` only fetches it. */
+	attachment(procedure: unknown, hook: string, save?: boolean): (input: unknown) => Promise<DownloadedFile>
 }
 
 export interface ResolvedProcedure extends StoreTarget {
@@ -121,14 +121,14 @@ function fabrika(clients: readonly object[], spa: string, fetch: RpcFetch): Fabr
 	return {
 		store: new QueryStore(toFabrikaError),
 		caller: new CallerSource(joinPath(spa, PAGE_CALLER_FILE), fetch),
-		attachment(procedure, hook) {
+		attachment(procedure, hook, save = true) {
 			const at = attachmentAt(procedure)
 			if (at === null) throw new Error(`${hook} takes an attachment procedure of a client createClient or createGroupClient made`)
 			const own = procedureAt(clientOf(at.mount, hook), at.path)
 			if (attachmentAt(own) === null || typeof own !== 'object' || own === null) {
 				throw new Error(`${hook}: '${at.mount}.${at.path}' is not an attachment procedure of the provider's client`)
 			}
-			return (input) => downloadFile(own, input)
+			return (input) => downloadFile(own, input, save)
 		},
 		target(procedure, hook) {
 			const node = clientNodeOf(procedure)

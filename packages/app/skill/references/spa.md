@@ -10,7 +10,7 @@ dependencies, `tsconfig.json` (`"jsx": "react-jsx"`) and `build-web.ts`.
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `@fabrika/app/client`        | `createClient(contract, 'api')`: one function per procedure, its answer parsed by the output schema                                                       |
 | `@fabrika/app/client`        | `createGroupClient(groupMount<typeof contract>()('api', { app, prefix }), { tasks })`: some groups; not for the hooks                                     |
-| `@fabrika/app/react`         | `FabrikaProvider`, `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload`, `useInvalidate`, `skip`, `useCaller`, `Can`, `FabrikaError` |
+| `@fabrika/app/react`         | `FabrikaProvider`, `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload`, `useFetchFile`, `useInvalidate`, `skip`, `useCaller`, `Can`, `FabrikaError` |
 | `@fabrika/app/react/testing` | `installDom`, `type`, `controlByLabel`, `waitForText`: a screen test's DOM and typing                                                                     |
 | `@fabrika/ui`                | the components below, `createRouter`, and `@fabrika/ui/styles.css`                                                                                        |
 | `@fabrika/ui/challenge`      | `Challenge`: the ALTCHA widget of a public procedure's challenge, at `challengeUrl(api.<procedure>)`; needs the `altcha` package (`public-intake.md`)     |
@@ -372,9 +372,12 @@ export function EditTask(
   `useDownload(api.reports.exportProject)`:
   `mutate(input)` saves the file and answers it, with the same state and error union. It runs on the provider's client,
   so a screen test downloads over the kit; never call `download(api.…)` of the module's client from a screen.
-  `fetchFile(api.…, input)` of `@fabrika/app/client` answers the same file and saves nothing, for code that builds one
-  file of several (a ZIP of exports); it has no hook, so run it in a function that takes the client and call that
-  through `useAction`.
+- A screen that makes one file of several (a ZIP of exports) fetches each without saving it:
+  `const fetchExport = useFetchFile(api.reports.exportProject)` answers a function on the provider's client, and
+  `await fetchExport({ projectId })` answers the file and saves nothing. Call it as often as the work needs inside one
+  `useAction(async (input) => …)`, which gives the state and the error union, and save only the result. Never call
+  `fetchFile(api.…)` of the module's client from a screen, for the same reason as `download`; `fetchFile` of
+  `@fabrika/app/client` is for a script.
 
 ## Who is signed in: useCaller and Can
 
