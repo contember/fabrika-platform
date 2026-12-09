@@ -205,7 +205,7 @@ describe('a deploy', () => {
 	})
 
 	test("is refused for what the app's or the job's request would be refused for before anything is recorded or built", async () => {
-		const cases = [
+		const cases: readonly { readonly variables: Readonly<Record<string, string>>; readonly message: string }[] = [
 			{ variables: { PORT: '8080' }, message: 'the variable PORT' },
 			{ variables: { 'not a name': 'x' }, message: "a variable's name" },
 			{ variables: { LONG: 'x'.repeat(100_000) }, message: "a variable's value is too long" },
