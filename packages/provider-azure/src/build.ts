@@ -107,12 +107,13 @@ export function azureBuildRun(input: AzureBuildInput): AcrEncodedTask {
 		{ name: BUILD_VALUES.dockerfile, value: Buffer.from(dockerfile).toString('base64'), secret: false },
 		{ name: BUILD_VALUES.image, value: `${input.repository}:${azureImageTag(input.buildToken)}`, secret: false },
 	]
+	const secrets = input.sourceMapKey === null ? [] : [{ name: BUILD_VALUES.sourceMapKey, value: input.sourceMapKey, secret: true }]
 	return {
 		kind: 'encodedTask',
 		sourcePath: input.sourcePath,
 		timeoutSeconds: AZURE_BUILD_TIMEOUT_SECONDS,
 		cpu: AZURE_BUILD_CPU,
 		taskYaml: input.sourceMapKey === null ? AZURE_BUILD_TASK : AZURE_BUILD_TASK_WITH_SECRET,
-		values: input.sourceMapKey === null ? values : [...values, { name: BUILD_VALUES.sourceMapKey, value: input.sourceMapKey, secret: true }],
+		values: [...values, ...secrets],
 	}
 }

@@ -1,15 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import {
-	AZURE_BUILD_TASK,
-	AZURE_BUILD_TASK_WITH_SECRET,
-	type AzureBuildInput,
-	azureBuildRun,
-	azureImageTag,
-	MAX_DOCKERFILE_BYTES,
-} from '../build'
+import { AZURE_BUILD_TASK, AZURE_BUILD_TASK_WITH_SECRET, type AzureBuildInput, azureBuildRun, azureImageTag, MAX_DOCKERFILE_BYTES } from '../build'
 
 const TOKEN = '019b0d2e-7c4a-7f3e-9a61-5d2c8e4b1f07'
-const DOCKERFILE = "FROM oven/bun:1.4.4@sha256:abc\nRUN echo '{{.Values.image}}' \"$HOME\"\n"
+const DOCKERFILE = 'FROM oven/bun:1.4.4@sha256:abc\nRUN echo \'{{.Values.image}}\' "$HOME"\n'
 const BEARER = 'source-map-bearer_0123456789.~'
 
 const input = (over: Partial<AzureBuildInput> = {}): AzureBuildInput => ({
@@ -65,7 +58,8 @@ describe('the build run', () => {
 		expect(refusal({ dockerfile: '' })).toContain('the Dockerfile')
 		expect(refusal({ dockerfile: 'x'.repeat(MAX_DOCKERFILE_BYTES + 1) })).toContain('the Dockerfile')
 		expect(refusal({ buildToken: 'run-1' })).toBe('Azure build: the build token is not a UUID')
-		for (const key of ['short', "bearer'with-a-quote-0123", 'bearer with spaces 0123456', 'bearer{{.Values.image}}0123', 'bearer\nline-0123456789']) {
+		const keys = ['short', "bearer'with-a-quote-0123", 'bearer with spaces 0123456', 'bearer{{.Values.image}}0123', 'bearer\nline-0123456789']
+		for (const key of keys) {
 			const message = refusal({ sourceMapKey: key })
 			expect(message).toBe('Azure build: the source-map key is not one this provider builds with')
 		}
