@@ -1033,14 +1033,15 @@ fails if that stops being true — it is the guard, not documentation of one.
   (`OAUTH_DEVICE_ATTEMPT_TTL_SECONDS`), each polled every five seconds. Starts are counted per client address first, where the composition names one (30 per 10 minutes), and only
   an admitted start counts against the client's bucket (10 000 per 10 minutes, then one minute refused): with one client
   that bucket is installation-wide and bounds a flood's rows, so it must never be small enough for a burst to fill.
-  `/oauth/device` needs an IAM login. A GET never decides. With a well-formed `user_code` in the URL and a navigation the
-  person started (`Sec-Fetch-Site` `none` or `same-origin`, or `cross-site` with `Sec-Fetch-User: ?1` on a top-level
-  document navigation: a click on another site's link; `personStarted`) it counts an entry, looks the code up and
-  goes straight to the decision, the code shown large to compare with the terminal (RFC 8628 §5.4). A signed-out
-  person-started GET sets `__Host-fabrika_device_link` (the code's hash, 10 min) on its redirect to sign in, so the
-  return from an OIDC provider, which arrives `cross-site`, does the same; the next GET spends it. Any other GET
-  renders the code form and spends nothing: another site's page cannot burn the budget by script alone, since each entry
-  it causes takes a user activation on it (a click or a keypress) or a completed sign-in (or a sign-out, then a sign-in).
+  `/oauth/device` needs an IAM login. A GET never decides. With a well-formed `user_code` in the URL and a navigation
+  the person started (`Sec-Fetch-Site` `none` or `same-origin`, or `same-site` or `cross-site` with `Sec-Fetch-User: ?1`
+  on a top-level document navigation: a click on a link on a sibling host (the console, or an application) or on another
+  site; `personStarted`) it counts an entry, looks the code up and goes straight to the decision, the code shown large
+  to compare with the terminal (RFC 8628 §5.4). A signed-out person-started GET sets `__Host-fabrika_device_link` (the
+  code's hash, 10 min) on its redirect to sign in, so the return from an OIDC provider, which arrives `cross-site`, does
+  the same; the next GET spends it. Any other GET renders the code form and spends nothing: another page, same-site or
+  cross-site, cannot burn the budget by script alone, since each entry it causes takes a user activation on it (a click
+  or a keypress) or a completed sign-in (or a sign-out, then a sign-in).
   The cookie matters only for a sign-in return the browser does not mark user-activated. The same-origin POST
   counts the entry before it looks the code up, at most twenty entries per person per 10 minutes (then
   even a right code is refused), shows the scopes, the resulting actions narrowed by the person's live permissions, a warning for a scope bound

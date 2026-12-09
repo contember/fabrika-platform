@@ -207,6 +207,7 @@ describe('the device page', () => {
 			}],
 			["sent back by IAM's own sign-in", { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }],
 			["clicked on another site's page", click],
+			["clicked on a sibling site's page (the console on the same registrable domain)", { ...click, 'sec-fetch-site': 'same-site' }],
 		]
 		for (const [, headers] of direct) {
 			const codes = await started()
@@ -221,7 +222,8 @@ describe('the device page', () => {
 			['another site, no mode or destination', { 'sec-fetch-site': 'cross-site', 'sec-fetch-user': '?1' }],
 			['another site, not a navigation', { ...click, 'sec-fetch-mode': 'no-cors' }],
 			['another site, a frame', { ...click, 'sec-fetch-dest': 'iframe' }],
-			['a sibling site, clicked', { ...click, 'sec-fetch-site': 'same-site' }],
+			['a sibling site, navigated by script (no ?1)', { ...scripted, 'sec-fetch-site': 'same-site' }],
+			['a sibling site, a frame', { ...click, 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'iframe' }],
 			['user-activated without a site', { 'sec-fetch-user': '?1', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }],
 		]
 		const codes = await started()
@@ -236,10 +238,14 @@ describe('the device page', () => {
 			}
 		}
 		expect((await page({ user_code: codes.user_code })).status).toBe(200)
-		// Signed out, a click on another site's link sets the cookie that carries the link; a navigation without activation sets none.
+		// Signed out, a click on another page's link sets the cookie that carries the link; a navigation without activation sets none.
 		const clicked = await call(new Request(codes.verification_uri_complete, { headers: click }))
 		expect(clicked.headers.get('set-cookie')).toStartWith('__Host-fabrika_device_link=')
 		expect((await call(new Request(codes.verification_uri_complete, { headers: scripted }))).headers.get('set-cookie')).toBeNull()
+		const siblingClick = await call(new Request(codes.verification_uri_complete, { headers: { ...click, 'sec-fetch-site': 'same-site' } }))
+		expect(siblingClick.headers.get('set-cookie')).toStartWith('__Host-fabrika_device_link=')
+		const siblingScript = await call(new Request(codes.verification_uri_complete, { headers: { ...scripted, 'sec-fetch-site': 'same-site' } }))
+		expect(siblingScript.headers.get('set-cookie')).toBeNull()
 	})
 
 	test('opened from the terminal or after a password sign-in, goes straight to the decision and shows the code to compare', async () => {
