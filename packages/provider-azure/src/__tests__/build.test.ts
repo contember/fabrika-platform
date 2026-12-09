@@ -72,7 +72,7 @@ describe('the task', () => {
 			[
 				'version: v1.1.0',
 				'steps:',
-				'  - cmd: bash -c \'printf "%s\\n" "fabrika.generated.Dockerfile" "fabrika.generated.Dockerfile.dockerignore" > fabrika.generated.Dockerfile.dockerignore && printf "%s" "$FABRIKA_DOCKERFILE" | base64 -d > fabrika.generated.Dockerfile\'',
+				'  - cmd: bash -c \'rm -rf -- fabrika.generated.Dockerfile fabrika.generated.Dockerfile.dockerignore && printf "%s\\n" "fabrika.generated.Dockerfile" "fabrika.generated.Dockerfile.dockerignore" > fabrika.generated.Dockerfile.dockerignore && printf "%s" "$FABRIKA_DOCKERFILE" | base64 -d > fabrika.generated.Dockerfile\'',
 				'    env:',
 				"      - 'FABRIKA_DOCKERFILE={{.Values.dockerfile}}'",
 				'  - build: --file fabrika.generated.Dockerfile --tag $Registry/{{.Values.image}} .',

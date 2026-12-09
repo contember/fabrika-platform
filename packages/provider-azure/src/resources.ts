@@ -60,8 +60,8 @@ export function azureEnvironmentResources(appId: string, env: string): AzureEnvi
 
 /**
  * The suffix of the revision one run makes, derived from the run's build token (`AzureRunCheckpoint.buildToken`) alone,
- * so a repeated update names the same revision: `r` and the token's first 23 hexadecimal digits (92 bits of a UUIDv7,
- * its whole timestamp among them).
+ * so a repeated update names the same revision: `r` and the token's first 23 hexadecimal digits (92 bits of the UUID;
+ * a deploy draws a random one, version 4, so 86 of them are random).
  */
 export function azureRevisionSuffix(buildToken: string): string {
 	if (!TOKEN.test(buildToken)) throw new Error('azure: the build token is not a UUID')

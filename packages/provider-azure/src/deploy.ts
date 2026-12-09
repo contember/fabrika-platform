@@ -138,11 +138,14 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 
 /**
  * Whether a failed PUT certainly changed nothing: Resource Manager refused it (not for rate or time), or the client
- * refused before anything was sent. An answer the client could not read may follow a PUT that landed.
+ * refused before anything was sent. An answer the client could not read, one too large to read, and a call aborted
+ * on the way may each follow a PUT that landed.
  */
 function refusedUpdate(error: AzureError): boolean {
-	return !error.retryable && error.code !== 'invalid_answer'
+	return !error.retryable && !UNCERTAIN_UPDATE.has(error.code)
 }
+
+const UNCERTAIN_UPDATE: ReadonlySet<string> = new Set(['invalid_answer', 'answer_too_large', 'aborted'])
 
 /** A registry run's state as the wait reads it. */
 function runObservation(run: AcrRun): RunObservation {
@@ -313,7 +316,7 @@ export async function azureDeploy(input: AzureDeployInput): Promise<AzureDeployR
 				// An execution names nothing that ties it to this start (a deploy's commands share their image, and so does a
 				// repeat deploy of the same digest), so one whose name was lost is never guessed from the job's list.
 				if (execute === null) {
-					throw new Error(`azure: the start of init command ${index + 1} named no execution; deploy again once the job's executions have ended`)
+					throw new Error(`azure: the start of init command ${index + 1} named no execution; deploy again`)
 				}
 				const checkpoint: RecordedCheckpoint = { ...requested, jobExecution: execute }
 				await context.record(checkpoint)

@@ -138,7 +138,11 @@ export interface ContainerApp {
 
 export interface Revision {
 	readonly provisioningState: 'provisioning' | 'provisioned' | 'failed' | 'deprovisioning' | 'deprovisioned'
-	readonly runningState: 'running' | 'processing' | 'stopped' | 'degraded' | 'failed' | 'unknown'
+	/**
+	 * Azure's word in lower case, whatever it is: the reference lists six and real answers are said to carry others, so
+	 * a word nobody listed must not make a working revision unreadable. Its readers decide by the words they know.
+	 */
+	readonly runningState: string
 	readonly healthState: 'healthy' | 'unhealthy' | 'none'
 	readonly active: boolean
 	readonly trafficWeight: number
@@ -192,7 +196,7 @@ const PROVISIONING_STATES: Readonly<Record<z.infer<typeof PROVISIONING>, Provisi
 	Deleting: 'deleting',
 }
 const REVISION_PROVISIONING = z.enum(['Provisioning', 'Provisioned', 'Failed', 'Deprovisioning', 'Deprovisioned'])
-const REVISION_RUNNING = z.enum(['Running', 'Processing', 'Stopped', 'Degraded', 'Failed', 'Unknown'])
+const REVISION_RUNNING = z.string().regex(/^[A-Za-z]{1,40}$/)
 const REVISION_HEALTH = z.enum(['Healthy', 'Unhealthy', 'None'])
 const EXECUTION_STATUS = z.enum(['Running', 'Processing', 'Stopped', 'Degraded', 'Failed', 'Unknown', 'Succeeded'])
 const EXECUTION_STATES: Readonly<Record<z.infer<typeof EXECUTION_STATUS>, JobExecutionState>> = {
@@ -239,14 +243,6 @@ const REVISION_PROVISIONING_STATES: Readonly<Record<z.infer<typeof REVISION_PROV
 	Failed: 'failed',
 	Deprovisioning: 'deprovisioning',
 	Deprovisioned: 'deprovisioned',
-}
-const REVISION_RUNNING_STATES: Readonly<Record<z.infer<typeof REVISION_RUNNING>, Revision['runningState']>> = {
-	Running: 'running',
-	Processing: 'processing',
-	Stopped: 'stopped',
-	Degraded: 'degraded',
-	Failed: 'failed',
-	Unknown: 'unknown',
 }
 const REVISION_HEALTH_STATES: Readonly<Record<z.infer<typeof REVISION_HEALTH>, Revision['healthState']>> = {
 	Healthy: 'healthy',
@@ -434,7 +430,7 @@ export function containerAppsClient(options: ArmClientOptions, scope: ArmScope):
 			const { provisioningState, runningState, healthState, active, trafficWeight } = answer.value.properties
 			return {
 				provisioningState: REVISION_PROVISIONING_STATES[provisioningState],
-				runningState: REVISION_RUNNING_STATES[runningState],
+				runningState: runningState.toLowerCase(),
 				healthState: REVISION_HEALTH_STATES[healthState],
 				active,
 				trafficWeight: trafficWeight ?? 0,

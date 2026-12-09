@@ -123,6 +123,12 @@ describe('the verdict of a submitted run', () => {
 			[{ provisioningState: 'failed' }, 'failed'],
 			[{ provisioningState: 'deprovisioned' }, 'failed'],
 			[{ runningState: 'failed' }, 'failed'],
+			[{ runningState: 'activationfailed' }, 'failed'],
+			// A word no reference lists does not hide a revision that serves, and does not make one that does not.
+			[{ runningState: 'runningatmaxscale' }, 'active'],
+			[{ runningState: 'scaledtozero' }, 'active'],
+			[{ runningState: 'somethingnew', trafficWeight: 0 }, 'pending'],
+			[{ runningState: 'activating' }, 'pending'],
 			[{ runningState: 'stopped' }, 'failed'],
 			[{ active: false }, 'failed'],
 		]

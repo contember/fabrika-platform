@@ -69,13 +69,18 @@ export function revisionObservation(name: string, revision: Revision): RunObserv
 	if (revision.provisioningState === 'failed') return failed('failed to provision')
 	if (revision.provisioningState === 'deprovisioning' || revision.provisioningState === 'deprovisioned') return failed('was deactivated')
 	if (revision.provisioningState === 'provisioning') return { state: 'pending', status: 'provisioning' }
-	if (revision.runningState === 'failed') return failed('failed to start')
+	if (revision.runningState.endsWith('failed')) return failed(`failed to start (${revision.runningState})`)
 	// Provisioned and no longer active: something else replaced or deactivated it.
 	if (!revision.active || revision.runningState === 'stopped') return failed('is not active')
-	const serving = revision.runningState === 'running' && revision.healthState !== 'unhealthy' && revision.trafficWeight === 100
+	// The running state is Azure's own word and not a closed set: the words known to mean "not up yet" keep the run
+	// waiting, and any other one (a scale state, a word no reference lists) leaves the verdict to what a serving
+	// revision always has: provisioned, active, all the traffic and no failing health probe.
+	const serving = !NOT_UP_YET.has(revision.runningState) && revision.healthState !== 'unhealthy' && revision.trafficWeight === 100
 	// Degraded, still processing, unhealthy or without traffic yet: Azure may still bring it up; the deadline settles it.
 	return serving ? { state: 'active' } : { state: 'pending', status: revision.runningState }
 }
+
+const NOT_UP_YET: ReadonlySet<string> = new Set(['processing', 'activating', 'degraded', 'unknown'])
 
 /** The Azure candidate of a deploy run over the registry and the environment's app and job. */
 export function azureRunAttempt(input: AzureRunAttemptInput): RunAttempt<RecordedCheckpoint> {

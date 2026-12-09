@@ -90,7 +90,9 @@ with `platform install`, Control's composition root. Until the namespace exists,
   combined limit below that may exist.
 - With `allowInsecure: false` an internal ingress may answer plain HTTP with a redirect, so the namespace's proxy would
   have to reach an application over HTTPS. Open until the proxy app is built.
-- A revision's `provisioningState`, `runningState` and `healthState`, and which of them mean "serving" or "failed".
+- A revision's `provisioningState`, `runningState` and `healthState`, and which of them mean "serving" or "failed". The running state is
+  read as an open set: a word the reference does not list never hides a revision that is provisioned, active and holds
+  all the traffic, and the run log carries the word while a deploy waits.
 - In single revision mode a failed revision leaves the previous one serving. The provider never rolls back.
 - An app with internal ingress is reachable from every app of its environment and from nothing outside it.
 - A probe reaches the health endpoint from the replica's own network, without the proxy's headers, and a startup

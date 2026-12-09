@@ -20,7 +20,11 @@
 // steps share the source as their working directory; that the `bash` alias image carries `base64`; that a `build`
 // step passes `--secret` and `--file` through and honours `DOCKER_BUILDKIT=1` from its `env`; that a secret value is
 // kept out of the run's log when a step's `env` holds it; that a `cmd` step leaves `$FABRIKA_DOCKERFILE` to its shell;
-// and the `{{.Values.…}}` and `$Registry` forms.
+// and the `{{.Values.…}}` and `$Registry` forms. The bearer has two more places to be looked for on the first live
+// run: what a `GET` of the run shows of its values, and what the registry keeps of the task's content. Until all three
+// are seen, a deploy passes no bearer (as the AWS deploy does), and its form (`BEARER`) is to be checked against the
+// key Control mints before one is passed. The first step removes the two generated names before it writes them, so
+// a link a repository commits under either does not redirect the write.
 
 import { SOURCE_MAP_UPLOAD_SECRET } from '@fabrika/app/build'
 import type { AcrEncodedTask } from './azure/acr'
@@ -56,7 +60,7 @@ function taskYaml(withSecret: boolean): string {
 		'version: v1.1.0',
 		'steps:',
 		// The ignore file first (the two names, so it cannot read as absent), then the Dockerfile from its base64.
-		`  - cmd: bash -c 'printf "%s\\n" "${BUILD_DOCKERFILE}" "${BUILD_IGNORE}" > ${BUILD_IGNORE} && printf "%s" "$FABRIKA_DOCKERFILE" | base64 -d > ${BUILD_DOCKERFILE}'`,
+		`  - cmd: bash -c 'rm -rf -- ${BUILD_DOCKERFILE} ${BUILD_IGNORE} && printf "%s\\n" "${BUILD_DOCKERFILE}" "${BUILD_IGNORE}" > ${BUILD_IGNORE} && printf "%s" "$FABRIKA_DOCKERFILE" | base64 -d > ${BUILD_DOCKERFILE}'`,
 		'    env:',
 		`      - 'FABRIKA_DOCKERFILE={{.Values.${BUILD_VALUES.dockerfile}}}'`,
 		`  - build: ${secret}--file ${BUILD_DOCKERFILE} --tag ${image} .`,
@@ -73,7 +77,7 @@ function taskYaml(withSecret: boolean): string {
 export const AZURE_BUILD_TASK = taskYaml(false)
 export const AZURE_BUILD_TASK_WITH_SECRET = taskYaml(true)
 
-/** The image tag of a run: its build token, so a run's image can be found again whatever happened to the schedule's answer. */
+/** The image tag of a run: its build token, so a repeated deploy step names the same image. A run whose schedule's answer was lost is not looked for. */
 export function azureImageTag(buildToken: string): string {
 	if (!TOKEN.test(buildToken)) throw new Error('Azure build: the build token is not a UUID')
 	return `run-${buildToken}`
