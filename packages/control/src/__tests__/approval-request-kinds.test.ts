@@ -18,6 +18,7 @@ import { type DeployLocks, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, JsonValue } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { ControlApiError } from '../api/domain'
+import { putAppEnvUseCase } from '../api/registry/environments'
 import { putAppSecretUseCase } from '../api/vault'
 import { storedPolicy, storedSettings } from '../approval/categories'
 import {
@@ -742,7 +743,7 @@ for (const backend of backends) {
 				]))
 				expect(page.description.facts.find((fact) => fact.label === 'On approval')?.value.text).toContain('Nothing is deployed')
 				expect(JSON.stringify(page.description)).not.toContain('the whole manifest')
-				expect(page.raw?.label).toBe('Manifest')
+				expect(page.raw?.label).toBe('Target and manifest')
 				expect((await getApprovalRequestRawUseCase(context(w, BOB), id)).text).toContain('the whole manifest')
 
 				// Only one who may decide and carry it out reads the manifest: not one who may only refuse, nor the requester.
@@ -751,6 +752,16 @@ for (const backend of backends) {
 				expect((await status(getApprovalRequestRawUseCase(context(w, approveOnly), id))).status).toBe(404)
 				expect((await getApprovalRequestUseCase(context(w, AGENT), id)).raw).toBeUndefined()
 				expect((await status(getApprovalRequestRawUseCase(context(w, AGENT), id))).status).toBe(404)
+				// A key holding every action the approver holds still decides nothing, so it reads no manifest either.
+				const approverKey: Who = { ...BOB, console: false, id: 'p-key' }
+				expect((await getApprovalRequestUseCase(context(w, approverKey), id)).raw).toBeUndefined()
+				expect((await status(getApprovalRequestRawUseCase(context(w, approverKey), id))).status).toBe(404)
+				expect(page.description.facts).toContainEqual({
+					label: 'Target',
+					value: { text: `harbor v1: ${JSON.stringify(REGISTRATION.target.payload)}`, agent: true },
+				})
+				const manifestBytes = page.description.facts.find((fact) => fact.label === 'Manifest')?.value.text
+				expect(manifestBytes).toContain(`${page.raw?.bytes} bytes as shown`)
 
 				expect(await decide(w, id, 'approve')).toMatchObject({ state: 'executed', result: { appId: 'notes', env: 'prod' } })
 				const created = await w.db.registry.getAppEnv('notes', 'prod')
@@ -772,6 +783,11 @@ for (const backend of backends) {
 					providerArtifactJson: ENVELOPE,
 				})
 				expect(await decide(w, appeared.id, 'approve')).toMatchObject({ state: 'stale' })
+				// Bound to the absence it judged, the put refuses an environment that appeared after that.
+				const late = await status(
+					putAppEnvUseCase({ ...context(w, BOB), signal: new AbortController().signal }, 'notes', 'prod', creation.environment, { absent: true }),
+				)
+				expect(late).toEqual({ status: 409, message: expect.stringContaining('changed after the request was judged') })
 
 				await protect(w, 'prod', STRICT_POLICY, { ...STRICT_SETTINGS, requestTtlHours: 48 })
 				await withoutProd(w)
@@ -836,6 +852,19 @@ for (const backend of backends) {
 				// What the put would refuse is refused when it is asked for, before anything waits.
 				const reserved = await status(ask(w, 'apps.environments.put', { ...creation, environment: { ...creation.environment, domain: '*.example.com' } }))
 				expect(reserved.status).toBe(400)
+				// A provider that prepares nothing normalizes the registration as the put does: an envelope it refuses waits for nobody.
+				w.provider = {
+					...fakeControlProvider,
+					normalizeRegistration: () => {
+						throw new Error('not a harbor artifact')
+					},
+				}
+				expect(await status(ask(w, 'apps.environments.put', creation))).toEqual({ status: 400, message: 'not a harbor artifact' })
+				w.provider = fakeControlProvider
+				// A run of the deleted environment that is still in flight would refuse the put as a change of namespace.
+				await w.db.runs.createRun({ id: uuidv7(), appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:p-bob' })
+				const inFlight = await status(ask(w, 'apps.environments.put', creation))
+				expect(inFlight).toEqual({ status: 409, message: expect.stringContaining('while a deploy is in progress') })
 				expect((await w.db.approvalRequests.listPending(10)).length).toBe(0)
 			})
 		})

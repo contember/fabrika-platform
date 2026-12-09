@@ -136,7 +136,7 @@ export async function executeApprovedRequest(c: RequestExecutionContext, kind: R
 	const execution = { requestId: row.id, operationId, signal: lease.signal, lease }
 	let outcome: RequestOutcome
 	try {
-		outcome = await action.execute(c, execution)
+		outcome = await action.execute(c, execution, before)
 	} catch {
 		await requests.markUnknown(row.id, operationId, UNKNOWN_OUTCOME, lease.fence())
 		await auditExecution(c.auth, row, operationId, 'unknown')

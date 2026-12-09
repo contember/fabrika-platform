@@ -45,12 +45,25 @@ export async function listAppEnvsUseCase(c: RegistryUseCaseContext, appId: strin
 	return { items: (await c.repositories.registry.listAppEnvs(appId)).map(toAppEnvDto) }
 }
 
-export async function putAppEnvUseCase(c: RegistryUseCaseContext, appId: string, env: string, input: PutAppEnvRequest): Promise<AppEnvDto> {
+/**
+ * `bound` is what an approved request read (`kinds/registry.ts`): the put applies only to that environment, or to its
+ * absence, so a change that landed after the request was judged is not overwritten by it.
+ */
+export async function putAppEnvUseCase(
+	c: RegistryUseCaseContext,
+	appId: string,
+	env: string,
+	input: PutAppEnvRequest,
+	bound?: AppEnvExpectation,
+): Promise<AppEnvDto> {
 	const app = await requireApp(c, appId)
 	assertAppEnvironmentPart('environment', env)
 	assertProxyDomain(input.domain)
 	const triggerRef = triggerRefInput(input.triggerRef)
 	const existing = await c.repositories.registry.getAppEnv(appId, env)
+	if (bound !== undefined && ('absent' in bound ? existing !== null : existing?.generation !== bound.generation)) {
+		fail(409, `environment ${env} changed after the request was judged; ask again`)
+	}
 	if (existing === null) assertNewEnvironmentName(env)
 	// Omitted keeps the stored list, which the new domain may now collide with, so the list in effect is what is judged.
 	assertCrossOrigins(input.crossOrigins ?? (existing === null ? [] : appEnvCrossOrigins(existing)), input.domain ?? null)
@@ -64,15 +77,7 @@ export async function putAppEnvUseCase(c: RegistryUseCaseContext, appId: string,
 	const publicOrigin = canonicalOrigin(input.publicOrigin, existing?.public_origin ?? null)
 	await requirePersonToPointPublicOrigin(c, { appId, env, existing, publicOrigin })
 	const namespace = await resolveRegistrationNamespace(c, input.namespaceId, appId, env, existing)
-	const nextNamespaceId = namespace?.id ?? null
-	if (existing?.namespace_id !== nextNamespaceId) {
-		if (await c.repositories.registry.hasInFlightRun(appId, env)) fail(409, 'deployment namespace cannot change while a deploy is in progress')
-		if (await c.repositories.registry.hasSuccessfulRun(appId, env)) fail(409, 'deployment namespace cannot change after a successful deploy')
-		// The target namespace's proxy may not read the flag, and would then refuse every republish of its members.
-		if (existing !== null && existing.suspended_at !== null) {
-			fail(409, `environment ${env} is suspended; resume it before it changes deployment namespace`)
-		}
-	}
+	await assertNamespaceMayChange(c, appId, env, existing, namespace?.id ?? null)
 	const requested = requestedRegistration(app, env, kind, input, publicOrigin, namespace)
 	// Claimed from the REQUESTED registration, before the provider is called at all — the same order
 	// `register` uses. A registration the provider refuses on its face — a proxy target with no domain —
@@ -203,7 +208,31 @@ export async function admitNewAppEnvPut(
 	await assertDomainAvailable(c, { appId: app.id, env, kind }, input.domain)
 	const publicOrigin = canonicalOrigin(input.publicOrigin, null)
 	const namespace = await resolveRegistrationNamespace(c, input.namespaceId, app.id, env, null)
-	registrationResourceClaims(c.provider, requestedRegistration(app, env, kind, input, publicOrigin, namespace))
+	await assertNamespaceMayChange(c, app.id, env, null, namespace?.id ?? null)
+	const requested = requestedRegistration(app, env, kind, input, publicOrigin, namespace)
+	registrationResourceClaims(c.provider, requested)
+	// Pure on every provider; one that prepares instead decodes the artifact in its claims above.
+	if (c.provider.namespaces?.prepareRegistration === undefined) normalizeRegistration(c.provider, requested.app, requested.environment)
+}
+
+/**
+ * Runs keep their coordinates when an environment is deleted, so a new environment counts as a change of namespace and
+ * meets the runs of one deleted under the same name.
+ */
+async function assertNamespaceMayChange(
+	c: RegistryAdmissionContext,
+	appId: string,
+	env: string,
+	existing: AppEnvRow | null,
+	nextNamespaceId: string | null,
+): Promise<void> {
+	if (existing?.namespace_id === nextNamespaceId) return
+	if (await c.repositories.registry.hasInFlightRun(appId, env)) fail(409, 'deployment namespace cannot change while a deploy is in progress')
+	if (await c.repositories.registry.hasSuccessfulRun(appId, env)) fail(409, 'deployment namespace cannot change after a successful deploy')
+	// The target namespace's proxy may not read the flag, and would then refuse every republish of its members.
+	if (existing !== null && existing.suspended_at !== null) {
+		fail(409, `environment ${env} is suspended; resume it before it changes deployment namespace`)
+	}
 }
 
 /**

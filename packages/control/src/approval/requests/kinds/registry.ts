@@ -226,9 +226,10 @@ export const putEnvironmentKind = requestKind<PutEnvironmentInput, EnvironmentBe
 		return { generation: appEnv.generation, fields: fieldsOf(appEnv) }
 	},
 	unchanged: (input, before) => 'fields' in before && changedFields(before.fields, writtenBy(input.environment, before.fields)).length === 0,
-	execute: async (c, input, execution) =>
+	execute: async (c, input, execution, before) =>
 		outcomeOf(async () => {
-			const row = await putAppEnvUseCase(registryContext(c, execution), input.appId, input.env, input.environment)
+			const bound = 'fields' in before ? { generation: before.generation } : { absent: true as const }
+			const row = await putAppEnvUseCase(registryContext(c, execution), input.appId, input.env, input.environment, bound)
 			return {
 				appId: row.appId,
 				env: row.env,
@@ -256,7 +257,7 @@ export const putEnvironmentKind = requestKind<PutEnvironmentInput, EnvironmentBe
 		const compared: readonly EnvironmentField[] = ['triggerRef', 'domain', 'publicOrigin', 'crossOrigins', 'namespaceId', 'authoring']
 		return observed(compared.every((field) => sameFields(now, wanted, field)), { appId: input.appId, env: input.env })
 	},
-	raw: (input) => ({ label: 'Manifest', text: JSON.stringify(input.environment.artifact.payload, null, 2) }),
+	raw: (input) => ({ label: 'Target and manifest', text: rawText(input.environment) }),
 	describe: (input, before) => {
 		const body = input.environment
 		if (before === null) {
@@ -272,7 +273,8 @@ export const putEnvironmentKind = requestKind<PutEnvironmentInput, EnvironmentBe
 				['artifact', envelopeDigest(body.artifact)],
 			]
 			return {
-				summary: [ownText(`Change what a deploy of ${input.appId}@${input.env} runs or where it is reached`)],
+				// Without the before-state this reader cannot be told whether the environment exists yet.
+				summary: [ownText(`Create ${input.appId}@${input.env}, or change what a deploy of it runs or where it is reached`)],
 				facts: named.flatMap(([field, value]) =>
 					value === undefined ? [] : [{ label: ENVIRONMENT_FIELD_LABELS[field], value: agentText(fieldText(value)) }]
 				),
@@ -323,6 +325,7 @@ function describeCreation(input: PutEnvironmentInput, before: AbsentBefore): App
 			...(crossOrigins.length === 0 ? [] : [{ label: 'Cross origins', value: agentText(crossOrigins.join(', ')) }]),
 			{ label: 'Trigger ref', value: triggerRef === null ? ownText('none: it deploys only when a deploy is asked for') : agentText(triggerRef) },
 			...(body.namespaceId === undefined || body.namespaceId === null ? [] : [{ label: 'Deployment namespace', value: agentText(body.namespaceId) }]),
+			{ label: 'Target', value: agentText(targetText(body.target)) },
 			{
 				label: 'Services it creates',
 				value: created === null
@@ -341,9 +344,23 @@ function describeCreation(input: PutEnvironmentInput, before: AbsentBefore): App
 						+ 'a deploy an agent asks for waits for a person as its own request, and secret values are set afterwards, each on its own.',
 				),
 			},
-			{ label: 'Manifest', value: ownText(`${envelopeDigest(body.artifact)}, ${canonicalJson(body.artifact).length} bytes`) },
+			{ label: 'Manifest', value: ownText(`${envelopeDigest(body.artifact)}, ${new TextEncoder().encode(rawText(body)).length} bytes as shown`) },
 		],
 	}
+}
+
+/** The target and artifact as the agent sent them, which the page shows on demand; the target only some providers replace. */
+function rawText(body: EnvironmentBody): string {
+	return JSON.stringify({ target: body.target, artifact: body.artifact }, null, 2)
+}
+
+const TARGET_SHOWN_BYTES = 512
+
+/** The target in full while it is short: a provider that stores it as sent deploys to what it names. */
+function targetText(target: ProviderEnvelope): string {
+	const text = canonicalJson(target.payload)
+	if (new TextEncoder().encode(text).length <= TARGET_SHOWN_BYTES) return `${target.provider} v${target.version}: ${text}`
+	return `${envelopeDigest(target)}; longer than ${TARGET_SHOWN_BYTES} bytes, shown with the manifest`
 }
 
 function fieldText(value: string | readonly string[] | boolean | null): string {

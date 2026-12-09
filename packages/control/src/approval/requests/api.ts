@@ -63,6 +63,8 @@ export interface ApprovalRequestReadContext {
 	readonly consoleOrigin?: string
 	/** The kinds served; the production registry when absent. */
 	readonly kinds?: RequestKindRegistry
+	/** The request the read arrived on: the input as it was sent is shown only to a person in the console. */
+	readonly admission?: ConsoleAdmission
 	/** IAM as the caller, with their console token: what they administer there, and the change an IAM kind makes. */
 	readonly iamApprover?: IamApprover
 }
@@ -570,7 +572,7 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	const reached = row.env === ALL_ENVIRONMENTS ? await reachFact(c, row) : null
 	const delivery = row.state === 'executed' ? await deliveryOf(c, row) : null
 	const raw = full && typeof action !== 'string' ? action.raw() : null
-	const rawShown = raw !== null && (await mayDecide(c, row).catch(unlessIamUnreachable))
+	const rawShown = raw !== null && isConsolePerson(c.auth, c.admission) && (await mayDecide(c, row).catch(unlessIamUnreachable))
 	return {
 		id: row.id,
 		kind: row.kind,
@@ -613,12 +615,13 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 }
 
 /**
- * The part of a request's input its kind shows as it was sent (a manifest), to a person who may decide the request and
- * carry it out (`mayExecute`); anyone else, and a request whose kind shows none, is answered as for an absent request.
+ * The part of a request's input its kind shows as it was sent (a manifest), to a person in the console who may decide
+ * the request and carry it out (`mayExecute`); anyone else, and a request whose kind shows none, is answered as for an absent request.
  */
 export async function getApprovalRequestRawUseCase(c: ApprovalRequestReadContext, id: string): Promise<ApprovalRequestRawResponse> {
 	const row = await c.repositories.approvalRequests.get(id)
-	if (row === null || !(await decides(c, row))) fail(404, 'approval request not found')
+	// Only a person in the console decides, so no bearer reads what it could not decide on.
+	if (row === null || !isConsolePerson(c.auth, c.admission) || !(await decides(c, row))) fail(404, 'approval request not found')
 	const kind = kindsOf(c).get(row.kind)
 	const action = actionOf(kind, row)
 	if (kind === undefined || typeof action === 'string') fail(404, 'this request shows no input as it was sent')

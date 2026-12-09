@@ -170,9 +170,10 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	readonly unchanged?: (input: Input, before: Before) => boolean
 	/**
 	 * Execute with the approver's authority (`auth`), the requester recorded beside them on the row. A refusal of the use
-	 * case it reuses is an outcome (`failed`); any other throw leaves the outcome unknown.
+	 * case it reuses is an outcome (`failed`); any other throw leaves the outcome unknown. `before` was read under the
+	 * execution's lease and matched the stored digest, so a write may apply only while it still holds.
 	 */
-	execute(c: RequestExecutionContext, input: Input, execution: RequestExecution): Promise<RequestOutcome>
+	execute(c: RequestExecutionContext, input: Input, execution: RequestExecution, before: Before): Promise<RequestOutcome>
 	/**
 	 * Settle an `unknown` execution of the same operation by observing what it left: a data operation records its own
 	 * steps, a provider's state is compared with `before`, which held when the execution started. Runs in maintenance,
@@ -222,7 +223,8 @@ export interface RequestAction {
 	captureBefore(c: RequestActionContext): Promise<string>
 	/** `full` for a reader who may execute the request; any other sees no before-state, value or fingerprint. */
 	describe(beforeJson: string, full: boolean): ApprovalRequestDescription
-	execute(c: RequestExecutionContext, execution: RequestExecution): Promise<RequestOutcome>
+	/** `beforeJson` is the before-state read for this execution, which matched the stored digest. */
+	execute(c: RequestExecutionContext, execution: RequestExecution, beforeJson: string): Promise<RequestOutcome>
 	/** `beforeJson` is the stored before-state, which held when the execution started. */
 	follow(c: RequestKindContext, execution: RequestExecution, beforeJson: string): Promise<RequestOutcome | { readonly state: 'unknown' }>
 	/** Why `approver` may not approve it, or null (`RequestKindDefinition.refuseApprover`). */
@@ -289,7 +291,7 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		...requesterAtOf(input),
 		captureBefore: async (c) => canonicalJson(await definition.captureBefore(c, input)),
 		describe: (beforeJson, full) => definition.describe(input, full ? definition.before.parse(JSON.parse(beforeJson)) : null),
-		execute: (c, execution) => definition.execute(c, input, execution),
+		execute: (c, execution, beforeJson) => definition.execute(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
 		follow: (c, execution, beforeJson) => definition.follow(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
 		refuseApprover: (approver) => definition.refuseApprover?.(approver, input) ?? null,
 		raw: () => definition.raw?.(input) ?? null,

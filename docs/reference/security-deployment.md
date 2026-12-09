@@ -181,8 +181,10 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
     the environment starts protected (any other absent one answers 404: a bearer creates it directly). It binds that the
     environment is still absent, the protection it starts with and the provider's `describeArtifact` and declared
     secret and variable names; the page shows those as a summary (domain, trigger ref, services created, secret and
-    variable names, that nothing deploys), and `approvals.requests.raw` answers the manifest to a person who may decide
-    and carry it out. The environment appearing, or its tombstone changing, closes the request `stale`.
+    variable names, the target, that nothing deploys), and `approvals.requests.raw` answers the target and manifest to a
+    person in the console who may decide and carry it out. It is refused when asked for wherever the put would refuse
+    it before the provider. The environment appearing, or its tombstone changing, closes the request `stale`, and the
+    put runs bound to the absence it judged.
   - **`apps.update` of `repoUrl` or the GitHub binding** needs global `app.manage` of the requester (403 when it is
     held only at the application) and of the approver, as the procedure does. The request binds the repository and the
     binding with the build fields it names.
