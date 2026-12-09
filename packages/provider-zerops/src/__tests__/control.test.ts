@@ -386,6 +386,17 @@ describe('Zerops ControlProvider registration', () => {
 		expect(control.declaredSecrets?.({ artifact: { ...artifact, payload: {} } })).toBeUndefined()
 	})
 
+	test('describes the services a registration creates, by name and type, and undefined for an invalid artifact', () => {
+		const control = createTestControlProvider({ accessToken: 'zt-secret', api: makeApi(recorded) })
+		const manifest = compileFabrikaManifest(config, 'prod', SOURCE_DESCRIPTOR)
+		const artifact = { provider: 'zerops', version: zeropsArtifactCodec.version, payload: zeropsArtifactCodec.encode(manifest) }
+		const summary = control.describeArtifact?.({ artifact })
+		expect(summary?.services).toEqual(manifest.target.importDocument.services.map((service) => ({ name: service.hostname, type: service.type })))
+		expect(summary?.services.length).toBeGreaterThan(0)
+		expect(JSON.stringify(summary)).not.toContain('zt-secret')
+		expect(control.describeArtifact?.({ artifact: { ...artifact, payload: {} } })).toBeUndefined()
+	})
+
 	for (const [name, contents] of rejectedDescriptorCorpus) {
 		test(`rejects ${name} before registration, hooks, or provider effects`, async () => {
 			const manifest = compileFabrikaManifest(config, 'prod', SOURCE_DESCRIPTOR)

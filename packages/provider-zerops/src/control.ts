@@ -395,6 +395,18 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 				return undefined
 			}
 		},
+		describeArtifact: ({ artifact }) => {
+			let manifest: FabrikaManifest
+			try {
+				manifest = decodeEnvelope('artifact', 'zerops', artifact, zeropsArtifactCodec)
+			} catch {
+				return undefined
+			}
+			return {
+				services: manifest.target.importDocument.services.map((service) => ({ name: service.hostname, type: service.type })),
+				...(manifest.target.contract === undefined ? {} : { contractDigest: manifest.target.contract.digest }),
+			}
+		},
 		resolveSource,
 		withSourceDescriptor,
 		validateAccess: ({ environment, access }) => {

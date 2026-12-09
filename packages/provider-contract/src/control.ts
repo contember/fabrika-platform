@@ -549,6 +549,14 @@ export const PROVIDER_DEV_CAPACITY = 'devCapacity'
  */
 export const PROVIDER_DEV_HOST_PENDING = 'devHostPending'
 
+/** What a registration's artifact creates at the provider, as names a person reads: never a value or a credential. */
+export interface ProviderArtifactSummary {
+	/** Each service the registration creates, by its name and the provider's type. */
+	readonly services: readonly { readonly name: string; readonly type: string }[]
+	/** The digest of the application contract the artifact was built from, when it was. */
+	readonly contractDigest?: string
+}
+
 /** One provider-described change, safe to audit: names and values only, never a credential. */
 export interface ProviderNamespaceChange {
 	readonly field: string
@@ -1031,6 +1039,12 @@ export interface ControlProvider {
 	 * not hold the declaration: the provider then refuses a missing secret itself, at deploy.
 	 */
 	declaredSecrets?(input: { readonly artifact: ProviderEnvelope }): readonly string[] | undefined
+	/**
+	 * What a registration of this artifact creates at the provider, for the page a person approves it on. Pure; `undefined`
+	 * when the artifact does not say (it names a config path in the repository) or does not decode. Absent means the
+	 * provider describes none.
+	 */
+	describeArtifact?(input: { readonly artifact: ProviderEnvelope }): ProviderArtifactSummary | undefined
 	/**
 	 * The repository-relative directory this provider executes the application from, normalized as its execution
 	 * normalizes it (`''` for the repository root), or null for a root execution refuses. Control reads the run's
