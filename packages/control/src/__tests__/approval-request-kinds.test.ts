@@ -864,7 +864,7 @@ for (const backend of backends) {
 				// A run of the deleted environment that is still in flight would refuse the put as a change of namespace.
 				await w.db.runs.createRun({ id: uuidv7(), appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:p-bob' })
 				const inFlight = await status(ask(w, 'apps.environments.put', creation))
-				expect(inFlight).toEqual({ status: 409, message: expect.stringContaining('while a deploy is in progress') })
+				expect(inFlight).toEqual({ status: 409, message: expect.stringContaining('is still in progress') })
 				expect((await w.db.approvalRequests.listPending(10)).length).toBe(0)
 			})
 		})

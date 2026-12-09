@@ -216,8 +216,8 @@ export async function admitNewAppEnvPut(
 }
 
 /**
- * Runs keep their coordinates when an environment is deleted, so a new environment counts as a change of namespace and
- * meets the runs of one deleted under the same name.
+ * A deployed environment keeps its namespace: its provider state lives there. A new environment has none to keep, so a
+ * deleted environment's runs under the same name do not count, but one still in flight would deploy into the new one.
  */
 async function assertNamespaceMayChange(
 	c: RegistryAdmissionContext,
@@ -226,11 +226,17 @@ async function assertNamespaceMayChange(
 	existing: AppEnvRow | null,
 	nextNamespaceId: string | null,
 ): Promise<void> {
-	if (existing?.namespace_id === nextNamespaceId) return
+	if (existing === null) {
+		if (await c.repositories.registry.hasInFlightRun(appId, env)) {
+			fail(409, `a deploy of the deleted environment ${env} is still in progress; create it again once that run has finished`)
+		}
+		return
+	}
+	if (existing.namespace_id === nextNamespaceId) return
 	if (await c.repositories.registry.hasInFlightRun(appId, env)) fail(409, 'deployment namespace cannot change while a deploy is in progress')
 	if (await c.repositories.registry.hasSuccessfulRun(appId, env)) fail(409, 'deployment namespace cannot change after a successful deploy')
 	// The target namespace's proxy may not read the flag, and would then refuse every republish of its members.
-	if (existing !== null && existing.suspended_at !== null) {
+	if (existing.suspended_at !== null) {
 		fail(409, `environment ${env} is suspended; resume it before it changes deployment namespace`)
 	}
 }

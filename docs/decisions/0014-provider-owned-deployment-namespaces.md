@@ -57,7 +57,10 @@ Namespace assignment is registry data, not app source configuration. An app
 environment may join a shared namespace or an exclusive namespace reserved for
 that app. A successful deployment fixes the assignment. Moving deployed
 services or data requires an explicit migration workflow and cannot be expressed
-as an ordinary namespace update.
+as an ordinary namespace update. Deleting the environment ends its assignment:
+deletion takes its resource claims released, which the provider allows only once
+the claimed services are gone, so an environment created again under the name
+assigns a namespace afresh.
 
 We will offer `cheap`, `mid`, and `full` as Zerops operator presets that resolve
 to explicit placement, exclusivity, and resource policy. They are compositions,

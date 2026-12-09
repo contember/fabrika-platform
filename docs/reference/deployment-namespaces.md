@@ -87,7 +87,11 @@ asks for a later deploy.
 An application environment may be assigned only to a namespace with the same
 provider and environment. An exclusive namespace accepts only its named app. A
 new assignment requires a `ready` namespace. The assignment cannot change while
-a deploy is in flight or after the environment has a successful deploy.
+a deploy is in flight or after the environment has a successful deploy. An
+environment created again after its deletion has no assignment yet: runs keep
+their coordinates, but the deleted environment's finished runs do not fix the new
+one's namespace, and only a run still pending or running under its name refuses
+the creation, because it would deploy into the new environment.
 
 Registration passes the application, environment, namespace, app target, and
 artifact through `normalizeRegistration`. The resulting provider coordinates are
