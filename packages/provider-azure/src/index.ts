@@ -3,6 +3,8 @@
 // (docs/ideas/azure-provider.md, "The checklist"). The package stays private until it can deploy.
 
 export { type AzureAppConfig, type AzureAuthoredAppConfig, defineApp, isAzureAppConfig } from './authoring'
+export { ARM_ORIGIN, type ArmClient, armClient, type ArmClientOptions, type ArmScope, AzureError } from './azure/arm'
+export { ARM_TOKEN_RESOURCE, type AzureTokenSource, type ManagedIdentityOptions, managedIdentityTokens } from './azure/identity'
 export {
 	AZURE_APP_ARTIFACT_VERSION,
 	AZURE_PROVIDER,

@@ -20,6 +20,17 @@ bun test
   Azure answers after it; the revision's suffix is derived from `buildToken`).
 - **`authoring.ts`**: `defineApp({ id })` and `isAzureAppConfig`: the config `authoredAppProvider` reads as `azure`,
   under the contract's app id rule.
+- **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container
+  runs as, for one resource (`ARM_TOKEN_RESOURCE`). One `GET` to `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, both read
+  from the environment at each fetch; `http:` only to the loopback or a link-local address (`isIdentityEndpoint`). A
+  token is held until five minutes before it expires, then replaced in the background; a failed refresh keeps the held
+  one. No error or log line holds a token, the header or the endpoint.
+- **`azure/arm.ts`**: `armClient(options)`: the one transport to Azure Resource Manager. A request is a method, a path
+  `armResourcePath` built (every name checked as one path segment), its provider's `api-version` and a JSON body; the
+  answer is read with the caller's schema, within a bound and one deadline, and no redirect is followed. `AzureError`
+  carries Resource Manager's error code, the status, the request id, whether a repeat may succeed and the `Retry-After`
+  wait, never a message, the input or a token. A long-running operation's status URL is never fetched: the caller reads
+  the resource instead (ADR-0096).
 
 ## Invariants
 
@@ -33,4 +44,7 @@ bun test
   checked against its form before it is put into one; a form never admits `/`, `?`, `#` or `%`.
 - **Unverified facts stay marked `UNVERIFIED:`.** The identifier forms and API shapes follow Microsoft's published
   references; none was checked against a subscription. Promote one only after a live check.
-- **No real subscription, resource or spend in tests**: fakes at the HTTP level.
+- **The bearer goes to Resource Manager's origin only.** No client fetches a URL an answer named (a status URL, a
+  `nextLink`) with the token; a service client that needs the next page asks for it by a parameter of its own.
+- **No real subscription, resource or spend in tests**: fakes at the HTTP level (`__tests__/helpers/fake-arm.ts` checks
+  every request's origin, bearer, `api-version` and redirect mode).
