@@ -92,8 +92,10 @@ with `platform install`, Control's composition root. Until the namespace exists,
   have to reach an application over HTTPS. Open until the proxy app is built.
 - A revision's `provisioningState`, `runningState` and `healthState`, and which of them mean "serving" or "failed". The running state is
   read as an open set: a word the reference does not list never hides a revision that is provisioned, active and holds
-  all the traffic, and the run log carries the word while a deploy waits.
-- In single revision mode a failed revision leaves the previous one serving. The provider never rolls back.
+  all the traffic, and the run log carries the word while a deploy waits. The health state is read the same way
+  (only `unhealthy` holds a revision back), and an answer that leaves either state out is still read.
+- In single revision mode a failed revision leaves the previous one serving, with the app's secrets as the failed
+  deploy wrote them (see the secrets line below). The provider never rolls back.
 - An app with internal ingress is reachable from every app of its environment and from nothing outside it.
 - A probe reaches the health endpoint from the replica's own network, without the proxy's headers, and a startup
   probe may hold a revision back for as long as its thresholds allow.

@@ -68,8 +68,8 @@ bun test
 - **`azure/acr.ts`**: `acrClient(options, scope, registry)`: `sourceUploadUrl` (the signed upload URL and the relative
   path a run builds from), `scheduleRun` (a Docker build, or a task whose YAML travels encoded; always Linux on amd64;
   `null` when the answer named no run), `getRun`, `listRuns` (bounded, no next page), `cancelRun` (`false` for an
-  unknown run) and `runLogUrl`. `scheduleRun` takes no idempotency token: its caller records `buildToken` first and
-  finds a lost run through `listRuns`. A run state the reference does not list is `invalid_answer`. A service client
+  unknown run) and `runLogUrl`. `scheduleRun` takes no idempotency token: its caller records `buildToken` first, and
+  a run whose answer was lost is not looked for: the deploy fails. A run state the reference does not list is `invalid_answer`. A service client
   builds its own Resource Manager client, so it reaches no other resource provider.
 - **`azure/container-apps.ts`**: `containerAppsClient(options, scope)`: `putContainerApp` (single revision mode, the
   Consumption profile, a user-assigned identity that pulls the image and is kept from the containers, images by digest only, secrets in the
@@ -78,7 +78,9 @@ bun test
   `startJob` (as the job is defined, or the same job under another command and only the secrets it already holds;
   `null` when the answer named no execution), `listJobExecutions` (a look at recent ones, nothing a deploy decides
   by), `getJobExecution` and `stopJobExecution`. A PUT's status URL is never followed: the caller reads the
-  revision or the execution until it ends. Every state is one the reference lists, or `invalid_answer`.
+  revision or the execution until it ends. A provisioning state and an execution's status are
+  ones the reference lists, or `invalid_answer`; a revision's running and health state are open words in lower case,
+  and may be absent (`unreported`, `none`).
 
 ## Invariants
 
