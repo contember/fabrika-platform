@@ -28,6 +28,11 @@ bun test
   startup, readiness and liveness probes on the contract's health endpoint) and the job with one execution per init
   command of `containerImage`, pure. A variable is a plain value or names a secret (`azureSecretName`); a framework
   credential among the plain values, a `PORT`, and the provisioning credential among the server's secrets are refused.
+- **`build.ts`**: `azureBuildRun(input)`: the registry run of one build, a multi-step task (one of two constant YAMLs)
+  that writes the rendered `Dockerfile` beside an ignore file of its own, builds with BuildKit and pushes
+  `<repository>:run-<buildToken>`. The source-map bearer is a secret value of the run and a BuildKit secret of the
+  build, never a build argument. The registry renders values into the YAML as text, so each is held to a form that
+  cannot leave its quotes. Unverified against a registry (the list is at the head of the file).
 - **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container
   runs as, for one resource (`ARM_TOKEN_RESOURCE`). One `GET` to `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, both read
   from the environment at each fetch; `http:` only to the loopback or a link-local address (`isIdentityEndpoint`). A

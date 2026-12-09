@@ -34,6 +34,7 @@ export {
 	type Revision,
 } from './azure/container-apps'
 export { ARM_TOKEN_RESOURCE, type AzureTokenSource, type ManagedIdentityOptions, managedIdentityTokens } from './azure/identity'
+export { AZURE_BUILD_TASK, AZURE_BUILD_TASK_WITH_SECRET, type AzureBuildInput, azureBuildRun, azureImageTag } from './build'
 export {
 	AZURE_APP_ARTIFACT_VERSION,
 	AZURE_PROVIDER,

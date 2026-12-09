@@ -36,6 +36,8 @@ const DOCKERFILE_PATH = RELATIVE_PATH
 const ARGUMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
 /** The most a build argument's or a task value's text may hold. */
 const MAX_ARGUMENT_BYTES = 8 * 1024
+/** A task value may hold more: a rendered `Dockerfile`, encoded. */
+const MAX_VALUE_BYTES = 64 * 1024
 /** The run timeouts the registry takes, in seconds. */
 export const ACR_MIN_TIMEOUT_SECONDS = 300
 export const ACR_MAX_TIMEOUT_SECONDS = 28_800
@@ -153,14 +155,14 @@ const logSchema = z.object({ logLink: z.string().min(1).max(4096) })
 const listSchema = z.object({ value: z.array(runSchema).max(ACR_MAX_LISTED_RUNS) })
 const anything = z.object({}).passthrough()
 
-function checkArguments(kind: string, list: readonly AcrArgument[]): void {
+function checkArguments(kind: string, list: readonly AcrArgument[], maxBytes: number): void {
 	if (list.length > 64) throw new Error(`ACR: more ${kind} than a run takes`)
 	const names = new Set<string>()
 	for (const argument of list) {
 		if (!ARGUMENT_NAME.test(argument.name) || names.has(argument.name)) {
 			throw new Error(`ACR: a name among the ${kind} is not one, or is there twice`)
 		}
-		if (new TextEncoder().encode(argument.value).byteLength > MAX_ARGUMENT_BYTES) {
+		if (new TextEncoder().encode(argument.value).byteLength > maxBytes) {
 			throw new Error(`ACR: a value among the ${kind} is too long`)
 		}
 		names.add(argument.name)
@@ -189,7 +191,7 @@ function runRequestBody(request: AcrRunRequest): Readonly<Record<string, unknown
 		for (const image of request.images) {
 			if (!REPOSITORY.test(image.repository) || !TAG.test(image.tag)) throw new Error('ACR: an image is not a repository and a tag')
 		}
-		checkArguments('build arguments', request.arguments)
+		checkArguments('build arguments', request.arguments, MAX_ARGUMENT_BYTES)
 		return {
 			type: 'DockerBuildRequest',
 			...common,
@@ -202,7 +204,7 @@ function runRequestBody(request: AcrRunRequest): Readonly<Record<string, unknown
 	}
 	const yaml = new TextEncoder().encode(request.taskYaml)
 	if (yaml.byteLength === 0 || yaml.byteLength > 64 * 1024) throw new Error('ACR: the task definition is empty or too long')
-	checkArguments('task values', request.values)
+	checkArguments('task values', request.values, MAX_VALUE_BYTES)
 	return {
 		type: 'EncodedTaskRunRequest',
 		...common,
