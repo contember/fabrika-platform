@@ -21,6 +21,8 @@ behaviour.
   guarantees, what can go wrong scenario by scenario, and what stays with the organization.
 - [`restoring-on-aws.md`](restoring-on-aws.md) — bring an AWS installation's platform database back to a past time:
   `fabrika platform restore --provider=aws`, its steps, the check, the clean-up and the same steps by hand.
+- [`azure-platform.md`](azure-platform.md): what the Azure provider (under construction) assumes of Azure, by client.
+  Nothing on it is verified against a subscription yet; the first live installation settles it.
 - [`installing-on-zerops.md`](installing-on-zerops.md) — the operator's procedure from an empty
   Zerops account to a serving application: prerequisites, the command order, and a check per step.
 - [`application-runtime.md`](application-runtime.md) — the `@fabrika/app` serving

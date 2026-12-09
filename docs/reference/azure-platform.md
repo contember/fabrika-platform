@@ -1,0 +1,100 @@
+# Azure: the platform facts the provider depends on
+
+What `@fabrika/provider-azure` assumes of Azure, by the client that assumes it. **No fact on this page has been
+checked against a subscription.** Every one comes from Microsoft's published documentation, and the provider was
+built and tested against fakes written from the same documentation. A fake proves that the code does what the
+documentation describes; it proves nothing about Azure.
+
+The package is private and nothing composes it yet. The first installation in a real subscription settles this page:
+each line then moves to a `Verified live` section with the date and what was observed, as
+[`zerops-platform.md`](zerops-platform.md) does, and a line that turns out wrong is corrected here and in the file
+that names it. Each source file repeats its own lines at its head under `UNVERIFIED`.
+
+The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-calls-azure-without-the-sdk.md)
+(no SDK, an operation followed by reading its resource) and
+[the Azure idea](../ideas/azure-provider.md) (the service choices and the checklist).
+
+## What is built
+
+- `codecs.ts`: the target, the artifact, a namespace's target and a run's checkpoint, as Control stores them.
+- `azure/identity.ts`: bearer tokens of the managed identity the container runs as.
+- `azure/arm.ts`: one JSON call to Resource Manager: the path, the bearer, the error, no redirect followed.
+- `azure/acr.ts`: the registry's source upload location, a run's schedule, its state and its cancel.
+- `azure/blob-upload.ts`: the commit's archive as blocks of one blob under the upload's signed URL.
+- `azure/container-apps.ts`: an app, a revision, a manual job and its executions.
+- `resources.ts`: an environment's app, job, repository and identity, derived from its id and environment.
+- `workloads.ts`: the app's and the job's bodies: image by digest, probes, secrets, internal ingress.
+- `build.ts`: the registry run that builds the rendered `Dockerfile` with BuildKit.
+- `deploy.ts` and `run-attempt.ts`: the run's steps over the shared deploy run (ADR-0044).
+- `control.ts`: the `ControlProvider`: registration, source, deploy, cancel, reconcile.
+
+Not built: the namespace (the Container Apps environment in its subnet, the proxy app, certificates), an
+environment's identity and its right to pull, the database, jobs and files of a contract, the installation template
+with `platform install`, Control's composition root. Until the namespace exists, no installation can deploy.
+
+## The managed identity endpoint
+
+- The container reads `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` from its environment, and the platform may rotate
+  the header while the container runs.
+- A `GET` with `api-version=2019-08-01`, `resource` and the header `X-IDENTITY-HEADER` answers `access_token` and
+  `expires_on`. `client_id` names a user-assigned identity.
+- `expires_on` is **epoch seconds**, as a number or as digits. The provider refuses an expiry more than three days
+  ahead, so an answer in another unit fails at the first read.
+- The endpoint is plain `http:` on the loopback (Container Apps) or a link-local address (App Service).
+- The endpoint caches: it may answer the token it already handed out until shortly before that token expires. How
+  shortly is not documented. The provider stops using a token 10 s before its expiry and then asks again.
+
+## Resource Manager
+
+- An error answer is `{ "error": { "code" } }`, and some services write `code` at the top level.
+- The request id is in `x-ms-request-id` or `x-ms-correlation-request-id`.
+- `408`, `429`, `500`, `502`, `503` and `504` may succeed when repeated; `429` carries `Retry-After` in seconds.
+- A `PUT` that starts a long-running operation answers `201` or `202` with the resource, whose `provisioningState`
+  moves to a terminal state. The provider never fetches the operation's status URL; it reads the resource.
+- A `202` or a `204` may have no body. A `200` to a `GET` or a `PUT` always has one.
+
+## Container Registry tasks (`2019-04-01`)
+
+- `listBuildSourceUploadUrl` answers a signed blob URL and a relative path that `scheduleRun` takes as its source.
+- The upload URL's host is `<account>.blob.core.windows.net` and its signature allows writing blocks and committing
+  them. This comes from a sample, not from a reference.
+- `scheduleRun` takes **no idempotency token**. Whether its `202` always carries the run is not stated; an answer
+  without a run id fails the deploy.
+- A run's states are `Queued`, `Started`, `Running`, `Succeeded`, `Failed`, `Canceled`, `Error` and `Timeout`, and a
+  succeeded run lists its `outputImages` with repository, tag and digest.
+- A cancelled run stops building and pushes nothing.
+- **The multi-step task**, the part most likely to change at the first live registry: that steps share the source
+  as their working directory; that the `bash` image carries `base64`; that a `build` step passes `--secret` and
+  `--file` through and honours `DOCKER_BUILDKIT=1` from its `env`; that a secret value in a step's `env` stays out of
+  the run's log; that a `cmd` step leaves `$NAME` to its shell; and the `{{.Values.…}}` and `$Registry` forms.
+
+## Blob Storage (the upload)
+
+- `Put Block` and `Put Block List` with their query parameters, the statuses `201`, the error code in
+  `x-ms-error-code`, a block of at most 4 MiB on every service version, and at most 50 000 blocks per blob.
+- The provider sends no `x-ms-version`, so the service version is the one the signature names.
+
+## Container Apps (`2026-07-01`)
+
+- The paths and bodies of a container app, a revision, a job and a job's `start`. The reference has no page for
+  reading or stopping one execution: both paths follow the form of an execution's `id`.
+- A job's `start` takes **no idempotency token**. An answer without the execution's name is resolved by reading the
+  job's executions for the one with the run's image that was not there before.
+- An execution's override replaces the template's containers for that execution only.
+- A revision is named `<app>--<suffix>`, and a `PUT` with the same suffix and the same template makes no new
+  revision. The provider derives the suffix from the run's token, so a repeated `PUT` is safe.
+- A revision's `provisioningState`, `runningState` and `healthState`, and which of them mean "serving" or "failed".
+- In single revision mode a failed revision leaves the previous one serving. The provider never rolls back.
+- An app with internal ingress is reachable from every app of its environment and from nothing outside it.
+- A probe reaches the health endpoint from the replica's own network, without the proxy's headers, and a startup
+  probe may hold a revision back for as long as its thresholds allow.
+- Secrets of a container app are part of its configuration: each revision reads the set its own `PUT` carried.
+- The naming rules: an app's and a job's name of at most 32 lowercase letters, digits and single hyphens; a
+  registry's of 5 to 50; a resource group's of at most 90.
+
+## What the first live installation should check first
+
+1. A token from the identity endpoint, and `expires_on`'s form.
+2. One `scheduleRun` of the multi-step task with a secret, and the run's log for the secret's value.
+3. A job's `start` with an override, and the execution found again by its image.
+4. A container app's `PUT` twice with one suffix, and the revision's states through a failed start.
