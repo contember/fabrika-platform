@@ -1,7 +1,6 @@
 // The namespace capability against fakes of the placement client: a pass makes what is absent and nothing that
 // exists, refuses what exists otherwise, and hands an environment still being set up to a reconcile.
 
-import { describe, expect, test } from 'bun:test'
 import {
 	type ProviderDeploymentNamespace,
 	ProviderNamespaceError,
@@ -9,6 +8,7 @@ import {
 	type ProviderNamespacePlanInput,
 	type ProviderRegistration,
 } from '@fabrika/provider-contract'
+import { describe, expect, test } from 'bun:test'
 import type { ManagedEnvironment, PlacementClient, PlacementState, Subnet } from '../azure/placement'
 import { type AzureAppTarget, type AzureNamespaceTarget, azureNamespaceTargetCodec } from '../codecs'
 import { AZURE_ENVIRONMENT_POLLS, azureNamespaceCapabilities } from '../namespace'

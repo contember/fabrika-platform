@@ -34,8 +34,15 @@ export {
 	type Revision,
 } from './azure/container-apps'
 export { ARM_TOKEN_RESOURCE, type AzureTokenSource, type ManagedIdentityOptions, managedIdentityTokens } from './azure/identity'
-export { type ManagedEnvironment, type PlacementClient, placementClient, type PlacementState, type PullIdentity, type Subnet } from './azure/placement'
-export { AZURE_BUILD_TASK,AZURE_BUILD_TASK_WITH_SECRET, type AzureBuildInput, azureBuildRun, azureImageTag } from './build'
+export {
+	type ManagedEnvironment,
+	type PlacementClient,
+	placementClient,
+	type PlacementState,
+	type PullIdentity,
+	type Subnet,
+} from './azure/placement'
+export { AZURE_BUILD_TASK, AZURE_BUILD_TASK_WITH_SECRET, type AzureBuildInput, azureBuildRun, azureImageTag } from './build'
 export {
 	AZURE_APP_ARTIFACT_VERSION,
 	AZURE_PROVIDER,
