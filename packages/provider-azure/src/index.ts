@@ -27,6 +27,7 @@ export {
 	type ContainerProbe,
 	type ContainerSpec,
 	type JobExecution,
+	type JobExecutionOverride,
 	type JobExecutionState,
 	type JobSpec,
 	type ProvisioningState,

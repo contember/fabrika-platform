@@ -47,7 +47,8 @@ bun test
   Consumption profile, a user-assigned identity that also pulls the image, images by digest only, secrets in the
   resource and named by a variable's `secret`, HTTP probes, the revision's suffix), `getContainerApp`, `getRevision`
   (by suffix: provisioning, running and health state, traffic), `putJob` (manual, one replica, no retry), `getJob`,
-  `startJob` (`null` when the answer named no execution), `listJobExecutions` (each with its images, for finding a lost
+  `startJob` (as the job is defined, or the same job under another command and only the secrets it already holds;
+  `null` when the answer named no execution), `listJobExecutions` (each with its images, for finding a lost
   start), `getJobExecution` and `stopJobExecution`. A PUT's status URL is never followed: the caller reads the
   revision or the execution until it ends. Every state is one the reference lists, or `invalid_answer`.
 
