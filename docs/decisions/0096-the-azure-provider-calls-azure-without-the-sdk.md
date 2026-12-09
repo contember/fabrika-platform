@@ -25,22 +25,35 @@ endpoint with one `GET`, and each call is a JSON `PUT`, `GET`, `POST` or `DELETE
 Storage's errors name their code in a header, and the one XML body the upload sends (the block list) is written, not
 read.
 
+Every Azure fact on this page follows Microsoft's published documentation and REST references. None was checked
+against a subscription: the managed identity protocol, that each long-running call the provider makes can be followed
+by reading its resource, and that Blob Storage names an error's code in the `x-ms-error-code` header. The first test
+installation settles them, and this page is rewritten where one does not hold.
+
 ## Decision
 
 We will call Azure with code of our own, inside `@fabrika/provider-azure`:
 
 1. **A token source of our own** for the managed identity of the container Control runs in: one `GET` to the endpoint
    the platform names in `IDENTITY_ENDPOINT`, with the header value it names in `IDENTITY_HEADER`, for one resource
-   (`https://management.azure.com/`), held until shortly before it expires. No MSAL and no `@azure/identity`: Control
+   (`https://management.azure.com/`), held until shortly before it expires. Control runs as a user-assigned identity,
+   and the endpoint answers for the system-assigned one unless the request names another, so the request names
+   Control's identity by its client id (`client_id`), which the installation hands the container as a plain variable:
+   a client id is a name, not a credential. No MSAL and no `@azure/identity`: Control
    never signs in as a user, never holds a client secret and never exchanges a certificate. The sidecar workflow signs
    in with Microsoft's own GitHub action through a federated credential, which is outside this package.
 2. **A small Resource Manager client**: one request under one deadline, the `api-version` its caller states, the
    answer read with a strict schema. A long-running operation is followed by reading the resource it changes (a
    container app's revision, a job's execution, a registry run), never by the status URL its answer names: the bearer
-   goes to Resource Manager's own origin only, and a deploy step's checkpoint holds a name, not a URL. Each service
+   goes to Resource Manager's own origin only, and a deploy step's checkpoint holds a name, not a URL. What this gives
+   up is the operation's own error, which only the status URL carries: a failed update is reported with the resource's
+   state (a revision's or an execution's, or the container app's `provisioningState` when the update failed before a
+   revision existed), not with Azure's reason. A failed update is told from one not yet visible by that state alone:
+   a resource that shows nothing of the run yet is waited for until the run's deadline, never read as failed. Each service
    client (Container Registry, Container Apps, PostgreSQL) sits on it and names only its own resource provider's paths.
 3. **Blob Storage over its REST API**: the source upload as `Put Block` calls and one `Put Block List` under the
-   registry's upload URL, each with an explicit service version.
+   registry's upload URL. The requests name no service version of their own: a signed URL's requests run at the version
+   its signature names, so the upload stays within what the oldest version allows (blocks of 4 MiB).
 
 Every client follows the repository's rules for a credentialed request: `redirect: 'manual'`, a 3xx is not ok, and no
 error carries a request, a token, a signed URL or an answer's message. The fakes the tests run against sit at the HTTP

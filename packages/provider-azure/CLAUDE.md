@@ -13,10 +13,11 @@ bun test
 ## Modules
 
 - **`codecs.ts`**: `AZURE_PROVIDER` and what Control persists. The app target (subscription, resource group, location,
-  registry and the Container Apps environment; nothing of one environment's own, which is derived from its ids), the
-  artifact (the contract's digest and health path), the namespace target (its environment and sizing), the run
-  checkpoint (`buildToken`, `runId`, `migrationRequested`, `jobExecution`, `appUpdateRequested`, `revisionSuffix`: a
-  marker recorded before each submitting call, the id Azure answers after it).
+  registry, all installation-wide; nothing of one environment's own, which is derived from its ids, and not the
+  Container Apps environment, which is its namespace's), the artifact (the contract's digest and health path), the
+  namespace target (its Container Apps environment and sizing), the run checkpoint (`buildToken`, `runId`,
+  `migrationRequested`, `jobExecution`, `appUpdateRequested`: a marker recorded before each submitting call, the id
+  Azure answers after it; the revision's suffix is derived from `buildToken`).
 - **`authoring.ts`**: `defineApp({ id })` and `isAzureAppConfig`: the config `authoredAppProvider` reads as `azure`,
   under the contract's app id rule.
 

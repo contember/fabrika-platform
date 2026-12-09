@@ -30,19 +30,14 @@ const REGISTRY = /^[a-z0-9]{5,50}$/
  * A Container Apps environment's name as the installation creates one: lowercase letters, digits and single hyphens, a
  * letter first, a letter or digit last, 2 to 32 (the rule of a container app's name, narrower than an environment's).
  */
-const MANAGED_ENVIRONMENT = /^[a-z](?:-?[a-z0-9]){1,31}$/
+const MANAGED_ENVIRONMENT = /^(?=.{2,32}$)[a-z](?:-?[a-z0-9])+$/
 /**
  * A registry run's id, which ACR Tasks chooses: the reference's sample is a UUID, the CLI shows short ones (`cf1`), so
  * letters, digits and hyphens, at most 64.
  */
-const RUN_ID = /^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,63}$/
+const RUN_ID = /^(?=.{1,64}$)[A-Za-z0-9](?:-?[A-Za-z0-9])*$/
 /** A job execution's name: its job's name and a suffix Container Apps adds, a container app's characters, at most 63. */
-const JOB_EXECUTION = /^[a-z](?:-?[a-z0-9]){1,62}$/
-/**
- * A revision's suffix as the deploy derives one: a letter, then lowercase letters and digits, at most 24. Container
- * Apps takes up to 64 with single hyphens; the revision is named `<app>--<suffix>`.
- */
-const REVISION_SUFFIX = /^[a-z][a-z0-9]{0,23}$/
+const JOB_EXECUTION = /^(?=.{2,63}$)[a-z](?:-?[a-z0-9])+$/
 /** A caller-chosen token: a lowercase UUID. */
 const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** The contract digest the framework computes: `sha256:<64 hex>`. */
@@ -56,17 +51,19 @@ export function isHealthPath(path: string): boolean {
 }
 
 /**
- * Where one application environment runs: the installation's subscription, resource group, location and registry, and
- * the Container Apps environment its container app is created in. Nothing of one environment's own is named here: its
- * container app, its migration job and its image repository are derived from its application id and environment, so no
- * registration can name another environment's (the AWS provider's lesson, `awsEnvironmentResources`).
+ * Where one application environment runs: the installation's subscription, resource group, location and registry, all
+ * installation-wide, so the composition can replace a registrant's target with its own and refuse a stored one that
+ * differs. Nothing of one environment's own is named here: its container app, its migration job and its image
+ * repository are derived from its application id and environment, so no registration can name another environment's
+ * (the AWS provider's lesson, `awsEnvironmentResources`). Nor is the Container Apps environment it runs in, which is
+ * its namespace's (`AzureNamespaceTarget.managedEnvironment`): a deploy reads it from the namespace placement, so no
+ * registration can put an application inside another namespace's network boundary.
  */
 export interface AzureAppTarget {
 	readonly subscriptionId: string
 	readonly resourceGroup: string
 	readonly location: string
 	readonly registry: string
-	readonly managedEnvironment: string
 }
 
 /** What a registration records about a contract application: its contract alone, no manifest file. */
@@ -101,8 +98,9 @@ export interface AzureNamespaceTarget {
  *   finds the token without a `runId` must find the run the token started, never schedule a second one blindly.
  * - `migrationRequested`, written before the migration job's `start`; `jobExecution` once Container Apps answered with
  *   the execution's name. `start` takes no token either: a successor reads the job's executions for the run's image.
- * - `revisionSuffix`, written before the container app's PUT, which names the revision `<app>--<suffix>`: a successor
- *   reads that revision by its name instead of putting again. `appUpdateRequested` is written with it.
+ * - `appUpdateRequested`, written before the container app's PUT. The PUT names its revision `<app>--<suffix>` with a
+ *   suffix derived from `buildToken`, so the checkpoint holds no suffix: a successor derives it again and reads that
+ *   revision by its name instead of putting again.
  *
  * UNVERIFIED: how a lost `scheduleRun` or `start` is found again comes from the REST references; the deploy steps
  * settle the recovery against a fake of each answer, and a live subscription settles the rest.
@@ -113,7 +111,6 @@ export interface AzureRunCheckpoint {
 	readonly migrationRequested?: true
 	readonly jobExecution?: string
 	readonly appUpdateRequested?: true
-	readonly revisionSuffix?: string
 }
 
 const appTargetSchema = z.object({
@@ -121,7 +118,6 @@ const appTargetSchema = z.object({
 	resourceGroup: z.string().regex(RESOURCE_GROUP),
 	location: z.string().regex(LOCATION),
 	registry: z.string().regex(REGISTRY),
-	managedEnvironment: z.string().regex(MANAGED_ENVIRONMENT),
 }).strict()
 
 /**
@@ -131,7 +127,7 @@ const appTargetSchema = z.object({
 export const AZURE_APP_ARTIFACT_VERSION = 1
 
 const appArtifactSchema = z.object({
-	// The sent manifest's label, the envelope's version again: read, and dropped by the codec, so Control never stores it.
+	// The sent manifest's label, the envelope's version again: read, and answered by neither `decode` nor `encode`.
 	manifestVersion: z.literal(AZURE_APP_ARTIFACT_VERSION).optional(),
 	contractDigest: z.string().regex(CONTRACT_DIGEST),
 	healthPath: z.string().refine(isHealthPath),
@@ -151,17 +147,20 @@ const runCheckpointSchema = z.object({
 	migrationRequested: z.literal(true).optional(),
 	jobExecution: z.string().regex(JOB_EXECUTION).optional(),
 	appUpdateRequested: z.literal(true).optional(),
-	revisionSuffix: z.string().regex(REVISION_SUFFIX).optional(),
 }).strict().refine((checkpoint) => checkpoint.runId === undefined || checkpoint.buildToken !== undefined, {
 	message: "a run's id is recorded after its token",
 	path: ['buildToken'],
 }).refine((checkpoint) => checkpoint.jobExecution === undefined || checkpoint.migrationRequested === true, {
 	message: "a migration's execution is recorded after its request",
 	path: ['migrationRequested'],
-}).refine((checkpoint) => (checkpoint.appUpdateRequested === undefined) === (checkpoint.revisionSuffix === undefined), {
-	message: "the container app's update is recorded with its revision's suffix",
-	path: ['revisionSuffix'],
+}).refine((checkpoint) => checkpoint.appUpdateRequested === undefined || checkpoint.buildToken !== undefined, {
+	message: "the container app's update is recorded after the build's token",
+	path: ['buildToken'],
 })
+
+// The helpers below and the two contract forms above are copies of the AWS provider's. Neither private provider can
+// hold a shared copy; with a third provider it belongs in `@fabrika/provider-contract`, beside `ProviderCodec`, so
+// the rule "an issue names a field, never a value" has one home.
 
 /** The fields an issue names: its path, or for an unknown field the field's own name (a name, never a value). */
 function issueFields(issue: z.ZodIssue): readonly string[] {
@@ -204,7 +203,10 @@ function strictCodec<T extends Readonly<Record<string, string | true | undefined
 export const azureAppTargetCodec: ProviderCodec<AzureAppTarget> = strictCodec('target', appTargetSchema)
 
 const parseAppArtifact = strictParse('artifact', appArtifactSchema)
-/** Flat as the others; the manifest's `manifestVersion` is read and dropped, so a stored artifact never holds it. */
+/**
+ * Flat as the others; the manifest's `manifestVersion` is read and answered by neither direction. A stored artifact
+ * holds none once the registration is re-encoded (`normalizeRegistration`, which the control step adds).
+ */
 export const azureAppArtifactCodec: ProviderCodec<AzureAppArtifact> = {
 	version: AZURE_APP_ARTIFACT_VERSION,
 	encode: (value): JsonValue => {

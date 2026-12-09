@@ -24,7 +24,6 @@ const target: AzureAppTarget = {
 	resourceGroup: 'fabrika-prod',
 	location: 'germanywestcentral',
 	registry: 'fabrikaprod',
-	managedEnvironment: 'fabrika-apps',
 }
 const artifact: AzureAppArtifact = { contractDigest: `sha256:${'a'.repeat(64)}`, healthPath: '/healthz' }
 const namespace: AzureNamespaceTarget = {
@@ -41,7 +40,6 @@ const checkpoint: AzureRunCheckpoint = {
 	migrationRequested: true,
 	jobExecution: 'notes-prod-migrate-x7k2p9q',
 	appUpdateRequested: true,
-	revisionSuffix: 'r111111112222',
 }
 
 /** The message a decode of `payload` fails with. */
@@ -89,8 +87,9 @@ describe('the Azure codecs', () => {
 	test('an id Azure answered is never recorded without the marker written before its call', () => {
 		expect(refused(azureRunCheckpointCodec, { runId: 'cf1' })).toContain('(buildToken)')
 		expect(refused(azureRunCheckpointCodec, { jobExecution: 'notes-prod-migrate-x7k2p9q' })).toContain('(migrationRequested)')
-		expect(refused(azureRunCheckpointCodec, { appUpdateRequested: true })).toContain('(revisionSuffix)')
-		expect(refused(azureRunCheckpointCodec, { revisionSuffix: 'r1' })).toContain('(revisionSuffix)')
+		expect(refused(azureRunCheckpointCodec, { appUpdateRequested: true })).toContain('(buildToken)')
+		// The revision's suffix is derived from the token, never stored.
+		expect(refused(azureRunCheckpointCodec, { buildToken: token, revisionSuffix: 'r1' })).toContain('(revisionSuffix)')
 		expect(refused(azureRunCheckpointCodec, { migrationRequested: false })).toContain('(migrationRequested)')
 	})
 
@@ -98,7 +97,8 @@ describe('the Azure codecs', () => {
 		const message = refused(azureAppTargetCodec, { ...target, clientSecret: 'must-not-be-stored' })
 		expect(message).toBe('the Azure target is not one this provider reads (clientSecret)')
 		// An environment's own resources are derived, never registered: a target naming one is refused.
-		for (const field of ['containerApp', 'job', 'repository', 'identity']) {
+		// Nor is the Container Apps environment, which is the namespace's.
+		for (const field of ['containerApp', 'job', 'repository', 'identity', 'managedEnvironment']) {
 			expect(refused(azureAppTargetCodec, { ...target, [field]: 'other' })).toContain(`(${field})`)
 		}
 		expect(refused(azureRunCheckpointCodec, { buildToken: token, taskDefinitionArn: 'aws' })).toContain('(taskDefinitionArn)')
@@ -124,8 +124,9 @@ describe('the Azure codecs', () => {
 			{ codec: azureAppTargetCodec, payload: { ...target, location: 'Germany West Central' }, field: 'location' },
 			{ codec: azureAppTargetCodec, payload: { ...target, registry: 'fabrika-prod' }, field: 'registry' },
 			{ codec: azureAppTargetCodec, payload: { ...target, registry: 'abcd' }, field: 'registry' },
-			{ codec: azureAppTargetCodec, payload: { ...target, managedEnvironment: 'apps--prod' }, field: 'managedEnvironment' },
-			{ codec: azureAppTargetCodec, payload: { ...target, managedEnvironment: 'Apps' }, field: 'managedEnvironment' },
+			{ codec: azureNamespaceTargetCodec, payload: { ...namespace, managedEnvironment: 'apps--prod' }, field: 'managedEnvironment' },
+			{ codec: azureNamespaceTargetCodec, payload: { ...namespace, managedEnvironment: 'Apps' }, field: 'managedEnvironment' },
+			{ codec: azureNamespaceTargetCodec, payload: { ...namespace, managedEnvironment: 'apps-' }, field: 'managedEnvironment' },
 			{ codec: azureAppArtifactCodec, payload: { ...artifact, contractDigest: 'a'.repeat(64) }, field: 'contractDigest' },
 			{ codec: azureAppArtifactCodec, payload: { ...artifact, healthPath: 'healthz' }, field: 'healthPath' },
 			{ codec: azureAppArtifactCodec, payload: { ...artifact, healthPath: '/a/../b' }, field: 'healthPath' },
@@ -134,7 +135,6 @@ describe('the Azure codecs', () => {
 			{ codec: azureRunCheckpointCodec, payload: { buildToken: 'not-a-uuid' }, field: 'buildToken' },
 			{ codec: azureRunCheckpointCodec, payload: { buildToken: token, runId: 'runs/cf1' }, field: 'runId' },
 			{ codec: azureRunCheckpointCodec, payload: { migrationRequested: true, jobExecution: 'Job_1' }, field: 'jobExecution' },
-			{ codec: azureRunCheckpointCodec, payload: { appUpdateRequested: true, revisionSuffix: 'a--b' }, field: 'revisionSuffix' },
 		]
 		for (const { codec, payload, field } of cases) {
 			const message = refused(codec, { ...payload })
@@ -149,8 +149,17 @@ describe('the Azure codecs', () => {
 		expect(refused(azureRunCheckpointCodec, { migrationRequested: true, jobExecution: long })).toContain('(jobExecution)')
 		expect(refused(azureAppTargetCodec, { ...target, resourceGroup: 'g'.repeat(91) })).toContain('(resourceGroup)')
 		expect(azureAppTargetCodec.decode({ ...target, resourceGroup: 'g'.repeat(90) })).toMatchObject({ resourceGroup: 'g'.repeat(90) })
+		// A form with single hyphens counts characters, not groups: each is read at its bound and refused one past it.
+		const hyphened = (length: number): string => `${`a${'-b'.repeat(Math.floor(length / 2))}`.slice(0, length - 1)}c`
+		expect(hyphened(33)).toHaveLength(33)
+		expect(azureNamespaceTargetCodec.decode({ ...namespace, managedEnvironment: hyphened(32) })).toMatchObject({ sizing: 'cheap' })
+		expect(refused(azureNamespaceTargetCodec, { ...namespace, managedEnvironment: hyphened(33) })).toContain('(managedEnvironment)')
+		expect(azureRunCheckpointCodec.decode({ buildToken: token, runId: hyphened(64) })).toMatchObject({ runId: hyphened(64) })
+		expect(refused(azureRunCheckpointCodec, { buildToken: token, runId: hyphened(65) })).toContain('(runId)')
+		expect(azureRunCheckpointCodec.decode({ migrationRequested: true, jobExecution: hyphened(63) })).toMatchObject({ migrationRequested: true })
+		expect(refused(azureRunCheckpointCodec, { migrationRequested: true, jobExecution: hyphened(64) })).toContain('(jobExecution)')
 		// The largest checkpoint this release writes is far below Control's limit.
-		const largest = { ...checkpoint, runId: 'a'.repeat(64), jobExecution: `j${'a'.repeat(62)}`, revisionSuffix: `r${'a'.repeat(23)}` }
+		const largest = { ...checkpoint, runId: hyphened(64), jobExecution: hyphened(63) }
 		expect(JSON.stringify(azureRunCheckpointCodec.encode(largest)).length).toBeLessThan(1024)
 	})
 })
