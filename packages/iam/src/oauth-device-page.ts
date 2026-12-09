@@ -202,9 +202,9 @@ function tooManyEntries(services: Services): Promise<Response> {
 /**
  * A navigation the person started: a link opened from the terminal or typed (`none`), IAM's own password or passkey
  * sign-in sending them back (`same-origin`), or a top-level document navigation from another page, on a sibling host
- * (`same-site`, the console) or another site (`cross-site`), that the browser alone marks user-activated
- * (`Sec-Fetch-User: ?1`): a click on a link there, or a script acting on the person's click or keypress, one navigation
- * per activation. Anything else, a browser without `Sec-Fetch-*` included, gets the entry form.
+ * (`same-site`: the console, or an application) or another site (`cross-site`), that the browser alone marks
+ * user-activated (`Sec-Fetch-User: ?1`): a click on a link there, or a script acting on the person's click or keypress,
+ * one navigation per activation. Anything else, a browser without `Sec-Fetch-*` included, gets the entry form.
  */
 function personStarted(request: Request): boolean {
 	const site = request.headers.get('Sec-Fetch-Site')
