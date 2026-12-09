@@ -1,0 +1,376 @@
+// The Azure `ControlProvider` over fakes of its Azure calls and of Control's source: a deploy derives every resource of
+// the environment from its application id and environment, reads the Container Apps environment from its namespace,
+// hands the secrets to the app as its own, never lets a value reach a log, and refuses before any call (and before
+// publication) what this version does not deploy. A cancel goes to the shared run.
+
+import { contractDigest } from '@fabrika/auth-core'
+import type {
+	JsonValue,
+	ProviderApprovedAccess,
+	ProviderDeployInput,
+	ProviderDeploymentNamespace,
+	ProviderEnvironment,
+	ProviderRunEvents,
+} from '@fabrika/provider-contract'
+import { describe, expect, test } from 'bun:test'
+import { schemaFromContract } from '../../../app/src/contract/platform'
+import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import type { AcrRunRequest } from '../azure/acr'
+import type { BlobBlockWriter } from '../azure/blob-upload'
+import type { ContainerAppSpec } from '../azure/container-apps'
+import { azureAppArtifactCodec, type AzureAppTarget, azureAppTargetCodec, type AzureNamespaceTarget, azureNamespaceTargetCodec } from '../codecs'
+import {
+	azureAppValues,
+	type AzureControlClients,
+	type AzureControlProviderOptions,
+	azureSourceRepository,
+	checkAzureNamespaceTarget,
+	createAzureControlProvider,
+} from '../control'
+
+const COMMIT = 'c'.repeat(40)
+const RUN = '01900000-0000-7000-8000-000000000009'
+const DIGEST = `sha256:${'ab'.repeat(32)}`
+const BASE_IMAGE = `oven/bun:1.4.4-alpine@sha256:${'b'.repeat(64)}`
+const UPLOAD_URL = 'https://acrtasks.blob.core.windows.net/source/abc.tar.gz?sig=upload-signature'
+
+const target: AzureAppTarget = {
+	subscriptionId: '0f1e2d3c-4b5a-4968-8776-655443322110',
+	resourceGroup: 'fabrika-prod',
+	location: 'germanywestcentral',
+	registry: 'fabrikaprod',
+}
+const namespaceTarget: AzureNamespaceTarget = {
+	subscriptionId: target.subscriptionId,
+	resourceGroup: target.resourceGroup,
+	location: target.location,
+	managedEnvironment: 'ns-shared-prod',
+	sizing: 'cheap',
+}
+const namespaceOf = (change: Partial<AzureNamespaceTarget> = {}): ProviderDeploymentNamespace => ({
+	id: 'shared',
+	env: 'prod',
+	target: { provider: 'azure', version: 1, payload: azureNamespaceTargetCodec.encode({ ...namespaceTarget, ...change }) },
+})
+/** The notes contract without what this version refuses: a database, jobs, file collections. */
+const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {} }
+const access: ProviderApprovedAccess = { contract, contractDigest: contractDigest(contract), schema: schemaFromContract(contract), checker: '0.9.1' }
+const artifactPayload = azureAppArtifactCodec.encode({ contractDigest: contractDigest(contract), healthPath: '/healthz' })
+
+const environmentOf = (change: Partial<ProviderEnvironment> = {}): ProviderEnvironment => ({
+	appId: 'notes',
+	env: 'prod',
+	target: { provider: 'azure', version: 1, payload: azureAppTargetCodec.encode(target) },
+	artifact: { provider: 'azure', version: 1, payload: artifactPayload },
+	access,
+	namespace: namespaceOf(),
+	...change,
+})
+
+class Recorder implements ProviderRunEvents {
+	readonly lines: string[] = []
+	readonly checkpoints: JsonValue[] = []
+	log(line: string): void {
+		this.lines.push(line)
+	}
+	async externalId(_id: string, state?: JsonValue): Promise<void> {
+		if (state !== undefined) this.checkpoints.push(state)
+	}
+	async checkpoint(state: JsonValue): Promise<void> {
+		this.checkpoints.push(state)
+	}
+	async boundary(): Promise<void> {}
+}
+
+/** Fakes of every call, each recorded: an Azure that builds the image and serves the revision at once. */
+class Fake {
+	readonly calls: string[] = []
+	readonly targets: AzureAppTarget[] = []
+	request: AcrRunRequest | undefined
+	app: ContainerAppSpec | undefined
+	uploaded: { readonly owner: string; readonly name: string; readonly commitSha: string; readonly binding: unknown } | undefined
+	resolved = COMMIT
+
+	readonly writer: BlobBlockWriter = { partBytes: 4, writePart: async () => {}, complete: async () => {}, abort: async () => {} }
+
+	clients(): AzureControlClients {
+		return {
+			acr: {
+				sourceUploadUrl: async () => {
+					this.calls.push('sourceUploadUrl')
+					return { uploadUrl: UPLOAD_URL, relativePath: 'source/abc.tar.gz' }
+				},
+				scheduleRun: async (request) => {
+					this.calls.push('scheduleRun')
+					this.request = request
+					return { runId: 'cf1', state: 'queued', images: [] }
+				},
+				getRun: async (runId) => {
+					const value = this.request?.kind === 'encodedTask' ? this.request.values.find((entry) => entry.name === 'image')?.value : undefined
+					const [repository = '', tag = ''] = (value ?? '').split(':')
+					return { runId, state: 'succeeded', images: [{ repository, tag, digest: DIGEST }] }
+				},
+				cancelRun: async (runId) => {
+					this.calls.push(`cancelRun ${runId}`)
+					return true
+				},
+			},
+			apps: {
+				putJob: async (name) => {
+					this.calls.push(`putJob ${name}`)
+					return { provisioningState: 'succeeded' }
+				},
+				getJob: async () => ({ provisioningState: 'succeeded' }),
+				startJob: async (name) => {
+					this.calls.push(`startJob ${name}`)
+					return null
+				},
+				getJobExecution: async () => null,
+				putContainerApp: async (name, spec) => {
+					this.calls.push(`putContainerApp ${name}`)
+					this.app = spec
+					return { provisioningState: 'inProgress' }
+				},
+				getRevision: async (name) => {
+					this.calls.push(`getRevision ${name}`)
+					return { provisioningState: 'provisioned', runningState: 'running', healthState: 'healthy', active: true, trafficWeight: 100 }
+				},
+			},
+			blobWriter: () => this.writer,
+		}
+	}
+
+	provider(change: Partial<AzureControlProviderOptions> = {}) {
+		return createAzureControlProvider({
+			tokens: { token: async () => 'never-read' },
+			baseImage: BASE_IMAGE,
+			installation: target,
+			virtualNetwork: 'fabrika',
+			source: {
+				resolve: async () => ({ commitSha: this.resolved }),
+				upload: async (input) => {
+					this.calls.push(input.parts === this.writer ? 'upload' : 'upload to another writer')
+					this.uploaded = { ...input.repository, commitSha: input.commitSha, binding: input.archive.privateBinding }
+					return { commitSha: input.commitSha }
+				},
+			},
+			clients: (of) => {
+				this.targets.push(of)
+				return this.clients()
+			},
+			sleep: async () => {},
+			...change,
+		})
+	}
+}
+
+const deployInput = (change: Partial<ProviderDeployInput> = {}): ProviderDeployInput => ({
+	runId: RUN,
+	app: { id: 'notes', source: { repoUrl: 'https://github.com/Example/Notes.git', ref: COMMIT } },
+	environment: environmentOf(),
+	secrets: { API_TOKEN: 'token-value' },
+	vars: { GREETING: 'hello' },
+	managedEnvironment: {
+		FABRIKA_APP_ID: { value: 'notes', credential: false },
+		FABRIKA_IAM_RPC_KEY: { value: 'rpc-key', credential: true },
+		FABRIKA_RELEASE: { value: null, credential: false },
+	},
+	dryRun: false,
+	signal: new AbortController().signal,
+	events: new Recorder(),
+	...change,
+})
+
+const refusalOf = async (run: () => Promise<unknown>): Promise<string> => {
+	try {
+		await run()
+	} catch (error) {
+		return error instanceof Error ? error.message : 'not an error'
+	}
+	return 'no refusal'
+}
+
+describe('the Azure control provider', () => {
+	test("a deploy builds the run's commit and puts the app into its namespace's environment under its derived names", async () => {
+		const fake = new Fake()
+		const events = new Recorder()
+		const outcome = await fake.provider().deploy(deployInput({ events, sourceBinding: { connectionId: 'conn-1', installationId: 7 } }))
+		expect(outcome).toEqual({ state: 'succeeded', artifactState: 'not_applicable' })
+		expect(fake.calls).toEqual(['sourceUploadUrl', 'upload', 'scheduleRun', 'putContainerApp e5-notes-prod', 'getRevision e5-notes-prod'])
+		// The repository lowercased, the exact commit, and the binding Control named.
+		expect(fake.uploaded).toEqual({ owner: 'example', name: 'notes', commitSha: COMMIT, binding: { connectionId: 'conn-1', installationId: 7 } })
+		expect(fake.targets).toEqual([target])
+		expect(fake.app).toMatchObject({ location: 'germanywestcentral', managedEnvironment: 'ns-shared-prod', ingress: { external: false } })
+		expect(fake.app?.containers[0]?.image).toBe(`fabrikaprod.azurecr.io/fabrika/apps/notes/prod@${DIGEST}`)
+		// No secret's value reaches a log line or a checkpoint.
+		const written = JSON.stringify([events.lines, events.checkpoints])
+		for (const value of ['token-value', 'rpc-key', 'upload-signature']) expect(written).not.toContain(value)
+	})
+
+	test('a dry run calls nothing', async () => {
+		const fake = new Fake()
+		expect(await fake.provider().deploy(deployInput({ dryRun: true }))).toEqual({ state: 'succeeded', artifactState: 'not_applicable' })
+		expect(fake.calls).toEqual([])
+	})
+
+	test('a namespace of another installation, or none at all, is refused before anything of the run', async () => {
+		const cases = [
+			{ environment: environmentOf({ namespace: undefined }), message: 'placed in no namespace' },
+			{ environment: environmentOf({ namespace: namespaceOf({ resourceGroup: 'another-group' }) }), message: 'another resourceGroup' },
+			{ environment: environmentOf({ namespace: namespaceOf({ location: 'westeurope' }) }), message: 'another location' },
+		]
+		for (const { environment, message } of cases) {
+			const fake = new Fake()
+			expect(await refusalOf(() => fake.provider().deploy(deployInput({ environment })))).toContain(message)
+			expect(fake.calls).toEqual([])
+		}
+	})
+
+	test("the installation's coordinates replace a registrant's, and a stored target that differs is refused", async () => {
+		const fake = new Fake()
+		const provider = fake.provider()
+		const foreign = { provider: 'azure', version: 1, payload: azureAppTargetCodec.encode({ ...target, registry: 'someoneelses' }) }
+		const registered = provider.normalizeRegistration?.({ app: deployInput().app, environment: environmentOf({ target: foreign }) })
+		expect(registered?.environment.target).toEqual({ provider: 'azure', version: 1, payload: azureAppTargetCodec.encode(target) })
+		expect(await refusalOf(() => provider.deploy(deployInput({ environment: environmentOf({ target: foreign }) })))).toContain('another registry')
+		expect(fake.calls).toEqual([])
+	})
+
+	test("a registered artifact is stored as this release encodes it: the sent manifest's version dropped, a malformed one refused", () => {
+		const provider = new Fake().provider()
+		const register = (payload: JsonValue) =>
+			provider.normalizeRegistration?.({
+				app: deployInput().app,
+				environment: environmentOf({ artifact: { provider: 'azure', version: 1, payload } }),
+			})
+		const sent = { manifestVersion: 1, contractDigest: contractDigest(contract), healthPath: '/healthz' }
+		expect(register(sent)?.environment.artifact).toEqual({ provider: 'azure', version: 1, payload: artifactPayload })
+		expect(() => register({ ...sent, healthPath: 'healthz' })).toThrow()
+		expect(() => provider.normalizeRegistration?.({ app: { ...deployInput().app, id: 'other' }, environment: environmentOf() })).toThrow(
+			'another application',
+		)
+	})
+
+	test('what this version does not deploy is refused before any call', async () => {
+		const cases = [
+			{ input: deployInput({ environment: environmentOf({ access: undefined }) }), message: 'no approved contract' },
+			{ input: deployInput({ environment: environmentOf({ access: { ...access, contract: notesArtifact } }) }), message: 'database' },
+			{ input: deployInput({ environment: environmentOf({ kind: 'dev' }) }), message: 'dev environment' },
+			{ input: deployInput({ backupBeforeMigrations: { migrations: [] } }), message: 'database' },
+			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'main' } } }), message: 'exact commit' },
+			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://gitlab.com/example/notes', ref: COMMIT } } }), message: 'GitHub' },
+			{ input: deployInput({ vars: { API_TOKEN: 'also-a-variable' } }), message: 'both a variable and a secret' },
+			// A secret whose variable is longer than a container app's secret name: refused before the build, not after it.
+			{ input: deployInput({ secrets: { [`A${'_LONG'.repeat(13)}`]: 'value' } }), message: 'a secret variable name' },
+		]
+		for (const { input, message } of cases) {
+			const fake = new Fake()
+			expect(await refusalOf(() => fake.provider().deploy(input))).toContain(message)
+			expect(fake.calls).toEqual([])
+		}
+	})
+
+	test('a contract this version does not deploy, or a foreign placement, is refused before Control publishes it', () => {
+		const provider = new Fake().provider()
+		const validate = (input: { environment: ProviderEnvironment; access: ProviderApprovedAccess }) => provider.validateAccess?.(input)
+		expect(() => validate({ environment: environmentOf(), access })).not.toThrow()
+		expect(() => validate({ environment: environmentOf(), access: { ...access, contract: notesArtifact } })).toThrow('not deployed on Azure yet')
+		expect(() => validate({ environment: environmentOf({ namespace: namespaceOf({ location: 'westeurope' }) }), access })).toThrow('another location')
+	})
+
+	test('a source resolves through the repository the app names, and a different commit than recorded is refused', async () => {
+		const fake = new Fake()
+		const provider = fake.provider()
+		const input = { runId: RUN, app: deployInput().app, environment: environmentOf(), signal: new AbortController().signal }
+		expect(await provider.resolveSource?.(input)).toEqual({ commitSha: COMMIT })
+		fake.resolved = 'd'.repeat(40)
+		expect(await refusalOf(async () => provider.resolveSource?.({ ...input, expectedCommitSha: COMMIT }))).toContain('another commit')
+	})
+
+	test("a cancel of an unsubmitted run cancels its registry run in the environment's own registry", async () => {
+		const fake = new Fake()
+		const outcome = await fake.provider().cancel?.({
+			runId: RUN,
+			environment: environmentOf(),
+			externalId: '019b0d2e-7c4a-7f3e-9a61-5d2c8e4b1f07',
+			providerState: { buildToken: '019b0d2e-7c4a-7f3e-9a61-5d2c8e4b1f07', runId: 'cf1' },
+			startedAtMs: Date.now(),
+			signal: new AbortController().signal,
+		})
+		expect(outcome?.state).toBe('settled')
+		expect(fake.calls).toEqual(['cancelRun cf1'])
+		expect(fake.targets).toEqual([target])
+	})
+
+	const TOKEN = '019b0d2e-7c4a-7f3e-9a61-5d2c8e4b1f07'
+	const submitted = { buildToken: TOKEN, runId: 'cf1', appUpdateRequested: true }
+	const later = (providerState: JsonValue) => ({
+		runId: RUN,
+		environment: environmentOf(),
+		externalId: TOKEN,
+		providerState,
+		startedAtMs: Date.now(),
+		signal: new AbortController().signal,
+	})
+
+	test('a cancel of a submitted run stops nothing: the registry run has ended, and a revision is never cancelled', async () => {
+		const fake = new Fake()
+		await fake.provider().cancel?.(later(submitted))
+		expect(fake.calls.filter((call) => call.startsWith('cancelRun'))).toEqual([])
+		expect(fake.calls.filter((call) => call.startsWith('put') || call.startsWith('startJob'))).toEqual([])
+	})
+
+	test("a reconcile of a submitted run reads the run's own revision and settles by it, making nothing", async () => {
+		const fake = new Fake()
+		const outcome = await fake.provider().reconcile?.(later(submitted))
+		expect(outcome).toMatchObject({ state: 'succeeded' })
+		expect(fake.calls).toEqual(['getRevision e5-notes-prod'])
+		expect(fake.targets).toEqual([target])
+	})
+
+	test('an application id and environment name too long for a container app are refused at registration and at approval', () => {
+		const provider = new Fake().provider()
+		const long = environmentOf({ appId: 'a'.repeat(20), env: 'b'.repeat(12) })
+		const app = { ...deployInput().app, id: long.appId }
+		expect(() => provider.normalizeRegistration?.({ app, environment: long })).toThrow('too long for a container app name')
+		expect(() => provider.validateAccess?.({ environment: long, access })).toThrow('too long for a container app name')
+	})
+
+	test("the provider carries the namespace capability over the installation's network", () => {
+		const provider = new Fake().provider()
+		const plan = provider.namespaces?.operator?.plan({ id: 'shared', env: 'prod', preset: 'cheap', options: { subnetPrefix: '10.20.1.0/27' } })
+		expect(plan?.presentation.facts).toContainEqual({ label: 'Subnet', value: 'fabrika/n6-shared-prod', resource: true })
+		// The namespace it plans is one a deploy accepts as the environment's placement.
+		if (plan === undefined) throw new Error('the provider plans no namespace')
+		expect(checkAzureNamespaceTarget(plan.namespace, target)).toMatchObject({ managedEnvironment: 'n6-shared-prod' })
+	})
+
+	test("what the app's request would be refused for is refused before anything is built", async () => {
+		// A variable `PORT`, an empty secret, a variable's name Azure does not take.
+		const cases: readonly Partial<ProviderDeployInput>[] = [{ vars: { PORT: '8080' } }, { secrets: { API_TOKEN: '' } }, { vars: { 'not a name': 'x' } }]
+		for (const change of cases) {
+			const fake = new Fake()
+			const outcome = await fake.provider().deploy(deployInput(change))
+			expect(outcome.state).toBe('failed')
+			expect(fake.calls).toEqual([])
+		}
+	})
+
+	test('the app values split managed credentials from public ones, skip a removed one and carry the approved digest', () => {
+		expect(azureAppValues(deployInput(), access.contractDigest)).toEqual({
+			plain: { GREETING: 'hello', FABRIKA_APP_ID: 'notes', FABRIKA_CONTRACT_DIGEST: access.contractDigest },
+			secret: { API_TOKEN: 'token-value', FABRIKA_IAM_RPC_KEY: 'rpc-key' },
+		})
+		expect(() => azureAppValues(deployInput({ vars: { FABRIKA_CONTRACT_DIGEST: access.contractDigest } }), access.contractDigest)).toThrow(
+			'a variable the platform manages',
+		)
+	})
+
+	test('a repository URL is read in its one GitHub form', () => {
+		expect(azureSourceRepository('https://github.com/Example/Notes.git')).toEqual({ owner: 'example', name: 'notes' })
+		expect(azureSourceRepository('github.com/example/notes')).toEqual({ owner: 'example', name: 'notes' })
+		for (const url of ['http://github.com/example/notes', 'https://token@github.com/example/notes', 'https://github.com/example/notes/tree/main']) {
+			expect(() => azureSourceRepository(url)).toThrow('HTTPS GitHub repository URL')
+		}
+	})
+})

@@ -1,0 +1,177 @@
+# Azure: the platform facts the provider depends on
+
+What `@fabrika/provider-azure` assumes of Azure, by the client that assumes it. **No fact on this page has been
+checked against a subscription.** Every one comes from Microsoft's published documentation, and the provider was
+built and tested against fakes written from the same documentation. A fake proves that the code does what the
+documentation describes; it proves nothing about Azure.
+
+The package is private and nothing composes it yet. The first installation in a real subscription settles this page:
+each line then moves to a `Verified live` section with the date and what was observed, as
+[`zerops-platform.md`](zerops-platform.md) does, and a line that turns out wrong is corrected here and in the file
+that names it. Each source file repeats its own lines at its head under `UNVERIFIED`.
+
+The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-calls-azure-without-the-sdk.md)
+(no SDK, an operation followed by reading its resource) and
+[the Azure idea](../ideas/azure-provider.md) (the service choices and the checklist).
+
+## What is built
+
+- `codecs.ts`: the target, the artifact, a namespace's target and a run's checkpoint, as Control stores them.
+- `azure/identity.ts`: bearer tokens of the managed identity the container runs as.
+- `azure/arm.ts`: one JSON call to Resource Manager: the path, the bearer, the error, no redirect followed.
+- `azure/acr.ts`: the registry's source upload location, a run's schedule, its state and its cancel.
+- `azure/blob-upload.ts`: the commit's archive as blocks of one blob under the upload's signed URL.
+- `azure/container-apps.ts`: an app, a revision, a manual job and its executions.
+- `resources.ts`: an environment's app, job, repository and identity, derived from its id and environment.
+- `workloads.ts`: the app's and the job's bodies: image by digest, probes, secrets, internal ingress.
+- `build.ts`: the registry run that builds the rendered `Dockerfile` with BuildKit.
+- `deploy.ts` and `run-attempt.ts`: the run's steps over the shared deploy run (ADR-0044).
+- `control.ts`: the `ControlProvider`: registration, source, deploy, cancel, reconcile.
+
+- `azure/placement.ts` and `namespace.ts`: the namespace capability. A namespace is a managed environment in a subnet
+  of its own in the installation's network, whose address prefix its operator names at the plan (`subnetPrefix`, /23
+  to /27; Azure refuses an overlap). A pass makes what is absent, writes nothing that exists, and refuses what exists
+  with another prefix, subnet or location. Registering an environment makes its pull identity and lets it read its own
+  repository alone, by a role assignment under a condition, which only a registry in the `rbac-abac` role assignment
+  mode honours.
+
+- `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
+- `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
+  and the operator's guide (`fabrika platform guide --provider=azure`). The template holds the virtual network, the
+  registry in the `AbacRepositoryPermissions` mode, Control's identity, a custom role of the group with the actions
+  Control's clients call and no other (`CONTROL_ACTIONS` in `installation/template.ts`), and the right to assign one
+  role, the repository reader, on the registry. Its outputs are Control's `FABRIKA_AZURE_*` variables.
+
+Not built: the platform's own services on Azure (IAM, Control, Operations, their database and storage), the
+namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet), the database, jobs
+and files of a contract, and `platform install`, `upgrade` and `admin`. So no installation runs yet.
+
+**Known not to work as built: the build's push.** By Microsoft's page "Azure ABAC repository permissions in Azure
+Container Registry", a registry in the `AbacRepositoryPermissions` mode gives a quick run no data plane access to its
+own registry by default, and `Owner`, `Contributor` and `Reader` grant the control plane only. The run has to be
+scheduled with the caller's identity for the source registry, and that identity needs a repository role that writes.
+The run request in `azure/acr.ts` (API version `2019-04-01`) names no such identity, and the template gives Control's
+identity no such role. Owed before a first deploy: a run request at an API version that carries the identity, and a
+repository writer role for Control's identity on the registry, under a condition on the `fabrika/apps/` prefix if the
+write actions take one.
+
+Open points of the foundation:
+
+- **The platform's own services do not join the installation's resource group as Control's role stands.** The role
+  covers every container app, job and identity of the group, so Control could read another service's app (its secrets
+  among it) and attach another service's identity to a workload of its own, which would end the separation between
+  Control and the Access plane. They get a resource group of their own, or the role is narrowed to names first.
+- Each action's name in the custom role is from Microsoft's documentation. A wrong or missing one refuses a call of
+  Control's; it grants nothing more. A new call of a client adds its action to `CONTROL_ACTIONS`.
+- What keeps a namespace closed is not the network: every subnet is in one virtual network with no network security
+  group, and each managed environment is external. It rests on every rendered app having internal ingress, which
+  Container Apps limits to the app's own environment. Outbound traffic of an application is not restricted. Live check
+  11 settles the first; a deny rule between namespace subnets is the fix if it fails.
+- Whether a second deployment of the template leaves the subnets Control made (a virtual network sent without its
+  subnets has removed them in older API versions), which is why the guide says to deploy it once.
+- Each managed environment in a network of one's own gets a second resource group that Azure manages (`ME_…`), outside
+  the installation's group and outside Control's role.
+
+## The managed identity endpoint
+
+- The container reads `IDENTITY_ENDPOINT` and `IDENTITY_HEADER` from its environment, and the platform may rotate
+  the header while the container runs.
+- A `GET` with `api-version=2019-08-01`, `resource` and the header `X-IDENTITY-HEADER` answers `access_token` and
+  `expires_on`. `client_id` names a user-assigned identity.
+- `expires_on` is **epoch seconds**, as a number or as digits. The provider refuses an expiry more than three days
+  ahead, so an answer in another unit fails at the first read.
+- The endpoint is plain `http:` on the loopback (Container Apps) or a link-local address (App Service).
+- The endpoint caches: it may answer the token it already handed out until shortly before that token expires. How
+  shortly is not documented. The provider stops using a token 10 s before its expiry and then asks again.
+
+## Resource Manager
+
+- An error answer is `{ "error": { "code" } }`, and some services write `code` at the top level.
+- The request id is in `x-ms-request-id` or `x-ms-correlation-request-id`.
+- `408`, `429`, `500`, `502`, `503` and `504` may succeed when repeated; `429` carries `Retry-After` in seconds.
+- A `PUT` that starts a long-running operation answers `201` or `202` with the resource, whose `provisioningState`
+  moves to a terminal state. The provider never fetches the operation's status URL; it reads the resource.
+- A `202` or a `204` may have no body. A `200` to a `GET` or a `PUT` always has one.
+
+## Container Registry tasks (`2019-04-01`)
+
+- `listBuildSourceUploadUrl` answers a signed blob URL and a relative path that `scheduleRun` takes as its source.
+- The upload URL's host is `<account>.blob.core.windows.net` and its signature allows writing blocks and committing
+  them. This comes from a sample, not from a reference.
+- `scheduleRun` takes **no idempotency token**. Whether its `202` always carries the run is not stated; an answer
+  without a run id fails the deploy.
+- A run's states are `Queued`, `Started`, `Running`, `Succeeded`, `Failed`, `Canceled`, `Error` and `Timeout`, and a
+  succeeded run lists its `outputImages` with repository, tag and digest.
+- A cancelled run stops building and pushes nothing.
+- **The multi-step task**, the part most likely to change at the first live registry: that steps share the source
+  as their working directory; that the `bash` image carries `base64`; that a `build` step passes `--secret` and
+  `--file` through and honours `DOCKER_BUILDKIT=1` from its `env`; that a secret value in a step's `env` stays out of
+  the run's log; that a `cmd` step leaves `$NAME` to its shell; and the `{{.Values.…}}` and `$Registry` forms.
+
+## Blob Storage (the upload)
+
+- `Put Block` and `Put Block List` with their query parameters, the statuses `201`, the error code in
+  `x-ms-error-code`, a block of at most 4 MiB on every service version, and at most 50 000 blocks per blob.
+- The provider sends no `x-ms-version`, so the service version is the one the signature names.
+
+## Container Apps (`2026-07-01`)
+
+- The paths and bodies of a container app, a revision, a job and a job's `start`. The reference has no page for
+  reading or stopping one execution: both paths follow the form of an execution's `id`.
+- A job's `start` takes **no idempotency token**, and an execution names nothing that ties it to one start. An
+  answer without the execution's name fails the deploy; the execution is never guessed from the job's list.
+- `configuration.identitySettings` with `lifecycle: 'None'` keeps an identity from the workload's containers while
+  the platform still pulls the image with it. The provider relies on this for isolation: the pull identity can read
+  the shared registry, so an application's code must not be able to ask for its token.
+- An execution's override replaces the template's containers for that execution only.
+- A revision is named `<app>--<suffix>`, and a `PUT` with the same suffix and the same template makes no new
+  revision. The provider derives the suffix from the run's token, so a repeated `PUT` is safe.
+- Whether a revision's name of up to 32 + 2 + 24 characters passes the revision name's own length limit is open: a
+  combined limit below that may exist.
+- With `allowInsecure: false` an internal ingress may answer plain HTTP with a redirect, so the namespace's proxy would
+  have to reach an application over HTTPS. Open until the proxy app is built.
+- A revision's `provisioningState`, `runningState` and `healthState`, and which of them mean "serving" or "failed". The running state is
+  read as an open set: a word the reference does not list never hides a revision that is provisioned, active and holds
+  all the traffic, and the run log carries the word while a deploy waits. The health state is read the same way
+  (only `unhealthy` holds a revision back), and an answer that leaves either state out is still read.
+- In single revision mode a failed revision leaves the previous one serving, with the app's secrets as the failed
+  deploy wrote them (see the secrets line below). The provider never rolls back.
+- An app with internal ingress is reachable from every app of its environment and from nothing outside it.
+- A probe reaches the health endpoint from the replica's own network, without the proxy's headers, and a startup
+  probe may hold a revision back for as long as its thresholds allow.
+- Secrets of a container app belong to the app, not to a revision: a `PUT` replaces the whole set, it makes no
+  revision by itself, and a revision that already runs reads a changed value when its replicas restart. A deploy
+  therefore changes what the old revision may read while it still serves, and a deploy that failed leaves its secrets
+  behind. The decision: a secret keeps one stable name across deploys, and nothing is named per run. What that means
+  for a revision that serves again after a failed or reverted deploy is unverified; live checks 6 and 7 settle it, and
+  the naming is revisited only if they show the old revision reading values it must not.
+- The naming rules: an app's and a job's name of at most 32 lowercase letters, digits and single hyphens; a
+  registry's of 5 to 50; a resource group's of at most 90.
+
+## What the first live installation should check first
+
+1. From inside an application's container, that the identity endpoint answers **no** token for the pull identity.
+   Until this is seen, do not put two applications of different owners into one installation.
+2. A token from Control's identity endpoint, and `expires_on`'s form.
+3. One `scheduleRun` of the multi-step task with a secret, and the run's log for the secret's value.
+4. A job's `start` with an override, and that its answer names the execution.
+5. A container app's `PUT` twice with one suffix, and the revision's states through a failed start.
+6. A `PUT` that changes a secret's value while the old revision serves: what the old revision reads before and after
+   a restart of its replicas. Then a deploy that fails after writing its secrets: which values the previous revision,
+   still serving, reads after a restart. This is what the stable secret names rest on.
+7. A `PUT` that drops a secret the old revision still references: whether Azure refuses it, and what the old
+   revision does if not.
+8. A pull by an environment's identity from a registry in the `AbacRepositoryPermissions` mode: that its own repository is read, and
+   that another environment's is refused.
+9. A managed environment's `PUT` in a delegated /27 subnet, its provisioning states on the way, and a second
+   environment's subnet with an overlapping prefix.
+   Also a subnet's `PUT`: its provisioning state in the answer, and the code and status of a second subnet written
+   into the network at the same moment (read as `AnotherOperationInProgress`, retried).
+10. The foundation's template. First, and before anything else of it, that a role definition deploys in a resource
+    group deployment and is assigned by the id the template names: this is its least certain part. Then that the custom role admits every call
+    Control makes (a deploy and a namespace from end to end), that Control can assign the repository reader role and
+    no other, and what a second deployment does to existing subnets. The build's push is known not to work until the
+    run request and the writer role above are added.
+11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an
+    address of B's subnet; and from the internet, no app of either is reachable through its environment's public
+    address.

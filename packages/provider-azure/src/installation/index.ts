@@ -1,0 +1,112 @@
+// The Azure installation's commands (`fabrika platform <command> --provider=azure`), which the CLI loads from
+// `@fabrika/provider-azure/installation` through the open installation contract. Neither command calls Azure: `plan`
+// prints the foundation's template for the operator to deploy, and `guide` prints the procedure.
+
+import type { InstallationCli, InstallationCommand } from '@fabrika/provider-contract/installation'
+import { fileURLToPath } from 'node:url'
+import { type AzureInstallationChoices, azureInstallationModel } from './model'
+import { azureFoundationTemplate } from './template'
+
+const USAGE = `Azure installation (under construction: never run against a subscription, and not yet a whole installation)
+
+New here, or an agent? Run \`fabrika platform guide --provider=azure\` first.
+
+Commands:
+  fabrika platform guide --provider=azure
+  fabrika platform plan  --provider=azure --location=<location> --registry=<name> [--virtual-network=<name>]
+                         [--address-space=<a /16 to /22>] [--control-identity=<name>]
+
+\`plan\` prints the Resource Manager template of the installation's foundation (the virtual network, the registry,
+Control's identity and its rights) and calls nothing. The template names no subscription and no resource group: it
+is deployed into the installation's own group, and its outputs name both. Each option is also read from the variable
+beside it:
+  --location           FABRIKA_AZURE_LOCATION         such as germanywestcentral
+  --registry           FABRIKA_AZURE_REGISTRY          5 to 50 lowercase letters and digits, unique in Azure
+  --virtual-network    FABRIKA_AZURE_VIRTUAL_NETWORK   fabrika unless named
+  --address-space      FABRIKA_AZURE_ADDRESS_SPACE     10.80.0.0/16 unless named
+  --control-identity   FABRIKA_AZURE_CONTROL_IDENTITY  fabrika-control unless named
+`
+
+const COMMANDS: readonly InstallationCommand[] = ['plan', 'guide']
+
+/** The operator's guide of this release, shipped beside this module. */
+export const readAzureInstallationGuide = (): Promise<string> => Bun.file(fileURLToPath(new URL('./guide.md', import.meta.url))).text()
+
+/** Each option of `plan`, with the variable that also names it. */
+const PLAN_OPTIONS = {
+	location: 'FABRIKA_AZURE_LOCATION',
+	registry: 'FABRIKA_AZURE_REGISTRY',
+	'virtual-network': 'FABRIKA_AZURE_VIRTUAL_NETWORK',
+	'address-space': 'FABRIKA_AZURE_ADDRESS_SPACE',
+	'control-identity': 'FABRIKA_AZURE_CONTROL_IDENTITY',
+} as const
+
+type PlanOption = keyof typeof PLAN_OPTIONS
+
+const isPlanOption = (name: string): name is PlanOption => Object.hasOwn(PLAN_OPTIONS, name)
+
+/** The choices `plan` was given: each from its `--name=value`, or else from its variable. An unknown argument is refused. */
+export function parseAzurePlanArgs(
+	argv: readonly string[],
+	environment: Readonly<Record<string, string | undefined>>,
+): AzureInstallationChoices {
+	const given = new Map<PlanOption, string>()
+	for (const argument of argv) {
+		const match = /^--([a-z-]+)=(.+)$/.exec(argument)
+		const name = match?.[1]
+		const value = match?.[2]
+		// The argument's name alone is repeated, and only when it has the form of one: a value may be anything.
+		if (name === undefined || value === undefined || !isPlanOption(name)) {
+			const shown = name === undefined ? '' : ` --${name}`
+			throw new Error(`Unexpected Azure plan argument${shown}; see \`fabrika platform --provider=azure\``)
+		}
+		if (given.has(name)) throw new Error(`--${name} is given twice`)
+		given.set(name, value)
+	}
+	const read = (name: PlanOption): string | undefined => {
+		const value = given.get(name) ?? environment[PLAN_OPTIONS[name]]
+		return value === undefined || value.trim() === '' ? undefined : value.trim()
+	}
+	const required = (name: PlanOption): string => {
+		const value = read(name)
+		if (value === undefined) throw new Error(`--${name} (or ${PLAN_OPTIONS[name]}) is required`)
+		return value
+	}
+	const virtualNetwork = read('virtual-network')
+	const addressSpace = read('address-space')
+	const controlIdentity = read('control-identity')
+	return {
+		location: required('location'),
+		registry: required('registry'),
+		...(virtualNetwork === undefined ? {} : { virtualNetwork }),
+		...(addressSpace === undefined ? {} : { addressSpace }),
+		...(controlIdentity === undefined ? {} : { controlIdentity }),
+	}
+}
+
+/** The template `plan` prints: JSON alone, so its output is the file the operator deploys. */
+export function azurePlanOutput(argv: readonly string[], environment: Readonly<Record<string, string | undefined>>): string {
+	const model = azureInstallationModel(parseAzurePlanArgs(argv, environment))
+	return `${JSON.stringify(azureFoundationTemplate(model), null, '\t')}\n`
+}
+
+export const installationCli: InstallationCli = {
+	provider: 'azure',
+	commands: COMMANDS,
+	usage: USAGE,
+	async run(command, argv) {
+		if (command === 'guide') {
+			if (argv.length > 0) throw new Error('The Azure guide takes no arguments')
+			process.stdout.write(await readAzureInstallationGuide())
+			return
+		}
+		if (command === 'plan') {
+			process.stdout.write(azurePlanOutput(argv, process.env))
+			return
+		}
+		throw new Error(`The Azure installation does not offer \`${command}\` yet`)
+	},
+}
+
+export { type AzureInstallationChoices, type AzureInstallationModel, azureInstallationModel } from './model'
+export { type AzureFoundationTemplate, azureFoundationTemplate, CONTROL_ACTIONS, roleAssignerCondition } from './template'

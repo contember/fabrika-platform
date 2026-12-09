@@ -1,0 +1,113 @@
+# @fabrika/provider-azure
+
+The Azure provider bundle, on Container Apps, under construction ([the Azure idea](../../docs/ideas/azure-provider.md),
+"The checklist"). Assumes the root CLAUDE.md. **Private until it can deploy**: no release publishes it, and nothing an
+installation runs imports it yet. `packages/provider-aws` is the shape it follows; where the AWS provider learned
+something the Azure idea did not know, the AWS code wins.
+
+```bash
+bun run typecheck
+bun test
+```
+
+## Modules
+
+- **`codecs.ts`**: `AZURE_PROVIDER` and what Control persists. The app target (subscription, resource group, location,
+  registry, all installation-wide; nothing of one environment's own, which is derived from its ids, and not the
+  Container Apps environment, which is its namespace's), the artifact (the contract's digest and health path), the
+  namespace target (its Container Apps environment and sizing), the run checkpoint (`buildToken`, `runId`,
+  `migrationRequested`, `jobExecution`, `appUpdateRequested`: a marker recorded before each submitting call, the id
+  Azure answers after it; the revision's suffix is derived from `buildToken`).
+- **`authoring.ts`**: `defineApp({ id })` and `isAzureAppConfig`: the config `authoredAppProvider` reads as `azure`,
+  under the contract's app id rule.
+- **`resources.ts`**: `azureEnvironmentResources(appId, env)`: the names of one environment's own resources (the
+  container app `e<length of app>-<app>-<env>`, its job `j…`, its repository `fabrika/apps/<app>/<env>`, its identity),
+  never shortened or hashed, so a pair past a container app's 32 characters is refused; `azureRevisionSuffix(runToken)`
+  and `azureImageReference(registry, repository, digest)`.
+- **`workloads.ts`**: `azureWorkloads(input)`: the container app (the server alone on port 3000, internal ingress,
+  startup, readiness and liveness probes on the contract's health endpoint) and the job with one execution per init
+  command of `containerImage`, pure. A variable is a plain value or names a secret (`azureSecretName`); a framework
+  credential among the plain values, a `PORT`, and the provisioning credential among the server's secrets are refused.
+- **`build.ts`**: `azureBuildRun(input)`: the registry run of one build, a multi-step task (one of two constant YAMLs)
+  that writes the rendered `Dockerfile` beside an ignore file of its own, builds with BuildKit and pushes
+  `<repository>:run-<buildToken>`. The source-map bearer is a secret value of the run and a BuildKit secret of the
+  build, never a build argument. The registry renders values into the YAML as text, so each is held to a form that
+  cannot leave its quotes. Unverified against a registry (the list is at the head of the file).
+- **`run-attempt.ts`**: `azureRunAttempt(input)`: the Azure candidate of the shared deploy run (ADR-0044). The external
+  id is `buildToken`; the run is submitted once `appUpdateRequested` is recorded; its verdict is its own revision's
+  (`<app>--<suffix derived from the token>`), read by name, and a revision Azure does not show is waited for until
+  the deadline, never read as absent. `discard` and `stop` cancel the registry run and nothing else: an init
+  execution is never stopped, and a revision is never rolled back.
+- **`deploy.ts`**: `azureDeploy(input)`: the steps `token`, `upload`, `build`, `init`, `update`, `rollout` over
+  `runDeploy`. Neither `scheduleRun` nor a job's `start` is repeated blindly (only a refusal for rate is sent again):
+  a schedule that named no run fails the run, and so does a start that named no execution (neither can be told from
+  others afterwards). The app's PUT names its revision, so it is repeatable, and one whose answer is unknown is left to
+  the rollout. The registry run's log is not relayed yet.
+- **`control.ts`**: `createAzureControlProvider(options)`: the `ControlProvider`. The target is the installation's
+  (Control's composition), never a registrant's; the Container Apps environment comes from the environment's
+  namespace (`checkAzureNamespaceTarget`); secrets are the container app's own, carried by the revision's PUT. It
+  deploys a contract application without a database, jobs or files. `packages/control/src/azure/` composes it into
+  Control; no installation runs that yet.
+- **`namespace.ts`**: `azureNamespaceCapabilities(options)`: a namespace is a managed environment in its own subnet of
+  the installation's network, both named from its id and environment (`azureNamespaceResources`), the subnet's prefix
+  the one thing its operator chooses. `provision` and `reconcile` are one pass that makes what is absent, writes
+  nothing that exists and refuses what exists otherwise; an environment still being set up is `azureEnvironmentPending`
+  (retryable). `prepareRegistration` makes an environment's pull identity and its right to read its own repository.
+  No proxy, hosts or `republish` yet. **`azure/placement.ts`** is its client: subnets, managed environments,
+  identities and the conditioned role assignment, each provisioning state an open word.
+- **`installation/`** (`@fabrika/provider-azure/installation`): `installationCli` with `plan` and `guide` only, neither
+  of which calls Azure. `model.ts` checks an operator's choices, `template.ts` renders the foundation's Resource
+  Manager template from them (network, registry, Control's identity, its custom role and two role assignments), `guide.md` is
+  the operator's procedure and says plainly what is not built. A new command goes into `COMMANDS` and the usage
+  together. **A new Resource Manager call of any client adds its action to `CONTROL_ACTIONS` in `template.ts`**, or
+  Azure refuses it on an installation: the role holds no wildcard on purpose.
+- **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container
+  runs as, for one resource (`ARM_TOKEN_RESOURCE`). One `GET` to `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, both read
+  from the environment at each fetch; `http:` only to the loopback or a link-local address (`isIdentityEndpoint`). A
+  token is held until five minutes before it expires, then replaced in the background; a failed refresh keeps the held
+  one. No error or log line holds a token, the header or the endpoint.
+- **`azure/arm.ts`**: `armClient(options)`: the one transport to Azure Resource Manager. A request is a method, a path
+  `armResourcePath` built (every name checked as one path segment), its provider's `api-version` and a JSON body; the
+  answer is read with the caller's schema, within a bound and one deadline, and no redirect is followed. `AzureError`
+  carries Resource Manager's error code, the status, the request id, whether a repeat may succeed and the `Retry-After`
+  wait, never a message, the input or a token. A long-running operation's status URL is never fetched: the caller reads
+  the resource instead (ADR-0096).
+- **`azure/blob-upload.ts`**: `blobBlockWriter(uploadUrl)`: one blob in 4 MiB blocks in the shape of Control's
+  `SourcePartWriter` (`Put Block` per part with its MD5, then `Put Block List`; an archive that fits one part is a single
+  `Put Blob`; a retryable answer sent again). The upload URL is a signed URL, a credential: checked by
+  `isBlobUploadUrl` (`https:`, a storage account's blob host, a signature), never in an error, no redirect followed. It
+  sends no service version of its own, so it stays within what the oldest one allows. `abort` sends nothing: the URL
+  only writes.
+- **`azure/acr.ts`**: `acrClient(options, scope, registry)`: `sourceUploadUrl` (the signed upload URL and the relative
+  path a run builds from), `scheduleRun` (a Docker build, or a task whose YAML travels encoded; always Linux on amd64;
+  `null` when the answer named no run), `getRun`, `listRuns` (bounded, no next page), `cancelRun` (`false` for an
+  unknown run) and `runLogUrl`. `scheduleRun` takes no idempotency token: its caller records `buildToken` first, and
+  a run whose answer was lost is not looked for: the deploy fails. A run state the reference does not list is `invalid_answer`. A service client
+  builds its own Resource Manager client, so it reaches no other resource provider.
+- **`azure/container-apps.ts`**: `containerAppsClient(options, scope)`: `putContainerApp` (single revision mode, the
+  Consumption profile, a user-assigned identity that pulls the image and is kept from the containers, images by digest only, secrets in the
+  resource and named by a variable's `secret`, HTTP probes, the revision's suffix), `getContainerApp`, `getRevision`
+  (by suffix: provisioning, running and health state, traffic), `putJob` (manual, one replica, no retry), `getJob`,
+  `startJob` (as the job is defined, or the same job under another command and only the secrets it already holds;
+  `null` when the answer named no execution), `listJobExecutions` (a look at recent ones, nothing a deploy decides
+  by), `getJobExecution` and `stopJobExecution`. A PUT's status URL is never followed: the caller reads the
+  revision or the execution until it ends. A provisioning state and an execution's status are
+  ones the reference lists, or `invalid_answer`; a revision's running and health state are open words in lower case,
+  and may be absent (`unreported`, `none`).
+
+## Invariants
+
+- **No Azure SDK** ([ADR-0096](../../docs/decisions/0096-the-azure-provider-calls-azure-without-the-sdk.md)). The
+  clients are this package's own: a token source for the managed identity, a small Resource Manager client, Blob
+  Storage over REST. Never add an `@azure/*` dependency.
+- **Every codec is strict and bounded.** A payload with a field this release does not know is refused, not dropped; a
+  refusal names fields, never a value; every identifier has a bounded form, so no state nears Control's 16 KiB
+  (`MAX_PROVIDER_STATE_BYTES`). Persisted state holds coordinates only, never a credential.
+- **A name is a path segment.** Resource Manager addresses a resource by a path built from names, so every name is
+  checked against its form before it is put into one; a form never admits `/`, `?`, `#` or `%`.
+- **Unverified facts stay marked `UNVERIFIED:`.** The identifier forms and API shapes follow Microsoft's published
+  references; none was checked against a subscription. Promote one only after a live check.
+- **The bearer goes to Resource Manager's origin only.** No client fetches a URL an answer named (a status URL, a
+  `nextLink`) with the token; a service client that needs the next page asks for it by a parameter of its own.
+- **No real subscription, resource or spend in tests**: fakes at the HTTP level (`__tests__/helpers/fake-arm.ts` checks
+  every request's origin, bearer, `api-version` and redirect mode).

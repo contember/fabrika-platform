@@ -1,0 +1,115 @@
+# Installing fabrika on Azure
+
+**Under construction.** Nothing here has been run against a subscription, and the steps below do not yet make a
+running installation: they make its foundation and name what is still missing. Do not plan a production installation on
+this page. What the provider takes from Microsoft's documentation alone, and the checks a first live installation owes,
+are listed in `docs/reference/azure-platform.md`.
+
+## What an installation is on Azure
+
+- **One resource group** of its own, in one subscription and one location. Control's role covers every container app,
+  job, managed environment and identity in it, so it holds nothing else: the platform's own services, when they are
+  built, do not join this group as the role stands.
+- **A second resource group per namespace, which Azure makes and manages** (`ME_…` by default) for each managed
+  environment in a network of your own, with a load balancer and public addresses in it. So an installation occupies,
+  and is billed for, more than its one group.
+- **A virtual network.** Each namespace is a Container Apps managed environment in a subnet of its own, which Control
+  makes. See "What keeps a namespace closed" below: it is a property of how applications are rendered, not of the
+  network, and it is not verified.
+- **A container registry** with no admin user. Control builds each application's image in it (a registry task) and
+  each application environment pulls its own repository, and no other, through an identity of its own.
+- **Control's user-assigned managed identity.** Control holds no key: it reads tokens for this identity from its
+  container's identity endpoint.
+
+## What is built, and what is not
+
+Built: the foundation's template, Control's composition for Azure, the namespace's managed environment, an
+environment's pull identity, and the deploy of a contract application without a database, jobs or files.
+
+Not built: the platform's own services on Azure (IAM, Control, Operations, their database and storage), the
+namespace's proxy with its public hosts and certificates, `install`, `upgrade`, `admin`, the sidecar repository and its
+workflow. So today nothing serves the console, and an application deployed into a namespace is reachable only inside it.
+
+**Known not to work as built: the build's push.** The registry is in the mode that honours a condition on a
+repository, and by Microsoft's page on that mode a registry run has no access to its own registry by default: it has
+to be scheduled with the caller's identity for the source registry, and that identity needs a repository role that
+writes. The run request names no such identity and Control's identity holds no such role. Until both are added, a
+deploy's build cannot push its image.
+
+## The foundation
+
+1. Choose the subscription, a new resource group, the location and a registry name (5 to 50 lowercase letters and
+   digits, unique across Azure). The virtual network is `fabrika` on `10.80.0.0/16` and Control's identity is
+   `fabrika-control` unless you name others.
+2. Print the template. This calls nothing, and the template names neither the subscription nor the group: it applies
+   to whichever group it is deployed into.
+
+   ```bash
+   fabrika platform plan --provider=azure --location=<location> --registry=<name> > foundation.json
+   ```
+
+3. Read `foundation.json`. It holds six resources: the virtual network, the registry, the identity, a custom role
+   for it, and two role assignments.
+4. Create the resource group and deploy the template into it with your own tools and your own sign-in, for example
+   `az group create` and `az deployment group create --template-file foundation.json`. fabrika runs neither for you.
+   The deployment needs the right to define and assign roles in the group (Owner, or User Access Administrator beside
+   Contributor).
+5. Keep the deployment's outputs. Each `FABRIKA_AZURE_*` output is the variable of that name for Control, answered by
+   the deployment itself, and `controlIdentityId` is the identity Control's container app is given.
+
+**Deploy the template once.** Whether a second deployment leaves the subnets Control made in place is not verified: a
+virtual network sent without its subnets has removed them in older API versions. Until that is seen on a live
+installation, change the foundation by hand, not by deploying the template again.
+
+## Control's rights
+
+- A custom role on the resource group, made by the template, with the actions Control's clients call and no other:
+  reading and writing container apps and jobs, starting and stopping a job, managed environments, subnets of the
+  network, user-assigned identities, and the registry's runs with their source upload and log. It holds no wildcard,
+  no delete, no role assignment, and nothing that writes the registry itself or reads a credential. Each action's name
+  is from Microsoft's documentation and unverified: a wrong one refuses a call of Control's and grants nothing more.
+  The role still covers every container app, job and identity of the group, whoever made it.
+- `Role Based Access Control Administrator` on the registry, under a condition: Control may assign and remove one
+  role only (`Container Registry Repository Reader`) and only for service principals. Control gives that role to each
+  environment's identity under a second condition that names the environment's own repository.
+
+The registry is in the `AbacRepositoryPermissions` role assignment mode, the only one that honours a condition on a
+repository. In that mode the classic `AcrPull` and `AcrPush` roles grant nothing.
+
+## Control's variables
+
+Control's process reads these at start and refuses to start if any is missing:
+
+- `FABRIKA_AZURE_CLIENT_ID`, `FABRIKA_AZURE_SUBSCRIPTION_ID`, `FABRIKA_AZURE_RESOURCE_GROUP`,
+  `FABRIKA_AZURE_LOCATION`, `FABRIKA_AZURE_REGISTRY`, `FABRIKA_AZURE_VIRTUAL_NETWORK`: the deployment's outputs of the
+  same names.
+- `FABRIKA_AZURE_BASE_IMAGE`: the Bun image applications build from, pinned by digest.
+- `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`: Container Apps sets both in a container whose app holds an identity.
+
+## A namespace
+
+A namespace is created through Control (the console; `fabrika namespace` has no Azure options yet), with the `cheap`
+preset and one option: the address prefix of its subnet, `{ "subnetPrefix": "10.80.1.0/27" }`, a /23 to /27 inside the virtual network's range that no
+other subnet overlaps (Azure refuses an overlap). Control makes the subnet and the managed environment and waits for
+it, which takes minutes. Removing a namespace deletes nothing in Azure: delete the managed environment first, then the
+subnet. Removing an application environment likewise leaves its pull identity, and deleting that identity by hand
+leaves its role assignment on the registry: delete the assignment too (it shows there as an unknown principal).
+
+## What keeps a namespace closed
+
+Not the network. Every namespace's subnet is in the one virtual network, with no network security group, and subnets
+of one network route to each other by default. Each managed environment is external, so it has a public inbound
+address from its first day. What keeps an application from being reached is only that every app Control renders has
+internal ingress, which Container Apps limits to the app's own managed environment. That is from Microsoft's
+documentation and nobody has seen it here. If the live check fails, the fix is a deny rule between namespace subnets.
+
+Outbound traffic of an application is not restricted: it reaches the internet, and anything else that is ever put
+into this network.
+
+## What to check first on a live installation
+
+The list is kept in `docs/reference/azure-platform.md`, "What the first live installation should check first". The
+ones this page depends on: that an application's code gets no token for its pull identity; that a pull through the
+conditioned role works and another environment's repository is refused; that an application of one namespace is
+unreachable from another namespace and from the internet; that the custom role admits every call Control makes; and
+what a second deployment of the template does to the subnets.

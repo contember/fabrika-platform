@@ -1,0 +1,389 @@
+// The Azure provider's `ControlProvider` (ADR-0011) over the deploy steps (`deploy.ts`) and the run attempt
+// (`run-attempt.ts`): what Control hands a deploy becomes the steps' inputs, and a cancel or a reconcile goes to the
+// shared run (`cancelRun`, `reconcileRun`) over the same attempt.
+//
+// What this first version deploys, and what it refuses before anything is sent:
+// - A contract application with no database, no jobs and no files: a contract with table policies, a job or a file
+//   collection is refused, because the database server, the schedule and the storage account that would serve them are
+//   not built. No source maps either: the deploy reports its artifacts `not_applicable`.
+// - The target holds only what the installation shares (subscription, resource group, location, registry), and those
+//   come from Control's composition (`installation`), never from a registrant: `normalizeRegistration` replaces a
+//   submitted target with them, and a stored one that differs is refused. Everything of one environment's own (the
+//   container app, the job, the repository, the identity) is derived from its application id and environment
+//   (`azureEnvironmentResources`), so a registration cannot point a deploy, which Control makes with its own identity,
+//   at another environment's resources.
+// - The Container Apps environment an application runs in is its namespace's (`AzureNamespaceTarget.managedEnvironment`),
+//   read from the placement Control stored, never from the registration, and refused unless it names the installation's
+//   subscription, resource group and location. An environment placed in no namespace is not deployed.
+// - The application's secrets and the managed credentials are secrets of the container app itself, written
+//   by the same PUT that makes the revision, so nothing is written before the run and nothing is left to prune after
+//   it. They belong to the app, not to a revision (Microsoft's "Manage secrets"): the PUT replaces the app's whole set
+//   at once, and a revision that already runs reads a changed value when its replicas next restart. So while a deploy
+//   rolls out, and after one whose revision never became ready, the old revision may come to read the new values, and
+//   a secret the new deploy dropped is gone for it too. Names stay stable across deploys all the same: decided, and checked live first.
+//   No value reaches a log, an error or a checkpoint.
+// - No dev environment, no workspace sandbox, no managed secrets capability: Control refuses what a provider does not
+//   offer.
+//
+// The namespace capability (`namespace.ts`) is composed in: it makes a namespace's managed environment, and at an
+// environment's registration the identity its image is pulled with. NOT BUILT YET: a namespace's proxy, so an
+// application deployed here is reachable only inside its managed environment, and the installation's template.
+
+import { containerImage } from '@fabrika/app/build'
+import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
+import {
+	cancelRun,
+	type ControlProvider,
+	decodeEnvelope,
+	type ProviderDeployInput,
+	type ProviderDeploymentNamespace,
+	type ProviderDeployOutcome,
+	type ProviderEnvironment,
+	type ProviderSourceBinding,
+	reconcileRun,
+} from '@fabrika/provider-contract'
+import { acrClient } from './azure/acr'
+import type { ArmClientOptions } from './azure/arm'
+import { type BlobBlockWriter, blobBlockWriter } from './azure/blob-upload'
+import { containerAppsClient } from './azure/container-apps'
+import type { AzureTokenSource } from './azure/identity'
+import { placementClient } from './azure/placement'
+import {
+	AZURE_PROVIDER,
+	type AzureAppArtifact,
+	azureAppArtifactCodec,
+	type AzureAppTarget,
+	azureAppTargetCodec,
+	type AzureNamespaceTarget,
+	azureNamespaceTargetCodec,
+} from './codecs'
+import { azureDeploy, type AzureDeployClients, pause } from './deploy'
+import { azureNamespaceCapabilities, type AzureNamespaceClients } from './namespace'
+import { type AzureEnvironmentResources, azureEnvironmentResources } from './resources'
+import { azureRunAttempt } from './run-attempt'
+import { azureSecretName } from './workloads'
+
+/** vCPU of every workload's container and the replicas of every app, until an application's size is authored. */
+export const AZURE_APP_CPU = 0.5
+export const AZURE_APP_REPLICAS = 1
+/** Where the build unpacks the source and where the image runs it; the runtime stage's user (the Bun image's `bun`). */
+const SOURCE_ROOT = '/src'
+const RUNTIME_ROOT = '/app'
+const RUNTIME_USER = '1000:1000'
+/** An exact commit: what Control hands a deploy once it resolved the ref. */
+const IMMUTABLE_GIT_OBJECT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+/** A GitHub owner or repository name, lowercased. */
+const GITHUB_NAME = /^[a-z0-9](?:[a-z0-9._-]{0,99})$/
+
+export interface AzureSourceRepository {
+	readonly owner: string
+	readonly name: string
+}
+
+/**
+ * The repository source Control's composition hands the provider: its unbound GitHub source, structurally, which
+ * renders no descriptor because the build comes from the contract alone.
+ */
+export interface AzureSourcePort {
+	resolve(input: {
+		readonly repository: AzureSourceRepository
+		readonly requestedRef: string
+		readonly expectedCommitSha?: string
+		readonly privateBinding?: ProviderSourceBinding
+		readonly signal: AbortSignal
+	}): Promise<{ readonly commitSha: string }>
+	upload(input: {
+		readonly repository: AzureSourceRepository
+		readonly commitSha: string
+		readonly archive: { readonly kind: 'application'; readonly privateBinding?: ProviderSourceBinding }
+		readonly parts: BlobBlockWriter
+		readonly signal: AbortSignal
+	}): Promise<{ readonly commitSha: string }>
+}
+
+/** The calls of one target: the deploy's. */
+export type AzureControlClients = AzureDeployClients
+
+export interface AzureControlProviderOptions {
+	/** What every Resource Manager call is authorized with: Control's managed identity. */
+	readonly tokens: AzureTokenSource
+	/** The Bun image both build stages start from, pinned by digest (`containerImage` refuses any other). */
+	readonly baseImage: string
+	/**
+	 * The installation's subscription, resource group, location and registry: Control's own configuration, which every
+	 * environment's target is (a registration's is replaced by it, a stored one that differs is refused).
+	 */
+	readonly installation: AzureAppTarget
+	readonly source: AzureSourcePort
+	/** Resource Manager's origin; absent, the public cloud's. */
+	readonly armOrigin?: string
+	readonly fetch?: (input: string, init: RequestInit) => Promise<Response>
+	/** The clients of a target; absent, the package's own over `fetch`. Tests pass fakes. */
+	readonly clients?: (target: AzureAppTarget) => AzureControlClients
+	/** The installation's virtual network, by name: every namespace's subnet is made in it. */
+	readonly virtualNetwork: string
+	/** The clients of the namespace capability; absent, the package's own over `fetch`. Tests pass fakes. */
+	readonly namespaceClients?: AzureNamespaceClients
+	readonly now?: () => number
+	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
+}
+
+/** `https://github.com/<owner>/<name>[.git]` as the source names it, lowercased; any other form is refused. */
+export function azureSourceRepository(repoUrl: string): AzureSourceRepository {
+	const refusal = 'azure: the source repository must be an HTTPS GitHub repository URL'
+	let url: URL
+	try {
+		url = new URL(repoUrl.startsWith('github.com/') ? `https://${repoUrl}` : repoUrl)
+	} catch {
+		throw new Error(refusal)
+	}
+	const segments = url.pathname.split('/')
+	const owner = (segments[1] ?? '').toLowerCase()
+	const raw = (segments[2] ?? '').toLowerCase()
+	const name = raw.endsWith('.git') ? raw.slice(0, -4) : raw
+	const plain = url.protocol === 'https:' && url.hostname === 'github.com' && url.port === '' && url.username === '' && url.password === ''
+	if (!plain || url.search !== '' || url.hash !== '' || segments.length !== 3 || !GITHUB_NAME.test(owner) || !GITHUB_NAME.test(name)) {
+		throw new Error(refusal)
+	}
+	return { owner, name }
+}
+
+/** The private binding the source reads a repository with, as the source takes it. */
+const bindingOf = (binding: ProviderSourceBinding | undefined): { readonly privateBinding?: ProviderSourceBinding } =>
+	binding === undefined ? {} : { privateBinding: { connectionId: binding.connectionId, installationId: binding.installationId } }
+
+/** A contract feature this version does not deploy: refused before publication (`validateAccess`) and before any call. */
+function refuseUnsupported(access: ProviderEnvironment['access']): NonNullable<ProviderEnvironment['access']> {
+	if (access === undefined) throw new Error('azure: the environment has no approved contract to deploy')
+	const { contract } = access
+	if (Object.keys(contract.tables).length > 0) throw new Error('azure: a contract with a database is not deployed on Azure yet')
+	if (Object.keys(contract.jobs).length > 0) throw new Error('azure: a contract with jobs is not deployed on Azure yet')
+	if (Object.keys(contract.files).length > 0 || Object.keys(contract.fileKinds ?? {}).length > 0) {
+		throw new Error('azure: a contract with file collections is not deployed on Azure yet')
+	}
+	return access
+}
+
+/** The fields a namespace shares with the installation it belongs to. */
+const NAMESPACE_FIELDS: readonly ('subscriptionId' | 'resourceGroup' | 'location')[] = ['subscriptionId', 'resourceGroup', 'location']
+
+/**
+ * The namespace an environment is placed in, as Control stored it: its Container Apps environment is where the
+ * application runs. One of another subscription, resource group or location than the installation's is refused, so a
+ * stored placement cannot send a deploy elsewhere.
+ */
+export function checkAzureNamespaceTarget(namespace: ProviderDeploymentNamespace, installation: AzureAppTarget): AzureNamespaceTarget {
+	const target = decodeEnvelope('namespace target', AZURE_PROVIDER, namespace.target, azureNamespaceTargetCodec)
+	const differs = NAMESPACE_FIELDS.filter((field) => target[field] !== installation[field])
+	if (differs.length > 0) throw new Error(`azure: the namespace's target names another ${differs.join(', ')} than this installation's`)
+	return target
+}
+
+/**
+ * The app's plain values and the values it reads as secrets. Plain: the managed variables that carry no credential,
+ * the application's own variables, and `FABRIKA_CONTRACT_DIGEST`, the digest of the approved contract, which the
+ * application compares at boot and refuses to start without (ADR-0022 rule 5). Control never hands that one, so the
+ * provider writes it, as on every other cloud. Secret: the managed credentials (failing closed, `isManagedCredential`)
+ * and the application's secrets. An authored framework name, or one both a variable and a secret, is refused.
+ */
+export function azureAppValues(
+	input: Pick<ProviderDeployInput, 'vars' | 'secrets' | 'managedEnvironment'>,
+	contractDigest: string,
+): {
+	readonly plain: Readonly<Record<string, string>>
+	readonly secret: Readonly<Record<string, string>>
+} {
+	const plain: Record<string, string> = {}
+	const secret: Record<string, string> = {}
+	for (const name of [...Object.keys(input.vars), ...Object.keys(input.secrets)]) {
+		// Every framework name, not only those Control hands: the platform writes FABRIKA_CONTRACT_DIGEST itself.
+		if (isFrameworkVariableName(name)) throw new Error(`azure: \`${name}\` is a variable the platform manages; rename the application's own`)
+	}
+	for (const [name, value] of Object.entries(input.vars)) plain[name] = value
+	for (const [name, value] of Object.entries(input.secrets)) {
+		if (name in plain) throw new Error(`azure: \`${name}\` is both a variable and a secret`)
+		secret[name] = value
+	}
+	for (const [name, entry] of Object.entries(input.managedEnvironment)) {
+		if (entry.value === null) continue
+		if (entry.credential || isManagedCredential(name)) secret[name] = entry.value
+		else plain[name] = entry.value
+	}
+	plain[FABRIKA_CONTRACT_DIGEST] = contractDigest
+	return { plain, secret }
+}
+
+/** The fields of the target, each the installation's own. */
+const TARGET_FIELDS: readonly (keyof AzureAppTarget)[] = ['subscriptionId', 'resourceGroup', 'location', 'registry']
+
+/** The Azure provider over Control's source, authorized by the composition's token source. */
+export function createAzureControlProvider(options: AzureControlProviderOptions): ControlProvider {
+	const now = options.now ?? Date.now
+	const arm: ArmClientOptions = {
+		tokens: options.tokens,
+		...(options.armOrigin === undefined ? {} : { origin: options.armOrigin }),
+		...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+	}
+	const clientsOf = options.clients ?? ((target: AzureAppTarget): AzureControlClients => {
+		const scope = { subscriptionId: target.subscriptionId, resourceGroup: target.resourceGroup }
+		return {
+			acr: acrClient(arm, scope, target.registry),
+			apps: containerAppsClient(arm, scope),
+			// The upload's URL is its own credential: no bearer goes to the storage account.
+			blobWriter: (uploadUrl) => blobBlockWriter(uploadUrl, options.fetch === undefined ? {} : { fetch: options.fetch }),
+		}
+	})
+	// The installation's coordinates are Control's own (its composition), never a registrant's: a registration's target is
+	// replaced by them (`normalizeRegistration`), and a stored one that differs is refused before any call. `encode`
+	// checks every field's form, so a composition with a malformed value fails at start.
+	const installationPayload = azureAppTargetCodec.encode(options.installation)
+	const installation = azureAppTargetCodec.decode(installationPayload)
+	const installationTarget = { provider: AZURE_PROVIDER, version: azureAppTargetCodec.version, payload: installationPayload }
+	const targetOf = (environment: ProviderEnvironment): AzureAppTarget => {
+		const stored = decodeEnvelope('target', AZURE_PROVIDER, environment.target, azureAppTargetCodec)
+		const differs = TARGET_FIELDS.filter((field) => stored[field] !== installation[field])
+		if (differs.length > 0) {
+			throw new Error(`azure: the environment's target names another ${differs.join(', ')} than this installation's; register the environment again`)
+		}
+		return installation
+	}
+	const artifactOf = (environment: ProviderEnvironment): AzureAppArtifact =>
+		decodeEnvelope('artifact', AZURE_PROVIDER, environment.artifact, azureAppArtifactCodec)
+	const resourcesOf = (environment: ProviderEnvironment): AzureEnvironmentResources => azureEnvironmentResources(environment.appId, environment.env)
+	const attemptOf = (environment: ProviderEnvironment) => {
+		const clients = clientsOf(targetOf(environment))
+		return azureRunAttempt({ acr: clients.acr, apps: clients.apps, resources: resourcesOf(environment) })
+	}
+
+	const installationScope = { subscriptionId: installation.subscriptionId, resourceGroup: installation.resourceGroup }
+	const namespaceClients = options.namespaceClients
+		?? { placement: placementClient(arm, installationScope), apps: containerAppsClient(arm, installationScope) }
+
+	return {
+		id: AZURE_PROVIDER,
+		// Every environment is placed in a namespace: its managed environment is the only network an application runs in.
+		namespaces: azureNamespaceCapabilities({
+			installation,
+			virtualNetwork: options.virtualNetwork,
+			clients: namespaceClients,
+			sleep: options.sleep ?? pause,
+		}),
+		// The target a registrant submits is replaced by the installation's; nothing in it is theirs to choose. The artifact
+		// is stored as this release encodes it: a malformed one is refused here, not at its first deploy, and the
+		// `manifestVersion` that `fabrika app register` sends is dropped, so Control never stores it.
+		normalizeRegistration: ({ app, environment }) => {
+			if (app.id !== environment.appId) throw new Error('azure: the environment belongs to another application')
+			resourcesOf(environment)
+			const payload = azureAppArtifactCodec.encode(artifactOf(environment))
+			const artifact = { provider: AZURE_PROVIDER, version: azureAppArtifactCodec.version, payload }
+			return { app, environment: { ...environment, target: installationTarget, artifact } }
+		},
+		// Before Control publishes the snapshot: a contract this version cannot deploy never becomes the approved one.
+		validateAccess: ({ environment, access }) => {
+			refuseUnsupported(access)
+			targetOf(environment)
+			resourcesOf(environment)
+			// A placement of another installation never becomes the approved one either.
+			if (environment.namespace !== undefined) checkAzureNamespaceTarget(environment.namespace, installation)
+		},
+		resolveSource: async (input) => {
+			input.signal.throwIfAborted()
+			targetOf(input.environment)
+			const result = await options.source.resolve({
+				repository: azureSourceRepository(input.app.source.repoUrl),
+				requestedRef: input.app.source.ref,
+				...(input.expectedCommitSha === undefined ? {} : { expectedCommitSha: input.expectedCommitSha }),
+				...bindingOf(input.sourceBinding),
+				signal: input.signal,
+			})
+			if (input.expectedCommitSha !== undefined && result.commitSha !== input.expectedCommitSha) {
+				throw new Error('azure: the source resolved another commit than the run recorded')
+			}
+			return { commitSha: result.commitSha }
+		},
+		deploy: async (input: ProviderDeployInput): Promise<ProviderDeployOutcome> => {
+			input.signal.throwIfAborted()
+			if (input.environment.kind === 'dev' || input.devSandbox !== undefined) {
+				throw new Error('azure: a dev environment is not deployed on Azure yet')
+			}
+			if (input.backupBeforeMigrations !== undefined) throw new Error('azure: a contract with a database is not deployed on Azure yet')
+			if (input.app.id !== input.environment.appId) throw new Error('azure: the environment belongs to another application')
+			const target = targetOf(input.environment)
+			const resources = resourcesOf(input.environment)
+			const artifact = artifactOf(input.environment)
+			const access = refuseUnsupported(input.environment.access)
+			// The namespace's Container Apps environment is the only network an application is reachable in.
+			if (input.environment.namespace === undefined) throw new Error('azure: the environment is placed in no namespace')
+			const namespace = checkAzureNamespaceTarget(input.environment.namespace, installation)
+			const values = azureAppValues(input, access.contractDigest)
+			// A secret's variable becomes a secret's name of the container app, which is shorter than a variable may be:
+			// one that does not fit is refused here, before anything is built, not when the app is rendered after the build.
+			for (const name of Object.keys(values.secret)) azureSecretName(name)
+			const repository = azureSourceRepository(input.app.source.repoUrl)
+			if (!input.dryRun && !IMMUTABLE_GIT_OBJECT.test(input.app.source.ref)) throw new Error('azure: a deploy takes an exact commit')
+			const image = containerImage({
+				recipe: {
+					appId: input.app.id,
+					checkRelease: access.checker,
+					sourceRoot: SOURCE_ROOT,
+					runtimeRoot: RUNTIME_ROOT,
+					database: false,
+					sourceMaps: false,
+					jobs: [],
+					files: false,
+					scan: false,
+				},
+				baseImage: options.baseImage,
+				spaCommands: [],
+				runtimePackages: [],
+				runtimeFiles: [],
+				sourceMapUpload: null,
+				runtimeUser: RUNTIME_USER,
+			})
+			const commitSha = input.app.source.ref
+			const result = await azureDeploy({
+				appId: input.app.id,
+				env: input.environment.env,
+				registry: target.registry,
+				resources,
+				image,
+				sourceMapKey: null,
+				workload: {
+					location: target.location,
+					managedEnvironment: namespace.managedEnvironment,
+					healthPath: artifact.healthPath,
+					environment: values.plain,
+					secrets: values.secret,
+					// Without a database the recipe has no init command, and a job without a command takes no secret.
+					initSecrets: {},
+					cpu: AZURE_APP_CPU,
+					minReplicas: AZURE_APP_REPLICAS,
+					maxReplicas: AZURE_APP_REPLICAS,
+				},
+				clients: clientsOf(target),
+				source: {
+					upload: async (parts, signal) => {
+						await options.source.upload({ repository, commitSha, archive: { kind: 'application', ...bindingOf(input.sourceBinding) }, parts, signal })
+					},
+				},
+				events: input.events,
+				signal: input.signal,
+				dryRun: input.dryRun,
+				// Control's deploy input carries no start time; the invocation that starts a run calls `deploy` at once, and
+				// an interrupted one is reconciled with the run's own `startedAtMs`, so its deadline only shrinks.
+				startedAtMs: now(),
+				...(options.sleep === undefined ? {} : { sleep: options.sleep }),
+			})
+			input.signal.throwIfAborted()
+			return { state: result.status, artifactState: 'not_applicable' }
+		},
+		cancel: async (input) => {
+			input.signal.throwIfAborted()
+			return cancelRun(attemptOf(input.environment), input)
+		},
+		reconcile: async (input) => {
+			input.signal.throwIfAborted()
+			return reconcileRun(attemptOf(input.environment), input)
+		},
+	}
+}

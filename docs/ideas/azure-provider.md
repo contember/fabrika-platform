@@ -1,7 +1,9 @@
 # An Azure provider
 
 **Status of the idea.** Researched on 2026-11-24 from the code at `11e8da5bf` and Microsoft's documentation and Retail
-Prices API. Nothing deployed, no Azure subscription touched. Not decided. The prerequisites every cloud shares, and how
+Prices API. Nothing deployed, no Azure subscription touched. Since then the provider package is being built against
+fakes ([the checklist](#b-the-azure-package-in-order) says how far), so "Open questions before any code" now reads as
+the questions the first test installation settles. Not decided as a platform target. The prerequisites every cloud shares, and how
 Azure compares with AWS and Google Cloud, are in [Fabrika on the big three clouds](cloud-providers.md); this page holds
 what is true of Azure.
 
@@ -28,7 +30,7 @@ with a `B2s` database, depending on how much of the time its containers are idle
 | Source transport (ADR-0029)               | Control streams the GitHub tarball to the app version upload | The same stream into the SAS URL `listBuildSourceUploadUrl` returns, as `Put Block` and `Put Block List` | One `Put Blob` (needs a length)                            |
 | Deploy and activation                     | `build-and-deploy`, readiness check gates activation         | PUT the container app; in single revision mode traffic moves only once the new revision's probes pass    |                                                            |
 | Migrations                                | `run.initCommands` on every container start                  | A manual Container Apps job with the new image runs `migrate` once, before the app's PUT                 | An init container (runs per replica and restart)           |
-| Run checkpoint and recovery (ADR-0044)    | `{ appVersionId, triggered }`                                | `{ runId, jobExecution, revisionSuffix }`, each recorded before the call that needs it                   |                                                            |
+| Run checkpoint and recovery (ADR-0044)    | `{ appVersionId, triggered }`                                | `{ buildToken, runId, migrationRequested, jobExecution, appUpdateRequested }`, a marker before each call |                                                            |
 | Secrets (ADR-0004)                        | Sensitive service variables                                  | Container app secrets, written by Control into the app resource with each deploy                         | Key Vault references for application secrets               |
 | Managed environment                       | Service variables plus literals in the descriptor            | The container's `env`, literal or `secretRef`, written per run                                           |                                                            |
 | Deployment namespace (ADR-0014)           | One Zerops project with its own proxy                        | One Container Apps environment in its own subnet, its proxy app with external ingress                    | Several namespaces in one environment                      |
@@ -207,19 +209,35 @@ namespace resources it owns.
 ### A. Shared prerequisites
 
 All of [the shared list](cloud-providers.md#the-shared-prerequisites), N6 included. For Azure in particular: N2's part
-writer is `Put Block`/`Put Block List` under the ACR upload SAS with an explicit `x-ms-version`; N3's image is
+writer is `Put Block`/`Put Block List` under the ACR upload SAS in blocks of 4 MiB with no `x-ms-version` of its own (ADR-0096); N3's image is
 `linux/amd64` with the two Azure roots; N5's credential source is an Entra token from the managed identity endpoint; N6
 is the Blob adapter itself.
 
 ### B. The Azure package, in order
 
-1. **`packages/provider-azure/`**: package, `CLAUDE.md`, `tsconfig` files, root reference; `.`, `/cli`,
-   `/installation`.
-2. **`src/codecs.ts`**: target (subscription, resource group, environment, app), artifact (the contract only),
-   namespace target, checkpoint `{ runId?, jobExecution?, revisionSuffix? }` under 16 KiB.
+Steps 1 to 9 are built (`packages/provider-azure`, private until it can deploy), every one against a fake Resource
+Manager and none against a subscription: the clients, an environment's derived names, its container app and job, the
+build as a multi-step registry task (the rendered `Dockerfile` as a task value, the source-map bearer as a BuildKit
+secret), the deploy run and the `ControlProvider`. The provider deploys a contract application without a database,
+jobs or files. Not built: everything from step 10 on, and with the namespace the environment's identity and its right
+to pull, so no installation can deploy yet. What the package takes from Microsoft's documentation alone is listed in
+[`../reference/azure-platform.md`](../reference/azure-platform.md). The file names below are the plan's; the package's
+`CLAUDE.md` lists the modules as they are. Where
+the AWS provider, built since this page was written, learned something this list did not know, the AWS code wins: an
+environment's own resources are derived from its ids and never registered, a marker is recorded before each submitting
+call, and the init commands run as one-off executions, never in every replica.
+
+1. **`packages/provider-azure/`**: package, `CLAUDE.md`, `tsconfig` files, root reference; `.` first, `/cli` and
+   `/installation` with their steps.
+2. **`src/codecs.ts`**: target (subscription, resource group, location, registry; the app's own names are
+   derived), artifact (the contract only), namespace target, checkpoint
+   `{ buildToken?, runId?, migrationRequested?, jobExecution?, appUpdateRequested? }` under 16 KiB (the revision's
+   suffix is derived from `buildToken`).
 3. **`src/authoring.ts`**: `defineApp({ id })` read as `azure`.
-4. **`src/arm/`**: a small ARM REST client (JSON over HTTPS, `Azure-AsyncOperation` polling) with an Entra token
-   source, and fakes. No SDK is needed: every call is a JSON PUT, GET or POST.
+4. **`src/arm/`**: a small ARM REST client (JSON over HTTPS; a long-running operation is followed by reading its
+   resource, never its status URL) with an Entra token source, and fakes. No SDK is needed: every call is a JSON PUT,
+   GET or POST
+   ([ADR-0096](../decisions/0096-the-azure-provider-calls-azure-without-the-sdk.md)).
 5. **`src/source.ts`**: the block writer for N2 over the upload SAS.
 6. **`src/build.ts`**: `listBuildSourceUploadUrl`, `ScheduleRun` with the rendered `Dockerfile`, run polling, the
    run log relay, cancel.
