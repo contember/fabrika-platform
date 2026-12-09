@@ -126,7 +126,10 @@ describe('the verdict of a submitted run', () => {
 			[{ runningState: 'stopped' }, 'failed'],
 			[{ active: false }, 'failed'],
 		]
-		for (const [change, state] of cases) expect(revisionObservation(REVISION, { ...serving, ...change }).state).toBe(state)
+		for (const [change, state] of cases) {
+			const observed: string = revisionObservation(REVISION, { ...serving, ...change }).state
+			expect(observed).toBe(state)
+		}
 		expect(revisionObservation(REVISION, { ...serving, provisioningState: 'failed' })).toEqual({
 			state: 'failed',
 			reason: `azure: revision ${REVISION} failed to provision`,
