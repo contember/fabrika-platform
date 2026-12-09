@@ -112,7 +112,7 @@ export interface JobExecutionOverride {
 	readonly secrets: readonly string[]
 }
 
-export type ProvisioningState ='inProgress' | 'succeeded' | 'failed' | 'canceled' | 'deleting'
+export type ProvisioningState = 'inProgress' | 'succeeded' | 'failed' | 'canceled' | 'deleting'
 
 export interface ContainerApp {
 	readonly provisioningState: ProvisioningState
