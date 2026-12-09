@@ -90,8 +90,16 @@ const PROVIDER_NAMESPACE = /^[A-Za-z][A-Za-z0-9]{0,63}(?:\.[A-Za-z][A-Za-z0-9]{0
  * or digit first, then letters, digits, `_`, `-` and `.`: never `/`, `?`, `#`, `%` or a segment of dots.
  */
 const PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
-/** A subscription's id. */
-const SUBSCRIPTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/** A subscription's id. The codecs of what Control stores read this form too, so the two never drift apart. */
+export const SUBSCRIPTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/**
+ * A resource group's name: 1 to 90 letters, digits, `_`, `-` and `.`, a letter or digit first (Azure also takes
+ * parentheses and a leading `_`, which this provider does not), and no period last. The one form of the package: the
+ * codecs read it from here.
+ */
+export const RESOURCE_GROUP = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,88}[A-Za-z0-9_-])?$/
+/** The most segments a path has after its provider's namespace. */
+const MAX_PATH_SEGMENTS = 8
 /** A query parameter's name (`$filter`, `$top`) and its value: printable, bounded; the client encodes both. */
 const QUERY_NAME = /^\$?[A-Za-z][A-Za-z0-9-]{0,31}$/
 const RETRYABLE_STATUS: ReadonlySet<number> = new Set([408, 429, 500, 502, 503, 504])
@@ -112,22 +120,28 @@ export interface ArmScope {
  */
 export function armResourcePath(scope: ArmScope, namespace: string, segments: readonly string[]): string {
 	if (!SUBSCRIPTION_ID.test(scope.subscriptionId)) throw new Error('armResourcePath: the subscription id is not a UUID')
-	if (!PATH_SEGMENT.test(scope.resourceGroup) || scope.resourceGroup.length > 90 || scope.resourceGroup.endsWith('.')) {
-		throw new Error('armResourcePath: the resource group is not a name')
-	}
+	if (!RESOURCE_GROUP.test(scope.resourceGroup)) throw new Error('armResourcePath: the resource group is not a name')
 	if (!PROVIDER_NAMESPACE.test(namespace)) throw new Error('armResourcePath: the resource provider is not a namespace')
-	if (segments.length === 0 || segments.length > 8) throw new Error('armResourcePath: a path has one to eight segments')
+	if (segments.length === 0 || segments.length > MAX_PATH_SEGMENTS) throw new Error('armResourcePath: a path has one to eight segments')
 	for (const [index, segment] of segments.entries()) {
 		if (!PATH_SEGMENT.test(segment)) throw new Error(`armResourcePath: segment ${index} is not a name`)
 	}
 	return `/subscriptions/${scope.subscriptionId}/resourceGroups/${scope.resourceGroup}/providers/${namespace}/${segments.join('/')}`
 }
 
-const ARM_PATH = /^\/subscriptions\/[0-9a-f-]{36}\/resourceGroups\/[A-Za-z0-9_.-]{1,90}\/providers\/[A-Za-z0-9./_-]{1,1200}$/
+const ARM_PATH = /^\/subscriptions\/([^/]{36})\/resourceGroups\/([^/]{1,90})\/providers\/([^/]{1,259})\/([^?#]{1,1200})$/
 
-/** Whether `path` has the form `armResourcePath` builds: no empty segment, none that starts with a dot. */
+/**
+ * Whether `path` is one `armResourcePath` builds, each part held to the same form: a subscription's id, a resource
+ * group, one provider's namespace, and one to eight segments, none empty and none that starts with a dot.
+ */
 function isArmPath(path: string): boolean {
-	return ARM_PATH.test(path) && path.slice(1).split('/').every((segment) => PATH_SEGMENT.test(segment))
+	const match = ARM_PATH.exec(path)
+	if (match === null) return false
+	const [, subscriptionId = '', resourceGroup = '', namespace = '', rest = ''] = match
+	if (!SUBSCRIPTION_ID.test(subscriptionId) || !RESOURCE_GROUP.test(resourceGroup) || !PROVIDER_NAMESPACE.test(namespace)) return false
+	const segments = rest.split('/')
+	return segments.length <= MAX_PATH_SEGMENTS && segments.every((segment) => PATH_SEGMENT.test(segment))
 }
 
 /** One request: its method, the path `armResourcePath` built, its provider's API version, and a JSON body if it has one. */
@@ -330,7 +344,10 @@ export function armClient(options: ArmClientOptions): ArmClient {
 				const wait = retryAfter(response.headers.get('retry-after'))
 				throw fail(code, response.status, requestId, RETRYABLE_STATUS.has(response.status), undefined, wait)
 			}
-			// An empty answer is an empty object; anything else must be JSON before the schema sees it.
+			// An empty answer is an empty object only where none is expected: an accepted or contentless status, or an action
+			// or a deletion. An empty 200 to a read or a write is a cut-off answer, never a resource with nothing set.
+			const contentless = response.status === 202 || response.status === 204 || request.method === 'POST' || request.method === 'DELETE'
+			if (text === '' && !contentless) throw fail('invalid_answer', response.status, requestId, false, 'empty')
 			const content: Parsed = text === '' ? { valid: true, value: {} } : parsed(text)
 			if (!content.valid) throw fail('invalid_answer', response.status, requestId, false, 'not JSON')
 			const read = answer.safeParse(content.value)

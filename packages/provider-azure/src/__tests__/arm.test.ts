@@ -94,6 +94,18 @@ describe('the Resource Manager client', () => {
 		expect(calls).toHaveLength(1)
 	})
 
+	test('an empty 200 to a read or a write is a cut-off answer, never a resource with nothing set', async () => {
+		const lenient = z.object({ name: z.string().optional() })
+		const cut = answering(() => new Response('', { status: 200 }))
+		for (const method of ['GET', 'PUT'] as const) {
+			const body = method === 'PUT' ? { body: {} } : {}
+			const error = await failure(armClient(cut).call('ContainerApps.Get', { method, path: APP, apiVersion: VERSION, ...body }, lenient))
+			expect([error.code, error.detail, error.retryable]).toEqual(['invalid_answer', 'empty', false])
+		}
+		const deleted = await armClient(cut).call('ContainerApps.Delete', { method: 'DELETE', path: APP, apiVersion: VERSION }, lenient)
+		expect(deleted.value).toEqual({})
+	})
+
 	test("an error answer is its code, status and request id, never the answer's message", async () => {
 		const { options } = fakeArm(VERSION, { [`GET ${APP}`]: () => armError('ResourceNotFound', 404) })
 		const error = await failure(armClient(options).call('ContainerApps.Get', { method: 'GET', path: APP, apiVersion: VERSION }, named))
@@ -167,6 +179,12 @@ describe('the Resource Manager client', () => {
 			[client.call('Get', { ...get, path: '/subscriptions' }, named), 'invalid_request', 'path'],
 			[client.call('Get', { ...get, path: `${APP}/../other` }, named), 'invalid_request', 'path'],
 			[client.call('Get', { ...get, path: `${APP}//other` }, named), 'invalid_request', 'path'],
+			// Only what `armResourcePath` builds: one provider's namespace, then one to eight segments.
+			[client.call('Get', { ...get, path: APP.replace('Microsoft.App', 'x') }, named), 'invalid_request', 'path'],
+			[client.call('Get', { ...get, path: APP.replace('/containerApps/notes-prod', '') }, named), 'invalid_request', 'path'],
+			[client.call('Get', { ...get, path: `${APP}${'/a'.repeat(7)}` }, named), 'invalid_request', 'path'],
+			[client.call('Get', { ...get, path: APP.replace('fabrika-prod', 'group.') }, named), 'invalid_request', 'path'],
+			[client.call('Get', { ...get, path: APP.replace('0f1e2d3c', 'ZZZZZZZZ') }, named), 'invalid_request', 'path'],
 			[client.call('Get', { ...get, path: `${APP}?api-version=1` }, named), 'invalid_request', 'path'],
 			[client.call('Get', { ...get, apiVersion: 'latest' }, named), 'invalid_request', 'apiVersion'],
 			[client.call('Get', { ...get, query: [['api-version', '2020-01-01']] }, named), 'invalid_request', 'query'],

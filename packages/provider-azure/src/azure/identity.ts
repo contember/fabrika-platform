@@ -24,6 +24,16 @@ export const IDENTITY_API_VERSION = '2019-08-01'
 export const TOKEN_REFRESH_BEFORE_MS = 5 * 60_000
 /** How long after a failed or fruitless refresh the next one waits. */
 export const TOKEN_RETRY_MS = 30_000
+/**
+ * How long before its expiry a token is no longer handed out: a request sent with it must still arrive within its
+ * life, by the other side's clock.
+ */
+export const TOKEN_EXPIRY_MARGIN_MS = 10_000
+/**
+ * The longest life a token is taken with. A managed identity's token lives a day; an expiry further ahead means
+ * `expires_on` has another form than this reads (milliseconds, say), and holding such a token would never refresh it.
+ */
+export const TOKEN_MAX_LIFETIME_MS = 3 * 24 * 60 * 60_000
 const TOKEN_FETCH_TIMEOUT_MS = 5_000
 const MAX_TOKEN_ANSWER_BYTES = 64 * 1024
 
@@ -118,11 +128,13 @@ function parseToken(text: string): HeldToken | null {
 
 /**
  * Tokens of the container's managed identity for one resource. The first request waits for the first token; while the
- * held one is valid every request gets it at once, and within `TOKEN_REFRESH_BEFORE_MS` of its expiry one refresh runs
- * in the background. A refresh that fails, or answers a token that expires no later than the held one (the endpoint
- * caches), waits `TOKEN_RETRY_MS` before the next; an answer already expired is a failure. Only a request without a
- * valid token waits for a fetch, and within the retry wait it fails at once instead. A failure is logged once until a
- * refresh succeeds. The endpoint and its header are read from the environment at each fetch, because the platform may
+ * held one is usable (until `TOKEN_EXPIRY_MARGIN_MS` before its expiry) every request gets it at once, and within
+ * `TOKEN_REFRESH_BEFORE_MS` of its expiry one refresh runs in the background. A refresh that fails waits
+ * `TOKEN_RETRY_MS` before the next. One that answers a token that expires no later than the held one (the endpoint
+ * caches) waits as long, but never past the held token's use: once that ends the next request asks again. An answer
+ * already expired, or one that expires further ahead than `TOKEN_MAX_LIFETIME_MS`, is a failure. Only a request
+ * without a usable token waits for a fetch, and within the wait after a failure it fails at once instead. A failure is
+ * logged once until a refresh succeeds. The endpoint and its header are read from the environment at each fetch, because the platform may
  * rotate the header. The answer is a credential, so no redirect is followed.
  */
 export function managedIdentityTokens(options: ManagedIdentityOptions): AzureTokenSource {
@@ -136,7 +148,11 @@ export function managedIdentityTokens(options: ManagedIdentityOptions): AzureTok
 	let refreshing: Promise<void> | undefined
 	let retryAt = 0
 	let failing = false
-	const valid = (token: HeldToken | undefined, time: number): token is HeldToken => token !== undefined && time < token.expiresAt
+	/** When a token stops being handed out. */
+	const usableUntil = (token: HeldToken): number => token.expiresAt - TOKEN_EXPIRY_MARGIN_MS
+	const valid = (token: HeldToken | undefined, time: number): token is HeldToken => token !== undefined && time < usableUntil(token)
+	/** The wait after a refresh that brought nothing newer: `TOKEN_RETRY_MS`, but never past the use of the token held. */
+	const waitWith = (token: HeldToken, time: number): number => Math.min(time + TOKEN_RETRY_MS, usableUntil(token))
 	const fetchToken = async (): Promise<HeldToken> => {
 		const environment = options.environment ?? process.env
 		const endpoint = environment[IDENTITY_ENDPOINT_VARIABLE]?.trim() ?? ''
@@ -169,15 +185,16 @@ export function managedIdentityTokens(options: ManagedIdentityOptions): AzureTok
 			.then((fresh) => {
 				const time = now()
 				if (!valid(fresh, time)) throw new Error('the managed identity endpoint answered an expired token')
+				if (fresh.expiresAt - time > TOKEN_MAX_LIFETIME_MS) throw new Error('the managed identity endpoint answered an expiry of another form')
 				if (held !== undefined && fresh.expiresAt <= held.expiresAt) {
-					// No longer than the held one: keep it, and do not ask again at once.
-					retryAt = time + TOKEN_RETRY_MS
+					// No longer than the held one: keep it, and do not ask again at once, but ask again once it is of no use.
+					retryAt = waitWith(held, time)
 					return
 				}
 				held = fresh
 				failing = false
-				// A token that is already near its end is used, and the next refresh still waits.
-				retryAt = time >= fresh.expiresAt - TOKEN_REFRESH_BEFORE_MS ? time + TOKEN_RETRY_MS : 0
+				// A token that is already near its end is used, and the next refresh still waits, as above.
+				retryAt = time >= fresh.expiresAt - TOKEN_REFRESH_BEFORE_MS ? waitWith(fresh, time) : 0
 			})
 			.catch(() => {
 				// A driver or parse error is not forwarded: nothing of the endpoint's answer reaches a log.
