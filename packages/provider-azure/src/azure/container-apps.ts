@@ -6,9 +6,21 @@
 // A PUT of a container app or a job is a long-running operation. The client answers what the PUT answered and never
 // follows its status URL: a deploy reads the app's revision, a job's execution, until each reaches an end.
 //
-// A job's `start` takes no idempotency token. A caller records a marker before it calls (the run checkpoint's
-// `migrationRequested`, ADR-0044) and, after a lost answer, finds the execution through `listJobExecutions` by the image
-// it runs.
+// A job's `start` takes no idempotency token, and an execution names nothing that ties it to one start: a deploy's
+// commands share their image, and so does a repeat deploy of the same digest. So an execution whose start's answer was
+// lost is NOT looked for. A caller records a marker before it calls (the run checkpoint's `migrationRequested`,
+// ADR-0044) and fails its deploy when the answer names no execution. `listJobExecutions` is a read of a job's recent
+// executions, not that recovery.
+//
+// The identity of a workload is there to pull its image and for nothing else. It is sent with
+// `identitySettings: lifecycle 'None'`, which keeps it from the containers: the application's code cannot ask the
+// identity endpoint for its token, and so cannot pull another application's image from the shared registry. No
+// identity is handed to an application's code at all. UNVERIFIED like the rest, and the first thing a live
+// installation checks: from inside a container, the identity endpoint must answer no token.
+//
+// The API version is the newest one the REST reference's version list showed as stable when this file was written;
+// every body field was read from that version's pages. Whether a subscription takes it is unverified, and an older
+// stable version without `identitySettings` must not be swapped in without another answer for the pull identity.
 //
 // UNVERIFIED: the paths, the API version, the bodies' fields, the states and the naming rules follow the Container Apps
 // REST reference and the resource naming rules; none was checked against a subscription. The reference lists no page
@@ -83,7 +95,10 @@ interface WorkloadSpec {
 	readonly location: string
 	/** The Container Apps environment, by its name in the client's scope. */
 	readonly managedEnvironment: string
-	/** The user-assigned identity the workload runs as and pulls its images with, by its name in the client's scope. */
+	/**
+	 * The user-assigned identity the platform pulls the workload's images with, by its name in the client's scope. It
+	 * is kept from the containers (`identitySettings`, lifecycle `None`): the application's code runs as no identity.
+	 */
 	readonly identity: string
 	/** The registry the images are pulled from, with that identity. */
 	readonly registryServer: string
@@ -156,7 +171,11 @@ export interface ContainerAppsClient {
 	 * execution.
 	 */
 	startJob(name: string, override?: JobExecutionOverride, signal?: AbortSignal): Promise<string | null>
-	/** The job's executions as Container Apps lists them. */
+	/**
+	 * The job's executions as Container Apps lists them: the first page only, in the service's own order, which the
+	 * reference does not state, and without an entry the client cannot read. A job gains an execution with every deploy,
+	 * so this is a look at recent ones, never a complete list, and nothing a deploy decides by.
+	 */
 	listJobExecutions(job: string, signal?: AbortSignal): Promise<readonly JobExecution[]>
 	/** `null` when the job has no execution of that name. */
 	getJobExecution(job: string, execution: string, signal?: AbortSignal): Promise<JobExecution | null>
@@ -210,7 +229,7 @@ const executionSchema = z.object({
 		template: z.object({ containers: z.array(z.object({ image: z.string().max(1024).nullish() })).max(16).nullish() }).nullish(),
 	}),
 })
-const executionListSchema = z.object({ value: z.array(executionSchema).max(1000) })
+const executionListSchema = z.object({ value: z.array(z.unknown()).max(1000) })
 const startedSchema = z.object({ name: z.string().regex(EXECUTION_NAME).optional() })
 const anything = z.object({}).passthrough()
 
@@ -332,6 +351,7 @@ export function containerAppsClient(options: ArmClientOptions, scope: ArmScope):
 		readonly identity: Readonly<Record<string, unknown>>
 		readonly environmentId: string
 		readonly registries: readonly Readonly<Record<string, unknown>>[]
+		readonly identitySettings: readonly Readonly<Record<string, unknown>>[]
 		readonly secrets: readonly Readonly<Record<string, unknown>>[]
 		readonly containers: readonly Readonly<Record<string, unknown>>[]
 	} => {
@@ -353,6 +373,8 @@ export function containerAppsClient(options: ArmClientOptions, scope: ArmScope):
 			identity: { type: 'UserAssigned', userAssignedIdentities: { [identityId]: {} } },
 			environmentId,
 			registries: [{ server: spec.registryServer, identity: identityId }],
+			// The pull identity is the platform's: `None` keeps it from every container of the workload.
+			identitySettings: [{ identity: identityId, lifecycle: 'None' }],
 			secrets: spec.secrets.map((secret) => ({ name: secret.name, value: secret.value })),
 			containers: containersBody(spec.containers, secretNames),
 		}
@@ -378,7 +400,7 @@ export function containerAppsClient(options: ArmClientOptions, scope: ArmScope):
 			if (!counted || minReplicas < 0 || maxReplicas < 1 || minReplicas > maxReplicas || maxReplicas > 300) {
 				throw new Error('Container Apps: the replica counts are out of range')
 			}
-			const { location, identity, environmentId, registries, secrets, containers } = workload(spec)
+			const { location, identity, environmentId, registries, identitySettings, secrets, containers } = workload(spec)
 			const body = {
 				location,
 				identity,
@@ -390,6 +412,7 @@ export function containerAppsClient(options: ArmClientOptions, scope: ArmScope):
 						activeRevisionsMode: 'Single',
 						ingress: { external, targetPort, transport: 'auto', allowInsecure: false },
 						registries,
+						identitySettings,
 						secrets,
 					},
 					template: { revisionSuffix: spec.revisionSuffix, containers, scale: { minReplicas, maxReplicas } },
@@ -421,7 +444,7 @@ export function containerAppsClient(options: ArmClientOptions, scope: ArmScope):
 			const path = jobPath(name)
 			const timeout = spec.timeoutSeconds
 			if (!Number.isInteger(timeout) || timeout < 60 || timeout > 86_400) throw new Error("Container Apps: the job's timeout is out of range")
-			const { location, identity, environmentId, registries, secrets, containers } = workload(spec)
+			const { location, identity, environmentId, registries, identitySettings, secrets, containers } = workload(spec)
 			const body = {
 				location,
 				identity,
@@ -435,6 +458,7 @@ export function containerAppsClient(options: ArmClientOptions, scope: ArmScope):
 						replicaRetryLimit: 0,
 						manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 },
 						registries,
+						identitySettings,
 						secrets,
 					},
 					template: { containers },
@@ -450,6 +474,10 @@ export function containerAppsClient(options: ArmClientOptions, scope: ArmScope):
 		},
 		async startJob(name, override, signal) {
 			const path = jobPath(name, 'start')
+			// The override's secret names become `secretRef` values: held to the form the job's own are.
+			if (override?.secrets.some((secret) => !SECRET_NAME.test(secret)) === true) {
+				throw new Error("Container Apps: a secret's name in the override is not one")
+			}
 			const body = override === undefined ? undefined : { containers: containersBody(override.containers, new Set(override.secrets)) }
 			const request = { method: 'POST', path, apiVersion: version, ...(body === undefined ? {} : { body }) } as const
 			const { value } = await arm.call('Jobs.Start', request, startedSchema, signal)
@@ -458,7 +486,11 @@ export function containerAppsClient(options: ArmClientOptions, scope: ArmScope):
 		async listJobExecutions(job, signal) {
 			const request = { method: 'GET', path: jobPath(job, 'executions'), apiVersion: version } as const
 			const { value } = await arm.call('JobsExecutions.List', request, executionListSchema, signal)
-			return value.value.map(executionOf)
+			// Each entry on its own: one the client cannot read is left out, never a failure of the whole listing.
+			return value.value.flatMap((entry) => {
+				const execution = executionSchema.safeParse(entry)
+				return execution.success ? [executionOf(execution.data)] : []
+			})
 		},
 		async getJobExecution(job, execution, signal) {
 			const request = { method: 'GET', path: executionPath(job, execution), apiVersion: version } as const

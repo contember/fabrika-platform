@@ -87,6 +87,8 @@ describe('the Container Apps client: a container app', () => {
 					activeRevisionsMode: 'Single',
 					ingress: { external: false, targetPort: 3000, transport: 'auto', allowInsecure: false },
 					registries: [{ server: 'fabrikaprod.azurecr.io', identity: IDENTITY_ID }],
+					// The pull identity is kept from the containers: the application's code can ask for no token of it.
+					identitySettings: [{ identity: IDENTITY_ID, lifecycle: 'None' }],
 					secrets: [{ name: 'database-url', value: SECRET_VALUE }],
 				},
 				template: {
@@ -211,6 +213,8 @@ describe('the Container Apps client: a migration job', () => {
 					replicaRetryLimit: 0,
 					manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 },
 					registries: [{ server: 'fabrikaprod.azurecr.io', identity: IDENTITY_ID }],
+					// The pull identity is kept from the containers: the application's code can ask for no token of it.
+					identitySettings: [{ identity: IDENTITY_ID, lifecycle: 'None' }],
 					secrets: [{ name: 'database-url', value: SECRET_VALUE }],
 				},
 				template: { containers: [{ name: 'migrate', image: IMAGE, command: migrate.command, resources: { cpu: 0.5, memory: '1Gi' } }] },
