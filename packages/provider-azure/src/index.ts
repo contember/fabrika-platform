@@ -3,7 +3,20 @@
 // (docs/ideas/azure-provider.md, "The checklist"). The package stays private until it can deploy.
 
 export { type AzureAppConfig, type AzureAuthoredAppConfig, defineApp, isAzureAppConfig } from './authoring'
+export {
+	ACR_API_VERSION,
+	type AcrArgument,
+	type AcrClient,
+	acrClient,
+	type AcrDockerBuild,
+	type AcrEncodedTask,
+	type AcrImage,
+	type AcrRun,
+	type AcrRunRequest,
+	type AcrRunState,
+} from './azure/acr'
 export { ARM_ORIGIN, type ArmClient, armClient, type ArmClientOptions, type ArmScope, AzureError } from './azure/arm'
+export { BLOB_BLOCK_BYTES, type BlobBlockWriter, blobBlockWriter, type BlobBlockWriterOptions, isBlobUploadUrl } from './azure/blob-upload'
 export { ARM_TOKEN_RESOURCE, type AzureTokenSource, type ManagedIdentityOptions, managedIdentityTokens } from './azure/identity'
 export {
 	AZURE_APP_ARTIFACT_VERSION,

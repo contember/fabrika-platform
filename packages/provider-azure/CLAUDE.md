@@ -31,6 +31,18 @@ bun test
   carries Resource Manager's error code, the status, the request id, whether a repeat may succeed and the `Retry-After`
   wait, never a message, the input or a token. A long-running operation's status URL is never fetched: the caller reads
   the resource instead (ADR-0096).
+- **`azure/blob-upload.ts`**: `blobBlockWriter(uploadUrl)`: one blob in 4 MiB blocks in the shape of Control's
+  `SourcePartWriter` (`Put Block` per part with its MD5, then `Put Block List`; an archive that fits one part is a single
+  `Put Blob`; a retryable answer sent again). The upload URL is a signed URL, a credential: checked by
+  `isBlobUploadUrl` (`https:`, a storage account's blob host, a signature), never in an error, no redirect followed. It
+  sends no service version of its own, so it stays within what the oldest one allows. `abort` sends nothing: the URL
+  only writes.
+- **`azure/acr.ts`**: `acrClient(options, scope, registry)`: `sourceUploadUrl` (the signed upload URL and the relative
+  path a run builds from), `scheduleRun` (a Docker build, or a task whose YAML travels encoded; always Linux on amd64;
+  `null` when the answer named no run), `getRun`, `listRuns` (bounded, no next page), `cancelRun` (`false` for an
+  unknown run) and `runLogUrl`. `scheduleRun` takes no idempotency token: its caller records `buildToken` first and
+  finds a lost run through `listRuns`. A run state the reference does not list is `invalid_answer`. A service client
+  builds its own Resource Manager client, so it reaches no other resource provider.
 
 ## Invariants
 
