@@ -48,3 +48,4 @@ export {
 	azureRunCheckpointCodec,
 } from './codecs'
 export { type AzureEnvironmentResources, azureEnvironmentResources, azureImageReference, azureRevisionSuffix } from './resources'
+export { AZURE_APPLICATION_PORT, azureSecretName, type AzureWorkloadInput, type AzureWorkloads, azureWorkloads } from './workloads'

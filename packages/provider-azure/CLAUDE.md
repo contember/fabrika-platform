@@ -24,6 +24,10 @@ bun test
   container app `e<length of app>-<app>-<env>`, its job `j…`, its repository `fabrika/apps/<app>/<env>`, its identity),
   never shortened or hashed, so a pair past a container app's 32 characters is refused; `azureRevisionSuffix(runToken)`
   and `azureImageReference(registry, repository, digest)`.
+- **`workloads.ts`**: `azureWorkloads(input)`: the container app (the server alone on port 3000, internal ingress,
+  startup, readiness and liveness probes on the contract's health endpoint) and the job with one execution per init
+  command of `containerImage`, pure. A variable is a plain value or names a secret (`azureSecretName`); a framework
+  credential among the plain values, a `PORT`, and the provisioning credential among the server's secrets are refused.
 - **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container
   runs as, for one resource (`ARM_TOKEN_RESOURCE`). One `GET` to `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, both read
   from the environment at each fetch; `http:` only to the loopback or a link-local address (`isIdentityEndpoint`). A
