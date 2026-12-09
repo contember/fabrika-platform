@@ -1139,10 +1139,11 @@ export class ControlRegistryRepository {
 		return row !== null
 	}
 
+	/** A run that may still deploy: queued, running, or parked for an approval that would queue it again. */
 	async hasInFlightRun(appId: string, env: string): Promise<boolean> {
 		const row = await this.d1
 			.prepare(`SELECT id FROM runs
-				WHERE app_id = ? AND env = ? AND status IN ('pending', 'running')
+				WHERE app_id = ? AND env = ? AND status IN ('pending', 'running', 'awaiting_approval')
 				LIMIT 1`)
 			.bind(appId, env)
 			.first<{ id: string }>()
