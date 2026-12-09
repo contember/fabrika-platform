@@ -351,20 +351,8 @@ const checkError = (subject: CheckSubject, result: { exitCode: number; stdout: s
 	return new Error(`check failed: ${subject} (exit ${result.exitCode}): ${detail}`)
 }
 
-/**
- * What the check step reads of a run: the build half of an isolated deploy has no other part of one. `masked` holds the
- * run's public values the runner masks in its log (`printedSchemaTypes`).
- */
-export type CheckRun = Pick<CloudflareDeployRun, 'approved' | 'dryRun' | 'log' | 'signal'> & { readonly masked: readonly string[] }
-
-/** The values of a run the runner masks in its log and the check step may print around: its variables and public managed values. */
-const publicValuesOf = (run: Pick<CloudflareDeployRun, 'vars' | 'managedEnvironment'>): readonly string[] => [
-	...Object.values(run.vars),
-	...Object.keys(run.managedEnvironment).flatMap((name) => {
-		const value = managedValue(run.managedEnvironment, name)
-		return value === null || isManagedCredential(name) ? [] : [value]
-	}),
-]
+/** What the check step reads of a run: the build half of an isolated deploy has no other part of one. */
+export type CheckRun = Pick<CloudflareDeployRun, 'approved' | 'dryRun' | 'log' | 'signal'>
 
 /** One checkout command in `cwd`, with only what `entryBuildEnvironment` passes on. */
 const runCheckoutCommand = async (
@@ -415,7 +403,7 @@ const printRegeneratedSchemaTypes = async (
 	try {
 		const written = await runCheckoutCommand(cf, run, target.cwd, cli, [...SCHEMA_TYPES_WRITE, ...config])
 		const source = written.exitCode === 0 ? await readRegularFile(path, MAX_PRINTED_SCHEMA_BYTES) : null
-		for (const line of source === null ? [SCHEMA_TYPES_UNWRITTEN] : printedSchemaTypes(source, run.masked)) run.log(line)
+		for (const line of source === null ? [SCHEMA_TYPES_UNWRITTEN] : printedSchemaTypes(source)) run.log(line)
 	} finally {
 		await rm(path, { force: true })
 		if (moved) await rename(kept, path)
@@ -974,7 +962,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 		}
 		case 'check': {
 			if (env.checks === null) throw new Error('check: the deploy checks only an application deploy Control approved')
-			await runChecks(env.checks, { approved: run.approved, dryRun: run.dryRun, log: run.log, signal: run.signal, masked: publicValuesOf(run) }, cf)
+			await runChecks(env.checks, { approved: run.approved, dryRun: run.dryRun, log: run.log, signal: run.signal }, cf)
 			return
 		}
 		case 'provision-resources': {

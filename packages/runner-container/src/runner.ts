@@ -196,13 +196,11 @@ const makeRedactor = (job: CloudflareRunnerJob, gitSource: GitSource | null): Re
 			sensitive.add(value)
 		}
 	}
-	for (const value of Object.values(job.vars ?? {})) {
-		if (value.length >= 4) {
-			sensitive.add(value)
-		}
-	}
-	for (const value of Object.values(job.managedEnvironment ?? {})) {
-		if (value.length >= 4) {
+	// Public values (the vars and the managed values that carry no credential, as the build sandbox gets them) stay
+	// readable: masking a short one such as the environment name `test` garbles every line that contains it.
+	const publicManaged = buildValuesOf(job).managed
+	for (const [name, value] of Object.entries(job.managedEnvironment ?? {})) {
+		if (!Object.hasOwn(publicManaged, name) && value.length >= 4) {
 			sensitive.add(value)
 		}
 	}

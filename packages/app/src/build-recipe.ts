@@ -52,56 +52,14 @@ export const SCHEMA_TYPES_UNWRITTEN = 'fabrika: the schema types could not be re
 export const SCHEMA_TYPES_TOO_LARGE =
 	`fabrika: the regenerated schema types have more than ${MAX_PRINTED_SCHEMA_LINES} lines, too many to print; someone with a shell runs fabrika db codegen`
 
-/** Printed instead when a line holds a value the run log masks and no split keeps it whole. */
-export const SCHEMA_TYPES_MASKED =
-	'fabrika: the regenerated schema types hold a value the run log masks, so they are not printed; someone with a shell runs fabrika db codegen'
-
-/** The Cloudflare runner masks, line by line, every variable value of at least this many characters (`makeRedactor`). */
-const MASKED_VALUE_MIN_LENGTH = 4
-
-/**
- * `prefix` plus `line`, cut into pieces that each keep the prefix and hold no value of `values` whole, or null when no
- * cut does. A cut never splits a code point.
- */
-const piecesOf = (prefix: string, line: string, values: readonly string[]): readonly string[] | null => {
-	// Whether a value ends at `end` in the printed piece `prefix` + `line[start, end)`.
-	const endsInPiece = (start: number, end: number): boolean =>
-		values.some((value) =>
-			value.length <= end - start ? line.startsWith(value, end - value.length) : `${prefix}${line.slice(start, end)}`.endsWith(value)
-		)
-	if (values.some((value) => prefix.includes(value))) return null
-	const pieces: string[] = []
-	let start = 0
-	for (let end = 0; end < line.length;) {
-		const next = end + ((line.codePointAt(end) ?? 0) > 0xffff ? 2 : 1)
-		if (endsInPiece(start, next)) {
-			if (start === end || endsInPiece(end, next)) return null
-			pieces.push(`${prefix}${line.slice(start, end)}`)
-			start = end
-		}
-		end = next
-	}
-	return [...pieces, `${prefix}${line.slice(start)}`]
-}
-
 /**
  * The log lines a failed schema check prints, so an author without a shell (an MCP workspace) commits the file from
- * the log. Each line is numbered: the run log drops an empty line, and the Zerops relay drops a repeated one. `masked`
- * names values the run log masks; a line that holds one is cut into several of the same number, so the log keeps it
- * whole. They are public values (application variables, the platform's public ones), and the file is derived from the
- * checkout's own migrations, which the author reads anyway.
+ * the log. Each line is numbered: the run log drops an empty line, and the Zerops relay drops a repeated one.
  */
-export function printedSchemaTypes(source: string, masked: readonly string[] = []): readonly string[] {
+export function printedSchemaTypes(source: string): readonly string[] {
 	const lines = source === '' ? [] : (source.endsWith('\n') ? source.slice(0, -1) : source).split('\n')
 	if (lines.length > MAX_PRINTED_SCHEMA_LINES) return [SCHEMA_TYPES_TOO_LARGE]
-	const values = masked.filter((value) => value.length >= MASKED_VALUE_MIN_LENGTH)
-	const printed = [SCHEMA_TYPES_BEGIN]
-	for (const [index, line] of lines.entries()) {
-		const pieces = piecesOf(`${String(index + 1).padStart(5, '0')}|`, line, values)
-		if (pieces === null) return [SCHEMA_TYPES_MASKED]
-		printed.push(...pieces)
-	}
-	return [...printed, SCHEMA_TYPES_END]
+	return [SCHEMA_TYPES_BEGIN, ...lines.map((line, index) => `${String(index + 1).padStart(5, '0')}|${line}`), SCHEMA_TYPES_END]
 }
 
 /** The Alpine package of the throwaway PostgreSQL: the major of the platform's application databases (`postgresql:*@18`). */
