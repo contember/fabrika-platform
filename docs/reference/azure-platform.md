@@ -97,7 +97,10 @@ with `platform install`, Control's composition root. Until the namespace exists,
 - An app with internal ingress is reachable from every app of its environment and from nothing outside it.
 - A probe reaches the health endpoint from the replica's own network, without the proxy's headers, and a startup
   probe may hold a revision back for as long as its thresholds allow.
-- Secrets of a container app are part of its configuration: each revision reads the set its own `PUT` carried.
+- Secrets of a container app belong to the app, not to a revision: a `PUT` replaces the whole set, it makes no
+  revision by itself, and a revision that already runs reads a changed value when its replicas restart. A deploy
+  therefore changes what the old revision may read while it still serves, and a deploy that failed leaves its secrets
+  behind. Whether to name secrets per run is an open decision.
 - The naming rules: an app's and a job's name of at most 32 lowercase letters, digits and single hyphens; a
   registry's of 5 to 50; a resource group's of at most 90.
 
@@ -109,3 +112,7 @@ with `platform install`, Control's composition root. Until the namespace exists,
 3. One `scheduleRun` of the multi-step task with a secret, and the run's log for the secret's value.
 4. A job's `start` with an override, and that its answer names the execution.
 5. A container app's `PUT` twice with one suffix, and the revision's states through a failed start.
+6. A `PUT` that changes a secret's value while the old revision serves: what the old revision reads before and after
+   a restart of its replicas.
+7. A `PUT` that drops a secret the old revision still references: whether Azure refuses it, and what the old
+   revision does if not.

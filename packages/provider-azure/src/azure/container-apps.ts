@@ -141,9 +141,11 @@ export interface Revision {
 	/**
 	 * Azure's word in lower case, whatever it is: the reference lists six and real answers are said to carry others, so
 	 * a word nobody listed must not make a working revision unreadable. Its readers decide by the words they know.
+	 * `unreported` when the answer has none.
 	 */
 	readonly runningState: string
-	readonly healthState: 'healthy' | 'unhealthy' | 'none'
+	/** Azure's word in lower case too, `none` when the answer has none: only `unhealthy` holds a revision back. */
+	readonly healthState: string
 	readonly active: boolean
 	readonly trafficWeight: number
 }
@@ -197,7 +199,7 @@ const PROVISIONING_STATES: Readonly<Record<z.infer<typeof PROVISIONING>, Provisi
 }
 const REVISION_PROVISIONING = z.enum(['Provisioning', 'Provisioned', 'Failed', 'Deprovisioning', 'Deprovisioned'])
 const REVISION_RUNNING = z.string().regex(/^[A-Za-z]{1,40}$/)
-const REVISION_HEALTH = z.enum(['Healthy', 'Unhealthy', 'None'])
+const REVISION_HEALTH = REVISION_RUNNING
 const EXECUTION_STATUS = z.enum(['Running', 'Processing', 'Stopped', 'Degraded', 'Failed', 'Unknown', 'Succeeded'])
 const EXECUTION_STATES: Readonly<Record<z.infer<typeof EXECUTION_STATUS>, JobExecutionState>> = {
 	Running: 'running',
@@ -220,8 +222,8 @@ const jobSchema = z.object({ properties: z.object({ provisioningState: PROVISION
 const revisionSchema = z.object({
 	properties: z.object({
 		provisioningState: REVISION_PROVISIONING,
-		runningState: REVISION_RUNNING,
-		healthState: REVISION_HEALTH,
+		runningState: REVISION_RUNNING.nullish(),
+		healthState: REVISION_HEALTH.nullish(),
 		active: z.boolean(),
 		trafficWeight: z.number().int().min(0).max(100).nullish(),
 	}),
@@ -244,11 +246,8 @@ const REVISION_PROVISIONING_STATES: Readonly<Record<z.infer<typeof REVISION_PROV
 	Deprovisioning: 'deprovisioning',
 	Deprovisioned: 'deprovisioned',
 }
-const REVISION_HEALTH_STATES: Readonly<Record<z.infer<typeof REVISION_HEALTH>, Revision['healthState']>> = {
-	Healthy: 'healthy',
-	Unhealthy: 'unhealthy',
-	None: 'none',
-}
+/** What a revision's answer left out of its running state: a word of ours, so it reads as no state of Azure's. */
+const UNREPORTED = 'unreported'
 const PROBE_TYPES: Readonly<Record<ContainerProbe['type'], string>> = { startup: 'Startup', readiness: 'Readiness', liveness: 'Liveness' }
 
 function appOf(resource: z.infer<typeof appSchema>): ContainerApp {
@@ -430,8 +429,8 @@ export function containerAppsClient(options: ArmClientOptions, scope: ArmScope):
 			const { provisioningState, runningState, healthState, active, trafficWeight } = answer.value.properties
 			return {
 				provisioningState: REVISION_PROVISIONING_STATES[provisioningState],
-				runningState: runningState.toLowerCase(),
-				healthState: REVISION_HEALTH_STATES[healthState],
+				runningState: runningState?.toLowerCase() ?? UNREPORTED,
+				healthState: healthState?.toLowerCase() ?? 'none',
 				active,
 				trafficWeight: trafficWeight ?? 0,
 			}

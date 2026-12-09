@@ -179,6 +179,7 @@ describe('the Container Apps client: a container app', () => {
 			[`GET ${APP}/revisions/notes-prod--r2`]: () => ({ properties: failed }),
 			[`GET ${APP}/revisions/notes-prod--r3`]: () => armError('ResourceNotFound', 404),
 			[`GET ${APP}/revisions/notes-prod--r4`]: () => ({ properties: { ...properties, runningState: 'RunningAtMaxScale' } }),
+			[`GET ${APP}/revisions/notes-prod--r6`]: () => ({ properties: { provisioningState: 'Provisioned', active: true, trafficWeight: 100 } }),
 			[`GET ${APP}/revisions/notes-prod--r5`]: () => ({ properties: { ...properties, runningState: 'not a word' } }),
 		})
 		expect(await apps.getRevision('notes-prod', 'r111111112222')).toEqual({
@@ -193,6 +194,7 @@ describe('the Container Apps client: a container app', () => {
 		expect(await apps.getRevision('notes-prod', 'r3')).toBeNull()
 		// A running state the reference does not list is passed on as the word it is; one that is no word is no answer.
 		expect(await apps.getRevision('notes-prod', 'r4')).toMatchObject({ runningState: 'runningatmaxscale' })
+		expect(await apps.getRevision('notes-prod', 'r6')).toMatchObject({ runningState: 'unreported', healthState: 'none' })
 		const message = await refusal(apps.getRevision('notes-prod', 'r5'))
 		expect(message).toContain('invalid_answer')
 		expect(message).toContain('properties.runningState')

@@ -15,9 +15,13 @@
 // - The Container Apps environment an application runs in is its namespace's (`AzureNamespaceTarget.managedEnvironment`),
 //   read from the placement Control stored, never from the registration, and refused unless it names the installation's
 //   subscription, resource group and location. An environment placed in no namespace is not deployed.
-// - The application's secrets and the managed credentials are secrets of the container app itself: each revision holds
-//   the set its own PUT carried, so nothing is written before the run and nothing is left to prune after it. No value
-//   reaches a log, an error or a checkpoint.
+// - The application's secrets and the managed credentials are secrets of the container app itself, written
+//   by the same PUT that makes the revision, so nothing is written before the run and nothing is left to prune after
+//   it. They belong to the app, not to a revision (Microsoft's "Manage secrets"): the PUT replaces the app's whole set
+//   at once, and a revision that already runs reads a changed value when its replicas next restart. So while a deploy
+//   rolls out, and after one whose revision never became ready, the old revision may come to read the new values, and
+//   a secret the new deploy dropped is gone for it too. Names kept per run would end that; it is an open decision.
+//   No value reaches a log, an error or a checkpoint.
 // - No dev environment, no workspace sandbox, no managed secrets capability: Control refuses what a provider does not
 //   offer.
 //

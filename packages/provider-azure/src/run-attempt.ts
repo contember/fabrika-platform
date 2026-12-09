@@ -11,7 +11,8 @@
 //   read by name, never the app's newest revision by position. A revision Azure does not show (yet) is waited for
 //   until the run's deadline: the PUT's answer may have been lost, and a read may lag the PUT (ADR-0096).
 // - Cancellation never implies rollback: `stop` cancels a registry run, never a revision. In single revision mode the
-//   old revision serves until the new one is ready, so a revision that never becomes ready replaces nothing.
+//   old revision serves until the new one is ready, so a revision that never becomes ready takes no traffic. It is not without
+//   effect: the app's secrets were replaced by its PUT, and the old revision reads them at its next restart.
 // - An init execution is never stopped, by a cancel or by a run given up: a migration runs to its end under the
 //   application's migration lock, which a later deploy's migration waits for (as on AWS).
 //
