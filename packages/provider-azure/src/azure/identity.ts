@@ -190,6 +190,7 @@ export function managedIdentityTokens(options: ManagedIdentityOptions): AzureTok
 			})
 		return refreshing
 	}
+	const current = (): HeldToken | undefined => held
 	return {
 		async token(): Promise<string> {
 			const time = now()
@@ -199,7 +200,9 @@ export function managedIdentityTokens(options: ManagedIdentityOptions): AzureTok
 			}
 			if (refreshing === undefined && time < retryAt) throw new Error('the managed identity token could not be read')
 			await refresh()
-			if (valid(held, now())) return held.token
+			// Read again through a function: the refresh assigned `held`, which the check above had narrowed away.
+			const fresh = current()
+			if (valid(fresh, now())) return fresh.token
 			throw new Error('the managed identity token could not be read')
 		},
 	}
