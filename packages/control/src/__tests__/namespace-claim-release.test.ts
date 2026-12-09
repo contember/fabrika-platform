@@ -188,6 +188,10 @@ for (const backend of backends) {
 			if (lease === null) throw new Error('the run lease is free in a fresh world')
 			const run = (id: string) =>
 				w.db.runs.createRun({ id, appId: 'notes', env: 'dev', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:operator' })
+			// A run parked for approval outlives the deletion, and an approval would queue it again (its deadline is now, so the sweep may expire it).
+			await run('run-parked')
+			expect(await w.db.runs.markRunStarted('run-parked', 'logs/run-parked', lease.fence())).toBe(true)
+			expect(await w.db.runs.parkRunForApproval('run-parked', '{}', { reason: 'requested', ttlSeconds: 0 }, lease.fence())).toBe(true)
 			await run('run-succeeded')
 			expect(await w.db.runs.markRunStarted('run-succeeded', 'logs/run-succeeded', lease.fence())).toBe(true)
 			expect(await w.db.runs.markRunFinished('run-succeeded', 'succeeded', 0, lease.fence())).toBe(true)
@@ -205,18 +209,24 @@ for (const backend of backends) {
 					artifact: { provider: 'harbor', version: 1, payload: { image: 'registry.example/notes:v2' } },
 				},
 			}
-			// A run still pending under the name would deploy into the new environment.
+			const refusal = {
+				error: 'a deploy of the deleted environment dev is still in progress or waits for approval; create it again once that run has ended',
+			}
+			const parked = await w.call('apps.environments.put', again)
+			expect(parked.status).toBe(409)
+			expect(await parked.json()).toEqual(refusal)
+
+			// So does a run still pending under the name, which would deploy into the new environment.
+			const settling = await acquireLease(w.db.registry.namespaceLocks(), runLeaseKey('notes', 'dev'))
+			if (settling === null) throw new Error('the run lease is free once released')
+			expect(await w.db.runs.expireParkedRun('run-parked', settling.fence())).toBe(true)
 			await run('run-pending')
 			const pending = await w.call('apps.environments.put', again)
 			expect(pending.status).toBe(409)
-			expect(await pending.json()).toEqual({
-				error: 'a deploy of the deleted environment dev is still in progress; create it again once that run has finished',
-			})
+			expect(await pending.json()).toEqual(refusal)
 			expect(await w.db.registry.getAppEnv('notes', 'dev')).toBeNull()
 
 			// Once it ends, the deleted environment's succeeded run does not hold the new one to a namespace.
-			const settling = await acquireLease(w.db.registry.namespaceLocks(), runLeaseKey('notes', 'dev'))
-			if (settling === null) throw new Error('the run lease is free once released')
 			// The succeeded run supersedes it, which fails it without a start.
 			expect(await w.db.runs.markRunSuperseded('run-pending', 'run-succeeded', settling.fence())).toBe(true)
 			await settling.release()

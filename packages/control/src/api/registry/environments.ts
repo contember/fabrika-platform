@@ -217,7 +217,8 @@ export async function admitNewAppEnvPut(
 
 /**
  * A deployed environment keeps its namespace: its provider state lives there. A new environment has none to keep, so a
- * deleted environment's runs under the same name do not count, but one still in flight would deploy into the new one.
+ * deleted environment's finished runs under the same name do not count, but one that may still deploy (queued, running
+ * or parked) would deploy into the new one.
  */
 async function assertNamespaceMayChange(
 	c: RegistryAdmissionContext,
@@ -228,7 +229,7 @@ async function assertNamespaceMayChange(
 ): Promise<void> {
 	if (existing === null) {
 		if (await c.repositories.registry.hasInFlightRun(appId, env)) {
-			fail(409, `a deploy of the deleted environment ${env} is still in progress; create it again once that run has finished`)
+			fail(409, `a deploy of the deleted environment ${env} is still in progress or waits for approval; create it again once that run has ended`)
 		}
 		return
 	}

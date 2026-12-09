@@ -840,6 +840,23 @@ for (const backend of backends) {
 				expect(await w.db.registry.getAppEnv('notes', 'prod')).toBeNull()
 			})
 
+			test("the deleted environment's finished runs do not hold its creation, on a provider without namespaces", async () => {
+				const w = await world()
+				const id = uuidv7()
+				await w.db.runs.createRun({ id, appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:p-bob' })
+				const holder = uuidv7()
+				expect(await w.locks.acquire(runLeaseKey('notes', 'prod'), holder, LEASE_TTL_MS)).toBe(true)
+				const fence = () => ({ holder, nowMs: Date.now() })
+				expect(await w.db.runs.markRunStarted(id, `logs/${id}`, fence())).toBe(true)
+				expect(await w.db.runs.markRunFinished(id, 'succeeded', 0, fence())).toBe(true)
+				await w.locks.release(runLeaseKey('notes', 'prod'), holder)
+				await withoutProd(w)
+
+				const { id: requestId } = await ask(w, 'apps.environments.put', creation)
+				expect(await decide(w, requestId, 'approve')).toMatchObject({ state: 'executed' })
+				expect(await w.db.registry.getAppEnv('notes', 'prod')).toMatchObject({ protected: 1, namespace_id: null })
+			})
+
 			test('only a creation waits for an absent environment, and only one that starts protected', async () => {
 				const w = await world()
 				await withoutProd(w)
@@ -861,7 +878,7 @@ for (const backend of backends) {
 				}
 				expect(await status(ask(w, 'apps.environments.put', creation))).toEqual({ status: 400, message: 'not a harbor artifact' })
 				w.provider = fakeControlProvider
-				// A run of the deleted environment that is still in flight would refuse the put as a change of namespace.
+				// A run of the deleted environment that is still in flight would deploy into the new one, so the put refuses it.
 				await w.db.runs.createRun({ id: uuidv7(), appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:p-bob' })
 				const inFlight = await status(ask(w, 'apps.environments.put', creation))
 				expect(inFlight).toEqual({ status: 409, message: expect.stringContaining('is still in progress') })
