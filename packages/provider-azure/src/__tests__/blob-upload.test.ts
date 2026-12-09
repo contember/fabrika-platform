@@ -136,10 +136,30 @@ describe('blobBlockWriter', () => {
 		expect(atob(blobBlockId(42))).toBe('block-000042')
 	})
 
-	test('a retryable answer is sent again, a few times; another refusal is not', async () => {
+	test('a host suffix without its leading period is refused: it would take another host for an account', () => {
+		const other = 'https://evilblob.core.windows.net/source/abc.tar.gz?sig=x'
+		expect(isBlobUploadUrl(other, 'blob.core.windows.net')).toBe(false)
+		expect(() => blobBlockWriter(other, { hostSuffix: 'blob.core.windows.net' })).toThrow('host suffix')
+		expect(isBlobUploadUrl('https://acct.blob.core.usgovcloudapi.net/source/abc.tar.gz?sig=x', '.blob.core.usgovcloudapi.net')).toBe(true)
+	})
+
+	test('a complete that failed may be called again, and one that succeeded may not', async () => {
+		const flaky = recording((_sent, count) => new Response(null, { status: count === 1 ? 403 : 201 }))
+		const writer = blobBlockWriter(UPLOAD_URL, flaky.options)
+		const upload = { last: part(1, 5), parts: 1, bytes: 5 }
+		expect(await failure(writer.complete(upload, live))).toMatchObject({ status: 403 })
+		await writer.complete(upload, live)
+		expect(flaky.sent).toHaveLength(2)
+		await expect(writer.complete(upload, live)).rejects.toThrow('counts that disagree')
+	})
+
+	test('a retryable answer is sent again after a wait, a few times; another refusal is not', async () => {
 		const flaky = recording((_sent, count) => new Response(null, { status: count < BLOB_BLOCK_ATTEMPTS ? 503 : 201 }))
-		await blobBlockWriter(UPLOAD_URL, flaky.options).writePart(0, part(1), live)
+		const started = performance.now()
+		await blobBlockWriter(UPLOAD_URL, { ...flaky.options, retryBackoffMs: 20 }).writePart(0, part(1), live)
 		expect(flaky.sent).toHaveLength(BLOB_BLOCK_ATTEMPTS)
+		// One wait before the second attempt and a doubled one before the third.
+		expect(performance.now() - started).toBeGreaterThanOrEqual(55)
 
 		const down = recording(() => new Response(null, { status: 503, headers: { 'x-ms-error-code': 'ServerBusy', 'x-ms-request-id': 'req-1' } }))
 		const busy = await failure(blobBlockWriter(UPLOAD_URL, down.options).writePart(0, part(1), live))

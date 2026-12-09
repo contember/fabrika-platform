@@ -3,9 +3,12 @@
 // log is. Every name, tag and argument is checked before anything is sent, and a state Azure may add later is an
 // `invalid_answer`, never a guess.
 //
-// `scheduleRun` takes no idempotency token and no caller-chosen id. A caller therefore records a marker before it calls
-// (the run checkpoint's `buildToken`, ADR-0044) and, after a lost answer, finds what the call did through `listRuns`
-// before it schedules again.
+// `scheduleRun` takes no idempotency token and no caller-chosen id, and a run does not echo what it was asked to build:
+// until it has succeeded (its output images then carry the caller's tag) it cannot be told from the registry's other
+// runs, and every environment builds in the one registry. So a run whose schedule's answer was lost is NOT looked for:
+// the caller records its marker first (the run checkpoint's `buildToken`, ADR-0044), fails the deploy when the answer
+// names no run, and never schedules a second time under one token. The lost run's image is tagged with that token and
+// runs nowhere. `listRuns` is for reading the registry's recent runs, not for that recovery.
 //
 // UNVERIFIED: the paths, the API version, the request and answer fields and the run states follow the Container
 // Registry Tasks REST reference (`2019-04-01`); none was checked against a subscription. Whether a `202` answer of
@@ -18,10 +21,13 @@ import { armClient, type ArmClientOptions, armResourcePath, type ArmScope, isNot
 export const ACR_API_VERSION = '2019-04-01'
 const NAMESPACE = 'Microsoft.ContainerRegistry'
 
-/** A registry's name: 5 to 50 letters and digits. */
-const REGISTRY = /^[A-Za-z0-9]{5,50}$/
-/** A run's id, which the registry chooses. */
-const RUN_ID = /^(?=.{1,64}$)[A-Za-z0-9](?:-?[A-Za-z0-9])*$/
+/**
+ * A registry's name: 5 to 50 letters and digits, lowercase as its login server spells it. The one form of the package:
+ * the codecs read it from here.
+ */
+export const REGISTRY = /^[a-z0-9]{5,50}$/
+/** A run's id, which the registry chooses. The codecs read this form too. */
+export const RUN_ID = /^(?=.{1,64}$)[A-Za-z0-9](?:-?[A-Za-z0-9])*$/
 /** A repository's name: lowercase words joined by `.`, `_`, `-` or `/`, at most 255. */
 const REPOSITORY = /^(?=.{1,255}$)[a-z0-9]+(?:[._/-][a-z0-9]+)*$/
 /** An image's tag. */
@@ -44,10 +50,15 @@ export const ACR_MAX_TIMEOUT_SECONDS = 28_800
 /** The most runs one `listRuns` asks for. */
 export const ACR_MAX_LISTED_RUNS = 100
 
-/** A value handed to a run: a build argument, or a value a task's steps read. A secret one is kept out of the run's log. */
+/** A value handed to a run: a build argument, or a value a task's steps read. */
 export interface AcrArgument {
 	readonly name: string
 	readonly value: string
+	/**
+	 * Kept out of the run's log, and no more than that. A build argument marked secret still lands in the image's
+	 * history: a credential never travels as an argument of a `dockerBuild`, only as a task's value that a step hands
+	 * to the build as a BuildKit secret.
+	 */
 	readonly secret: boolean
 }
 
@@ -100,11 +111,18 @@ export interface AcrClient {
 	 * persisted), and `relativePath`, the name `scheduleRun` builds it under.
 	 */
 	sourceUploadUrl(signal?: AbortSignal): Promise<{ readonly uploadUrl: string; readonly relativePath: string }>
-	/** Schedules a run. `null` when the registry accepted the request without naming a run: found through `listRuns`. */
+	/**
+	 * Schedules a run. `null` when the registry accepted the request without naming a run: that run cannot be found
+	 * again (the note at the head of this file), so the caller fails its deploy.
+	 */
 	scheduleRun(request: AcrRunRequest, signal?: AbortSignal): Promise<AcrRun | null>
 	/** One run; `null` when the registry knows none of that id. */
 	getRun(runId: string, signal?: AbortSignal): Promise<AcrRun | null>
-	/** The registry's newest runs, at most `top` (1 to `ACR_MAX_LISTED_RUNS`), newest first as the registry lists them. */
+	/**
+	 * The registry's newest runs, at most `top` (1 to `ACR_MAX_LISTED_RUNS`), newest first as the registry lists them.
+	 * A run the client cannot read (a state added later, an id of another form) is left out, never a failure of the
+	 * whole listing. The runs are every environment's, and nothing in one says which deploy scheduled it.
+	 */
 	listRuns(top: number, signal?: AbortSignal): Promise<readonly AcrRun[]>
 	/** Asks a run to stop. `false` when the registry knows none of that id: it needs no cancel. */
 	cancelRun(runId: string, signal?: AbortSignal): Promise<boolean>
@@ -152,7 +170,7 @@ const scheduledSchema = z.union([runSchema, z.object({ properties: z.undefined()
 
 const uploadSchema = z.object({ uploadUrl: z.string().min(1).max(4096), relativePath: z.string().regex(RELATIVE_PATH) })
 const logSchema = z.object({ logLink: z.string().min(1).max(4096) })
-const listSchema = z.object({ value: z.array(runSchema).max(ACR_MAX_LISTED_RUNS) })
+const listSchema = z.object({ value: z.array(z.unknown()).max(ACR_MAX_LISTED_RUNS) })
 const anything = z.object({}).passthrough()
 
 function checkArguments(kind: string, list: readonly AcrArgument[], maxBytes: number): void {
@@ -248,7 +266,10 @@ export function acrClient(options: ArmClientOptions, scope: ArmScope, registry: 
 			if (!Number.isInteger(top) || top < 1 || top > ACR_MAX_LISTED_RUNS) throw new Error('ACR: the number of runs to list is out of range')
 			const request = { method: 'GET', path: path('runs'), apiVersion: ACR_API_VERSION, query: [['$top', String(top)]] } as const
 			const { value } = await arm.call('Runs.List', request, listSchema, signal)
-			return value.value.map(runOf)
+			return value.value.flatMap((entry) => {
+				const run = runSchema.safeParse(entry)
+				return run.success ? [runOf(run.data)] : []
+			})
 		},
 		async cancelRun(runId, signal) {
 			const request = { method: 'POST', path: runPath(runId, 'cancel'), apiVersion: ACR_API_VERSION } as const
