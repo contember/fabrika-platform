@@ -736,7 +736,7 @@ for (const backend of backends) {
 					{ label: 'Starts protected', value: { text: 'it is prod, which starts protected', agent: false } },
 					{ label: 'Domain', value: { text: 'notes.example.com', agent: true } },
 					{ label: 'Trigger ref', value: { text: 'refs/heads/main', agent: true } },
-					{ label: 'Services it creates', value: { text: 'notesapp (bun@1.3), notesdb (postgresql@18)', agent: true } },
+					{ label: 'Services it creates or adopts', value: { text: 'notesapp (bun@1.3), notesdb (postgresql@18)', agent: true } },
 					{ label: 'Secrets it declares', value: { text: 'API_KEY, MAIL_KEY', agent: true } },
 					{ label: 'Variables it declares', value: { text: 'none', agent: false } },
 					{ label: 'Contract', value: { text: 'sha256:c0ffee', agent: true } },

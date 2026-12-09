@@ -327,7 +327,7 @@ function describeCreation(input: PutEnvironmentInput, before: AbsentBefore): App
 			...(body.namespaceId === undefined || body.namespaceId === null ? [] : [{ label: 'Deployment namespace', value: agentText(body.namespaceId) }]),
 			{ label: 'Target', value: agentText(targetText(body.target)) },
 			{
-				label: 'Services it creates',
+				label: 'Services it creates or adopts',
 				value: created === null
 					? ownText('the provider does not say; the manifest below names them')
 					: created.services.length === 0
