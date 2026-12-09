@@ -86,6 +86,10 @@ with `platform install`, Control's composition root. Until the namespace exists,
 - An execution's override replaces the template's containers for that execution only.
 - A revision is named `<app>--<suffix>`, and a `PUT` with the same suffix and the same template makes no new
   revision. The provider derives the suffix from the run's token, so a repeated `PUT` is safe.
+- Whether a revision's name of up to 32 + 2 + 24 characters passes the revision name's own length limit is open: a
+  combined limit below that may exist.
+- With `allowInsecure: false` an internal ingress may answer plain HTTP with a redirect, so the namespace's proxy would
+  have to reach an application over HTTPS. Open until the proxy app is built.
 - A revision's `provisioningState`, `runningState` and `healthState`, and which of them mean "serving" or "failed".
 - In single revision mode a failed revision leaves the previous one serving. The provider never rolls back.
 - An app with internal ingress is reachable from every app of its environment and from nothing outside it.
