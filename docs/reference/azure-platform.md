@@ -78,8 +78,11 @@ with `platform install`, Control's composition root. Until the namespace exists,
 
 - The paths and bodies of a container app, a revision, a job and a job's `start`. The reference has no page for
   reading or stopping one execution: both paths follow the form of an execution's `id`.
-- A job's `start` takes **no idempotency token**. An answer without the execution's name is resolved by reading the
-  job's executions for the one with the run's image that was not there before.
+- A job's `start` takes **no idempotency token**, and an execution names nothing that ties it to one start. An
+  answer without the execution's name fails the deploy; the execution is never guessed from the job's list.
+- `configuration.identitySettings` with `lifecycle: 'None'` keeps an identity from the workload's containers while
+  the platform still pulls the image with it. The provider relies on this for isolation: the pull identity can read
+  the shared registry, so an application's code must not be able to ask for its token.
 - An execution's override replaces the template's containers for that execution only.
 - A revision is named `<app>--<suffix>`, and a `PUT` with the same suffix and the same template makes no new
   revision. The provider derives the suffix from the run's token, so a repeated `PUT` is safe.
@@ -94,7 +97,9 @@ with `platform install`, Control's composition root. Until the namespace exists,
 
 ## What the first live installation should check first
 
-1. A token from the identity endpoint, and `expires_on`'s form.
-2. One `scheduleRun` of the multi-step task with a secret, and the run's log for the secret's value.
-3. A job's `start` with an override, and the execution found again by its image.
-4. A container app's `PUT` twice with one suffix, and the revision's states through a failed start.
+1. From inside an application's container, that the identity endpoint answers **no** token for the pull identity.
+   Until this is seen, do not put two applications of different owners into one installation.
+2. A token from Control's identity endpoint, and `expires_on`'s form.
+3. One `scheduleRun` of the multi-step task with a secret, and the run's log for the secret's value.
+4. A job's `start` with an override, and that its answer names the execution.
+5. A container app's `PUT` twice with one suffix, and the revision's states through a failed start.

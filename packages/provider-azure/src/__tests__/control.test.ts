@@ -120,7 +120,6 @@ class Fake {
 					return { provisioningState: 'succeeded' }
 				},
 				getJob: async () => ({ provisioningState: 'succeeded' }),
-				listJobExecutions: async () => [],
 				startJob: async (name) => {
 					this.calls.push(`startJob ${name}`)
 					return null

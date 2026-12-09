@@ -87,7 +87,7 @@ export interface AzureNamespaceTarget {
  *   finds the token without a `runId` never schedules a second one, and cannot find the first either (a run names
  *   nothing of its request until it has pushed): the deploy fails, and the image the lost run may push runs nowhere.
  * - `migrationRequested`, written before the migration job's `start`; `jobExecution` once Container Apps answered with
- *   the execution's name. `start` takes no token either: a successor reads the job's executions for the run's image.
+ *   the execution's name. `start` takes no token either: a start that named no execution fails the deploy.
  * - `appUpdateRequested`, written before the container app's PUT. The PUT names its revision `<app>--<suffix>` with a
  *   suffix derived from `buildToken`, so the checkpoint holds no suffix: a successor derives it again and reads that
  *   revision by its name instead of putting again.

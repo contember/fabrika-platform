@@ -99,7 +99,6 @@ function deployment(scenario: Scenario = {}) {
 					return { provisioningState: 'succeeded' }
 				},
 				getJob: async () => ({ provisioningState: 'succeeded' }),
-				listJobExecutions: async () => [...executions],
 				startJob: async (name, override) => {
 					calls.push(`startJob ${name}`)
 					if (override !== undefined) overrides.push(override)
@@ -240,13 +239,13 @@ describe('a build', () => {
 })
 
 describe('an init command', () => {
-	test('whose start named no execution is found as the new execution of the run image', async () => {
+	test('whose start named no execution fails the run: the execution is never guessed, and the app is untouched', async () => {
 		const deploy = deployment({ started: () => null })
-		expect((await deploy.run()).status).toBe('succeeded')
-		expect(deploy.calls.filter((call) => call.startsWith('getJobExecution'))).toEqual([
-			'getJobExecution j5-notes-prod-1',
-			'getJobExecution j5-notes-prod-2',
-		])
+		const result = await deploy.run()
+		expect(result.status).toBe('failed')
+		expect(result.steps.find((step) => step.id === 'init')?.error).toContain('named no execution')
+		expect(deploy.calls.filter((call) => call.startsWith('startJob'))).toHaveLength(1)
+		expect(deploy.calls.some((call) => call.startsWith('getJobExecution') || call.startsWith('putContainerApp'))).toBe(false)
 	})
 
 	test('that fails fails the run, the app untouched and the execution never stopped', async () => {

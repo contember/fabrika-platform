@@ -40,8 +40,8 @@ bun test
   execution is never stopped, and a revision is never rolled back.
 - **`deploy.ts`**: `azureDeploy(input)`: the steps `token`, `upload`, `build`, `init`, `update`, `rollout` over
   `runDeploy`. Neither `scheduleRun` nor a job's `start` is repeated blindly (only a refusal for rate is sent again):
-  a schedule that named no run fails the run, a start that named no execution is found as the job's new execution of
-  the run's image. The app's PUT names its revision, so it is repeatable, and one whose answer is unknown is left to
+  a schedule that named no run fails the run, and so does a start that named no execution (neither can be told from
+  others afterwards). The app's PUT names its revision, so it is repeatable, and one whose answer is unknown is left to
   the rollout. The registry run's log is not relayed yet.
 - **`control.ts`**: `createAzureControlProvider(options)`: the `ControlProvider`. The target is the installation's
   (Control's composition), never a registrant's; the Container Apps environment comes from the environment's
@@ -72,12 +72,12 @@ bun test
   finds a lost run through `listRuns`. A run state the reference does not list is `invalid_answer`. A service client
   builds its own Resource Manager client, so it reaches no other resource provider.
 - **`azure/container-apps.ts`**: `containerAppsClient(options, scope)`: `putContainerApp` (single revision mode, the
-  Consumption profile, a user-assigned identity that also pulls the image, images by digest only, secrets in the
+  Consumption profile, a user-assigned identity that pulls the image and is kept from the containers, images by digest only, secrets in the
   resource and named by a variable's `secret`, HTTP probes, the revision's suffix), `getContainerApp`, `getRevision`
   (by suffix: provisioning, running and health state, traffic), `putJob` (manual, one replica, no retry), `getJob`,
   `startJob` (as the job is defined, or the same job under another command and only the secrets it already holds;
-  `null` when the answer named no execution), `listJobExecutions` (each with its images, for finding a lost
-  start), `getJobExecution` and `stopJobExecution`. A PUT's status URL is never followed: the caller reads the
+  `null` when the answer named no execution), `listJobExecutions` (a look at recent ones, nothing a deploy decides
+  by), `getJobExecution` and `stopJobExecution`. A PUT's status URL is never followed: the caller reads the
   revision or the execution until it ends. Every state is one the reference lists, or `invalid_answer`.
 
 ## Invariants

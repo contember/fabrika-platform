@@ -17,8 +17,8 @@
 // Neither `scheduleRun` nor a job's `start` takes an idempotency token, so neither is ever repeated blindly. A refusal
 // for rate (`isThrottled`) was not processed and is sent again. Any other failure that may hide a scheduled run fails
 // the step: a run cannot be told from the registry's others while it builds, and the image it may push runs nowhere.
-// A start whose answer named no execution is found among the job's executions: the one of the run's image that was
-// not there before the start. A container app's PUT is repeated safely (it names its revision), and one whose answer
+// A start whose answer named no execution fails the step the same way: an execution names nothing that ties it to
+// one start, so it is never guessed from the job's list. A container app's PUT is repeated safely (it names its revision), and one whose answer
 // is unknown is left to the rollout, which keeps the run pending until the deadline. A failed run whose app was never
 // updated stops its work (`runDeploy` discards it); one whose update was sent is settled by polling, never by a
 // rollback. A dry run calls nothing.
@@ -77,10 +77,7 @@ export interface AzureSourceUpload {
 /** The Azure calls a deploy makes. */
 export interface AzureDeployClients {
 	readonly acr: Pick<AcrClient, 'sourceUploadUrl' | 'scheduleRun' | 'getRun' | 'cancelRun'>
-	readonly apps: Pick<
-		ContainerAppsClient,
-		'putContainerApp' | 'getRevision' | 'putJob' | 'getJob' | 'startJob' | 'listJobExecutions' | 'getJobExecution'
-	>
+	readonly apps: Pick<ContainerAppsClient, 'putContainerApp' | 'getRevision' | 'putJob' | 'getJob' | 'startJob' | 'getJobExecution'>
 	/** The block writer of one upload location (`blobBlockWriter`). */
 	readonly blobWriter: (uploadUrl: string) => BlobBlockWriter
 }
@@ -300,7 +297,6 @@ export async function azureDeploy(input: AzureDeployInput): Promise<AzureDeployR
 				log('  no init command')
 				return
 			}
-			const reference = built()
 			const provisioning = await repeated(() => clients.apps.putJob(resources.job, init.job, signal))
 			if (provisioning.provisioningState !== 'succeeded') {
 				await settle(waitingOn(`the job ${resources.job}`), recorded(context), async (read) => {
@@ -309,23 +305,16 @@ export async function azureDeploy(input: AzureDeployInput): Promise<AzureDeployR
 				})
 			}
 			for (const [index, execution] of init.executions.entries()) {
-				// The executions there before the start: a start whose answer names none is the one that is new.
-				const before = new Set((await repeated(() => clients.apps.listJobExecutions(resources.job, signal))).map((listed) => listed.name))
 				// The marker before the start, without the previous command's execution: that one has ended.
 				const { buildToken, runId } = recorded(context)
 				const requested: RecordedCheckpoint = { buildToken, ...(runId === undefined ? {} : { runId }), migrationRequested: true }
 				await context.record(requested)
-				let name = await repeated(() => clients.apps.startJob(resources.job, execution, signal))
-				if (name === null) {
-					const listed = await repeated(() => clients.apps.listJobExecutions(resources.job, signal))
-					const started = listed.filter((candidate) => !before.has(candidate.name) && candidate.images.includes(reference))
-					const [only] = started
-					if (only === undefined || started.length > 1) {
-						throw new Error(`azure: the start of init command ${index + 1} named no execution, and the job shows none that is its own`)
-					}
-					name = only.name
+				const execute = await repeated(() => clients.apps.startJob(resources.job, execution, signal))
+				// An execution names nothing that ties it to this start (a deploy's commands share their image, and so does a
+				// repeat deploy of the same digest), so one whose name was lost is never guessed from the job's list.
+				if (execute === null) {
+					throw new Error(`azure: the start of init command ${index + 1} named no execution; deploy again once the job's executions have ended`)
 				}
-				const execute = name
 				const checkpoint: RecordedCheckpoint = { ...requested, jobExecution: execute }
 				await context.record(checkpoint)
 				log(`  init ${index + 1}/${init.executions.length}: execution ${execute}`)
