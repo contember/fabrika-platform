@@ -25,9 +25,9 @@
 // - No dev environment, no workspace sandbox, no managed secrets capability: Control refuses what a provider does not
 //   offer.
 //
-// NOT BUILT YET, so no installation can deploy with this file alone: the namespace capability (`namespaces`), without
-// which Control places no environment; and the environment's user-assigned identity with its right to pull from the
-// registry, which the app's PUT names and which nothing creates yet.
+// The namespace capability (`namespace.ts`) is composed in: it makes a namespace's managed environment, and at an
+// environment's registration the identity its image is pulled with. NOT BUILT YET: a namespace's proxy, so an
+// application deployed here is reachable only inside its managed environment, and the installation's template.
 
 import { containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
@@ -47,6 +47,7 @@ import type { ArmClientOptions } from './azure/arm'
 import { type BlobBlockWriter, blobBlockWriter } from './azure/blob-upload'
 import { containerAppsClient } from './azure/container-apps'
 import type { AzureTokenSource } from './azure/identity'
+import { placementClient } from './azure/placement'
 import {
 	AZURE_PROVIDER,
 	type AzureAppArtifact,
@@ -56,7 +57,8 @@ import {
 	type AzureNamespaceTarget,
 	azureNamespaceTargetCodec,
 } from './codecs'
-import { azureDeploy, type AzureDeployClients } from './deploy'
+import { azureDeploy, type AzureDeployClients, pause } from './deploy'
+import { azureNamespaceCapabilities, type AzureNamespaceClients } from './namespace'
 import { type AzureEnvironmentResources, azureEnvironmentResources } from './resources'
 import { azureRunAttempt } from './run-attempt'
 import { azureSecretName } from './workloads'
@@ -118,6 +120,10 @@ export interface AzureControlProviderOptions {
 	readonly fetch?: (input: string, init: RequestInit) => Promise<Response>
 	/** The clients of a target; absent, the package's own over `fetch`. Tests pass fakes. */
 	readonly clients?: (target: AzureAppTarget) => AzureControlClients
+	/** The installation's virtual network, by name: every namespace's subnet is made in it. */
+	readonly virtualNetwork: string
+	/** The clients of the namespace capability; absent, the package's own over `fetch`. Tests pass fakes. */
+	readonly namespaceClients?: AzureNamespaceClients
 	readonly now?: () => number
 	readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
 }
@@ -213,12 +219,12 @@ const TARGET_FIELDS: readonly (keyof AzureAppTarget)[] = ['subscriptionId', 'res
 /** The Azure provider over Control's source, authorized by the composition's token source. */
 export function createAzureControlProvider(options: AzureControlProviderOptions): ControlProvider {
 	const now = options.now ?? Date.now
+	const arm: ArmClientOptions = {
+		tokens: options.tokens,
+		...(options.armOrigin === undefined ? {} : { origin: options.armOrigin }),
+		...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+	}
 	const clientsOf = options.clients ?? ((target: AzureAppTarget): AzureControlClients => {
-		const arm: ArmClientOptions = {
-			tokens: options.tokens,
-			...(options.armOrigin === undefined ? {} : { origin: options.armOrigin }),
-			...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-		}
 		const scope = { subscriptionId: target.subscriptionId, resourceGroup: target.resourceGroup }
 		return {
 			acr: acrClient(arm, scope, target.registry),
@@ -249,8 +255,19 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 		return azureRunAttempt({ acr: clients.acr, apps: clients.apps, resources: resourcesOf(environment) })
 	}
 
+	const installationScope = { subscriptionId: installation.subscriptionId, resourceGroup: installation.resourceGroup }
+	const namespaceClients = options.namespaceClients
+		?? { placement: placementClient(arm, installationScope), apps: containerAppsClient(arm, installationScope) }
+
 	return {
 		id: AZURE_PROVIDER,
+		// Every environment is placed in a namespace: its managed environment is the only network an application runs in.
+		namespaces: azureNamespaceCapabilities({
+			installation,
+			virtualNetwork: options.virtualNetwork,
+			clients: namespaceClients,
+			sleep: options.sleep ?? pause,
+		}),
 		// The target a registrant submits is replaced by the installation's; nothing in it is theirs to choose. The artifact
 		// is stored as this release encodes it: a malformed one is refused here, not at its first deploy, and the
 		// `manifestVersion` that `fabrika app register` sends is dropped, so Control never stores it.

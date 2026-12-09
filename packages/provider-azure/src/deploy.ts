@@ -121,7 +121,7 @@ export interface AzureDeployResult {
 const NO_IMAGE_DIGEST = `sha256:${'0'.repeat(64)}`
 
 /** Waits `ms`, or rejects once `signal` aborts. */
-function pause(ms: number, signal: AbortSignal): Promise<void> {
+export function pause(ms: number, signal: AbortSignal): Promise<void> {
 	return new Promise((resolve, reject) => {
 		if (signal.aborted) {
 			reject(signal.reason)

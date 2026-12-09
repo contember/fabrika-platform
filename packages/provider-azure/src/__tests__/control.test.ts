@@ -24,6 +24,7 @@ import {
 	type AzureControlClients,
 	type AzureControlProviderOptions,
 	azureSourceRepository,
+	checkAzureNamespaceTarget,
 	createAzureControlProvider,
 } from '../control'
 
@@ -144,6 +145,7 @@ class Fake {
 			tokens: { token: async () => 'never-read' },
 			baseImage: BASE_IMAGE,
 			installation: target,
+			virtualNetwork: 'fabrika',
 			source: {
 				resolve: async () => ({ commitSha: this.resolved }),
 				upload: async (input) => {
@@ -332,6 +334,15 @@ describe('the Azure control provider', () => {
 		const app = { ...deployInput().app, id: long.appId }
 		expect(() => provider.normalizeRegistration?.({ app, environment: long })).toThrow('too long for a container app name')
 		expect(() => provider.validateAccess?.({ environment: long, access })).toThrow('too long for a container app name')
+	})
+
+	test("the provider carries the namespace capability over the installation's network", () => {
+		const provider = new Fake().provider()
+		const plan = provider.namespaces?.operator?.plan({ id: 'shared', env: 'prod', preset: 'cheap', options: { subnetPrefix: '10.20.1.0/27' } })
+		expect(plan?.presentation.facts).toContainEqual({ label: 'Subnet', value: 'fabrika/n6-shared-prod', resource: true })
+		// The namespace it plans is one a deploy accepts as the environment's placement.
+		if (plan === undefined) throw new Error('the provider plans no namespace')
+		expect(checkAzureNamespaceTarget(plan.namespace, target)).toMatchObject({ managedEnvironment: 'n6-shared-prod' })
 	})
 
 	test("what the app's request would be refused for is refused before anything is built", async () => {
