@@ -258,6 +258,8 @@ describe('the Azure control provider', () => {
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'main' } } }), message: 'exact commit' },
 			{ input: deployInput({ app: { id: 'notes', source: { repoUrl: 'https://gitlab.com/example/notes', ref: COMMIT } } }), message: 'GitHub' },
 			{ input: deployInput({ vars: { API_TOKEN: 'also-a-variable' } }), message: 'both a variable and a secret' },
+			// A secret whose variable is longer than a container app's secret name: refused before the build, not after it.
+			{ input: deployInput({ secrets: { [`A${'_LONG'.repeat(13)}`]: 'value' } }), message: 'a secret variable name' },
 		]
 		for (const { input, message } of cases) {
 			const fake = new Fake()

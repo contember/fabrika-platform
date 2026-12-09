@@ -55,6 +55,7 @@ import {
 import { azureDeploy, type AzureDeployClients } from './deploy'
 import { type AzureEnvironmentResources, azureEnvironmentResources } from './resources'
 import { azureRunAttempt } from './run-attempt'
+import { azureSecretName } from './workloads'
 
 /** vCPU of every workload's container and the replicas of every app, until an application's size is authored. */
 export const AZURE_APP_CPU = 0.5
@@ -294,6 +295,9 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			if (input.environment.namespace === undefined) throw new Error('azure: the environment is placed in no namespace')
 			const namespace = checkAzureNamespaceTarget(input.environment.namespace, installation)
 			const values = azureAppValues(input, access.contractDigest)
+			// A secret's variable becomes a secret's name of the container app, which is shorter than a variable may be:
+			// one that does not fit is refused here, before anything is built, not when the app is rendered after the build.
+			for (const name of Object.keys(values.secret)) azureSecretName(name)
 			const repository = azureSourceRepository(input.app.source.repoUrl)
 			if (!input.dryRun && !IMMUTABLE_GIT_OBJECT.test(input.app.source.ref)) throw new Error('azure: a deploy takes an exact commit')
 			const image = containerImage({

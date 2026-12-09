@@ -7,6 +7,9 @@ import { APP_PROVIDER, type AppConfigBase, isProviderAuthoredApp, type ProviderA
 import { z } from 'zod'
 import { AZURE_PROVIDER } from './codecs'
 
+/** The longest id that leaves an environment's name one character: a container app's 32, less `e<nn>-`, `-` and it. */
+const AZURE_APP_ID_MAX = 26
+
 /** What an Azure application declares. */
 export type AzureAppConfig = AppConfigBase
 
@@ -17,6 +20,12 @@ export type AzureAuthoredAppConfig = AzureAppConfig & ProviderAuthoredApp<typeof
 export const defineApp = (config: AzureAppConfig): AzureAuthoredAppConfig => {
 	if (typeof config.id !== 'string' || !CONTRACT_APP_ID_PATTERN.test(config.id)) {
 		throw new Error('defineApp: `id` is lowercase letters, digits and hyphens, starting with a letter or a digit')
+	}
+	// Narrower than the contract's rule, and said here so an author sees it before a registration does: the id is part
+	// of a container app's name, which takes single hyphens only, none of them last, and 32 characters with the
+	// environment's name (`azureEnvironmentResources`).
+	if (config.id.includes('--') || config.id.endsWith('-') || config.id.length > AZURE_APP_ID_MAX) {
+		throw new Error(`defineApp: on Azure \`id\` has single hyphens only, none of them last, and at most ${AZURE_APP_ID_MAX} characters`)
 	}
 	return { ...config, [APP_PROVIDER]: AZURE_PROVIDER }
 }

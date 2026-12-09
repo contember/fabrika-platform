@@ -30,7 +30,13 @@ export interface AzureEnvironmentResources {
 	readonly job: string
 	/** The environment's repository in the installation's registry, `fabrika/apps/<app>/<env>`. */
 	readonly repository: string
-	/** The user-assigned identity the app and the job run as and pull with, `fabrika-app-<length of app>-<app>-<env>`. */
+	/**
+	 * The user-assigned identity the platform pulls the app's and the job's image with,
+	 * `fabrika-app-<length of app>-<app>-<env>`. It is kept from the containers (`identitySettings`, lifecycle `None`), so
+	 * the application's code runs as no identity. One per environment, so whatever creates it (the namespace step, not
+	 * built) scopes its pull role to the environment's own repository, never to the whole registry: a second layer under
+	 * the first.
+	 */
 	readonly identity: string
 }
 
@@ -53,12 +59,13 @@ export function azureEnvironmentResources(appId: string, env: string): AzureEnvi
 }
 
 /**
- * The suffix of the revision one run makes, derived from the run's token alone, so a repeated update names the same
- * revision: `r` and the token's first 23 hexadecimal digits (92 bits of a UUIDv7, its whole timestamp among them).
+ * The suffix of the revision one run makes, derived from the run's build token (`AzureRunCheckpoint.buildToken`) alone,
+ * so a repeated update names the same revision: `r` and the token's first 23 hexadecimal digits (92 bits of a UUIDv7,
+ * its whole timestamp among them).
  */
-export function azureRevisionSuffix(runToken: string): string {
-	if (!TOKEN.test(runToken)) throw new Error('azure: the run token is not a UUID')
-	return `r${runToken.replaceAll('-', '').slice(0, REVISION_SUFFIX_LENGTH - 1)}`
+export function azureRevisionSuffix(buildToken: string): string {
+	if (!TOKEN.test(buildToken)) throw new Error('azure: the build token is not a UUID')
+	return `r${buildToken.replaceAll('-', '').slice(0, REVISION_SUFFIX_LENGTH - 1)}`
 }
 
 /** An image of a registry by digest, the only form a container app or a job is given: `<registry>.azurecr.io/<repository>@<digest>`. */

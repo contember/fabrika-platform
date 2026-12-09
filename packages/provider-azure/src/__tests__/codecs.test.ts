@@ -174,6 +174,9 @@ describe('defineApp', () => {
 
 	test('refuses an id outside the contract rule, and a config of another provider is not Azure', () => {
 		for (const id of ['', 'Notes', '-notes', 'notes app']) expect(() => defineApp({ id })).toThrow('`id`')
+		// What the contract's rule takes and a container app's name does not.
+		for (const id of ['a--b', 'notes-', 'n'.repeat(27)]) expect(() => defineApp({ id })).toThrow('on Azure')
+		expect(defineApp({ id: 'n'.repeat(26) }).id).toHaveLength(26)
 		expect(isAzureAppConfig({ id: 'notes' })).toBe(false)
 	})
 })
