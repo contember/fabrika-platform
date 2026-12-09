@@ -646,6 +646,18 @@
         "@types/bun": "^1.4.3",
       },
     },
+    "packages/provider-azure": {
+      "name": "@fabrika/provider-azure",
+      "version": "0.9.0-dev.83",
+      "dependencies": {
+        "@fabrika/app": "workspace:*",
+        "@fabrika/provider-contract": "workspace:*",
+        "zod": "^3.25.76",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.4.3",
+      },
+    },
     "packages/provider-cloudflare": {
       "name": "@fabrika/provider-cloudflare",
       "version": "0.9.0-dev.83",
@@ -1010,6 +1022,8 @@
     "@fabrika/platform-node": ["@fabrika/platform-node@workspace:packages/platform-node"],
 
     "@fabrika/provider-aws": ["@fabrika/provider-aws@workspace:packages/provider-aws"],
+
+    "@fabrika/provider-azure": ["@fabrika/provider-azure@workspace:packages/provider-azure"],
 
     "@fabrika/provider-cloudflare": ["@fabrika/provider-cloudflare@workspace:packages/provider-cloudflare"],
 

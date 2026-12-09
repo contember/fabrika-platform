@@ -1,0 +1,35 @@
+# @fabrika/provider-azure
+
+The Azure provider bundle, on Container Apps, under construction ([the Azure idea](../../docs/ideas/azure-provider.md),
+"The checklist"). Assumes the root CLAUDE.md. **Private until it can deploy**: no release publishes it, and nothing an
+installation runs imports it yet. `packages/provider-aws` is the shape it follows; where the AWS provider learned
+something the Azure idea did not know, the AWS code wins.
+
+```bash
+bun run typecheck
+bun test
+```
+
+## Modules
+
+- **`codecs.ts`**: `AZURE_PROVIDER` and what Control persists. The app target (subscription, resource group, location,
+  registry and the Container Apps environment; nothing of one environment's own, which is derived from its ids), the
+  artifact (the contract's digest and health path), the namespace target (its environment and sizing), the run
+  checkpoint (`buildToken`, `runId`, `migrationRequested`, `jobExecution`, `appUpdateRequested`, `revisionSuffix`: a
+  marker recorded before each submitting call, the id Azure answers after it).
+- **`authoring.ts`**: `defineApp({ id })` and `isAzureAppConfig`: the config `authoredAppProvider` reads as `azure`,
+  under the contract's app id rule.
+
+## Invariants
+
+- **No Azure SDK** ([ADR-0096](../../docs/decisions/0096-the-azure-provider-calls-azure-without-the-sdk.md)). The
+  clients are this package's own: a token source for the managed identity, a small Resource Manager client, Blob
+  Storage over REST. Never add an `@azure/*` dependency.
+- **Every codec is strict and bounded.** A payload with a field this release does not know is refused, not dropped; a
+  refusal names fields, never a value; every identifier has a bounded form, so no state nears Control's 16 KiB
+  (`MAX_PROVIDER_STATE_BYTES`). Persisted state holds coordinates only, never a credential.
+- **A name is a path segment.** Resource Manager addresses a resource by a path built from names, so every name is
+  checked against its form before it is put into one; a form never admits `/`, `?`, `#` or `%`.
+- **Unverified facts stay marked `UNVERIFIED:`.** The identifier forms and API shapes follow Microsoft's published
+  references; none was checked against a subscription. Promote one only after a live check.
+- **No real subscription, resource or spend in tests**: fakes at the HTTP level.

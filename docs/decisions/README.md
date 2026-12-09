@@ -118,3 +118,4 @@ a commit message suffices.
 | [0093](0093-a-declared-origin-may-receive-a-client-certificate.md)                                 | A declared origin may receive the application's client certificate, which the guard alone attaches (proposed)            |
 | [0094](0094-iam-exports-its-audit-records-to-a-sink.md)                                            | IAM exports its audit records to a sink outside its database (proposed)                                                  |
 | [0095](0095-what-an-aws-installation-pays-for-at-rest.md)                                          | What an AWS installation pays for at rest: its own CloudTrail trail a required choice; the two balancers stay (proposed) |
+| [0096](0096-the-azure-provider-calls-azure-without-the-sdk.md)                                     | The Azure provider calls Azure without the SDK (proposed)                                                                |

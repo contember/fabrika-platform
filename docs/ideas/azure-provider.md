@@ -213,13 +213,19 @@ is the Blob adapter itself.
 
 ### B. The Azure package, in order
 
-1. **`packages/provider-azure/`**: package, `CLAUDE.md`, `tsconfig` files, root reference; `.`, `/cli`,
-   `/installation`.
-2. **`src/codecs.ts`**: target (subscription, resource group, environment, app), artifact (the contract only),
-   namespace target, checkpoint `{ runId?, jobExecution?, revisionSuffix? }` under 16 KiB.
+Steps 1 to 3 are built (`packages/provider-azure`, private until it can deploy). Where the AWS provider, built since
+this page was written, learned something this list did not know, the AWS code wins: an environment's own resources are
+derived from its ids and never registered, and a marker is recorded before each submitting call.
+
+1. **`packages/provider-azure/`**: package, `CLAUDE.md`, `tsconfig` files, root reference; `.` first, `/cli` and
+   `/installation` with their steps.
+2. **`src/codecs.ts`**: target (subscription, resource group, location, registry, environment; the app's own names are
+   derived), artifact (the contract only), namespace target, checkpoint
+   `{ buildToken?, runId?, migrationRequested?, jobExecution?, appUpdateRequested?, revisionSuffix? }` under 16 KiB.
 3. **`src/authoring.ts`**: `defineApp({ id })` read as `azure`.
 4. **`src/arm/`**: a small ARM REST client (JSON over HTTPS, `Azure-AsyncOperation` polling) with an Entra token
-   source, and fakes. No SDK is needed: every call is a JSON PUT, GET or POST.
+   source, and fakes. No SDK is needed: every call is a JSON PUT, GET or POST
+   ([ADR-0096](../decisions/0096-the-azure-provider-calls-azure-without-the-sdk.md)).
 5. **`src/source.ts`**: the block writer for N2 over the upload SAS.
 6. **`src/build.ts`**: `listBuildSourceUploadUrl`, `ScheduleRun` with the rendered `Dockerfile`, run polling, the
    run log relay, cancel.
