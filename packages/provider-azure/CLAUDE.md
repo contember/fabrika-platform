@@ -43,6 +43,13 @@ bun test
   unknown run) and `runLogUrl`. `scheduleRun` takes no idempotency token: its caller records `buildToken` first and
   finds a lost run through `listRuns`. A run state the reference does not list is `invalid_answer`. A service client
   builds its own Resource Manager client, so it reaches no other resource provider.
+- **`azure/container-apps.ts`**: `containerAppsClient(options, scope)`: `putContainerApp` (single revision mode, the
+  Consumption profile, a user-assigned identity that also pulls the image, images by digest only, secrets in the
+  resource and named by a variable's `secret`, HTTP probes, the revision's suffix), `getContainerApp`, `getRevision`
+  (by suffix: provisioning, running and health state, traffic), `putJob` (manual, one replica, no retry), `getJob`,
+  `startJob` (`null` when the answer named no execution), `listJobExecutions` (each with its images, for finding a lost
+  start), `getJobExecution` and `stopJobExecution`. A PUT's status URL is never followed: the caller reads the
+  revision or the execution until it ends. Every state is one the reference lists, or `invalid_answer`.
 
 ## Invariants
 

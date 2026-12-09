@@ -17,6 +17,21 @@ export {
 } from './azure/acr'
 export { ARM_ORIGIN, type ArmClient, armClient, type ArmClientOptions, type ArmScope, AzureError } from './azure/arm'
 export { BLOB_BLOCK_BYTES, type BlobBlockWriter, blobBlockWriter, type BlobBlockWriterOptions, isBlobUploadUrl } from './azure/blob-upload'
+export {
+	CONTAINER_APPS_API_VERSION,
+	type ContainerApp,
+	type ContainerAppsClient,
+	containerAppsClient,
+	type ContainerAppSpec,
+	type ContainerEnv,
+	type ContainerProbe,
+	type ContainerSpec,
+	type JobExecution,
+	type JobExecutionState,
+	type JobSpec,
+	type ProvisioningState,
+	type Revision,
+} from './azure/container-apps'
 export { ARM_TOKEN_RESOURCE, type AzureTokenSource, type ManagedIdentityOptions, managedIdentityTokens } from './azure/identity'
 export {
 	AZURE_APP_ARTIFACT_VERSION,
