@@ -6,7 +6,7 @@
 // table policies' validated identifiers, never from a caller's value.
 
 import { freeze } from './builtins'
-import { type FixedParameter, runFixedStatement, type Session, sessionOf } from './database'
+import { type FixedParameter, runFixedStatement, type Session, sessionOf, type SqlDialect } from './database'
 import { DatabaseError, QueryRefusedError } from './errors'
 import { isPlainIdentifier } from './identifier'
 import { type DialectTexts, fencedTransaction, SQLITE_NOW, sqliteNowPlus, sqliteTimestamp } from './job-leases'
@@ -284,6 +284,27 @@ function deleteAndRecord(session: Session, deletion: string, parameters: readonl
 	})
 }
 
+/**
+ * The statement of one window of the sweep's walk, resumed after a cursor (`?3`/`$3`, `?4`/`$4`) or from the oldest file.
+ * The window is cut by the partial index on created_at; only its rows are checked against the file columns. The
+ * cursor's instant is the database's own ISO text, so it binds back exactly.
+ */
+export function unreferencedWindowStatement(dialect: SqlDialect, columns: readonly FileColumnRef[], resumed: boolean): string {
+	return dialect === 'sqlite'
+		? `with w as (select f.id as id, f.created_at as created_at from ${F} f
+where f.legacy is null and f.created_at < ${sqliteNowPlus('-?1')}${resumed ? ' and (f.created_at > ?3 or (f.created_at = ?3 and f.id > ?4))' : ''}
+order by f.created_at, f.id limit ?2)
+select f.id as id, f.created_at as created_at, case when (${referencedBy(columns)}) then 0 else 1 end as unreferenced from w f
+order by f.created_at, f.id`
+		: `with w as (select f.id, f.created_at from ${F} f
+where f.legacy is null and f.created_at < now() - $1::bigint * interval '1 millisecond'${
+			resumed ? ' and (f.created_at, f.id) > ($3::timestamptz, $4::uuid)' : ''
+		}
+order by f.created_at, f.id limit $2::int)
+select f.id::text as id, to_json(f.created_at) #>> '{}' as created_at, case when (${referencedBy(columns)}) then 0 else 1 end as unreferenced
+from w f order by f.created_at, f.id`
+}
+
 /** `exists (select 1 from <table> where <column> = f.id)`, one per column, over the policies' validated identifiers. */
 function referencedBy(columns: readonly FileColumnRef[]): string {
 	if (columns.length === 0) {
@@ -549,26 +570,11 @@ order by f.created_at limit $2::int`
 			if (after !== null) {
 				parameters.push(after.createdAt, uuid(after.id))
 			}
-			// The window is cut by the partial index on created_at; only its rows are checked against the file columns.
-			const statement = current.dialect === 'sqlite'
-				? `with w as (select f.id as id, f.created_at as created_at from ${F} f
-where f.legacy is null and f.created_at < ${sqliteNowPlus('-?1')}${
-					after === null ? '' : ' and (f.created_at > ?3 or (f.created_at = ?3 and f.id > ?4))'
-				}
-order by f.created_at, f.id limit ?2)
-select f.id as id, f.created_at as created_at, case when (${referencedBy(columns)}) then 0 else 1 end as unreferenced from w f
-order by f.created_at, f.id`
-				: `with w as (select f.id, f.created_at from ${F} f
-where f.legacy is null and f.created_at < now() - $1::bigint * interval '1 millisecond'${
-					after === null ? '' : ' and (f.created_at, f.id) > ($3::timestamptz, $4::uuid)'
-				}
-order by f.created_at, f.id limit $2::int)
-select f.id::text as id, f.created_at::text as created_at, case when (${referencedBy(columns)}) then 0 else 1 end as unreferenced from w f
-order by f.created_at, f.id`
+			const statement = unreferencedWindowStatement(current.dialect, columns, after !== null)
 			const rows = (await runFixedStatement(current, statement, parameters)).map(record)
 			const last = rows.at(-1)
 			return freeze({
-				ids: freeze(rows.filter((row) => Number(row['unreferenced']) === 1).map((row) => text(row, 'id'))),
+				ids: freeze(rows.filter((row) => count(row, 'unreferenced') === 1).map((row) => text(row, 'id'))),
 				next: rows.length === size && last !== undefined ? freeze({ createdAt: text(last, 'created_at'), id: text(last, 'id') }) : null,
 			})
 		},

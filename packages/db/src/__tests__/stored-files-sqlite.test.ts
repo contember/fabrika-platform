@@ -17,6 +17,7 @@ import {
 	storedFiles,
 	storedFilesMetadata,
 	type SweepCursor,
+	unreferencedWindowStatement,
 } from '../stored-files'
 import { TestAuthority } from './fixtures/authority'
 import { type SqliteFramework, sqliteFramework } from './fixtures/sqlite-framework'
@@ -287,19 +288,35 @@ describe('the sweep on SQLite', () => {
 		await expect(files.unreferencedWindow(columns, null, 0, GRACE)).rejects.toBeInstanceOf(QueryRefusedError)
 	})
 
+	test('a walk through files that share their creation instant visits each once, while the sweep deletes the cursor row', async () => {
+		const ids: string[] = []
+		for (let n = 0; n < 5; n++) ids.push(await staged('attachments'))
+		for (const id of ids) db.exec(`update fabrika_files set created_at = '2026-01-01T00:00:00.000Z' where id = ?`, id)
+		const seen: string[] = []
+		let after: SweepCursor | null = null
+		for (let windows = 0; windows < 10; windows++) {
+			const window = await files.unreferencedWindow([], after, 2, GRACE)
+			seen.push(...window.ids)
+			after = window.next
+			if (after === null) break
+			// The row the cursor names is gone before the next window, as when the sweep removed it.
+			expect(await files.remove(after.id, GRACE)).toBe(`attachments/${after.id}`)
+		}
+		expect(seen).toEqual([...ids].sort())
+	})
+
 	test('a window of the walk is cut through the created_at index, in its order', () => {
-		// The statement of `unreferencedWindow` past its first window, without the reference checks, which read only its rows.
+		const columns = [{ table: 'deal_attachments', column: 'file' }, { table: 'products', column: 'image' }]
 		const plan = db.exec(
-			`explain query plan select f.id, f.created_at from fabrika_files f
-where f.legacy is null and f.created_at < ?1 and (f.created_at > ?3 or (f.created_at = ?3 and f.id > ?4))
-order by f.created_at, f.id limit ?2`,
-			'',
+			`explain query plan ${unreferencedWindowStatement('sqlite', columns, true)}`,
+			GRACE,
 			10,
-			'',
-			'',
+			'2026-01-01T00:00:00.000Z',
+			'01900000-0000-7000-8000-000000000001',
 		)
+		// The files table is read by a range of the index from the cursor; `SCAN f` is the window itself.
 		const details = plan.map((row) => String(row['detail']))
-		expect(details.some((detail) => detail.includes('INDEX fabrika_files_created_at'))).toBe(true)
+		expect(details).toContain('SEARCH f USING INDEX fabrika_files_created_at (created_at>? AND created_at<?)')
 	})
 
 	test('adopts a legacy file a declared column references, and only that one', async () => {

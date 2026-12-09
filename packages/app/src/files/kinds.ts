@@ -361,17 +361,17 @@ export class StoredFileKinds {
 	}
 
 	/**
-	 * The sweep: it adopts the migrated files a declared column references, then removes, batch by batch, every file past
-	 * the grace that no declared column references: its row and the record of its object in one transaction (the foreign
-	 * key keeps a referenced one). Last it claims each recorded object past the retention window, then deletes it.
+	 * The sweep: it adopts the migrated files a declared column references, then walks the files past the grace once, a
+	 * window at a time, and removes every one that no declared column references: its row and the record of its object in
+	 * one transaction (the foreign key keeps a referenced one). Last it claims each recorded object past the retention
+	 * window, then deletes it.
 	 */
 	async sweep(signal: AbortSignal): Promise<void> {
 		let step = 'rows_read_failed'
 		try {
 			await this.#files.adoptReferenced(this.#columns)
-			// One walk in creation order: a batch query that started from the oldest file each time re-read every referenced
-			// file before the unreferenced ones, once per batch, and held the object for seconds on a large table.
-			for (let after: SweepCursor | null = null, first = true; (first || after !== null) && !signal.aborted; first = false) {
+			let after: SweepCursor | null = null
+			while (!signal.aborted) {
 				step = 'rows_read_failed'
 				const window: UnreferencedWindow = await this.#files.unreferencedWindow(this.#columns, after, SWEEP_WINDOW, FILE_PENDING_GRACE_MS)
 				for (const id of window.ids) {
@@ -379,6 +379,9 @@ export class StoredFileKinds {
 					await this.#files.remove(id, FILE_PENDING_GRACE_MS)
 				}
 				after = window.next
+				if (after === null) {
+					break
+				}
 				await yieldToQueuedWork()
 			}
 			const cutoff = new Date(Date.now() - this.#retentionMs)

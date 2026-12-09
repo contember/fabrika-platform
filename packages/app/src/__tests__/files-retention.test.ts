@@ -1,7 +1,7 @@
 // The sweep's retention window over a bun:sqlite stand-in for a Durable Object's storage: a removed file's object
 // outlives its row by the window, so a restored backup's rows still find it, and a cancelled tombstone keeps its object,
 // even one the sweep already read as due. With no window, as on Bun, the sweep deletes the object in the run that
-// removes the row.
+// removes the row. A sweep over more files than one window walks them all and yields between windows.
 
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
 import { openSqlite } from '@fabrika/db/sqlite'
@@ -9,7 +9,7 @@ import { migrateSqlite } from '@fabrika/db/sqlite-migrate'
 import { MemoryFileObjects } from '@fabrika/platform/testing'
 import { describe, expect, test } from 'bun:test'
 import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
-import { type StoredFiles, storedFiles } from '../../../db/src/stored-files'
+import { type FileColumnRef, type StoredFiles, storedFiles } from '../../../db/src/stored-files'
 import { FILE_TOMBSTONE_RETENTION_MS, StoredFileKinds } from '../files/kinds'
 import { createCapabilityIssuer } from '../implement/capability'
 
@@ -40,7 +40,7 @@ interface World {
 	readonly exec: (query: string, ...bindings: string[]) => void
 }
 
-async function world(retentionMs: number, store = new GatedObjects()): Promise<World> {
+async function world(retentionMs: number, store = new GatedObjects(), columns: readonly FileColumnRef[] = []): Promise<World> {
 	const storage = bunSqliteStorage()
 	await migrateSqlite({ exec: storage.sql.exec, transactionSync: (fn) => storage.transactionSync(fn) }, [
 		{ bundle: 'fabrika', migrations: SQLITE_FRAMEWORK_MIGRATIONS },
@@ -51,7 +51,7 @@ async function world(retentionMs: number, store = new GatedObjects()): Promise<W
 	return {
 		files,
 		store,
-		kinds: new StoredFileKinds([KIND], store, files, [], retentionMs),
+		kinds: new StoredFileKinds([KIND], store, files, columns, retentionMs),
 		exec: (query, ...bindings) => void storage.sql.exec(query, ...bindings).toArray(),
 	}
 }
@@ -157,5 +157,28 @@ describe('the sweep with a retention window', () => {
 		await at.kinds.sweep(new AbortController().signal)
 		expect(at.store.objects.has(key)).toBe(false)
 		expect(await queued(at)).toEqual([])
+	})
+})
+
+describe('the sweep over more files than one window', () => {
+	test('walks past a window of referenced files to the orphan behind it, and serves a timer between windows', async () => {
+		const at = await world(0, new GatedObjects(), [{ table: 'sweep_refs', column: 'file' }])
+		at.exec(`create table sweep_refs (id integer primary key, file text not null references fabrika_files (id))`)
+		const referenced: string[] = []
+		for (let n = 0; n < 600; n++) {
+			const key = await orphan(at)
+			referenced.push(key)
+			at.exec(`insert into sweep_refs (file) select id from fabrika_files where object_key = ?`, key)
+		}
+		at.exec(`update fabrika_files set created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-3 hours')`)
+		const key = await orphan(at)
+		let timerFired = false
+		setTimeout(() => {
+			timerFired = true
+		}, 0)
+		const timerFiredDuringSweep = await at.kinds.sweep(new AbortController().signal).then(() => timerFired)
+		expect(timerFiredDuringSweep).toBe(true)
+		expect(at.store.objects.has(key)).toBe(false)
+		expect(referenced.filter((kept) => !at.store.objects.has(kept))).toEqual([])
 	})
 })

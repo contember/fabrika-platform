@@ -343,6 +343,27 @@ describeDb('the sweep', () => {
 		expect(new Set(found).size).toBe(found.length)
 	})
 
+	test('a walk through files that share their creation instant visits each once, while the sweep deletes the cursor row', async () => {
+		const work = request()
+		const ids: string[] = []
+		for (let n = 0; n < 5; n++) ids.push(idOf(await staged(work, 'attachments')))
+		// One instant, with microseconds, older than every other file of the schema: the walk starts with these five.
+		await admin((sql) =>
+			sql.unsafe(`update ${schema}.fabrika_files set created_at = '2000-01-01 00:00:00.123456+00' where id = any($1::uuid[])`, [`{${ids.join(',')}}`])
+		)
+		const seen: string[] = []
+		let after: SweepCursor | null = null
+		for (let windows = 0; windows < 10; windows++) {
+			const window = await files.unreferencedWindow([], after, 2, GRACE)
+			seen.push(...window.ids.filter((id) => ids.includes(id)))
+			after = window.next
+			if (after === null || !ids.includes(after.id)) break
+			// The row the cursor names is gone before the next window, as when the sweep removed it.
+			expect(await files.remove(after.id, GRACE)).toBe(`attachments/${after.id}`)
+		}
+		expect(seen).toEqual([...ids].sort())
+	})
+
 	test('deletes an unreferenced file past the grace in three steps, and keeps a referenced, a fresh and a legacy one', async () => {
 		const work = request()
 		const kept = await staged(work, 'attachments')
