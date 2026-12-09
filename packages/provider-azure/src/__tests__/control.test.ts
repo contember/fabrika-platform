@@ -300,6 +300,51 @@ describe('the Azure control provider', () => {
 		expect(fake.targets).toEqual([target])
 	})
 
+	const TOKEN = '019b0d2e-7c4a-7f3e-9a61-5d2c8e4b1f07'
+	const submitted = { buildToken: TOKEN, runId: 'cf1', appUpdateRequested: true }
+	const later = (providerState: JsonValue) => ({
+		runId: RUN,
+		environment: environmentOf(),
+		externalId: TOKEN,
+		providerState,
+		startedAtMs: Date.now(),
+		signal: new AbortController().signal,
+	})
+
+	test('a cancel of a submitted run stops nothing: the registry run has ended, and a revision is never cancelled', async () => {
+		const fake = new Fake()
+		await fake.provider().cancel?.(later(submitted))
+		expect(fake.calls.filter((call) => call.startsWith('cancelRun'))).toEqual([])
+		expect(fake.calls.filter((call) => call.startsWith('put') || call.startsWith('startJob'))).toEqual([])
+	})
+
+	test("a reconcile of a submitted run reads the run's own revision and settles by it, making nothing", async () => {
+		const fake = new Fake()
+		const outcome = await fake.provider().reconcile?.(later(submitted))
+		expect(outcome).toMatchObject({ state: 'succeeded' })
+		expect(fake.calls).toEqual(['getRevision e5-notes-prod'])
+		expect(fake.targets).toEqual([target])
+	})
+
+	test('an application id and environment name too long for a container app are refused at registration and at approval', () => {
+		const provider = new Fake().provider()
+		const long = environmentOf({ appId: 'a'.repeat(20), env: 'b'.repeat(12) })
+		const app = { ...deployInput().app, id: long.appId }
+		expect(() => provider.normalizeRegistration?.({ app, environment: long })).toThrow('too long for a container app name')
+		expect(() => provider.validateAccess?.({ environment: long, access })).toThrow('too long for a container app name')
+	})
+
+	test("what the app's request would be refused for is refused before anything is built", async () => {
+		// A variable `PORT`, an empty secret, a variable's name Azure does not take.
+		const cases: readonly Partial<ProviderDeployInput>[] = [{ vars: { PORT: '8080' } }, { secrets: { API_TOKEN: '' } }, { vars: { 'not a name': 'x' } }]
+		for (const change of cases) {
+			const fake = new Fake()
+			const outcome = await fake.provider().deploy(deployInput(change))
+			expect(outcome.state).toBe('failed')
+			expect(fake.calls).toEqual([])
+		}
+	})
+
 	test('the app values split managed credentials from public ones, skip a removed one and carry the approved digest', () => {
 		expect(azureAppValues(deployInput(), access.contractDigest)).toEqual({
 			plain: { GREETING: 'hello', FABRIKA_APP_ID: 'notes', FABRIKA_CONTRACT_DIGEST: access.contractDigest },

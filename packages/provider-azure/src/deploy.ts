@@ -39,7 +39,7 @@ import {
 import type { AcrClient, AcrRun } from './azure/acr'
 import { AzureError, isThrottled } from './azure/arm'
 import type { BlobBlockWriter } from './azure/blob-upload'
-import type { ContainerAppsClient, JobExecution, ProvisioningState } from './azure/container-apps'
+import { checkWorkloadSpecs, type ContainerAppsClient, type JobExecution, type ProvisioningState } from './azure/container-apps'
 import { azureBuildRun, azureImageTag } from './build'
 import { type AzureEnvironmentResources, azureImageReference, azureRevisionSuffix } from './resources'
 import { AZURE_RUN_DEADLINE_MS, azureRunAttempt, type RecordedCheckpoint } from './run-attempt'
@@ -116,6 +116,9 @@ export interface AzureDeployResult {
 	readonly steps: readonly DeployStepResult[]
 	readonly checkpoint: RecordedCheckpoint | undefined
 }
+
+/** A digest of the right form that names no image: what the specs are checked with before an image exists. */
+const NO_IMAGE_DIGEST = `sha256:${'0'.repeat(64)}`
 
 /** Waits `ms`, or rejects once `signal` aborts. */
 function pause(ms: number, signal: AbortSignal): Promise<void> {
@@ -239,18 +242,24 @@ export async function azureDeploy(input: AzureDeployInput): Promise<AzureDeployR
 			},
 		})
 
-	const workloads = () =>
+	const workloadsOf = (reference: string) =>
 		azureWorkloads({
 			...input.workload,
 			resources,
 			registry: input.registry,
-			image: built(),
+			image: reference,
 			rendered: input.image,
 			revisionSuffix: azureRevisionSuffix(token),
 		})
+	const workloads = () => workloadsOf(built())
 
 	const steps: Record<AzureDeployStepId, (context: DeployRunContext<RecordedCheckpoint>) => Promise<void>> = {
 		async token(context) {
+			// Everything the app's and the job's requests would be refused for (a variable `PORT`, a name's form, an empty
+			// or oversized value, too many secrets) is refused here, before anything is built or recorded: the specs are
+			// rendered as the later steps render them, with a digest that names no image in the image's place.
+			const planned = workloadsOf(azureImageReference(input.registry, resources.repository, NO_IMAGE_DIGEST))
+			checkWorkloadSpecs(planned.app, planned.init?.job ?? null)
 			await context.record({ buildToken: token })
 		},
 

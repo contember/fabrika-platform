@@ -326,54 +326,123 @@ function containersBody(containers: readonly ContainerSpec[], secrets: ReadonlyS
 	})
 }
 
+function named(kind: string, pattern: RegExp, name: string): string {
+	if (!pattern.test(name)) throw new Error(`Container Apps: the ${kind} is not a name`)
+	return name
+}
+
+/** What an app's and a job's body share, every field checked: the identity, the environment, the registry, the secrets. */
+function workload(scope: ArmScope, spec: WorkloadSpec): {
+	readonly location: string
+	readonly identity: Readonly<Record<string, unknown>>
+	readonly environmentId: string
+	readonly registries: readonly Readonly<Record<string, unknown>>[]
+	readonly identitySettings: readonly Readonly<Record<string, unknown>>[]
+	readonly secrets: readonly Readonly<Record<string, unknown>>[]
+	readonly containers: readonly Readonly<Record<string, unknown>>[]
+} {
+	if (!LOCATION.test(spec.location)) throw new Error('Container Apps: the location is not a name')
+	if (!REGISTRY_SERVER.test(spec.registryServer)) throw new Error('Container Apps: the registry is not a login server')
+	const identityId = armResourcePath(scope, IDENTITY_NAMESPACE, ['userAssignedIdentities', named('identity', IDENTITY_NAME, spec.identity)])
+	const environmentId = armResourcePath(scope, NAMESPACE, ['managedEnvironments', named('environment', APP_NAME, spec.managedEnvironment)])
+	if (spec.secrets.length > 100) throw new Error('Container Apps: more secrets than a resource holds')
+	const secretNames = new Set<string>()
+	for (const secret of spec.secrets) {
+		if (!SECRET_NAME.test(secret.name) || secretNames.has(secret.name)) {
+			throw new Error("Container Apps: a secret's name is not one, or is there twice")
+		}
+		if (secret.value === '' || bytes(secret.value) > MAX_VALUE_BYTES) throw new Error("Container Apps: a secret's value is empty or too long")
+		secretNames.add(secret.name)
+	}
+	return {
+		location: spec.location,
+		identity: { type: 'UserAssigned', userAssignedIdentities: { [identityId]: {} } },
+		environmentId,
+		registries: [{ server: spec.registryServer, identity: identityId }],
+		// The pull identity is the platform's: `None` keeps it from every container of the workload.
+		identitySettings: [{ identity: identityId, lifecycle: 'None' }],
+		secrets: spec.secrets.map((secret) => ({ name: secret.name, value: secret.value })),
+		containers: containersBody(spec.containers, secretNames),
+	}
+}
+
+/** The body of a container app's PUT, every field checked; it throws on the first one that is not what the client sends. */
+function containerAppBody(scope: ArmScope, spec: ContainerAppSpec): Readonly<Record<string, unknown>> {
+	if (!REVISION_SUFFIX.test(spec.revisionSuffix)) throw new Error('Container Apps: the revision suffix is not one a deploy derives')
+	const { targetPort, external } = spec.ingress
+	if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65_535) throw new Error('Container Apps: the target port is not a port')
+	const { minReplicas, maxReplicas } = spec
+	const counted = Number.isInteger(minReplicas) && Number.isInteger(maxReplicas)
+	if (!counted || minReplicas < 0 || maxReplicas < 1 || minReplicas > maxReplicas || maxReplicas > 300) {
+		throw new Error('Container Apps: the replica counts are out of range')
+	}
+	const { location, identity, environmentId, registries, identitySettings, secrets, containers } = workload(scope, spec)
+	return {
+		location,
+		identity,
+		properties: {
+			environmentId,
+			workloadProfileName: 'Consumption',
+			configuration: {
+				// Single: traffic moves to the new revision only once its probes pass, and stays where it was otherwise.
+				activeRevisionsMode: 'Single',
+				ingress: { external, targetPort, transport: 'auto', allowInsecure: false },
+				registries,
+				identitySettings,
+				secrets,
+			},
+			template: { revisionSuffix: spec.revisionSuffix, containers, scale: { minReplicas, maxReplicas } },
+		},
+	}
+}
+
+/** The body of a job's PUT, the same way. */
+function jobBody(scope: ArmScope, spec: JobSpec): Readonly<Record<string, unknown>> {
+	const timeout = spec.timeoutSeconds
+	if (!Number.isInteger(timeout) || timeout < 60 || timeout > 86_400) throw new Error("Container Apps: the job's timeout is out of range")
+	const { location, identity, environmentId, registries, identitySettings, secrets, containers } = workload(scope, spec)
+	return {
+		location,
+		identity,
+		properties: {
+			environmentId,
+			workloadProfileName: 'Consumption',
+			configuration: {
+				triggerType: 'Manual',
+				replicaTimeout: timeout,
+				// One replica, once: a failed migration is the deploy's failure, never a silent second attempt.
+				replicaRetryLimit: 0,
+				manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 },
+				registries,
+				identitySettings,
+				secrets,
+			},
+			template: { containers },
+		},
+	}
+}
+
+/** A scope of the right form that names nothing: the checks below read a spec, never a subscription. */
+const NO_SCOPE: ArmScope = { subscriptionId: '00000000-0000-0000-0000-000000000000', resourceGroup: 'none' }
+
+/**
+ * Refuses what `putContainerApp` and `putJob` would refuse of these specs, with the same words and without a call, so a
+ * deploy learns it before it builds anything. It reads no scope: a client's own scope is checked when it is made.
+ */
+export function checkWorkloadSpecs(app: ContainerAppSpec, job: JobSpec | null): void {
+	containerAppBody(NO_SCOPE, app)
+	if (job !== null) jobBody(NO_SCOPE, job)
+}
+
 /** A client of Container Apps in `scope`. It builds its own Resource Manager client, so it reaches no other provider. */
 export function containerAppsClient(options: ArmClientOptions, scope: ArmScope): ContainerAppsClient {
 	const arm = armClient(options)
 	const version = CONTAINER_APPS_API_VERSION
-	const named = (kind: string, pattern: RegExp, name: string): string => {
-		if (!pattern.test(name)) throw new Error(`Container Apps: the ${kind} is not a name`)
-		return name
-	}
 	const appPath = (name: string, ...more: string[]): string =>
 		armResourcePath(scope, NAMESPACE, ['containerApps', named('container app', APP_NAME, name), ...more])
 	const jobPath = (name: string, ...more: string[]): string => armResourcePath(scope, NAMESPACE, ['jobs', named('job', APP_NAME, name), ...more])
 	const executionPath = (job: string, execution: string, ...more: string[]): string =>
 		jobPath(job, 'executions', named('execution', EXECUTION_NAME, execution), ...more)
-
-	/** What an app's and a job's body share, every field checked: the identity, the environment, the registry, the secrets. */
-	const workload = (spec: WorkloadSpec): {
-		readonly location: string
-		readonly identity: Readonly<Record<string, unknown>>
-		readonly environmentId: string
-		readonly registries: readonly Readonly<Record<string, unknown>>[]
-		readonly identitySettings: readonly Readonly<Record<string, unknown>>[]
-		readonly secrets: readonly Readonly<Record<string, unknown>>[]
-		readonly containers: readonly Readonly<Record<string, unknown>>[]
-	} => {
-		if (!LOCATION.test(spec.location)) throw new Error('Container Apps: the location is not a name')
-		if (!REGISTRY_SERVER.test(spec.registryServer)) throw new Error('Container Apps: the registry is not a login server')
-		const identityId = armResourcePath(scope, IDENTITY_NAMESPACE, ['userAssignedIdentities', named('identity', IDENTITY_NAME, spec.identity)])
-		const environmentId = armResourcePath(scope, NAMESPACE, ['managedEnvironments', named('environment', APP_NAME, spec.managedEnvironment)])
-		if (spec.secrets.length > 100) throw new Error('Container Apps: more secrets than a resource holds')
-		const secretNames = new Set<string>()
-		for (const secret of spec.secrets) {
-			if (!SECRET_NAME.test(secret.name) || secretNames.has(secret.name)) {
-				throw new Error("Container Apps: a secret's name is not one, or is there twice")
-			}
-			if (secret.value === '' || bytes(secret.value) > MAX_VALUE_BYTES) throw new Error("Container Apps: a secret's value is empty or too long")
-			secretNames.add(secret.name)
-		}
-		return {
-			location: spec.location,
-			identity: { type: 'UserAssigned', userAssignedIdentities: { [identityId]: {} } },
-			environmentId,
-			registries: [{ server: spec.registryServer, identity: identityId }],
-			// The pull identity is the platform's: `None` keeps it from every container of the workload.
-			identitySettings: [{ identity: identityId, lifecycle: 'None' }],
-			secrets: spec.secrets.map((secret) => ({ name: secret.name, value: secret.value })),
-			containers: containersBody(spec.containers, secretNames),
-		}
-	}
 
 	const missing = async <T>(call: Promise<T>): Promise<T | null> => {
 		try {
@@ -387,32 +456,7 @@ export function containerAppsClient(options: ArmClientOptions, scope: ArmScope):
 	return {
 		async putContainerApp(name, spec, signal) {
 			const path = appPath(name)
-			if (!REVISION_SUFFIX.test(spec.revisionSuffix)) throw new Error('Container Apps: the revision suffix is not one a deploy derives')
-			const { targetPort, external } = spec.ingress
-			if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65_535) throw new Error('Container Apps: the target port is not a port')
-			const { minReplicas, maxReplicas } = spec
-			const counted = Number.isInteger(minReplicas) && Number.isInteger(maxReplicas)
-			if (!counted || minReplicas < 0 || maxReplicas < 1 || minReplicas > maxReplicas || maxReplicas > 300) {
-				throw new Error('Container Apps: the replica counts are out of range')
-			}
-			const { location, identity, environmentId, registries, identitySettings, secrets, containers } = workload(spec)
-			const body = {
-				location,
-				identity,
-				properties: {
-					environmentId,
-					workloadProfileName: 'Consumption',
-					configuration: {
-						// Single: traffic moves to the new revision only once its probes pass, and stays where it was otherwise.
-						activeRevisionsMode: 'Single',
-						ingress: { external, targetPort, transport: 'auto', allowInsecure: false },
-						registries,
-						identitySettings,
-						secrets,
-					},
-					template: { revisionSuffix: spec.revisionSuffix, containers, scale: { minReplicas, maxReplicas } },
-				},
-			}
+			const body = containerAppBody(scope, spec)
 			const { value } = await arm.call('ContainerApps.CreateOrUpdate', { method: 'PUT', path, apiVersion: version, body }, appSchema, signal)
 			return appOf(value)
 		},
@@ -437,28 +481,7 @@ export function containerAppsClient(options: ArmClientOptions, scope: ArmScope):
 		},
 		async putJob(name, spec, signal) {
 			const path = jobPath(name)
-			const timeout = spec.timeoutSeconds
-			if (!Number.isInteger(timeout) || timeout < 60 || timeout > 86_400) throw new Error("Container Apps: the job's timeout is out of range")
-			const { location, identity, environmentId, registries, identitySettings, secrets, containers } = workload(spec)
-			const body = {
-				location,
-				identity,
-				properties: {
-					environmentId,
-					workloadProfileName: 'Consumption',
-					configuration: {
-						triggerType: 'Manual',
-						replicaTimeout: timeout,
-						// One replica, once: a failed migration is the deploy's failure, never a silent second attempt.
-						replicaRetryLimit: 0,
-						manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 },
-						registries,
-						identitySettings,
-						secrets,
-					},
-					template: { containers },
-				},
-			}
+			const body = jobBody(scope, spec)
 			const { value } = await arm.call('Jobs.CreateOrUpdate', { method: 'PUT', path, apiVersion: version, body }, jobSchema, signal)
 			return { provisioningState: PROVISIONING_STATES[value.properties.provisioningState] }
 		},

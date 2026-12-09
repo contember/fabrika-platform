@@ -28,6 +28,7 @@ interface Scenario {
 	readonly revision?: Revision | null
 	readonly init?: readonly (readonly string[])[]
 	readonly dryRun?: boolean
+	readonly variables?: Readonly<Record<string, string>>
 }
 
 function deployment(scenario: Scenario = {}) {
@@ -65,7 +66,7 @@ function deployment(scenario: Scenario = {}) {
 			location: 'germanywestcentral',
 			managedEnvironment: 'ns-acme-prod',
 			healthPath: '/__fabrika/health',
-			environment: { FABRIKA_APP_ID: 'notes' },
+			environment: { FABRIKA_APP_ID: 'notes', ...scenario.variables },
 			secrets: { FABRIKA_APP_RUNTIME_DATABASE_URL: 'postgres://runtime:runtime-password@db/notes' },
 			initSecrets: scenario.init?.length === 0 ? {} : { FABRIKA_APP_DATABASE_URL: 'postgres://owner:owner-password@db/notes' },
 			cpu: 0.5,
@@ -201,6 +202,22 @@ describe('a deploy', () => {
 		const deploy = deployment({ dryRun: true })
 		expect((await deploy.run()).status).toBe('succeeded')
 		expect(deploy.calls).toEqual([])
+	})
+
+	test("is refused for what the app's or the job's request would be refused for before anything is recorded or built", async () => {
+		const cases = [
+			{ variables: { PORT: '8080' }, message: 'the variable PORT' },
+			{ variables: { 'not a name': 'x' }, message: "a variable's name" },
+			{ variables: { LONG: 'x'.repeat(100_000) }, message: "a variable's value is too long" },
+		]
+		for (const { variables, message } of cases) {
+			const deploy = deployment({ variables })
+			const result = await deploy.run()
+			expect(result.status).toBe('failed')
+			expect(result.steps.find((step) => step.id === 'token')?.error).toContain(message)
+			expect(deploy.calls).toEqual([])
+			expect(deploy.checkpoints).toEqual([])
+		}
 	})
 
 	test('without an init command puts no job', async () => {
