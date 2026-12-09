@@ -35,9 +35,10 @@ We will call Azure with code of our own, inside `@fabrika/provider-azure`:
    never signs in as a user, never holds a client secret and never exchanges a certificate. The sidecar workflow signs
    in with Microsoft's own GitHub action through a federated credential, which is outside this package.
 2. **A small Resource Manager client**: one request under one deadline, the `api-version` its caller states, the
-   answer read with a strict schema, and one poll of a long-running operation's status URL at a time, so a deploy step
-   can checkpoint between polls. Each service client (Container Registry, Container Apps, PostgreSQL) sits on it and
-   names only its own resource provider's paths.
+   answer read with a strict schema. A long-running operation is followed by reading the resource it changes (a
+   container app's revision, a job's execution, a registry run), never by the status URL its answer names: the bearer
+   goes to Resource Manager's own origin only, and a deploy step's checkpoint holds a name, not a URL. Each service
+   client (Container Registry, Container Apps, PostgreSQL) sits on it and names only its own resource provider's paths.
 3. **Blob Storage over its REST API**: the source upload as `Put Block` calls and one `Put Block List` under the
    registry's upload URL, each with an explicit service version.
 
@@ -48,8 +49,8 @@ level.
 ## Consequences
 
 - The package adds no dependency beyond the workspace and `zod`; an application on Azure installs no SDK.
-- Each Azure call the provider needs is written and tested by hand, and what an SDK would give for free (polling of
-  long-running operations, retries with backoff, pagination) is ours to write where it is needed.
+- Each Azure call the provider needs is written and tested by hand, and what an SDK would give for free (waiting for a
+  long-running operation, retries with backoff, pagination) is ours to write where it is needed.
 - The token source is security-critical code we own: it reads a bearer that can change the installation's resources.
   It is small (one request, one cache), and a change to it is reviewed as one.
 - An `api-version` is a constant beside each client. Azure retires old versions on a published schedule, so each one is
