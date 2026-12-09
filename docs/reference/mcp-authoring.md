@@ -247,8 +247,9 @@ The author reads it with `get_deployment`, commits it, then the policy of a new 
 change costs one failed stage deploy.
 
 - **Every line is numbered** (`00001|`): the runner drops an empty log line, and the Zerops relay a repeated one.
-- **Cloudflare** prints from the check step, after `--verify` failed. The runner masks every variable and managed value
-  of four characters or more in its log, public ones such as the application id included, so a line that holds one is
+- **Cloudflare** prints from the check step, after `--verify` failed. The runner masks secrets and credentials in its
+  log and leaves public values (the variables, the environment name, the application id) readable. A runner before
+  0.9.0-dev.84 masks every variable and managed value of four characters or more, so a line that holds one is still
   cut into pieces of the same number, none holding the whole value; the author joins them. A value no cut avoids (a four- or five-digit value that a line number holds, such as `0010`) prints nothing, and someone with a shell regenerates the file. A contract without a table yet runs the check whenever `db/migrations` holds a file, and prints without
   failing: the first table policy needs the types.
 - **Zerops** prints from the throwaway database command of the build, or from the verify script at container start on a

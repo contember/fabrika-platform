@@ -701,19 +701,24 @@ describe('Runner pipeline', () => {
 		expect(absent).not.toHaveProperty('FABRIKA_OPERATIONS_ORIGIN')
 	})
 
-	test('credential, secret, var and managed environment values are redacted from log lines', async () => {
+	test('credential, secret and managed credential values are redacted from log lines; public values are not', async () => {
 		const spawn = makeSpawner([], (spec, handlers) => {
 			if (isDeploy(spec)) {
 				handlers.onStdout(
 					'deploying with token tok-abcdef, key super-secret-value, var public-value and dsn https://operations-public-key@errors.test/1\n',
 				)
+				handlers.onStderr('check failed: test src/__tests__/app.test.ts of sample-app with key super-secret-value\n')
 			}
 			return { exitCode: 0 }
 		})
 		const job = baseJob({
 			secrets: { SAMPLE_API_KEY: 'super-secret-value' },
 			vars: { PUBLIC_ORIGIN: 'public-value' },
-			managedEnvironment: { FABRIKA_OPERATIONS_DSN: 'https://operations-public-key@errors.test/1' },
+			managedEnvironment: {
+				FABRIKA_OPERATIONS_DSN: 'https://operations-public-key@errors.test/1',
+				FABRIKA_ENVIRONMENT: 'test',
+				FABRIKA_APP_ID: 'sample-app',
+			},
 		})
 		const runner = new Runner(job, makeEnv(spawn))
 		await runner.run()
@@ -721,9 +726,11 @@ describe('Runner pipeline', () => {
 		const joined = runner.lines().map((l) => l.text).join('\n')
 		expect(joined).not.toContain('tok-abcdef')
 		expect(joined).not.toContain('super-secret-value')
-		expect(joined).not.toContain('public-value')
 		expect(joined).not.toContain('operations-public-key')
-		expect(joined).toContain('***')
+		expect(joined).toContain('var public-value and dsn ***')
+		expect(runner.lines().filter((line) => line.stream === 'stderr').map((line) => line.text)).toContain(
+			'check failed: test src/__tests__/app.test.ts of sample-app with key ***',
+		)
 	})
 
 	test('a credential split across two stream chunks is redacted once the line is assembled', async () => {

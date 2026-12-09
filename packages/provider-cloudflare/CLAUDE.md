@@ -342,7 +342,7 @@ this one import.
   The error names the check (`tests`, `tsc`, `fabrika-check`, `schema types are stale`) and keeps
   the last 2,000 characters of its output. A stale schema first runs the CLI's `SCHEMA_TYPES_WRITE` and logs the file it
   wrote as `printedSchemaTypes` (`printRegeneratedSchemaTypes`: the file removed before, read without following a link,
-  at most 1 MiB, cut around the run's public values the runner masks: `CheckRun.masked`), so an MCP author commits it
+  at most 1 MiB, cut around the run's public values a runner before 0.9.0-dev.84 masks: `CheckRun.masked`), so an MCP author commits it
   from the run log; the run still fails. A contract without a table runs the check whenever `db/migrations` holds a
   `.sql` file, and prints a stale file without failing. The checker release is `approvedAccess.checker`: a Control older than the
   runner sends none, and the step then fails saying to upgrade Control; it never skips the checker. A release before

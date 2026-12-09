@@ -353,11 +353,12 @@ const checkError = (subject: CheckSubject, result: { exitCode: number; stdout: s
 
 /**
  * What the check step reads of a run: the build half of an isolated deploy has no other part of one. `masked` holds the
- * run's public values the runner masks in its log (`printedSchemaTypes`).
+ * run's public values a runner before 0.9.0-dev.84 masks in its log (`printedSchemaTypes`); the application's executor
+ * may run under such a runner.
  */
 export type CheckRun = Pick<CloudflareDeployRun, 'approved' | 'dryRun' | 'log' | 'signal'> & { readonly masked: readonly string[] }
 
-/** The values of a run the runner masks in its log and the check step may print around: its variables and public managed values. */
+/** The values of a run an older runner masks in its log and the check step prints around: its variables and public managed values. */
 const publicValuesOf = (run: Pick<CloudflareDeployRun, 'vars' | 'managedEnvironment'>): readonly string[] => [
 	...Object.values(run.vars),
 	...Object.keys(run.managedEnvironment).flatMap((name) => {

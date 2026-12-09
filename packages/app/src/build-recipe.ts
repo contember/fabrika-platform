@@ -56,7 +56,7 @@ export const SCHEMA_TYPES_TOO_LARGE =
 export const SCHEMA_TYPES_MASKED =
 	'fabrika: the regenerated schema types hold a value the run log masks, so they are not printed; someone with a shell runs fabrika db codegen'
 
-/** The Cloudflare runner masks, line by line, every variable value of at least this many characters (`makeRedactor`). */
+/** A Cloudflare runner before 0.9.0-dev.84 masks, line by line, every variable value of at least this many characters. */
 const MASKED_VALUE_MIN_LENGTH = 4
 
 /**
@@ -87,7 +87,7 @@ const piecesOf = (prefix: string, line: string, values: readonly string[]): read
 /**
  * The log lines a failed schema check prints, so an author without a shell (an MCP workspace) commits the file from
  * the log. Each line is numbered: the run log drops an empty line, and the Zerops relay drops a repeated one. `masked`
- * names values the run log masks; a line that holds one is cut into several of the same number, so the log keeps it
+ * names values an older Cloudflare runner masks in its run log (a current one masks no public value); a line that holds one is cut into several of the same number, so the log keeps it
  * whole. They are public values (application variables, the platform's public ones), and the file is derived from the
  * checkout's own migrations, which the author reads anyway.
  */
