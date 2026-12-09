@@ -17,7 +17,6 @@ import {
 	SCHEMA_TYPES_CHECK,
 	SCHEMA_TYPES_END,
 	SCHEMA_TYPES_FILE,
-	SCHEMA_TYPES_MASKED,
 	SCHEMA_TYPES_TOO_LARGE,
 	SCHEMA_TYPES_UNWRITTEN,
 } from '../build'
@@ -161,27 +160,6 @@ describe('printedSchemaTypes', () => {
 		expect(printedSchemaTypes('a\n\nb\n')).toEqual([SCHEMA_TYPES_BEGIN, '00001|a', '00002|', '00003|b', SCHEMA_TYPES_END])
 		expect(printedSchemaTypes('')).toEqual([SCHEMA_TYPES_BEGIN, SCHEMA_TYPES_END])
 		expect(committedFrom(printedSchemaTypes(REGENERATED))).toBe(REGENERATED)
-	})
-
-	test('cuts a line around every value the run log masks, so no printed line holds one and the file comes back whole', () => {
-		const source = 'export interface AppNotes {\n\tnotes_id: string // notes of stage\n}\n'
-		const masked = ['notes', 'stage', 'abc']
-		const printed = printedSchemaTypes(source, masked)
-		expect(printed.filter((line) => line.includes('notes') || line.includes('stage'))).toEqual([])
-		expect(printed.filter((line) => line.startsWith('00002|')).length).toBeGreaterThan(1)
-		// A value under four characters is not masked, so it is not cut around.
-		expect(printed).toContain('00001|export interface AppNotes {')
-		expect(committedFrom(printed)).toBe(source)
-	})
-
-	test('never cuts a code point, and prints nothing when a masked value cannot be avoided', () => {
-		const source = 'a😀b😀c\n'
-		const printed = printedSchemaTypes(source, ['😀b😀'])
-		expect(printed.some((line) => line.includes('\uFFFD') || /[\uD800-\uDBFF]$/.test(line))).toBe(false)
-		expect(committedFrom(printed)).toBe(source)
-		// The value is the line number itself, or spans it and the first character.
-		expect(printedSchemaTypes(source, ['00001'])).toEqual([SCHEMA_TYPES_MASKED])
-		expect(printedSchemaTypes('xyz\n', ['01|x'])).toEqual([SCHEMA_TYPES_MASKED])
 	})
 
 	test(`prints at most ${MAX_PRINTED_SCHEMA_LINES} lines`, () => {

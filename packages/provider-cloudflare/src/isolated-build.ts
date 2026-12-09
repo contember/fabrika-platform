@@ -239,8 +239,7 @@ export const buildCloudflareBundle = async (options: CloudflareBuildOptions): Pr
 			regeneratesEntry,
 			tables: Object.keys(approved.contract.tables).length > 0,
 		}
-		const masked = [...Object.values(options.values.vars), ...Object.values(options.values.managed)]
-		await runChecks(target, { approved, dryRun, log, signal, masked }, cf)
+		await runChecks(target, { approved, dryRun, log, signal }, cf)
 	}
 
 	const authored = runnerWorkerGraph(config.resources({ env, ...(options.domain === undefined ? {} : { domain: options.domain }) }))

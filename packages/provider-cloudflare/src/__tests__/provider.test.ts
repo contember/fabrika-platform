@@ -2553,9 +2553,9 @@ describe("the check step: the application's tests, types, checker and schema bef
 		}
 	})
 
-	test('a stale schema prints the types the CLI writes afresh, numbered and cut around the values the runner masks, and still fails the run', async () => {
+	test('a stale schema prints the types the CLI writes afresh, numbered, one line each, and still fails the run', async () => {
 		const path = join(REPO, 'app', 'src', 'db', 'schema.generated.ts')
-		// The runner masks every variable and managed value in its log, public ones such as the application id included.
+		// The runner masks no public value, so a line that holds the application id prints whole.
 		const regenerated = '// generated\n\nexport interface Tasks {\n\tschema: "app_tasksapp"\n}\n'
 		const managedEnvironment = { FABRIKA_APP_ID: 'tasksapp', FABRIKA_ENVIRONMENT: 'stage' }
 		try {
@@ -2576,10 +2576,10 @@ describe("the check step: the application's tests, types, checker and schema bef
 				['db', 'codegen', '--verify'],
 				['db', 'codegen'],
 			])
-			const printed = printedSchemaTypes(regenerated, Object.values(managedEnvironment))
+			const printed = printedSchemaTypes(regenerated)
 			const start = rec.logs.indexOf(SCHEMA_TYPES_BEGIN)
 			expect(rec.logs.slice(start, start + printed.length)).toEqual([...printed])
-			expect(printed.filter((line) => line.includes('tasksapp'))).toEqual([])
+			expect(printed).toContain('00004|\tschema: "app_tasksapp"')
 			expect(rec.provisions).toEqual([])
 		} finally {
 			await rm(path, { force: true })
