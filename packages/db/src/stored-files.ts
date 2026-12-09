@@ -110,10 +110,29 @@ export interface StoredFiles {
 	/** At most `limit` files past the grace that no column of `columns` references (pending ones included), oldest first. */
 	unreferenced(columns: readonly FileColumnRef[], limit: number, graceMs: number): Promise<readonly string[]>
 	/**
+	 * One window of the sweep's walk over the files past the grace, oldest first: the next `window` of them after `after`
+	 * (from the oldest when `null`), the ones among them that no column of `columns` references (pending ones included),
+	 * and where the next window starts, `null` after the last. A walk looks at each file once, however few are
+	 * unreferenced, and no statement reads more than `window` files.
+	 */
+	unreferencedWindow(columns: readonly FileColumnRef[], after: SweepCursor | null, window: number, graceMs: number): Promise<UnreferencedWindow>
+	/**
 	 * Deletes the row of an unreferenced file and records its object for deletion, in one transaction; `null` when it
 	 * survived: a reference exists (the foreign key refuses the delete), or it is legacy or within the grace.
 	 */
 	remove(id: string, graceMs: number): Promise<string | null>
+}
+
+/** Where the sweep's walk resumes: the last file it looked at, by its creation instant as the database reads it and its id. */
+export interface SweepCursor {
+	readonly createdAt: string
+	readonly id: string
+}
+
+/** One window of the sweep's walk (`unreferencedWindow`). */
+export interface UnreferencedWindow {
+	readonly ids: readonly string[]
+	readonly next: SweepCursor | null
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -516,6 +535,42 @@ where f.legacy is null and f.created_at < now() - $1::bigint * interval '1 milli
 order by f.created_at limit $2::int`
 			const rows = await runFixedStatement(current, statement, [positive(graceMs, 'a pending grace'), positive(limit, 'a sweep batch')])
 			return rows.map((found) => text(record(found), 'id'))
+		},
+
+		async unreferencedWindow(
+			columns: readonly FileColumnRef[],
+			after: SweepCursor | null,
+			window: number,
+			graceMs: number,
+		): Promise<UnreferencedWindow> {
+			const current = session()
+			const size = positive(window, 'a sweep window')
+			const parameters: FixedParameter[] = [positive(graceMs, 'a pending grace'), size]
+			if (after !== null) {
+				parameters.push(after.createdAt, uuid(after.id))
+			}
+			// The window is cut by the partial index on created_at; only its rows are checked against the file columns.
+			const statement = current.dialect === 'sqlite'
+				? `with w as (select f.id as id, f.created_at as created_at from ${F} f
+where f.legacy is null and f.created_at < ${sqliteNowPlus('-?1')}${
+					after === null ? '' : ' and (f.created_at > ?3 or (f.created_at = ?3 and f.id > ?4))'
+				}
+order by f.created_at, f.id limit ?2)
+select f.id as id, f.created_at as created_at, case when (${referencedBy(columns)}) then 0 else 1 end as unreferenced from w f
+order by f.created_at, f.id`
+				: `with w as (select f.id, f.created_at from ${F} f
+where f.legacy is null and f.created_at < now() - $1::bigint * interval '1 millisecond'${
+					after === null ? '' : ' and (f.created_at, f.id) > ($3::timestamptz, $4::uuid)'
+				}
+order by f.created_at, f.id limit $2::int)
+select f.id::text as id, f.created_at::text as created_at, case when (${referencedBy(columns)}) then 0 else 1 end as unreferenced from w f
+order by f.created_at, f.id`
+			const rows = (await runFixedStatement(current, statement, parameters)).map(record)
+			const last = rows.at(-1)
+			return freeze({
+				ids: freeze(rows.filter((row) => Number(row['unreferenced']) === 1).map((row) => text(row, 'id'))),
+				next: rows.length === size && last !== undefined ? freeze({ createdAt: text(last, 'created_at'), id: text(last, 'id') }) : null,
+			})
 		},
 
 		async remove(id: string, graceMs: number): Promise<string | null> {

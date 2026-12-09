@@ -9,7 +9,15 @@ import { QueryRefusedError } from '../errors'
 import { storedRowScope } from '../file-columns'
 import { jobLeases } from '../job-leases'
 import { modelOf, readTables, tableModels } from '../policy'
-import { claimStoredFile, lockStoredFile, stampStoredFile, type StoredFiles, storedFiles, storedFilesMetadata } from '../stored-files'
+import {
+	claimStoredFile,
+	lockStoredFile,
+	stampStoredFile,
+	type StoredFiles,
+	storedFiles,
+	storedFilesMetadata,
+	type SweepCursor,
+} from '../stored-files'
 import { TestAuthority } from './fixtures/authority'
 import { type SqliteFramework, sqliteFramework } from './fixtures/sqlite-framework'
 
@@ -246,6 +254,52 @@ describe('the sweep on SQLite', () => {
 		await files.forgetDeletion(`attachments/${orphan}`)
 		expect(await due(10, 0)).toEqual([])
 		expect(fileRow(orphan)).toBeUndefined()
+	})
+
+	test('walks the files past the grace in windows, oldest first, and answers the unreferenced ones of each', async () => {
+		const [first, second, referenced, third, legacy, image, fourth] = [
+			await staged('attachments'),
+			await staged('attachments'),
+			await staged('attachments'),
+			await staged('attachments'),
+			await staged('attachments'),
+			await staged('attachments'),
+			await staged('attachments'),
+		]
+		// Oldest first, an hour apart: `first` is ten hours old, `fourth` four.
+		for (const [n, id] of [first, second, referenced, third, legacy, image, fourth].entries()) backdate(id, 10 - n)
+		db.exec(`insert into deal_attachments (id, deal_id, org_id, file, name) values ('a1', 'd1', 'o1', ?, 'a')`, referenced)
+		db.exec(`insert into products (id, name, image) values ('p1', 'P', ?)`, image)
+		db.exec(`update fabrika_files set legacy = 'attachments' where id = ?`, legacy)
+		const fresh = await staged('attachments')
+		const columns = [{ table: 'deal_attachments', column: 'file' }, { table: 'products', column: 'image' }]
+		const windows: (readonly string[])[] = []
+		let after: SweepCursor | null = null
+		do {
+			const window = await files.unreferencedWindow(columns, after, 2, GRACE)
+			windows.push(window.ids)
+			after = window.next
+		} while (after !== null && windows.length < 10)
+		// Six files past the grace and not legacy, two to a window: the third window is full, so a fourth, empty one ends it.
+		expect(windows).toEqual([[first, second], [third], [fourth], []])
+		expect(windows.flat()).not.toContain(fresh)
+		await expect(files.unreferencedWindow(columns, { createdAt: '', id: 'not a uuid' }, 2, GRACE)).rejects.toBeInstanceOf(QueryRefusedError)
+		await expect(files.unreferencedWindow(columns, null, 0, GRACE)).rejects.toBeInstanceOf(QueryRefusedError)
+	})
+
+	test('a window of the walk is cut through the created_at index, in its order', () => {
+		// The statement of `unreferencedWindow` past its first window, without the reference checks, which read only its rows.
+		const plan = db.exec(
+			`explain query plan select f.id, f.created_at from fabrika_files f
+where f.legacy is null and f.created_at < ?1 and (f.created_at > ?3 or (f.created_at = ?3 and f.id > ?4))
+order by f.created_at, f.id limit ?2`,
+			'',
+			10,
+			'',
+			'',
+		)
+		const details = plan.map((row) => String(row['detail']))
+		expect(details.some((detail) => detail.includes('INDEX fabrika_files_created_at'))).toBe(true)
 	})
 
 	test('adopts a legacy file a declared column references, and only that one', async () => {

@@ -29,7 +29,17 @@ export type { PushBinding, PushInboxSubscription, PushRecordOutcome, PushSubscri
 export type { FrameworkTables, Locator, MemberRevealCheck, PathCheck, ProvisionalBinding, RelationCheck, RevealCheck } from './registry'
 export type { RequestReceipt, RequestReceipts } from './request-receipts'
 export type { SqlMode, SqlSite, SqlTag, SqlValue } from './sql'
-export type { FileColumnRef, QuarantinedStoredFile, ServedFile, StagedFile, StoredFileMeta, StoredFiles, StoredFileStatus } from './stored-files'
+export type {
+	FileColumnRef,
+	QuarantinedStoredFile,
+	ServedFile,
+	StagedFile,
+	StoredFileMeta,
+	StoredFiles,
+	StoredFileStatus,
+	SweepCursor,
+	UnreferencedWindow,
+} from './stored-files'
 
 /** Whether `value` is an object `scoped(tables)` created, rather than a look-alike with the same fields. */
 export function isScopedDatabase(value: unknown): boolean {
