@@ -10,18 +10,13 @@
 
 import { type JsonValue, MAX_PROVIDER_STATE_BYTES, type ProviderCodec } from '@fabrika/provider-contract'
 import { z } from 'zod'
+// A subscription's id and a resource group's name are segments of every request's path, so their forms are the
+// Resource Manager client's: one rule for what is stored and what is sent.
+import { RESOURCE_GROUP, SUBSCRIPTION_ID } from './azure/arm'
 
 /** The provider id an envelope and an authored config carry. */
 export const AZURE_PROVIDER = 'azure'
 
-/** A subscription's id: a UUID, lowercase as Resource Manager writes it. */
-const SUBSCRIPTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-/**
- * A resource group's name: a letter or digit, then letters, digits, underscores, hyphens and periods, at most 90, not
- * ending in a period. Azure also takes parentheses, letters outside ASCII and another first character; the installation
- * never writes them, and a name is a segment of every request's path.
- */
-const RESOURCE_GROUP = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,88}[A-Za-z0-9_-])?$/
 /** A location's name as Resource Manager spells it: `germanywestcentral`, `westeurope`, `eastus2`. */
 const LOCATION = /^[a-z][a-z0-9]{1,31}$/
 /** A container registry's name: 5 to 50 letters and digits, lowercase as its login server spells it. */

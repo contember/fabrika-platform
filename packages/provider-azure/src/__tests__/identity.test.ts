@@ -7,6 +7,8 @@ import {
 	isIdentityEndpoint,
 	type ManagedIdentityOptions,
 	managedIdentityTokens,
+	TOKEN_EXPIRY_MARGIN_MS,
+	TOKEN_MAX_LIFETIME_MS,
 	TOKEN_REFRESH_BEFORE_MS,
 	TOKEN_RETRY_MS,
 } from '../azure/identity'
@@ -159,15 +161,44 @@ describe('managedIdentityTokens', () => {
 		const state = harness((count) => (count === 1 ? answer('first', 3_600_000) : new Response('no', { status: 500 })))
 		const source = managedIdentityTokens(state.options)
 		await source.token()
-		state.time = START + 3_600_000 - 1000
+		state.time = START + 3_600_000 - TOKEN_EXPIRY_MARGIN_MS - 1000
 		expect(await source.token()).toBe(bearer('first'))
 		await Bun.sleep(0)
 		expect(await source.token()).toBe(bearer('first'))
-		state.time = START + 3_600_000
-		// Expired, and within the retry wait: no request, an immediate refusal.
+		state.time = START + 3_600_000 - TOKEN_EXPIRY_MARGIN_MS
+		// Of no use any more (a request sent now may arrive after its expiry), and within the wait after the failure: no
+		// request, an immediate refusal.
 		expect(await refusal(source.token())).toBe('the managed identity token could not be read')
 		expect(state.requests).toHaveLength(2)
 		expect(logged).toHaveBeenCalledTimes(1)
+	})
+
+	test('a refresh that answered the same token shortly before its end does not keep the next request from asking', async () => {
+		const state = harness((count) => (count <= 2 ? answer('cached', 3_600_000) : answer('next', 7_200_000)))
+		const source = managedIdentityTokens(state.options)
+		await source.token()
+		const end = START + 3_600_000 - TOKEN_EXPIRY_MARGIN_MS
+		state.time = end - 5000
+		expect(await source.token()).toBe(bearer('cached'))
+		await Bun.sleep(0)
+		expect(state.requests).toHaveLength(2)
+		// The wait after the fruitless refresh ends with the held token's use, not `TOKEN_RETRY_MS` later.
+		state.time = end
+		expect(await source.token()).toBe(bearer('next'))
+		state.time = START + 3_600_000 + 1
+		expect(await source.token()).toBe(bearer('next'))
+		expect(state.requests).toHaveLength(3)
+		expect(logged).not.toHaveBeenCalled()
+	})
+
+	test('an expiry further ahead than a token lives is refused: `expires_on` in another unit is never held', async () => {
+		const milliseconds = (): Response => Response.json({ access_token: bearer('x'), expires_on: START + 3_600_000, token_type: 'Bearer' })
+		for (const respond of [milliseconds, () => answer('long', TOKEN_MAX_LIFETIME_MS + 60_000), () => answer('short', TOKEN_EXPIRY_MARGIN_MS)]) {
+			const state = harness(respond)
+			expect(await refusal(managedIdentityTokens(state.options).token())).toBe('the managed identity token could not be read')
+		}
+		const state = harness(() => answer('day', 24 * 3_600_000))
+		expect(await managedIdentityTokens(state.options).token()).toBe(bearer('day'))
 	})
 
 	test('concurrent first reads share one request', async () => {
