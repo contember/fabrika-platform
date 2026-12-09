@@ -14,6 +14,7 @@ import { z } from 'zod'
 // Resource Manager client's: one rule for what is stored and what is sent.
 import { REGISTRY, RUN_ID } from './azure/acr'
 import { RESOURCE_GROUP, SUBSCRIPTION_ID } from './azure/arm'
+import { SUBNET_PREFIX } from './azure/placement'
 
 /** The provider id an envelope and an authored config carry. */
 export const AZURE_PROVIDER = 'azure'
@@ -75,6 +76,11 @@ export interface AzureNamespaceTarget {
 	readonly location: string
 	readonly managedEnvironment: string
 	readonly sizing: AzureNamespaceSizing
+	/**
+	 * The address prefix of the namespace's own subnet in the installation's network, which its operator chose at its
+	 * plan. Absent only in a target no namespace step made; the namespace capability provisions none without it.
+	 */
+	readonly subnetPrefix?: string
 }
 
 /**
@@ -129,6 +135,7 @@ const namespaceTargetSchema = z.object({
 	location: z.string().regex(LOCATION),
 	managedEnvironment: z.string().regex(MANAGED_ENVIRONMENT),
 	sizing: z.enum(['cheap', 'full']),
+	subnetPrefix: z.string().regex(SUBNET_PREFIX).optional(),
 }).strict()
 
 const runCheckpointSchema = z.object({

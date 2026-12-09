@@ -68,6 +68,24 @@ export function azureRevisionSuffix(buildToken: string): string {
 	return `r${buildToken.replaceAll('-', '').slice(0, REVISION_SUFFIX_LENGTH - 1)}`
 }
 
+/** One namespace's own Azure resources, each named from its id and environment alone. */
+export interface AzureNamespaceResources {
+	/** The Container Apps managed environment, `n<length of id>-<id>-<env>`: the applications' only network. */
+	readonly managedEnvironment: string
+	/** The subnet of the installation's network the managed environment is created in, under the same name. */
+	readonly subnet: string
+}
+
+/** The names of a namespace's resources, by the rule of an environment's: never shortened or hashed. */
+export function azureNamespaceResources(id: string, env: string): AzureNamespaceResources {
+	if (!NAME_PART.test(id) || !NAME_PART.test(env)) {
+		throw new Error('azure: the namespace id or environment name is not one this provider names resources by')
+	}
+	const name = `n${id.length}-${id}-${env}`
+	if (name.length > MAX_APP_NAME) throw new Error('azure: the namespace id and environment name are too long for a managed environment name')
+	return { managedEnvironment: name, subnet: name }
+}
+
 /** An image of a registry by digest, the only form a container app or a job is given: `<registry>.azurecr.io/<repository>@<digest>`. */
 export function azureImageReference(registry: string, repository: string, digest: string): string {
 	if (!REGISTRY.test(registry)) throw new Error('azure: the registry is not a registry name')

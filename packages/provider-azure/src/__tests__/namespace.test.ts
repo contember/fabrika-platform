@@ -1,0 +1,243 @@
+// The namespace capability against fakes of the placement client: a pass makes what is absent and nothing that
+// exists, refuses what exists otherwise, and hands an environment still being set up to a reconcile.
+
+import { describe, expect, test } from 'bun:test'
+import {
+	type ProviderDeploymentNamespace,
+	ProviderNamespaceError,
+	type ProviderNamespaceEvents,
+	type ProviderNamespacePlanInput,
+	type ProviderRegistration,
+} from '@fabrika/provider-contract'
+import type { ManagedEnvironment, PlacementClient, PlacementState, Subnet } from '../azure/placement'
+import { type AzureAppTarget, type AzureNamespaceTarget, azureNamespaceTargetCodec } from '../codecs'
+import { AZURE_ENVIRONMENT_POLLS, azureNamespaceCapabilities } from '../namespace'
+
+const installation: AzureAppTarget = {
+	subscriptionId: '0f1e2d3c-4b5a-4968-8776-655443322110',
+	resourceGroup: 'fabrika-prod',
+	location: 'germanywestcentral',
+	registry: 'fabrikaprod',
+}
+const PREFIX = '10.20.1.0/27'
+const NAME = 'n6-shared-prod'
+const SUBNET_ID = `/subnets/${NAME}`
+const PRINCIPAL = '25cc773c-7f05-40fc-a104-32d2300754ad'
+
+interface Scenario {
+	subnet?: Subnet | null
+	environment?: ManagedEnvironment | null
+	/** The states the environment is read with after it was made, in order; the last one repeats. */
+	states?: PlacementState[]
+}
+
+function setup(scenario: Scenario = {}) {
+	const calls: string[] = []
+	let subnet = scenario.subnet ?? null
+	let environment = scenario.environment ?? null
+	const states = [...(scenario.states ?? ['succeeded'])]
+	const placement: PlacementClient = {
+		subnetId: () => SUBNET_ID,
+		getSubnet: async (_network, name) => {
+			calls.push(`getSubnet ${name}`)
+			return subnet
+		},
+		putSubnet: async (network, name, addressPrefix) => {
+			calls.push(`putSubnet ${network}/${name} ${addressPrefix}`)
+			subnet = { addressPrefix, delegated: true, state: 'succeeded' }
+			return subnet
+		},
+		getManagedEnvironment: async (name) => {
+			calls.push(`getManagedEnvironment ${name}`)
+			if (environment === null) return null
+			const [state = 'failed'] = states
+			if (states.length > 1) states.shift()
+			environment = { ...environment, state }
+			return environment
+		},
+		putManagedEnvironment: async (name, spec) => {
+			calls.push(`putManagedEnvironment ${name} ${spec.location} ${spec.subnetId}`)
+			environment = { location: spec.location, subnetId: spec.subnetId.toUpperCase(), state: 'inProgress' }
+			return environment
+		},
+		getIdentity: async (name) => {
+			calls.push(`getIdentity ${name}`)
+			return null
+		},
+		putIdentity: async (name, location) => {
+			calls.push(`putIdentity ${name} ${location}`)
+			return { principalId: PRINCIPAL }
+		},
+		putRepositoryRead: async (registry, repository, principalId) => {
+			calls.push(`putRepositoryRead ${registry} ${repository} ${principalId}`)
+		},
+	}
+	const capabilities = azureNamespaceCapabilities({
+		installation,
+		virtualNetwork: 'fabrika',
+		clients: {
+			placement,
+			apps: {
+				getContainerApp: async (name) => {
+					calls.push(`getContainerApp ${name}`)
+					return { provisioningState: 'succeeded' }
+				},
+				getJob: async (name) => {
+					calls.push(`getJob ${name}`)
+					return null
+				},
+			},
+		},
+		sleep: async () => {
+			calls.push('sleep')
+		},
+	})
+	return { capabilities, calls }
+}
+
+const events: ProviderNamespaceEvents = { checkpoint: async () => {}, boundary: async () => {} }
+const planned = (capabilities: ReturnType<typeof setup>['capabilities']): ProviderDeploymentNamespace => {
+	const plan = capabilities.operator?.plan({ id: 'shared', env: 'prod', preset: 'cheap', options: { subnetPrefix: PREFIX } })
+	if (plan === undefined) throw new Error('the provider offers no plan')
+	return plan.namespace
+}
+const mutation = (namespace: ProviderDeploymentNamespace) => ({ namespace, members: [], signal: new AbortController().signal, events })
+
+async function failure(call: Promise<unknown>): Promise<ProviderNamespaceError> {
+	try {
+		await call
+	} catch (error) {
+		if (error instanceof ProviderNamespaceError) return error
+		throw error
+	}
+	throw new Error('the call did not fail')
+}
+
+describe('an Azure namespace', () => {
+	test("is planned with the installation's coordinates, its derived names and the operator's subnet prefix", () => {
+		const { capabilities } = setup()
+		const namespace = planned(capabilities)
+		expect(azureNamespaceTargetCodec.decode(namespace.target.payload)).toEqual({
+			subscriptionId: installation.subscriptionId,
+			resourceGroup: installation.resourceGroup,
+			location: installation.location,
+			managedEnvironment: NAME,
+			sizing: 'cheap',
+			subnetPrefix: PREFIX,
+		})
+		expect(capabilities.normalize(namespace)).toEqual(namespace)
+		expect(capabilities.namespaceResourceClaims(namespace)).toEqual([`subnet:${NAME}`, `environment:${NAME}`])
+		const input: ProviderNamespacePlanInput = { id: 'shared', env: 'prod', preset: 'cheap' }
+		const plan = (change: Partial<ProviderNamespacePlanInput>) => () => capabilities.operator?.plan({ ...input, ...change })
+		expect(plan({})).toThrow('subnetPrefix')
+		expect(plan({ options: { subnetPrefix: PREFIX, more: 1 } })).toThrow('subnetPrefix')
+		expect(plan({ options: { subnetPrefix: '10.0.0.0/8' } })).toThrow()
+		expect(plan({ preset: 'full', options: { subnetPrefix: PREFIX } })).toThrow('cheap')
+	})
+
+	test('a target of another installation, environment name or without a prefix is refused', () => {
+		const { capabilities } = setup()
+		const namespace = planned(capabilities)
+		const target = azureNamespaceTargetCodec.decode(namespace.target.payload)
+		const withTarget = (changed: AzureNamespaceTarget): ProviderDeploymentNamespace => ({
+			...namespace,
+			target: { ...namespace.target, payload: azureNamespaceTargetCodec.encode(changed) },
+		})
+		expect(() => capabilities.normalize(withTarget({ ...target, resourceGroup: 'another' }))).toThrow('another subscription or resource group')
+		expect(() => capabilities.normalize(withTarget({ ...target, location: 'westeurope' }))).toThrow('another location')
+		expect(() => capabilities.normalize(withTarget({ ...target, managedEnvironment: 'someone-elses' }))).toThrow('another managed environment')
+		const { subnetPrefix: _prefix, ...withoutPrefix } = target
+		expect(() => capabilities.normalize(withTarget(withoutPrefix))).toThrow('no subnet prefix')
+	})
+
+	test('provisions the subnet, then the managed environment in it, and waits for it', async () => {
+		const { capabilities, calls } = setup({ states: ['inProgress', 'succeeded'] })
+		const namespace = planned(capabilities)
+		expect(await capabilities.provision(mutation(namespace))).toEqual(namespace)
+		expect(calls).toEqual([
+			`getSubnet ${NAME}`,
+			`putSubnet fabrika/${NAME} ${PREFIX}`,
+			`getManagedEnvironment ${NAME}`,
+			`putManagedEnvironment ${NAME} germanywestcentral ${SUBNET_ID}`,
+			'sleep',
+			`getManagedEnvironment ${NAME}`,
+			'sleep',
+			`getManagedEnvironment ${NAME}`,
+		])
+	})
+
+	test('writes nothing that exists, and a second pass is the same reads', async () => {
+		const subnet: Subnet = { addressPrefix: PREFIX, delegated: true, state: 'succeeded' }
+		const environment: ManagedEnvironment = { location: 'germanywestcentral', subnetId: SUBNET_ID, state: 'succeeded' }
+		const { capabilities, calls } = setup({ subnet, environment })
+		await capabilities.reconcile(mutation(planned(capabilities)))
+		expect(calls).toEqual([`getSubnet ${NAME}`, `getManagedEnvironment ${NAME}`])
+	})
+
+	test('an environment still being set up when the wait ends is left to a reconcile', async () => {
+		const { capabilities, calls } = setup({ states: ['inProgress'] })
+		const error = await failure(capabilities.provision(mutation(planned(capabilities))))
+		expect(error).toMatchObject({ code: 'azureEnvironmentPending', retryable: true })
+		expect(calls.filter((call) => call === 'sleep')).toHaveLength(AZURE_ENVIRONMENT_POLLS)
+		expect(calls.filter((call) => call.startsWith('putManagedEnvironment'))).toHaveLength(1)
+	})
+
+	test('what exists otherwise is refused, never moved', async () => {
+		const subnet: Subnet = { addressPrefix: PREFIX, delegated: true, state: 'succeeded' }
+		const environment: ManagedEnvironment = { location: 'germanywestcentral', subnetId: SUBNET_ID, state: 'succeeded' }
+		const cases: readonly (readonly [Scenario, string])[] = [
+			[{ subnet: { ...subnet, addressPrefix: '10.20.9.0/27' } }, 'another address prefix'],
+			[{ subnet: { ...subnet, delegated: false } }, 'not delegated'],
+			[{ subnet: { ...subnet, state: 'failed' } }, 'failed to provision'],
+			[{ subnet, environment: { ...environment, subnetId: '/subnets/another' } }, 'another subnet'],
+			[{ subnet, environment: { ...environment, location: 'westeurope' } }, 'another location'],
+			[{ subnet, environment, states: ['failed'] }, 'failed to provision'],
+		]
+		for (const [scenario, message] of cases) {
+			const { capabilities, calls } = setup(scenario)
+			const error = await failure(capabilities.provision(mutation(planned(capabilities))))
+			expect(error.message).toContain(message)
+			expect(error.retryable).toBe(false)
+			expect(calls.filter((call) => call.startsWith('put'))).toEqual([])
+		}
+	})
+})
+
+describe('a registration', () => {
+	const registration: ProviderRegistration = {
+		app: { id: 'notes', source: { repoUrl: 'https://github.com/example/notes', ref: 'main' } },
+		environment: {
+			appId: 'notes',
+			env: 'prod',
+			target: { provider: 'azure', version: 1, payload: {} },
+			artifact: { provider: 'azure', version: 1, payload: {} },
+		},
+	}
+
+	test("is prepared with the environment's pull identity and its right to read its own repository", async () => {
+		const { capabilities, calls } = setup()
+		const prepared = await capabilities.prepareRegistration?.({ registration, signal: new AbortController().signal })
+		expect(prepared).toBe(registration)
+		expect(calls).toEqual([
+			'putIdentity fabrika-app-5-notes-prod germanywestcentral',
+			`putRepositoryRead fabrikaprod fabrika/apps/notes/prod ${PRINCIPAL}`,
+		])
+		expect(capabilities.registrationResourceClaims(registration)).toEqual([
+			'app:e5-notes-prod',
+			'job:j5-notes-prod',
+			'identity:fabrika-app-5-notes-prod',
+		])
+	})
+
+	test('a claimed resource is read, never deleted: one answer per key, and an unknown kind is no answer', async () => {
+		const { capabilities, calls } = setup()
+		const signal = new AbortController().signal
+		const namespace = planned(capabilities)
+		const resourceKeys = ['app:e5-notes-prod', 'job:j5-notes-prod', 'identity:fabrika-app-5-notes-prod', `subnet:${NAME}`, `environment:${NAME}`]
+		const answers = await capabilities.claimedResources?.({ namespace, resourceKeys, signal })
+		expect(answers?.map((answer) => answer.exists)).toEqual([true, false, false, false, false])
+		expect(calls.every((call) => call.startsWith('get'))).toBe(true)
+		const unknown = capabilities.claimedResources?.({ namespace, resourceKeys: ['bucket:x'], signal })
+		expect(await unknown?.then(() => 'answered', () => 'refused')).toBe('refused')
+	})
+})

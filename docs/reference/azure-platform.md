@@ -28,9 +28,18 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
 - `deploy.ts` and `run-attempt.ts`: the run's steps over the shared deploy run (ADR-0044).
 - `control.ts`: the `ControlProvider`: registration, source, deploy, cancel, reconcile.
 
-Not built: the namespace (the Container Apps environment in its subnet, the proxy app, certificates), an
-environment's identity and its right to pull, the database, jobs and files of a contract, the installation template
-with `platform install`, Control's composition root. Until the namespace exists, no installation can deploy.
+- `azure/placement.ts` and `namespace.ts`: the namespace capability. A namespace is a managed environment in a subnet
+  of its own in the installation's network, whose address prefix its operator names at the plan (`subnetPrefix`, /23
+  to /27; Azure refuses an overlap). A pass makes what is absent, writes nothing that exists, and refuses what exists
+  with another prefix, subnet or location. Registering an environment makes its pull identity and lets it read its own
+  repository alone, by a role assignment under a condition, which only a registry in the `rbac-abac` role assignment
+  mode honours.
+
+Not built: the namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet), the
+database, jobs and files of a contract, the installation template with `platform install`, Control's composition
+root. The installation template owes the namespace step three things: the virtual network, a registry in the
+`rbac-abac` mode, and for Control's identity the right to write subnets, managed environments, identities and role
+assignments limited to the repository reader role. Until the composition root exists, no installation can deploy.
 
 ## The managed identity endpoint
 
@@ -118,3 +127,7 @@ with `platform install`, Control's composition root. Until the namespace exists,
    a restart of its replicas.
 7. A `PUT` that drops a secret the old revision still references: whether Azure refuses it, and what the old
    revision does if not.
+8. A pull by an environment's identity from a registry in the `rbac-abac` mode: that its own repository is read, and
+   that another environment's is refused.
+9. A managed environment's `PUT` in a delegated /27 subnet, its provisioning states on the way, and a second
+   environment's subnet with an overlapping prefix.

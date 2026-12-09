@@ -46,8 +46,14 @@ bun test
 - **`control.ts`**: `createAzureControlProvider(options)`: the `ControlProvider`. The target is the installation's
   (Control's composition), never a registrant's; the Container Apps environment comes from the environment's
   namespace (`checkAzureNamespaceTarget`); secrets are the container app's own, carried by the revision's PUT. It
-  deploys a contract application without a database, jobs or files. Not built yet: the namespace capability and the
-  environment's identity, so no installation deploys with it alone.
+  deploys a contract application without a database, jobs or files. Nothing composes it into Control yet, so no installation deploys with it.
+- **`namespace.ts`**: `azureNamespaceCapabilities(options)`: a namespace is a managed environment in its own subnet of
+  the installation's network, both named from its id and environment (`azureNamespaceResources`), the subnet's prefix
+  the one thing its operator chooses. `provision` and `reconcile` are one pass that makes what is absent, writes
+  nothing that exists and refuses what exists otherwise; an environment still being set up is `azureEnvironmentPending`
+  (retryable). `prepareRegistration` makes an environment's pull identity and its right to read its own repository.
+  No proxy, hosts or `republish` yet. **`azure/placement.ts`** is its client: subnets, managed environments,
+  identities and the conditioned role assignment, each provisioning state an open word.
 - **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container
   runs as, for one resource (`ARM_TOKEN_RESOURCE`). One `GET` to `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, both read
   from the environment at each fetch; `http:` only to the loopback or a link-local address (`isIdentityEndpoint`). A

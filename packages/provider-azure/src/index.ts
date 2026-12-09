@@ -34,7 +34,8 @@ export {
 	type Revision,
 } from './azure/container-apps'
 export { ARM_TOKEN_RESOURCE, type AzureTokenSource, type ManagedIdentityOptions, managedIdentityTokens } from './azure/identity'
-export { AZURE_BUILD_TASK, AZURE_BUILD_TASK_WITH_SECRET, type AzureBuildInput, azureBuildRun, azureImageTag } from './build'
+export { type ManagedEnvironment, type PlacementClient, placementClient, type PlacementState, type PullIdentity, type Subnet } from './azure/placement'
+export { AZURE_BUILD_TASK,AZURE_BUILD_TASK_WITH_SECRET, type AzureBuildInput, azureBuildRun, azureImageTag } from './build'
 export {
 	AZURE_APP_ARTIFACT_VERSION,
 	AZURE_PROVIDER,
@@ -70,6 +71,21 @@ export {
 	type AzureDeployStepId,
 	type AzureSourceUpload,
 } from './deploy'
-export { type AzureEnvironmentResources, azureEnvironmentResources, azureImageReference, azureRevisionSuffix } from './resources'
+export {
+	AZURE_CHEAP_PRESET,
+	azureNamespaceCapabilities,
+	type AzureNamespaceClients,
+	azureNamespaceFailure,
+	type AzureNamespaceOptions,
+	checkAzureProvisionedNamespace,
+} from './namespace'
+export {
+	type AzureEnvironmentResources,
+	azureEnvironmentResources,
+	azureImageReference,
+	type AzureNamespaceResources,
+	azureNamespaceResources,
+	azureRevisionSuffix,
+} from './resources'
 export { AZURE_RUN_DEADLINE_MS, azureRunAttempt, type AzureRunAttemptInput, parseAzureCheckpoint, type RecordedCheckpoint } from './run-attempt'
 export { AZURE_APPLICATION_PORT, azureSecretName, type AzureWorkloadInput, type AzureWorkloads, azureWorkloads } from './workloads'
