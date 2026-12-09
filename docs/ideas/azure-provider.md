@@ -215,11 +215,14 @@ is the Blob adapter itself.
 
 ### B. The Azure package, in order
 
-Steps 1 to 5 are built (`packages/provider-azure`, private until it can deploy), and of steps 6 to 8 the clients and
-the pure renderers: the Container Registry and Container Apps clients over a fake Resource Manager, an environment's
-derived names, and its container app and job rendered from the image. Not built: the build step itself (how the
-rendered `Dockerfile` and the source-map bearer reach a registry task needs a live registry to settle) and everything
-from step 9 on. The file names below are the plan's; the package's `CLAUDE.md` lists the modules as they are. Where
+Steps 1 to 9 are built (`packages/provider-azure`, private until it can deploy), every one against a fake Resource
+Manager and none against a subscription: the clients, an environment's derived names, its container app and job, the
+build as a multi-step registry task (the rendered `Dockerfile` as a task value, the source-map bearer as a BuildKit
+secret), the deploy run and the `ControlProvider`. The provider deploys a contract application without a database,
+jobs or files. Not built: everything from step 10 on, and with the namespace the environment's identity and its right
+to pull, so no installation can deploy yet. What the package takes from Microsoft's documentation alone is listed in
+[`../reference/azure-platform.md`](../reference/azure-platform.md). The file names below are the plan's; the package's
+`CLAUDE.md` lists the modules as they are. Where
 the AWS provider, built since this page was written, learned something this list did not know, the AWS code wins: an
 environment's own resources are derived from its ids and never registered, a marker is recorded before each submitting
 call, and the init commands run as one-off executions, never in every replica.
