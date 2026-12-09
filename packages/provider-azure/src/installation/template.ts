@@ -136,8 +136,8 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 				apiVersion: ROLE_ASSIGNMENT_API_VERSION,
 				name: `[${controlRoleName}]`,
 				properties: {
-					// A role's name is unique in its directory, so it carries the group's.
-					roleName: `[concat('fabrika Control of ', resourceGroup().name)]`,
+					// It is unique in its directory, and a group's name repeats across subscriptions: the subscription is in it too.
+					roleName: `[concat('fabrika Control of ', resourceGroup().name, ' in ', subscription().subscriptionId)]`,
 					description: "What fabrika's Control calls in its installation's resource group.",
 					type: 'CustomRole',
 					permissions: [{ actions: CONTROL_ACTIONS, notActions: [], dataActions: [], notDataActions: [] }],

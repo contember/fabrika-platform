@@ -20,7 +20,7 @@ Commands:
 Control's identity and its rights) and calls nothing. The template names no subscription and no resource group: it
 is deployed into the installation's own group, and its outputs name both. Each option is also read from the variable
 beside it:
-  --location          FABRIKA_AZURE_LOCATION          such as germanywestcentral
+  --location           FABRIKA_AZURE_LOCATION         such as germanywestcentral
   --registry           FABRIKA_AZURE_REGISTRY          5 to 50 lowercase letters and digits, unique in Azure
   --virtual-network    FABRIKA_AZURE_VIRTUAL_NETWORK   fabrika unless named
   --address-space      FABRIKA_AZURE_ADDRESS_SPACE     10.80.0.0/16 unless named

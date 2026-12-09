@@ -167,7 +167,8 @@ Open points of the foundation:
    environment's subnet with an overlapping prefix.
    Also a subnet's `PUT`: its provisioning state in the answer, and the code and status of a second subnet written
    into the network at the same moment (read as `AnotherOperationInProgress`, retried).
-10. The foundation's template: that it deploys with its role definition, that the custom role admits every call
+10. The foundation's template. First, and before anything else of it, that a role definition deploys in a resource
+    group deployment and is assigned by the id the template names: this is its least certain part. Then that the custom role admits every call
     Control makes (a deploy and a namespace from end to end), that Control can assign the repository reader role and
     no other, and what a second deployment does to existing subnets. The build's push is known not to work until the
     run request and the writer role above are added.
