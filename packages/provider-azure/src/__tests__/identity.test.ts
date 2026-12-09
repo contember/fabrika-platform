@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import {
 	ARM_TOKEN_RESOURCE,
 	isIdentityEndpoint,
-	managedIdentityTokens,
 	type ManagedIdentityOptions,
+	managedIdentityTokens,
 	TOKEN_REFRESH_BEFORE_MS,
 	TOKEN_RETRY_MS,
 } from '../azure/identity'
