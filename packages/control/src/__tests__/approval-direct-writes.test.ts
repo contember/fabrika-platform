@@ -246,7 +246,7 @@ for (const backend of backends) {
 			expect((await w.repositories.registry.getAppEnv('notes', 'prod'))?.suspended_at).toBeNull()
 		})
 
-		test('an environment that starts protected but does not exist takes a person: a deleted protected prod and an unregistered one', async () => {
+		test('an environment that starts protected but does not exist takes a person, but for its creation, which waits for one', async () => {
 			const w = await world()
 			await policy(w, 'prod', STRICT_POLICY)
 			const prod = await w.repositories.registry.getAppEnv('notes', 'prod')
@@ -264,7 +264,6 @@ for (const backend of backends) {
 					['apps.secrets.put', { appId, secret: { name: 'API_KEY', value: SECRET, env: 'prod' } }],
 					['vault.set', { appId, name: 'API_KEY', value: SECRET, env: 'prod' }],
 					['vault.rotate', { appId, name: 'API_KEY', value: SECRET, env: 'prod' }],
-					['apps.environments.put', { appId, env: 'prod', environment: registration }],
 				]
 				for (const caller of ['agent', 'key'] as const) {
 					for (const [method, input] of writes) {
@@ -273,12 +272,22 @@ for (const backend of backends) {
 						expect(answer.error?.message).toContain('environment `prod` starts protected')
 						expect(JSON.stringify(answer)).not.toContain(SECRET)
 					}
+					// The creation itself is stored as a request, judged by the protection the environment starts with.
+					const created = await call(w, caller, 'apps.environments.put', { appId, env: 'prod', environment: registration })
+					expect({ appId, caller, status: created.status, type: created.error?.type }).toEqual({
+						appId,
+						caller,
+						status: 409,
+						type: 'approval_requested',
+					})
+					const request = await w.repositories.approvalRequests.get(approvalRequestedSchema.parse(created.error?.data).id)
+					expect(request).toMatchObject({ kind: 'apps.environments.put', app_id: appId, env: 'prod', state: 'pending' })
 				}
 				expect(await w.repositories.registry.listAppVars(appId)).toEqual([])
 				expect(await w.repositories.registry.listAppSecrets(appId)).toEqual([])
 				expect(await w.repositories.registry.getAppEnv(appId, 'prod')).toBeNull()
 			}
-			expect(await w.repositories.approvalRequests.listPending(10)).toEqual([])
+			expect((await w.repositories.approvalRequests.listPending(10)).map((row) => row.kind)).toEqual(Array(4).fill('apps.environments.put'))
 
 			// An absent environment that does not start protected stays open to a key, and a person in the console writes either.
 			const qa = { appId: 'memo', variable: { name: 'REGION', value: 'eu', env: 'qa' } }

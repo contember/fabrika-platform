@@ -18,6 +18,7 @@ import { type DeployLocks, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, JsonValue } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { ControlApiError } from '../api/domain'
+import { putAppEnvUseCase } from '../api/registry/environments'
 import { putAppSecretUseCase } from '../api/vault'
 import { storedPolicy, storedSettings } from '../approval/categories'
 import {
@@ -25,6 +26,7 @@ import {
 	challengeApprovalRequestUseCase,
 	createApprovalRequestUseCase,
 	decideApprovalRequestUseCase,
+	getApprovalRequestRawUseCase,
 	getApprovalRequestUseCase,
 	listApprovalRequestsUseCase,
 } from '../approval/requests/api'
@@ -694,6 +696,176 @@ for (const backend of backends) {
 			test('a suspension is asked for and waits', async () => {
 				const w = await world()
 				expect((await ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' })).state).toBe('pending')
+			})
+		})
+
+		describe('creating an environment that starts protected', () => {
+			/** A provider that says what a registration creates, as Zerops does from its manifest. */
+			const describing = (): ControlProvider => ({
+				...fakeControlProvider,
+				describeArtifact: () => ({
+					services: [{ name: 'notesapp', type: 'bun@1.3' }, { name: 'notesdb', type: 'postgresql@18' }],
+					contractDigest: 'sha256:c0ffee',
+				}),
+				declaredSecrets: () => ['API_KEY', 'MAIL_KEY'],
+				declaredVariables: () => [],
+			})
+			const MANIFEST = { provider: 'harbor', version: 1, payload: { services: ['notesapp', 'notesdb'], note: 'the whole manifest' } }
+			const creation = {
+				appId: 'notes',
+				env: 'prod',
+				environment: { ...REGISTRATION, artifact: MANIFEST, domain: 'notes.example.com', triggerRef: 'main' },
+			}
+
+			async function withoutProd(w: World): Promise<void> {
+				const prod = await w.db.registry.getAppEnv('notes', 'prod')
+				if (prod === null) throw new Error('the world has no prod')
+				expect(await w.db.registry.deleteAppEnv('notes', 'prod', prod.generation)).toBe(true)
+			}
+
+			test('is asked for, shown as a summary with the manifest on demand, and created as the approver', async () => {
+				const w = await world()
+				w.provider = describing()
+				await withoutProd(w)
+				const { id } = await ask(w, 'apps.environments.put', creation)
+				expect(await row(w, id)).toMatchObject({ kind: 'apps.environments.put', category: 'registry', env: 'prod', state: 'pending' })
+
+				const page = await getApprovalRequestUseCase(context(w, BOB), id)
+				expect(page.description.summary.map((part) => part.text).join('')).toBe('Create the protected environment notes@prod')
+				expect(page.description.facts).toEqual(expect.arrayContaining([
+					{ label: 'Starts protected', value: { text: 'it is prod, which starts protected', agent: false } },
+					{ label: 'Domain', value: { text: 'notes.example.com', agent: true } },
+					{ label: 'Trigger ref', value: { text: 'refs/heads/main', agent: true } },
+					{ label: 'Services it creates or adopts', value: { text: 'notesapp (bun@1.3), notesdb (postgresql@18)', agent: true } },
+					{ label: 'Secrets it declares', value: { text: 'API_KEY, MAIL_KEY', agent: true } },
+					{ label: 'Variables it declares', value: { text: 'none', agent: false } },
+					{ label: 'Contract', value: { text: 'sha256:c0ffee', agent: true } },
+				]))
+				expect(page.description.facts.find((fact) => fact.label === 'On approval')?.value.text).toContain('Nothing is deployed')
+				expect(JSON.stringify(page.description)).not.toContain('the whole manifest')
+				expect(page.raw?.label).toBe('Target and manifest')
+				expect((await getApprovalRequestRawUseCase(context(w, BOB), id)).text).toContain('the whole manifest')
+
+				// Only one who may decide and carry it out reads the manifest: not one who may only refuse, nor the requester.
+				const approveOnly: Who = { ...BOB, id: 'p-cy', actions: [CONTROL_ACTIONS.ACCESS_APPROVE] }
+				expect((await getApprovalRequestUseCase(context(w, approveOnly), id)).raw).toBeUndefined()
+				expect((await status(getApprovalRequestRawUseCase(context(w, approveOnly), id))).status).toBe(404)
+				expect((await getApprovalRequestUseCase(context(w, AGENT), id)).raw).toBeUndefined()
+				expect((await status(getApprovalRequestRawUseCase(context(w, AGENT), id))).status).toBe(404)
+				// A key holding every action the approver holds still decides nothing, so it reads no manifest either.
+				const approverKey: Who = { ...BOB, console: false, id: 'p-key' }
+				expect((await getApprovalRequestUseCase(context(w, approverKey), id)).raw).toBeUndefined()
+				expect((await status(getApprovalRequestRawUseCase(context(w, approverKey), id))).status).toBe(404)
+				expect(page.description.facts).toContainEqual({
+					label: 'Target',
+					value: { text: `harbor v1: ${JSON.stringify(REGISTRATION.target.payload)}`, agent: true },
+				})
+				const manifestBytes = page.description.facts.find((fact) => fact.label === 'Manifest')?.value.text
+				expect(manifestBytes).toContain(`${page.raw?.bytes} bytes as shown`)
+
+				expect(await decide(w, id, 'approve')).toMatchObject({ state: 'executed', result: { appId: 'notes', env: 'prod' } })
+				const created = await w.db.registry.getAppEnv('notes', 'prod')
+				expect(created).toMatchObject({ protected: 1, domain: 'notes.example.com', trigger_ref: 'refs/heads/main' })
+				expect(JSON.parse(created?.provider_artifact_json ?? 'null')).toEqual(MANIFEST)
+				expect(w.audits.map((event) => event.action)).toEqual(expect.arrayContaining(['app.env.upsert', 'apps.environments.put']))
+			})
+
+			test('closes stale when the environment appears meanwhile, or the protection it starts with changes', async () => {
+				const w = await world()
+				await withoutProd(w)
+				const appeared = await ask(w, 'apps.environments.put', creation)
+				await w.db.registry.upsertAppEnv({
+					appId: 'notes',
+					env: 'prod',
+					namespaceId: null,
+					provider: 'harbor',
+					providerTargetJson: ENVELOPE,
+					providerArtifactJson: ENVELOPE,
+				})
+				expect(await decide(w, appeared.id, 'approve')).toMatchObject({ state: 'stale' })
+				// Bound to the absence it judged, the put refuses an environment that appeared after that.
+				const late = await status(
+					putAppEnvUseCase({ ...context(w, BOB), signal: new AbortController().signal }, 'notes', 'prod', creation.environment, { absent: true }),
+				)
+				expect(late).toEqual({ status: 409, message: expect.stringContaining('changed after the request was judged') })
+
+				await protect(w, 'prod', STRICT_POLICY, { ...STRICT_SETTINGS, requestTtlHours: 48 })
+				await withoutProd(w)
+				const kept = await ask(w, 'apps.environments.put', creation)
+				await w.db.registry.upsertAppEnv({
+					appId: 'notes',
+					env: 'prod',
+					namespaceId: null,
+					provider: 'harbor',
+					providerTargetJson: ENVELOPE,
+					providerArtifactJson: ENVELOPE,
+				})
+				await protect(w, 'prod', STRICT_POLICY, STRICT_SETTINGS)
+				await withoutProd(w)
+				expect(await decide(w, kept.id, 'approve')).toMatchObject({ state: 'stale' })
+				expect(await w.db.registry.getAppEnv('notes', 'prod')).toBeNull()
+			})
+
+			test('its starting protection judges it: a refusal, two approvers and the deadline', async () => {
+				const w = await world()
+				await protect(w, 'prod', { ...STRICT_POLICY, registry: 'refuse' })
+				await withoutProd(w)
+				const refused = await status(ask(w, 'apps.environments.put', creation))
+				expect(refused).toEqual({ status: 403, message: expect.stringContaining('registry: refuse') })
+
+				await w.db.registry.upsertAppEnv({
+					appId: 'notes',
+					env: 'prod',
+					namespaceId: null,
+					provider: 'harbor',
+					providerTargetJson: ENVELOPE,
+					providerArtifactJson: ENVELOPE,
+				})
+				const settings = { ...STRICT_SETTINGS, requestTtlHours: 2, approvers: { ...STRICT_SETTINGS.approvers, registry: 2 as const } }
+				await protect(w, 'prod', STRICT_POLICY, settings)
+				await withoutProd(w)
+				const { id } = await ask(w, 'apps.environments.put', creation)
+				expect((await row(w, id)).deadline).toBe(w.now + 2 * HOUR)
+				expect((await getApprovalRequestUseCase(context(w, BOB), id)).approvers).toBe(2)
+				expect((await decide(w, id, 'approve')).state).toBe('pending')
+				expect((await decide(w, id, 'approve', { ...BOB, id: 'p-dan' })).state).toBe('executed')
+				expect((await w.db.registry.getAppEnv('notes', 'prod'))?.protected).toBe(1)
+
+				// Past its deadline the sweep expires a second one, which creates nothing.
+				await withoutProd(w)
+				const late = await ask(w, 'apps.environments.put', creation)
+				w.now += 3 * HOUR
+				await sweepApprovalRequests({ repositories: w.db, lock: w.locks, vault: () => Promise.resolve(w.vault), now: () => w.now })
+				expect((await row(w, late.id)).state).toBe('expired')
+				expect(await w.db.registry.getAppEnv('notes', 'prod')).toBeNull()
+			})
+
+			test('only a creation waits for an absent environment, and only one that starts protected', async () => {
+				const w = await world()
+				await withoutProd(w)
+				expect((await status(ask(w, 'apps.secrets.put', putSecret('prod')))).status).toBe(404)
+				expect((await status(ask(w, 'apps.variables.put', { appId: 'notes', variable: { name: 'REGION', value: 'eu', env: 'prod' } }))).status).toBe(
+					404,
+				)
+				// `qa` does not start protected: an agent creates it directly, so there is nothing to ask for.
+				expect((await status(ask(w, 'apps.environments.put', { ...creation, env: 'qa' }))).status).toBe(404)
+				// What the put would refuse is refused when it is asked for, before anything waits.
+				const reserved = await status(ask(w, 'apps.environments.put', { ...creation, environment: { ...creation.environment, domain: '*.example.com' } }))
+				expect(reserved.status).toBe(400)
+				// A provider that prepares nothing normalizes the registration as the put does: an envelope it refuses waits for nobody.
+				w.provider = {
+					...fakeControlProvider,
+					normalizeRegistration: () => {
+						throw new Error('not a harbor artifact')
+					},
+				}
+				expect(await status(ask(w, 'apps.environments.put', creation))).toEqual({ status: 400, message: 'not a harbor artifact' })
+				w.provider = fakeControlProvider
+				// A run of the deleted environment that is still in flight would refuse the put as a change of namespace.
+				await w.db.runs.createRun({ id: uuidv7(), appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:p-bob' })
+				const inFlight = await status(ask(w, 'apps.environments.put', creation))
+				expect(inFlight).toEqual({ status: 409, message: expect.stringContaining('while a deploy is in progress') })
+				expect((await w.db.approvalRequests.listPending(10)).length).toBe(0)
 			})
 		})
 

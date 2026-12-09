@@ -115,6 +115,7 @@ import {
 	createApprovalRequestUseCase,
 	decideApprovalRequestUseCase,
 	fetchApprovalRequestKeyUseCase,
+	getApprovalRequestRawUseCase,
 	getApprovalRequestUseCase,
 	listApprovalRequestsUseCase,
 } from './approval/requests/api'
@@ -640,6 +641,9 @@ export function createControlRpcRouter(
 				),
 				fetchKey: rpc.procedure.input(approvalRequestId).mutation(({ ctx, input }) =>
 					controlCall(() => fetchApprovalRequestKeyUseCase(approvalRequestContext(ctx), input.id))
+				),
+				raw: rpc.procedure.input(approvalRequestId).query(({ ctx, input }) =>
+					controlCall(() => getApprovalRequestRawUseCase(approvalRequestContext(ctx), input.id))
 				),
 			}),
 			// The right to plan, to read and to decide is checked inside, at the plan's coordinates (ADR-0050 §5).

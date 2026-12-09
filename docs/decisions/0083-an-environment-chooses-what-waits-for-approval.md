@@ -113,9 +113,13 @@ never answers 200, so a client older than requests shows the message with the li
 write; the command-line client prints the request and exits 75, or follows it with `--wait`. A write that changes
 nothing (every field it names already holds that value, as the request page would show "Changes: none") applies as
 under `off`; a secret is never judged so, since that would take reading a plaintext. A person in the console applies
-directly. An environment that does not exist yet has nowhere for a request to wait, so on one that starts
-protected (`prod`, or one deleted while protected) a non-person's write is refused (403), and so is a registration
-that names its trigger ref, domain or public origin. `apps.environments.put` and `apps.update` bind
+directly. On an environment that does not exist yet but starts protected (`prod`, or one deleted while protected), its
+creation (`apps.environments.put`) waits as a request too: the row has no foreign key to the environment, and the
+protection the environment starts with (the tombstone's, or `prod`'s defaults) judges it until it exists. The request
+binds that the environment is still absent, that starting protection and what the provider says the registration
+creates; its page shows that summary, and the manifest itself to a person who may decide and carry it out. Every other
+non-person's write there is refused (403): it would wait for an environment nobody approved. A registration
+(`apps.register`) that names its trigger ref, domain or public origin stays a person's. `apps.environments.put` and `apps.update` bind
 the mode they were judged under to the environment's `generation`, so a stricter mode saved between the check and the
 write refuses the write. A table test lists every mutation of Control's router with its category or the reason it is
 exempt (§9).

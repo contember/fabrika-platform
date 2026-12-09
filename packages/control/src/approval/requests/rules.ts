@@ -25,6 +25,9 @@ import { appEnvPolicy, appEnvSettings } from '../categories'
 import type { RequesterPerson } from '../human'
 import type { RequestApprover, RequestCoordinates, RequestKind } from './kind'
 
+/** What judges a request at an environment: its protection, its modes and its settings, by its coordinates. */
+export type JudgedEnvironment = Pick<AppEnvRow, 'app_id' | 'env' | 'protected' | 'approval_categories' | 'approval_policy' | 'approval_settings'>
+
 /** `sha256:<hex>` of a canonical JSON text. */
 export function jsonDigest(text: string): string {
 	return `sha256:${sha256Hex(text)}`
@@ -36,7 +39,7 @@ export function requesterOf(row: ApprovalRequestRow): RequesterPerson {
 }
 
 /** The modes a change of an environment meets: its own while protected, none otherwise (ADR-0083 §3). */
-export function policyOf(appEnv: AppEnvRow): ApprovalPolicy {
+export function policyOf(appEnv: JudgedEnvironment): ApprovalPolicy {
 	return appEnv.protected === 1 ? appEnvPolicy(appEnv) : PERMISSIVE_POLICY
 }
 
@@ -44,7 +47,7 @@ export function policyOf(appEnv: AppEnvRow): ApprovalPolicy {
  * The settings a request of an environment meets: its own while protected, the defaults otherwise (ADR-0083 §2). The
  * creation, the decision and the execution all read them here.
  */
-export function settingsOf(appEnv: AppEnvRow | null): ApprovalSettings {
+export function settingsOf(appEnv: JudgedEnvironment | null): ApprovalSettings {
 	return appEnv !== null && appEnv.protected === 1 ? appEnvSettings(appEnv) : STRICT_SETTINGS
 }
 
@@ -91,13 +94,31 @@ export async function reachOf(
 	return registry.listAppEnvs(coordinates.appId)
 }
 
+/**
+ * The environments a request of `kind` reaches (`reachOf`), and for a kind that creates its environment
+ * (`createsEnvironment`) an absent one that starts protected: its starting protection, the tombstone's or `prod`'s
+ * (`getStartingProtection`), judges the request until the environment exists. Null otherwise when absent.
+ */
+export async function requestReachOf(
+	registry: Pick<ControlRegistryRepository, 'getApp' | 'getAppEnv' | 'listAppEnvs' | 'getStartingProtection'>,
+	coordinates: RequestCoordinates,
+	kind: Pick<RequestKind, 'createsEnvironment'> | undefined,
+): Promise<readonly JudgedEnvironment[] | null> {
+	const reach = await reachOf(registry, coordinates)
+	if (reach !== null || kind?.createsEnvironment !== true || coordinates.env === ALL_ENVIRONMENTS) return reach
+	if ((await registry.getApp(coordinates.appId)) === null) return null
+	const starting = await registry.getStartingProtection(coordinates.appId, coordinates.env)
+	if (starting.protected !== 1) return null
+	return [{ ...starting, app_id: coordinates.appId, env: coordinates.env }]
+}
+
 /** The environments whose modes and settings judge a request: the protected ones it reaches (ADR-0083 §1). */
-export function judging(reach: readonly AppEnvRow[]): readonly AppEnvRow[] {
+export function judging<T extends JudgedEnvironment>(reach: readonly T[]): readonly T[] {
 	return reach.filter((appEnv) => appEnv.protected === 1)
 }
 
 /** The first environment the request reaches that refuses its category to a non-person, or null when none does. */
-export function refusingEnvironment(reach: readonly AppEnvRow[], category: ActionCategory): AppEnvRow | null {
+export function refusingEnvironment<T extends JudgedEnvironment>(reach: readonly T[], category: ActionCategory): T | null {
 	return judging(reach).find((appEnv) => gate({ lines: [], actions: [category] }, policyOf(appEnv)).kind === 'refuse') ?? null
 }
 
@@ -105,7 +126,7 @@ export function refusingEnvironment(reach: readonly AppEnvRow[], category: Actio
  * Who decides a request among the environments it reaches: the most approvers any asks for, the requester's person only
  * where every one allows it, and a passkey where any asks for one. With none protected, the defaults.
  */
-export function decidersOf(reach: readonly AppEnvRow[], row: Pick<ApprovalRequestRow, 'category'>): RequestDeciders {
+export function decidersOf(reach: readonly JudgedEnvironment[], row: Pick<ApprovalRequestRow, 'category'>): RequestDeciders {
 	const each = judging(reach).map((appEnv) => deciders(settingsOf(appEnv), row))
 	if (each.length === 0) return deciders(STRICT_SETTINGS, row)
 	return {
@@ -116,7 +137,7 @@ export function decidersOf(reach: readonly AppEnvRow[], row: Pick<ApprovalReques
 }
 
 /** How long a request waits for a decision: the shortest `requestTtlHours` among the environments it reaches. */
-export function requestTtlHoursOf(reach: readonly AppEnvRow[]): number {
+export function requestTtlHoursOf(reach: readonly JudgedEnvironment[]): number {
 	const hours = judging(reach).map((appEnv) => settingsOf(appEnv).requestTtlHours)
 	return hours.length === 0 ? REQUEST_TTL_HOURS.default : Math.min(...hours)
 }

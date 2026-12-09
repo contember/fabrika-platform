@@ -2,7 +2,8 @@
 // gate before its use case runs. `off` lets it apply with the caller's own authority; `refuse` is a 403 naming the
 // category; `person` stores it as an approval request, exactly as `approvals.requests.create` would, and answers 409
 // `approval_requested` with the request's link, so the write never reads as applied. A write that changes nothing
-// applies as under `off`. A person in the console applies.
+// applies as under `off`. A person in the console applies. On an environment that does not exist yet but starts
+// protected, only a kind that creates its environment (the put) waits as a request; any other write there is refused.
 
 import { type ActionCategory, ALL_ENVIRONMENTS, APPROVAL_REQUESTED, type CreateApprovalRequestResponse, gate } from '@fabrika/control-contract'
 import type { JsonValue } from '@fabrika/provider-contract'
@@ -25,9 +26,10 @@ export interface DirectWrite {
 /**
  * Apply `write` (`apply`) when the caller is a person in the console, when no protected environment it reaches judges it,
  * when every one that does has its category `off`, or, where it would wait, when it changes nothing. Otherwise refuse it
- * (403) or store it as a request and answer 409 `approval_requested`: the write did not apply. An environment that does
- * not exist but starts protected has nowhere for a request to wait, so a non-person's write there is refused (403).
- * Anything else the write names that does not exist is left to its use case.
+ * (403) or store it as a request and answer 409 `approval_requested`: the write did not apply. On an environment that
+ * does not exist but starts protected, a write whose kind creates the environment is stored as a request judged by the
+ * protection it starts with; any other non-person's write there is refused (403), since what it writes would wait for
+ * an environment nobody approved. Anything else the write names that does not exist is left to its use case.
  */
 export async function gateDirectWrite<T>(c: ApprovalRequestContext, write: DirectWrite, apply: () => Promise<T>): Promise<T> {
 	if (isConsolePerson(c.auth, c.admission)) return apply()
@@ -36,7 +38,8 @@ export async function gateDirectWrite<T>(c: ApprovalRequestContext, write: Direc
 		const { appId, env } = write.coordinates
 		const registry = c.repositories.registry
 		if (env !== ALL_ENVIRONMENTS && (await registry.getApp(appId)) !== null && (await startsProtected(registry, appId, env, null))) {
-			fail(403, startsProtectedRefusal(env, write.category))
+			if (kindsOf(c).get(write.kind)?.createsEnvironment !== true) fail(403, startsProtectedRefusal(env, write.category))
+			throw approvalRequested(await createApprovalRequestUseCase(c, { kind: write.kind, input: write.input }))
 		}
 		return apply()
 	}
@@ -57,7 +60,8 @@ async function changesNothing(c: ApprovalRequestContext, write: DirectWrite): Pr
 /** Why a non-person's write on an environment that does not exist yet but starts protected is refused. */
 function startsProtectedRefusal(env: string, category: ActionCategory): string {
 	return `environment \`${env}\` starts protected (it is \`prod\`, or it was protected when it was deleted) and does not exist yet, so a `
-		+ `${category} write there has no request to wait in: only a person makes it, in the console; an agent, a builder key or a service key cannot`
+		+ `${category} write there has no request to wait in: only a person makes it, in the console, or an agent asks for the environment `
+		+ 'first (apps.environments.put waits for a person) and writes it once it exists'
 }
 
 /** The answer of a routed write: it did not apply, and the message names the link, so an older client shows it too. */

@@ -21,7 +21,7 @@ import type {
 } from './kind'
 import { REQUEST_SECRET_LABEL_PREFIX } from './kinds/secrets'
 import { PRODUCTION_REQUEST_KINDS } from './production'
-import { decidersOf, jsonDigest, judging, reachOf, refusingEnvironment, requestCategory, requesterOf } from './rules'
+import { decidersOf, jsonDigest, judging, refusingEnvironment, requestCategory, requesterOf, requestReachOf } from './rules'
 
 /** What the row says when an execution threw: its outcome was not observed. Never the error itself, which may carry a secret. */
 const UNKNOWN_OUTCOME = 'the execution did not report its outcome; Control follows its operation'
@@ -31,11 +31,16 @@ const UNKNOWN_OUTCOME = 'the execution did not report its outcome; Control follo
  * approval applies at execution), or null when it does. The request is then closed `stale`, never executed, and the agent
  * asks again under the stricter policy.
  */
-async function stricterPolicy(repositories: Pick<ControlRepositories, 'registry'>, row: ApprovalRequestRow): Promise<string | null> {
-	const reach = await reachOf(repositories.registry, { appId: row.app_id, env: row.env })
+async function stricterPolicy(
+	repositories: Pick<ControlRepositories, 'registry'>,
+	row: ApprovalRequestRow,
+	kind: RequestKind,
+): Promise<string | null> {
+	const reach = await requestReachOf(repositories.registry, { appId: row.app_id, env: row.env }, kind)
 	if (reach === null) {
-		return row.env === ALL_ENVIRONMENTS
-			? `application \`${row.app_id}\` no longer exists`
+		if (row.env === ALL_ENVIRONMENTS) return `application \`${row.app_id}\` no longer exists`
+		return kind.createsEnvironment === true
+			? `environment \`${row.env}\` of \`${row.app_id}\` does not exist and no longer starts protected, or its application is gone`
 			: `environment \`${row.env}\` of \`${row.app_id}\` no longer exists`
 	}
 	if (judging(reach).length === 0) return null
@@ -109,7 +114,7 @@ export async function executeApprovedRequest(c: RequestExecutionContext, kind: R
 		await close('failed', action)
 		return
 	}
-	const stricter = await stricterPolicy(c.repositories, row)
+	const stricter = await stricterPolicy(c.repositories, row, kind)
 	if (stricter !== null) {
 		await close('stale', `${stricter} since it was approved, so it was not executed; ask again`)
 		return
@@ -131,7 +136,7 @@ export async function executeApprovedRequest(c: RequestExecutionContext, kind: R
 	const execution = { requestId: row.id, operationId, signal: lease.signal, lease }
 	let outcome: RequestOutcome
 	try {
-		outcome = await action.execute(c, execution)
+		outcome = await action.execute(c, execution, before)
 	} catch {
 		await requests.markUnknown(row.id, operationId, UNKNOWN_OUTCOME, lease.fence())
 		await auditExecution(c.auth, row, operationId, 'unknown')

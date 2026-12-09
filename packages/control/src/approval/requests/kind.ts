@@ -170,9 +170,10 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	readonly unchanged?: (input: Input, before: Before) => boolean
 	/**
 	 * Execute with the approver's authority (`auth`), the requester recorded beside them on the row. A refusal of the use
-	 * case it reuses is an outcome (`failed`); any other throw leaves the outcome unknown.
+	 * case it reuses is an outcome (`failed`); any other throw leaves the outcome unknown. `before` was read under the
+	 * execution's lease and matched the stored digest, so a write may apply only while it still holds.
 	 */
-	execute(c: RequestExecutionContext, input: Input, execution: RequestExecution): Promise<RequestOutcome>
+	execute(c: RequestExecutionContext, input: Input, execution: RequestExecution, before: Before): Promise<RequestOutcome>
 	/**
 	 * Settle an `unknown` execution of the same operation by observing what it left: a data operation records its own
 	 * steps, a provider's state is compared with `before`, which held when the execution started. Runs in maintenance,
@@ -195,6 +196,20 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 * write; a throw is logged and never retried, and a Control that does not serve the kind skips it.
 	 */
 	readonly discard?: (c: RequestKindContext, input: Input, requestId: string) => Promise<void>
+	/**
+	 * Set when a request of the kind may create the environment it acts at: an absent one that starts protected is then
+	 * judged by its starting protection (`requestReachOf`) instead of refusing the request as absent.
+	 */
+	readonly createsEnvironment?: true
+	/** The part of the input a decider may read as it was sent (a manifest), or null when the input holds none. */
+	readonly raw?: (input: Input) => RequestRaw | null
+}
+
+/** A part of a request's input shown as it was sent, on demand, to a person who may decide it. */
+export interface RequestRaw {
+	readonly label: string
+	/** The text as the page shows it. */
+	readonly text: string
 }
 
 /** One checked input of a kind, its types erased. */
@@ -208,11 +223,14 @@ export interface RequestAction {
 	captureBefore(c: RequestActionContext): Promise<string>
 	/** `full` for a reader who may execute the request; any other sees no before-state, value or fingerprint. */
 	describe(beforeJson: string, full: boolean): ApprovalRequestDescription
-	execute(c: RequestExecutionContext, execution: RequestExecution): Promise<RequestOutcome>
+	/** `beforeJson` is the before-state read for this execution, which matched the stored digest. */
+	execute(c: RequestExecutionContext, execution: RequestExecution, beforeJson: string): Promise<RequestOutcome>
 	/** `beforeJson` is the stored before-state, which held when the execution started. */
 	follow(c: RequestKindContext, execution: RequestExecution, beforeJson: string): Promise<RequestOutcome | { readonly state: 'unknown' }>
 	/** Why `approver` may not approve it, or null (`RequestKindDefinition.refuseApprover`). */
 	refuseApprover(approver: AuthContext): string | null
+	/** The part of the input shown as it was sent (`RequestKindDefinition.raw`), or null. */
+	raw(): RequestRaw | null
 }
 
 /** A request being created: where it acts, and how its kind admits it and holds what it carries. */
@@ -240,6 +258,8 @@ export interface RequestKind {
 	/** The strictest scope any input of the kind takes; an action names the one its input does. */
 	readonly requesterAt?: RequesterAt
 	readonly approverMayDecide?: (approver: RequestApprover, coordinates: RequestCoordinates) => Promise<boolean>
+	/** A request of the kind may create the environment it acts at (`RequestKindDefinition.createsEnvironment`). */
+	readonly createsEnvironment?: true
 	/** Release what a stored request held; a throw is the caller's to log. */
 	readonly discard?: (c: RequestKindContext, request: ApprovalRequestRow) => Promise<void>
 	/**
@@ -271,9 +291,10 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		...requesterAtOf(input),
 		captureBefore: async (c) => canonicalJson(await definition.captureBefore(c, input)),
 		describe: (beforeJson, full) => definition.describe(input, full ? definition.before.parse(JSON.parse(beforeJson)) : null),
-		execute: (c, execution) => definition.execute(c, input, execution),
+		execute: (c, execution, beforeJson) => definition.execute(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
 		follow: (c, execution, beforeJson) => definition.follow(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
 		refuseApprover: (approver) => definition.refuseApprover?.(approver, input) ?? null,
+		raw: () => definition.raw?.(input) ?? null,
 	})
 	const strictest = typeof requesterAt === 'function' ? 'global' : requesterAt
 	const discard = definition.discard
@@ -285,6 +306,7 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		requesterAction: definition.requesterAction,
 		...(strictest === undefined ? {} : { requesterAt: strictest }),
 		...(definition.approverMayDecide === undefined ? {} : { approverMayDecide: definition.approverMayDecide }),
+		...(definition.createsEnvironment === undefined ? {} : { createsEnvironment: definition.createsEnvironment }),
 		...(unchanged === undefined || asked !== undefined ? {} : {
 			changesNothing: async (c, raw) => {
 				const parsed = read(definition.input, raw)

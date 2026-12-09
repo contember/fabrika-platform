@@ -12,6 +12,7 @@ import {
 	type ApprovalRequestDto,
 	type ApprovalRequestKeyResponse,
 	type ApprovalRequestListResponse,
+	type ApprovalRequestRawResponse,
 	type ApprovalRequestState,
 	type ApprovalStepUpChallenge,
 	CONTROL_ACTIONS,
@@ -51,6 +52,7 @@ import {
 	refusingEnvironment,
 	type RequestDeciders,
 	requesterOf,
+	requestReachOf,
 	requestTtlHoursOf,
 } from './rules'
 
@@ -61,6 +63,8 @@ export interface ApprovalRequestReadContext {
 	readonly consoleOrigin?: string
 	/** The kinds served; the production registry when absent. */
 	readonly kinds?: RequestKindRegistry
+	/** The request the read arrived on: the input as it was sent is shown only to a person in the console. */
+	readonly admission?: ConsoleAdmission
 	/** IAM as the caller, with their console token: what they administer there, and the change an IAM kind makes. */
 	readonly iamApprover?: IamApprover
 }
@@ -146,7 +150,7 @@ export async function createApprovalRequestUseCase(
 		}
 		fail(404, env === ALL_ENVIRONMENTS ? 'app not found' : 'app env not found')
 	}
-	const reach = await reachOf(c.repositories.registry, asked.coordinates)
+	const reach = await requestReachOf(c.repositories.registry, asked.coordinates, kind)
 	if (reach === null) fail(404, env === ALL_ENVIRONMENTS ? 'app not found' : 'app env not found')
 	const refusing = refusingEnvironment(reach, kind.category)
 	if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, kind.category))
@@ -287,7 +291,7 @@ async function pendingRequestDecision(
 	}
 	if (row.input_digest !== input.inputDigest) fail(409, 'the request is not the one the page showed; reload it and decide again')
 	if (row.deadline <= nowOf(c)) fail(410, expiredMessage(row))
-	return { kind: 'pending', approver, row, deciders: await requestDeciders(c.repositories, row) }
+	return { kind: 'pending', approver, row, deciders: await requestDeciders(c, row) }
 }
 
 /**
@@ -462,8 +466,8 @@ async function requireApproverMayExecute(c: ApprovalRequestReadContext, kind: Ki
 	}
 }
 
-async function requestDeciders(repositories: Pick<ControlRepositories, 'registry'>, row: ApprovalRequestRow): Promise<RequestDeciders> {
-	return decidersOf((await reachOf(repositories.registry, { appId: row.app_id, env: row.env })) ?? [], row)
+async function requestDeciders(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<RequestDeciders> {
+	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kindsOf(c).get(row.kind))) ?? [], row)
 }
 
 async function auditDecision(
@@ -552,7 +556,7 @@ function storedResult(text: string | null): JsonValue | undefined {
 }
 
 export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<ApprovalRequestDto> {
-	const who = await requestDeciders(c.repositories, row)
+	const who = await requestDeciders(c, row)
 	const kind = kindsOf(c).get(row.kind)
 	const action = actionOf(kind, row)
 	// A request whose input this Control cannot read takes the kind's strictest scope.
@@ -567,6 +571,8 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	const description = describe(c, row, kind, full)
 	const reached = row.env === ALL_ENVIRONMENTS ? await reachFact(c, row) : null
 	const delivery = row.state === 'executed' ? await deliveryOf(c, row) : null
+	const raw = full && typeof action !== 'string' ? action.raw() : null
+	const rawShown = raw !== null && isConsolePerson(c.auth, c.admission) && (await mayDecide(c, row).catch(unlessIamUnreachable))
 	return {
 		id: row.id,
 		kind: row.kind,
@@ -604,7 +610,28 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 		...(result === undefined ? {} : { result }),
 		...(row.error === null ? {} : { error: row.error }),
 		...(delivery === null ? {} : { delivery }),
+		...(raw === null || !rawShown ? {} : { raw: { label: raw.label, bytes: new TextEncoder().encode(raw.text).length } }),
 	}
+}
+
+/**
+ * The part of a request's input its kind shows as it was sent (a manifest), to a person in the console who may decide
+ * the request and carry it out (`mayExecute`); anyone else, and a request whose kind shows none, is answered as for an absent request.
+ */
+export async function getApprovalRequestRawUseCase(c: ApprovalRequestReadContext, id: string): Promise<ApprovalRequestRawResponse> {
+	const row = await c.repositories.approvalRequests.get(id)
+	// Only a person in the console decides, so no bearer reads what it could not decide on.
+	if (row === null || !isConsolePerson(c.auth, c.admission) || !(await decides(c, row))) fail(404, 'approval request not found')
+	const kind = kindsOf(c).get(row.kind)
+	const action = actionOf(kind, row)
+	if (kind === undefined || typeof action === 'string') fail(404, 'this request shows no input as it was sent')
+	const requester = requesterOfKind(kind, action.requesterAt)
+	if (!(await mayExecute(approverOf(c), requester, { appId: row.app_id, env: row.env }).catch(unlessIamUnreachable))) {
+		fail(404, 'approval request not found')
+	}
+	const raw = action.raw()
+	if (raw === null) fail(404, 'this request shows no input as it was sent')
+	return { label: raw.label, text: raw.text }
 }
 
 /** Whether the key an executed request issued still waits for its requester; never the key itself. */

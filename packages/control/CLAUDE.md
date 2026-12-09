@@ -1086,9 +1086,13 @@ other environment, before the provider prepares anything, and the write maps a r
   a variable put; never a secret) applies as under `off`; otherwise `createApprovalRequestUseCase` stores the
   procedure's input as that kind's request and the call
   answers 409 `approval_requested` (`ControlApiError` with `data` `{ id, url, state, fingerprint? }`, the link in the
-  message), never 200. A new environment has no request to wait in: a write whose environment does not exist but
-  `startsProtected` (`prod`, or a kept protection) is a 403 for a non-person, and `register` keeps the person rules
-  above. Anything else the write names that does not exist goes to its use case, which answers the 404.
+  message), never 200. On an environment that does not exist but `startsProtected` (`prod`, or a kept protection), only
+  a kind with `createsEnvironment` (the put) becomes a request, judged by `getStartingProtection` (`requestReachOf`,
+  `rules.ts`); any other non-person's write there is a 403, and `register` keeps the person rules above. The put's
+  request binds the absence, the starting protection and the provider's `describeArtifact` and declared names, and
+  `approvals.requests.raw` answers its target and manifest (`RequestKindDefinition.raw`) to a person in the console who
+  decides it and may carry it out. Its execution hands the put the before-state it judged (`putAppEnvUseCase`'s
+  `bound`), so an environment that appeared meanwhile is refused, not overwritten. Anything else the write names that does not exist goes to its use case, which answers the 404.
   `approval-gate-coverage.test.ts` dispatches each judged mutation under `refuse`.
 - **Every other action of a non-person that waits is an `approval_requests` row (ADR-0083 §8, `src/approval/requests/`).**
   A kind (`kind.ts`, `requestKind`) owns its input and before-state schemas, its coordinates, the action the requester
