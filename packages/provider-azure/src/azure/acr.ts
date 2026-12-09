@@ -21,7 +21,7 @@ const NAMESPACE = 'Microsoft.ContainerRegistry'
 /** A registry's name: 5 to 50 letters and digits. */
 const REGISTRY = /^[A-Za-z0-9]{5,50}$/
 /** A run's id, which the registry chooses. */
-const RUN_ID = /^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,63}$/
+const RUN_ID = /^(?=.{1,64}$)[A-Za-z0-9](?:-?[A-Za-z0-9])*$/
 /** A repository's name: lowercase words joined by `.`, `_`, `-` or `/`, at most 255. */
 const REPOSITORY = /^(?=.{1,255}$)[a-z0-9]+(?:[._/-][a-z0-9]+)*$/
 /** An image's tag. */
