@@ -7,7 +7,7 @@
  * either end. A container app's name refuses `--` (it joins the app's name to a revision's suffix), `_` and `.`, and
  * the names join the two parts with `-` and `/`.
  */
-const NAME_PART = /^[a-z0-9](?:-?[a-z0-9]){0,61}$/
+const NAME_PART = /^(?=.{1,28}$)[a-z0-9](?:-?[a-z0-9])*$/
 /** A container app's and a job's name hold at most 32 characters. */
 const MAX_APP_NAME = 32
 /** A revision's suffix: a letter, then letters and digits, 24 characters at most here. */
