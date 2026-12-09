@@ -1,6 +1,6 @@
 {
 	"name": "@fabrika/runner-container",
-	"version": "0.9.0-dev.84",
+	"version": "0.9.0-dev.85",
 	"private": true,
 	"type": "module",
 	"exports": {

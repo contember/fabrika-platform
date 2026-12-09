@@ -7,7 +7,7 @@ provides: [platform, private-services, managed-deploy]
 requires: [bun, postgres]
 recommends: []
 conflicts: [cloudflare]
-npm: ["@fabrika/provider-zerops@0.9.0-dev.84", "@fabrika/app@0.9.0-dev.84", "@fabrika/cli@0.9.0-dev.84"]
+npm: ["@fabrika/provider-zerops@0.9.0-dev.85", "@fabrika/app@0.9.0-dev.85", "@fabrika/cli@0.9.0-dev.85"]
 status: wip
 sources:
   - where: "examples/zerops-app/fabrika.config.ts + zerops.yaml in fabrika-platform"
