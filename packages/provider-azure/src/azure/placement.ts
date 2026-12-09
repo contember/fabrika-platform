@@ -31,9 +31,10 @@ export const REPOSITORY_READER_ROLE = 'b93aa761-3e63-49ed-ac28-beffa264f7ac'
 export const ENVIRONMENT_DELEGATION = 'Microsoft.App/environments'
 
 const NAME = /^[a-z0-9](?:-?[a-z0-9]){0,31}$/
-const NETWORK_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,62}[A-Za-z0-9_])?$/
-const IDENTITY_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/
-const LOCATION = /^[a-z][a-z0-9]{2,39}$/
+/** The forms of a virtual network's name, an identity's and a location's; the installation's model reads them here. */
+export const NETWORK_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,62}[A-Za-z0-9_])?$/
+export const IDENTITY_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/
+export const LOCATION = /^[a-z][a-z0-9]{2,39}$/
 const REGISTRY = /^[a-z0-9]{5,50}$/
 const REPOSITORY = /^(?=.{1,255}$)[a-z0-9]+(?:[._/-][a-z0-9]+)*$/
 const PRINCIPAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/

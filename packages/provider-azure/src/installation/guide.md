@@ -1,0 +1,88 @@
+# Installing fabrika on Azure
+
+**Under construction.** Nothing here has been run against a subscription, and the steps below do not yet make a
+running installation: they make its foundation and name what is still missing. Do not plan a production installation on
+this page. What the provider takes from Microsoft's documentation alone, and the checks a first live installation owes,
+are listed in `docs/reference/azure-platform.md`.
+
+## What an installation is on Azure
+
+- **One resource group** of its own, in one subscription and one location. Control is given rights over all of it, so it
+  holds nothing else.
+- **A virtual network.** Each namespace is a Container Apps managed environment in a subnet of its own, which Control
+  makes. Applications of one namespace reach each other and nothing reaches them from outside.
+- **A container registry** with no admin user. Control builds each application's image in it (a registry task) and
+  each application environment pulls its own repository, and no other, through an identity of its own.
+- **Control's user-assigned managed identity.** Control holds no key: it reads tokens for this identity from its
+  container's identity endpoint.
+
+## What is built, and what is not
+
+Built: the foundation's template, Control's composition for Azure, the namespace's managed environment, an
+environment's pull identity, and the deploy of a contract application without a database, jobs or files.
+
+Not built: the platform's own services on Azure (IAM, Control, Operations, their database and storage), the
+namespace's proxy with its public hosts and certificates, `install`, `upgrade`, `admin`, the sidecar repository and its
+workflow. So today nothing serves the console, and an application deployed into a namespace is reachable only inside it.
+
+## The foundation
+
+1. Choose the subscription, a new resource group, the location and a registry name (5 to 50 lowercase letters and
+   digits, unique across Azure). The virtual network is `fabrika` on `10.80.0.0/16` and Control's identity is
+   `fabrika-control` unless you name others.
+2. Print the template. This calls nothing:
+
+   ```bash
+   fabrika platform plan --provider=azure \
+     --subscription-id=<uuid> --resource-group=<name> --location=<location> --registry=<name> > foundation.json
+   ```
+
+3. Read `foundation.json`. It holds five resources: the virtual network, the registry, the identity, and two role
+   assignments for the identity.
+4. Create the resource group and deploy the template into it with your own tools and your own sign-in, for example
+   `az group create` and `az deployment group create --template-file foundation.json`. fabrika runs neither for you.
+   The deployment needs the right to assign roles in the group (Owner, or User Access Administrator beside
+   Contributor).
+5. Keep the deployment's two outputs: `controlClientId` is Control's `FABRIKA_AZURE_CLIENT_ID`, and
+   `controlIdentityId` is the identity Control's container app is given.
+
+**Deploy the template once.** Whether a second deployment leaves the subnets Control made in place is not verified: a
+virtual network sent without its subnets has removed them in older API versions. Until that is seen on a live
+installation, change the foundation by hand, not by deploying the template again.
+
+## Control's rights
+
+- `Contributor` on the resource group: registry runs, container apps and jobs, subnets, managed environments and
+  identities. It is broader than Control needs, and it assigns no role. Narrowing it to the resource types Control
+  writes is owed before a production installation.
+- `Role Based Access Control Administrator` on the registry, under a condition: Control may assign and remove one
+  role only (`Container Registry Repository Reader`) and only for service principals. Control gives that role to each
+  environment's identity under a second condition that names the environment's own repository.
+
+The registry is in the `AbacRepositoryPermissions` role assignment mode, the only one that honours a condition on a
+repository. In that mode the classic `AcrPull` and `AcrPush` roles grant nothing.
+
+## Control's variables
+
+Control's process reads these at start and refuses to start without any of them:
+
+- `FABRIKA_AZURE_CLIENT_ID`: the deployment's `controlClientId`.
+- `FABRIKA_AZURE_SUBSCRIPTION_ID`, `FABRIKA_AZURE_RESOURCE_GROUP`, `FABRIKA_AZURE_LOCATION`, `FABRIKA_AZURE_REGISTRY`,
+  `FABRIKA_AZURE_VIRTUAL_NETWORK`: the choices of step 1.
+- `FABRIKA_AZURE_BASE_IMAGE`: the Bun image applications build from, pinned by digest.
+- `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`: Container Apps sets both in a container whose app holds an identity.
+
+## A namespace
+
+A namespace is created through Control (the console; `fabrika namespace` has no Azure options yet), with the `cheap`
+preset and one option: the address prefix of its subnet, `{ "subnetPrefix": "10.80.1.0/27" }`, a /23 to /27 inside the virtual network's range that no
+other subnet overlaps (Azure refuses an overlap). Control makes the subnet and the managed environment and waits for
+it, which takes minutes. Removing a namespace deletes nothing in Azure: delete the managed environment first, then the
+subnet.
+
+## What to check first on a live installation
+
+The list is kept in `docs/reference/azure-platform.md`, "What the first live installation should check first". The
+ones this page depends on: that an application's code gets no token for its pull identity; that a pull through the
+conditioned role works and another environment's repository is refused; that Control, as `Contributor`, can schedule
+a registry run that pushes; and what a second deployment of the template does to the subnets.

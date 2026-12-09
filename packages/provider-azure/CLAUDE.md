@@ -54,6 +54,10 @@ bun test
   (retryable). `prepareRegistration` makes an environment's pull identity and its right to read its own repository.
   No proxy, hosts or `republish` yet. **`azure/placement.ts`** is its client: subnets, managed environments,
   identities and the conditioned role assignment, each provisioning state an open word.
+- **`installation/`** (`@fabrika/provider-azure/installation`): `installationCli` with `plan` and `guide` only, neither
+  of which calls Azure. `model.ts` checks an operator's choices, `template.ts` renders the foundation's Resource
+  Manager template from them (network, registry, Control's identity and its two role assignments), `guide.md` is the
+  operator's procedure and says plainly what is not built. A new command goes into `COMMANDS` and the usage together.
 - **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container
   runs as, for one resource (`ARM_TOKEN_RESOURCE`). One `GET` to `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, both read
   from the environment at each fetch; `http:` only to the loopback or a link-local address (`isIdentityEndpoint`). A

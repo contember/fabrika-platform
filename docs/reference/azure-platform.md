@@ -35,11 +35,20 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
   repository alone, by a role assignment under a condition, which only a registry in the `rbac-abac` role assignment
   mode honours.
 
-Not built: the namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet), the
-database, jobs and files of a contract, the installation template with `platform install`, Control's composition
-root. The installation template owes the namespace step three things: the virtual network, a registry in the
-`rbac-abac` mode, and for Control's identity the right to write subnets, managed environments, identities and role
-assignments limited to the repository reader role. Until the composition root exists, no installation can deploy.
+- `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
+- `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
+  and the operator's guide (`fabrika platform guide --provider=azure`). The template holds the virtual network, the
+  registry in the `AbacRepositoryPermissions` mode, Control's identity, and its two role assignments: `Contributor` on
+  the installation's resource group, and the right to assign one role, the repository reader, on the registry.
+
+Not built: the platform's own services on Azure (IAM, Control, Operations, their database and storage), the
+namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet), the database, jobs
+and files of a contract, and `platform install`, `upgrade` and `admin`. So no installation runs yet.
+
+Open points of the foundation, none verified: `Contributor` is broader than Control needs and is owed a narrower
+role; whether it is enough to schedule a registry run that pushes in the registry's mode; and whether a second
+deployment of the template leaves the subnets Control made (a virtual network sent without its subnets has removed
+them in older API versions), which is why the guide says to deploy it once.
 
 ## The managed identity endpoint
 
@@ -131,3 +140,5 @@ assignments limited to the repository reader role. Until the composition root ex
    that another environment's is refused.
 9. A managed environment's `PUT` in a delegated /27 subnet, its provisioning states on the way, and a second
    environment's subnet with an overlapping prefix.
+10. The foundation's template: that it deploys, that Control's identity can schedule a registry run that pushes, that
+    it can assign the repository reader role and no other, and what a second deployment does to existing subnets.
