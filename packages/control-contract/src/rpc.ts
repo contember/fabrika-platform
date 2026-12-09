@@ -14,6 +14,7 @@ import type {
 	ApprovalRequestIdInput,
 	ApprovalRequestKeyResponse,
 	ApprovalRequestListResponse,
+	ApprovalRequestRawResponse,
 	CreateApprovalRequestInput,
 	CreateApprovalRequestResponse,
 	DecideApprovalRequestInput,
@@ -333,6 +334,8 @@ export interface ControlRpcContract {
 			challenge: RpcProcedure<ApprovalRequestChallengeInput, ApprovalStepUpChallenge>
 			/** The key an executed `credentials` request issued, to its requester's own principal and client, once. */
 			fetchKey: RpcProcedure<ApprovalRequestIdInput, ApprovalRequestKeyResponse>
+			/** The part of a request's input shown as it was sent, to a person who may decide and carry it out. */
+			raw: RpcProcedure<ApprovalRequestIdInput, ApprovalRequestRawResponse>
 		}
 		/** A commit's access change approved ahead of its deploy, entry by subject (ADR-0050 §5). */
 		plans: {

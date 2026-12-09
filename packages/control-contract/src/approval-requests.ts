@@ -108,6 +108,17 @@ export interface ApprovalRequestDto {
 	error?: string
 	/** Where the key an executed `credentials` request issued stands; absent for every other request. */
 	delivery?: ApprovalRequestDeliveryDto
+	/**
+	 * A part of the input the request shows as it was sent (an environment's manifest), present only for a person who may
+	 * decide and carry it out; `approvals.requests.raw` reads it.
+	 */
+	raw?: { label: string; bytes: number }
+}
+
+/** The part of a request's input shown as it was sent (`ApprovalRequestDto.raw`). */
+export interface ApprovalRequestRawResponse {
+	label: string
+	text: string
 }
 
 /**

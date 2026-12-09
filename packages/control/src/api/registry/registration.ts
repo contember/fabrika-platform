@@ -228,7 +228,7 @@ export function registrationResourceClaims(provider: ControlProvider, registrati
 }
 
 export async function resolveRegistrationNamespace(
-	c: RegistryUseCaseContext,
+	c: Pick<RegistryUseCaseContext, 'repositories' | 'provider'>,
 	namespaceIdInput: string | null | undefined,
 	appId: string,
 	env: string,

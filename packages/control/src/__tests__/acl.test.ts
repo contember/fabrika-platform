@@ -242,11 +242,11 @@ describe('ACL enforcement (resolved auth context)', () => {
 			rpcRequest('apps.environments.put', { appId: 'app', env, environment: { ...envelopes, ...(triggerRef === undefined ? {} : { triggerRef }) } })
 		const key = makeDeps(service).deps
 		await key.repositories.registry.createApp({ id: 'app', repoUrl: 'github.com/acme/app', defaultBranch: 'main' })
-		// A new environment that starts protected has no request to wait in: the gate refuses a key's put, with or without a trigger ref.
+		// A key's put of a new environment that starts protected waits for a person as a request, with or without a trigger ref.
 		for (const triggerRef of ['refs/heads/unreviewed', undefined]) {
-			const created = await rpcResult(put('prod', triggerRef), key)
-			expect(created.status).toBe(403)
-			expect(await created.text()).toContain('environment `prod` starts protected')
+			const created = await rpcResult(put('prod', triggerRef), key, { consoleOrigin: ORIGIN })
+			expect(created.status).toBe(409)
+			expect(await created.text()).toContain('it waits for a person')
 		}
 		expect(await key.repositories.registry.getAppEnv('app', 'prod')).toBeNull()
 		// A new environment that starts unprotected takes a key.
@@ -285,11 +285,11 @@ describe('ACL enforcement (resolved auth context)', () => {
 			expect((await rpcResult(put('prod', 'app.attacker.example'), deps, { consoleOrigin: ORIGIN })).status).toBe(409)
 			expect((await rpcResult(put('prod', null), deps, { consoleOrigin: ORIGIN })).status).toBe(409)
 			expect((await deps.repositories.registry.getAppEnv('app', 'prod'))?.domain).toBe('app.example.com')
-			// A new environment that starts protected has no request to wait in, so the gate refuses a key's put of it.
+			// A key's put of a new environment that starts protected waits for a person as a request, and creates nothing.
 			await deps.repositories.registry.deleteAppEnv('app', 'prod')
-			const created = await rpcResult(put('prod', 'app.attacker.example'), deps)
-			expect(created.status).toBe(403)
-			expect(await created.text()).toContain('environment `prod` starts protected')
+			const created = await rpcResult(put('prod', 'app.attacker.example'), deps, { consoleOrigin: ORIGIN })
+			expect(created.status).toBe(409)
+			expect(await created.text()).toContain('it waits for a person')
 			expect(await deps.repositories.registry.getAppEnv('app', 'prod')).toBeNull()
 			// An unprotected environment takes a key, a cleared domain included.
 			const other = await seeded(caller)
@@ -334,11 +334,11 @@ describe('ACL enforcement (resolved auth context)', () => {
 			const deps = await seeded(caller)
 			expect((await rpcResult(put('prod', 'https://attacker.example'), deps, { consoleOrigin: ORIGIN })).status).toBe(409)
 			expect((await deps.repositories.registry.getAppEnv('app', 'prod'))?.public_origin).toBe('https://app.example.com')
-			// A new environment that starts protected has no request to wait in, so the gate refuses a key's put of it.
+			// A key's put of a new environment that starts protected waits for a person as a request, and creates nothing.
 			await deps.repositories.registry.deleteAppEnv('app', 'prod')
-			const created = await rpcResult(put('prod', 'https://attacker.example'), deps)
-			expect(created.status).toBe(403)
-			expect(await created.text()).toContain('environment `prod` starts protected')
+			const created = await rpcResult(put('prod', 'https://attacker.example'), deps, { consoleOrigin: ORIGIN })
+			expect(created.status).toBe(409)
+			expect(await created.text()).toContain('it waits for a person')
 			expect(await deps.repositories.registry.getAppEnv('app', 'prod')).toBeNull()
 			// An unprotected environment takes a key, a cleared origin included.
 			const other = await seeded(caller)

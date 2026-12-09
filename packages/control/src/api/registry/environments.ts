@@ -1,5 +1,5 @@
 import type { AppEnvDto, ListResponse, OkResponse, PutAppEnvRequest, RotateTokenKeyResponse } from '@fabrika/control-contract'
-import type { ControlProvider, ProviderApp, ProviderRegistration } from '@fabrika/provider-contract'
+import type { ControlProvider, ProviderApp, ProviderDeploymentNamespace, ProviderRegistration } from '@fabrika/provider-contract'
 import {
 	requireHumanForProtectedDelete,
 	requirePersonToPointDomain,
@@ -73,19 +73,7 @@ export async function putAppEnvUseCase(c: RegistryUseCaseContext, appId: string,
 			fail(409, `environment ${env} is suspended; resume it before it changes deployment namespace`)
 		}
 	}
-	const requested: ProviderRegistration = {
-		app: toProviderApp(app),
-		environment: {
-			appId,
-			env,
-			...(kind === 'dev' ? { kind } : {}),
-			...(input.domain === undefined || input.domain === null ? {} : { domain: input.domain }),
-			...(publicOrigin === null ? {} : { publicOrigin }),
-			...(namespace === undefined ? {} : { namespace }),
-			target: input.target,
-			artifact: input.artifact,
-		},
-	}
+	const requested = requestedRegistration(app, env, kind, input, publicOrigin, namespace)
 	// Claimed from the REQUESTED registration, before the provider is called at all — the same order
 	// `register` uses. A registration the provider refuses on its face — a proxy target with no domain —
 	// must not reach `prepareRegistration`, which creates provider services.
@@ -168,8 +156,55 @@ export async function putAppEnvUseCase(c: RegistryUseCaseContext, appId: string,
 	return toAppEnvDto(row)
 }
 
+/** The registration a put asks the provider for, before the provider prepares it. */
+function requestedRegistration(
+	app: AppRow,
+	env: string,
+	kind: AppEnvRow['kind'],
+	input: PutAppEnvRequest,
+	publicOrigin: string | null,
+	namespace: ProviderDeploymentNamespace | undefined,
+): ProviderRegistration {
+	return {
+		app: toProviderApp(app),
+		environment: {
+			appId: app.id,
+			env,
+			...(kind === 'dev' ? { kind } : {}),
+			...(input.domain === undefined || input.domain === null ? {} : { domain: input.domain }),
+			...(publicOrigin === null ? {} : { publicOrigin }),
+			...(namespace === undefined ? {} : { namespace }),
+			target: input.target,
+			artifact: input.artifact,
+		},
+	}
+}
+
 /** What the admission of a put reads: the registry and the provider, never the caller. */
 type RegistryAdmissionContext = Pick<RegistryUseCaseContext, 'repositories' | 'provider'>
+
+/**
+ * The checks of a put that creates `env`, which read the registry and the provider but write nothing and call no
+ * provider effect, without the person rules: an approval request of the creation runs them when it is asked for, and
+ * the put runs them all again as its approver.
+ */
+export async function admitNewAppEnvPut(
+	c: RegistryAdmissionContext & Pick<RegistryUseCaseContext, 'reservedHosts'>,
+	app: AppRow,
+	env: string,
+	input: PutAppEnvRequest,
+): Promise<void> {
+	assertAppEnvironmentPart('environment', env)
+	assertNewEnvironmentName(env)
+	assertProxyDomain(input.domain)
+	const triggerRef = triggerRefInput(input.triggerRef)
+	assertCrossOrigins(input.crossOrigins ?? [], input.domain ?? null)
+	const kind = await admitAppEnvPut(c, app, env, null, input, triggerRef)
+	await assertDomainAvailable(c, { appId: app.id, env, kind }, input.domain)
+	const publicOrigin = canonicalOrigin(input.publicOrigin, null)
+	const namespace = await resolveRegistrationNamespace(c, input.namespaceId, app.id, env, null)
+	registrationResourceClaims(c.provider, requestedRegistration(app, env, kind, input, publicOrigin, namespace))
+}
 
 /**
  * A put's checks of a dev environment, an authoring target and its trigger ref, which read the registry but call no

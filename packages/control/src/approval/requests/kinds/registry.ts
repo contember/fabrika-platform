@@ -3,17 +3,20 @@
 // an absent public origin, cross-origin list, namespace or authoring flag keeps it, and the target and artifact are
 // replaced. It executes through the put's use case as the approver, the provider's `prepareRegistration` included, and
 // binds the environment's `generation` beside every field the put writes, the target and artifact by their digests.
+// A put of an environment that does not exist yet but starts protected creates it (`createsEnvironment`): it binds that
+// the environment is still absent, the protection it starts with and what the provider says the registration creates,
+// and the page shows that summary, with the manifest itself on demand (`raw`).
 // `apps.update` is a patch with the value each field held when the request was made, shown before → after; naming the
 // repository or its GitHub binding takes global `app.manage`, of the requester and of the approver alike.
 
 import { canonicalJson, sha256Hex } from '@fabrika/auth-core'
-import { ALL_ENVIRONMENTS, APP_ENV_KINDS, CONTROL_ACTIONS } from '@fabrika/control-contract'
+import { ALL_ENVIRONMENTS, APP_ENV_KINDS, type ApprovalRequestDescription, CONTROL_ACTIONS } from '@fabrika/control-contract'
 import type { ProviderEnvelope } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { parseStoredEnvelope, providerEnvelopeSchema } from '../../../api/provider-envelope'
 import { updateAppUseCase } from '../../../api/registry/apps'
-import { admitAppEnvPut, putAppEnvUseCase } from '../../../api/registry/environments'
+import { admitAppEnvPut, admitNewAppEnvPut, putAppEnvUseCase } from '../../../api/registry/environments'
 import { assertCrossOrigins, assertProxyDomain, canonicalOrigin, triggerRefInput } from '../../../api/registry/validation'
 import { appEnvCrossOrigins, type AppEnvRow, type AppRow } from '../../../db'
 import { normalizeRepoUrl } from '../../../github/triggers/push-event'
@@ -51,7 +54,33 @@ const environmentFields = z.object({
 type EnvironmentFields = z.infer<typeof environmentFields>
 
 /** What an environment put binds: its `generation`, and every field the put writes as it is now. */
-const environmentBefore = z.object({ generation: z.number(), fields: environmentFields })
+const existingBefore = z.object({ generation: z.number(), fields: environmentFields })
+
+/**
+ * What a put that creates the environment binds: that it is still absent, the protection it starts with
+ * (`getStartingProtection`), and what the provider says the registration creates, which the page shows. Each is read
+ * from the input and the registry, so it holds until the environment, its tombstone or the provider's release changes.
+ */
+const absentBefore = z.object({
+	absent: z.literal(true),
+	starting: z.object({
+		protected: z.number(),
+		revision: z.number(),
+		categories: z.string().nullable(),
+		policy: z.string().nullable(),
+		settings: z.string().nullable(),
+	}),
+	created: z.object({
+		services: z.array(z.object({ name: z.string(), type: z.string() })),
+		contractDigest: z.string().optional(),
+	}).nullable(),
+	secrets: z.array(z.string()).nullable(),
+	variables: z.array(z.string()).nullable(),
+})
+type AbsentBefore = z.infer<typeof absentBefore>
+
+const environmentBefore = z.union([existingBefore, absentBefore])
+type EnvironmentBefore = z.infer<typeof environmentBefore>
 
 type EnvironmentField = keyof EnvironmentFields
 
@@ -110,18 +139,30 @@ function writtenBy(body: EnvironmentBody, now: EnvironmentFields): EnvironmentFi
 	}
 }
 
-async function requireAppEnv(c: RequestKindContext, input: PutEnvironmentInput): Promise<AppEnvRow> {
-	return (await c.repositories.registry.getAppEnv(input.appId, input.env)) ?? fail(404, 'app env not found')
+/** The fields a new environment holds before a put writes it: what the put's absences keep. */
+const NEW_ENVIRONMENT: EnvironmentFields = {
+	triggerRef: null,
+	domain: null,
+	publicOrigin: null,
+	crossOrigins: [],
+	namespaceId: null,
+	authoring: false,
+	target: '',
+	artifact: '',
 }
 
 /**
- * Refuse, when it is asked for, what the put would refuse before it calls the provider. An environment that does not
- * exist yet has nowhere for a request to wait, so its registration is never requested.
+ * Refuse, when it is asked for, what the put would refuse before it calls the provider. An absent environment reaches
+ * here only when it starts protected (`requestReachOf`), and its creation is checked as the put checks it.
  */
 async function admitEnvironmentPut(c: RequestActionContext, input: PutEnvironmentInput): Promise<void> {
-	const appEnv = await requireAppEnv(c, input)
 	const app = (await c.repositories.registry.getApp(input.appId)) ?? fail(404, 'app not found')
+	const appEnv = await c.repositories.registry.getAppEnv(input.appId, input.env)
 	const body = input.environment
+	if (appEnv === null) {
+		await admitNewAppEnvPut(c, app, input.env, body)
+		return
+	}
 	assertProxyDomain(body.domain)
 	const triggerRef = triggerRefInput(body.triggerRef)
 	assertCrossOrigins(body.crossOrigins ?? appEnvCrossOrigins(appEnv), body.domain ?? null)
@@ -144,7 +185,32 @@ function changedFields(now: EnvironmentFields, after: EnvironmentFields): readon
 	return ENVIRONMENT_FIELDS.filter((field) => !sameFields(now, after, field))
 }
 
-export const putEnvironmentKind = requestKind<PutEnvironmentInput, z.infer<typeof environmentBefore>>({
+/** What a creation binds, read now: the environment's absence, its starting protection and the provider's summary. */
+async function absentBeforeOf(c: RequestActionContext, input: PutEnvironmentInput): Promise<AbsentBefore> {
+	const starting = await c.repositories.registry.getStartingProtection(input.appId, input.env)
+	const artifact = { artifact: input.environment.artifact }
+	const created = c.provider.describeArtifact?.(artifact)
+	return {
+		absent: true,
+		starting: {
+			protected: starting.protected,
+			revision: starting.protection_revision,
+			categories: starting.approval_categories,
+			policy: starting.approval_policy,
+			settings: starting.approval_settings,
+		},
+		created: created === undefined
+			? null
+			: {
+				services: created.services.map((service) => ({ name: service.name, type: service.type })),
+				...(created.contractDigest === undefined ? {} : { contractDigest: created.contractDigest }),
+			},
+		secrets: c.provider.declaredSecrets?.(artifact)?.slice() ?? null,
+		variables: c.provider.declaredVariables?.(artifact)?.slice() ?? null,
+	}
+}
+
+export const putEnvironmentKind = requestKind<PutEnvironmentInput, EnvironmentBefore>({
 	kind: 'apps.environments.put',
 	category: 'registry',
 	input: putEnvironmentInput,
@@ -152,12 +218,14 @@ export const putEnvironmentKind = requestKind<PutEnvironmentInput, z.infer<typeo
 	coordinates: (input) => ({ appId: input.appId, env: input.env }),
 	requesterAction: CONTROL_ACTIONS.APP_MANAGE,
 	requesterAt: 'app',
+	createsEnvironment: true,
 	admit: admitEnvironmentPut,
 	captureBefore: async (c, input) => {
-		const appEnv = await requireAppEnv(c, input)
+		const appEnv = await c.repositories.registry.getAppEnv(input.appId, input.env)
+		if (appEnv === null) return absentBeforeOf(c, input)
 		return { generation: appEnv.generation, fields: fieldsOf(appEnv) }
 	},
-	unchanged: (input, before) => changedFields(before.fields, writtenBy(input.environment, before.fields)).length === 0,
+	unchanged: (input, before) => 'fields' in before && changedFields(before.fields, writtenBy(input.environment, before.fields)).length === 0,
 	execute: async (c, input, execution) =>
 		outcomeOf(async () => {
 			const row = await putAppEnvUseCase(registryContext(c, execution), input.appId, input.env, input.environment)
@@ -174,16 +242,21 @@ export const putEnvironmentKind = requestKind<PutEnvironmentInput, z.infer<typeo
 	// The put is one write fenced on the generation it read, so an unmoved generation means it did not land.
 	follow: async (c, input, _execution, before) => {
 		const appEnv = await c.repositories.registry.getAppEnv(input.appId, input.env)
-		if (appEnv === null) return { state: 'failed', error: 'the environment no longer exists' }
-		if (appEnv.generation === before.generation) {
-			return { state: 'failed', error: 'the put did not land: the environment is as it was when the execution started; ask again' }
+		if (!('fields' in before)) {
+			if (appEnv === null) return { state: 'failed', error: 'the environment was not created; ask again' }
+		} else {
+			if (appEnv === null) return { state: 'failed', error: 'the environment no longer exists' }
+			if (appEnv.generation === before.generation) {
+				return { state: 'failed', error: 'the put did not land: the environment is as it was when the execution started; ask again' }
+			}
 		}
 		const now = fieldsOf(appEnv)
-		const wanted = writtenBy(input.environment, before.fields)
+		const wanted = writtenBy(input.environment, 'fields' in before ? before.fields : NEW_ENVIRONMENT)
 		// The provider prepares the target and artifact it stores, so only the fields Control writes as asked are compared.
 		const compared: readonly EnvironmentField[] = ['triggerRef', 'domain', 'publicOrigin', 'crossOrigins', 'namespaceId', 'authoring']
 		return observed(compared.every((field) => sameFields(now, wanted, field)), { appId: input.appId, env: input.env })
 	},
+	raw: (input) => ({ label: 'Manifest', text: JSON.stringify(input.environment.artifact.payload, null, 2) }),
 	describe: (input, before) => {
 		const body = input.environment
 		if (before === null) {
@@ -205,6 +278,7 @@ export const putEnvironmentKind = requestKind<PutEnvironmentInput, z.infer<typeo
 				),
 			}
 		}
+		if (!('fields' in before)) return describeCreation(input, before)
 		const after = writtenBy(body, before.fields)
 		const changed = changedFields(before.fields, after)
 		return {
@@ -225,6 +299,52 @@ export const putEnvironmentKind = requestKind<PutEnvironmentInput, z.infer<typeo
 		}
 	},
 })
+
+/**
+ * A creation as a person approves it from a phone: where the environment is reached and what it deploys, what the
+ * provider creates, the secret and variable names it declares, and that approving deploys nothing.
+ */
+function describeCreation(input: PutEnvironmentInput, before: AbsentBefore): ApprovalRequestDescription {
+	const body = input.environment
+	const triggerRef = triggerRefInput(body.triggerRef)
+	const crossOrigins = body.crossOrigins ?? []
+	const names = (list: readonly string[] | null) => list === null ? [] : [list.length === 0 ? ownText('none') : agentText(list.join(', '))]
+	const declared = (label: string, list: readonly string[] | null) => names(list).map((value) => ({ label, value }))
+	const created = before.created
+	return {
+		summary: [ownText(`Create the protected environment ${input.appId}@${input.env}`)],
+		facts: [
+			{
+				label: 'Starts protected',
+				value: ownText(input.env === 'prod' ? 'it is prod, which starts protected' : 'it was protected when it was deleted'),
+			},
+			{ label: 'Domain', value: body.domain === undefined || body.domain === null ? ownText('none') : agentText(body.domain) },
+			...(body.publicOrigin === undefined || body.publicOrigin === null ? [] : [{ label: 'Public origin', value: agentText(body.publicOrigin) }]),
+			...(crossOrigins.length === 0 ? [] : [{ label: 'Cross origins', value: agentText(crossOrigins.join(', ')) }]),
+			{ label: 'Trigger ref', value: triggerRef === null ? ownText('none: it deploys only when a deploy is asked for') : agentText(triggerRef) },
+			...(body.namespaceId === undefined || body.namespaceId === null ? [] : [{ label: 'Deployment namespace', value: agentText(body.namespaceId) }]),
+			{
+				label: 'Services it creates',
+				value: created === null
+					? ownText('the provider does not say; the manifest below names them')
+					: created.services.length === 0
+					? ownText('none')
+					: agentText(created.services.map((service) => `${service.name} (${service.type})`).join(', ')),
+			},
+			...declared('Secrets it declares', before.secrets),
+			...declared('Variables it declares', before.variables),
+			...(created?.contractDigest === undefined ? [] : [{ label: 'Contract', value: agentText(created.contractDigest) }]),
+			{
+				label: 'On approval',
+				value: ownText(
+					'Control registers the environment, sets its approval gates in IAM, and the provider creates its services. Nothing is deployed: '
+						+ 'a deploy an agent asks for waits for a person as its own request, and secret values are set afterwards, each on its own.',
+				),
+			},
+			{ label: 'Manifest', value: ownText(`${envelopeDigest(body.artifact)}, ${canonicalJson(body.artifact).length} bytes`) },
+		],
+	}
+}
 
 function fieldText(value: string | readonly string[] | boolean | null): string {
 	if (value === null) return 'none'
