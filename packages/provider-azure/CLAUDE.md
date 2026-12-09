@@ -20,6 +20,10 @@ bun test
   Azure answers after it; the revision's suffix is derived from `buildToken`).
 - **`authoring.ts`**: `defineApp({ id })` and `isAzureAppConfig`: the config `authoredAppProvider` reads as `azure`,
   under the contract's app id rule.
+- **`resources.ts`**: `azureEnvironmentResources(appId, env)`: the names of one environment's own resources (the
+  container app `e<length of app>-<app>-<env>`, its job `j…`, its repository `fabrika/apps/<app>/<env>`, its identity),
+  never shortened or hashed, so a pair past a container app's 32 characters is refused; `azureRevisionSuffix(runToken)`
+  and `azureImageReference(registry, repository, digest)`.
 - **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container
   runs as, for one resource (`ARM_TOKEN_RESOURCE`). One `GET` to `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, both read
   from the environment at each fetch; `http:` only to the loopback or a link-local address (`isIdentityEndpoint`). A

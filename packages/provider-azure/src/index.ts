@@ -47,3 +47,4 @@ export {
 	type AzureRunCheckpoint,
 	azureRunCheckpointCodec,
 } from './codecs'
+export { type AzureEnvironmentResources, azureEnvironmentResources, azureImageReference, azureRevisionSuffix } from './resources'

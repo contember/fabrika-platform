@@ -1,0 +1,70 @@
+// The names of one application environment's own Azure resources, each derived from its application id and
+// environment alone, never registered (the deploy, the run attempt and the environment's template read them here), so
+// no registration can aim Control's calls at another environment's resources.
+
+/**
+ * An application id or environment name the derived names take: lowercase letters, digits and single hyphens, none at
+ * either end. A container app's name refuses `--` (it joins the app's name to a revision's suffix), `_` and `.`, and
+ * the names join the two parts with `-` and `/`.
+ */
+const NAME_PART = /^[a-z0-9](?:-?[a-z0-9]){0,61}$/
+/** A container app's and a job's name hold at most 32 characters. */
+const MAX_APP_NAME = 32
+/** A revision's suffix: a letter, then letters and digits, 24 characters at most here. */
+const REVISION_SUFFIX_LENGTH = 24
+/** A run's or a build's token: a UUID. */
+const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const REGISTRY = /^[a-z0-9]{5,50}$/
+const REPOSITORY = /^(?=.{1,255}$)[a-z0-9]+(?:[._/-][a-z0-9]+)*$/
+const DIGEST =/^sha256:[0-9a-f]{64}$/
+
+/** One application environment's own Azure resources, each named from its application id and environment alone. */
+export interface AzureEnvironmentResources {
+	/**
+	 * The container app, `e<length of app>-<app>-<env>`: the length keeps a hyphen in the id apart from the one that
+	 * joins it, so no two environments derive one name. It is also the host its proxy reaches it at inside the
+	 * namespace's managed environment.
+	 */
+	readonly containerApp: string
+	/** The manual job that runs a deploy's one-off commands (the migration first), `j<length of app>-<app>-<env>`. */
+	readonly job: string
+	/** The environment's repository in the installation's registry, `fabrika/apps/<app>/<env>`. */
+	readonly repository: string
+	/** The user-assigned identity the app and the job run as and pull with, `fabrika-app-<length of app>-<app>-<env>`. */
+	readonly identity: string
+}
+
+/**
+ * The names of an environment's resources. An id or name outside `NAME_PART`, or a pair too long for a container app's
+ * 32 characters, is refused: a name is never shortened or hashed, so an operator reads the environment off it.
+ */
+export function azureEnvironmentResources(appId: string, env: string): AzureEnvironmentResources {
+	if (!NAME_PART.test(appId) || !NAME_PART.test(env)) {
+		throw new Error('azure: the application id or environment name is not one this provider names resources by')
+	}
+	const joined = `${appId.length}-${appId}-${env}`
+	if (joined.length + 1 > MAX_APP_NAME) throw new Error('azure: the application id and environment name are too long for a container app name')
+	return {
+		containerApp: `e${joined}`,
+		job: `j${joined}`,
+		repository: `fabrika/apps/${appId}/${env}`,
+		identity: `fabrika-app-${joined}`,
+	}
+}
+
+/**
+ * The suffix of the revision one run makes, derived from the run's token alone, so a repeated update names the same
+ * revision: `r` and the token's first 23 hexadecimal digits (92 bits of a UUIDv7, its whole timestamp among them).
+ */
+export function azureRevisionSuffix(runToken: string): string {
+	if (!TOKEN.test(runToken)) throw new Error('azure: the run token is not a UUID')
+	return `r${runToken.replaceAll('-', '').slice(0, REVISION_SUFFIX_LENGTH - 1)}`
+}
+
+/** An image of a registry by digest, the only form a container app or a job is given: `<registry>.azurecr.io/<repository>@<digest>`. */
+export function azureImageReference(registry: string, repository: string, digest: string): string {
+	if (!REGISTRY.test(registry)) throw new Error('azure: the registry is not a registry name')
+	if (!REPOSITORY.test(repository)) throw new Error('azure: the repository is not a repository name')
+	if (!DIGEST.test(digest)) throw new Error('azure: the image digest is not a sha256 digest')
+	return `${registry}.azurecr.io/${repository}@${digest}`
+}
