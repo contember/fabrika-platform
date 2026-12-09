@@ -6,14 +6,14 @@ write a DOM element builder, a router, a cache or a component set of your own: w
 from the kit's components and the theme's tokens in the application's own stylesheet. `app-setup.md` shows the
 dependencies, `tsconfig.json` (`"jsx": "react-jsx"`) and `build-web.ts`.
 
-| Module                       | Holds                                                                                                                                                     |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@fabrika/app/client`        | `createClient(contract, 'api')`: one function per procedure, its answer parsed by the output schema                                                       |
-| `@fabrika/app/client`        | `createGroupClient(groupMount<typeof contract>()('api', { app, prefix }), { tasks })`: some groups; not for the hooks                                     |
+| Module                       | Holds                                                                                                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@fabrika/app/client`        | `createClient(contract, 'api')`: one function per procedure, its answer parsed by the output schema                                                                       |
+| `@fabrika/app/client`        | `createGroupClient(groupMount<typeof contract>()('api', { app, prefix }), { tasks })`: some groups; not for the hooks                                                     |
 | `@fabrika/app/react`         | `FabrikaProvider`, `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload`, `useFetchFile`, `useInvalidate`, `skip`, `useCaller`, `Can`, `FabrikaError` |
-| `@fabrika/app/react/testing` | `installDom`, `type`, `controlByLabel`, `waitForText`: a screen test's DOM and typing                                                                     |
-| `@fabrika/ui`                | the components below, `createRouter`, and `@fabrika/ui/styles.css`                                                                                        |
-| `@fabrika/ui/challenge`      | `Challenge`: the ALTCHA widget of a public procedure's challenge, at `challengeUrl(api.<procedure>)`; needs the `altcha` package (`public-intake.md`)     |
+| `@fabrika/app/react/testing` | `installDom`, `type`, `controlByLabel`, `waitForText`: a screen test's DOM and typing                                                                                     |
+| `@fabrika/ui`                | the components below, `createRouter`, and `@fabrika/ui/styles.css`                                                                                                        |
+| `@fabrika/ui/challenge`      | `Challenge`: the ALTCHA widget of a public procedure's challenge, at `challengeUrl(api.<procedure>)`; needs the `altcha` package (`public-intake.md`)                     |
 
 ## The provider and the routes
 

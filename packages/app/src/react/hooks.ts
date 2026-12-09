@@ -188,7 +188,7 @@ export function useFetchFile<I>(procedure: AttachmentProcedure<I> | FileProcedur
 	return useCallback((...input) => run(input[0]), [run])
 }
 
-const NOTHING_AFTER =(): Promise<void> => Promise.resolve()
+const NOTHING_AFTER = ():Promise<void> => Promise.resolve()
 
 export type MutationResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: FabrikaError }
 
