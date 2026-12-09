@@ -4,34 +4,20 @@
 import { describe, expect, test } from 'bun:test'
 import { REPOSITORY_READER_ROLE } from '../azure/placement'
 import { azurePlanOutput, installationCli, parseAzurePlanArgs, readAzureInstallationGuide } from '../installation'
-import { azureControlVariables, type AzureInstallationChoices, azureInstallationModel } from '../installation/model'
-import { azureFoundationTemplate, CONTRIBUTOR_ROLE, ROLE_ASSIGNER_ROLE, roleAssignerCondition } from '../installation/template'
+import { type AzureInstallationChoices, azureInstallationModel } from '../installation/model'
+import { azureFoundationTemplate, CONTROL_ACTIONS, ROLE_ASSIGNER_ROLE, roleAssignerCondition } from '../installation/template'
 
-const choices: AzureInstallationChoices = {
-	subscriptionId: '0f1e2d3c-4b5a-4968-8776-655443322110',
-	resourceGroup: 'fabrika-prod',
-	location: 'germanywestcentral',
-	registry: 'fabrikaprod',
-}
-const ARGV = ['--subscription-id=0f1e2d3c-4b5a-4968-8776-655443322110', '--resource-group=fabrika-prod', '--location=germanywestcentral']
+const choices: AzureInstallationChoices = { location: 'germanywestcentral', registry: 'fabrikaprod' }
+const ARGV = ['--location=germanywestcentral']
 
 describe('the installation model', () => {
-	test('fills the defaults and names what Control reads', () => {
+	test('fills the defaults', () => {
 		const model = azureInstallationModel(choices)
 		expect(model).toEqual({ ...choices, virtualNetwork: 'fabrika', addressSpace: '10.80.0.0/16', controlIdentity: 'fabrika-control' })
-		expect(azureControlVariables(model)).toEqual({
-			FABRIKA_AZURE_SUBSCRIPTION_ID: choices.subscriptionId,
-			FABRIKA_AZURE_RESOURCE_GROUP: 'fabrika-prod',
-			FABRIKA_AZURE_LOCATION: 'germanywestcentral',
-			FABRIKA_AZURE_REGISTRY: 'fabrikaprod',
-			FABRIKA_AZURE_VIRTUAL_NETWORK: 'fabrika',
-		})
 	})
 
 	test('refuses a choice outside its form, naming the choice and never its value', () => {
 		const cases: readonly (readonly [Partial<AzureInstallationChoices>, string])[] = [
-			[{ subscriptionId: 'NOT-A-UUID' }, 'subscription id'],
-			[{ resourceGroup: 'has space' }, 'resource group'],
 			[{ location: 'Germany West' }, 'location'],
 			[{ registry: 'with-dash' }, 'registry'],
 			[{ virtualNetwork: "net'); drop" }, 'virtual network'],
@@ -59,7 +45,7 @@ describe('the foundation template', () => {
 	const ofType = (type: string) => template.resources.filter((resource) => resource['type'] === type)
 
 	test('holds the network without a subnet, the registry in the conditioned mode, and the identity', () => {
-		expect(template.resources).toHaveLength(5)
+		expect(template.resources).toHaveLength(6)
 		expect(ofType('Microsoft.Network/virtualNetworks')).toMatchObject([
 			{ name: 'fabrika', location: 'germanywestcentral', properties: { addressSpace: { addressPrefixes: ['10.80.0.0/16'] } } },
 		])
@@ -71,22 +57,41 @@ describe('the foundation template', () => {
 			},
 		])
 		expect(ofType('Microsoft.ManagedIdentity/userAssignedIdentities')).toMatchObject([{ name: 'fabrika-control' }])
-		expect(Object.keys(template.outputs)).toEqual(['controlClientId', 'controlIdentityId'])
+		// Every variable of Control's is answered by the deployment: the subscription and the group are where it ran.
+		expect(template.outputs).toMatchObject({
+			FABRIKA_AZURE_SUBSCRIPTION_ID: { value: '[subscription().subscriptionId]' },
+			FABRIKA_AZURE_RESOURCE_GROUP: { value: '[resourceGroup().name]' },
+			FABRIKA_AZURE_LOCATION: { value: 'germanywestcentral' },
+			FABRIKA_AZURE_REGISTRY: { value: 'fabrikaprod' },
+			FABRIKA_AZURE_VIRTUAL_NETWORK: { value: 'fabrika' },
+		})
+		expect(Object.keys(template.outputs)).toContain('FABRIKA_AZURE_CLIENT_ID')
+		expect(Object.keys(template.outputs)).toContain('controlIdentityId')
 	})
 
-	test("gives Control the group's resources, and the right to assign one role only", () => {
+	test('gives Control a role of its own calls in the group, and the right to assign one role only', () => {
+		const [definition] = ofType('Microsoft.Authorization/roleDefinitions')
+		expect(definition).toMatchObject({
+			properties: { type: 'CustomRole', permissions: [{ actions: CONTROL_ACTIONS, dataActions: [] }], assignableScopes: ['[resourceGroup().id]'] },
+		})
+		// No wildcard, no role assignment, and nothing that writes the registry itself or reads a credential of it.
+		for (const action of CONTROL_ACTIONS) {
+			expect(action).not.toContain('*')
+			expect(action).not.toContain('Microsoft.Authorization')
+			expect(action).not.toMatch(/registries\/(write|delete|listCredentials|regenerateCredential|tokens|scopeMaps|generateCredentials)/)
+			expect(action).not.toMatch(/(listSecrets|listKeys|delete)/i)
+		}
 		const [contributor, assigner] = ofType('Microsoft.Authorization/roleAssignments')
+		const roleName = "guid(resourceGroup().id, 'fabrika-control', 'role')"
+		expect(definition?.['name']).toBe(`[${roleName}]`)
 		expect(contributor).toMatchObject({
-			properties: {
-				roleDefinitionId: `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${CONTRIBUTOR_ROLE}')]`,
-				principalType: 'ServicePrincipal',
-			},
+			properties: { roleDefinitionId: `[resourceId('Microsoft.Authorization/roleDefinitions', ${roleName})]`, principalType: 'ServicePrincipal' },
 		})
 		// The group's role carries no condition and no scope of its own; the registry's carries both.
 		expect(contributor).not.toHaveProperty('scope')
 		expect(contributor?.['properties']).not.toHaveProperty('condition')
 		expect(assigner).toMatchObject({
-			scope: "[resourceId('Microsoft.ContainerRegistry/registries', 'fabrikaprod')]",
+			scope: 'Microsoft.ContainerRegistry/registries/fabrikaprod',
 			properties: {
 				roleDefinitionId: `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${ROLE_ASSIGNER_ROLE}')]`,
 				principalType: 'ServicePrincipal',

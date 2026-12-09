@@ -46,7 +46,8 @@ bun test
 - **`control.ts`**: `createAzureControlProvider(options)`: the `ControlProvider`. The target is the installation's
   (Control's composition), never a registrant's; the Container Apps environment comes from the environment's
   namespace (`checkAzureNamespaceTarget`); secrets are the container app's own, carried by the revision's PUT. It
-  deploys a contract application without a database, jobs or files. Nothing composes it into Control yet, so no installation deploys with it.
+  deploys a contract application without a database, jobs or files. `packages/control/src/azure/` composes it into
+  Control; no installation runs that yet.
 - **`namespace.ts`**: `azureNamespaceCapabilities(options)`: a namespace is a managed environment in its own subnet of
   the installation's network, both named from its id and environment (`azureNamespaceResources`), the subnet's prefix
   the one thing its operator chooses. `provision` and `reconcile` are one pass that makes what is absent, writes
@@ -56,8 +57,10 @@ bun test
   identities and the conditioned role assignment, each provisioning state an open word.
 - **`installation/`** (`@fabrika/provider-azure/installation`): `installationCli` with `plan` and `guide` only, neither
   of which calls Azure. `model.ts` checks an operator's choices, `template.ts` renders the foundation's Resource
-  Manager template from them (network, registry, Control's identity and its two role assignments), `guide.md` is the
-  operator's procedure and says plainly what is not built. A new command goes into `COMMANDS` and the usage together.
+  Manager template from them (network, registry, Control's identity, its custom role and two role assignments), `guide.md` is
+  the operator's procedure and says plainly what is not built. A new command goes into `COMMANDS` and the usage
+  together. **A new Resource Manager call of any client adds its action to `CONTROL_ACTIONS` in `template.ts`**, or
+  Azure refuses it on an installation: the role holds no wildcard on purpose.
 - **`azure/identity.ts`**: `managedIdentityTokens(options)`: the bearer tokens of the managed identity the container
   runs as, for one resource (`ARM_TOKEN_RESOURCE`). One `GET` to `IDENTITY_ENDPOINT` with `IDENTITY_HEADER`, both read
   from the environment at each fetch; `http:` only to the loopback or a link-local address (`isIdentityEndpoint`). A

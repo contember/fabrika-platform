@@ -38,17 +38,39 @@ The design this page serves is [ADR-0096](../decisions/0096-the-azure-provider-c
 - `packages/control/src/azure/`: Control's composition for Azure, its variables listed at the top of `provider.ts`.
 - `installation/`: the foundation's template (`fabrika platform plan --provider=azure` prints it and calls nothing)
   and the operator's guide (`fabrika platform guide --provider=azure`). The template holds the virtual network, the
-  registry in the `AbacRepositoryPermissions` mode, Control's identity, and its two role assignments: `Contributor` on
-  the installation's resource group, and the right to assign one role, the repository reader, on the registry.
+  registry in the `AbacRepositoryPermissions` mode, Control's identity, a custom role of the group with the actions
+  Control's clients call and no other (`CONTROL_ACTIONS` in `installation/template.ts`), and the right to assign one
+  role, the repository reader, on the registry. Its outputs are Control's `FABRIKA_AZURE_*` variables.
 
 Not built: the platform's own services on Azure (IAM, Control, Operations, their database and storage), the
 namespace's proxy app with its hosts and certificates (a namespace has no public entry point yet), the database, jobs
 and files of a contract, and `platform install`, `upgrade` and `admin`. So no installation runs yet.
 
-Open points of the foundation, none verified: `Contributor` is broader than Control needs and is owed a narrower
-role; whether it is enough to schedule a registry run that pushes in the registry's mode; and whether a second
-deployment of the template leaves the subnets Control made (a virtual network sent without its subnets has removed
-them in older API versions), which is why the guide says to deploy it once.
+**Known not to work as built: the build's push.** By Microsoft's page "Azure ABAC repository permissions in Azure
+Container Registry", a registry in the `AbacRepositoryPermissions` mode gives a quick run no data plane access to its
+own registry by default, and `Owner`, `Contributor` and `Reader` grant the control plane only. The run has to be
+scheduled with the caller's identity for the source registry, and that identity needs a repository role that writes.
+The run request in `azure/acr.ts` (API version `2019-04-01`) names no such identity, and the template gives Control's
+identity no such role. Owed before a first deploy: a run request at an API version that carries the identity, and a
+repository writer role for Control's identity on the registry, under a condition on the `fabrika/apps/` prefix if the
+write actions take one.
+
+Open points of the foundation:
+
+- **The platform's own services do not join the installation's resource group as Control's role stands.** The role
+  covers every container app, job and identity of the group, so Control could read another service's app (its secrets
+  among it) and attach another service's identity to a workload of its own, which would end the separation between
+  Control and the Access plane. They get a resource group of their own, or the role is narrowed to names first.
+- Each action's name in the custom role is from Microsoft's documentation. A wrong or missing one refuses a call of
+  Control's; it grants nothing more. A new call of a client adds its action to `CONTROL_ACTIONS`.
+- What keeps a namespace closed is not the network: every subnet is in one virtual network with no network security
+  group, and each managed environment is external. It rests on every rendered app having internal ingress, which
+  Container Apps limits to the app's own environment. Outbound traffic of an application is not restricted. Live check
+  11 settles the first; a deny rule between namespace subnets is the fix if it fails.
+- Whether a second deployment of the template leaves the subnets Control made (a virtual network sent without its
+  subnets has removed them in older API versions), which is why the guide says to deploy it once.
+- Each managed environment in a network of one's own gets a second resource group that Azure manages (`ME_…`), outside
+  the installation's group and outside Control's role.
 
 ## The managed identity endpoint
 
@@ -143,5 +165,12 @@ them in older API versions), which is why the guide says to deploy it once.
    that another environment's is refused.
 9. A managed environment's `PUT` in a delegated /27 subnet, its provisioning states on the way, and a second
    environment's subnet with an overlapping prefix.
-10. The foundation's template: that it deploys, that Control's identity can schedule a registry run that pushes, that
-    it can assign the repository reader role and no other, and what a second deployment does to existing subnets.
+   Also a subnet's `PUT`: its provisioning state in the answer, and the code and status of a second subnet written
+   into the network at the same moment (read as `AnotherOperationInProgress`, retried).
+10. The foundation's template: that it deploys with its role definition, that the custom role admits every call
+    Control makes (a deploy and a namespace from end to end), that Control can assign the repository reader role and
+    no other, and what a second deployment does to existing subnets. The build's push is known not to work until the
+    run request and the writer role above are added.
+11. Isolation: from a container in namespace A, an app of namespace B is unreachable by its internal name and by an
+    address of B's subnet; and from the internet, no app of either is reachable through its environment's public
+    address.

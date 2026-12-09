@@ -9,9 +9,10 @@ import {
 	type ProviderRegistration,
 } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
+import { AzureError } from '../azure/arm'
 import type { ManagedEnvironment, PlacementClient, PlacementState, Subnet } from '../azure/placement'
 import { type AzureAppTarget, type AzureNamespaceTarget, azureNamespaceTargetCodec } from '../codecs'
-import { AZURE_ENVIRONMENT_POLLS, azureNamespaceCapabilities } from '../namespace'
+import { AZURE_ENVIRONMENT_POLLS, AZURE_SUBNET_POLLS, azureNamespaceCapabilities } from '../namespace'
 
 const installation: AzureAppTarget = {
 	subscriptionId: '0f1e2d3c-4b5a-4968-8776-655443322110',
@@ -29,6 +30,9 @@ interface Scenario {
 	environment?: ManagedEnvironment | null
 	/** The states the environment is read with after it was made, in order; the last one repeats. */
 	states?: PlacementState[]
+	/** The states the subnet is read with after its PUT answered `inProgress`, in order; the last one repeats. */
+	subnetStates?: PlacementState[]
+	putSubnetError?: Error
 }
 
 function setup(scenario: Scenario = {}) {
@@ -36,15 +40,21 @@ function setup(scenario: Scenario = {}) {
 	let subnet = scenario.subnet ?? null
 	let environment = scenario.environment ?? null
 	const states = [...(scenario.states ?? ['succeeded'])]
+	const subnetStates = scenario.subnetStates === undefined ? null : [...scenario.subnetStates]
 	const placement: PlacementClient = {
 		subnetId: () => SUBNET_ID,
 		getSubnet: async (_network, name) => {
 			calls.push(`getSubnet ${name}`)
+			if (subnet === null || subnetStates === null) return subnet
+			const [state = 'failed'] = subnetStates
+			if (subnetStates.length > 1) subnetStates.shift()
+			subnet = { ...subnet, state }
 			return subnet
 		},
 		putSubnet: async (network, name, addressPrefix) => {
 			calls.push(`putSubnet ${network}/${name} ${addressPrefix}`)
-			subnet = { addressPrefix, delegated: true, state: 'succeeded' }
+			if (scenario.putSubnetError !== undefined) throw scenario.putSubnetError
+			subnet = { addressPrefix, delegated: true, state: subnetStates === null ? 'succeeded' : 'inProgress' }
 			return subnet
 		},
 		getManagedEnvironment: async (name) => {
@@ -132,6 +142,7 @@ describe('an Azure namespace', () => {
 		expect(plan({})).toThrow('subnetPrefix')
 		expect(plan({ options: { subnetPrefix: PREFIX, more: 1 } })).toThrow('subnetPrefix')
 		expect(plan({ options: { subnetPrefix: '10.0.0.0/8' } })).toThrow()
+		expect(plan({ options: { subnetPrefix: '10.20.1.5/27' } })).toThrow('network address')
 		expect(plan({ preset: 'full', options: { subnetPrefix: PREFIX } })).toThrow('cheap')
 	})
 
@@ -164,6 +175,36 @@ describe('an Azure namespace', () => {
 			'sleep',
 			`getManagedEnvironment ${NAME}`,
 		])
+	})
+
+	test('a subnet Azure is still writing is read until it settles, and one that never does is left to a reconcile', async () => {
+		const settled = setup({ subnetStates: ['inProgress', 'succeeded'] })
+		await settled.capabilities.provision(mutation(planned(settled.capabilities)))
+		expect(settled.calls.slice(0, 7)).toEqual([
+			`getSubnet ${NAME}`,
+			`putSubnet fabrika/${NAME} ${PREFIX}`,
+			'sleep',
+			`getSubnet ${NAME}`,
+			'sleep',
+			`getSubnet ${NAME}`,
+			`getManagedEnvironment ${NAME}`,
+		])
+
+		const stuck = setup({ subnetStates: ['inProgress'] })
+		const error = await failure(stuck.capabilities.provision(mutation(planned(stuck.capabilities))))
+		expect(error).toMatchObject({ code: 'azureEnvironmentPending', retryable: true })
+		expect(stuck.calls.filter((call) => call === 'sleep')).toHaveLength(AZURE_SUBNET_POLLS)
+		expect(stuck.calls.filter((call) => call.startsWith('getManagedEnvironment'))).toHaveLength(0)
+	})
+
+	test('a network busy with another write is retried, any other refusal is not', async () => {
+		const refusal = (code: string) => new AzureError('Subnets.CreateOrUpdate', code, 409, null, false)
+		const provisioned = (code: string): Promise<ProviderNamespaceError> => {
+			const { capabilities } = setup({ putSubnetError: refusal(code) })
+			return failure(capabilities.provision(mutation(planned(capabilities))))
+		}
+		expect(await provisioned('AnotherOperationInProgress')).toMatchObject({ code: 'azureCall', retryable: true })
+		expect(await provisioned('NetcfgSubnetRangesOverlap')).toMatchObject({ code: 'azureCall', retryable: false })
 	})
 
 	test('writes nothing that exists, and a second pass is the same reads', async () => {

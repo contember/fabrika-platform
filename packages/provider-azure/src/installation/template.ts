@@ -5,29 +5,72 @@
 // - The virtual network, with no subnet of its own: every namespace's subnet is made in it by Control.
 // - The registry, with no admin user and no anonymous pull, in the role assignment mode that honours a role under a
 //   condition on a repository (`AbacRepositoryPermissions`): an environment's identity reads its own repository only.
-// - Control's user-assigned identity, and two role assignments for it: `Contributor` on the resource group (the
-//   registry's runs, container apps and jobs, subnets, managed environments, identities), and `Role Based Access
-//   Control Administrator` on the registry under a condition that lets it assign and remove one role only, the
-//   repository reader, to service principals only. `Contributor` assigns no role, so that condition is the whole of
-//   what Control can grant.
+// - Control's user-assigned identity, and two role assignments for it. The first is a custom role of the resource
+//   group, made here, with the actions the provider's clients call and no other (`CONTROL_ACTIONS`): no built-in
+//   `Contributor`, which would let Control rewrite the registry (its role assignment mode, its admin user, its tokens)
+//   and own everything else that is ever put into the group. The second is `Role Based Access Control Administrator`
+//   on the registry under a condition that lets it assign and remove one role only, the repository reader, to service
+//   principals only. The custom role holds no role assignment action, so that condition is the whole of what Control
+//   can grant.
 //
 // NOT IN IT YET: the platform's own services (IAM, Control, Operations and their database, storage and container
-// apps), so this template makes no running installation.
+// apps), so this template makes no running installation. The custom role covers every container app, job and identity
+// of the group, so those services do not join this group as it stands: they get a group of their own, or the role is
+// narrowed to names first.
+//
+// KNOWN NOT TO WORK AS BUILT: the build's push. By Microsoft's page on repository permissions, a registry in this
+// mode gives a registry run no access to its own registry by default: the run has to be scheduled with the caller's
+// identity for the source registry, and that identity needs a repository role that writes. The run request
+// (`azure/acr.ts`, API version `2019-04-01`) names no such identity and Control's identity has no such role. Both are
+// owed before a first deploy: a newer run request that carries the identity, and a writer role for Control's identity
+// on the registry, under a condition on the `fabrika/apps/` prefix if the write actions take one.
 //
 // UNVERIFIED, from Microsoft's template reference and none deployed: the registry's API version and the mode's value;
-// that `Contributor` on the group is enough to schedule a registry run that pushes in that mode; the condition's text
-// (Microsoft's own example for one role and one principal type); and that deploying this template again leaves the
-// subnets Control made in place (a virtual network sent without `subnets` has removed them in older API versions).
-// Until that last one is seen, the template is deployed once and not again.
+// each action's name in the custom role (a wrong one refuses a call of Control's, it grants nothing more); that a
+// role definition deploys into a resource group and is assigned by that id; the condition's text (Microsoft's own
+// example for one role and one principal type); and that deploying this template again leaves the subnets Control
+// made in place (a virtual network sent without `subnets` has removed them in older API versions). Until that last
+// one is seen, the template is deployed once and not again.
 
 import { IDENTITY_API_VERSION, NETWORK_API_VERSION, REPOSITORY_READER_ROLE, ROLE_ASSIGNMENT_API_VERSION } from '../azure/placement'
 import type { AzureInstallationModel } from './model'
 
 export const REGISTRY_TEMPLATE_API_VERSION = '2026-11-01'
-/** `Contributor`: everything in its scope but role assignments. */
-export const CONTRIBUTOR_ROLE = 'b24988ac-6180-42a0-ab88-20f7382dd24c'
 /** `Role Based Access Control Administrator`: role assignments, here under a condition. */
 export const ROLE_ASSIGNER_ROLE = 'f58310d9-a9f6-439a-9e8d-f62e7b41a168'
+/**
+ * What Control's identity may do in the installation's resource group: one line per call a client of this package
+ * makes. A new call of a client adds its action here, or Azure refuses it.
+ */
+export const CONTROL_ACTIONS: readonly string[] = [
+	// An application's workloads (`azure/container-apps.ts`).
+	'Microsoft.App/containerApps/read',
+	'Microsoft.App/containerApps/write',
+	'Microsoft.App/containerApps/revisions/read',
+	'Microsoft.App/jobs/read',
+	'Microsoft.App/jobs/write',
+	'Microsoft.App/jobs/start/action',
+	'Microsoft.App/jobs/stop/action',
+	'Microsoft.App/jobs/executions/read',
+	// A namespace's managed environment in its subnet, and an environment's pull identity (`azure/placement.ts`).
+	'Microsoft.App/managedEnvironments/read',
+	'Microsoft.App/managedEnvironments/write',
+	'Microsoft.App/managedEnvironments/join/action',
+	'Microsoft.Network/virtualNetworks/read',
+	'Microsoft.Network/virtualNetworks/subnets/read',
+	'Microsoft.Network/virtualNetworks/subnets/write',
+	'Microsoft.Network/virtualNetworks/subnets/join/action',
+	'Microsoft.ManagedIdentity/userAssignedIdentities/read',
+	'Microsoft.ManagedIdentity/userAssignedIdentities/write',
+	'Microsoft.ManagedIdentity/userAssignedIdentities/assign/action',
+	// The build (`azure/acr.ts`): the source's upload URL, the run, its state and its log.
+	'Microsoft.ContainerRegistry/registries/read',
+	'Microsoft.ContainerRegistry/registries/listBuildSourceUploadUrl/action',
+	'Microsoft.ContainerRegistry/registries/scheduleRun/action',
+	'Microsoft.ContainerRegistry/registries/runs/read',
+	'Microsoft.ContainerRegistry/registries/runs/cancel/action',
+	'Microsoft.ContainerRegistry/registries/runs/listLogSasUrl/action',
+]
 
 type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json }
 
@@ -60,6 +103,9 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 	const registryId = `resourceId('Microsoft.ContainerRegistry/registries', '${model.registry}')`
 	const principal = `[reference(${identityId}, '${IDENTITY_API_VERSION}').principalId]`
 	const role = (id: string): string => `[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '${id}')]`
+	// The custom role's name is derived from the group, so two installations in one subscription hold two roles.
+	const controlRoleName = `guid(resourceGroup().id, '${model.controlIdentity}', 'role')`
+	const controlRoleId = `resourceId('Microsoft.Authorization/roleDefinitions', ${controlRoleName})`
 	return {
 		$schema: 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#',
 		contentVersion: '1.0.0.0',
@@ -86,17 +132,31 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 				location: model.location,
 			},
 			{
+				type: 'Microsoft.Authorization/roleDefinitions',
+				apiVersion: ROLE_ASSIGNMENT_API_VERSION,
+				name: `[${controlRoleName}]`,
+				properties: {
+					// A role's name is unique in its directory, so it carries the group's.
+					roleName: `[concat('fabrika Control of ', resourceGroup().name)]`,
+					description: "What fabrika's Control calls in its installation's resource group.",
+					type: 'CustomRole',
+					permissions: [{ actions: CONTROL_ACTIONS, notActions: [], dataActions: [], notDataActions: [] }],
+					assignableScopes: ['[resourceGroup().id]'],
+				},
+			},
+			{
 				type: 'Microsoft.Authorization/roleAssignments',
 				apiVersion: ROLE_ASSIGNMENT_API_VERSION,
-				name: `[guid(resourceGroup().id, '${model.controlIdentity}', '${CONTRIBUTOR_ROLE}')]`,
-				dependsOn: [`[${identityId}]`],
-				properties: { roleDefinitionId: role(CONTRIBUTOR_ROLE), principalId: principal, principalType: 'ServicePrincipal' },
+				name: `[guid(resourceGroup().id, '${model.controlIdentity}', 'control')]`,
+				dependsOn: [`[${identityId}]`, `[${controlRoleId}]`],
+				properties: { roleDefinitionId: `[${controlRoleId}]`, principalId: principal, principalType: 'ServicePrincipal' },
 			},
 			{
 				type: 'Microsoft.Authorization/roleAssignments',
 				apiVersion: ROLE_ASSIGNMENT_API_VERSION,
 				name: `[guid(${registryId}, '${model.controlIdentity}', '${ROLE_ASSIGNER_ROLE}')]`,
-				scope: `[${registryId}]`,
+				// An extension resource's scope in the relative form Microsoft's template reference shows.
+				scope: `Microsoft.ContainerRegistry/registries/${model.registry}`,
 				dependsOn: [`[${identityId}]`, `[${registryId}]`],
 				properties: {
 					roleDefinitionId: role(ROLE_ASSIGNER_ROLE),
@@ -108,8 +168,15 @@ export function azureFoundationTemplate(model: AzureInstallationModel): AzureFou
 			},
 		],
 		outputs: {
-			// Control's `FABRIKA_AZURE_CLIENT_ID`, and the identity's id its container app is given.
-			controlClientId: { type: 'string', value: `[reference(${identityId}, '${IDENTITY_API_VERSION}').clientId]` },
+			// Each of Control's `FABRIKA_AZURE_*` variables, answered by the deployment itself: the subscription and the
+			// group are where the template was deployed, never what a plan was told.
+			FABRIKA_AZURE_CLIENT_ID: { type: 'string', value: `[reference(${identityId}, '${IDENTITY_API_VERSION}').clientId]` },
+			FABRIKA_AZURE_SUBSCRIPTION_ID: { type: 'string', value: '[subscription().subscriptionId]' },
+			FABRIKA_AZURE_RESOURCE_GROUP: { type: 'string', value: '[resourceGroup().name]' },
+			FABRIKA_AZURE_LOCATION: { type: 'string', value: model.location },
+			FABRIKA_AZURE_REGISTRY: { type: 'string', value: model.registry },
+			FABRIKA_AZURE_VIRTUAL_NETWORK: { type: 'string', value: model.virtualNetwork },
+			// The identity Control's container app is given.
 			controlIdentityId: { type: 'string', value: `[${identityId}]` },
 		},
 	}

@@ -41,6 +41,17 @@ const PRINCIPAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 /** An IPv4 prefix of the sizes a workload profiles environment takes: `/27` at least, `/23` at most here. */
 export const SUBNET_PREFIX = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\/2[3-7]$/
 
+/** Whether `range` (`a.b.c.d/n`) is an IPv4 range whose address has no bit set below its prefix: `10.80.1.0/27`, not `10.80.1.5/27`. */
+export function isNetworkAddress(range: string): boolean {
+	const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(range)
+	if (match === null) return false
+	const octets = match.slice(1, 5).map(Number)
+	const length = Number(match[5])
+	if (octets.some((octet) => octet > 255) || length > 32) return false
+	const address = octets.reduce((sum, octet) => sum * 256 + octet, 0)
+	return address % 2 ** (32 - length) === 0
+}
+
 export type PlacementState = 'succeeded' | 'inProgress' | 'failed'
 
 export interface Subnet {

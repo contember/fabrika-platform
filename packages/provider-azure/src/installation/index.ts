@@ -13,15 +13,14 @@ New here, or an agent? Run \`fabrika platform guide --provider=azure\` first.
 
 Commands:
   fabrika platform guide --provider=azure
-  fabrika platform plan  --provider=azure --subscription-id=<uuid> --resource-group=<name> --location=<location>
-                         --registry=<name> [--virtual-network=<name>] [--address-space=<a /16 to /22>]
-                         [--control-identity=<name>]
+  fabrika platform plan  --provider=azure --location=<location> --registry=<name> [--virtual-network=<name>]
+                         [--address-space=<a /16 to /22>] [--control-identity=<name>]
 
 \`plan\` prints the Resource Manager template of the installation's foundation (the virtual network, the registry,
-Control's identity and its rights) and calls nothing. Each option is also read from the variable beside it:
-  --subscription-id    FABRIKA_AZURE_SUBSCRIPTION_ID
-  --resource-group     FABRIKA_AZURE_RESOURCE_GROUP    the installation's own group, holding nothing else
-  --location           FABRIKA_AZURE_LOCATION          such as germanywestcentral
+Control's identity and its rights) and calls nothing. The template names no subscription and no resource group: it
+is deployed into the installation's own group, and its outputs name both. Each option is also read from the variable
+beside it:
+  --location          FABRIKA_AZURE_LOCATION          such as germanywestcentral
   --registry           FABRIKA_AZURE_REGISTRY          5 to 50 lowercase letters and digits, unique in Azure
   --virtual-network    FABRIKA_AZURE_VIRTUAL_NETWORK   fabrika unless named
   --address-space      FABRIKA_AZURE_ADDRESS_SPACE     10.80.0.0/16 unless named
@@ -35,8 +34,6 @@ export const readAzureInstallationGuide = (): Promise<string> => Bun.file(fileUR
 
 /** Each option of `plan`, with the variable that also names it. */
 const PLAN_OPTIONS = {
-	'subscription-id': 'FABRIKA_AZURE_SUBSCRIPTION_ID',
-	'resource-group': 'FABRIKA_AZURE_RESOURCE_GROUP',
 	location: 'FABRIKA_AZURE_LOCATION',
 	registry: 'FABRIKA_AZURE_REGISTRY',
 	'virtual-network': 'FABRIKA_AZURE_VIRTUAL_NETWORK',
@@ -79,8 +76,6 @@ export function parseAzurePlanArgs(
 	const addressSpace = read('address-space')
 	const controlIdentity = read('control-identity')
 	return {
-		subscriptionId: required('subscription-id'),
-		resourceGroup: required('resource-group'),
 		location: required('location'),
 		registry: required('registry'),
 		...(virtualNetwork === undefined ? {} : { virtualNetwork }),
@@ -113,5 +108,5 @@ export const installationCli: InstallationCli = {
 	},
 }
 
-export { azureControlVariables, type AzureInstallationChoices, type AzureInstallationModel, azureInstallationModel } from './model'
-export { type AzureFoundationTemplate, azureFoundationTemplate, roleAssignerCondition } from './template'
+export { type AzureInstallationChoices, type AzureInstallationModel, azureInstallationModel } from './model'
+export { type AzureFoundationTemplate, azureFoundationTemplate, CONTROL_ACTIONS, roleAssignerCondition } from './template'

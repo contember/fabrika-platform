@@ -1,8 +1,8 @@
 // The Azure installation's composition: Control's process in a container app authorizes every Resource Manager call
 // with a token of its user-assigned managed identity, read from the container's identity endpoint, and reads an
 // application's repository through the unbound GitHub source, because the Azure provider renders the build from the
-// contract and binds no root file. No installation runs this yet: the installation's template (checklist step 11 of
-// docs/ideas/azure-provider.md) is not built.
+// contract and binds no root file. No installation runs this yet: the provider's template makes the foundation
+// only (`@fabrika/provider-azure/installation`), and Control's own container app on Azure is not built.
 //
 // Variables:
 // - `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`: set by Container Apps in every container of an app with an identity.

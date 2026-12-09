@@ -29,7 +29,7 @@ import {
 } from '@fabrika/provider-contract'
 import { AzureError } from './azure/arm'
 import type { ContainerAppsClient } from './azure/container-apps'
-import type { PlacementClient } from './azure/placement'
+import { isNetworkAddress, type PlacementClient } from './azure/placement'
 import { AZURE_PROVIDER, type AzureAppTarget, type AzureNamespaceTarget, azureNamespaceTargetCodec } from './codecs'
 import { azureEnvironmentResources, azureNamespaceResources } from './resources'
 
@@ -37,6 +37,9 @@ export const AZURE_CHEAP_PRESET = 'cheap'
 /** How often, and how many times, a pass reads a managed environment Azure is setting up before it hands over to a reconcile. */
 export const AZURE_ENVIRONMENT_POLL_MS = 10_000
 export const AZURE_ENVIRONMENT_POLLS = 30
+/** How many times a pass reads a subnet Azure is still writing: a subnet settles in seconds, not minutes. */
+export const AZURE_SUBNET_POLLS = 6
+const BUSY_NETWORK = 'AnotherOperationInProgress'
 
 const SUBNET_CLAIM = 'subnet:'
 const ENVIRONMENT_CLAIM = 'environment:'
@@ -74,6 +77,7 @@ export function checkAzureProvisionedNamespace(
 	if (target.sizing !== AZURE_CHEAP_PRESET) throw new Error('azure: only a cheap namespace is provisioned on Azure yet')
 	const { subnetPrefix } = target
 	if (subnetPrefix === undefined) throw new Error("azure: the namespace's target names no subnet prefix")
+	if (!isNetworkAddress(subnetPrefix)) throw new Error("azure: the namespace's subnet prefix is not on its network address")
 	return { ...target, subnetPrefix }
 }
 
@@ -98,7 +102,10 @@ function targetOf(
 export function azureNamespaceFailure(error: unknown): ProviderNamespaceError {
 	if (error instanceof ProviderNamespaceError) return error
 	if (error instanceof AzureError) {
-		return new ProviderNamespaceError(`azure: ${error.operation} failed (${error.code})`, 'azureCall', error.retryable)
+		// Two namespaces made at once write two subnets into one network, and Azure takes one write at a time: the other
+		// is refused with this code (a 409, unverified) and succeeds when made again.
+		const retryable = error.retryable || error.code === BUSY_NETWORK
+		return new ProviderNamespaceError(`azure: ${error.operation} failed (${error.code})`, 'azureCall', retryable)
 	}
 	const message = error instanceof Error ? error.message : 'azure: the namespace could not be applied'
 	return new ProviderNamespaceError(message, 'azureNamespace', false)
@@ -113,6 +120,8 @@ function plannedPrefix(options: unknown): string {
 	const names = Object.keys(options)
 	const value: unknown = Reflect.get(options, 'subnetPrefix')
 	if (names.length !== 1 || typeof value !== 'string') return refuse()
+	// Azure refuses a prefix off its network address too, but only in the job, after the namespace exists in Control.
+	if (!isNetworkAddress(value)) throw new Error('azure: `subnetPrefix` is not on its network address (10.80.1.0/27, not 10.80.1.5/27)')
 	return value
 }
 
@@ -154,8 +163,14 @@ export function azureNamespaceCapabilities(options: AzureNamespaceOptions): Prov
 		const pending = (what: string): ProviderNamespaceError =>
 			new ProviderNamespaceError(`azure: ${what} is still being set up; the next reconcile reads it again`, 'azureEnvironmentPending', true)
 		try {
-			const subnet = (await placement.getSubnet(virtualNetwork, resources.subnet, input.signal))
+			let subnet = (await placement.getSubnet(virtualNetwork, resources.subnet, input.signal))
 				?? (await placement.putSubnet(virtualNetwork, resources.subnet, target.subnetPrefix, input.signal))
+			// A subnet's PUT most likely answers before the subnet is written (unverified), so it is read a few times here:
+			// without this the first pass of every namespace would end before its managed environment is asked for.
+			for (let read = 0; subnet.state === 'inProgress' && read < AZURE_SUBNET_POLLS; read += 1) {
+				await options.sleep(AZURE_ENVIRONMENT_POLL_MS, input.signal)
+				subnet = (await placement.getSubnet(virtualNetwork, resources.subnet, input.signal)) ?? subnet
+			}
 			const its = `the subnet ${resources.subnet}`
 			if (subnet.addressPrefix !== target.subnetPrefix) throw refused(`azure: ${its} exists with another address prefix`)
 			if (!subnet.delegated) throw refused(`azure: ${its} exists and is not delegated to Container Apps alone`)
