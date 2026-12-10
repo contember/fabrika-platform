@@ -19,24 +19,27 @@ afterEach(async () => {
 const nav = [{ label: 'Queue', href: '/queue', active: true, count: 12 }]
 
 describe('AppShell', () => {
-	test('has no top bar without a user or actions, or with topBar={false}; one with a user', async () => {
+	// The narrow screen always shows the top bar: it holds the menu button. A wide one shows it only when asked.
+	test('the top bar is narrow-only without a user or actions, or with topBar={false}; shown with a user', async () => {
+		const narrowOnly = () => query(mounted?.container ?? document, 'header', HTMLElement).classList.contains('fui-shell__topbar--narrow-only')
 		mounted = await mount(
 			<AppShell brand="Intake" nav={nav}>
 				<p>Body</p>
 			</AppShell>,
 		)
-		expect(mounted.container.querySelector('header')).toBeNull()
+		expect(narrowOnly()).toBe(true)
 		await mounted.render(
 			<AppShell brand="Intake" nav={nav} user="Ada" topBar={false}>
 				<p>Body</p>
 			</AppShell>,
 		)
-		expect(mounted.container.querySelector('header')).toBeNull()
+		expect(narrowOnly()).toBe(true)
 		await mounted.render(
 			<AppShell brand="Intake" nav={nav} user="Ada">
 				<p>Body</p>
 			</AppShell>,
 		)
+		expect(narrowOnly()).toBe(false)
 		expect(mounted.container.querySelector('header')?.textContent).toContain('Ada')
 	})
 
@@ -94,6 +97,27 @@ describe('the stylesheet', () => {
 	])('%s is a token the components read', (token, rule) => {
 		expect(theme).toContain(`${token}:`)
 		expect(components).toContain(rule)
+	})
+
+	// happy-dom runs no layout, so the narrow shell is checked on the stylesheet: the sidebar leaves the grid (its row
+	// once took half a short page), the top bar holds the menu, and the drawer slides only without reduced motion.
+	test('a narrow screen hides the sidebar for the drawer; reduced motion stops the drawer sliding', () => {
+		const block = (media: string): string => {
+			const start = components.indexOf(`@media ${media} {`)
+			const end = components.indexOf('\n}\n', start)
+			return start === -1 ? '' : components.slice(start, end)
+		}
+		const narrow = block('(max-width: 768px)')
+		expect(narrow).toMatch(/\.fui-shell__sidebar \{\s*display: none;/)
+		expect(narrow).toMatch(/\.fui-shell__menu,\s*\.fui-shell__topbar--narrow-only \{\s*display: flex;/)
+		expect(narrow).not.toContain('.fui-shell__nav-list')
+		// The menu, the brand, actions and the user share one bar: it wraps instead of widening the page.
+		expect(narrow).toMatch(/\.fui-shell__topbar \{[^}]*flex-wrap: wrap;/)
+		expect(components).toMatch(/(?:^|\n)\.fui-shell__menu,\s*\.fui-shell__topbar--narrow-only \{\s*display: none;/)
+		expect(components).toContain('animation: fui-drawer-in var(--fui-drawer-duration)')
+		expect(block('(prefers-reduced-motion: reduce)')).toMatch(/\.fui-dialog--left,\s*\.fui-dialog-overlay--left \{\s*animation: none;/)
+		expect(theme).toContain('--fui-drawer-width:')
+		expect(theme).toContain('--fui-drawer-duration:')
 	})
 
 	// `overflow-wrap: anywhere` lowers a cell's min-content width to one letter: without a floor, an auto-layout table

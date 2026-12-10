@@ -68,6 +68,9 @@
 	--fui-shadow-lg: 0 12px 32px rgba(17, 21, 30, 0.16), 0 2px 6px rgba(17, 21, 30, 0.08);
 
 	--fui-sidebar-width: 232px;
+	/* The navigation drawer on a narrow screen, and how long it takes to slide in. */
+	--fui-drawer-width: 288px;
+	--fui-drawer-duration: 200ms;
 	--fui-shell-min-height: 100vh;
 	/* The main region's padding: wide screens, then below the breakpoint. */
 	--fui-main-padding: var(--fui-space-6);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { useState } from 'react'
+import { act, useState } from 'react'
 import { ConfirmDialog, Dialog } from '../Dialog'
 import { byText, click, key, mount, type Mounted } from './dom'
 
@@ -99,6 +99,74 @@ describe('Dialog', () => {
 		expect(closes).toBe(0)
 		await click(element.parentElement)
 		expect(closes).toBe(1)
+	})
+})
+
+describe('Dialog scroll lock and side placement', () => {
+	const locked = () => document.documentElement.classList.contains('fui-scroll-locked')
+
+	test('an open dialog locks the page; a nested one closing keeps it locked until the last closes', async () => {
+		mounted = await mount(
+			<>
+				<Dialog open title="Outer" onClose={() => {}} />
+				<Dialog open title="Inner" onClose={() => {}} />
+			</>,
+		)
+		expect(locked()).toBe(true)
+		await mounted.render(<Dialog open title="Outer" onClose={() => {}} />)
+		expect(locked()).toBe(true)
+		await mounted.render(<Dialog open={false} title="Outer" onClose={() => {}} />)
+		expect(locked()).toBe(false)
+	})
+
+	// A scrollbar that takes room (the window is wider than the root's client box) keeps it while the page is locked.
+	test('the lock keeps the room of a scrollbar that takes width, and adds none for an overlay one', async () => {
+		const root = document.documentElement
+		const gutter = () => root.classList.contains('fui-scroll-locked--gutter')
+		Object.defineProperty(root, 'clientWidth', { configurable: true, get: () => window.innerWidth })
+		try {
+			mounted = await mount(<Dialog open title="Overlay scrollbar" onClose={() => {}} />)
+			expect(gutter()).toBe(false)
+			await mounted.render(<Dialog open={false} title="Overlay scrollbar" onClose={() => {}} />)
+			Object.defineProperty(root, 'clientWidth', { configurable: true, get: () => window.innerWidth - 15 })
+			await mounted.render(<Dialog open title="Classic scrollbar" onClose={() => {}} />)
+			expect(gutter()).toBe(true)
+			await mounted.render(<Dialog open={false} title="Classic scrollbar" onClose={() => {}} />)
+			expect(gutter()).toBe(false)
+		} finally {
+			Reflect.deleteProperty(root, 'clientWidth')
+		}
+	})
+
+	async function swipe(element: Element, from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
+		await act(async () => {
+			element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: from.x, clientY: from.y }))
+			element.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: to.x, clientY: to.y }))
+		})
+	}
+
+	test('a left panel closes on a swipe to the left, not on a short, vertical or rightward one', async () => {
+		let closes = 0
+		mounted = await mount(<Dialog open placement="left" title="Menu" onClose={() => closes++} />)
+		const element = dialog()
+		if (!element) throw new Error('dialog did not open')
+		expect(element.classList.contains('fui-dialog--left')).toBe(true)
+		expect(element.parentElement?.classList.contains('fui-dialog-overlay--left')).toBe(true)
+		await swipe(element, { x: 200, y: 300 }, { x: 170, y: 300 })
+		await swipe(element, { x: 200, y: 300 }, { x: 140, y: 420 })
+		await swipe(element, { x: 100, y: 300 }, { x: 260, y: 300 })
+		expect(closes).toBe(0)
+		await swipe(element, { x: 200, y: 300 }, { x: 60, y: 320 })
+		expect(closes).toBe(1)
+	})
+
+	test('a centred dialog ignores a swipe', async () => {
+		let closes = 0
+		mounted = await mount(<Dialog open title="Rename" onClose={() => closes++} />)
+		const element = dialog()
+		if (!element) throw new Error('dialog did not open')
+		await swipe(element, { x: 300, y: 300 }, { x: 20, y: 300 })
+		expect(closes).toBe(0)
 	})
 })
 

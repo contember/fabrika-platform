@@ -5,7 +5,7 @@ import { Button, ButtonLink } from '../Button'
 import { FieldList } from '../FieldList'
 import { Checkbox } from '../inputs'
 import { ToastProvider, useToast } from '../Toast'
-import { byText, click, mount, type Mounted, query, queryAll } from './dom'
+import { byText, click, key, mount, type Mounted, query, queryAll } from './dom'
 
 let mounted: Mounted | undefined
 afterEach(async () => {
@@ -141,6 +141,139 @@ describe('AppShell', () => {
 		const links = queryAll(root, 'nav a', HTMLAnchorElement)
 		expect(links.map((link) => link.getAttribute('aria-current'))).toEqual(['page', null])
 		expect(links[0]?.querySelector('.fui-count-badge')?.textContent).toBe('3')
+	})
+})
+
+describe('AppShell navigation drawer', () => {
+	const nav = [{ label: 'Deals', href: '#deals', active: true, count: 3 }, { label: 'Contacts', href: '#contacts' }]
+	const drawer = () => document.querySelector('[role="dialog"]')
+	const menuButton = () => query(document.body, '.fui-shell__menu-button', HTMLButtonElement)
+	const locked = () => document.documentElement.classList.contains('fui-scroll-locked')
+
+	async function openDrawer(): Promise<HTMLButtonElement> {
+		mounted = await mount(
+			<AppShell brand="CRM" nav={nav}>
+				<p>Body</p>
+			</AppShell>,
+		)
+		const button = menuButton()
+		button.focus()
+		await click(button)
+		return button
+	}
+
+	test('the menu button controls a closed drawer until pressed', async () => {
+		mounted = await mount(
+			<AppShell brand="CRM" nav={nav} menuLabel="Navigation">
+				<p>Body</p>
+			</AppShell>,
+		)
+		const button = menuButton()
+		expect(button.getAttribute('aria-label')).toBe('Navigation')
+		expect(button.getAttribute('aria-expanded')).toBe('false')
+		expect(button.getAttribute('aria-controls')).not.toBe('')
+		expect(drawer()).toBeNull()
+		expect(locked()).toBe(false)
+	})
+
+	test('opening it shows a labelled modal with the full navigation, focus inside and the page locked', async () => {
+		const button = await openDrawer()
+		const panel = drawer()
+		if (!(panel instanceof HTMLElement)) throw new Error('the drawer did not open')
+		expect(button.getAttribute('aria-expanded')).toBe('true')
+		expect(panel.id).toBe(button.getAttribute('aria-controls') ?? '')
+		expect(panel.getAttribute('aria-modal')).toBe('true')
+		expect(document.getElementById(panel.getAttribute('aria-labelledby') ?? '')?.textContent).toBe('CRM')
+		expect(panel.querySelector('nav')?.getAttribute('aria-label')).toBe('Main')
+		const links = queryAll(panel, 'a', HTMLAnchorElement)
+		expect(links.map((link) => [link.textContent, link.getAttribute('aria-current')])).toEqual([['Deals3', 'page'], ['Contacts', null]])
+		expect(document.activeElement?.getAttribute('aria-label')).toBe('Close menu')
+		expect(locked()).toBe(true)
+	})
+
+	test('Tab stays inside the drawer', async () => {
+		await openDrawer()
+		const panel = drawer()
+		if (!(panel instanceof HTMLElement)) throw new Error('the drawer did not open')
+		const last = byText(panel, 'a', 'Contacts', HTMLAnchorElement)
+		last.focus()
+		await key(last, 'Tab')
+		expect(document.activeElement?.getAttribute('aria-label')).toBe('Close menu')
+	})
+
+	test('Escape, the backdrop and choosing an item each close it, give focus back to the button and unlock the page', async () => {
+		const button = await openDrawer()
+		await key(document.activeElement ?? document.body, 'Escape')
+		expect(drawer()).toBeNull()
+		expect(document.activeElement).toBe(button)
+		expect(button.getAttribute('aria-expanded')).toBe('false')
+		expect(locked()).toBe(false)
+
+		await click(button)
+		const overlay = drawer()?.parentElement
+		if (!overlay) throw new Error('the drawer did not open')
+		await click(overlay)
+		expect(drawer()).toBeNull()
+		expect(document.activeElement).toBe(button)
+
+		await click(button)
+		const panel = drawer()
+		if (!(panel instanceof HTMLElement)) throw new Error('the drawer did not open')
+		await click(byText(panel, 'a', 'Contacts', HTMLAnchorElement))
+		expect(drawer()).toBeNull()
+		expect(document.activeElement).toBe(button)
+		expect(locked()).toBe(false)
+	})
+
+	test('a brand that links to the start page closes it too; a link opened in a new tab, by a modifier or its target, keeps it open', async () => {
+		mounted = await mount(
+			<AppShell brand={<a href="#start">CRM</a>} nav={nav}>
+				<p>Body</p>
+			</AppShell>,
+		)
+		await click(menuButton())
+		const panel = drawer()
+		if (!(panel instanceof HTMLElement)) throw new Error('the drawer did not open')
+		await click(byText(panel, 'a', 'Contacts', HTMLAnchorElement), { ctrlKey: true })
+		expect(drawer()).not.toBeNull()
+		const contacts = byText(panel, 'a', 'Contacts', HTMLAnchorElement)
+		contacts.target = '_blank'
+		await click(contacts)
+		expect(drawer()).not.toBeNull()
+		await click(byText(panel, 'a', 'CRM', HTMLAnchorElement))
+		expect(drawer()).toBeNull()
+	})
+
+	test('it closes when the screen widens past the breakpoint', async () => {
+		// happy-dom fires no media query change on a resize, so the query is a stand-in the test flips.
+		class NarrowQuery extends EventTarget {
+			matches = true
+			readonly media = '(max-width: 768px)'
+			onchange = null
+			addListener() {}
+			removeListener() {}
+		}
+		const query = new NarrowQuery()
+		const asked: string[] = []
+		const matchMedia = window.matchMedia
+		window.matchMedia = (media) => {
+			asked.push(media)
+			return query
+		}
+		try {
+			await openDrawer()
+			expect(drawer()).not.toBeNull()
+			// The breakpoint in components.css.
+			expect(asked).toEqual(['(max-width: 768px)'])
+			query.matches = false
+			await act(async () => {
+				query.dispatchEvent(new Event('change'))
+			})
+			expect(drawer()).toBeNull()
+			expect(locked()).toBe(false)
+		} finally {
+			window.matchMedia = matchMedia
+		}
 	})
 })
 

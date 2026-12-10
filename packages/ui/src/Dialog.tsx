@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useId, useRef } from 'react'
+import { type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useId, useRef } from 'react'
 import { Button } from './Button'
 import { classNames } from './class-names'
 
@@ -15,6 +15,26 @@ function focusableIn(root: HTMLElement): HTMLElement[] {
 	return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)]
 }
 
+// Open modals, counted so a nested dialog's close keeps the page locked while its parent stays open.
+let scrollLocks = 0
+
+function lockScroll(): () => void {
+	const root = document.documentElement
+	scrollLocks += 1
+	if (scrollLocks === 1) {
+		// A scrollbar that takes room keeps it while hidden, so the page behind the modal does not reflow; an overlay one takes none.
+		if (window.innerWidth > root.clientWidth) root.classList.add('fui-scroll-locked--gutter')
+		root.classList.add('fui-scroll-locked')
+	}
+	return () => {
+		scrollLocks -= 1
+		if (scrollLocks === 0) root.classList.remove('fui-scroll-locked', 'fui-scroll-locked--gutter')
+	}
+}
+
+/** How far a pointer travels toward the edge before a side panel closes, in CSS pixels. */
+const SWIPE_CLOSE_DISTANCE = 48
+
 export interface DialogProps {
 	readonly open: boolean
 	readonly title: ReactNode
@@ -24,11 +44,21 @@ export interface DialogProps {
 	readonly actions?: ReactNode
 	readonly closeLabel?: string
 	readonly className?: string
+	/** The dialog element's id, for a control that names it in `aria-controls`. */
+	readonly id?: string
+	/** `left`: a full-height panel along the left edge that also closes on a swipe to the left. */
+	readonly placement?: 'center' | 'left'
 }
 
-/** A modal dialog rendered in place over a fixed overlay; it traps focus and gives it back on close. */
-export function Dialog({ open, title, description, onClose, children, actions, closeLabel = 'Close', className }: DialogProps) {
+/**
+ * A modal dialog rendered in place over a fixed overlay; it traps focus and gives it back on close, and the page
+ * behind it does not scroll while it is open.
+ */
+export function Dialog(
+	{ open, title, description, onClose, children, actions, closeLabel = 'Close', className, id: dialogId, placement = 'center' }: DialogProps,
+) {
 	const dialogRef = useRef<HTMLDivElement>(null)
+	const swipeStart = useRef<{ readonly x: number; readonly y: number } | null>(null)
 	const id = useId()
 	const titleId = `${id}-title`
 	const descriptionId = description === undefined ? undefined : `${id}-description`
@@ -38,7 +68,9 @@ export function Dialog({ open, title, description, onClose, children, actions, c
 		const opener = document.activeElement
 		const dialog = dialogRef.current
 		if (dialog) (focusableIn(dialog)[0] ?? dialog).focus()
+		const unlock = lockScroll()
 		return () => {
+			unlock()
 			if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
 		}
 	}, [open])
@@ -75,17 +107,36 @@ export function Dialog({ open, title, description, onClose, children, actions, c
 		if (event.target === event.currentTarget) onClose()
 	}
 
+	// A side panel closes on a swipe toward its edge: mostly horizontal, at least SWIPE_CLOSE_DISTANCE long.
+	const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+		swipeStart.current = placement === 'left' ? { x: event.clientX, y: event.clientY } : null
+	}
+	const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+		const start = swipeStart.current
+		swipeStart.current = null
+		if (start === null) return
+		const dx = event.clientX - start.x
+		const dy = event.clientY - start.y
+		if (dx <= -SWIPE_CLOSE_DISTANCE && Math.abs(dx) > 2 * Math.abs(dy)) onClose()
+	}
+
 	return (
-		<div className="fui-dialog-overlay" onClick={handleOverlayClick}>
+		<div className={classNames('fui-dialog-overlay', placement === 'left' && 'fui-dialog-overlay--left')} onClick={handleOverlayClick}>
 			<div
 				ref={dialogRef}
-				className={classNames('fui-dialog', className)}
+				id={dialogId}
+				className={classNames('fui-dialog', placement === 'left' && 'fui-dialog--left', className)}
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby={titleId}
 				aria-describedby={descriptionId}
 				tabIndex={-1}
 				onKeyDown={handleKeyDown}
+				onPointerDown={handlePointerDown}
+				onPointerUp={handlePointerUp}
+				onPointerCancel={() => {
+					swipeStart.current = null
+				}}
 			>
 				<div className="fui-dialog__header">
 					<h2 className="fui-dialog__title" id={titleId}>
