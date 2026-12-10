@@ -78,9 +78,15 @@ export function Contacts(): ReactNode {
 	const { companies, name } = useCompanies()
 	const [creating, setCreating] = useState(false)
 	const columns: readonly Column<Contact>[] = [
-		{ key: 'name', header: 'Name', grow: true, cell: (contact) => <Link to="contact" params={{ id: contact.id }}>{contact.name}</Link> },
+		{
+			key: 'name',
+			header: 'Name',
+			grow: true,
+			rowLink: true,
+			cell: (contact) => <Link to="contact" params={{ id: contact.id }}>{contact.name}</Link>,
+			secondary: (contact) => contact.email,
+		},
 		{ key: 'company', header: 'Company', cell: (contact) => name(contact.companyId) },
-		{ key: 'email', header: 'Email', cell: (contact) => contact.email ?? '' },
 		{ key: 'phone', header: 'Phone', cell: (contact) => contact.phone ?? '' },
 	]
 	return (
