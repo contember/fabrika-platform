@@ -116,6 +116,12 @@ describe('control credential handling', () => {
 		await expect(runControlCli('auth', ['device', '--preset=request'], undefined, env)).rejects.toThrow('--preset=request needs --app=<application id>')
 		await expect(runControlCli('auth', ['device', '--preset=deploy'], undefined, env)).rejects.toThrow('--preset=deploy needs --app=<application id>')
 		await expect(runControlCli('auth', ['device', '--preset=create', '--app=alpha'], undefined, env)).rejects.toThrow('takes no --app')
+		await expect(runControlCli('auth', ['device', '--preset=read', '--app=alpha', '--lifetime=2h'], undefined, env)).rejects.toThrow(
+			'--lifetime must be one of 1h, 24h, 7d',
+		)
+		await expect(runControlCli('auth', ['device', '--preset=admin', '--lifetime=7d'], undefined, env)).rejects.toThrow(
+			'--lifetime must be one of 1h',
+		)
 		const withoutHelper = { FABRIKA_CONTROL_URL: 'https://control.example' }
 		await expect(runControlCli('auth', ['device', '--preset=admin', '--app=alpha'], undefined, withoutHelper)).rejects.toThrow('takes no --app')
 		await expect(runControlCli('auth', ['device', '--preset=read', '--app=alpha'], undefined, withoutHelper))
