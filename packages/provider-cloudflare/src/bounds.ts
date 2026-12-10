@@ -270,6 +270,20 @@ const foreignApplication = (remote: string, { self, installation, namePrefix }: 
 }
 
 /**
+ * Whether `remote` is a Worker name the installation itself deploys: under a deployment's names, `<namePrefix><env>-<app>`
+ * or below it, or the proxy of a producer a connector binds, which the platform names from the contract and which may be
+ * registered after its consumer. A Worker missing under such a name is not yet another installation's.
+ */
+export const isInstallationName = (remote: string, bounds: DeploymentBounds): boolean => {
+	if (Object.values(bounds.connectors).includes(remote)) return true
+	const { self, installation, namePrefix } = applicationNames(bounds)
+	return [self, ...installation].some((deployment) => {
+		const prefix = `${remoteEnvironment(namePrefix, deployment.env)}-${deployment.app}`
+		return remote === prefix || remote.startsWith(`${prefix}-`)
+	})
+}
+
+/**
  * An env name may contain `-`, so env `prod-propustka` + Worker `worker` lands on IAM's `prod-propustka-worker`: a
  * remote name that equals or ends with `-<platform name>` is a platform resource, wherever the env/name split falls.
  */

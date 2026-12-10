@@ -783,16 +783,17 @@ reading that installation's mark (its `FABRIKA_IAM_ISSUER`, the same one the Wor
   the account's queue list; a list that does not say where it ends fails the deploy.
 - **Adoption.** It adopts no existing D1 database, KV namespace, R2 bucket or queue the installation does not own (below).
 
+- **A Worker that does not exist yet.** Without a prefix, a Worker the account does not hold is refused unless its name
+  is one the installation deploys itself: under a deployment's `<env>-<app>`, or the proxy of a producer a connector binds.
+  Otherwise another installation could create it later, and the reference would bind that Worker.
+- **A raw R2 binding.** Cloudflare answers no question of which Workers bind a bucket, so there is no mark to read. A
+  bucket a Worker binds must therefore be an R2 resource of the deployment's own generation (its declared buckets and the
+  files bucket), which the adoption check below covers; any other `r2_buckets[].bucket_name` is refused, as a literal D1
+  or KV id is.
+
 A Worker outside fabrika (no such variable), a queue that only such Workers or nobody bind, the run's own Workers and
 its installation's IAM stay bindable. A Worker the API cannot read for any reason but a 404 fails the deploy. A dry run
-and a platform deploy skip these checks. Two things are not covered:
-
-- **A raw R2 binding.** `r2_buckets[].bucket_name` naming another installation's bucket deploys: Cloudflare answers no
-  question of which Workers bind a bucket, so there is no mark to read.
-- **A Worker that does not exist yet.** A name nothing holds passes, so an unprefixed application that references a
-  name before the other installation creates that Worker keeps it, and both deploys pass.
-
-Two installations that must not reach each other therefore still both carry a prefix.
+and a platform deploy skip these checks.
 
 An application deploy takes over no Worker of the account that another installation, or nothing of fabrika, deployed.
 Before any resource, the deploy reads the settings of the application Worker and its proxy (`<env>-<app>`,

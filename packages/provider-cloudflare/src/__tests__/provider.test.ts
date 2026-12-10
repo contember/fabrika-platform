@@ -3637,11 +3637,10 @@ describe('a Worker or queue of another installation that an application binds by
 		expect(touched()).toEqual([])
 	})
 
-	test('a Worker outside Fabrika, one of this installation, one that does not exist and one the run deploys pass', async () => {
+	test('a Worker outside Fabrika, one of this installation and one the run deploys pass', async () => {
 		const accounts: ReadonlyArray<Readonly<Record<string, string | null>>> = [
 			{ ...own, 'stage-other': null },
 			{ ...own, 'stage-other': ISSUER },
-			own,
 		]
 		for (const workers of accounts) {
 			for (const [extra] of references('stage-other')) {
@@ -3653,6 +3652,30 @@ describe('a Worker or queue of another installation that an application binds by
 		const self = naming({ durable_objects: { bindings: [{ name: 'ROOM', class_name: 'Room', script_name: 'stage-demo' }] } })
 		expect((await deploy(rec, self, asApplication(fakeCloudflareApi({ workers: own, seen })))).status).toBe('succeeded')
 		expect(seen.filter((url) => url.includes('/workers/scripts/stage-demo/'))).toHaveLength(1)
+	})
+
+	test('without a prefix, a Worker the account does not hold is refused, unless its name is one the installation deploys', async () => {
+		// A prefixed installation creates `stg-stage-crm` later; a reference made now would then bind its Worker.
+		const missing = (subject: string): string =>
+			`cloudflare: ${subject}, a Worker the account does not hold; without a resource-name prefix another installation could create it later, so an application references by name only a Worker that exists or a name of its own installation`
+		for (const [extra, subject] of references('stg-stage-crm')) {
+			const result = await deploy(rec, naming(extra), asApplication(fakeCloudflareApi({ workers: own })))
+			expect(stepError(result, 'provision-resources')).toBe(missing(subject))
+			expect(changedNothing(result.steps)).toBe(true)
+		}
+		expect(rec.provisions).toEqual([])
+		expect(touched()).toEqual([])
+		// Under the deployment's own names, a Worker it has not deployed yet.
+		for (const [extra] of references('stage-demo-helper')) {
+			expect((await deploy(rec, naming(extra), asApplication(fakeCloudflareApi({ workers: own })))).status).toBe('succeeded')
+		}
+		// With a prefix, every name it binds carries the prefix, which no other installation's names do. (The workflow probe
+		// names its workflow without one.)
+		const prefixed = { 'stg-stage-demo': ISSUER, 'stg-stage-demo-proxy': ISSUER }
+		for (const [extra] of references('stg-stage-crm').filter(([probe]) => !Object.hasOwn(probe, 'workflows'))) {
+			const result = await deploy(rec, naming(extra), { ...asApplication(fakeCloudflareApi({ workers: prefixed })), namePrefix: 'stg-' })
+			expect(result.status).toBe('succeeded')
+		}
 	})
 
 	test('a service binding that provisioning turns to a Worker of another installation is refused before any upload', async () => {

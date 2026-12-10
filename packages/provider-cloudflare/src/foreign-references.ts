@@ -3,10 +3,11 @@
 // so no ownership check sees it, and with an empty resource-name prefix every name passes the bounds. So a
 // deploy refuses such a reference to another installation: a Worker that carries another installation's mark, or a
 // queue such a Worker binds or dead-letters into. A Worker outside Fabrika, and a queue no marked Worker of another
-// installation binds, stay bindable.
+// installation binds, stay bindable. Without a prefix, a Worker the account does not hold yet could be created later by
+// another installation, so only a name of the installation's own deployments may be missing.
 
 import { FABRIKA_IAM_ISSUER } from '@fabrika/auth-core'
-import type { NameReference } from './bounds'
+import { type DeploymentBounds, isInstallationName, type NameReference } from './bounds'
 import { type AccountQueue, accountQueues, deadLetteringScripts, queueScripts } from './resource-ownership'
 import { readWorker, type WorkerMark } from './worker-ownership'
 import type { WorkerSecretsOptions } from './worker-secrets'
@@ -49,13 +50,21 @@ export async function assertNoForeignReferences(
 	reads: ForeignReferenceReads,
 	references: readonly NameReference[],
 	own: readonly string[],
+	bounds: DeploymentBounds,
 ): Promise<void> {
 	const foreign = async (script: string): Promise<boolean> => !own.includes(script) && await reads.markOf(script) === 'foreign'
 	for (const reference of references) {
 		if (reference.kind === 'worker') {
-			if (await foreign(reference.remote)) {
+			if (own.includes(reference.remote)) continue
+			const mark = await reads.markOf(reference.remote)
+			if (mark === 'foreign') {
 				throw new Error(
 					`cloudflare: ${reference.subject}, a Worker of another Fabrika installation (${foreignMark}); an application references no Worker of another installation`,
+				)
+			}
+			if (mark === null && bounds.namePrefix === '' && !isInstallationName(reference.remote, bounds)) {
+				throw new Error(
+					`cloudflare: ${reference.subject}, a Worker the account does not hold; without a resource-name prefix another installation could create it later, so an application references by name only a Worker that exists or a name of its own installation`,
 				)
 			}
 			continue

@@ -450,10 +450,12 @@ this one import.
   - A queue named by `queues.producers[].queue`, `queues.consumers[].queue` or a consumer's `dead_letter_queue` is
     refused when a Worker carrying such a mark consumes it, produces to it, or names it as its own dead-letter queue.
     The queue list is read page by page (`cloudflareList`); one whose end it cannot tell fails.
-  - Unmarked Workers, missing ones and the installation's own stay bindable; a read that fails with anything but a 404
-    fails the deploy. The refusal never prints an issuer.
-  - Not covered: a raw `r2_buckets[].bucket_name` (no API answers which Workers bind a bucket), and a Worker name that
-    does not exist yet (taken before the other installation creates it, it passes on both sides).
+  - Unmarked Workers and the installation's own stay bindable; a read that fails with anything but a 404 fails the
+    deploy. The refusal never prints an issuer.
+  - Without a prefix, a missing Worker is refused unless `isInstallationName` (`src/bounds.ts`) holds: under a
+    deployment's `<env>-<app>`, or a connector's producer proxy. Another installation could create it later.
+  - A raw `r2_buckets[].bucket_name` must be an R2 resource of the run's generation (`assertGeneratedIds`): no API answers
+    which Workers bind a bucket, so the binding cannot be judged by its holders.
 - **An application deploy adopts no D1 database, KV namespace, R2 bucket or queue the installation does not own**
   (`src/resource-ownership.ts`, right after the Worker check, same conditions). oblaka adopts one by name when the
   run's state has no record of it, so for each such resource the run applies (from the open-time generation,
