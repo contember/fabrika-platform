@@ -1153,17 +1153,50 @@ describe('Cloudflare provider', () => {
 			.toMatchObject({ status: 'succeeded' })
 	})
 
-	test('a binding cannot bind a D1 database or KV namespace by a literal id', async () => {
+	test('a binding cannot bind a D1 database or KV namespace by a literal id, nor an R2 bucket it does not declare', async () => {
+		const unprefixed = { namePrefix: '' }
+		const raw = (bucket: string): string =>
+			`binds R2 bucket \`${bucket}\`, which no resource of this deployment declares; declare the bucket with \`new R2Bucket()\``
 		const probes: ReadonlyArray<readonly [Record<string, unknown>, string]> = [
 			[{ d1_databases: [{ binding: 'DB', database_name: 'stage-demo-db', database_id: '0000-other' }] }, 'binds a D1 database by an id'],
 			[{ kv_namespaces: [{ binding: 'KV', id: 'another-namespace-id' }] }, 'binds a KV namespace by an id'],
+			// Within the deployment's own names, and another installation's bucket, which an unprefixed installation's names admit.
+			[{ r2_buckets: [{ binding: 'B', bucket_name: 'stage-demo-uploads' }] }, raw('stage-demo-uploads')],
+			[{ r2_buckets: [{ binding: 'B', bucket_name: 'stg-prod-other-files' }] }, raw('stg-prod-other-files')],
 		]
 		for (const [extra, message] of probes) {
-			await expect(deploy(rec, config({ resources: () => bindingIam(emitting(extra)) }))).rejects.toThrow(message)
+			await expect(deploy(rec, config({ resources: () => bindingIam(emitting(extra)) }), unprefixed)).rejects.toThrow(message)
 		}
 		expect(rec.provisions).toHaveLength(0)
 		const declared = config({ resources: () => bindingIam(new KVNamespace({ name: 'demo-cache' })) })
 		await expect(deploy(rec, declared)).resolves.toMatchObject({ status: 'succeeded' })
+		rec.provisions.shift()
+		// A declared bucket, beside the files bucket the platform declares for a contract application.
+		const bucket = config({ resources: () => bindingIam(new R2Bucket({ name: 'demo-uploads' })) })
+		await expect(deploy(rec, bucket, unprefixed)).resolves.toMatchObject({ status: 'succeeded' })
+		expect((await generatedConfig('stage-demo')).r2_buckets).toEqual([
+			{ binding: 'IAM', bucket_name: 'stage-demo-uploads' },
+			{ binding: 'FABRIKA_FILES', bucket_name: 'stage-demo-files' },
+		])
+	})
+
+	test('an R2 bucket a binding emits only when oblaka provisions is refused before any upload', async () => {
+		// The open-time generation sees no bucket; the configs oblaka writes for the run carry another installation's.
+		let generations = 0
+		const sneaky: Bindable = {
+			configureBinding: ({ config }) => {
+				generations++
+				return generations === 1
+					? config
+					: { ...config, r2_buckets: [...(config.r2_buckets ?? []), { binding: 'B', bucket_name: 'stg-prod-other-files' }] }
+			},
+		}
+		const result = await deploy(rec, config({ resources: () => bindingIam(sneaky) }), { namePrefix: '' })
+		expect(generations).toBe(2)
+		expect(stepError(result, 'deploy-worker')).toBe(
+			'cloudflare: Worker `stage-demo` binds R2 bucket `stg-prod-other-files`, which no resource of this deployment declares; declare the bucket with `new R2Bucket()`',
+		)
+		expect(rec.commands.filter((command) => command.command === 'wrangler' && command.args[0] === 'deploy')).toEqual([])
 	})
 
 	test("the platform-built proxy mints for this deployment's own `<app>@<env>`", async () => {
@@ -3214,6 +3247,8 @@ describe('a Custom Domain the deploy does not own', () => {
 			'/client/v4/accounts/acc-1/workers/scripts/stage-demo-proxy/settings',
 			'/client/v4/accounts/acc-1/workers/scripts/stage-catalog-proxy/settings',
 			'/client/v4/accounts/acc-1/workers/domains',
+			// The connector's proxy does not exist yet, so the check before the upload reads it again.
+			'/client/v4/accounts/acc-1/workers/scripts/stage-catalog-proxy/settings',
 		])
 		expect(touched().filter((command) => command.startsWith('deploy '))).toHaveLength(2)
 
@@ -3233,6 +3268,7 @@ describe('a Custom Domain the deploy does not own', () => {
 			'/client/v4/accounts/acc-1/workers/domains?hostname=stage.example.com',
 			'/client/v4/zones?name=stage.example.com&account.id=acc-1',
 			'/client/v4/zones/zone-stage.example.com/dns_records?name=stage.example.com',
+			'/client/v4/accounts/acc-1/workers/scripts/stage-catalog-proxy/settings',
 		])
 	})
 
@@ -3623,11 +3659,10 @@ describe('a Worker or queue of another installation that an application binds by
 		expect(touched()).toEqual([])
 	})
 
-	test('a Worker outside Fabrika, one of this installation, one that does not exist and one the run deploys pass', async () => {
+	test('a Worker outside Fabrika, one of this installation and one the run deploys pass', async () => {
 		const accounts: ReadonlyArray<Readonly<Record<string, string | null>>> = [
 			{ ...own, 'stage-other': null },
 			{ ...own, 'stage-other': ISSUER },
-			own,
 		]
 		for (const workers of accounts) {
 			for (const [extra] of references('stage-other')) {
@@ -3639,6 +3674,68 @@ describe('a Worker or queue of another installation that an application binds by
 		const self = naming({ durable_objects: { bindings: [{ name: 'ROOM', class_name: 'Room', script_name: 'stage-demo' }] } })
 		expect((await deploy(rec, self, asApplication(fakeCloudflareApi({ workers: own, seen })))).status).toBe('succeeded')
 		expect(seen.filter((url) => url.includes('/workers/scripts/stage-demo/'))).toHaveLength(1)
+	})
+
+	test("without a prefix, a Worker the account does not hold is refused, though its name be under the deployment's own", async () => {
+		// A prefixed installation creates `stg-stage-crm` later; a reference made now would then bind its Worker. Names alone
+		// do not tell which installation creates a Worker, so `stage-demo-helper` is no different.
+		const missing = (subject: string): string =>
+			`cloudflare: ${subject}, a Worker the account does not hold; without a resource-name prefix another installation could create it later, so an application references by name only a Worker that exists`
+		const bindings = (script: string) => references(script).filter(([probe]) => !Object.hasOwn(probe, 'migrations'))
+		for (const [extra, subject] of [...bindings('stg-stage-crm'), ...bindings('stage-demo-helper')]) {
+			const result = await deploy(rec, naming(extra), asApplication(fakeCloudflareApi({ workers: own })))
+			expect(stepError(result, 'provision-resources')).toBe(missing(subject))
+			expect(changedNothing(result.steps)).toBe(true)
+		}
+		expect(rec.provisions).toEqual([])
+		expect(touched()).toEqual([])
+	})
+
+	test('a transfer source may be missing: a transfer binds nothing, and one already applied names a removed Worker', async () => {
+		for (const [extra] of references('stage-legacy').filter(([probe]) => Object.hasOwn(probe, 'migrations'))) {
+			expect((await deploy(rec, naming(extra), asApplication(fakeCloudflareApi({ workers: own })))).status).toBe('succeeded')
+		}
+	})
+
+	test("a connector's producer proxy may be missing, as the connector's own service binding only", async () => {
+		// The contract consumes `catalog`, whose proxy `stage-catalog-proxy` the platform binds as FABRIKA_CONNECT_CATALOG.
+		expect((await deploy(rec, config(), { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi({ workers: own }) })).status).toBe('succeeded')
+		const another: Bindable = {
+			configureBinding: ({ config }) => ({ ...config, services: [...(config.services ?? []), { binding: 'OTHER', service: 'stage-catalog-proxy' }] }),
+		}
+		const result = await deploy(rec, config({ resources: () => bindingIam(another) }), {
+			managedEnvironment: handed,
+			cloudflareApi: fakeCloudflareApi({ workers: own }),
+		})
+		expect(stepError(result, 'provision-resources')).toBe(
+			'cloudflare: Worker `stage-demo` binds service `stage-catalog-proxy` as `OTHER`, a Worker the account does not hold; without a resource-name prefix another installation could create it later, so an application references by name only a Worker that exists',
+		)
+	})
+
+	test('with a prefix, a missing Worker passes: every name the deployment binds carries the prefix', async () => {
+		const prefixed = { 'stg-stage-demo': ISSUER, 'stg-stage-demo-proxy': ISSUER }
+		// The workflow probe names its workflow without the prefix.
+		for (const [extra] of references('stg-stage-crm').filter(([probe]) => !Object.hasOwn(probe, 'workflows'))) {
+			const result = await deploy(rec, naming(extra), { ...asApplication(fakeCloudflareApi({ workers: prefixed })), namePrefix: 'stg-' })
+			expect(result.status).toBe('succeeded')
+		}
+	})
+
+	test('a Worker missing at the first check and created by another installation before the upload is refused at the upload', async () => {
+		// The connector's producer proxy is the reference the first check admits while missing; provisioning runs in between.
+		const workers: Record<string, string | null> = { ...own }
+		const result = await deploy(rec, config(), {
+			managedEnvironment: handed,
+			cloudflareApi: fakeCloudflareApi({ workers }),
+			renameGenerated: (name) => {
+				workers['stage-catalog-proxy'] = OTHER_ISSUER
+				return name
+			},
+		})
+		expect(stepError(result, 'deploy-worker')).toBe(
+			foreignWorker('Worker `stage-demo` binds service `stage-catalog-proxy` as `FABRIKA_CONNECT_CATALOG`'),
+		)
+		expect(touched().filter((command) => command.startsWith('deploy'))).toEqual([])
 	})
 
 	test('a service binding that provisioning turns to a Worker of another installation is refused before any upload', async () => {
@@ -3858,6 +3955,8 @@ describe("an installation's resource-name prefix", () => {
 		expect(seenB.flatMap((url) => /\/workers\/scripts\/([^/]+)\//.exec(new URL(url).pathname)?.[1] ?? [])).toEqual([
 			'stg-stage-demo',
 			'stg-stage-demo-proxy',
+			'stg-stage-catalog-proxy',
+			// Missing, it is read again before the upload.
 			'stg-stage-catalog-proxy',
 		])
 		expect(rec.provisions.map((input) => input.env)).toEqual(['stg-stage'])

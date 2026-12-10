@@ -561,14 +561,11 @@ describe('the deploy of a build', () => {
 		await expect(runDeploy(moved, approved, registry)).rejects.toThrow(
 			'binds the Durable Object classes of script `prod-demo`, a name of application `demo`',
 		)
-		// Its own environment's names stay its own.
+		// Its own environment's names stay its own (a transfer source may be missing; a missing Worker it binds may not).
 		const fx = await fixture()
 		await runBuild(fx, { approved })
 		const manifest = JSON.parse(await readFile(join(fx.out, BUILD_MANIFEST_FILE), 'utf8'))
-		manifest.worker.bindings = {
-			...manifest.worker.bindings,
-			X: { type: 'config', config: { services: [{ binding: 'X', service: 'stage-demo-helper' }] } },
-		}
+		manifest.worker.migrations = [{ tag: 'v1', transferred_classes: [{ from: 'Room', from_script: 'stage-demo-legacy', to: 'Room' }] }]
 		await rm(join(fx.out, BUILD_MANIFEST_FILE))
 		await writeFile(join(fx.out, BUILD_MANIFEST_FILE), JSON.stringify(manifest))
 		const own = await runDeploy(fx, approved, registry)

@@ -424,6 +424,10 @@ export interface NameReference {
 	readonly remote: string
 	/** Reads as the start of a refusal: "Worker `demo` binds service `other` as `OTHER`". */
 	readonly subject: string
+	/** The binding of a service reference, by which a connector the platform writes is told apart. */
+	readonly service?: string
+	/** A migration's source script, which the transfer reads once when it applies and never binds. */
+	readonly transfer?: true
 }
 
 /**
@@ -436,8 +440,10 @@ export const nameReferences = (configs: readonly GeneratedConfig[], bounds: Depl
 	const { iam } = applicationNames(bounds)
 	const own = new Set(configs.flatMap((generated) => generated.config.name ?? []))
 	const references: NameReference[] = []
-	const worker = (remote: unknown, subject: (remote: string) => string): void => {
-		if (typeof remote === 'string' && !own.has(remote)) references.push({ kind: 'worker', remote, subject: subject(remote) })
+	const worker = (remote: unknown, subject: (remote: string) => string, how: { service?: unknown; transfer?: true } = {}): void => {
+		if (typeof remote !== 'string' || own.has(remote)) return
+		const service = typeof how.service === 'string' ? { service: how.service } : {}
+		references.push({ kind: 'worker', remote, subject: subject(remote), ...service, ...(how.transfer === true ? { transfer: true } : {}) })
 	}
 	for (const generated of configs) {
 		const config = generated.config
@@ -445,7 +451,8 @@ export const nameReferences = (configs: readonly GeneratedConfig[], bounds: Depl
 		for (const entry of entries(config.services, name, 'services')) {
 			const service = field(entry, 'service')
 			if (service === iam) continue
-			worker(service, (remote) => `Worker \`${name}\` binds service \`${remote}\` as \`${String(field(entry, 'binding'))}\``)
+			const binding = field(entry, 'binding')
+			worker(service, (remote) => `Worker \`${name}\` binds service \`${remote}\` as \`${String(binding)}\``, { service: binding })
 		}
 		for (const entry of entries(config.durable_objects?.bindings, name, 'durable_objects.bindings')) {
 			worker(
@@ -464,6 +471,7 @@ export const nameReferences = (configs: readonly GeneratedConfig[], bounds: Depl
 				worker(
 					field(transfer, 'from_script'),
 					(remote) => `Worker \`${name}\` takes the Durable Object classes of script \`${remote}\` in migration \`${String(field(migration, 'tag'))}\``,
+					{ transfer: true },
 				)
 			}
 		}
@@ -760,6 +768,28 @@ const assertGeneratedIds = (generation: ConfigGeneration): void => {
 }
 
 /**
+ * Every R2 bucket the configs bind is an R2 resource of the deployment's generation (its declared buckets and the files
+ * bucket), which the adoption check saw. No API answers which Workers bind a bucket, so a raw bucket name, perhaps
+ * another installation's, cannot be judged by its holders. Checked on the generation and again on the configs oblaka wrote.
+ */
+export const assertDeclaredBuckets = (configs: readonly GeneratedConfig[], resources: readonly GeneratedResource[]): void => {
+	const buckets = new Set(resources.filter((resource) => resource.kind === 'r2_bucket').map((resource) => resource.remote))
+	for (const generated of configs) {
+		const worker = generated.config.name ?? generated.path
+		for (const entry of entries(generated.config.r2_buckets, worker, 'r2_buckets')) {
+			const bucket = field(entry, 'bucket_name')
+			if (typeof bucket !== 'string' || !buckets.has(bucket)) {
+				throw new Error(
+					`cloudflare: Worker \`${worker}\` binds R2 bucket \`${
+						String(bucket)
+					}\`, which no resource of this deployment declares; declare the bucket with \`new R2Bucket()\``,
+				)
+			}
+		}
+	}
+}
+
+/**
  * A KV namespace titled `<namePrefix><x>-state` is the default state namespace of application id `<x>`, which an operator
  * may register later, after the namespace exists: that application's first deploy would read the records planted in it as
  * its own. The registry cannot list ids not registered yet, so the suffix itself is reserved for oblaka's state.
@@ -788,7 +818,10 @@ export const assertGeneration = (generation: ConfigGeneration, bounds: Deploymen
 		}
 	}
 	assertGeneratedConfigs(generation.configs, bounds)
-	if (bounds.platformResources === 'refuse') assertGeneratedIds(generation)
+	if (bounds.platformResources === 'refuse') {
+		assertGeneratedIds(generation)
+		assertDeclaredBuckets(generation.configs, generation.resources)
+	}
 }
 
 /** The KV namespace oblaka keeps deploy state in is the ONE name it uses verbatim (`KVStateStorage`): no env prefix. */
