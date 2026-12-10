@@ -111,6 +111,8 @@ describe('the stylesheet', () => {
 		expect(narrow).toMatch(/\.fui-shell__sidebar \{\s*display: none;/)
 		expect(narrow).toMatch(/\.fui-shell__menu,\s*\.fui-shell__topbar--narrow-only \{\s*display: flex;/)
 		expect(narrow).not.toContain('.fui-shell__nav-list')
+		// The menu, the brand, actions and the user share one bar: it wraps instead of widening the page.
+		expect(narrow).toMatch(/\.fui-shell__topbar \{[^}]*flex-wrap: wrap;/)
 		expect(components).toMatch(/(?:^|\n)\.fui-shell__menu,\s*\.fui-shell__topbar--narrow-only \{\s*display: none;/)
 		expect(components).toContain('animation: fui-drawer-in var(--fui-drawer-duration)')
 		expect(block('(prefers-reduced-motion: reduce)')).toMatch(/\.fui-dialog--left,\s*\.fui-dialog-overlay--left \{\s*animation: none;/)

@@ -234,8 +234,16 @@
 		display: flex;
 	}
 
+	/* The menu and the brand lead; actions and the user wrap below them when the row is too narrow for all three. */
 	.fui-shell__topbar {
+		flex-wrap: wrap;
+		row-gap: var(--fui-space-2);
 		padding: var(--fui-space-2) var(--fui-space-4) var(--fui-space-2) var(--fui-space-2);
+	}
+
+	.fui-shell__user {
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 
 	.fui-shell__main {
