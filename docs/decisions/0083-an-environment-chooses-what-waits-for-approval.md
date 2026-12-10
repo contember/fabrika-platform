@@ -63,7 +63,7 @@ A deploy category is a fact the diff already records on a line (ADR-0050 §3), n
 | `role-external` | it widens with rule `role.external`: a role opened to external principals                                                                                  | `person` |
 | `role-added`    | rule `role.added`: a new role                                                                                                                              | `off`    |
 | `public`        | it widens with rule `endpoint.public`, or is rule `endpoint.added` with audience `anyone`: an endpoint (an SPA among them) anyone opens without signing in | `person` |
-| `csp`           | it widens with rule `csp.source`: a CSP directive admits another origin                                                                                    | `person` |
+| `csp`           | it widens with rule `csp.source` or `csp.feature`: a CSP directive admits another origin, or the pages gain the camera or WebAssembly (ADR-0022)           | `person` |
 
 `role-external`, `public` and `csp` wait for a person by default: each lets someone outside the organization reach the
 application, or its pages reach another origin, which no reviewer of the code alone judges. The first deploy of an

@@ -17,7 +17,7 @@ export type ReviewReason = (typeof REVIEW_REASONS)[number]
 /**
  * The kinds of change an environment may make wait for a person (ADR-0083): each closer-review reason, the permission
  * changes in the contract (`role-actions`, `role-external`, `role-added`), an endpoint anyone opens (`public`), a CSP
- * origin (`csp`), and a console grant, grant edit or revocation in IAM (`grants`). `changeCategories` places a line.
+ * origin or a browser capability the pages gain, the camera or WebAssembly (`csp`), and a console grant, grant edit or revocation in IAM (`grants`). `changeCategories` places a line.
  */
 export const APPROVAL_CATEGORIES = [...REVIEW_REASONS, 'role-actions', 'role-external', 'role-added', 'public', 'csp', 'grants'] as const
 
@@ -25,7 +25,7 @@ export type ApprovalCategory = (typeof APPROVAL_CATEGORIES)[number]
 
 /**
  * What a protected environment waits for when nobody chose otherwise: ADR-0050's closer-review reasons, a role opened to
- * external principals, an endpoint anyone opens and a CSP origin.
+ * external principals, an endpoint anyone opens and a CSP origin or browser capability.
  */
 export const DEFAULT_APPROVAL_CATEGORIES: readonly ApprovalCategory[] = [...REVIEW_REASONS, 'role-external', 'public', 'csp']
 
@@ -57,6 +57,7 @@ export function changeCategories(change: CategorizedChange): ApprovalCategory[] 
 			if (change.audience?.reach === 'anyone') categories.push('public')
 			break
 		case 'csp.source':
+		case 'csp.feature':
 			categories.push('csp')
 			break
 	}

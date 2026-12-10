@@ -2,7 +2,7 @@
 // once described. `buildArtifact` reads only this shape, so a reader that produces it from source (B1) and
 // `compileContract` normalize through the same code.
 
-import type { CspSource, DimensionValue, MailTemplate, RpcCaller } from '@fabrika/auth-core'
+import type { CspFeature, CspSource, DimensionValue, MailTemplate, RpcCaller } from '@fabrika/auth-core'
 
 export interface ContractDeclaration<S> {
 	readonly app: string
@@ -356,6 +356,10 @@ export interface CspDeclaration {
 	readonly frameSrc?: readonly CspSource[]
 	readonly styleSrc?: readonly CspSource[]
 	readonly fontSrc?: readonly CspSource[]
+	/** The page may use the camera on its own origin (`camera=(self)`); off unless declared. */
+	readonly camera?: CspFeature
+	/** The page's own scripts may compile WebAssembly (`'wasm-unsafe-eval'`); off unless declared. */
+	readonly wasm?: CspFeature
 }
 
 export function isProcedure<S, Access>(

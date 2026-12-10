@@ -174,6 +174,12 @@ const narrowing = (line: string): Line => ({ effect: 'narrows', line })
 /** A line the approver reads the code behind; it widens unless it can only take access away. */
 const closer = (reason: ReviewReason, line: string, effect: AccessEffect = 'widens'): Line => ({ effect, line, review: 'closer', reason })
 
+/** The browser capabilities a contract opts into in its `csp` section, in the approval's words. */
+const CSP_FEATURES = [
+	['camera', "use the camera on the application's own origin (`Permissions-Policy: camera=(self)`)"],
+	['wasm', "compile WebAssembly in their own scripts (`script-src 'wasm-unsafe-eval'`)"],
+] as const
+
 /** The lines one comparison produced, under its rule. */
 function ruled(rule: string, lines: readonly Line[]): RuledLine[] {
 	return lines.map((line) => ({ ...line, rule }))
@@ -380,6 +386,16 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 				),
 			),
 		)
+	}
+	for (const [feature, what] of CSP_FEATURES) {
+		const before = baseline.csp[feature]
+		const after = candidate.csp[feature]
+		const lines = before === undefined && after !== undefined
+			? [widening(`The pages may ${what} (${after.purpose})`)]
+			: before !== undefined && after === undefined
+			? [narrowing(`The pages may no longer ${what}`)]
+			: []
+		changes.add(subjectOf('csp', feature), ...ruled('csp.feature', lines))
 	}
 	compareKeyed(changes, 'table', record(baseline.tables), record(candidate.tables), {
 		added: (name, table) => newTableLine(name, table),

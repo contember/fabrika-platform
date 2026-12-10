@@ -399,6 +399,9 @@ const cspOriginsSchema = z.object({
 	fontSrc: cspDirectiveSchema.default([]),
 	// Only a challenge widget's workers need it, and its one source is `blob:`; absent everywhere else.
 	workerSrc: z.tuple([z.literal(WORKER_BLOB_SOURCE)]).optional(),
+	// Only a contract that declares them; absent everywhere else, so an older proxy refuses only such an entry.
+	camera: z.literal(true).optional(),
+	wasm: z.literal(true).optional(),
 }).strict() satisfies z.ZodType<CspOrigins, z.ZodTypeDef, unknown>
 
 // Strict: a key the proxy does not read (`gates`, or an installation entry's field) is refused, never ignored.

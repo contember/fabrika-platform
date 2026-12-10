@@ -323,6 +323,18 @@ describe('contract apps — the endpoint table', () => {
 		expect(parseProxyManifest({ apps: [{ ...app, ...table }] })?.apps[0]).toEqual({ ...app, ...table, scheme: 'https' })
 	})
 
+	test('only a contract that declares the camera or WebAssembly carries it, and every other entry has neither key', () => {
+		const plain = contractProxyTable(artifact).csp
+		expect('camera' in plain || 'wasm' in plain).toBe(false)
+		const table = contractProxyTable({
+			...artifact,
+			csp: { ...artifact.csp, camera: { purpose: 'scan barcodes' }, wasm: { purpose: 'decode barcodes' } },
+		})
+		expect(table.csp.camera).toBe(true)
+		expect(table.csp.wasm).toBe(true)
+		expect(parseProxyManifest({ apps: [{ ...app, ...table }] })?.apps[0]).toEqual({ ...app, ...table, scheme: 'https' })
+	})
+
 	test('a directive may name 16 origins', () => {
 		const imgSrc = Array.from({ length: MAX_CSP_ORIGINS }, (_, index) => `https://tiles${index}.example`)
 		expect(MAX_CSP_ORIGINS).toBe(16)
@@ -382,6 +394,9 @@ describe('contract apps — the endpoint table', () => {
 		['a worker origin', { ...app, csp: { ...app.csp, workerSrc: ['https://workers.example'] } }],
 		['a worker source beside blob:', { ...app, csp: { ...app.csp, workerSrc: ['blob:', 'data:'] } }],
 		['an empty worker directive', { ...app, csp: { ...app.csp, workerSrc: [] } }],
+		['a camera that is not true', { ...app, csp: { ...app.csp, camera: false } }],
+		['a camera that names an origin', { ...app, csp: { ...app.csp, camera: 'https://camera.example' } }],
+		['WebAssembly that is not true', { ...app, csp: { ...app.csp, wasm: 'yes' } }],
 		['a 17th origin in one directive', {
 			...app,
 			csp: { ...app.csp, imgSrc: Array.from({ length: MAX_CSP_ORIGINS + 1 }, (_, index) => `https://tiles${index}.example`) },

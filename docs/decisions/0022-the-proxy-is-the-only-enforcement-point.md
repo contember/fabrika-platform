@@ -210,7 +210,35 @@ The policy:
   `otp-credentials`, `payment`, `picture-in-picture`, `publickey-credentials-create`,
   `publickey-credentials-get`, `screen-wake-lock`, `serial`, `storage-access`, `usb`, `web-share`,
   `window-management` and `xr-spatial-tracking`, each `=()`. `clipboard-write` stays on: copying is
-  an ordinary application feature and reads nothing.
+  an ordinary application feature and reads nothing. The one feature a contract may turn on is the camera (below).
+
+**The camera and WebAssembly are opt-ins of the contract.** Both stay off unless the contract's `csp` section declares
+them, each with a purpose: `camera: { purpose }` makes the camera entry `camera=(self)`, and `wasm: { purpose }` adds
+`'wasm-unsafe-eval'` to `script-src`. They are two declarations because they grant different things: an application
+that scans barcodes with the browser's own `BarcodeDetector` or a JavaScript decoder needs the camera and no
+WebAssembly, and one that decodes uploaded images in WebAssembly needs no camera. Neither implies the other, and neither
+changes any other header. The artifact carries `csp.camera` and `csp.wasm` only when declared, so every other contract
+keeps its digest; the manifest entry's `csp` carries `camera: true` and `wasm: true` the same way, and the proxy, the
+framework and the Cloudflare proxy Worker read them from the one `headerPolicy`.
+
+- **Why opt-in.** `camera=()` is what makes a script that runs on the application's pages unable to open the camera
+  at all: an injected script (a stored XSS the CSP missed) or a compromised dependency bundled into the SPA. With
+  `camera=(self)` the browser still asks the person before the first use on the origin, but a grant persists for the
+  origin, so on a device where a person once allowed it (a warehouse handheld, a kiosk) such a script can record video
+  with only the browser's capture indicator to show for it. That is a real loss for an application that never needs
+  the camera, and the reason it is not the default. `'wasm-unsafe-eval'` lets a script that already runs on the page
+  compile WebAssembly from bytes; it adds no `eval` of text and no new script origin, so `script-src` still decides
+  what runs, but compiled code is opaque to review and can carry what a script would be refused for. Both are lines of
+  the approval diff (`csp.feature`, category `csp`, which waits for a person by default), so the person who approves
+  the contract sees what the pages gain and why.
+- **Why `self` only.** `camera=(self)` admits the documents of the application's own origin (each of its hosts for its
+  own pages) and nothing else: an embedded frame of another origin gets no camera even with an `allow="camera"`
+  attribute, so a contract that names a `frameSrc` widget does not hand it the camera. No form names another origin:
+  a cross-origin frame that needs the camera is a third party watching the application's people, which no approval of
+  one application's contract should be able to grant.
+- **Rollout.** An older proxy's strict CSP parser refuses an entry that carries either key rather than serve the page
+  without the camera or the WebAssembly it declared; a Zerops namespace pinned to an older proxy source refuses such a
+  deploy, naming `csp`, until its proxy is re-pinned (the same path as `workerSrc`).
 
 An endpoint that answers a stored file gets the **file treatment** instead. The proxy recognises it by the row the
 decision selected, never by a path of its own: a procedure whose output is a file carries the **file-response

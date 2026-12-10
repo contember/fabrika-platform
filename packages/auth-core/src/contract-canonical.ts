@@ -65,6 +65,8 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 			...(artifact.csp.styleSrc === undefined ? {} : { styleSrc: sortedSources(artifact.csp.styleSrc) }),
 			...(artifact.csp.fontSrc === undefined ? {} : { fontSrc: sortedSources(artifact.csp.fontSrc) }),
 			...(artifact.csp.workerSrc === undefined ? {} : { workerSrc: sortedSources(artifact.csp.workerSrc) }),
+			...(artifact.csp.camera === undefined ? {} : { camera: { purpose: artifact.csp.camera.purpose } }),
+			...(artifact.csp.wasm === undefined ? {} : { wasm: { purpose: artifact.csp.wasm.purpose } }),
 		},
 		tables: mapValues(artifact.tables, canonicalTable),
 		endpoints: artifact.endpoints.map(canonicalizeEndpoint).sort((a, b) => compare(a.id, b.id)),

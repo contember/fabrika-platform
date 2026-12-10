@@ -157,7 +157,10 @@ export default serve(contract, { database: scoped(tables) })
   at `/` answers every `GET` no more specific endpoint serves; give a member SPA its own prefix (`/app`). Sections:
   `files`, `jobs`, `exports`, `csp` (`connectSrc`, `imgSrc`, `frameAncestors`, `scriptSrc`, `frameSrc`, `styleSrc`,
   `fontSrc`: exact `https://` origins, each with a `purpose`, at most 16 each). A hosted typeface needs both its
-  stylesheet origin in `styleSrc` and its font origin in `fontSrc`; font files under the SPA's `dir` need neither. No path under `/__fabrika`.
+  stylesheet origin in `styleSrc` and its font origin in `fontSrc`; font files under the SPA's `dir` need neither. The
+  camera (`getUserMedia`, a barcode scanner) and WebAssembly are off on every page; `csp: { camera: { purpose: '…' } }`
+  turns the camera on for the application's own origin, and `csp: { wasm: { purpose: '…' } }` lets its own scripts
+  compile WebAssembly (a WASM decoder). Declare only what a page uses: each is a widening the approver sees. No path under `/__fabrika`.
 - A public procedure's abuse control is its `admission`: `rate: { perClient, perEndpoint }` (per minute, shared by
   every instance; 10 and 100 by default for a public mutation; 429 past either) and
   `challenge: { provider: 'altcha', secret: 'ALTCHA_HMAC_KEY' }`. `honeypot(value)` of `@fabrika/app` is true for a

@@ -55,6 +55,33 @@ describe("a challenge widget's blob: workers in the approval diff", () => {
 	})
 })
 
+describe('the camera and WebAssembly in the approval diff', () => {
+	const CAMERA = "The pages may use the camera on the application's own origin (`Permissions-Policy: camera=(self)`)"
+	const WASM = "The pages may compile WebAssembly in their own scripts (`script-src 'wasm-unsafe-eval'`)"
+
+	test('each widens when declared, with its purpose, and narrows when it goes; a changed purpose is no change', () => {
+		const declared = snapshot(withCsp("{ camera: { purpose: 'Scan a barcode' }, wasm: { purpose: 'Decode it' } }"))
+		expect(classifyAccess(snapshot(), declared)).toEqual({
+			outcome: 'widening',
+			changes: [{ effect: 'widens', line: `${CAMERA} (Scan a barcode)` }, { effect: 'widens', line: `${WASM} (Decode it)` }],
+		})
+		expect(classifyAccess(declared, snapshot()).changes).toEqual([
+			{ effect: 'narrows', line: "The pages may no longer use the camera on the application's own origin (`Permissions-Policy: camera=(self)`)" },
+			{ effect: 'narrows', line: "The pages may no longer compile WebAssembly in their own scripts (`script-src 'wasm-unsafe-eval'`)" },
+		])
+		const reworded = snapshot(withCsp("{ camera: { purpose: 'Scan an EAN' }, wasm: { purpose: 'Decode it' } }"))
+		expect(classifyAccess(declared, reworded).changes).toEqual([])
+	})
+
+	test('the policy the approved contract gives the proxy is the one the line names', () => {
+		const contract = snapshot(withCsp("{ camera: { purpose: 'Scan a barcode' } }")).contract
+		if (contract === null) throw new Error('the contract reads')
+		const policy = headerPolicy(cspOrigins(contract.csp), null)
+		expect(policy.find(([name]) => name === 'Permissions-Policy')?.[1]).toContain('camera=(self)')
+		expect(policy.find(([name]) => name === 'Content-Security-Policy')?.[1]).not.toContain('wasm-unsafe-eval')
+	})
+})
+
 describe('script and frame origins in the approval diff', () => {
 	test('a new script origin and a new frame origin each widen', () => {
 		const classification = classifyAccess(snapshot(), snapshot(withCsp(`{ scriptSrc: [${WIDGET}], frameSrc: [${WIDGET}] }`)))

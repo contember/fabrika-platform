@@ -4,7 +4,7 @@
 
 import type { CspExtensions, EndpointCache, EndpointResponse } from '@fabrika/auth-core'
 
-/** Every powerful feature off. ADR-0022 lists the same names; change both together. */
+/** Every powerful feature off, `camera` too unless the contract declares it. ADR-0022 lists the same names; change both together. */
 export const PERMISSIONS_POLICY_FEATURES: readonly string[] = [
 	'accelerometer',
 	'ambient-light-sensor',
@@ -40,7 +40,13 @@ export const PERMISSIONS_POLICY_FEATURES: readonly string[] = [
 	'xr-spatial-tracking',
 ]
 
-const PERMISSIONS_POLICY = PERMISSIONS_POLICY_FEATURES.map((feature) => `${feature}=()`).join(', ')
+/**
+ * `Permissions-Policy` with every feature off, but the camera for the document's own origin when the contract declares
+ * it: `self`, never another origin, so no frame of another site gets it even with an `allow` attribute.
+ */
+function permissionsPolicy(camera: boolean): string {
+	return PERMISSIONS_POLICY_FEATURES.map((feature) => feature === 'camera' && camera ? 'camera=(self)' : `${feature}=()`).join(', ')
+}
 
 export type HeaderPolicy = readonly (readonly [name: string, value: string])[]
 
@@ -60,7 +66,17 @@ export interface CspOrigins {
 	 * proxy that does not know the directive still parses those.
 	 */
 	readonly workerSrc?: readonly string[]
+	/**
+	 * `true` when the contract declares the camera: `Permissions-Policy` carries `camera=(self)` instead of `camera=()`.
+	 * Absent otherwise, so a proxy that does not know the key still parses every other manifest.
+	 */
+	readonly camera?: true
+	/** `true` when the contract declares WebAssembly: `script-src` carries `'wasm-unsafe-eval'`. Absent otherwise. */
+	readonly wasm?: true
 }
+
+/** The one keyword a contract's `wasm` adds to `script-src`: compiling WebAssembly, never `eval` of text. */
+export const WASM_UNSAFE_EVAL = "'wasm-unsafe-eval'"
 
 /** The one source a contract's `workerSrc` holds: a worker the page's own script built from a `Blob`. */
 export const WORKER_BLOB_SOURCE = 'blob:'
@@ -103,19 +119,21 @@ export function cspOrigins(csp: CspExtensions): CspOrigins {
 		styleSrc: (csp.styleSrc ?? []).map((source) => source.origin),
 		fontSrc: (csp.fontSrc ?? []).map((source) => source.origin),
 		...(csp.workerSrc === undefined ? {} : { workerSrc: csp.workerSrc.map((source) => source.origin) }),
+		...(csp.camera === undefined ? {} : { camera: true }),
+		...(csp.wasm === undefined ? {} : { wasm: true }),
 	}
 }
 
 /**
- * The policy for one application: the fixed CSP, extended by the contract's named origins and by the Operations
- * ingest origin the browser reports errors to.
+ * The policy for one application: the fixed CSP, extended by the contract's named origins, its declared camera and
+ * WebAssembly, and by the Operations ingest origin the browser reports errors to.
  */
 export function headerPolicy(origins: CspOrigins, operationsOrigin: string | null): HeaderPolicy {
 	const connect = ["'self'", ...(operationsOrigin === null ? [] : [operationsOrigin]), ...origins.connectSrc]
 	const frameAncestors = origins.frameAncestors.length === 0 ? ["'none'"] : origins.frameAncestors
 	const directives = [
 		"default-src 'self'",
-		`script-src ${["'self'", ...origins.scriptSrc].join(' ')}`,
+		`script-src ${["'self'", ...(origins.wasm === true ? [WASM_UNSAFE_EVAL] : []), ...origins.scriptSrc].join(' ')}`,
 		`style-src ${["'self'", "'unsafe-inline'", ...origins.styleSrc].join(' ')}`,
 		`img-src ${["'self'", 'data:', 'blob:', ...origins.imgSrc].join(' ')}`,
 		`font-src ${["'self'", 'data:', ...origins.fontSrc].join(' ')}`,
@@ -134,7 +152,7 @@ export function headerPolicy(origins: CspOrigins, operationsOrigin: string | nul
 		['Cache-Control', 'no-store'],
 		['Referrer-Policy', 'no-referrer'],
 		['Cross-Origin-Opener-Policy', 'same-origin'],
-		['Permissions-Policy', PERMISSIONS_POLICY],
+		['Permissions-Policy', permissionsPolicy(origins.camera === true)],
 	])
 }
 

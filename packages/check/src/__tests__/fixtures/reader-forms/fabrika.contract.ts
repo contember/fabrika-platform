@@ -93,5 +93,7 @@ export const contract = defineContract({
 		connectSrc: [{ origin: 'https://api.example.com', purpose: 'Status data' }],
 		imgSrc: [{ origin: 'https://images.example.com', purpose: 'Avatars' }],
 		frameAncestors: [{ origin: 'https://portal.example.com', purpose: 'The partner portal embeds the console' }],
+		camera: { purpose: 'Scan a barcode at the desk' },
+		wasm: { purpose: 'Decode the barcode' },
 	},
 }))
