@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { api, ApiError, type AppEnvDto, type AppSecretDto } from '../../lib/api'
+import { api, ApiError, type AppEnvDto, type AppSecretDto, type InstallationDto } from '../../lib/api'
 import { cellAt, type LayeredName, layerLabel, layersByName } from '../../lib/config-layers'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { Icon } from '../Icon'
@@ -14,8 +14,20 @@ interface SecretLayer {
 	readonly env: string | null
 }
 
+/** Whether a secret may have a value for all environments: not where the provider keeps the values (Control refuses one). */
+export function offersAllEnvironmentSecrets(installation: InstallationDto): boolean {
+	return installation.secretValuesKeptBy !== 'provider'
+}
+
 export function SecretsSection(
-	{ appId, secrets, envs, onDone }: { appId: string; secrets: AppSecretDto[]; envs: AppEnvDto[]; onDone: () => void },
+	{ appId, secrets, envs, allEnvironments, onDone }: {
+		appId: string
+		secrets: AppSecretDto[]
+		envs: AppEnvDto[]
+		/** Whether the layer for all environments is offered (`offersAllEnvironmentSecrets`). */
+		allEnvironments: boolean
+		onDone: () => void
+	},
 ) {
 	const [open, setOpen] = useState<SecretLayer | null>(null)
 	const [adding, setAdding] = useState(false)
@@ -64,12 +76,16 @@ export function SecretsSection(
 				</button>
 			</div>
 			<p className="section-note">
-				Each environment reads its own value or, without one, the value for all environments. Values are write-only: nobody reads them back here.
+				{allEnvironments
+					? 'Each environment reads its own value or, without one, the value for all environments.'
+					: "Each environment has its own value: this installation's hosting keeps secret values per environment, so none is for all environments."}{' '}
+				Values are write-only: nobody reads them back here.
 			</p>
 			<p className={saved === null ? 'sr-only' : 'notice saved-note'} role="status">{saved}</p>
 			<LayerTable
 				rows={rows}
 				envs={envs}
+				allEnvironments={allEnvironments}
 				empty={<EmptyState icon="lock" title="No secrets" body="Add a secret to deliver its value to every deploy of this app." />}
 				cell={(row, env) => (
 					<SecretCell
@@ -92,7 +108,7 @@ export function SecretsSection(
 						/>
 					)}
 			/>
-			{adding && <AddSecretDialog appId={appId} envs={envs} onDone={done} onClose={() => setAdding(false)} />}
+			{adding && <AddSecretDialog appId={appId} envs={envs} allEnvironments={allEnvironments} onDone={done} onClose={() => setAdding(false)} />}
 		</section>
 	)
 }
@@ -237,13 +253,26 @@ function SecretLayerEditor(
 	)
 }
 
+/** The layers a new secret may be added on: '' is the one for all environments, where offered, then each environment. */
+export function secretLayerOptions(envs: readonly AppEnvDto[], allEnvironments: boolean): { value: string; label: string }[] {
+	const each = envs.map((env) => ({ value: env.env, label: env.env }))
+	return allEnvironments ? [{ value: '', label: 'All environments' }, ...each] : each
+}
+
 function AddSecretDialog(
-	{ appId, envs, onDone, onClose }: { appId: string; envs: readonly AppEnvDto[]; onDone: (message: string) => void; onClose: () => void },
+	{ appId, envs, allEnvironments, onDone, onClose }: {
+		appId: string
+		envs: readonly AppEnvDto[]
+		allEnvironments: boolean
+		onDone: (message: string) => void
+		onClose: () => void
+	},
 ) {
+	const options = secretLayerOptions(envs, allEnvironments)
 	const [name, setName] = useState('')
 	const [value, setValue] = useState('')
 	/** '' = the layer for all environments; otherwise an environment's name. */
-	const [layer, setLayer] = useState('')
+	const [layer, setLayer] = useState(options[0]?.value ?? '')
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<string | null>(null)
 
@@ -271,9 +300,9 @@ function AddSecretDialog(
 				<label>
 					Environment
 					<select value={layer} onChange={(event) => setLayer(event.target.value)}>
-						<option value="">All environments</option>
-						{envs.map((env) => <option key={env.env} value={env.env}>{env.env}</option>)}
+						{options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
 					</select>
+					{options.length === 0 && <span className="hint">Add an environment first: each one keeps its own secret values.</span>}
 				</label>
 				<label>
 					Value
@@ -281,7 +310,7 @@ function AddSecretDialog(
 					<span className="hint">Never shown again.</span>
 				</label>
 				<div className="form-actions">
-					<button type="submit" className="primary" disabled={busy}>{busy ? 'Saving…' : 'Add secret'}</button>
+					<button type="submit" className="primary" disabled={busy || options.length === 0}>{busy ? 'Saving…' : 'Add secret'}</button>
 					<button type="button" onClick={onClose} disabled={busy}>Cancel</button>
 				</div>
 				{error !== null && <p className="error-text" role="alert">{error}</p>}
