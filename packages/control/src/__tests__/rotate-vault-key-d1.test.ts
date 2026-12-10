@@ -205,15 +205,31 @@ describe('rotate-vault-key on Cloudflare D1 over the HTTP API', () => {
 		expect(await control.getSecret(written)).toBe('new-key-value')
 	})
 
-	test('--check over the API writes nothing', async () => {
+	test("--check over the API writes nothing, and sends a batch of the re-wrap's shape", async () => {
 		const { sqlite, d1 } = await installation()
 		const api = fakeD1Api(sqlite)
+		const stored = (): string => JSON.stringify(sqlite.query('SELECT * FROM vault ORDER BY id').all())
+		const before = stored()
 
 		const result = await rotateVaultKey({ db: await open(api.fetch), currentKey: OLD, newKey: NEW, check: true, log: quiet })
 
 		expect(result.complete).toBe(false)
 		expect(await vaultKeyCensus(d1, OLD, NEW)).toEqual({ rows: 3, openWithCurrent: 3, openWithNew: 0, unreadable: [] })
-		expect(api.sent.some((request) => request.body.includes('UPDATE'))).toBe(false)
+		expect(stored()).toBe(before)
+		expect(api.sent.some((request) => request.body.includes('"batch"') && request.body.includes('UPDATE vault'))).toBe(true)
+	})
+
+	test('--check fails when the API refuses the batch, before any change', async () => {
+		const { sqlite } = await installation()
+		const api = fakeD1Api(sqlite)
+		const fetch = (url: string, init: RequestInit): Promise<Response> =>
+			typeof init.body === 'string' && init.body.includes('"batch"')
+				? Promise.resolve(Response.json({ success: false, result: null, errors: [{ code: 10000, message: 'Authentication error' }] }, { status: 403 }))
+				: api.fetch(url, init)
+
+		await expect(rotateVaultKey({ db: await open(fetch), currentKey: OLD, newKey: NEW, check: true, log: quiet })).rejects.toThrow(
+			'HTTP 403, error 10000',
+		)
 	})
 })
 

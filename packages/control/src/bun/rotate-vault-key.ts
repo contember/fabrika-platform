@@ -10,7 +10,7 @@
 //   FABRIKA_CONTROL_D1_DATABASE     the D1 database's remote name (Cloudflare), reached over the D1 HTTP API with
 //                                   CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN
 //
-// `--check` only counts which key opens each row. Without it the run re-wraps every row the current key opens, in one
+// `--check` counts which key opens each row and sends a batch of the re-wrap's shape that matches no row. Without it the run re-wraps every row the current key opens, in one
 // batch, and succeeds only when afterwards every row opens with the new key and none with the current one.
 
 import { PostgresDatabase } from '@fabrika/platform-node'
@@ -56,6 +56,17 @@ async function assertKey(name: string, base64Key: string): Promise<void> {
 	}
 }
 
+/**
+ * A batch shaped like the re-wrap's, a bound read and a bound UPDATE of the vault, that matches no row: `--check` then
+ * proves before any change that the database and its credential take what the run sends, and still writes nothing.
+ */
+async function probeBatch(db: VaultD1): Promise<void> {
+	await db.batch([
+		db.prepare('SELECT COUNT(*) AS n FROM vault WHERE id <> ?').bind(''),
+		db.prepare('UPDATE vault SET rotated_at = rotated_at WHERE id = ? AND 1 = 0').bind(''),
+	])
+}
+
 export async function rotateVaultKey(input: VaultKeyRotationInput): Promise<VaultKeyRotationResult> {
 	// Both keys are imported first, so a malformed one is refused before the database is read.
 	await assertKey('FABRIKA_CONTROL_VAULT_KEY', input.currentKey)
@@ -69,6 +80,8 @@ export async function rotateVaultKey(input: VaultKeyRotationInput): Promise<Vaul
 		throw new VaultKeyRotationRefused(`rows neither key opens, nothing written: ${before.unreadable.join(', ')}`)
 	}
 	if (input.check) {
+		await probeBatch(input.db)
+		input.log("batch probe: the database takes a batch of the re-wrap's shape")
 		return { complete: isComplete(before), rewrapped: 0, before, after: before }
 	}
 	const vault = await Vault.create(input.db, input.currentKey)
