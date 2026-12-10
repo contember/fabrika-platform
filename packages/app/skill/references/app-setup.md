@@ -19,20 +19,20 @@ the SPA is added with it.
 		"test": "bun test --isolate --pass-with-no-tests"
 	},
 	"dependencies": {
-		"@fabrika/app": "0.9.0-dev.86",
-		"@fabrika/db": "0.9.0-dev.86",
-		"@fabrika/provider-zerops": "0.9.0-dev.86",
-		"@fabrika/proxy-core": "0.9.0-dev.86",
-		"@fabrika/ui": "0.9.0-dev.86",
+		"@fabrika/app": "0.9.0-dev.87",
+		"@fabrika/db": "0.9.0-dev.87",
+		"@fabrika/provider-zerops": "0.9.0-dev.87",
+		"@fabrika/proxy-core": "0.9.0-dev.87",
+		"@fabrika/ui": "0.9.0-dev.87",
 		"kysely": "0.29.6",
 		"react": "^19.0.0",
 		"react-dom": "^19.0.0",
 		"zod": "^3.25.76"
 	},
 	"devDependencies": {
-		"@fabrika/check": "0.9.0-dev.86",
-		"@fabrika/cli": "0.9.0-dev.86",
-		"@fabrika/platform": "0.9.0-dev.86",
+		"@fabrika/check": "0.9.0-dev.87",
+		"@fabrika/cli": "0.9.0-dev.87",
+		"@fabrika/platform": "0.9.0-dev.87",
 		"@happy-dom/global-registrator": "^20.11.2",
 		"@types/bun": "^1.4.3",
 		"@types/react": "^19.0.0",
