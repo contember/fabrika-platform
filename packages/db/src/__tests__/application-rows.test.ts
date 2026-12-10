@@ -58,6 +58,8 @@ describe('the plan of the application rows an endpoint access case seeds', () =>
 			expect.objectContaining({ kind: 'partial-key', table: 'shades', columns: ['palette_code'] }),
 		])
 		expect(applicationRowsPlan(tables, { threads: {}, posts: {} }).refusals).toEqual([{ kind: 'cycle', tables: ['posts', 'threads'] }])
+		// A file column takes null, which the migrated schema then judges; the plan cannot see its nullability.
+		expect(applicationRowsPlan(tables, { posts: { image: null } }).refusals).toEqual([])
 		// A value for one of the keys breaks the cycle.
 		expect(applicationRowsPlan(tables, { threads: { pinned: null }, posts: {} }).order).toEqual(['threads', 'posts'])
 	})

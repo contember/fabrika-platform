@@ -251,6 +251,33 @@ if (postgres !== null) {
   without it the application does not boot. With `scan: true`, an upload stays `quarantined` until
   `kit.runJob(FILE_SCAN_JOB)` (`@fabrika/app/implement`) runs with a `scanner` passed to `testKit`: a `FileScanner`
   stand-in, or the real ClamAV one, `clamscanScanner()` of `@fabrika/app/bun`.
+- `postgres.seedRow(tables, '<table>', values)` seeds one row of an application table (`scope: { app }`) without an
+  endpoint: `values` as given, every other column sampled. Each file column it fills references a live, empty seeded
+  file whose object no store holds yet. Before a handler serves or opens one, stock every key of
+  `postgres.seededObjects()` into the kit's `MemoryFileObjects` under `SEEDED_OBJECT_VERSION` (both from
+  `@fabrika/db/testing`, or `@fabrika/db/testing-sqlite` on Cloudflare); unstocked, the download answers 500
+  `file_object_missing`. Give a file column no value, or `null` where the column is nullable (`{ cover: null }`):
+  any other value, and `null` for a `NOT NULL` one, is refused.
+
+```text
+import { SEEDED_OBJECT_VERSION, testDatabase } from '@fabrika/db/testing'
+import { MemoryFileObjects } from '@fabrika/platform/testing'
+
+const files = new MemoryFileObjects()
+const kit = testKit(app, { database: postgres.database, files })
+const stockSeededObjects = () => {
+	for (const key of postgres.seededObjects()) {
+		files.objects.set(key, { bytes: new Uint8Array(0), contentType: 'application/octet-stream', version: SEEDED_OBJECT_VERSION })
+	}
+}
+
+test('a seeded document downloads', async () => {
+	const { key } = await postgres.seedRow(tables, 'documents', { title: 'Brief' })
+	stockSeededObjects()
+	expect((await kit.browser(reader)(`/api/documents.original?id=${key}`)).status).toBe(200)
+})
+```
+
 - A challenge passes once: a second submission with the same token answers 400 `challenge_failed`. For an ALTCHA
   challenge, `await kit.solveChallenge(api.<procedure>)` fetches one through the kit's proxy and solves it, so send a
   fresh one with each submission; the kit issues the cheapest challenge and verifies it as production does. For a

@@ -66,8 +66,8 @@ not compile under this strict configuration.
 ## Run it locally (multi-worker lopata)
 
 ```bash
-# from the repo root: generate the IAM config, then the proxy + app configs
-cd packages/iam && bun run oblaka
+# from the repo root: generate the IAM config with the issuer this run serves IAM at, then the proxy + app configs
+cd packages/iam && FABRIKA_IAM_LOCAL_ISSUER=http://iam.localhost:18190 bun run oblaka
 cd ../../examples/app && bun run build:web && bun run oblaka
 
 bun run dev          # lopata on http://127.0.0.1:18190
@@ -79,7 +79,9 @@ the `FABRIKA_APPLICATION` object (class `FabrikaApplication`, a SQLite class mig
 the hourly repair tick, `ASSETS` over the SPA, and a `FABRIKA_PROXY_SECRET` that each `bun run oblaka` draws anew
 into the ignored `wrangler.jsonc`. Before it composes, `oblaka.ts` stages `dist/web` into the ignored `fabrika/assets`
 with `stageLocalAssets`, the deploy's code, so a file the build's `.assetsignore` lists is not served there either. It writes the framework variables into the application Worker itself, because no deploy runs, and
-expects IAM's issuer at `http://localhost:18191`. The application boots only with the `review` job's workload key, which a deploy writes:
+expects IAM's issuer at `http://iam.localhost:18190`, where `lopata.config.ts` serves IAM; IAM's config names the same
+issuer only when generated with `FABRIKA_IAM_LOCAL_ISSUER` as above (without it, IAM's own `bun run dev` origin
+`http://localhost:18191`). The application boots only with the `review` job's workload key, which a deploy writes:
 locally, issue one with IAM's `workloads.issueKey` for `example-app@local` after the schema is reconciled, and put it
 in `.dev.vars` as `FABRIKA_JOB_REVIEW_KEY`. The IAM Worker's D1 needs its migrations applied first.
 

@@ -19,6 +19,7 @@ const REMOTE_DOMAIN = 'iam.example.com'
 const ENV_NAMES = [
 	...Object.keys(REMOTE_SOURCE),
 	'FABRIKA_IAM_HOSTNAME',
+	'FABRIKA_IAM_LOCAL_ISSUER',
 	'FABRIKA_IAM_ADMIN_AUDIENCES',
 	'FABRIKA_IAM_OAUTH_CONFIG',
 	'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS',
@@ -102,6 +103,21 @@ describe('IAM resource graph', () => {
 		expect(fromFabrika.options.vars?.['OIDC_ENABLED']).toBe('false')
 		expect(fromFabrika.options.vars?.['PASSWORD_ENABLED']).toBe('true')
 		expect(fromFabrika.options.vars?.['FABRIKA_EMAIL_PROVIDER']).toBe('none')
+	})
+
+	test('a local run that serves IAM elsewhere names that origin its issuer, and only an origin', () => {
+		process.env['FABRIKA_IAM_LOCAL_ISSUER'] = 'http://iam.localhost:18190'
+		const fromOblaka = requireWorker(oblakaDefinition({ env: 'local' }))
+		expect(fromOblaka.options.vars?.['ISSUER']).toBe('http://iam.localhost:18190')
+		expect(fromOblaka.options.routes).toEqual([])
+		for (const issuer of ['iam.localhost:18190', 'http://iam.localhost:18190/', 'http://iam.localhost:18190/auth']) {
+			expect(() => buildIamWorker({ env: 'local' }, { FABRIKA_IAM_LOCAL_ISSUER: issuer })).toThrow(
+				'FABRIKA_IAM_LOCAL_ISSUER must be an http or https origin',
+			)
+		}
+		expect(() => buildIamWorker({ env: 'local' }, { FABRIKA_IAM_LOCAL_ISSUER: 'https://iam.example.com' })).toThrow(
+			'FABRIKA_IAM_LOCAL_ISSUER must name a loopback host',
+		)
 	})
 
 	test('remote fabrika and Oblaka entries materialize the same routed Worker', () => {

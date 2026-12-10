@@ -103,6 +103,9 @@ export const contract = app.contract((c) => ({
 }))
 ```
 
+- A job's key under `jobs` is a name, `^[A-Za-z][A-Za-z0-9_]*$` (`markOverdue`): it becomes a token of the generated
+  crontab (`fabrika job run markOverdue`) and the variable its key travels under (`FABRIKA_JOB_MARK_OVERDUE_KEY`). It
+  has no `.`, so it is never an action name like `tasks.markOverdue`; the build refuses one that is not a name.
 - The schedule is five cron fields, UTC. A job is application-wide: it reaches every value.
 - A job holds exactly its `actions`. `ctx.within(action, dimension)` is a `Within` of every value;
   `ctx.ref(action, dimension, id)` locates one object (404 when it is gone). Bind them with `ctx.db.over(within)`,

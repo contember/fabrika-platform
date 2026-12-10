@@ -255,7 +255,8 @@ export interface TestSeeding {
 	): Promise<IsolationWorlds>
 	/**
 	 * Seeds one row of the application table `table`: its key, version and creator stamped, `values` (column → value)
-	 * as given, a text column too, every other column sampled. A value for a stamped column or a file column throws.
+	 * as given, a text column too, every other column sampled. A value for a stamped column throws, and so does one for
+	 * a file column, except null where the column is nullable.
 	 */
 	seedRow<DB, P>(tables: Tables<DB, P>, table: string, values?: Readonly<Record<string, SampleValue>>): Promise<ApplicationRow>
 	/**
@@ -1090,15 +1091,24 @@ export function testSeeding(backend: SeedingBackend): TestSeeding {
 
 	/**
 	 * The plan of seeding `rows` (table → column → value), after `planApplicationRows`, the rule `@fabrika/check` reports
-	 * from source, and the migrated schema passed it: each given column is a column of the database too. Throws the first
-	 * refusal; inserts nothing, so a seed of several tables checks them all first.
+	 * from source, and the migrated schema passed it: each given column is a column of the database too, and a file column
+	 * given null admits it. Throws the first refusal; inserts nothing, so a seed of several tables checks them all first.
 	 */
 	function checkApplicationValues(models: TableModels, rows: Readonly<Record<string, Readonly<Record<string, SampleValue>>>>): ApplicationRowsPlan {
 		const plan = planApplicationRows(models, rows)
 		const [refusal] = plan.refusals
 		if (refusal !== undefined) throw applicationRowError(refusal)
 		for (const table of plan.order) {
-			for (const name of Object.keys(rows[table] ?? {})) columnOf(table, name)
+			const values = rows[table] ?? {}
+			const model = modelOf(models, table)
+			for (const [name, value] of Object.entries(values)) {
+				const column = columnOf(table, name)
+				if (value === null && !column.nullable && model !== undefined && Object.hasOwn(model.files, name)) {
+					throw new Error(
+						`${table}.${name} is a NOT NULL file column, so it takes no null; leave it out, and the seeding fills it with a live, scanned file`,
+					)
+				}
+			}
 		}
 		return plan
 	}

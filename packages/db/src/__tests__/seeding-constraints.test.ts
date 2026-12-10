@@ -116,6 +116,11 @@ CREATE TABLE level6 (id TEXT PRIMARY KEY, up_id TEXT NOT NULL REFERENCES level5 
 CREATE TABLE level7 (id TEXT PRIMARY KEY, up_id TEXT NOT NULL REFERENCES level6 (id));
 CREATE TABLE boards (id TEXT PRIMARY KEY, title TEXT NOT NULL);
 CREATE TABLE notes (id TEXT PRIMARY KEY, board_id TEXT NOT NULL REFERENCES boards (id), body TEXT NOT NULL);
+CREATE TABLE receipts (
+	id TEXT PRIMARY KEY,
+	scan UUID NOT NULL REFERENCES fabrika_files (id),
+	copy UUID REFERENCES fabrika_files (id)
+);
 `
 
 interface DB {
@@ -151,6 +156,7 @@ interface DB {
 	level7: { id: string; up_id: string }
 	boards: { id: string; title: string }
 	notes: { id: string; board_id: string; body: string }
+	receipts: { id: string; scan: string; copy: string | null }
 }
 
 const columns: TypedColumnList<DB> = {
@@ -211,6 +217,7 @@ const columns: TypedColumnList<DB> = {
 	level7: { columns: ['id', 'up_id'], foreignKeys: [{ columns: ['up_id'], table: 'level6', references: ['id'] }] },
 	boards: { columns: ['id', 'title'], foreignKeys: [] },
 	notes: { columns: ['id', 'board_id', 'body'], foreignKeys: [{ columns: ['board_id'], table: 'boards', references: ['id'] }] },
+	receipts: { columns: ['id', 'scan', 'copy'], foreignKeys: [] },
 }
 
 const vocabulary = {
@@ -259,6 +266,7 @@ const tables = defineTables(vocabulary, columns)({
 	level7: app('a chain, seven deep'),
 	boards: { scope: { dimension: 'board' }, actions: { read: 'rows.read' } },
 	notes: { scope: { dimension: 'note' }, actions: { read: 'rows.read' } },
+	receipts: { scope: { app: 'a scan, with a copy or without one' }, actions: { read: 'rows.read' }, files: { scan: 'scans', copy: 'scans' } },
 })
 
 const directory = mkdtempSync(join(tmpdir(), 'fabrika-db-seeding-constraints-'))
@@ -385,6 +393,24 @@ for (const [dialect, database] of [['SQLite', sqlite], ['Postgres', postgres]] a
 			expect(own['board_id']).toEqual(expect.any(String))
 			expect(own['board_id']).not.toBe(other['board_id'])
 			await worlds.remove()
+		})
+
+		test('a nullable file column takes null; a value, or null for a NOT NULL one, is refused', async () => {
+			if (database === null) return
+			const before = database.seededObjects().length
+			const { key } = await database.seedRow(tables, 'receipts', { copy: null })
+			const receipt = await tableProbe(layer, 'receipts').get(reads, key)
+			expect(receipt['copy']).toBeNull()
+			expect(receipt['scan']).toEqual(expect.any(String))
+			expect(database.seededObjects()).toHaveLength(before + 1)
+			const given = await database.seedApplicationRows(tables, { receipts: { copy: null } })
+			expect((await tableProbe(layer, 'receipts').get(reads, given.keys['receipts'] ?? ''))['copy']).toBeNull()
+			await given.remove()
+			await expect(database.seedRow(tables, 'receipts', { copy: 'a-file-id' })).rejects.toThrow(
+				'receipts.copy is a file column, which the seeding fills with a live, scanned file; it takes only null, where the column is nullable',
+			)
+			await expect(database.seedRow(tables, 'receipts', { scan: null })).rejects.toThrow('receipts.scan is a NOT NULL file column, so it takes no null')
+			await expect(database.seedApplicationRows(tables, { receipts: { scan: null } })).rejects.toThrow('receipts.scan is a NOT NULL file column')
 		})
 
 		test('a probe insert takes values the constraints admit, again and again', async () => {

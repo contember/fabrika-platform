@@ -14,7 +14,7 @@ export type ApplicationRowRefusal =
 	| { readonly kind: 'column'; readonly table: string; readonly column: string }
 	/** `column` is the row's key, version or creator, which the seeding stamps. */
 	| { readonly kind: 'stamped'; readonly table: string; readonly column: string }
-	/** `column` is a file column, which the seeding fills with a live, scanned file. */
+	/** `column` is a file column given a value other than `null`: the seeding fills it with a live, scanned file. */
 	| { readonly kind: 'file'; readonly table: string; readonly column: string }
 	/** `column` is given an array or an object, where a column takes one value. */
 	| { readonly kind: 'value'; readonly table: string; readonly column: string; readonly given: 'array' | 'object' }
@@ -53,7 +53,7 @@ export function planApplicationRows(models: TableModels, rows: Readonly<Record<s
 				refusals.push({ kind: 'column', table, column })
 			} else if (stamped.includes(column)) {
 				refusals.push({ kind: 'stamped', table, column })
-			} else if (Object.hasOwn(model.files, column)) {
+			} else if (Object.hasOwn(model.files, column) && value !== null) {
 				refusals.push({ kind: 'file', table, column })
 			} else if (value !== null && typeof value === 'object') {
 				refusals.push({ kind: 'value', table, column, given: Array.isArray(value) ? 'array' : 'object' })
@@ -95,7 +95,7 @@ export function applicationRowRefusalText(refusal: ApplicationRowRefusal): strin
 		case 'stamped':
 			return `${refusal.table}.${refusal.column} is the row's key, version or creator, which the seeding stamps`
 		case 'file':
-			return `${refusal.table}.${refusal.column} is a file column, which the seeding fills with a live, scanned file`
+			return `${refusal.table}.${refusal.column} is a file column, which the seeding fills with a live, scanned file; it takes only null, where the column is nullable`
 		case 'value':
 			return `${refusal.table}.${refusal.column} is given ${refusal.given === 'array' ? 'an array' : 'an object'}, and a seeded column takes one value`
 		case 'partial-key':
