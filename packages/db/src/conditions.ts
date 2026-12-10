@@ -102,8 +102,8 @@ const CONNECTIVES = freeze(['anyOf', 'allOf', 'not', 'some', 'none'])
 /**
  * Whether a path may follow `from.column` to the row of `to` whose `key` it holds. A hop reads its target unscoped, so
  * the rule admits only one that stays where the row is (its own container or parent), stays in its tenant (a foreign
- * key that also holds every ancestor the two tables share), or reaches what every site reads (a reference table).
- * `backward` is a `some` reading the rows of `from` that name a row of `to`: those must stay in that row's tenant, so
+ * key that also holds every ancestor the two tables share), reaches what every site reads (a reference table), or, from
+ * an application table, another one: neither has a tenant. `backward` is a `some` reading the rows of `from` that name a row of `to`: those must stay in that row's tenant, so
  * a reference row, which every tenant's rows name, is no shortcut there.
  */
 export type HopRule = (from: string, column: string, to: string, key: string, backward: boolean) => boolean
@@ -210,7 +210,7 @@ function parseTest(
 		}
 		if (!hops(current.name, name, hop.table, hop.key, false)) {
 			throw new PolicyError(
-				`${what}: ${current.name}.${name} leads to ${hop.table}, outside the row's own containment; a path follows a row's container or parent column, a foreign key that also holds every ancestor the two tables share, or reaches a reference table`,
+				`${what}: ${current.name}.${name} leads to ${hop.table}, outside the row's own containment; a path follows a row's container or parent column, a foreign key that also holds every ancestor the two tables share, or reaches a reference table, or, from an application table, another application table`,
 			)
 		}
 		followed[followed.length] = hop
@@ -289,7 +289,7 @@ function parseSome(
 	}
 	if (!hops(name, found.column, table.name, found.key, true)) {
 		throw new PolicyError(
-			`${what}: ${name}.${found.column} is outside ${table.name}'s containment; the rows read follow a child's parent column, a contained dimension's container column, or a foreign key that also holds every ancestor the two tables share, never a key into a reference table, whose rows every tenant's rows name`,
+			`${what}: ${name}.${found.column} is outside ${table.name}'s containment; the rows read follow a child's parent column, a contained dimension's container column, or a foreign key that also holds every ancestor the two tables share, never a key into a reference table, whose rows every tenant's rows name; between two application tables, any key`,
 		)
 	}
 	const term = parseNode(ownEntry(record, name), child, tables, `${what}.${name}`, hops, depth + 1, level + 1, negated)

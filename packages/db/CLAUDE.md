@@ -681,9 +681,10 @@ node the object's column stores (the statement compared it, so a `uuid` spelled 
   alike, including an application table's key paths and an upsert's conflict row (judged on the stored row). A
   condition is structured data, never SQL; `{ now: true }` is the statement clock, parsed to an identity, never the
   text `now`. A path follows at most three foreign keys, a `some`/`none` counting as one: a row's own container or
-  parent column, a key into a reference table, or a key that holds the row's tenant (below); `some` follows such a key
-  backwards, but never a key into a reference table (`HopRule`'s `backward`): every tenant's rows name a reference
-  row, and a `some` reads only rows of the named row's tenant. A path may end in one (`{ '<fk>': { some: … } }`, the model's `some` with `hops`): the rows naming the row
+  parent column, a key into a reference table, a key that holds the row's tenant (below), or, from an application
+  table, a key into another application table (neither has a tenant; a dimension or child row never hops into one);
+  `some` follows such a key backwards, but never a key into a reference table (`HopRule`'s `backward`): every tenant's
+  rows name a reference row, and a `some` reads only rows of the named row's tenant. A path may end in one (`{ '<fk>': { some: … } }`, the model's `some` with `hops`): the rows naming the row
   it reaches, `none` negated there, so a null key holds neither. A `not`, at any depth and in every condition, follows
   a path only through columns in the column list's `notNull` (`negated` in `parseNode`): on a null key a hop's
   unscoped subquery is false while no row anywhere matches and unknown otherwise, so under `not` the row would turn on
@@ -693,8 +694,17 @@ node the object's column stores (the statement compared it, so a `uuid` spelled 
   from it; all of it counts towards the three. Every hop also needs a single-column foreign key on its column (`singleForeignKey`), the composite
   key of a tenant hop included, so a table with only `(project_id, org_id) references projects (id, org_id)` takes no
   path. An insert's condition is judged on the written row; one with a path in the insert's transaction, every
-  row on its paths locked `FOR SHARE` first (`readPaths`; a `some` after a path locks every row naming the row it
-  reached). `insertProblem` refuses a `none`, a `some` under `not` (a row inserted meanwhile falsifies them, and no
+  row on its paths locked `FOR SHARE` first (`readPaths`, `lockPaths`). **Known gap:** each lock statement is an
+  `existsNode`, which reads one row (`limit 1`), so a `some` after a path locks one row naming the row it reached, not
+  all: a concurrent transaction can change or delete the only one that meets the test before the insert commits. An
+  action never updates a column its own `when` or `relationWhen` follows a path from (`updatableBy(model, action)`;
+  `checkPathKeysFixed`): an update is judged on the row before the write, under only the actions that write every
+  column it sets, so writing the key would put the row under a parent its condition refuses (a line under a closed
+  order). Another action's path, a read action's included, does not judge that write and is no reason to refuse it.
+  An upsert updates the update list only, and a move is judged at its destination as an insert (below), so neither
+  writes around it. **Known gap, for every path:** an update or a delete takes no lock on the rows its condition's
+  paths read, so a concurrent write may change such a row (close the order) between the statement's judgement and its
+  commit; only an insert locks them. `insertProblem` refuses a `none`, a `some` under `not` (a row inserted meanwhile falsifies them, and no
   lock holds that), a `some` of the rows naming the inserted row, and a `some` of the inserted table's own rows at any
   depth: judged after the write, it would count the inserted row itself. A move is an insert into its target: the
   target `Ref`'s action's condition judges the moved row after the update, in its transaction, the same way

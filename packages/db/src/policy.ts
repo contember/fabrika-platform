@@ -25,6 +25,7 @@ import {
 	type HopRule,
 	insertProblem,
 	parseCondition,
+	readPaths,
 	singleForeignKey,
 	splitPath,
 } from './conditions'
@@ -1141,7 +1142,7 @@ function parseColumnSet(table: string, input: unknown, column: (name: unknown, f
  * The columns a capability of `action` updates in `model`: the update list for a table update action, and every
  * column that lists it among its own write actions; none for an action that writes nothing here.
  */
-export function updatableBy(model: TableModel, action: string): NameSet {
+export function updatableBy(model: Pick<TableModel, 'actions' | 'update' | 'columnWrites'>, action: string): NameSet {
 	const owned = columnsWrittenBy(model, action)
 	if (!includes(model.actions.update, action)) {
 		return nameSet(owned)
@@ -1161,7 +1162,7 @@ export function updatableBy(model: TableModel, action: string): NameSet {
 }
 
 /** The columns that list `action` among their own write actions. */
-function columnsWrittenBy(model: TableModel, action: string): readonly string[] {
+function columnsWrittenBy(model: Pick<TableModel, 'columnWrites'>, action: string): readonly string[] {
 	const names = ownKeys(model.columnWrites)
 	const columns: string[] = []
 	for (let index = 0; index < names.length; index++) {
@@ -1647,6 +1648,10 @@ function linkTables(parsed: readonly ParsedTable[], vocabulary: VocabularyModel,
 			return false
 		}
 		const into = resolve(target, [])
+		// Application tables have no tenant, so a hop between two reads no tenant's row; a tenant's row never hops into one.
+		if (into.scope.mode === 'app') {
+			return into.scope.key === key && resolve(source, []).scope.mode === 'app'
+		}
 		// The hop reads the row its foreign key references, so that must be the row the rules below place: the one with the key.
 		if ((into.scope.mode !== 'dimension' && into.scope.mode !== 'child') || into.scope.key !== key) {
 			return false
@@ -1726,6 +1731,7 @@ function linkTables(parsed: readonly ParsedTable[], vocabulary: VocabularyModel,
 			const when = parseWhen(linked, root, whenInput, conditionTable, hopRule)
 			const relationWhen = parseRelationWhen(linked, root, relationWhenInput, vocabulary, conditionTable, hopRule)
 			const reveals = parseReveals(linked, readThrough, revealsInput, vocabulary, conditionTable, hopRule)
+			checkPathKeysFixed(linked, when, relationWhen)
 			const memberReveals = parseMemberReveals(linked, readThrough, memberRevealsInput, vocabulary, conditionTable, hopRule)
 			const access = parseAccess(linked, accessInput, vocabulary, views)
 			for (let position = 0; position < access.length; position++) {
@@ -1747,6 +1753,50 @@ function linkTables(parsed: readonly ParsedTable[], vocabulary: VocabularyModel,
 	}
 	checkRevealSources(models, sources)
 	return freeze(models)
+}
+
+/**
+ * No action writes a column its own condition follows a path from. An update is judged on the row before the write,
+ * under only the actions that write every column it sets, so such a write could put the row under a parent its own
+ * condition refuses (a line under a closed order). Another action's path does not judge that write, and a move is
+ * judged at its destination as an insert is, so neither needs the rule.
+ */
+function checkPathKeysFixed(
+	table: Pick<ParsedTable, 'name' | 'actions' | 'update' | 'columnWrites'>,
+	when: Readonly<Record<string, ConditionModel>>,
+	relationWhen: Readonly<Record<string, Readonly<Record<string, ConditionModel>>>>,
+): void {
+	const check = (action: string, condition: ConditionModel, what: string): void => {
+		const written = updatableBy(table, action)
+		const paths = readPaths(condition)
+		for (let index = 0; index < paths.length; index++) {
+			const column = paths[index]?.[0]?.from ?? ''
+			if (inSet(written, column)) {
+				throw new PolicyError(
+					`${table.name}: ${what} follows a path from ${column}, which ${action} also updates: the update would point the row at rows the condition never judged; remove ${column} from ${
+						inSet(table.update, column) && includes(table.actions.update, action) ? 'update' : 'its write actions'
+					}, or drop the path`,
+				)
+			}
+		}
+	}
+	const actions = ownKeys(when)
+	for (let index = 0; index < actions.length; index++) {
+		const action = actions[index] ?? ''
+		const condition = ownEntry(when, action)
+		if (condition !== undefined) check(action, condition, `when.${action}`)
+	}
+	const relations = ownKeys(relationWhen)
+	for (let index = 0; index < relations.length; index++) {
+		const relation = relations[index] ?? ''
+		const conditions = ownEntry(relationWhen, relation) ?? {}
+		const narrowed = ownKeys(conditions)
+		for (let position = 0; position < narrowed.length; position++) {
+			const action = narrowed[position] ?? ''
+			const condition = ownEntry(conditions, action)
+			if (condition !== undefined) check(action, condition, `relationWhen.${relation}.${action}`)
+		}
+	}
 }
 
 /** A reveal is matched through the relation's source rows, so a relation that access views alone serve reveals nothing. */
