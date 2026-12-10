@@ -5,7 +5,7 @@
 import type { Database, SQLQueryBindings } from 'bun:sqlite'
 import { describe, expect, test } from 'bun:test'
 import { D1HttpDatabase, D1HttpError } from '../bun/d1-http'
-import { connectVaultDatabase, rotateVaultKey } from '../bun/rotate-vault-key'
+import { connectVaultDatabase, D1_REWRAP_BATCH_SIZE, rotateVaultKey } from '../bun/rotate-vault-key'
 import { proxySecretPurpose } from '../proxy-secret'
 import { appSecretPurpose } from '../secret-resolver'
 import { Vault, vaultKeyCensus } from '../vault'
@@ -59,7 +59,7 @@ function execute(sqlite: Database, statement: Statement): { results: unknown[]; 
 }
 
 /** The D1 HTTP API of one account holding one database, over `sqlite`. `beforeBatch` runs before a batch executes. */
-function fakeD1Api(sqlite: Database, beforeBatch: () => Promise<void> = () => Promise.resolve()) {
+function fakeD1Api(sqlite: Database, beforeBatch: () => Promise<void> = () => Promise.resolve(), maxBatch = Number.POSITIVE_INFINITY) {
 	const sent: Sent[] = []
 	const fetch = async (url: string, init: RequestInit): Promise<Response> => {
 		const headers = new Headers(init.headers)
@@ -75,6 +75,8 @@ function fakeD1Api(sqlite: Database, beforeBatch: () => Promise<void> = () => Pr
 		const parsed: unknown = JSON.parse(body)
 		if (typeof parsed === 'object' && parsed !== null && 'batch' in parsed && Array.isArray(parsed.batch)) {
 			const statements = parsed.batch.map(statementSchema)
+			// D1 bounds a batch (by its duration); the fake bounds it by its statement count.
+			if (statements.length > maxBatch) return envelope(null, 400)
 			await beforeBatch()
 			sqlite.run('BEGIN')
 			try {
@@ -113,6 +115,14 @@ async function installation() {
 		rows.map(async ({ purpose, value }) => ({ ref: await control.putSecret(purpose.scope, purpose.label, value), value })),
 	)
 	return { sqlite, d1, seeded }
+}
+
+/** The statement count of every batch request sent, in order. */
+function batchSizes(sent: readonly Sent[]): number[] {
+	return sent.flatMap((request) => {
+		const parsed: unknown = request.body === '' ? null : JSON.parse(request.body)
+		return typeof parsed === 'object' && parsed !== null && 'batch' in parsed && Array.isArray(parsed.batch) ? [parsed.batch.length] : []
+	})
 }
 
 function open(fetch: ReturnType<typeof fakeD1Api>['fetch']): Promise<D1HttpDatabase> {
@@ -216,7 +226,40 @@ describe('rotate-vault-key on Cloudflare D1 over the HTTP API', () => {
 		expect(result.complete).toBe(false)
 		expect(await vaultKeyCensus(d1, OLD, NEW)).toEqual({ rows: 3, openWithCurrent: 3, openWithNew: 0, unreadable: [] })
 		expect(stored()).toBe(before)
-		expect(api.sent.some((request) => request.body.includes('"batch"') && request.body.includes('UPDATE vault'))).toBe(true)
+		const probes = api.sent.filter((request) => request.body.includes('"batch"'))
+		expect(probes).toHaveLength(1)
+		expect(probes[0]?.body).toContain('UPDATE vault SET wrapped_dek = ?, dek_iv = ?, rotated_at = ?')
+		expect(batchSizes(api.sent)).toEqual([3])
+	})
+
+	test('a vault larger than one batch is re-wrapped in batches the database takes, then counted once', async () => {
+		const { sqlite, d1 } = createHarness()
+		const control = await Vault.create(d1, OLD)
+		for (let index = 0; index < 120; index++) await control.putSecret('app', `app:acme/*/KEY_${index}`, `value-${index}`)
+		const api = fakeD1Api(sqlite, () => Promise.resolve(), D1_REWRAP_BATCH_SIZE)
+		const db = await open(api.fetch)
+
+		const check = await rotateVaultKey({ db, currentKey: OLD, newKey: NEW, check: true, log: quiet, batchSize: D1_REWRAP_BATCH_SIZE })
+		const run = await rotateVaultKey({ db, currentKey: OLD, newKey: NEW, check: false, log: quiet, batchSize: D1_REWRAP_BATCH_SIZE })
+
+		expect(check.complete).toBe(false)
+		expect(run.complete).toBe(true)
+		expect(run.rewrapped).toBe(120)
+		expect(run.after).toEqual({ rows: 120, openWithCurrent: 0, openWithNew: 120, unreadable: [] })
+		// The check's probe is the run's largest batch.
+		expect(batchSizes(api.sent)).toEqual([50, 50, 50, 20])
+	})
+
+	test('--check refuses a batch size the database does not take, before any change', async () => {
+		const { sqlite, d1 } = createHarness()
+		const control = await Vault.create(d1, OLD)
+		for (let index = 0; index < 60; index++) await control.putSecret('app', `app:acme/*/KEY_${index}`, `value-${index}`)
+		const api = fakeD1Api(sqlite, () => Promise.resolve(), 10)
+		const db = await open(api.fetch)
+
+		await expect(rotateVaultKey({ db, currentKey: OLD, newKey: NEW, check: true, log: quiet, batchSize: D1_REWRAP_BATCH_SIZE })).rejects
+			.toThrow('HTTP 400')
+		expect(await vaultKeyCensus(d1, OLD, NEW)).toEqual({ rows: 60, openWithCurrent: 60, openWithNew: 0, unreadable: [] })
 	})
 
 	test('--check fails when the API refuses the batch, before any change', async () => {

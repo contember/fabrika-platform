@@ -342,13 +342,16 @@ export class Vault {
 
 	/**
 	 * MASTER-KEY rotation: re-wrap the DEK of every row this vault's key opens under `newBase64MasterKey`, leaving the
-	 * value ciphertext untouched, in ONE `batch`: a transaction on Postgres and on a D1 binding, so an interrupted run
-	 * changes nothing there; over the D1 HTTP API Cloudflare does not say, so a stopped run may leave rows under both keys.
-	 * A row the new key already opens is skipped, so a re-run finishes what a write under the old key or a stopped run
-	 * left behind; a row neither key opens refuses the run before any write. Returns the number of rows it sent a re-wrap for. Opens each value in memory only to tell
-	 * which key seals it; never returns or logs one.
+	 * value ciphertext untouched. The re-wraps go in ONE `batch` (a transaction on Postgres and on a D1 binding, so an
+	 * interrupted run changes nothing), or in batches of `batchSize` where the database limits a batch; each re-wrap is
+	 * guarded on the DEK it read, so neither a stopped run nor a concurrent write loses a value. A row the new key already
+	 * opens is skipped, so a re-run finishes what a write under the old key or a stopped run left behind; a row neither
+	 * key opens refuses the run before any write. Returns the number of rows it sent a re-wrap for. Opens each value in
+	 * memory only to tell which key seals it; never returns or logs one.
 	 */
-	async reencryptAll(newBase64MasterKey: string): Promise<number> {
+	async reencryptAll(newBase64MasterKey: string, options: { readonly batchSize?: number } = {}): Promise<number> {
+		const batchSize = options.batchSize
+		if (batchSize !== undefined && (!Number.isInteger(batchSize) || batchSize < 1)) throw new Error('batchSize is a positive integer')
 		const newKey = await importMasterKey(newBase64MasterKey)
 		const { results } = await this.d1.prepare('SELECT * FROM vault').all<VaultRow>()
 		const updates: SqlStatement[] = []
@@ -361,14 +364,13 @@ export class Vault {
 			}
 			const rewrapped = await rewrapDek(this.masterKey, newKey, { wrappedDek: row.wrapped_dek, dekIv: row.dek_iv })
 			// Guarded on the DEK it read: a concurrent `rotate` keeps its new value instead of getting a DEK that cannot open it.
-			updates.push(
-				this.d1
-					.prepare('UPDATE vault SET wrapped_dek = ?, dek_iv = ?, rotated_at = ? WHERE id = ? AND wrapped_dek = ? AND dek_iv = ?')
-					.bind(rewrapped.wrappedDek, rewrapped.dekIv, this.now(), row.id, row.wrapped_dek, row.dek_iv),
-			)
+			updates.push(rewrapStatement(this.d1, rewrapped.wrappedDek, rewrapped.dekIv, this.now(), row.id, row.wrapped_dek, row.dek_iv))
 		}
 		if (unreadable.length > 0) throw new VaultUnreadableRowsError(unreadable)
-		if (updates.length > 0) await this.d1.batch(updates)
+		const size = batchSize ?? updates.length
+		for (let start = 0; start < updates.length; start += size) {
+			await this.d1.batch(updates.slice(start, start + size))
+		}
 		return updates.length
 	}
 
@@ -389,6 +391,34 @@ export class Vault {
 		}
 		return row
 	}
+}
+
+function rewrapStatement(
+	d1: VaultD1,
+	wrappedDek: string,
+	dekIv: string,
+	rotatedAt: number,
+	id: string,
+	readWrappedDek: string,
+	readDekIv: string,
+): SqlStatement {
+	return d1
+		.prepare('UPDATE vault SET wrapped_dek = ?, dek_iv = ?, rotated_at = ? WHERE id = ? AND wrapped_dek = ? AND dek_iv = ?')
+		.bind(wrappedDek, dekIv, rotatedAt, id, readWrappedDek, readDekIv)
+}
+
+/**
+ * One batch of `statements` re-wraps exactly as `reencryptAll` sends them, each naming the id `''`, which no row has
+ * (ids are UUIDv7): it proves the database and its credential take the run's batch, every column it writes included,
+ * and writes nothing.
+ */
+export async function probeRewrapBatch(d1: VaultD1, statements: number): Promise<void> {
+	if (!Number.isInteger(statements) || statements < 1) throw new Error('a probe sends at least one statement')
+	// Values the size of a real re-wrap's: a 32-byte DEK wrapped with its GCM tag, and a 96-bit IV, both base64.
+	const wrappedDek = 'A'.repeat(64)
+	const dekIv = 'A'.repeat(16)
+	const now = Math.floor(Date.now() / 1000)
+	await d1.batch(Array.from({ length: statements }, () => rewrapStatement(d1, wrappedDek, dekIv, now, '', wrappedDek, dekIv)))
 }
 
 /** Open every vault row with both master keys and count which one does. Reads only; keeps no plaintext. */

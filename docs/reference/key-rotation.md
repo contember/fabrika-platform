@@ -242,12 +242,12 @@ Control's database from exactly one of:
   HTTP API with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`
   ([`d1-http.ts`](../../packages/control/src/bun/d1-http.ts)).
 
-It opens every row with both keys, re-wraps every row the current key opens in ONE batch (a transaction on Postgres, one
-request on D1), opens every row again, and exits 0 only when every row opens with the new key and none with the current
+It opens every row with both keys, re-wraps every row the current key opens (in ONE transaction on Postgres; in batches of
+50 on D1, which bounds how long a batch may run), opens every row again, and exits 0 only when every row opens with the new key and none with the current
 one. The re-wrap of a row is guarded on the data key it read, so a value written while the script runs is never
 overwritten: it stays under the key it was written with, the final count shows it, and the run exits 1. `--check` writes
-nothing: it counts, and sends one batch of the re-wrap's shape that matches no row, so a database or a credential that
-would refuse the run refuses the check. It prints counts and row ids, never a key or a value.
+nothing: it counts, and sends one batch as large as the run's largest, of the run's own re-wrap statements naming no
+row, so a database or a credential that would refuse the run's batch, or a column it writes, refuses the check. It prints counts and row ids, never a key or a value.
 
 ### Rotation on Zerops
 
@@ -316,10 +316,10 @@ serving. Start when no deploy runs, and keep the window short: run step 6 as soo
    state. A restore to it (`npx wrangler d1 time-travel restore <database> --bookmark=<bookmark>`) opens only with the
    current key.
 4. **Check before the window:** run step 6's command with `--check` appended. It reads every row and sends one batch
-   of the re-wrap's shape that matches no row, so it writes nothing. It must end `not complete` after a line
+   as large as the run's largest, of re-wraps that name no row, so it writes nothing. It must end `not complete` after a line
    `before: <n> vault rows: <n> open with the current key, 0 with the new key, 0 with neither` and a line
    `batch probe: …`. That proves the database name, the token's access to it, that `vault-key.old` opens every row,
-   and that the API takes the batch. Anything else (a refusal, rows with neither key, fewer rows under the current
+   and that the API takes a batch of that size. Anything else (a refusal, rows with neither key, fewer rows under the current
    key): stop here and find out why; nothing has changed yet.
 5. **Give Control the new key** and wait for the workflow to succeed (`gh run list --workflow=platform.yml --repo …`):
 
@@ -354,9 +354,9 @@ it ends `complete`. That re-wraps under the old key every row Control wrote unde
 already re-wrapped. Then delete the `FABRIKA_CONTROL_VAULT_KEY_NEW` line from the env file.
 
 UNVERIFIED: this procedure has not been run against a live Cloudflare installation; the script is tested against a fake
-of the D1 HTTP API (`packages/control/src/__tests__/rotate-vault-key-d1.test.ts`). Cloudflare does not document whether
-the API runs a batch in one transaction, and nothing above relies on it: a partial run leaves rows under both keys, and
-step 6 run again finishes it.
+of the D1 HTTP API (`packages/control/src/__tests__/rotate-vault-key-d1.test.ts`). The run re-wraps in several batches,
+and Cloudflare does not document whether the API runs one batch in one transaction; nothing above relies on either: a
+partial run leaves rows under both keys, and step 6 run again finishes it.
 
 ### An interrupted run
 

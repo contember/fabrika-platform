@@ -189,11 +189,12 @@ other environment, before the provider prepares anything, and the write maps a r
   a full origin mean the same thing; stating no origin is supported and means no claim.
 - **Vault (`src/vault.ts`): envelope AES-256-GCM**, KEK from `FABRIKA_CONTROL_VAULT_KEY` (never in D1, never logged).
   Secret VALUES are write-only over the API; D1 stores only ciphertext + wrapped DEK. Losing the KEK is unrecoverable by design.
-  `reencryptAll` re-wraps every row in ONE `batch` (a transaction on Postgres and on a D1 binding) and skips a row the
-  new key already opens, so an interrupted rotation changes nothing and a re-run finishes one; never return it to
-  row-by-row writes. `src/bun/rotate-vault-key.ts` runs it on Postgres with Control stopped, or on D1 over the HTTP API
-  (`src/bun/d1-http.ts`) after Control takes the new key; a row written meanwhile fails its census
-  (`docs/reference/key-rotation.md`).
+  `reencryptAll` re-wraps every row in ONE `batch` (a transaction on Postgres and on a D1 binding), or in batches of
+  `batchSize` where the database bounds a batch (D1 over HTTP, 50), and skips a row the new key already opens, so a
+  re-run finishes an interrupted rotation; each re-wrap is guarded on the DEK it read. Never return it to row-by-row
+  writes. `src/bun/rotate-vault-key.ts` runs it on Postgres with Control stopped, or on D1 over the HTTP API
+  (`src/bun/d1-http.ts`) after Control takes the new key; a row written meanwhile fails its census. `--check` sends
+  `probeRewrapBatch`, the run's largest batch of its own statements naming no row (`docs/reference/key-rotation.md`).
 - **GitHub sources are one model on both clouds (`src/github/`, ADR-0029).** `connections/` holds the connection store,
   the management workflow and the vault-held credentials; `source/` the archive, transport and metadata; `triggers/`
   the push webhook and the public-repo poll. Each connection's App id and key
