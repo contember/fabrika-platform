@@ -106,28 +106,29 @@ A diagnostic that the ported release reports is fixed at its cause in the same c
 
 ## Rolling a release out
 
-Every release, dev prereleases included, reaches a staging installation before production. Production moves only once staging's smoke test has passed on that release. A `next` prerelease is the release most likely to break something, and an installation runs whatever tag its pin names, so the order matters most for those.
+Every release, dev prereleases included, is rolled out to a staging installation before production. Production is upgraded only once the smoke test below has passed on staging on that release. If a check fails, production stays on its release, and the next release goes through staging again.
 
-**The staging installation** is an installation of its own: its own IAM, Control, Operations, sidecar repository and GitHub Environment. Nothing of production's is shared but the cloud account. On Cloudflare it shares the account through a resource-name prefix (`init --name-prefix=<prefix>`, [Installation commands](provider-bundles.md#installation-commands)), so none of its names can reach production's. Its applications' repositories live under a GitHub owner of their own, so its GitHub App reaches no repository of production's. It serves one smoke application, a copy of `examples/app` in a repository of its own, with the example's tests: a deploy's `check` step runs them, and an application without tests fails it.
+The procedure below is written for Cloudflare installations. A Zerops installation follows the same order with `fabrika platform upgrade --provider=zerops --to=<tag> <installation>` (or `--sidecar=<path>|<owner>/<name>`); its smoke checks are not written down yet.
 
-**Steps:**
+**The staging installation** is an installation of its own: its own IAM, Control, Operations, sidecar repository and GitHub Environment. It takes its own account label in `init`, because the label keys the installer's env file. It shares the Cloudflare account with production through a resource-name prefix (`init --name-prefix=<prefix>`). The prefix protects the installation that carries it; what it leaves uncovered for an installation without one is listed in [Installation commands](provider-bundles.md#installation-commands). Its applications' repositories live under a GitHub owner of their own, so its GitHub App reaches no repository of production's.
 
-1. **Bump staging.**
-   - On Cloudflare: set `fabrika.ref` in the staging sidecar repository to the tag and push it. When the release changes the sidecar workflow, re-run `init` with the release's CLI instead ([Deployment boundary](#deployment-boundary)).
-   - On Zerops: run `fabrika platform upgrade --provider=zerops --to=<tag>` against the staging installation.
-   - Wait for its platform workflow to be green.
-2. **Pin the smoke application** to the release: from a checkout of the tag, run `bun scripts/release.ts example-pin <smoke checkout> --tag=<tag>` ([Pinning the standalone example](#pinning-the-standalone-example)), then `bun install` in the smoke checkout, then commit and push to its trigger ref. That push is also the webhook check below.
-3. **Smoke test** under a device grant of preset `deploy` for the smoke application ([`cli-device-grant.md`](cli-device-grant.md)). Each check must hold:
-   - The run of that push succeeds (`fabrika control runs list --app=<id>`). If the push started none, run `fabrika control deploy --app=<id> --env=<env> --wait` to see the deploy itself; the webhook check has then failed.
-   - The deployed release is the pushed commit: the application Worker's `FABRIKA_RELEASE` names it. Another push to the same repository may start the deploy instead.
+**The smoke application** is a copy of `examples/app` in a repository of its own, with the example's tests. The example's `test` script (`bun test --isolate`) fails when it finds no test file, and a deploy's `check` step runs it. Its environment is not named `prod`: an environment of that name starts protected, and on a protected environment only a person sets the domain or the trigger ref. It is registered with `--trigger-ref=<branch>` (`fabrika control register`), so a push to that branch deploys it.
+
+**The checks read two sources.** Control is read under a device grant of preset `operate` for the smoke application (`fabrika control auth device --preset=operate --app=<id>`, [`cli-device-grant.md`](cli-device-grant.md)), which deploys, reads runs and manages that application alone. Cloudflare's API is read with access to the account's Workers and resources.
+
+1. **Snapshot** every Worker of the account with its `modified_on`.
+2. **Bump staging.**
+   - Set `fabrika.ref` in the staging sidecar repository to the tag, commit and push.
+   - When the release changes the sidecar workflow, set `fabrika.ref` in the sidecar checkout `init` works in, then re-run `init` with the release's CLI. A re-run keeps the `fabrika.ref` it finds and commits it with the refreshed workflow ([Deployment boundary](#deployment-boundary)).
+   - Wait until the platform workflow run of the commit that set the tag is green.
+3. **Pin the smoke application** to the release. From a checkout of the tag, run `bun scripts/release.ts example-pin <smoke checkout> --tag=<tag>` ([Pinning the standalone example](#pinning-the-standalone-example)). Then run `bun install` in the smoke checkout, commit, and push to its trigger branch.
+4. **Smoke test.** Each check must hold:
+   - The run of that push succeeds (`fabrika control runs list --app=<id>`). A push that starts no run fails the check.
+   - The application Worker's `FABRIKA_RELEASE` (`fabrika/<app>/<env>/default/<commit>`) names the pushed commit. A later push to the same repository would start a deploy of its own commit.
    - The application Worker and its proxy carry staging's IAM issuer as `FABRIKA_IAM_ISSUER`, and every resource of the environment carries staging's prefix.
    - An unauthenticated request to the environment's domain answers a redirect to staging's IAM login.
-   - No Worker outside staging's prefix changed. Snapshot every Worker's `modified_on` before the bump and after the smoke test. Another deployer in a shared account changes its own Workers meanwhile, so match any change against the times of staging's runs.
-4. **Upgrade production** the same way as step 1, only once every check of step 3 has held on that release.
-
-If a check fails, production stays on its current release. Fix the cause and cut the next release; it goes through staging again.
-
-The smoke environment is not `prod`. A new environment named `prod` is protected, and only a person sets a protected environment's domain, so a smoke environment of any other name lets the whole procedure run under an agent's grant. Setting its trigger ref once (`fabrika control apps environments put … --trigger-ref=<ref>`) takes a grant that holds `app.manage`, such as the preset `create`.
+   - No Worker outside staging's prefix changed since the snapshot of step 1. Another deployer in a shared account changes its own Workers meanwhile, so match each change against the times of staging's runs.
+5. **Upgrade production** as in step 2.
 
 ## Cutting a hotfix
 
