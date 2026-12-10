@@ -118,8 +118,9 @@ a TTL of about 90 seconds, and is renewed every 30 seconds.
 - A new run for an app/environment first settles any unfinished run for it under the same lease.
 - A pending run that a newer run of the same app/environment already superseded by succeeding never starts: the
   start write refuses it, also when the start just settled that newer run. Under the lease, one fenced write then
-  fails it, and its log names the newer run (`superseded by run <id>`). Queue order is
-  not run order, because a deferred run is enqueued again; the UUIDv7 run id is. A rollback is a new run
+  fails it, and its log names the newer run (`superseded by run <id>`). A run still waiting for approval is failed the
+  same way by the newer run's success write itself, so it never waits for an approval that could not deploy it. Queue
+  order is not run order, because a deferred run is enqueued again; the UUIDv7 run id is. A rollback is a new run
   ([ADR-0050](0050-approved-access.md) §6).
 
 **Invariant:** an unsettled attempt excludes competing builds for the same app/environment or namespace.

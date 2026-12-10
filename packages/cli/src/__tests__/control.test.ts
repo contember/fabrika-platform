@@ -320,6 +320,7 @@ describe('control output contract', () => {
 		expect(runHint(run)).toBe('why it failed: fabrika control runs log --run=r1')
 		expect(runHint({ ...run, failureCause: 'rejected' })).toBe('a person refused this deploy; nothing was deployed')
 		expect(runHint({ ...run, failureCause: 'expired' })).toContain('before its deadline, so it expired')
+		expect(runHint({ ...run, supersededBy: 'r2' })).toBe('the newer run r2 of this environment succeeded first, so this one did not deploy')
 		expect(runHint({ ...run, status: 'succeeded' })).toBeNull()
 	})
 

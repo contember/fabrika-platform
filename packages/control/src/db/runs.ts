@@ -117,6 +117,9 @@ export const serializeProviderJson = (value: JsonValue): string => {
 
 // ── Runs ─────────────────────────────────────────────────────────────────────
 
+/** A parked run a success superseded in its own write: what its settlement line needs. */
+export type SupersededRun = Pick<RunRow, 'id' | 'log_key'>
+
 const DOCUMENT_REFERENCE = /^sha256:([0-9a-f]{64})$/
 
 /** The object of a run document: content-addressed, so a run that stores the same text names the same object. */
@@ -172,26 +175,30 @@ export class RunRepository {
 		return readAccessDocument(this.documents, stored)
 	}
 
-	/** Every lifecycle write is holder-fenced on the run's `<app>:<env>` lease. */
-	/** `after` runs in the same batch, so it sees the run's update and the still-locked lease row. */
+	/**
+	 * Every lifecycle write is holder-fenced on the run's `<app>:<env>` lease. A success passes `supersede`: the same
+	 * batch, which still holds the locked lease row, fails the older parked runs of its environment and lane
+	 * (`supersedeParkedRuns`) and hands them to `supersede.into` for their settlement lines.
+	 */
 	private async mutateRun(
 		id: string,
 		sql: string,
 		values: (string | number | null)[],
 		fence: LeaseFence,
-		after: readonly SqlStatement[] = [],
+		supersede?: { readonly into: SupersededRun[] | undefined },
 	): Promise<boolean> {
 		// The lease row must stay locked through the mutation: an EXISTS alone races takeover on Postgres.
-		const results = await this.d1.batch<{ id: string }>([
+		const results = await this.d1.batch<SupersededRun>([
 			this.d1.prepare(`UPDATE deploy_locks SET holder = holder
 				WHERE lock_key = (SELECT app_id || ':' || env FROM runs WHERE id = ?)
 					AND holder = ? AND expires_at > ?`).bind(id, fence.holder, fence.nowMs),
 			this.d1.prepare(`${sql}
 				AND EXISTS (SELECT 1 FROM deploy_locks
 					WHERE lock_key = runs.app_id || ':' || runs.env AND holder = ? AND expires_at > ?)
-				RETURNING id`).bind(...values, fence.holder, fence.nowMs),
-			...after,
+				RETURNING id, log_key`).bind(...values, fence.holder, fence.nowMs),
+			...(supersede === undefined ? [] : [this.supersedeParkedRuns(id, fence)]),
 		])
+		supersede?.into?.push(...(results[2]?.results ?? []).map((row) => ({ id: row.id, log_key: row.log_key })))
 		return (results[1]?.results.length ?? 0) > 0
 	}
 
@@ -414,6 +421,23 @@ export class RunRepository {
 			[this.now(), supersededBy, id, supersededBy],
 			fence,
 		)
+	}
+
+	/**
+	 * Fail every older run of the environment and lane that waits for approval once `succeededId` succeeded, as
+	 * `markRunSuperseded` fails a pending one: approving it could never deploy, so it leaves the approval queue at once. An
+	 * approval it held lapsed, as on a refusal. Part of the success write's batch, so it holds that write's lease.
+	 */
+	private supersedeParkedRuns(succeededId: string, fence: LeaseFence): SqlStatement {
+		return this.d1.prepare(`UPDATE runs SET status = 'failed', finished_at = ?, superseded_by = ?, approval_json = NULL
+			WHERE app_id = (SELECT app_id FROM runs WHERE id = ?) AND env = (SELECT env FROM runs WHERE id = ?) AND id < ?
+				AND status = 'awaiting_approval' AND cancel_requested_at IS NULL
+				AND EXISTS (SELECT 1 FROM runs newer
+					WHERE newer.id = ? AND newer.lane IS NOT DISTINCT FROM runs.lane AND newer.status = 'succeeded')
+				AND EXISTS (SELECT 1 FROM deploy_locks
+					WHERE lock_key = runs.app_id || ':' || runs.env AND holder = ? AND expires_at > ?)
+			RETURNING id, log_key`)
+			.bind(this.now(), succeededId, succeededId, succeededId, succeededId, succeededId, fence.holder, fence.nowMs)
 	}
 
 	/** Record one resolved commit while the active run still accepts provider lifecycle writes. */
@@ -672,23 +696,37 @@ export class RunRepository {
 	/**
 	 * Move a run to a terminal state (`succeeded` | `failed`): stamp `finished_at` + the exit code, and `untouched` as the
 	 * `failure_cause` of a failed run the provider reports changed nothing. Returns true iff the row transitioned (it was
-	 * still `running`/`pending`).
+	 * still `running`/`pending`). A success receives the parked runs it superseded in `superseded`.
 	 */
-	async markRunFinished(id: string, status: 'succeeded' | 'failed', exitCode: number | null, fence: LeaseFence, untouched = false): Promise<boolean> {
+	async markRunFinished(
+		id: string,
+		status: 'succeeded' | 'failed',
+		exitCode: number | null,
+		fence: LeaseFence,
+		untouched = false,
+		superseded?: SupersededRun[],
+	): Promise<boolean> {
 		return this.mutateRun(
 			id,
 			`UPDATE runs SET status = ?, exit_code = ?, finished_at = ?, failure_cause = COALESCE(?, failure_cause)
 			WHERE id = ? AND status IN ('pending','running') AND cancel_requested_at IS NULL`,
 			[status, exitCode, this.now(), status === 'failed' && untouched ? 'untouched' : null, id],
 			fence,
+			status === 'succeeded' ? { into: superseded } : undefined,
 		)
 	}
 
 	/**
 	 * Finish a run only after cancellation has durably claimed and settled provider work; activation may have won first.
-	 * A run cancelled while it waited for approval drops the approval it held: that one lapsed, it approved nothing.
+	 * A run cancelled while it waited for approval drops the approval it held: that one lapsed, it approved nothing. A
+	 * success receives the parked runs it superseded in `superseded`.
 	 */
-	async markRunCancellationFinished(id: string, status: 'succeeded' | 'failed', fence: LeaseFence): Promise<boolean> {
+	async markRunCancellationFinished(
+		id: string,
+		status: 'succeeded' | 'failed',
+		fence: LeaseFence,
+		superseded?: SupersededRun[],
+	): Promise<boolean> {
 		return this.mutateRun(
 			id,
 			`UPDATE runs SET status = ?, exit_code = NULL, finished_at = ?,
@@ -696,6 +734,7 @@ export class RunRepository {
 			WHERE id = ? AND status IN ('pending','running','awaiting_approval') AND cancel_requested_at IS NOT NULL`,
 			[status, this.now(), id],
 			fence,
+			status === 'succeeded' ? { into: superseded } : undefined,
 		)
 	}
 

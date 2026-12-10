@@ -1057,13 +1057,14 @@ describe('approved access through the run lifecycle', () => {
 		expect((await run(w, parked.runId)).status).toBe('awaiting_approval')
 		expect(w.queued).toEqual([])
 
+		// Approved now, the parked run is queued again; a newer run succeeds before it runs.
+		await approve(w, parked.runId)
+		expect((await run(w, parked.runId)).status).toBe('pending')
 		const next = await deploy(w, 'prod')
 		expect(next.status).toBe('succeeded')
 		expect((await published(w, 'prod')).runId).toBe(next.runId)
-		expect((await run(w, parked.runId)).status).toBe('awaiting_approval')
 
 		// The newer run succeeded, so the approved older one is superseded instead of overwriting it (ADR-0050 §6).
-		await approve(w, parked.runId)
 		expect((await executeDeploy(deps(w), { runId: parked.runId })).status).toBe('failed')
 		expect((await run(w, parked.runId)).status).toBe('failed')
 		expect(w.deploys.map((input) => input.runId)).toEqual([next.runId])
@@ -1071,6 +1072,55 @@ describe('approved access through the run lifecycle', () => {
 		// The page reads which run stopped it, and the newer run's own approval names none.
 		expect((await getApprovalUseCase(approvals(w, auth()), parked.runId)).supersededBy).toBe(next.runId)
 		expect((await getApprovalUseCase(approvals(w, auth()), next.runId)).supersededBy).toBeUndefined()
+	})
+
+	test('a newer success supersedes a run still waiting for approval at once, and approving it is refused', async () => {
+		const w = world()
+		await seed(w)
+		w.files = DELETES_NOTES
+		const parked = await deploy(w, 'prod')
+		expect(parked.status).toBe('awaiting_approval')
+		await protectAsConsole(approvals(w, auth()), { appId: 'notes', env: 'prod', protected: false }, 'p-ada')
+
+		const next = { runId: uuidv7() }
+		await w.db.runs.createRun({ id: next.runId, appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
+		expect((await executeDeploy({ ...deps(w), runLogs: mapRunLogs(w.logs) }, next)).status).toBe('succeeded')
+
+		// It leaves the approval queue with the newer run named, as a pending run's start would fail it (ADR-0050 §6).
+		expect(await run(w, parked.runId)).toMatchObject({ status: 'failed', superseded_by: next.runId, approval_json: null })
+		expect((await run(w, parked.runId)).finished_at).not.toBeNull()
+		expect(w.logs.get(`runs/${parked.runId}/control.ndjson`)).toContain(`superseded by run ${next.runId}`)
+		expect((await listApprovalsUseCase(approvals(w, auth()))).items.map((item) => item.run.id)).not.toContain(parked.runId)
+		const page = await getApprovalUseCase(approvals(w, auth()), parked.runId)
+		expect(page.supersededBy).toBe(next.runId)
+		expect(page.run.supersededBy).toBe(next.runId)
+
+		await expect(approve(w, parked.runId)).rejects.toMatchObject({ httpStatus: 409 })
+		expect(w.queued).toEqual([])
+		expect(w.deploys.map((input) => input.runId)).toEqual([next.runId])
+		expect((await published(w, 'prod')).runId).toBe(next.runId)
+	})
+
+	test('a success supersedes only older waiting runs of its own environment', async () => {
+		const w = world()
+		await seed(w)
+		w.files = DELETES_NOTES
+		await setEnvironmentProtectionUseCase(approvals(w, auth()), { appId: 'notes', env: 'stage', protected: true })
+		const otherEnv = await deploy(w, 'stage')
+		const older = await deploy(w, 'prod')
+		expect([otherEnv.status, older.status]).toEqual(['awaiting_approval', 'awaiting_approval'])
+		// The run that succeeds is created first; the one parked after it is newer.
+		const succeeding = uuidv7()
+		await w.db.runs.createRun({ id: succeeding, appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
+		const newer = await deploy(w, 'prod')
+		expect(newer.status).toBe('awaiting_approval')
+		await protectAsConsole(approvals(w, auth()), { appId: 'notes', env: 'prod', protected: false }, 'p-ada')
+
+		expect((await executeDeploy(deps(w), { runId: succeeding })).status).toBe('succeeded')
+
+		expect(await run(w, older.runId)).toMatchObject({ status: 'failed', superseded_by: succeeding })
+		expect(await run(w, newer.runId)).toMatchObject({ status: 'awaiting_approval', superseded_by: null })
+		expect(await run(w, otherEnv.runId)).toMatchObject({ status: 'awaiting_approval', superseded_by: null })
 	})
 
 	test('an approved parked run deploys when no newer run of its environment succeeded', async () => {

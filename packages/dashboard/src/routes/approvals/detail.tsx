@@ -108,6 +108,13 @@ export default createPage()
 								)}
 						</Field>
 						<Field label="Created">{fmtDate(run.createdAt)}</Field>
+						{approval.supersededBy !== undefined && (
+							<Field label="Superseded by">
+								<Link to="runs/detail" params={{ id: approval.supersededBy }}>
+									run <code>{approval.supersededBy.slice(0, 8)}</code>
+								</Link>
+							</Field>
+						)}
 						{approval.approval !== null && (
 							<Field label={approval.approval.holds ? 'Approved' : 'Approval lapsed'} wide>
 								{approval.approval.label} · {fmtDate(approval.approval.approvedAt)}

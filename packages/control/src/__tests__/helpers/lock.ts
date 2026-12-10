@@ -1,6 +1,6 @@
 import { type DeployLocks, SqlDeployLocks } from '@fabrika/platform'
 import type { JsonValue } from '@fabrika/provider-contract'
-import type { AppEnvRow, AppliedOperationsIngestConfig, ControlRepositories, DeploymentNamespaceState, RunRepository } from '../../db'
+import type { AppEnvRow, AppliedOperationsIngestConfig, ControlRepositories, DeploymentNamespaceState, RunRepository, SupersededRun } from '../../db'
 import { CATALOG_LEASE_KEY, LEASE_TTL_MS, type LeaseFence, namespaceLeaseKey, runLeaseKey } from '../../lease'
 import { harnessDatabase } from './harness'
 
@@ -39,8 +39,8 @@ export function fixtureRuns(runs: RunRepository, locks: DeployLocks, now: () => 
 			owned(id, (fence) => runs.recordInitialRunExternalId(id, externalId, state, fence)),
 		checkpoint: (id: string, state: JsonValue) => owned(id, (fence) => runs.checkpointRunProviderState(id, state, fence)),
 		commit: (id: string, commitSha: string) => owned(id, (fence) => runs.setRunCommit(id, commitSha, fence)),
-		finish: (id: string, status: 'succeeded' | 'failed', exitCode: number | null = null) =>
-			owned(id, (fence) => runs.markRunFinished(id, status, exitCode, fence)),
+		finish: (id: string, status: 'succeeded' | 'failed', exitCode: number | null = null, superseded?: SupersededRun[]) =>
+			owned(id, (fence) => runs.markRunFinished(id, status, exitCode, fence, false, superseded)),
 		finishCancellation: (id: string, status: 'succeeded' | 'failed') => owned(id, (fence) => runs.markRunCancellationFinished(id, status, fence)),
 		park: (id: string, classificationJson: string, park: Parameters<RunRepository['parkRunForApproval']>[2] = { reason: null, ttlSeconds: 86_400 }) =>
 			owned(id, (fence) => runs.parkRunForApproval(id, classificationJson, park, fence)),

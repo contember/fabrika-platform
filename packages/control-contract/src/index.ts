@@ -796,6 +796,8 @@ export interface RunDto {
 	 * its first migration or deploy (`untouched`).
 	 */
 	failureCause?: RunFailureCause
+	/** The newer run of the environment whose success failed this one before it deployed (ADR-0050 §6); absent otherwise. */
+	supersededBy?: string
 }
 
 export type RunFailureCause = 'rejected' | 'expired' | 'untouched'
@@ -989,8 +991,8 @@ export interface ApprovalDto {
 	/** A non-person asked for the deploy (ADR-0050 §4): who, and the commit. Absent for any other run. */
 	request?: DeployRequestDto
 	/**
-	 * The newer run of the environment whose success stopped this one before it started: an older run never deploys over
-	 * a newer one (ADR-0050 §6). Only on one approval read, of a run that failed without starting.
+	 * The newer run of the environment whose success stopped this one before it deployed, at its start or while it waited
+	 * for approval: an older run never deploys over a newer one (ADR-0050 §6). Only on one approval read.
 	 */
 	supersededBy?: string
 	/**

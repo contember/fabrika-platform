@@ -85,6 +85,8 @@ export default createPage()
 					</section>
 				)}
 
+				{run.supersededBy !== undefined && <SupersededNotice supersededBy={run.supersededBy} />}
+
 				<section>
 					<div className="section-head">
 						<Icon name="terminal" size={15} />
@@ -95,6 +97,21 @@ export default createPage()
 			</>
 		)
 	})
+
+/** A run failed because a newer one of its environment succeeded first: an older run never deploys over it (ADR-0050 §6). */
+export function SupersededNotice({ supersededBy }: { supersededBy: string }) {
+	return (
+		<section>
+			<p className="hint">
+				Superseded by{' '}
+				<Link to="runs/detail" params={{ id: supersededBy }}>
+					run <code>{supersededBy.slice(0, 8)}</code>
+				</Link>
+				: that newer deploy of this environment succeeded first, so this one did not deploy.
+			</p>
+		</section>
+	)
+}
 
 /**
  * The run's status and what the caller may do with it: cancel an in-flight run, or deploy a succeeded run's commit again.

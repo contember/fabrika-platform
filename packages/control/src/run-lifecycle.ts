@@ -96,6 +96,7 @@ import {
 	type RunRepository,
 	type RunRow,
 	serializeProviderJson,
+	type SupersededRun,
 } from './db'
 import { devLauncherRefusal, platformSourceEnvironment, platformSourceOrigin } from './dev/deploy'
 import {
@@ -879,7 +880,7 @@ async function holdForMigration(deps: Pick<RunDeps, 'repositories'>, invocation:
 
 /** Ends a bookmark migration's run as its operation ended; a run already ended stays as it is. */
 async function finishMigrationRun(
-	deps: Pick<RunDeps, 'repositories' | 'operations'>,
+	deps: Pick<RunDeps, 'repositories' | 'operations' | 'runLogs'>,
 	lease: Lease,
 	runId: string,
 	status: 'succeeded' | 'failed',
@@ -888,10 +889,12 @@ async function finishMigrationRun(
 	lease.assertHeld()
 	const run = await runs.getRun(runId)
 	if (run === null || (run.status !== 'pending' && run.status !== 'running')) return
+	const superseded: SupersededRun[] = []
 	const written = run.cancel_requested_at === null
-		? await runs.markRunFinished(runId, status, null, lease.fence())
-		: await runs.markRunCancellationFinished(runId, status, lease.fence())
+		? await runs.markRunFinished(runId, status, null, lease.fence(), false, superseded)
+		: await runs.markRunCancellationFinished(runId, status, lease.fence(), superseded)
 	lease.assertWritten(written)
+	await logSupersededRuns(deps, runId, superseded)
 	await projectTerminalRun(deps, runId, false, status)
 }
 
@@ -1429,7 +1432,9 @@ async function deployUnder(
 				return 'running'
 			}
 			const untouched = outcome.state === 'failed' && outcome.untouched === true
-			await invocation.write((fence) => runs.markRunFinished(runId, finished, exitCode, fence, untouched))
+			const superseded: SupersededRun[] = []
+			await invocation.write((fence) => runs.markRunFinished(runId, finished, exitCode, fence, untouched, superseded))
+			await logSupersededRuns(deps, runId, superseded)
 			replacedRunning = finished === 'succeeded' && outcome.state === 'succeeded' && outcome.replacedRunning === true
 			if (finished === 'succeeded' && !dryRun) await retirePlatformKeys(deps, approvedRow, run)
 			await projectTerminalRun(deps, runId, dryRun, finished, outcome.artifactState)
@@ -2054,6 +2059,13 @@ async function supersedeRun(deps: RunDeps, invocation: RunInvocation, run: RunRo
 	return true
 }
 
+/** The settlement line of each parked run that the success of `runId` superseded in its own write (`markRunFinished`). */
+async function logSupersededRuns(deps: Pick<RunDeps, 'runLogs'>, runId: string, superseded: readonly SupersededRun[]): Promise<void> {
+	for (const older of superseded) {
+		await logSettlement(deps, { id: older.id, log_key: older.log_key ?? logsKey(older.id) }, `superseded by run ${runId}`)
+	}
+}
+
 export type RunSettleDeps = Pick<RunDeps, 'repositories' | 'provider' | 'operations' | 'runLogs' | 'platformTransport' | 'iamSchema'> & {
 	projectTerminal?: typeof projectTerminalRun
 }
@@ -2128,11 +2140,13 @@ export async function settleUnfinishedRun(deps: RunSettleDeps, invocation: RunIn
 		if (migration?.deployed === 1) {
 			if (migration.state === 'running') return 'held'
 			const status = migration.state === 'succeeded' ? 'succeeded' : 'failed'
+			const superseded: SupersededRun[] = []
 			await invocation.write((fence) =>
 				run.cancel_requested_at === null
-					? deps.repositories.runs.markRunFinished(run.id, status, null, fence)
-					: deps.repositories.runs.markRunCancellationFinished(run.id, status, fence)
+					? deps.repositories.runs.markRunFinished(run.id, status, null, fence, false, superseded)
+					: deps.repositories.runs.markRunCancellationFinished(run.id, status, fence, superseded)
 			)
+			await logSupersededRuns(deps, run.id, superseded)
 			await projectSettled(deps, run.id, status)
 			return status
 		}
@@ -2183,7 +2197,9 @@ export async function settleUnfinishedRun(deps: RunSettleDeps, invocation: RunIn
 		// A migration that ended while its provider still deployed did not succeed: the run fails with it.
 		const finished = state === 'succeeded' && migration !== null && migration.state !== 'running' ? 'failed' : state
 		const untouched = outcome.state === 'failed' && outcome.untouched === true
-		await invocation.write((fence) => deps.repositories.runs.markRunFinished(run.id, finished, exitCode, fence, untouched))
+		const superseded: SupersededRun[] = []
+		await invocation.write((fence) => deps.repositories.runs.markRunFinished(run.id, finished, exitCode, fence, untouched, superseded))
+		await logSupersededRuns(deps, run.id, superseded)
 		if (finished === 'succeeded' && outcome.dryRun !== true) await retirePlatformKeys(deps, appEnv, run)
 		await projectSettled(deps, run.id, finished, outcome)
 		return finished
@@ -2270,7 +2286,9 @@ export async function settleRunCancellation(
 			}
 		}
 	}
-	await invocation.write((fence) => deps.repositories.runs.markRunCancellationFinished(cancelling.id, outcome, fence))
+	const superseded: SupersededRun[] = []
+	await invocation.write((fence) => deps.repositories.runs.markRunCancellationFinished(cancelling.id, outcome, fence, superseded))
+	await logSupersededRuns(deps, cancelling.id, superseded)
 	if (activated !== null) await retirePlatformKeys(deps, activated, cancelling)
 	return outcome
 }
