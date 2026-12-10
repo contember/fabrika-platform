@@ -246,8 +246,8 @@ describe('approval modes', () => {
 		const markup = editor({ ...environment('prod', true), approvalPolicy: { ...STRICT_POLICY, grants: 'person', secrets: 'refuse' } })
 		const offered = APPROVAL_CATEGORY_GROUPS.flatMap((group) => group.options.map((option) => option.category))
 		expect([...offered].sort()).toEqual([...POLICY_CATEGORIES].sort())
-		// 12 deploy-line categories take three modes, `grants` two, the 7 actions three, `agent-write` two.
-		expect(markup.match(/<input type="radio"[^>]*name="prod-[a-z-]+"[^>]*>/g)).toHaveLength(12 * 3 + 2 + 7 * 3 + 2)
+		// 12 deploy-line categories take three modes, `service` one, `grants` two, the 7 actions three, `agent-write` two.
+		expect(markup.match(/<input type="radio"[^>]*name="prod-[a-z-]+"[^>]*>/g)).toHaveLength(12 * 3 + 1 + 2 + 7 * 3 + 2)
 		for (const category of POLICY_CATEGORIES) expect(radios(markup, category).filter((input) => input.includes('checked=""'))).toHaveLength(1)
 		expect(radios(markup, 'secrets').find((input) => input.includes('checked=""'))).toContain('aria-label="Secrets: Refused"')
 		expect(radios(markup, 'grants').find((input) => input.includes('checked=""'))).toContain(
@@ -265,7 +265,7 @@ describe('approval modes', () => {
 	test('a group whose rules follow the preset is folded and says so; one with a change opens, names the count and offers a reset', () => {
 		const markup = editor({ ...environment('prod', true), approvalPolicy: { ...STRICT_POLICY, secrets: 'off' } })
 		expect(markup).toContain(
-			'<details class="rule-group"><summary><span class="disclosure-title">What a deploy changes in the code</span><span class="muted">7 rules, all as Strict</span>',
+			'<details class="rule-group"><summary><span class="disclosure-title">What a deploy changes in the code</span><span class="muted">8 rules, all as Strict</span>',
 		)
 		expect(markup).toContain(
 			'<details class="rule-group" open=""><summary><span class="disclosure-title">What an agent or a key does</span><span class="muted">8 rules, 1 changed from Strict</span>',
@@ -579,7 +579,8 @@ describe("an environment's rules at a glance", () => {
 
 	test('a group reads as all, nothing, or the rules that wait and those refused', () => {
 		const text = (policy: ApprovalPolicy) => approvalByGroup(policy).map(groupApprovalText)
-		expect(text(PERMISSIVE_POLICY)).toEqual(['Nothing waits', 'Nothing waits', 'Nothing waits', 'Nothing waits'])
+		// A private service's image waits for a person under every preset (ADR-0097 §8).
+		expect(text(PERMISSIVE_POLICY)).toEqual(['Wait for approval: A private service and its image', 'Nothing waits', 'Nothing waits', 'Nothing waits'])
 		const agent = text({ ...PERMISSIVE_POLICY, secrets: 'person', data: 'refuse' })[3]
 		expect(agent).toBe('Wait for approval: Secrets. Refused to an agent or a key: Data operations')
 	})

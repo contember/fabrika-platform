@@ -104,6 +104,11 @@ export const APPROVAL_CATEGORY_GROUPS: readonly { readonly title: string; readon
 			{ category: 'adoption', label: 'Files adopted or released', hint: 'a file collection adopted into a table, or released' },
 			{ category: 'terminal', label: 'Who signs in at a shared device', hint: 'the application names who signs in at an enrolled terminal' },
 			{ category: 'deletes-data', label: 'Migrations that may change stored data', hint: 'a statement not known to keep every stored value' },
+			{
+				category: 'service',
+				label: 'A private service and its image',
+				hint: 'a new service, another image, size or instance cap; always waits for a person',
+			},
 		],
 	},
 	{

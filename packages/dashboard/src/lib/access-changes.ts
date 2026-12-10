@@ -86,6 +86,7 @@ export const SUBJECT_TITLES: Record<ChangeSubjectKind, string> = {
 	token: 'Token purposes',
 	csp: 'Content security policy',
 	migration: 'Migrations',
+	service: 'Private services',
 }
 
 /**
@@ -111,6 +112,8 @@ export function reviewReason(change: AccessChangeDto): string | null {
 			return "The application decides who is signed in on a shared computer, within the terminal's ceiling."
 		case 'deletes-data':
 			return 'It deletes, overwrites or may change stored data, and no later deploy brings it back. The platform backs the data up before the migration runs.'
+		case 'service':
+			return 'It runs an image no check reads: a person approves which image, and how large, on a protected environment.'
 		case undefined:
 			return null
 	}

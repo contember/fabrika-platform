@@ -827,13 +827,17 @@ export const CHANGE_SUBJECT_KINDS = [
 	'token',
 	'csp',
 	'migration',
+	'service',
 ] as const
 
 export type ChangeSubjectKind = (typeof CHANGE_SUBJECT_KINDS)[number]
 
 export interface ChangeSubjectDto {
 	kind: ChangeSubjectKind
-	/** The endpoint id, the table, the role, the migration file, the CSP directive; the application's id for `application`. */
+	/**
+	 * The endpoint id, the table, the role, the migration file, the CSP directive, the private service; the application's
+	 * id for `application`.
+	 */
 	name: string
 	/** An endpoint's route: the candidate's row, or the baseline's for a removed endpoint. */
 	method?: EndpointMethod

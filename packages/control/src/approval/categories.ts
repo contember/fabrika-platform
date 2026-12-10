@@ -13,6 +13,7 @@ import {
 	approvalSettingsSchema,
 	APPROVER_CATEGORIES,
 	DEFAULT_APPROVAL_CATEGORIES,
+	LISTED_CATEGORIES,
 	POLICY_CATEGORIES,
 	policyFromCategories,
 	STEP_UP_CATEGORIES,
@@ -135,7 +136,7 @@ export function appEnvPolicy(row: Pick<AppEnvRow, 'approval_categories' | 'appro
 	const policy = row.approval_policy === null ? null : parseStoredPolicy(row.approval_policy)
 	if (policy === null) return converted
 	const waiting = new Set(categories)
-	const changed = APPROVAL_CATEGORIES.filter((category) => (policy[category] !== 'off') !== waiting.has(category))
+	const changed = LISTED_CATEGORIES.filter((category) => (policy[category] !== 'off') !== waiting.has(category))
 	if (changed.length === 0) return policy
 	return approvalPolicySchema.parse({ ...policy, ...Object.fromEntries(changed.map((category) => [category, converted[category]])) })
 }

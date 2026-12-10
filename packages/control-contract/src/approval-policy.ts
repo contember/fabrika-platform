@@ -8,11 +8,26 @@ import type { AccessChangeDto } from './index.js'
 /**
  * Why a line needs closer review: a step off the paved road, something anyone without signing in sets off, a mutation
  * served on `GET`, people becoming visible, a file collection adopted or released, the application naming who signs
- * in at an enrolled terminal, or a migration statement not known to keep every stored value.
+ * in at an enrolled terminal, a migration statement not known to keep every stored value, or a private service's image,
+ * size or instance cap (ADR-0097).
  */
-export const REVIEW_REASONS = ['off-road', 'anyone-calls', 'get-mutation', 'people', 'adoption', 'terminal', 'deletes-data'] as const
+export const REVIEW_REASONS = ['off-road', 'anyone-calls', 'get-mutation', 'people', 'adoption', 'terminal', 'deletes-data', 'service'] as const
 
 export type ReviewReason = (typeof REVIEW_REASONS)[number]
+
+/**
+ * A private service's category (ADR-0097 §8): code no check reads, so on a protected environment it always waits for a
+ * person, under every preset, and no plan covers it.
+ */
+export const SERVICE_CATEGORY = 'service'
+
+export type ServiceCategory = typeof SERVICE_CATEGORY
+
+/**
+ * Every reason but `service`: what the earlier category list names, which a Control released before services reads, and
+ * what a closer-review line stored before lines carried a reason stands for, which predates services.
+ */
+const LISTED_REASONS = REVIEW_REASONS.filter((reason): reason is Exclude<ReviewReason, ServiceCategory> => reason !== SERVICE_CATEGORY)
 
 /**
  * The kinds of change an environment may make wait for a person (ADR-0083): each closer-review reason, the permission
@@ -24,10 +39,19 @@ export const APPROVAL_CATEGORIES = [...REVIEW_REASONS, 'role-actions', 'role-ext
 export type ApprovalCategory = (typeof APPROVAL_CATEGORIES)[number]
 
 /**
- * What a protected environment waits for when nobody chose otherwise: ADR-0050's closer-review reasons, a role opened to
- * external principals, an endpoint anyone opens and a CSP origin or browser capability.
+ * The categories the earlier category list names (ADR-0083 §4): every one but `service`, which is no choice and waits
+ * whatever the list says.
  */
-export const DEFAULT_APPROVAL_CATEGORIES: readonly ApprovalCategory[] = [...REVIEW_REASONS, 'role-external', 'public', 'csp']
+export const LISTED_CATEGORIES = APPROVAL_CATEGORIES.filter((category): category is Exclude<ApprovalCategory, ServiceCategory> =>
+	category !== SERVICE_CATEGORY
+)
+
+/**
+ * What a protected environment waits for when nobody chose otherwise: ADR-0050's closer-review reasons, a role opened to
+ * external principals, an endpoint anyone opens and a CSP origin or browser capability. `service` waits too, outside
+ * the list.
+ */
+export const DEFAULT_APPROVAL_CATEGORIES: readonly ApprovalCategory[] = [...LISTED_REASONS, 'role-external', 'public', 'csp']
 
 /** The fields of a line that place it in a category. */
 export type CategorizedChange = Pick<AccessChangeDto, 'effect' | 'review' | 'reason' | 'rule' | 'audience'>
@@ -39,7 +63,7 @@ export type CategorizedChange = Pick<AccessChangeDto, 'effect' | 'review' | 'rea
  */
 export function changeCategories(change: CategorizedChange): ApprovalCategory[] {
 	const categories: ApprovalCategory[] = []
-	if (change.review === 'closer') categories.push(...(change.reason === undefined ? REVIEW_REASONS : [change.reason]))
+	if (change.review === 'closer') categories.push(...(change.reason === undefined ? LISTED_REASONS : [change.reason]))
 	if (change.rule === 'role.added') categories.push('role-added')
 	if (change.effect !== 'widens') return categories
 	switch (change.rule) {
@@ -95,19 +119,23 @@ export type LineCategory = Exclude<ApprovalCategory, 'grants'>
 
 /** The mode matrix: `plan` only for a deploy line, `refuse` only for a non-person's action, and `grants` on or off. */
 export const LINE_MODES = ['off', 'plan', 'person'] as const
+/** `service` takes one mode: a person decides it (ADR-0097 §8). */
+export const SERVICE_MODES = ['person'] as const
 export const GRANT_MODES = ['off', 'person'] as const
 export const ACTION_MODES = ['off', 'person', 'refuse'] as const
 /** `plan` and `person` do not apply: the device page is already a person's decision on exactly this grant. */
 export const AGENT_WRITE_MODES = ['off', 'refuse'] as const
 
 export type LineMode = (typeof LINE_MODES)[number]
+export type ServiceMode = (typeof SERVICE_MODES)[number]
 export type GrantMode = (typeof GRANT_MODES)[number]
 export type ActionMode = (typeof ACTION_MODES)[number]
 export type AgentWriteMode = (typeof AGENT_WRITE_MODES)[number]
 
 /** A mode per category; the type holds the mode matrix, so the gate never meets a mode it cannot decide. */
 export type ApprovalPolicy =
-	& { readonly [K in LineCategory]: LineMode }
+	& { readonly [K in Exclude<LineCategory, ServiceCategory>]: LineMode }
+	& { readonly service: ServiceMode }
 	& { readonly grants: GrantMode }
 	& { readonly [K in ActionCategory]: ActionMode }
 	& { readonly 'agent-write': AgentWriteMode }
@@ -115,6 +143,7 @@ export type ApprovalPolicy =
 /** The modes a category takes. */
 export function modesOf(category: PolicyCategory): readonly ApprovalMode[] {
 	if (category === 'grants') return GRANT_MODES
+	if (category === SERVICE_CATEGORY) return SERVICE_MODES
 	if (category === AGENT_WRITE_CATEGORY) return AGENT_WRITE_MODES
 	if (isActionCategory(category)) return ACTION_MODES
 	return LINE_MODES
@@ -126,7 +155,7 @@ export function isActionCategory(category: PolicyCategory): category is ActionCa
 
 /**
  * The strict preset and the default: six of ADR-0050's closer-review reasons `plan`, `deletes-data` `person` (what it
- * deletes depends on production rows no reviewer saw), `role-external`, `public` and `csp` `person` (each lets someone
+ * deletes depends on production rows no reviewer saw), `service` `person` (its only mode), `role-external`, `public` and `csp` `person` (each lets someone
  * outside the organization reach the application, or the page reach another origin), `role-actions`, `role-added` and
  * `grants` `off`, every action of a non-person `person`, and `agent-write` `off` (its passkey is a setting).
  */
@@ -138,6 +167,7 @@ export const STRICT_POLICY: ApprovalPolicy = {
 	adoption: 'plan',
 	terminal: 'plan',
 	'deletes-data': 'person',
+	service: 'person',
 	'role-actions': 'off',
 	'role-external': 'person',
 	'role-added': 'off',
@@ -154,7 +184,10 @@ export const STRICT_POLICY: ApprovalPolicy = {
 	'agent-write': 'off',
 }
 
-/** The permissive preset: nothing waits. The environment stays protected, so its lines are still classified and recorded. */
+/**
+ * The permissive preset: nothing waits but a private service's image, size or cap, whose only mode is `person` (ADR-0083
+ * §7, ADR-0097 §8). The environment stays protected, so its lines are still classified and recorded.
+ */
 export const PERMISSIVE_POLICY: ApprovalPolicy = {
 	'off-road': 'off',
 	'anyone-calls': 'off',
@@ -163,6 +196,7 @@ export const PERMISSIVE_POLICY: ApprovalPolicy = {
 	adoption: 'off',
 	terminal: 'off',
 	'deletes-data': 'off',
+	service: 'person',
 	'role-actions': 'off',
 	'role-external': 'off',
 	'role-added': 'off',
@@ -191,6 +225,7 @@ export const approvalPolicySchema = z.object({
 	adoption: lineMode,
 	terminal: lineMode,
 	'deletes-data': lineMode,
+	service: z.enum(SERVICE_MODES),
 	'role-actions': lineMode,
 	'role-external': lineMode,
 	'role-added': lineMode,
@@ -209,12 +244,14 @@ export const approvalPolicySchema = z.object({
 
 /**
  * The policy an earlier category list stands for (ADR-0083 §4): a chosen category waits for a person, or for a plan when
- * it is a closer-review one other than `deletes-data`; one not chosen is `off`. The actions keep their defaults.
+ * it is a closer-review one other than `deletes-data`; one not chosen is `off`. `service` waits for a person whatever the
+ * list says. The actions keep their defaults.
  */
 export function policyFromCategories(categories: readonly ApprovalCategory[]): ApprovalPolicy {
 	const chosen = new Set(categories)
-	const planned = new Set<ApprovalCategory>(REVIEW_REASONS.filter((reason) => reason !== 'deletes-data'))
-	const line = (category: LineCategory): LineMode => !chosen.has(category) ? 'off' : planned.has(category) ? 'plan' : 'person'
+	const planned = new Set<ApprovalCategory>(REVIEW_REASONS.filter((reason) => reason !== 'deletes-data' && reason !== SERVICE_CATEGORY))
+	const line = (category: Exclude<LineCategory, ServiceCategory>): LineMode =>
+		!chosen.has(category) ? 'off' : planned.has(category) ? 'plan' : 'person'
 	return {
 		...STRICT_POLICY,
 		'off-road': line('off-road'),
@@ -224,6 +261,7 @@ export function policyFromCategories(categories: readonly ApprovalCategory[]): A
 		adoption: line('adoption'),
 		terminal: line('terminal'),
 		'deletes-data': line('deletes-data'),
+		service: 'person',
 		'role-actions': line('role-actions'),
 		'role-external': line('role-external'),
 		'role-added': line('role-added'),
@@ -235,7 +273,7 @@ export function policyFromCategories(categories: readonly ApprovalCategory[]): A
 
 /** The earlier categories that wait under a policy, in `APPROVAL_CATEGORIES` order: what a Control released before it reads. */
 export function waitingCategories(policy: ApprovalPolicy): ApprovalCategory[] {
-	return APPROVAL_CATEGORIES.filter((category) => policy[category] !== 'off')
+	return LISTED_CATEGORIES.filter((category) => policy[category] !== 'off')
 }
 
 /** Which approved changes a plan covers (ADR-0083 §2). Without one, `plan` waits as `person`. */
@@ -388,6 +426,7 @@ export const STRICT_SETTINGS: ApprovalSettings = {
 		adoption: 1,
 		terminal: 1,
 		'deletes-data': 1,
+		service: 1,
 		'role-actions': 1,
 		'role-external': 1,
 		'role-added': 1,
@@ -409,6 +448,7 @@ export const STRICT_SETTINGS: ApprovalSettings = {
 		adoption: true,
 		terminal: true,
 		'deletes-data': true,
+		service: true,
 		'role-actions': true,
 		'role-external': true,
 		'role-added': true,
@@ -430,6 +470,7 @@ export const STRICT_SETTINGS: ApprovalSettings = {
 		adoption: 'none',
 		terminal: 'none',
 		'deletes-data': 'none',
+		service: 'none',
 		'role-actions': 'none',
 		'role-external': 'none',
 		'role-added': 'none',
@@ -461,6 +502,7 @@ export const PERMISSIVE_SETTINGS: ApprovalSettings = {
 		adoption: 'none',
 		terminal: 'none',
 		'deletes-data': 'none',
+		service: 'none',
 		'role-actions': 'none',
 		'role-external': 'none',
 		'role-added': 'none',
@@ -487,6 +529,7 @@ const approversSchema = z.object({
 	adoption: approverCount,
 	terminal: approverCount,
 	'deletes-data': approverCount,
+	service: approverCount,
 	'role-actions': approverCount,
 	'role-external': approverCount,
 	'role-added': approverCount,
@@ -509,6 +552,7 @@ const requesterMayApproveSchema = z.object({
 	adoption: z.boolean(),
 	terminal: z.boolean(),
 	'deletes-data': z.boolean(),
+	service: z.boolean(),
 	'role-actions': z.boolean(),
 	'role-external': z.boolean(),
 	'role-added': z.boolean(),
@@ -533,6 +577,7 @@ const stepUpSchema = z.object({
 	adoption: stepUpMode,
 	terminal: stepUpMode,
 	'deletes-data': stepUpMode,
+	service: stepUpMode,
 	'role-actions': stepUpMode,
 	'role-external': stepUpMode,
 	'role-added': stepUpMode,
