@@ -103,6 +103,14 @@ describe('a private service in the approval diff', () => {
 		])
 	})
 
+	test('more vCPU with less memory is a neutral size line, and still waits for a person', () => {
+		const before = { ...SOLVER, vcpu: 1, memoryMib: 4096 }
+		const after = { ...SOLVER, vcpu: 2, memoryMib: 2048 }
+		expect(facts(classifyAccess(snapshot({ solver: before }), snapshot({ solver: after })).changes)).toEqual([
+			expect.objectContaining({ effect: 'neutral', reason: 'service', rule: 'service.size' }),
+		])
+	})
+
 	test('a dropped origin and a removed service narrow', () => {
 		const calling = { ...SOLVER, egress: ['https://a.example.com'] }
 		expect(facts(classifyAccess(snapshot({ solver: calling }), snapshot({ solver: SOLVER })).changes)).toEqual([

@@ -506,11 +506,13 @@ function instances(count: number): string {
 	return `${count} instance${count === 1 ? '' : 's'}`
 }
 
-/** A changed vCPU or memory floor: more widens, less narrows; unset is the provider's smallest. */
+/** A changed vCPU or memory floor: more widens, less narrows, one of each is neither; unset is the provider's smallest. */
 function serviceSizeChanges(service: string, from: ServiceArtifact, to: ServiceArtifact): Line[] {
 	if (from.vcpu === to.vcpu && from.memoryMib === to.memoryMib) return []
-	const larger = (to.vcpu ?? 0) >= (from.vcpu ?? 0) && (to.memoryMib ?? 0) >= (from.memoryMib ?? 0)
-	return [closer('service', `${service} runs ${sizePhrase(to)}, before ${sizePhrase(from)}`, larger ? 'widens' : 'narrows')]
+	const vcpu = Math.sign((to.vcpu ?? 0) - (from.vcpu ?? 0))
+	const memory = Math.sign((to.memoryMib ?? 0) - (from.memoryMib ?? 0))
+	const effect = vcpu >= 0 && memory >= 0 ? 'widens' : vcpu <= 0 && memory <= 0 ? 'narrows' : 'neutral'
+	return [closer('service', `${service} runs ${sizePhrase(to)}, before ${sizePhrase(from)}`, effect)]
 }
 
 /** A changed instance cap: a higher one widens what the service may spend, a lower one narrows it. */
