@@ -67,7 +67,10 @@ Control reads each run's access snapshot and classifies it against the environme
 ([ADR-0050](../decisions/0050-approved-access.md), [`approval/diff.ts`](../../packages/control/src/approval/diff.ts)). A
 line **needs closer review** when the change steps off the paved road, for example: a new or widened `sql`, `unscoped`,
 `connect` or link-issuing site, a contract that leaves the staged kit, an added or changed access view, database code
-in a migration, or a migration statement not known to keep every stored value.
+in a migration, or a migration statement not known to keep every stored value. Decided, not built: a new service
+container, a changed service image digest, size or instance cap (the `service` reason, whose only mode on a
+protected environment is `person`), and a new service egress origin or a site that newly calls a service (`off-road`)
+([ADR-0097](../decisions/0097-an-application-calls-a-private-service-container-the-platform-owns.md)).
 
 - **Only a protected environment waits.** `prod` is protected by default; staging and `dev` are not, and `dev` cannot
   be. By default a closer-review line, a role opened to externals, an endpoint anyone opens, a new CSP origin or a page
@@ -455,14 +458,15 @@ each keeps the `@fabrika/*` release it pins until it raises the pin and deploys
 
 ## Decided, not built
 
-| What                                                                                 | Where it is decided                                                                                        |
-| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| The access diff posted as a GitHub check on a pull request                           | [spec](../specs/access-diff-as-a-github-check.md)                                                          |
-| A release watch window after a deploy, with a manual rollback                        | [spec](../specs/release-watch-window-and-rollback.md)                                                      |
-| Automatic rollback of a suspect release                                              | [backlog 273](../backlog/273-automatic-rollback-of-a-suspect-release.md)                                   |
-| Browser journeys as a stage gate and production checks                               | [backlog 268](../backlog/268-opice-journeys-as-a-stage-gate-and-production-checks.md)                      |
-| Destructive-change rules for application migrations                                  | [backlog 98](../backlog/98-application-migrations-have-no-destructive-change-rules.md)                     |
-| A Cloudflare app that owns its resource names, and a token narrower than the account | [backlog 86](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md)     |
-| A redelivered push webhook that does not create a second run                         | [backlog 204](../backlog/204-a-redelivered-push-webhook-creates-a-second-run.md)                           |
-| An environment's default branch checked like a trigger ref                           | [backlog 297](../backlog/297-control-accepts-any-default-branch.md)                                        |
-| Requests for grants and keys                                                         | [ADR-0083 §8 and its rollout](../decisions/0083-an-environment-chooses-what-waits-for-approval.md#rollout) |
+| What                                                                                                                                                                                                                          | Where it is decided                                                                                        |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| The access diff posted as a GitHub check on a pull request                                                                                                                                                                    | [spec](../specs/access-diff-as-a-github-check.md)                                                          |
+| A release watch window after a deploy, with a manual rollback                                                                                                                                                                 | [spec](../specs/release-watch-window-and-rollback.md)                                                      |
+| Automatic rollback of a suspect release                                                                                                                                                                                       | [backlog 273](../backlog/273-automatic-rollback-of-a-suspect-release.md)                                   |
+| Browser journeys as a stage gate and production checks                                                                                                                                                                        | [backlog 268](../backlog/268-opice-journeys-as-a-stage-gate-and-production-checks.md)                      |
+| Destructive-change rules for application migrations                                                                                                                                                                           | [backlog 98](../backlog/98-application-migrations-have-no-destructive-change-rules.md)                     |
+| A Cloudflare app that owns its resource names, and a token narrower than the account                                                                                                                                          | [backlog 86](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md)     |
+| A redelivered push webhook that does not create a second run                                                                                                                                                                  | [backlog 204](../backlog/204-a-redelivered-push-webhook-creates-a-second-run.md)                           |
+| An environment's default branch checked like a trigger ref                                                                                                                                                                    | [backlog 297](../backlog/297-control-accepts-any-default-branch.md)                                        |
+| Requests for grants and keys                                                                                                                                                                                                  | [ADR-0083 §8 and its rollout](../decisions/0083-an-environment-chooses-what-waits-for-approval.md#rollout) |
+| A Cloudflare service container: image pinned by digest from a fixed list of registries, written from the approved contract, its name owned before any upload, an image change approved by a person on a protected environment | [ADR-0097](../decisions/0097-an-application-calls-a-private-service-container-the-platform-owns.md)        |

@@ -99,7 +99,9 @@ same path as any other.
    (D1, KV, R2, queues, Durable Objects, workflows) or plain bindables (services, IAM). The manifest also carries
    Vectorize, Analytics Engine and AI bindings, but the generated-config bounds still refuse their keys, as for every
    application deploy; admitting them is a decision of its own.
-   A container (an image built from the checkout's Dockerfile) and a second Worker are refused in the build.
+   A container (an image built from the checkout's Dockerfile) and a second Worker are refused in the build. A service
+   container the platform writes from the approved contract, with an image pinned by digest, is no build of the
+   checkout's ([ADR-0097](0097-an-application-calls-a-private-service-container-the-platform-owns.md)).
 7. **A Control that relies on the isolated build says so in the job.** Every job's approved access carries
    `isolatedBuild: true`. The approved access is a strict object, so a runner older than this decision, which would
    still import the config beside the token, refuses the job ("Control runs a newer release than the runner") instead
@@ -137,7 +139,8 @@ its domain's zone must be there too. It needs an IAM reachable across accounts f
 - The checks and the bundler run beside the application's own tests in one sandbox, so a hostile test can still make a
   check pass; the checks guard mistakes. What they guard no longer includes a credential.
 - Tests that reach the network fail when the container isolates the build's network.
-- A config that binds a container, a Worker of its own or a binding with options that are not plain data cannot deploy.
+- A config that binds a container of its own, a Worker of its own or a binding with options that are not plain data
+  cannot deploy; only the platform writes a service container (ADR-0097).
 - The runner image gains the build user, `iproute2`, and Bun and wrangler under `/opt/bun`. Upgrade: the installation's
   workflow builds the image from `fabrika.ref` on every run, so the next platform deploy builds and deploys the new
   runner before Control (the pair form). The job between Control and the runner is unchanged, generated files and

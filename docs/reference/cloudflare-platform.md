@@ -156,3 +156,53 @@ it to fact without a probe.
 - **A large `define`.** Probed locally: a 233,280-character manifest string builds (`wrangler deploy --dry-run`,
   291 KiB) and the Worker reads it back intact. Probed live (2026-11-20): the account accepts a proxy Worker of
   545,747 bytes whose `define` bakes a 219,931-byte manifest of 700 endpoints, and the proxy serves.
+
+## Containers
+
+Probed live on 2026-12-10, with wrangler 4.170.0 (the runner's pin), on an account shared with other Workers,
+using two throwaway Workers that were deleted afterwards. The container ran `python:3.12-alpine` from Docker Hub,
+pinned by its index digest, under the default scheduling policy.
+[ADR-0097](../decisions/0097-an-application-calls-a-private-service-container-the-platform-owns.md) rests on these
+facts.
+
+- **Reach.** A container belongs to a Durable Object class of the same Worker and is reached only through that
+  class. Its container application record carries no ingress; its only network field is `bandwidth_limit_mbps`.
+- **Image.** A registry reference pinned by digest deploys with no Docker engine on the deploying machine. Only a
+  Dockerfile `image` needs one, because wrangler builds it locally (Cloudflare's image documentation).
+- **Egress with `enableInternet: false`.**
+  - An undeclared host does not resolve. Whether a DNS query still leaves the container was not observed.
+  - A TCP connection to a raw IP is accepted locally, then reset unless its TLS server name or HTTP `Host` matches an
+    intercept. No answer from the target came back.
+  - A host intercepted to a `WorkerEntrypoint` of the same Worker (`ctx.exports`) is forwarded over HTTP and HTTPS.
+    HTTPS works when the container trusts `/etc/cloudflare/certs/cloudflare-containers-ca.crt`.
+  - The intercept matches HTTPS by the TLS server name, but the request the entrypoint receives names the `Host` the
+    container sent. A forged `Host` behind a declared server name reached the entrypoint.
+- **Egress with `enableInternet: true`.** Names resolve, and TCP to any IP on any port connects (port 53 and TLS to
+  443 were probed).
+- **`ctx.exports`** works with compatibility date 2025-05-25 plus the `enable_ctx_exports` flag. Otherwise it needs a
+  date of 2025-11-17 or later (Cloudflare's documentation).
+- **Environment.** The container sees Cloudflare's own variables (`CLOUDFLARE_APPLICATION_ID`,
+  `CLOUDFLARE_DURABLE_OBJECT_ID`, location and region), the image's, and what `start({ env })` passes. It sees no
+  Worker variable or secret.
+- **Names.** A container application name is account-wide.
+  - wrangler refuses a name that another Durable Object namespace holds ("associated with a different durable object
+    namespace"), but only after it has uploaded the Worker's code.
+  - The account API (`GET /accounts/{id}/containers/applications`) lists each application with
+    `durable_objects.namespace_id`.
+- **Foreign binding.** Another Worker on the account can bind the class with `script_name`, call it, and so make it
+  start its container.
+- **Lifecycle.**
+  - Redeploying without the `containers` entry leaves the container application in place, and the class still starts
+    containers.
+  - Deleting the Worker leaves the container application too, until it is deleted through the API.
+  - Adding the entry back is "no changes".
+- **Capacity.** At `max_instances`, `start()` does not throw; the container never comes up, and the next call to the
+  Worker answers 1101.
+- **Cold start.** The time to the first answer of a fresh instance was:
+  - 6.0–6.9 s on a node without the image (11.8 s once);
+  - about 1.1 s on a node that already held it.
+
+  Cloudflare does not cache images pulled from Docker Hub, ECR or Google Artifact Registry (Cloudflare's
+  documentation).
+- **Local.** Lopata (source read at 0.24.0) starts a container in Docker and honours `enableInternet: false`, but implements no
+  outbound intercepts (`lopata/src/bindings/container*.ts`). _Not verified live._
