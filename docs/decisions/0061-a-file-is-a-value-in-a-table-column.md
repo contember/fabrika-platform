@@ -116,7 +116,7 @@ none. A reference from another top-level scope is then refused.
 ### 4. Reading and serving
 
 - A row read through the data layer carries a **file reference** in each file column, with its metadata (`id`,
-  `name`, `type`, `size`, `status`). The data layer loads the metadata of every row in one statement per read, so a
+  `name`, `type`, `size`, `status`, and `sha256`, the hex SHA-256 of the bytes recorded when the object was written). The data layer loads the metadata of every row in one statement per read, so a
   list shows it without a call per file.
 - A reference read under an action other than the table's `read` (a `getForUpdate` under `update`) carries the
   metadata only. A queue claim is the exception: it runs under the update action, and a job that also holds the

@@ -225,7 +225,7 @@ export class StoredFileKinds {
 			const sha256 = body.digest()
 			await this.#files.written(id, { size, sha256 })
 			work.digested(id, sha256)
-			return fileReference({ id, kind: kind.name, name, type, size, status: 'pending' }, work.holder, true)
+			return fileReference({ id, kind: kind.name, name, type, size, status: 'pending', sha256 }, work.holder, true)
 		} catch (error) {
 			if (isNamed(error, 'ObjectExistsError')) {
 				// The key holds an object this work did not write: never delete it; the sweep removes the row.

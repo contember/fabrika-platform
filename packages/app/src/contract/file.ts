@@ -22,6 +22,11 @@ export interface FileRef {
 	readonly type: string
 	readonly size: number
 	readonly status: FileStatus
+	/**
+	 * The SHA-256 of the bytes, lowercase hex: what tells two files of one name, type and size apart. `null` only for a
+	 * file migrated from a collection that recorded none.
+	 */
+	readonly sha256: string | null
 }
 
 /** What `file()` adds to its schema: the kind of file it holds. */

@@ -30,6 +30,8 @@ export interface StoredFileMeta {
 	readonly type: string
 	readonly size: number
 	readonly status: StoredFileStatus
+	/** The SHA-256 (lowercase hex) of the bytes, recorded once the object is written; `null` before, or for a migrated file without one. */
+	readonly sha256: string | null
 }
 
 /** A file about to be written: its row comes first, then the object under `objectKey`. */
@@ -137,8 +139,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** Postgres' code of a foreign key violation, which the SQLite engine maps its own to: the delete of a referenced file. */
 const FOREIGN_KEY_VIOLATION = '23503'
 
-const SERVED_COLUMNS = `id::text as id, kind, name, content_type, size, status, object_key, object_version`
-const SQLITE_SERVED_COLUMNS = `id, kind, name, content_type, size, status, object_key, object_version`
+const SERVED_COLUMNS = `id::text as id, kind, name, content_type, size, status, sha256, object_key, object_version`
+const SQLITE_SERVED_COLUMNS = `id, kind, name, content_type, size, status, sha256, object_key, object_version`
 const N = SQLITE_NOW
 // A tombstone's instant in whole milliseconds, as SQLite stores it: the sweep's cutoff is a `Date`, and a key recorded
 // in the cutoff's own millisecond is due (equality), not one microsecond past it.
@@ -178,9 +180,9 @@ where id = ?1 and status = 'live' and object_version is ?2`,
 
 // The ids are one parameter: a comma-separated list on Postgres, a JSON array on SQLite.
 const SQL_METADATA: DialectTexts = {
-	postgres: `select id::text as id, kind, name, content_type, size, status from ${F}
+	postgres: `select id::text as id, kind, name, content_type, size, status, sha256 from ${F}
 where id = any(string_to_array($1, ',')::uuid[])`,
-	sqlite: `select id, kind, name, content_type, size, status from ${F}
+	sqlite: `select id, kind, name, content_type, size, status, sha256 from ${F}
 where id in (select value from json_each(?1))`,
 }
 
@@ -359,6 +361,20 @@ function count(row: Readonly<Record<string, unknown>>, column: string): number {
 	return value
 }
 
+const SHA256 = /^[0-9a-f]{64}$/
+
+/** The digest `written` recorded, which it checked as lowercase hex; `null` when none was recorded. */
+function digest(row: Readonly<Record<string, unknown>>): string | null {
+	const value = row['sha256']
+	if (value === null) {
+		return null
+	}
+	if (typeof value !== 'string' || !SHA256.test(value)) {
+		throw new QueryRefusedError('unexpected_row', `${F}.sha256 is not a lowercase hex SHA-256`)
+	}
+	return value
+}
+
 function status(row: Readonly<Record<string, unknown>>): StoredFileStatus {
 	const value = row['status']
 	const found = STORED_FILE_STATUSES.find((candidate) => candidate === value)
@@ -385,6 +401,7 @@ function metaOf(row: Readonly<Record<string, unknown>>): StoredFileMeta {
 		type: text(row, 'content_type'),
 		size: count(row, 'size'),
 		status: status(row),
+		sha256: digest(row),
 	})
 }
 
@@ -449,7 +466,7 @@ export function storedFiles(runtime: () => DataLayerRuntime): StoredFiles {
 		},
 
 		async written(id: string, written: { readonly size: number; readonly sha256: string }): Promise<void> {
-			if (!/^[0-9a-f]{64}$/.test(written.sha256) || !Number.isSafeInteger(written.size) || written.size < 0) {
+			if (!SHA256.test(written.sha256) || !Number.isSafeInteger(written.size) || written.size < 0) {
 				throw new QueryRefusedError('invalid_argument', 'a written file records its size and the hex SHA-256 of its bytes')
 			}
 			const rows = await run(session(), SQL_WRITTEN, [uuid(id), String(written.size), written.sha256])

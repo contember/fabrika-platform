@@ -149,8 +149,10 @@ export const attachments = app.group({ callers: ['human'] }, (r) => ({
   input part and the files together never exceed it: a large input beside its files declares a `limits.maxBytes` that
   covers both. The handler writes the reference into the column, in its
   transaction; a rolled-back request keeps no file.
-- A row read through the data layer carries a file reference in each file column, with `id`, `name`, `type`, `size`
-  and `status`, so a list shows them without a call per file.
+- A row read through the data layer carries a file reference in each file column, with `id`, `name`, `type`, `size`,
+  `status` and `sha256`, so a list shows them without a call per file. `sha256` (lowercase hex of the bytes, also on
+  an input file and a put) tells two files of one name, type and size apart, for example in an idempotent receipt;
+  it is `null` only for a file migrated from a collection that recorded none.
 - A query whose output is `file('<kind>')` returns the reference, and the framework streams the file. It is a `GET`
   with its input in flat query parameters. A mutation with a file output is a `POST` that answers the file after its
   commit, so a download that writes an audit row is a mutation. The handler never returns a `Response`. A `pending`

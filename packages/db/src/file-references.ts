@@ -13,6 +13,8 @@ export interface FileReference {
 	readonly type: string
 	readonly size: number
 	readonly status: StoredFileStatus
+	/** The SHA-256 (lowercase hex) of the bytes; `null` for a migrated file that came without one. */
+	readonly sha256: string | null
 }
 
 /** Whose a reference is, and what it lets that work do. */
@@ -39,7 +41,14 @@ const setReadable: (this: WeakMap<object, Set<string>>, key: object, value: Set<
  * holder write the file into a column, serve it and open it, through any reference to the same file.
  */
 export function fileReference(meta: StoredFileMeta, holder: object, readable: boolean): FileReference {
-	const reference: FileReference = freeze({ id: meta.id, name: meta.name, type: meta.type, size: meta.size, status: meta.status })
+	const reference: FileReference = freeze({
+		id: meta.id,
+		name: meta.name,
+		type: meta.type,
+		size: meta.size,
+		status: meta.status,
+		sha256: meta.sha256,
+	})
 	apply(setHolding, holdings, [reference, freeze({ id: meta.id, kind: meta.kind, holder, readable })])
 	if (readable) {
 		const ids = apply(getReadable, readableIds, [holder]) ?? new Set<string>()

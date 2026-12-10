@@ -874,7 +874,9 @@ deal_attachments: {
   value; a later reference from another top-level scope is refused. A reference from an application table stamps
   none. A handover writes the new reference before it deletes the old row, in one transaction.
 - **Reading.** A row read through the data layer carries a file reference in each file column: `{ id, name, type,
-  size, status }`, loaded for every row of the read in one statement. A reference read under an action that does not
+  size, status, sha256 }`, loaded for every row of the read in one statement. `sha256` is the lowercase hex SHA-256
+  of the bytes, recorded when the object was written, as an input file and a put carry it too; it is `null` only for a
+  file migrated from a collection that recorded none. A reference read under an action that does not
   read the file (a `getForUpdate` under `update`) carries the metadata only: it can be neither served, opened nor
   written into another column. A file list is a query of the table that holds the column.
 - **Serving.** `ctx.files.open(ref, { maxBytes? })` reads a file whole (`{ id, name, type, size, bytes }`), at most the
