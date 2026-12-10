@@ -782,9 +782,18 @@ installation's oblaka state records it under that name and id. A Worker that doe
 installation's own record of ownership, written by every deploy it ran; the state records a Worker oblaka created for a
 first deploy that failed before it uploaded the application, which carries no variable yet. A Worker that carries
 another issuer is refused whatever the state says, because two installations without a prefix share one state
-namespace, so an installation whose IAM issuer changes cannot redeploy its existing environments. D1 databases, KV namespaces, R2 buckets and
-queues carry no such mark: the prefix separates two installations' names, and within one installation the naming rule
-of ADR-0048 still decides (backlog 86).
+namespace, so an installation whose IAM issuer changes cannot redeploy its existing environments.
+
+oblaka adopts an existing D1 database, R2 bucket or queue by its name when the deployment's own state has no record of
+it, so before provisioning an application deploy also refuses each D1 database, KV namespace, R2 bucket or queue it
+declares that the account already holds and the installation does not own. It owns one its own oblaka state (the
+application's state namespace, under the environment) records, which oblaka then uses without looking the name up, and
+one the environment's own application Worker or proxy, carrying the installation's issuer, already binds (a queue: whose
+consumer or producer it is). The second keeps an environment whose state was lost deployable, and an installation
+upgraded onto this check converges without a step: what its applications bind is theirs. A resource the account does
+not hold is created. The files bucket is the platform's: Control's pointer names it, and a relocated one Control
+created itself. Nothing reads or writes another application's state namespace: no application may create or bind a
+resource named `<prefix><app>-state` for any application of the installation, nor its own state namespace.
 
 A Cloudflare installation turns on Workers traces with `FABRIKA_CLOUDFLARE_TRACE_SAMPLING`, a variable of its GitHub
 Environment: a head sampling rate from 0 to 1 with at most six decimal places (`0` turns traces off). IAM's Worker
