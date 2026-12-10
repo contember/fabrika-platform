@@ -163,31 +163,79 @@
 	padding: var(--fui-main-padding);
 }
 
+/* The narrow-screen half of the top bar: the menu button and the brand; the sidebar shows them on a wide screen. */
+.fui-shell__menu,
+.fui-shell__topbar--narrow-only {
+	display: none;
+}
+
+.fui-shell__menu {
+	align-items: center;
+	gap: var(--fui-space-2);
+}
+
+.fui-shell__menu-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	width: var(--fui-control-height);
+	height: var(--fui-control-height);
+	padding: 0;
+	color: var(--fui-text);
+	cursor: pointer;
+	background: transparent;
+	border: 0;
+	border-radius: var(--fui-radius-md);
+}
+
+.fui-shell__menu-button:hover {
+	background: var(--fui-surface-muted);
+}
+
+.fui-shell__menu-button:focus-visible {
+	outline: var(--fui-focus-width) solid var(--fui-focus);
+	outline-offset: 1px;
+}
+
+.fui-shell__menu-icon {
+	width: var(--fui-space-5);
+	height: var(--fui-space-5);
+}
+
+.fui-shell__topbar-brand {
+	font-size: var(--fui-text-lg);
+	font-weight: var(--fui-weight-semibold);
+}
+
+/* The navigation drawer: the kit's dialog along the left edge, in the sidebar's colours. */
+.fui-dialog.fui-shell__drawer {
+	gap: var(--fui-space-4);
+	padding: var(--fui-space-4) var(--fui-space-3);
+	background: var(--fui-surface-muted);
+}
+
+.fui-shell__drawer .fui-dialog__header {
+	align-items: center;
+	padding-left: var(--fui-space-2);
+}
+
 @media (max-width: 768px) {
 	.fui-shell {
 		grid-template-columns: minmax(0, 1fr);
 	}
 
 	.fui-shell__sidebar {
-		flex-direction: row;
-		align-items: center;
-		gap: var(--fui-space-3);
-		padding: var(--fui-space-2) var(--fui-space-3);
-		overflow-x: auto;
-		border-right: 0;
-		border-bottom: var(--fui-border-width) solid var(--fui-border);
+		display: none;
 	}
 
-	.fui-shell__nav-list {
-		flex-direction: row;
-	}
-
-	.fui-app .fui-shell__nav-link {
-		white-space: nowrap;
+	.fui-shell__menu,
+	.fui-shell__topbar--narrow-only {
+		display: flex;
 	}
 
 	.fui-shell__topbar {
-		padding: var(--fui-space-2) var(--fui-space-4);
+		padding: var(--fui-space-2) var(--fui-space-4) var(--fui-space-2) var(--fui-space-2);
 	}
 
 	.fui-shell__main {
@@ -1174,6 +1222,43 @@
 	outline: none;
 }
 
+/* A side panel: full height along the left edge, sliding in; `touch-action` leaves a horizontal swipe to the panel. */
+.fui-dialog-overlay--left {
+	justify-content: flex-start;
+	align-items: stretch;
+	padding: 0;
+	overflow: hidden;
+	animation: fui-fade-in var(--fui-drawer-duration) ease-out;
+}
+
+.fui-dialog--left {
+	width: var(--fui-drawer-width);
+	max-width: 85%;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	touch-action: pan-y;
+	border-width: 0 var(--fui-border-width) 0 0;
+	border-radius: 0;
+	animation: fui-drawer-in var(--fui-drawer-duration) ease-out;
+}
+
+@keyframes fui-drawer-in {
+	from {
+		transform: translateX(-100%);
+	}
+}
+
+@keyframes fui-fade-in {
+	from {
+		opacity: 0;
+	}
+}
+
+/* An open modal holds the page behind it still. */
+:root.fui-scroll-locked {
+	overflow: hidden;
+}
+
 .fui-dialog__header {
 	display: flex;
 	align-items: flex-start;
@@ -1434,7 +1519,9 @@
 	}
 
 	.fui-skeleton,
-	.fui-toast {
+	.fui-toast,
+	.fui-dialog--left,
+	.fui-dialog-overlay--left {
 		animation: none;
 	}
 
