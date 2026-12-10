@@ -45,10 +45,11 @@ const SECOND_FACTOR_WINDOW_SECONDS = 15 * 60
 const SECOND_FACTOR_BLOCK_SECONDS = 15 * 60
 
 /**
- * The code form's POST. The pending login comes from the challenge cookie only. Each attempt is counted per account
- * before the code is checked, from the row the counting statement returns, so a parallel burst gets no more than
+ * The code form's POST. The pending login comes from the challenge cookie only. Each app code is counted per account
+ * before it is checked, from the row the counting statement returns, so a parallel burst gets no more than
  * `SECOND_FACTOR_MAX_ATTEMPTS` checks; the attempt that starts a block writes `iam.second_factor.throttle` to the
- * audit log. Every refusal writes its `auth_log` row; an accepted code opens the login through `issueSession`.
+ * audit log. A recovery code is neither counted nor blocked. Every refusal writes its `auth_log` row; an accepted code
+ * opens the login through `issueSession`.
  */
 export async function handleSecondFactor(
 	request: Request,
@@ -99,8 +100,11 @@ export async function handleSecondFactor(
 			() => challengePage(services, request, pending, problem),
 		)
 
-	const attempt = await countAttempt(services, pending.principalId, requestId)
-	if (attempt === 'blocked') return refuse('second_factor_throttled', 'throttled')
+	// A recovery code is 80 bits, so guessing one is hopeless either way, and the block would let anyone who knows the
+	// password lock the person out: only app codes are counted and blocked.
+	if (parseRecoveryCode(submitted) === null && (await countAttempt(services, pending.principalId, requestId)) === 'blocked') {
+		return refuse('second_factor_throttled', 'throttled')
+	}
 
 	const outcome = await verifySecondFactor(services, pending, submitted, requestId)
 	if (outcome === 'app_codes_unavailable') return refuse('second_factor_invalid', 'app_codes_unavailable')

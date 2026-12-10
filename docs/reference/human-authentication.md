@@ -101,8 +101,10 @@ for 5 minutes. After that the person signs in again. The code form is `POST /aut
 within one step either side of now, and only once: IAM keeps the last accepted step, and refuses that step and every
 earlier one.
 
-**Wrong codes** are counted per account. The sixth attempt within 15 minutes is refused, and so is every attempt for
-the next 15 minutes, a valid code included. A successful code clears the count. Each refusal writes `auth_log` with
+**Wrong codes** are counted per account. The sixth code from the app within 15 minutes is refused, and so is every
+code from the app for the next 15 minutes, a valid one included. A recovery code is neither counted nor blocked: at 80
+bits guessing one is hopeless, and the block would otherwise let anyone who knows the password lock the person out. A
+successful code clears the count. Each refusal writes `auth_log` with
 reason `second_factor_invalid`, `second_factor_throttled` or `second_factor_expired`. The attempt that starts a block
 also records `iam.second_factor.throttle`.
 
