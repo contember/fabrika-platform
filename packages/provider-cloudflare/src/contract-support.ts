@@ -11,6 +11,7 @@ import {
 } from '@fabrika/auth-core'
 import type { ProviderManagedEnvironment } from '@fabrika/provider-contract'
 import { MIGRATION_BOOKMARK_SINCE } from './migration-bookmark-gate'
+import { SERVICES_SINCE } from './service-gate'
 
 // Imported by `./control` (the `./runner` entry), so it stays clear of `oblaka-iac`.
 
@@ -26,14 +27,16 @@ export interface CloudflareContractGates {
 	readonly capsSegments: boolean
 	/** The release runs `ctx.sql` on the object's SQLite (`servesRawSql`). */
 	readonly servesSql: boolean
+	/** The release exports the private service's class (`servesServices`, ADR-0097). */
+	readonly servesServices: boolean
 }
 
 /**
  * Refuse what a contract declares that an application on Cloudflare cannot run yet (ADR-0065): a file kind that scans
  * its uploads, a handler allowed to outlive the object's transaction limit, and, by the release it runs as, a job longer
- * than one segment and raw SQL (`ctx.sql`).
+ * than one segment, raw SQL (`ctx.sql`) and a private service.
  */
-export const assertCloudflareContract = (contract: ContractArtifact, { capsSegments, servesSql }: CloudflareContractGates): void => {
+export const assertCloudflareContract = (contract: ContractArtifact, { capsSegments, servesSql, servesServices }: CloudflareContractGates): void => {
 	const handlers: [string, number][] = [
 		...Object.entries(contract.procedures ?? {}).map(([id, procedure]): [string, number] => [`procedure \`${id}\``, procedure.timeoutMs]),
 		...Object.entries(contract.mounts).flatMap(([name, mount]): [string, number][] =>
@@ -74,6 +77,12 @@ export const assertCloudflareContract = (contract: ContractArtifact, { capsSegme
 				)
 			}
 		}
+	}
+	const [service] = Object.keys(contract.services ?? {})
+	if (!servesServices && service !== undefined) {
+		throw new Error(
+			`cloudflare: the contract declares the private service \`${service}\`, which an application on Cloudflare runs from framework ${SERVICES_SINCE} on, deployed through Control; upgrade its framework`,
+		)
 	}
 }
 
@@ -165,6 +174,12 @@ export const namesSchemaCheckConfig = (release: string): boolean => releaseFrom(
  * read-only window and a backup: its object records a bookmark it can be rewound to instead (ADR-0069 §3).
  */
 export const recordsMigrationBookmark = (release: string): boolean => releaseFrom(release, MIGRATION_BOOKMARK_SINCE)
+
+/**
+ * Whether the Worker of release `release` binds the private service's object (`FABRIKA_SERVICE`, its `v0002` migration and
+ * `enable_ctx_exports`), and may run a declared service (ADR-0097). A one-way door: an older entry lacks the class.
+ */
+export const servesServices = (release: string): boolean => releaseFrom(release, SERVICES_SINCE)
 
 /**
  * Refuse what a stateless Worker of an older release cannot run: a job, a webhook, a public procedure, installation

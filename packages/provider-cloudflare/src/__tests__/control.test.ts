@@ -23,6 +23,7 @@ import {
 import { checkoutRelativeDirectory, cloudflareRunnerJobSchema, type CloudflareRunOutcome, type CloudflareRunRecovery } from '../control'
 import { splitManagedEnvironment } from '../managed-secrets'
 import { type LocationHint, runnerApprovedAccessSchema, type RunnerIamReconcile } from '../runner-protocol'
+import { SERVICES_SINCE } from '../service-gate'
 import { PUBLISHED_PRERELEASES } from './published-prereleases'
 
 const normalizeRegistration = (provider: ControlProvider, input: ProviderRegistrationInput): ProviderRegistration => {
@@ -847,6 +848,30 @@ describe('Cloudflare control provider', () => {
 		await deployAt('0.9.0-dev.5')
 		await deployAt('0.9.0')
 		expect(jobs.map((job) => job.approvedAccess?.framework)).toEqual(['0.9.0-dev.5', '0.9.0'])
+	})
+
+	test('runs private services, and refuses one before any runner call below the release that exports their class (ADR-0097)', async () => {
+		const jobs: CloudflareRunnerJob[] = []
+		expect(recordingProvider(jobs).servesServices).toBe(true)
+		const input = deployInput()
+		const solver = { image: `docker.io/library/python@sha256:${'a'.repeat(64)}`, port: 8080, vcpu: null, memoryMib: null, maxInstances: 1, egress: [] }
+		const contract = {
+			...notesArtifact,
+			services: { solver },
+			declared: { 'job:purgeDeleted': { sql: null, unscoped: {}, connect: [], issues: null, services: ['solver'] } },
+		}
+		const deployAt = (framework: string) => {
+			const access = { ...APPROVED, contract, contractDigest: contractDigest(contract), framework }
+			return recordingProvider(jobs).deploy({ ...input, environment: { ...input.environment, access } })
+		}
+		for (const framework of ['0.8.1', '0.9.0-dev.90', ...PUBLISHED_PRERELEASES]) {
+			await expect(deployAt(framework)).rejects.toThrow(
+				`cloudflare: the contract declares the private service \`solver\`, which an application on Cloudflare runs from framework ${SERVICES_SINCE} on`,
+			)
+		}
+		expect(jobs).toEqual([])
+		await deployAt(SERVICES_SINCE)
+		expect(jobs.map((job) => job.approvedAccess?.framework)).toEqual([SERVICES_SINCE])
 	})
 
 	test("sends every Cloudflare deployment of Control's registry with the job", async () => {

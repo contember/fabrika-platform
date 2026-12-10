@@ -41,6 +41,14 @@ export interface FakeCloudflareAccount {
 	readonly queueLookupLag?: Readonly<Record<string, number>>
 	/** Extra bindings of each Worker the account holds, beside its issuer, as its settings answer them. */
 	readonly workerBindings?: Readonly<Record<string, ReadonlyArray<Record<string, string>>>>
+	/** The account's container applications, each with the Durable Object namespace it is linked to; absent, none. */
+	readonly containers?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly namespace: string }>
+	/** The account's Durable Object namespaces; absent, none. */
+	readonly namespaces?: ReadonlyArray<{ readonly id: string; readonly script: string; readonly class: string }>
+	/** The migration tag of each Worker the services API answers; a Worker not listed is absent (404). */
+	readonly migrationTags?: Readonly<Record<string, string | null>>
+	/** The id of every container application deleted, in order. */
+	readonly deletedContainers?: string[]
 	/** The DNS records of the account's zones. */
 	readonly dnsRecords?: ReadonlyArray<{ readonly name: string; readonly type: string }>
 	/** Every URL asked for, in order. */
@@ -161,6 +169,44 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 					result,
 					result_info: { page, per_page: perPage, count: result.length, total_count: queues.length, total_pages },
 				}),
+			)
+		}
+		if (/^\/accounts\/[^/]+\/containers\/applications$/.test(path)) {
+			const name = parsed.searchParams.get('name')
+			const applications = (account.containers ?? []).filter((application) => name === null || application.name === name)
+			return Promise.resolve(
+				answer(
+					applications.map((application) => ({ id: application.id, name: application.name, durable_objects: { namespace_id: application.namespace } })),
+				),
+			)
+		}
+		const container = /^\/accounts\/[^/]+\/containers\/applications\/([^/]+)$/.exec(path)
+		if (container !== null && init.method === 'DELETE') {
+			account.deletedContainers?.push(decodeURIComponent(container[1] ?? ''))
+			return Promise.resolve(answer({}))
+		}
+		if (/^\/accounts\/[^/]+\/workers\/durable_objects\/namespaces$/.test(path)) {
+			const namespaces = (account.namespaces ?? []).map((namespace) => ({ ...namespace, name: `${namespace.script}_${namespace.class}` }))
+			const page = Number(parsed.searchParams.get('page') ?? '1')
+			const perPage = Number(parsed.searchParams.get('per_page') ?? '20')
+			const result = namespaces.slice((page - 1) * perPage, page * perPage)
+			return Promise.resolve(
+				Response.json({
+					success: true,
+					errors: [],
+					messages: [],
+					result,
+					result_info: { page, per_page: perPage, count: result.length, total_count: namespaces.length },
+				}),
+			)
+		}
+		const service = /^\/accounts\/[^/]+\/workers\/services\/([^/]+)$/.exec(path)
+		if (service !== null) {
+			const tag = account.migrationTags?.[decodeURIComponent(service[1] ?? '')]
+			return Promise.resolve(
+				tag === undefined
+					? Response.json({ success: false, errors: [{ code: 10090, message: 'This service does not exist.' }], result: null }, { status: 404 })
+					: answer({ id: decodeURIComponent(service[1] ?? ''), default_environment: { environment: 'production', script: { migration_tag: tag } } }),
 			)
 		}
 		if (path === '/zones') {
