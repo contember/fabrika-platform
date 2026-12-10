@@ -107,8 +107,6 @@ export interface StoredFiles {
 	cancelDeletions(objectKeys: readonly string[]): Promise<number>
 	/** Clears the legacy marker of every migrated file that one of `columns` references: it is an ordinary file now. */
 	adoptReferenced(columns: readonly FileColumnRef[]): Promise<number>
-	/** At most `limit` files past the grace that no column of `columns` references (pending ones included), oldest first. */
-	unreferenced(columns: readonly FileColumnRef[], limit: number, graceMs: number): Promise<readonly string[]>
 	/**
 	 * One window of the sweep's walk over the files past the grace, oldest first: the next `window` of them after `after`
 	 * (from the oldest when `null`), the ones among them that no column of `columns` references (pending ones included),
@@ -543,19 +541,6 @@ export function storedFiles(runtime: () => DataLayerRuntime): StoredFiles {
 				? `update ${F} as f set legacy = null where f.legacy is not null and (${referencedBy(columns)}) returning id`
 				: `update ${F} f set legacy = null where f.legacy is not null and (${referencedBy(columns)}) returning id`
 			return (await runFixedStatement(current, statement, [])).length
-		},
-
-		async unreferenced(columns: readonly FileColumnRef[], limit: number, graceMs: number): Promise<readonly string[]> {
-			const current = session()
-			const statement = current.dialect === 'sqlite'
-				? `select f.id as id from ${F} f
-where f.legacy is null and f.created_at < ${sqliteNowPlus('-?1')} and not (${referencedBy(columns)})
-order by f.created_at limit ?2`
-				: `select f.id::text as id from ${F} f
-where f.legacy is null and f.created_at < now() - $1::bigint * interval '1 millisecond' and not (${referencedBy(columns)})
-order by f.created_at limit $2::int`
-			const rows = await runFixedStatement(current, statement, [positive(graceMs, 'a pending grace'), positive(limit, 'a sweep batch')])
-			return rows.map((found) => text(record(found), 'id'))
 		},
 
 		async unreferencedWindow(
