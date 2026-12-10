@@ -190,14 +190,14 @@ for (const backend of backends) {
 			expect((await w.release()).status).toBe(200)
 			const lease = await acquireLease(w.db.registry.namespaceLocks(), runLeaseKey('notes', 'dev'))
 			if (lease === null) throw new Error('the run lease is free once the release ended')
-			// A run parked for approval after the release outlives the deletion, and an approval would queue it again (its
-			// deadline is now, so the sweep may expire it). Its id orders after the succeeded run's, which would supersede an older one.
-			await run('run-waiting')
-			expect(await w.db.runs.markRunStarted('run-waiting', 'logs/run-waiting', lease.fence())).toBe(true)
-			expect(await w.db.runs.parkRunForApproval('run-waiting', '{}', { reason: 'requested', ttlSeconds: 0 }, lease.fence())).toBe(true)
 			await run('run-succeeded')
 			expect(await w.db.runs.markRunStarted('run-succeeded', 'logs/run-succeeded', lease.fence())).toBe(true)
 			expect(await w.db.runs.markRunFinished('run-succeeded', 'succeeded', 0, lease.fence())).toBe(true)
+			// A run parked for approval after the release outlives the deletion, and an approval would queue it again (its
+			// deadline is now, so the sweep may expire it).
+			await run('run-waiting')
+			expect(await w.db.runs.markRunStarted('run-waiting', 'logs/run-waiting', lease.fence())).toBe(true)
+			expect(await w.db.runs.parkRunForApproval('run-waiting', '{}', { reason: 'requested', ttlSeconds: 0 }, lease.fence())).toBe(true)
 			await lease.release()
 			expect((await w.call('apps.environments.delete', { appId: 'notes', env: 'dev' })).status).toBe(200)
 
