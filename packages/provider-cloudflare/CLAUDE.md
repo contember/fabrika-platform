@@ -110,7 +110,8 @@ this one import.
   did not write.
 - **The platform writes and owns a contract's private service** (ADR-0097). From `servesServices`, for a release
   Control names, `withApplicationRuntime` binds `FABRIKA_SERVICE` to `FabrikaService` right after `FABRIKA_APPLICATION`
-  (oblaka numbers its migration `v0002`), adds `enable_ctx_exports`, and, only when the approved contract declares a
+  (oblaka numbers its migration `v0002`), adds `enable_ctx_exports` below compatibility date 2025-11-17 (the default
+  from it, where workerd refuses the flag; `ctxExportsByDate`), and, only when the approved contract declares a
   service, one `containers` entry (`src/service-container.ts`: class `FabrikaService`, name `<app>-service`, the
   approved image, the smallest named instance type that covers the declared vCPU and memory, `max_instances`).
   `assertServiceRuntime` (`src/bounds.ts`) refuses any other binding, migration, flag or containers entry, and every one
@@ -119,8 +120,9 @@ this one import.
   deploy and names the operator step that deletes it; a pin below the gate on a Worker that already carries `v0002` or
   later is refused (the one-way door, read from the script's `migration_tag`). After the Worker deploys, a contract
   without a service deletes the container application linked to its own namespace. A local deploy refuses a service
-  (`servesServices: false`); the local composition always binds the object and says once that declared egress is
-  unreachable (Lopata has no intercepts).
+  (`servesServices: false`); the local composition always binds the object and says once that the service does not
+  start locally: `FabrikaService` starts a container only where the intercepts exist, and Lopata's ignores
+  `enableInternet`.
 - **Two kinds of release gate** (`src/contract-support.ts`). `releaseAtLeast` counts a prerelease as its minor:
   `runsInObject`, `pinsGeneratedEntry` and `servesOps` hold from every 0.9.0 prerelease. `releaseFrom` compares the whole
   version in semver precedence: `servesDataOperations` (the barrier's `state` and `migrate`, the backups, the migration

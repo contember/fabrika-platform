@@ -108,8 +108,14 @@ const APPLICATION_OBJECT_MIGRATION = { tag: 'v0001', new_sqlite_classes: [CLOUDF
 /** The service object's migration (ADR-0097 §5), fixed for the same reason: the deployer binds it second. */
 const SERVICE_OBJECT_MIGRATION_TAG = 'v0002'
 
-/** The flag `FabrikaService` reaches its egress gate through (`ctx.exports`). */
+/** The flag `FabrikaService` reaches its egress gate through (`ctx.exports`), below `CTX_EXPORTS_DATE`. */
 export const CTX_EXPORTS_FLAG = 'enable_ctx_exports'
+const CTX_EXPORTS_DISABLE_FLAG = 'disable_ctx_exports'
+/** From this compatibility date `ctx.exports` is on by default, and workerd refuses the flag that names it. */
+const CTX_EXPORTS_DATE = '2025-11-17'
+
+/** Whether a Worker of `date` has `ctx.exports` without the flag (a `YYYY-MM-DD` compares as text). */
+export const ctxExportsByDate = (date: unknown): boolean => typeof date === 'string' && date >= CTX_EXPORTS_DATE
 
 /** What a containers entry may carry: exactly the fields the platform writes. */
 const CONTAINER_KEYS = ['class_name', 'image', 'instance_type', 'max_instances', 'name']
@@ -674,8 +680,11 @@ const assertServiceRuntime = (worker: string, config: WranglerConfig, migrations
 		)
 	}
 	const flags: unknown = config.compatibility_flags
-	if (!Array.isArray(flags) || !flags.includes(CTX_EXPORTS_FLAG)) {
-		throw new Error(`cloudflare: application Worker \`${worker}\` must carry \`${CTX_EXPORTS_FLAG}\`; its service reaches its egress gate through it`)
+	const flagged = Array.isArray(flags) ? flags : []
+	if (flagged.includes(CTX_EXPORTS_DISABLE_FLAG) || !(flagged.includes(CTX_EXPORTS_FLAG) || ctxExportsByDate(config.compatibility_date))) {
+		throw new Error(
+			`cloudflare: application Worker \`${worker}\` must have \`ctx.exports\` (\`${CTX_EXPORTS_FLAG}\` before compatibility date ${CTX_EXPORTS_DATE}, and never \`${CTX_EXPORTS_DISABLE_FLAG}\`); its service reaches its egress gate through it`,
+		)
 	}
 	const expected = service.container
 	const [entry] = containers

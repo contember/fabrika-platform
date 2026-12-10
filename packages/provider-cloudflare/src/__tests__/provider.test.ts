@@ -4286,6 +4286,18 @@ describe('a private service on Cloudflare (ADR-0097)', () => {
 		}])
 	})
 
+	test('from compatibility date 2025-11-17 ctx.exports is the default, so the platform writes no flag workerd would refuse', async () => {
+		const recent = config({
+			resources: () =>
+				new Worker({ dir: '.', ...PRIVATE, name: 'demo', compatibility_date: '2026-01-01', compatibility_flags: [], bindings: {}, main: ENTRY }),
+		})
+		await deploy(rec, recent, { contract: servingArtifact() })
+		const application = await generatedConfig('stage-demo')
+		expect(application.compatibility_date).toBe('2026-01-01')
+		expect(application.compatibility_flags).not.toContain('enable_ctx_exports')
+		expect(application.containers).toHaveLength(1)
+	})
+
 	test('a declared size maps to the smallest named instance type that covers it', () => {
 		expect(serviceInstanceType(null, null)).toBe('lite')
 		expect(serviceInstanceType(0.25, 1024)).toBe('basic')
@@ -4358,7 +4370,17 @@ describe('a private service on Cloudflare (ADR-0097)', () => {
 			}),
 		}
 		await expect(deploy(rec, authoredWorker(ENTRY, { X: flagless }), { contract: servingArtifact() })).rejects.toThrow(
-			'application Worker `stage-demo` must carry `enable_ctx_exports`',
+			'application Worker `stage-demo` must have `ctx.exports`',
+		)
+		const disabled: Bindable = {
+			configureBinding: ({ config }) => ({
+				...config,
+				compatibility_date: '2026-01-01',
+				compatibility_flags: [...(config.compatibility_flags ?? []).filter((flag) => flag !== 'enable_ctx_exports'), 'disable_ctx_exports'],
+			}),
+		}
+		await expect(deploy(rec, authoredWorker(ENTRY, { X: disabled }), { contract: servingArtifact() })).rejects.toThrow(
+			'application Worker `stage-demo` must have `ctx.exports`',
 		)
 		const reached: Bindable = {
 			configureBinding: ({ config }) => ({
@@ -4455,7 +4477,7 @@ describe('a private service on Cloudflare (ADR-0097)', () => {
 		expect(rec.logs).toContain('  [dry-run] would check that no other namespace holds the container application stage-demo-service')
 	})
 
-	test('the local composition runs the declared service, as a deploy writes it, and names the egress it cannot reach', async () => {
+	test('the local composition binds the declared service as a deploy writes it, and says it does not start locally', async () => {
 		const info: string[] = []
 		const original = console.info
 		console.info = (line: string) => info.push(line)
@@ -4474,7 +4496,7 @@ describe('a private service on Cloudflare (ADR-0097)', () => {
 			console.info = original
 		}
 		expect(info).toEqual([
-			'composeLocalApplication: the private service `solver` runs without network locally, so its declared egress (https://data.example.com) is unreachable (ADR-0097)',
+			"composeLocalApplication: the private service `solver` does not start locally: Lopata's container cannot run it without network, so its calls answer unavailable (ADR-0097)",
 		])
 	})
 })

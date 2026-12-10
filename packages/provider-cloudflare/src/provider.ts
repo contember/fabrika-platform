@@ -58,6 +58,7 @@ import {
 	assertGeneration,
 	assertStateNamespace,
 	CTX_EXPORTS_FLAG,
+	ctxExportsByDate,
 	type DeploymentBounds,
 	frameworkValues,
 	type GeneratedResource,
@@ -618,7 +619,9 @@ const withApplicationRuntime = (
 		...application.options,
 		...(ops ? { vars: { ...application.options.vars, ...objectVariables(run.applicationObjects ?? DEFAULT_OBJECTS) } } : {}),
 		...(assets ? { assets: { ...SPA_ASSETS } } : {}),
-		...(runtime.service !== null && !flags.includes(CTX_EXPORTS_FLAG) ? { compatibility_flags: [...flags, CTX_EXPORTS_FLAG] } : {}),
+		...(runtime.service !== null && !flags.includes(CTX_EXPORTS_FLAG) && !ctxExportsByDate(application.options.compatibility_date)
+			? { compatibility_flags: [...flags, CTX_EXPORTS_FLAG] }
+			: {}),
 		bindings: {
 			[CLOUDFLARE_APPLICATION_BINDING]: new DurableObject({ name: `${run.appId}-application`, className: CLOUDFLARE_APPLICATION_CLASS }),
 			// Second, so oblaka numbers its migration `v0002` (ADR-0097 §5).
@@ -1570,14 +1573,12 @@ export const composeLocalApplication = (options: LocalApplicationOptions): Worke
 			...localWorkloadKeys(contract, options.workloadKeys),
 		}),
 	}
-	// The local run reads the contract with this release, and unlike a local deploy runs a declared service, in Lopata.
+	// The local run reads the contract with this release and binds the service as a deploy does; Lopata starts no instance.
 	assertCloudflareContract(contract, { capsSegments: true, servesSql: true, servesServices: true })
-	const [service] = Object.entries(contract.services ?? {})
-	if (service !== undefined && service[1].egress.length > 0) {
+	const [service] = Object.keys(contract.services ?? {})
+	if (service !== undefined) {
 		console.info(
-			`composeLocalApplication: the private service \`${service[0]}\` runs without network locally, so its declared egress (${
-				service[1].egress.join(', ')
-			}) is unreachable (ADR-0097)`,
+			`composeLocalApplication: the private service \`${service}\` does not start locally: Lopata's container cannot run it without network, so its calls answer unavailable (ADR-0097)`,
 		)
 	}
 	assertContractSchema(configSchema(config), contract, 'refuse')
