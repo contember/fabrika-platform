@@ -330,6 +330,9 @@ this one import.
   `pipeline.build`, and `check` exactly when Control approved the run (`run.approved`, `platformResources: 'refuse'`):
   a local deploy and fabrika's own components (`allow`) are not checked. `runSteps` executes them in the order supplied
   and never interprets a step's `kind`.
+- **`provision-resources` ends by waiting until `GET /queues?name=` finds every queue a generated config produces to or
+  consumes** (`src/queue-visibility.ts`, at most 120 s a queue, every real deploy). wrangler provisions a queue binding that
+  lookup misses and fails with 11009 on the taken name; the lookup lags behind a queue oblaka just created.
 - **`check` refuses what the Zerops build refuses, in its order, before any resource is touched** (`runChecks`,
   `src/provider.ts`). Every command gets only `PATH`, `HOME` and `TMPDIR`. The application's tests run first
   (`contractChecks` of `@fabrika/app/build`). For a release that pins the generated entry, what they may have left

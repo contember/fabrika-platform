@@ -33,6 +33,11 @@ export interface FakeCloudflareAccount {
 	>
 	/** The most queues the list answers on one page, whatever page size is asked for; by default the size asked for. */
 	readonly queuesPerPage?: number
+	/**
+	 * How many lookups by name (`/queues?name=`) answer a queue as absent before they find it. A lookup by name stands for
+	 * the queue after oblaka provisioned it, so it finds any queue, listed or not; by default at once.
+	 */
+	readonly queueLookupLag?: Readonly<Record<string, number>>
 	/** Extra bindings of each Worker the account holds, beside its issuer, as its settings answer them. */
 	readonly workerBindings?: Readonly<Record<string, ReadonlyArray<Record<string, string>>>>
 	/** The DNS records of the account's zones. */
@@ -57,6 +62,7 @@ const customDomainsAnswer = (result: readonly unknown[]): Response =>
 
 /** Cloudflare's API over a fake account, answering the reads the Worker ownership and Custom Domain checks make. */
 export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): CloudflareApiFetch {
+	const lookups = new Map<string, number>()
 	return (url, init) => {
 		account.seen?.push(url)
 		account.sent?.push({ authorization: new Headers(init.headers).get('authorization'), redirect: init.redirect })
@@ -117,6 +123,13 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 					? answer({ name, creation_date: '2026-01-01T00:00:00Z' })
 					: Response.json({ success: false, errors: [{ code: 10006, message: 'The specified bucket does not exist.' }], result: null }, { status: 404 }),
 			)
+		}
+		const lookedUp = parsed.searchParams.get('name')
+		if (/^\/accounts\/[^/]+\/queues$/.test(path) && lookedUp !== null) {
+			const seen = (lookups.get(lookedUp) ?? 0) + 1
+			lookups.set(lookedUp, seen)
+			const result = seen > (account.queueLookupLag?.[lookedUp] ?? 0) ? [{ queue_id: `q-${lookedUp}`, queue_name: lookedUp }] : []
+			return Promise.resolve(answer(result))
 		}
 		if (/^\/accounts\/[^/]+\/queues$/.test(path)) {
 			// Paged as Cloudflare pages it: `page` and `per_page` asked for, `result_info` answered (20 a page by default).

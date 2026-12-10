@@ -3508,6 +3508,43 @@ describe('a D1 database, KV namespace, R2 bucket or queue this installation does
 	})
 })
 
+describe('a queue oblaka has just created', () => {
+	// Cloudflare's lookup by name finds a new queue only seconds later; `wrangler deploy` would create it again then.
+	test('is found by name before wrangler deploys the Worker that binds it', async () => {
+		const seen: string[] = []
+		const lookedUp: number[] = []
+		const app = config({
+			id: 'demo',
+			resources: () =>
+				new Worker({ dir: '.', ...PRIVATE, name: 'demo', compatibility_flags: [], bindings: { JOBS: new Queue({ name: 'demo-jobs' }) }, main: ENTRY }),
+		})
+		const lookups = (): number => seen.filter((url) => new URL(url).searchParams.get('name') === 'stage-demo-jobs').length
+		const result = await deploy(rec, app, {
+			managedEnvironment: { FABRIKA_IAM_ISSUER: 'https://iam.example.com' },
+			cloudflareApi: fakeCloudflareApi({ queueLookupLag: { 'stage-demo-jobs': 1 }, seen }),
+			commandResult: (spec) => {
+				if (spec.command === 'wrangler' && spec.args[0] === 'deploy') lookedUp.push(lookups())
+				return succeeded(spec)
+			},
+		})
+		expect(result.status).toBe('succeeded')
+		expect(lookedUp.length).toBeGreaterThan(0)
+		expect(lookedUp.every((count) => count === 2)).toBe(true)
+	})
+
+	test('is not looked up on a dry run', async () => {
+		const seen: string[] = []
+		const app = config({
+			id: 'demo',
+			resources: () =>
+				new Worker({ dir: '.', ...PRIVATE, name: 'demo', compatibility_flags: [], bindings: { JOBS: new Queue({ name: 'demo-jobs' }) }, main: ENTRY }),
+		})
+		const result = await deploy(rec, app, { dryRun: true, cloudflareApi: fakeCloudflareApi({ seen }) })
+		expect(result.status).toBe('succeeded')
+		expect(seen.filter((url) => new URL(url).searchParams.has('name'))).toEqual([])
+	})
+})
+
 describe('a Worker or queue of another installation that an application binds by name', () => {
 	// A service, a Durable Object's or workflow's script, a transfer's `from_script` and a raw queue binding are bound by
 	// name and never adopted; without a prefix every name passes the bounds, so only the other installation's mark tells.
@@ -3729,7 +3766,7 @@ describe('a Worker or queue of another installation that an application binds by
 		expect(rec.provisions.map((input) => input.env)).toEqual(['stage', 'stg-stage'])
 	})
 
-	test('a dry run and a platform deploy read nothing', async () => {
+	test('a dry run and a platform deploy check no reference', async () => {
 		const seen: string[] = []
 		const cloudflareApi = fakeCloudflareApi({
 			workers: { 'stage-other': OTHER_ISSUER },
@@ -3743,8 +3780,10 @@ describe('a Worker or queue of another installation that an application binds by
 		expect(rec.logs).toContain(
 			'  [dry-run] would check that none of stage-other, stage-catalog-proxy, stage-demo-jobs, stage-other-dlq, which it binds by name, belongs to another installation',
 		)
-		expect((await deploy(rec, both, { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
 		expect(seen).toEqual([])
+		expect((await deploy(rec, both, { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
+		// Only the wait until wrangler can find the queue it binds by name, which every real deploy runs.
+		expect(seen.map((url) => new URL(url).search)).toEqual(['?name=stage-demo-jobs&page=1&per_page=100'])
 	})
 })
 

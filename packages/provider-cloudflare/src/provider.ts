@@ -55,6 +55,7 @@ import {
 	assertGeneratedConfigs,
 	assertGeneration,
 	assertStateNamespace,
+	boundQueues,
 	type DeploymentBounds,
 	frameworkValues,
 	type GeneratedResource,
@@ -97,6 +98,7 @@ import {
 	PROXY_MANIFEST_DEFINE,
 	proxyManifestJson,
 } from './proxy'
+import { awaitQueuesListed } from './queue-visibility'
 import { assertResourcesOwned } from './resource-ownership'
 import { CHECKOUT_INSTALL_ARGS, type LocationHint, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
 import { defaultReconcileSchema } from './schema'
@@ -1045,6 +1047,10 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				dryRun,
 			})
 			env.generatedConfigs = result.wranglerConfigs
+			if (!dryRun) {
+				const api = { accountId: credentials.accountId, apiToken: credentials.apiToken, fetch: cf.cloudflareApi }
+				await awaitQueuesListed(api, boundQueues(result.wranglerConfigs), signal)
+			}
 			const names = result.wranglerConfigs.map((item) => item.config.name ?? '(unnamed)').join(', ')
 			run.log(dryRun ? `  [dry-run] provisioned (plan-only): ${names}` : `  provisioned: ${names}`)
 			return
