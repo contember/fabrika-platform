@@ -49,6 +49,7 @@ const test = RegExp.prototype.test
 const apply = Reflect.apply
 const isFiniteNumber = Number.isFinite
 const isSafeNumber = Number.isSafeInteger
+const isWholeNumber = Number.isInteger
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
 
 const MEMBERSHIP_OPERATORS: ReadonlySet<string> = new Set(['in', 'not in'])
@@ -81,7 +82,7 @@ class SqliteCompiler extends SqliteQueryCompiler {
 		const list = operator !== undefined && MEMBERSHIP_OPERATORS.has(operator) ? jsonList(node.rightOperand) : undefined
 		if (list !== undefined) {
 			// workerd binds at most 100 parameters a statement, and a Within alone carries up to MAX_WITHIN_VALUES. `+value`
-			// has no affinity, as a bound parameter has: a bare `value` would not match a TEXT column's '5' to the number 5.
+			// has no affinity: a bare `value` would not match a TEXT column's '5' to the number 5, as Postgres does.
 			this.visitNode(node.leftOperand)
 			this.append(` ${operator} (select +value from json_each(`)
 			this.appendValue(list)
@@ -140,7 +141,8 @@ function jsonScalar(value: unknown): { readonly kind: 'text' | 'number'; readonl
 		return apply(test, LONE_SURROGATE, [value]) ? undefined : { kind: 'text', json: stringify(value) }
 	}
 	if (typeof value === 'number') {
-		return isFiniteNumber(value) ? { kind: 'number', json: stringify(value) } : undefined
+		// JSON text of a whole number past 2^53 reads back as another INTEGER; a bound one compares exactly.
+		return isFiniteNumber(value) && (isSafeNumber(value) || !isWholeNumber(value)) ? { kind: 'number', json: stringify(value) } : undefined
 	}
 	if (typeof value === 'boolean') {
 		return { kind: 'number', json: value ? '1' : '0' }

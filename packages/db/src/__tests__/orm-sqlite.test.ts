@@ -564,7 +564,14 @@ describe("a long 'in' list of numbers binds as one parameter", () => {
 		expect((await listed({ where: [['archived', 'in', [true]]], limit: 10 })).ranks).toEqual([500])
 	})
 
-	test('a number list compares with a TEXT, an INTEGER, a REAL and an untyped column as the bound parameters did', async () => {
+	test('a whole number past 2^53 keeps its own parameter and compares exactly', async () => {
+		// Its JSON text, 1152921504606847000, would read back as another INTEGER than the one stored.
+		await insertProject({ name: 'huge', rank: 2 ** 60 })
+		expect((await listed({ where: [['rank', 'in', [2 ** 60, 7]]], limit: 10 })).ranks).toEqual([2 ** 60])
+		expect((await listed({ where: [['rank', 'not in', [2 ** 60, 7]]], limit: 10 })).ranks).toEqual([])
+	})
+
+	test('a number list compares with a TEXT, an INTEGER, a REAL and an untyped column as bun binds a number', async () => {
 		await insertProject({ name: '5', rank: 5 })
 		expect((await listed({ where: [['name', 'in', [5, ...ranks]]], limit: 10 })).ranks).toEqual([5])
 		expect((await listed({ where: [['name', 'not in', [5, ...ranks]]], limit: 10 })).ranks).toEqual([])

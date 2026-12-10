@@ -153,11 +153,12 @@ pass a recording one); `Database.fromEngine` takes another engine (`openSqlite`)
   dialect picks the one `runFixedStatement` runs. A new framework statement gets both texts and a test on both.
 - **The SQLite compiler** (`SqliteCompiler` in `sqlite.ts`, frozen at load like the Postgres one) binds a `Date` as its
   ISO text, a boolean as 0 or 1, a `bigint` as a safe integer (else `invalid_value`); it writes an `in` / `not in` list
-  of bound texts (a Within's values, a claim's ids), or of bound numbers (finite numbers, booleans and safe `bigint`s as
-  it binds them), as `in (select +value from json_each(?))`, one JSON parameter, because workerd binds at most 100
-  parameters a statement and a Within carries up to `MAX_WITHIN_VALUES`; `+value` has no affinity, as a bound parameter,
-  so a TEXT column compares with a number as before. A list that mixes texts and numbers, or holds a text with a lone
-  surrogate, keeps one parameter a value. It gives every `like` `escape '\'`,
+  of bound texts (a Within's values, a claim's ids), or of bound numbers (fractions and safe integers, booleans and safe
+  `bigint`s as it binds them), as `in (select +value from json_each(?))`, one JSON parameter, because workerd binds at
+  most 100 parameters a statement and a Within carries up to `MAX_WITHIN_VALUES`; `+value` has no affinity, so a TEXT
+  column's `'5'` matches the number 5, as on Postgres (workerd binds a JS number as REAL, so a parameter matched `'5.0'`
+  instead). A list that mixes texts and numbers, holds a whole number past 2^53 (its JSON text reads back as another
+  integer) or a text with a lone surrogate keeps one parameter a value. It gives every `like` `escape '\'`,
   writes `ilike` as `like` (case-insensitive for ASCII only), and drops every lock modifier (`FOR UPDATE`, `FOR SHARE`,
   `SKIP LOCKED`, `NOWAIT`): while a transaction is open the object serves no other event, so no row lock is needed, and
   the SQLite texts carry none either. An order term states Postgres's null order (`nodes.ts`), so a keyset page reads the
