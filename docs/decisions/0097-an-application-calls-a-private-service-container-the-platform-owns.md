@@ -11,156 +11,176 @@ date: 2026-12-10
 
 Some applications need work that does not fit a handler: a CPU-bound solver, a library that exists only for Python or
 another runtime, a long numeric job. The request that started this (`contember/fabrika-platform` issue 696) is an
-authenticated application that sends a calculation to a stateless OR-Tools solver. The application Worker must stay the
-only public entry point.
+authenticated application that sends a calculation to a stateless OR-Tools solver. The service must stay private: the
+application's proxy Worker stays the only public entry point
+([ADR-0022](0022-the-proxy-is-the-only-enforcement-point.md)).
 
 On Cloudflare nothing allows it today:
 
 - **The bounds.** `assertGeneratedEntry` (`packages/provider-cloudflare/src/bounds.ts`) refuses `containers` and any
   Durable Object binding except `FABRIKA_APPLICATION`, because the generated entry exports only `FabrikaApplication`.
   `assertGeneratedConfigs` refuses a second application Worker.
-- **The isolated build.** It refuses a container ([ADR-0086](0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)).
-  The runner is itself a Cloudflare Container with no Docker engine, so it cannot build an image from the checkout.
-- **Handlers.** A contract handler gets no raw Worker binding. The object hands it only IAM, the SPA assets and the
-  connectors (`packages/app/src/cloudflare/bindings.ts`).
+- **The isolated build.** It refuses a container
+  ([ADR-0086](0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)). The runner
+  is itself a Cloudflare Container with no Docker engine, so it cannot build an image from the checkout.
+- **Reach from code.** No adapter reaches a container from a handler. A handler receives the application's own
+  bindings (`captureEnvironment`). It never receives a framework-owned one: IAM, the SPA assets, the version metadata,
+  or a `FABRIKA_*` name. The framework's bindings reach code only through the framework's own adapters, as
+  `FABRIKA_CONNECT_*` reaches it through `ctx.connect`.
 
-A live trial on 2026-12-10 (wrangler 4.170.0, the release the runner pins, on a Cloudflare account shared with other
-Workers) settled the platform facts this decision rests on:
+The Cloudflare behaviour this decision rests on was probed live on 2026-12-10 and is recorded in
+[`cloudflare-platform.md`](../reference/cloudflare-platform.md#containers). In short:
 
-1. **Container model.** A container belongs to a Durable Object class of the same Worker and is reachable only
-   through that class. Its container application has no ingress of its own.
-2. **Images.** A registry reference pinned by digest (`docker.io/<repo>@sha256:…`) deploys with no Docker on the
-   deploying machine. A Dockerfile needs one.
-3. **No internet.** With `enableInternet: false` an undeclared host does not resolve. A connection to a raw IP is
-   accepted locally, then reset unless its TLS server name or `Host` matches an intercept, so no data leaves.
-   A declared host, intercepted to a `WorkerEntrypoint` of the same Worker, is forwarded. With the internet on, every
-   host, DNS and raw TCP is reachable.
-4. **Host checks.** An intercept matches HTTPS by the TLS server name, but the request the handler receives names the
-   `Host` the container chose: a forged `Host` behind a declared server name reached the handler. The handler must
-   check the origin itself.
-5. **Environment.** The container gets only Cloudflare's own variables and the image's. No Worker variable or secret
-   reaches it.
-6. **Name takeover.** wrangler refuses a container name that another Durable Object namespace holds, but it refuses
-   only after it has uploaded the Worker. The account API lists each container application with its `namespace_id`.
-7. **Foreign binding.** Another Worker on the account can bind the class by `script_name` and call it, so it reaches
-   whatever the class does on request.
-8. **Removal.** Removing the `containers` entry, or deleting the Worker, leaves the container application in place, and
-   it keeps running.
-9. **Capacity.** At `max_instances`, `start()` fails without throwing and the caller sees a 1101.
-10. **Cold start.** 6–7 s on a node without the image cached (11.8 s once), about 1 s on a node that has it.
-11. **Local.** `ctx.exports` (needed for intercepts) works on an older compatibility date with the
-    `enable_ctx_exports` flag. Lopata runs containers with `enableInternet: false` but has no intercepts.
+- A container is reachable only through its class.
+- An image pinned by digest deploys without Docker.
+- With the internet off, only intercepted hosts leave the container. The intercept matches HTTPS by server name, while
+  its handler sees the `Host` the container sent.
+- wrangler refuses a container name held by another namespace, but only after uploading the Worker.
+- Another Worker can bind the class by `script_name`.
+- A container application outlives a removed entry and a deleted Worker.
+- At capacity, a start fails silently.
+- A cold start takes several seconds on a node without the image.
 
 The forces:
 
-- **The proxy stays the only enforcement point** ([ADR-0022](0022-the-proxy-is-the-only-enforcement-point.md)).
-- **Ownership.**
-  - An application owns only names of its own generation: no adoption of a foreign resource (#683), no binding of
-    another installation's Worker (#692).
-  - A raw binding names a resource of the deployment's own generation.
+- **The proxy stays the only enforcement point.**
+- **Ownership.** An application deploy adopts no resource its installation does not own
+  (`src/resource-ownership.ts`) and binds no other installation's Worker by name (`src/foreign-references.ts`). A name
+  it binds is one of its own generation.
 - **The contract is protocol** ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)). What the
   approver must see has to be in what Control reads statically.
-- **Code the platform never checks.** An image is code that `tsc`, the checker and the tests never read.
+- **Code nobody checks.** An image is code that `tsc`, the checker and the tests never read.
 
 ## Decision
 
-We will let a contract application declare one private service, run from an image pinned by digest. The platform
-writes, owns and fronts the container; the application reaches it only through `ctx.services`.
+We will let a contract application declare one private service, run from an image pinned by digest from an allowed
+registry. The platform writes and owns the container; the application reaches it only through `ctx.services`.
 
 1. **Declaration (protocol, additive).**
-   - The contract gains an optional top-level `services: { '<name>': { image, port, vcpu?, memoryMib?, maxInstances,
-     egress? } }`.
-     - `image` is a registry reference pinned by digest. A tag, or a reference without `@sha256:`, is refused.
-     - `egress` lists exact HTTPS or HTTP origins, never `'public'`.
+   - The staged kit's contract gains an optional top-level field:
+     `services: { '<name>': { image, port, vcpu?, memoryMib?, maxInstances, egress? } }`.
+     - `image` is `<registry>/<repository>@sha256:<64 hex>`. A tag alone is refused.
+     - `egress` lists exact `https:` or `http:` origins, never `'public'`.
      - Sizing is provider-neutral.
+   - **The registry must be on a fixed list:**
+     - `docker.io`;
+     - a private Amazon ECR host (`<account>.dkr.ecr.<region>.amazonaws.com`);
+     - a Google Artifact Registry host (`<region>-docker.pkg.dev`).
+
+     The account registry `registry.cloudflare.com` is refused in this version: its images are account-wide, those of
+     every installation on a shared account included.
    - A site that calls a service names it in its declaration (`services: ['<name>']`), as it names `connect` imports.
-   - The format stays the same. A contract without `services` keeps its digest.
-   - The MVP allows one service per application.
-2. **Reach from code.** A declared site gets `ctx.services.<name>.fetch(request)`. Any other site has no such member.
-   The call runs inside the site's own time limit; a long solve belongs in a job.
-   - A full pool answers `unavailable`, as a connector does.
-   - An answer that is not a `Response` is a contract violation.
-3. **The platform's class.** From the gate release, the generated entry exports `FabrikaService` and
-   `FabrikaServiceEgress`.
-   - `withApplicationRuntime` writes three things:
-     - the binding `FABRIKA_SERVICE` → `FabrikaService`;
-     - the migration `v0002 new_sqlite_classes: [FabrikaService]`, for every application on the gate release, whether
-       it declares a service or not, so the history never depends on the contract;
-     - the `enable_ctx_exports` flag.
-   - For a declared service it writes one `containers` entry from the **approved contract**, never from the checkout:
-     - `class_name` `FabrikaService`;
-     - name `<app>-service`, so the remote name is `<prefix><env>-<app>-service`;
-     - the declared image;
-     - the instance size and `max_instances` from the declaration.
-   - The class starts the container only with options it fixes itself: `enableInternet: false`, no environment, and
-     an intercept for HTTP and HTTPS per declared egress host, to `FabrikaServiceEgress`. Nothing in a request chooses
-     an option.
-   - It serves a call only with the environment's hop secret, the one the object already checks
-     (`applicationHopSecret`). A Worker that binds the class from elsewhere (fact 7) is refused.
-   - It routes each stateless call to one of `maxInstances` named instances, and maps a start that did not come up
-     (fact 9) to `unavailable`.
+   - Both fields are absent unless declared, so a contract without them keeps its digest. The new arrays are sorted
+     in the canonical form. A `defineContract` contract, which has no `declared`, cannot call a service.
+   - The format stays the same. The MVP allows one service per application.
+   - The contract reader in Control and the deployer both refuse an image that is not pinned, or not from the list.
+2. **Reach from code.** A declared site gets `ctx.services.<name>.fetch(request)`; any other site has no such member.
+   - The call is outbound I/O like a connector's or an egress `fetch`, and the same rules apply. A writing
+     invocation holds the object across it, so every other request of the environment waits for it (a cold start
+     included). A query, or a job calling outside `ctx.transaction`, does not.
+   - The site's time limit bounds the call. A long solve belongs in a job.
+   - A full pool, or an instance that did not come up, answers `unavailable`, as a connector does.
+3. **The platform's class.** From the gate release (a `releaseFrom` gate), the generated entry exports `FabrikaService`
+   and `FabrikaServiceEgress`.
+   - `FabrikaService` is a plain Durable Object, not the Containers SDK's class. Its only callable surface is `fetch`.
+   - On every call it first checks the environment's hop secret, the value the application object already checks
+     (`FABRIKA_PROXY_SECRET`, from `applicationHopSecret`). A Worker that binds the class from elsewhere is refused
+     before anything starts.
+   - It builds the request it forwards to the container afresh. That request carries neither the hop secret nor any
+     `FABRIKA_HOP_HEADERS` name, so the image never holds the secret.
+   - It starts the container only with options it fixes itself: `enableInternet: false`, no environment, and one
+     intercept for HTTP and HTTPS per declared egress host, to `FabrikaServiceEgress`. Nothing in a call chooses an
+     option.
+   - It routes each stateless call to one of `maxInstances` named instances.
 4. **The egress gate.** `FabrikaServiceEgress` forwards a request only when its scheme, host and port are a declared
-   origin, checked on the request it receives, not on the matched server name (fact 4). It sends with
-   `redirect: 'manual'`, so a redirect goes back to the container, not to its target. It adds no credential: a service
-   holds none.
-5. **The bounds.** On the gate release, `assertGeneratedEntry` admits only the binding, migration, flag and container
-   entry the platform writes.
-   - The container entry must have:
-     - class `FabrikaService`;
-     - exactly the generated name;
-     - the approved image;
-     - a size within the declaration.
-   - It must have no `ssh`, `authorized_keys`, `image_vars`, `image_build_context`, `scheduling_policy`, `constraints`
-     or `unsafe`.
-   - An authored `containers` entry, and a `script_name` on the binding, stay refused.
-   - The isolated build carries the declaration as data, and the deploy rebuilds the entry. No Dockerfile is read
-     anywhere.
-6. **Ownership.** `provision-resources` reads the account's container applications before any upload, so a refusal
-   leaves nothing half-deployed (fact 6). For an application deploy, never a dry run:
-   - **The name.** A container application of the generated name that is linked to any namespace other than the
-     environment's own `FabrikaService` refuses the deploy.
-   - **Removal.** When the approved contract declares no service, the deploy deletes an application of that name that
-     is linked to its own namespace (fact 8).
-   - **Reads.** The reads go through the `cloudflareApi` collaborator, with no redirect followed.
-7. **Approval.** The approval diff shows a new service, a changed image digest, a changed size or instance cap, and a
-   new service egress origin. Each is a closer-review line, so on a protected environment the run waits for a person
-   ([ADR-0083](0083-an-environment-chooses-what-waits-for-approval.md)). A removed service narrows.
-8. **Other providers.** Zerops, and every provider without a mapping, refuses a contract with `services` in both places
-   `assertCloudflareContract` refuses today (Control before the clone, the deployer from the contract it serves),
-   naming the provider.
-9. **Local.** A local run starts the image through Lopata with no network and no intercepts. A declared egress origin
-   is unreachable locally, and the local run says so once at start.
+   origin.
+   - It checks the request it receives, not the server name that matched the intercept.
+   - It sends with `redirect: 'manual'`, so a redirect goes back to the container, not to its target.
+   - It adds no credential: a service holds none.
+   - Another Worker on the account can bind it as a named entrypoint. It then gets a forwarder to the declared origins
+     that carries nothing of the application's, which is no more than calling those origins itself.
+5. **What the platform writes, and from what.** `withApplicationRuntime` writes the following for every application on
+   the gate release:
+   - the binding `FABRIKA_SERVICE` → `FabrikaService`, framework-owned and so withheld from handlers;
+   - the migration `v0002 new_sqlite_classes: [FabrikaService]`;
+   - the `enable_ctx_exports` flag.
+
+   For a declared service, the deploy half writes one `containers` entry from the job's
+   `approvedAccess.contract`:
+   - class `FabrikaService`;
+   - name `<app>-service`, so the remote name is `<prefix><env>-<app>-service`;
+   - the approved image;
+   - the size and `max_instances` derived from the declaration.
+
+   The build manifest carries nothing about the service, and no Dockerfile is read anywhere.
+6. **The bounds.** On the gate release, `assertGeneratedEntry` admits exactly what step 5 writes:
+   - the binding with no `script_name`;
+   - the migration and the flag;
+   - at most one container entry, equal field for field to the one derived from the approved contract, with no
+     `ssh`, `authorized_keys`, `image_vars`, `image_build_context`, `scheduling_policy`, `constraints` or `unsafe`.
+
+   An authored `containers` entry stays refused.
+7. **Ownership and removal.** These rules cover an application deploy, never a dry run, and every read goes through
+   the `cloudflareApi` collaborator with no redirect followed.
+   - **Before any upload.** `provision-resources` reads the account's container applications. One with the generated
+     name that is linked to another namespace than the environment's own `FabrikaService` refuses the deploy. That
+     includes an application left behind by a deleted Worker. The refusal names the application, and the operator
+     step that clears it is to delete that container application.
+   - **After the Worker deploys.** When the approved contract declares no service, the deploy deletes a container
+     application of the generated name that is linked to its own namespace. Like the stale-secret sweep, this runs only
+     after the Worker deploys, so a failed deploy never leaves the running version without its container.
+8. **Approval.**
+   - **New, changed or resized service.** A new service, a changed image digest and a changed size or instance cap
+     are lines of a new review reason, `service`.
+   - **Category mode.** Its category takes one mode on a protected environment: `person`. An environment cannot set
+     it to `off` or `plan`, and a plan does not cover it. In production such a run waits for a person whatever else
+     the policy says ([ADR-0083](0083-an-environment-chooses-what-waits-for-approval.md)).
+   - **New egress or call site.** A new service egress origin, and a site that newly names a service, are `off-road`
+     lines, as a new egress origin or `connect` import is.
+   - **Removal.** A removed service or site reference narrows.
+9. **Other providers and older pins.**
+   - **Providers.** The control provider declares whether it serves services. Control refuses a contract with
+     `services` for a provider that does not, before the clone (Zerops, AWS and Azure today).
+   - **Older pins.** On Cloudflare, `assertCloudflareContract` also refuses `services` on a pin below the gate, in
+     Control and in the deployer.
+10. **Local.** A local run starts the image through Lopata with no network and no intercepts. A declared egress origin
+    is unreachable locally, and the local run says so once at start.
 
 ## Consequences
 
-- **What this enables.** An application can run non-JavaScript or CPU-heavy work beside it, privately, without
-  egress it did not declare and without the checkout's code meeting the account token. The approver sees which image
-  runs, as a digest.
-- **The image is code no check reads.** It sees every request body the application sends it and answers whatever it
-  likes. It holds no secret, no IAM, no files bucket, no data access and no public route, and reaches only the
-  declared origins. Choosing, scanning and pinning it is the organization's work. Changing it waits for a person in
-  production.
-- **The container's egress is enforced at the network** by the platform's class, not in-process like a handler's
-  egress guard.
+- **What this enables.** An application can run non-JavaScript or CPU-heavy work beside it, privately, without the
+  checkout's code meeting the account token. The approver sees which image runs, as a digest, and a person approves
+  every new or changed one in production.
+- **What the limits bind: the image, not the application's own code.** The image holds no secret, no IAM, no files
+  bucket, no data access and no route. It reaches only the declared origins. It sees every request body the
+  application sends it and answers whatever it likes. Choosing, scanning and pinning it is the organization's work.
+- **The class and the gate are framework code in the application's bundle.** That bundle is built from the checkout.
+  So a hostile commit or dependency can start the container differently, as it can already reach the network itself.
+  The application's code is bounded as a handler is, in-process.
 - **Private registry credentials are account-wide.** Cloudflare stores them per account (Secrets Store, `containers`
-  scope), so every installation and Worker on a shared account can pull that registry's images. This exposes code,
-  not data. A public image needs no credential.
-- **Images pulled from Docker Hub, ECR or GAR are not cached by Cloudflare.** A cold start on a new node takes
-  several seconds. Copying the image into the account's registry under the environment's own name is a later,
-  additive step.
-- **The gate release is a one-way door for rollbacks.** Its `v0002` migration creates `FabrikaService`, which an older
-  generated entry does not export, and Cloudflare refuses a script that drops a class without a delete migration. An
-  environment that ran the gate release does not deploy an older pin: the deployer refuses it before any upload,
-  naming the gate. A rollback to an earlier commit at or above the gate works as before.
-- **Deleting an environment leaves its container application**, as it leaves its Workers today
-  ([backlog 203](../backlog/203-deleting-an-app-or-env-leaves-its-secrets-and-iam-keys.md)).
+  scope), so every Worker on a shared account can pull that registry's images and read the image's contents. A public
+  image needs no credential.
+- **Cold starts are slow.** Cloudflare does not cache images pulled from the allowed registries, so a first start on a
+  node takes several seconds. Copying the image into the account's registry under the environment's own name is a
+  later, additive step.
+- **The gate release is a one-way door for every application that deploys it**, with a service or without one.
+  - Its `v0002` creates `FabrikaService`, which an older generated entry does not export, and Cloudflare refuses a
+    script that drops a class without a delete migration.
+  - In `provision-resources` the deployer reads the script's migration tag through `cloudflareApi`. When the tag is
+    `v0002` or later, it refuses a pin below the gate before any upload, naming the gate.
+  - A rollback to an earlier commit at or above the gate works as before.
+- **Deleting an environment leaves its container application**, as it leaves its Workers
+  ([backlog 203](../backlog/203-deleting-an-app-or-env-leaves-its-secrets-and-iam-keys.md)). Re-creating the
+  environment then needs the operator step named in Decision 7.
 - **Cost.** Containers need Workers Paid, which an installation already has because its runner is a container.
   Billing runs per 10 ms of active instance, and `maxInstances` caps the spend.
-- **Rollout on an existing installation.** No generated installation file, environment variable or provider state
-  changes. The runner and Control converge on `fabrika platform upgrade` as a pair, as any provider change does.
-  - The installation's account token needs Workers Containers read and write, which the recommended set already holds
+- **Rollout on an existing installation.**
+  - **Installation.** Upgrading changes no generated installation file, environment variable or installation-level
+    provider state. The runner and Control converge on `fabrika platform upgrade` as a pair.
+  - **Token.** The account token needs Workers Containers read and write, which the recommended set holds
     (`security-runtime.md` §1).
-  - An application meets the change only when it pins the gate release and declares a service.
+  - **Application.** It meets the change when it raises its pin to the gate release: from then its Worker carries
+    `v0002` and the rollback limit above. A container is provisioned only once it declares a service.
 - **Docs.** ADR-0086's refusal of containers now covers an authored container only. The security reference pages carry
   this decision as decided, not built, until the implementation lands.
 
@@ -169,17 +189,25 @@ writes, owns and fronts the container; the application reaches it only through `
 - **An external HTTPS service through declared egress.** It needs no platform change and is available now. The
   service is public behind its own authentication, outside the installation. It stays the answer for a service that
   is already elsewhere.
+- **Attach the container to `FabrikaApplication` itself** (`containers.class_name: FabrikaApplication`). It needs no
+  new class and no `v0002`, so there is no one-way door. It loses on everything else:
+  - An environment has one application object. Several service instances would be several application objects, each
+    booting the application and owning its own SQLite.
+  - A call would run in the object that holds the environment's transaction.
+  - The application object's surface would grow by the container's lifecycle.
 - **A separate private Worker for the service, bound by a service binding.** It gives the service its own rollout and
-  keeps the application Worker's migrations at `v0001`, which removes the one-way door. It costs a third Worker in
-  the bounds, the deploy order, the Worker-ownership and foreign-reference checks, rollback and the local composition:
-  roughly 26–32 agent hours against 17–22.
-- **Let the author write the class or the `containers` entry.** It undoes the pinned generated entry and the premise
-  of the bounds that the platform writes every binding. Fact 7 shows why the class must fix its own start options.
+  keeps the application Worker's migrations at `v0001`. It costs a third Worker in the bounds, the deploy order, the
+  Worker-ownership and foreign-reference checks, rollback and the local composition: roughly 26–32 agent hours
+  against 17–22.
+- **Let the author write the class or the `containers` entry.** It undoes the pinned generated entry and the bounds'
+  premise that the platform writes every binding. The foreign-binding fact shows why the class must fix its own start
+  options.
 - **Build the image in the runner.** The runner has no Docker engine. A rootless builder inside a Cloudflare Container
   is unproven, and it would run checkout-supplied build steps in the half that ADR-0086 keeps free of repository code.
-- **Copy every image into the account registry now.** Owned names and Cloudflare's cache are worth having. But it
-  needs a registry client in the runner and a credential derived for the push, and the decision stands without it.
-  It is left as the later step named above.
-- **Leave service egress out of the MVP.** It would drop the gate and the local gap. The decision keeps declared
-  egress, because a solver that fetches its input or reference data from a declared origin should not need a second
-  design.
+- **Copy every image into the account registry now.** Owned names and Cloudflare's cache are worth having. It needs a
+  registry client in the runner and a credential derived for the push, and the decision stands without it.
+- **Let an environment choose the mode of the `service` category**, as it does for every other category. The decision
+  is that a person sees every image change in production. A plan approved with the pull request does not show the
+  digest that will run, so `person` is the only mode.
+- **Leave service egress out.** It would drop the gate and the local gap. The decision keeps declared egress, because a
+  solver that fetches reference data from a declared origin should not need a second design.
