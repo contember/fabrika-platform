@@ -122,9 +122,15 @@ async function agentFixture(repositories: IamRepositories, options: { sessionSec
 	/** A grant of the agent client as the device flow records one, and the resource token it mints now. */
 	async function directGrant(
 		scope: string,
-		options: { sessionId?: string; label?: string | null; expiresAt?: number; passkey?: { at: number; credentialId: string | null } } = {},
+		options: {
+			sessionId?: string
+			label?: string | null
+			createdAt?: number
+			expiresAt?: number
+			passkey?: { at: number; credentialId: string | null }
+		} = {},
 	) {
-		const now = unixNow()
+		const now = options.createdAt ?? unixNow()
 		const grant: OAuthGrantRow = {
 			id: uuidv7(),
 			principal_id: f.principal.id,
@@ -422,8 +428,8 @@ for (const engine of engines) {
 			const DAY = 86_400
 			const a = await agentFixture(engine.repositories(), { sessionSeconds: 40 * DAY })
 			const now = unixNow()
-			expect((await a.directGrant('read', { expiresAt: now + 30 * DAY })).token).toBeString()
-			await expect(a.directGrant('read', { expiresAt: now + 30 * DAY + 1 })).rejects.toThrow('the grant minted no resource token')
+			expect((await a.directGrant('read', { createdAt: now, expiresAt: now + 30 * DAY })).token).toBeString()
+			await expect(a.directGrant('read', { createdAt: now, expiresAt: now + 30 * DAY + 1 })).rejects.toThrow('the grant minted no resource token')
 		})
 
 		test('a 30-day grant ends with its sign-in when that ends first', async () => {
