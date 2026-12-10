@@ -52,7 +52,7 @@ import {
 } from '../db'
 import { devSandboxHost, openDevSandboxProxySecret, requireVault, sandboxHostKey, workspacePublication } from '../dev/sandbox-keys'
 import type { InstallationBrandSource } from '../installation-brand'
-import { acquireLease, type Lease, type LeaseClock, namespaceLeaseKey } from '../lease'
+import { acquireLease, type Lease, type LeaseClock, namespaceLeaseKey, runLeaseKey } from '../lease'
 import { ingestOrigin } from '../operations-catalog'
 import type { ProxySecrets } from '../proxy-secret'
 import type { ControlJobMessage, NamespaceJobMessage, NamespaceJobMutation } from '../run-lifecycle'
@@ -1256,6 +1256,34 @@ export async function releaseNamespaceClaimsUseCase(
 	const check = c.provider.namespaces?.claimedResources
 	if (check === undefined) fail(409, `provider ${c.provider.id} cannot confirm that a claimed resource is gone, so it releases no claim`)
 	const owner = `app env ${input.appId}/${input.env}`
+	// A run inside its provider deploy has released the namespace lease and may still create the services the claims
+	// name, so the environment's run lease comes first (lock order app/env → namespace), and no run may be in flight.
+	const runLease = await acquireLease(registry.namespaceLocks(), runLeaseKey(input.appId, input.env))
+	if (runLease === null) fail(409, `a deployment of ${input.appId}/${input.env} is running; retry when it finishes`)
+	try {
+		return await releaseClaimsUnderRunLease(c, row, input, owner, check)
+	} finally {
+		await runLease.release()
+	}
+}
+
+async function releaseClaimsUnderRunLease(
+	c: NamespaceUseCaseContext,
+	row: DeploymentNamespaceRow,
+	input: { readonly namespaceId: string; readonly appId: string; readonly env: string },
+	owner: string,
+	check: NonNullable<NonNullable<ControlProvider['namespaces']>['claimedResources']>,
+): Promise<ReleaseNamespaceClaimsResponse> {
+	const registry = c.repositories.registry
+	const inFlight = await c.repositories.runs.listRuns({
+		appId: input.appId,
+		env: input.env,
+		statuses: ['pending', 'running', 'awaiting_approval'],
+		limit: 1,
+	})
+	if (inFlight.length > 0) {
+		fail(409, `${owner} has a run that is pending, running or waiting for approval; let it end or refuse it before releasing its claims`)
+	}
 	const lease = await acquireLease(registry.namespaceLocks(), namespaceLeaseKey(row.id))
 	if (lease === null) fail(409, `deployment namespace ${row.id} is being changed by another operation; retry when it finishes`)
 	try {
