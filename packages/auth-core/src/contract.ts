@@ -41,6 +41,11 @@ export interface ContractArtifact extends EndpointTable {
 	readonly jobs: Readonly<Record<string, JobArtifact>>
 	readonly exports: Readonly<Record<string, ExportArtifact>>
 	readonly imports: Readonly<Record<string, ImportArtifact>>
+	/**
+	 * The private services the application calls (ADR-0097), by name: an image pinned by digest that the platform runs
+	 * behind the application and that only a site naming it reaches. Absent unless declared, so the digest stays.
+	 */
+	readonly services?: Readonly<Record<string, ServiceArtifact>>
 	readonly csp: CspExtensions
 	readonly tables: Readonly<Record<string, TablePolicyArtifact>>
 	/**
@@ -802,6 +807,21 @@ export interface ImportArtifact {
 	readonly timeoutMs: number | null
 }
 
+/**
+ * One private service (ADR-0097): `image` is `<registry>/<repository>@sha256:<digest>` from an allowed registry
+ * (`parseServiceImage`), `port` the port it serves HTTP on, `vcpu` and `memoryMib` the least it needs (`null`: the
+ * provider's smallest), `maxInstances` how many run at once, and `egress` the exact origins it may call, sorted
+ * (`parseServiceOrigin`); `[]` for none.
+ */
+export interface ServiceArtifact {
+	readonly image: string
+	readonly port: number
+	readonly vcpu: number | null
+	readonly memoryMib: number | null
+	readonly maxInstances: number
+	readonly egress: readonly string[]
+}
+
 /** `job:<name>`: a job's key in `ContractArtifact.declared`; an endpoint is keyed by its id. */
 export const JOB_SITE_PREFIX = 'job:'
 
@@ -813,6 +833,8 @@ export interface DeclaredReach {
 	readonly sql: 'read' | 'write' | null
 	readonly unscoped: Readonly<Record<string, 'read' | 'write'>>
 	readonly connect: readonly string[]
+	/** The private services this site calls (`ctx.services`), sorted (ADR-0097). Absent unless declared, so the digest stays. */
+	readonly services?: readonly string[]
 	readonly issues: string | null
 	/** The cron job this mutation kicks after its commit (an older release's form); absent unless declared, so the digest stays. */
 	readonly then?: string
