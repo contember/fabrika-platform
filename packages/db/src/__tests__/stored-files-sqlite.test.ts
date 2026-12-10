@@ -243,7 +243,7 @@ describe('the sweep on SQLite', () => {
 		db.exec(`update fabrika_files set legacy = 'attachments' where id = ?`, legacy)
 		for (const id of [kept, orphan, legacy]) backdate(id, 2)
 		const columns = [{ table: 'deal_attachments', column: 'file' }, { table: 'products', column: 'image' }]
-		expect(await files.unreferenced(columns, 10, GRACE)).toEqual([orphan])
+		expect(await unreferencedIds(files, columns, GRACE)).toEqual([orphan])
 		// The foreign key keeps a referenced file even when the sweep reaches it.
 		expect(await files.remove(kept, GRACE)).toBeNull()
 		expect(fileRow(kept)).toMatchObject({ status: 'quarantined' })
@@ -395,3 +395,20 @@ describe('the sweep on SQLite', () => {
 		expect(details.some((detail) => detail.includes('TEMP B-TREE'))).toBe(false)
 	})
 })
+
+/** Every file the sweep's walk finds unreferenced past `graceMs`, window by window. */
+async function unreferencedIds(
+	store: StoredFiles,
+	columns: readonly { readonly table: string; readonly column: string }[],
+	graceMs: number,
+): Promise<string[]> {
+	const ids: string[] = []
+	let after: SweepCursor | null = null
+	for (let windows = 0; windows < 100; windows++) {
+		const window = await store.unreferencedWindow(columns, after, 10, graceMs)
+		ids.push(...window.ids)
+		after = window.next
+		if (after === null) return ids
+	}
+	throw new Error('the walk did not end')
+}

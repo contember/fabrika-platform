@@ -27,6 +27,7 @@ function isNavGroup(entry: NavEntry): entry is NavGroup {
 }
 
 export interface AppShellProps {
+	/** Rendered in the sidebar, the narrow top bar and the drawer, one visible at a time: keep it free of ids and state. */
 	readonly brand: ReactNode
 	/** Items, and groups of items, in order. */
 	readonly nav: readonly NavEntry[]
