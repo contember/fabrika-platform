@@ -55,7 +55,6 @@ import {
 	assertGeneratedConfigs,
 	assertGeneration,
 	assertStateNamespace,
-	boundQueues,
 	type DeploymentBounds,
 	frameworkValues,
 	type GeneratedResource,
@@ -1049,7 +1048,8 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			env.generatedConfigs = result.wranglerConfigs
 			if (!dryRun) {
 				const api = { accountId: credentials.accountId, apiToken: credentials.apiToken, fetch: cf.cloudflareApi }
-				await awaitQueuesListed(api, boundQueues(result.wranglerConfigs), signal)
+				const queues = env.resources.flatMap((resource) => resource.kind === 'queue' ? [resource.remote] : [])
+				await awaitQueuesListed(api, queues, signal, run.log)
 			}
 			const names = result.wranglerConfigs.map((item) => item.config.name ?? '(unnamed)').join(', ')
 			run.log(dryRun ? `  [dry-run] provisioned (plan-only): ${names}` : `  provisioned: ${names}`)

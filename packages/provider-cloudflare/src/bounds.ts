@@ -482,22 +482,6 @@ export const nameReferences = (configs: readonly GeneratedConfig[], bounds: Depl
 	return references
 }
 
-/** The queues the generated configs produce to or consume, which `wrangler deploy` looks up by name; dead-letter ones it does not. */
-export const boundQueues = (configs: readonly GeneratedConfig[]): readonly string[] => {
-	const queues = new Set<string>()
-	const keys: ReadonlyArray<'producers' | 'consumers'> = ['producers', 'consumers']
-	for (const generated of configs) {
-		const name = generated.config.name ?? generated.path
-		for (const key of keys) {
-			for (const entry of entries(generated.config.queues?.[key], name, `queues.${key}`)) {
-				const queue = field(entry, 'queue')
-				if (typeof queue === 'string') queues.add(queue)
-			}
-		}
-	}
-	return [...queues]
-}
-
 /**
  * `assets.directory` is resolved against the generated `wrangler.jsonc`'s own directory and uploaded PUBLICLY: wrangler
  * walks it and ignores only `.assetsignore`/`_redirects`/`_headers`, so `.` would publish the checkout's `.git/config`.

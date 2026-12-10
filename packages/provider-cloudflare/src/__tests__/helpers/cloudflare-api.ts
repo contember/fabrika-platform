@@ -35,7 +35,8 @@ export interface FakeCloudflareAccount {
 	readonly queuesPerPage?: number
 	/**
 	 * How many lookups by name (`/queues?name=`) answer a queue as absent before they find it. A lookup by name stands for
-	 * the queue after oblaka provisioned it, so it finds any queue, listed or not; by default at once.
+	 * the queue after oblaka provisioned it, so it finds any queue, listed or not; by default at once. As Cloudflare's
+	 * does, a lookup that finds the queue counts every queue of the account in `result_info`, not the one it answers.
 	 */
 	readonly queueLookupLag?: Readonly<Record<string, number>>
 	/** Extra bindings of each Worker the account holds, beside its issuer, as its settings answer them. */
@@ -129,7 +130,9 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 			const seen = (lookups.get(lookedUp) ?? 0) + 1
 			lookups.set(lookedUp, seen)
 			const result = seen > (account.queueLookupLag?.[lookedUp] ?? 0) ? [{ queue_id: `q-${lookedUp}`, queue_name: lookedUp }] : []
-			return Promise.resolve(answer(result))
+			const total_count = result.length === 0 ? 0 : new Set([...(account.queues ?? []).map((queue) => queue.queue_name), lookedUp]).size
+			const result_info = { page: 1, per_page: 100, count: result.length, total_count, total_pages: Math.min(total_count, 1) }
+			return Promise.resolve(Response.json({ success: true, errors: [], messages: [], result, result_info }))
 		}
 		if (/^\/accounts\/[^/]+\/queues$/.test(path)) {
 			// Paged as Cloudflare pages it: `page` and `per_page` asked for, `result_info` answered (20 a page by default).

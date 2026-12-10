@@ -3532,6 +3532,30 @@ describe('a queue oblaka has just created', () => {
 		expect(lookedUp.every((count) => count === 2)).toBe(true)
 	})
 
+	test('is the only queue looked up: one bound by its raw name is left to wrangler, which creates a missing one', async () => {
+		const seen: string[] = []
+		const app = config({
+			id: 'demo',
+			resources: () =>
+				new Worker({
+					dir: '.',
+					...PRIVATE,
+					name: 'demo',
+					compatibility_flags: [],
+					bindings: { JOBS: new Queue({ name: 'demo-jobs' }), OUT: emitting({ queues: { producers: [{ binding: 'OUT', queue: 'stage-demo-outbox' }] } }) },
+					main: ENTRY,
+				}),
+		})
+		const result = await deploy(rec, app, {
+			framework: null,
+			managedEnvironment: { FABRIKA_IAM_ISSUER: 'https://iam.example.com' },
+			cloudflareApi: fakeCloudflareApi({ seen }),
+		})
+		expect(result.status).toBe('succeeded')
+		const lookedUp = seen.map((url) => new URL(url)).filter((url) => url.pathname.endsWith('/queues') && url.searchParams.has('name'))
+		expect(lookedUp.map((url) => url.searchParams.get('name'))).toEqual(['stage-demo-jobs'])
+	})
+
 	test('is not looked up on a dry run', async () => {
 		const seen: string[] = []
 		const app = config({
@@ -3783,7 +3807,7 @@ describe('a Worker or queue of another installation that an application binds by
 		expect(seen).toEqual([])
 		expect((await deploy(rec, both, { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
 		// Only the wait until wrangler can find the queue it binds by name, which every real deploy runs.
-		expect(seen.map((url) => new URL(url).search)).toEqual(['?name=stage-demo-jobs&page=1&per_page=100'])
+		expect(seen.map((url) => new URL(url).search)).toEqual(['?name=stage-demo-jobs&per_page=100'])
 	})
 })
 
