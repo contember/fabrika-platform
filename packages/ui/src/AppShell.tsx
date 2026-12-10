@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useState } from 'react'
+import { type MouseEvent, type ReactNode, useEffect, useId, useState } from 'react'
 import { classNames } from './class-names'
 import { Dialog } from './Dialog'
 import { CountBadge } from './states'
@@ -32,10 +32,10 @@ export interface AppShellProps {
 	readonly className?: string
 }
 
-// The width above which the sidebar shows; it mirrors the breakpoint in components.css.
-const WIDE_SCREEN = '(min-width: 769px)'
+// The breakpoint in components.css below which the drawer replaces the sidebar.
+const NARROW_SCREEN = '(max-width: 768px)'
 
-function NavList({ nav, label, onNavigate }: { readonly nav: readonly NavItem[]; readonly label: string; readonly onNavigate?: () => void }) {
+function NavList({ nav, label }: { readonly nav: readonly NavItem[]; readonly label: string }) {
 	return (
 		<nav className="fui-shell__nav" aria-label={label}>
 			<ul className="fui-shell__nav-list">
@@ -45,7 +45,6 @@ function NavList({ nav, label, onNavigate }: { readonly nav: readonly NavItem[];
 							href={item.href}
 							className={classNames('fui-shell__nav-link', item.active && 'fui-shell__nav-link--active')}
 							aria-current={item.active ? 'page' : undefined}
-							onClick={onNavigate}
 						>
 							<span className="fui-shell__nav-label">{item.label}</span>
 							{item.count !== undefined && <CountBadge count={item.count} />}
@@ -73,17 +72,22 @@ export function AppShell({
 	const [menuOpen, setMenuOpen] = useState(false)
 	const drawerId = useId()
 	const closeMenu = () => setMenuOpen(false)
+	// Following any link in the drawer (an item, or a brand that links to the start page) closes it; opening one in a new tab does not.
+	const closeOnFollowedLink = (event: MouseEvent<HTMLElement>) => {
+		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+		if (event.target instanceof Element && event.target.closest('a') !== null) closeMenu()
+	}
 	const showTopBar = topBar !== false && (user !== undefined || actions !== undefined)
 
 	// A screen that widens past the breakpoint shows the sidebar: the drawer would only hold the page locked behind it.
 	useEffect(() => {
 		if (!menuOpen) return
-		const wide = window.matchMedia(WIDE_SCREEN)
+		const narrow = window.matchMedia(NARROW_SCREEN)
 		const onChange = () => {
-			if (wide.matches) setMenuOpen(false)
+			if (!narrow.matches) setMenuOpen(false)
 		}
-		wide.addEventListener('change', onChange)
-		return () => wide.removeEventListener('change', onChange)
+		narrow.addEventListener('change', onChange)
+		return () => narrow.removeEventListener('change', onChange)
 	}, [menuOpen])
 
 	return (
@@ -118,12 +122,14 @@ export function AppShell({
 				open={menuOpen}
 				placement="left"
 				id={drawerId}
-				title={brand}
+				title={<span onClick={closeOnFollowedLink}>{brand}</span>}
 				onClose={closeMenu}
 				closeLabel={closeMenuLabel}
 				className="fui-shell__drawer"
 			>
-				<NavList nav={nav} label={navLabel} onNavigate={closeMenu} />
+				<div onClick={closeOnFollowedLink}>
+					<NavList nav={nav} label={navLabel} />
+				</div>
 			</Dialog>
 		</div>
 	)

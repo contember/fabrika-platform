@@ -224,6 +224,47 @@ describe('AppShell navigation drawer', () => {
 		expect(document.activeElement).toBe(button)
 		expect(locked()).toBe(false)
 	})
+
+	test('a brand that links to the start page closes it too; a link opened in a new tab keeps it open', async () => {
+		mounted = await mount(
+			<AppShell brand={<a href="#start">CRM</a>} nav={nav}>
+				<p>Body</p>
+			</AppShell>,
+		)
+		await click(menuButton())
+		const panel = drawer()
+		if (!(panel instanceof HTMLElement)) throw new Error('the drawer did not open')
+		await click(byText(panel, 'a', 'Contacts', HTMLAnchorElement), { ctrlKey: true })
+		expect(drawer()).not.toBeNull()
+		await click(byText(panel, 'a', 'CRM', HTMLAnchorElement))
+		expect(drawer()).toBeNull()
+	})
+
+	test('it closes when the screen widens past the breakpoint', async () => {
+		// happy-dom fires no media query change on a resize, so the query is a stand-in the test flips.
+		class NarrowQuery extends EventTarget {
+			matches = true
+			readonly media = '(max-width: 768px)'
+			onchange = null
+			addListener() {}
+			removeListener() {}
+		}
+		const query = new NarrowQuery()
+		const matchMedia = window.matchMedia
+		window.matchMedia = () => query
+		try {
+			await openDrawer()
+			expect(drawer()).not.toBeNull()
+			query.matches = false
+			await act(async () => {
+				query.dispatchEvent(new Event('change'))
+			})
+			expect(drawer()).toBeNull()
+			expect(locked()).toBe(false)
+		} finally {
+			window.matchMedia = matchMedia
+		}
+	})
 })
 
 describe('FieldList', () => {

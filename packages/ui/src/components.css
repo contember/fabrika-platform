@@ -1259,6 +1259,10 @@
 	overflow: hidden;
 }
 
+:root.fui-scroll-locked--gutter {
+	scrollbar-gutter: stable;
+}
+
 .fui-dialog__header {
 	display: flex;
 	align-items: flex-start;

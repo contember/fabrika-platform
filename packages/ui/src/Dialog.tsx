@@ -19,11 +19,16 @@ function focusableIn(root: HTMLElement): HTMLElement[] {
 let scrollLocks = 0
 
 function lockScroll(): () => void {
+	const root = document.documentElement
 	scrollLocks += 1
-	document.documentElement.classList.add('fui-scroll-locked')
+	if (scrollLocks === 1) {
+		// A scrollbar that takes room keeps it while hidden, so the page behind the modal does not reflow; an overlay one takes none.
+		if (window.innerWidth > root.clientWidth) root.classList.add('fui-scroll-locked--gutter')
+		root.classList.add('fui-scroll-locked')
+	}
 	return () => {
 		scrollLocks -= 1
-		if (scrollLocks === 0) document.documentElement.classList.remove('fui-scroll-locked')
+		if (scrollLocks === 0) root.classList.remove('fui-scroll-locked', 'fui-scroll-locked--gutter')
 	}
 }
 
