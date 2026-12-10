@@ -3225,7 +3225,7 @@ describe('a Worker of the account this installation does not own', () => {
 	const handed = { FABRIKA_IAM_ISSUER: ISSUER }
 	const touched = (): string[] => rec.commands.filter((command) => command.command === 'wrangler').map((command) => command.args.join(' '))
 	const refusal = (script: string): string =>
-		`cloudflare: the Worker ${script} already exists in the account and this installation does not own it (it carries no FABRIKA_IAM_ISSUER of this installation, and the installation's state does not record it); the deploy does not take it over. Give the application another id or environment`
+		`cloudflare: the Worker ${script} already exists in the account and this installation does not own it (it carries no FABRIKA_IAM_ISSUER of this installation, and the installation's state does not record it unmarked); the deploy does not take it over. Give the application another id or environment`
 
 	test("a Worker outside Fabrika under the application's name is refused before any resource, migration or Worker", async () => {
 		const result = await deploy(rec, config(), { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi({ workers: { 'stage-demo': null } }) })
@@ -3267,6 +3267,20 @@ describe('a Worker of the account this installation does not own', () => {
 			cloudflareApi: account('stage-demo', { 'demo-state': { stage: state({ id: 'w-1', name: 'stage-demo' }) } }),
 		})
 		expect(retry.status).toBe('succeeded')
+		// oblaka creates the proxy's placeholder the same way.
+		const bothPlaceholders = fakeCloudflareApi({
+			workers: { 'stage-demo': null, 'stage-demo-proxy': null },
+			workerIds: { 'w-1': 'stage-demo', 'w-2': 'stage-demo-proxy' },
+			kv: {
+				'demo-state': {
+					stage: JSON.stringify({
+						version: 1,
+						resources: { 'worker:demo': { id: 'w-1', name: 'stage-demo' }, 'worker:demo-proxy': { id: 'w-2', name: 'stage-demo-proxy' } },
+					}),
+				},
+			},
+		})
+		expect((await deploy(rec, config(), { managedEnvironment: handed, cloudflareApi: bothPlaceholders })).status).toBe('succeeded')
 
 		// The record proves nothing when its id now names another Worker, when it is another env's or another
 		// installation's state, or when the namespace holds no state.
@@ -3282,6 +3296,13 @@ describe('a Worker of the account this installation does not own', () => {
 			refusal('stage-demo'),
 		)
 		expect(await refusedWith(account('stage-demo', {}))).toBe(refusal('stage-demo'))
+		// Two installations without a prefix share one state namespace: a record never outweighs another installation's mark.
+		const marked = fakeCloudflareApi({
+			workers: { 'stage-demo': 'https://iam.other.example.com' },
+			workerIds: { 'w-1': 'stage-demo' },
+			kv: { 'demo-state': { stage: state({ id: 'w-1', name: 'stage-demo' }) } },
+		})
+		expect(await refusedWith(marked)).toBe(refusal('stage-demo'))
 		expect(await refusedWith(account('stage-demo', { 'demo-state': { stage: 'not json' } }))).toBe(
 			'cloudflare: reading the oblaka state demo-state: not an oblaka state',
 		)

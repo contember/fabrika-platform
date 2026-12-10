@@ -69,9 +69,10 @@ async function workerHasId(options: WorkerSecretsOptions, script: string, id: st
 /**
  * Refuse each of `scripts` that exists in the account and that this installation does not own. It owns one that carries
  * its mark, the plain variable `FABRIKA_IAM_ISSUER` holding `issuer`, which every application Worker and proxy it
- * deployed carries and no Worker of another installation or outside Fabrika does; or one its oblaka state (`state`)
- * records under this name and id, which is how a Worker oblaka created for a deploy that failed before uploading it is
- * known. A missing script is free; without an issuer no mark is this installation's.
+ * deployed carries and no Worker of another installation or outside Fabrika does; or one that carries no such variable
+ * at all and that its oblaka state (`state`) records under this name and id, which is how a Worker oblaka created for a
+ * deploy that failed before uploading it is known. A missing script is free; without an issuer no mark is this
+ * installation's.
  */
 export async function assertWorkersOwned(
 	options: WorkerSecretsOptions,
@@ -91,11 +92,17 @@ export async function assertWorkersOwned(
 			.map((binding) => plainTextSchema.safeParse(binding))
 			.flatMap((parsed) => parsed.success && parsed.data.name === FABRIKA_IAM_ISSUER ? [parsed.data.text] : [])
 		if (issuer !== '' && marks.length === 1 && marks[0] === issuer) continue
+		// The state proves only a Worker no deploy has marked yet: two installations without a prefix share one state
+		// namespace, so a record never outweighs another installation's mark.
+		if (settings.data.bindings.some((binding) => binding.name === FABRIKA_IAM_ISSUER)) throw notOwned(script)
 		recorded ??= await recordedWorkers(options, state, signal)
 		const id = recorded.get(script)
 		if (id !== undefined && await workerHasId(options, script, id, signal)) continue
-		throw new Error(
-			`cloudflare: the Worker ${script} already exists in the account and this installation does not own it (it carries no ${FABRIKA_IAM_ISSUER} of this installation, and the installation's state does not record it); the deploy does not take it over. Give the application another id or environment`,
-		)
+		throw notOwned(script)
 	}
 }
+
+const notOwned = (script: string): Error =>
+	new Error(
+		`cloudflare: the Worker ${script} already exists in the account and this installation does not own it (it carries no ${FABRIKA_IAM_ISSUER} of this installation, and the installation's state does not record it unmarked); the deploy does not take it over. Give the application another id or environment`,
+	)
