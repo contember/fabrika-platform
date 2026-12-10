@@ -27,8 +27,13 @@ export function Steps({ label, items, variant = 'stepper', doneLabel = 'done', c
 		<ol className={classNames('fui-steps', `fui-steps--${variant}`, className)} aria-label={label}>
 			{items.map((item, index) => {
 				const current = item.state === 'current' ? 'step' : undefined
+				// A link carries `aria-current` itself; a plain label is a span without a role, so its list item carries it.
 				return (
-					<li key={index} className={classNames('fui-steps__item', `fui-steps__item--${item.state}`)}>
+					<li
+						key={index}
+						className={classNames('fui-steps__item', `fui-steps__item--${item.state}`)}
+						aria-current={item.href === undefined ? current : undefined}
+					>
 						{variant === 'stepper' && (
 							<span className="fui-steps__marker" aria-hidden="true">
 								{item.state === 'done' ? '✓' : index + 1}
@@ -36,7 +41,7 @@ export function Steps({ label, items, variant = 'stepper', doneLabel = 'done', c
 						)}
 						<span className="fui-steps__body">
 							{item.href === undefined
-								? <span className="fui-steps__label" aria-current={current}>{item.label}</span>
+								? <span className="fui-steps__label">{item.label}</span>
 								: <a className="fui-steps__label" href={item.href} aria-current={current}>{item.label}</a>}
 							{variant === 'stepper' && item.state === 'done' && <span className="fui-visually-hidden">({doneLabel})</span>}
 							{item.meta != null && item.meta !== false && <span className="fui-steps__meta">{item.meta}</span>}

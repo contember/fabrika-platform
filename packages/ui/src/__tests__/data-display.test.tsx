@@ -79,7 +79,7 @@ describe('Steps', () => {
 		expect(markers.every((marker) => marker.getAttribute('aria-hidden') === 'true')).toBe(true)
 		expect(query(steps[0] ?? document, 'a.fui-steps__label', HTMLAnchorElement).getAttribute('href')).toBe('/lead')
 		expect(query(steps[0] ?? document, '.fui-visually-hidden', HTMLElement).textContent).toBe('(hotovo)')
-		expect(query(steps[1] ?? document, '.fui-steps__label', HTMLElement).getAttribute('aria-current')).toBe('step')
+		expect(steps[1]?.getAttribute('aria-current')).toBe('step')
 		expect(query(steps[1] ?? document, '.fui-steps__meta', HTMLElement).textContent).toBe('12 Jan')
 		expect(list.querySelectorAll('[aria-current]')).toHaveLength(1)
 		expect(steps[2]?.querySelector('a, .fui-visually-hidden, .fui-steps__meta')).toBeNull()
@@ -90,7 +90,17 @@ describe('Steps', () => {
 		expect(query(mounted.container, 'ol', HTMLOListElement).classList.contains('fui-steps--trail')).toBe(true)
 		expect(mounted.container.querySelector('.fui-steps__marker')).toBeNull()
 		expect(mounted.container.querySelector('.fui-visually-hidden')).toBeNull()
-		expect(query(mounted.container, '[aria-current="step"]', HTMLElement).textContent).toBe('Qualified')
+		expect(query(mounted.container, '[aria-current="step"]', HTMLElement).textContent).toBe('Qualified12 Jan')
+	})
+
+	test('a current step with a link marks the link itself, not its list item', async () => {
+		mounted = await mount(
+			<Steps label="Order" items={[{ label: 'Quote', state: 'done', href: '/q' }, { label: 'Order', state: 'current', href: '/o' }]} />,
+		)
+		const current = query(mounted.container, '[aria-current="step"]', HTMLElement)
+		expect(current.tagName).toBe('A')
+		expect(current.getAttribute('href')).toBe('/o')
+		expect(mounted.container.querySelectorAll('[aria-current]')).toHaveLength(1)
 	})
 })
 
@@ -113,6 +123,21 @@ describe('data display stylesheet', () => {
 		for (const tone of ['success', 'warning', 'danger']) {
 			expect(components).toMatch(new RegExp(`\\.fui-progress--${tone} \\.fui-progress__bar \\{\\s*color: var\\(--fui-`))
 		}
+	})
+
+	test('a step never shrinks below its content, so a narrow container wraps the steps instead of squeezing labels', () => {
+		expect(components).toMatch(/\.fui-steps--stepper \.fui-steps__item \{\s*flex: 1 1 auto;/)
+		expect(components).not.toMatch(/\.fui-steps__item \{[^}]*min-width: 0;/)
+		expect(components).toMatch(
+			/\.fui-steps--stepper \.fui-steps__item:not\(:last-child\)::after \{[^}]*margin-top: calc\(var\(--fui-step-marker-size\) \/ 2\);/,
+		)
+	})
+
+	test('a step link keeps the link colour over every state; a trail separator is silent', () => {
+		const linkRule = components.indexOf('.fui-steps__item a.fui-steps__label {')
+		expect(linkRule).toBeGreaterThan(components.indexOf('.fui-steps__item--done .fui-steps__label'))
+		expect(components.slice(linkRule, components.indexOf('}', linkRule))).toContain('color: var(--fui-accent);')
+		expect(components).toMatch(/\.fui-steps--trail \.fui-steps__item \+ \.fui-steps__item::before \{\s*content: '›' \/ '';/)
 	})
 
 	test('a narrow screen stops stretching the stepper and drops its connectors', () => {

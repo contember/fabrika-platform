@@ -76,7 +76,7 @@
 	/* An empty state's illustration. */
 	--fui-state-icon-size: 32px;
 	/* A key figure's tile: its narrowest width in a row, and its value's size. */
-	--fui-stat-min-width: 180px;
+	--fui-stat-min-width: 140px;
 	--fui-stat-value-size: var(--fui-text-2xl);
 	/* A progress bar's thickness, and a stepper's numbered marker. */
 	--fui-progress-height: 6px;

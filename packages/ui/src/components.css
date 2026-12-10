@@ -1147,17 +1147,19 @@ a.fui-button:hover {
 	display: flex;
 	align-items: flex-start;
 	gap: var(--fui-space-2);
-	min-width: 0;
 }
 
+/* A step grows from its content and never shrinks below it, so a narrow container wraps the steps instead of squeezing their labels. */
 .fui-steps--stepper .fui-steps__item {
-	flex: 1;
+	flex: 1 1 auto;
 }
 
+/* The connector runs level with the marker's centre, whether or not the step has a meta line. */
 .fui-steps--stepper .fui-steps__item:not(:last-child)::after {
 	content: '';
 	flex: 1;
-	align-self: center;
+	align-self: flex-start;
+	margin-top: calc(var(--fui-step-marker-size) / 2);
 	min-width: var(--fui-space-4);
 	height: 1px;
 	background: var(--fui-border-strong);
@@ -1214,7 +1216,8 @@ a.fui-button:hover {
 	font-weight: var(--fui-weight-semibold);
 }
 
-a.fui-steps__label {
+/* A step's link keeps the link colour in every state. */
+.fui-steps__item a.fui-steps__label {
 	color: var(--fui-accent);
 }
 
@@ -1224,7 +1227,7 @@ a.fui-steps__label {
 }
 
 .fui-steps--trail .fui-steps__item + .fui-steps__item::before {
-	content: '›';
+	content: '›' / '';
 	color: var(--fui-text-muted);
 }
 
