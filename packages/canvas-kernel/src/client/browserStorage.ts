@@ -24,3 +24,8 @@ export function browserStorage(): BrowserStorage {
 		return memoryStorage
 	}
 }
+
+/** Whether what the page stores survives a reload: false where it falls back to memory. */
+export function storageOutlivesPage(): boolean {
+	return browserStorage() !== memoryStorage
+}

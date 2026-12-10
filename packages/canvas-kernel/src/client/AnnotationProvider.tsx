@@ -3,8 +3,8 @@ import type { Annotation, AnnotationContext, AnnotationContextValue, FeedbackEnt
 import { useAnnotationState } from '@fabrika/annotations'
 import { AnnotationCtx as SurfaceAnnotationCtx, AnnotationHostContext } from '@fabrika/annotations/runtime'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { annotationDraftKey, type AnnotationDraftPhase, clearPersistedDraft } from './annotationDraft'
-import { browserStorage } from './browserStorage'
+import { annotationDraftKey, type AnnotationDraftPhase, clearPersistedDraft, hasDraftContent } from './annotationDraft'
+import { browserStorage, storageOutlivesPage } from './browserStorage'
 import { canPruneResponses, pruneStaleResponses } from './generateMarkdown'
 import { useCanvasHost } from './hostContext'
 import { parsePersistedState } from './persistenceSchemas'
@@ -153,6 +153,16 @@ export function AnnotationProvider(
 			if (persistTimerRef.current) clearTimeout(persistTimerRef.current)
 		}
 	}, [localAnnotations, generalNote, responses, feedbackEntries, sessionId, revision, isReadOnly, draftPhase, hydrated, saveState])
+
+	// Where nothing persists the draft (a shared canvas has no storage), leaving the page would lose it: ask first.
+	const unsaved = !serverMode && !storageOutlivesPage()
+		&& hasDraftContent({ annotations: localAnnotations, generalNote, responses: Array.from(responses.entries()) })
+	useEffect(() => {
+		if (!unsaved) return
+		const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+		window.addEventListener('beforeunload', warn)
+		return () => window.removeEventListener('beforeunload', warn)
+	}, [unsaved])
 
 	const setResponse = useCallback((id: string, response: PlanResponse) => {
 		setResponses((prev) => {

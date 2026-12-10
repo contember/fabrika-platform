@@ -75,7 +75,7 @@ function hasResponseValue(entry: unknown): boolean {
 	return value !== null && value !== undefined
 }
 
-function hasDraftContent(state: object | null): boolean {
+export function hasDraftContent(state: object | null): boolean {
 	if (!state) return false
 	const { annotations, generalNote, responses } = draftContentSchema.parse(state)
 	return annotations.length > 0 || generalNote.trim().length > 0 || responses.some(hasResponseValue)
