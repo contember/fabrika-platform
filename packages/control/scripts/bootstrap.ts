@@ -55,7 +55,7 @@
  *   bun run scripts/bootstrap.ts --dry-run                                  # plan-only — graph + every step, no CF
  */
 
-import { deployCloudflareConfig } from '@fabrika/provider-cloudflare'
+import { deployCloudflareConfig, NAME_PREFIX_ENV, parseNamePrefix } from '@fabrika/provider-cloudflare'
 import { resolve } from 'node:path'
 
 const DRY_RUN = process.argv.includes('--dry-run')
@@ -131,6 +131,8 @@ async function main(): Promise<void> {
 		configPath: resolve(cwd, 'fabrika.config.ts'),
 		cwd,
 		dryRun: DRY_RUN,
+		// The installation's resource-name prefix, which `fabrika.config.ts` reads from the same variable.
+		namePrefix: parseNamePrefix(process.env[NAME_PREFIX_ENV]),
 		// This IS the platform deploying itself; an application deploy through the runner never gets this.
 		platformResources: 'allow',
 	})

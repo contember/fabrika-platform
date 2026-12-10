@@ -5,7 +5,7 @@
  * Optional: FABRIKA_CONTROL_ENV (defaults to prod).
  */
 
-import { deployCloudflareConfig, RUNNER_ROLLOUT_GRACE_S } from '@fabrika/provider-cloudflare'
+import { deployCloudflareConfig, NAME_PREFIX_ENV, parseNamePrefix, RUNNER_ROLLOUT_GRACE_S } from '@fabrika/provider-cloudflare'
 import { resolve } from 'node:path'
 
 const dryRun = process.argv.includes('--dry-run')
@@ -26,6 +26,8 @@ const main = async (): Promise<void> => {
 		configPath: resolve(cwd, 'fabrika-runner.config.ts'),
 		cwd,
 		dryRun,
+		// The installation's resource-name prefix, which its Control sends with every job too.
+		namePrefix: parseNamePrefix(process.env[NAME_PREFIX_ENV]),
 		// This IS the platform deploying itself; an application deploy through the runner never gets this.
 		platformResources: 'allow',
 		// A run in flight keeps its object's code until its container's rollout grace ends.

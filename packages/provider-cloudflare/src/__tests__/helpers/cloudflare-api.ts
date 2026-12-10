@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import type { CloudflareApiFetch } from '../../worker-secrets'
 
 export interface FakeCloudflareAccount {
@@ -10,6 +11,10 @@ export interface FakeCloudflareAccount {
 	 * for none, as a Worker outside Fabrika). Absent, the account holds no Worker the deploy names.
 	 */
 	readonly workers?: Readonly<Record<string, string | null>>
+	/** The Workers the Workers API answers by id: each id and the script name it holds. */
+	readonly workerIds?: Readonly<Record<string, string>>
+	/** The account's KV namespaces by title, each key with its stored text (an oblaka state namespace keys its state by env). */
+	readonly kv?: Readonly<Record<string, Readonly<Record<string, string>>>>
 	/** The DNS records of the account's zones. */
 	readonly dnsRecords?: ReadonlyArray<{ readonly name: string; readonly type: string }>
 	/** Every URL asked for, in order. */
@@ -56,6 +61,28 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 				{ type: 'secret_text', name: 'FABRIKA_PROXY_SECRET' },
 			]
 			return Promise.resolve(answer({ bindings, compatibility_date: '2025-05-25' }))
+		}
+		const byId = /^\/accounts\/[^/]+\/workers\/workers\/([^/]+)$/.exec(path)
+		if (byId !== null) {
+			const id = decodeURIComponent(byId[1] ?? '')
+			const name = account.workerIds?.[id]
+			return Promise.resolve(
+				name === undefined
+					? Response.json({ success: false, errors: [{ code: 10007, message: 'This Worker does not exist on your account.' }], result: null }, {
+						status: 404,
+					})
+					: answer({ id, name, tags: [] }),
+			)
+		}
+		const titles = Object.keys(account.kv ?? {})
+		if (/^\/accounts\/[^/]+\/storage\/kv\/namespaces$/.test(path)) {
+			return Promise.resolve(answer(titles.map((title, index) => ({ id: `kv-${index}`, title }))))
+		}
+		const bulk = /^\/accounts\/[^/]+\/storage\/kv\/namespaces\/kv-(\d+)\/bulk\/get$/.exec(path)
+		if (bulk !== null) {
+			const values = account.kv?.[titles[Number(bulk[1])] ?? ''] ?? {}
+			const asked = z.object({ keys: z.array(z.string()) }).parse(JSON.parse(typeof init.body === 'string' ? init.body : '{}'))
+			return Promise.resolve(answer({ values: Object.fromEntries(asked.keys.map((key) => [key, values[key] ?? null])) }))
 		}
 		if (path === '/zones') {
 			const name = parsed.searchParams.get('name') ?? ''

@@ -763,13 +763,24 @@ still `crm@stage`, and the hosts are the operator's. Control carries the prefix 
 application deploy and its own Cloudflare calls (secret writes, a rollback's code update, a files relocation); an
 application deploy refuses any name it binds or adopts that lacks it. Unset or empty is no prefix, so an installation
 created without one keeps its names, and a re-run of `init` refuses to change the prefix of an existing Environment,
-because oblaka adopts resources by name and a renamed resource starts empty. A malformed value fails every stage.
+because oblaka adopts resources by name and a renamed resource starts empty. A malformed value fails every stage. The
+installation's `fabrika.ref` must name a release that reads the variable: an older one ignores it and deploys under
+unprefixed names, and its runner, which does not know the prefix, refuses every job of a Control that sends one. A
+second installation in an account takes its own account label in `init` (such as `<account>-stg`), because the label
+keys the installer's env file, which holds the first installation's keys.
+
+The prefix protects the installation that carries it: no name it binds lacks the prefix. An installation without one
+still binds whatever name its applications declare, a prefixed installation's included, so two installations that must
+not reach each other both carry a prefix.
 
 An application deploy takes over no Worker of the account that another installation, or nothing of fabrika, deployed.
 Before any resource, the deploy reads the settings of the application Worker and its proxy (`<env>-<app>`,
 `<env>-<app>-proxy`, with the prefix): a Worker that exists and does not carry this installation's IAM issuer as its
-plain `FABRIKA_IAM_ISSUER` variable is refused, naming it. A Worker that does not exist is free. The issuer is the
-installation's own record of ownership, written by every deploy it ran. D1 databases, KV namespaces, R2 buckets and
+plain `FABRIKA_IAM_ISSUER` variable, and that the installation's oblaka state does not record under that name and id,
+is refused, naming it. A Worker that does not exist is free. The issuer is the installation's own record of ownership,
+written by every deploy it ran; the state records a Worker oblaka created for a first deploy that failed before it
+uploaded the application, which carries no variable yet, and a Worker the installation deployed before its issuer
+changed. D1 databases, KV namespaces, R2 buckets and
 queues carry no such mark: the prefix separates two installations' names, and within one installation the naming rule
 of ADR-0048 still decides (backlog 86).
 

@@ -221,6 +221,7 @@ export const cloudflareRunnerJobSchema = z.object({
 }).refine((job) => job.dryRun === true || isCanonicalCommit(job.ref))
 	.refine((job) => crossOriginsFit(job.crossOrigins ?? [], job.domain))
 	.refine((job) => job.dryRun === true || job.approvedAccess !== undefined)
+	.refine((job) => job.approvedAccess === undefined || job.approvedAccess.namePrefix === job.namePrefix)
 
 /**
  * Each origin once, never the environment's own domain: the rule the proxy manifest parser applies to the entry. A
@@ -333,7 +334,7 @@ const awaitWithSignal = async <T>(signal: AbortSignal, invoke: () => Promise<T>)
 	}
 }
 
-const runnerApprovedAccess = (environment: ProviderEnvironment): RunnerApprovedAccess | undefined =>
+const runnerApprovedAccess = (environment: ProviderEnvironment, namePrefix: string): RunnerApprovedAccess | undefined =>
 	environment.access === undefined
 		? undefined
 		: {
@@ -345,6 +346,7 @@ const runnerApprovedAccess = (environment: ProviderEnvironment): RunnerApprovedA
 			// Only a runner that builds in the sandbox knows this field, and the access is strict: an older runner, which
 			// imports the config beside the account token, refuses the run instead of running it (ADR-0086).
 			isolatedBuild: true,
+			...(namePrefix === '' ? {} : { namePrefix }),
 		}
 
 const buildJob = async (options: CloudflareControlOptions, input: ProviderDeployInput): Promise<CloudflareRunnerJob> => {
@@ -362,7 +364,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 	if (!input.dryRun && !isCanonicalCommit(ref)) {
 		throw new Error('Cloudflare deploy requires a canonical 40-character commit SHA')
 	}
-	const approvedAccess = runnerApprovedAccess(input.environment)
+	const approvedAccess = runnerApprovedAccess(input.environment, options.namePrefix ?? '')
 	const release = input.environment.access === undefined ? undefined : applicationRelease(input.environment.access)
 	// The deployer refuses it again from the contract it serves; this fails before the clone.
 	if (approvedAccess !== undefined) {

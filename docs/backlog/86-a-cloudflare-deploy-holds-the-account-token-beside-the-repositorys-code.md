@@ -46,8 +46,10 @@ What is still open:
   it is still not an ownership record.
 - Workers are the one exception: an application deploy refuses an existing application Worker or proxy that does not
   carry its installation's `FABRIKA_IAM_ISSUER` (`src/worker-ownership.ts`), so it takes over no Worker of another
-  installation or outside fabrika. D1, KV, R2 and queues carry no readable mark and are still adopted by name; oblaka's
-  state records which of them an installation created and are the candidate record for them.
+  installation or outside fabrika (or one its oblaka state records). D1, KV, R2 and queues carry no readable mark and are
+  still adopted by name; oblaka's state records which of them an installation created and is the candidate record for
+  them. A resource-name prefix bounds only the installation that carries it: an unprefixed installation's application
+  may still bind a prefixed installation's queue or database by name.
 - The bound is a name rule, not an account fact. The suffix rule refuses a legitimate app name that
   ends in a platform name (`crm-operations`), because without the platform's own env the two are
   indistinguishable; an ownership record makes the rule exact and lifts that refusal.

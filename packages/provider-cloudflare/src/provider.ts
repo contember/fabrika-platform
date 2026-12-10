@@ -897,7 +897,7 @@ const assertOwnedDomain = async (env: StepEnv): Promise<void> => {
  * Refuse a Worker the deploy would upload over that this installation does not own: the application Worker and its proxy
  * are checked by their remote names before any resource is provisioned, migrated or uploaded.
  */
-const assertOwnedWorkers = async (env: StepEnv): Promise<void> => {
+const assertOwnedWorkers = async (env: StepEnv, stateNamespace: string): Promise<void> => {
 	const { run, bounds } = env
 	const scripts = [`${runRemoteEnv(run)}-${applicationWorker(env.worker).options.name}`, ...(bounds.proxy === null ? [] : [bounds.proxy])]
 	if (run.dryRun) {
@@ -906,7 +906,8 @@ const assertOwnedWorkers = async (env: StepEnv): Promise<void> => {
 	}
 	assertRunning(run.signal)
 	const api = { accountId: env.credentials.accountId, apiToken: env.credentials.apiToken, fetch: env.cf.cloudflareApi }
-	await assertWorkersOwned(api, managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? '', scripts, run.signal)
+	const issuer = managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? ''
+	await assertWorkersOwned(api, issuer, scripts, { namespace: stateNamespace, env: runRemoteEnv(run) }, run.signal)
 }
 
 /**
@@ -999,7 +1000,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			// Before any resource or migration: an application takes over no Worker of another installation or outside
 			// Fabrika, and no hostname another Worker or a DNS record holds.
 			if (env.platformResources === 'refuse') {
-				await assertOwnedWorkers(env)
+				await assertOwnedWorkers(env, stateNamespace(config, run))
 				await assertOwnedDomain(env)
 			}
 			assertRunning(signal)

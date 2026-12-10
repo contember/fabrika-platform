@@ -3225,7 +3225,7 @@ describe('a Worker of the account this installation does not own', () => {
 	const handed = { FABRIKA_IAM_ISSUER: ISSUER }
 	const touched = (): string[] => rec.commands.filter((command) => command.command === 'wrangler').map((command) => command.args.join(' '))
 	const refusal = (script: string): string =>
-		`cloudflare: the Worker ${script} already exists in the account and this installation does not own it (its FABRIKA_IAM_ISSUER is not this installation's); the deploy does not take it over. Give the application another id or environment, or remove that Worker`
+		`cloudflare: the Worker ${script} already exists in the account and this installation does not own it (it carries no FABRIKA_IAM_ISSUER of this installation, and the installation's state does not record it); the deploy does not take it over. Give the application another id or environment`
 
 	test("a Worker outside Fabrika under the application's name is refused before any resource, migration or Worker", async () => {
 		const result = await deploy(rec, config(), { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi({ workers: { 'stage-demo': null } }) })
@@ -3254,6 +3254,37 @@ describe('a Worker of the account this installation does not own', () => {
 			'/client/v4/accounts/acc-1/workers/scripts/stage-demo-proxy/settings',
 		])
 		expect((await deploy(rec, config(), { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi({}) })).status).toBe('succeeded')
+	})
+
+	test("a Worker oblaka created for a deploy that failed before uploading it is owned through the installation's state", async () => {
+		// oblaka creates the Worker with a placeholder version, which carries no mark, and records it in its state; the
+		// retry finds it unmarked.
+		const state = (worker: { id: string; name: string }): string => JSON.stringify({ version: 1, resources: { 'worker:demo': worker } })
+		const account = (recorded: string, kv: Record<string, Record<string, string>>) =>
+			fakeCloudflareApi({ workers: { 'stage-demo': null }, workerIds: { 'w-1': recorded }, kv })
+		const retry = await deploy(rec, config(), {
+			managedEnvironment: handed,
+			cloudflareApi: account('stage-demo', { 'demo-state': { stage: state({ id: 'w-1', name: 'stage-demo' }) } }),
+		})
+		expect(retry.status).toBe('succeeded')
+
+		// The record proves nothing when its id now names another Worker, when it is another env's or another
+		// installation's state, or when the namespace holds no state.
+		const refusedWith = async (cloudflareApi: ReturnType<typeof fakeCloudflareApi>): Promise<string | undefined> =>
+			stepError(await deploy(rec, config(), { managedEnvironment: handed, cloudflareApi }), 'provision-resources')
+		expect(await refusedWith(account('stage-other', { 'demo-state': { stage: state({ id: 'w-1', name: 'stage-demo' }) } }))).toBe(
+			refusal('stage-demo'),
+		)
+		expect(await refusedWith(account('stage-demo', { 'demo-state': { prod: state({ id: 'w-1', name: 'stage-demo' }) } }))).toBe(
+			refusal('stage-demo'),
+		)
+		expect(await refusedWith(account('stage-demo', { 'stg-demo-state': { stage: state({ id: 'w-1', name: 'stage-demo' }) } }))).toBe(
+			refusal('stage-demo'),
+		)
+		expect(await refusedWith(account('stage-demo', {}))).toBe(refusal('stage-demo'))
+		expect(await refusedWith(account('stage-demo', { 'demo-state': { stage: 'not json' } }))).toBe(
+			'cloudflare: reading the oblaka state demo-state: not an oblaka state',
+		)
 	})
 
 	test('a deploy that names no issuer owns no existing Worker', async () => {

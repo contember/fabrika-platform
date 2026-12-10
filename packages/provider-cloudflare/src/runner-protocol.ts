@@ -2,6 +2,7 @@ import { contractArtifactSchema } from '@fabrika/app/contract'
 import { type ContractArtifact, isDigest, isManagedCredential, parseApplicationObjects } from '@fabrika/auth-core'
 import { FRAMEWORK_RELEASE_PATTERN } from '@fabrika/provider-contract'
 import { z } from 'zod'
+import { isNamePrefix } from './platform-names'
 
 /** How the runner, and the check step after the tests, install a checkout: the dependencies its `bun.lock` pins. */
 export const CHECKOUT_INSTALL_ARGS: readonly string[] = ['install', '--frozen-lockfile']
@@ -137,6 +138,12 @@ export interface RunnerApprovedAccess {
 	 * checkout's code beside the account token. A runner that knows it always builds isolated, with or without it.
 	 */
 	readonly isolatedBuild?: true
+	/**
+	 * The installation's resource-name prefix, the same as the job's `namePrefix`. A runner older than the prefix would
+	 * drop the job's field and deploy under unprefixed names, which another installation of the account may hold; since
+	 * this object is strict, it refuses the job instead.
+	 */
+	readonly namePrefix?: string
 }
 
 export const runnerApprovedAccessSchema = z.object({
@@ -146,6 +153,7 @@ export const runnerApprovedAccessSchema = z.object({
 	framework: z.string().regex(FRAMEWORK_RELEASE_PATTERN).optional(),
 	checker: z.string().regex(FRAMEWORK_RELEASE_PATTERN).optional(),
 	isolatedBuild: z.literal(true).optional(),
+	namePrefix: z.string().min(1).refine(isNamePrefix).optional(),
 })
 	.strict()
 	.transform((access, context): RunnerApprovedAccess => {
@@ -161,6 +169,7 @@ export const runnerApprovedAccessSchema = z.object({
 			...(access.framework === undefined ? {} : { framework: access.framework }),
 			...(access.checker === undefined ? {} : { checker: access.checker }),
 			...(access.isolatedBuild === undefined ? {} : { isolatedBuild: access.isolatedBuild }),
+			...(access.namePrefix === undefined ? {} : { namePrefix: access.namePrefix }),
 		}
 	})
 

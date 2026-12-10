@@ -917,7 +917,19 @@ describe('Cloudflare control provider', () => {
 		const prefixed = await jobsWith('stg-')
 		expect(prefixed.map((job) => job.namePrefix)).toEqual(['stg-'])
 		expect(cloudflareRunnerJobSchema.safeParse(prefixed[0]).success).toBe(true)
-		expect((await jobsWith(undefined)).map((job) => 'namePrefix' in job)).toEqual([false])
+		const unprefixed = await jobsWith(undefined)
+		expect(unprefixed.map((job) => 'namePrefix' in job)).toEqual([false])
+		// The strict approved access carries it too: a runner older than the prefix, which would drop the job's field and
+		// deploy under another installation's names, refuses the job; a job without a prefix still reaches it.
+		expect(prefixed[0]?.approvedAccess?.namePrefix).toBe('stg-')
+		expect(unprefixed[0]?.approvedAccess === undefined || !('namePrefix' in unprefixed[0].approvedAccess)).toBe(true)
+		const olderRunner = runnerApprovedAccessSchema.innerType().omit({ namePrefix: true }).strict()
+		expect(olderRunner.safeParse(prefixed[0]?.approvedAccess).success).toBe(false)
+		expect(olderRunner.safeParse(unprefixed[0]?.approvedAccess).success).toBe(true)
+		// The two copies must agree.
+		const { namePrefix: _dropped, ...withoutPrefix } = prefixed[0] ?? {}
+		expect(cloudflareRunnerJobSchema.safeParse(withoutPrefix).success).toBe(false)
+		expect(cloudflareRunnerJobSchema.safeParse({ ...unprefixed[0], namePrefix: 'stg-' }).success).toBe(false)
 		expect((await jobsWith('')).map((job) => 'namePrefix' in job)).toEqual([false])
 		// Every name the runner derives carries it, so the job's schema refuses anything but a prefix.
 		for (const namePrefix of ['', 'stg', 'Stg-', 'stg--', '-stg-', 'stg_', 'abcdefghi-', '1stg-']) {
