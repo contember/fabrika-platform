@@ -12,7 +12,7 @@ import { mintFromGrant } from '../agent-grant'
 import { createPostgresIamRepositories, type IamRepositories, type OAuthGrantRow } from '../db'
 import { prop } from '../json'
 import { mintForGrant } from '../oauth'
-import { startDeviceAuthorization } from '../oauth-device'
+import { normalizeUserCode, startDeviceAuthorization, userCodeHash } from '../oauth-device'
 import type { AuditEventInput } from '../repositories/audit'
 import { unixNow } from '../repositories/sql'
 import { hashToken } from '../secret'
@@ -399,6 +399,31 @@ for (const engine of engines) {
 			const endsAt = (await a.repositories.oauth.grant(grantId))?.expires_at ?? 0
 			expect(endsAt).toBeGreaterThanOrEqual(before + 7 * DAY)
 			expect(endsAt).toBeLessThanOrEqual(after + 7 * DAY)
+		})
+
+		test('an approval longer than the request, as an older IAM writes one, is redeemed for no longer than requested', async () => {
+			const DAY = 86_400
+			const a = await agentFixture(engine.repositories(), { sessionSeconds: 40 * DAY })
+			const { deviceCode, userCode } = await a.started({ scope: 'read', lifetime: '3600' })
+			const now = unixNow()
+			// An older IAM's page ignores the requested lifetime and approves a week.
+			const approved = await a.repositories.oauth.approveDeviceAuthorization(
+				await userCodeHash(normalizeUserCode(userCode) ?? ''),
+				{ principalId: a.f.principal.id, sessionId: a.f.sessionId, grantExpiresAt: now + 7 * DAY },
+				now,
+			)
+			expect(approved).toBe(true)
+			const access = field(await json(await a.poll(deviceCode)), 'access_token')
+			const grantId = parseAccessClaims(decodeJwt(String(access)))?.oauth?.grantId ?? ''
+			expect((await a.repositories.oauth.grant(grantId))?.expires_at).toBeLessThanOrEqual(unixNow() + 3600)
+		})
+
+		test('a grant written for longer than thirty days mints nothing, however it was written', async () => {
+			const DAY = 86_400
+			const a = await agentFixture(engine.repositories(), { sessionSeconds: 40 * DAY })
+			const now = unixNow()
+			expect((await a.directGrant('read', { expiresAt: now + 30 * DAY })).token).toBeString()
+			await expect(a.directGrant('read', { expiresAt: now + 30 * DAY + 1 })).rejects.toThrow('the grant minted no resource token')
 		})
 
 		test('a 30-day grant ends with its sign-in when that ends first', async () => {

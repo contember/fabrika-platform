@@ -292,7 +292,8 @@ export async function redeemDeviceCode(
 		resources: JSON.stringify(request.resources),
 		scopes: JSON.stringify(request.scopes),
 		created_at: now,
-		expires_at: attempt.grant_expires_at,
+		// An approval that ignored the request (an older IAM's page, during a rolling deploy) still ends no later than asked.
+		expires_at: request.lifetime === null ? attempt.grant_expires_at : Math.min(attempt.grant_expires_at, now + request.lifetime),
 		revoked_at: null,
 		agent_label: attempt.agent_label,
 		passkey_confirmed_at: attempt.passkey_confirmed_at,
