@@ -145,7 +145,12 @@ export async function cloudflareList(options: WorkerSecretsOptions, what: string
 		}
 		const info = resultInfoSchema.safeParse(envelope.result_info)
 		if (!info.success || info.data.page !== page) throw new Error(`cloudflare: ${what}: unexpected response (page ${page} of the list)`)
-		if (info.data.page * info.data.per_page >= info.data.total_count) return items
+		if (info.data.page * info.data.per_page >= info.data.total_count) {
+			if (items.length < info.data.total_count) {
+				throw new Error(`cloudflare: ${what}: the list counts ${info.data.total_count} items, its pages hold ${items.length}`)
+			}
+			return items
+		}
 		if (envelope.result.length === 0) throw new Error(`cloudflare: ${what}: page ${page} is empty, though the list counts more items`)
 	}
 }
