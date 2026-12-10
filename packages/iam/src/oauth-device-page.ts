@@ -361,7 +361,9 @@ function decisionFields({ longest, requested }: LifetimeBounds, sessionEnd: numb
 		? `<p>It asks for access for <strong>${LIFETIME_LABELS[requested]}</strong>; this access lasts <strong>${
 			LIFETIME_LABELS[longest]
 		}</strong> at most.</p>`
-		: `<p>It asks for access for <strong>${LIFETIME_LABELS[requested]}</strong>. You can allow that or a shorter time.</p>`
+		: `<p>It asks for access for <strong>${LIFETIME_LABELS[requested]}</strong>.${
+			offered.length > 1 ? ' You can allow that or a shorter time.' : ''
+		}</p>`
 	return `${asked}<fieldset><legend>Access lasts</legend>${lifetimes.join('')}</fieldset>
 		<p>Access ends earlier if this sign-in ends first, at <strong>${new Date(sessionEnd * 1000).toISOString()}</strong>, and whenever it is revoked.</p>
 		<div class="actions"><button name="decision" value="approve">Allow</button>

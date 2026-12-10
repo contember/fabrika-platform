@@ -403,6 +403,12 @@ describe('the device page', () => {
 				+ '<label class="choice"><input type="radio" name="lifetime" value="86400" checked> 24 hours</label></fieldset>',
 		)
 		expect(consent).not.toContain('value="604800"')
+
+		// An hour has no shorter choice, so the page offers none.
+		const hour = await started('deploy:alpha', [['lifetime', '3600']])
+		const only = await (await page({ user_code: hour.user_code })).text()
+		expect(only).toContain('<p>It asks for access for <strong>1 hour</strong>.</p>')
+		expect(only).toContain('<input type="radio" name="lifetime" value="3600" checked> 1 hour</label></fieldset>')
 	})
 
 	test('caps a requested lifetime above the longest the request may have, and says so', async () => {
