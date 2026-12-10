@@ -342,10 +342,10 @@ Known gaps:
   The envelope carries no associated data: what ties a value to its application and name is the row's scope and label,
   checked on every read (`getSecretForPurpose`), so a writer of Control's database who moves a sealed value into
   another row moves the secret with it; binding the value to its row is deferred
-  ([backlog 300](../backlog/300-a-vault-value-is-not-bound-to-its-row.md)). The KEK is rotated with Control stopped by
-  `rotate-vault-key`, which re-wraps every row in one transaction and succeeds only when every row opens with the new
-  key and none with the old one ([runbook](key-rotation.md#the-vault-key-kek)). It runs on Zerops only: on Cloudflare
-  no command rotates the KEK.
+  ([backlog 300](../backlog/300-a-vault-value-is-not-bound-to-its-row.md)). The KEK is rotated by `rotate-vault-key`, which re-wraps
+  every row in one batch and succeeds only when every row opens with the new key and none with the old one
+  ([runbook](key-rotation.md#the-vault-key-kek)). On Zerops it runs with Control stopped; on Cloudflare it reaches D1
+  over the HTTP API right after Control takes the new key, and a row written under the old key meanwhile fails the run.
 - **Not every credential is in the vault.** Queued IAM mail (reset, enrollment and invitation links) is stored in
   plain text in Control's database until it is sent
   ([backlog 202](../backlog/202-relayed-mail-content-is-plaintext-at-rest.md)).

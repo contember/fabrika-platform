@@ -23,7 +23,7 @@
 // FABRIKA_CONTROL_VAULT_KEY provisioning (real CF): generate 32 random bytes, base64 them, and set the Worker
 // secret once per environment:
 //   `head -c 32 /dev/urandom | base64 | wrangler secret put FABRIKA_CONTROL_VAULT_KEY`
-// Locally it goes in `.dev.vars`. Rotating it is `src/bun/rotate-vault-key.ts`, run with Control stopped
+// Locally it goes in `.dev.vars`. Rotating it is `src/bun/rotate-vault-key.ts`, on Postgres with Control stopped, on D1 over the HTTP API
 // (docs/reference/key-rotation.md). Losing it makes every vault value unrecoverable (by design).
 
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
