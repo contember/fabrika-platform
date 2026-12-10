@@ -48,7 +48,10 @@ export interface WaitOptions<T> {
 	 * already did that read — see `alreadyProbed`), again once the socket opens —
 	 * closing the race where the event lands between the two — and whenever a
 	 * frame asks for a recheck. A probe that rejects is dropped: the socket, not
-	 * the probe, is what the wait ultimately hangs on.
+	 * the probe, is what the wait ultimately hangs on. A socket that closes or
+	 * errors waits for a probe in flight, and that probe's answer settles the
+	 * wait, so a probe that consumes what it reads never loses it to a dropped
+	 * connection. A failing frame and the deadline do not wait.
 	 */
 	probe?(): Promise<{ value: T } | undefined>
 	/**
@@ -126,6 +129,8 @@ function connectAndWait<T>(
 		}
 
 		let settled = false
+		let probing = 0
+		let dropped: WaitError | null = null
 		// The value is wrapped so a settling `T` of any shape stays distinguishable.
 		const finish = (outcome: { value: T } | Error) => {
 			if (settled) return
@@ -138,11 +143,27 @@ function connectAndWait<T>(
 
 		const timer = setTimeout(() => finish(new WaitError(messages.timeout, 'timeout', false)), remainingMs)
 
+		// A probe may consume what it read, so its answer outranks a dropped connection; the deadline does not wait.
+		const drop = (error: WaitError) => {
+			if (probing === 0) finish(error)
+			else dropped ??= error
+		}
+
 		const runProbe = () => {
-			if (!options.probe) return
-			options.probe().then((result) => {
+			const probe = options.probe
+			if (!probe) return
+			let read: Promise<{ value: T } | undefined>
+			try {
+				read = probe()
+			} catch {
+				return
+			}
+			probing++
+			read.catch(() => undefined).then((result) => {
+				probing--
 				if (result) finish(result)
-			}).catch(() => {})
+				else if (probing === 0 && dropped !== null) finish(dropped)
+			})
 		}
 
 		socket.onopen = () => runProbe()
@@ -157,8 +178,8 @@ function connectAndWait<T>(
 			else runProbe()
 		}
 
-		socket.onerror = () => finish(new WaitError(messages.connectionFailed, 'connection-failed', true))
-		socket.onclose = () => finish(new WaitError(messages.closed, 'closed', true))
+		socket.onerror = () => drop(new WaitError(messages.connectionFailed, 'connection-failed', true))
+		socket.onclose = () => drop(new WaitError(messages.closed, 'closed', true))
 	})
 }
 

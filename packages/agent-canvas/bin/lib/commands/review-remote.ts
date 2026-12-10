@@ -22,6 +22,7 @@ import { loadShareConfig } from '../../../daemon/src/share.ts'
 import { VERSION } from '../config.ts'
 
 const KEEPALIVE_MS = 30_000
+const AGENT_CALL_TIMEOUT_MS = 30_000
 
 /**
  * A remote review project as this machine knows it: where it lives, the key that seals its threads and the token that
@@ -178,6 +179,8 @@ export class RemoteReviewBackend {
 			},
 			...(body === undefined ? {} : { body: JSON.stringify(body) }),
 			redirect: 'manual',
+			// A claim in flight holds a dropped wait open until it answers, so a hung request must end.
+			signal: AbortSignal.timeout(AGENT_CALL_TIMEOUT_MS),
 		})
 		const result: unknown = await response.json().catch(() => null)
 		if (!response.ok) {
