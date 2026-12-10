@@ -127,7 +127,7 @@ export const cs: Catalog = {
 			codeLabel: 'Kód',
 			submit: 'Ověřit',
 			invalidCode: 'Tento kód neplatí. Zadejte aktuální kód, nebo záložní kód, který jste ještě nepoužili.',
-			throttled: 'Příliš mnoho chybných kódů. Počkejte 15 minut a zkuste to znovu.',
+			throttled: 'Příliš mnoho chybných kódů. Další kód z aplikace zadejte až za 15 minut. Záložní kód, který jste ještě nepoužili, platí hned.',
 			appCodesUnavailable: 'Kódy z ověřovací aplikace tu teď nejde ověřit. Použijte záložní kód, nebo se obraťte na administrátora.',
 			startOver: 'Přihlásit se znovu',
 			enrolTitle: 'Nastavit dvoufázové přihlášení',
