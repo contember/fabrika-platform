@@ -126,8 +126,9 @@ export async function cloudflareResult(
 }
 
 /**
- * Every item of a paged list, page by page as each answer's `result_info` describes it. An answer without that
- * metadata, or a page that ends the items early, fails: a check that missed a later page would read its items as absent.
+ * Every item of a paged list. With `result_info`, its pages are followed as it describes them, since the API may answer
+ * fewer per page than asked. Without it, a page shorter than the size asked for is the last; a full one cannot tell
+ * whether another follows, so it fails: a check that missed a later page would read its items as absent.
  */
 export async function cloudflareList(options: WorkerSecretsOptions, what: string, url: string, signal: AbortSignal): Promise<unknown[]> {
 	const items: unknown[] = []
@@ -136,11 +137,14 @@ export async function cloudflareList(options: WorkerSecretsOptions, what: string
 		paged.searchParams.set('page', String(page))
 		paged.searchParams.set('per_page', String(LIST_PAGE_SIZE))
 		const envelope = await cloudflareEnvelope(options, what, paged.toString(), { method: 'GET', signal })
-		const info = resultInfoSchema.safeParse(envelope?.result_info)
-		if (envelope === null || !Array.isArray(envelope.result) || !info.success || info.data.page !== page) {
-			throw new Error(`cloudflare: ${what}: unexpected response (page ${page} of the list)`)
-		}
+		if (envelope === null || !Array.isArray(envelope.result)) throw new Error(`cloudflare: ${what}: unexpected response (page ${page} of the list)`)
 		items.push(...envelope.result)
+		if (envelope.result_info === undefined || envelope.result_info === null) {
+			if (envelope.result.length < LIST_PAGE_SIZE) return items
+			throw new Error(`cloudflare: ${what}: page ${page} of the list is full and does not say whether another page follows`)
+		}
+		const info = resultInfoSchema.safeParse(envelope.result_info)
+		if (!info.success || info.data.page !== page) throw new Error(`cloudflare: ${what}: unexpected response (page ${page} of the list)`)
 		if (info.data.page * info.data.per_page >= info.data.total_count) return items
 		if (envelope.result.length === 0) throw new Error(`cloudflare: ${what}: page ${page} is empty, though the list counts more items`)
 	}

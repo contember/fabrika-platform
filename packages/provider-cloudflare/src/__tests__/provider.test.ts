@@ -3612,27 +3612,34 @@ describe('a Worker or queue of another installation that an application binds by
 		}
 	})
 
-	test('every page of the queue list is read, and a list that does not say where it ends fails the deploy', async () => {
+	test('every page of the queue list is read, and a full page that does not say whether another follows fails the deploy', async () => {
 		const queues = [
 			{ queue_name: 'stage-a' },
 			{ queue_name: 'stage-b' },
 			{ queue_name: 'stage-other-jobs', consumers: ['stage-other'] },
 		]
+		const workers = { ...own, 'stage-other': OTHER_ISSUER }
 		const seen: string[] = []
-		const paged = fakeCloudflareApi({ workers: { ...own, 'stage-other': OTHER_ISSUER }, queues, queuesPerPage: 2, seen })
+		const paged = fakeCloudflareApi({ workers, queues, queuesPerPage: 2, seen })
 		const [app, subject] = queueReferences('stage-other-jobs')[0] ?? [naming({}), '']
 		expect(stepError(await deploy(rec, app, asApplication(paged)), 'provision-resources')).toBe(foreignQueue(subject, 'stage-other'))
 		expect(seen.filter((url) => url.includes('/queues')).map((url) => new URL(url).search)).toEqual(['?page=1&per_page=100', '?page=2&per_page=100'])
 
-		const fake = fakeCloudflareApi({ workers: own, queues })
-		const unpaged: CloudflareApiFetch = (url, init) =>
+		// A list that answers no `result_info`: a page shorter than asked for is the last, a full one leaves it open.
+		const fake = fakeCloudflareApi({ workers })
+		const unpaged = (listed: readonly unknown[]): CloudflareApiFetch => (url, init) =>
 			new URL(url).pathname.endsWith('/queues')
-				? Promise.resolve(Response.json({ success: true, errors: [], messages: [], result: [] }))
+				? Promise.resolve(Response.json({ success: true, errors: [], messages: [], result: listed }))
 				: fake(url, init)
-		expect(stepError(await deploy(rec, app, asApplication(unpaged)), 'provision-resources')).toBe(
-			'cloudflare: reading the queues of the account: unexpected response (page 1 of the list)',
+		const listed = (queue: string, consumers: readonly string[]) => ({ queue_name: queue, consumers: consumers.map((script) => ({ script })) })
+		const short = [listed('stage-a', []), listed('stage-other-jobs', ['stage-other'])]
+		expect(stepError(await deploy(rec, app, asApplication(unpaged(short))), 'provision-resources')).toBe(foreignQueue(subject, 'stage-other'))
+		const free = [listed('stage-a', []), listed('stage-other-jobs', [])]
+		expect((await deploy(rec, app, asApplication(unpaged(free)))).status).toBe('succeeded')
+		const full = Array.from({ length: 100 }, (_, index) => listed(`stage-q${index}`, []))
+		expect(stepError(await deploy(rec, app, asApplication(unpaged(full))), 'provision-resources')).toBe(
+			'cloudflare: reading the queues of the account: page 1 of the list is full and does not say whether another page follows',
 		)
-		expect(rec.provisions).toEqual([])
 	})
 
 	test('a Worker the API cannot read fails the deploy rather than passing', async () => {
