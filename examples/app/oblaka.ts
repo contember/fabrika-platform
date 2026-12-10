@@ -4,8 +4,11 @@ import config from './fabrika.config'
 import { contract } from './fabrika.contract'
 import { tables } from './src/db/tables'
 
-/** Where `bun run dev` in `packages/iam` serves IAM, the issuer of the local run's tokens. */
-const LOCAL_IAM_ORIGIN = 'http://localhost:18191'
+/**
+ * Where `bun run dev` here serves IAM (`lopata.config.ts`: the host `iam.localhost` on this run's port), the issuer of the
+ * local run's tokens. IAM's config names the same origin when generated with `FABRIKA_IAM_LOCAL_ISSUER` set to it.
+ */
+const LOCAL_IAM_ORIGIN = 'http://iam.localhost:18190'
 
 // A local run of the proxy + app composition a deploy builds, over IAM's service binding. A deploy never reads this
 // file: the deployer composes the same Workers from the config and the contract itself.

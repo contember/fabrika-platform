@@ -126,6 +126,21 @@ const controlUrl = (source: EnvironmentSource): string | undefined => {
 	return raw
 }
 
+/** Where `bun run dev` of this package serves IAM. */
+const LOCAL_ISSUER = 'http://localhost:18191'
+
+/**
+ * The issuer of a local run: `FABRIKA_IAM_LOCAL_ISSUER` when the run serves IAM elsewhere (the standalone example serves
+ * it on `iam.localhost` beside the proxy), else `LOCAL_ISSUER`. It is the origin a browser reaches IAM at: a token's
+ * `iss` names it, and a proxy composed with it as its IAM origin sends a login there.
+ */
+const localIssuer = (source: EnvironmentSource): string => {
+	const raw = source['FABRIKA_IAM_LOCAL_ISSUER']
+	if (raw === undefined || raw === '') return LOCAL_ISSUER
+	if (!isHttpOrigin(raw)) throw new Error('FABRIKA_IAM_LOCAL_ISSUER must be an http or https origin, with no path and no trailing slash')
+	return raw
+}
+
 /**
  * IAM's `OAUTH_CONFIG` on a Cloudflare installation: the command-line client's resources on the console's origin,
  * recomputed on every deploy so a release that changes the presets converges with no other step, with the console's
@@ -233,7 +248,7 @@ const buildVars = (config: RemoteConfig | 'local', source: EnvironmentSource): R
 			HUMAN_EMAILS: '[]',
 			IAM_BOOTSTRAP_ADMINS: '[]',
 			OAUTH_CONFIG: source['FABRIKA_IAM_OAUTH_CONFIG'] ?? '',
-			ISSUER: 'http://localhost:18191',
+			ISSUER: localIssuer(source),
 			// Password-only locally. OIDC is now FATAL when half-configured (one rule on both engines),
 			// and a `wrangler dev` has no client id or secret to give it.
 			OIDC_ENABLED: 'false',

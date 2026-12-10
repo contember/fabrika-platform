@@ -494,7 +494,7 @@ repair tick, and IAM, over service bindings
 ([ADR-0065](../decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md)):
 
 ```bash
-cd packages/iam && bun run oblaka
+cd packages/iam && FABRIKA_IAM_LOCAL_ISSUER=http://iam.localhost:18190 bun run oblaka
 cd ../../examples/app && bun run build:web && bun run oblaka && bun run dev
 ```
 
@@ -508,7 +508,10 @@ the local composition does not bake it as a deploy does, and a proxy bundle with
 one copy of `oblaka-iac`, because oblaka recurses only into Workers of its own class. Lopata must show `APP -> example-app`, `IAM -> propustka-worker (PropustkaApplication)`,
 `FABRIKA_APPLICATION -> FabrikaApplication` and `FABRIKA_FILES (example-app-files)`; the app Worker config has no
 public route and sets `workers_dev: false` and `preview_urls: false`. `lopata.config.ts` gives the app Worker the local
-host `app.localhost`, so a request can skip the proxy, and IAM `iam.localhost`.
+host `app.localhost`, so a request can skip the proxy, and IAM `iam.localhost`. IAM's issuer is therefore
+`http://iam.localhost:18190`: the example's `oblaka.ts` composes the proxy and the application with it, and IAM's config
+names it because `FABRIKA_IAM_LOCAL_ISSUER` was set when it was generated. Without that variable IAM issues as
+`http://localhost:18191`, where its own `bun run dev` serves it, and the proxy refuses every token of the run.
 
 Before the application boots, IAM's D1 needs its migrations, the example's schema reconciled for `example-app@local`
 (`PUT /admin/apps/example-app@local/schema`), and the `review` job's workload key (`workloads.issueKey` on
@@ -528,8 +531,8 @@ An application outside this repository runs IAM from the published `@fabrika/iam
 `dir` is `.` and its `main` and D1 `migrationsDir` are relative, and oblaka resolves them against the working
 directory, so the application resolves them against the package's directory (`dirname` of the resolved
 `@fabrika/iam/package.json`) or generates IAM's config from there. Locally (`env: 'local'`) IAM's issuer is
-`http://localhost:18191`; a stack that serves IAM elsewhere sets `ISSUER` to its origin, the `iamOrigin` it composes
-the application with. Importing the module also evaluates its default `defineApp`, which reads `FABRIKA_EMAIL_*` and
+`http://localhost:18191`; a stack that serves IAM elsewhere passes its origin as `FABRIKA_IAM_LOCAL_ISSUER` in the
+builder's environment source, and composes the application with the same origin as `iamOrigin`. Importing the module also evaluates its default `defineApp`, which reads `FABRIKA_EMAIL_*` and
 `FABRIKA_IAM_*_ENABLED` from the environment and throws on an invalid set. The object
 reads its bindings' methods without `in`, which a Lopata service-binding stub does not answer. The application runtime
 itself is also witnessed in Lopata by `packages/app/src/__tests__/cloudflare-runtime.test.ts`, which runs the Worker, its
