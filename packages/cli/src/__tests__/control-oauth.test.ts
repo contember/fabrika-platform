@@ -238,8 +238,11 @@ describe('fabrika control auth device', () => {
 		expect(deps.notes.join('\n')).toContain('It asks for 24h; the person who approves may pick a shorter time.')
 
 		const admin = fakeInstallation()
-		await authorizeAdminDevice(CONSOLE, dependencies(admin, memoryHelper().helper), 3600)
+		const adminDeps = dependencies(admin, memoryHelper().helper)
+		await authorizeAdminDevice(CONSOLE, adminDeps, 3600)
 		expect(admin.starts[0]?.getAll('lifetime')).toEqual(['3600'])
+		// No lifetime is shorter than an hour, so nothing promises a shorter choice.
+		expect(adminDeps.notes).toContain('It asks for 1h. The code expires in 5 minutes.')
 	})
 
 	test('--lifetime takes hours or days naming a lifetime IAM offers the command line, an hour alone for admin', () => {

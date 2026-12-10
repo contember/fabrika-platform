@@ -338,8 +338,11 @@ export function parseDeviceLifetime(raw: string, admin: boolean): OAuthDeviceGra
 }
 
 /** What the person running the command reads about the grant's lifetime. */
-const lifetimeNote = (lifetime: OAuthDeviceGrantLifetime | undefined, fallback: string): string =>
-	lifetime === undefined ? fallback : `It asks for ${lifetimeFlag(lifetime)}; the person who approves may pick a shorter time.`
+function lifetimeNote(lifetime: OAuthDeviceGrantLifetime | undefined, fallback: string): string {
+	if (lifetime === undefined) return fallback
+	const shorter = OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS.some((seconds) => seconds < lifetime)
+	return shorter ? `It asks for ${lifetimeFlag(lifetime)}; the person who approves may pick a shorter time.` : `It asks for ${lifetimeFlag(lifetime)}.`
+}
 
 /**
  * The device grant: start it for the preset's resources, tell the person where to approve it, poll until they do, and

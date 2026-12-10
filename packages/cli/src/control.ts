@@ -694,7 +694,8 @@ const runAuthDevice = async (flags: Flags, env: Readonly<Record<string, string |
 	if (preset !== null && preset !== 'create' && (app === undefined || !APP_ID.test(app))) {
 		throw new Error(`--preset=${preset} needs --app=<application id>`)
 	}
-	const rawLifetime = optional(flags, 'lifetime')
+	// Read raw, not through `optional`: an empty `--lifetime=` (an unset shell variable) is refused, not dropped.
+	const rawLifetime = flags.values.get('lifetime')
 	const lifetime = rawLifetime === undefined ? undefined : parseDeviceLifetime(rawLifetime, admin)
 	const helper = env[CREDENTIAL_HELPER_VARIABLE]?.trim()
 	if (helper === undefined || helper === '') {
