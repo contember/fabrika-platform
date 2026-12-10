@@ -32,6 +32,7 @@ export const WORKLOAD_KEY_ROTATE_BELOW_SECONDS = MAX_KEY_LIFETIME_SECONDS / 2
 /**
  * IAM's `workloads.issueKey`, as Control reaches it with the installation's provisioning key. IAM revokes every key of
  * the workload except `keep` and the new one, so a key issued by an attempt whose record failed never outlives the next.
+ * With `keep`, IAM refuses (409) while another key is younger than two minutes, which a racing issuer may still record.
  */
 export interface WorkloadKeyIssuer {
 	issue(input: {

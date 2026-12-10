@@ -4,6 +4,7 @@ import { uuidv7 } from '@fabrika/platform'
 import { principalStatus } from '../db'
 import { keyExpiryProblem } from '../issue'
 import { unixNow } from '../repositories/sql'
+import { WORKLOAD_KEY_IN_FLIGHT_SECONDS } from '../repositories/workloads'
 import { generateToken, hashToken } from '../secret'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
 
@@ -15,7 +16,8 @@ const APP_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
  * of an application that consumes this application's exports. The principal is created on first use; what the key
  * may do is the app's reconciled declaration of the workload, never part of this request. The key the caller recorded
  * as active (`keep`) stays valid, so the version still running keeps working until the caller has recorded the new one;
- * every other key of the workload is an orphan of an attempt whose record failed, and is revoked.
+ * every other key of the workload is an orphan of an attempt whose record failed, and is revoked. With `keep`, the
+ * issuance is a compare-and-set: while another key is younger than `WORKLOAD_KEY_IN_FLIGHT_SECONDS` it is refused (409).
  */
 const workloadNameRule = {
 	job: 'a workload name is a contract name (a letter, then letters, digits or _, at most 64)',
@@ -62,6 +64,12 @@ export async function issueWorkloadKeyUseCase(c: AdminContext, input: IssueWorkl
 			metadata: { app: input.app, kind: input.kind, name: input.name, expiresAt: input.expiresAt, kept: input.keep, revoked: orphans.length },
 		}),
 	)
+	if (principalId === null) {
+		return fail(
+			409,
+			`another key of the workload was issued less than ${WORKLOAD_KEY_IN_FLIGHT_SECONDS} seconds ago and may still be recorded; retry after that`,
+		)
+	}
 	return { key, credentialId, principalId, expiresAt: input.expiresAt }
 }
 

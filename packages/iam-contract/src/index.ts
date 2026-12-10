@@ -791,7 +791,8 @@ export interface IssueWorkloadKeyRequest {
 	expiresAt: number
 	/**
 	 * The credential id of the key the caller has recorded as active, which stays valid until the caller replaces it; null
-	 * when it has none. A key issued earlier and never recorded is an orphan, and is revoked.
+	 * when it has none. A key issued earlier and never recorded is an orphan, and is revoked. With `keep`, a 409 answers
+	 * while another key of the workload is younger than two minutes, which its issuer may still record.
 	 */
 	keep: string | null
 }

@@ -13,6 +13,7 @@ import type { Env } from '../env'
 import { prop } from '../json'
 import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { WorkloadGrantError } from '../repositories/grants'
+import { WORKLOAD_KEY_IN_FLIGHT_SECONDS } from '../repositories/workloads'
 import { getSigner } from '../signing'
 import { mintFromKey } from '../tokens'
 import { CONSOLE_APP, createHarness, type Harness, seedGrant, TEST_SIGNING_ENV, TEST_SIGNING_KEYS } from './helpers/harness'
@@ -98,6 +99,11 @@ async function issued(h: Harness, input: IssueInput): Promise<Issued> {
 	const principalId = prop(result, 'principalId')
 	if (typeof key !== 'string' || typeof credentialId !== 'string' || typeof principalId !== 'string') throw new Error('expected an issued key')
 	return { key, credentialId, principalId }
+}
+
+/** Move a key's issuance past the window in which IAM presumes it still on its way to its issuer's record. */
+function age(h: Harness, credentialId: string): void {
+	h.sqlite.prepare('UPDATE credentials SET created_at = created_at - ? WHERE id = ?').run(WORKLOAD_KEY_IN_FLIGHT_SECONDS + 1, credentialId)
 }
 
 /** The verified claims `mintFromKey` signs for a key at `app`, or the refusal. */
@@ -319,15 +325,43 @@ describe('workloads.issueKey', () => {
 		// Control asks for B and fails to record it: A stays its active key.
 		const orphan = await issued(h, { kind: 'job', name: 'nightly', keep: active.credentialId })
 		expect(orphan.principalId).toBe(active.principalId)
+		age(h, orphan.credentialId)
 		const retried = await issued(h, { kind: 'job', name: 'nightly', keep: active.credentialId })
 		expect(actionsOf(await minted(h, active.key))).toEqual(['notes.purge@global'])
 		expect(await minted(h, orphan.key)).toBe('invalid_key')
 		expect(actionsOf(await minted(h, retried.key))).toEqual(['notes.purge@global'])
 		// Once the retried key is recorded, the next rotation keeps it and revokes the key it replaced.
+		age(h, active.credentialId)
 		const next = await issued(h, { kind: 'job', name: 'nightly', keep: retried.credentialId })
 		expect(await minted(h, active.key)).toBe('invalid_key')
 		expect(actionsOf(await minted(h, retried.key))).toEqual(['notes.purge@global'])
 		expect(actionsOf(await minted(h, next.key))).toEqual(['notes.purge@global'])
+	})
+
+	test('is a compare-and-set: a slower issuance from the same active key does not revoke the key a faster one issued', async () => {
+		const h = createHarness()
+		expect((await reconcile(h, schema([{ kind: 'job', name: 'nightly', actions: ['notes.purge'] }]))).status).toBe(200)
+		const active = await issued(h, { kind: 'job', name: 'nightly' })
+		// Two rotations read the same record. The faster one's key reaches IAM first and is the one its issuer records.
+		const faster = await issued(h, { kind: 'job', name: 'nightly', keep: active.credentialId })
+		const slower = await issueKey(h, { kind: 'job', name: 'nightly', keep: active.credentialId })
+		expect(slower.status).toBe(409)
+		expect(actionsOf(await minted(h, faster.key))).toEqual(['notes.purge@global'])
+		expect(actionsOf(await minted(h, active.key))).toEqual(['notes.purge@global'])
+		// The next rotation, half a key's life later, starts from the recorded key and revokes the one it replaced.
+		age(h, active.credentialId)
+		const next = await issued(h, { kind: 'job', name: 'nightly', keep: faster.credentialId })
+		expect(await minted(h, active.key)).toBe('invalid_key')
+		expect(actionsOf(await minted(h, next.key))).toEqual(['notes.purge@global'])
+	})
+
+	test('without a kept key revokes every other key at once, however young', async () => {
+		const h = createHarness()
+		expect((await reconcile(h, schema([{ kind: 'job', name: 'nightly', actions: ['notes.purge'] }]))).status).toBe(200)
+		const first = await issued(h, { kind: 'job', name: 'nightly' })
+		const second = await issued(h, { kind: 'job', name: 'nightly' })
+		expect(await minted(h, first.key)).toBe('invalid_key')
+		expect(actionsOf(await minted(h, second.key))).toEqual(['notes.purge@global'])
 	})
 
 	test('refuses an expiry beyond 30 days, a name that is not a contract name, and a caller that is not an administrator', async () => {

@@ -7,6 +7,7 @@
 import type { DeployLocks } from '@fabrika/platform'
 import type { ControlProvider, ProviderManagedCredentials } from '@fabrika/provider-contract'
 import { approvedProviderAccess } from './approval/snapshot'
+import { recordedMaintenance } from './data-operations'
 import type { ControlRepositories } from './db'
 import { acquireLease, runLeaseKey } from './lease'
 import { providerEnvironment } from './run-lifecycle'
@@ -25,7 +26,7 @@ export interface WorkloadKeyRotationSummary {
 }
 
 export interface WorkloadKeyRotationDeps {
-	readonly repositories: Pick<ControlRepositories, 'registry' | 'runs' | 'workloadCredentials'>
+	readonly repositories: Pick<ControlRepositories, 'registry' | 'runs' | 'workloadCredentials' | 'dataOperations'>
 	readonly credentials: WorkloadCredentialsPort
 	readonly provider: ControlProvider & { readonly managedCredentials: ProviderManagedCredentials }
 	readonly locks: DeployLocks
@@ -86,6 +87,9 @@ async function rotateEnvironment(
 	if (row === null || row.kind === 'dev' || row.provider !== deps.provider.id) return { written: 0, confirmed: 0 }
 	// A run still running after its holder's lease went (a Control restart) may be writing the Worker itself.
 	if ((await deps.repositories.runs.listRuns({ appId, env, statuses: ['running'], limit: 1 })).length > 0) return 'busy'
+	// A write is a new version of the application, which a deploy may not make either while a data operation keeps the
+	// environment from `open` (ADR-0069 "Leases"): a backup leaves the lease free between passes.
+	if ((await recordedMaintenance(deps, { appId, env })) !== 'open') return 'busy'
 	const contract = approvedProviderAccess(row).access?.contract ?? null
 	const pending = await deps.credentials.renew(appId, env, contract, assertHeld)
 	const handed: PendingWorkloadKey[] = []

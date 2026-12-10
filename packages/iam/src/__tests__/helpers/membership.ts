@@ -286,6 +286,7 @@ export async function membershipFixture(
 					resourceType: 'principal',
 				},
 			)
+			if (id === null) throw new Error('the workload key was refused')
 			return {
 				id,
 				key,

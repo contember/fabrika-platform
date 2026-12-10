@@ -353,7 +353,11 @@ fails if that stops being true — it is the guard, not documentation of one.
 - **`workloads.issueKey` NEVER REVOKES THE KEY THE CALLER NAMES AS ACTIVE.** It creates the principal on first use,
   issues a key of at most 30 days, and revokes every other key of the workload except `keep` (the credential id
   Control has recorded). A key issued by an attempt whose record failed is therefore an orphan the next issuance
-  revokes, and the running version's key stays valid until Control records its replacement.
+  revokes, and the running version's key stays valid until Control records its replacement. With `keep`, the issuance is
+  a compare-and-set: while another live key of the workload is younger than `WORKLOAD_KEY_IN_FLIGHT_SECONDS` (it may still
+  be on its way to its issuer's record) it is refused with 409, and it never revokes such a key, so the slower of two
+  racing issuers cannot revoke the key the faster one recorded. The check is in the key's own `INSERT`, and the
+  revocation and the audit row follow only that insert, so it holds against a concurrent issuance on Postgres too.
 - **A REQUESTED KEY LEAVES IAM ONLY ENCRYPTED TO THE AGENT'S PUBLIC KEY** (ADR-0083 §8, `apiKeys.provisionRequested`,
   `src/key-delivery.ts`). Control calls it when a person approves an agent's `credentials` request, with that person's
   console token: a signed-in session only (a key, the provisioning key included, is 403), `iam.admin`, the checks of
