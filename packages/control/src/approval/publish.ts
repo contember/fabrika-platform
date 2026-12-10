@@ -198,6 +198,8 @@ export interface PublicationInput {
 	validateAccess?(access: ProviderApprovedAccess, environment: AppEnvRow): Promise<void>
 	/** Why the build cannot install from the commit's `bun.lock` (`ControlProvider.lockfileRefusal`), or null. */
 	lockfileRefusal?(lockfile: string): string | null
+	/** The provider runs a contract's private services (`ControlProvider.servesServices`); absent, a contract declaring one is refused. */
+	readonly servesServices?: true
 	log(line: string): void
 	/**
 	 * A non-person asked for the run on a protected environment under `deploy-request: person` (ADR-0050 §4): it parks
@@ -266,6 +268,7 @@ export async function publishRunSnapshot(
 		assertDevLauncher(candidate, appEnv, input.log)
 		await assertMailCustody(deps.repositories.runs, run, candidate, published, input.log)
 		assertRelationGrants(candidate, input.log)
+		assertServicesServed(candidate, input.servesServices === true, input.log)
 		await input.validateAccess?.(access, appEnv)
 		const classification = classify(active, candidate, appEnv)
 		logClassification(input.log, classification, appEnv.env)
@@ -521,6 +524,26 @@ export function readableSnapshot(raw: string | null): AccessSnapshot | null {
 }
 
 /** A deploy that breaks a mount's promise of backward compatibility fails, whoever approves it: its callers would break. */
+/** The contract declares a private service the environment's provider does not run (ADR-0097 §9). */
+export class ServicesUnsupported extends Error {
+	constructor(readonly services: readonly string[]) {
+		super(
+			`the contract declares the private service${services.length === 1 ? '' : 's'} ${
+				services.map((name) => `\`${name}\``).join(', ')
+			}, which this environment's provider does not run`,
+		)
+		this.name = 'ServicesUnsupported'
+	}
+}
+
+export function assertServicesServed(candidate: AccessSnapshot, served: boolean, log: (line: string) => void): void {
+	const services = Object.keys(candidate.contract?.services ?? {})
+	if (served || services.length === 0) return
+	const refusal = new ServicesUnsupported(services)
+	log(`access: ${refusal.message}`)
+	throw refusal
+}
+
 export class MountCompatibilityRefused extends Error {
 	constructor(readonly problems: readonly string[]) {
 		super(`the deploy breaks ${problems.length} promise${problems.length === 1 ? '' : 's'} of a backward-compatible mount`)

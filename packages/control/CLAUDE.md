@@ -1018,6 +1018,15 @@ other environment, before the provider prepares anything, and the write maps a r
   key: the port writes the grant gate again without it, and from then on writes without it and logs one line (once per
   port, which the pass builds once per pass), and its answer carries no mode, so nothing is recorded and the pass writes
   the mode once IAM takes it.
+- **A private service waits for a person, always** (ADR-0097 §8, `REVIEW_REASONS` and `SERVICE_MODES` of
+  `@fabrika/control-contract`). A new service, another image, port, size or instance cap is a closer-review line of
+  reason `service` (`compareServices`, `diff.ts`, subject `service:<name>`), whose only mode is `person` under every
+  preset, so no plan covers it on a protected environment. A new origin a service calls (`service.egress`) and a site
+  that newly calls a service (`reach.services`) are `off-road`; a removal narrows. The earlier category list
+  (`LISTED_CATEGORIES`, `waitingCategories`, `DEFAULT_APPROVAL_CATEGORIES`) never names `service`, so a Control
+  released before it still reads a stored list; a closer line stored before lines carried a reason does not stand for
+  it. Before anything publishes, a contract that declares a service is refused unless the provider declares
+  `servesServices` (`assertServicesServed`, `publish.ts`; `ServicesUnsupported`).
 - **Only a person in the console approves (`src/approval/api.ts`).** `approvals.complete` and
   `apps.environments.protect` need `access.approve` at the coordinates (outside `deploy.*`) from a `user`
   principal with no OAuth claims, no link claims and no `Authorization` header (`src/approval/human.ts`); the

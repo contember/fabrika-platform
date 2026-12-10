@@ -1105,6 +1105,7 @@ async function deployUnder(
 				...(deps.provider.lockfileRefusal === undefined ? {} : {
 					lockfileRefusal: (lockfile: string) => deps.provider.lockfileRefusal?.({ environment: registration.environment, lockfile }) ?? null,
 				}),
+				...(deps.provider.servesServices === true ? { servesServices: true } : {}),
 				log: (line) => runLogs.log(line),
 				requested: decision?.kind === 'request',
 				...(reverting === null ? {} : await rollbackReturn(deps.repositories.runs, run, reverting)),
