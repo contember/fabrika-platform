@@ -52,6 +52,15 @@ Project-level variables are injected into _every_ service in the project
 holds many apps — a project-level write would hand app A's credentials to app B.
 **Service-level only.** No exceptions, no "just this one shared value".
 
+**Where the provider keeps the values, every secret value is per environment.** The `app` scope (one value for all of
+an application's environments) has no counterpart there: Control refuses an `app`-scoped value on such an installation
+(`secretTarget`, `packages/control/src/api/vault.ts`: a provider-managed value needs an explicit env), even when the
+application's only environments are `dev` ones. Its natural home on Zerops, project level, is forbidden above, and with
+project per environment ([ADR-0006](0006-zerops-project-topology-is-a-registry-field.md)) no single platform location
+spans an application's environments. Control reports which store keeps the values (`InstallationDto.secretValuesKeptBy`,
+`provider` or `vault`), and the console offers no value for all environments where it reads `provider`; a console
+reading a Control released before the field offers it, and Control refuses it as before.
+
 On AWS (the provider under construction, [ADR-0081](0081-the-aws-provider-calls-aws-without-the-sdk.md)) the platform
 holds the values too: **one Secrets Manager secret per application environment**, holding its secrets and managed
 credentials as one JSON object. Every deploy writes the run's whole set as a version of its own (its id the run's), and
@@ -97,12 +106,8 @@ Costs, stated plainly:
 - **GUI edits fall outside fabrika's audit log.** A client changing a secret in the
   Zerops GUI leaves no trace in fabrika. For an IAM-and-audit product, that is a
   real hole, consciously accepted.
-- **The `app` / `app-env` scope model does not map 1:1 onto project/service level.**
-  An `app`-scoped secret (shared across environments) has no natural home when the
-  invariant above forbids project level — see
-  [`../backlog/10-app-scope-secrets-on-zerops.md`](../backlog/10-app-scope-secrets-on-zerops.md).
-  Control refuses one today (`secretTarget`, `packages/control/src/api/vault.ts`: a provider-managed value needs an
-  explicit env); replicating it per service regardless of topology is the alternative still open.
+- **No secret is shared across environments on Zerops.** A value every environment needs is set once per
+  environment, and rotated once per environment.
 - **No rotation history.** The platform stores a current value, not a timeline.
 - **On Cloudflare the vault's costs remain** — a KEK whose loss is unrecoverable,
   and a copy of every app secret in the control plane's database (encrypted).
@@ -132,6 +137,11 @@ Costs, stated plainly:
 - **Cloudflare Secrets Store as the Cloudflare system of record.** Rejected: it
   changes every app's code (`env.X` becomes `await env.X.get()`), and fabrika never
   wired a binding for it, so the vault already covers the case.
+- **Replicate an `app`-scoped secret to each service that needs it, regardless of topology**, keeping "app scope" a
+  fabrika-side concept. Rejected: one write becomes N writes and N places to update on rotation; a value edited in the
+  GUI on one service silently diverges from its siblings, and fabrika holds no copy to compare against; and "app scope"
+  would mean less on Zerops than on Cloudflare, where the one value is the one every environment reads. Setting the
+  value per environment says what the platform holds.
 - **Accept caller-supplied references (`env:`, `literal:`).** Rejected: an `env:`
   ref names a control-plane variable that is never set for an app, so it cannot
   deploy, and a `literal:` ref stores the plaintext in the registry row.

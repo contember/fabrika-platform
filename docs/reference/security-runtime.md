@@ -334,7 +334,7 @@ Known gaps:
   `zerops:` reference ([`packages/provider-zerops/src/control.ts`](../../packages/provider-zerops/src/control.ts)).
   **Invariant:** fabrika never writes an application secret at project level; the compiled project entry has no
   variables ([`compile.ts`](../../packages/provider-zerops/src/compile.ts)). An application-scoped secret (all
-  environments) is refused there ([backlog 10](../backlog/10-app-scope-secrets-on-zerops.md)).
+  environments) is refused there, and the console does not offer one (`InstallationDto.secretValuesKeptBy`).
 - **Cloudflare and `dev` environments: Control's vault holds the value**, AES-256-GCM with a data key per value wrapped
   by the installation's KEK ([`packages/control/src/vault.ts`](../../packages/control/src/vault.ts)). A deploy hands
   declared secrets to the Worker as Worker secrets
