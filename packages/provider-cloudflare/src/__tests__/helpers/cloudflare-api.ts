@@ -5,6 +5,11 @@ export interface FakeCloudflareAccount {
 	readonly customDomains?: ReadonlyArray<{ readonly hostname: string; readonly service: string }>
 	/** The account's zones, by name; absent, every name asked for is a zone of the account. */
 	readonly zones?: readonly string[]
+	/**
+	 * The Workers of the account by script name, each with the `FABRIKA_IAM_ISSUER` it carries as a plain variable (`null`
+	 * for none, as a Worker outside Fabrika). Absent, the account holds no Worker the deploy names.
+	 */
+	readonly workers?: Readonly<Record<string, string | null>>
 	/** The DNS records of the account's zones. */
 	readonly dnsRecords?: ReadonlyArray<{ readonly name: string; readonly type: string }>
 	/** Every URL asked for, in order. */
@@ -25,7 +30,7 @@ const customDomainsAnswer = (result: readonly unknown[]): Response =>
 		result_info: { page: 1, per_page: result.length, count: result.length, total_count: result.length },
 	})
 
-/** Cloudflare's API over a fake account, answering the reads the Custom Domain check makes. */
+/** Cloudflare's API over a fake account, answering the reads the Worker ownership and Custom Domain checks make. */
 export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): CloudflareApiFetch {
 	return (url, init) => {
 		account.seen?.push(url)
@@ -35,6 +40,22 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 		if (path.endsWith('/workers/domains')) {
 			const hostname = parsed.searchParams.get('hostname')
 			return Promise.resolve(customDomainsAnswer((account.customDomains ?? []).filter((domain) => domain.hostname === hostname)))
+		}
+		const settings = /^\/accounts\/[^/]+\/workers\/scripts\/([^/]+)\/settings$/.exec(path)
+		if (settings !== null) {
+			const script = decodeURIComponent(settings[1] ?? '')
+			const issuer = account.workers?.[script]
+			if (issuer === undefined) {
+				return Promise.resolve(
+					Response.json({ success: false, errors: [{ code: 10007, message: 'This Worker does not exist.' }], result: null }, { status: 404 }),
+				)
+			}
+			const bindings = [
+				{ type: 'plain_text', name: 'ENVIRONMENT', text: 'prod' },
+				...(issuer === null ? [] : [{ type: 'plain_text', name: 'FABRIKA_IAM_ISSUER', text: issuer }]),
+				{ type: 'secret_text', name: 'FABRIKA_PROXY_SECRET' },
+			]
+			return Promise.resolve(answer({ bindings, compatibility_date: '2025-05-25' }))
 		}
 		if (path === '/zones') {
 			const name = parsed.searchParams.get('name') ?? ''

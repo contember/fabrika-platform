@@ -82,6 +82,7 @@ import { filesBucketName, filesBucketRemote } from './files-bucket'
 import { localWorkloadKeyVariables } from './local-workload-keys'
 import { parseSecretNames, splitManagedEnvironment, staleManagedSecrets, withSecretsFile } from './managed-secrets'
 import { buildPlan, type CloudflareStep, findMigratableDatabases } from './plan'
+import { isNamePrefix, remoteEnvironment } from './platform-names'
 import {
 	CLOSED_ENVIRONMENT_FLAGS,
 	CLOUDFLARE_PROXY_WORKER_DIR,
@@ -93,6 +94,7 @@ import {
 import { CHECKOUT_INSTALL_ARGS, type LocationHint, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
 import { defaultReconcileSchema } from './schema'
 import { type AssetMount, assetMounts, SPA_ASSETS, SPA_ASSETS_DIRECTORY, stageSpaAssets } from './spa-assets'
+import { assertWorkersOwned } from './worker-ownership'
 import { proxyScriptName } from './worker-secrets'
 
 const CANCELLED = 'deploy cancelled'
@@ -119,10 +121,21 @@ const buildEnvironment = (run: CloudflareDeployRun): Record<string, string> => {
 
 export const workerDir = (config: CloudflareAppConfig, cwd: string): string => resolve(cwd, config.pipeline?.workerDir ?? '.')
 
-/** The KV namespace oblaka keeps deploy state in. One definition, so the check and the call cannot drift. */
-// An empty CLOUDFLARE_STATE_NAMESPACE means unset, never an empty oblaka state namespace.
-const stateNamespace = (config: CloudflareAppConfig, run: CloudflareDeployRun): string =>
+/**
+ * The KV namespace oblaka keeps deploy state in, before the installation's prefix. One definition, so the check and the
+ * call cannot drift. An empty CLOUDFLARE_STATE_NAMESPACE means unset, never an empty oblaka state namespace.
+ */
+const baseStateNamespace = (config: CloudflareAppConfig, run: CloudflareDeployRun): string =>
 	run.stateNamespace === undefined || run.stateNamespace === '' ? `${config.id}-state` : run.stateNamespace
+
+/** The state namespace the run provisions with: two installations in one account keep their state apart. */
+const stateNamespace = (config: CloudflareAppConfig, run: CloudflareDeployRun): string => `${namePrefixOf(run)}${baseStateNamespace(config, run)}`
+
+/** The installation's resource-name prefix of a run; absent (a local deploy, an older Control) is none. */
+const namePrefixOf = (run: Pick<CloudflareDeployRun, 'namePrefix'>): string => run.namePrefix ?? ''
+
+/** The env oblaka provisions the run into: `<prefix><env>`, so every remote name is `<prefix><env>-<name>`. */
+const runRemoteEnv = (run: Pick<CloudflareDeployRun, 'namePrefix' | 'env'>): string => remoteEnvironment(namePrefixOf(run), run.env)
 
 const wranglerEnv = (credentials: CloudflareCredentials): Record<string, string> => ({
 	CLOUDFLARE_API_TOKEN: credentials.apiToken,
@@ -145,6 +158,7 @@ type ApplicationTarget = Pick<
 	CloudflareDeployRun,
 	| 'appId'
 	| 'env'
+	| 'namePrefix'
 	| 'domain'
 	| 'crossOrigins'
 	| 'operationsOrigin'
@@ -220,10 +234,10 @@ const withManagedEnvironment = (
 
 /** The remote name oblaka gives the run's files bucket: the relocated one when Control records a location. */
 const runFilesBucket = (run: ApplicationTarget): string => {
-	const remote = filesBucketRemote(run.appId, run.env, run.filesLocation ?? null)
+	const remote = filesBucketRemote(run.appId, runRemoteEnv(run), run.filesLocation ?? null)
 	if (remote === null) {
 		throw new Error(
-			`cloudflare: the files bucket \`${run.env}-${
+			`cloudflare: the files bucket \`${runRemoteEnv(run)}-${
 				filesBucketName(run.appId, run.filesLocation ?? null)
 			}\` of \`${run.appId}@${run.env}\` is not a valid R2 bucket name; shorten the app id or the environment`,
 		)
@@ -876,7 +890,23 @@ const assertOwnedDomain = async (env: StepEnv): Promise<void> => {
 	}
 	assertRunning(run.signal)
 	const api = { accountId: env.credentials.accountId, apiToken: env.credentials.apiToken, fetch: env.cf.cloudflareApi, signal: run.signal }
-	await assertCustomDomainsOwned(api, proxyScriptName(run.appId, run.env), [hostname])
+	await assertCustomDomainsOwned(api, proxyScriptName(run.appId, runRemoteEnv(run)), [hostname])
+}
+
+/**
+ * Refuse a Worker the deploy would upload over that this installation does not own: the application Worker and its proxy
+ * are checked by their remote names before any resource is provisioned, migrated or uploaded.
+ */
+const assertOwnedWorkers = async (env: StepEnv): Promise<void> => {
+	const { run, bounds } = env
+	const scripts = [`${runRemoteEnv(run)}-${applicationWorker(env.worker).options.name}`, ...(bounds.proxy === null ? [] : [bounds.proxy])]
+	if (run.dryRun) {
+		run.log(`  [dry-run] would check that this installation owns any existing Worker of ${scripts.join(', ')}`)
+		return
+	}
+	assertRunning(run.signal)
+	const api = { accountId: env.credentials.accountId, apiToken: env.credentials.apiToken, fetch: env.cf.cloudflareApi }
+	await assertWorkersOwned(api, managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? '', scripts, run.signal)
 }
 
 /**
@@ -966,14 +996,18 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			return
 		}
 		case 'provision-resources': {
-			// Before any resource or migration: an application takes no hostname another Worker or a DNS record holds.
-			if (env.platformResources === 'refuse') await assertOwnedDomain(env)
+			// Before any resource or migration: an application takes over no Worker of another installation or outside
+			// Fabrika, and no hostname another Worker or a DNS record holds.
+			if (env.platformResources === 'refuse') {
+				await assertOwnedWorkers(env)
+				await assertOwnedDomain(env)
+			}
 			assertRunning(signal)
 			const result = await cf.provision({
 				definition: worker,
 				accountId: credentials.accountId,
 				apiToken: credentials.apiToken,
-				env: run.env,
+				env: runRemoteEnv(run),
 				cwd: dir,
 				stateNamespace: stateNamespace(config, run),
 				dryRun,
@@ -1015,7 +1049,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				await wranglerDeploy(env, dir, env.versionSecrets, env.prebuilt !== null, env.codeUpdateDelay)
 				return
 			}
-			const application = `${run.env}-${applicationWorker(worker).options.name}`
+			const application = `${runRemoteEnv(run)}-${applicationWorker(worker).options.name}`
 			// Every config before the first upload, so a refused one leaves nothing half deployed.
 			const prebuilt = env.prebuilt
 			if (prebuilt !== null) {
@@ -1133,6 +1167,11 @@ export interface PlatformIamTarget {
 export interface CloudflareDeployRun {
 	readonly appId: string
 	readonly env: string
+	/**
+	 * The installation's resource-name prefix (`NAME_PREFIX_ENV`), as Control or the installation's deploy names it: every
+	 * remote name is `<prefix><env>-<name>` and the state namespace `<prefix><namespace>`. Absent, none.
+	 */
+	readonly namePrefix?: string
 	readonly domain?: string
 	/** The environment's cross-origin list from Control's registry (ADR-0022); the proxy Worker's manifest entry lists it. */
 	readonly crossOrigins?: readonly string[]
@@ -1207,6 +1246,8 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		throw new Error(`Cloudflare config declares app "${loaded.config.id}", expected "${run.appId}"`)
 	}
 	const platformResources = options.platformResources ?? 'refuse'
+	// Every remote name derives from it, so a malformed one stops the deploy before any name is.
+	if (!isNamePrefix(namePrefixOf(run))) throw new Error(`cloudflare: \`${namePrefixOf(run)}\` is not a resource-name prefix`)
 	assertDeclaredSecrets(loaded.config, run, platformResources)
 	const served = await servedContract(cf, loaded.cwd, run.approved)
 	const contract = served?.contract ?? null
@@ -1261,14 +1302,15 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const dir = workerDir(loaded.config, loaded.cwd)
 	const bounds: DeploymentBounds = {
 		env: run.env,
+		namePrefix: namePrefixOf(run),
 		...(run.domain === undefined ? {} : { domain: run.domain }),
 		cwd: dir,
 		platformResources,
 		iamAppId: appEnvironmentId(run.appId, run.env),
 		installation: run.installationApps ?? [],
 		...(run.iamService === undefined ? {} : { iamService: run.iamService }),
-		proxy: proxied === authored ? null : `${run.env}-${run.appId}-proxy`,
-		connectors: Object.fromEntries(Object.entries(connectors).map(([binding, owner]) => [binding, remoteName(run.env, owner)])),
+		proxy: proxied === authored ? null : proxyScriptName(run.appId, runRemoteEnv(run)),
+		connectors: Object.fromEntries(Object.entries(connectors).map(([binding, owner]) => [binding, remoteName(runRemoteEnv(run), owner)])),
 		frameworkVariables: {
 			application: frameworkValues(applicationWorker(worker).options.vars),
 			proxy: proxied === authored ? null : frameworkValues(worker.options.vars),
@@ -1276,8 +1318,9 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		proxyManifest: proxied === authored ? null : (worker.options.define?.[PROXY_MANIFEST_DEFINE] ?? null),
 		application: runtime,
 	}
-	assertStateNamespace(stateNamespace(loaded.config, run), platformResources)
-	assertGeneration(await generateWranglerConfigs(worker, run.env), bounds)
+	// The name before the prefix: a platform namespace is refused whatever installation the run belongs to.
+	assertStateNamespace(baseStateNamespace(loaded.config, run), platformResources)
+	assertGeneration(await generateWranglerConfigs(worker, runRemoteEnv(run)), bounds)
 	const env: StepEnv = {
 		config: loaded.config,
 		schema,

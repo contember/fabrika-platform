@@ -4,11 +4,14 @@ import {
 	createCloudflareProxyWorker,
 	D1Database,
 	defineApp,
+	NAME_PREFIX_ENV,
 	NO_IMPORTABLE_ENV_FLAG,
 	NO_PROCESS_ENV_FLAG,
+	parseNamePrefix,
 	platformNames,
 	Queue,
 	R2Bucket,
+	remoteEnvironment,
 	type ResourceContext,
 	ServiceReference,
 	Worker,
@@ -43,7 +46,7 @@ export const buildOperationsWorker = (ctx: ResourceContext, source: Readonly<Rec
 	const isLocal = ctx.env === 'local'
 	const publicHost = ctx.domain ?? ''
 	const names = platformNames(process.env)
-	const deadLetterQueue = `${ctx.env}-${names.operationsIngestDlq}`
+	const deadLetterQueue = `${remoteEnvironment(parseNamePrefix(source[NAME_PREFIX_ENV]), ctx.env)}-${names.operationsIngestDlq}`
 	const iamUrl = resolveIamUrl(isLocal)
 	const oauthResource = operationsOAuthResource(isLocal, source)
 	return new Worker({

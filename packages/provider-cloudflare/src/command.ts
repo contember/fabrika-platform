@@ -208,6 +208,8 @@ export const loadCloudflareCommandConfig = async (configPath: string, cwd: strin
 
 export interface CloudflareCommandDeployOptions {
 	readonly env: string
+	/** The installation's resource-name prefix (`--name-prefix`, or `NAME_PREFIX_ENV` on a platform deploy); absent, none. */
+	readonly namePrefix?: string
 	readonly configPath?: string
 	readonly cwd?: string
 	readonly dryRun?: boolean
@@ -294,6 +296,7 @@ const deploySource = async (
 	return deploy({
 		appId: source.config.id,
 		env: options.env,
+		...(options.namePrefix === undefined || options.namePrefix === '' ? {} : { namePrefix: options.namePrefix }),
 		...controlValues(),
 		...approved,
 		cwd: source.cwd,
@@ -379,6 +382,8 @@ export const deployCloudflareBundle = async (options: CloudflareBundleDeployOpti
 
 export interface CloudflareBuildCommandOptions {
 	readonly env: string
+	/** The installation's resource-name prefix (`--name-prefix`); absent, none. */
+	readonly namePrefix?: string
 	readonly configPath?: string
 	readonly cwd?: string
 	readonly outDir: string
@@ -412,6 +417,7 @@ export const buildCloudflareCommand = async (options: CloudflareBuildCommandOpti
 		: parseBuildValues(await readFile(options.valuesFile, 'utf8'))
 	return buildCloudflareBundle({
 		env: options.env,
+		...(options.namePrefix === undefined || options.namePrefix === '' ? {} : { namePrefix: options.namePrefix }),
 		configPath: options.configPath ?? './fabrika.config.ts',
 		cwd: options.cwd ?? process.cwd(),
 		outDir: resolve(options.outDir),

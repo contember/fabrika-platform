@@ -26,6 +26,7 @@ import { runnerWorkerGraph } from './checkout'
 import { type CloudflareCollaborators, defaultCloudflareCollaborators } from './collaborators'
 import { configSchema } from './config-schema'
 import { pinsGeneratedEntry, runsInObject } from './contract-support'
+import { remoteEnvironment } from './platform-names'
 import { type CheckTarget, entryBuildEnvironment, PLATFORM_CREDENTIAL_NAMES, runChecks, workerDir } from './provider'
 import type { BuildValues, RunnerApprovedAccess } from './runner-protocol'
 import { assetMounts, stageSpaAssets } from './spa-assets'
@@ -38,6 +39,11 @@ const DEFAULT_CONFIG = 'fabrika.config.ts'
 
 export interface CloudflareBuildOptions {
 	readonly env: string
+	/**
+	 * The installation's resource-name prefix: a binding the build records as config (a service reference) names its
+	 * remote in `<prefix><env>`, as the deploy provisions it. Absent, none.
+	 */
+	readonly namePrefix?: string
 	/** The config, relative to `cwd`. */
 	readonly configPath: string
 	/** Where the runner installed the checkout's dependencies and runs the build: the worker directory. */
@@ -254,7 +260,7 @@ export const buildCloudflareBundle = async (options: CloudflareBuildOptions): Pr
 
 	const bindings: Record<string, BuildBinding> = {}
 	for (const [binding, value] of Object.entries(authored.options.bindings ?? {})) {
-		const serialized = serializeBinding(name, binding, value, env)
+		const serialized = serializeBinding(name, binding, value, remoteEnvironment(options.namePrefix ?? '', env))
 		if (serialized.type === 'resource' && serialized.kind === 'd1_database' && typeof serialized.options['migrationsDir'] === 'string') {
 			const source = resolve(authoredDir, serialized.options['migrationsDir'])
 			const copy = `${BUILD_MIGRATIONS_DIR}/${binding}`

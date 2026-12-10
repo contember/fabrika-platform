@@ -22,6 +22,7 @@ import {
 	type CloudflareRunRecovery,
 	createCloudflareControlProvider,
 	parseLocationHint,
+	parseNamePrefix,
 	parseTraceSampling,
 } from '@fabrika/provider-cloudflare/runner'
 import type { ControlProvider, ProviderSourceBinding } from '@fabrika/provider-contract'
@@ -69,6 +70,8 @@ export interface WorkerBindings
 	CLOUDFLARE_API_TOKEN?: string
 	/** IAM's Worker by its remote name, which every application deploy binds (`fabrika.config.ts` writes it). */
 	FABRIKA_IAM_SERVICE?: string
+	/** The installation's resource-name prefix (`fabrika.config.ts` writes it when the installation has one). */
+	FABRIKA_CLOUDFLARE_NAME_PREFIX?: string
 	/** The installation's trace head sampling rate, sent with every application deploy (`fabrika.config.ts` writes it). */
 	FABRIKA_CLOUDFLARE_TRACE_SAMPLING?: string
 	/** The installation's R2 location hint, sent with every application deploy (`fabrika.config.ts` writes it). */
@@ -353,10 +356,12 @@ export async function cloudflareDeployments(repositories: Pick<ControlRepositori
 /** The installation's settings every application deploy carries, read from the Worker's vars. */
 export function installationDeploySettings(
 	bindings: WorkerBindings,
-): Pick<CloudflareControlOptions, 'iamService' | 'traceSampling' | 'locationHint'> {
+): Pick<CloudflareControlOptions, 'iamService' | 'traceSampling' | 'locationHint' | 'namePrefix'> {
 	const traceSampling = parseTraceSampling(bindings.FABRIKA_CLOUDFLARE_TRACE_SAMPLING)
 	const locationHint = parseLocationHint(bindings.FABRIKA_CLOUDFLARE_LOCATION_HINT)
+	const namePrefix = parseNamePrefix(bindings.FABRIKA_CLOUDFLARE_NAME_PREFIX)
 	return {
+		...(namePrefix === '' ? {} : { namePrefix }),
 		...(bindings.FABRIKA_IAM_SERVICE === undefined ? {} : { iamService: bindings.FABRIKA_IAM_SERVICE }),
 		...(traceSampling === undefined ? {} : { traceSampling }),
 		...(locationHint === undefined ? {} : { locationHint }),

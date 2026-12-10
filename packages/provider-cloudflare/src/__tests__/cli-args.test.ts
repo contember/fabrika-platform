@@ -56,10 +56,16 @@ describe('controlValues', () => {
 })
 
 describe('parseCloudflareArgs', () => {
+	test("reads the installation's resource-name prefix the runner passes", () => {
+		expect(parseCloudflareArgs(['deploy', '--env=prod', '--bundle=/b', '--name-prefix=stg-']).namePrefix).toBe('stg-')
+		expect(parseCloudflareArgs(['build', '--env=prod', '--out=/o']).namePrefix).toBeUndefined()
+	})
+
 	test('parses a provider deploy', () => {
 		expect(parseCloudflareArgs(['deploy', '--env=stage', '--config=app.ts', '--managed-var=FABRIKA_RELEASE', '--dry-run'])).toEqual({
 			command: 'deploy',
 			subcommand: undefined,
+			namePrefix: undefined,
 			env: 'stage',
 			config: 'app.ts',
 			runnerConfig: undefined,

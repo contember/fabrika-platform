@@ -35,6 +35,9 @@ export { issueLocalWorkloadKeys, type LocalWorkloadKeyOptions, type LocalWorkloa
 export { buildPlan, findMigratableDatabases } from './plan'
 export type { CloudflareStep, CloudflareStepKind, MigratableDatabase } from './plan'
 export {
+	isNamePrefix,
+	NAME_PREFIX_ENV,
+	parseNamePrefix,
 	PLATFORM_NAMES_ENV,
 	PLATFORM_RESOURCE_NAMES,
 	type PlatformNames,
@@ -42,6 +45,7 @@ export {
 	type PlatformNameScheme,
 	platformNameScheme,
 	platformNamesOf,
+	remoteEnvironment,
 } from './platform-names'
 export {
 	type CloudflareDeployerOptions,

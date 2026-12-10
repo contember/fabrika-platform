@@ -7,6 +7,7 @@ import { envPath, openEnvFile } from '../envfile'
 import {
 	type Collected,
 	ensureDataKey,
+	ensureNamePrefix,
 	ensurePlatformNames,
 	ensureRunnerKey,
 	ensureVaultKey,
@@ -41,6 +42,7 @@ const COLLECTED: Collected = {
 	email: { kind: 'none' },
 	bootstrapAdmins: ['ops@example.com'],
 	platformNames: 'fabrika',
+	namePrefix: '',
 }
 
 /** Point XDG at a throwaway directory and open a real env file for the length of one test. */
@@ -256,6 +258,45 @@ describe('Cloudflare installer resource names', () => {
 				signingKeys: '[]',
 			}).vars['FABRIKA_CLOUDFLARE_NAMES'],
 		).toBe('legacy')
+	})
+})
+
+describe('Cloudflare installer resource-name prefix', () => {
+	const effects = (existing: Readonly<Record<string, string>> | null) => ({ environmentVariables: () => Promise.resolve(existing) })
+	const decided = async (namePrefix: string, existing: Readonly<Record<string, string>> | null) => {
+		let prefix: unknown
+		let saved: string | undefined
+		await withOpenEnvFile(async () => {
+			await captured(async () => {
+				prefix = await ensureNamePrefix({ account: 'acme-stg', repo: 'acme/fabrika-platform-stg', namePrefix }, effects(existing))
+			})
+			saved = process.env['FABRIKA_CLOUDFLARE_NAME_PREFIX']
+			delete process.env['FABRIKA_CLOUDFLARE_NAME_PREFIX']
+		})
+		return { prefix, saved }
+	}
+
+	test('a new installation takes the prefix asked for, or none, and saves it for a resumed run', async () => {
+		expect(await decided('stg-', null)).toEqual({ prefix: 'stg-', saved: 'stg-' })
+		expect(await decided('', {})).toEqual({ prefix: '', saved: '' })
+	})
+
+	test('an existing installation keeps its prefix, and one without the variable keeps none', async () => {
+		expect(await decided('stg-', { FABRIKA_CLOUDFLARE_NAME_PREFIX: 'stg-', FABRIKA_CONTROL_DOMAIN: 'x' })).toEqual({ prefix: 'stg-', saved: 'stg-' })
+		expect(await decided('', { FABRIKA_CONTROL_DOMAIN: 'x' })).toEqual({ prefix: '', saved: '' })
+	})
+
+	test('a run that would change the prefix of an existing installation stops before anything is written', async () => {
+		await expect(decided('stg-', { FABRIKA_CONTROL_DOMAIN: 'x' })).rejects.toThrow(
+			'The acme-stg Environment on acme/fabrika-platform-stg names the resource-name prefix ``, but this run asks for `stg-`',
+		)
+		await expect(decided('', { FABRIKA_CLOUDFLARE_NAME_PREFIX: 'stg-' })).rejects.toThrow('Pass --name-prefix=stg-')
+	})
+
+	test('the GitHub Environment carries the prefix when the installation has one, and no variable when it has none', () => {
+		const generated = { vaultKey: 'v', provisioning: 'px_key', operationsSyncKey: 'o', runnerKey: 'r', dataKey: 'd', signingKeys: '[]' }
+		expect(environmentPayload({ ...COLLECTED, namePrefix: 'stg-' }, generated).vars['FABRIKA_CLOUDFLARE_NAME_PREFIX']).toBe('stg-')
+		expect('FABRIKA_CLOUDFLARE_NAME_PREFIX' in environmentPayload(COLLECTED, generated).vars).toBe(false)
 	})
 })
 

@@ -268,6 +268,8 @@ const deploy = (
 		readonly filesLocation?: LocationHint
 		/** Cloudflare's API; by default every hostname is free in a zone of the account. */
 		readonly cloudflareApi?: CloudflareApiFetch
+		/** The installation's resource-name prefix, as Control names it; none by default. */
+		readonly namePrefix?: string
 	} = {},
 ) => {
 	const contract = options.contract ?? (options.platformResources === 'allow' || options.checkoutContract !== undefined ? undefined : notesArtifact)
@@ -300,6 +302,7 @@ const deploy = (
 	})({
 		appId: options.appId ?? 'demo',
 		env: options.env ?? 'stage',
+		...(options.namePrefix === undefined ? {} : { namePrefix: options.namePrefix }),
 		...(options.domain === null ? {} : { domain: options.domain ?? 'stage.example.com' }),
 		...(options.returnOrigins === undefined ? {} : { returnOrigins: options.returnOrigins }),
 		...(options.crossOrigins === undefined ? {} : { crossOrigins: options.crossOrigins }),
@@ -3111,9 +3114,10 @@ describe('a Custom Domain the deploy does not own', () => {
 		expect(changedNothing(result.steps)).toBe(true)
 		expect(rec.provisions).toEqual([])
 		expect(touched()).toEqual([])
-		expect(seen).toHaveLength(1)
+		// The two Workers' settings (neither exists), then the Custom Domain.
+		expect(seen).toHaveLength(3)
 		// The account token goes to Cloudflare's API as a bearer, and a redirect is never followed.
-		expect(sent).toEqual([{ authorization: 'Bearer tok-1', redirect: 'manual' }])
+		expect(sent).toEqual(Array.from({ length: 3 }, () => ({ authorization: 'Bearer tok-1', redirect: 'manual' })))
 	})
 
 	test('held by an address record of its zone is refused before any resource, migration or Worker', async () => {
@@ -3151,7 +3155,11 @@ describe('a Custom Domain the deploy does not own', () => {
 		})
 		expect(own.status).toBe('succeeded')
 		// Its own Custom Domain: neither its zone nor its DNS record is read.
-		expect(seen.map((url) => new URL(url).pathname)).toEqual(['/client/v4/accounts/acc-1/workers/domains'])
+		expect(seen.map((url) => new URL(url).pathname)).toEqual([
+			'/client/v4/accounts/acc-1/workers/scripts/stage-demo/settings',
+			'/client/v4/accounts/acc-1/workers/scripts/stage-demo-proxy/settings',
+			'/client/v4/accounts/acc-1/workers/domains',
+		])
 		expect(touched().filter((command) => command.startsWith('deploy '))).toHaveLength(2)
 
 		seen.length = 0
@@ -3164,6 +3172,8 @@ describe('a Custom Domain the deploy does not own', () => {
 		})
 		expect(free.status).toBe('succeeded')
 		expect(seen.map((url) => new URL(url).pathname + new URL(url).search)).toEqual([
+			'/client/v4/accounts/acc-1/workers/scripts/stage-demo/settings',
+			'/client/v4/accounts/acc-1/workers/scripts/stage-demo-proxy/settings',
 			'/client/v4/accounts/acc-1/workers/domains?hostname=stage.example.com',
 			'/client/v4/zones?name=stage.example.com&account.id=acc-1',
 			'/client/v4/zones/zone-stage.example.com/dns_records?name=stage.example.com',
@@ -3189,7 +3199,11 @@ describe('a Custom Domain the deploy does not own', () => {
 			messages: null,
 			result_info: { page: 1, per_page: 1, count: 1, total_count: 1 },
 		}
-		const result = await deploy(rec, config(), { cloudflareApi: () => Promise.resolve(Response.json(body)) })
+		const missingWorker = Response.json({ success: false, errors: [{ code: 10007, message: 'This Worker does not exist.' }], result: null }, {
+			status: 404,
+		})
+		const cloudflareApi: CloudflareApiFetch = (url) => Promise.resolve(url.includes('/workers/scripts/') ? missingWorker.clone() : Response.json(body))
+		const result = await deploy(rec, config(), { cloudflareApi })
 		expect(result.status).toBe('succeeded')
 	})
 
@@ -3198,8 +3212,157 @@ describe('a Custom Domain the deploy does not own', () => {
 		const cloudflareApi = fakeCloudflareApi({ customDomains: [{ hostname: 'stage.example.com', service: 'prod-fabrika-iam' }], seen })
 		expect((await deploy(rec, config(), { dryRun: true, cloudflareApi })).status).toBe('succeeded')
 		expect((await deploy(rec, config(), { domain: null, cloudflareApi })).status).toBe('succeeded')
-		expect(seen).toEqual([])
+		expect(seen.filter((url) => url.includes('/workers/domains') || url.includes('/zones'))).toEqual([])
 		expect(rec.logs).toContain('  [dry-run] would check that no other Worker or DNS record holds stage.example.com')
+	})
+})
+
+describe('a Worker of the account this installation does not own', () => {
+	// `wrangler deploy` uploads over any script of the same name; in an account shared with other installations and with
+	// Workers outside Fabrika, the name alone proves nothing.
+	const ISSUER = 'https://iam.example.com'
+	const OTHER_ISSUER = 'https://iam.other.example.com'
+	const handed = { FABRIKA_IAM_ISSUER: ISSUER }
+	const touched = (): string[] => rec.commands.filter((command) => command.command === 'wrangler').map((command) => command.args.join(' '))
+	const refusal = (script: string): string =>
+		`cloudflare: the Worker ${script} already exists in the account and this installation does not own it (its FABRIKA_IAM_ISSUER is not this installation's); the deploy does not take it over. Give the application another id or environment, or remove that Worker`
+
+	test("a Worker outside Fabrika under the application's name is refused before any resource, migration or Worker", async () => {
+		const result = await deploy(rec, config(), { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi({ workers: { 'stage-demo': null } }) })
+		expect(result.status).toBe('failed')
+		expect(stepError(result, 'provision-resources')).toBe(refusal('stage-demo'))
+		expect(changedNothing(result.steps)).toBe(true)
+		expect(rec.provisions).toEqual([])
+		expect(touched()).toEqual([])
+	})
+
+	test("another installation's proxy under the proxy's name is refused", async () => {
+		const workers = { 'stage-demo-proxy': OTHER_ISSUER }
+		const result = await deploy(rec, config(), { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi({ workers }) })
+		expect(stepError(result, 'provision-resources')).toBe(refusal('stage-demo-proxy'))
+		expect(rec.provisions).toEqual([])
+	})
+
+	test("the installation's own Workers deploy again, and a name no Worker holds yet deploys", async () => {
+		const seen: string[] = []
+		const own = { 'stage-demo': ISSUER, 'stage-demo-proxy': ISSUER }
+		expect((await deploy(rec, config(), { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi({ workers: own, seen }) })).status).toBe(
+			'succeeded',
+		)
+		expect(seen.slice(0, 2).map((url) => new URL(url).pathname)).toEqual([
+			'/client/v4/accounts/acc-1/workers/scripts/stage-demo/settings',
+			'/client/v4/accounts/acc-1/workers/scripts/stage-demo-proxy/settings',
+		])
+		expect((await deploy(rec, config(), { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi({}) })).status).toBe('succeeded')
+	})
+
+	test('a deploy that names no issuer owns no existing Worker', async () => {
+		const result = await deploy(rec, config(), { cloudflareApi: fakeCloudflareApi({ workers: { 'stage-demo': '' } }) })
+		expect(stepError(result, 'provision-resources')).toBe(refusal('stage-demo'))
+	})
+
+	test('a platform deploy and a dry run read nothing', async () => {
+		const seen: string[] = []
+		const cloudflareApi = fakeCloudflareApi({ workers: { 'stage-demo': null }, seen })
+		expect((await deploy(rec, config(), { dryRun: true, managedEnvironment: handed, cloudflareApi })).status).toBe('succeeded')
+		expect(rec.logs).toContain('  [dry-run] would check that this installation owns any existing Worker of stage-demo, stage-demo-proxy')
+		expect((await deploy(rec, config(), { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
+		expect(seen).toEqual([])
+	})
+})
+
+describe("an installation's resource-name prefix", () => {
+	const ISSUER_A = 'https://iam.a.example.com'
+	const ISSUER_B = 'https://iam.b.example.com'
+	const touched = (): string[] => rec.commands.filter((command) => command.command === 'wrangler').map((command) => command.args.join(' '))
+
+	test('every name the deploy creates carries it: the Workers, the files bucket and the state namespace', async () => {
+		const result = await deploy(rec, config(), { namePrefix: 'stg-', contract: notesArtifact })
+		expect(result.status).toBe('succeeded')
+		expect(rec.provisions.map((input) => ({ env: input.env, stateNamespace: input.stateNamespace }))).toEqual([
+			{ env: 'stg-stage', stateNamespace: 'stg-demo-state' },
+		])
+		const { configs, resources } = await generateWranglerConfigs(provisioned().root, 'stg-stage')
+		expect(configs.map((generated) => generated.config.name)).toEqual(['stg-stage-demo-proxy', 'stg-stage-demo'])
+		expect(configs[0]?.config.services).toContainEqual(expect.objectContaining({ binding: 'APP', service: 'stg-stage-demo' }))
+		expect(configs[1]?.config.r2_buckets).toEqual([{ binding: 'FABRIKA_FILES', bucket_name: 'stg-stage-demo-files' }])
+		expect([...new Set(resources.filter((resource) => resource.kind !== 'durable_object').map((resource) => resource.remote))].sort()).toEqual([
+			'stg-stage-demo',
+			'stg-stage-demo-files',
+			'stg-stage-demo-proxy',
+		])
+		// A connector import binds the owner's proxy of the same installation, prefixed as well.
+		expect(configs[1]?.config.services).toEqual([{ binding: 'FABRIKA_CONNECT_CATALOG', service: 'stg-stage-catalog-proxy', entrypoint: undefined }])
+	})
+
+	test('an explicit state namespace carries it, and a platform one is refused before the prefix', async () => {
+		await deploy(rec, config(), { namePrefix: 'stg-', stateNamespace: 'demo-cf-state' })
+		expect(rec.provisions[0]?.stateNamespace).toBe('stg-demo-cf-state')
+		await expect(deploy(rec, config(), { namePrefix: 'stg-', stateNamespace: 'fabrika-control-state' })).rejects.toThrow(
+			'state namespace `fabrika-control-state` is a Fabrika platform resource',
+		)
+	})
+
+	test('two installations in one account deploy the same application and environment side by side', async () => {
+		// Installation A has no prefix and has deployed `demo` in `stage`; B, with `stg-`, deploys the same app and env.
+		const account = { 'stage-demo': ISSUER_A, 'stage-demo-proxy': ISSUER_A }
+		const seenB: string[] = []
+		const b = await deploy(rec, config(), {
+			namePrefix: 'stg-',
+			managedEnvironment: { FABRIKA_IAM_ISSUER: ISSUER_B },
+			installationApps: [{ app: 'demo', env: 'stage' }],
+			cloudflareApi: fakeCloudflareApi({ workers: account, seen: seenB }),
+		})
+		expect(b.status).toBe('succeeded')
+		// B reads and uploads only its own names; A's Workers are never touched.
+		expect(seenB.flatMap((url) => /\/workers\/scripts\/([^/]+)\//.exec(new URL(url).pathname)?.[1] ?? [])).toEqual([
+			'stg-stage-demo',
+			'stg-stage-demo-proxy',
+		])
+		expect(rec.provisions.map((input) => input.env)).toEqual(['stg-stage'])
+		const { configs } = await generateWranglerConfigs(provisioned().root, 'stg-stage')
+		expect(configs.flatMap((generated) => [generated.config.name, ...(generated.config.services ?? []).map((service) => service.service)]))
+			.not.toContain('stage-demo')
+
+		// Without its prefix, B would name A's Workers: the ownership check refuses them before anything is touched.
+		rec.provisions.length = 0
+		rec.commands.length = 0
+		const unprefixed = await deploy(rec, config(), {
+			managedEnvironment: { FABRIKA_IAM_ISSUER: ISSUER_B },
+			cloudflareApi: fakeCloudflareApi({ workers: account }),
+		})
+		expect(stepError(unprefixed, 'provision-resources')).toContain(
+			'the Worker stage-demo already exists in the account and this installation does not own it',
+		)
+		expect(rec.provisions).toEqual([])
+		expect(touched()).toEqual([])
+
+		// And A deploying again still owns its own.
+		const a = await deploy(rec, config(), {
+			managedEnvironment: { FABRIKA_IAM_ISSUER: ISSUER_A },
+			cloudflareApi: fakeCloudflareApi({ workers: account }),
+		})
+		expect(a.status).toBe('succeeded')
+	})
+
+	test('a name without the prefix is refused, whatever binding writes it', async () => {
+		const result = await deploy(rec, config(), { namePrefix: 'stg-', generatedServices: [{ binding: 'OTHER', service: 'stage-demo' }] })
+		expect(stepError(result, 'deploy-worker')).toContain("binds service `stage-demo`, which lacks the installation's resource-name prefix `stg-`")
+		expect(touched().filter((command) => command.startsWith('deploy'))).toEqual([])
+	})
+
+	test('another application of the installation is refused under its prefixed name', async () => {
+		const binding = config({
+			resources: () =>
+				new Worker({ dir: '.', ...PRIVATE, name: 'demo', compatibility_flags: [], bindings: { OTHER: new ServiceReference('notes') }, main: ENTRY }),
+		})
+		await expect(deploy(rec, binding, { namePrefix: 'stg-', installationApps: [{ app: 'notes', env: 'stage' }] })).rejects.toThrow(
+			'Worker `stg-stage-demo` binds service `stg-stage-notes`, a name of application `notes` (environment `stage`)',
+		)
+	})
+
+	test('a malformed prefix is refused before anything is generated', async () => {
+		await expect(deploy(rec, config(), { namePrefix: 'Stg_' })).rejects.toThrow('`Stg_` is not a resource-name prefix')
 	})
 })
 

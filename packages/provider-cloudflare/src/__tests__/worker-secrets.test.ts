@@ -33,8 +33,11 @@ interface Sent {
  * Cloudflare's API over the proxy's and the application's settings; `answer` overrides one URL's response, and
  * `nullErrors` answers each success with `"errors": null`, as some endpoints do.
  */
-function cloudflare(options: { app?: string; answer?: (url: string, method: string) => Response | null; nullErrors?: boolean } = {}) {
+function cloudflare(
+	options: { app?: string; answer?: (url: string, method: string) => Response | null; nullErrors?: boolean; namePrefix?: string } = {},
+) {
 	const sent: Sent[] = []
+	const proxy = `${options.namePrefix ?? ''}prod-notes-proxy`
 	const settings: Record<string, unknown> = {
 		[`${API}/${options.app ?? 'prod-notes'}/settings`]: {
 			bindings: [
@@ -45,7 +48,7 @@ function cloudflare(options: { app?: string; answer?: (url: string, method: stri
 			],
 		},
 		// Last, so a proxy that names itself keeps its own settings.
-		[`${API}/prod-notes-proxy/settings`]: {
+		[`${API}/${proxy}/settings`]: {
 			bindings: [{ type: 'service', name: 'APP', service: options.app ?? 'prod-notes' }, { type: 'service', name: 'IAM', service: 'prod-iam' }],
 		},
 	}
@@ -79,6 +82,7 @@ function cloudflare(options: { app?: string; answer?: (url: string, method: stri
 		startRun: async () => ({ state: 'succeeded' }),
 		cancelRun: async () => {},
 		cloudflareFetch: fetch,
+		...(options.namePrefix === undefined ? {} : { namePrefix: options.namePrefix }),
 	})
 	const write = (values: Record<string, string>, target: ProviderEnvironment = environment) => {
 		if (provider.managedCredentials === undefined) throw new Error('the Cloudflare provider writes managed credentials')
@@ -128,6 +132,22 @@ describe('writing managed credentials to an application Worker without a deploy'
 		const own = cloudflare({ app: 'prod-notes-worker' })
 		await own.write({ FABRIKA_JOB_PURGE_DELETED_KEY: 'px_new_job_key' })
 		expect(own.sent.at(-1)?.url).toBe(`${API}/prod-notes-worker/settings`)
+	})
+
+	test("with the installation's resource-name prefix, the environment's Workers are the prefixed ones and no other", async () => {
+		const prefixed = cloudflare({ namePrefix: 'stg-', app: 'stg-prod-notes' })
+		await prefixed.write({ FABRIKA_JOB_PURGE_DELETED_KEY: 'px_new_job_key' })
+		expect(prefixed.sent.map((sent) => `${sent.method} ${sent.url}`)).toEqual([
+			`GET ${API}/stg-prod-notes-proxy/settings`,
+			`GET ${API}/stg-prod-notes/settings`,
+			`PATCH ${API}/stg-prod-notes/settings`,
+		])
+		// A proxy of the installation without the prefix, in the same account, binding its own application.
+		const unprefixed = cloudflare({ namePrefix: 'stg-', app: 'prod-notes' })
+		await expect(unprefixed.write({ FABRIKA_JOB_PURGE_DELETED_KEY: 'px_new_job_key' })).rejects.toThrow(
+			'cloudflare: the proxy Worker stg-prod-notes-proxy binds APP to a Worker outside stg-prod-notes; deploy the environment',
+		)
+		expect(unprefixed.sent.map((sent) => sent.method)).toEqual(['GET'])
 	})
 
 	test("a refusal names Cloudflare's reason and the secrets, never a value or the token; a redirect is not followed", async () => {

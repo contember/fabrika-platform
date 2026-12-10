@@ -86,6 +86,18 @@ describe('naming', () => {
 		expect(relocation.bucketName({ appId: 'a'.repeat(50), env: 'prod' }, 'weur')).toBeNull()
 	})
 
+	test("an installation's resource-name prefix comes before the environment in every bucket name", () => {
+		const relocation = createCloudflareFilesRelocation({
+			accountId: ACCOUNT,
+			apiToken: TOKEN,
+			locationHint: 'weur',
+			namePrefix: 'stg-',
+			fetch: async () => new Response(),
+		})
+		expect(relocation.bucketName({ appId: 'notes', env: 'prod' }, null)).toBe('stg-prod-notes-files')
+		expect(relocation.bucketName({ appId: 'notes', env: 'prod' }, 'weur')).toBe('stg-prod-notes-files-weur')
+	})
+
 	test('an installation without a hint relocates nothing', () => {
 		const relocation = createCloudflareFilesRelocation({
 			accountId: ACCOUNT,

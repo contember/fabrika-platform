@@ -723,6 +723,7 @@ export class Runner {
 		const buildArgs = ['build', `--env=${this.job.env}`, `--out=${this.buildOutDir}`, `--values=${this.buildDir}/values.json`, ...access]
 		if (this.job.configPath !== undefined) buildArgs.push(`--config=${this.job.configPath}`)
 		if (this.job.domain !== undefined) buildArgs.push(`--domain=${this.job.domain}`)
+		if (this.job.namePrefix !== undefined) buildArgs.push(`--name-prefix=${this.job.namePrefix}`)
 		if (this.job.dryRun === true) buildArgs.push('--dry-run')
 		this.emit('meta', `Running in the build sandbox: ${EXECUTOR} ${buildArgs.join(' ')}`)
 		const built = await this.sandboxStep('build', { command: EXECUTOR, args: buildArgs, cwd: dir, network: false })
@@ -747,6 +748,7 @@ export class Runner {
 		// ── deploy: no checkout code from here on ──
 		this.state = 'deploying'
 		const deployArgs = ['deploy', `--env=${this.job.env}`, `--bundle=${this.bundleDir}`]
+		if (this.job.namePrefix !== undefined) deployArgs.push(`--name-prefix=${this.job.namePrefix}`)
 		if (this.job.dryRun === true) {
 			deployArgs.push('--dry-run')
 		}

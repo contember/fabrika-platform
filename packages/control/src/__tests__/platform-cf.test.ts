@@ -206,7 +206,7 @@ describe("the Cloudflare composition's registry", () => {
 })
 
 describe("the installation's deploy settings", () => {
-	test("hand every application deploy the location hint, the trace rate and IAM's Worker from the Worker's vars", () => {
+	test("hand every application deploy the location hint, the trace rate, IAM's Worker and the name prefix from the Worker's vars", () => {
 		const harness = createHarness()
 		try {
 			const bindings = workerBindings(harness)
@@ -220,6 +220,9 @@ describe("the installation's deploy settings", () => {
 			expect(() => installationDeploySettings({ ...bindings, FABRIKA_CLOUDFLARE_LOCATION_HINT: 'europe' })).toThrow(
 				'FABRIKA_CLOUDFLARE_LOCATION_HINT must be one of',
 			)
+			expect(installationDeploySettings({ ...bindings, FABRIKA_CLOUDFLARE_NAME_PREFIX: 'stg-' })).toEqual({ namePrefix: 'stg-' })
+			expect(installationDeploySettings({ ...bindings, FABRIKA_CLOUDFLARE_NAME_PREFIX: '' })).toEqual({})
+			expect(() => installationDeploySettings({ ...bindings, FABRIKA_CLOUDFLARE_NAME_PREFIX: 'Staging' })).toThrow('resource-name prefix')
 		} finally {
 			harness.sqlite.close()
 		}

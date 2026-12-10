@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'bun:test'
-import { PLATFORM_RESOURCE_NAMES, platformNames, platformNameScheme, platformNamesOf } from '../platform-names'
+import {
+	isNamePrefix,
+	parseNamePrefix,
+	PLATFORM_RESOURCE_NAMES,
+	platformNames,
+	platformNameScheme,
+	platformNamesOf,
+	remoteEnvironment,
+} from '../platform-names'
 
 describe('platform resource names', () => {
 	test('an installation without the switch keeps the legacy names', () => {
@@ -56,5 +64,27 @@ describe('platform resource names', () => {
 			expect(PLATFORM_RESOURCE_NAMES.has(name)).toBe(true)
 		}
 		expect(PLATFORM_RESOURCE_NAMES.has('example-app')).toBe(false)
+	})
+})
+
+describe("an installation's resource-name prefix", () => {
+	test('unset or empty is none, the names every installation had before', () => {
+		expect(parseNamePrefix(undefined)).toBe('')
+		expect(parseNamePrefix('')).toBe('')
+		expect(remoteEnvironment('', 'prod')).toBe('prod')
+	})
+
+	test('a prefix comes before the environment of every remote name, never before `local`', () => {
+		expect(parseNamePrefix('stg-')).toBe('stg-')
+		expect(remoteEnvironment('stg-', 'prod')).toBe('stg-prod')
+		expect(remoteEnvironment('stg-', 'local')).toBe('local')
+	})
+
+	test('anything but a short lowercase word and `-` is refused, never guessed', () => {
+		for (const value of ['stg', 'Stg-', 'stg--', '-stg-', 'stg_', 'abcdefghi-', '1stg-', 'stg -', ' stg-']) {
+			expect(isNamePrefix(value)).toBe(false)
+			expect(() => parseNamePrefix(value)).toThrow('the resource-name prefix (FABRIKA_CLOUDFLARE_NAME_PREFIX, --name-prefix) must be')
+		}
+		for (const value of ['', 'stg-', 'a-', 'abcdefgh-', 's2-']) expect(isNamePrefix(value)).toBe(true)
 	})
 })

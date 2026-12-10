@@ -11,7 +11,7 @@ import { dirname, resolve } from 'node:path'
 import type { GeneratedConfig, Worker } from 'oblaka-iac'
 import { CloudflareClient } from 'oblaka-iac/src/client'
 import { ResourceProcessor } from 'oblaka-iac/src/commands/resource-processor'
-import { PLATFORM_RESOURCE_NAMES } from './platform-names'
+import { isNamePrefix, PLATFORM_RESOURCE_NAMES, remoteEnvironment } from './platform-names'
 import {
 	CLOSED_ENVIRONMENT_FLAGS,
 	CLOUDFLARE_PROXY_WORKER_DIR,
@@ -26,8 +26,13 @@ type WranglerConfig = GeneratedConfig['config']
 
 /** What a deployment may claim on the account. The generated wrangler configs are checked against it. */
 export interface DeploymentBounds {
-	/** The environment oblaka provisions into. Every remote name is `${env}-${name}`. */
+	/** The deployment's environment. Every remote name is `${namePrefix}${env}-${name}` (`remoteEnvironment`). */
 	readonly env: string
+	/**
+	 * The installation's resource-name prefix (`NAME_PREFIX_ENV`), `''` for none. With one, every name a deployment binds or
+	 * adopts carries it: a name without it belongs to another installation in the account, or to none.
+	 */
+	readonly namePrefix: string
 	/** The one hostname this environment may route; a route on any other host belongs to another app. */
 	readonly domain?: string
 	/** The directory a generated config's relative `path` is resolved against: the deploy's worker directory. */
@@ -191,14 +196,18 @@ interface ApplicationNames {
 	readonly installation: readonly AppEnvironment[]
 	/** The remote name of the IAM Worker the application binds. */
 	readonly iam: string
+	/** The installation's resource-name prefix; `''` for none. */
+	readonly namePrefix: string
 }
 
-const applicationNames = ({ env, iamAppId, installation, iamService }: DeploymentBounds): ApplicationNames => {
+const applicationNames = ({ env, namePrefix, iamAppId, installation, iamService }: DeploymentBounds): ApplicationNames => {
 	const self = parseAppEnvironmentId(iamAppId)
 	if (self === null || self.env !== env) {
 		throw new Error(`cloudflare: \`${iamAppId}\` is not the application id of environment \`${env}\``)
 	}
-	return { self, installation, iam: iamService ?? (env === 'local' ? IAM_SERVICE : `${env}-${IAM_SERVICE}`) }
+	if (!isNamePrefix(namePrefix)) throw new Error(`cloudflare: \`${namePrefix}\` is not a resource-name prefix`)
+	const iam = iamService ?? (env === 'local' ? IAM_SERVICE : `${remoteEnvironment(namePrefix, env)}-${IAM_SERVICE}`)
+	return { self, installation, iam, namePrefix }
 }
 
 /**
@@ -208,12 +217,12 @@ const applicationNames = ({ env, iamAppId, installation, iamService }: Deploymen
  * deployment: a stage Worker bound to production's application Worker would be its proxy's authenticated hop, and a stage
  * queue that dead-letters into production's would feed it messages, so only the deployment's own environment is its own.
  */
-const foreignApplication = (remote: string, { self, installation }: ApplicationNames): AppEnvironment | null => {
+const foreignApplication = (remote: string, { self, installation, namePrefix }: ApplicationNames): AppEnvironment | null => {
 	const isSelf = (deployment: AppEnvironment): boolean => deployment.app === self.app && deployment.env === self.env
 	let longest = 0
 	let owner: AppEnvironment | null = null
 	for (const deployment of [self, ...installation]) {
-		const prefix = `${deployment.env}-${deployment.app}`
+		const prefix = `${remoteEnvironment(namePrefix, deployment.env)}-${deployment.app}`
 		if (remote !== prefix && !remote.startsWith(`${prefix}-`)) continue
 		if (prefix.length > longest) {
 			longest = prefix.length
@@ -244,6 +253,11 @@ const assertOwnRemote = (subject: string, remote: unknown, names: ApplicationNam
 	const platform = platformRemoteName(remote)
 	if (platform !== null) {
 		throw new Error(`cloudflare: ${subject} \`${remote}\`, which would take over the Fabrika platform resource \`${platform}\``)
+	}
+	if (!remote.startsWith(names.namePrefix)) {
+		throw new Error(
+			`cloudflare: ${subject} \`${remote}\`, which lacks the installation's resource-name prefix \`${names.namePrefix}\`; every name of this installation carries it`,
+		)
 	}
 	const owner = foreignApplication(remote, names)
 	if (owner !== null) {

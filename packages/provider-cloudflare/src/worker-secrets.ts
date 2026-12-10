@@ -5,6 +5,7 @@
 
 import { isRefusalForGood, ProviderFilesRefusedError, type ProviderManagedCredentialsInput } from '@fabrika/provider-contract'
 import { z } from 'zod'
+import { remoteEnvironment } from './platform-names'
 import { isWorkerName } from './runner-protocol'
 
 export const CF_API = 'https://api.cloudflare.com/client/v4'
@@ -16,6 +17,8 @@ export interface WorkerSecretsOptions {
 	readonly accountId: string
 	readonly apiToken: string
 	readonly fetch: CloudflareApiFetch
+	/** The installation's resource-name prefix (`NAME_PREFIX_ENV`): an environment's Workers are `<prefix><env>-<app>…`. */
+	readonly namePrefix?: string
 	/**
 	 * A 4xx other than 408 and 429 throws `ProviderFilesRefusedError` with its status and no code, so Control does not retry
 	 * it (the files relocation's requests, ADR-0070 §12); otherwise every failure is a plain error.
@@ -36,8 +39,8 @@ const bindingSchema = z.object({ type: z.string(), name: z.string() }).passthrou
 const settingsSchema = z.object({ bindings: z.array(bindingSchema) }).passthrough()
 const serviceBindingSchema = z.object({ type: z.literal('service'), name: z.string(), service: z.string() }).passthrough()
 
-/** The remote name of the platform's proxy Worker of an application environment. */
-export const proxyScriptName = (appId: string, env: string): string => `${env}-${appId}-proxy`
+/** The remote name of the platform's proxy Worker of an application environment, in the env oblaka provisions it into. */
+export const proxyScriptName = (appId: string, remoteEnv: string): string => `${remoteEnv}-${appId}-proxy`
 
 /**
  * Write `values` as secrets of the environment's application Worker, in one new version. The Worker is the one its
@@ -73,8 +76,9 @@ export async function applicationScript(
 	environment: { readonly appId: string; readonly env: string },
 	signal: AbortSignal,
 ): Promise<string> {
-	const own = `${environment.env}-${environment.appId}`
-	const proxy = proxyScriptName(environment.appId, environment.env)
+	const env = remoteEnvironment(options.namePrefix ?? '', environment.env)
+	const own = `${env}-${environment.appId}`
+	const proxy = proxyScriptName(environment.appId, env)
 	const proxySettings = await readSettings(options, proxy, signal)
 	const application = proxySettings.bindings
 		.map((binding) => serviceBindingSchema.safeParse(binding))

@@ -36,10 +36,10 @@ import {
 	url,
 	warn,
 } from '@fabrika/installation-init'
-import { PLATFORM_NAMES_ENV, type PlatformNameScheme, platformNameScheme } from '../platform-names'
+import { NAME_PREFIX_ENV, parseNamePrefix, PLATFORM_NAMES_ENV, type PlatformNameScheme, platformNameScheme } from '../platform-names'
 import { type CfAccount, type CfZone, findZone, listAccounts, selectAccount, verifyToken } from './cloudflare'
 import { envPath, fromEnv, openEnvFile, persistEnv } from './envfile'
-import { type InitInput, parseInitAccount, parseInitArgs, PLACEHOLDER_OIDC_CLIENT_ID, rerunCommand } from './init-options'
+import { type InitInput, NAME_PREFIX_FLAG, parseInitAccount, parseInitArgs, PLACEHOLDER_OIDC_CLIENT_ID, rerunCommand } from './init-options'
 import { readFabrikaRef, type ScaffoldInput, scaffoldPlatformRepo, type ScaffoldResult } from './scaffold'
 
 /** Everything collected before the scaffold + environment write. */
@@ -66,6 +66,8 @@ export interface Collected {
 	bootstrapAdmins: string[]
 	/** The resource names the installation's components take (`ensurePlatformNames`). */
 	platformNames: PlatformNameScheme
+	/** The resource-name prefix every name of the installation carries (`ensureNamePrefix`); `''` for none. */
+	namePrefix: string
 }
 
 const ENVIRONMENT_SOURCE: Readonly<Record<string, string | undefined>> = process.env
@@ -241,6 +243,7 @@ export function environmentPayload(
 		vars: {
 			// First: an Environment that holds anything at all also holds the names its deploys will create.
 			[PLATFORM_NAMES_ENV]: collected.platformNames,
+			...(collected.namePrefix === '' ? {} : { [NAME_PREFIX_ENV]: collected.namePrefix }),
 			FABRIKA_CONTROL_DOMAIN: collected.controlPlaneDomain,
 			OPERATIONS_HOSTNAME: collected.operationsHostname,
 			FABRIKA_IAM_ISSUER: collected.iamUrl,
@@ -339,7 +342,11 @@ async function collect(input: InitInput, cfAccount: CfAccount, effects: InitEffe
 		await persistEnv('FABRIKA_IAM_OIDC_CLIENT_ID', oidc.clientId)
 	}
 	await ensureEmailSettings(input.email)
-	const platformNames = await ensurePlatformNames(input, ENVIRONMENT_SOURCE, effects)
+	// One read of the Environment serves both: the names and the prefix an existing installation was created with.
+	let variables: ReturnType<InitEffects['environmentVariables']> | undefined
+	const environment = { environmentVariables: (repo: string, name: string) => (variables ??= effects.environmentVariables(repo, name)) }
+	const platformNames = await ensurePlatformNames(input, ENVIRONMENT_SOURCE, environment)
+	const namePrefix = await ensureNamePrefix(input, environment)
 
 	return {
 		account: input.account,
@@ -358,7 +365,36 @@ async function collect(input: InitInput, cfAccount: CfAccount, effects: InitEffe
 		email: input.email,
 		bootstrapAdmins: [...input.bootstrapAdmins],
 		platformNames,
+		namePrefix,
 	}
+}
+
+/**
+ * The resource-name prefix of this installation (`FABRIKA_CLOUDFLARE_NAME_PREFIX`). A new installation takes the one
+ * asked for. One that exists keeps the prefix it was created with, none when its Environment holds none: its live
+ * Workers, databases, buckets and queues carry those names, so a run that asks for another is refused.
+ */
+export async function ensureNamePrefix(
+	input: Pick<InitInput, 'account' | 'repo' | 'namePrefix'>,
+	effects: Pick<InitEffects, 'environmentVariables'>,
+): Promise<string> {
+	step('Resource-name prefix')
+	const existing = await effects.environmentVariables(input.repo, input.account)
+	// An Environment that holds anything belongs to an installation; without the variable it has no prefix.
+	const recorded = existing === null || Object.keys(existing).length === 0 ? undefined : parseNamePrefix(existing[NAME_PREFIX_ENV])
+	if (recorded !== undefined && recorded !== input.namePrefix) {
+		throw new Error(
+			`The ${input.account} Environment on ${input.repo} names the resource-name prefix \`${recorded}\`, but this run asks for \`${input.namePrefix}\`. `
+				+ `Pass ${NAME_PREFIX_FLAG}=${recorded} (or set ${NAME_PREFIX_ENV} to it): the deployed resources carry that prefix.`,
+		)
+	}
+	await persistEnv(NAME_PREFIX_ENV, input.namePrefix)
+	ok(
+		input.namePrefix === ''
+			? 'Resource-name prefix: none.'
+			: `Resource-name prefix: ${input.namePrefix} (every name is ${input.namePrefix}<env>-<name>).`,
+	)
+	return input.namePrefix
 }
 
 /**

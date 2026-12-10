@@ -42,6 +42,7 @@ import {
 // cannot typecheck (they do not relax the two strict flags the raw TS needs).
 import { updateObjectsNow } from './code-update'
 import { createCloudflareFilesRelocation } from './files-relocation'
+import { isNamePrefix } from './platform-names'
 import {
 	applicationObjectsSchema,
 	isLocationHint,
@@ -56,6 +57,7 @@ import { type CloudflareApiFetch, type WorkerSecretsOptions, writeApplicationSec
 import { cloudflareAuthoring } from './workspace-authoring'
 
 export * from './build-manifest'
+export { NAME_PREFIX_ENV, parseNamePrefix } from './platform-names'
 export * from './runner-protocol'
 export { CLOUDFLARE_ISOLATED_BUILD, CLOUDFLARE_PROTECTED_FILES, CLOUDFLARE_STAGE_DEPLOY_REFUSAL, cloudflareAuthoring } from './workspace-authoring'
 
@@ -86,6 +88,8 @@ export interface CloudflareRunnerJob {
 	readonly repoUrl: string
 	readonly ref: string
 	readonly env: string
+	/** The installation's resource-name prefix (`NAME_PREFIX_ENV`); absent, none. Every remote name is `<prefix><env>-<name>`. */
+	readonly namePrefix?: string
 	readonly workerDir?: string
 	readonly configPath?: string
 	readonly stateNamespace?: string
@@ -185,6 +189,7 @@ export const cloudflareRunnerJobSchema = z.object({
 	repoUrl: z.string().refine((value) => !hasUnsafeChars(value) && isHttpsUrl(value)),
 	ref: z.string().min(1).refine((value) => !value.startsWith('-') && !hasUnsafeChars(value)),
 	env: z.string().regex(ENV_NAME),
+	namePrefix: z.string().min(1).refine(isNamePrefix).optional(),
 	credentials: z.object({ CLOUDFLARE_ACCOUNT_ID: z.string().min(1), CLOUDFLARE_API_TOKEN: z.string().min(1) }).strict(),
 	runnerKey: z.string().min(1).optional(),
 	workerDir: z.string().refine(isContainedPath).optional(),
@@ -243,6 +248,11 @@ export interface CloudflareControlOptions {
 	readonly accountId: string
 	readonly apiToken: string
 	readonly runnerKey: string
+	/**
+	 * The installation's resource-name prefix (`FABRIKA_CLOUDFLARE_NAME_PREFIX`), sent with each job and used for every name
+	 * Control derives itself; absent or `''`, none.
+	 */
+	readonly namePrefix?: string
 	/** IAM's Worker by its remote name, sent with each job; absent, the deployer binds `${env}-propustka-worker`. */
 	readonly iamService?: string
 	/** The installation's trace head sampling rate (`FABRIKA_CLOUDFLARE_TRACE_SAMPLING`), sent with each job. */
@@ -380,6 +390,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 		repoUrl: source.repoUrl,
 		ref,
 		env: input.environment.env,
+		...(options.namePrefix === undefined || options.namePrefix === '' ? {} : { namePrefix: options.namePrefix }),
 		runnerKey: options.runnerKey,
 		credentials: {
 			CLOUDFLARE_ACCOUNT_ID: options.accountId,
@@ -445,6 +456,7 @@ const settleOutcome = async (
 const cloudflareApi = (options: CloudflareControlOptions): WorkerSecretsOptions => ({
 	accountId: options.accountId,
 	apiToken: options.apiToken,
+	...(options.namePrefix === undefined || options.namePrefix === '' ? {} : { namePrefix: options.namePrefix }),
 	// Wrapped: a Worker refuses the global `fetch` called with another `this`.
 	fetch: options.cloudflareFetch ?? ((url, init) => fetch(url, init)),
 })

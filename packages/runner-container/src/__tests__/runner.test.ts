@@ -439,6 +439,18 @@ describe('Runner pipeline', () => {
 		expect(typeof status.finishedAt).toBe('number')
 	})
 
+	test("hands the installation's resource-name prefix to the build and the deploy, and none when the job names none", async () => {
+		const executorArgs = async (job: Parameters<typeof baseJob>[0]): Promise<string[][]> => {
+			const rec: RecordedSpawn[] = []
+			await new Runner(baseJob(job), makeEnv(makeSpawner(rec, () => ({ exitCode: 0 })))).run()
+			return rec.filter((r) => r.spec.command === 'fabrika-cloudflare-executor').map((r) => r.spec.args)
+		}
+		const prefixed = await executorArgs({ ref: 'main', namePrefix: 'stg-', dryRun: true })
+		expect(prefixed.map((args) => args.filter((arg) => arg.startsWith('--name-prefix=')))).toEqual([['--name-prefix=stg-'], ['--name-prefix=stg-']])
+		const plain = await executorArgs({ ref: 'main', dryRun: true })
+		expect(plain.flat().filter((arg) => arg.startsWith('--name-prefix'))).toEqual([])
+	})
+
 	test('strips refs/heads|tags/ from the ref for `git clone --branch` (a short name passes through)', async () => {
 		const recHeads: RecordedSpawn[] = []
 		const runner = new Runner(baseJob({ ref: 'refs/heads/main', dryRun: true }), makeEnv(makeSpawner(recHeads, () => ({ exitCode: 0 }))))
