@@ -2,18 +2,22 @@ import type { Env } from './types'
 import { RATE_LIMITS } from './types'
 
 /**
- * Liberal CORS — the worker is intentionally open. The shared canvas is
- * loaded from the worker's own origin so reviewer fetches are same-origin
- * anyway. The daemon polls server-to-server and is exempt from CORS. We
- * keep `*` for resilience against future deployments behind alternate
- * origins (e.g. custom domain in front of the worker).
+ * CORS for what a share page calls. The page runs in an opaque origin (see `sharePageCsp`), so each of its requests is
+ * cross-origin and arrives with `Origin: null`. These routes hold no authority beyond the share id in their path; the
+ * routes that check a bearer token or an origin send no CORS headers, so a share page cannot read their answers.
  */
-export const CORS_HEADERS: Record<string, string> = {
+const SHARE_PAGE_CORS_HEADERS: Record<string, string> = {
 	'Access-Control-Allow-Origin': '*',
 	'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-	'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+	'Access-Control-Allow-Headers': 'Content-Type',
 	'Access-Control-Max-Age': '86400',
-	'Vary': 'Origin',
+}
+
+/** The same response with the share page's CORS headers. */
+export function withSharePageCors(response: Response): Response {
+	const headers = new Headers(response.headers)
+	for (const [name, value] of Object.entries(SHARE_PAGE_CORS_HEADERS)) headers.set(name, value)
+	return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
 export function json(data: unknown, init: ResponseInit = {}): Response {
@@ -21,7 +25,6 @@ export function json(data: unknown, init: ResponseInit = {}): Response {
 		...init,
 		headers: {
 			'Content-Type': 'application/json',
-			...CORS_HEADERS,
 			...init.headers,
 		},
 	})

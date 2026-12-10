@@ -92,6 +92,21 @@ describe('browser access', () => {
 		expect(sealedThreadsSchema.parse(await listed.json()).threads).toEqual([])
 	})
 
+	test("a share page's opaque origin can neither be allowed nor call the project", async () => {
+		const { testEnv, browser } = await setUp()
+		const refused = await testEnv.fetch('https://share.test/reviews', {
+			method: 'POST',
+			headers: { Authorization: `Bearer ${SHARE_TOKEN}` },
+			body: JSON.stringify({ origins: ['null'] }),
+		})
+		expect(refused.status).toBe(400)
+		for (const method of ['OPTIONS', 'GET']) {
+			const response = await browser('/threads', { method }, 'null')
+			expect(response.status).toBe(403)
+			expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull()
+		}
+	})
+
 	test('a request without an origin is not a browser request', async () => {
 		const { testEnv, projectId } = await setUp()
 		expect((await testEnv.fetch(`https://share.test/review/${projectId}/threads`)).status).toBe(403)

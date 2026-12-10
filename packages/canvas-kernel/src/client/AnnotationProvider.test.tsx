@@ -115,3 +115,46 @@ test('canvas controls and annotation surface share state but not canvas responsi
 	expect(canvas?.annotations).toEqual([])
 	expect(writes.at(-1)).toEqual({ annotations: [], generalNote: '', responses: [], feedbackEntries: [] })
 })
+
+async function leaveAfterAnnotating(): Promise<{ before: boolean; after: boolean }> {
+	let canvas: AnnotationContextValue | undefined
+	function Probe() {
+		canvas = useAnnotations()
+		return null
+	}
+	const leave = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+	root = createRoot(mountContainer(''))
+	await act(async () =>
+		root?.render(
+			<AnnotationProvider sessionId="leaving" revision={1} isReadOnly={false} draftPhase="current">
+				<Probe />
+			</AnnotationProvider>,
+		)
+	)
+	const before = leave()
+	await act(async () => canvas?.addAnnotationWithId('note', 'text', 'unsent'))
+	const after = leave()
+	await act(async () => canvas?.clearAll())
+	return { before, after }
+}
+
+test('leaving a page whose storage throws asks first while the draft has content', async () => {
+	const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+	Object.defineProperty(globalThis, 'localStorage', {
+		get() {
+			throw new DOMException('The document is sandboxed and lacks the allow-same-origin flag.', 'SecurityError')
+		},
+		configurable: true,
+	})
+	try {
+		expect(await leaveAfterAnnotating()).toEqual({ before: false, after: true })
+	} finally {
+		if (original) Object.defineProperty(globalThis, 'localStorage', original)
+	}
+	expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
+})
+
+test('leaving a page that stores the draft does not ask', async () => {
+	expect(await leaveAfterAnnotating()).toEqual({ before: false, after: false })
+	localStorage.removeItem(annotationDraftKey('leaving', 1))
+})

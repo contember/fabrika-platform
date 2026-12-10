@@ -21,7 +21,7 @@
  * work in cleartext.
  */
 
-import type { CanvasHost } from '@fabrika/canvas-kernel/client'
+import { browserStorage, type CanvasHost } from '@fabrika/canvas-kernel/client'
 import { z } from 'zod'
 import { type StoredAsset, storedAssetSchema } from '../src/assets'
 import type { SharedResponse } from '../src/share-responses'
@@ -275,13 +275,13 @@ export const loadCanvasModule: CanvasHost['loadCanvasModule'] = async (filename,
 
 /**
  * Local-mode author info used when submitting feedback in shared mode.
- * Prompted on first submit and cached in localStorage.
+ * Prompted on first submit and cached in the browser storage.
  */
 const REVIEWER_KEY = 'canvas-reviewer-identity'
 
 export function getReviewerIdentity(): { id: string; name: string } | null {
 	try {
-		const raw = localStorage.getItem(REVIEWER_KEY)
+		const raw = browserStorage().getItem(REVIEWER_KEY)
 		if (!raw) return null
 		return JSON.parse(raw)
 	} catch {
@@ -296,7 +296,7 @@ export function setReviewerIdentity(name: string): { id: string; name: string } 
 	} else {
 		existing.name = name
 	}
-	localStorage.setItem(REVIEWER_KEY, JSON.stringify(existing))
+	browserStorage().setItem(REVIEWER_KEY, JSON.stringify(existing))
 	return existing
 }
 

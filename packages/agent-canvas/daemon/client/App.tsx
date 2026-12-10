@@ -18,6 +18,7 @@ import {
 	type AnnotationDraftPhase,
 	AnnotationProvider,
 	AnnotationSidebar,
+	browserStorage,
 	type CanvasFileInfo,
 	CanvasHostContext,
 	type CanvasRenderError,
@@ -96,7 +97,7 @@ function applyTheme(pref: string) {
 
 function ThemeSwitcher() {
 	const [pref, setPref] = useState<'auto' | 'light' | 'dark'>(() => {
-		const stored = localStorage.getItem('canvas-theme')
+		const stored = browserStorage().getItem('canvas-theme')
 		if (stored === 'light' || stored === 'dark' || stored === 'auto') return stored
 		return 'auto'
 	})
@@ -112,7 +113,7 @@ function ThemeSwitcher() {
 
 	const toggle = () => {
 		const next = pref === 'auto' ? 'light' : pref === 'light' ? 'dark' : 'auto'
-		localStorage.setItem('canvas-theme', next)
+		browserStorage().setItem('canvas-theme', next)
 		setPref(next)
 	}
 
@@ -196,7 +197,7 @@ function RevisionSelector() {
 
 function App() {
 	// In shared mode the "sessionId" as far as the annotation system cares is
-	// the shareId (stable identifier for localStorage scoping). In local mode
+	// the shareId (stable identifier for draft storage keys). In local mode
 	// it's the real daemon session id from the URL.
 	const sessionId = MODE.isShared ? MODE.shareId : MODE.sessionId
 	const isSharedMode = MODE.isShared
@@ -322,9 +323,9 @@ function App() {
 				if (data.currentRevision) {
 					const nextRevisions: RevisionInfo[] = data.revisions || []
 					for (const revision of nextRevisions) {
-						if (revision.hasFeedback) clearPersistedDraft(localStorage, sessionId, revision.revision)
+						if (revision.hasFeedback) clearPersistedDraft(browserStorage(), sessionId, revision.revision)
 					}
-					carryUnsubmittedDraft(localStorage, sessionId, data.currentRevision, nextRevisions)
+					carryUnsubmittedDraft(browserStorage(), sessionId, data.currentRevision, nextRevisions)
 					setCurrentRevision(data.currentRevision)
 					setSelectedRevision(data.currentRevision)
 					setRevisions(nextRevisions)
@@ -409,7 +410,7 @@ function App() {
 					const data = JSON.parse(event.data)
 					if (data.type === 'plan-updated') {
 						const allRevisions: RevisionInfo[] = Array.isArray(data.revisions) ? data.revisions : []
-						carryUnsubmittedDraft(localStorage, sessionId, data.currentRevision, allRevisions)
+						carryUnsubmittedDraft(browserStorage(), sessionId, data.currentRevision, allRevisions)
 						setCurrentRevision(data.currentRevision)
 						setSelectedRevision(data.currentRevision)
 						setCompareRevision(null)
@@ -437,7 +438,7 @@ function App() {
 						if (Array.isArray(data.revisions)) {
 							const nextRevisions: RevisionInfo[] = data.revisions
 							for (const revision of nextRevisions) {
-								if (revision.hasFeedback) clearPersistedDraft(localStorage, sessionId, revision.revision)
+								if (revision.hasFeedback) clearPersistedDraft(browserStorage(), sessionId, revision.revision)
 							}
 							setRevisions(nextRevisions)
 						}
@@ -471,7 +472,7 @@ function App() {
 
 	const submitSharedFeedbackWithIdentity = useCallback(async (feedback: string, identity: { id: string; name: string }) => {
 		try {
-			const raw = localStorage.getItem(`canvas:${sessionId}:rev:${selectedRevision}`)
+			const raw = browserStorage().getItem(`canvas:${sessionId}:rev:${selectedRevision}`)
 			let structuredAnnotations: SharedFeedbackPayload['annotations'] = []
 			let responses: SharedResponse[] = []
 			if (raw) {
@@ -488,7 +489,7 @@ function App() {
 				generalNote: feedback,
 				...(responses.length > 0 ? { responses } : {}),
 			})
-			clearPersistedDraft(localStorage, sessionId, selectedRevision)
+			clearPersistedDraft(browserStorage(), sessionId, selectedRevision)
 			setSharedFeedbackSubmitted(true)
 			setToast({ kind: 'success', message: 'Feedback submitted. The canvas author will see it shortly.' })
 		} catch (e) {
@@ -853,7 +854,7 @@ function LeftPanel(
 
 function ResizableSidebar({ children, collapsed, onToggle }: { children: React.ReactNode; collapsed: boolean; onToggle: () => void }) {
 	const [width, setWidth] = useState(() => {
-		const saved = localStorage.getItem('canvas-sidebar-width')
+		const saved = browserStorage().getItem('canvas-sidebar-width')
 		return saved ? parseInt(saved, 10) : 320
 	})
 	const dragging = useRef(false)
@@ -878,7 +879,7 @@ function ResizableSidebar({ children, collapsed, onToggle }: { children: React.R
 		}
 		const onMouseUp = () => {
 			dragging.current = false
-			localStorage.setItem('canvas-sidebar-width', String(widthRef.current))
+			browserStorage().setItem('canvas-sidebar-width', String(widthRef.current))
 			document.removeEventListener('mousemove', onMouseMove)
 			document.removeEventListener('mouseup', onMouseUp)
 			document.body.style.cursor = ''

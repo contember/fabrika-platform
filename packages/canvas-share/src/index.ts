@@ -20,17 +20,18 @@
  * Security model: capability URLs (24-char hex shareId) + optional bearer
  * token gating share creation. No reviewer auth — anyone with the link can
  * comment. Owner token (returned to the daemon at create time) can be used
- * to revoke / delete the share.
+ * to revoke / delete the share. The share page runs in a CSP sandbox with an
+ * opaque origin, so one share's script cannot touch another share's storage.
  *
  * For deployment instructions see packages/canvas-share/README.md.
  */
 
 import { parseUploadImage, UPLOAD_IMAGE_REFUSED, uploadServeHeaders } from 'agent-canvas/upload-image'
 import { handleCreateReviewProject, matchReviewPath, reviewProjectStub } from './review'
+import { RUNTIME_FILE_RE, SHARE_RUNTIME_PREFIX, sharedCanvasHtml, sharePageCsp } from './share-page'
 import type { Env, FeedbackEntry, ShareRecord } from './types'
 import { LIMITS } from './types'
 import {
-	CORS_HEADERS,
 	json,
 	randomHexId,
 	rateLimitFeedback,
@@ -39,6 +40,7 @@ import {
 	readBodyWithLimit,
 	timingSafeEqual,
 	verifyShareAuth,
+	withSharePageCors,
 } from './util'
 import { validateFeedbackBody, validateShareId, validateSharePayload } from './validation'
 
@@ -178,7 +180,9 @@ async function handleGetCanvas(shareId: string, filename: string, env: Env): Pro
 			'Content-Type': obj.httpMetadata?.contentType || 'application/javascript',
 			// Compiled canvas JS is immutable per share — cache aggressively.
 			'Cache-Control': 'public, max-age=31536000, immutable',
-			...CORS_HEADERS,
+			// Loaded as a module script; opened on its own, it is an inert document, like an upload.
+			'X-Content-Type-Options': 'nosniff',
+			'Content-Security-Policy': "default-src 'none'; sandbox",
 		},
 	})
 }
@@ -375,51 +379,83 @@ async function handleUploadServe(shareId: string, filename: string, env: Env): P
 			...uploadServeHeaders(obj.httpMetadata?.contentType),
 			// Private and short, so no shared cache keeps serving an upload after its share is revoked.
 			'Cache-Control': 'private, max-age=300',
-			...CORS_HEADERS,
 		},
 	})
 }
 
-// ----- HTML shell -----------------------------------------------------------
+// ----- Share page -----------------------------------------------------------
 
-/** HTML served at /s/:shareId. Loads runtime bundles + booted client in
- *  shared mode. The `__CANVAS_SHARE__` global is the entry point used by
- *  clientApi.ts to flip into shared mode. */
-function sharedCanvasHtml(shareId: string): string {
-	return `<!DOCTYPE html>
-<html lang="en" data-theme="dark">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Shared Canvas</title>
-  <script>!function(){var p=localStorage.getItem('canvas-theme')||'auto';document.documentElement.dataset.theme=p==='auto'?(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'):p}()</script>
-  <link rel="stylesheet" href="/assets/client.css" />
-  <link rel="stylesheet" href="https://unpkg.com/@highlightjs/cdn-assets@11.11.1/styles/github-dark-dimmed.min.css" />
-  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
-  <script>window.__CANVAS_SHARE__ = { shareId: ${JSON.stringify(shareId)}, mode: "shared" };</script>
-</head>
-<body class="min-h-screen">
-  <div id="root"></div>
-  <script src="https://unpkg.com/@highlightjs/cdn-assets@11.11.1/highlight.min.js"></script>
-  <script src="https://unpkg.com/mermaid@11.4.1/dist/mermaid.min.js"></script>
-  <script>mermaid.initialize({ startOnLoad: false, theme: document.documentElement.dataset.theme === 'light' ? 'default' : 'dark' });</script>
-  <script type="importmap">
-  {
-    "imports": {
-      "react": "/assets/preact-compat.js",
-      "react-dom": "/assets/preact-compat.js",
-      "react-dom/client": "/assets/preact-compat.js",
-      "react/jsx-runtime": "/assets/jsx-runtime.js",
-      "react/jsx-dev-runtime": "/assets/jsx-runtime.js",
-      "#canvas/components": "/assets/components.js",
-      "#canvas/runtime": "/assets/runtime.js",
-      "@fabrika/annotations/runtime": "/assets/annotations-runtime.js"
-    }
-  }
-  </script>
-  <script type="module" src="/assets/client.js"></script>
-</body>
-</html>`
+async function handleShell(shareId: string, env: Env, origin: string): Promise<Response> {
+	// Verify the share exists before serving the shell so reviewers see
+	// a clear 404 instead of a broken canvas.
+	const record = await loadRecord(shareId, env)
+	if (!record) return json({ error: 'Share not found or expired' }, { status: 404 })
+	const nonce = randomHexId(16)
+	return new Response(sharedCanvasHtml(shareId, nonce), {
+		headers: {
+			'Content-Type': 'text/html; charset=utf-8',
+			'Cache-Control': 'no-cache',
+			'Content-Security-Policy': sharePageCsp(origin, nonce),
+		},
+	})
+}
+
+function handleRuntime(file: string, req: Request, env: Env, url: URL): Promise<Response> | Response {
+	if (!RUNTIME_FILE_RE.test(file)) return json({ error: 'Not found' }, { status: 404 })
+	return env.ASSETS.fetch(new Request(new URL(`/assets/${file}`, url), req))
+}
+
+/** Every route a share page calls. */
+async function sharePageRoute(req: Request, url: URL, env: Env, origin: string): Promise<Response> {
+	if (req.method === 'OPTIONS') return new Response(null, { status: 204 })
+
+	if (url.pathname.startsWith(SHARE_RUNTIME_PREFIX) && req.method === 'GET') {
+		return handleRuntime(url.pathname.slice(SHARE_RUNTIME_PREFIX.length), req, env, url)
+	}
+
+	// GET /s/:shareId — HTML shell
+	const shellMatch = url.pathname.match(/^\/s\/([a-f0-9]+)\/?$/)
+	if (shellMatch && req.method === 'GET') {
+		if (!validateShareId(shellMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
+		return handleShell(shellMatch[1], env, origin)
+	}
+
+	// GET /s/:shareId/meta
+	const metaMatch = url.pathname.match(/^\/s\/([a-f0-9]+)\/meta$/)
+	if (metaMatch && req.method === 'GET') {
+		if (!validateShareId(metaMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
+		return handleGetMeta(metaMatch[1], env)
+	}
+
+	// GET /s/:shareId/canvas/:filename
+	const canvasMatch = url.pathname.match(/^\/s\/([a-f0-9]+)\/canvas\/(.+)$/)
+	if (canvasMatch && req.method === 'GET') {
+		if (!validateShareId(canvasMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
+		return handleGetCanvas(canvasMatch[1], canvasMatch[2], env)
+	}
+
+	// POST /s/:shareId/feedback
+	const feedbackPostMatch = url.pathname.match(/^\/s\/([a-f0-9]+)\/feedback$/)
+	if (feedbackPostMatch && req.method === 'POST') {
+		if (!validateShareId(feedbackPostMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
+		return handleSubmitFeedback(feedbackPostMatch[1], req, env)
+	}
+
+	// POST /s/:shareId/upload
+	const uploadMatch = url.pathname.match(/^\/s\/([a-f0-9]+)\/upload$/)
+	if (uploadMatch && req.method === 'POST') {
+		if (!validateShareId(uploadMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
+		return handleUpload(uploadMatch[1], req, env, origin)
+	}
+
+	// GET /s/:shareId/uploads/:filename
+	const uploadServeMatch = url.pathname.match(/^\/s\/([a-f0-9]+)\/uploads\/(.+)$/)
+	if (uploadServeMatch && req.method === 'GET') {
+		if (!validateShareId(uploadServeMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
+		return handleUploadServe(uploadServeMatch[1], uploadServeMatch[2], env)
+	}
+
+	return json({ error: 'Not found' }, { status: 404 })
 }
 
 // ----- Router ---------------------------------------------------------------
@@ -434,8 +470,9 @@ export default {
 		if (reviewProjectId !== null) return reviewProjectStub(env, reviewProjectId).fetch(req)
 		if (url.pathname === '/reviews' && req.method === 'POST') return handleCreateReviewProject(req, env)
 
-		if (req.method === 'OPTIONS') {
-			return new Response(null, { status: 204, headers: CORS_HEADERS })
+		// Only the share page's routes answer its opaque origin; the routes below are for the daemon and send no CORS.
+		if (url.pathname.startsWith('/s/') || url.pathname.startsWith(SHARE_RUNTIME_PREFIX)) {
+			return withSharePageCors(await sharePageRoute(req, url, env, origin))
 		}
 
 		// Landing page — served from public/index.html via ASSETS binding
@@ -465,57 +502,6 @@ export default {
 		if (feedbackListMatch && req.method === 'GET') {
 			if (!validateShareId(feedbackListMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
 			return handleListFeedback(feedbackListMatch[1], req, env)
-		}
-
-		// GET /s/:shareId — HTML shell
-		const shellMatch = url.pathname.match(/^\/s\/([a-f0-9]+)\/?$/)
-		if (shellMatch && req.method === 'GET') {
-			if (!validateShareId(shellMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
-			// Verify the share exists before serving the shell so reviewers see
-			// a clear 404 instead of a broken canvas.
-			const record = await loadRecord(shellMatch[1], env)
-			if (!record) return json({ error: 'Share not found or expired' }, { status: 404 })
-			return new Response(sharedCanvasHtml(shellMatch[1]), {
-				headers: {
-					'Content-Type': 'text/html; charset=utf-8',
-					'Cache-Control': 'no-cache',
-				},
-			})
-		}
-
-		// GET /s/:shareId/meta
-		const metaMatch = url.pathname.match(/^\/s\/([a-f0-9]+)\/meta$/)
-		if (metaMatch && req.method === 'GET') {
-			if (!validateShareId(metaMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
-			return handleGetMeta(metaMatch[1], env)
-		}
-
-		// GET /s/:shareId/canvas/:filename
-		const canvasMatch = url.pathname.match(/^\/s\/([a-f0-9]+)\/canvas\/(.+)$/)
-		if (canvasMatch && req.method === 'GET') {
-			if (!validateShareId(canvasMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
-			return handleGetCanvas(canvasMatch[1], canvasMatch[2], env)
-		}
-
-		// POST /s/:shareId/feedback
-		const feedbackPostMatch = url.pathname.match(/^\/s\/([a-f0-9]+)\/feedback$/)
-		if (feedbackPostMatch && req.method === 'POST') {
-			if (!validateShareId(feedbackPostMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
-			return handleSubmitFeedback(feedbackPostMatch[1], req, env)
-		}
-
-		// POST /s/:shareId/upload
-		const uploadMatch = url.pathname.match(/^\/s\/([a-f0-9]+)\/upload$/)
-		if (uploadMatch && req.method === 'POST') {
-			if (!validateShareId(uploadMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
-			return handleUpload(uploadMatch[1], req, env, origin)
-		}
-
-		// GET /s/:shareId/uploads/:filename
-		const uploadServeMatch = url.pathname.match(/^\/s\/([a-f0-9]+)\/uploads\/(.+)$/)
-		if (uploadServeMatch && req.method === 'GET') {
-			if (!validateShareId(uploadServeMatch[1])) return json({ error: 'Invalid shareId' }, { status: 400 })
-			return handleUploadServe(uploadServeMatch[1], uploadServeMatch[2], env)
 		}
 
 		// Static assets — served by Wrangler's [assets] binding.
