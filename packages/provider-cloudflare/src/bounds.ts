@@ -228,6 +228,9 @@ const applicationNames = (
 	return { self, installation, iam, namePrefix, stateNamespace, stateNamespaces: stateNamespaces ?? [] }
 }
 
+/** oblaka's default state namespace of an application is `<namePrefix><app id>-state` (`provider.ts`). */
+export const STATE_NAMESPACE_SUFFIX = '-state'
+
 /**
  * The application whose oblaka state namespace `remote` is, or null: the deployment's own, the default
  * `<namePrefix><app>-state` of any application of the installation, or a custom one Control records for a deployment. A
@@ -236,7 +239,9 @@ const applicationNames = (
  */
 const stateNamespaceOwner = (remote: string, names: ApplicationNames): string | null => {
 	if (remote === names.stateNamespace) return names.self.app
-	const byDefault = [names.self, ...names.installation].find((deployment) => remote === `${names.namePrefix}${deployment.app}-state`)
+	const byDefault = [names.self, ...names.installation].find((deployment) =>
+		remote === `${names.namePrefix}${deployment.app}${STATE_NAMESPACE_SUFFIX}`
+	)
 	return byDefault?.app ?? names.stateNamespaces.find((owner) => owner.namespace === remote)?.app ?? null
 }
 
@@ -755,6 +760,18 @@ const assertGeneratedIds = (generation: ConfigGeneration): void => {
 }
 
 /**
+ * A KV namespace titled `<namePrefix><x>-state` is the default state namespace of application id `<x>`, which an operator
+ * may register later, after the namespace exists: that application's first deploy would read the records planted in it as
+ * its own. The registry cannot list ids not registered yet, so the suffix itself is reserved for oblaka's state.
+ */
+const assertNoStateNamespaceTitle = (subject: string, remote: string): void => {
+	if (!remote.endsWith(STATE_NAMESPACE_SUFFIX)) return
+	throw new Error(
+		`cloudflare: ${subject} \`${remote}\`, which may be the oblaka state namespace of an application registered later; a KV namespace titled \`…${STATE_NAMESPACE_SUFFIX}\` is reserved for oblaka's state, so rename it`,
+	)
+}
+
+/**
  * The generation run's checks: every generated config, every resource oblaka would apply by the remote name it adopts
  * (a KV namespace's config carries only its id), and every id-bound binding against the ids the run handed out.
  */
@@ -764,7 +781,10 @@ export const assertGeneration = (generation: ConfigGeneration, bounds: Deploymen
 		for (const resource of generation.resources) {
 			// A Durable Object class lives inside its script and adopts no account-wide name.
 			if (resource.kind === 'durable_object') continue
-			assertOwnRemote(`${RESOURCE_LABELS[resource.kind] ?? resource.kind} \`${resource.name}\` becomes`, resource.remote, names)
+			const subject = `${RESOURCE_LABELS[resource.kind] ?? resource.kind} \`${resource.name}\` becomes`
+			assertOwnRemote(subject, resource.remote, names)
+			// oblaka reads its state by KV namespace title only; a D1, R2 or queue name ending in the suffix is no state.
+			if (resource.kind === 'kv_namespace') assertNoStateNamespaceTitle(subject, resource.remote)
 		}
 	}
 	assertGeneratedConfigs(generation.configs, bounds)

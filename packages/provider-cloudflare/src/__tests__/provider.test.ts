@@ -1729,6 +1729,27 @@ describe("another application's names (ADR-0048)", () => {
 		expect(rec.provisions).toHaveLength(0)
 	})
 
+	test('no KV namespace takes the default state namespace title of an application not registered yet', async () => {
+		// `prod-a-x` is in no registry: `demo` in env `prod` would create `prod-a-x-state` before it is registered.
+		for (const [name, options] of [['a-x-state', { env: 'prod', installationApps }], ['state', { env: 'prod-a-x' }]] as const) {
+			await expect(deploy(rec, binding({ CACHE: new KVNamespace({ name }) }), options)).rejects.toThrow(
+				`cloudflare: KV namespace \`${name}\` becomes \`prod-a-x-state\`, which may be the oblaka state namespace of an application registered later; a KV namespace titled \`…-state\` is reserved for oblaka's state, so rename it`,
+			)
+		}
+		await expect(deploy(rec, binding({ CACHE: new KVNamespace({ name: 'a-x-state' }) }), { env: 'prod', namePrefix: 'stg-' })).rejects
+			.toThrow('becomes `stg-prod-a-x-state`, which may be the oblaka state namespace of an application registered later')
+		expect(rec.provisions).toHaveLength(0)
+		// oblaka keeps its state in KV only: another kind may end in the suffix, and a KV namespace may merely contain it.
+		const allowed: ReadonlyArray<Worker['options']['bindings']> = [
+			{ DB: new D1Database({ name: 'a-x-state' }) },
+			{ FILES: new R2Bucket({ name: 'a-x-state' }) },
+			{ CACHE: new KVNamespace({ name: 'state-cache' }) },
+		]
+		for (const bindings of allowed) {
+			await expect(deploy(rec, binding(bindings), { env: 'prod', installationApps })).resolves.toMatchObject({ status: 'succeeded' })
+		}
+	})
+
 	test("another application's name is refused whatever binding writes it into the generated config", async () => {
 		const probes: ReadonlyArray<readonly [Record<string, unknown>, string]> = [
 			[

@@ -232,7 +232,9 @@ this one import.
     `KVStateStorage` uses it verbatim. No name may be an application's oblaka state namespace either: the run's own
     (`DeploymentBounds.stateNamespace`), `<prefix><app>-state` of any application of the installation, or a custom
     one Control records for any Cloudflare deployment (`CloudflareRunnerJob.stateNamespaces` →
-    `DeploymentBounds.stateNamespaces`), because the state is the ownership record the guards below read;
+    `DeploymentBounds.stateNamespaces`), because the state is the ownership record the guards below read. No KV
+    namespace an application applies has a title ending in `-state` (`STATE_NAMESPACE_SUFFIX`): it would be the default
+    state namespace of an application id not registered yet, whose first deploy would trust its records;
   - an application config has no `routes`, and `workers_dev` and `preview_urls` are `false`. Cloudflare turns
     both URLs on by default. Only the proxy the deployer built is routed, and only on the run's own domain.
     A runner deploy runs no repository code beside the account token (ADR-0086), so this holds against the checkout.
