@@ -151,6 +151,7 @@ import { appScope, controlPublicOrigin } from './iam'
 import { jsonValueSchema } from './json-value'
 import { isInstallationSender, type MailRelay, mayRequeueMail, releaseMailMessage, requeueMailMessage } from './mail-relay/queue'
 import { operationDeploys } from './run-lifecycle'
+import { secretValuesKeptBy } from './secret-resolver'
 import { buildControlRpcDeps, type ControlRpcDeps, githubAccountLinksDeps, iamGrantsDeps, vault } from './services'
 
 export interface ControlRpcContext {
@@ -348,7 +349,7 @@ export function createControlRpcRouter(
 	buildDeps: (...args: Parameters<typeof buildControlRpcDeps>) => ControlRpcDeps,
 ): RpcRouterFor<ControlRpcContext, ControlRpcContract> {
 	return rpc.router({
-		installation: rpc.procedure.query(({ ctx }) => ({ provider: ctx.provider.id })),
+		installation: rpc.procedure.query(({ ctx }) => ({ provider: ctx.provider.id, secretValuesKeptBy: secretValuesKeptBy(ctx.provider) })),
 		consoleAccess: rpc.procedure.query(({ ctx }) => consoleAccess(ctx.auth)),
 		builderPairing: rpc.router({
 			inspect: rpc.procedure.input(pairingProof).query(({ ctx, input }) => controlCall(() => inspectBuilderPairing(pairingContext(ctx), input))),

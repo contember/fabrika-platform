@@ -2,7 +2,15 @@ import { STRICT_POLICY, STRICT_SETTINGS } from '@fabrika/control-contract'
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { secretDeleteConsequence, SecretsSection, secretWhereabouts, secretWrite } from '../components/app-detail/SecretsSection'
+import {
+	AddSecretDialog,
+	offersAllEnvironmentSecrets,
+	secretDeleteConsequence,
+	secretLayerOptions,
+	SecretsSection,
+	secretWhereabouts,
+	secretWrite,
+} from '../components/app-detail/SecretsSection'
 import { varDeleteConsequence, VariablesSection } from '../components/app-detail/VariablesSection'
 import type { AppEnvDto, AppSecretDto, AppVarDto } from '../lib/api'
 import { cellAt, layersByName } from '../lib/config-layers'
@@ -57,8 +65,8 @@ describe('configuration by layer', () => {
 })
 
 describe('secrets as a matrix', () => {
-	const render = (secrets: AppSecretDto[]) =>
-		renderToStaticMarkup(createElement(SecretsSection, { appId: 'notes', secrets, envs, onDone: () => undefined }))
+	const render = (secrets: AppSecretDto[], allEnvironments = true) =>
+		renderToStaticMarkup(createElement(SecretsSection, { appId: 'notes', secrets, envs, allEnvironments, onDone: () => undefined }))
 
 	test('one row per name, one column per layer, and a secret set on one environment only shows its gap', () => {
 		const html = render([secret('PAYMENT_API_KEY', 'prod', 'provider'), secret('SESSION_SIGNING_KEY', null)])
@@ -68,6 +76,51 @@ describe('secrets as a matrix', () => {
 		expect(html).toContain('aria-label="PAYMENT_API_KEY on all environments: not set"')
 		expect(html).toContain('aria-label="SESSION_SIGNING_KEY on test: reads the value for all environments"')
 		expect(html).toContain('aria-label="SESSION_SIGNING_KEY on all environments: set"')
+	})
+
+	test('where the provider keeps the values, no value for all environments is offered; elsewhere it is', () => {
+		const zerops = offersAllEnvironmentSecrets({ provider: 'zerops', secretValuesKeptBy: 'provider' })
+		const cloudflare = offersAllEnvironmentSecrets({ provider: 'cloudflare', secretValuesKeptBy: 'vault' })
+		expect(zerops).toBe(false)
+		expect(cloudflare).toBe(true)
+		// A Control released before the field offers the layer, as it always did.
+		expect(offersAllEnvironmentSecrets({ provider: 'zerops' })).toBe(true)
+
+		const kept = render([secret('PAYMENT_API_KEY', 'prod', 'provider')], zerops)
+		expect(kept).not.toContain('All environments</th>')
+		expect(kept).not.toContain('on all environments')
+		expect(kept).toContain('<th class="grow">Name</th><th class="layer-head">prod</th><th class="layer-head">test</th>')
+		expect(kept).toContain('none is for all environments')
+		expect(secretLayerOptions(envs, zerops)).toEqual([{ value: 'prod', label: 'prod' }, { value: 'test', label: 'test' }])
+
+		const vault = render([secret('PAYMENT_API_KEY', 'prod')], cloudflare)
+		expect(vault).toContain('<th class="layer-head">All environments</th>')
+		expect(vault).toContain('aria-label="PAYMENT_API_KEY on all environments: not set"')
+		expect(secretLayerOptions(envs, cloudflare).map((option) => option.label)).toEqual(['All environments', 'prod', 'test'])
+	})
+
+	test('a value for all environments set before the provider kept the values stays visible, but no new one is offered', () => {
+		const html = render([secret('LEGACY_KEY', null), secret('PAYMENT_API_KEY', 'prod', 'provider')], false)
+		expect(html).toContain('<th class="layer-head">All environments</th><th class="layer-head">prod</th><th class="layer-head">test</th>')
+		expect(html).toContain('aria-label="LEGACY_KEY on all environments: set"')
+		expect(html).toContain('aria-label="LEGACY_KEY on test: reads the value for all environments"')
+
+		const dialog = (dialogEnvs: AppEnvDto[]) =>
+			renderToStaticMarkup(
+				createElement(AddSecretDialog, { appId: 'notes', envs: dialogEnvs, allEnvironments: false, onDone: () => undefined, onClose: () => undefined }),
+			)
+		const offered = dialog(envs)
+		expect(offered).not.toContain('All environments')
+		expect(offered).toContain('<option value="prod" selected="">prod</option>')
+	})
+
+	test('with no environment where the provider keeps the values, the dialog says to add one and cannot be submitted', () => {
+		const html = renderToStaticMarkup(
+			createElement(AddSecretDialog, { appId: 'notes', envs: [], allEnvironments: false, onDone: () => undefined, onClose: () => undefined }),
+		)
+		expect(html).toContain('Add an environment first: each one keeps its own secret values.')
+		expect(html).toMatch(/<button type="submit" class="primary" disabled="">Add secret<\/button>/)
+		expect(html).not.toContain('<option')
 	})
 
 	test('no value and no vault reference reaches the page; a row stored outside the vault asks to be set again', () => {

@@ -33,7 +33,15 @@ export type ProviderEnvelopeDto = ProviderEnvelope
 export interface InstallationDto {
 	/** The id of the one provider bundle this installation composes (ADR-0011). */
 	readonly provider: string
+	/**
+	 * Who keeps the app secret values (ADR-0004): `provider`, its own store, which keeps them per environment, so no
+	 * value is for all environments (a `dev` environment's stay in the vault); `vault`, Control's vault. Absent from a
+	 * Control released before it: read it as `vault`.
+	 */
+	readonly secretValuesKeptBy?: SecretValuesKeeper
 }
+
+export type SecretValuesKeeper = 'provider' | 'vault'
 
 /**
  * The console actions the caller's verified token holds, in the shape of an application's caller document. The

@@ -1,18 +1,30 @@
 import { PROXY_TOKEN_HEADER } from '@fabrika/auth'
 import { CONTROL_ACTIONS, GITHUB_SOURCE_CONNECTION_MAX_PAGE_SIZE } from '@fabrika/control-contract'
+import { createCloudflareControlProvider } from '@fabrika/provider-cloudflare/runner'
+import type { ControlProvider } from '@fabrika/provider-contract'
+import { createZeropsArtifactSourceDescriptor } from '@fabrika/provider-zerops'
 import { describe, expect, test } from 'bun:test'
 import { controlApp } from '../app'
 import type { Env } from '../env'
 import { githubWebhookSecretLabel } from '../github/connections/secrets'
 import { Vault } from '../vault'
+import { zeropsControlProvider, zeropsGitHubSources } from '../zerops/provider'
 import { createHarness, type Harness, pushWebhookRequest } from './helpers/harness'
 import { fakeControlProvider, TEST_PROVIDER_ID } from './helpers/provider'
 import { proxiedRequest } from './helpers/proxy'
 import { unusedSourceConnection } from './helpers/source-connection'
 import { adminToken, operatorToken, testIamEnv, testToken, viewerToken } from './helpers/tokens'
 
-function application(overrides: Partial<Env> = {}, harness: Harness = createHarness()) {
-	const env: Env = {
+function application(overrides: Partial<Env> = {}, harness: Harness = createHarness(), provider: ControlProvider = fakeControlProvider) {
+	const env = controlEnv(overrides, harness)
+	return (request: Request) =>
+		controlApp.fetch(proxiedRequest(request), { env, provider, sourceConnection: unusedSourceConnection('harbor') }, {
+			waitUntil() {},
+		})
+}
+
+function controlEnv(overrides: Partial<Env>, harness: Harness): Env {
+	return {
 		DB: harness.d1,
 		REPOSITORIES: harness.repositories,
 		ASSETS: { fetch: () => Promise.resolve(new Response('dashboard')) },
@@ -28,10 +40,6 @@ function application(overrides: Partial<Env> = {}, harness: Harness = createHarn
 		...testIamEnv,
 		...overrides,
 	}
-	return (request: Request) =>
-		controlApp.fetch(proxiedRequest(request), { env, provider: fakeControlProvider, sourceConnection: unusedSourceConnection('harbor') }, {
-			waitUntil() {},
-		})
 }
 
 describe('controlApp', () => {
@@ -60,7 +68,7 @@ describe('controlApp', () => {
 		const viewer = await fetch(rpcRequest('installation', null, viewerToken))
 		expect(viewer.status).toBe(200)
 		const viewerBody: unknown = await viewer.json()
-		expect(viewerBody).toEqual({ result: { provider: TEST_PROVIDER_ID } })
+		expect(viewerBody).toEqual({ result: { provider: TEST_PROVIDER_ID, secretValuesKeptBy: 'vault' } })
 
 		const anonymous = await fetch(
 			new Request('https://control.test/api/rpc', {
@@ -70,6 +78,36 @@ describe('controlApp', () => {
 			}),
 		)
 		expect(anonymous.status).toBe(401)
+	})
+
+	test('reports that Zerops keeps the secret values, so none is for all environments, and that Cloudflare does not', async () => {
+		const harness = createHarness()
+		const zerops = zeropsControlProvider({
+			FABRIKA_ZEROPS_CLIENT_ID: 'client-1',
+			FABRIKA_ZEROPS_PROXY_SOURCE_JSON: JSON.stringify({
+				repository: { owner: 'example', name: 'platform' },
+				commitSha: 'a'.repeat(40),
+				descriptor: { ...await createZeropsArtifactSourceDescriptor('zerops:\n  - setup: proxy\n') },
+			}),
+			FABRIKA_ZEROPS_PROXY_IAM_URL: 'https://iam.example.test',
+			FABRIKA_ZEROPS_PROXY_IAM_KEY: 'px_proxy_placeholder',
+			FABRIKA_ZEROPS_ACCESS_TOKEN: 'zt-placeholder',
+		}, zeropsGitHubSources(controlEnv({}, harness)).port)
+		const cloudflare = createCloudflareControlProvider({
+			accountId: 'account',
+			apiToken: 'token',
+			runnerKey: 'runner-key',
+			resolveSource: () => Promise.reject(new Error('not deployed here')),
+			prepareClone: () => Promise.reject(new Error('not deployed here')),
+			startRun: () => Promise.reject(new Error('not deployed here')),
+			cancelRun: () => Promise.resolve(),
+			recoverRun: () => Promise.reject(new Error('not deployed here')),
+		})
+
+		const installation = async (provider: ControlProvider): Promise<unknown> =>
+			(await application({}, harness, provider)(rpcRequest('installation', null, viewerToken))).json()
+		expect(await installation(zerops)).toEqual({ result: { provider: 'zerops', secretValuesKeptBy: 'provider' } })
+		expect(await installation(cloudflare)).toEqual({ result: { provider: 'cloudflare', secretValuesKeptBy: 'vault' } })
 	})
 
 	test('serves typed control RPC with authorization and structural errors', async () => {
