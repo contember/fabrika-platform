@@ -895,6 +895,48 @@ describe('Cloudflare control provider', () => {
 		expect((await jobsWith('')).map((job) => 'iamService' in job)).toEqual([false])
 	})
 
+	test("sends the installation's resource-name prefix with each job, none when it has none, and the schema bounds it", async () => {
+		const jobsWith = async (namePrefix: string | undefined): Promise<CloudflareRunnerJob[]> => {
+			const jobs: CloudflareRunnerJob[] = []
+			const provider = createCloudflareControlProvider({
+				accountId: 'account-1',
+				apiToken: 'token-1',
+				runnerKey: 'test-runner-key',
+				...(namePrefix === undefined ? {} : { namePrefix }),
+				...sourceOptions,
+				prepareClone: async (source) => ({ repoUrl: source.repoUrl }),
+				startRun: async (job) => {
+					jobs.push(job)
+					return { state: 'succeeded' }
+				},
+				cancelRun: async () => {},
+			})
+			await provider.deploy(deployInput())
+			return jobs
+		}
+		const prefixed = await jobsWith('stg-')
+		expect(prefixed.map((job) => job.namePrefix)).toEqual(['stg-'])
+		expect(cloudflareRunnerJobSchema.safeParse(prefixed[0]).success).toBe(true)
+		const unprefixed = await jobsWith(undefined)
+		expect(unprefixed.map((job) => 'namePrefix' in job)).toEqual([false])
+		// The strict approved access carries it too: a runner older than the prefix, which would drop the job's field and
+		// deploy under another installation's names, refuses the job; a job without a prefix still reaches it.
+		expect(prefixed[0]?.approvedAccess?.namePrefix).toBe('stg-')
+		expect(unprefixed[0]?.approvedAccess === undefined || !('namePrefix' in unprefixed[0].approvedAccess)).toBe(true)
+		const olderRunner = runnerApprovedAccessSchema.innerType().omit({ namePrefix: true }).strict()
+		expect(olderRunner.safeParse(prefixed[0]?.approvedAccess).success).toBe(false)
+		expect(olderRunner.safeParse(unprefixed[0]?.approvedAccess).success).toBe(true)
+		// The two copies must agree.
+		const { namePrefix: _dropped, ...withoutPrefix } = prefixed[0] ?? {}
+		expect(cloudflareRunnerJobSchema.safeParse(withoutPrefix).success).toBe(false)
+		expect(cloudflareRunnerJobSchema.safeParse({ ...unprefixed[0], namePrefix: 'stg-' }).success).toBe(false)
+		expect((await jobsWith('')).map((job) => 'namePrefix' in job)).toEqual([false])
+		// Every name the runner derives carries it, so the job's schema refuses anything but a prefix.
+		for (const namePrefix of ['', 'stg', 'Stg-', 'stg--', '-stg-', 'stg_', 'abcdefghi-', '1stg-']) {
+			expect(cloudflareRunnerJobSchema.safeParse({ ...prefixed[0], namePrefix }).success).toBe(false)
+		}
+	})
+
 	test("sends the installation's trace sampling rate with each job, none when it has none, and the schema bounds it", async () => {
 		const jobsWith = async (traceSampling: number | undefined): Promise<CloudflareRunnerJob[]> => {
 			const jobs: CloudflareRunnerJob[] = []

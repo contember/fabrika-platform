@@ -4,6 +4,8 @@ export interface ParsedCloudflareArgs {
 	readonly command: string | undefined
 	readonly subcommand: string | undefined
 	readonly env: string | undefined
+	/** `build` and `deploy`: the installation's resource-name prefix Control sent with the job; absent, none. */
+	readonly namePrefix: string | undefined
 	readonly config: string
 	readonly runnerConfig: string | undefined
 	readonly workerConfig: string | undefined
@@ -30,6 +32,7 @@ export const parseCloudflareArgs = (argv: readonly string[]): ParsedCloudflareAr
 	let command: string | undefined
 	let subcommand: string | undefined
 	let env: string | undefined
+	let namePrefix: string | undefined
 	let config = './fabrika.config.ts'
 	let runnerConfig: string | undefined
 	let workerConfig: string | undefined
@@ -53,6 +56,8 @@ export const parseCloudflareArgs = (argv: readonly string[]): ParsedCloudflareAr
 			dryRun = true
 		} else if (arg.startsWith('--env=')) {
 			env = arg.slice('--env='.length)
+		} else if (arg.startsWith('--name-prefix=')) {
+			namePrefix = arg.slice('--name-prefix='.length)
 		} else if (arg.startsWith('--config=')) {
 			config = arg.slice('--config='.length)
 		} else if (arg.startsWith('--runner-config=')) {
@@ -90,6 +95,7 @@ export const parseCloudflareArgs = (argv: readonly string[]): ParsedCloudflareAr
 		command,
 		subcommand,
 		env,
+		namePrefix,
 		config,
 		runnerConfig,
 		workerConfig,

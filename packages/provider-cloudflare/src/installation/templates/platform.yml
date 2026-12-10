@@ -47,6 +47,9 @@ jobs:
       # The resource names this installation was created with (`fabrika` from init; unset on an older installation,
       # which keeps the legacy names). Every stage names its Workers, databases, buckets and queues by it.
       FABRIKA_CLOUDFLARE_NAMES: ${{ vars.FABRIKA_CLOUDFLARE_NAMES }}
+      # The resource-name prefix of an installation that shares its account with another (such as `stg-`; unset: none).
+      # Every Worker, database, bucket, queue and state namespace it creates carries it; init records it once.
+      FABRIKA_CLOUDFLARE_NAME_PREFIX: ${{ vars.FABRIKA_CLOUDFLARE_NAME_PREFIX }}
       # Workers trace head sampling, 0 to 1, for IAM and every application's Worker and proxy (unset: traces off).
       FABRIKA_CLOUDFLARE_TRACE_SAMPLING: ${{ vars.FABRIKA_CLOUDFLARE_TRACE_SAMPLING }}
       # R2 location hint (wnam, enam, weur, eeur, apac, oc) for every application files bucket a deploy creates

@@ -58,6 +58,7 @@ describe('Cloudflare init arguments', () => {
 			repo: 'acme/fabrika-platform',
 			checkout: join(CWD, 'fabrika-platform-acme'),
 			hosts: { control: 'fabrika.example.com', operations: 'errors.example.com', iam: 'iam.example.com' },
+			namePrefix: '',
 			passwordEnabled: true,
 			email: { kind: 'none' },
 			bootstrapAdmins: [],

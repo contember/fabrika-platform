@@ -5,7 +5,7 @@ import type { InstallationCli, InstallationCommand } from '@fabrika/provider-con
 import { resolve } from 'node:path'
 import { parseCloudflareArgs, platformComponents } from '../cli-args'
 import { deployCloudflareConfig } from '../command'
-import { platformNames } from '../platform-names'
+import { NAME_PREFIX_ENV, parseNamePrefix, platformNames } from '../platform-names'
 import type { PlatformIamTarget } from '../provider'
 import { defaultReconcileSchema } from '../schema'
 import { initCommand } from './init'
@@ -31,6 +31,8 @@ init prompts for nothing. Every value is a flag or the environment variable besi
   --console-host=<host>         FABRIKA_CONTROL_DOMAIN            the control plane's hostname
   --operations-host=<host>      OPERATIONS_HOSTNAME               the Operations ingest hostname
   --iam-host=<host>             FABRIKA_IAM_HOSTNAME              IAM's hostname; its issuer is https://<host>
+  --name-prefix=<prefix>        FABRIKA_CLOUDFLARE_NAME_PREFIX    such as stg-: every resource name carries it, for a
+                                                                  second installation in the same account; fixed once set
   --admins=<email,...>          FABRIKA_CONTROL_BOOTSTRAP_ADMINS  first admins for the escape hatch
   --auth-methods=<methods>      FABRIKA_IAM_OIDC_ENABLED + FABRIKA_IAM_PASSWORD_ENABLED
   --oidc-issuer=<url>           FABRIKA_IAM_OIDC_ISSUER           default https://accounts.google.com
@@ -68,6 +70,8 @@ const deployPlatform = async (argv: readonly string[], forceDryRun: boolean): Pr
 	const stateNamespace = process.env['CLOUDFLARE_STATE_NAMESPACE']
 	// Read once, before any component's config runs: every component of one deploy takes the same scheme.
 	const names = platformNames(process.env)
+	// Every name of the installation carries it, its state namespaces included; a malformed one stops the stage here.
+	const namePrefix = parseNamePrefix(process.env[NAME_PREFIX_ENV])
 	const iam = platformIam()
 	// Refused before any component deploys, so the stage stops with nothing written.
 	refuseMcpClientsVariable(process.env[MCP_CLIENTS_VARIABLE], MCP_CLIENTS_VARIABLE)
@@ -83,6 +87,7 @@ const deployPlatform = async (argv: readonly string[], forceDryRun: boolean): Pr
 			// This IS the platform deploying itself; an application deploy through the runner never gets this.
 			const result = await deployCloudflareConfig({
 				env,
+				...(namePrefix === '' ? {} : { namePrefix }),
 				configPath: absolute,
 				cwd,
 				dryRun: args.dryRun,

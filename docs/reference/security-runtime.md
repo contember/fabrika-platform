@@ -61,6 +61,15 @@ flowchart LR
   ([ADR-0086](../decisions/0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)), so that code cannot bind or route the
   application Worker itself. The token stays account-wide and names are owned by a naming rule
   ([backlog 86](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md)).
+- **The Cloudflare token Control and the runner hold can edit every Worker of the account.** A token's Workers Scripts
+  permission is granted per account, never per script, so an installation that shares an account with other Workers
+  (another installation, or Workers outside fabrika) holds a credential that reaches them too. What fabrika's code does
+  with it is bounded: an application deploy takes over no existing Worker without this installation's
+  `FABRIKA_IAM_ISSUER`, and with a resource-name prefix every name it binds carries that prefix
+  ([`provider-bundles.md`](provider-bundles.md#installation-commands)). The credential is not: only a Cloudflare
+  account of its own narrows it. Give an installation's token only the permission groups the deploy uses (Workers
+  Scripts, KV, D1, R2, Queues, Containers, Workers Routes, Zone and DNS read) and an expiry, and never share it with
+  another tool.
 
 ## 2. The endpoint contract, checked at the proxy
 

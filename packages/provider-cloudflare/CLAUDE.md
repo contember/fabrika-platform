@@ -412,6 +412,23 @@ this one import.
   itself (ADR-0086).
   A change of the hostname between the read and wrangler's write is not caught either;
   Control's registry is what keeps two environments off one domain.
+- **An installation's resource-name prefix is part of every remote name** (`FABRIKA_CLOUDFLARE_NAME_PREFIX`,
+  `parseNamePrefix` and `remoteEnvironment` in `src/platform-names.ts`). It is applied as oblaka's env
+  (`<prefix><env>`, never for `local`) and to the state namespace, never to the application id or environment, which
+  IAM and Control keep. It travels as the trace rate does: Control's var, `CloudflareRunnerJob.namePrefix`, the
+  runner's `--name-prefix=` to both halves of the executor (the build serializes bindings with it), then
+  `CloudflareDeployRun.namePrefix`; Control's own API calls (`WorkerSecretsOptions.namePrefix`) use it too. With a
+  prefix the bounds refuse any bound or adopted remote name without it. Empty is no prefix, and every name stays as an
+  installation without one had it.
+- **An application deploy takes over no Worker the installation does not own** (`src/worker-ownership.ts`). In
+  `provision-resources`, before the Custom Domain check and any resource (`platformResources: 'refuse'` only, never on a
+  dry run), it reads the settings of the application Worker and its proxy: one that exists is owned when its plain
+  `FABRIKA_IAM_ISSUER` binding is the run's managed issuer (a run without an issuer owns no mark), or, when it carries
+  no binding of that name at all, when the run's oblaka state (its state namespace, keyed by the remote env) records a `worker:` resource of that name whose id the
+  Workers API still answers under that name. oblaka creates a missing Worker with a placeholder version before any
+  upload, so a first deploy that failed after `provision-resources` leaves a Worker only the state proves. A 404 is
+  free. A Worker that carries another issuer is refused whatever the state says: installations without a prefix share
+  one state namespace. Both marks are the installation's own records, never the name.
 - **Proxy invocation logs stay disabled.** The reserved handoff callback carries a one-time code in
   its query string, and Cloudflare's automatic invocation metadata is outside the proxy's redaction
   layer. Structured application logs remain enabled and redact request queries.

@@ -30,6 +30,10 @@ import {
 	UNATTENDED_FLAG,
 } from '@fabrika/installation-init'
 import { z } from 'zod'
+import { NAME_PREFIX_ENV, parseNamePrefix } from '../platform-names'
+
+/** The flag beside `NAME_PREFIX_ENV`. */
+export const NAME_PREFIX_FLAG = '--name-prefix'
 
 /**
  * Placeholder OIDC — the client id an operator gets by naming none, to bring the base up BEFORE wiring
@@ -63,6 +67,11 @@ export interface InitInput {
 	/** The absolute local checkout directory of `repo`. */
 	readonly checkout: string
 	readonly hosts: { readonly control: string; readonly operations: string; readonly iam: string }
+	/**
+	 * The resource-name prefix (`--name-prefix`, `FABRIKA_CLOUDFLARE_NAME_PREFIX`) that keeps this installation's names apart
+	 * from another one's in the same account; `''` for none. An existing installation keeps its own (`ensureNamePrefix`).
+	 */
+	readonly namePrefix: string
 	/** Absent when OIDC login is not enabled. */
 	readonly oidc?: OidcInput
 	readonly passwordEnabled: boolean
@@ -85,6 +94,7 @@ const FLAGS = [
 	'--oidc-issuer',
 	'--oidc-client-id',
 	'--human-email-domains',
+	NAME_PREFIX_FLAG,
 	...EMAIL_FLAGS,
 	CHECKOUT_FLAG,
 ] as const
@@ -227,6 +237,7 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 			operations: requiredHost(argv, env, '--operations-host', 'OPERATIONS_HOSTNAME'),
 			iam: requiredHost(argv, env, '--iam-host', 'FABRIKA_IAM_HOSTNAME'),
 		},
+		namePrefix: parseNamePrefix(setting(argv, env, NAME_PREFIX_FLAG, NAME_PREFIX_ENV)),
 		passwordEnabled: methods.passwordEnabled,
 		email: readInstallationEmail(argv, env, { registry: builtinEmailProviders, required: true }),
 		bootstrapAdmins: parseList(
@@ -266,6 +277,7 @@ export const rerunCommand = (input: InitInput, accountId: string): string =>
 			`--console-host=${input.hosts.control}`,
 			`--operations-host=${input.hosts.operations}`,
 			`--iam-host=${input.hosts.iam}`,
+			...(input.namePrefix === '' ? [] : [`${NAME_PREFIX_FLAG}=${input.namePrefix}`]),
 			`--auth-methods=${[...(input.oidc === undefined ? [] : ['oidc']), ...(input.passwordEnabled ? ['password'] : [])].join(',')}`,
 			...(input.oidc === undefined ? [] : [
 				`--oidc-issuer=${input.oidc.issuer}`,

@@ -16,6 +16,7 @@ import {
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { filesBucketRemote, R2_BUCKET_NAME } from './files-bucket'
+import { remoteEnvironment } from './platform-names'
 import { isLocationHint, type LocationHint } from './runner-protocol'
 import { applicationScript, CF_API, cloudflareResult, scriptUrl, type WorkerSecretsOptions } from './worker-secrets'
 
@@ -220,8 +221,10 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 		accountId: relocation.accountId,
 		apiToken: relocation.apiToken,
 		fetch: relocation.fetch,
+		...(relocation.namePrefix === undefined ? {} : { namePrefix: relocation.namePrefix }),
 		refusesForGood: true,
 	}
+	const remoteEnv = (env: string): string => remoteEnvironment(relocation.namePrefix ?? '', env)
 	const s3 = createR2S3Client(options)
 	const bucketUrl = (bucket?: string): string =>
 		`${CF_API}/accounts/${encodeURIComponent(options.accountId)}/r2/buckets${bucket === undefined ? '' : `/${encodeURIComponent(bucket)}`}`
@@ -234,8 +237,8 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 		},
 
 		bucketName(target, location) {
-			if (location === null) return filesBucketRemote(target.appId, target.env, null)
-			return isLocationHint(location) ? filesBucketRemote(target.appId, target.env, location) : null
+			if (location === null) return filesBucketRemote(target.appId, remoteEnv(target.env), null)
+			return isLocationHint(location) ? filesBucketRemote(target.appId, remoteEnv(target.env), location) : null
 		},
 
 		async location(bucket, signal) {

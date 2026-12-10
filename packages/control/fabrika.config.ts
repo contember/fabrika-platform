@@ -25,13 +25,16 @@ import {
 	D1Database,
 	defineApp,
 	LOCATION_HINT_ENV,
+	NAME_PREFIX_ENV,
 	NO_IMPORTABLE_ENV_FLAG,
 	NO_PROCESS_ENV_FLAG,
 	parseLocationHint,
+	parseNamePrefix,
 	parseTraceSampling,
 	platformNames,
 	Queue,
 	R2Bucket,
+	remoteEnvironment,
 	type ResourceContext,
 	ServiceReference,
 	TRACE_SAMPLING_ENV,
@@ -193,6 +196,7 @@ export const buildControlApplicationWorker = (ctx: ResourceContext, options: Con
 	// Parsed here, so a malformed rate or hint fails the deploy instead of every application deploy after it.
 	const traceSampling = isLocal ? undefined : parseTraceSampling(process.env[TRACE_SAMPLING_ENV])
 	const locationHint = isLocal ? undefined : parseLocationHint(process.env[LOCATION_HINT_ENV])
+	const namePrefix = isLocal ? '' : parseNamePrefix(process.env[NAME_PREFIX_ENV])
 
 	return new Worker({
 		dir: '.',
@@ -238,7 +242,9 @@ export const buildControlApplicationWorker = (ctx: ResourceContext, options: Con
 			CLOUDFLARE_ACCOUNT_ID: process.env['CLOUDFLARE_ACCOUNT_ID'] ?? '',
 			FABRIKA_IAM_ISSUER: iamUrl,
 			// IAM's Worker by its remote name: an application deploy binds it exactly, whatever env the application is in.
-			...(isLocal ? {} : { FABRIKA_IAM_SERVICE: `${env}-${names.iamWorker}` }),
+			...(isLocal ? {} : { FABRIKA_IAM_SERVICE: `${remoteEnvironment(namePrefix, env)}-${names.iamWorker}` }),
+			// The installation's resource-name prefix, which every application deploy and every name Control derives carries.
+			...(namePrefix === '' ? {} : { [NAME_PREFIX_ENV]: namePrefix }),
 			// The installation's trace sampling rate, which every application deploy writes on its Worker and proxy.
 			...(traceSampling === undefined ? {} : { [TRACE_SAMPLING_ENV]: String(traceSampling) }),
 			// The installation's R2 location hint, which every application deploy creates its files bucket near.

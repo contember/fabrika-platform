@@ -42,6 +42,7 @@ import {
 // cannot typecheck (they do not relax the two strict flags the raw TS needs).
 import { updateObjectsNow } from './code-update'
 import { createCloudflareFilesRelocation } from './files-relocation'
+import { isNamePrefix } from './platform-names'
 import {
 	applicationObjectsSchema,
 	isLocationHint,
@@ -56,6 +57,7 @@ import { type CloudflareApiFetch, type WorkerSecretsOptions, writeApplicationSec
 import { cloudflareAuthoring } from './workspace-authoring'
 
 export * from './build-manifest'
+export { NAME_PREFIX_ENV, parseNamePrefix } from './platform-names'
 export * from './runner-protocol'
 export { CLOUDFLARE_ISOLATED_BUILD, CLOUDFLARE_PROTECTED_FILES, CLOUDFLARE_STAGE_DEPLOY_REFUSAL, cloudflareAuthoring } from './workspace-authoring'
 
@@ -86,6 +88,8 @@ export interface CloudflareRunnerJob {
 	readonly repoUrl: string
 	readonly ref: string
 	readonly env: string
+	/** The installation's resource-name prefix (`NAME_PREFIX_ENV`); absent, none. Every remote name is `<prefix><env>-<name>`. */
+	readonly namePrefix?: string
 	readonly workerDir?: string
 	readonly configPath?: string
 	readonly stateNamespace?: string
@@ -185,6 +189,7 @@ export const cloudflareRunnerJobSchema = z.object({
 	repoUrl: z.string().refine((value) => !hasUnsafeChars(value) && isHttpsUrl(value)),
 	ref: z.string().min(1).refine((value) => !value.startsWith('-') && !hasUnsafeChars(value)),
 	env: z.string().regex(ENV_NAME),
+	namePrefix: z.string().min(1).refine(isNamePrefix).optional(),
 	credentials: z.object({ CLOUDFLARE_ACCOUNT_ID: z.string().min(1), CLOUDFLARE_API_TOKEN: z.string().min(1) }).strict(),
 	runnerKey: z.string().min(1).optional(),
 	workerDir: z.string().refine(isContainedPath).optional(),
@@ -216,6 +221,7 @@ export const cloudflareRunnerJobSchema = z.object({
 }).refine((job) => job.dryRun === true || isCanonicalCommit(job.ref))
 	.refine((job) => crossOriginsFit(job.crossOrigins ?? [], job.domain))
 	.refine((job) => job.dryRun === true || job.approvedAccess !== undefined)
+	.refine((job) => job.approvedAccess === undefined || job.approvedAccess.namePrefix === job.namePrefix)
 
 /**
  * Each origin once, never the environment's own domain: the rule the proxy manifest parser applies to the entry. A
@@ -243,6 +249,11 @@ export interface CloudflareControlOptions {
 	readonly accountId: string
 	readonly apiToken: string
 	readonly runnerKey: string
+	/**
+	 * The installation's resource-name prefix (`FABRIKA_CLOUDFLARE_NAME_PREFIX`), sent with each job and used for every name
+	 * Control derives itself; absent or `''`, none.
+	 */
+	readonly namePrefix?: string
 	/** IAM's Worker by its remote name, sent with each job; absent, the deployer binds `${env}-propustka-worker`. */
 	readonly iamService?: string
 	/** The installation's trace head sampling rate (`FABRIKA_CLOUDFLARE_TRACE_SAMPLING`), sent with each job. */
@@ -323,7 +334,7 @@ const awaitWithSignal = async <T>(signal: AbortSignal, invoke: () => Promise<T>)
 	}
 }
 
-const runnerApprovedAccess = (environment: ProviderEnvironment): RunnerApprovedAccess | undefined =>
+const runnerApprovedAccess = (environment: ProviderEnvironment, namePrefix: string): RunnerApprovedAccess | undefined =>
 	environment.access === undefined
 		? undefined
 		: {
@@ -335,6 +346,7 @@ const runnerApprovedAccess = (environment: ProviderEnvironment): RunnerApprovedA
 			// Only a runner that builds in the sandbox knows this field, and the access is strict: an older runner, which
 			// imports the config beside the account token, refuses the run instead of running it (ADR-0086).
 			isolatedBuild: true,
+			...(namePrefix === '' ? {} : { namePrefix }),
 		}
 
 const buildJob = async (options: CloudflareControlOptions, input: ProviderDeployInput): Promise<CloudflareRunnerJob> => {
@@ -352,7 +364,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 	if (!input.dryRun && !isCanonicalCommit(ref)) {
 		throw new Error('Cloudflare deploy requires a canonical 40-character commit SHA')
 	}
-	const approvedAccess = runnerApprovedAccess(input.environment)
+	const approvedAccess = runnerApprovedAccess(input.environment, options.namePrefix ?? '')
 	const release = input.environment.access === undefined ? undefined : applicationRelease(input.environment.access)
 	// The deployer refuses it again from the contract it serves; this fails before the clone.
 	if (approvedAccess !== undefined) {
@@ -380,6 +392,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 		repoUrl: source.repoUrl,
 		ref,
 		env: input.environment.env,
+		...(options.namePrefix === undefined || options.namePrefix === '' ? {} : { namePrefix: options.namePrefix }),
 		runnerKey: options.runnerKey,
 		credentials: {
 			CLOUDFLARE_ACCOUNT_ID: options.accountId,
@@ -445,6 +458,7 @@ const settleOutcome = async (
 const cloudflareApi = (options: CloudflareControlOptions): WorkerSecretsOptions => ({
 	accountId: options.accountId,
 	apiToken: options.apiToken,
+	...(options.namePrefix === undefined || options.namePrefix === '' ? {} : { namePrefix: options.namePrefix }),
 	// Wrapped: a Worker refuses the global `fetch` called with another `this`.
 	fetch: options.cloudflareFetch ?? ((url, init) => fetch(url, init)),
 })
