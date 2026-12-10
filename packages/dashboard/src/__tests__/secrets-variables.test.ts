@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
+	AddSecretDialog,
 	offersAllEnvironmentSecrets,
 	secretDeleteConsequence,
 	secretLayerOptions,
@@ -96,6 +97,30 @@ describe('secrets as a matrix', () => {
 		expect(vault).toContain('<th class="layer-head">All environments</th>')
 		expect(vault).toContain('aria-label="PAYMENT_API_KEY on all environments: not set"')
 		expect(secretLayerOptions(envs, cloudflare).map((option) => option.label)).toEqual(['All environments', 'prod', 'test'])
+	})
+
+	test('a value for all environments set before the provider kept the values stays visible, but no new one is offered', () => {
+		const html = render([secret('LEGACY_KEY', null), secret('PAYMENT_API_KEY', 'prod', 'provider')], false)
+		expect(html).toContain('<th class="layer-head">All environments</th><th class="layer-head">prod</th><th class="layer-head">test</th>')
+		expect(html).toContain('aria-label="LEGACY_KEY on all environments: set"')
+		expect(html).toContain('aria-label="LEGACY_KEY on test: reads the value for all environments"')
+
+		const dialog = (dialogEnvs: AppEnvDto[]) =>
+			renderToStaticMarkup(
+				createElement(AddSecretDialog, { appId: 'notes', envs: dialogEnvs, allEnvironments: false, onDone: () => undefined, onClose: () => undefined }),
+			)
+		const offered = dialog(envs)
+		expect(offered).not.toContain('All environments')
+		expect(offered).toContain('<option value="prod" selected="">prod</option>')
+	})
+
+	test('with no environment where the provider keeps the values, the dialog says to add one and cannot be submitted', () => {
+		const html = renderToStaticMarkup(
+			createElement(AddSecretDialog, { appId: 'notes', envs: [], allEnvironments: false, onDone: () => undefined, onClose: () => undefined }),
+		)
+		expect(html).toContain('Add an environment first: each one keeps its own secret values.')
+		expect(html).toMatch(/<button type="submit" class="primary" disabled="">Add secret<\/button>/)
+		expect(html).not.toContain('<option')
 	})
 
 	test('no value and no vault reference reaches the page; a row stored outside the vault asks to be set again', () => {

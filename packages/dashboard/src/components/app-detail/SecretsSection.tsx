@@ -35,6 +35,8 @@ export function SecretsSection(
 	/** The cell button that opened the editor: focus goes back to it when the editor closes. */
 	const opener = useRef<HTMLButtonElement | null>(null)
 	const rows = layersByName(secrets)
+	// A value for all environments set before the provider kept the values still reaches `dev` deploys: keep it visible.
+	const allColumn = allEnvironments || rows.some((row) => row.all !== null)
 
 	function toggle(row: LayeredName<AppSecretDto>, env: string | null, button: HTMLButtonElement) {
 		setSaved(null)
@@ -85,7 +87,7 @@ export function SecretsSection(
 			<LayerTable
 				rows={rows}
 				envs={envs}
-				allEnvironments={allEnvironments}
+				allEnvironments={allColumn}
 				empty={<EmptyState icon="lock" title="No secrets" body="Add a secret to deliver its value to every deploy of this app." />}
 				cell={(row, env) => (
 					<SecretCell
@@ -259,7 +261,7 @@ export function secretLayerOptions(envs: readonly AppEnvDto[], allEnvironments: 
 	return allEnvironments ? [{ value: '', label: 'All environments' }, ...each] : each
 }
 
-function AddSecretDialog(
+export function AddSecretDialog(
 	{ appId, envs, allEnvironments, onDone, onClose }: {
 		appId: string
 		envs: readonly AppEnvDto[]
