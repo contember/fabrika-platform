@@ -38,7 +38,7 @@ create table fabrika_files_attachments (
 );
 insert into fabrika_files_attachments values
 	('01900000-0000-7000-8000-000000000001', 'd1', 'o1', 'live', 'attachments/01900000-0000-7000-8000-000000000001', 3, 'application/pdf', '${
-	'a'.repeat(64)
+	'A'.repeat(64)
 }', 'old.pdf', 'u1', now() - interval '30 days', null),
 	('01900000-0000-7000-8000-000000000002', 'd1', 'o1', 'live', 'attachments/01900000-0000-7000-8000-000000000002', 3, 'application/pdf', '${
 	'b'.repeat(64)
@@ -196,7 +196,7 @@ async function staged(work: { readonly holder: object; readonly binding: FileBin
 	const id = Bun.randomUUIDv7()
 	await files.stage({ id, kind, objectKey: `${kind}/${id}`, contentType: 'application/pdf', name: 'a.pdf', request: work.binding.request })
 	await files.written(id, { size: 3, sha256: 'c'.repeat(64) })
-	return fileReference({ id, kind, name: 'a.pdf', type: 'application/pdf', size: 3, status: 'pending' }, work.holder, true)
+	return fileReference({ id, kind, name: 'a.pdf', type: 'application/pdf', size: 3, status: 'pending', sha256: 'c'.repeat(64) }, work.holder, true)
 }
 
 async function fileRow(id: string): Promise<{ status: string; scope: string | null; legacy: string | null } | undefined> {
@@ -237,7 +237,7 @@ describeDb('a file column', () => {
 		)
 		const items = Reflect.get(Object(page), 'items')
 		expect(items).toHaveLength(1)
-		expect(items[0].file).toEqual({ id: idOf(file), name: 'a.pdf', type: 'application/pdf', size: 3, status: 'quarantined' })
+		expect(items[0].file).toEqual({ id: idOf(file), name: 'a.pdf', type: 'application/pdf', size: 3, status: 'quarantined', sha256: 'c'.repeat(64) })
 	})
 
 	test('refuses a string id, a reference of another request, of another kind, and a pending file another request staged', async () => {
@@ -254,7 +254,7 @@ describeDb('a file column', () => {
 		// The same file under another holder that also holds a reference, but did not stage it.
 		const other = request()
 		const copy = fileReference(
-			{ id: idOf(file), kind: 'attachments', name: null, type: 'application/pdf', size: 3, status: 'pending' },
+			{ id: idOf(file), kind: 'attachments', name: null, type: 'application/pdf', size: 3, status: 'pending', sha256: 'c'.repeat(64) },
 			other.holder,
 			true,
 		)
@@ -295,14 +295,21 @@ describeDb('a file column', () => {
 		expect(await fileRow(idOf(image))).toEqual({ status: 'live', scope: null, legacy: null })
 	})
 
-	test('a reference read under an action that does not read the file carries its metadata and is not written', async () => {
+	test('a reference read under an action that does not read the file carries its metadata but no digest, and is not written', async () => {
 		const work = request()
 		const image = await staged(work, 'catalog')
 		const saved = await inTransaction(work.binding, (tx) => call(tx.app(authority.app('catalog.write')), 'products.insert', { name: 'P', image }))
 		const editor = request()
 		await expect(inTransaction(editor.binding, async (tx) => {
 			const row = await call(tx.app(authority.app('catalog.write')), 'products.getForUpdate', idOf(saved))
-			expect(Reflect.get(Object(row), 'image')).toEqual({ id: idOf(image), name: 'a.pdf', type: 'application/pdf', size: 3, status: 'live' })
+			expect(Reflect.get(Object(row), 'image')).toEqual({
+				id: idOf(image),
+				name: 'a.pdf',
+				type: 'application/pdf',
+				size: 3,
+				status: 'live',
+				sha256: null,
+			})
 			return call(tx.app(authority.app('catalog.write')), 'products.update', idOf(saved), { image: Reflect.get(Object(row), 'image') }, {
 				expectVersion: 1,
 			})
@@ -497,6 +504,8 @@ describeDb('the migration of a collection', () => {
 
 	test("copies a collection's held files as legacy, and the release adopts them, records the rest and drops the table", async () => {
 		expect(await fileRow('01900000-0000-7000-8000-000000000001')).toEqual({ status: 'live', scope: null, legacy: 'attachments' })
+		// The copy keeps the digest the collection recorded, uppercase as its writer stored it; a reference reads it lowercase.
+		expect((await files.find('01900000-0000-7000-8000-000000000001'))?.sha256).toBe('a'.repeat(64))
 		expect(await fileRow('01900000-0000-7000-8000-000000000002')).toBeUndefined()
 		expect(await fileRow('01900000-0000-7000-8000-000000000003')).toBeUndefined()
 		// An orphan, whose owner was deleted, is not copied: no application could adopt it.

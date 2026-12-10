@@ -221,7 +221,7 @@ describe('attachments', () => {
 	}
 	const mailOver = (sender: MemoryEmailSender) =>
 		jobMail({ transport: { sender, available: true }, keyPrefix: 'p:', signal: new AbortController().signal, assertLive: () => {}, open })
-	const refFor = (id: string): FileRef => ({ id, name: null, type: 'text/plain', size: 0, status: 'live' })
+	const refFor = (id: string): FileRef => ({ id, name: null, type: 'text/plain', size: 0, status: 'live', sha256: null })
 
 	test('reads each file, names it for a header and passes the bytes; no file is none', async () => {
 		const sender = new MemoryEmailSender()
