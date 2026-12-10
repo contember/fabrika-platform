@@ -13,10 +13,13 @@ const at = (rule: 'cloudflare-scan' | 'cloudflare-job-segment', message: string,
 	allowed,
 })
 
-/** The outside calls a site declares, as the hint names them: its `egress` origins and its `connect` imports. */
-const outsideCalls = (reach: { readonly egress?: DeclaredEgress; readonly connect: readonly string[] }): string[] => [
+/** The outside calls a site declares, as the hint names them: its `egress` origins, `connect` imports and `services`. */
+const outsideCalls = (
+	reach: { readonly egress?: DeclaredEgress; readonly connect: readonly string[]; readonly services?: readonly string[] },
+): string[] => [
 	...(reach.egress === PUBLIC_EGRESS ? [`egress '${PUBLIC_EGRESS}'`] : (reach.egress ?? []).map((origin) => `egress ${origin}`)),
 	...reach.connect.map((name) => `connect ${name}`),
+	...(reach.services ?? []).map((name) => `service ${name}`),
 ]
 
 /**
