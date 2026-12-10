@@ -119,6 +119,25 @@ describe('Dialog scroll lock and side placement', () => {
 		expect(locked()).toBe(false)
 	})
 
+	// A scrollbar that takes room (the window is wider than the root's client box) keeps it while the page is locked.
+	test('the lock keeps the room of a scrollbar that takes width, and adds none for an overlay one', async () => {
+		const root = document.documentElement
+		const gutter = () => root.classList.contains('fui-scroll-locked--gutter')
+		Object.defineProperty(root, 'clientWidth', { configurable: true, get: () => window.innerWidth })
+		try {
+			mounted = await mount(<Dialog open title="Overlay scrollbar" onClose={() => {}} />)
+			expect(gutter()).toBe(false)
+			await mounted.render(<Dialog open={false} title="Overlay scrollbar" onClose={() => {}} />)
+			Object.defineProperty(root, 'clientWidth', { configurable: true, get: () => window.innerWidth - 15 })
+			await mounted.render(<Dialog open title="Classic scrollbar" onClose={() => {}} />)
+			expect(gutter()).toBe(true)
+			await mounted.render(<Dialog open={false} title="Classic scrollbar" onClose={() => {}} />)
+			expect(gutter()).toBe(false)
+		} finally {
+			Reflect.deleteProperty(root, 'clientWidth')
+		}
+	})
+
 	async function swipe(element: Element, from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
 		await act(async () => {
 			element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: from.x, clientY: from.y }))

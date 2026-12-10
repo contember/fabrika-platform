@@ -225,7 +225,7 @@ describe('AppShell navigation drawer', () => {
 		expect(locked()).toBe(false)
 	})
 
-	test('a brand that links to the start page closes it too; a link opened in a new tab keeps it open', async () => {
+	test('a brand that links to the start page closes it too; a link opened in a new tab, by a modifier or its target, keeps it open', async () => {
 		mounted = await mount(
 			<AppShell brand={<a href="#start">CRM</a>} nav={nav}>
 				<p>Body</p>
@@ -235,6 +235,10 @@ describe('AppShell navigation drawer', () => {
 		const panel = drawer()
 		if (!(panel instanceof HTMLElement)) throw new Error('the drawer did not open')
 		await click(byText(panel, 'a', 'Contacts', HTMLAnchorElement), { ctrlKey: true })
+		expect(drawer()).not.toBeNull()
+		const contacts = byText(panel, 'a', 'Contacts', HTMLAnchorElement)
+		contacts.target = '_blank'
+		await click(contacts)
 		expect(drawer()).not.toBeNull()
 		await click(byText(panel, 'a', 'CRM', HTMLAnchorElement))
 		expect(drawer()).toBeNull()
@@ -250,11 +254,17 @@ describe('AppShell navigation drawer', () => {
 			removeListener() {}
 		}
 		const query = new NarrowQuery()
+		const asked: string[] = []
 		const matchMedia = window.matchMedia
-		window.matchMedia = () => query
+		window.matchMedia = (media) => {
+			asked.push(media)
+			return query
+		}
 		try {
 			await openDrawer()
 			expect(drawer()).not.toBeNull()
+			// The breakpoint in components.css.
+			expect(asked).toEqual(['(max-width: 768px)'])
 			query.matches = false
 			await act(async () => {
 				query.dispatchEvent(new Event('change'))

@@ -75,7 +75,10 @@ export function AppShell({
 	// Following any link in the drawer (an item, or a brand that links to the start page) closes it; opening one in a new tab does not.
 	const closeOnFollowedLink = (event: MouseEvent<HTMLElement>) => {
 		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-		if (event.target instanceof Element && event.target.closest('a') !== null) closeMenu()
+		const link = event.target instanceof Element ? event.target.closest('a[href]') : null
+		if (link === null || link.hasAttribute('download')) return
+		const target = link.getAttribute('target')
+		if (target === null || target === '' || target === '_self') closeMenu()
 	}
 	const showTopBar = topBar !== false && (user !== undefined || actions !== undefined)
 
