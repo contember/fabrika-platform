@@ -181,6 +181,15 @@ describe("an entry's CSP, for a namespace proxy pinned to an older source", () =
 		const withFonts = { ...access([]), contract: typeface, contractDigest: contractDigest(typeface) }
 		expect(entriesNeedingCurrentProxy(withFonts, OLDER_PROXY_READERS)).toEqual([])
 	})
+
+	test("refuses a declared camera or WebAssembly, which no older proxy's CSP parser knows, so it never serves them off", () => {
+		const declaring = (csp: Partial<ContractArtifact['csp']>): ProviderApprovedAccess => {
+			const contract: ContractArtifact = { ...notesArtifact, csp: { ...notesArtifact.csp, ...csp } }
+			return { ...access([]), contract, contractDigest: contractDigest(contract) }
+		}
+		expect(entriesNeedingCurrentProxy(declaring({ camera: { purpose: 'scan barcodes' } }), OLDER_PROXY_READERS)).toEqual(['csp'])
+		expect(entriesNeedingCurrentProxy(declaring({ wasm: { purpose: 'decode barcodes' } }), OLDER_PROXY_READERS)).toEqual(['csp'])
+	})
 })
 
 describe('a public procedure at a path of its own (http.path)', () => {

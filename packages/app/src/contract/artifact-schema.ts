@@ -531,6 +531,8 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			styleSrc: z.array(cspSource).nonempty().optional(),
 			fontSrc: z.array(cspSource).nonempty().optional(),
 			workerSrc: z.tuple([z.strictObject({ origin: z.literal(WORKER_BLOB_SOURCE), purpose: z.string().min(1) })]).optional(),
+			camera: z.strictObject({ purpose: z.string().min(1) }).optional(),
+			wasm: z.strictObject({ purpose: z.string().min(1) }).optional(),
 		}),
 		tables: record(tablePolicy),
 		endpoints: z.array(endpointRowOf(shape)).superRefine((rows, context) => {

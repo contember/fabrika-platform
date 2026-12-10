@@ -13,7 +13,7 @@ export type { OlderProxyReader, OlderProxyReaders } from '@fabrika/proxy-core/ma
 
 /**
  * What of the approved contract's manifest entry no older release's proxy parses, as the namespace publishes it: each
- * such row by its id, and `csp` when no older proxy parses the entry's CSP (`workerSrc`, which only this release knows).
+ * such row by its id, and `csp` when no older proxy parses the entry's CSP (`workerSrc`, `camera` and `wasm`, which only this release knows).
  * A contract that declares a terminal adds `terminal` when no older proxy serves the sign-out its sessions end at
  * (ADR-0067 §5).
  */

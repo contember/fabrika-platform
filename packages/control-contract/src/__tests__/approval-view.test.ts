@@ -220,6 +220,8 @@ describe('approval categories', () => {
 		['a CSP source added', line({ effect: 'widens', rule: 'csp.source' }), ['csp']],
 		['a role that loses an action', line({ effect: 'narrows', rule: 'role.grants' }), []],
 		['a CSP source removed', line({ effect: 'narrows', rule: 'csp.source' }), []],
+		['the camera or WebAssembly declared', line({ effect: 'widens', rule: 'csp.feature' }), ['csp']],
+		['the camera or WebAssembly dropped', line({ effect: 'narrows', rule: 'csp.feature' }), []],
 	]
 
 	for (const [name, change, categories] of cases) {

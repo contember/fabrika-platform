@@ -104,6 +104,44 @@ describe('the CSP of a challenge widget that starts its own workers', () => {
 	})
 })
 
+describe('the camera and WebAssembly a contract declares', () => {
+	const header = (origins: Partial<CspOrigins>, name: string) => headerPolicy({ ...CSP, ...origins }, null).find(([key]) => key === name)?.[1] ?? ''
+	const features = (origins: Partial<CspOrigins>) => header(origins, 'Permissions-Policy').split(', ')
+
+	test('the camera is off by default, as every other feature', () => {
+		expect(features({})).toContain('camera=()')
+		expect(features({}).every((feature) => feature.endsWith('=()'))).toBe(true)
+		expect(BASE_HEADER_POLICY.find(([name]) => name === 'Permissions-Policy')?.[1]).toContain('camera=()')
+	})
+
+	test('a declared camera is the camera of its own origin, and nothing else changes', () => {
+		const declared = features({ camera: true })
+		expect(declared).toContain('camera=(self)')
+		expect(declared).not.toContain('camera=()')
+		expect(declared.filter((feature) => !feature.endsWith('=()'))).toEqual(['camera=(self)'])
+		expect(header({ camera: true }, 'Content-Security-Policy')).toBe(header({}, 'Content-Security-Policy'))
+	})
+
+	test("declared WebAssembly adds 'wasm-unsafe-eval' to script-src, never 'unsafe-eval', and leaves the camera off", () => {
+		expect(header({}, 'Content-Security-Policy')).not.toContain('wasm-unsafe-eval')
+		expect(header({ wasm: true }, 'Content-Security-Policy')).toContain("script-src 'self' 'wasm-unsafe-eval';")
+		expect(header({ wasm: true, scriptSrc: ['https://widgets.example'] }, 'Content-Security-Policy')).toContain(
+			"script-src 'self' 'wasm-unsafe-eval' https://widgets.example;",
+		)
+		expect(header({ wasm: true }, 'Content-Security-Policy')).not.toContain("'unsafe-eval'")
+		expect(features({ wasm: true })).toContain('camera=()')
+	})
+
+	test("the proxy's policy of an entry carries what its contract declared, and the base policy none of it", () => {
+		const app = contractAppWith([ME], [], { csp: { ...CSP, camera: true, wasm: true } })
+		const value = (policy: HeaderPolicy, name: string) => policy.find(([key]) => key === name)?.[1] ?? ''
+		expect(value(appHeaderPolicy(app), 'Permissions-Policy')).toContain('camera=(self)')
+		expect(value(appHeaderPolicy(app), 'Content-Security-Policy')).toContain("'wasm-unsafe-eval'")
+		expect(value(BASE_HEADER_POLICY, 'Permissions-Policy')).toContain('camera=()')
+		expect(value(BASE_HEADER_POLICY, 'Content-Security-Policy')).not.toContain('wasm-unsafe-eval')
+	})
+})
+
 describe('the CSP of named style and font origins', () => {
 	test('a declared style origin joins style-src and a declared font origin joins font-src', () => {
 		const csp = (origins: Partial<CspOrigins>) => headerPolicy({ ...CSP, ...origins }, null).find(([name]) => name === 'Content-Security-Policy')?.[1]

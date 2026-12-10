@@ -290,7 +290,7 @@ bun test
   is strict, so an approved contract with a row that no older release's proxy parses (a `public` row, a `cache`, a
   file-response profile, a `capabilities` requirement, a webhook's `authorization: 'forward'`, and any later form), or
   with a CSP directive none of them knows
-  (`workerSrc`, an ALTCHA challenge's `blob:` workers), deploys only while the namespace's proxy source is the one this
+  (`workerSrc`, an ALTCHA challenge's `blob:` workers; `camera` and `wasm`, a declared camera or WebAssembly), deploys only while the namespace's proxy source is the one this
   control plane deploys new placements from. Control calls `validateAccess` before publishing the candidate snapshot,
   under the namespace lease, so a refusal cannot poison the namespace's next republish. `deploy` checks it too.
   The refusal names each row and `csp`, and

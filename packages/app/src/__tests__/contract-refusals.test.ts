@@ -13,6 +13,7 @@ import {
 	compileContract,
 	type ContractDeclaration,
 	ContractError,
+	type CspDeclaration,
 	defineContract,
 	describeContract,
 	type MountDeclaration,
@@ -121,6 +122,21 @@ describe('compileContract refuses what the types let through', () => {
 		const withImgSrc = (count: number) => defineContract(vocabulary, () => ({ csp: { imgSrc: origins(count) } }))
 		expect(compileContract(withImgSrc(MAX_CSP_ORIGINS), {}).csp.imgSrc).toHaveLength(16)
 		expect(compileProblems(withImgSrc(MAX_CSP_ORIGINS + 1))).toEqual(['csp imgSrc: 17 origins exceed the limit of 16'])
+	})
+
+	test('the camera and WebAssembly are declared with a purpose, each on its own, and are off otherwise', () => {
+		const withCsp = (csp: CspDeclaration) => defineContract(vocabulary, () => ({ csp }))
+		expect('camera' in compileContract(withCsp({}), {}).csp).toBe(false)
+		expect('wasm' in compileContract(withCsp({}), {}).csp).toBe(false)
+		const camera = compileContract(withCsp({ camera: { purpose: 'Scan a barcode' } }), {}).csp
+		expect(camera.camera).toEqual({ purpose: 'Scan a barcode' })
+		expect('wasm' in camera).toBe(false)
+		expect(compileContract(withCsp({ wasm: { purpose: 'Decode a barcode' } }), {}).csp.wasm).toEqual({ purpose: 'Decode a barcode' })
+		expect(compileProblems(withCsp({ camera: { purpose: ' ' } }))).toEqual(['csp camera purpose: is empty'])
+		const withOrigin = { purpose: 'Decode', origin: 'https://decoder.example' }
+		expect(compileProblems(withCsp({ wasm: withOrigin }))).toEqual([
+			"csp wasm: 'origin' is not a field here (allowed: purpose)",
+		])
 	})
 
 	test('table policies that disagree with the contract, and a form inbox', () => {

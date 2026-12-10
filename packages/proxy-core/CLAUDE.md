@@ -47,7 +47,9 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   also deletes `REMOVED_RESPONSE_HEADERS` and `TRANSPORT_HEADERS` before it sets the policy, so an application's own
   HSTS never passes on `http`, nor any `Access-Control-*` header of its own; the Caddy config uses the same lists. A manifest CSP origin is an exact `https://` origin with a literal host (`new URL`
   accepts `*` in a host, so `isPolicyOrigin` checks the host itself), at most `MAX_CSP_ORIGINS` (16) per
-  directive — the same bound the contract build applies.
+  directive — the same bound the contract build applies. The entry's `csp` may also carry `camera: true` and
+  `wasm: true`, only when its contract declares them: `Permissions-Policy` then has `camera=(self)` (never another
+  origin) and `script-src` `'wasm-unsafe-eval'`; every other feature stays `=()` and nothing else changes (ADR-0022).
 - **A host is a NAME, never a pattern.** `isProxyHost` accepts a literal lower-cased LDH hostname
   (labels 1–63 chars, ≤ 253 total), and `proxyAppSchema` rejects the whole manifest when a host fails
   it. The manifest is the authority on hosts (ADR-0022), and Caddy's `host` matcher reads `*` as a

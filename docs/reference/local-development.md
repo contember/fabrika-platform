@@ -469,6 +469,22 @@ service's autoscaling profile, and app-version lifecycle. A delayed `BUILDING` t
 not build code, run containers, bind domains, autoscale (a profile change only
 records the new profile id), provide HA, or reproduce Zerops logs.
 
+## Camera demo
+
+`packages/local-stack/src/camera-demo/` is one public page that reads an EAN-13 barcode from live camera video, behind a
+real Caddy and the proxy's decision service, without Docker. Its contract declares `csp.camera` and `csp.wasm`
+([ADR-0022](../decisions/0022-the-proxy-is-the-only-enforcement-point.md)); `--undeclared` serves the same page without
+them, so the default policy refuses the camera and WebAssembly:
+
+```bash
+FABRIKA_TEST_CADDY_BIN=./caddy bun packages/local-stack/src/camera-demo/serve.ts [--port=18190] [--undeclared]
+bun packages/local-stack/src/camera-demo/fake-camera.ts /tmp/barcode.y4m [13-digit code]
+```
+
+Open `http://scanner.localhost:<port>/` on a phone-sized Chrome started with `--use-fake-device-for-media-stream
+--use-fake-ui-for-media-stream --use-file-for-fake-video-capture=/tmp/barcode.y4m`: the fake camera loops the drawn
+code as its video, and the page lists what the policy allowed and the code it read.
+
 ## Cloudflare Worker proxy witness
 
 The local stack above exercises the Zerops-shaped Caddy boundary. The Cloudflare composition of `examples/app` runs

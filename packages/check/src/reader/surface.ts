@@ -40,6 +40,7 @@ import {
 } from '@fabrika/app/contract'
 import { DataObject } from '@fabrika/app/schema'
 import {
+	type CspFeature,
 	type CspSource,
 	type DimensionValue,
 	isLocale,
@@ -1221,7 +1222,17 @@ function importDeclaration(name: string, value: LiteralValue): ImportDeclaration
 }
 
 function cspDeclaration(value: LiteralValue): CspDeclaration {
-	const fields = strictFields(value, 'csp', [], ['connectSrc', 'imgSrc', 'frameAncestors', 'scriptSrc', 'frameSrc', 'styleSrc', 'fontSrc'])
+	const fields = strictFields(value, 'csp', [], [
+		'connectSrc',
+		'imgSrc',
+		'frameAncestors',
+		'scriptSrc',
+		'frameSrc',
+		'styleSrc',
+		'fontSrc',
+		'camera',
+		'wasm',
+	])
 	const sources = (key: string): CspSource[] | undefined => {
 		const list = fields.get(key)
 		if (list === undefined) {
@@ -1235,6 +1246,14 @@ function cspDeclaration(value: LiteralValue): CspDeclaration {
 			return { origin: text(source.get('origin'), item, 'origin'), purpose: text(source.get('purpose'), item, 'purpose') }
 		})
 	}
+	const feature = (key: string): CspFeature | undefined => {
+		const declared = fields.get(key)
+		if (declared === undefined) {
+			return undefined
+		}
+		const declaration = strictFields(declared, `csp ${key}`, ['purpose'], [])
+		return { purpose: text(declaration.get('purpose'), declared, 'purpose') }
+	}
 	return {
 		connectSrc: sources('connectSrc'),
 		imgSrc: sources('imgSrc'),
@@ -1243,5 +1262,7 @@ function cspDeclaration(value: LiteralValue): CspDeclaration {
 		frameSrc: sources('frameSrc'),
 		styleSrc: sources('styleSrc'),
 		fontSrc: sources('fontSrc'),
+		camera: feature('camera'),
+		wasm: feature('wasm'),
 	}
 }

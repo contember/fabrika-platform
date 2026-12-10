@@ -890,10 +890,25 @@ export interface CspExtensions {
 	 * `blob:` (`WORKER_BLOB_SOURCE` of `@fabrika/proxy-core/headers`), never an origin, and the contract cannot declare it.
 	 */
 	readonly workerSrc?: readonly CspSource[]
+	/**
+	 * Present only when the contract declares it: the page may use the camera, `Permissions-Policy: camera=(self)` for the
+	 * application's own origin, never a frame of another (ADR-0022). Absent, the camera stays off, so a digest stays.
+	 */
+	readonly camera?: CspFeature
+	/**
+	 * Present only when the contract declares it: the page's own scripts may compile WebAssembly, `script-src` gains
+	 * `'wasm-unsafe-eval'` (ADR-0022). No `eval` of text comes with it. Absent, so a digest stays.
+	 */
+	readonly wasm?: CspFeature
 }
 
 export interface CspSource {
 	readonly origin: string
+	readonly purpose: string
+}
+
+/** A browser capability the contract opts into, with why, which the approval shows. */
+export interface CspFeature {
 	readonly purpose: string
 }
 

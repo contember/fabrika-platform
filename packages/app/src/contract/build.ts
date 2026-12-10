@@ -20,6 +20,7 @@ import {
 	CONTRACT_FORMAT,
 	type ContractArtifact,
 	type CspExtensions,
+	type CspFeature,
 	type CspSource,
 	type DeclaredEgress,
 	type DeclaredReach,
@@ -171,7 +172,7 @@ const FRAMEWORK_TABLE_PREFIX = 'fabrika_'
 const MAX_EGRESS_ORIGINS = 16
 const DECLARED_ALLOWED =
 	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }"
-const CSP_FIELDS = ['connectSrc', 'imgSrc', 'frameAncestors', 'scriptSrc', 'frameSrc', 'styleSrc', 'fontSrc']
+const CSP_FIELDS = ['connectSrc', 'imgSrc', 'frameAncestors', 'scriptSrc', 'frameSrc', 'styleSrc', 'fontSrc', 'camera', 'wasm']
 /** An environment variable an application reads; a challenge names its secret by one. */
 const APPLICATION_VARIABLE = /^[A-Z][A-Z0-9_]*$/
 /** Turnstile's `action`: the procedure's endpoint id, which the verification expects back. */
@@ -2303,6 +2304,8 @@ class ArtifactBuilder {
 		const frameSrc = this.#cspSources('csp frameSrc', this.#withChallengeOrigins('frameSrc', declaration.frameSrc ?? []))
 		const styleSrc = this.#cspSources('csp styleSrc', declaration.styleSrc ?? [])
 		const fontSrc = this.#cspSources('csp fontSrc', declaration.fontSrc ?? [])
+		const camera = this.#cspFeature('csp camera', declaration.camera)
+		const wasm = this.#cspFeature('csp wasm', declaration.wasm)
 		return {
 			connectSrc: this.#cspSources('csp connectSrc', declaration.connectSrc ?? []),
 			imgSrc: this.#cspSources('csp imgSrc', declaration.imgSrc ?? []),
@@ -2312,7 +2315,23 @@ class ArtifactBuilder {
 			...(styleSrc.length === 0 ? {} : { styleSrc }),
 			...(fontSrc.length === 0 ? {} : { fontSrc }),
 			...this.#challengeWorkers(),
+			...(camera === undefined ? {} : { camera }),
+			...(wasm === undefined ? {} : { wasm }),
 		}
+	}
+
+	/** A browser capability the contract opts into: `{ purpose }`, which the approval shows. */
+	#cspFeature(where: string, declared: CspFeature | undefined): CspFeature | undefined {
+		if (declared === undefined) {
+			return undefined
+		}
+		if (typeof declared !== 'object' || declared === null) {
+			this.#problem(where, `${JSON.stringify(declared) ?? 'a value'} is not a declaration (allowed: { purpose: '…' })`)
+			return undefined
+		}
+		this.#keys(where, declared, ['purpose'])
+		this.#nonEmpty(`${where} purpose`, declared.purpose)
+		return { purpose: declared.purpose }
 	}
 
 	/** `blob:` for workers, when a challenge provider's widget starts its own; the contract never declares it. */
