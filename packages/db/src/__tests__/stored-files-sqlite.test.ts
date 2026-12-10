@@ -150,13 +150,19 @@ describe('a stored file on SQLite', () => {
 		expect(fileRow(id)).toEqual({ status: 'pending', scope: null, legacy: null, size: 3 })
 	})
 
-	test('a file without a recorded digest reads it as null, and a stored digest that is not lowercase hex is refused', async () => {
+	test('a file without a recorded digest reads it as null; an uppercase one reads lowercase; a malformed one is refused', async () => {
 		const id = Bun.randomUUIDv7()
 		await files.stage({ id, kind: 'catalog', objectKey: `catalog/${id}`, contentType: 'application/pdf', name: null, request: 'request-1' })
 		expect((await files.find(id))?.sha256).toBeNull()
 		expect((await storedFilesMetadata(session(), [id])).get(id)?.sha256).toBeNull()
-		db.exec(`update fabrika_files set sha256 = ? where id = ?`, 'C'.repeat(64), id)
-		await expect(storedFilesMetadata(session(), [id])).rejects.toThrow('fabrika_files.sha256 is not a lowercase hex SHA-256')
+		// What a collection's own writer may have stored, which the migration copied as it stood.
+		db.exec(`update fabrika_files set sha256 = ? where id = ?`, 'aB'.repeat(32), id)
+		expect((await storedFilesMetadata(session(), [id])).get(id)?.sha256).toBe('ab'.repeat(32))
+		expect((await files.find(id))?.sha256).toBe('ab'.repeat(32))
+		for (const malformed of ['g'.repeat(64), 'a'.repeat(63), ' '.repeat(64)]) {
+			db.exec(`update fabrika_files set sha256 = ? where id = ?`, malformed, id)
+			await expect(storedFilesMetadata(session(), [id])).rejects.toThrow('fabrika_files.sha256 is not a hex SHA-256')
+		}
 	})
 
 	test('a lock tells a file past its pending grace, and a claimed file is no longer pending', async () => {

@@ -362,17 +362,21 @@ function count(row: Readonly<Record<string, unknown>>, column: string): number {
 }
 
 const SHA256 = /^[0-9a-f]{64}$/
+const STORED_SHA256 = /^[0-9a-fA-F]{64}$/
 
-/** The digest `written` recorded, which it checked as lowercase hex; `null` when none was recorded. */
+/**
+ * The recorded digest in lowercase; `null` when none was recorded. `written` records lowercase, but a migrated
+ * collection's writer did not have to, and the copy keeps its text.
+ */
 function digest(row: Readonly<Record<string, unknown>>): string | null {
 	const value = row['sha256']
 	if (value === null) {
 		return null
 	}
-	if (typeof value !== 'string' || !SHA256.test(value)) {
-		throw new QueryRefusedError('unexpected_row', `${F}.sha256 is not a lowercase hex SHA-256`)
+	if (typeof value !== 'string' || !STORED_SHA256.test(value)) {
+		throw new QueryRefusedError('unexpected_row', `${F}.sha256 is not a hex SHA-256`)
 	}
-	return value
+	return value.toLowerCase()
 }
 
 function status(row: Readonly<Record<string, unknown>>): StoredFileStatus {

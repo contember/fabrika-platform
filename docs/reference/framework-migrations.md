@@ -295,7 +295,8 @@ own dependencies to 4.141 or newer. A deploy through the platform runs the runne
 application's.
 
 From the release after `0.9.0-dev.90`, `FileRef` has a `sha256` field: the lowercase hex SHA-256 of the file's
-bytes, or `null` for a file migrated from a collection that recorded none. A test double that builds a `FileRef`
+bytes, or `null` on a reference that may not read the file and for a file migrated from a collection that recorded
+none. A test double that builds a `FileRef`
 literal adds `sha256: null` (or a hex digest); the types refuse it without one.
 
 ## 0.7 → 0.8

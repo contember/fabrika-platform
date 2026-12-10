@@ -152,7 +152,8 @@ export const attachments = app.group({ callers: ['human'] }, (r) => ({
 - A row read through the data layer carries a file reference in each file column, with `id`, `name`, `type`, `size`,
   `status` and `sha256`, so a list shows them without a call per file. `sha256` (lowercase hex of the bytes, also on
   an input file and a put) tells two files of one name, type and size apart, for example in an idempotent receipt;
-  it is `null` only for a file migrated from a collection that recorded none.
+  it is `null` on a reference read under an action that does not read the file (a `getForUpdate` under `update`), and
+  for a file migrated from a collection that recorded none.
 - A query whose output is `file('<kind>')` returns the reference, and the framework streams the file. It is a `GET`
   with its input in flat query parameters. A mutation with a file output is a `POST` that answers the file after its
   commit, so a download that writes an audit row is a mutation. The handler never returns a `Response`. A `pending`

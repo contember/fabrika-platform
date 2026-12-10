@@ -38,7 +38,7 @@ create table fabrika_files_attachments (
 );
 insert into fabrika_files_attachments values
 	('01900000-0000-7000-8000-000000000001', 'd1', 'o1', 'live', 'attachments/01900000-0000-7000-8000-000000000001', 3, 'application/pdf', '${
-	'a'.repeat(64)
+	'A'.repeat(64)
 }', 'old.pdf', 'u1', now() - interval '30 days', null),
 	('01900000-0000-7000-8000-000000000002', 'd1', 'o1', 'live', 'attachments/01900000-0000-7000-8000-000000000002', 3, 'application/pdf', '${
 	'b'.repeat(64)
@@ -295,7 +295,7 @@ describeDb('a file column', () => {
 		expect(await fileRow(idOf(image))).toEqual({ status: 'live', scope: null, legacy: null })
 	})
 
-	test('a reference read under an action that does not read the file carries its metadata and is not written', async () => {
+	test('a reference read under an action that does not read the file carries its metadata but no digest, and is not written', async () => {
 		const work = request()
 		const image = await staged(work, 'catalog')
 		const saved = await inTransaction(work.binding, (tx) => call(tx.app(authority.app('catalog.write')), 'products.insert', { name: 'P', image }))
@@ -308,7 +308,7 @@ describeDb('a file column', () => {
 				type: 'application/pdf',
 				size: 3,
 				status: 'live',
-				sha256: 'c'.repeat(64),
+				sha256: null,
 			})
 			return call(tx.app(authority.app('catalog.write')), 'products.update', idOf(saved), { image: Reflect.get(Object(row), 'image') }, {
 				expectVersion: 1,
@@ -504,7 +504,7 @@ describeDb('the migration of a collection', () => {
 
 	test("copies a collection's held files as legacy, and the release adopts them, records the rest and drops the table", async () => {
 		expect(await fileRow('01900000-0000-7000-8000-000000000001')).toEqual({ status: 'live', scope: null, legacy: 'attachments' })
-		// The copy keeps the digest the collection recorded, so a migrated file's reference carries it with no backfill.
+		// The copy keeps the digest the collection recorded, uppercase as its writer stored it; a reference reads it lowercase.
 		expect((await files.find('01900000-0000-7000-8000-000000000001'))?.sha256).toBe('a'.repeat(64))
 		expect(await fileRow('01900000-0000-7000-8000-000000000002')).toBeUndefined()
 		expect(await fileRow('01900000-0000-7000-8000-000000000003')).toBeUndefined()

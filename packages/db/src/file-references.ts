@@ -13,7 +13,10 @@ export interface FileReference {
 	readonly type: string
 	readonly size: number
 	readonly status: StoredFileStatus
-	/** The SHA-256 (lowercase hex) of the bytes; `null` for a migrated file that came without one. */
+	/**
+	 * The SHA-256 (lowercase hex) of the bytes; `null` on a reference that may not read the file, since a hash confirms a
+	 * guessed content, and for a migrated file that came without one.
+	 */
 	readonly sha256: string | null
 }
 
@@ -47,7 +50,7 @@ export function fileReference(meta: StoredFileMeta, holder: object, readable: bo
 		type: meta.type,
 		size: meta.size,
 		status: meta.status,
-		sha256: meta.sha256,
+		sha256: readable ? meta.sha256 : null,
 	})
 	apply(setHolding, holdings, [reference, freeze({ id: meta.id, kind: meta.kind, holder, readable })])
 	if (readable) {

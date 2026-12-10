@@ -137,17 +137,16 @@ describe("a file reference's content hash", () => {
 	})
 
 	test('a file column read through ctx.db answers the hash recorded when the file was written', async () => {
+		// Its own rows, by names no other test uses.
+		await upload(FIRST, 'listed-upload.pdf')
+		await put(SECOND, 'listed-put.pdf')
 		const listed = z.strictObject({ items: z.array(z.strictObject({ name: z.nullable(z.string()), sha256: z.nullable(z.string()) })) }).parse(
 			await result(await call('/api/documents.list', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })),
 		)
-		expect(listed.items.map((item) => [item.name, item.sha256]).sort()).toEqual(
-			[
-				['a.pdf', hashOf(FIRST)],
-				['b.pdf', hashOf(FIRST)],
-				['a.pdf', hashOf(SECOND)],
-				['c.pdf', hashOf(FIRST)],
-				['c.pdf', hashOf(SECOND)],
-			].sort(),
-		)
+		const own = listed.items.filter((item) => item.name?.startsWith('listed-'))
+		expect(own.map((item) => [item.name, item.sha256]).sort()).toEqual([
+			['listed-put.pdf', hashOf(SECOND)],
+			['listed-upload.pdf', hashOf(FIRST)],
+		])
 	})
 })
