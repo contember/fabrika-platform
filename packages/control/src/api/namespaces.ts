@@ -107,6 +107,8 @@ export async function syncChangedNamespaceProxies(
 		try {
 			await hook(namespaceId)
 		} catch (cause) {
+			// A busy namespace queued a reconcile, which publishes the change after the holder: not a failure.
+			if (cause instanceof NamespaceProxyBusyError) continue
 			failed.push(namespaceId)
 			const described = cause instanceof Error ? cause.message : 'unknown error'
 			console.error(`namespace proxy sync failed for ${namespaceId}: ${redactNamespaceErrorText(described)}`)
