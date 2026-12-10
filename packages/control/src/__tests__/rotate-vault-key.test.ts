@@ -1,12 +1,13 @@
 // The vault KEK rotation script (`src/bun/rotate-vault-key.ts`) against a REAL Postgres with Control's shipped
 // migrations: the database an installation on Zerops runs it on. Skips cleanly without FABRIKA_TEST_POSTGRES_URL.
 
+import { PostgresDatabase } from '@fabrika/platform-node'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { rotateVaultKey, VaultKeyRotationRefused } from '../bun/rotate-vault-key'
 import { proxySecretPurpose } from '../proxy-secret'
 import { appSecretPurpose } from '../secret-resolver'
 import { Vault, vaultKeyCensus } from '../vault'
-import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './helpers/postgres'
+import { createPostgres, hasPostgres, type PostgresFixture, postgresUrl, skipReason } from './helpers/postgres'
 
 if (!hasPostgres) {
 	console.warn(`rotate-vault-key.test.ts ${skipReason}`)
@@ -117,5 +118,30 @@ describe.skipIf(!hasPostgres)('rotate-vault-key on Postgres', () => {
 			'FABRIKA_CONTROL_VAULT_KEY_NEW is not 32 bytes',
 		)
 		expect(await vaultKeyCensus(db(), CURRENT, NEW)).toEqual({ rows: 3, openWithCurrent: 3, openWithNew: 0, unreadable: [] })
+	})
+
+	test('--check refuses a role that may not write every column the re-wrap writes, before any change', async () => {
+		await seed()
+		if (fixture === null || postgresUrl === null) throw new Error('no Postgres fixture')
+		const schema = fixture.schema
+		const role = `vault_rotator_${Math.random().toString(36).slice(2, 10)}`
+		const url = new URL(postgresUrl)
+		url.username = role
+		url.password = 'rotator-password'
+		await db().prepare(`CREATE ROLE ${role} LOGIN PASSWORD 'rotator-password'`).run()
+		await db().prepare(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`).run()
+		await db().prepare(`GRANT SELECT, UPDATE (rotated_at) ON ${schema}.vault TO ${role}`).run()
+		const rotator = PostgresDatabase.connect(url.toString(), { connection: { search_path: schema }, max: 1 })
+		try {
+			await expect(rotateVaultKey({ db: rotator, currentKey: CURRENT, newKey: NEW, check: true, log: quiet })).rejects.toThrow()
+
+			await db().prepare(`GRANT UPDATE (wrapped_dek, dek_iv) ON ${schema}.vault TO ${role}`).run()
+			expect((await rotateVaultKey({ db: rotator, currentKey: CURRENT, newKey: NEW, check: true, log: quiet })).complete).toBe(false)
+			expect(await vaultKeyCensus(db(), CURRENT, NEW)).toEqual({ rows: 3, openWithCurrent: 3, openWithNew: 0, unreadable: [] })
+		} finally {
+			await rotator.close()
+			await db().prepare(`DROP OWNED BY ${role}`).run()
+			await db().prepare(`DROP ROLE ${role}`).run()
+		}
 	})
 })

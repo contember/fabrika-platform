@@ -233,14 +233,21 @@ environments, proxy secrets, workload, membership, connector, token and ops keys
 under the new key; no secret value is decrypted to anything but memory, and none changes.
 
 The script is `bun run --cwd packages/control rotate-vault-key`
-([`rotate-vault-key.ts`](../../packages/control/src/bun/rotate-vault-key.ts)). It reads three environment variables:
-`FABRIKA_CONTROL_DATABASE_URL`, `FABRIKA_CONTROL_VAULT_KEY` (the key Control runs with) and
-`FABRIKA_CONTROL_VAULT_KEY_NEW`. It opens every row with both keys, re-wraps every row the current key opens in ONE
-transaction, opens every row again, and exits 0 only when every row opens with the new key and none with the current
-one. `--check` only counts and writes nothing. It prints counts and row ids, never a key or a value.
+([`rotate-vault-key.ts`](../../packages/control/src/bun/rotate-vault-key.ts)). It reads the keys from two environment
+variables, `FABRIKA_CONTROL_VAULT_KEY` (the key the rows are sealed under now) and `FABRIKA_CONTROL_VAULT_KEY_NEW`, and
+Control's database from exactly one of:
 
-It runs on a Zerops installation, whose Control database is Postgres. **On Cloudflare no command rotates the vault key**:
-Control's database is D1, which the script cannot reach, and Control's Worker cannot be stopped.
+- `FABRIKA_CONTROL_DATABASE_URL`: Postgres, on Zerops.
+- `FABRIKA_CONTROL_D1_DATABASE`: the remote name of Control's D1 database, on Cloudflare, reached over Cloudflare's D1
+  HTTP API with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`
+  ([`d1-http.ts`](../../packages/control/src/bun/d1-http.ts)).
+
+It opens every row with both keys, re-wraps every row the current key opens (in ONE transaction on Postgres; in batches of
+50 on D1, which bounds how long a batch may run), opens every row again, and exits 0 only when every row opens with the new key and none with the current
+one. The re-wrap of a row is guarded on the data key it read, so a value written while the script runs is never
+overwritten: it stays under the key it was written with, the final count shows it, and the run exits 1. `--check` writes
+nothing: it counts, and sends one batch as large as the run's largest, of the run's own re-wrap statements naming no
+row, so a database or a credential that would refuse the run's batch, or a column it writes, refuses the check. It prints counts and row ids, never a key or a value.
 
 ### Rotation on Zerops
 
@@ -283,21 +290,94 @@ sign-in and invitation mail and the installation mail of applications on framewo
 8. **Keep the old key** in `vault-key.old` for as long as `db` keeps backups taken before step 5: they open only with
    it. Then destroy it.
 
+### Rotation on Cloudflare
+
+Control's Worker cannot be stopped, so Control takes the new key first and the script re-wraps the rows right after.
+From the moment the platform workflow deploys Control with the new key (step 5) until the script has run (step 6),
+Control opens no row still under the old key: whatever needs one fails, and none is replaced. That stops deploys, the
+console's secret actions, the GitHub push webhooks (redeliver a push from the GitHub App's advanced settings, or deploy
+by hand afterwards), the maintenance passes that read a key, and approval requests that carry a secret: one approved
+in the window closes `failed` or `unknown` and must be requested again. Applications, IAM and the proxies keep
+serving. Start when no deploy runs, and keep the window short: run step 6 as soon as step 5's workflow succeeds.
+
+1. **Prepare** a checkout of the installation's release (the tag in the sidecar's `fabrika.ref`) with `bun install`,
+   and the current key from the installer env file
+   (`$XDG_CONFIG_HOME/fabrika/cloudflare/<account>/.env`, `~/.config/…` without `XDG_CONFIG_HOME`):
+   `( set -a && . <env file> && set +a && printf '%s' "$FABRIKA_CONTROL_VAULT_KEY" ) > vault-key.old`. Neither the
+   GitHub secret nor the Worker secret can be read back: without the env file's copy the key cannot be rotated. The
+   env file also holds `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`, which the script uses. Find the database's
+   name with `npx wrangler d1 list`: `<prefix>prod-fabrika-control`, where `<prefix>` is the installation's
+   `FABRIKA_CLOUDFLARE_NAME_PREFIX` (usually empty), or `<prefix>prod-vozka` on an installation created before the
+   `fabrika` names.
+2. **Generate the new key:** `head -c 32 /dev/urandom | base64 > vault-key.new`. It is base64, not base64url. Copy it
+   into the env file now, as a line `FABRIKA_CONTROL_VAULT_KEY_NEW='<the new key>'`: from step 5 on, Control needs it,
+   and a scratch directory is no place for its one copy.
+3. **Note a restore point:** `npx wrangler d1 time-travel info <database>` prints the bookmark of the database's current
+   state. A restore to it (`npx wrangler d1 time-travel restore <database> --bookmark=<bookmark>`) opens only with the
+   current key.
+4. **Check before the window:** run step 6's command with `--check` appended. It reads every row and sends one batch
+   as large as the run's largest, of re-wraps that name no row, so it writes nothing. It must end `not complete` after a line
+   `before: <n> vault rows: <n> open with the current key, 0 with the new key, 0 with neither` and a line
+   `batch probe: …`. That proves the database name, the token's access to it, that `vault-key.old` opens every row,
+   and that the API takes a batch of that size. Anything else (a refusal, rows with neither key, fewer rows under the current
+   key): stop here and find out why; nothing has changed yet.
+5. **Give Control the new key** and wait for the workflow to succeed (`gh run list --workflow=platform.yml --repo …`):
+
+   ```bash
+   gh secret set FABRIKA_CONTROL_VAULT_KEY --env <account> --repo <owner>/<sidecar repository> < vault-key.new
+   gh workflow run platform.yml --repo <owner>/<sidecar repository>
+   ```
+
+6. **Run the rotation:**
+
+   ```bash
+   ( set -a && . <env file> && set +a && FABRIKA_CONTROL_VAULT_KEY="$(cat vault-key.old)" \
+     FABRIKA_CONTROL_VAULT_KEY_NEW="$(cat vault-key.new)" FABRIKA_CONTROL_D1_DATABASE=<database> \
+     bun run --cwd <checkout>/packages/control rotate-vault-key )
+   ```
+
+   It ends with `complete: every vault row opens with the new key and none with the current one` and exit 0. When it
+   ends `not complete`, a Control instance of the previous version wrote a row under the old key while the script
+   ran: run it again until it ends `complete`.
+7. **Update the env file:** put the new key on the `FABRIKA_CONTROL_VAULT_KEY='…'` line and delete the
+   `FABRIKA_CONTROL_VAULT_KEY_NEW` line, so a re-run of `platform init` keeps the key Control runs with.
+8. **Check:** a few minutes later, step 6's command with `--check` appended ends `complete` (it writes nothing), and a
+   deploy of an environment that holds vault keys succeeds.
+9. **Keep the old key** in `vault-key.old` for as long as D1 Time Travel can restore a point before step 6 (30 days on
+   the Workers Paid plan), and as long as any copy of Control's database made before it exists: they open only with
+   it. Then destroy it.
+
+**Abort** after step 5, when step 6 cannot run or keeps failing: give Control the old key back with step 5's commands
+and `vault-key.old` in place of `vault-key.new`, wait for the workflow, then run step 6's command with the two keys
+swapped (`FABRIKA_CONTROL_VAULT_KEY="$(cat vault-key.new)" FABRIKA_CONTROL_VAULT_KEY_NEW="$(cat vault-key.old)"`) until
+it ends `complete`. That re-wraps under the old key every row Control wrote under the new one, and every row step 6
+already re-wrapped. Then delete the `FABRIKA_CONTROL_VAULT_KEY_NEW` line from the env file.
+
+UNVERIFIED: this procedure has not been run against a live Cloudflare installation; the script is tested against a fake
+of the D1 HTTP API (`packages/control/src/__tests__/rotate-vault-key-d1.test.ts`). The run re-wraps in several batches,
+and Cloudflare does not document whether the API runs one batch in one transaction; nothing above relies on either: a
+partial run leaves rows under both keys, and step 6 run again finishes it.
+
 ### An interrupted run
 
-- **The run stopped (lost connection, killed process, refused row):** run step 5 with `--check` first. The re-wrap is
-  one transaction, so it shows either every row under the current key (nothing committed) or every row under the new
-  one (the commit landed before the run stopped). Then run step 5 again, which re-wraps what is left or nothing, and
-  continue at step 6.
+- **The run stopped (lost connection, killed process, refused row):** run the rotation command (step 5 on Zerops, step 6
+  on Cloudflare) with `--check` first. On Postgres the re-wrap is one transaction, so it shows either every row under
+  the current key (nothing committed) or every row under the new one (the commit landed before the run stopped). On
+  Cloudflare it may show both. Then run the command again, which re-wraps what is left or nothing, and continue at the
+  step after it.
 - **A row neither key opens:** the run refuses before writing anything and names the row ids. When every row is
-  counted so, `vault-key.old` is not the key Control runs with. Such a row was sealed
+  counted so, `vault-key.old` is not the key the rows were sealed under. Such a row was sealed
   under a third key or altered in the database. Find out which before you delete anything: a value Control cannot open
   is lost either way.
-- **Control ran with the old key after the run committed** (started before step 6): it can open no vault row, so its
-  deploys fail, and every value it wrote then is under the old key. `--check` counts those rows under the current key.
-  Stop Control, run step 5 again (it re-wraps only those rows), then continue at step 6.
-- **Control runs with the new key and `--check` at step 7 still counts rows under the old one:** stop Control and run
-  step 5 again; nothing in step 6 changes.
+- **On Zerops, Control ran with the old key after the run committed** (started before step 6): it can open no vault
+  row, so its deploys fail, and every value it wrote then is under the old key. `--check` counts those rows under the
+  current key. Stop Control, run step 5 again (it re-wraps only those rows), then continue at step 6.
+- **On Zerops, Control runs with the new key and `--check` at step 7 still counts rows under the old one:** stop Control
+  and run step 5 again; nothing in step 6 changes.
+- **On Cloudflare, Control still runs with the old key after step 6** (step 5's workflow failed, or ran before the
+  secret was set): it opens no vault row, and every value it writes is under the old key. Run step 5 again until its
+  workflow succeeds, then step 6 again, which re-wraps those rows. When `--check` at step 8 counts rows under the old
+  key, run step 6 again.
 
 ## Reaching Control's database on Zerops
 
