@@ -6,7 +6,7 @@
 
 import type { DeployLocks } from '@fabrika/platform'
 import type { ControlProvider, ProviderManagedCredentials } from '@fabrika/provider-contract'
-import { approvedProviderAccess } from './approval/snapshot'
+import { readableSnapshot } from './approval/publish'
 import { recordedMaintenance } from './data-operations'
 import type { ControlRepositories } from './db'
 import { acquireLease, runLeaseKey } from './lease'
@@ -90,7 +90,13 @@ async function rotateEnvironment(
 	// A write is a new version of the application, which a deploy may not make either while a data operation keeps the
 	// environment from `open` (ADR-0069 "Leases"): a backup leaves the lease free between passes.
 	if ((await recordedMaintenance(deps, { appId, env })) !== 'open') return 'busy'
-	const contract = approvedProviderAccess(row).access?.contract ?? null
+	// The keys go to the version that runs, under its variables: a deploy that published and then failed changed none of
+	// them. Without a readable snapshot of that version nothing is renewed, and the expiry warning still fires.
+	const running = await deps.repositories.runs.getLatestSucceededRunWithSnapshot({ appId, env })
+	const snapshot = running === null || running.snapshot_json === null
+		? null
+		: readableSnapshot(await deps.repositories.runs.document(running.snapshot_json))
+	const contract = snapshot?.contract ?? null
 	const pending = await deps.credentials.renew(appId, env, contract, assertHeld)
 	const handed: PendingWorkloadKey[] = []
 	const unhanded: PendingWorkloadKey[] = []

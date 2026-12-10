@@ -776,7 +776,7 @@ type RpcProcedure<TInput, TOutput> = RpcProcedureContract<TInput, TOutput>
 
 /**
  * Issue a fresh key for one workload of an application (ADR-0022 "Principal kinds"). The key resolves to the actions
- * the app's reconciled schema declares for the workload. Every other key of the workload is revoked except `keep`.
+ * the app's reconciled schema declares for the workload. Every key of the workload issued before `keep` is revoked.
  */
 export interface IssueWorkloadKeyRequest {
 	/** The IAM application id `<app>@<env>`. */
@@ -791,8 +791,8 @@ export interface IssueWorkloadKeyRequest {
 	expiresAt: number
 	/**
 	 * The credential id of the key the caller has recorded as active, which stays valid until the caller replaces it; null
-	 * when it has none. A key issued earlier and never recorded is an orphan, and is revoked. With `keep`, a 409 answers
-	 * while another key of the workload is younger than two minutes, which its issuer may still record.
+	 * when it has none. Every key issued before it is revoked; one issued after it is not, since another issuer may have
+	 * recorded it. Null revokes nothing.
 	 */
 	keep: string | null
 }

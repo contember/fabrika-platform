@@ -52,7 +52,7 @@ class RunningVersion {
 	}
 }
 
-/** `workloads.issueKey` as IAM answers it: every key of the workload but `keep` and the new one is revoked. */
+/** `workloads.issueKey` as IAM answers it: every key of the workload issued before `keep` is revoked. */
 class RecordingIssuer implements WorkloadKeyIssuer {
 	readonly issued: { kind: string; name: string; keep: string | null }[] = []
 	readonly valid = new Map<string, string>()
@@ -64,9 +64,10 @@ class RecordingIssuer implements WorkloadKeyIssuer {
 		this.issued.push({ kind: input.kind, name: input.name, keep: input.keep })
 		const workload = `${input.app}/${input.kind}:${input.name}`
 		const key = `px_${input.kind}_${input.name}_${this.issued.length}`
-		for (const [held, of] of [...this.valid]) {
-			if (of === workload && held !== input.keep) this.valid.delete(held)
-		}
+		// A Map iterates in insertion order, which is the order of issuance.
+		const keys = [...this.valid].filter(([, of]) => of === workload).map(([held]) => held)
+		const kept = input.keep === null ? -1 : keys.indexOf(input.keep)
+		for (const held of keys.slice(0, Math.max(kept, 0))) this.valid.delete(held)
 		this.valid.set(key, workload)
 		return { key, credentialId: key, expiresAt: input.expiresAt }
 	}
@@ -74,6 +75,26 @@ class RecordingIssuer implements WorkloadKeyIssuer {
 	revoke() {
 		return Promise.resolve()
 	}
+}
+
+/** A run that publishes `published` and ends `status`: a succeeded one is the version the environment runs. */
+async function publish(harness: ReturnType<typeof createHarness>, published: ContractArtifact, status: 'succeeded' | 'failed'): Promise<void> {
+	const run = await harness.repositories.runs.createRun({
+		id: uuidv7(),
+		appId: 'notes',
+		env: 'prod',
+		ref: 'refs/heads/main',
+		trigger: 'manual',
+		actor: 'user:test',
+	})
+	const snapshot = JSON.stringify({ version: 1, contract: published, migrations: [], checker: '0.9.0' })
+	await harness.d1.prepare('UPDATE runs SET status = ?, snapshot_json = ?, finished_at = ? WHERE id = ?').bind(status, snapshot, 1, run.id).run()
+	await harness.d1.prepare('UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ? WHERE app_id = ? AND env = ?').bind(
+		run.id,
+		snapshot,
+		'notes',
+		'prod',
+	).run()
 }
 
 async function world(issuer: WorkloadKeyIssuer, clock: { now: number }) {
@@ -88,12 +109,7 @@ async function world(issuer: WorkloadKeyIssuer, clock: { now: number }) {
 		providerTargetJson: JSON.stringify({ provider: 'test', version: 1, payload: {} }),
 		providerArtifactJson: JSON.stringify({ provider: 'test', version: 1, payload: {} }),
 	})
-	await harness.d1.prepare('UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ? WHERE app_id = ? AND env = ?').bind(
-		'01920000-0000-7000-8000-0000000000aa',
-		JSON.stringify({ version: 1, contract, migrations: [], checker: '0.9.0' }),
-		'notes',
-		'prod',
-	).run()
+	await publish(harness, contract, 'succeeded')
 	const vault = await Vault.create(harness.d1, KEY)
 	const credentials = new VaultWorkloadCredentials(harness.repositories.workloadCredentials, () => Promise.resolve(vault), issuer, () => clock.now)
 	const running = new RunningVersion()
@@ -296,6 +312,25 @@ describe('the maintenance pass renews workload keys without a deploy', () => {
 		expect(w.running.writes).toEqual([])
 		await w.harness.d1.prepare("UPDATE app_env_data_operations SET state = 'succeeded', target_mode = 'open' WHERE id = ?").bind(id).run()
 		expect(await rotateWorkloadKeys(w.deps)).toEqual({ written: 2, confirmed: 0, busy: 0, failed: 0 })
+	})
+
+	test('keys go under the variables of the version that runs, not of a contract a failed deploy published', async () => {
+		const issuer = new RecordingIssuer()
+		const clock = { now: 1_800_000_000 }
+		const w = await world(issuer, clock)
+		const catalog = notesArtifact.imports['catalog']
+		if (catalog === undefined) throw new Error('the notes contract imports the catalog')
+		const importing: ContractArtifact = { ...notesArtifact, imports: { catalog } }
+		const renamed: ContractArtifact = { ...notesArtifact, imports: { products: catalog } }
+		await publish(w.harness, importing, 'succeeded')
+		await w.credentials.reconcile('notes', 'prod', importing)
+		await w.harness.d1.prepare('UPDATE app_env_workload_credentials SET pending = 0').run()
+		// A deploy renames the import, publishes, and fails: the running version still reads the old variable.
+		await publish(w.harness, renamed, 'failed')
+		await w.credentials.reconcile('notes', 'prod', renamed)
+		clock.now += MAX_KEY_LIFETIME_SECONDS - 10 * DAY
+		expect(await rotateWorkloadKeys(w.deps)).toEqual({ written: 3, confirmed: 0, busy: 0, failed: 0 })
+		expect(Object.keys(w.running.writes[0] ?? {}).sort()).toEqual(['FABRIKA_CONNECT_CATALOG_KEY', JOB_VARIABLE, WEBHOOK_VARIABLE].sort())
 	})
 
 	test('a pass that no longer holds its lease issues no key', async () => {

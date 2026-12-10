@@ -158,17 +158,15 @@ export function auditEventStatement(db: SqlDatabase, event: AuditEventInput, gua
 
 /**
  * `auditEventStatement` whose `resource_id` is read in the batch by `resourceId`, a one-row SELECT of one column: for
- * a resource whose id the batch itself settles, such as a principal another writer may have created first. With
- * `guard`, written only when the guard finds its row.
+ * a resource whose id the batch itself settles, such as a principal another writer may have created first.
  */
-export function auditEventAboutStatement(db: SqlDatabase, event: AuditEventInput, resourceId: SqlChange, guard?: SqlGuard): SqlStatement {
+export function auditEventAboutStatement(db: SqlDatabase, event: AuditEventInput, resourceId: SqlChange): SqlStatement {
 	const values = auditValues(uuidv7(), event)
 	const before = values.slice(0, 8)
 	const after = values.slice(9)
-	const where = guard === undefined ? '' : ` WHERE EXISTS (${guard.sql})`
 	return db
-		.prepare(`INSERT INTO audit_events ${AUDIT_COLUMNS} SELECT ?, ?, ?, ?, ?, ?, ?, ?, (${resourceId.sql}), ?, ?, ?, ?, ?, ?, ?${where}`)
-		.bind(...before, ...resourceId.binds, ...after, ...(guard?.binds ?? []))
+		.prepare(`INSERT INTO audit_events ${AUDIT_COLUMNS} SELECT ?, ?, ?, ?, ?, ?, ?, ?, (${resourceId.sql}), ?, ?, ?, ?, ?, ?, ?`)
+		.bind(...before, ...resourceId.binds, ...after)
 }
 
 /** A change and its record, as batch statements, and where the change's `RETURNING` rows land in the batch results. */

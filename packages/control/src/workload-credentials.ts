@@ -31,8 +31,7 @@ export const WORKLOAD_KEY_ROTATE_BELOW_SECONDS = MAX_KEY_LIFETIME_SECONDS / 2
 
 /**
  * IAM's `workloads.issueKey`, as Control reaches it with the installation's provisioning key. IAM revokes every key of
- * the workload except `keep` and the new one, so a key issued by an attempt whose record failed never outlives the next.
- * With `keep`, IAM refuses (409) while another key is younger than two minutes, which a racing issuer may still record.
+ * the workload issued before `keep`, and none issued after it, which a racing issuer may have recorded.
  */
 export interface WorkloadKeyIssuer {
 	issue(input: {
@@ -272,7 +271,7 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 
 	/**
 	 * Issue the slot's next key and record it, replacing `row`. The recorded key stays IAM's active one until the record
-	 * names the new key; a failure in between leaves the new key an orphan, which the next issuance revokes.
+	 * names the new key; a failure in between leaves the new key an orphan that nobody holds, revoked by the issuance after next.
 	 */
 	async #issue(
 		vault: Vault,
@@ -284,7 +283,7 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 		handoff: { readonly pending: boolean; readonly handedBy: string | null; readonly assertHeld?: () => void },
 	): Promise<{ readonly row: WorkloadCredentialRow; readonly key: string }> {
 		const purpose = workloadKeyPurpose(appId, env, slot.kind, slot.name)
-		// IAM revokes every key of the workload but `keep` and the new one: only the lease holder may issue.
+		// IAM revokes every key of the workload issued before `keep`: only the lease holder may issue.
 		handoff.assertHeld?.()
 		const issued = await this.issuer.issue({
 			app: slot.iamApp,

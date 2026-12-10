@@ -339,7 +339,10 @@ other environment, before the provider prepares anything, and the write maps a r
   declares the actions.
 - **The maintenance pass renews workload keys without a deploy (`src/workload-key-rotation.ts`), where the provider
   declares `managedCredentials` (Cloudflare).** Under each environment's `<app>:<env>` lease, skipping one a run holds or
-  still runs and one a data operation keeps from `open` (a deploy is refused there too, ADR-0069), `renew` re-issues every recorded key of the approved contract with no more than half its 30 days left
+  still runs and one a data operation keeps from `open` (a deploy is refused there too, ADR-0069; such a skip can
+  postpone renewal past expiry, and the 7-day expiry warning still fires), `renew` re-issues every recorded key of the
+  contract of the version that runs (the newest succeeded run's snapshot, not a publication whose deploy failed, so a
+  key goes under the variables that version reads) with no more than half its 30 days left
   (`keep` = the recorded key, so IAM keeps the one the running version holds valid until its own expiry), records it
   `pending = 1` with `held_expires_at` (the expiry of the key still running), and the provider writes every pending key
   to the running version; only then is the row confirmed. A deploy records each key it issues or reads back while
@@ -348,8 +351,8 @@ other environment, before the provider prepares anything, and the write maps a r
   the next pass. Before the pass the replaced key is never revoked: a pending key is re-issued only once it is itself
   below the threshold, by which time the key it replaced has expired. The pass checks its lease before each IAM
   issuance and record write, and a record write is a compare-and-set on the key it replaces, so a writer that lost
-  the race records nothing. IAM's issuance is a compare-and-set too: while another key of the workload is younger than
-  two minutes it answers 409 and revokes nothing, so a slower issuer cannot revoke the key a faster one recorded. `dev` environments are skipped (their sandboxes
+  the race records nothing. IAM revokes only the keys issued before `keep`, so a slower issuer that still names a replaced
+  key cannot revoke the key a faster one recorded. `dev` environments are skipped (their sandboxes
   are bootstrapped before expiry). A provider without the capability (Zerops, AWS) still renews only at a deploy, so an
   environment of it not deployed for 30 days loses its workloads' keys.
 - **A held key with a week or less left warns the application's Operations** (`src/workload-key-expiry.ts`): at most one

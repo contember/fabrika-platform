@@ -13,7 +13,6 @@ import type { Env } from '../env'
 import { prop } from '../json'
 import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { WorkloadGrantError } from '../repositories/grants'
-import { WORKLOAD_KEY_IN_FLIGHT_SECONDS } from '../repositories/workloads'
 import { getSigner } from '../signing'
 import { mintFromKey } from '../tokens'
 import { CONSOLE_APP, createHarness, type Harness, seedGrant, TEST_SIGNING_ENV, TEST_SIGNING_KEYS } from './helpers/harness'
@@ -101,9 +100,9 @@ async function issued(h: Harness, input: IssueInput): Promise<Issued> {
 	return { key, credentialId, principalId }
 }
 
-/** Move a key's issuance past the window in which IAM presumes it still on its way to its issuer's record. */
-function age(h: Harness, credentialId: string): void {
-	h.sqlite.prepare('UPDATE credentials SET created_at = created_at - ? WHERE id = ?').run(WORKLOAD_KEY_IN_FLIGHT_SECONDS + 1, credentialId)
+/** Date a key's issuance `seconds` back, so the keys of one test are issued in a known order. */
+function age(h: Harness, credentialId: string, seconds: number): void {
+	h.sqlite.prepare('UPDATE credentials SET created_at = created_at - ? WHERE id = ?').run(seconds, credentialId)
 }
 
 /** The verified claims `mintFromKey` signs for a key at `app`, or the refusal. */
@@ -318,49 +317,48 @@ describe("a consuming application's connector key", () => {
 })
 
 describe('workloads.issueKey', () => {
-	test('keeps the active key a failed record left in place, and revokes the orphan the failed attempt issued', async () => {
+	test('keeps the kept key and every key issued after it, and revokes every key issued before it', async () => {
 		const h = createHarness()
 		expect((await reconcile(h, schema([{ kind: 'job', name: 'nightly', actions: ['notes.purge'] }]))).status).toBe(200)
 		const active = await issued(h, { kind: 'job', name: 'nightly' })
-		// Control asks for B and fails to record it: A stays its active key.
+		age(h, active.credentialId, 3 * DAY)
+		// Control asks for B and fails to record it: A stays its active key, and B is held by nobody.
 		const orphan = await issued(h, { kind: 'job', name: 'nightly', keep: active.credentialId })
-		expect(orphan.principalId).toBe(active.principalId)
-		age(h, orphan.credentialId)
+		age(h, orphan.credentialId, 2 * DAY)
 		const retried = await issued(h, { kind: 'job', name: 'nightly', keep: active.credentialId })
-		expect(actionsOf(await minted(h, active.key))).toEqual(['notes.purge@global'])
-		expect(await minted(h, orphan.key)).toBe('invalid_key')
-		expect(actionsOf(await minted(h, retried.key))).toEqual(['notes.purge@global'])
-		// Once the retried key is recorded, the next rotation keeps it and revokes the key it replaced.
-		age(h, active.credentialId)
+		age(h, retried.credentialId, DAY)
+		expect(orphan.principalId).toBe(active.principalId)
+		for (const key of [active, orphan, retried]) expect(actionsOf(await minted(h, key.key))).toEqual(['notes.purge@global'])
+		// Once the retried key is recorded, the next rotation keeps it and revokes the keys issued before it.
 		const next = await issued(h, { kind: 'job', name: 'nightly', keep: retried.credentialId })
 		expect(await minted(h, active.key)).toBe('invalid_key')
+		expect(await minted(h, orphan.key)).toBe('invalid_key')
 		expect(actionsOf(await minted(h, retried.key))).toEqual(['notes.purge@global'])
 		expect(actionsOf(await minted(h, next.key))).toEqual(['notes.purge@global'])
 	})
 
-	test('is a compare-and-set: a slower issuance from the same active key does not revoke the key a faster one issued', async () => {
+	test('a late issuance from the key another issuer replaced revokes nothing that issuer recorded', async () => {
 		const h = createHarness()
 		expect((await reconcile(h, schema([{ kind: 'job', name: 'nightly', actions: ['notes.purge'] }]))).status).toBe(200)
 		const active = await issued(h, { kind: 'job', name: 'nightly' })
-		// Two rotations read the same record. The faster one's key reaches IAM first and is the one its issuer records.
+		age(h, active.credentialId, 2 * DAY)
+		// Two issuers read the same record. The faster one's key reaches IAM first and is the one it records.
 		const faster = await issued(h, { kind: 'job', name: 'nightly', keep: active.credentialId })
-		const slower = await issueKey(h, { kind: 'job', name: 'nightly', keep: active.credentialId })
-		expect(slower.status).toBe(409)
+		age(h, faster.credentialId, DAY)
+		// The slower one's call arrives a day later, still naming the key the faster one replaced.
+		const slower = await issued(h, { kind: 'job', name: 'nightly', keep: active.credentialId })
 		expect(actionsOf(await minted(h, faster.key))).toEqual(['notes.purge@global'])
 		expect(actionsOf(await minted(h, active.key))).toEqual(['notes.purge@global'])
-		// The next rotation, half a key's life later, starts from the recorded key and revokes the one it replaced.
-		age(h, active.credentialId)
-		const next = await issued(h, { kind: 'job', name: 'nightly', keep: faster.credentialId })
-		expect(await minted(h, active.key)).toBe('invalid_key')
-		expect(actionsOf(await minted(h, next.key))).toEqual(['notes.purge@global'])
+		expect(actionsOf(await minted(h, slower.key))).toEqual(['notes.purge@global'])
 	})
 
-	test('without a kept key revokes every other key at once, however young', async () => {
+	test('without a kept key revokes nothing', async () => {
 		const h = createHarness()
 		expect((await reconcile(h, schema([{ kind: 'job', name: 'nightly', actions: ['notes.purge'] }]))).status).toBe(200)
 		const first = await issued(h, { kind: 'job', name: 'nightly' })
+		age(h, first.credentialId, DAY)
 		const second = await issued(h, { kind: 'job', name: 'nightly' })
-		expect(await minted(h, first.key)).toBe('invalid_key')
+		expect(actionsOf(await minted(h, first.key))).toEqual(['notes.purge@global'])
 		expect(actionsOf(await minted(h, second.key))).toEqual(['notes.purge@global'])
 	})
 
