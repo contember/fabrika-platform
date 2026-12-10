@@ -35,6 +35,13 @@ endpoints. It follows no redirect while it looks. It prints a page and a code on
 signs in within five minutes, checks the code, and picks the grant's lifetime: an hour, a day or a week. The grant lasts no longer than
 the IAM session that approved it.
 
+`--lifetime=<1h|24h|7d>` (`1d` and `168h` also name a day and a week) asks for one of those lifetimes; `admin` takes
+`1h` alone. The CLI sends it as `lifetime` in seconds. The page preselects it, offers nothing longer, and IAM refuses
+an approval that posts a longer one, so the person can only shorten it. IAM caps a request above the longest the
+grant may have (a week, an hour for `admin`) to that longest and says so on the page; the CLI refuses such a flag
+before it asks. Without the flag the page offers every lifetime with an hour preselected. An IAM release older than
+the parameter ignores it and does the same.
+
 | Preset    | On Control's RPC                                       | On Operations' RPC                     |
 | --------- | ------------------------------------------------------ | -------------------------------------- |
 | `read`    | `deploy.read`, `data.read` at the app                  | `operations.read` at the app           |
@@ -141,13 +148,18 @@ redirect: a 3xx is a failure.
 
 2. **Device authorization.** `scope` is one token from the table above, `read` when omitted. `agent_label` is the name
    the application shows for the agent: not blank, no surrounding space, no control character, at most 64 characters.
+   `lifetime`, optional, is the grant's lifetime the agent asks for, in seconds: `3600`, `86400`, `604800` or
+   `2592000`, and any other value is `invalid_request`. The person's page preselects it and offers nothing longer,
+   so they approve it or a shorter one; the grant still ends with their login when that comes first. Without it the
+   person picks from every lifetime, an hour preselected.
 
    ```bash
    curl -sS "$ISSUER/oauth/device_authorization" \
      --data-urlencode client_id=agent-cli \
      --data-urlencode resource=https://<host> \
      --data-urlencode scope=read:project=p-1 \
-     --data-urlencode agent_label='Release notes agent'
+     --data-urlencode agent_label='Release notes agent' \
+     --data-urlencode lifetime=604800
    ```
 
    It answers `device_code`, `user_code`, `verification_uri`, `verification_uri_complete`, `expires_in` (1800: the

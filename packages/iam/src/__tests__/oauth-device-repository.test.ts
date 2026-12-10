@@ -46,6 +46,7 @@ function attempt(now: number) {
 		scopes: '["deploy:alpha"]',
 		interval_seconds: 5,
 		agent_label: null,
+		requested_lifetime_seconds: null,
 		created_at: now,
 		expires_at: now + 300,
 	}

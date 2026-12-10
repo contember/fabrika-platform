@@ -15,7 +15,14 @@ import {
 	type ControlCliPreset,
 	controlCliPresetPaths,
 } from '@fabrika/control-contract'
-import { IAM_ADMIN_OAUTH_SCOPE, IAM_ADMIN_RPC_PATH } from '@fabrika/iam-contract'
+import {
+	IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS,
+	IAM_ADMIN_OAUTH_SCOPE,
+	IAM_ADMIN_RPC_PATH,
+	OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS,
+	OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS,
+	type OAuthDeviceGrantLifetime,
+} from '@fabrika/iam-contract'
 import { createHash, randomUUID } from 'node:crypto'
 import { link, mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -307,10 +314,35 @@ export interface DeviceGrantRequest {
 	readonly preset: ControlCliPreset
 	/** The application every preset but `create` holds its actions at. */
 	readonly app?: string
+	/** The lifetime asked for; the person may approve a shorter one. Absent, they pick from every lifetime. */
+	readonly lifetime?: OAuthDeviceGrantLifetime
 }
 
 /** The preset `raw` names, or null. */
 export const parseControlCliPreset = (raw: string): ControlCliPreset | null => CONTROL_CLI_PRESETS.find((preset) => preset === raw) ?? null
+
+const lifetimeFlag = (seconds: number): string => seconds < 2 * 86_400 ? `${seconds / 3600}h` : `${seconds / 86_400}d`
+
+/**
+ * `--lifetime`: hours (`24h`) or days (`7d`) naming a lifetime IAM offers the command line, an hour at most for `admin`.
+ * IAM caps a longer request itself; refusing it here says so before the person is asked.
+ */
+export function parseDeviceLifetime(raw: string, admin: boolean): OAuthDeviceGrantLifetime {
+	const longest = admin ? IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS : OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS
+	const offered = OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS.filter((seconds) => seconds <= longest)
+	const match = /^([1-9][0-9]{0,3})([hd])$/.exec(raw)
+	const seconds = match === null ? null : Number(match[1]) * (match[2] === 'd' ? 86_400 : 3600)
+	const lifetime = offered.find((entry) => entry === seconds)
+	if (lifetime === undefined) throw new Error(`--lifetime must be one of ${offered.map(lifetimeFlag).join(', ')}`)
+	return lifetime
+}
+
+/** What the person running the command reads about the grant's lifetime. */
+function lifetimeNote(lifetime: OAuthDeviceGrantLifetime | undefined, fallback: string): string {
+	if (lifetime === undefined) return fallback
+	const shorter = OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS.some((seconds) => seconds < lifetime)
+	return shorter ? `It asks for ${lifetimeFlag(lifetime)}; the person who approves may pick a shorter time.` : `It asks for ${lifetimeFlag(lifetime)}.`
+}
 
 /**
  * The device grant: start it for the preset's resources, tell the person where to approve it, poll until they do, and
@@ -320,7 +352,13 @@ export async function authorizeDevice(request: DeviceGrantRequest, deps: Control
 	const server = await discover(request.origin, deps)
 	const resources = controlCliPresetPaths(request.preset).map((path) => `${request.origin}${path}`)
 	const scope = request.app === undefined ? request.preset : `${request.preset}:${request.app}`
-	await runDeviceGrant(server, scope, resources, request.origin, 'The person who approves picks how long the grant lasts.', deps)
+	await runDeviceGrant(
+		server,
+		{ scope, resources, lifetime: request.lifetime },
+		request.origin,
+		lifetimeNote(request.lifetime, 'The person who approves picks how long the grant lasts.'),
+		deps,
+	)
 	deps.note(`Approved. The refresh token is stored through ${CREDENTIAL_HELPER_VARIABLE}; Control calls without FABRIKA_CONTROL_KEY use it.`)
 }
 
@@ -329,14 +367,13 @@ export async function authorizeDevice(request: DeviceGrantRequest, deps: Control
  * one hour at most. IAM is found from Control's origin; the refresh token is stored under IAM's origin, so it sits beside
  * a console grant instead of replacing it.
  */
-export async function authorizeAdminDevice(origin: string, deps: ControlOAuthDependencies): Promise<void> {
+export async function authorizeAdminDevice(origin: string, deps: ControlOAuthDependencies, lifetime?: OAuthDeviceGrantLifetime): Promise<void> {
 	const server = await discover(origin, deps)
 	await runDeviceGrant(
 		server,
-		IAM_ADMIN_OAUTH_SCOPE,
-		[`${server.issuer}${IAM_ADMIN_RPC_PATH}`],
+		{ scope: IAM_ADMIN_OAUTH_SCOPE, resources: [`${server.issuer}${IAM_ADMIN_RPC_PATH}`], lifetime },
 		server.issuer,
-		'The grant lasts one hour at most.',
+		lifetimeNote(lifetime, 'The grant lasts one hour at most.'),
 		deps,
 	)
 	deps.note(
@@ -348,16 +385,17 @@ export async function authorizeAdminDevice(origin: string, deps: ControlOAuthDep
 /** Start a device grant, tell the person where to approve it, poll until they do, and store its refresh token under `storeOrigin`. */
 async function runDeviceGrant(
 	server: AuthorizationServer,
-	scope: string,
-	resources: readonly string[],
+	asked: { scope: string; resources: readonly string[]; lifetime: OAuthDeviceGrantLifetime | undefined },
 	storeOrigin: string,
-	lifetime: string,
+	lifetimeNote: string,
 	deps: ControlOAuthDependencies,
 ): Promise<void> {
-	const [first] = resources
+	const [first] = asked.resources
 	if (first === undefined) throw new Error('a device grant names at least one resource')
-	const form = new URLSearchParams({ client_id: OAUTH_CLI_CLIENT_ID, scope })
-	for (const resource of resources) form.append('resource', resource)
+	const form = new URLSearchParams({ client_id: OAUTH_CLI_CLIENT_ID, scope: asked.scope })
+	for (const resource of asked.resources) form.append('resource', resource)
+	// An IAM older than the parameter ignores it and offers every lifetime, as without it.
+	if (asked.lifetime !== undefined) form.set('lifetime', String(asked.lifetime))
 	const response = await postForm(server.deviceEndpoint, form, deps, `${server.issuer} could not be reached to start the device grant`)
 	if (response.status === 429) {
 		await response.body?.cancel().catch(() => undefined)
@@ -376,7 +414,7 @@ async function runDeviceGrant(
 		? started.data.verification_uri_complete
 		: started.data.verification_uri
 	deps.note(`Open ${page} and confirm the code ${started.data.user_code}.`)
-	deps.note(`${lifetime} The code expires in ${Math.ceil(started.data.expires_in / 60)} minutes.`)
+	deps.note(`${lifetimeNote} The code expires in ${Math.ceil(started.data.expires_in / 60)} minutes.`)
 	const refreshToken = await pollDevice(server, started.data, first, deps)
 	const release = await deps.lock(storeOrigin)
 	try {

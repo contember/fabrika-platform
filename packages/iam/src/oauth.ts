@@ -10,6 +10,7 @@ import {
 	type PermissionEntry,
 } from '@fabrika/auth-core'
 import {
+	AGENT_GRANT_MAX_LIFETIME_SECONDS,
 	IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS,
 	IAM_ADMIN_RPC_PATH,
 	OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS,
@@ -389,6 +390,8 @@ async function grantCeiling(
 	scopes: readonly string[],
 ): Promise<GrantCeiling | null> {
 	if (grant.client_id === AGENT_CLIENT_ID) {
+		// The approval page offers an agent thirty days at most; a longer grant mints nothing, however it was written.
+		if (grant.expires_at - grant.created_at > AGENT_GRANT_MAX_LIFETIME_SECONDS) return null
 		const resource = await applicationResource(services, resourceUri)
 		const scope = storedAgentScope(scopes)
 		if (resource === null || resource.app !== grant.app || scope === null || !await agentScopeDeclared(services, grant.app, scope)) return null

@@ -35,7 +35,15 @@ import { escapeHtml } from './html'
 import { installationBrand } from './installation-brand'
 import { isIamAdminResource, scopeCeiling, servesClient } from './oauth'
 import type { OAuthConfig } from './oauth-config'
-import { attemptRequest, enterUserCode, formatUserCode, normalizeUserCode, OAUTH_DEVICE_PATH, userCodeHash } from './oauth-device'
+import {
+	type AttemptRequest,
+	attemptRequest,
+	enterUserCode,
+	formatUserCode,
+	normalizeUserCode,
+	OAUTH_DEVICE_PATH,
+	userCodeHash,
+} from './oauth-device'
 import { assertionSchema, issueAssertionChallenge, relyingParty, verifyPasskeyAssertion } from './passkeys'
 import { htmlPage } from './password-pages'
 import type { OAuthDeviceAuthorizationRow, PasskeyConfirmation } from './repositories/oauth'
@@ -112,7 +120,10 @@ export async function handleDevicePage(request: Request, services: Services, con
 	}
 	const lifetime = Number(form?.get('lifetime'))
 	if (decision !== 'approve' || !isOAuthDeviceGrantLifetime(lifetime)) return page(services, 'Not allowed', '<p>The decision is missing.</p>', 400)
-	const longest = maxLifetime(services, entry.attempt)
+	const asked = attemptRequest(entry.attempt)
+	if (asked === null) return notAvailable(services)
+	// The page offers nothing longer, and a posted form is the browser's word, so the bound is checked here too.
+	const { longest } = lifetimeBounds(services, entry.attempt.client_id, asked)
 	if (lifetime > longest) return page(services, 'Not allowed', `<p>This access lasts ${LIFETIME_LABELS[longest]} at most.</p>`, 400)
 	// An agent's grant is approved at the scope the page offered, never wider than the request (ADR-0090 §2).
 	let scopes: string | undefined
@@ -261,7 +272,7 @@ async function consentPage(
 		config.resources.find((entry) => entry.resource === uri && entry.app === attempt.app && servesClient(entry, 'cli'))
 	)
 	if (request === null || resources === undefined || !resources.every((resource): resource is OAuthResourceDto => resource !== undefined)) {
-		return page(services, 'Not available', '<p>This request asks for something the server no longer offers.</p>', 409)
+		return notAvailable(services)
 	}
 	const authority = await resolveAuthorityAt(services, principal, attempt.app)
 	const sections = resources.map((resource) => {
@@ -292,8 +303,12 @@ async function consentPage(
 		${sections.join('')}
 		<form method="post" action="${OAUTH_DEVICE_PATH}">
 		<input type="hidden" name="user_code" value="${escapeHtml(formatUserCode(userCode))}">
-		${decisionFields(maxLifetime(services, attempt), sessionEnd)}</form>`,
+		${decisionFields(lifetimeBounds(services, attempt.client_id, request), sessionEnd)}</form>`,
 	)
+}
+
+function notAvailable(services: Services): Promise<Response> {
+	return page(services, 'Not available', '<p>This request asks for something the server no longer offers.</p>', 409)
 }
 
 /**
@@ -307,25 +322,49 @@ const ADMIN_WARNING = `<div role="alert" class="error"><div><p><strong>This give
 		this grant.</p>
 		<p>Allow it only for a device you started yourself, for the task in front of you.</p></div></div>`
 
-/**
- * The longest grant the attempt may be approved for: thirty days for an agent at an application (ADR-0090 §5), one
- * hour when it reaches IAM's administration, a week otherwise.
- */
-function maxLifetime(services: Services, attempt: OAuthDeviceAuthorizationRow): OAuthDeviceGrantLifetime {
-	if (attempt.client_id === AGENT_CLIENT_ID) return AGENT_GRANT_MAX_LIFETIME_SECONDS
-	const resources = attemptRequest(attempt)?.resources ?? []
-	return resources.some((uri) => isIamAdminResource(services, uri)) ? IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS : OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS
+/** The longest grant an attempt may be approved for, and the lifetime its client asked for (null: none). */
+interface LifetimeBounds {
+	longest: OAuthDeviceGrantLifetime
+	requested: OAuthDeviceGrantLifetime | null
 }
 
 /**
- * The lifetime choices up to `longest`, the closing note with the end of the approving sign-in, which ends the grant
- * when it comes first, and the two buttons every device consent ends with.
+ * The longest grant is thirty days for an agent at an application (ADR-0090 §5), one hour when it reaches IAM's
+ * administration, a week otherwise, and never longer than the client asked for. A longer request is capped to it.
  */
-function decisionFields(longest: OAuthDeviceGrantLifetime, sessionEnd: number): string {
-	const lifetimes = OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS.filter((seconds) => seconds <= longest).map((seconds, index) =>
-		`<label class="choice"><input type="radio" name="lifetime" value="${seconds}"${index === 0 ? ' checked' : ''}> ${LIFETIME_LABELS[seconds]}</label>`
+function lifetimeBounds(services: Services, clientId: string, request: AttemptRequest): LifetimeBounds {
+	const ceiling = clientId === AGENT_CLIENT_ID
+		? AGENT_GRANT_MAX_LIFETIME_SECONDS
+		: request.resources.some((uri) => isIamAdminResource(services, uri))
+		? IAM_ADMIN_GRANT_MAX_LIFETIME_SECONDS
+		: OAUTH_CLI_GRANT_MAX_LIFETIME_SECONDS
+	const requested = request.lifetime
+	return { longest: requested !== null && requested < ceiling ? requested : ceiling, requested }
+}
+
+/**
+ * The lifetime choices up to the longest, the closing note with the end of the approving sign-in, which ends the grant
+ * when it comes first, and the two buttons every device consent ends with. Without a requested lifetime the shortest
+ * choice is preselected; with one, the longest the request allows.
+ */
+function decisionFields({ longest, requested }: LifetimeBounds, sessionEnd: number): string {
+	const offered = OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS.filter((seconds) => seconds <= longest)
+	const preselected = requested === null ? offered[0] : longest
+	const lifetimes = offered.map((seconds) =>
+		`<label class="choice"><input type="radio" name="lifetime" value="${seconds}"${seconds === preselected ? ' checked' : ''}> ${
+			LIFETIME_LABELS[seconds]
+		}</label>`
 	)
-	return `<fieldset><legend>Access lasts</legend>${lifetimes.join('')}</fieldset>
+	const asked = requested === null
+		? ''
+		: requested > longest
+		? `<p>It asks for access for <strong>${LIFETIME_LABELS[requested]}</strong>; this access lasts <strong>${
+			LIFETIME_LABELS[longest]
+		}</strong> at most.</p>`
+		: `<p>It asks for access for <strong>${LIFETIME_LABELS[requested]}</strong>.${
+			offered.length > 1 ? ' You can allow that or a shorter time.' : ''
+		}</p>`
+	return `${asked}<fieldset><legend>Access lasts</legend>${lifetimes.join('')}</fieldset>
 		<p>Access ends earlier if this sign-in ends first, at <strong>${new Date(sessionEnd * 1000).toISOString()}</strong>, and whenever it is revoked.</p>
 		<div class="actions"><button name="decision" value="approve">Allow</button>
 		<button name="decision" value="deny">Deny</button></div>`
@@ -438,8 +477,8 @@ async function agentConsentPage(
 	const requested = storedAgentScope(request?.scopes ?? [])
 	const gate = await agentWriteGate(services, attempt.app)
 	const [offered] = requested === null ? [] : approvableAgentScopes(requested, gate, await holdsPasskey(services, principal.id))
-	if (resource === null || resource.app !== attempt.app || requested === null || offered === undefined) {
-		return page(services, 'Not available', '<p>This request asks for something the server no longer offers.</p>', 409)
+	if (request === null || resource === null || resource.app !== attempt.app || requested === null || offered === undefined) {
+		return notAvailable(services)
 	}
 	const environment = parseAppEnvironmentId(attempt.app)
 	const declared = parsePresentation(await services.repositories.appSchema.getPresentation(attempt.app))
@@ -476,7 +515,7 @@ async function agentConsentPage(
 		<form method="post" action="${OAUTH_DEVICE_PATH}">
 		<input type="hidden" name="user_code" value="${escapeHtml(formatUserCode(userCode))}">
 		<input type="hidden" name="scope" value="${escapeHtml(agentScopeToken(offered))}">
-		${decisionFields(maxLifetime(services, attempt), sessionEnd)}</form>`,
+		${decisionFields(lifetimeBounds(services, attempt.client_id, request), sessionEnd)}</form>`,
 	)
 }
 

@@ -75,7 +75,8 @@ workspace its own running application, where one pinned service could show only 
    redirect URI. It obtains a grant only through the RFC 8628 device grant
    ([CLI device grant](../reference/cli-device-grant.md)):
    - The CLI shows a code. The person enters it at IAM's `/oauth/device` in a signed-in IAM session, sees the actions,
-     and picks a lifetime of 1 h, 24 h or 7 days.
+     and picks a lifetime of 1 h, 24 h or 7 days. The device may ask for one of them (`lifetime`); the page then
+     preselects it and offers nothing longer, and IAM refuses a longer approval, so the person can only shorten it.
    - The grant ends no later than that session, and its tokens act as that person, never as a separate principal.
    - A grant covers the console's RPC resources its preset needs: `read`, `deploy` and `operate` cover `/api/rpc` and
      `/operations/api/rpc`, `data`, `request` and `create` cover `/api/rpc` alone. Each token names one resource, and a refresh for a

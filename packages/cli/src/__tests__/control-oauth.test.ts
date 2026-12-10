@@ -13,6 +13,7 @@ import {
 	type CredentialHelper,
 	type CredentialLock,
 	fileCredentialLock,
+	parseDeviceLifetime,
 } from '../control-oauth.js'
 import { connectControl, controlTransport, iamAdminClient, MISSING_CONTROL_CREDENTIAL } from '../control.js'
 
@@ -205,6 +206,8 @@ describe('fabrika control auth device', () => {
 		expect(start?.get('client_id')).toBe('fabrika-cli')
 		expect(start?.get('scope')).toBe('deploy:alpha')
 		expect(start?.getAll('resource')).toEqual([RPC, OPERATIONS_RPC])
+		// Without --lifetime the request names none, and the person picks from every lifetime, as before.
+		expect(start?.has('lifetime')).toBe(false)
 		// The interval IAM named, then five seconds more after `slow_down`.
 		expect(deps.sleeps).toEqual([5000, 5000, 10_000])
 		expect(installation.tokenCalls.map((call) => call.resource)).toEqual([RPC, RPC, RPC])
@@ -225,6 +228,34 @@ describe('fabrika control auth device', () => {
 		expect(store.log).toEqual([`store ${IAM}`])
 		expect(deps.notes.join('\n')).toContain('one hour at most')
 		expect(deps.notes.join('\n')).not.toContain('rt-1')
+	})
+
+	test('--lifetime is sent as the requested lifetime in seconds, and the person is told they may shorten it', async () => {
+		const installation = fakeInstallation()
+		const deps = dependencies(installation, memoryHelper().helper)
+		await authorizeDevice({ origin: CONSOLE, preset: 'deploy', app: 'alpha', lifetime: 86_400 }, deps)
+		expect(installation.starts[0]?.getAll('lifetime')).toEqual(['86400'])
+		expect(deps.notes.join('\n')).toContain('It asks for 24h; the person who approves may pick a shorter time.')
+
+		const admin = fakeInstallation()
+		const adminDeps = dependencies(admin, memoryHelper().helper)
+		await authorizeAdminDevice(CONSOLE, adminDeps, 3600)
+		expect(admin.starts[0]?.getAll('lifetime')).toEqual(['3600'])
+		// No lifetime is shorter than an hour, so nothing promises a shorter choice.
+		expect(adminDeps.notes).toContain('It asks for 1h. The code expires in 5 minutes.')
+	})
+
+	test('--lifetime takes hours or days naming a lifetime IAM offers the command line, an hour alone for admin', () => {
+		expect(parseDeviceLifetime('1h', false)).toBe(3600)
+		expect(parseDeviceLifetime('24h', false)).toBe(86_400)
+		expect(parseDeviceLifetime('1d', false)).toBe(86_400)
+		expect(parseDeviceLifetime('7d', false)).toBe(604_800)
+		expect(parseDeviceLifetime('168h', false)).toBe(604_800)
+		expect(parseDeviceLifetime('1h', true)).toBe(3600)
+		for (const raw of ['2h', '30d', '3600', '0h', '01h', '1H', ' 1h', '1.5h', 'week', '']) {
+			expect(() => parseDeviceLifetime(raw, false)).toThrow('--lifetime must be one of 1h, 24h, 7d')
+		}
+		expect(() => parseDeviceLifetime('24h', true)).toThrow('--lifetime must be one of 1h')
 	})
 
 	test('`create` asks for the console RPC alone, with no app', async () => {

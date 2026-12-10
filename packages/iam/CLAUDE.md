@@ -1046,7 +1046,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   counts the entry before it looks the code up, at most twenty entries per person per 10 minutes (then
   even a right code is refused), shows the scopes, the resulting actions narrowed by the person's live permissions, a warning for a scope bound
   to no value, the end of the approving login, and a lifetime of 1 h, 24 h or 7 days, 1 h only for `admin`, and
-  30 days too for `agent-cli` (`maxLifetime`, refused above it at approval); for `agent-cli` it shows the application case (ADR-0090: the
+  30 days too for `agent-cli`, never longer than the start's optional `lifetime` (one of those, in seconds, else
+  `invalid_request`; stored uncapped as `requested_lifetime_seconds`, migration 0054), which it preselects and caps to
+  the client's longest (`lifetimeBounds`, refused above it at approval); for `agent-cli` it shows the application case (ADR-0090: the
   environment and origin, the scope in words, the narrowing with the value's label or a notice that nothing checks it,
   the agent's label as its own words). Approval records the person, the IAM session and `min(lifetime, sessionEndsAt)` on
   the attempt, and for `agent-cli` the scope approved. A redemption checks the grant's authority first, then writes the

@@ -176,7 +176,9 @@ Several parts follow the spec unchanged:
 **The grant's lifetime is the person's choice of an hour, a day, a week or thirty days**, for `read` and `write` alike,
 and never past the approving login. The spec stopped at a week. Thirty days serves an operator who runs agents with
 month-long read and triage access and would otherwise approve them again every week. Only `agent-cli` is offered thirty
-days. `fabrika-cli` keeps a week at most, and an `admin` grant an hour (ADR-0049 rule 2). The device page shows when the
+days. `fabrika-cli` keeps a week at most, and an `admin` grant an hour (ADR-0049 rule 2). A client may ask for one of
+these lifetimes at the start (`lifetime`): the page preselects it, capped to that longest, and IAM approves nothing
+longer, so the agent that knows how long its work takes says so and the person can only shorten it. The device page shows when the
 approving login ends and says that the grant ends then if that comes first. A password login lasts thirty days from its
 sign-in, so a thirty-day grant runs its full length only when approved right after a password sign-in. An OIDC login
 lasts the installation's cap (`FABRIKA_IAM_OIDC_SESSION_HOURS`, 12 hours by default, at most 720), so under the default

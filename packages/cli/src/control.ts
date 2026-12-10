@@ -75,6 +75,7 @@ import {
 	defaultControlOAuthDependencies,
 	iamAdminOAuthBearer,
 	parseControlCliPreset,
+	parseDeviceLifetime,
 } from './control-oauth.js'
 import { credentialOrigin, type OriginSource } from './credential-origin.js'
 import { downloadDump, DUMP_USAGE, dumpInput, dumpJson, dumpLine } from './dump.js'
@@ -99,7 +100,7 @@ const issueKeyResultSchema = z.union([
 const USAGE = `fabrika control — operate the Delivery control plane
 
 Usage:
-  fabrika control auth device --preset=<read|deploy|operate|data|request|create|admin> [--app=<id>]
+  fabrika control auth device --preset=<read|deploy|operate|data|request|create|admin> [--app=<id>] [--lifetime=<1h|24h|7d>]
   fabrika control key issue --label=<name> --permissions=<a,b,c> --expires-in=<seconds> [--iam-url=<origin>]
   fabrika control apps list
   fabrika control apps get --app=<id>
@@ -280,7 +281,9 @@ process listing. One of:
 
 \`auth device\` asks IAM for a grant a person approves in the browser (RFC 8628). It prints the page and the
 code on stderr and waits; the person signs in, checks the code, and picks how long the grant lasts (an hour, a
-day or a week). The grant holds the preset's actions at one application, never more than that person may:
+day or a week). \`--lifetime\` asks for one of those (\`1h\`, \`24h\` or \`7d\`; \`1h\` alone for \`admin\`): the page
+preselects it and offers nothing longer, so the person may only shorten it. The grant holds the preset's
+actions at one application, never more than that person may:
 
   read      deploy.read, data.read, operations.read
   deploy    read, and deploy.trigger
@@ -691,13 +694,16 @@ const runAuthDevice = async (flags: Flags, env: Readonly<Record<string, string |
 	if (preset !== null && preset !== 'create' && (app === undefined || !APP_ID.test(app))) {
 		throw new Error(`--preset=${preset} needs --app=<application id>`)
 	}
+	// Read raw, not through `optional`: an empty `--lifetime=` (an unset shell variable) is refused, not dropped.
+	const rawLifetime = flags.values.get('lifetime')
+	const lifetime = rawLifetime === undefined ? undefined : parseDeviceLifetime(rawLifetime, admin)
 	const helper = env[CREDENTIAL_HELPER_VARIABLE]?.trim()
 	if (helper === undefined || helper === '') {
 		throw new Error(`${CREDENTIAL_HELPER_VARIABLE} is required: the refresh token is stored through it and never printed`)
 	}
 	const deps = defaultControlOAuthDependencies(helper, env, fetch)
-	if (preset === null) return authorizeAdminDevice(origin, deps)
-	await authorizeDevice({ origin, preset, ...(app === undefined ? {} : { app }) }, deps)
+	if (preset === null) return authorizeAdminDevice(origin, deps, lifetime)
+	await authorizeDevice({ origin, preset, ...(app === undefined ? {} : { app }), ...(lifetime === undefined ? {} : { lifetime }) }, deps)
 }
 
 const decodeIssueKeyResult = (value: unknown): IssueKeyResult => {
