@@ -28,6 +28,7 @@ import { type CrashEvents, environmentCrashReporter, reportSurvivedCrashes } fro
 import { MaintenanceFenceError, maintenanceRefusal, proxySecretDigest, runGated } from '../implement/dispatch.js'
 import { type CapturedEnvironment, captureEnvironment } from '../implement/environment.js'
 import type { ContractImplementation } from '../implement/implement.js'
+import type { ServiceBinding } from '../implement/services.js'
 import type { CrashReporter } from '../jobs/report.js'
 import { type JobClock, type JobScheduler, systemClock } from '../jobs/runner.js'
 import { environmentScrubber, type Scrubber } from '../jobs/scrub.js'
@@ -56,6 +57,7 @@ import {
 import { CLOUDFLARE_ASSETS_BINDING, CLOUDFLARE_FILES_BINDING, CLOUDFLARE_VERSION_BINDING } from './names.js'
 import { type OpsAccess, opsAccess, type OpsMigrated, type OpsRecovery, type OpsStorage, serveOps } from './ops.js'
 import { r2FileObjectStore } from './r2-files.js'
+import { bindingServices } from './service.js'
 import { trackPending } from './tracker.js'
 
 /** The application module, imported only after the environment was captured: the generated entrypoint's `import()`. */
@@ -396,6 +398,7 @@ async function bootApplication(
 		terminals: bindingTerminals(env['IAM']),
 		workloadTokens: bindingWorkloadTokens(env['IAM']),
 		connectBindings: connectBindings(env),
+		...servicesOf(env),
 		database,
 		files: r2FileObjectStore(env[CLOUDFLARE_FILES_BINDING]),
 		// A removed file's object outlives its row for the window, so a side restore finds its bytes (ADR-0070).
@@ -414,6 +417,12 @@ async function bootApplication(
 		reportSurvivedCrashes(setup.options.rejections ?? globalRejectionEvents(), crashes)
 	}
 	return booted
+}
+
+/** `ctx.services` through `FABRIKA_SERVICE`, where the platform bound it (ADR-0097); `boot` refuses a service without it. */
+function servicesOf(env: Readonly<Record<string, unknown>>): { readonly services?: ServiceBinding } {
+	const services = bindingServices(env)
+	return services === undefined ? {} : { services }
 }
 
 /** The isolate's booted application with this instance's storage migrated, and the instance's migration record. */

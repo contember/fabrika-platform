@@ -127,6 +127,7 @@ import { pushInboxRequest, type PushSubscriptionAnswer, pushSubscriptionRequest 
 import { type PushInboxAnswer, pushWorkerResponse } from './push-worker'
 import { answersJson, type KeyedRequest, recorded, replayed, requestIdentity, requestKeyOf, validatedOutput } from './receipts'
 import { admitContentType, authorize, type Caller, checkEndpointDecision, mediaType } from './request-checks'
+import { servicesContext, type ServiceTransport } from './services'
 import { serveStatic, type SpaAssets, type StaticEndpoint, type StaticParts } from './statics'
 import { type TerminalIdentification, terminalIdentification } from './terminals'
 import type { SignedTokens } from './tokens'
@@ -261,6 +262,8 @@ export type ServedEndpoint =
 		readonly group?: true
 		/** `ctx.connect`, for an endpoint an import's `usedBy` names. */
 		readonly connect?: readonly ImportWire[]
+		/** `ctx.services`, the private services a staged-kit site declares (ADR-0097). */
+		readonly services?: readonly string[]
 		/** A staged-kit site, which gets `ctx.db`; a handler `implement` bound has none. */
 		readonly site?: ServedSite
 		/** The origins a staged-kit site's `fetch` reaches while its handler runs; absent for a handler `implement` bound. */
@@ -418,6 +421,8 @@ export interface RuntimeParts {
 	readonly origin: string | null
 	/** The client certificates' application variables, which `boot` read: what a site's declared origin is presented with. */
 	readonly certificates: CertificateVariables
+	/** How `ctx.services` reaches the contract's private services; `null` where the contract declares none. */
+	readonly services: ServiceTransport | null
 }
 
 /** The proxy's id of this request (proxy-core's `REQUEST_ID_HEADER`); a delegation grant is bound to it. */
@@ -654,6 +659,9 @@ export class ContractRuntime {
 							}),
 							...this.#terminals(caller.token, request.headers.get(REQUEST_ID_HEADER) ?? frame.id),
 							...(served.connect === undefined ? {} : { connect: connectContext(served.connect, frame) }),
+							...(served.services === undefined || this.#parts.services === null
+								? {}
+								: { services: servicesContext(served.services, this.#parts.services, frame, signal) }),
 							...(site === undefined || invocation === null ? {} : siteContext(served.row, site, invocation, caller.subject, access.context, binding)),
 							// An export's consumer reaches its rows only, never the files of their owners.
 							...(site === undefined || invocation === null || served.readOnly === true
@@ -1809,6 +1817,9 @@ export class ContractRuntime {
 								}),
 								...this.#signing(`webhook '${served.webhook}'`, site?.signs ?? []),
 								kick: kicks.kick,
+								...(site === undefined || site.services.length === 0 || this.#parts.services === null
+									? {}
+									: { services: servicesContext(site.services, this.#parts.services, frame, signal) }),
 								...(invocation === null ? {} : { notify: this.#notify(`webhook '${served.webhook}'`, invocation) }),
 								...data,
 							}),

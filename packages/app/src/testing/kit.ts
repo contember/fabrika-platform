@@ -157,6 +157,11 @@ export interface TestKitOptions {
 	 * framework variables, and how a request reaches it — usually the owner kit's `fetch`.
 	 */
 	readonly connect?: Readonly<Record<string, TestConnection>>
+	/**
+	 * A stand-in for each private service of the contract (ADR-0097), by its name: what answers `ctx.services.<name>.fetch`.
+	 * A service without one answers `unavailable`, as a pool that could not start one does.
+	 */
+	readonly services?: Readonly<Record<string, (request: Request) => Promise<Response>>>
 	/** What answers a public procedure's challenge verification in place of the provider: a stand-in for its siteverify. */
 	readonly challengeFetch?: ChallengeFetch
 	/**
@@ -599,6 +604,10 @@ export function bootTestKit<C extends AnyContract>(
 		membership,
 		terminals: options.terminals ?? identifications?.rpc,
 		connectBindings,
+		services: (name, _instances, request) => {
+			const standIn = options.services === undefined || !Object.hasOwn(options.services, name) ? undefined : options.services[name]
+			return standIn === undefined ? Promise.reject(new Error('no stand-in')) : standIn(request)
+		},
 		workloadTokens,
 		mailStandIn: options.mail === 'none' ? 'none' : mail,
 		// The kit's proxy sets `X-Fabrika-Client-Ip` from the request it was handed, as the Worker sets it from Cloudflare's.

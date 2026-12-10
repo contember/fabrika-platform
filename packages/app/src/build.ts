@@ -38,6 +38,9 @@ export {
 	CLOUDFLARE_APPLICATION_CLASS,
 	CLOUDFLARE_ASSETS_BINDING,
 	CLOUDFLARE_FILES_BINDING,
+	CLOUDFLARE_SERVICE_BINDING,
+	CLOUDFLARE_SERVICE_CLASS,
+	CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT,
 	CLOUDFLARE_VERSION_BINDING,
 } from './cloudflare/names.js'
 
@@ -59,11 +62,13 @@ export function generatedEntry(runtime: EntryRuntime): string {
 		case 'cloudflare':
 			return [
 				HEADER,
-				"import { createContractWorker, markProductionProcess } from '@fabrika/app/cloudflare'",
+				"import { createContractWorker, markProductionProcess, serviceClasses } from '@fabrika/app/cloudflare'",
 				"import { approvedContract } from './contract.generated'",
 				"import { migrations } from './migrations.generated'",
 				'',
 				"export { FabrikaApplication } from '@fabrika/app/cloudflare'",
+				'// The private service of ADR-0097 and its egress gate; the platform binds the class whether or not a service is declared.',
+				'export const { FabrikaService, FabrikaServiceEgress } = serviceClasses(approvedContract)',
 				'',
 				'// The test kits refuse to load from here on; the object imports the application only after the framework took its variables.',
 				'markProductionProcess()',

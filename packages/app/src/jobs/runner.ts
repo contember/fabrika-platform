@@ -55,6 +55,7 @@ import {
 } from '../implement/invocation'
 import { jobLinkIssuing, type JobLinkMount } from '../implement/membership'
 import { notifier, type NotifyRules } from '../implement/notify'
+import { servicesContext, type ServiceTransport } from '../implement/services'
 import type { SignedTokens } from '../implement/tokens'
 import { type AppUrl, appUrl } from '../implement/urls'
 import { type WorkloadAuthority, type WorkloadCredential, workloadSite } from '../implement/workload'
@@ -293,6 +294,8 @@ interface RunnerContext {
 	readonly publicEgress: PublicEgressRules | null
 	/** The client certificates' application variables, which `boot` read: what a job's declared origin is presented with. */
 	readonly certificates: CertificateVariables
+	/** How `ctx.services` reaches a private service (ADR-0097); `null` on a runtime that runs none. */
+	readonly services: ServiceTransport | null
 	/**
 	 * Under a process schedule (ADR-0080), a finish writes the job's next fire only under a key the stored schedule
 	 * declares, read in the finish's transaction: a run of an older deploy then schedules an unchanged job's next fire, and
@@ -344,6 +347,8 @@ export interface JobBindingInput {
 	readonly publicEgress?: PublicEgressRules
 	/** The client certificates' application variables, which `boot` reads; without them a job presents none. */
 	readonly certificates?: CertificateVariables
+	/** How a job that declares `services` reaches them; `boot` refuses a contract with services without it. */
+	readonly services?: ServiceTransport
 	/** The serving process keeps the schedule (ADR-0080); without it crontab or the Cloudflare alarm does. */
 	readonly schedule?: ProcessSchedule
 }
@@ -458,6 +463,7 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 		url: input.url ?? appUrl(input.artifact, null),
 		publicEgress: input.publicEgress ?? null,
 		certificates: input.certificates ?? {},
+		services: input.services ?? null,
 		// A job's kicks run only after the job is bound, so `kick` below is defined by then.
 		kick: (name: string) => kick(name),
 		guardsNextFire: input.schedule !== undefined,
@@ -1376,7 +1382,13 @@ async function attemptOnce(
 	const timer = new AbortController()
 	const signal = AbortSignal.any([cancel.signal, control.signal])
 	const kicks = kickRecorder(`job '${job.name}'`, job.site?.kicks ?? [])
-	const ctx = { ...jobContext(job, frame, attempt, signal, context, authority.perms), kick: kicks.kick }
+	const ctx = {
+		...jobContext(job, frame, attempt, signal, context, authority.perms),
+		kick: kicks.kick,
+		...(job.site === null || job.site.services.length === 0 || context.services === null
+			? {}
+			: { services: servicesContext(job.site.services, context.services, frame, signal) }),
+	}
 	try {
 		const ran = runInRequest(frame, async () => {
 			const site = job.site

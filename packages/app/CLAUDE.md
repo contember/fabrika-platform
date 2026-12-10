@@ -102,7 +102,11 @@ src/
     r2-files.ts       r2FileObjectStore: the FileObjectStore port over the FABRIKA_FILES bucket (conditional puts,
                       multipart above R2_PART_BYTES, the etag as the version)
     names.ts          the class and binding names the provider shares: FabrikaApplication, FABRIKA_APPLICATION,
-                      FABRIKA_FILES, ASSETS, FABRIKA_VERSION (re-exported by @fabrika/app/build)
+                      FABRIKA_FILES, ASSETS, FABRIKA_VERSION, FabrikaService, FABRIKA_SERVICE, FabrikaServiceEgress
+                      (re-exported by @fabrika/app/build)
+    service.ts        the private service (ADR-0097): serviceClasses (FabrikaService, its container started without
+                      internet or environment, the hop secret first; FabrikaServiceEgress, the gate to declared origins)
+                      over the entry's bundled contract, and bindingServices, the object's call to one of its instances
     migration-record.ts  the migrating boot (ADR-0069 §3): the record in the bucket, its reconciliation, every
                       pending file in one transaction, `booted`
     ops.ts            Control's ops channel at the object (ADR-0069): authentication, the uniform refusal, the
@@ -254,6 +258,7 @@ src/
     receipts.ts       a keyed mutation's receipt (ADR-0078): Idempotency-Key, the input identity, replay and record
     environment.ts    captureEnvironment: the FABRIKA_* variables out of the process
     connect.ts        Connector, wireImports, connectContext (ctx.connect per request), connectVariables
+    services.ts       servicesContext: ctx.services per request or attempt over the adapter's transport (ADR-0097)
     bounded.ts        readBoundedBytes: a body under a byte budget and a deadline
     attachment.ts     encodeCsv and the response of an attachment output: RFC 4180, formula escape, size bounds
     xlsx.ts           encodeXlsx: one sheet of typed cells in a stored ZIP, the framework's own writer
@@ -1017,6 +1022,16 @@ vocabulary (`packages/db/CLAUDE.md`).
   The deadline aborts the fetch and cancels the body reader (`readBoundedBytes`). The import's
   `timeoutMs` (3 s by default, at most 10 s, `CONNECT_LIMITS`) bounds the call and its two retries on
   `unavailable` and `timeout`; the remaining time is shared by the attempts left.
+- **`ctx.services` exists only at a site whose approved declaration names the service** (ADR-0097): a credentialed
+  procedure, a webhook or a job, never a public, link or export procedure. The contract's `services` section (at most
+  `MAX_SERVICES`, each within `serviceProblem` of `@fabrika/auth-core`) is parsed by `buildArtifact`; a service no site
+  calls, or a contract of `defineContract`, is refused. `boot` refuses a contract that declares one without
+  `BootOptions.services` (Bun has none), and binds the adapter's call to the approved `maxInstances`. A call never
+  throws: the service's own answer is `ok`, a transport that rejects is `unavailable` (`timeout` once the site's signal
+  aborted). On Cloudflare the generated entry always exports `FabrikaService` and `FabrikaServiceEgress`
+  (`serviceClasses(approvedContract)`, parsed lazily); the class answers 404 without the hop secret or when the bundled
+  contract is not the deployed digest, starts the container with `enableInternet: false` and one intercept per declared
+  origin, and forwards no `FABRIKA_HOP_HEADERS`. The gate is a plain object entrypoint, not a `WorkerEntrypoint`.
 - **On Cloudflare a `FABRIKA_CONNECT_<IMPORT>` service binding carries the call** (the deployer generates
   it; the Cloudflare object keeps it from `deps`); the request URL names the owner's host, which its proxy Worker
   selects the application by. `connect-binding.test.ts` pins in Lopata that a binding routes by the binding,

@@ -27,6 +27,7 @@ import {
 	mailTemplateProblems,
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
+	MAX_SERVICES,
 	type MessageKind,
 	type NumberShape,
 	type OutputShape,
@@ -35,6 +36,7 @@ import {
 	type RecordShape,
 	type RowsTestArtifact,
 	type SchemaShape,
+	serviceProblem,
 	SHARED_SHAPES_ENCODING,
 	type StringShape,
 	type TablePolicyArtifact,
@@ -522,6 +524,22 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			usedBy: names,
 			timeoutMs: z.int().positive().nullable(),
 		})),
+		services: record(z.strictObject({
+			image: z.string(),
+			port: z.int(),
+			vcpu: z.number().nullable(),
+			memoryMib: z.int().nullable(),
+			maxInstances: z.int(),
+			egress: z.array(z.string()),
+		})).superRefine((services, context) => {
+			if (Object.keys(services).length > MAX_SERVICES) {
+				context.addIssue({ code: 'custom', message: `at most ${MAX_SERVICES} service` })
+			}
+			for (const [name, service] of Object.entries(services)) {
+				const problem = serviceProblem(name, service)
+				if (problem !== null) context.addIssue({ code: 'custom', path: [name], message: problem })
+			}
+		}).optional(),
 		csp: z.strictObject({
 			connectSrc: z.array(cspSource),
 			imgSrc: z.array(cspSource),
@@ -561,6 +579,7 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			binds: name.optional(),
 			signs: z.array(name).nonempty().optional(),
 			egress: z.union([z.array(z.string().refine((origin) => parseEgressEntry(origin).ok)).nonempty(), z.literal(PUBLIC_EGRESS)]).optional(),
+			services: z.array(name).nonempty().optional(),
 			clientCertificates: record(z.strictObject({ cert: name, key: name, passphrase: name.optional(), ca: name.optional() }))
 				.refine((certificates) => Object.keys(certificates).length > 0, 'an empty clientCertificates is absent')
 				.optional(),
@@ -572,6 +591,9 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 				}
 				if (reach.egress === PUBLIC_EGRESS && !site.startsWith(JOB_SITE_PREFIX)) {
 					context.addIssue({ code: 'custom', path: [site, 'egress'], message: "egress: 'public' belongs to a cron job, keyed by job:<name>" })
+				}
+				if (reach.actions !== undefined && reach.services !== undefined) {
+					context.addIssue({ code: 'custom', path: [site, 'services'], message: 'a public procedure calls no service' })
 				}
 				if (reach.actions !== undefined && !isOwnWorkloadName('public', site)) {
 					context.addIssue({ code: 'custom', path: [site, 'actions'], message: 'workload actions belong to a public procedure, keyed by its endpoint id' })
@@ -684,6 +706,16 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		}
 		if (pushRows.length > 0 && !artifact.reservedPrefixes.includes(PUSH_PREFIX)) {
 			context.addIssue({ code: 'custom', path: ['reservedPrefixes'], message: `a push row reserves ${PUSH_PREFIX}` })
+		}
+		// A declared service is called by a site, and a site calls only a declared service (ADR-0097).
+		const called = new Set(Object.values(artifact.declared ?? {}).flatMap((reach) => reach.services ?? []))
+		for (const name of called) {
+			if (artifact.services?.[name] === undefined) {
+				context.addIssue({ code: 'custom', path: ['declared'], message: `a site calls '${name}', which is no service of the contract` })
+			}
+		}
+		for (const name of Object.keys(artifact.services ?? {})) {
+			if (!called.has(name)) context.addIssue({ code: 'custom', path: ['services', name], message: 'a service no site calls' })
 		}
 		if ((artifact.csp.workerSrc !== undefined) !== issuers.length > 0) {
 			context.addIssue({ code: 'custom', path: ['csp', 'workerSrc'], message: 'workerSrc admits the workers of an ALTCHA challenge, and only those' })

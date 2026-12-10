@@ -381,6 +381,22 @@ export interface SurfaceSections {
 	readonly csp?: CspDeclaration
 	/** The token purposes; a kit contract takes them from `defineApp`'s options. */
 	readonly tokens?: TokenPurposes
+	/** The private services the application runs, by name (ADR-0097); a kit site that calls one names it in `services`. */
+	readonly services?: { readonly [name: string]: ServiceOptions }
+}
+
+/**
+ * One private service (ADR-0097): an image pinned by digest (`docker.io/<namespace>/<repository>@sha256:<digest>`, a
+ * private ECR or Artifact Registry), the port it serves HTTP on, the least vCPUs and memory it needs, how many instances
+ * run at once, and the exact `https:` or `http:` origins it may call. It holds no secret and has no route.
+ */
+export interface ServiceOptions {
+	readonly image: string
+	readonly port: number
+	readonly vcpu?: number
+	readonly memoryMib?: number
+	readonly maxInstances: number
+	readonly egress?: readonly string[]
 }
 
 export interface Surface extends SurfaceSections {

@@ -20,3 +20,12 @@ export const CLOUDFLARE_ASSETS_BINDING = 'ASSETS'
  * record names (ADR-0069 §3).
  */
 export const CLOUDFLARE_VERSION_BINDING = 'FABRIKA_VERSION'
+
+/** The Durable Object class whose container runs the application's private service (ADR-0097). */
+export const CLOUDFLARE_SERVICE_CLASS = 'FabrikaService'
+
+/** The binding through which the application's object reaches its service's instances. */
+export const CLOUDFLARE_SERVICE_BINDING = 'FABRIKA_SERVICE'
+
+/** The named entrypoint a service's declared egress is intercepted to: the gate that forwards only to declared origins. */
+export const CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT = 'FabrikaServiceEgress'

@@ -17,6 +17,8 @@ export interface ContractDeclaration<S> {
 	readonly exports: Readonly<Record<string, ExportDeclaration<S>>>
 	readonly imports: Readonly<Record<string, ImportDeclaration>>
 	readonly csp: CspDeclaration
+	/** The private services the application runs, by name, as written (ADR-0097); `buildArtifact` parses them. Absent without any. */
+	readonly services?: unknown
 	/** The token purposes of `defineApp`'s options, by purpose; absent without any. */
 	readonly tokens?: Readonly<Record<string, TokenDeclaration<S>>>
 	/** A language IAM speaks; `buildArtifact` refuses another value. */
@@ -38,7 +40,7 @@ export interface ContractDeclaration<S> {
  * The keys of the object `defineContract`'s callback returns that are sections, not mounts. Every other key is a
  * mount. A reader of source splits the object the same way.
  */
-export const SURFACE_SECTIONS = ['files', 'jobs', 'exports', 'imports', 'csp', 'tokens'] as const
+export const SURFACE_SECTIONS = ['files', 'jobs', 'exports', 'imports', 'csp', 'tokens', 'services'] as const
 
 export type SurfaceSection = (typeof SURFACE_SECTIONS)[number]
 
@@ -76,7 +78,19 @@ export function unknownOptions(options: object, builder: Builder): string[] {
  * The off-road fields a site of the staged kit declares beside its builder's options. The kit copies them into
  * `declared`; `buildArtifact` checks which of them the site may carry.
  */
-export const DECLARED_FIELDS = ['sql', 'unscoped', 'connect', 'issues', 'mailer', 'kicks', 'binds', 'signs', 'egress', 'clientCertificates'] as const
+export const DECLARED_FIELDS = [
+	'sql',
+	'unscoped',
+	'connect',
+	'issues',
+	'mailer',
+	'kicks',
+	'binds',
+	'signs',
+	'egress',
+	'clientCertificates',
+	'services',
+] as const
 
 /**
  * A kit procedure's fields that only the runtime reads, never the artifact: `caller: false` opts out of `ctx.caller`,
@@ -93,7 +107,7 @@ export function kitUnknownOptions(options: object, builder: Builder): string[] {
 
 /**
  * The reach a site of the staged kit declares, as written (`sql`, `unscoped`, `connect`, `issues`, `mailer`, `kicks`, `binds`, `signs`, `egress`,
- * `clientCertificates`): only the fields
+ * `clientCertificates`, `services`): only the fields
  * its options carry. Unchecked here: the static reader copies what the source holds, and `buildArtifact` parses it.
  */
 export interface DeclaredDeclaration {
@@ -107,6 +121,7 @@ export interface DeclaredDeclaration {
 	readonly signs?: unknown
 	readonly egress?: unknown
 	readonly clientCertificates?: unknown
+	readonly services?: unknown
 }
 
 /** The declared fields of a kit site's options, each one only when the options carry it. */
@@ -122,6 +137,7 @@ export function declaredOf(options: DeclaredDeclaration): DeclaredDeclaration {
 		...(options.signs === undefined ? {} : { signs: options.signs }),
 		...(options.egress === undefined ? {} : { egress: options.egress }),
 		...(options.clientCertificates === undefined ? {} : { clientCertificates: options.clientCertificates }),
+		...(options.services === undefined ? {} : { services: options.services }),
 	}
 }
 
