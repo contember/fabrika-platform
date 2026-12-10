@@ -86,9 +86,7 @@ locally, issue one with IAM's `workloads.issueKey` for `example-app@local` after
 in `.dev.vars` as `FABRIKA_JOB_REVIEW_KEY`. The IAM Worker's D1 needs its migrations applied first.
 
 The proxy Worker carries its manifest as the `FABRIKA_PROXY_MANIFEST_JSON` variable, because lopata applies no
-wrangler `define`, and an object that does not boot logs why. `bun run oblaka` writes the application Worker's config
-only when this example and `@fabrika/provider-cloudflare` resolve one copy of `oblaka-iac`: oblaka recurses only into
-Workers of its own class. See
+wrangler `define`, and an object that does not boot logs why. See
 [the Cloudflare Worker proxy witness](../../docs/reference/local-development.md#cloudflare-worker-proxy-witness).
 
 ## Managed Operations configuration
