@@ -275,13 +275,7 @@ describe('a page capability in the reviewed snapshot', () => {
 		await publish(w, 'prod')
 		await publish(w, 'stage')
 
-		const health = "health: c.health('/healthz'),"
-		const contract = w.files['fabrika.contract.ts']
-		if (contract === undefined || !contract.includes(health)) throw new Error('the kit contract declares a health endpoint')
-		w.files = {
-			...w.files,
-			'fabrika.contract.ts': contract.replace(health, `${health}\n\tcsp: { camera: { purpose: 'Scan a barcode' }, wasm: { purpose: 'Decode it' } },`),
-		}
+		w.files = commitOf({ csp: "{ camera: { purpose: 'Scan a barcode' }, wasm: { purpose: 'Decode it' } }" })
 		const lines = [
 			'The pages may use the camera on the application\'s own origin (`Permissions-Policy: camera=(self)`), for `"Scan a barcode"`',
 			'The pages may compile WebAssembly in any script they run (`script-src \'wasm-unsafe-eval\'`), for `"Decode it"`',

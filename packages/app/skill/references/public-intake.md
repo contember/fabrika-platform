@@ -524,7 +524,8 @@ export const visitors = app.group({}, (r) => ({
 - **Other origins** the pages load (an image host, an API the browser calls) go in the contract's `csp` section:
   `csp: { scriptSrc: [{ origin: 'https://…', purpose: '…' }] }`, beside `connectSrc`, `imgSrc`, `frameSrc`,
   `styleSrc`, `fontSrc` and `frameAncestors`: exact `https://` origins, at most 16 each. Each new origin is a widening
-  that waits for a person on a protected environment (`prod` by default) and publishes at once on any other.
+  in the approval diff, which by default waits for a person on a protected environment (`prod`) and publishes at once
+  on any other.
 - **Scanned files.** A visitor's upload waits `quarantined` until ClamAV answers clean (`references/files.md`): a file
   answer is 409 until then. On Zerops the deploy service needs `verticalAutoscaling: { minRam: 2 }`.
 - **A photo with the registration.** `photo: z.optional(file('photos'))` lets the visitor send one file beside the

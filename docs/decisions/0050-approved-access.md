@@ -498,7 +498,7 @@ with one, takes the same human with `access.approve`.
 Unprotected environments do not wait. On an environment with `protected = true`, whatever its name or role, what
 waits is decided by one gate over a mode per change category that the environment chooses
 ([ADR-0083](0083-an-environment-chooses-what-waits-for-approval.md)); by default a change that needs closer review
-waits, and so does a role opened to externals, an endpoint anyone opens and a new CSP origin. Staging is unprotected by default, so a change applies there at once. When the same commit is deployed to a
+waits, and so does a role opened to externals, an endpoint anyone opens, a new CSP origin and a page capability (the camera, WebAssembly). Staging is unprotected by default, so a change applies there at once. When the same commit is deployed to a
 protected environment, Control classifies it again against that environment's active snapshot.
 
 The flag also governs who deploys by hand. **A person** here is a user principal without OAuth or link claims

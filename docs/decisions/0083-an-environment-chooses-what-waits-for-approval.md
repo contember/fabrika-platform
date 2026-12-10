@@ -536,7 +536,8 @@ whose policy is null reads the defaults, `person` for the four, from the upgrade
   and `csp`. An agent's action on it waits for a person, category by category as the
   requests land.
 - A protected environment with no choice of its own waits for a person on a role opened to external principals, an
-  endpoint anyone opens (a new health check, a public page or procedure) and a CSP origin, a first deploy
+  endpoint anyone opens (a new health check, a public page or procedure), a CSP origin and a page capability (the
+  camera, WebAssembly), a first deploy
   that has such an endpoint included. An existing installation meets this from its upgrade on. The choice is stored as
   its difference from the defaults, so migration `0046` writes the three out as `off` on every environment that saved a
   choice (either column set), the permissive preset among them; only an environment with no choice of its own takes the

@@ -8,6 +8,8 @@ export interface KitOptions {
 	readonly retitle?: string
 	/** The body of `notes.summary`'s handler; a moved or rewritten body declares nothing new. */
 	readonly summaryBody?: string
+	/** The contract's `csp` section, as source: `{ camera: { purpose: '…' } }`. */
+	readonly csp?: string
 }
 
 const VOCABULARY = `import { defineVocabulary } from '@fabrika/app/contract'
@@ -67,12 +69,13 @@ import { vocabulary } from './vocabulary'
 export const app = defineApp(vocabulary, tables)
 `
 
-const CONTRACT = `import { app } from './src/app-kit'
+const contract = (csp: string | undefined): string =>
+	`import { app } from './src/app-kit'
 import { notes } from './src/notes/endpoints'
 
 export const contract = app.contract((c) => ({
 	api: c.rpc('/api', { notes }),
-	health: c.health('/healthz'),
+	health: c.health('/healthz'),${csp === undefined ? '' : `\n\tcsp: ${csp},`}
 }))
 `
 
@@ -102,7 +105,7 @@ export const notes = app.group({ callers: ['human'] }, (r) => ({
 /** The commit's files, `fabrika.contract.ts` included. */
 export function kitFiles(options: KitOptions = {}): Record<string, string> {
 	return {
-		'fabrika.contract.ts': CONTRACT,
+		'fabrika.contract.ts': contract(options.csp),
 		'src/vocabulary.ts': VOCABULARY,
 		'src/db/schema.generated.ts': SCHEMA,
 		'src/db/tables.ts': TABLES,
