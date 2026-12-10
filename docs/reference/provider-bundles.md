@@ -753,6 +753,26 @@ another, because oblaka adopts resources by name and a renamed resource starts e
 the IAM of its own installation whatever the scheme
 ([ADR-0024](../decisions/0024-canonical-environment-names.md); moving an existing installation is backlog 291).
 
+A second installation shares a Cloudflare account with another by a resource-name prefix,
+`FABRIKA_CLOUDFLARE_NAME_PREFIX`, another variable of the GitHub Environment that `init --name-prefix=<prefix>` records
+for a new installation: a lowercase letter, at most seven lowercase letters or digits, and `-` (`stg-`). Every remote
+name the installation creates then starts with it, its own and its applications' alike: oblaka's env becomes
+`<prefix><env>`, so `stg-prod-fabrika-control`, `stg-stage-crm`, `stg-stage-crm-proxy`, `stg-stage-crm-files`, and every
+state namespace `stg-fabrika-iam-state`. The application id and environment stay as they are: IAM's application is
+still `crm@stage`, and the hosts are the operator's. Control carries the prefix as a Worker var and sends it with every
+application deploy and its own Cloudflare calls (secret writes, a rollback's code update, a files relocation); an
+application deploy refuses any name it binds or adopts that lacks it. Unset or empty is no prefix, so an installation
+created without one keeps its names, and a re-run of `init` refuses to change the prefix of an existing Environment,
+because oblaka adopts resources by name and a renamed resource starts empty. A malformed value fails every stage.
+
+An application deploy takes over no Worker of the account that another installation, or nothing of fabrika, deployed.
+Before any resource, the deploy reads the settings of the application Worker and its proxy (`<env>-<app>`,
+`<env>-<app>-proxy`, with the prefix): a Worker that exists and does not carry this installation's IAM issuer as its
+plain `FABRIKA_IAM_ISSUER` variable is refused, naming it. A Worker that does not exist is free. The issuer is the
+installation's own record of ownership, written by every deploy it ran. D1 databases, KV namespaces, R2 buckets and
+queues carry no such mark: the prefix separates two installations' names, and within one installation the naming rule
+of ADR-0048 still decides (backlog 86).
+
 A Cloudflare installation turns on Workers traces with `FABRIKA_CLOUDFLARE_TRACE_SAMPLING`, a variable of its GitHub
 Environment: a head sampling rate from 0 to 1 with at most six decimal places (`0` turns traces off). IAM's Worker
 writes it into its own `observability.traces`; Control carries it as a Worker var and sends it with every application

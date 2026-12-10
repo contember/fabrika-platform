@@ -53,7 +53,9 @@ even when they contain legacy words:
   `fabrika-runner`, `fabrika-operations`, …), and one created before the variable existed has none and keeps the
   legacy names (`vozka`, `propustka-worker`, `vozka-runner`, `vozka-proxy`, `vozka-run-logs`, `vozka-deploy`,
   `vozka-deploy-runner`). `@fabrika/provider-cloudflare`'s `platform-names.ts` holds both sets, and every component
-  config reads its names from it;
+  config reads its names from it. A second installation in one account also fixes a resource-name prefix at its
+  creation (`FABRIKA_CLOUDFLARE_NAME_PREFIX`, such as `stg-`), which every remote name of it carries; an installation
+  without one keeps its names unchanged, and the prefix of an existing installation is never changed;
 - Durable Object migration tags and bindings in the committed `wrangler.jsonc` files;
 - Postgres migration bundle names, migration filenames, ledger tables, and advisory lock ids
   ([ADR-0017](0017-service-owned-postgres-migrations.md));
