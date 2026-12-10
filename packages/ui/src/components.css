@@ -1521,7 +1521,6 @@ a.fui-button:hover {
 	width: var(--fui-state-icon-size);
 	height: var(--fui-state-icon-size);
 	margin-bottom: var(--fui-space-1);
-	color: var(--fui-text-muted);
 }
 
 .fui-state__icon > svg {

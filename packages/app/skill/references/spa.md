@@ -693,9 +693,10 @@ body {
   kit sizes it (`--fui-nav-icon-size`, `--fui-state-icon-size`) and hides it from assistive technology. A group's label
   reads `--fui-nav-group-size`, `-transform` and `-tracking`. `examples/crm/web/app.tsx` groups its navigation and gives
   each item an icon.
-- The kit's resets of bare elements (the margins of `p`, `ol`, `ul`, `dl`, headings; a link's colour) weigh no more than
-  the element (`:where(.fui-app) p`), so the application's own class on such an element wins without a `.fui-app`
-  prefix.
+- The kit's resets of bare elements (the margins of `h1`–`h3`, `p`, `dl`, `dd`, `ol`, `ul`, `figure`; a link's colour
+  and its hover underline) weigh no more than the element (`:where(.fui-app) p`), so the application's own class on such
+  an element wins without a `.fui-app` prefix. A bare-element rule of the application's (`ul { … }`) wins too, and
+  reaches the kit's own lists: scope such a rule to a class.
 - Light is the default. `<html data-theme="dark">` switches to the dark token set; the page decides when (a toggle, or
   `matchMedia('(prefers-color-scheme: dark)')`).
 - The kit loads nothing from another origin, so it runs under the default CSP. The font token is a system stack; for

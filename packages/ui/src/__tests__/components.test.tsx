@@ -195,6 +195,10 @@ describe('EmptyState', () => {
 		expect(icon.nextElementSibling?.textContent).toBe('No deals')
 		await mounted.render(<EmptyState title="No deals" />)
 		expect(mounted.container.querySelector('.fui-state__icon')).toBeNull()
+		await mounted.render(<EmptyState icon={null} title="No deals" />)
+		expect(mounted.container.querySelector('.fui-state__icon')).toBeNull()
+		await mounted.render(<EmptyState icon={false} title="No deals" />)
+		expect(mounted.container.querySelector('.fui-state__icon')).toBeNull()
 	})
 })
 

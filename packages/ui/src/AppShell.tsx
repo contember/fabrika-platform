@@ -10,6 +10,8 @@ export interface NavItem {
 	readonly count?: number
 	/** A decorative icon before the label, such as an inline `<svg>`; the label stays the link's accessible name. */
 	readonly icon?: ReactNode
+	/** Keeps an item apart from a group, which `items` marks. */
+	readonly items?: never
 }
 
 /** A labelled group of navigation items: the label heads the group, and names its list for assistive technology. */
@@ -58,7 +60,7 @@ function NavLink({ item }: { readonly item: NavItem }) {
 				className={classNames('fui-shell__nav-link', item.active && 'fui-shell__nav-link--active')}
 				aria-current={item.active ? 'page' : undefined}
 			>
-				{item.icon !== undefined && (
+				{item.icon != null && item.icon !== false && (
 					<span className="fui-shell__nav-icon" aria-hidden="true">
 						{item.icon}
 					</span>

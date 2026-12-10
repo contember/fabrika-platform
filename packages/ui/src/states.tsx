@@ -36,7 +36,7 @@ export interface EmptyStateProps {
 export function EmptyState({ title, text, action, icon, className }: EmptyStateProps) {
 	return (
 		<div className={classNames('fui-state', 'fui-state--empty', className)}>
-			{icon !== undefined && (
+			{icon != null && icon !== false && (
 				<span className="fui-state__icon" aria-hidden="true">
 					{icon}
 				</span>
