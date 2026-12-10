@@ -1153,17 +1153,31 @@ describe('Cloudflare provider', () => {
 			.toMatchObject({ status: 'succeeded' })
 	})
 
-	test('a binding cannot bind a D1 database or KV namespace by a literal id', async () => {
+	test('a binding cannot bind a D1 database or KV namespace by a literal id, nor an R2 bucket it does not declare', async () => {
+		const unprefixed = { namePrefix: '' }
+		const raw = (bucket: string): string =>
+			`binds R2 bucket \`${bucket}\`, which no resource of this deployment declares; declare the bucket with \`new R2Bucket()\``
 		const probes: ReadonlyArray<readonly [Record<string, unknown>, string]> = [
 			[{ d1_databases: [{ binding: 'DB', database_name: 'stage-demo-db', database_id: '0000-other' }] }, 'binds a D1 database by an id'],
 			[{ kv_namespaces: [{ binding: 'KV', id: 'another-namespace-id' }] }, 'binds a KV namespace by an id'],
+			// Within the deployment's own names, and another installation's bucket, which an unprefixed installation's names admit.
+			[{ r2_buckets: [{ binding: 'B', bucket_name: 'stage-demo-uploads' }] }, raw('stage-demo-uploads')],
+			[{ r2_buckets: [{ binding: 'B', bucket_name: 'stg-prod-other-files' }] }, raw('stg-prod-other-files')],
 		]
 		for (const [extra, message] of probes) {
-			await expect(deploy(rec, config({ resources: () => bindingIam(emitting(extra)) }))).rejects.toThrow(message)
+			await expect(deploy(rec, config({ resources: () => bindingIam(emitting(extra)) }), unprefixed)).rejects.toThrow(message)
 		}
 		expect(rec.provisions).toHaveLength(0)
 		const declared = config({ resources: () => bindingIam(new KVNamespace({ name: 'demo-cache' })) })
 		await expect(deploy(rec, declared)).resolves.toMatchObject({ status: 'succeeded' })
+		rec.provisions.shift()
+		// A declared bucket, beside the files bucket the platform declares for a contract application.
+		const bucket = config({ resources: () => bindingIam(new R2Bucket({ name: 'demo-uploads' })) })
+		await expect(deploy(rec, bucket, unprefixed)).resolves.toMatchObject({ status: 'succeeded' })
+		expect((await generatedConfig('stage-demo')).r2_buckets).toEqual([
+			{ binding: 'IAM', bucket_name: 'stage-demo-uploads' },
+			{ binding: 'FABRIKA_FILES', bucket_name: 'stage-demo-files' },
+		])
 	})
 
 	test("the platform-built proxy mints for this deployment's own `<app>@<env>`", async () => {

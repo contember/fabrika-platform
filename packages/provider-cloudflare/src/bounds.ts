@@ -744,9 +744,13 @@ export const assertGeneratedConfigs = (configs: readonly GeneratedConfig[], boun
 	}
 }
 
-/** The ids a resource of this generation run was given; a literal id in a config would bind something else by id. */
+/**
+ * The ids a resource of this generation run was given, and the R2 buckets it declares: a literal id in a config would
+ * bind something else by id, and a raw bucket name a bucket no ownership check saw, perhaps another installation's.
+ */
 const assertGeneratedIds = (generation: ConfigGeneration): void => {
 	const ids = new Set(generation.resources.map((resource) => resource.id).filter((id) => id !== null))
+	const buckets = new Set(generation.resources.filter((resource) => resource.kind === 'r2_bucket').map((resource) => resource.remote))
 	for (const generated of generation.configs) {
 		const worker = generated.config.name ?? generated.path
 		const bound = (kind: string, id: unknown): void => {
@@ -756,6 +760,16 @@ const assertGeneratedIds = (generation: ConfigGeneration): void => {
 		}
 		for (const entry of entries(generated.config.d1_databases, worker, 'd1_databases')) bound('D1 database', field(entry, 'database_id'))
 		for (const entry of entries(generated.config.kv_namespaces, worker, 'kv_namespaces')) bound('KV namespace', field(entry, 'id'))
+		for (const entry of entries(generated.config.r2_buckets, worker, 'r2_buckets')) {
+			const bucket = field(entry, 'bucket_name')
+			if (typeof bucket !== 'string' || !buckets.has(bucket)) {
+				throw new Error(
+					`cloudflare: Worker \`${worker}\` binds R2 bucket \`${
+						String(bucket)
+					}\`, which no resource of this deployment declares; declare the bucket with \`new R2Bucket()\``,
+				)
+			}
+		}
 	}
 }
 
