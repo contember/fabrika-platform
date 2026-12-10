@@ -814,12 +814,31 @@ upgraded onto this check converges without a step: what its applications bind is
 exception: oblaka never adopts one and creates it instead, which fails on a taken title, so an environment that lost its
 state cannot redeploy a KV namespace until the state is restored. A resource the account does not hold is created. The
 files bucket the platform gives a contract application is the platform's: Control's pointer names it, and a relocated
-one Control created itself. Nothing reads or writes another application's state namespace: no application may create
-or bind a resource named like its own state namespace, `<prefix><app>-state` of any application of the installation,
-or a custom state namespace Control records for any of its Cloudflare deployments (sent with each job as
-`stateNamespaces`, under the installation's prefix). An application id registered later has a default state namespace
-no registry lists yet, so no application declares a KV namespace whose title ends in `-state`: that application's first
-deploy would read what the earlier one wrote there as its own records.
+one Control created itself. No application may create or bind a resource named like another application's state
+namespace: `<prefix><app>-state` of any application of the installation, or a custom state namespace Control records for
+any of its Cloudflare deployments (sent with each job as `stateNamespaces`, under the installation's prefix). An
+application id registered later has a default state namespace no registry lists yet, so no application declares a KV
+namespace whose title ends in `-state`: that application's first deploy would read what the earlier one wrote there as
+its own records. One gap remains: a custom state namespace is the operator's choice and may have any title, so it can
+name a KV namespace another application already created and binds. The new application's first deploy then reads the
+records planted there, and the check above refuses the other application only once Control records the namespace. Pick
+a custom state namespace that no KV namespace of the account has yet.
+
+An application that declares a KV namespace whose title ends in `-state` stops deploying once its installation runs a release with this check; the refusal
+names the title. The operator step: rename the resource in its `fabrika.config.ts` (for example `session-state` to
+`session-store`) and deploy. oblaka creates the new namespace on that deploy and refuses a title that already exists,
+so the copy runs right after it, and the application reads an empty namespace until the copy finishes; stop writes to
+it for that window if they matter. Find both ids with `wrangler kv namespace list`, then copy every key:
+
+```sh
+wrangler kv key list --remote --namespace-id=<old id> | jq -r '.[].name' | while IFS= read -r key; do
+	wrangler kv key get "$key" --remote --namespace-id=<old id> > value.bin
+	wrangler kv key put "$key" --remote --namespace-id=<new id> --path=value.bin
+done
+```
+
+This drops each key's expiration and metadata; pass `--expiration` and `--metadata` from the listing to keep them.
+Delete the old namespace once the application runs on the new one.
 
 A Cloudflare installation turns on Workers traces with `FABRIKA_CLOUDFLARE_TRACE_SAMPLING`, a variable of its GitHub
 Environment: a head sampling rate from 0 to 1 with at most six decimal places (`0` turns traces off). IAM's Worker
