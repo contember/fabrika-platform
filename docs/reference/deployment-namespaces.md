@@ -242,9 +242,13 @@ An operator removes an application environment from a namespace in this order:
 1. Delete its resources at the provider (for Zerops, the services, or the whole
    project of an exclusive namespace). Fabrika deletes none.
 2. `fabrika control namespaces release-claims --namespace=<id> --app=<id> --env=<name>`
-   (`namespaces.releaseClaims`, behind `namespace.manage`). Under the namespace
-   lease, which every deploy into the namespace takes, Control asks the
-   provider's `claimedResources` whether each claimed resource still exists. It
+   (`namespaces.releaseClaims`, behind `namespace.manage`). Control takes the
+   environment's run lease, refuses with **409** while another operation holds
+   it or a run of the environment is pending, running or awaiting approval,
+   and then, under the namespace lease, asks the provider's
+   `claimedResources` whether each claimed resource still exists. A deploy
+   releases the namespace lease before its provider deploy, so the run lease is
+   what keeps a service from being recreated meanwhile. It
    releases the owner's claims only when every one is confirmed gone; one that
    exists is refused with **409** naming it, and a read-back that fails (a
    forbidden project, an unknown key, an outage) is **502** and releases

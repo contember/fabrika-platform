@@ -257,7 +257,7 @@ for (const backend of backends) {
 			// A run inside its provider deploy holds the environment's lease, not the namespace's.
 			const busy = await w.release()
 			expect(busy.status).toBe(409)
-			expect(await busy.json()).toEqual({ error: 'a deployment of notes/dev is running; retry when it finishes' })
+			expect(await busy.json()).toEqual({ error: 'another operation holds app env notes/dev; retry when it finishes' })
 			await lease.release()
 			// A run left running after its holder's lease went may still be creating services.
 			await refused()

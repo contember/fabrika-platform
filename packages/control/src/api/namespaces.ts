@@ -1242,8 +1242,9 @@ export async function removeNamespaceUseCase(c: NamespaceUseCaseContext, id: str
 /**
  * Release one app environment's resource claims in a namespace, only when the provider confirms every claimed resource
  * gone: a freed name over a live service would let the next application adopt it with its old secrets. The operator
- * deletes the resources first; fabrika deletes none (ADR-0034). Held under the namespace lease, which every deploy into
- * the namespace takes, so nothing recreates a service between the read-back and the release.
+ * deletes the resources first; fabrika deletes none (ADR-0034). Held under the environment's run lease with no run in
+ * flight, then the namespace lease: a deploy releases the namespace lease before its provider deploy, so only the run
+ * lease keeps a service from being recreated between the read-back and the release.
  */
 export async function releaseNamespaceClaimsUseCase(
 	c: NamespaceUseCaseContext,
@@ -1259,7 +1260,7 @@ export async function releaseNamespaceClaimsUseCase(
 	// A run inside its provider deploy has released the namespace lease and may still create the services the claims
 	// name, so the environment's run lease comes first (lock order app/env → namespace), and no run may be in flight.
 	const runLease = await acquireLease(registry.namespaceLocks(), runLeaseKey(input.appId, input.env))
-	if (runLease === null) fail(409, `a deployment of ${input.appId}/${input.env} is running; retry when it finishes`)
+	if (runLease === null) fail(409, `another operation holds app env ${input.appId}/${input.env}; retry when it finishes`)
 	try {
 		return await releaseClaimsUnderRunLease(c, row, input, owner, check)
 	} finally {

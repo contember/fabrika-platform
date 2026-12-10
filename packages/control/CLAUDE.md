@@ -739,7 +739,8 @@ other environment, before the provider prepares anything, and the write maps a r
   The registry hook waits for the manifest to PUBLISH and the roll to start (`wait: 'started'`), not
   for the build — a proxy build takes minutes and this runs inside a request. Every affected namespace is
   attempted before anything is reported; a republish failure is a 502 that LEAVES the registry change in
-  place (the row is already the truth), and `reconcile` still queues the provider mutation when its own
+  place (the row is already the truth); a namespace whose proxy is busy is no failure, since the busy republish already
+  queued its reconcile, and `reconcile` still queues the provider mutation when its own
   republish fails. Never log the IAM key or the manifest.
   **A CLAIMED environment is refused, not deleted**: `namespace_resource_claims (owner_app_id, owner_env)`
   is `ON DELETE RESTRICT` and every Zerops app env acquires claims, so `deleteApp` / `deleteAppEnv` READ the
