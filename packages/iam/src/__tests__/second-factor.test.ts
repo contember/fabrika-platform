@@ -383,6 +383,29 @@ describe('sign-in with a second factor', () => {
 		expect(f.authLog().at(-1)).toEqual({ decision: 'deny', reason: 'second_factor_throttled', principal_id: admin })
 	})
 
+	test('while app codes are blocked, a recovery code still signs in and a wrong one is refused as invalid, both logged', async () => {
+		const f = fixture()
+		const admin = await f.admin('admin@example.com')
+		const secret = await f.enrol(admin, ['abcd-efgh-ijkl-mnop', 'qrst-uvwx-yz23-4567'])
+		const challenge = challengeOf(await f.login('admin@example.com'))
+		const wrong = await wrongCode(secret)
+		for (let attempt = 0; attempt < SECOND_FACTOR_MAX_ATTEMPTS; attempt++) expect((await f.submitCode(challenge, wrong)).status).toBe(401)
+		const blocked = await f.submitCode(challenge, await currentCode(secret))
+		expect(blocked.status).toBe(429)
+		expect(await blocked.text()).toContain('A recovery code you have not used works now.')
+
+		const guessed = await f.submitCode(challenge, 'zzzz-zzzz-zzzz-zzzz')
+		expect(guessed.status).toBe(401)
+		expect(setCookie(guessed, SESSION_COOKIE)).toBeNull()
+		expect(f.authLog().at(-1)).toEqual({ decision: 'deny', reason: 'second_factor_invalid', principal_id: admin })
+
+		const recovered = await f.submitCode(challenge, 'qrst-uvwx-yz23-4567')
+		expect(recovered.status).toBe(302)
+		expect(setCookie(recovered, SESSION_COOKIE)).not.toBeNull()
+		expect(f.authLog().at(-1)).toEqual({ decision: 'allow', reason: 'password_login', principal_id: admin })
+		expect((await f.h.repositories.secondFactors.status(admin)).recoveryCodesLeft).toBe(1)
+	})
+
 	test('a recovery code signs in once, audited, also when the data key is gone', async () => {
 		const f = fixture()
 		const admin = await f.admin('admin@example.com')

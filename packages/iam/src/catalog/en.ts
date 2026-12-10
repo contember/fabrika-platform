@@ -127,7 +127,7 @@ export const en: Catalog = {
 			codeLabel: 'Code',
 			submit: 'Verify',
 			invalidCode: 'This code is not valid. Enter the current code, or a recovery code you have not used.',
-			throttled: 'Too many wrong codes. Wait 15 minutes, then try again.',
+			throttled: 'Too many wrong codes. Wait 15 minutes before the next code from the app. A recovery code you have not used works now.',
 			appCodesUnavailable: 'Codes from the authenticator app cannot be checked here right now. Use a recovery code, or ask an administrator.',
 			startOver: 'Sign in again',
 			enrolTitle: 'Set up two-step sign-in',

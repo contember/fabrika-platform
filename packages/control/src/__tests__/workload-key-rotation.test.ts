@@ -279,6 +279,25 @@ describe('the maintenance pass renews workload keys without a deploy', () => {
 		expect(w.running.writes).toEqual([])
 	})
 
+	test('an environment a data operation keeps from open is left to the next pass, as a deploy is refused', async () => {
+		const issuer = new RecordingIssuer()
+		const clock = { now: 1_800_000_000 }
+		const w = await world(issuer, clock)
+		await w.deploy()
+		clock.now += MAX_KEY_LIFETIME_SECONDS - 10 * DAY
+		const lease = await acquireLease(w.locks, runLeaseKey('notes', 'prod'))
+		if (lease === null) throw new Error('the lease is free')
+		const id = uuidv7()
+		const restricted = { id, appId: 'notes', env: 'prod', step: 'restrict', targetMode: 'read-only', generation: 1, actor: 'user:test' } as const
+		expect(await w.harness.repositories.dataOperations.create({ ...restricted, kind: 'maintenance' }, lease.fence())).not.toBeNull()
+		await lease.release()
+		expect(await rotateWorkloadKeys(w.deps)).toEqual({ written: 0, confirmed: 0, busy: 1, failed: 0 })
+		expect(issuer.issued).toHaveLength(2)
+		expect(w.running.writes).toEqual([])
+		await w.harness.d1.prepare("UPDATE app_env_data_operations SET state = 'succeeded', target_mode = 'open' WHERE id = ?").bind(id).run()
+		expect(await rotateWorkloadKeys(w.deps)).toEqual({ written: 2, confirmed: 0, busy: 0, failed: 0 })
+	})
+
 	test('a pass that no longer holds its lease issues no key', async () => {
 		const issuer = new RecordingIssuer()
 		const clock = { now: 1_800_000_000 }
