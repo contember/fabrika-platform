@@ -115,6 +115,9 @@ describe('IAM resource graph', () => {
 				'FABRIKA_IAM_LOCAL_ISSUER must be an http or https origin',
 			)
 		}
+		expect(() => buildIamWorker({ env: 'local' }, { FABRIKA_IAM_LOCAL_ISSUER: 'https://iam.example.com' })).toThrow(
+			'FABRIKA_IAM_LOCAL_ISSUER must name a loopback host',
+		)
 	})
 
 	test('remote fabrika and Oblaka entries materialize the same routed Worker', () => {

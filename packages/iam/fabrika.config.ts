@@ -6,6 +6,7 @@
 // them as plaintext. The Custom Domain route comes from `ctx.domain` (`FABRIKA_IAM_HOSTNAME` in the
 // standalone Oblaka adapter).
 
+import { isLoopbackHost } from '@fabrika/auth-core'
 import { CONTROL_APP_ID, CONTROL_CLI_RESOURCES, CONTROL_MCP_RESOURCE } from '@fabrika/control-contract'
 import { type EmailTransportConfig, readEmailTransportConfig } from '@fabrika/email'
 import { isHttpOrigin } from '@fabrika/email/platform'
@@ -138,6 +139,8 @@ const localIssuer = (source: EnvironmentSource): string => {
 	const raw = source['FABRIKA_IAM_LOCAL_ISSUER']
 	if (raw === undefined || raw === '') return LOCAL_ISSUER
 	if (!isHttpOrigin(raw)) throw new Error('FABRIKA_IAM_LOCAL_ISSUER must be an http or https origin, with no path and no trailing slash')
+	// IAM refuses a local environment with a non-loopback issuer at boot; refuse it where the config is generated.
+	if (!isLoopbackHost(new URL(raw).hostname)) throw new Error('FABRIKA_IAM_LOCAL_ISSUER must name a loopback host (localhost, *.localhost)')
 	return raw
 }
 
