@@ -108,6 +108,19 @@ this one import.
   class, a `script_name` on it, a migration history that does not open with that `v0001` or names the class again
   (a committed `wrangler.jsonc` with a history of its own), another `FABRIKA_FILES` bucket, and triggers the platform
   did not write.
+- **The platform writes and owns a contract's private service** (ADR-0097). From `servesServices`, for a release
+  Control names, `withApplicationRuntime` binds `FABRIKA_SERVICE` to `FabrikaService` right after `FABRIKA_APPLICATION`
+  (oblaka numbers its migration `v0002`), adds `enable_ctx_exports`, and, only when the approved contract declares a
+  service, one `containers` entry (`src/service-container.ts`: class `FabrikaService`, name `<app>-service`, the
+  approved image, the smallest named instance type that covers the declared vCPU and memory, `max_instances`).
+  `assertServiceRuntime` (`src/bounds.ts`) refuses any other binding, migration, flag or containers entry, and every one
+  of them below the gate. In `provision-resources` (`src/service-ownership.ts`, application deploys, never a dry run): a
+  container application of that name linked to another namespace than the script's own `FabrikaService` refuses the
+  deploy and names the operator step that deletes it; a pin below the gate on a Worker that already carries `v0002` or
+  later is refused (the one-way door, read from the script's `migration_tag`). After the Worker deploys, a contract
+  without a service deletes the container application linked to its own namespace. A local deploy refuses a service
+  (`servesServices: false`); the local composition always binds the object and says once that declared egress is
+  unreachable (Lopata has no intercepts).
 - **Two kinds of release gate** (`src/contract-support.ts`). `releaseAtLeast` counts a prerelease as its minor:
   `runsInObject`, `pinsGeneratedEntry` and `servesOps` hold from every 0.9.0 prerelease. `releaseFrom` compares the whole
   version in semver precedence: `servesDataOperations` (the barrier's `state` and `migrate`, the backups, the migration
@@ -126,6 +139,8 @@ this one import.
   migrates in one transaction; `migrationBookmark` on the control provider answers
   `servesOps && recordsMigrationBookmark`, and Control then migrates without a read-only window (ADR-0069 §3).
   `release:validate` refuses a release at or above that gate whose framework source lacks that boot.
+  `servesServices` holds from `SERVICES_SINCE` (`0.9.0-dev.91`, in the import-free `src/service-gate.ts`), and
+  `release:validate` likewise refuses a release at or above it whose framework source lacks the service classes.
 - **From `servesOps` the platform composes Control's ops channel** (ADR-0069, `src/provider.ts`): `platformProxied`
   builds the proxy's table with `contractProxyTable(…, { ops: true })`, which adds the canonical ops row, and
   `withApplicationRuntime` writes `FABRIKA_APPLICATION_OBJECT` and `FABRIKA_APPLICATION_OBJECTS` as plain vars from the
@@ -139,7 +154,8 @@ this one import.
 - **From `pinsGeneratedEntry` the application Worker runs only the entry the deploy regenerates** (`src/contract-support.ts`).
   For a release Control names at or above that gate, `assertGeneratedEntry` (`src/bounds.ts`) requires the Worker's
   `main` to resolve to `fabrika/entry.generated.ts` beside the config, and refuses `workflows`, `containers` and any
-  Durable Object binding but `FABRIKA_APPLICATION`: the generated entry exports none of them. The `check` step (below)
+  Durable Object binding but `FABRIKA_APPLICATION` (and, from `servesServices`, `FABRIKA_SERVICE` and the one
+  containers entry the platform derives, checked by `assertServiceRuntime`): the generated entry exports no other class. The `check` step (below)
   then runs the application's own `fabrika app build --provider=cloudflare --config=<config>` in the config's
   directory after the tests, so the entry and the inlined migrations come from the pinned commit, not the committed
   copies. The CLI is the first `node_modules/.bin/fabrika` from the config's directory up to the executor's working

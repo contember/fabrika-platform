@@ -54,6 +54,16 @@ flowchart TD
 | 19 | Readiness (Zerops)                                | The contract's health endpoint answers within 180 s before Zerops activates the version                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | [`provider-zerops/src/execution.ts`](../../packages/provider-zerops/src/execution.ts)                                                                                                                                                                                                                 | Version not activated, run fails                                               | Built; Cloudflare has no equivalent |
 | 20 | IAM schema                                        | Written from the approved snapshot, never from the build artifact                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | [`run-lifecycle.ts`](../../packages/control/src/run-lifecycle.ts) (`applyApprovedSchema`)                                                                                                                                                                                                             | Run fails; the new version is already live                                     | Built                               |
 
+A Cloudflare service container is written by the platform alone, from the approved contract: its image pinned by
+digest from Docker Hub, a private ECR or Artifact Registry, its name `<prefix><env>-<app>-service`. Control refuses a
+contract that declares one for a provider that runs none, or on a pin below the services gate, before the clone; the
+deployer refuses it again, and its bounds admit only the containers entry the contract derives. Before any upload
+`provision-resources` refuses a container application of that name that another Durable Object namespace holds, and a
+pin below the gate over a Worker that already carries the service's migration. After the Workers deploy, a contract
+that declares no service deletes its own container application
+([`service-ownership.ts`](../../packages/provider-cloudflare/src/service-ownership.ts),
+[ADR-0097](../decisions/0097-an-application-calls-a-private-service-container-the-platform-owns.md)).
+
 Gate 18 guards against mistakes, not a hostile build: the authored `pipeline.build` and the application's tests run
 before it in the same build. On Cloudflare that build runs in the runner's build sandbox, as its own user with no
 credential, no secret and no network after the install, and the deploy that holds the account token runs none of its
@@ -67,9 +77,9 @@ Control reads each run's access snapshot and classifies it against the environme
 ([ADR-0050](../decisions/0050-approved-access.md), [`approval/diff.ts`](../../packages/control/src/approval/diff.ts)). A
 line **needs closer review** when the change steps off the paved road, for example: a new or widened `sql`, `unscoped`,
 `connect` or link-issuing site, a contract that leaves the staged kit, an added or changed access view, database code
-in a migration, or a migration statement not known to keep every stored value. Decided, not built: a new service
-container, a changed service image digest, size or instance cap (the `service` reason, whose only mode on a
-protected environment is `person`), and a new service egress origin or a site that newly calls a service (`off-road`)
+in a migration, or a migration statement not known to keep every stored value. A new service container, a changed
+service image digest, size or instance cap is a line of the `service` reason, whose only mode on a protected
+environment is `person`; a new service egress origin and a site that newly calls a service are `off-road` lines
 ([ADR-0097](../decisions/0097-an-application-calls-a-private-service-container-the-platform-owns.md)).
 
 - **Only a protected environment waits.** `prod` is protected by default; staging and `dev` are not, and `dev` cannot
@@ -458,15 +468,14 @@ each keeps the `@fabrika/*` release it pins until it raises the pin and deploys
 
 ## Decided, not built
 
-| What                                                                                                                                                                                                                          | Where it is decided                                                                                        |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| The access diff posted as a GitHub check on a pull request                                                                                                                                                                    | [spec](../specs/access-diff-as-a-github-check.md)                                                          |
-| A release watch window after a deploy, with a manual rollback                                                                                                                                                                 | [spec](../specs/release-watch-window-and-rollback.md)                                                      |
-| Automatic rollback of a suspect release                                                                                                                                                                                       | [backlog 273](../backlog/273-automatic-rollback-of-a-suspect-release.md)                                   |
-| Browser journeys as a stage gate and production checks                                                                                                                                                                        | [backlog 268](../backlog/268-opice-journeys-as-a-stage-gate-and-production-checks.md)                      |
-| Destructive-change rules for application migrations                                                                                                                                                                           | [backlog 98](../backlog/98-application-migrations-have-no-destructive-change-rules.md)                     |
-| A Cloudflare app that owns its resource names, and a token narrower than the account                                                                                                                                          | [backlog 86](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md)     |
-| A redelivered push webhook that does not create a second run                                                                                                                                                                  | [backlog 204](../backlog/204-a-redelivered-push-webhook-creates-a-second-run.md)                           |
-| An environment's default branch checked like a trigger ref                                                                                                                                                                    | [backlog 297](../backlog/297-control-accepts-any-default-branch.md)                                        |
-| Requests for grants and keys                                                                                                                                                                                                  | [ADR-0083 §8 and its rollout](../decisions/0083-an-environment-chooses-what-waits-for-approval.md#rollout) |
-| A Cloudflare service container: image pinned by digest from a fixed list of registries, written from the approved contract, its name owned before any upload, an image change approved by a person on a protected environment | [ADR-0097](../decisions/0097-an-application-calls-a-private-service-container-the-platform-owns.md)        |
+| What                                                                                 | Where it is decided                                                                                        |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| The access diff posted as a GitHub check on a pull request                           | [spec](../specs/access-diff-as-a-github-check.md)                                                          |
+| A release watch window after a deploy, with a manual rollback                        | [spec](../specs/release-watch-window-and-rollback.md)                                                      |
+| Automatic rollback of a suspect release                                              | [backlog 273](../backlog/273-automatic-rollback-of-a-suspect-release.md)                                   |
+| Browser journeys as a stage gate and production checks                               | [backlog 268](../backlog/268-opice-journeys-as-a-stage-gate-and-production-checks.md)                      |
+| Destructive-change rules for application migrations                                  | [backlog 98](../backlog/98-application-migrations-have-no-destructive-change-rules.md)                     |
+| A Cloudflare app that owns its resource names, and a token narrower than the account | [backlog 86](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md)     |
+| A redelivered push webhook that does not create a second run                         | [backlog 204](../backlog/204-a-redelivered-push-webhook-creates-a-second-run.md)                           |
+| An environment's default branch checked like a trigger ref                           | [backlog 297](../backlog/297-control-accepts-any-default-branch.md)                                        |
+| Requests for grants and keys                                                         | [ADR-0083 §8 and its rollout](../decisions/0083-an-environment-chooses-what-waits-for-approval.md#rollout) |

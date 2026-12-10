@@ -1,7 +1,7 @@
 ---
 id: 0097
 title: An application calls a private service container that the platform owns
-status: proposed
+status: accepted
 date: 2026-12-10
 ---
 
@@ -80,7 +80,7 @@ registry. The platform writes and owns the container; the application reaches it
      included). A query, or a job calling outside `ctx.transaction`, does not.
    - The site's time limit bounds the call. A long solve belongs in a job.
    - A full pool, or an instance that did not come up, answers `unavailable`, as a connector does.
-3. **The platform's class.** From the gate release (a `releaseFrom` gate), the generated entry exports `FabrikaService`
+3. **The platform's class.** From the gate release (`SERVICES_SINCE`, `0.9.0-dev.91`, a `releaseFrom` gate), the generated entry exports `FabrikaService`
    and `FabrikaServiceEgress`.
    - `FabrikaService` is a plain Durable Object, not the Containers SDK's class. Its only callable surface is `fetch`.
    - On every call it first checks the environment's hop secret, the value the application object already checks
@@ -97,6 +97,8 @@ registry. The platform writes and owns the container; the application reaches it
    - It checks the request it receives, not the server name that matched the intercept.
    - It sends with `redirect: 'manual'`, so a redirect goes back to the container, not to its target.
    - It adds no credential: a service holds none.
+   - It is a plain-object named export, not a `WorkerEntrypoint`, which the intercept reaches through `ctx.exports`
+     (`enable_ctx_exports`).
    - Another Worker on the account can bind it as a named entrypoint. It then gets a forwarder to the declared origins
      that carries nothing of the application's, which is no more than calling those origins itself.
 5. **What the platform writes, and from what.** `withApplicationRuntime` writes the following for every contract
@@ -144,7 +146,9 @@ registry. The platform writes and owns the container; the application reaches it
    - **Older pins.** On Cloudflare, `assertCloudflareContract` also refuses `services` on a pin below the gate, in
      Control and in the deployer.
 10. **Local.** A local run starts the image through Lopata with no network and no intercepts. A declared egress origin
-    is unreachable locally, and the local run says so once at start.
+    is unreachable locally, and the local run says so once at start. The local composition binds the object as a deploy
+    does. A local deploy (`fabrika app deploy` without Control) refuses a contract that declares a service: only Control
+    names the release the gate reads.
 
 ## Consequences
 
@@ -182,8 +186,9 @@ registry. The platform writes and owns the container; the application reaches it
   - **Application.** It meets the change when it raises its pin to the gate release: from then its Worker carries
     `v0002` and the rollback limit above. A container is provisioned only once it declares a service.
 - **Docs.** ADR-0086's refusal of containers now covers an authored container only, and ADR-0083's permissive preset
-  leaves `service` at `person`. The security reference pages carry
-  this decision as decided, not built, until the implementation lands.
+  leaves `service` at `person`. The security reference pages describe the built rules.
+- **Verified so far.** In local workerd, a Durable Object reaches a plain-object named export through `ctx.exports`. A
+  container intercept that hands a request to that export is not yet verified on a live account.
 
 ## Alternatives considered
 
