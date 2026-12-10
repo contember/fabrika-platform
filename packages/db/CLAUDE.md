@@ -681,9 +681,10 @@ node the object's column stores (the statement compared it, so a `uuid` spelled 
   alike, including an application table's key paths and an upsert's conflict row (judged on the stored row). A
   condition is structured data, never SQL; `{ now: true }` is the statement clock, parsed to an identity, never the
   text `now`. A path follows at most three foreign keys, a `some`/`none` counting as one: a row's own container or
-  parent column, a key into a reference table, or a key that holds the row's tenant (below); `some` follows such a key
-  backwards, but never a key into a reference table (`HopRule`'s `backward`): every tenant's rows name a reference
-  row, and a `some` reads only rows of the named row's tenant. A path may end in one (`{ '<fk>': { some: … } }`, the model's `some` with `hops`): the rows naming the row
+  parent column, a key into a reference table, a key that holds the row's tenant (below), or, from an application
+  table, a key into another application table (neither has a tenant; a dimension or child row never hops into one);
+  `some` follows such a key backwards, but never a key into a reference table (`HopRule`'s `backward`): every tenant's
+  rows name a reference row, and a `some` reads only rows of the named row's tenant. A path may end in one (`{ '<fk>': { some: … } }`, the model's `some` with `hops`): the rows naming the row
   it reaches, `none` negated there, so a null key holds neither. A `not`, at any depth and in every condition, follows
   a path only through columns in the column list's `notNull` (`negated` in `parseNode`): on a null key a hop's
   unscoped subquery is false while no row anywhere matches and unknown otherwise, so under `not` the row would turn on

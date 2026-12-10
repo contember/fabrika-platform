@@ -227,7 +227,9 @@ export const tables = defineTables(vocabulary, columns)({
   JSON column is never compared: extract the value into a typed column.
 - A path follows foreign keys: `'project_id.ends_at'` reads the task's project. The column needs a single-column
   `REFERENCES <table> (id)`, and the hop must stay in the row's tenant: the row's own container or parent column, a
-  key into a reference table, or a key that holds every ancestor the two tables share (below). A view's path starts at
+  key into a reference table, or a key that holds every ancestor the two tables share (below). An application table
+  has no tenant, so its path may follow a key into another application table: `'order_id.closed'` on an order's lines
+  freezes the lines of a closed order. A dimension or child table's path never reaches an application table. A view's path starts at
   its parent column, which needs no foreign key.
 - `{ some: { <table>: <condition> } }` holds when a row of `<table>` whose single-column foreign key names this row
   meets the condition, `none` when no such row does: on `projects`, `{ some: { tasks: { done: { eq: false } } } }` is

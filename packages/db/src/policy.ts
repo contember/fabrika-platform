@@ -1647,6 +1647,10 @@ function linkTables(parsed: readonly ParsedTable[], vocabulary: VocabularyModel,
 			return false
 		}
 		const into = resolve(target, [])
+		// Application tables have no tenant, so a hop between two reads no tenant's row; a tenant's row never hops into one.
+		if (into.scope.mode === 'app') {
+			return into.scope.key === key && resolve(source, []).scope.mode === 'app'
+		}
 		// The hop reads the row its foreign key references, so that must be the row the rules below place: the one with the key.
 		if ((into.scope.mode !== 'dimension' && into.scope.mode !== 'child') || into.scope.key !== key) {
 			return false

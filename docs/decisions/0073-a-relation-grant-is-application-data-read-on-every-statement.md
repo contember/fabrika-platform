@@ -129,8 +129,9 @@ and codegen marks every view column nullable, so a view's `when` takes no `not` 
 rows followed by a path from them. A condition's path follows at most three foreign keys, the path before a `some`,
 the `some` and every hop inside it counted together. A hop's subquery reads its target unscoped, so a hop follows only
 a row's own container or parent column, a foreign key that also holds every ancestor the two tables share and
-references the target's key, or a key into a reference table; a `some` follows such a key backwards, but never one into
-a reference table, whose row every tenant's rows name: it reads only rows of the named row's own tenant. Every hop also
+references the target's key, a key into a reference table, or, from an application table, a key into another
+application table, since neither has a tenant; a `some` follows such a key backwards, but never one into a reference
+table, whose row every tenant's rows name: it reads only rows of the named row's own tenant. Every hop also
 needs a single-column foreign key on its column, which the subquery follows: along a containment chain that is a second
 foreign key beside the composite one that holds the tenant, so a table with only `(project_id, org_id) references
 projects (id, org_id)` takes no path through `project_id`. The composite key that holds the tenant, the covering key of a
