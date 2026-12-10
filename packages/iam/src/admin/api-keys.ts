@@ -180,9 +180,9 @@ async function planProvision(c: AdminContext, input: ProvisionApiKeyRequest, rec
 		return fail(400, contractProblem)
 	}
 	const expiresAt = Number.isFinite(input.expiresAt) ? input.expiresAt ?? null : null
-	const nowSeconds = Math.floor(Date.now() / 1000)
-	if (expiresAt !== null && expiresAt <= nowSeconds) {
-		return fail(400, 'expiresAt must be in the future')
+	const expiryProblem = expiresAt === null ? null : futureExpiryProblem(expiresAt, Math.floor(Date.now() / 1000))
+	if (expiryProblem !== null) {
+		return fail(400, expiryProblem)
 	}
 
 	// Create the native service principal (external_id NULL — resolved by its `px_` key, not by a
@@ -425,7 +425,8 @@ export async function rotateApiKeyUseCase(c: AdminContext, input: RotateApiKeyIn
 	return response
 }
 
-// Bootstrap REST omits malformed optional values; admin RPC rejects them instead.
+// Bootstrap REST omits malformed optional values; admin RPC rejects them instead. A malformed expiry is refused on both:
+// omitted, it would read as no expiry, which a person may provision.
 const provisionApiKeyRequestSchema = z.object({
 	label: z.string(),
 	type: z.literal('service'),
@@ -435,7 +436,7 @@ const provisionApiKeyRequestSchema = z.object({
 	scopeValue: z.string().nullable().optional().catch(undefined),
 	scopeValues: z.array(z.string()).optional().catch(undefined),
 	app: z.string().nullable().optional().catch(undefined),
-	expiresAt: z.number().finite().optional().catch(undefined),
+	expiresAt: z.number().finite().nullable().optional(),
 }).transform(({ label, type, roleKey, permissions, scopeType, scopeValue, scopeValues, app, expiresAt }) => {
 	return {
 		label,
@@ -446,12 +447,17 @@ const provisionApiKeyRequestSchema = z.object({
 		...(scopeValue !== undefined ? { scopeValue } : {}),
 		...(scopeValues !== undefined ? { scopeValues } : {}),
 		...(app !== undefined ? { app } : {}),
-		...(expiresAt !== undefined ? { expiresAt } : {}),
+		...(expiresAt !== undefined && expiresAt !== null ? { expiresAt } : {}),
 	}
 })
 
 export function parseProvisionApiKeyRequest(body: unknown): ProvisionApiKeyRequest {
 	const parsed = provisionApiKeyRequestSchema.safeParse(body)
-	if (!parsed.success) return fail(400, 'label and type=service required')
+	if (!parsed.success) {
+		if (parsed.error.issues.some((issue) => issue.path[0] === 'expiresAt')) {
+			return fail(400, 'expiresAt must be a unix time in seconds, null or absent')
+		}
+		return fail(400, 'label and type=service required')
+	}
 	return parsed.data
 }

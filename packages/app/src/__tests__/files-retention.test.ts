@@ -149,7 +149,7 @@ describe('the sweep with a retention window', () => {
 		const at = await world(0)
 		const key = await orphan(at)
 		// A removal whose object deletion never ran: the key stays queued, and a new row takes the same key.
-		const [id] = await at.files.unreferenced([], 1, 1)
+		const [id] = (await at.files.unreferencedWindow([], null, 10, 1)).ids
 		if (id === undefined) throw new Error('no unreferenced file')
 		expect(await at.files.remove(id, 1)).toBe(key)
 		await orphan(at, key)

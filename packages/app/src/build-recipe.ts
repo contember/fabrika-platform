@@ -40,7 +40,7 @@ export const MAX_PRINTED_SCHEMA_LINES = 1500
 
 /** The line before the schema types a failed build prints. */
 export const SCHEMA_TYPES_BEGIN =
-	`fabrika: the regenerated schema types follow; commit them as ${SCHEMA_TYPES_FILE} in the application directory: of each line keep the text after its number and bar (00001|), and join lines of one number without a break`
+	`fabrika: the regenerated schema types follow; commit them as ${SCHEMA_TYPES_FILE} in the application directory: of each line keep the text after its five-digit number and the bar that follows it, and join lines of one number without a break`
 
 /** The line after them. */
 export const SCHEMA_TYPES_END = 'fabrika: the regenerated schema types end; commit them, then deploy again'

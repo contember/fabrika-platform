@@ -379,7 +379,7 @@ describeDb('the sweep', () => {
 			])
 		)
 		const columns = [{ table: 'deal_attachments', column: 'file' }, { table: 'products', column: 'image' }]
-		expect(await files.unreferenced(columns, 10, GRACE)).toEqual([idOf(orphan)])
+		expect(await unreferencedIds(files, columns, GRACE)).toEqual([idOf(orphan)])
 		// The foreign key keeps a referenced file even when the sweep reaches it.
 		expect(await files.remove(idOf(kept), GRACE)).toBeNull()
 		expect(await files.remove(idOf(fresh), GRACE)).toBeNull()
@@ -492,7 +492,7 @@ describeDb('the migration of a collection', () => {
 		expect(await fileRow('01900000-0000-7000-8000-000000000004')).toEqual({ status: 'quarantined', scope: null, legacy: null })
 		const left: { id: string; status: string }[] = await admin((sql) => sql.unsafe(`select id::text as id, status from ${schema}.fabrika_form_files`))
 		expect(left).toEqual([{ id: '01900000-0000-7000-8000-000000000005', status: 'pending' }])
-		expect(await files.unreferenced([{ table: 'deal_attachments', column: 'file' }], 10, GRACE)).not.toContain('01900000-0000-7000-8000-000000000004')
+		expect(await unreferencedIds(files, [{ table: 'deal_attachments', column: 'file' }], GRACE)).not.toContain('01900000-0000-7000-8000-000000000004')
 	})
 
 	test("copies a collection's held files as legacy, and the release adopts them, records the rest and drops the table", async () => {
@@ -545,3 +545,20 @@ describeDb('the migration of a collection', () => {
 		expect(tables[0]?.name).toBeNull()
 	})
 })
+
+/** Every file the sweep's walk finds unreferenced past `graceMs`, window by window. */
+async function unreferencedIds(
+	store: StoredFiles,
+	columns: readonly { readonly table: string; readonly column: string }[],
+	graceMs: number,
+): Promise<string[]> {
+	const ids: string[] = []
+	let after: SweepCursor | null = null
+	for (let windows = 0; windows < 100; windows++) {
+		const window = await store.unreferencedWindow(columns, after, 10, graceMs)
+		ids.push(...window.ids)
+		after = window.next
+		if (after === null) return ids
+	}
+	throw new Error('the walk did not end')
+}

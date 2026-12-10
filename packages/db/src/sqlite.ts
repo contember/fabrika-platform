@@ -47,6 +47,9 @@ export interface SqliteStorage {
 const stringify = JSON.stringify
 const test = RegExp.prototype.test
 const apply = Reflect.apply
+const isFiniteNumber = Number.isFinite
+const isSafeNumber = Number.isSafeInteger
+const isWholeNumber = Number.isInteger
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
 
 const MEMBERSHIP_OPERATORS: ReadonlySet<string> = new Set(['in', 'not in'])
@@ -76,12 +79,13 @@ class SqliteCompiler extends SqliteQueryCompiler {
 
 	protected override visitBinaryOperation(node: BinaryOperationNode): void {
 		const operator = OperatorNode.is(node.operator) ? node.operator.operator : undefined
-		const texts = operator !== undefined && MEMBERSHIP_OPERATORS.has(operator) ? jsonTexts(node.rightOperand) : undefined
-		if (texts !== undefined) {
-			// workerd binds at most 100 parameters a statement, and a Within alone carries up to MAX_WITHIN_VALUES.
+		const list = operator !== undefined && MEMBERSHIP_OPERATORS.has(operator) ? jsonList(node.rightOperand) : undefined
+		if (list !== undefined) {
+			// workerd binds at most 100 parameters a statement, and a Within alone carries up to MAX_WITHIN_VALUES. `+value`
+			// has no affinity: a bare `value` would not match a TEXT column's '5' to the number 5, as Postgres does.
 			this.visitNode(node.leftOperand)
-			this.append(` ${operator} (select value from json_each(`)
-			this.appendValue(texts)
+			this.append(` ${operator} (select +value from json_each(`)
+			this.appendValue(list)
 			this.append('))')
 			return
 		}
@@ -103,27 +107,51 @@ class SqliteCompiler extends SqliteQueryCompiler {
 }
 
 /**
- * An `in` list of bound texts as one JSON array text, or undefined when it holds anything else. Each text is serialized
- * on its own (a string has no `toJSON` to consult). A text with a lone surrogate keeps its own parameter: each driver
- * encodes one its own way, and json_each would not decode it to the same bytes.
+ * An `in` list of bound texts, or of bound numbers, as one JSON array text, or undefined when it holds anything else.
+ * A number is a finite number, a boolean or a bigint as `sqliteParameter` binds it (0 or 1, a safe integer).
+ * Each text is serialized on its own (a string has no `toJSON` to consult). A text with a lone surrogate keeps its own
+ * parameter: each driver encodes one its own way, and json_each would not decode it to the same bytes. A list that
+ * mixes texts and numbers keeps one parameter a value too.
  */
-function jsonTexts(node: OperationNode): string | undefined {
+function jsonList(node: OperationNode): string | undefined {
 	if (!ValueListNode.is(node)) {
 		return undefined
 	}
 	const values = node.values
+	let kind: 'text' | 'number' | undefined
 	let json = '['
 	for (let index = 0; index < values.length; index++) {
 		const value = values[index]
-		if (value === undefined || !ValueNode.is(value) || value.immediate === true || typeof value.value !== 'string') {
+		if (value === undefined || !ValueNode.is(value) || value.immediate === true) {
 			return undefined
 		}
-		if (apply(test, LONE_SURROGATE, [value.value])) {
+		const scalar = jsonScalar(value.value)
+		if (scalar === undefined || (kind !== undefined && scalar.kind !== kind)) {
 			return undefined
 		}
-		json += (index === 0 ? '' : ',') + stringify(value.value)
+		kind = scalar.kind
+		json += (index === 0 ? '' : ',') + scalar.json
 	}
 	return `${json}]`
+}
+
+/** One value of a JSON `in` list, or undefined when it keeps its own parameter. */
+function jsonScalar(value: unknown): { readonly kind: 'text' | 'number'; readonly json: string } | undefined {
+	if (typeof value === 'string') {
+		return apply(test, LONE_SURROGATE, [value]) ? undefined : { kind: 'text', json: stringify(value) }
+	}
+	if (typeof value === 'number') {
+		// JSON text of a whole number past 2^53 reads back as another INTEGER; a bound one compares exactly.
+		return isFiniteNumber(value) && (isSafeNumber(value) || !isWholeNumber(value)) ? { kind: 'number', json: stringify(value) } : undefined
+	}
+	if (typeof value === 'boolean') {
+		return { kind: 'number', json: value ? '1' : '0' }
+	}
+	if (typeof value === 'bigint') {
+		const number = Number(value)
+		return isSafeNumber(number) ? { kind: 'number', json: stringify(number) } : undefined
+	}
+	return undefined
 }
 
 function sqliteParameter(parameter: unknown): unknown {

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { parseProvisionApiKeyRequest, provisionApiKeyUseCase } from '../admin/api-keys'
 import { putAppSchema } from '../admin/app-schema'
 import type { AdminContext } from '../admin/context'
-import { createGrantUseCase } from '../admin/grants'
+import { createGrantUseCase, updateGrantUseCase } from '../admin/grants'
 import { createPolicyUseCase, updatePolicyUseCase } from '../admin/policies'
 import { createShareLinkUseCase } from '../admin/share-links'
 import { decodeFlight } from '../auth/oidc-flight'
@@ -39,6 +39,32 @@ describe('direct admin use-case contracts', () => {
 				.rejects.toMatchObject({ httpStatus: 404, message: 'custom policy not found' })
 			await expect(createPolicyUseCase(context(h), { app: 'missing', policy: { key: 'reader', name: '', permissions: [] } }))
 				.rejects.toMatchObject({ httpStatus: 404, message: 'unknown app' })
+		} finally {
+			h.sqlite.close()
+		}
+	})
+
+	test('a grant expiry IAM cannot store is a 400, on create, on update and on key provisioning', async () => {
+		const h = createHarness()
+		try {
+			seedAppAction(h.sqlite, 'example', 'read')
+			const principalId = seedUser(h.sqlite, { email: 'user@example.test', sub: 'user' })
+			const tooLate = 2_147_483_648
+			await expect(createGrantUseCase(context(h), { principalId, app: 'example', permissions: ['read'], expiresAt: tooLate }))
+				.rejects.toMatchObject({ httpStatus: 400, message: 'expiresAt must be at most 2038-01-19 (2147483647)' })
+			await expect(createGrantUseCase(context(h), { principalId, app: 'example', permissions: ['read'], expiresAt: 1_900_000_000.5 }))
+				.rejects.toMatchObject({ httpStatus: 400, message: 'expiresAt must be a unix time in whole seconds' })
+			const grant = await createGrantUseCase(context(h), { principalId, app: 'example', permissions: ['read'], expiresAt: 2_147_483_647 })
+			if (!('id' in grant)) throw new Error('the grant was not created')
+			await expect(updateGrantUseCase(context(h), { id: grant.id, permissions: ['read'], expiresAt: tooLate }))
+				.rejects.toMatchObject({ httpStatus: 400, message: 'expiresAt must be at most 2038-01-19 (2147483647)' })
+			// The provisioning key has no 30-day ceiling, but its key's grant is stored all the same.
+			await expect(provisionApiKeyUseCase(context(h), { label: 'agent', type: 'service', app: 'example', permissions: ['read'], expiresAt: tooLate }))
+				.rejects.toMatchObject({ httpStatus: 400, message: 'expiresAt must be at most 2038-01-19 (2147483647)' })
+			await expect(
+				provisionApiKeyUseCase(context(h), { label: 'agent', type: 'service', app: 'example', permissions: ['read'], expiresAt: 1_900_000_000.5 }),
+			)
+				.rejects.toMatchObject({ httpStatus: 400, message: 'expiresAt must be a future unix time in seconds' })
 		} finally {
 			h.sqlite.close()
 		}
@@ -95,10 +121,19 @@ describe('REST provisioning tolerance', () => {
 			scopeType: null,
 			scopeValue: '',
 			app: false,
-			expiresAt: Infinity,
+			expiresAt: null,
 			extra: true,
 		})).toEqual({ label: '', type: 'service', scopeType: null, scopeValue: '' })
 		expect(() => parseProvisionApiKeyRequest({ label: 'agent', type: 'user' })).toThrow('label and type=service required')
+	})
+
+	test('a present but malformed expiry is refused, not read as no expiry', () => {
+		for (const expiresAt of ['soon', Infinity, Number.NaN, true]) {
+			expect(() => parseProvisionApiKeyRequest({ label: 'agent', type: 'service', expiresAt }))
+				.toThrow('expiresAt must be a unix time in seconds, null or absent')
+		}
+		expect(parseProvisionApiKeyRequest({ label: 'agent', type: 'service', expiresAt: 1_900_000_000 }))
+			.toEqual({ label: 'agent', type: 'service', expiresAt: 1_900_000_000 })
 	})
 
 	test('vocabulary reconciliation strips extensions and refuses malformed or empty fields', async () => {

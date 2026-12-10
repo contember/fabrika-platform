@@ -11,7 +11,7 @@ import { z } from 'zod'
 import { republishNamespace } from '../api/namespaces'
 import { storedPolicy } from '../approval/categories'
 import { type OpsAnswer, type OpsDataAnswer, type OpsFencedAnswer, type OpsInspection, type OpsTransport, startMaintenance } from '../data-operations'
-import { runLeaseKey } from '../lease'
+import { acquireLease, namespaceLeaseKey, runLeaseKey } from '../lease'
 import type { ControlRpcDeps } from '../services'
 import { createHarness } from './helpers/harness'
 import { authWithPermissions } from './helpers/iam'
@@ -234,6 +234,34 @@ describe('behind a namespace proxy', () => {
 		const again = await call(deps, 'suspend')
 		expect(again.body.suspendedAt).toBe(first.body.suspendedAt)
 		expect(recording.republished).toHaveLength(2)
+	})
+
+	test('a namespace another operation holds is no failure: the reconcile its republish queued publishes the suspension after it', async () => {
+		const recording: ProxyRecording = { republished: [], pinReadsSuspension: true }
+		const { deps, audits } = await proxyHarness(recording)
+		const held = await acquireLease(makeFakeLock(deps.repositories), namespaceLeaseKey('apps-prod'))
+		if (held === null) throw new Error('the namespace lease is free in a fresh harness')
+
+		const suspended = await call(deps, 'suspend')
+
+		expect(suspended.status).toBe(200)
+		expect(suspended.body.suspendedAt).toEqual(expect.any(Number))
+		expect(recording.republished).toEqual([])
+		expect(await deps.repositories.registry.getDeploymentNamespace('apps-prod')).toMatchObject({ state: 'pending' })
+		expect(audits.map((event) => event.action)).toEqual(['app.env.suspend'])
+		await held.release()
+	})
+
+	test('a republish that fails is still a 502, with the suspension recorded for the reconcile', async () => {
+		const recording: ProxyRecording = { republished: [], pinReadsSuspension: true }
+		const { deps } = await proxyHarness(recording)
+		const failing: ControlRpcDeps = { ...deps, namespaceProxyChanged: () => Promise.reject(new Error('the proxy build was refused')) }
+
+		const suspended = await call(failing, 'suspend')
+
+		expect(suspended.status).toBe(502)
+		expect(suspended.body.error).toContain('apps-prod')
+		expect(await deps.repositories.registry.getAppEnv(APP, ENV)).toMatchObject({ suspended_at: expect.any(Number) })
 	})
 
 	test('a namespace pinned to an older proxy is refused with the re-pin, before anything is written, republished or audited', async () => {

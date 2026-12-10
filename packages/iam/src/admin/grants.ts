@@ -13,6 +13,7 @@ import {
 import { contractGrantProblem, externalGrantProblem } from '../contract-rules'
 import { issuedKeysReach, type IssuerCover, type KeyReach } from '../credentials-gate'
 import { ExternalGrantError, type GrantRow, type PrincipalRow } from '../db'
+import { storedExpiryProblem } from '../issue'
 import { parseStoredPermissions } from '../stored-permissions'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
 import { type GrantChangeRequest, grantsWait, requestGrantChange } from './grant-requests'
@@ -53,6 +54,10 @@ export async function createGrantUseCase(c: AdminContext, input: CreateGrantRequ
 		return fail(400, contractProblem)
 	}
 	const expiresAt = Number.isFinite(input.expiresAt) ? input.expiresAt ?? null : null
+	const expiryProblem = expiresAt === null ? null : storedExpiryProblem(expiresAt)
+	if (expiryProblem !== null) {
+		return fail(400, expiryProblem)
+	}
 	requireGrantablePrincipal(c, principal)
 	const external = await externalGrantProblem(c.services.repositories.appSchema, principal, app, roleOrInline)
 	if (external !== null) {
@@ -219,6 +224,8 @@ export async function updateGrantUseCase(c: AdminContext, input: UpdateGrantInpu
 	if (problem !== null) return fail(409, problem)
 	const expiresAt = input.expiresAt ?? null
 	if (expiresAt !== null && expiresAt <= Math.floor(Date.now() / 1000)) return fail(400, 'Choose an expiration in the future, or no expiration.')
+	const expiryProblem = expiresAt === null ? null : storedExpiryProblem(expiresAt)
+	if (expiryProblem !== null) return fail(400, expiryProblem)
 	const id = grantIdOf(grant)
 	const before = scopeValuesOf(read.rows)
 	const { scopeType, scopeValues } = scope

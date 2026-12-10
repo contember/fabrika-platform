@@ -538,6 +538,55 @@ describe("an empty 'in' list matches no row", () => {
 	})
 })
 
+describe("a long 'in' list of numbers binds as one parameter", () => {
+	/** The rows `options` lists in organization o1, sorted by rank, and how many parameters each statement bound. */
+	async function listed(options: unknown): Promise<{ readonly ranks: unknown[]; readonly bound: number[] }> {
+		const exec = spyOn(storage.sql, 'exec')
+		try {
+			const rows = itemsOf(await invoke('query', (db) => call(db.within(inOrganizations('projects.read')), 'projects.list', options)))
+			return { ranks: rows.map((row) => row['rank']).sort(), bound: exec.mock.calls.map((args) => args.length - 1) }
+		} finally {
+			exec.mockRestore()
+		}
+	}
+	// Past workerd's 100 parameters a statement: one parameter a value would be a DatabaseError.
+	const ranks = Array.from({ length: 200 }, (_, index) => index + 1)
+
+	test('in and not in answer their rows over 200 numbers, and a boolean list compares as 0 and 1', async () => {
+		await insertProject({ name: 'low', rank: 2 })
+		await insertProject({ name: 'high', rank: 500, archived: true })
+		await insertProject({ name: 'none' })
+		const inside = await listed({ where: [['rank', 'in', ranks]], limit: 10 })
+		expect(inside.ranks).toEqual([2])
+		expect(Math.max(...inside.bound)).toBeLessThan(100)
+		expect((await listed({ where: [['rank', 'not in', ranks]], limit: 10 })).ranks).toEqual([500])
+		expect((await listed({ where: [['rank', 'in', [...ranks.map((rank) => rank * 1.5), 2]]], limit: 10 })).ranks).toEqual([2])
+		expect((await listed({ where: [['archived', 'in', [true]]], limit: 10 })).ranks).toEqual([500])
+	})
+
+	test('a whole number past 2^53 keeps its own parameter and compares exactly', async () => {
+		// Its JSON text, 1152921504606847000, would read back as another INTEGER than the one stored.
+		await insertProject({ name: 'huge', rank: 2 ** 60 })
+		expect((await listed({ where: [['rank', 'in', [2 ** 60, 7]]], limit: 10 })).ranks).toEqual([2 ** 60])
+		expect((await listed({ where: [['rank', 'not in', [2 ** 60, 7]]], limit: 10 })).ranks).toEqual([])
+	})
+
+	test('a number list compares with a TEXT, an INTEGER, a REAL and an untyped column as bun binds a number', async () => {
+		await insertProject({ name: '5', rank: 5 })
+		expect((await listed({ where: [['name', 'in', [5, ...ranks]]], limit: 10 })).ranks).toEqual([5])
+		expect((await listed({ where: [['name', 'not in', [5, ...ranks]]], limit: 10 })).ranks).toEqual([])
+		const count = (sql: string, value: string | number): unknown => Object.values(storage.sql.exec(sql, value).toArray()[0] ?? {})[0]
+		storage.sql.exec('create table typed (t text, i integer, r real, x)')
+		storage.sql.exec("insert into typed values ('5', 5, 5.0, '5')")
+		for (const column of ['t', 'i', 'r', 'x']) {
+			for (const value of [5, 5.5, '5', '05']) {
+				expect([column, value, count(`select count(*) from typed where ${column} in (select +value from json_each(?))`, JSON.stringify([value]))])
+					.toEqual([column, value, count(`select count(*) from typed where ${column} in (?)`, value)])
+			}
+		}
+	})
+})
+
 describe('a scoped read still sees only its scope on SQLite', () => {
 	test("a Within of one organization lists its projects and their events, never another organization's", async () => {
 		const own = await insertProject({ name: 'own' }, 'o1')

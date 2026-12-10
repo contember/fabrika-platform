@@ -252,7 +252,7 @@ const buildPollMs = (outputBytes: number): number =>
 interface DeployContext {
 	readonly run: ZeropsSandboxDeployRun
 	readonly scripts: SandboxScripts
-	/** Every value a log line must not show: the environment's and the sandbox key. */
+	/** Every value a log line must not show: the secrets, the managed credentials and the sandbox key. */
 	readonly secrets: readonly string[]
 }
 
@@ -389,7 +389,12 @@ export async function deploySandbox(run: ZeropsSandboxDeployRun): Promise<Zerops
 	const context: DeployContext = {
 		run,
 		scripts: run.scripts ?? await readSandboxScripts(),
-		secrets: [...Object.values(environment), run.sandbox.sandboxKey],
+		// Only credentials: a public value (the port, an origin, the contract digest) stays readable in the relayed output.
+		secrets: [
+			...Object.values(run.secrets),
+			...Object.values(run.managedEnvironment).flatMap(({ value, credential }) => credential && value !== null ? [value] : []),
+			run.sandbox.sandboxKey,
+		],
 	}
 	const { scripts } = context
 	const checkpoint: ZeropsSandboxRunState = { sandboxId, runId: run.runId }
