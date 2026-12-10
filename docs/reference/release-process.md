@@ -102,6 +102,32 @@ A diagnostic that the ported release reports is fixed at its cause in the same c
 2. Commit the result as `chore: release v1.2.3` and land it on `main`.
 3. Tag that commit `v1.2.3` and push the tag. `.github/workflows/release.yml` verifies, validates, packs, smokes, publishes and runs the registry smoke.
 4. Upgrade an installation only once that run is green, so the release is on npm. Do not upgrade an installation to a tag whose publish failed ([Deployment boundary](#deployment-boundary)).
+5. Roll it out to a staging installation first, and to production only once the staging smoke test passes ([Rolling a release out](#rolling-a-release-out)).
+
+## Rolling a release out
+
+Every release, dev prereleases included, is rolled out to a staging installation before production. Production is upgraded only once the smoke test below has passed on staging on that release. If a check fails, production stays on its release, and the next release goes through staging again.
+
+The steps and checks below are those of a Cloudflare installation. A Zerops installation follows the same order, and upgrades with `fabrika platform upgrade --provider=zerops --to=<tag> <installation>` (or `--sidecar=<path>|<owner>/<name>`).
+
+**The staging installation** is an installation of its own: its own IAM, Control, Operations, sidecar repository and GitHub Environment. It takes its own account label in `init`, because the label keys the installer's env file. It shares the Cloudflare account with production through a resource-name prefix (`init --name-prefix=<prefix>`). The prefix protects the installation that carries it; what it leaves uncovered for an installation without one is listed in [Installation commands](provider-bundles.md#installation-commands). Its applications' repositories live under a GitHub owner of their own, so its GitHub App reaches no repository of production's.
+
+**The smoke application** is a copy of `examples/app` in a repository of its own, with the example's tests. The example's `test` script (`bun test --isolate`) fails when it finds no test file, and a deploy's `check` step runs it. Its environment is not named `prod`: an environment of that name starts protected, and on a protected environment only a person sets the domain or the trigger ref. It is registered once with `--trigger-ref=<branch>` (`fabrika control register`), so a push to that branch deploys it. Registering takes `app.manage` across every application: a person in the console, or a grant of preset `create`.
+
+**The checks read two sources.** Control is read under a device grant of preset `read` for the smoke application (`fabrika control auth device --preset=read --app=<id>`, [`cli-device-grant.md`](cli-device-grant.md)), which reads its runs; the push deploys. Cloudflare's API is read with access to the account's Workers and resources.
+
+1. **Snapshot** every Worker of the account with its `modified_on`.
+2. **Bump staging.**
+   - When the release leaves the sidecar workflow alone: set `fabrika.ref` in the staging sidecar repository to the tag, commit and push, and wait until the platform workflow run of that push is green.
+   - When the release changes the sidecar workflow, do this instead. Pull the sidecar checkout `init` works in (`--checkout`, by default `./fabrika-platform-<account>`), set `fabrika.ref` there to the tag, and re-run `init` with the release's CLI. A re-run keeps the `fabrika.ref` it finds, commits it with the refreshed workflow (`[skip ci]`), and dispatches the platform workflow ([Deployment boundary](#deployment-boundary)). Wait until that dispatched run is green.
+3. **Pin the smoke application** to the release. From a checkout of the tag, run `bun scripts/release.ts example-pin <smoke checkout> --tag=<tag>` ([Pinning the standalone example](#pinning-the-standalone-example)). Then run `bun install` in the smoke checkout, commit, and push to its trigger branch.
+4. **Smoke test.** Each check must hold:
+   - The run of that push succeeds (`fabrika control runs list --app=<id>`). A push that starts no run fails the check.
+   - The application Worker's `FABRIKA_RELEASE` (`fabrika/<app>/<env>/default/<commit>`) names the pushed commit. A later push to the same repository would start a deploy of its own commit.
+   - The application Worker and its proxy carry staging's IAM issuer as `FABRIKA_IAM_ISSUER`, and every resource of the environment carries staging's prefix.
+   - An unauthenticated request to the environment's domain answers a redirect to staging's IAM login.
+   - No Worker outside staging's prefix changed since the snapshot of step 1. Another deployer in a shared account changes its own Workers meanwhile, so match each change against the times of staging's runs.
+5. **Upgrade production** as in step 2.
 
 ## Cutting a hotfix
 
