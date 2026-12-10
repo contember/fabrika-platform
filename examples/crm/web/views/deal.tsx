@@ -19,6 +19,7 @@ import {
 	Select,
 	SidePanel,
 	StatusPill,
+	Steps,
 	Textarea,
 	Timeline,
 	useForm,
@@ -27,7 +28,7 @@ import { type ReactNode, useState } from 'react'
 import { z } from 'zod/v4'
 import { DEAL_STAGES, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_DEAL } from '../../src/schemas'
 import { type Activity, api, type Deal, type Member, type Task } from '../api'
-import { dateTime, day, isClosed, money, nextStage, orNull, orOmitted, stageLabel, stageOf, stageTone, text } from '../format'
+import { dateTime, day, isClosed, money, nextStage, orNull, orOmitted, type Stage, stageLabel, stageOf, stageTone, text } from '../format'
 import { href } from '../routes'
 import { describe, Loaded, useReport } from './common'
 
@@ -308,6 +309,21 @@ function Attachments({ deal }: { readonly deal: Deal }) {
 	)
 }
 
+/** The deal's way through the stages; a lost deal ends at Lost instead of Won. */
+function StageSteps({ stage }: { readonly stage: Stage }) {
+	const path: readonly Stage[] = ['lead', 'qualified', 'proposal', stage === 'lost' ? 'lost' : 'won']
+	const reached = path.indexOf(stage)
+	return (
+		<Steps
+			label="Deal stage"
+			items={path.map((step, index) => ({
+				label: stageLabel(step),
+				state: index < reached ? 'done' : index === reached ? 'current' : 'upcoming',
+			}))}
+		/>
+	)
+}
+
 function DealScreen({ deal }: { readonly deal: Deal }) {
 	const company = useQuery(api.companies.get, { id: deal.companyId })
 	const members = useQuery(api.orgs.members, company.status === 'success' ? { orgId: company.data.orgId } : skip)
@@ -340,6 +356,7 @@ function DealScreen({ deal }: { readonly deal: Deal }) {
 			/>
 			<Columns>
 				<div className="crm-stack">
+					<StageSteps stage={deal.stage} />
 					<Card title="Details">
 						<FieldList
 							columns={2}

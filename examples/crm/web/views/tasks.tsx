@@ -1,7 +1,7 @@
 // Every task of the person's deals, by state, with the selected ones marked done or open again at once.
 
 import { Can, useInfiniteQuery, useMutation } from '@fabrika/app/react'
-import { Button, type Column, DataTable, PageHeader, StatusPill, Tabs, useSelection } from '@fabrika/ui'
+import { Button, type Column, DataTable, PageHeader, Progress, StatusPill, Tabs, useSelection } from '@fabrika/ui'
 import { type ReactNode, useState } from 'react'
 import { api, type Task } from '../api'
 import { day } from '../format'
@@ -54,7 +54,20 @@ export function Tasks(): ReactNode {
 	}
 	return (
 		<>
-			<PageHeader title="Tasks" lead="Every task on the deals of your orgs, soonest first." />
+			<PageHeader
+				title="Tasks"
+				lead="Every task on the deals of your orgs, soonest first."
+				meta={tasks.items.length === 0 ? undefined : (
+					<Progress
+						className="crm-tasks-progress"
+						label="Done"
+						value={count('done')}
+						max={tasks.items.length}
+						valueText={`${count('done')} of ${tasks.items.length}`}
+						tone="success"
+					/>
+				)}
+			/>
 			<Tabs
 				label="Task state"
 				items={[

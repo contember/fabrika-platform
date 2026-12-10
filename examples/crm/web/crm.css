@@ -116,3 +116,7 @@ body {
 	clip-path: inset(50%);
 	white-space: nowrap;
 }
+
+.crm-tasks-progress {
+	max-width: var(--fui-column-width-xl);
+}

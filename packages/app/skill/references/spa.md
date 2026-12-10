@@ -503,6 +503,8 @@ import {
 	Section,
 	SidePanel,
 	StatusPill,
+	type StepItem,
+	Steps,
 	Textarea,
 	Timeline,
 	useToast,
@@ -511,6 +513,20 @@ import { useState } from 'react'
 import { api, type Task } from './api'
 import { EditTask, shown } from './edit-task'
 import { href } from './routes'
+
+const STAGES = [
+	{ status: 'open', label: 'Open' },
+	{ status: 'doing', label: 'In progress' },
+	{ status: 'done', label: 'Done' },
+] as const
+
+function stageSteps(status: Task['status']): StepItem[] {
+	const at = STAGES.findIndex((stage) => stage.status === status)
+	return STAGES.map((stage, index) => ({
+		label: stage.label,
+		state: index < at ? 'done' : index === at ? 'current' : 'upcoming',
+	}))
+}
 
 function Comments({ task }: { readonly task: Task }) {
 	const comments = useInfiniteQuery(api.comments.list, { taskId: task.id }, {
@@ -575,6 +591,7 @@ function TaskScreen({ task }: { readonly task: Task }) {
 					</>
 				}
 			/>
+			<Steps label="Task status" items={stageSteps(task.status)} />
 			<Columns>
 				<Comments task={task} />
 				<SidePanel>
@@ -629,37 +646,77 @@ export function TaskView({ id }: { readonly id: string }) {
 }
 ```
 
+## A document trail
+
+A record made from another (a quote, the order made from it, the order's invoice) shows the chain with `Steps`
+`variant="trail"`: each document a link, the shown one current.
+
+```tsx web/document-trail.tsx
+import { Steps } from '@fabrika/ui'
+
+export interface LinkedDocument {
+	readonly id: string
+	readonly number: string
+	readonly kind: string
+	readonly href: string
+}
+
+export function DocumentTrail(
+	{ documents, currentId }: {
+		readonly documents: readonly LinkedDocument[]
+		readonly currentId: string
+	},
+) {
+	const at = documents.findIndex((document) => document.id === currentId)
+	return (
+		<Steps
+			label="Related documents"
+			variant="trail"
+			items={documents.map((document, index) => ({
+				label: document.number,
+				meta: document.kind,
+				state: index < at ? 'done' : index === at ? 'current' : 'upcoming',
+				...(index === at ? {} : { href: document.href }),
+			}))}
+		/>
+	)
+}
+```
+
 ## The components
 
 All are named exports of `@fabrika/ui`, keyboard operable, and labelled for assistive technology. Text they render
 themselves ("Load more", "Clear selection", "Close", "Retry") is a prop with an English default.
 
-| Component                                                                                                             | What it is                                                                                                                                                                                                                                                                                    |
-| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AppShell({ brand, nav, user, actions, topBar, navStyle })`                                                           | sidebar navigation (items `{ label, href, active, count, icon }` and groups `{ label, items }`, which a narrow screen shows in a drawer), a top bar with the caller (none without `user` or `actions`, or with `topBar={false}`), the main region; `navStyle="filled"` fills the current item |
-| `PageHeader({ title, lead, back, actions, meta })`                                                                    | the screen's `h1`, a line of purpose, a back link, its buttons; one `primary` button per screen                                                                                                                                                                                               |
-| `Tabs({ label, items, active, onChange, variant })`                                                                   | tabs with counts; arrow keys, Home and End; `variant="boxed"` frames each tab, its count after a dot                                                                                                                                                                                          |
-| `FilterBar({ onReset })` + `Field`                                                                                    | a row of filters with a reset                                                                                                                                                                                                                                                                 |
-| `Field({ label, name, hint, error, required, bind })`                                                                 | label, hint and error around one control; the error comes from the `Form` by `name`; `bind` (from `form.field`) its value                                                                                                                                                                     |
-| `Input`, `Textarea`, `Select({ options, placeholder })`                                                               | the controls; native props pass through                                                                                                                                                                                                                                                       |
-| `DateInput`, `DateRange({ from, to, onChange })`                                                                      | a day, and a from–to pair of days                                                                                                                                                                                                                                                             |
-| `Checkbox({ label, checked, onChange, indeterminate })`                                                               | one checkbox                                                                                                                                                                                                                                                                                  |
-| `RadioGroup({ label, name, options, value, onChange })`                                                               | a fieldset of radios                                                                                                                                                                                                                                                                          |
-| `Button({ variant, size, loading })`, `ButtonLink`                                                                    | `primary`, `secondary` (default), `ghost`, `danger`; `loading` disables and shows a spinner                                                                                                                                                                                                   |
-| `DataTable({ columns, rows, rowKey, status, selection, selectionActions, loadMore, empty })`                          | compact rows, loading/error/empty rows, a selection toolbar, a load-more button; a column takes `width` (`'xs'`…`'xl'`) and `wrap` (keeps at least its `width`, else 180 px, 260 px with `grow`)                                                                                              |
-| `useSelection()`                                                                                                      | the `selection` a `DataTable` takes, with `clear()`                                                                                                                                                                                                                                           |
-| `StatusPill({ tone, dot })`                                                                                           | `neutral`, `info`, `success`, `warning`, `danger`, `accent`; `dot={false}` leaves the dot out                                                                                                                                                                                                 |
-| `FieldList({ items, columns })`                                                                                       | label/value pairs; an empty value shows a dash                                                                                                                                                                                                                                                |
-| `Card({ title, actions, footer })`, `Section({ title, description, actions })`                                        | a framed block, and a titled block without the frame                                                                                                                                                                                                                                          |
-| `Columns` + `SidePanel`                                                                                               | the main column and a side column, stacked on a narrow screen                                                                                                                                                                                                                                 |
-| `Dialog({ open, title, onClose })`, `ConfirmDialog`                                                                   | modal: focus moves in and is trapped, Escape closes, focus returns                                                                                                                                                                                                                            |
-| `ToastProvider`, `useToast().show({ tone, message })`                                                                 | short notices that leave by themselves                                                                                                                                                                                                                                                        |
-| `Timeline({ items, empty })`                                                                                          | history and notes: `{ id, at, title, body }`                                                                                                                                                                                                                                                  |
-| `EmptyState({ title, text, action, icon })`, `ErrorState({ text, onRetry })`, `LoadingState`, `Spinner`, `CountBadge` | the states of a region; an empty state's `icon` is a decorative illustration above its title                                                                                                                                                                                                  |
-| `Stack({ gap })`, `Inline({ gap, align, justify, wrap })`                                                             | layout with the spacing scale                                                                                                                                                                                                                                                                 |
-| `Form({ onSubmit, error })`, `FormActions`                                                                            | a form that shows a hook's error: the summary and each field's message                                                                                                                                                                                                                        |
-| `useForm(schema, initial)`, `FormDialog({ open, title, form, onSubmit, onClose, error })`                             | a form's values checked by its schema, and the dialog around it: fields, Cancel, a pending submit, the server's refusal                                                                                                                                                                       |
-| `createRouter(routes, { base })`                                                                                      | `Router`, `Link`, `useRoute`, `href`, `navigate`, typed by the patterns                                                                                                                                                                                                                       |
+| Component                                                                                                             | What it is                                                                                                                                                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AppShell({ brand, nav, user, actions, topBar, navStyle })`                                                           | sidebar navigation (items `{ label, href, active, count, icon }` and groups `{ label, items }`, which a narrow screen shows in a drawer), a top bar with the caller (none without `user` or `actions`, or with `topBar={false}`), the main region; `navStyle="filled"` fills the current item                                      |
+| `PageHeader({ title, lead, back, actions, meta })`                                                                    | the screen's `h1`, a line of purpose, a back link, its buttons; one `primary` button per screen                                                                                                                                                                                                                                    |
+| `Tabs({ label, items, active, onChange, variant })`                                                                   | tabs with counts; arrow keys, Home and End; `variant="boxed"` frames each tab, its count after a dot                                                                                                                                                                                                                               |
+| `FilterBar({ onReset })` + `Field`                                                                                    | a row of filters with a reset                                                                                                                                                                                                                                                                                                      |
+| `Field({ label, name, hint, error, required, bind })`                                                                 | label, hint and error around one control; the error comes from the `Form` by `name`; `bind` (from `form.field`) its value                                                                                                                                                                                                          |
+| `Input`, `Textarea`, `Select({ options, placeholder })`                                                               | the controls; native props pass through                                                                                                                                                                                                                                                                                            |
+| `DateInput`, `DateRange({ from, to, onChange })`                                                                      | a day, and a from–to pair of days                                                                                                                                                                                                                                                                                                  |
+| `Checkbox({ label, checked, onChange, indeterminate })`                                                               | one checkbox                                                                                                                                                                                                                                                                                                                       |
+| `RadioGroup({ label, name, options, value, onChange })`                                                               | a fieldset of radios                                                                                                                                                                                                                                                                                                               |
+| `Button({ variant, size, loading })`, `ButtonLink`                                                                    | `primary`, `secondary` (default), `ghost`, `danger`; `loading` disables and shows a spinner                                                                                                                                                                                                                                        |
+| `DataTable({ columns, rows, rowKey, status, selection, selectionActions, loadMore, empty })`                          | compact rows, loading/error/empty rows, a selection toolbar, a load-more button; a column takes `width` (`'xs'`…`'xl'`) and `wrap` (keeps at least its `width`, else 180 px, 260 px with `grow`)                                                                                                                                   |
+| `useSelection()`                                                                                                      | the `selection` a `DataTable` takes, with `clear()`                                                                                                                                                                                                                                                                                |
+| `StatusPill({ tone, dot })`                                                                                           | `neutral`, `info`, `success`, `warning`, `danger`, `accent`; `dot={false}` leaves the dot out                                                                                                                                                                                                                                      |
+| `FieldList({ items, columns })`                                                                                       | label/value pairs; an empty value shows a dash                                                                                                                                                                                                                                                                                     |
+| `Stats({ items })`                                                                                                    | a row of key figures: each `{ label, value, delta, deltaTone, hint }`, a tile with a large value and an optional change (`success`, `danger`, `neutral`) and a line under it; the CRM's pipeline (`examples/crm/web/views/pipeline.tsx`)                                                                                           |
+| `Progress({ label, value, max, valueText, tone })`                                                                    | a labelled bar over the native `<progress>`, its label its name and `valueText` ("3 of 8") what a reader says; `tone` `accent` (default), `success`, `warning`, `danger`; the CRM's tasks (`examples/crm/web/views/tasks.tsx`)                                                                                                     |
+| `Steps({ label, items, variant, doneLabel })`                                                                         | an ordered process: `{ label, state, href, meta }` with `state` `done`, `current` (`aria-current="step"`) or `upcoming`; `variant="stepper"` numbers the steps and joins them by a line, `"trail"` chains related documents after a separator; the task screen above, and the CRM's deal stage (`examples/crm/web/views/deal.tsx`) |
+| `Card({ title, actions, footer })`, `Section({ title, description, actions })`                                        | a framed block, and a titled block without the frame                                                                                                                                                                                                                                                                               |
+| `Columns` + `SidePanel`                                                                                               | the main column and a side column, stacked on a narrow screen                                                                                                                                                                                                                                                                      |
+| `Dialog({ open, title, onClose })`, `ConfirmDialog`                                                                   | modal: focus moves in and is trapped, Escape closes, focus returns                                                                                                                                                                                                                                                                 |
+| `ToastProvider`, `useToast().show({ tone, message })`                                                                 | short notices that leave by themselves                                                                                                                                                                                                                                                                                             |
+| `Timeline({ items, empty })`                                                                                          | history and notes: `{ id, at, title, body }`                                                                                                                                                                                                                                                                                       |
+| `EmptyState({ title, text, action, icon })`, `ErrorState({ text, onRetry })`, `LoadingState`, `Spinner`, `CountBadge` | the states of a region; an empty state's `icon` is a decorative illustration above its title                                                                                                                                                                                                                                       |
+| `Stack({ gap })`, `Inline({ gap, align, justify, wrap })`                                                             | layout with the spacing scale                                                                                                                                                                                                                                                                                                      |
+| `Form({ onSubmit, error })`, `FormActions`                                                                            | a form that shows a hook's error: the summary and each field's message                                                                                                                                                                                                                                                             |
+| `useForm(schema, initial)`, `FormDialog({ open, title, form, onSubmit, onClose, error })`                             | a form's values checked by its schema, and the dialog around it: fields, Cancel, a pending submit, the server's refusal                                                                                                                                                                                                            |
+| `createRouter(routes, { base })`                                                                                      | `Router`, `Link`, `useRoute`, `href`, `navigate`, typed by the patterns                                                                                                                                                                                                                                                            |
 
 ## Theming
 
@@ -693,6 +750,8 @@ body {
   kit sizes it (`--fui-nav-icon-size`, `--fui-state-icon-size`) and hides it from assistive technology. A group's label
   reads `--fui-nav-group-size`, `-transform` and `-tracking`. `examples/crm/web/app.tsx` groups its navigation and gives
   each item an icon.
+- A key figure's tile reads `--fui-stat-min-width` (its narrowest in a row, which wraps below it) and
+  `--fui-stat-value-size`; a progress bar `--fui-progress-height`, and a stepper's marker `--fui-step-marker-size`.
 - The kit's resets of bare elements (the margins of `h1`–`h3`, `p`, `dl`, `dd`, `ol`, `ul`, `figure`; a link's colour
   and its hover underline) weigh no more than the element (`:where(.fui-app) p`), so the application's own class on such
   an element wins without a `.fui-app` prefix. A bare-element rule of the application's (`ul { … }`) wins too, and
