@@ -57,20 +57,26 @@ describe("a challenge widget's blob: workers in the approval diff", () => {
 
 describe('the camera and WebAssembly in the approval diff', () => {
 	const CAMERA = "The pages may use the camera on the application's own origin (`Permissions-Policy: camera=(self)`)"
-	const WASM = "The pages may compile WebAssembly in their own scripts (`script-src 'wasm-unsafe-eval'`)"
+	const WASM = "The pages may compile WebAssembly in any script they run (`script-src 'wasm-unsafe-eval'`)"
 
 	test('each widens when declared, with its purpose, and narrows when it goes; a changed purpose is no change', () => {
 		const declared = snapshot(withCsp("{ camera: { purpose: 'Scan a barcode' }, wasm: { purpose: 'Decode it' } }"))
 		expect(classifyAccess(snapshot(), declared)).toEqual({
 			outcome: 'widening',
-			changes: [{ effect: 'widens', line: `${CAMERA} (Scan a barcode)` }, { effect: 'widens', line: `${WASM} (Decode it)` }],
+			changes: [{ effect: 'widens', line: `${CAMERA}, for \`"Scan a barcode"\`` }, { effect: 'widens', line: `${WASM}, for \`"Decode it"\`` }],
 		})
 		expect(classifyAccess(declared, snapshot()).changes).toEqual([
 			{ effect: 'narrows', line: "The pages may no longer use the camera on the application's own origin (`Permissions-Policy: camera=(self)`)" },
-			{ effect: 'narrows', line: "The pages may no longer compile WebAssembly in their own scripts (`script-src 'wasm-unsafe-eval'`)" },
+			{ effect: 'narrows', line: "The pages may no longer compile WebAssembly in any script they run (`script-src 'wasm-unsafe-eval'`)" },
 		])
 		const reworded = snapshot(withCsp("{ camera: { purpose: 'Scan an EAN' }, wasm: { purpose: 'Decode it' } }"))
 		expect(classifyAccess(declared, reworded).changes).toEqual([])
+	})
+
+	test('the purpose is quoted and cut, so its words cannot pose as part of the line', () => {
+		const purpose = `Scan) - no change; ${'x'.repeat(200)}`
+		const [line] = classifyAccess(snapshot(), snapshot(withCsp(`{ camera: { purpose: '${purpose}' } }`))).changes
+		expect(line?.line).toBe(`${CAMERA}, for \`${JSON.stringify(purpose).slice(0, 120)}…\``)
 	})
 
 	test('the policy the approved contract gives the proxy is the one the line names', () => {

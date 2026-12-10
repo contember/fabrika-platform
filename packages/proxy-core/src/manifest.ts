@@ -399,7 +399,7 @@ const cspOriginsSchema = z.object({
 	fontSrc: cspDirectiveSchema.default([]),
 	// Only a challenge widget's workers need it, and its one source is `blob:`; absent everywhere else.
 	workerSrc: z.tuple([z.literal(WORKER_BLOB_SOURCE)]).optional(),
-	// Only a contract that declares them; absent everywhere else, so an older proxy refuses only such an entry.
+	// Only a contract that declares them; absent everywhere else. An older proxy's parser refuses the whole manifest.
 	camera: z.literal(true).optional(),
 	wasm: z.literal(true).optional(),
 }).strict() satisfies z.ZodType<CspOrigins, z.ZodTypeDef, unknown>

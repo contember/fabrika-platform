@@ -358,7 +358,7 @@ export interface CspDeclaration {
 	readonly fontSrc?: readonly CspSource[]
 	/** The page may use the camera on its own origin (`camera=(self)`); off unless declared. */
 	readonly camera?: CspFeature
-	/** The page's own scripts may compile WebAssembly (`'wasm-unsafe-eval'`); off unless declared. */
+	/** Any script the page runs may compile WebAssembly (`'wasm-unsafe-eval'`); off unless declared. */
 	readonly wasm?: CspFeature
 }
 

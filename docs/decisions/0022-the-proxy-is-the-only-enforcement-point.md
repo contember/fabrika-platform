@@ -236,8 +236,8 @@ framework and the Cloudflare proxy Worker read them from the one `headerPolicy`.
   attribute, so a contract that names a `frameSrc` widget does not hand it the camera. No form names another origin:
   a cross-origin frame that needs the camera is a third party watching the application's people, which no approval of
   one application's contract should be able to grant.
-- **Rollout.** An older proxy's strict CSP parser refuses an entry that carries either key rather than serve the page
-  without the camera or the WebAssembly it declared; a Zerops namespace pinned to an older proxy source refuses such a
+- **Rollout.** An older proxy's strict parser refuses a whole manifest in which an entry carries either key, rather than
+  serve the page without the camera or the WebAssembly it declared, so Control refuses the deploy before it publishes; a Zerops namespace pinned to an older proxy source refuses such a
   deploy, naming `csp`, until its proxy is re-pinned (the same path as `workerSrc`).
 
 An endpoint that answers a stored file gets the **file treatment** instead. The proxy recognises it by the row the

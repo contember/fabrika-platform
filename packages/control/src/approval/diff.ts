@@ -177,7 +177,7 @@ const closer = (reason: ReviewReason, line: string, effect: AccessEffect = 'wide
 /** The browser capabilities a contract opts into in its `csp` section, in the approval's words. */
 const CSP_FEATURES = [
 	['camera', "use the camera on the application's own origin (`Permissions-Policy: camera=(self)`)"],
-	['wasm', "compile WebAssembly in their own scripts (`script-src 'wasm-unsafe-eval'`)"],
+	['wasm', "compile WebAssembly in any script they run (`script-src 'wasm-unsafe-eval'`)"],
 ] as const
 
 /** The lines one comparison produced, under its rule. */
@@ -391,7 +391,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		const before = baseline.csp[feature]
 		const after = candidate.csp[feature]
 		const lines = before === undefined && after !== undefined
-			? [widening(`The pages may ${what} (${after.purpose})`)]
+			? [widening(`The pages may ${what}, for ${shown(JSON.stringify(after.purpose))}`)]
 			: before !== undefined && after === undefined
 			? [narrowing(`The pages may no longer ${what}`)]
 			: []
