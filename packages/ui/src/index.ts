@@ -1,4 +1,4 @@
-export { AppShell, type AppShellProps, type NavItem } from './AppShell'
+export { AppShell, type AppShellProps, type NavEntry, type NavGroup, type NavItem } from './AppShell'
 export { Button, ButtonLink, type ButtonLinkProps, type ButtonProps, type ButtonSize, type ButtonVariant } from './Button'
 export { Card, type CardProps, Section, type SectionProps } from './Card'
 export { Columns, type ColumnsProps, SidePanel, type SidePanelProps } from './Columns'

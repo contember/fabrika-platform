@@ -4,6 +4,7 @@ import { AppShell } from '../AppShell'
 import { Button, ButtonLink } from '../Button'
 import { FieldList } from '../FieldList'
 import { Checkbox } from '../inputs'
+import { EmptyState } from '../states'
 import { ToastProvider, useToast } from '../Toast'
 import { byText, click, key, mount, type Mounted, query, queryAll } from './dom'
 
@@ -141,6 +142,59 @@ describe('AppShell', () => {
 		const links = queryAll(root, 'nav a', HTMLAnchorElement)
 		expect(links.map((link) => link.getAttribute('aria-current'))).toEqual(['page', null])
 		expect(links[0]?.querySelector('.fui-count-badge')?.textContent).toBe('3')
+	})
+
+	test('a group labels its list; an icon is decorative and the label stays the name', async () => {
+		const icon = <svg data-testid="icon" />
+		mounted = await mount(
+			<AppShell
+				brand="CRM"
+				nav={[
+					{ label: 'Pipeline', href: '/', icon },
+					{ label: 'Sales', items: [{ label: 'Deals', href: '/deals', active: true, icon }, { label: 'Companies', href: '/companies' }] },
+				]}
+			>
+				<p>Body</p>
+			</AppShell>,
+		)
+		const sidebar = query(mounted.container, '.fui-shell__sidebar nav', HTMLElement)
+		const group = query(sidebar, '.fui-shell__nav-group', HTMLLIElement)
+		const list = query(group, 'ul', HTMLUListElement)
+		expect(document.getElementById(list.getAttribute('aria-labelledby') ?? '')?.textContent).toBe('Sales')
+		expect(queryAll(list, 'a', HTMLAnchorElement).map((link) => link.textContent)).toEqual(['Deals', 'Companies'])
+		const links = queryAll(sidebar, 'a', HTMLAnchorElement)
+		expect(links.map((link) => link.getAttribute('aria-current'))).toEqual([null, 'page', null])
+		for (const link of [links[0], links[1]]) {
+			const wrapper = query(link ?? document, '.fui-shell__nav-icon', HTMLElement)
+			expect(wrapper.getAttribute('aria-hidden')).toBe('true')
+			expect(wrapper.querySelector('[data-testid="icon"]')).not.toBeNull()
+		}
+		expect(links[2]?.querySelector('.fui-shell__nav-icon')).toBeNull()
+	})
+
+	test('the drawer repeats the groups with ids of its own', async () => {
+		mounted = await mount(
+			<AppShell brand="CRM" nav={[{ label: 'Sales', items: [{ label: 'Deals', href: '#deals' }] }]}>
+				<p>Body</p>
+			</AppShell>,
+		)
+		await click(query(document.body, '.fui-shell__menu-button', HTMLButtonElement))
+		const labels = queryAll(document.body, '.fui-shell__nav-group-label', HTMLElement)
+		expect(labels.map((label) => label.textContent)).toEqual(['Sales', 'Sales'])
+		expect(new Set(labels.map((label) => label.id)).size).toBe(2)
+		const drawerList = query(document.body, '[role="dialog"] .fui-shell__nav-group ul', HTMLUListElement)
+		expect(drawerList.getAttribute('aria-labelledby')).toBe(labels[1]?.id ?? '')
+	})
+})
+
+describe('EmptyState', () => {
+	test('an icon sits above the title, hidden from assistive technology', async () => {
+		mounted = await mount(<EmptyState icon={<svg data-testid="icon" />} title="No deals" text="Create the first one." />)
+		const icon = query(mounted.container, '.fui-state__icon', HTMLElement)
+		expect(icon.getAttribute('aria-hidden')).toBe('true')
+		expect(icon.nextElementSibling?.textContent).toBe('No deals')
+		await mounted.render(<EmptyState title="No deals" />)
+		expect(mounted.container.querySelector('.fui-state__icon')).toBeNull()
 	})
 })
 

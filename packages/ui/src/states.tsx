@@ -28,12 +28,19 @@ export interface EmptyStateProps {
 	readonly title: ReactNode
 	readonly text?: ReactNode
 	readonly action?: ReactNode
+	/** A decorative illustration above the title, such as an inline `<svg>`; hidden from assistive technology. */
+	readonly icon?: ReactNode
 	readonly className?: string
 }
 
-export function EmptyState({ title, text, action, className }: EmptyStateProps) {
+export function EmptyState({ title, text, action, icon, className }: EmptyStateProps) {
 	return (
 		<div className={classNames('fui-state', 'fui-state--empty', className)}>
+			{icon !== undefined && (
+				<span className="fui-state__icon" aria-hidden="true">
+					{icon}
+				</span>
+			)}
 			<p className="fui-state__title">{title}</p>
 			{text !== undefined && <p className="fui-state__text">{text}</p>}
 			{action !== undefined && <div className="fui-state__action">{action}</div>}
