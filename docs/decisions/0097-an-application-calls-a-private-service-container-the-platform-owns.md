@@ -99,8 +99,8 @@ registry. The platform writes and owns the container; the application reaches it
    - It adds no credential: a service holds none.
    - Another Worker on the account can bind it as a named entrypoint. It then gets a forwarder to the declared origins
      that carries nothing of the application's, which is no more than calling those origins itself.
-5. **What the platform writes, and from what.** `withApplicationRuntime` writes the following for every application on
-   the gate release:
+5. **What the platform writes, and from what.** `withApplicationRuntime` writes the following for every contract
+   application on the gate release:
    - the binding `FABRIKA_SERVICE` → `FabrikaService`, framework-owned and so withheld from handlers;
    - the migration `v0002 new_sqlite_classes: [FabrikaService]`;
    - the `enable_ctx_exports` flag.
@@ -133,8 +133,8 @@ registry. The platform writes and owns the container; the application reaches it
    - **New, changed or resized service.** A new service, a changed image digest and a changed size or instance cap
      are lines of a new review reason, `service`.
    - **Category mode.** Its category takes one mode on a protected environment: `person`. An environment cannot set
-     it to `off` or `plan`, and a plan does not cover it. In production such a run waits for a person whatever else
-     the policy says ([ADR-0083](0083-an-environment-chooses-what-waits-for-approval.md)).
+     it to `off` or `plan`, and a plan does not cover it. On a protected environment (`prod` by default) such a run waits for a person whatever else the policy says, under
+     every preset ([ADR-0083](0083-an-environment-chooses-what-waits-for-approval.md)).
    - **New egress or call site.** A new service egress origin, and a site that newly names a service, are `off-road`
      lines, as a new egress origin or `connect` import is.
    - **Removal.** A removed service or site reference narrows.
@@ -150,7 +150,7 @@ registry. The platform writes and owns the container; the application reaches it
 
 - **What this enables.** An application can run non-JavaScript or CPU-heavy work beside it, privately, without the
   checkout's code meeting the account token. The approver sees which image runs, as a digest, and a person approves
-  every new or changed one in production.
+  every new or changed one on a protected environment (`prod` by default).
 - **What the limits bind: the image, not the application's own code.** The image holds no secret, no IAM, no files
   bucket, no data access and no route. It reaches only the declared origins. It sees every request body the
   application sends it and answers whatever it likes. Choosing, scanning and pinning it is the organization's work.
@@ -181,7 +181,8 @@ registry. The platform writes and owns the container; the application reaches it
     (`security-runtime.md` §1).
   - **Application.** It meets the change when it raises its pin to the gate release: from then its Worker carries
     `v0002` and the rollback limit above. A container is provisioned only once it declares a service.
-- **Docs.** ADR-0086's refusal of containers now covers an authored container only. The security reference pages carry
+- **Docs.** ADR-0086's refusal of containers now covers an authored container only, and ADR-0083's permissive preset
+  leaves `service` at `person`. The security reference pages carry
   this decision as decided, not built, until the implementation lands.
 
 ## Alternatives considered

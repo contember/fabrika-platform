@@ -335,7 +335,9 @@ a special case in the code, and every value stays editable afterwards.
 
 - **Strict**, the default for a new installation and for an environment that becomes protected: the defaults of §1
   and §2. A team tightens it per category with `requesterMayApprove: false`, `approvers: 2` and `stepUp`.
-- **Permissive**: every category `off`, `stepUp` `none` and `deployRequestCommits` `any`. The environment stays
+- **Permissive**: every category `off` but `service`, whose only mode is `person`
+  ([ADR-0097](0097-an-application-calls-a-private-service-container-the-platform-owns.md)), `stepUp` `none` and
+  `deployRequestCommits` `any`. The environment stays
   protected, so its access lines are still classified and recorded, and going back to strict is one step. An agent
   configures, deploys, writes secrets and runs data operations with no approval, with its own credential's authority
   and nothing more.
