@@ -216,6 +216,19 @@ the child rows) or fails the migration: copy each referencing table aside first 
 the same migration. A relation's source or path table cannot be rebuilt this way: Control refuses a rename to its
 name.
 
+From the release after `0.9.0-dev.90`, an action never updates a column its own condition follows a path from: the
+parse refuses a table whose `when.<action>` or `relationWhen.<relation>.<action>` starts a path at a column that
+`<action>` writes, through the `update` list (when it is the table's update action) or a column's own `write`. Such
+an update was judged on the row before the write, so it could re-point the row under a parent the condition refuses.
+The parse names the condition and the column. Rewrite it one of these ways: take the column out of the action's
+writes and move a row by inserting a new one and deleting the old; let another action, whose own condition has no
+path from that column, write it (`columns: { <column>: { write: '<other action>' } }`); or, for a state held through
+a key into a reference table (`update: ['status_id']` beside `when: { 'status_id.final': … }`), keep the state in a
+plain column of the row and test that column instead. A path on a read, insert-only or delete-only action is not
+refused. Control reads every 0.9 prerelease with its own release's reader, so an application on an earlier 0.9
+prerelease meets this rule at its first deploy after the platform upgrade, not only when it raises its pin; the
+running version keeps running.
+
 From the release after `0.9.0-dev.13`, a `memberReveals` entry holds its actions for an `on` or `in` endpoint too, writes included;
 `0.9.0-dev.13` held them for an `over` list's reads only. The declaration and the approval diff do not change, so
 review the actions each `memberReveals` entry lists before raising the pin from `dev.13`, and keep only those its

@@ -1142,7 +1142,7 @@ function parseColumnSet(table: string, input: unknown, column: (name: unknown, f
  * The columns a capability of `action` updates in `model`: the update list for a table update action, and every
  * column that lists it among its own write actions; none for an action that writes nothing here.
  */
-export function updatableBy(model: TableModel, action: string): NameSet {
+export function updatableBy(model: Pick<TableModel, 'actions' | 'update' | 'columnWrites'>, action: string): NameSet {
 	const owned = columnsWrittenBy(model, action)
 	if (!includes(model.actions.update, action)) {
 		return nameSet(owned)
@@ -1162,7 +1162,7 @@ export function updatableBy(model: TableModel, action: string): NameSet {
 }
 
 /** The columns that list `action` among their own write actions. */
-function columnsWrittenBy(model: TableModel, action: string): readonly string[] {
+function columnsWrittenBy(model: Pick<TableModel, 'columnWrites'>, action: string): readonly string[] {
 	const names = ownKeys(model.columnWrites)
 	const columns: string[] = []
 	for (let index = 0; index < names.length; index++) {
@@ -1756,24 +1756,25 @@ function linkTables(parsed: readonly ParsedTable[], vocabulary: VocabularyModel,
 }
 
 /**
- * No update and no column write action writes a column a condition's path starts from. An update that points the row
- * at another row is judged on the row before it only, so it could put the row under a parent the condition refuses (a
- * line under a closed order). A move is judged at its destination as an insert is, so containment needs no rule here.
+ * No action writes a column its own condition follows a path from. An update is judged on the row before the write,
+ * under only the actions that write every column it sets, so such a write could put the row under a parent its own
+ * condition refuses (a line under a closed order). Another action's path does not judge that write, and a move is
+ * judged at its destination as an insert is, so neither needs the rule.
  */
 function checkPathKeysFixed(
-	table: Pick<ParsedTable, 'name' | 'update' | 'columnWrites'>,
+	table: Pick<ParsedTable, 'name' | 'actions' | 'update' | 'columnWrites'>,
 	when: Readonly<Record<string, ConditionModel>>,
 	relationWhen: Readonly<Record<string, Readonly<Record<string, ConditionModel>>>>,
 ): void {
-	const check = (condition: ConditionModel, what: string): void => {
+	const check = (action: string, condition: ConditionModel, what: string): void => {
+		const written = updatableBy(table, action)
 		const paths = readPaths(condition)
 		for (let index = 0; index < paths.length; index++) {
 			const column = paths[index]?.[0]?.from ?? ''
-			const writers = ownEntry(table.columnWrites, column)
-			if (inSet(table.update, column) || (writers !== undefined && writers.length > 0)) {
+			if (inSet(written, column)) {
 				throw new PolicyError(
-					`${table.name}: ${what} follows a path from ${column}, so no update writes ${column}: an update would point the row at rows the condition never judged; remove ${column} from ${
-						inSet(table.update, column) ? 'update' : 'its write actions'
+					`${table.name}: ${what} follows a path from ${column}, which ${action} also updates: the update would point the row at rows the condition never judged; remove ${column} from ${
+						inSet(table.update, column) && includes(table.actions.update, action) ? 'update' : 'its write actions'
 					}, or drop the path`,
 				)
 			}
@@ -1783,7 +1784,7 @@ function checkPathKeysFixed(
 	for (let index = 0; index < actions.length; index++) {
 		const action = actions[index] ?? ''
 		const condition = ownEntry(when, action)
-		if (condition !== undefined) check(condition, `when.${action}`)
+		if (condition !== undefined) check(action, condition, `when.${action}`)
 	}
 	const relations = ownKeys(relationWhen)
 	for (let index = 0; index < relations.length; index++) {
@@ -1793,7 +1794,7 @@ function checkPathKeysFixed(
 		for (let position = 0; position < narrowed.length; position++) {
 			const action = narrowed[position] ?? ''
 			const condition = ownEntry(conditions, action)
-			if (condition !== undefined) check(condition, `relationWhen.${relation}.${action}`)
+			if (condition !== undefined) check(action, condition, `relationWhen.${relation}.${action}`)
 		}
 	}
 }

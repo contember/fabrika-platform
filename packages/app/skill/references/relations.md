@@ -232,9 +232,14 @@ export const tables = defineTables(vocabulary, columns)({
   the lines' write condition refuses an insert, update or delete of a line once its order is closed. A dimension or
   child table's path never reaches an application table, and an application table's `some` never reads a dimension
   or child table's rows. A view's path starts at its parent column, which needs no foreign key.
-- The column a path starts from is never written while a `when` follows it: the policy refuses it in `update` and as
-  a column's `write` (re-pointing a line would move it under a closed order unjudged). Insert a new row instead. An
-  insert locks the rows its path reads until it commits; an update or a delete does not, so an order that closes
+- An action never updates the column its own `when` follows a path from: the policy refuses that column in the
+  action's `update` list or `write` (a line re-pointed at a closed order would be judged only under its old order).
+  To move a line, insert a new one and delete the old, or let another action, whose own condition has no such path,
+  write the key. The rule also covers a key into a reference table: `update: ['status_id']` beside
+  `when: { 'status_id.final': { eq: false } }` on the same action is refused, so keep such a state in a plain column of
+  the row (`status` with `in`/`notIn`) instead. A path on a read, insert-only or delete-only action, or on another
+  action than the one that writes the key, is accepted.
+- An insert locks the rows its path reads until it commits; an update or a delete does not, so an order that closes
   concurrently can still see one last change to its line commit.
 - `{ some: { <table>: <condition> } }` holds when a row of `<table>` whose single-column foreign key names this row
   meets the condition, `none` when no such row does: on `projects`, `{ some: { tasks: { done: { eq: false } } } }` is

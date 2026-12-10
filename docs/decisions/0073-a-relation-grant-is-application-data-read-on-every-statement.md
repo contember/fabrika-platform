@@ -130,11 +130,15 @@ rows followed by a path from them. A condition's path follows at most three fore
 the `some` and every hop inside it counted together. A hop's subquery reads its target unscoped, so a hop follows only
 a row's own container or parent column, a foreign key that also holds every ancestor the two tables share and
 references the target's key, a key into a reference table, or, from an application table, a key into another
-application table, since neither has a tenant. No update and no column write action writes the column a path
-starts from, so a write never re-points a row past its condition; the parent's state then holds its children to the
-condition on every write, an insert locking the path rows until it commits. An update or a delete takes no such lock,
-for any path, so a concurrent change of the parent can still land between its statement and its commit; a `some` follows such a key backwards, but never one into a reference
-table, whose row every tenant's rows name: it reads only rows of the named row's own tenant. Every hop also
+application table, since neither has a tenant; a `some` follows such a key backwards (between two application tables
+too), but never one into a reference table, whose row every tenant's rows name: it reads only rows of the named row's
+own tenant. An action never updates the column its own condition follows a path from, through its update list or a
+column's write: an update is judged on the row before the write, so it could re-point the row under a parent the
+condition refuses. A parent's state then holds its children to the condition on every write of that action. The same
+rule keeps a state held through a key into a reference table (`update: ['status_id']` beside `when: { 'status_id.final':
+… }` on one action) out of the action's own update; such a state is a plain column of the row. An update or a delete
+takes no lock on the rows its paths read, for any path, so a concurrent change of the parent can still land between
+its statement and its commit. Every hop also
 needs a single-column foreign key on its column, which the subquery follows: along a containment chain that is a second
 foreign key beside the composite one that holds the tenant, so a table with only `(project_id, org_id) references
 projects (id, org_id)` takes no path through `project_id`. The composite key that holds the tenant, the covering key of a
@@ -146,8 +150,10 @@ nested at most four deep under a reveal. A child view's parent column is such a 
 ([ADR-0072](0072-a-view-is-a-read-only-table.md)). An insert's condition is judged on the inserted row; one with a path,
 on the written row in the insert's transaction, every row on its paths locked `FOR SHARE` first, and a refusal fails
 the transaction. A `some` there reads rows that existed before the insert: it follows a path first, takes no `some` of
-the inserted table's rows at any depth (judged after the write, one would count the inserted row itself), and every row naming
-the row the path reached is locked too, so a row inserted meanwhile can only make it truer. It takes no `none`, no
+the inserted table's rows at any depth (judged after the write, one would count the inserted row itself), and a row
+inserted meanwhile can only make it truer. The lock reads one row per step, though, so only one of the rows naming the
+row the path reached is locked: a concurrent transaction can still change or delete the only one that meets the
+test, a known gap. It takes no `none`, no
 `some` under `not` and no `some` of the rows naming the inserted row: a row inserted before the commit could turn the
 first two false, which no lock holds, and no row names the third yet. A move puts a row into its target as an insert
 does, so the target's insert condition judges the moved row the same way, after the update in its transaction (and

@@ -58,9 +58,11 @@ interface Conditions {
 	/** What the lines' updates write; by default only the quantity. */
 	readonly update?: readonly ('qty' | 'order_id')[]
 	readonly orderWriters?: readonly ('lines.write' | 'lines.move')[]
+	/** The lines' read condition, which judges no write. */
+	readonly read?: ConditionPolicy<'id' | 'order_id' | 'qty'>
 }
 
-function tablesWith(lines: ConditionPolicy<'id' | 'order_id' | 'qty'>, { orders, notes, update = ['qty'], orderWriters }: Conditions = {}) {
+function tablesWith(lines: ConditionPolicy<'id' | 'order_id' | 'qty'>, { orders, notes, update = ['qty'], orderWriters, read }: Conditions = {}) {
 	return defineTables(vocabulary, columns)({
 		shops: { scope: { dimension: 'shop' }, actions: { read: 'orders.read' }, version: 'version' },
 		orders: {
@@ -74,7 +76,7 @@ function tablesWith(lines: ConditionPolicy<'id' | 'order_id' | 'qty'>, { orders,
 			actions: { read: 'orders.read', insert: 'lines.write', update: 'lines.write', delete: 'lines.write' },
 			insert: ['order_id', 'qty'],
 			update,
-			when: { 'lines.write': lines },
+			when: { 'lines.write': lines, ...(read === undefined ? {} : { 'orders.read': read }) },
 			...(orderWriters === undefined ? {} : { columns: { order_id: { write: orderWriters } } }),
 		},
 		notes: {
@@ -156,16 +158,6 @@ describe("an application table's condition along a key into another application 
 		])
 	})
 
-	test('an update that names the order is refused before it reaches the database, so a line never moves under a closed order', async () => {
-		await expect(lines('lines.write', 'order_lines.update', 'l-open', { order_id: 'o-closed' })).rejects.toThrow(
-			'order_id is not an update column of order_lines (update columns: qty)',
-		)
-		expect(stored()).toEqual([
-			{ id: 'l-closed', order_id: 'o-closed', qty: 1 },
-			{ id: 'l-open', order_id: 'o-open', qty: 1 },
-		])
-	})
-
 	test('closing the order freezes its lines from the next statement on', async () => {
 		await lines('orders.close', 'orders.update', 'o-open', { closed: 1 })
 		await expect(lines('lines.write', 'order_lines.update', 'l-open', { qty: 7 })).rejects.toThrow('order_lines not found')
@@ -193,17 +185,24 @@ describe("an application table's condition along a key into another application 
 	})
 })
 
-describe('the policy keeps the column a path starts from out of every write', () => {
+describe("the policy keeps the column an action's own path starts from out of that action's writes", () => {
 	const refusal = (writer: string) =>
-		`order_lines: when.lines.write follows a path from order_id, so no update writes order_id: an update would point the row at rows the condition never judged; remove order_id from ${writer}, or drop the path`
+		`order_lines: when.lines.write follows a path from order_id, which lines.write also updates: the update would point the row at rows the condition never judged; remove order_id from ${writer}, or drop the path`
 
-	test('an update list that names it is refused, and an upsert, which updates that list, with it', () => {
+	test('the update list of the action whose condition follows the path is refused, and with it an upsert, which updates that list', () => {
 		expect(() => tablesWith(OPEN, { update: ['qty', 'order_id'] })).toThrow(refusal('update'))
 	})
 
-	test('a column write action on it is refused', () => {
-		expect(() => tablesWith(OPEN, { orderWriters: ['lines.move'] })).toThrow(refusal('its write actions'))
+	test('a column write that lists that action is refused', () => {
 		expect(() => tablesWith(OPEN, { orderWriters: ['lines.move', 'lines.write'] })).toThrow(refusal('its write actions'))
+	})
+
+	test('another action, whose own condition has no path, may write the key: its update is judged under it alone', () => {
+		expect(() => tablesWith(OPEN, { orderWriters: ['lines.move'] })).not.toThrow()
+	})
+
+	test('a path on a read action judges no write, so the key stays in update', () => {
+		expect(() => tablesWith({ qty: { gt: 0 } }, { update: ['qty', 'order_id'], read: OPEN })).not.toThrow()
 	})
 
 	test('a some of the rows naming the row starts from its key, which no update writes', () => {
@@ -214,7 +213,6 @@ describe('the policy keeps the column a path starts from out of every write', ()
 		expect(() => tablesWith(OPEN)).not.toThrow()
 		// Without a path, the key is an ordinary column: an update or its own write action writes it.
 		expect(() => tablesWith({ qty: { gt: 0 } }, { update: ['qty', 'order_id'] })).not.toThrow()
-		expect(() => tablesWith({ qty: { gt: 0 } }, { orderWriters: ['lines.move'] })).not.toThrow()
 	})
 })
 
