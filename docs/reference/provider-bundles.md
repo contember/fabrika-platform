@@ -817,7 +817,9 @@ files bucket the platform gives a contract application is the platform's: Contro
 one Control created itself. Nothing reads or writes another application's state namespace: no application may create
 or bind a resource named like its own state namespace, `<prefix><app>-state` of any application of the installation,
 or a custom state namespace Control records for any of its Cloudflare deployments (sent with each job as
-`stateNamespaces`, under the installation's prefix).
+`stateNamespaces`, under the installation's prefix). An application id registered later has a default state namespace
+no registry lists yet, so no application declares a KV namespace whose title ends in `-state`: that application's first
+deploy would read what the earlier one wrote there as its own records.
 
 A Cloudflare installation turns on Workers traces with `FABRIKA_CLOUDFLARE_TRACE_SAMPLING`, a variable of its GitHub
 Environment: a head sampling rate from 0 to 1 with at most six decimal places (`0` turns traces off). IAM's Worker

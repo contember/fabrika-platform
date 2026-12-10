@@ -61,6 +61,7 @@ import {
 	generateWranglerConfigs,
 	type NameReference,
 	nameReferences,
+	STATE_NAMESPACE_SUFFIX,
 	type StateNamespaceOwner,
 } from './bounds'
 import { runnerWorkerGraph } from './checkout'
@@ -132,7 +133,7 @@ export const workerDir = (config: CloudflareAppConfig, cwd: string): string => r
  * call cannot drift. An empty CLOUDFLARE_STATE_NAMESPACE means unset, never an empty oblaka state namespace.
  */
 const baseStateNamespace = (config: CloudflareAppConfig, run: CloudflareDeployRun): string =>
-	run.stateNamespace === undefined || run.stateNamespace === '' ? `${config.id}-state` : run.stateNamespace
+	run.stateNamespace === undefined || run.stateNamespace === '' ? `${config.id}${STATE_NAMESPACE_SUFFIX}` : run.stateNamespace
 
 /** The state namespace the run provisions with: two installations in one account keep their state apart. */
 const stateNamespace = (config: CloudflareAppConfig, run: CloudflareDeployRun): string => `${namePrefixOf(run)}${baseStateNamespace(config, run)}`
