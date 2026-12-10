@@ -57,6 +57,7 @@ import {
 	assertStateNamespace,
 	type DeploymentBounds,
 	frameworkValues,
+	type GeneratedResource,
 	generateWranglerConfigs,
 } from './bounds'
 import { runnerWorkerGraph } from './checkout'
@@ -91,6 +92,7 @@ import {
 	PROXY_MANIFEST_DEFINE,
 	proxyManifestJson,
 } from './proxy'
+import { assertResourcesOwned } from './resource-ownership'
 import { CHECKOUT_INSTALL_ARGS, type LocationHint, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
 import { defaultReconcileSchema } from './schema'
 import { type AssetMount, assetMounts, SPA_ASSETS, SPA_ASSETS_DIRECTORY, stageSpaAssets } from './spa-assets'
@@ -822,6 +824,8 @@ interface StepEnv {
 	readonly prebuilt: { readonly main: string } | null
 	/** How late, in seconds, the deployment of the config's own Worker lets its objects take up the new code; null: wrangler's default. */
 	readonly codeUpdateDelay: number | null
+	/** Every resource the run applies, from the generation checked before any step. */
+	readonly resources: readonly GeneratedResource[]
 	generatedConfigs: readonly GeneratedConfig[]
 }
 
@@ -897,17 +901,26 @@ const assertOwnedDomain = async (env: StepEnv): Promise<void> => {
  * Refuse a Worker the deploy would upload over that this installation does not own: the application Worker and its proxy
  * are checked by their remote names before any resource is provisioned, migrated or uploaded.
  */
-const assertOwnedWorkers = async (env: StepEnv, stateNamespace: string): Promise<void> => {
+/**
+ * Before any resource: the run takes over no Worker and adopts no D1 database, KV namespace, R2 bucket or queue the
+ * installation does not own (`worker-ownership.ts`, `resource-ownership.ts`).
+ */
+const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: string): Promise<void> => {
 	const { run, bounds } = env
 	const scripts = [`${runRemoteEnv(run)}-${applicationWorker(env.worker).options.name}`, ...(bounds.proxy === null ? [] : [bounds.proxy])]
 	if (run.dryRun) {
-		run.log(`  [dry-run] would check that this installation owns any existing Worker of ${scripts.join(', ')}`)
+		run.log(`  [dry-run] would check that this installation owns any existing Worker of ${scripts.join(', ')} and any resource it adopts`)
 		return
 	}
 	assertRunning(run.signal)
 	const api = { accountId: env.credentials.accountId, apiToken: env.credentials.apiToken, fetch: env.cf.cloudflareApi }
 	const issuer = managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? ''
-	await assertWorkersOwned(api, issuer, scripts, { namespace: stateNamespace, env: runRemoteEnv(run) }, run.signal)
+	const state = { namespace: stateNamespace, env: runRemoteEnv(run) }
+	const marked = await assertWorkersOwned(api, issuer, scripts, state, run.signal)
+	// The files bucket is named by Control's pointer, which records it, and a relocated one Control created itself.
+	const filesBucket = filesBucketName(run.appId, run.filesLocation ?? null)
+	const platformNamed = new Set(env.resources.filter((item) => item.kind === 'r2_bucket' && item.name === filesBucket).map((item) => item.remote))
+	await assertResourcesOwned(api, { resources: env.resources, state, marked, platformNamed }, run.signal)
 }
 
 /**
@@ -1000,7 +1013,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			// Before any resource or migration: an application takes over no Worker of another installation or outside
 			// Fabrika, and no hostname another Worker or a DNS record holds.
 			if (env.platformResources === 'refuse') {
-				await assertOwnedWorkers(env, stateNamespace(config, run))
+				await assertOwnedWorkersAndResources(env, stateNamespace(config, run))
 				await assertOwnedDomain(env)
 			}
 			assertRunning(signal)
@@ -1304,6 +1317,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const bounds: DeploymentBounds = {
 		env: run.env,
 		namePrefix: namePrefixOf(run),
+		stateNamespace: stateNamespace(loaded.config, run),
 		...(run.domain === undefined ? {} : { domain: run.domain }),
 		cwd: dir,
 		platformResources,
@@ -1321,7 +1335,8 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	}
 	// The name before the prefix: a platform namespace is refused whatever installation the run belongs to.
 	assertStateNamespace(baseStateNamespace(loaded.config, run), platformResources)
-	assertGeneration(await generateWranglerConfigs(worker, runRemoteEnv(run)), bounds)
+	const generation = await generateWranglerConfigs(worker, runRemoteEnv(run))
+	assertGeneration(generation, bounds)
 	const env: StepEnv = {
 		config: loaded.config,
 		schema,
@@ -1349,6 +1364,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		spaAssets,
 		prebuilt: options.prebuilt ?? null,
 		codeUpdateDelay: platformResources === 'refuse' ? APPLICATION_CODE_UPDATE_DELAY_S : (options.codeUpdateDelay ?? null),
+		resources: generation.resources,
 		generatedConfigs: [],
 	}
 	const result = await runSteps(buildPlan(loaded.config, worker, env.checks), run, (step) => runStep(step, env))

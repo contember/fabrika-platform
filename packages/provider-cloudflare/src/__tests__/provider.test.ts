@@ -1696,6 +1696,29 @@ describe("another application's names (ADR-0048)", () => {
 		expect(rec.provisions).toHaveLength(0)
 	})
 
+	test("no application creates or binds an application's oblaka state namespace", async () => {
+		// App `prod-x`'s state namespace is `prod-x-state`; `demo` in env `prod` declaring KV `x-state` would create it
+		// before `prod-x`'s first deploy and plant ownership records there.
+		const apps: readonly AppEnvironment[] = [...installationApps, { app: 'prod-x', env: 'stage' }]
+		await expect(deploy(rec, binding({ CACHE: new KVNamespace({ name: 'x-state' }) }), { env: 'prod', installationApps: apps })).rejects.toThrow(
+			'cloudflare: KV namespace `x-state` becomes `prod-x-state`, the oblaka state namespace of application `prod-x`; it records what that application owns, so no application creates or binds it',
+		)
+		// The deployment's own namespace too, whatever it is named, and under the installation's prefix.
+		await expect(deploy(rec, binding({ CACHE: new KVNamespace({ name: 'cf-state' }) }), { env: 'demo', stateNamespace: 'demo-cf-state' })).rejects
+			.toThrow('becomes `demo-cf-state`, the oblaka state namespace of application `demo`')
+		await expect(
+			deploy(rec, binding({ CACHE: new KVNamespace({ name: 'x-state' }) }), { env: 'prod', namePrefix: 'stg-', installationApps: apps }),
+		).rejects.toThrow('becomes `stg-prod-x-state`, the oblaka state namespace of application `prod-x`')
+		// Through a raw binding as well as a resource.
+		const raw = await deploy(rec, binding({ RAW: emitting({ r2_buckets: [{ binding: 'FILES', bucket_name: 'prod-x-state' }] }) }), {
+			env: 'prod',
+			installationApps: apps,
+		})
+			.then(() => 'deployed', (error: unknown) => (error instanceof Error ? error.message : String(error)))
+		expect(raw).toContain('binds R2 bucket `prod-x-state`, the oblaka state namespace of application `prod-x`')
+		expect(rec.provisions).toHaveLength(0)
+	})
+
 	test("another application's name is refused whatever binding writes it into the generated config", async () => {
 		const probes: ReadonlyArray<readonly [Record<string, unknown>, string]> = [
 			[
@@ -3317,9 +3340,117 @@ describe('a Worker of the account this installation does not own', () => {
 		const seen: string[] = []
 		const cloudflareApi = fakeCloudflareApi({ workers: { 'stage-demo': null }, seen })
 		expect((await deploy(rec, config(), { dryRun: true, managedEnvironment: handed, cloudflareApi })).status).toBe('succeeded')
-		expect(rec.logs).toContain('  [dry-run] would check that this installation owns any existing Worker of stage-demo, stage-demo-proxy')
+		expect(rec.logs).toContain(
+			'  [dry-run] would check that this installation owns any existing Worker of stage-demo, stage-demo-proxy and any resource it adopts',
+		)
 		expect((await deploy(rec, config(), { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
 		expect(seen).toEqual([])
+	})
+})
+
+describe('a D1 database, KV namespace, R2 bucket or queue this installation does not own', () => {
+	// oblaka adopts an existing D1 database, R2 bucket or queue by name when the deployment's state has no record of it.
+	const ISSUER = 'https://iam.example.com'
+	const handed = { FABRIKA_IAM_ISSUER: ISSUER }
+	const binds = (bindings: Worker['options']['bindings'], name = 'demo'): CloudflareAppConfig =>
+		config({ id: name, resources: () => new Worker({ dir: '.', ...PRIVATE, name, compatibility_flags: [], bindings, main: ENTRY }) })
+	const declared = binds({
+		DB: new D1Database({ name: 'demo-db' }),
+		CACHE: new KVNamespace({ name: 'demo-cache' }),
+		UPLOADS: new R2Bucket({ name: 'demo-uploads' }),
+		JOBS: new Queue({ name: 'demo-jobs' }),
+	})
+	const held = {
+		d1: [{ uuid: 'd1-uuid', name: 'stage-demo-db' }],
+		kv: {},
+		r2: ['stage-demo-uploads'],
+		queues: [{ queue_name: 'stage-demo-jobs' }],
+	}
+	const state = (resources: Record<string, unknown>): Record<string, Record<string, string>> => ({
+		'demo-state': { stage: JSON.stringify({ version: 1, resources }) },
+	})
+	const refusal = (described: string, remote: string): string =>
+		`cloudflare: the ${described} \`${remote}\` already exists in the account and this installation does not own it (its state does not record it, and no Worker of this environment that carries its mark binds it); the deploy does not adopt it. Give the resource another name`
+
+	test('each kind the account holds under the name, unrecorded and unbound, is refused before any resource', async () => {
+		const accounts: ReadonlyArray<readonly [Parameters<typeof fakeCloudflareApi>[0], string]> = [
+			[{ d1: held.d1 }, refusal('D1 database', 'stage-demo-db')],
+			[{ kv: { 'stage-demo-cache': {} } }, refusal('KV namespace', 'stage-demo-cache')],
+			[{ r2: held.r2 }, refusal('R2 bucket', 'stage-demo-uploads')],
+			[{ queues: held.queues }, refusal('queue', 'stage-demo-jobs')],
+		]
+		for (const [account, expected] of accounts) {
+			const result = await deploy(rec, declared, { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi(account) })
+			expect(stepError(result, 'provision-resources')).toBe(expected)
+			expect(changedNothing(result.steps)).toBe(true)
+		}
+		expect(rec.provisions).toEqual([])
+	})
+
+	test("what the account does not hold is free, and what the deployment's state records is its own", async () => {
+		expect((await deploy(rec, declared, { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi({}) })).status).toBe('succeeded')
+		const recorded = state({
+			'd1_database:demo-db': { id: 'd1-uuid', name: 'stage-demo-db' },
+			'r2_bucket:demo-uploads': { name: 'stage-demo-uploads' },
+			'queue:demo-jobs': { id: 'q-1', name: 'stage-demo-jobs' },
+		})
+		const result = await deploy(rec, declared, { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi({ ...held, kv: recorded }) })
+		expect(result.status).toBe('succeeded')
+		// Another env's record proves nothing.
+		const otherEnv = { 'demo-state': { prod: recorded['demo-state']?.['stage'] ?? '' } }
+		const refused = await deploy(rec, declared, { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi({ ...held, kv: otherEnv }) })
+		expect(stepError(refused, 'provision-resources')).toBe(refusal('D1 database', 'stage-demo-db'))
+	})
+
+	test('an environment whose state was lost keeps what its own marked Worker binds', async () => {
+		const workers = { 'stage-demo': ISSUER, 'stage-demo-proxy': ISSUER }
+		const workerBindings: Record<string, ReadonlyArray<Record<string, string>>> = {
+			'stage-demo': [
+				{ type: 'd1', name: 'DB', id: 'd1-uuid' },
+				{ type: 'kv_namespace', name: 'CACHE', namespace_id: 'kv-0' },
+				{ type: 'r2_bucket', name: 'UPLOADS', bucket_name: 'stage-demo-uploads' },
+			],
+		}
+		const queues = [{ queue_name: 'stage-demo-jobs', consumers: ['stage-demo'] }]
+		const account = { ...held, queues, kv: { 'stage-demo-cache': {} }, workers, workerBindings }
+		expect((await deploy(rec, declared, { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi(account) })).status).toBe('succeeded')
+		// A Worker of another installation that binds them proves nothing for this one.
+		const foreign = { ...account, workers: { 'stage-demo': 'https://iam.other.example.com' } }
+		const refused = await deploy(rec, declared, { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi(foreign) })
+		expect(stepError(refused, 'provision-resources')).toContain(
+			'the Worker stage-demo already exists in the account and this installation does not own it',
+		)
+	})
+
+	test("two installations in one account: neither adopts the other's database", async () => {
+		// Installation A deployed `demo` in `stage`: its state records `stage-demo-db`, and its Worker binds it.
+		const accountOfA = {
+			d1: held.d1,
+			kv: state({ 'd1_database:demo-db': { id: 'd1-uuid', name: 'stage-demo-db' } }),
+			workers: { 'stage-demo': ISSUER, 'stage-demo-proxy': ISSUER },
+			workerBindings: { 'stage-demo': [{ type: 'd1', name: 'DB', id: 'd1-uuid' }] },
+		}
+		const otherIssuer = { FABRIKA_IAM_ISSUER: 'https://iam.b.example.com' }
+		// B, without a prefix, deploys `other`, which names A's database: B's state does not record it, and none of B's
+		// Workers binds it.
+		const naming = binds({ DB: new D1Database({ name: 'demo-db' }) }, 'other')
+		const refused = await deploy(rec, naming, { appId: 'other', managedEnvironment: otherIssuer, cloudflareApi: fakeCloudflareApi(accountOfA) })
+		expect(stepError(refused, 'provision-resources')).toBe(refusal('D1 database', 'stage-demo-db'))
+		expect(rec.provisions).toEqual([])
+		// B with its prefix deploys `demo` beside A: its database is `stg-stage-demo-db`, which the account does not hold.
+		const prefixed = await deploy(rec, binds({ DB: new D1Database({ name: 'demo-db' }) }), {
+			namePrefix: 'stg-',
+			managedEnvironment: otherIssuer,
+			cloudflareApi: fakeCloudflareApi(accountOfA),
+		})
+		expect(prefixed.status).toBe('succeeded')
+		expect(rec.provisions.map((input) => input.env)).toEqual(['stg-stage'])
+	})
+
+	test("the files bucket Control's pointer names is the platform's, even one Control created by relocating it", async () => {
+		const account = fakeCloudflareApi({ r2: ['stage-demo-files-eeur'] })
+		const result = await deploy(rec, config(), { contract: notesArtifact, filesLocation: 'eeur', managedEnvironment: handed, cloudflareApi: account })
+		expect(result.status).toBe('succeeded')
 	})
 })
 
