@@ -7,7 +7,7 @@ provides: [authentication, authorization, proxy-enforcement]
 requires: [zerops-platform]
 recommends: []
 conflicts: [fabrika-iam, cloudflare-access, auth-password-kv]
-npm: ["@fabrika/app@0.9.0-dev.88", "@fabrika/db@0.9.0-dev.88", "zod@^3.25.76"]
+npm: ["@fabrika/app@0.9.0-dev.89", "@fabrika/db@0.9.0-dev.89", "zod@^3.25.76"]
 status: wip
 sources:
   - where: "packages/app/skill/SKILL.md in fabrika-platform (the `fabrika-app` skill)"
