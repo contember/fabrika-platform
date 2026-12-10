@@ -33,6 +33,7 @@ import {
 	type RunnerOutcomeFile,
 	type RunnerState,
 	type RunnerStatus,
+	STATE_NAMESPACES_ENV,
 	TRACE_SAMPLING_ENV,
 } from '@fabrika/provider-cloudflare/runner'
 import { APPLICATION_CODE_UPDATE_DELAY_S } from '@fabrika/provider-contract'
@@ -584,6 +585,8 @@ export class Runner {
 		env[RUNNER_OUTCOME_FILE_ENV] = this.outcomeFilePath
 		if (this.job.installationApps === undefined) delete env[INSTALLATION_APPS_ENV]
 		else env[INSTALLATION_APPS_ENV] = JSON.stringify(this.job.installationApps)
+		if (this.job.stateNamespaces === undefined) delete env[STATE_NAMESPACES_ENV]
+		else env[STATE_NAMESPACES_ENV] = JSON.stringify(this.job.stateNamespaces)
 		if (this.job.iamService === undefined) delete env[IAM_SERVICE_ENV]
 		else env[IAM_SERVICE_ENV] = this.job.iamService
 		if (this.job.traceSampling === undefined) delete env[TRACE_SAMPLING_ENV]

@@ -229,7 +229,10 @@ this one import.
     whatever the installation uses) and no other application's name. The bound is on the REMOTE name: an env name
     may contain `-`, so env `prod-propustka` + Worker `worker` lands on IAM's `prod-propustka-worker`; a remote name
     that equals or ends with `-<platform name>` is refused. The state namespace is matched exactly, because
-    `KVStateStorage` uses it verbatim;
+    `KVStateStorage` uses it verbatim. No name may be an application's oblaka state namespace either: the run's own
+    (`DeploymentBounds.stateNamespace`), `<prefix><app>-state` of any application of the installation, or a custom
+    one Control records for any Cloudflare deployment (`CloudflareRunnerJob.stateNamespaces` →
+    `DeploymentBounds.stateNamespaces`), because the state is the ownership record the guards below read;
   - an application config has no `routes`, and `workers_dev` and `preview_urls` are `false`. Cloudflare turns
     both URLs on by default. Only the proxy the deployer built is routed, and only on the run's own domain.
     A runner deploy runs no repository code beside the account token (ADR-0086), so this holds against the checkout.
@@ -429,6 +432,16 @@ this one import.
   upload, so a first deploy that failed after `provision-resources` leaves a Worker only the state proves. A 404 is
   free. A Worker that carries another issuer is refused whatever the state says: installations without a prefix share
   one state namespace. Both marks are the installation's own records, never the name.
+- **An application deploy adopts no D1 database, KV namespace, R2 bucket or queue the installation does not own**
+  (`src/resource-ownership.ts`, right after the Worker check, same conditions). oblaka adopts one by name when the
+  run's state has no record of it, so for each such resource the run applies (from the open-time generation,
+  `StepEnv.resources`) that the state does not record under `<kind>:<declared name>`, the deploy looks the remote name up
+  in the account; one that exists is owned only when a Worker the Worker check found carrying the mark binds it (D1 by
+  id, KV by namespace id, R2 by bucket name, a queue as a binding or as its consumer or producer script). The files
+  bucket the platform gives a contract application (`r2_bucket:<filesBucketName>`, only when the run has an application
+  runtime) is exempt: Control's pointer is its record. A marked binding passes a KV namespace, but oblaka creates rather
+  than adopts one, so a lost state still fails there, safely. The state reader is
+  `src/oblaka-state.ts`; never trust a resource by its name alone.
 - **Proxy invocation logs stay disabled.** The reserved handoff callback carries a one-time code in
   its query string, and Cloudflare's automatic invocation metadata is outside the proxy's redaction
   layer. Structured application logs remain enabled and redact request queries.

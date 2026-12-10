@@ -14,6 +14,7 @@ import {
 	parseIamService,
 	parseInstallationApps,
 	parseReturnOrigins,
+	parseStateNamespaces,
 	readApprovedAccess,
 	readDeployValues,
 } from '../command'
@@ -155,6 +156,22 @@ describe('parseInstallationApps', () => {
 		expect(() => parseInstallationApps('notes@prod')).toThrow('FABRIKA_INSTALLATION_APPS is not a JSON array')
 		expect(() => parseInstallationApps('{"notes":"prod"}')).toThrow('is not a JSON array of strings')
 		expect(() => parseInstallationApps('["notes"]')).toThrow('holds `notes`, which is not `<app>@<env>`')
+	})
+})
+
+describe('parseStateNamespaces', () => {
+	test('decodes the custom state namespaces the runner writes, each with the application it belongs to', () => {
+		expect(parseStateNamespaces('[{"deployment":"notes@prod","namespace":"notes-shared-state"}]')).toEqual([
+			{ app: 'notes', namespace: 'notes-shared-state' },
+		])
+		expect(parseStateNamespaces(undefined)).toBeUndefined()
+	})
+
+	test('anything malformed fails the deploy rather than dropping the refusal it feeds', () => {
+		expect(() => parseStateNamespaces('notes')).toThrow('FABRIKA_INSTALLATION_STATE_NAMESPACES is not a JSON array')
+		expect(() => parseStateNamespaces('["notes-state"]')).toThrow('is not a JSON array of `{ deployment, namespace }`')
+		expect(() => parseStateNamespaces('[{"deployment":"notes@prod","namespace":""}]')).toThrow('is not a JSON array of `{ deployment, namespace }`')
+		expect(() => parseStateNamespaces('[{"deployment":"notes","namespace":"x"}]')).toThrow('holds `notes`, which is not `<app>@<env>`')
 	})
 })
 

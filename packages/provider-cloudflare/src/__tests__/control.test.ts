@@ -856,7 +856,11 @@ describe('Cloudflare control provider', () => {
 			apiToken: 'token-1',
 			runnerKey: 'test-runner-key',
 			...sourceOptions,
-			installationApps: async () => [{ app: 'api', env: 'production' }, { app: 'notes', env: 'prod' }],
+			installationApps: async () => [
+				{ app: 'api', env: 'production', target: envelope(cloudflareStoredTargetCodec, {}) },
+				{ app: 'notes', env: 'prod', target: envelope(cloudflareStoredTargetCodec, { stateNamespace: 'notes-shared-state' }) },
+				{ app: 'shop', env: 'prod' },
+			],
 			prepareClone: async (source) => ({ repoUrl: source.repoUrl }),
 			startRun: async (job) => {
 				jobs.push(job)
@@ -865,7 +869,9 @@ describe('Cloudflare control provider', () => {
 			cancelRun: async () => {},
 		})
 		await provider.deploy(deployInput())
-		expect(jobs.map((job) => job.installationApps)).toEqual([['api@production', 'notes@prod']])
+		expect(jobs.map((job) => job.installationApps)).toEqual([['api@production', 'notes@prod', 'shop@prod']])
+		// A custom state namespace travels with its deployment, so the deploy refuses it to every application.
+		expect(jobs.map((job) => job.stateNamespaces)).toEqual([[{ deployment: 'notes@prod', namespace: 'notes-shared-state' }]])
 		expect(cloudflareRunnerJobSchema.safeParse(jobs[0]).success).toBe(true)
 	})
 
@@ -1079,6 +1085,11 @@ describe('Cloudflare control provider', () => {
 			expect(cloudflareRunnerJobSchema.safeParse({ ...valid, operationsOrigin }).success).toBe(false)
 		}
 		expect(cloudflareRunnerJobSchema.safeParse({ ...valid, installationApps: ['notes@prod', 'api@production'] }).success).toBe(true)
+		const stateNamespaces = [{ deployment: 'notes@prod', namespace: 'notes-shared-state' }]
+		expect(cloudflareRunnerJobSchema.safeParse({ ...valid, stateNamespaces }).success).toBe(true)
+		for (const entry of [{ deployment: 'notes', namespace: 'x' }, { deployment: 'notes@prod', namespace: '' }, { deployment: 'notes@prod' }]) {
+			expect(cloudflareRunnerJobSchema.safeParse({ ...valid, stateNamespaces: [entry] }).success).toBe(false)
+		}
 		expect(cloudflareRunnerJobSchema.safeParse({ ...valid, iamService: 'prod-fabrika-iam' }).success).toBe(true)
 		for (const iamService of ['', 'Prod-Iam', '-prod', 'prod iam', 'prod/iam', 'a'.repeat(64)]) {
 			expect(cloudflareRunnerJobSchema.safeParse({ ...valid, iamService }).success).toBe(false)

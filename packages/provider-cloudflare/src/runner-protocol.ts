@@ -29,6 +29,9 @@ export const RUNNER_OUTCOME_FILE_ENV = 'FABRIKA_RUNNER_OUTCOME_FILE'
 /** The executor's copy of `CloudflareRunnerJob.installationApps`: a JSON array of `<app>@<env>`. */
 export const INSTALLATION_APPS_ENV = 'FABRIKA_INSTALLATION_APPS'
 
+/** The executor's copy of `CloudflareRunnerJob.stateNamespaces`: a JSON array of `{ deployment, namespace }`. */
+export const STATE_NAMESPACES_ENV = 'FABRIKA_INSTALLATION_STATE_NAMESPACES'
+
 /** The executor's copy of `CloudflareRunnerJob.crossOrigins`: a JSON array of the environment's exact origins. */
 export const CROSS_ORIGINS_ENV = 'FABRIKA_CROSS_ORIGINS'
 

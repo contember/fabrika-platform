@@ -5,49 +5,22 @@
 
 import { FABRIKA_IAM_ISSUER } from '@fabrika/auth-core'
 import { z } from 'zod'
-import { CF_API, cloudflareResult, scriptUrl, type WorkerSecretsOptions } from './worker-secrets'
+import { accountUrl, type OblakaStateLocation, recordedResources } from './oblaka-state'
+import { cloudflareResult, scriptUrl, type WorkerSecretsOptions } from './worker-secrets'
 
-const settingsSchema = z.object({ bindings: z.array(z.object({ type: z.string(), name: z.string() }).passthrough()) }).passthrough()
+const bindingSchema = z.object({ type: z.string(), name: z.string() }).passthrough()
+const settingsSchema = z.object({ bindings: z.array(bindingSchema) }).passthrough()
 const plainTextSchema = z.object({ type: z.literal('plain_text'), name: z.string(), text: z.string() }).passthrough()
-const namespacesSchema = z.array(z.object({ id: z.string(), title: z.string() }).passthrough())
-const bulkSchema = z.object({ values: z.record(z.string(), z.string().nullable()) }).passthrough()
-const stateSchema = z.object({ resources: z.record(z.string(), z.unknown()) }).passthrough()
 const recordedWorkerSchema = z.object({ id: z.string().min(1), name: z.string() }).passthrough()
 const workerSchema = z.object({ id: z.string(), name: z.string() }).passthrough()
 
-/** Where oblaka keeps the installation's state for the run: the KV namespace titled `namespace`, under the key `env`. */
-export interface OblakaStateLocation {
-	readonly namespace: string
-	readonly env: string
-}
+/** A binding of a Worker's current version, as its settings answer it: its type and name, and the fields of its kind. */
+export type WorkerBinding = z.infer<typeof bindingSchema>
 
-const accountUrl = (options: WorkerSecretsOptions): string => `${CF_API}/accounts/${encodeURIComponent(options.accountId)}`
-
-const parseJson = (text: string): unknown => {
-	try {
-		return JSON.parse(text)
-	} catch {
-		return undefined
-	}
-}
-
-/** The Workers the installation's oblaka state records, by remote name to id. An absent namespace or key records none. */
+/** The Workers the installation's oblaka state records, by remote name to id. */
 async function recordedWorkers(options: WorkerSecretsOptions, state: OblakaStateLocation, signal: AbortSignal): Promise<ReadonlyMap<string, string>> {
-	const what = `reading the oblaka state ${state.namespace}`
-	const listUrl = `${accountUrl(options)}/storage/kv/namespaces?per_page=1000`
-	const namespaces = namespacesSchema.safeParse(await cloudflareResult(options, what, listUrl, { method: 'GET', signal }))
-	if (!namespaces.success) throw new Error(`cloudflare: ${what}: unexpected response`)
-	const namespace = namespaces.data.find((item) => item.title === state.namespace)
-	if (namespace === undefined) return new Map()
-	const bulkUrl = `${accountUrl(options)}/storage/kv/namespaces/${encodeURIComponent(namespace.id)}/bulk/get`
-	const bulk = bulkSchema.safeParse(await cloudflareResult(options, what, bulkUrl, { method: 'POST', json: { keys: [state.env] }, signal }))
-	if (!bulk.success) throw new Error(`cloudflare: ${what}: unexpected response`)
-	const stored = bulk.data.values[state.env]
-	if (stored === undefined || stored === null) return new Map()
-	const parsed = stateSchema.safeParse(parseJson(stored))
-	if (!parsed.success) throw new Error(`cloudflare: ${what}: not an oblaka state`)
 	const workers = new Map<string, string>()
-	for (const [key, value] of Object.entries(parsed.data.resources)) {
+	for (const [key, value] of await recordedResources(options, state, signal)) {
 		if (!key.startsWith('worker:')) continue
 		const worker = recordedWorkerSchema.safeParse(value)
 		if (worker.success) workers.set(worker.data.name, worker.data.id)
@@ -72,7 +45,8 @@ async function workerHasId(options: WorkerSecretsOptions, script: string, id: st
  * deployed carries and no Worker of another installation or outside Fabrika does; or one that carries no such variable
  * at all and that its oblaka state (`state`) records under this name and id, which is how a Worker oblaka created for a
  * deploy that failed before uploading it is known. A missing script is free; without an issuer no mark is this
- * installation's.
+ * installation's. Answers the bindings of each Worker that carries the mark, by name: what the installation's own
+ * Workers of the environment bind is the installation's.
  */
 export async function assertWorkersOwned(
 	options: WorkerSecretsOptions,
@@ -80,8 +54,9 @@ export async function assertWorkersOwned(
 	scripts: readonly string[],
 	state: OblakaStateLocation,
 	signal: AbortSignal,
-): Promise<void> {
+): Promise<ReadonlyMap<string, readonly WorkerBinding[]>> {
 	let recorded: ReadonlyMap<string, string> | undefined
+	const marked = new Map<string, readonly WorkerBinding[]>()
 	for (const script of scripts) {
 		const what = `reading the settings of ${script}`
 		const result = await cloudflareResult(options, what, `${scriptUrl(options, script)}/settings`, { method: 'GET', nullOn: 404, signal })
@@ -91,7 +66,10 @@ export async function assertWorkersOwned(
 		const marks = settings.data.bindings
 			.map((binding) => plainTextSchema.safeParse(binding))
 			.flatMap((parsed) => parsed.success && parsed.data.name === FABRIKA_IAM_ISSUER ? [parsed.data.text] : [])
-		if (issuer !== '' && marks.length === 1 && marks[0] === issuer) continue
+		if (issuer !== '' && marks.length === 1 && marks[0] === issuer) {
+			marked.set(script, settings.data.bindings)
+			continue
+		}
 		// The state proves only a Worker no deploy has marked yet: two installations without a prefix share one state
 		// namespace, so a record never outweighs another installation's mark.
 		if (settings.data.bindings.some((binding) => binding.name === FABRIKA_IAM_ISSUER)) throw notOwned(script)
@@ -100,6 +78,7 @@ export async function assertWorkersOwned(
 		if (id !== undefined && await workerHasId(options, script, id, signal)) continue
 		throw notOwned(script)
 	}
+	return marked
 }
 
 const notOwned = (script: string): Error =>

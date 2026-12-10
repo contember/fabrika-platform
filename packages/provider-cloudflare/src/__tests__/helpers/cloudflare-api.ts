@@ -15,6 +15,22 @@ export interface FakeCloudflareAccount {
 	readonly workerIds?: Readonly<Record<string, string>>
 	/** The account's KV namespaces by title, each key with its stored text (an oblaka state namespace keys its state by env). */
 	readonly kv?: Readonly<Record<string, Readonly<Record<string, string>>>>
+	/**
+	 * The account's D1 databases, R2 buckets and queues; absent, it holds none. A queue lists its consumer and producer
+	 * scripts; `namedConsumers` are answered under `script_name`, the field Cloudflare documents beside the `script` it returns.
+	 */
+	readonly d1?: ReadonlyArray<{ readonly uuid: string; readonly name: string }>
+	readonly r2?: readonly string[]
+	readonly queues?: ReadonlyArray<
+		{
+			readonly queue_name: string
+			readonly consumers?: readonly string[]
+			readonly namedConsumers?: readonly string[]
+			readonly producers?: readonly string[]
+		}
+	>
+	/** Extra bindings of each Worker the account holds, beside its issuer, as its settings answer them. */
+	readonly workerBindings?: Readonly<Record<string, ReadonlyArray<Record<string, string>>>>
 	/** The DNS records of the account's zones. */
 	readonly dnsRecords?: ReadonlyArray<{ readonly name: string; readonly type: string }>
 	/** Every URL asked for, in order. */
@@ -59,6 +75,7 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 				{ type: 'plain_text', name: 'ENVIRONMENT', text: 'prod' },
 				...(issuer === null ? [] : [{ type: 'plain_text', name: 'FABRIKA_IAM_ISSUER', text: issuer }]),
 				{ type: 'secret_text', name: 'FABRIKA_PROXY_SECRET' },
+				...(account.workerBindings?.[script] ?? []),
 			]
 			return Promise.resolve(answer({ bindings, compatibility_date: '2025-05-25' }))
 		}
@@ -83,6 +100,34 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 			const values = account.kv?.[titles[Number(bulk[1])] ?? ''] ?? {}
 			const asked = z.object({ keys: z.array(z.string()) }).parse(JSON.parse(typeof init.body === 'string' ? init.body : '{}'))
 			return Promise.resolve(answer({ values: Object.fromEntries(asked.keys.map((key) => [key, values[key] ?? null])) }))
+		}
+		if (/^\/accounts\/[^/]+\/d1\/database$/.test(path)) {
+			const name = parsed.searchParams.get('name') ?? ''
+			return Promise.resolve(answer((account.d1 ?? []).filter((database) => database.name.includes(name))))
+		}
+		const bucket = /^\/accounts\/[^/]+\/r2\/buckets\/([^/]+)$/.exec(path)
+		if (bucket !== null) {
+			const name = decodeURIComponent(bucket[1] ?? '')
+			return Promise.resolve(
+				(account.r2 ?? []).includes(name)
+					? answer({ name, creation_date: '2026-01-01T00:00:00Z' })
+					: Response.json({ success: false, errors: [{ code: 10006, message: 'The specified bucket does not exist.' }], result: null }, { status: 404 }),
+			)
+		}
+		if (/^\/accounts\/[^/]+\/queues$/.test(path)) {
+			return Promise.resolve(
+				answer(
+					(account.queues ?? []).map((queue) => ({
+						queue_id: `q-${queue.queue_name}`,
+						queue_name: queue.queue_name,
+						consumers: [
+							...(queue.consumers ?? []).map((script) => ({ script, type: 'worker' })),
+							...(queue.namedConsumers ?? []).map((script_name) => ({ script_name, type: 'worker' })),
+						],
+						producers: (queue.producers ?? []).map((script) => ({ script, type: 'worker' })),
+					})),
+				),
+			)
 		}
 		if (path === '/zones') {
 			const name = parsed.searchParams.get('name') ?? ''

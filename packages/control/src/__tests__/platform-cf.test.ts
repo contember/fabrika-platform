@@ -181,23 +181,27 @@ describe("the Cloudflare composition's mail transport", () => {
 })
 
 describe("the Cloudflare composition's registry", () => {
-	test('lists every Cloudflare deployment, and no deployment of another provider', async () => {
+	test('lists every Cloudflare deployment with its stored target, and no deployment of another provider', async () => {
 		const harness = createHarness()
 		try {
 			const registry = harness.repositories.registry
-			const deployments = [['api', 'production', 'cloudflare'], ['api', 'stage', 'cloudflare'], ['notes', 'prod', 'cloudflare'], [
-				'shop',
-				'prod',
-				'zerops',
-			]]
-			for (const [appId = '', env = '', provider = ''] of deployments) {
+			const plain = envelope(cloudflareStoredTargetCodec, {})
+			const shared = envelope(cloudflareStoredTargetCodec, { stateNamespace: 'notes-shared-state' })
+			const deployments: ReadonlyArray<readonly [string, string, string, ProviderEnvelope]> = [
+				['api', 'production', 'cloudflare', plain],
+				['api', 'stage', 'cloudflare', plain],
+				['notes', 'prod', 'cloudflare', shared],
+				['shop', 'prod', 'zerops', plain],
+			]
+			for (const [appId, env, provider, target] of deployments) {
 				if ((await registry.getApp(appId)) === null) await registry.createApp({ id: appId, repoUrl: `github.com/example/${appId}` })
-				await registry.upsertAppEnv({ appId, env, namespaceId: null, provider, providerTargetJson: '{}', providerArtifactJson: '{}' })
+				const providerTargetJson = JSON.stringify(target)
+				await registry.upsertAppEnv({ appId, env, namespaceId: null, provider, providerTargetJson, providerArtifactJson: '{}' })
 			}
 			expect(await cloudflareDeployments(harness.repositories)).toEqual([
-				{ app: 'api', env: 'production' },
-				{ app: 'api', env: 'stage' },
-				{ app: 'notes', env: 'prod' },
+				{ app: 'api', env: 'production', target: plain },
+				{ app: 'api', env: 'stage', target: plain },
+				{ app: 'notes', env: 'prod', target: shared },
 			])
 		} finally {
 			harness.sqlite.close()
