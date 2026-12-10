@@ -8,11 +8,28 @@ export interface NavItem {
 	readonly href: string
 	readonly active?: boolean
 	readonly count?: number
+	/** A decorative icon before the label, such as an inline `<svg>`; the label stays the link's accessible name. */
+	readonly icon?: ReactNode
+	/** Keeps an item apart from a group, which `items` marks. */
+	readonly items?: never
+}
+
+/** A labelled group of navigation items: the label heads the group, and names its list for assistive technology. */
+export interface NavGroup {
+	readonly label: string
+	readonly items: readonly NavItem[]
+}
+
+export type NavEntry = NavItem | NavGroup
+
+function isNavGroup(entry: NavEntry): entry is NavGroup {
+	return 'items' in entry
 }
 
 export interface AppShellProps {
 	readonly brand: ReactNode
-	readonly nav: readonly NavItem[]
+	/** Items, and groups of items, in order. */
+	readonly nav: readonly NavEntry[]
 	/** The signed-in caller, shown at the end of the top bar. */
 	readonly user?: ReactNode
 	readonly actions?: ReactNode
@@ -35,22 +52,46 @@ export interface AppShellProps {
 // The breakpoint in components.css below which the drawer replaces the sidebar.
 const NARROW_SCREEN = '(max-width: 768px)'
 
-function NavList({ nav, label }: { readonly nav: readonly NavItem[]; readonly label: string }) {
+function NavLink({ item }: { readonly item: NavItem }) {
+	return (
+		<li>
+			<a
+				href={item.href}
+				className={classNames('fui-shell__nav-link', item.active && 'fui-shell__nav-link--active')}
+				aria-current={item.active ? 'page' : undefined}
+			>
+				{item.icon != null && item.icon !== false && (
+					<span className="fui-shell__nav-icon" aria-hidden="true">
+						{item.icon}
+					</span>
+				)}
+				<span className="fui-shell__nav-label">{item.label}</span>
+				{item.count !== undefined && <CountBadge count={item.count} />}
+			</a>
+		</li>
+	)
+}
+
+function NavList({ nav, label }: { readonly nav: readonly NavEntry[]; readonly label: string }) {
+	// The sidebar and the drawer each render the list: the group labels' ids come from each instance.
+	const id = useId()
 	return (
 		<nav className="fui-shell__nav" aria-label={label}>
 			<ul className="fui-shell__nav-list">
-				{nav.map((item) => (
-					<li key={item.href}>
-						<a
-							href={item.href}
-							className={classNames('fui-shell__nav-link', item.active && 'fui-shell__nav-link--active')}
-							aria-current={item.active ? 'page' : undefined}
-						>
-							<span className="fui-shell__nav-label">{item.label}</span>
-							{item.count !== undefined && <CountBadge count={item.count} />}
-						</a>
-					</li>
-				))}
+				{nav.map((entry, index) =>
+					isNavGroup(entry)
+						? (
+							<li key={`group-${index}`} className="fui-shell__nav-group">
+								<span className="fui-shell__nav-group-label" id={`${id}-group-${index}`}>
+									{entry.label}
+								</span>
+								<ul className="fui-shell__nav-list" aria-labelledby={`${id}-group-${index}`}>
+									{entry.items.map((item) => <NavLink key={item.href} item={item} />)}
+								</ul>
+							</li>
+						)
+						: <NavLink key={entry.href} item={entry} />
+				)}
 			</ul>
 		</nav>
 	)

@@ -68,6 +68,13 @@
 	--fui-shadow-lg: 0 12px 32px rgba(17, 21, 30, 0.16), 0 2px 6px rgba(17, 21, 30, 0.08);
 
 	--fui-sidebar-width: 232px;
+	/* A navigation item's icon, and a group's label: `uppercase` and a tracking such as 0.04em give small capitals. */
+	--fui-nav-icon-size: 16px;
+	--fui-nav-group-size: var(--fui-text-xs);
+	--fui-nav-group-transform: none;
+	--fui-nav-group-tracking: normal;
+	/* An empty state's illustration. */
+	--fui-state-icon-size: 32px;
 	/* The navigation drawer on a narrow screen, and how long it takes to slide in. */
 	--fui-drawer-width: 288px;
 	--fui-drawer-duration: 200ms;

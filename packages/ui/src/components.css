@@ -20,24 +20,26 @@
 	box-sizing: inherit;
 }
 
-.fui-app h1,
-.fui-app h2,
-.fui-app h3,
-.fui-app p,
-.fui-app dl,
-.fui-app dd,
-.fui-app ol,
-.fui-app ul,
-.fui-app figure {
+/* Bare elements, inside :where() so they weigh no more than the element: an application's own class wins without
+   repeating .fui-app, and so does every kit rule below. */
+:where(.fui-app) h1,
+:where(.fui-app) h2,
+:where(.fui-app) h3,
+:where(.fui-app) p,
+:where(.fui-app) dl,
+:where(.fui-app) dd,
+:where(.fui-app) ol,
+:where(.fui-app) ul,
+:where(.fui-app) figure {
 	margin: 0;
 }
 
-.fui-app a {
+:where(.fui-app) a {
 	color: var(--fui-accent);
 	text-decoration: none;
 }
 
-.fui-app a:hover {
+:where(.fui-app) a:hover {
 	text-decoration: underline;
 }
 
@@ -89,10 +91,9 @@
 	list-style: none;
 }
 
-.fui-app .fui-shell__nav-link {
+.fui-shell__nav-link {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
 	gap: var(--fui-space-2);
 	min-height: var(--fui-control-height);
 	padding: 0 var(--fui-space-2);
@@ -102,24 +103,60 @@
 	transition: background var(--fui-transition), color var(--fui-transition);
 }
 
-.fui-app .fui-shell__nav-link:hover {
+.fui-shell__nav-link:hover {
 	color: var(--fui-text);
 	background: var(--fui-border);
 	text-decoration: none;
 }
 
-.fui-app .fui-shell__nav-link--active,
-.fui-app .fui-shell__nav-link--active:hover {
+.fui-shell__nav-link--active,
+.fui-shell__nav-link--active:hover {
 	color: var(--fui-accent);
 	background: var(--fui-accent-soft);
 }
 
-.fui-app .fui-shell--nav-filled .fui-shell__nav-link--active,
-.fui-app .fui-shell--nav-filled .fui-shell__nav-link--active:hover,
-.fui-app.fui-shell--nav-filled .fui-shell__nav-link--active,
-.fui-app.fui-shell--nav-filled .fui-shell__nav-link--active:hover {
+.fui-shell--nav-filled .fui-shell__nav-link--active,
+.fui-shell--nav-filled .fui-shell__nav-link--active:hover {
 	color: var(--fui-accent-contrast);
 	background: var(--fui-accent);
+}
+
+/* The label takes the row, so a count sits at its end. */
+.fui-shell__nav-label {
+	flex: 1;
+	min-width: 0;
+}
+
+.fui-shell__nav-icon {
+	display: inline-flex;
+	flex: none;
+	width: var(--fui-nav-icon-size);
+	height: var(--fui-nav-icon-size);
+}
+
+.fui-shell__nav-icon > svg {
+	width: 100%;
+	height: 100%;
+}
+
+.fui-shell__nav-group {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	margin-top: var(--fui-space-3);
+}
+
+.fui-shell__nav-group:first-child {
+	margin-top: 0;
+}
+
+.fui-shell__nav-group-label {
+	padding: var(--fui-space-1) var(--fui-space-2);
+	font-size: var(--fui-nav-group-size);
+	font-weight: var(--fui-weight-semibold);
+	color: var(--fui-text-muted);
+	text-transform: var(--fui-nav-group-transform);
+	letter-spacing: var(--fui-nav-group-tracking);
 }
 
 .fui-shell--nav-filled .fui-shell__nav-link--active .fui-count-badge {
@@ -260,7 +297,7 @@
 	margin-bottom: var(--fui-space-6);
 }
 
-.fui-app .fui-page-header__back {
+.fui-page-header__back {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--fui-space-1);
@@ -624,7 +661,8 @@
 	transition: background var(--fui-transition), border-color var(--fui-transition), color var(--fui-transition);
 }
 
-.fui-app a.fui-button {
+a.fui-button,
+a.fui-button:hover {
 	text-decoration: none;
 }
 
@@ -648,7 +686,6 @@
 	font-size: var(--fui-text-sm);
 }
 
-.fui-app .fui-button--primary,
 .fui-button--primary {
 	color: var(--fui-accent-contrast);
 	background: var(--fui-accent);
@@ -658,7 +695,6 @@
 	background: var(--fui-accent-hover);
 }
 
-.fui-app .fui-button--secondary,
 .fui-button--secondary {
 	color: var(--fui-text);
 	background: var(--fui-surface);
@@ -670,7 +706,6 @@
 	background: var(--fui-surface-muted);
 }
 
-.fui-app .fui-button--ghost,
 .fui-button--ghost {
 	color: var(--fui-text-muted);
 	background: transparent;
@@ -681,7 +716,6 @@
 	background: var(--fui-surface-muted);
 }
 
-.fui-app .fui-button--danger,
 .fui-button--danger {
 	color: var(--fui-accent-contrast);
 	background: var(--fui-danger);
@@ -1480,6 +1514,18 @@
 	padding: var(--fui-space-8) var(--fui-space-4);
 	text-align: center;
 	color: var(--fui-text-muted);
+}
+
+.fui-state__icon {
+	display: inline-flex;
+	width: var(--fui-state-icon-size);
+	height: var(--fui-state-icon-size);
+	margin-bottom: var(--fui-space-1);
+}
+
+.fui-state__icon > svg {
+	width: 100%;
+	height: 100%;
 }
 
 .fui-state__title {

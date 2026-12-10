@@ -99,6 +99,17 @@ describe('the stylesheet', () => {
 		expect(components).toContain(rule)
 	})
 
+	// An application's override of a kit class must not need `.fui-app` in front: the bare-element resets weigh no more
+	// than the element, and no component rule leans on the prefix.
+	test('the element resets sit in :where(.fui-app), and no component rule is prefixed with .fui-app', () => {
+		expect(components).toMatch(/:where\(\.fui-app\) figure \{\s*margin: 0;/)
+		expect(components).toMatch(/:where\(\.fui-app\) a \{\s*color: var\(--fui-accent\);/)
+		expect(components).toMatch(/:where\(\.fui-app\) a:hover \{/)
+		const selectors = (components.match(/^\t*\.fui-app\b.*$/gm) ?? []).map((line) => line.trim().replace(/\s*[,{]$/, ''))
+		const allowed = ['.fui-app', '.fui-app *', '.fui-app *::before', '.fui-app *::after', '.fui-app :focus-visible']
+		expect(selectors.filter((selector) => !allowed.includes(selector))).toEqual([])
+	})
+
 	// happy-dom runs no layout, so the narrow shell is checked on the stylesheet: the sidebar leaves the grid (its row
 	// once took half a short page), the top bar holds the menu, and the drawer slides only without reduced motion.
 	test('a narrow screen hides the sidebar for the drawer; reduced motion stops the drawer sliding', () => {

@@ -2,9 +2,10 @@
 
 import type { RpcFetch } from '@fabrika/app/client'
 import { FabrikaProvider, useCaller, useInfiniteQuery, useQuery } from '@fabrika/app/react'
-import { AppShell, EmptyState, type NavItem, ToastProvider } from '@fabrika/ui'
+import { AppShell, EmptyState, type NavEntry, ToastProvider } from '@fabrika/ui'
 import type { ReactNode } from 'react'
 import { api } from './api'
+import { CompanyIcon, ContactIcon, DealIcon, NotFoundIcon, PipelineIcon, TaskIcon } from './icons'
 import { href, router, useRoute } from './routes'
 import { Companies } from './views/companies'
 import { Contacts, ContactView } from './views/contacts'
@@ -31,7 +32,7 @@ function Screen(): ReactNode {
 		case 'tasks':
 			return <Tasks />
 		case undefined:
-			return <EmptyState title="Nothing here" text="This address names no screen of the CRM." />
+			return <EmptyState icon={<NotFoundIcon />} title="Nothing here" text="This address names no screen of the CRM." />
 	}
 }
 
@@ -44,12 +45,17 @@ function Shell(): ReactNode {
 		? pipeline.data.stages.filter((stage) => stage.stage !== 'won' && stage.stage !== 'lost').reduce((sum, stage) => sum + stage.count, 0)
 		: undefined
 	const openTasks = tasks.status === 'success' ? tasks.items.filter((task) => !task.done).length : undefined
-	const nav: readonly NavItem[] = [
-		{ label: 'Pipeline', href: href('pipeline'), active: route?.name === 'pipeline' },
-		{ label: 'Deals', href: href('deals'), active: route?.name === 'deals' || route?.name === 'deal', count: openDeals },
-		{ label: 'Contacts', href: href('contacts'), active: route?.name === 'contacts' || route?.name === 'contact' },
-		{ label: 'Companies', href: href('companies'), active: route?.name === 'companies' },
-		{ label: 'Tasks', href: href('tasks'), active: route?.name === 'tasks', count: openTasks },
+	const nav: readonly NavEntry[] = [
+		{ label: 'Pipeline', href: href('pipeline'), active: route?.name === 'pipeline', icon: <PipelineIcon /> },
+		{
+			label: 'Sales',
+			items: [
+				{ label: 'Deals', href: href('deals'), active: route?.name === 'deals' || route?.name === 'deal', count: openDeals, icon: <DealIcon /> },
+				{ label: 'Companies', href: href('companies'), active: route?.name === 'companies', icon: <CompanyIcon /> },
+				{ label: 'Contacts', href: href('contacts'), active: route?.name === 'contacts' || route?.name === 'contact', icon: <ContactIcon /> },
+			],
+		},
+		{ label: 'Work', items: [{ label: 'Tasks', href: href('tasks'), active: route?.name === 'tasks', count: openTasks, icon: <TaskIcon /> }] },
 	]
 	return (
 		<AppShell
