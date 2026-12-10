@@ -5,8 +5,8 @@ import { useEffect, useRef, useState } from 'react'
  * cached identity. Asks for a display name that will appear on the
  * reviewer's annotations when they land in the canvas author's local view.
  *
- * Identity is persisted in localStorage so the prompt only appears once
- * per browser per share worker origin. The id is a random UUID — never
+ * Identity is kept in the browser storage for the page's lifetime: a shared
+ * canvas runs sandboxed, with no localStorage. The id is a random UUID — never
  * tied to any authenticated account, just enough to group annotations by
  * the same reviewer across revisions.
  */
