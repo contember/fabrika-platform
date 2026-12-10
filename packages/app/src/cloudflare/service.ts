@@ -24,8 +24,9 @@ export interface ServiceContainer {
 	readonly running: boolean
 	start(options: { readonly enableInternet: boolean }): void
 	getTcpPort(port: number): { fetch(request: Request): Promise<Response> }
-	interceptOutboundHttp(host: string, target: unknown): Promise<void>
-	interceptOutboundHttps(host: string, target: unknown): Promise<void>
+	// Lopata implements neither (ADR-0097 §10); without them the container, started without internet, reaches nothing.
+	interceptOutboundHttp?(host: string, target: unknown): Promise<void>
+	interceptOutboundHttps?(host: string, target: unknown): Promise<void>
 	setInactivityTimeout(milliseconds: number): Promise<void>
 }
 
@@ -135,7 +136,8 @@ export async function callService(state: ServiceState, config: ServiceConfig, re
 		const gate = state.exports?.[CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT]
 		for (const origin of config.egress) {
 			if (gate === undefined) throw new Error('ctx.exports has no egress gate')
-			await (origin.protocol === 'https:' ? container.interceptOutboundHttps(origin.host, gate) : container.interceptOutboundHttp(origin.host, gate))
+			const intercept = origin.protocol === 'https:' ? container.interceptOutboundHttps : container.interceptOutboundHttp
+			if (intercept !== undefined) await intercept.call(container, origin.host, gate)
 		}
 		container.start({ enableInternet: false })
 		await container.setInactivityTimeout(SERVICE_IDLE_MS)
