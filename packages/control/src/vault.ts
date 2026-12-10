@@ -342,9 +342,10 @@ export class Vault {
 
 	/**
 	 * MASTER-KEY rotation: re-wrap the DEK of every row this vault's key opens under `newBase64MasterKey`, leaving the
-	 * value ciphertext untouched, in ONE transaction, so an interrupted run changes nothing. A row the new key already
-	 * opens is skipped, so a re-run finishes what a write under the old key left behind; a row neither key opens refuses
-	 * the run before any write. Returns the number of rows it sent a re-wrap for. Opens each value in memory only to tell
+	 * value ciphertext untouched, in ONE `batch`: a transaction on Postgres and on a D1 binding, so an interrupted run
+	 * changes nothing there; over the D1 HTTP API Cloudflare does not say, so a stopped run may leave rows under both keys.
+	 * A row the new key already opens is skipped, so a re-run finishes what a write under the old key or a stopped run
+	 * left behind; a row neither key opens refuses the run before any write. Returns the number of rows it sent a re-wrap for. Opens each value in memory only to tell
 	 * which key seals it; never returns or logs one.
 	 */
 	async reencryptAll(newBase64MasterKey: string): Promise<number> {

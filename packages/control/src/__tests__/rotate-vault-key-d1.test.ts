@@ -237,15 +237,55 @@ describe('the D1 HTTP database', () => {
 		await refused.catch((error: unknown) => expect(String(error)).not.toContain(TOKEN))
 	})
 
-	test('reports a refused query with the API error, not the bound values', async () => {
-		const { sqlite } = createHarness()
-		const db = await open(fakeD1Api(sqlite).fetch)
+	test('refuses a lookup that does not fit one page', async () => {
+		const fetch = (): Promise<Response> =>
+			Promise.resolve(Response.json({ success: true, errors: [], result: [{ uuid: DATABASE_ID, name: DATABASE }], result_info: { total_count: 101 } }))
 
-		const refused = db.prepare('SELECT * FROM no_such_table WHERE id = ?').bind('bound-value').all()
-
-		await expect(refused).rejects.toThrow('querying the D1 database failed: 7500 bad query')
-		await refused.catch((error: unknown) => expect(String(error)).not.toContain('bound-value'))
+		await expect(D1HttpDatabase.open({ accountId: ACCOUNT, apiToken: TOKEN, databaseName: DATABASE, fetch })).rejects.toThrow(
+			'does not fit one page',
+		)
 	})
+
+	test('a refusal names the status and the error codes, never the text, which may echo a value or the token', async () => {
+		const { sqlite } = createHarness()
+		const api = fakeD1Api(sqlite)
+		const fetch = (url: string, init: RequestInit): Promise<Response> =>
+			init.method === 'POST'
+				? Promise.resolve(
+					Response.json({ success: false, result: null, errors: [{ code: 7500, message: `near "bound-value": ${TOKEN}` }] }, { status: 400 }),
+				)
+				: api.fetch(url, init)
+		const db = await open(fetch)
+
+		const refused = db.prepare('SELECT * FROM vault WHERE id = ?').bind('bound-value').all()
+
+		await expect(refused).rejects.toThrow('querying the D1 database failed: HTTP 400, error 7500')
+		await refused.catch((error: unknown) => {
+			expect(String(error)).not.toContain('bound-value')
+			expect(String(error)).not.toContain(TOKEN)
+		})
+	})
+
+	// A failed answer must never read as an empty vault: a census of no rows counts as complete.
+	const failedAnswers: ReadonlyArray<{ readonly name: string; readonly answer: unknown }> = [
+		{ name: 'a failed envelope', answer: { success: false, errors: [], result: [{ success: true, results: [], meta: { changes: 0 } }] } },
+		{ name: 'a failed statement', answer: { success: true, errors: [], result: [{ success: false, meta: { changes: 0 } }] } },
+		{ name: 'a statement without rows', answer: { success: true, errors: [], result: [{ success: true, meta: { changes: 0 } }] } },
+		{ name: 'no result for the statement', answer: { success: true, errors: [], result: [] } },
+		{ name: 'no result at all', answer: { success: true, errors: [] } },
+	]
+	for (const { name, answer } of failedAnswers) {
+		test(`a census over ${name} fails instead of reporting complete`, async () => {
+			const { sqlite } = await installation()
+			const api = fakeD1Api(sqlite)
+			const fetch = (url: string, init: RequestInit): Promise<Response> =>
+				init.method === 'POST' ? Promise.resolve(Response.json(answer)) : api.fetch(url, init)
+			const db = await open(fetch)
+
+			await expect(rotateVaultKey({ db, currentKey: OLD, newKey: NEW, check: true, log: quiet })).rejects.toBeInstanceOf(D1HttpError)
+			await expect(rotateVaultKey({ db, currentKey: OLD, newKey: NEW, check: false, log: quiet })).rejects.toBeInstanceOf(D1HttpError)
+		})
+	}
 })
 
 describe('connectVaultDatabase', () => {

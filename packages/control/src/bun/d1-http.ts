@@ -30,21 +30,24 @@ export class D1HttpError extends Error {
 const envelopeSchema = z.object({
 	success: z.boolean(),
 	result: z.unknown(),
-	errors: z.array(z.object({ code: z.number().optional(), message: z.string() }).passthrough()).nullish(),
+	errors: z.array(z.object({ code: z.number().optional() }).passthrough()).nullish(),
+	result_info: z.object({ total_count: z.number().int().min(0) }).passthrough().nullish(),
 })
 const databasesSchema = z.array(z.object({ uuid: z.string().min(1), name: z.string() }).passthrough())
-const queryResultsSchema = z.array(
-	z.object({
-		results: z.array(z.record(z.unknown())).optional(),
-		success: z.boolean().optional(),
-		meta: z.object({ changes: z.number().int().min(0).optional() }).passthrough().optional(),
-	}).passthrough(),
-)
+/** The page size the database lookup asks for; a lookup that does not fit one page is refused. */
+const LOOKUP_PAGE_SIZE = 100
 
-/** The answer of the query endpoint, one result per statement, in order. */
-interface QueryAnswer<T> {
-	readonly result: ReadonlyArray<{ readonly results?: T[]; readonly meta?: { readonly changes?: number } }>
-}
+const isRow = (value: unknown): boolean => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** One result per statement, in order, each a statement D1 ran: its rows (an empty list for a write) and its changes. */
+const queryResultsSchema = <T>() =>
+	z.array(
+		z.object({
+			success: z.literal(true),
+			results: z.array(z.custom<T>(isRow)),
+			meta: z.object({ changes: z.number().int().min(0) }).passthrough(),
+		}).passthrough(),
+	)
 
 interface QueryResult<T> {
 	readonly results: T[]
@@ -89,10 +92,14 @@ export class D1HttpDatabase implements SqlDatabase {
 	static async open(options: D1HttpOptions): Promise<D1HttpDatabase> {
 		const account = `${CF_API}/accounts/${encodeURIComponent(options.accountId)}`
 		const what = `looking up the D1 database ${options.databaseName}`
-		const listed = databasesSchema.safeParse(
-			await request(options, what, `${account}/d1/database?name=${encodeURIComponent(options.databaseName)}`, { method: 'GET' }),
-		)
+		const url = `${account}/d1/database?name=${encodeURIComponent(options.databaseName)}&page=1&per_page=${LOOKUP_PAGE_SIZE}`
+		const envelope = await request(options, what, url, { method: 'GET' })
+		const listed = databasesSchema.safeParse(envelope.result)
 		if (!listed.success) throw new D1HttpError(`cloudflare: ${what}: unexpected response`)
+		const total = envelope.result_info?.total_count
+		if (total === undefined ? listed.data.length >= LOOKUP_PAGE_SIZE : total > listed.data.length) {
+			throw new D1HttpError(`cloudflare: ${what}: the answer does not fit one page; name the database exactly`)
+		}
 		const matches = listed.data.filter((database) => database.name === options.databaseName)
 		const database = matches[0]
 		if (database === undefined || matches.length > 1) {
@@ -122,27 +129,27 @@ export class D1HttpDatabase implements SqlDatabase {
 	}
 
 	private async query<T>(json: unknown, statements: number): Promise<QueryResult<T>[]> {
-		const results = await request<QueryAnswer<T>>(this.options, 'querying the D1 database', this.queryUrl, { method: 'POST', json })
-		const checked = queryResultsSchema.safeParse(results)
+		const envelope = await request(this.options, 'querying the D1 database', this.queryUrl, { method: 'POST', json })
+		const checked = queryResultsSchema<T>().safeParse(envelope.result)
 		if (!checked.success || checked.data.length !== statements) {
 			throw new D1HttpError(`cloudflare: querying the D1 database: unexpected response (${statements} statement(s) sent)`)
 		}
-		return results.map((result) => ({ results: result.results ?? [], changes: result.meta?.changes ?? 0 }))
+		return checked.data.map((result) => ({ results: result.results, changes: result.meta.changes }))
 	}
 }
 
 const body = (statement: D1HttpStatement): { sql: string; params: readonly string[] } => ({ sql: statement.sql, params: statement.params })
 
 /**
- * One API call with the account token, no redirect followed. Its envelope is checked; the rows of a query keep the
- * shape its statement selects, trusted as D1's own binding trusts it.
+ * One API call with the account token, no redirect followed: its envelope, only when it answers success. A refusal names
+ * the operation, the HTTP status and Cloudflare's numeric error codes, never their text, which may echo a value.
  */
-async function request<T extends { readonly result: unknown }>(
+async function request(
 	options: D1HttpOptions,
 	what: string,
 	url: string,
 	init: { readonly method: string; readonly json?: unknown },
-): Promise<T['result']> {
+): Promise<z.infer<typeof envelopeSchema>> {
 	const response = await options.fetch(url, {
 		method: init.method,
 		headers: {
@@ -153,13 +160,11 @@ async function request<T extends { readonly result: unknown }>(
 		redirect: 'manual',
 		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 	})
-	const answer = await response.json<T>().catch(() => null)
-	const envelope = envelopeSchema.safeParse(answer)
-	if (answer === null || !envelope.success) throw new D1HttpError(`cloudflare: ${what}: unexpected response (HTTP ${response.status})`)
+	const envelope = envelopeSchema.safeParse(await response.json<unknown>().catch(() => null))
+	if (!envelope.success) throw new D1HttpError(`cloudflare: ${what}: unexpected response (HTTP ${response.status})`)
 	if (!response.ok || !envelope.data.success) {
-		const first = envelope.data.errors?.[0]
-		const reason = first === undefined ? `HTTP ${response.status}` : `${first.code === undefined ? '' : `${first.code} `}${first.message}`
-		throw new D1HttpError(`cloudflare: ${what} failed: ${reason}`)
+		const codes = (envelope.data.errors ?? []).flatMap((error) => error.code === undefined ? [] : [String(error.code)])
+		throw new D1HttpError(`cloudflare: ${what} failed: HTTP ${response.status}${codes.length === 0 ? '' : `, error ${codes.join(', ')}`}`)
 	}
-	return answer.result
+	return envelope.data
 }
