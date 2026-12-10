@@ -191,10 +191,10 @@ for (const backend of backends) {
 			const lease = await acquireLease(w.db.registry.namespaceLocks(), runLeaseKey('notes', 'dev'))
 			if (lease === null) throw new Error('the run lease is free once the release ended')
 			// A run parked for approval after the release outlives the deletion, and an approval would queue it again (its
-			// deadline is now, so the sweep may expire it).
-			await run('run-parked')
-			expect(await w.db.runs.markRunStarted('run-parked', 'logs/run-parked', lease.fence())).toBe(true)
-			expect(await w.db.runs.parkRunForApproval('run-parked', '{}', { reason: 'requested', ttlSeconds: 0 }, lease.fence())).toBe(true)
+			// deadline is now, so the sweep may expire it). Its id orders after the succeeded run's, which would supersede an older one.
+			await run('run-waiting')
+			expect(await w.db.runs.markRunStarted('run-waiting', 'logs/run-waiting', lease.fence())).toBe(true)
+			expect(await w.db.runs.parkRunForApproval('run-waiting', '{}', { reason: 'requested', ttlSeconds: 0 }, lease.fence())).toBe(true)
 			await run('run-succeeded')
 			expect(await w.db.runs.markRunStarted('run-succeeded', 'logs/run-succeeded', lease.fence())).toBe(true)
 			expect(await w.db.runs.markRunFinished('run-succeeded', 'succeeded', 0, lease.fence())).toBe(true)
@@ -220,7 +220,7 @@ for (const backend of backends) {
 			// So does a run still pending under the name, which would deploy into the new environment.
 			const settling = await acquireLease(w.db.registry.namespaceLocks(), runLeaseKey('notes', 'dev'))
 			if (settling === null) throw new Error('the run lease is free once released')
-			expect(await w.db.runs.expireParkedRun('run-parked', settling.fence())).toBe(true)
+			expect(await w.db.runs.expireParkedRun('run-waiting', settling.fence())).toBe(true)
 			await run('run-pending')
 			const pending = await w.call('apps.environments.put', again)
 			expect(pending.status).toBe(409)

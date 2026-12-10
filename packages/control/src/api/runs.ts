@@ -85,6 +85,7 @@ export function toRunDto(row: RunRow, consoleOrigin?: string): RunDto {
 		...(consoleOrigin !== undefined && (waits || undecidedRequest) ? { approvalUrl: approvalUrl(consoleOrigin, row.id) } : {}),
 		...(waits && row.approval_deadline !== null ? { approvalDeadline: row.approval_deadline } : {}),
 		...(row.failure_cause === null ? {} : { failureCause: row.failure_cause }),
+		...(row.superseded_by === null ? {} : { supersededBy: row.superseded_by }),
 	}
 }
 

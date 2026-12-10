@@ -459,9 +459,12 @@ other environment, before the provider prepares anything, and the write maps a r
   A pending run older than a run of the same environment and lane that already `succeeded` never starts (`runs.lane`
   is null except on a dev bootstrap, whose lane is its workspace): `markRunStarted`
   refuses it, also after `startRun` settled a newer run to succeeded, and then `markRunSuperseded` fails it, records
-  that run in `runs.superseded_by` (the approval page's `ApprovalDto.supersededBy`), and its log says
-  `superseded by run <id>` (ADR-0044). Queue order is not run order (a deferred run is enqueued again), and
-  an approved parked run is covered the same way. Cloudflare's `resolveSource` resolves a webhook or poll run's BRANCH
+  that run in `runs.superseded_by` (the approval page's `ApprovalDto.supersededBy`, `RunDto.supersededBy`), and its log
+  says `superseded by run <id>` (ADR-0044). Queue order is not run order (a deferred run is enqueued again), and
+  an approved parked run is covered the same way. A run still `awaiting_approval` does not wait for that start: the
+  success write (`markRunFinished`, `markRunCancellationFinished`) fails every older parked run of its environment and
+  lane in its own batch, drops a lapsed approval as a refusal does, and the lifecycle logs `superseded by run <id>` on
+  each (`logSupersededRuns`), so the run leaves the approval queue and approving it is a 409. Cloudflare's `resolveSource` resolves a webhook or poll run's BRANCH
   and refuses it (`commit_mismatch`) when the branch moved past the recorded commit (ADR-0048).
 - **A deploy run is the one writer of an environment's artifact besides the registry API (ADR-0043).** On a
   `descriptor_mismatch` at resolve it asks the provider's `withSourceDescriptor` for the artifact with the commit's

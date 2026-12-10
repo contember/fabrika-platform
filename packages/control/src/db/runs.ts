@@ -416,6 +416,31 @@ export class RunRepository {
 		)
 	}
 
+	/**
+	 * Fail every older run of the environment and lane that waits for approval once `succeededId` succeeded, as
+	 * `markRunSuperseded` fails a pending one: approving it could never deploy, so it leaves the approval queue at once. An
+	 * approval it held lapsed, as on a refusal. Part of the success write's batch, so it holds that write's lease.
+	 */
+	private supersedeParkedRuns(succeededId: string, fence: LeaseFence): SqlStatement {
+		return this.d1.prepare(`UPDATE runs SET status = 'failed', finished_at = ?, superseded_by = ?, approval_json = NULL
+			WHERE app_id = (SELECT app_id FROM runs WHERE id = ?) AND env = (SELECT env FROM runs WHERE id = ?) AND id < ?
+				AND status = 'awaiting_approval' AND cancel_requested_at IS NULL
+				AND EXISTS (SELECT 1 FROM runs newer
+					WHERE newer.id = ? AND newer.lane IS NOT DISTINCT FROM runs.lane AND newer.status = 'succeeded')
+				AND EXISTS (SELECT 1 FROM deploy_locks
+					WHERE lock_key = runs.app_id || ':' || runs.env AND holder = ? AND expires_at > ?)`)
+			.bind(this.now(), succeededId, succeededId, succeededId, succeededId, succeededId, fence.holder, fence.nowMs)
+	}
+
+	/** The older runs of its environment that `run` superseded, oldest first. */
+	async listRunsSupersededBy(run: Pick<RunRow, 'id' | 'app_id' | 'env'>): Promise<RunRow[]> {
+		const { results } = await this.d1
+			.prepare(`SELECT * FROM runs WHERE app_id = ? AND env = ? AND id < ? AND superseded_by = ? ORDER BY id`)
+			.bind(run.app_id, run.env, run.id, run.id)
+			.all<RunRow>()
+		return results
+	}
+
 	/** Record one resolved commit while the active run still accepts provider lifecycle writes. */
 	async setRunCommit(id: string, commitSha: string, fence: LeaseFence): Promise<boolean> {
 		return this.mutateRun(
@@ -681,6 +706,7 @@ export class RunRepository {
 			WHERE id = ? AND status IN ('pending','running') AND cancel_requested_at IS NULL`,
 			[status, exitCode, this.now(), status === 'failed' && untouched ? 'untouched' : null, id],
 			fence,
+			status === 'succeeded' ? [this.supersedeParkedRuns(id, fence)] : [],
 		)
 	}
 
@@ -696,6 +722,7 @@ export class RunRepository {
 			WHERE id = ? AND status IN ('pending','running','awaiting_approval') AND cancel_requested_at IS NOT NULL`,
 			[status, this.now(), id],
 			fence,
+			status === 'succeeded' ? [this.supersedeParkedRuns(id, fence)] : [],
 		)
 	}
 

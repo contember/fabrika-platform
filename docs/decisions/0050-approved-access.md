@@ -649,10 +649,10 @@ other snapshot, or any other run, is classified as above.
 
 An older run therefore never deploys after a newer run of the same environment and lane succeeded. A run has no lane,
 except a `dev` bootstrap, whose lane is its workspace (`runs.lane`), so one workspace's bootstrap never supersedes
-another's. Before it starts, under the
-environment's lease, Control fails it with the run-log line `superseded by run <id>`. That covers a run the queue
-redelivered late and a parked run approved after a newer deploy went live: re-running the older commit is a new
-deploy.
+another's. Under the environment's lease, Control fails it with the run-log line `superseded by run <id>`: a run
+still waiting for approval in the same write that records the newer run's success, so it leaves the approval queue and
+an approval of it is refused; a pending run before it starts, which covers a run the queue redelivered late and a
+parked run approved before the newer deploy went live. Re-running the older commit is a new deploy.
 
 ### 7. The approval page leads with who gains access
 
@@ -709,8 +709,8 @@ never from the words of a line:
   that published before its cancellation took effect. A run that never waited, because its change does not widen or
   its environment is not protected, says it published without waiting for approval. Parking a run again
   keeps the approval it held: it names the digests it approved, so it approves nothing the new classification shows,
-  and `ApprovalDto.approval.holds` says it lapsed. Refusing or cancelling such a run drops the approval, so a decided
-  run never reads as approved for what nobody approved.
+  and `ApprovalDto.approval.holds` says it lapsed. Refusing, cancelling or superseding such a run drops the approval,
+  so a decided run never reads as approved for what nobody approved.
 
 ## Consequences
 
