@@ -65,9 +65,10 @@ A deploy category is a fact the diff already records on a line (ADR-0050 §3), n
 | `public`        | it widens with rule `endpoint.public`, or is rule `endpoint.added` with audience `anyone`: an endpoint (an SPA among them) anyone opens without signing in | `person` |
 | `csp`           | it widens with rule `csp.source` or `csp.feature`: a CSP directive admits another origin, or the pages gain the camera or WebAssembly (ADR-0022)           | `person` |
 
-`role-external`, `public` and `csp` wait for a person by default: each lets someone outside the organization reach the
-application, or its pages reach another origin, which no reviewer of the code alone judges. The first deploy of an
-application with an endpoint anyone opens (a health check among them) to a protected environment therefore waits too.
+On a protected environment `role-external`, `public` and `csp` wait for a person by default: each lets someone outside
+the organization reach the application, or its pages reach another origin, which no reviewer of the code alone judges.
+The first deploy of an application with an endpoint anyone opens (a health check among them) to a protected environment
+therefore waits too. An unprotected environment runs no gate: a change of any category publishes there at once.
 
 A closer-review line stored before lines carried a reason belongs to every closer-review category, so it takes the
 strictest of their modes. The mapping is one pure function in `@fabrika/control-contract` (`changeCategories`).
@@ -535,7 +536,8 @@ whose policy is null reads the defaults, `person` for the four, from the upgrade
   and `csp`. An agent's action on it waits for a person, category by category as the
   requests land.
 - A protected environment with no choice of its own waits for a person on a role opened to external principals, an
-  endpoint anyone opens (a new health check, a public page or procedure) and a CSP origin, a first deploy
+  endpoint anyone opens (a new health check, a public page or procedure), a CSP origin and a page capability (the
+  camera, WebAssembly), a first deploy
   that has such an endpoint included. An existing installation meets this from its upgrade on. The choice is stored as
   its difference from the defaults, so migration `0046` writes the three out as `off` on every environment that saved a
   choice (either column set), the permissive preset among them; only an environment with no choice of its own takes the
