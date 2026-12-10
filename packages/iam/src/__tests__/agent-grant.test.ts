@@ -379,6 +379,28 @@ for (const engine of engines) {
 			}
 		})
 
+		test('a requested week is preselected, nothing longer is offered or approved, and the grant lasts the week', async () => {
+			const DAY = 86_400
+			const a = await agentFixture(engine.repositories(), { sessionSeconds: 40 * DAY })
+			const { deviceCode, userCode } = await a.started({ scope: 'read', lifetime: '604800' })
+			const consent = await (await a.page({ user_code: userCode })).text()
+			expect(consent).toContain('<p>It asks for access for <strong>7 days</strong>. You can allow that or a shorter time.</p>')
+			expect(consent).toContain('<input type="radio" name="lifetime" value="604800" checked> 7 days</label>')
+			expect(consent).not.toContain('value="2592000"')
+			const month = await a.page({ user_code: userCode, decision: 'approve', lifetime: '2592000', scope: 'read' })
+			expect(month.status).toBe(400)
+			expect(await month.text()).toContain('This access lasts 7 days at most.')
+
+			const before = unixNow()
+			expect((await a.page({ user_code: userCode, decision: 'approve', lifetime: '604800', scope: 'read' })).status).toBe(200)
+			const after = unixNow()
+			const access = field(await json(await a.poll(deviceCode)), 'access_token')
+			const grantId = parseAccessClaims(decodeJwt(String(access)))?.oauth?.grantId ?? ''
+			const endsAt = (await a.repositories.oauth.grant(grantId))?.expires_at ?? 0
+			expect(endsAt).toBeGreaterThanOrEqual(before + 7 * DAY)
+			expect(endsAt).toBeLessThanOrEqual(after + 7 * DAY)
+		})
+
 		test('a 30-day grant ends with its sign-in when that ends first', async () => {
 			const before = unixNow()
 			const a = await agentFixture(engine.repositories(), { sessionSeconds: 10 * 86_400 })

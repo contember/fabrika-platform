@@ -154,6 +154,11 @@ export interface OAuthDeviceAuthorizationRequest {
 	resources: string[]
 	/** The agent client's name for itself, shown to the person as the agent's own words; ignored for any other client. */
 	agent_label?: string
+	/**
+	 * The grant's lifetime the client asks for, in seconds: the person approves it or a shorter one. Above the request's
+	 * longest lifetime it is capped to that; absent, the person picks from every lifetime the request may have.
+	 */
+	lifetime?: OAuthDeviceGrantLifetime
 }
 
 /** RFC 8628 §3.2. */
@@ -557,10 +562,25 @@ export function parseOAuthDeviceAuthorizationRequest(
 		scopes === null || (scopes.length === 0 && !agent) || resources.length === 0 || resources.length > MAX_OAUTH_DEVICE_RESOURCES
 		|| !resources.every(isOAuthResourceUri) || new Set(resources).size !== resources.length
 	) return null
+	const lifetime = deviceGrantLifetime(field(value.fields, 'lifetime'))
+	if (lifetime === null) return null
+	const request: OAuthDeviceAuthorizationRequest = { client_id: clientId, scope: scopes, resources: [...resources] }
+	if (lifetime !== undefined) request.lifetime = lifetime
 	const label = field(value.fields, 'agent_label')
-	if (!agent || label === undefined) return { client_id: clientId, scope: scopes, resources: [...resources] }
+	if (!agent || label === undefined) return request
 	if (typeof label !== 'string' || !isAgentLabel(label)) return null
-	return { client_id: clientId, scope: scopes, resources: [...resources], agent_label: label }
+	return { ...request, agent_label: label }
+}
+
+/**
+ * A requested lifetime: one of `OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS` in decimal seconds, undefined when the parameter is
+ * absent or empty (RFC 6749 §3.1), null for anything else.
+ */
+function deviceGrantLifetime(raw: unknown): OAuthDeviceGrantLifetime | undefined | null {
+	if (raw === undefined || raw === '') return undefined
+	if (typeof raw !== 'string' || !/^[1-9][0-9]{0,8}$/.test(raw)) return null
+	const seconds = Number(raw)
+	return isOAuthDeviceGrantLifetime(seconds) ? seconds : null
 }
 
 export function isOAuthDeviceGrantLifetime(value: number): value is OAuthDeviceGrantLifetime {

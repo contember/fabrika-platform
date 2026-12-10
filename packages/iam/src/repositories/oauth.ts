@@ -53,6 +53,8 @@ export interface OAuthDeviceAuthorizationRow {
 	scopes: string
 	/** The agent client's name for itself, from the request; null for none and for every other client. */
 	agent_label: string | null
+	/** The grant lifetime the client asked for, in seconds, as it asked (uncapped); null when it named none. */
+	requested_lifetime_seconds: number | null
 	interval_seconds: number
 	next_poll_at: number
 	created_at: number
@@ -83,6 +85,7 @@ export type NewOAuthDeviceAuthorization = Pick<
 	| 'resources'
 	| 'scopes'
 	| 'agent_label'
+	| 'requested_lifetime_seconds'
 	| 'interval_seconds'
 	| 'created_at'
 	| 'expires_at'
@@ -214,7 +217,8 @@ export class OAuthRepository {
 	async startDeviceAuthorization(row: NewOAuthDeviceAuthorization): Promise<boolean> {
 		const inserted = await this.db.prepare(
 			`INSERT INTO oauth_device_authorizations (device_code_hash, user_code_hash, client_id, app, resources, scopes, agent_label,
-			interval_seconds, next_poll_at, created_at, expires_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+			requested_lifetime_seconds, interval_seconds, next_poll_at, created_at, expires_at, status)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
 			ON CONFLICT DO NOTHING RETURNING device_code_hash`,
 		).bind(
 			row.device_code_hash,
@@ -224,6 +228,7 @@ export class OAuthRepository {
 			row.resources,
 			row.scopes,
 			row.agent_label,
+			row.requested_lifetime_seconds,
 			row.interval_seconds,
 			row.created_at,
 			row.created_at,

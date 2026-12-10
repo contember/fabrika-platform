@@ -1,8 +1,10 @@
 import { AGENT_CLIENT_ID, agentScopeToken, OAUTH_CLI_CLIENT_ID, parseOAuthScopes } from '@fabrika/auth-core'
 import {
+	isOAuthDeviceGrantLifetime,
 	OAUTH_DEVICE_CODE_GRANT_TYPE,
 	type OAuthDeviceAuthorizationRequest,
 	type OAuthDeviceAuthorizationResponse,
+	type OAuthDeviceGrantLifetime,
 	type OAuthResourceDto,
 	type OAuthTokenRequest,
 	resolveOAuthScopeToken,
@@ -183,6 +185,7 @@ export async function startDeviceAuthorization(
 			resources: JSON.stringify(target.resources),
 			scopes: JSON.stringify(target.scopes),
 			agent_label: target.agentLabel,
+			requested_lifetime_seconds: request.lifetime ?? null,
 			interval_seconds: OAUTH_DEVICE_POLL_INTERVAL_SECONDS,
 			created_at: now,
 			expires_at: now + ttl,
@@ -227,11 +230,21 @@ export async function enterUserCode(services: Services, principalId: string, raw
 	return attempt !== null && userCode !== null ? { kind: 'found', attempt, userCode } : { kind: 'unknown' }
 }
 
-/** The attempt's stored scope tokens and resources, or null when either does not parse. */
-export function attemptRequest(attempt: OAuthDeviceAuthorizationRow): { scopes: string[]; resources: string[] } | null {
+/** What the attempt asked for, as stored. */
+export interface AttemptRequest {
+	scopes: string[]
+	resources: string[]
+	/** The lifetime the client asked for, uncapped; null when it named none. */
+	lifetime: OAuthDeviceGrantLifetime | null
+}
+
+/** The attempt's stored scope tokens, resources and requested lifetime, or null when any of them does not parse. */
+export function attemptRequest(attempt: OAuthDeviceAuthorizationRow): AttemptRequest | null {
 	const scopes = parseOAuthScopes(parseJsonOrNull(attempt.scopes))
 	const resources = storedResourceList(attempt.resources)
-	return scopes === null || resources === null ? null : { scopes, resources }
+	const requested = attempt.requested_lifetime_seconds
+	const lifetime = requested === null ? null : isOAuthDeviceGrantLifetime(requested) ? requested : undefined
+	return scopes === null || resources === null || lifetime === undefined ? null : { scopes, resources, lifetime }
 }
 
 /**

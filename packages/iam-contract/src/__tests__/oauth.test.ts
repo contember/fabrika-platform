@@ -4,6 +4,7 @@ import {
 	type OAuthManagedClient,
 	parseOAuthAuthorizationRequest,
 	parseOAuthClientMetadata,
+	parseOAuthDeviceAuthorizationRequest,
 	parseOAuthManagedClient,
 	parseOAuthResourceDto,
 	resolveOAuthAuthorizationScopes,
@@ -97,5 +98,28 @@ describe('an authorization request, whatever the client kind', () => {
 		if (resource === null) return
 		expect(resolveOAuthAuthorizationScopes('read', resource)).toEqual(['read'])
 		expect(resolveOAuthAuthorizationScopes('read write', resource)).toBeNull()
+	})
+})
+
+describe("a device authorization request's lifetime", () => {
+	const request = (fields: Record<string, string>) =>
+		parseOAuthDeviceAuthorizationRequest({ fields: { client_id: 'fabrika-cli', scope: 'deploy:alpha', ...fields }, resources: [RESOURCE] })
+
+	test('is absent when not sent or sent empty, and is one of the lifetimes a person picks between', () => {
+		expect(request({})).toEqual({ client_id: 'fabrika-cli', scope: ['deploy:alpha'], resources: [RESOURCE] })
+		expect(request({ lifetime: '' })?.lifetime).toBeUndefined()
+		for (const seconds of [3600, 86_400, 604_800, 2_592_000] as const) expect(request({ lifetime: String(seconds) })?.lifetime).toBe(seconds)
+		expect(
+			parseOAuthDeviceAuthorizationRequest({
+				fields: { client_id: 'agent-cli', lifetime: '86400', agent_label: 'Release notes' },
+				resources: ['https://alpha.example.test'],
+			}),
+		).toEqual({ client_id: 'agent-cli', scope: [], resources: ['https://alpha.example.test'], lifetime: 86_400, agent_label: 'Release notes' })
+	})
+
+	test('refuses the whole request for any other value', () => {
+		for (const lifetime of ['7200', '0', '-3600', '3600.0', '03600', '1h', ' 3600', '3600 ', '1e4', '99999999999', 'NaN']) {
+			expect(request({ lifetime })).toBeNull()
+		}
 	})
 })

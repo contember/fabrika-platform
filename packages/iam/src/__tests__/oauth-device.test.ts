@@ -81,8 +81,11 @@ async function fixture() {
 		)
 	}
 
-	async function started(scope?: string): Promise<{ device_code: string; user_code: string; verification_uri_complete: string }> {
-		const response = await start(scope)
+	async function started(
+		scope?: string,
+		extra: [string, string][] = [],
+	): Promise<{ device_code: string; user_code: string; verification_uri_complete: string }> {
+		const response = await start(scope, undefined, extra)
 		expect(response.status).toBe(200)
 		const body: unknown = await response.json()
 		const deviceCode = Reflect.get(Object(body), 'device_code')
@@ -153,6 +156,17 @@ describe('the device authorization endpoint', () => {
 		expect(await errorOf(await start('first-only'))).toBe('invalid_scope')
 		expect(await errorOf(await start('deploy'))).toBe('invalid_scope')
 		expect(await errorOf(await start('deploy:alpha', [RESOURCE, RESOURCE]))).toBe('invalid_request')
+	})
+
+	test('refuses a requested lifetime that is no lifetime a person picks between, and one sent twice', async () => {
+		const { start } = await fixture()
+		for (const lifetime of ['7200', 'abc', '1h', '-3600', '3600.5']) {
+			const refused = await start('deploy:alpha', [RESOURCE], [['lifetime', lifetime]])
+			expect(refused.status).toBe(400)
+			expect(await errorOf(refused)).toBe('invalid_request')
+		}
+		expect(await errorOf(await start('deploy:alpha', [RESOURCE], [['lifetime', '3600'], ['lifetime', '3600']]))).toBe('invalid_request')
+		expect((await start('deploy:alpha', [RESOURCE], [['lifetime', '86400']])).status).toBe(200)
 	})
 
 	test('gives the CLI five minutes to decide, polled every five seconds', async () => {
@@ -365,6 +379,8 @@ describe('the device page', () => {
 			'<fieldset><legend>Access lasts</legend><label class="choice"><input type="radio" name="lifetime" value="3600" checked> 1 hour</label>',
 		)
 		expect(ownApp.match(/<label class="choice"><input type="radio" name="lifetime"/g)?.length).toBe(3)
+		expect(ownApp.match(/ checked>/g)?.length).toBe(1)
+		expect(ownApp).not.toContain('It asks for access')
 		// Thirty days is an agent's choice at an application; the command-line client keeps a week at most.
 		expect(ownApp).not.toContain('value="2592000"')
 		expect(ownApp).toContain('Access ends earlier if this sign-in ends first')
@@ -375,6 +391,28 @@ describe('the device page', () => {
 		const consoleRpc = await (await page({ user_code: await userCode(start('deploy:alpha', [CONSOLE_RESOURCE, OPERATIONS_RESOURCE])) })).text()
 		expect(consoleRpc).toContain(`<h2>Console</h2><p class="uri">${CONSOLE_RESOURCE}</p>`)
 		expect(consoleRpc).toContain(`<h2>Operations</h2><p class="uri">${OPERATIONS_RESOURCE}</p>`)
+	})
+
+	test('preselects the requested lifetime and offers nothing longer', async () => {
+		const { started, page } = await fixture()
+		const day = await started('deploy:alpha', [['lifetime', '86400']])
+		const consent = await (await page({ user_code: day.user_code })).text()
+		expect(consent).toContain('<p>It asks for access for <strong>24 hours</strong>. You can allow that or a shorter time.</p>')
+		expect(consent).toContain(
+			'<legend>Access lasts</legend><label class="choice"><input type="radio" name="lifetime" value="3600"> 1 hour</label>'
+				+ '<label class="choice"><input type="radio" name="lifetime" value="86400" checked> 24 hours</label></fieldset>',
+		)
+		expect(consent).not.toContain('value="604800"')
+	})
+
+	test('caps a requested lifetime above the longest the request may have, and says so', async () => {
+		const { started, page } = await fixture()
+		const month = await started('deploy:alpha', [['lifetime', '2592000']])
+		const consent = await (await page({ user_code: month.user_code })).text()
+		expect(consent).toContain('<p>It asks for access for <strong>30 days</strong>; this access lasts <strong>7 days</strong> at most.</p>')
+		expect(consent.match(/<label class="choice"><input type="radio" name="lifetime"/g)?.length).toBe(3)
+		expect(consent).toContain('<input type="radio" name="lifetime" value="604800" checked> 7 days</label>')
+		expect(consent).not.toContain('value="2592000"')
 	})
 
 	test('refuses a cross-site submission and blocks code entry after twenty entries', async () => {
@@ -457,6 +495,49 @@ describe('a device grant', () => {
 		const next = await tokenBody(week)
 		stretch(604_801)
 		expect(await errorOf(await refresh(next.refresh_token ?? '', RESOURCE))).toBe('invalid_grant')
+	})
+
+	test('approved for the requested lifetime, lasts that long', async () => {
+		const { f, harness, started, poll, page } = await fixture()
+		harness.sqlite.run('UPDATE sessions SET expires_at = ? WHERE id = ?', [unixNow() + 30 * 86_400, f.sessionId])
+		const codes = await started('deploy:alpha', [['lifetime', '86400']])
+		expect((await page({ user_code: codes.user_code, decision: 'approve', lifetime: '86400' })).status).toBe(200)
+		const token = await tokenBody(await poll(codes.device_code))
+		const grant = await f.repositories.oauth.grant(parseAccessClaims(decodeJwt(token.access_token))?.oauth?.grantId ?? '')
+		expect(grant?.expires_at).toBeGreaterThanOrEqual(unixNow() + 86_400 - 5)
+		expect(grant?.expires_at).toBeLessThanOrEqual(unixNow() + 86_400)
+	})
+
+	test('an approval longer than requested is refused and leaves the request pending; a shorter one is approved', async () => {
+		const { f, harness, started, poll, page } = await fixture()
+		harness.sqlite.run('UPDATE sessions SET expires_at = ? WHERE id = ?', [unixNow() + 30 * 86_400, f.sessionId])
+		const codes = await started('deploy:alpha', [['lifetime', '86400']])
+		const longer = await page({ user_code: codes.user_code, decision: 'approve', lifetime: '604800' })
+		expect(longer.status).toBe(400)
+		expect(await longer.text()).toContain('This access lasts 24 hours at most.')
+		expect(await errorOf(await poll(codes.device_code))).toBe('authorization_pending')
+
+		expect((await page({ user_code: codes.user_code, decision: 'approve', lifetime: '3600' })).status).toBe(200)
+		const token = await tokenBody(await poll(codes.device_code))
+		const grant = await f.repositories.oauth.grant(parseAccessClaims(decodeJwt(token.access_token))?.oauth?.grantId ?? '')
+		expect(grant?.expires_at).toBeLessThanOrEqual(unixNow() + 3600)
+	})
+
+	test('a capped request is approved up to the longest the request may have, never above it', async () => {
+		const { started, page } = await fixture()
+		const codes = await started('deploy:alpha', [['lifetime', '2592000']])
+		const month = await page({ user_code: codes.user_code, decision: 'approve', lifetime: '2592000' })
+		expect(month.status).toBe(400)
+		expect(await month.text()).toContain('This access lasts 7 days at most.')
+		expect((await page({ user_code: codes.user_code, decision: 'approve', lifetime: '604800' })).status).toBe(200)
+	})
+
+	test('an attempt whose stored lifetime does not parse is neither shown nor approved', async () => {
+		const { harness, started, page } = await fixture()
+		const codes = await started('deploy:alpha', [['lifetime', '86400']])
+		harness.sqlite.run('UPDATE oauth_device_authorizations SET requested_lifetime_seconds = 7200')
+		expect((await page({ user_code: codes.user_code })).status).toBe(409)
+		expect((await page({ user_code: codes.user_code, decision: 'approve', lifetime: '3600' })).status).toBe(409)
 	})
 
 	test('is refused when denied, when it expired, for another lifetime, and for a client other than the CLI', async () => {

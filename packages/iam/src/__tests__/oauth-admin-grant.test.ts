@@ -91,8 +91,12 @@ async function setup() {
 		return { principal, cookie: `${SESSION_COOKIE}=${token}` }
 	}
 
-	async function start(resource = ADMIN_RESOURCE, scope = IAM_ADMIN_OAUTH_SCOPE): Promise<{ deviceCode: string; userCode: string }> {
-		const response = await form('/oauth/device_authorization', { client_id: OAUTH_CLI_CLIENT_ID, scope, resource })
+	async function start(
+		resource = ADMIN_RESOURCE,
+		scope = IAM_ADMIN_OAUTH_SCOPE,
+		extra: Record<string, string> = {},
+	): Promise<{ deviceCode: string; userCode: string }> {
+		const response = await form('/oauth/device_authorization', { client_id: OAUTH_CLI_CLIENT_ID, scope, resource, ...extra })
 		expect(response.status).toBe(200)
 		const body: unknown = await response.json()
 		const deviceCode = prop(body, 'device_code')
@@ -164,6 +168,19 @@ describe('the admin device grant', () => {
 		expect(html).toContain('value="3600"')
 		expect(html).not.toContain('value="86400"')
 		expect(html).not.toContain('value="604800"')
+	})
+
+	test('a requested day is capped to the hour, which is offered alone and preselected; a day is still refused', async () => {
+		const f = await setup()
+		const admin = await f.person(true)
+		const codes = await f.start(ADMIN_RESOURCE, IAM_ADMIN_OAUTH_SCOPE, { lifetime: '86400' })
+		const html = await (await f.page(admin.cookie, { user_code: codes.userCode })).text()
+		expect(html).toContain('<p>It asks for access for <strong>24 hours</strong>; this access lasts <strong>1 hour</strong> at most.</p>')
+		expect(html).toContain('<input type="radio" name="lifetime" value="3600" checked> 1 hour</label>')
+		expect(html).not.toContain('value="86400"')
+		const refused = await f.page(admin.cookie, { user_code: codes.userCode, decision: 'approve', lifetime: '86400' })
+		expect(refused.status).toBe(400)
+		expect(await refused.text()).toContain('1 hour at most')
 	})
 
 	test('an approval longer than an hour is refused and leaves the request pending', async () => {

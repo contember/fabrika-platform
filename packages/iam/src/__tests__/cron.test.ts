@@ -230,6 +230,7 @@ async function seedBothSides(h: Harness): Promise<string> {
 			scopes: '["deploy:alpha"]',
 			interval_seconds: 5,
 			agent_label: null,
+			requested_lifetime_seconds: null,
 			created_at: NOW - 300,
 			expires_at: expiresAt,
 		})
