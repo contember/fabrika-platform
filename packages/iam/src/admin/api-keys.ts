@@ -180,9 +180,9 @@ async function planProvision(c: AdminContext, input: ProvisionApiKeyRequest, rec
 		return fail(400, contractProblem)
 	}
 	const expiresAt = Number.isFinite(input.expiresAt) ? input.expiresAt ?? null : null
-	const nowSeconds = Math.floor(Date.now() / 1000)
-	if (expiresAt !== null && expiresAt <= nowSeconds) {
-		return fail(400, 'expiresAt must be in the future')
+	const expiryProblem = expiresAt === null ? null : futureExpiryProblem(expiresAt, Math.floor(Date.now() / 1000))
+	if (expiryProblem !== null) {
+		return fail(400, expiryProblem)
 	}
 
 	// Create the native service principal (external_id NULL — resolved by its `px_` key, not by a

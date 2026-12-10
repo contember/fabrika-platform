@@ -44,7 +44,7 @@ describe('direct admin use-case contracts', () => {
 		}
 	})
 
-	test('a grant expiry IAM cannot store is a 400, on create and on update', async () => {
+	test('a grant expiry IAM cannot store is a 400, on create, on update and on key provisioning', async () => {
 		const h = createHarness()
 		try {
 			seedAppAction(h.sqlite, 'example', 'read')
@@ -58,6 +58,13 @@ describe('direct admin use-case contracts', () => {
 			if (!('id' in grant)) throw new Error('the grant was not created')
 			await expect(updateGrantUseCase(context(h), { id: grant.id, permissions: ['read'], expiresAt: tooLate }))
 				.rejects.toMatchObject({ httpStatus: 400, message: 'expiresAt must be at most 2038-01-19 (2147483647)' })
+			// The provisioning key has no 30-day ceiling, but its key's grant is stored all the same.
+			await expect(provisionApiKeyUseCase(context(h), { label: 'agent', type: 'service', app: 'example', permissions: ['read'], expiresAt: tooLate }))
+				.rejects.toMatchObject({ httpStatus: 400, message: 'expiresAt must be at most 2038-01-19 (2147483647)' })
+			await expect(
+				provisionApiKeyUseCase(context(h), { label: 'agent', type: 'service', app: 'example', permissions: ['read'], expiresAt: 1_900_000_000.5 }),
+			)
+				.rejects.toMatchObject({ httpStatus: 400, message: 'expiresAt must be a future unix time in seconds' })
 		} finally {
 			h.sqlite.close()
 		}
