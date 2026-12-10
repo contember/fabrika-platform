@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { type AppAgentSkill, readAppAgentSkill, renderAgentsFile } from '../packages/app/src/agent-skill'
 import { PUBLISH_FLOORS } from '../packages/control/src/approval/floors'
 import { MIGRATION_BOOKMARK_SINCE } from '../packages/provider-cloudflare/src/migration-bookmark-gate'
+import { SERVICES_SINCE } from '../packages/provider-cloudflare/src/service-gate'
 import { checkConsumerDeclarations, declarationManifest, emitDeclarations, shipsDeclarations, tsconfigTypes } from './declarations'
 
 const ROOT = resolve(import.meta.dir, '..')
@@ -310,52 +311,96 @@ export const MIGRATING_BOOT_MARKERS: readonly { readonly path: string; readonly 
 	{ path: 'packages/db/src/sqlite-migrate.ts', text: "exec('PRAGMA foreign_key_check')" },
 ]
 
+/**
+ * What the framework source holds when it ships the private service's classes (ADR-0097): the class name the deploy's
+ * `v0002` creates, the module that defines both classes, and the generated entry that exports them.
+ */
+export const SERVICE_CLASS_MARKERS: readonly { readonly path: string; readonly text: string }[] = [
+	{ path: 'packages/app/src/cloudflare/names.ts', text: "CLOUDFLARE_SERVICE_CLASS = 'FabrikaService'" },
+	{ path: 'packages/app/src/cloudflare/service.ts', text: 'export function serviceClasses(' },
+	{ path: 'packages/app/src/build.ts', text: 'export const { FabrikaService, FabrikaServiceEgress } = serviceClasses(approvedContract)' },
+]
+
 /** Reads a file of one source tree by its repository path; null when the tree has no such file. */
 export type SourceReader = (path: string) => Promise<string | null>
 
-/** The markers of the migrating boot a source tree lacks, as `<path>: <text>`. */
-export const missingMigratingBoot = async (read: SourceReader): Promise<readonly string[]> => {
+/** The markers a source tree lacks, as `<path>: <text>`. */
+const missingMarkers = async (
+	markers: readonly { readonly path: string; readonly text: string }[],
+	read: SourceReader,
+): Promise<readonly string[]> => {
 	const missing: string[] = []
-	for (const marker of MIGRATING_BOOT_MARKERS) {
+	for (const marker of markers) {
 		const text = await read(marker.path)
 		if (text === null || !text.includes(marker.text)) missing.push(`${marker.path}: ${marker.text}`)
 	}
 	return missing
 }
 
-/**
- * Control migrates a candidate at or above `recordsMigrationBookmark`'s gate without a read-only window, trusting its
- * object to record a bookmark first (ADR-0069 Rollout). So a release at or above the gate must ship that boot, and the
- * gate must not name a release already tagged without it. `gateSource` reads the gate's tag, or is null when no such
- * tag exists or it is the release being validated.
- */
-export const assertMigrationBookmarkGate = async (input: {
+/** The markers of the migrating boot a source tree lacks, as `<path>: <text>`. */
+export const missingMigratingBoot = (read: SourceReader): Promise<readonly string[]> => missingMarkers(MIGRATING_BOOT_MARKERS, read)
+
+/** A framework release gate the platform deploys by, and what a release at or above it must ship. */
+interface ReleaseGate {
+	readonly name: string
+	readonly constant: string
+	readonly what: string
+	readonly markers: readonly { readonly path: string; readonly text: string }[]
+}
+
+/** The input of a gate check. `gateSource` reads the gate's tag, or is null when no such tag exists or it is the release being validated. */
+interface GateInput {
 	readonly tag: string
 	readonly version: string
 	readonly gate: string
 	readonly source: SourceReader
 	readonly gateSource: SourceReader | null
-}): Promise<void> => {
-	if (compareVersions(input.version, input.gate, 'migration bookmark gate') >= 0) {
-		const missing = await missingMigratingBoot(input.source)
+}
+
+/** A release at or above `gate` must ship what it names, and the gate must not name a release already tagged without it. */
+const assertReleaseGate = async ({ name, constant, what, markers }: ReleaseGate, input: GateInput): Promise<void> => {
+	if (compareVersions(input.version, input.gate, name) >= 0) {
+		const missing = await missingMarkers(markers, input.source)
 		if (missing.length > 0) {
 			throw new Error(
-				`${input.tag} is at or above the migration bookmark gate ${input.gate}, but its framework source lacks the migrating boot:\n${
+				`${input.tag} is at or above the ${name} ${input.gate}, but its framework source lacks ${what}:\n${
 					missing.join('\n')
-				}\nShip the boot, or move MIGRATION_BOOKMARK_SINCE past this release.`,
+				}\nShip ${what}, or move ${constant} past this release.`,
 			)
 		}
 	}
 	if (input.gateSource === null) return
-	const missing = await missingMigratingBoot(input.gateSource)
+	const missing = await missingMarkers(markers, input.gateSource)
 	if (missing.length > 0) {
 		throw new Error(
-			`the migration bookmark gate ${input.gate} names a release already tagged without the migrating boot:\n${
+			`the ${name} ${input.gate} names a release already tagged without ${what}:\n${
 				missing.join('\n')
-			}\nMove MIGRATION_BOOKMARK_SINCE to the first release that ships it.`,
+			}\nMove ${constant} to the first release that ships it.`,
 		)
 	}
 }
+
+/**
+ * Control migrates a candidate at or above `recordsMigrationBookmark`'s gate without a read-only window, trusting its
+ * object to record a bookmark first (ADR-0069 Rollout).
+ */
+export const assertMigrationBookmarkGate = (input: GateInput): Promise<void> =>
+	assertReleaseGate({
+		name: 'migration bookmark gate',
+		constant: 'MIGRATION_BOOKMARK_SINCE',
+		what: 'the migrating boot',
+		markers: MIGRATING_BOOT_MARKERS,
+	}, input)
+
+/**
+ * From `servesServices`' gate the deploy writes the `v0002` that creates `FabrikaService` into every application Worker,
+ * so the release must export the class, or its Worker fails to deploy (ADR-0097).
+ */
+export const assertServicesGate = (input: GateInput): Promise<void> =>
+	assertReleaseGate(
+		{ name: 'services gate', constant: 'SERVICES_SINCE', what: "the private service's classes", markers: SERVICE_CLASS_MARKERS },
+		input,
+	)
 
 /** A file of this checkout, or null when it has none. */
 const checkoutSource: SourceReader = async (path) => {
@@ -1557,6 +1602,13 @@ const main = async (): Promise<void> => {
 			source: checkoutSource,
 			// The release being validated is its own gate's tag: its source is this checkout, which the first rule reads.
 			gateSource: options.version === MIGRATION_BOOKMARK_SINCE ? null : await gateTagSource(MIGRATION_BOOKMARK_SINCE),
+		})
+		await assertServicesGate({
+			tag: options.tag,
+			version: options.version,
+			gate: SERVICES_SINCE,
+			source: checkoutSource,
+			gateSource: options.version === SERVICES_SINCE ? null : await gateTagSource(SERVICES_SINCE),
 		})
 	}
 	if (options.command === 'validate' || options.command === 'pack') {

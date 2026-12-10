@@ -77,6 +77,7 @@ export function describeContract(contract: AnyContract): ContractDeclaration<Sch
 		exports,
 		imports: surface.imports ?? {},
 		csp: surface.csp ?? {},
+		...(surface.services === undefined ? {} : { services: surface.services }),
 		...(tokens === undefined ? {} : { tokens }),
 		...(vocabulary.locale === undefined ? {} : { locale: vocabulary.locale }),
 		...(vocabulary.displayName === undefined ? {} : { displayName: vocabulary.displayName }),

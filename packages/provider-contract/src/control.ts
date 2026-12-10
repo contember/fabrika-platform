@@ -996,6 +996,11 @@ export interface ControlProvider {
 	 * namespace proxy's environments get one.
 	 */
 	readonly applicationHopSecret?: true
+	/**
+	 * An environment of this provider runs a contract's private services (ADR-0097). Absent means none does, and Control
+	 * refuses a contract that declares one before the provider is asked to deploy it.
+	 */
+	readonly servesServices?: true
 	/** Absent means the provider runs no `dev` environment, and Control refuses one. */
 	readonly devSandboxes?: ProviderDevSandboxes
 	/**

@@ -2,6 +2,7 @@ import { applicationRelease, type ContractArtifact, releaseFrom } from '@fabrika
 import { describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import {
+	assertCloudflareContract,
 	capsJobSegments,
 	needsMinuteTick,
 	pinsGeneratedEntry,
@@ -11,7 +12,9 @@ import {
 	servesDataOperations,
 	servesOps,
 	servesRawSql,
+	servesServices,
 } from '../contract-support'
+import { SERVICES_SINCE } from '../service-gate'
 import { PUBLISHED_PRERELEASES } from './published-prereleases'
 
 describe('releaseFrom', () => {
@@ -135,6 +138,33 @@ describe("the gates read the application's pin (applicationRelease), never the n
 		expect(minorGates('0.9.0-0')).toEqual([true, true, true])
 		expect(applicationRelease({ checker: '0.8.4' })).toBe('0.8.0-0')
 		expect(minorGates('0.8.0-0')).toEqual([false, false, false])
+	})
+})
+
+describe('servesServices (ADR-0097)', () => {
+	const cases: ReadonlyArray<readonly [string, boolean]> = [
+		[SERVICES_SINCE, true],
+		['0.9.0', true],
+		['0.9.0-dev.90', false],
+		['0.9.0-dev.49', false],
+		['0.9.0-0', false],
+		...PUBLISHED_PRERELEASES.map((release): readonly [string, boolean] => [release, false]),
+	]
+	for (const [release, expected] of cases) {
+		test(`${release} ${expected ? 'serves' : 'serves no'} private service`, () => {
+			expect(servesServices(release)).toBe(expected)
+		})
+	}
+
+	test('a contract that declares a service is refused below the gate, and one without passes there', () => {
+		const solver = { image: `docker.io/library/python@sha256:${'a'.repeat(64)}`, port: 8080, vcpu: null, memoryMib: null, maxInstances: 1, egress: [] }
+		const serving: ContractArtifact = { ...notesArtifact, services: { solver } }
+		const gates = { capsSegments: true, servesSql: true }
+		expect(() => assertCloudflareContract(serving, { ...gates, servesServices: false })).toThrow(
+			`cloudflare: the contract declares the private service \`solver\`, which an application on Cloudflare runs from framework ${SERVICES_SINCE} on, deployed through Control; upgrade its framework`,
+		)
+		expect(() => assertCloudflareContract(serving, { ...gates, servesServices: true })).not.toThrow()
+		expect(() => assertCloudflareContract(notesArtifact, { ...gates, servesServices: false })).not.toThrow()
 	})
 })
 

@@ -56,6 +56,9 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 			procedures: sorted(declaration.procedures),
 			usedBy: sorted(declaration.usedBy),
 		})),
+		...(artifact.services === undefined
+			? {}
+			: { services: mapValues(artifact.services, (service) => ({ ...service, egress: sorted(service.egress) })) }),
 		csp: {
 			connectSrc: sortedSources(artifact.csp.connectSrc),
 			imgSrc: sortedSources(artifact.csp.imgSrc),
@@ -77,6 +80,7 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 				declared: mapValues(artifact.declared, (reach) => ({
 					...reach,
 					connect: sorted(reach.connect),
+					...(reach.services === undefined ? {} : { services: sorted(reach.services) }),
 					...(reach.actions === undefined ? {} : { actions: sorted(reach.actions) }),
 					...(reach.kicks === undefined ? {} : { kicks: sorted(reach.kicks) }),
 					...(reach.signs === undefined ? {} : { signs: sorted(reach.signs) }),

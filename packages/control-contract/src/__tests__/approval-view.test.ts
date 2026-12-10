@@ -209,7 +209,11 @@ describe('approval categories', () => {
 	const line = (change: Omit<AccessChangeDto, 'line'> & { rule: string }): AccessChangeDto => ({ line: change.rule, ...change })
 	const cases: Array<[string, AccessChangeDto, ApprovalCategory[]]> = [
 		['a closer-review line', line({ effect: 'widens', rule: 'migration.data', review: 'closer', reason: 'deletes-data' }), ['deletes-data']],
-		['a closer-review line stored before reasons', line({ effect: 'widens', rule: 'sql', review: 'closer' }), [...REVIEW_REASONS]],
+		[
+			'a closer-review line stored before reasons',
+			line({ effect: 'widens', rule: 'sql', review: 'closer' }),
+			REVIEW_REASONS.filter((reason) => reason !== 'service'),
+		],
 		['a role that gains an action', line({ effect: 'widens', rule: 'role.grants' }), ['role-actions']],
 		['a role that gains an action through a relation', line({ effect: 'widens', rule: 'role.via' }), ['role-actions']],
 		['a role opened to externals', line({ effect: 'widens', rule: 'role.external' }), ['role-external']],
@@ -231,7 +235,7 @@ describe('approval categories', () => {
 	}
 
 	test('the defaults are the closer-review reasons, an external role, a public endpoint and a CSP origin', () => {
-		expect([...DEFAULT_APPROVAL_CATEGORIES]).toEqual([...REVIEW_REASONS, 'role-external', 'public', 'csp'])
+		expect([...DEFAULT_APPROVAL_CATEGORIES]).toEqual([...REVIEW_REASONS.filter((reason) => reason !== 'service'), 'role-external', 'public', 'csp'])
 		expect(waitsForApproval([line({ effect: 'widens', rule: 'role.grants' })], DEFAULT_APPROVAL_CATEGORIES)).toBe(false)
 		expect(waitsForApproval([line({ effect: 'widens', rule: 'role.external' })], DEFAULT_APPROVAL_CATEGORIES)).toBe(true)
 		expect(waitsForApproval([line({ effect: 'widens', rule: 'endpoint.public' })], DEFAULT_APPROVAL_CATEGORIES)).toBe(true)

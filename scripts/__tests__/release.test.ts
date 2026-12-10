@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { readAppAgentSkill, renderAgentsFile } from '../../packages/app/src/agent-skill'
+import { SERVICES_SINCE } from '../../packages/provider-cloudflare/src/service-gate'
 import {
 	assertBumpForward,
 	assertMigrationBookmarkGate,
 	assertPackedImports,
+	assertServicesGate,
 	assertStandaloneCheckout,
 	assertTagMatchesSource,
 	assertTagReachesFloors,
@@ -35,6 +37,7 @@ import {
 	releaseDistTag,
 	rewriteExamplePins,
 	rewriteLockfileExamplePins,
+	SERVICE_CLASS_MARKERS,
 	type SourceReader,
 	stagedAppSkill,
 	unifiedDiff,
@@ -257,6 +260,41 @@ describe('command line', () => {
 	test('takes the version a bump sets only from --tag, never from the environment or the checked-out tag', async () => {
 		await expect(parseOptions(['bump'])).rejects.toThrow('bump needs the next release: --tag=v1.2.3')
 		expect((await parseOptions(['bump', '--tag=v0.4.3'])).version).toBe('0.4.3')
+	})
+})
+
+describe('the services gate (ADR-0097)', () => {
+	const tree = (files: Readonly<Record<string, string>>): SourceReader => async (path) => files[path] ?? null
+	const withClasses = tree(Object.fromEntries(SERVICE_CLASS_MARKERS.map((marker) => [marker.path, `// …\n${marker.text}\n`])))
+	const withoutClasses = tree({ 'packages/app/src/cloudflare/names.ts': "export const CLOUDFLARE_FILES_BINDING = 'FABRIKA_FILES'\n" })
+	const gate = SERVICES_SINCE
+	const assert = (version: string, source: SourceReader, gateSource: SourceReader | null = null) =>
+		assertServicesGate({ tag: `v${version}`, version, gate, source, gateSource })
+
+	test("this checkout's framework source exports the service's classes", async () => {
+		const root = join(import.meta.dir, '..', '..')
+		const checkout: SourceReader = async (path) => {
+			const file = Bun.file(join(root, path))
+			return (await file.exists()) ? await file.text() : null
+		}
+		await expect(assert(gate, checkout)).resolves.toBeUndefined()
+	})
+
+	test('a release at or above the gate without the classes is refused; one below needs none', async () => {
+		for (const version of [gate, '0.9.0', '1.0.0']) {
+			await expect(assert(version, withoutClasses)).rejects.toThrow(
+				`v${version} is at or above the services gate ${gate}, but its framework source lacks the private service's classes`,
+			)
+			await expect(assert(version, withClasses)).resolves.toBeUndefined()
+		}
+		await expect(assert('0.9.0-dev.90', withoutClasses)).resolves.toBeUndefined()
+	})
+
+	test('a gate that names a release already tagged without the classes is refused', async () => {
+		await expect(assert('0.9.0-dev.90', withClasses, withoutClasses)).rejects.toThrow(
+			`the services gate ${gate} names a release already tagged without the private service's classes`,
+		)
+		await expect(assert('0.9.0-dev.90', withClasses, withClasses)).resolves.toBeUndefined()
 	})
 })
 

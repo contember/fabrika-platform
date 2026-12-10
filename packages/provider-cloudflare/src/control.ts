@@ -37,6 +37,7 @@ import {
 	servesDataOperations,
 	servesOps,
 	servesRawSql,
+	servesServices,
 } from './contract-support'
 // `./runner` is this module: keep every import here clear of `oblaka-iac`, which the runner packages
 // cannot typecheck (they do not relax the two strict flags the raw TS needs).
@@ -381,6 +382,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 		assertCloudflareContract(approvedAccess.contract, {
 			capsSegments: release !== undefined && capsJobSegments(release),
 			servesSql: release !== undefined && servesRawSql(release),
+			servesServices: release !== undefined && servesServices(release),
 		})
 	}
 	const stateless = release !== undefined && !runsInObject(release)
@@ -520,6 +522,8 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	dataOperations: (access) => servesOps(applicationRelease(access)) && servesDataOperations(applicationRelease(access)),
 	// From the release whose object records a bookmark and binds its version metadata; the deploy writes that binding.
 	migrationBookmark: (access) => servesOps(applicationRelease(access)) && recordsMigrationBookmark(applicationRelease(access)),
+	// A contract's private service runs in a container the platform owns (ADR-0097); `buildJob` refuses it below the gate.
+	servesServices: true,
 	normalizeRegistration,
 	// A key Control re-issues reaches the application Worker as a secret of a new version, without a deploy.
 	managedCredentials: {

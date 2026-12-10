@@ -9,6 +9,7 @@ import {
 	OPS_REHEARSAL_OBJECT,
 	parseApplicationObjects,
 	parseManagedEnvironment,
+	type ServiceArtifact,
 } from '@fabrika/auth-core'
 import type { SchemaReconcileInput } from '@fabrika/provider-contract'
 import { contractProxyTable, isApplicationEntry, OPS_ROW_MAX_BYTES, opsProxyRow, parseProxyManifestJson } from '@fabrika/proxy-core/manifest'
@@ -50,6 +51,8 @@ import {
 	proxyManifestJson,
 } from '../proxy'
 import type { LocationHint, RunnerOutcomeFile } from '../runner-protocol'
+import { serviceInstanceType } from '../service-container'
+import { SERVICES_SINCE } from '../service-gate'
 import type { CloudflareApiFetch } from '../worker-secrets'
 import { fakeCloudflareApi } from './helpers/cloudflare-api'
 import { PUBLISHED_PRERELEASES } from './published-prereleases'
@@ -2068,10 +2071,17 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 	test('the application Worker binds its object under a fixed migration, the files bucket, and the repair tick of a job or a file kind', async () => {
 		await deploy(rec, config(), { contract: notesArtifact })
 		const application = await generatedConfig('stage-demo')
-		expect(application.durable_objects).toEqual({ bindings: [{ name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication' }] })
-		expect(application.migrations).toEqual([{ tag: 'v0001', new_sqlite_classes: ['FabrikaApplication'] }])
+		// From the services gate the service object comes second, so its migration is `v0002` (ADR-0097).
+		expect(application.durable_objects).toEqual({
+			bindings: [{ name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication' }, { name: 'FABRIKA_SERVICE', class_name: 'FabrikaService' }],
+		})
+		expect(application.migrations).toEqual([
+			{ tag: 'v0001', new_sqlite_classes: ['FabrikaApplication'] },
+			{ tag: 'v0002', new_sqlite_classes: ['FabrikaService'] },
+		])
 		expect(application.r2_buckets).toEqual([{ binding: 'FABRIKA_FILES', bucket_name: 'stage-demo-files' }])
 		expect(application.triggers).toEqual({ crons: [STAGE_DEMO_REPAIR_TICK] })
+		expect(application.containers).toBeUndefined()
 		const { resources } = await generateWranglerConfigs(provisioned().root, 'stage')
 		expect(resources.filter((resource) => resource.kind === 'r2_bucket').map((resource) => resource.remote)).toEqual(['stage-demo-files'])
 	})
@@ -2136,7 +2146,7 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		await deploy(rec, config(), { contract: quiet })
 		const application = await generatedConfig('stage-demo')
 		expect(application.triggers).toEqual({ crons: [] })
-		expect(application.durable_objects?.bindings).toHaveLength(1)
+		expect(application.durable_objects?.bindings).toHaveLength(2)
 		expect(application.r2_buckets).toEqual([{ binding: 'FABRIKA_FILES', bucket_name: 'stage-demo-files' }])
 		const fileKind: ContractArtifact = { ...quiet, fileKinds: { photo: { types: ['image/png'], maxBytes: 1024 } } }
 		await deploy(rec, config(), { contract: fileKind })
@@ -2417,8 +2427,11 @@ describe('the generated entry of a gated release (pinsGeneratedEntry)', () => {
 			'application Worker `stage-demo` declares `workflows`, which the generated entry does not export',
 		)
 		const container = { containers: [{ name: 'stage-demo-box', class_name: 'Box', image: './Dockerfile' }] }
-		await expect(deploy(rec, authoredWorker(ENTRY, { X: emitting(container) }))).rejects.toThrow(
+		await expect(deploy(rec, authoredWorker(ENTRY, { X: emitting(container) }), { framework: '0.9.0-dev.90' })).rejects.toThrow(
 			'application Worker `stage-demo` declares `containers`, which the generated entry does not export',
+		)
+		await expect(deploy(rec, authoredWorker(ENTRY, { X: emitting(container) }))).rejects.toThrow(
+			'application Worker `stage-demo` declares `containers`; only the platform writes one, for a service the contract declares',
 		)
 		await expect(deploy(rec, authoredWorker(ENTRY, { COUNTER: new DurableObject({ name: 'counter', className: 'Counter' }) }))).rejects.toThrow(
 			'application Worker `stage-demo` binds the Durable Object `COUNTER`; the generated entry exports only `FabrikaApplication`',
@@ -2972,7 +2985,9 @@ describe('the application Worker `defineApp` builds for a config without `resour
 			expect(minimal.steps.map((step) => step.id)).not.toContain('reconcile-schema')
 			expect(configs.find((config) => config.name === 'stage-demo')).toMatchObject({
 				main: './fabrika/entry.generated.ts',
-				compatibility_flags: ['nodejs_compat_v2', NO_PROCESS_ENV_FLAG, NO_IMPORTABLE_ENV_FLAG],
+				compatibility_flags: framework === '0.9.0'
+					? ['nodejs_compat_v2', 'enable_ctx_exports', NO_PROCESS_ENV_FLAG, NO_IMPORTABLE_ENV_FLAG]
+					: ['nodejs_compat_v2', NO_PROCESS_ENV_FLAG, NO_IMPORTABLE_ENV_FLAG],
 				routes: [],
 				workers_dev: false,
 				preview_urls: false,
@@ -3249,6 +3264,8 @@ describe('a Custom Domain the deploy does not own', () => {
 			'/client/v4/accounts/acc-1/workers/domains',
 			// The connector's proxy does not exist yet, so the check before the upload reads it again.
 			'/client/v4/accounts/acc-1/workers/scripts/stage-catalog-proxy/settings',
+			// After the upload: the contract declares no service, so a container application of its name is looked for.
+			'/client/v4/accounts/acc-1/containers/applications',
 		])
 		expect(touched().filter((command) => command.startsWith('deploy '))).toHaveLength(2)
 
@@ -3269,6 +3286,7 @@ describe('a Custom Domain the deploy does not own', () => {
 			'/client/v4/zones?name=stage.example.com&account.id=acc-1',
 			'/client/v4/zones/zone-stage.example.com/dns_records?name=stage.example.com',
 			'/client/v4/accounts/acc-1/workers/scripts/stage-catalog-proxy/settings',
+			'/client/v4/accounts/acc-1/containers/applications?name=stage-demo-service',
 		])
 	})
 
@@ -3294,7 +3312,14 @@ describe('a Custom Domain the deploy does not own', () => {
 		const missingWorker = Response.json({ success: false, errors: [{ code: 10007, message: 'This Worker does not exist.' }], result: null }, {
 			status: 404,
 		})
-		const cloudflareApi: CloudflareApiFetch = (url) => Promise.resolve(url.includes('/workers/scripts/') ? missingWorker.clone() : Response.json(body))
+		const cloudflareApi: CloudflareApiFetch = (url) =>
+			Promise.resolve(
+				url.includes('/workers/scripts/')
+					? missingWorker.clone()
+					: url.includes('/containers/applications')
+					? Response.json({ success: true, errors: [], result: [] })
+					: Response.json(body),
+			)
 		const result = await deploy(rec, config(), { cloudflareApi })
 		expect(result.status).toBe('succeeded')
 	})
@@ -4216,5 +4241,262 @@ describe("the SPA mounts' files on Workers Assets", () => {
 		await deploy(rec, config(), { checkoutDir, dryRun: true })
 		expect(rec.logs).toContain('  [dry-run] would stage the SPA files into fabrika/assets: /s from dist/share, / from dist/app')
 		expect(existsSync(join(checkoutDir, 'fabrika', 'assets'))).toBe(false)
+	})
+})
+
+/** `notes` calling one private service from its job (ADR-0097). */
+const servingArtifact = (service: Partial<ServiceArtifact> = {}): ContractArtifact => ({
+	...notesArtifact,
+	services: {
+		solver: {
+			image: `docker.io/library/python@sha256:${'a'.repeat(64)}`,
+			port: 8080,
+			vcpu: 1,
+			memoryMib: 2048,
+			maxInstances: 3,
+			egress: ['https://data.example.com'],
+			...service,
+		},
+	},
+	declared: { 'job:purgeDeleted': { sql: null, unscoped: {}, connect: [], issues: null, services: ['solver'] } },
+})
+
+describe('a private service on Cloudflare (ADR-0097)', () => {
+	const touched = (): string[] => rec.commands.filter((command) => command.command === 'wrangler').map((command) => command.args.join(' '))
+	const OWN_NAMESPACE = { id: 'ns-own', script: 'stage-demo', class: 'FabrikaService' }
+
+	test('the platform writes the service object, its v0002, the ctx.exports flag and the containers entry the contract derives', async () => {
+		await deploy(rec, config(), { contract: servingArtifact() })
+		const application = await generatedConfig('stage-demo')
+		expect(application.durable_objects?.bindings).toEqual([
+			{ name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication' },
+			{ name: 'FABRIKA_SERVICE', class_name: 'FabrikaService' },
+		])
+		expect(application.migrations).toEqual([
+			{ tag: 'v0001', new_sqlite_classes: ['FabrikaApplication'] },
+			{ tag: 'v0002', new_sqlite_classes: ['FabrikaService'] },
+		])
+		expect(application.compatibility_flags).toContain('enable_ctx_exports')
+		expect(application.containers).toEqual([{
+			class_name: 'FabrikaService',
+			name: 'stage-demo-service',
+			image: `docker.io/library/python@sha256:${'a'.repeat(64)}`,
+			instance_type: 'standard-2',
+			max_instances: 3,
+		}])
+	})
+
+	test('from compatibility date 2025-11-17 ctx.exports is the default, so the platform writes no flag workerd would refuse', async () => {
+		const recent = config({
+			resources: () =>
+				new Worker({ dir: '.', ...PRIVATE, name: 'demo', compatibility_date: '2026-01-01', compatibility_flags: [], bindings: {}, main: ENTRY }),
+		})
+		await deploy(rec, recent, { contract: servingArtifact() })
+		const application = await generatedConfig('stage-demo')
+		expect(application.compatibility_date).toBe('2026-01-01')
+		expect(application.compatibility_flags).not.toContain('enable_ctx_exports')
+		expect(application.containers).toHaveLength(1)
+	})
+
+	test('a declared size maps to the smallest named instance type that covers it', () => {
+		expect(serviceInstanceType(null, null)).toBe('lite')
+		expect(serviceInstanceType(0.25, 1024)).toBe('basic')
+		expect(serviceInstanceType(0.25, 1025)).toBe('standard-1')
+		expect(serviceInstanceType(1, null)).toBe('standard-2')
+		expect(serviceInstanceType(null, 8192)).toBe('standard-3')
+		expect(serviceInstanceType(4, 12288)).toBe('standard-4')
+		expect(() => serviceInstanceType(4.5, null)).toThrow('no instance type gives 4.5 vCPUs')
+	})
+
+	test('a pin below the gate, a Control that names no release and a local deploy refuse a declared service before anything runs', async () => {
+		const below = '0.9.0-dev.90'
+		for (const options of [{ framework: below }, { framework: null }]) {
+			await expect(deploy(rec, config(), { contract: servingArtifact(), ...options })).rejects.toThrow(
+				`the contract declares the private service \`solver\`, which an application on Cloudflare runs from framework ${SERVICES_SINCE} on`,
+			)
+		}
+		await expect(deploy(rec, { ...authoredWorker('src/index.ts'), schema: CONTRACT_SCHEMA }, { checkoutContract: servingArtifact() })).rejects
+			.toThrow('the contract declares the private service `solver`')
+		expect(rec.provisions).toEqual([])
+		expect(rec.commands).toEqual([])
+	})
+
+	test('below the gate the Worker binds no service object, and an authored one under the name or the class is refused', async () => {
+		await deploy(rec, config(), { framework: '0.9.0-dev.90' })
+		const application = await generatedConfig('stage-demo')
+		expect(application.durable_objects?.bindings).toEqual([{ name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication' }])
+		expect(application.compatibility_flags).not.toContain('enable_ctx_exports')
+		await expect(deploy(rec, authoredWorker(ENTRY, { FABRIKA_SERVICE: new DurableObject({ name: 'x', className: 'FabrikaService' }) })))
+			.rejects.toThrow('application variable `FABRIKA_SERVICE` is managed by Fabrika')
+		const foreign: Bindable = {
+			configureBinding: ({ config }) => ({
+				...config,
+				durable_objects: {
+					bindings: [...(config.durable_objects?.bindings ?? []), { name: 'X', class_name: 'FabrikaService', script_name: 'stage-demo-other' }],
+				},
+			}),
+		}
+		await expect(deploy(rec, authoredWorker(ENTRY, { X: foreign }), { framework: '0.9.0-dev.90' })).rejects.toThrow(
+			'application Worker `stage-demo` binds `FabrikaService`, which only the platform binds, and only on a release that serves private services',
+		)
+	})
+
+	test('the bounds admit exactly the entry the platform derives: no other field, image, size or second entry', async () => {
+		const derived = {
+			class_name: 'FabrikaService',
+			name: 'stage-demo-service',
+			image: `docker.io/library/python@sha256:${'a'.repeat(64)}`,
+			instance_type: 'standard-2',
+			max_instances: 3,
+		}
+		const tampered = [
+			[{ ...derived, ssh: { enabled: true } }],
+			[{ ...derived, image_vars: { A: 'b' } }],
+			[{ ...derived, scheduling_policy: 'regional' }],
+			[{ ...derived, image: `docker.io/library/python@sha256:${'b'.repeat(64)}` }],
+			[{ ...derived, max_instances: 20 }],
+			[derived, { ...derived, name: 'stage-demo-box' }],
+		]
+		for (const containers of tampered) {
+			// An authored binding emits after the platform's, so its entries replace the one the platform wrote.
+			await expect(deploy(rec, authoredWorker(ENTRY, { X: emitting({ containers }) }), { contract: servingArtifact() })).rejects.toThrow(
+				"application Worker `stage-demo` must carry exactly the containers entry the platform derives from its contract's service",
+			)
+		}
+		const flagless: Bindable = {
+			configureBinding: ({ config }) => ({
+				...config,
+				compatibility_flags: (config.compatibility_flags ?? []).filter((flag) => flag !== 'enable_ctx_exports'),
+			}),
+		}
+		await expect(deploy(rec, authoredWorker(ENTRY, { X: flagless }), { contract: servingArtifact() })).rejects.toThrow(
+			'application Worker `stage-demo` must have `ctx.exports`',
+		)
+		const disabled: Bindable = {
+			configureBinding: ({ config }) => ({
+				...config,
+				compatibility_date: '2026-01-01',
+				compatibility_flags: [...(config.compatibility_flags ?? []).filter((flag) => flag !== 'enable_ctx_exports'), 'disable_ctx_exports'],
+			}),
+		}
+		await expect(deploy(rec, authoredWorker(ENTRY, { X: disabled }), { contract: servingArtifact() })).rejects.toThrow(
+			'application Worker `stage-demo` must have `ctx.exports`',
+		)
+		const reached: Bindable = {
+			configureBinding: ({ config }) => ({
+				...config,
+				durable_objects: {
+					bindings: (config.durable_objects?.bindings ?? []).map((binding) =>
+						binding.name === 'FABRIKA_SERVICE' ? { ...binding, script_name: 'stage-other' } : binding
+					),
+				},
+			}),
+		}
+		await expect(deploy(rec, authoredWorker(ENTRY, { X: reached }), { contract: servingArtifact() })).rejects.toThrow(
+			'application Worker `stage-demo` must bind `FABRIKA_SERVICE` once, to its own `FabrikaService`',
+		)
+		expect(rec.provisions).toEqual([])
+	})
+
+	test('a container application of its name that another namespace holds is refused before any upload', async () => {
+		const held = [
+			// Another installation's or a deleted Worker's application, and one while the environment has no namespace yet.
+			{ containers: [{ id: 'app-1', name: 'stage-demo-service', namespace: 'ns-foreign' }], namespaces: [OWN_NAMESPACE] },
+			{ containers: [{ id: 'app-1', name: 'stage-demo-service', namespace: 'ns-foreign' }] },
+		]
+		for (const account of held) {
+			const result = await deploy(rec, config(), { contract: servingArtifact(), cloudflareApi: fakeCloudflareApi(account) })
+			expect(result.status).toBe('failed')
+			expect(stepError(result, 'provision-resources')).toContain(
+				'the container application stage-demo-service exists and is not linked to the FabrikaService of stage-demo; an operator who knows it is no longer used deletes it',
+			)
+			expect(touched().filter((command) => command.startsWith('deploy '))).toEqual([])
+			rec.commands.length = 0
+		}
+		const own = fakeCloudflareApi({ containers: [{ id: 'app-1', name: 'stage-demo-service', namespace: 'ns-own' }], namespaces: [OWN_NAMESPACE] })
+		expect((await deploy(rec, config(), { contract: servingArtifact(), cloudflareApi: own })).status).toBe('succeeded')
+	})
+
+	test('a Worker that carries v0002 refuses a pin below the gate before any upload; a release at the gate deploys over it', async () => {
+		const carried = fakeCloudflareApi({ migrationTags: { 'stage-demo': 'v0002' } })
+		const result = await deploy(rec, config(), { framework: '0.9.0-dev.90', cloudflareApi: carried })
+		expect(stepError(result, 'provision-resources')).toBe(
+			`cloudflare: the Worker stage-demo already carries the migration v0002, which creates FabrikaService, so it deploys only on framework ${SERVICES_SINCE} or later; raise the application's framework pin`,
+		)
+		expect(touched().filter((command) => command.startsWith('deploy '))).toEqual([])
+		const unopened: ReadonlyArray<Readonly<Record<string, string | null>>> = [{ 'stage-demo': 'v0001' }, { 'stage-demo': null }, {}]
+		for (const tags of unopened) {
+			expect((await deploy(rec, config(), { framework: '0.9.0-dev.90', cloudflareApi: fakeCloudflareApi({ migrationTags: tags }) })).status)
+				.toBe('succeeded')
+		}
+		expect((await deploy(rec, config(), { framework: SERVICES_SINCE, cloudflareApi: carried })).status).toBe('succeeded')
+	})
+
+	test('a contract without a service deletes its own container application after the Workers deployed, and leaves a foreign one', async () => {
+		const deletedContainers: string[] = []
+		const seen: string[] = []
+		const own = fakeCloudflareApi({
+			containers: [{ id: 'app-own', name: 'stage-demo-service', namespace: 'ns-own' }],
+			namespaces: [OWN_NAMESPACE],
+			deletedContainers,
+			seen,
+		})
+		const result = await deploy(rec, config(), { cloudflareApi: own })
+		expect(result.status).toBe('succeeded')
+		expect(deletedContainers).toEqual(['app-own'])
+		expect(rec.logs).toContain('  deleted the container application stage-demo-service: the contract declares no service')
+		// Only after the uploads: a failed deploy leaves the running version its container.
+		const deletion = seen.findIndex((url) => url.includes('/containers/applications'))
+		const lastWorkerRead = seen.reduce((last, url, index) => url.includes('/workers/scripts/') ? index : last, -1)
+		expect(deletion).toBeGreaterThan(lastWorkerRead)
+		deletedContainers.length = 0
+		const foreign = fakeCloudflareApi({
+			containers: [{ id: 'app-1', name: 'stage-demo-service', namespace: 'ns-foreign' }],
+			namespaces: [OWN_NAMESPACE],
+			deletedContainers,
+		})
+		expect((await deploy(rec, config(), { cloudflareApi: foreign })).status).toBe('succeeded')
+		expect(deletedContainers).toEqual([])
+		// A release before the gate never had a service, and a failed upload deletes nothing.
+		await deploy(rec, config(), { framework: '0.9.0-dev.90', cloudflareApi: own })
+		expect(deletedContainers).toEqual([])
+		await deploy(rec, config(), {
+			cloudflareApi: own,
+			commandResult: (spec) =>
+				spec.command === 'wrangler' && spec.args[0] === 'deploy'
+					? { exitCode: 1, stdout: '', stderr: 'upload failed' }
+					: { exitCode: 0, stdout: '', stderr: '' },
+		})
+		expect(deletedContainers).toEqual([])
+	})
+
+	test('a dry run reads nothing of the account and says what it would check', async () => {
+		const seen: string[] = []
+		await deploy(rec, config(), { contract: servingArtifact(), dryRun: true, cloudflareApi: fakeCloudflareApi({ seen }) })
+		expect(seen.filter((url) => url.includes('/containers/') || url.includes('/workers/services/'))).toEqual([])
+		expect(rec.logs).toContain('  [dry-run] would check that no other namespace holds the container application stage-demo-service')
+	})
+
+	test('the local composition binds the declared service as a deploy writes it, and says it does not start locally', async () => {
+		const info: string[] = []
+		const original = console.info
+		console.info = (line: string) => info.push(line)
+		const assets = await stageLocalAssets(servingArtifact(), await localCheckout())
+		try {
+			const local = composeLocalApplication({
+				config: defineApp({ id: 'demo' }),
+				contract: servingArtifact(),
+				assets,
+				iamOrigin: LOCAL_IAM,
+				env: 'stage',
+			})
+			const application = (await generateWranglerConfigs(local, 'stage')).configs.find((generated) => generated.config.name === 'stage-demo')
+			expect(application?.config.containers).toEqual([expect.objectContaining({ class_name: 'FabrikaService', name: 'stage-demo-service' })])
+		} finally {
+			console.info = original
+		}
+		expect(info).toEqual([
+			"composeLocalApplication: the private service `solver` does not start locally: Lopata's container cannot run it without network, so its calls answer unavailable (ADR-0097)",
+		])
 	})
 })

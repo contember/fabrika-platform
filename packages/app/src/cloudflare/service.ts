@@ -1,0 +1,251 @@
+// The application's private service on Cloudflare (ADR-0097): `FabrikaService`, a Durable Object whose container runs
+// the approved image with no internet and no environment, and `FabrikaServiceEgress`, the gate its declared egress is
+// intercepted to. Both read the service from the contract the entry bundles, checked against the deployed digest. Plain
+// code, so Bun and Lopata load it without `cloudflare:workers`.
+
+import {
+	canonicalArtifactDigest,
+	FABRIKA_CONTRACT_DIGEST,
+	FABRIKA_HOP_HEADERS,
+	FABRIKA_PROXY_SECRET,
+	parseServiceOrigin,
+	PROXY_SECRET_HEADER,
+	type ServiceOrigin,
+	serviceOriginAdmits,
+} from '@fabrika/auth-core'
+import { timingSafeEqual } from 'node:crypto'
+import { parseEncodedArtifact } from '../contract/artifact-schema.js'
+import { proxySecretDigest } from '../implement/dispatch.js'
+import type { ServiceBinding } from '../implement/services.js'
+import { CLOUDFLARE_SERVICE_BINDING, CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT } from './names.js'
+
+/** What the class needs of `ctx.container`; workerd's `Container` fits it. */
+export interface ServiceContainer {
+	readonly running: boolean
+	start(options: { readonly enableInternet: boolean }): void
+	getTcpPort(port: number): { fetch(request: Request): Promise<Response> }
+	// Lopata's `ctx.container` has none of these three (and ignores `enableInternet`), so the class starts nothing there.
+	interceptOutboundHttp?(target: string, gate: unknown): Promise<void>
+	interceptOutboundHttps?(target: string, gate: unknown): Promise<void>
+	setInactivityTimeout?(milliseconds: number): Promise<void>
+}
+
+/** What the class needs of its `DurableObjectState`: the container, and `exports` (the `enable_ctx_exports` flag). */
+export interface ServiceState {
+	readonly container?: ServiceContainer
+	readonly exports?: Readonly<Record<string, unknown>>
+}
+
+/** The service a deployment runs, from its approved contract: its name, port and declared egress. */
+export interface ServiceConfig {
+	readonly name: string
+	readonly port: number
+	readonly egress: readonly ServiceOrigin[]
+}
+
+/** How long a call waits for a starting instance to accept a connection: past a cold start on a node without the image. */
+export const SERVICE_START_MS = 30_000
+/** The pause between two connection attempts while the instance starts. */
+const SERVICE_RETRY_MS = 250
+/** An idle instance stops after this; the next call starts it again. */
+export const SERVICE_IDLE_MS = 10 * 60_000
+/** The largest request body the class buffers for a call, which it may send more than once while the instance starts. */
+export const SERVICE_MAX_REQUEST_BYTES = 32 * 1024 * 1024
+
+/**
+ * The service of `encoded` (the entry's bundled contract), or `null`: a contract without one, or one that is not the
+ * deployed one (its digest differs from `FABRIKA_CONTRACT_DIGEST`). Every malformed egress origin drops the service.
+ */
+export function serviceConfig(encoded: string, env: Readonly<Record<string, unknown>>): ServiceConfig | null {
+	const artifact = parseEncodedArtifact(JSON.parse(encoded))
+	const expected = env[FABRIKA_CONTRACT_DIGEST]
+	if (typeof expected !== 'string' || expected.trim() !== canonicalArtifactDigest(artifact)) {
+		return null
+	}
+	const [entry] = Object.entries(artifact.services ?? {})
+	if (entry === undefined) {
+		return null
+	}
+	const [name, service] = entry
+	const egress: ServiceOrigin[] = []
+	for (const origin of service.egress) {
+		const parsed = parseServiceOrigin(origin)
+		if (!parsed.ok) return null
+		egress.push(parsed.origin)
+	}
+	return Object.freeze({ name, port: service.port, egress: Object.freeze(egress) })
+}
+
+/** `FabrikaService` and `FabrikaServiceEgress` over the entry's bundled contract, which each parses once per isolate. */
+export function serviceClasses(encoded: string): {
+	readonly FabrikaService: new(state: ServiceState, env: Readonly<Record<string, unknown>>) => { fetch(request: Request): Promise<Response> }
+	readonly FabrikaServiceEgress: { fetch(request: Request, env: Readonly<Record<string, unknown>>): Promise<Response> }
+} {
+	let parsed: ServiceConfig | null | undefined
+	const configOf = (env: Readonly<Record<string, unknown>>): ServiceConfig | null => {
+		parsed ??= serviceConfig(encoded, env)
+		return parsed
+	}
+	class FabrikaService {
+		readonly #state: ServiceState
+		readonly #env: Readonly<Record<string, unknown>>
+		readonly #secret: Uint8Array | null
+
+		constructor(state: ServiceState, env: Readonly<Record<string, unknown>>) {
+			this.#state = state
+			this.#env = env
+			const secret = env[FABRIKA_PROXY_SECRET]
+			this.#secret = typeof secret === 'string' && secret !== '' ? proxySecretDigest(secret) : null
+		}
+
+		async fetch(request: Request): Promise<Response> {
+			// Another Worker that binds the class learns nothing and starts nothing.
+			const presented = request.headers.get(PROXY_SECRET_HEADER) ?? ''
+			if (this.#secret === null || presented === '' || !timingSafeEqual(proxySecretDigest(presented), this.#secret)) {
+				return new Response(null, { status: 404 })
+			}
+			const config = configOf(this.#env)
+			if (config === null) {
+				return new Response(null, { status: 404 })
+			}
+			return await callService(this.#state, config, request)
+		}
+	}
+	return {
+		FabrikaService,
+		FabrikaServiceEgress: {
+			fetch: (request, env) => {
+				const config = configOf(env)
+				return config === null ? Promise.resolve(egressRefused()) : gateEgress(config.egress, request)
+			},
+		},
+	}
+}
+
+/**
+ * One call: the instance started with the options this class fixes, then the request rebuilt for the container without
+ * the hop secret or any `X-Fabrika-*` header. Throws when the instance does not accept a connection in time, so the
+ * caller's `ctx.services` answers `unavailable`.
+ */
+export async function callService(state: ServiceState, config: ServiceConfig, request: Request): Promise<Response> {
+	const container = await startedContainer(state, config)
+	const body = request.method === 'GET' || request.method === 'HEAD' ? null : await boundedBody(request)
+	const headers = new Headers(request.headers)
+	for (const name of FABRIKA_HOP_HEADERS) headers.delete(name)
+	const target = new URL(request.url)
+	const url = `http://service${target.pathname}${target.search}`
+	const port = container.getTcpPort(config.port)
+	const deadline = Date.now() + SERVICE_START_MS
+	for (;;) {
+		try {
+			return await port.fetch(new Request(url, { method: request.method, headers, body, redirect: 'manual' }))
+		} catch {
+			// The instance is starting, or never will (a full pool fails silently): retry until the deadline.
+			if (Date.now() >= deadline) throw new Error('the service did not accept a connection in time')
+			await new Promise((resolve) => setTimeout(resolve, SERVICE_RETRY_MS))
+		}
+	}
+}
+
+/** Each container's start under way: concurrent calls to a stopped instance wait for one start instead of racing it. */
+const starting = new WeakMap<ServiceContainer, Promise<void>>()
+
+async function startedContainer(state: ServiceState, config: ServiceConfig): Promise<ServiceContainer> {
+	const container = state.container
+	if (container === undefined) {
+		throw new Error('the object has no container')
+	}
+	const pending = starting.get(container)
+	if (pending !== undefined) {
+		await pending
+	} else if (!container.running) {
+		const start = startIsolated(container, state.exports?.[CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT], config.egress)
+		starting.set(container, start)
+		try {
+			await start
+		} finally {
+			starting.delete(container)
+		}
+	}
+	return container
+}
+
+/**
+ * Starts the instance with no internet, each declared origin intercepted to the gate first. A runtime without the
+ * intercepts or the idle timeout (Lopata, whose `ctx.container` also ignores `enableInternet`) starts nothing.
+ */
+async function startIsolated(container: ServiceContainer, gate: unknown, egress: readonly ServiceOrigin[]): Promise<void> {
+	const { interceptOutboundHttp: http, interceptOutboundHttps: https, setInactivityTimeout: idle } = container
+	if (http === undefined || https === undefined || idle === undefined) {
+		throw new Error('the runtime cannot start the service without network')
+	}
+	if (egress.length > 0 && gate === undefined) {
+		throw new Error('ctx.exports has no egress gate')
+	}
+	for (const origin of egress) {
+		// A non-default port is part of the target; without it HTTPS is intercepted on 443 and HTTP on 80 only.
+		const target = origin.port === '' ? origin.host : `${origin.host}:${origin.port}`
+		await Reflect.apply(origin.protocol === 'https:' ? https : http, container, [target, gate])
+	}
+	container.start({ enableInternet: false })
+	await Reflect.apply(idle, container, [SERVICE_IDLE_MS])
+}
+
+async function boundedBody(request: Request): Promise<ArrayBuffer> {
+	const declared = Number(request.headers.get('content-length') ?? '0')
+	if (declared > SERVICE_MAX_REQUEST_BYTES) {
+		throw new Error('the request body is larger than a service call carries')
+	}
+	const body = await request.arrayBuffer()
+	if (body.byteLength > SERVICE_MAX_REQUEST_BYTES) {
+		throw new Error('the request body is larger than a service call carries')
+	}
+	return body
+}
+
+/**
+ * The egress gate: forwards a request the container sent only when its scheme, host and port are a declared origin, read
+ * from the request itself (its `Host`), not from the server name the intercept matched; never follows a redirect.
+ */
+export async function gateEgress(origins: readonly ServiceOrigin[], request: Request): Promise<Response> {
+	const url = new URL(request.url)
+	if (!serviceOriginAdmits(origins, url)) {
+		return egressRefused()
+	}
+	return await fetch(new Request(url, { method: request.method, headers: request.headers, body: request.body, redirect: 'manual' }))
+}
+
+function egressRefused(): Response {
+	return new Response('egress refused: not a declared origin of this service\n', { status: 403 })
+}
+
+/**
+ * `BootOptions.services` on Cloudflare: one of the service's `instances` named instances of `FABRIKA_SERVICE`, picked
+ * at random per call (a call is stateless), with the hop secret the class checks. Absent without the binding.
+ */
+export function bindingServices(env: Readonly<Record<string, unknown>>): ServiceBinding | undefined {
+	const namespace = env[CLOUDFLARE_SERVICE_BINDING]
+	const secret = env[FABRIKA_PROXY_SECRET]
+	const idFromName: unknown = typeof namespace === 'object' && namespace !== null ? Reflect.get(namespace, 'idFromName') : undefined
+	const get: unknown = typeof namespace === 'object' && namespace !== null ? Reflect.get(namespace, 'get') : undefined
+	if (typeof idFromName !== 'function' || typeof get !== 'function' || typeof secret !== 'string' || secret === '') {
+		return undefined
+	}
+	return async (service, instances, request, signal) => {
+		const instance = `${service}-${Math.floor(Math.random() * Math.max(1, instances))}`
+		const stub: unknown = Reflect.apply(get, namespace, [Reflect.apply(idFromName, namespace, [instance])])
+		const fetchOf: unknown = typeof stub === 'object' && stub !== null ? Reflect.get(stub, 'fetch') : undefined
+		if (typeof fetchOf !== 'function') {
+			throw new Error('the service binding gave no stub')
+		}
+		const headers = new Headers(request.headers)
+		for (const name of FABRIKA_HOP_HEADERS) headers.delete(name)
+		headers.set(PROXY_SECRET_HEADER, secret)
+		// The hop carries the secret, so a redirect the service answers is its answer, never followed.
+		const answer: unknown = await Reflect.apply(fetchOf, stub, [new Request(request, { headers, signal, redirect: 'manual' })])
+		if (!(answer instanceof Response)) {
+			throw new Error('the service binding answered something that is not a Response')
+		}
+		return answer
+	}
+}

@@ -54,6 +54,7 @@ import {
 	type RevealsArtifact,
 	type RoleArtifact,
 	type SchemaShape,
+	type ServiceArtifact,
 	type StringShape,
 	type TableActionArtifact,
 	tableActions,
@@ -433,9 +434,91 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 			...ruled('token.claims', schemaChanges({ endpoint: `Token purpose \`${name}\` claims`, side: 'input', path: '' }, from.claims, to.claims)),
 		],
 	})
+	compareServices(changes, baseline.services ?? {}, candidate.services ?? {})
 	compareDeclared(changes, application, baseline.declared, candidate.declared)
 	compareProcedures(changes, baseline, candidate)
 	compareDirectories(changes, baseline, candidate)
+}
+
+// ── Private services ────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The private services the application runs (ADR-0097 §8). An image is code no check reads, so a new service, another
+ * image, port, size or instance cap is a `service` line, which a person approves on a protected environment; a new
+ * origin one calls is a step off the paved road, as a site's is. A removed service narrows.
+ */
+function compareServices(
+	changes: Changes,
+	before: Readonly<Record<string, ServiceArtifact>>,
+	after: Readonly<Record<string, ServiceArtifact>>,
+): void {
+	for (const name of union(Object.keys(before), Object.keys(after))) {
+		const from = Object.hasOwn(before, name) ? before[name] : undefined
+		const to = Object.hasOwn(after, name) ? after[name] : undefined
+		const subject = subjectOf('service', name)
+		const service = `Service \`${name}\``
+		if (to === undefined) {
+			if (from !== undefined) changes.add(subject, ...ruled('service.removed', [narrowing(`${service} is removed`)]))
+			continue
+		}
+		const lines: RuledLine[] = from === undefined
+			? ruled('service.added', [
+				closer(
+					'service',
+					`New service \`${name}\` runs image \`${to.image}\`, served on port ${to.port}, ${sizePhrase(to)}, at most ${
+						instances(to.maxInstances)
+					} at once, with no internet access but the origins it lists`,
+				),
+			])
+			: [
+				...ruled(
+					'service.image',
+					from.image === to.image ? [] : [closer('service', `${service} runs image \`${to.image}\` instead of \`${from.image}\``)],
+				),
+				...ruled(
+					'service.port',
+					from.port === to.port ? [] : [closer('service', `${service} is served on port ${to.port} instead of ${from.port}`, 'neutral')],
+				),
+				...ruled('service.size', serviceSizeChanges(service, from, to)),
+				...ruled('service.instances', serviceInstancesChange(service, from.maxInstances, to.maxInstances)),
+			]
+		const egress = ruled(
+			'service.egress',
+			setLines(from?.egress ?? [], to.egress, {
+				added: (origin) => closer('off-road', `${service} calls ${origin}: whatever the application sends the service may go there`),
+				removed: (origin) => narrowing(`${service} no longer calls ${origin}`),
+			}),
+		)
+		changes.add(subject, ...lines, ...egress)
+	}
+}
+
+/** `on the provider's smallest size`, or `with at least 0.5 vCPU and 4096 MiB of memory`. */
+function sizePhrase(service: ServiceArtifact): string {
+	const parts = [
+		...(service.vcpu === null ? [] : [`${service.vcpu} vCPU`]),
+		...(service.memoryMib === null ? [] : [`${service.memoryMib} MiB of memory`]),
+	]
+	return parts.length === 0 ? "on the provider's smallest size" : `with at least ${parts.join(' and ')}`
+}
+
+function instances(count: number): string {
+	return `${count} instance${count === 1 ? '' : 's'}`
+}
+
+/** A changed vCPU or memory floor: more widens, less narrows, one of each is neither; unset is the provider's smallest. */
+function serviceSizeChanges(service: string, from: ServiceArtifact, to: ServiceArtifact): Line[] {
+	if (from.vcpu === to.vcpu && from.memoryMib === to.memoryMib) return []
+	const vcpu = Math.sign((to.vcpu ?? 0) - (from.vcpu ?? 0))
+	const memory = Math.sign((to.memoryMib ?? 0) - (from.memoryMib ?? 0))
+	const effect = vcpu >= 0 && memory >= 0 ? 'widens' : vcpu <= 0 && memory <= 0 ? 'narrows' : 'neutral'
+	return [closer('service', `${service} runs ${sizePhrase(to)}, before ${sizePhrase(from)}`, effect)]
+}
+
+/** A changed instance cap: a higher one widens what the service may spend, a lower one narrows it. */
+function serviceInstancesChange(service: string, from: number, to: number): Line[] {
+	if (from === to) return []
+	return [closer('service', `${service} runs at most ${instances(to)} at once instead of ${from}`, to > from ? 'widens' : 'narrows')]
 }
 
 // ── Procedure admission and limits ──────────────────────────────────────────────────────────────
@@ -851,6 +934,15 @@ function reachSteps(from: DeclaredReach, to: DeclaredReach): RuledLine[] {
 		else if (!to.connect.includes(connector)) connect.push(narrowing(`no longer calls connector \`${connector}\``))
 	}
 	changes.push(...ruled('reach.connect', connect))
+	changes.push(
+		...ruled(
+			'reach.services',
+			setLines(from.services ?? [], to.services ?? [], {
+				added: (service) => closer('off-road', `calls service \`${service}\`: the service receives whatever the site sends it`),
+				removed: (service) => narrowing(`no longer calls service \`${service}\``),
+			}),
+		),
+	)
 	if (from.issues !== to.issues) {
 		const issues: Line[] = []
 		if (to.issues !== null) issues.push(closer('off-road', `issues share links of mount \`${to.issues}\``))

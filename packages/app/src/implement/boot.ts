@@ -104,6 +104,7 @@ import type { ReadDirectory } from './membership'
 import type { NotifyRules } from './notify'
 import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedureAdmission, publicShareOf } from './public'
 import { isVapidPublicKey, readPushKeys } from './push-subscription'
+import type { ServiceBinding, ServiceTransport } from './services'
 import { staticEndpoints, type StaticRuntime } from './statics'
 import { readTokenKeys, type RuntimePurpose, SignedTokens } from './tokens'
 import { appUrl, readAppOrigin } from './urls'
@@ -173,6 +174,11 @@ export interface BootOptions {
 	 * without one calls its owner with `fetch`.
 	 */
 	readonly connectBindings?: Readonly<Record<string, ConnectFetch>>
+	/**
+	 * How `ctx.services` reaches the contract's private services (ADR-0097): on Cloudflare the object's `FABRIKA_SERVICE`
+	 * binding. Without it, a contract that declares a service does not boot.
+	 */
+	readonly services?: ServiceBinding
 	/**
 	 * Where a job or a webhook exchanges its key for a token: IAM's public token exchange on Bun. Without it, a contract
 	 * with a job or a webhook does not boot.
@@ -606,6 +612,11 @@ function siteFacilities(facilities: Facilities, declaration: SiteDeclaration | n
 	}
 	const links = facilities.links.filter((link) => link.name === declaration.issues)
 	return links.length === facilities.links.length ? facilities : Object.freeze({ members: facilities.members, links: Object.freeze(links) })
+}
+
+/** A staged-kit site's `ctx.services`: the services its approved declaration names; absent without any. */
+function servicesOf(bound: BoundHandler): { readonly services?: readonly string[] } {
+	return bound.declaration === null || bound.declaration.services.length === 0 ? {} : { services: bound.declaration.services }
 }
 
 /** A staged-kit contract's endpoint gets `ctx.connect` only for the connectors it declares. */
@@ -1043,6 +1054,17 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		{ presentsClientCertificates: options.presentsClientCertificates === true },
 		problems,
 	)
+	const declaresServices = Object.keys(artifact.services ?? {}).length > 0
+	if (declaresServices && options.services === undefined) {
+		problems.push('the contract declares a private service, which this runtime does not run (ADR-0097: a service runs on Cloudflare)')
+	}
+	// A transport only for a contract that declares a service, so nothing else ever reaches one; the cap is the approved one.
+	const serviceBinding = options.services
+	const serviceArtifacts = artifact.services ?? {}
+	const services: ServiceTransport | null = !declaresServices || serviceBinding === undefined ? null : (name, request, signal) => {
+		const service = Object.hasOwn(serviceArtifacts, name) ? serviceArtifacts[name] : undefined
+		return service === undefined ? Promise.reject(new Error('undeclared service')) : serviceBinding(name, service.maxInstances, request, signal)
+	}
 	if (problems.length > 0) {
 		throw new BootError(problems)
 	}
@@ -1123,6 +1145,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 						handler: bound.handler,
 						facilities: siteFacilities(facilitiesOf(artifact, row), bound.declaration),
 						connect: siteConnect(connect.get(id), bound.declaration),
+						...servicesOf(bound),
 						site: servedSite(procedure.type, bound),
 						...(mount.kind === 'rpc' ? { group: true } : {}),
 						...callerOfSite(id, bound, artifact, problems),
@@ -1209,6 +1232,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		url,
 		publicEgress: publicEgressRules(options.environment.framework, options.resolveHost ?? null),
 		certificates,
+		...(services === null ? {} : { services }),
 		...(options.jobSchedule === undefined ? {} : { schedule: options.jobSchedule }),
 	}, problems)
 	for (const id of jobs.declared) {
@@ -1335,6 +1359,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		url,
 		origin,
 		certificates,
+		services,
 	})
 	return Object.freeze({
 		fetch: (request: Request, exec?: RequestExecutionContext) => runtime.fetch(request, exec),

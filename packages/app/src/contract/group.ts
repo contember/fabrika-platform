@@ -17,6 +17,7 @@ import type {
 	LinkContext,
 	NotifyOf,
 	PublicContext,
+	ServicesContext,
 	SqlMode,
 	TokensContext,
 	WebhooksContext,
@@ -101,6 +102,16 @@ type OneWebhook<Bs> = string extends Bs ? Unavailable<"binds names one webhook, 
 type BindsField<Bs> =
 	& { readonly binds?: Bs }
 	& ([Bs] extends [never] ? unknown : { readonly binds: Bs & NoInfer<OneWebhook<Bs>> })
+
+/**
+ * The private services a site calls (`ctx.services`, ADR-0097), inferred from its optional field and then required, as a
+ * literal list; a public procedure calls none.
+ */
+export type ServicesField<Sv, Acc = unknown> = [Acc] extends [PublicAccess]
+	? { readonly services?: Unavailable<'a public procedure calls no service: record a row and kick a job that declares it'> }
+	:
+		& { readonly services?: Sv }
+		& ([Sv] extends [never] ? unknown : { readonly services: Sv & NoInfer<LiteralList<Sv>> })
 
 /** The jobs a mutation may kick (`ctx.kick`), inferred from its optional field and then required, as a literal list. */
 export type KicksField<Ks> =
@@ -199,9 +210,11 @@ export type ProcedureContext<
 	Bs = never,
 	Sg = never,
 	Co = never,
+	Sv = never,
 > =
 	& ([Acc] extends [PublicAccess] ? PublicContext<K, Kind, Acts[number]>
 		: EndpointContext<K, Caller, Kind, CheckedAccess<Acc>, D> & WebhooksContext<Bs> & CallerContext<K['caller'], Caller, Co>)
+	& ServicesContext<Sv>
 	& KickContext<Ks>
 	& TokensContext<K, Sg>
 	& NotifyOf<K, Kind>
@@ -315,6 +328,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		Q extends InputSchema = never,
 		const Sg extends readonly string[] = never,
 		const Co extends false = never,
+		const Sv extends readonly string[] = never,
 	>(
 		def:
 			& EndpointDef<I, O, Acc, S, U, Cn, Is, K['index']>
@@ -323,6 +337,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 			& NoKick
 			& SignsField<Sg, keyof K['tokens'] & string>
 			& EgressField
+			& ServicesField<Sv, Acc>
 			& CallerOptOutField<K['caller'], [Acc] extends [PublicAccess] ? true : false, Co>,
 	): EndpointBuilder<
 		'query',
@@ -330,7 +345,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		O,
 		Acc,
 		Declared<S, U, Cn, Is>,
-		ProcedureContext<K, Caller, 'query', Acc, Acts, Declared<S, U, Cn, Is>, never, never, Sg, Co>,
+		ProcedureContext<K, Caller, 'query', Acc, Acts, Declared<S, U, Cn, Is>, never, never, Sg, Co, Sv>,
 		QueryArgs<Q, K['tokens']>,
 		K['tokens']
 	>
@@ -348,6 +363,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		const Bs extends string = never,
 		const Sg extends readonly string[] = never,
 		const Co extends false = never,
+		const Sv extends readonly string[] = never,
 	>(
 		def:
 			& EndpointDef<I, O, Acc, S, U, Cn, Is, K['index']>
@@ -357,6 +373,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 			& BindsField<Bs>
 			& SignsField<Sg, keyof K['tokens'] & string>
 			& EgressField
+			& ServicesField<Sv, Acc>
 			& CallerOptOutField<K['caller'], [Acc] extends [PublicAccess] ? true : false, Co>,
 	): EndpointBuilder<
 		'mutation',
@@ -364,7 +381,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		O,
 		Acc,
 		Declared<S, U, Cn, Is>,
-		ProcedureContext<K, Caller, 'mutation', Acc, Acts, Declared<S, U, Cn, Is>, Ks, Bs, Sg, Co>,
+		ProcedureContext<K, Caller, 'mutation', Acc, Acts, Declared<S, U, Cn, Is>, Ks, Bs, Sg, Co, Sv>,
 		QueryArgs<Q, K['tokens']>,
 		K['tokens']
 	>

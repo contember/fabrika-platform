@@ -123,6 +123,8 @@ export function subjectFragmentHash(snapshot: AccessSnapshot, subject: ChangeSub
 			return digestOf(contract.tokens?.[name])
 		case 'csp':
 			return digestOf(Object.entries(contract.csp).find(([directive]) => directive === name)?.[1])
+		case 'service':
+			return digestOf(contract.services?.[name])
 	}
 }
 

@@ -49,6 +49,14 @@ describe('cloudflare-held-call', () => {
 		expect(hints[0]?.message).toContain('catalog')
 	})
 
+	test('hints on a mutation that calls a private service', () => {
+		const artifact = readContractSource(application(true))
+		if (artifact === null) throw new Error('the fixture compiles no contract')
+		const declared = { ...artifact.declared, 'api.deals.create': { sql: null, unscoped: {}, connect: [], services: ['render'], issues: null } }
+		const hints = checkCloudflareContract({ ...artifact, declared }).filter((finding) => finding.rule === 'cloudflare-held-call')
+		expect(hints.map((finding) => finding.message)).toEqual([expect.stringContaining('api.deals.create is a mutation that declares service render')])
+	})
+
 	test('no hint for a query that declares egress, nor for a mutation on Zerops', async () => {
 		const query = application(true, (text) => text.replace(PIPELINE_ACCESS, PIPELINE_ACCESS.replace(' })', ", egress: ['https://api.example.com'] })")))
 		expect(query.get(DEALS)).toContain("sql: 'read', egress:")

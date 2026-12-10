@@ -29,6 +29,7 @@ import {
 	redirect,
 	type RoleDef,
 	type Schema,
+	type ServiceOptions,
 	type SpaAccessDeclaration,
 	type Surface,
 	SURFACE_SECTIONS,
@@ -352,6 +353,7 @@ class SurfaceReader {
 		}
 		const imports = form === 'kit' ? undefined : section('imports')
 		const csp = value.entries.get('csp')
+		const services = section('services')
 		return {
 			...mounts,
 			files: files === undefined ? undefined : this.#each(files, (_, entry) => this.#files(entry, form)),
@@ -359,6 +361,7 @@ class SurfaceReader {
 			exports: exports === undefined ? undefined : this.#each(exports, (_, entry) => (form === 'kit' ? this.#kitExport(entry) : this.#export(entry))),
 			imports: imports === undefined ? undefined : this.#each(imports, (name, entry) => importDeclaration(name, entry)),
 			csp: csp === undefined ? undefined : (this.#attempt(() => cspDeclaration(csp)) ?? undefined),
+			services: services === undefined ? undefined : this.#each(services, (name, entry) => serviceOptions(name, entry)),
 		}
 	}
 
@@ -777,6 +780,7 @@ function declared(options: Entries): DeclaredDeclaration {
 		signs: plain(options.get('signs')),
 		egress: plain(options.get('egress')),
 		clientCertificates: plain(options.get('clientCertificates')),
+		services: plain(options.get('services')),
 	})
 }
 
@@ -823,7 +827,7 @@ function plain(value: LiteralValue | undefined): unknown {
 }
 
 const DECLARED_ALLOWED =
-	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }"
+	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }, services: ['<service>']"
 
 /** A builder of the kit read as the `defineContract` builder of the same name, which builds the same declaration. */
 const asSurface = (builder: BuilderValue): LiteralValue => ({
@@ -1218,6 +1222,22 @@ function importDeclaration(name: string, value: LiteralValue): ImportDeclaration
 		procedures: texts(fields.get('procedures'), value, 'procedures'),
 		usedBy: texts(fields.get('usedBy'), value, 'usedBy'),
 		timeoutMs: optionalNumber(fields.get('timeoutMs'), 'timeoutMs'),
+	}
+}
+
+/** A service of the `services` section as written; `buildArtifact` checks its values (ADR-0097). */
+function serviceOptions(name: string, value: LiteralValue): ServiceOptions {
+	const fields = strictFields(value, `service '${name}'`, ['image', 'port', 'maxInstances'], ['vcpu', 'memoryMib', 'egress'])
+	const vcpu = optionalNumber(fields.get('vcpu'), 'vcpu')
+	const memoryMib = optionalNumber(fields.get('memoryMib'), 'memoryMib')
+	const egress = fields.get('egress')
+	return {
+		image: text(fields.get('image'), value, 'image'),
+		port: numeric(fields.get('port'), value, 'port'),
+		maxInstances: numeric(fields.get('maxInstances'), value, 'maxInstances'),
+		...(vcpu === undefined ? {} : { vcpu }),
+		...(memoryMib === undefined ? {} : { memoryMib }),
+		...(egress === undefined ? {} : { egress: texts(egress, value, 'egress') }),
 	}
 }
 

@@ -181,6 +181,9 @@ facts.
   443 were probed).
 - **`ctx.exports`** works with compatibility date 2025-05-25 plus the `enable_ctx_exports` flag. Otherwise it needs a
   date of 2025-11-17 or later (Cloudflare's documentation).
+  - It also exposes a plain-object named export (`export const Gate = { fetch }`): a Durable Object's
+    `this.ctx.exports.Gate.fetch(…)` reached it in local workerd 1.20261129.1 with the flag and date 2025-10-01.
+    `FabrikaServiceEgress` is such an export. A container intercept handing a request to one is _not verified live_.
 - **Environment.** The container sees Cloudflare's own variables (`CLOUDFLARE_APPLICATION_ID`,
   `CLOUDFLARE_DURABLE_OBJECT_ID`, location and region), the image's, and what `start({ env })` passes. It sees no
   Worker variable or secret.
@@ -204,5 +207,10 @@ facts.
 
   Cloudflare does not cache images pulled from Docker Hub, ECR or Google Artifact Registry (Cloudflare's
   documentation).
-- **Local.** Lopata (source read at 0.24.0) starts a container in Docker and honours `enableInternet: false`, but implements no
+- **`enable_ctx_exports` from 2025-11-17.** workerd turns `ctx.exports` on by date from 2025-11-17 and refuses the
+  enable flag on such a date ("became the default … does not need to be specified"; `compatibility-date.c++`, source
+  read).
+- **Local.** Lopata (source read at 0.24.0) starts a container in Docker and honours `enableInternet: false` for a
+  `ContainerBase` subclass; its low-level `ctx.container.start()` ignores the option and starts with network (its
+  runtime's default), and has no `setInactivityTimeout` (source read at 0.35.0). It implements no
   outbound intercepts (`lopata/src/bindings/container*.ts`). _Not verified live._

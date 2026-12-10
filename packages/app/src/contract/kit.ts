@@ -6,7 +6,18 @@
 import type { JobMailer, RpcCaller, WebhookScheme } from '@fabrika/auth-core'
 import type { AnyDbIndex, DbIndex, Tables, Unavailable, UnscopedDeclaration, UnscopedMode } from '@fabrika/db/tables'
 import { type CallerDeclaration, type CallerField, type CallerOption, type KitCallerRow, parseCallerDeclaration } from './caller'
-import type { Declared, JobKitContext, KickContext, KitImports, KitTypes, NoTablesIndex, SqlMode, TokensContext, WebhookKitContext } from './context'
+import type {
+	Declared,
+	JobKitContext,
+	KickContext,
+	KitImports,
+	KitTypes,
+	NoTablesIndex,
+	ServicesContext,
+	SqlMode,
+	TokensContext,
+	WebhookKitContext,
+} from './context'
 import {
 	type AccessDeclaration,
 	type CronDeclaration,
@@ -65,6 +76,7 @@ import type {
 	LinkGroupKit,
 	ListOf,
 	PendingIn,
+	ServicesField,
 	SignsField,
 } from './group'
 import { withCaller, withHandler, withKitOrigin, withoutCaller, withSnapshots } from './handled'
@@ -97,7 +109,7 @@ export type KitOf<V, Ix, Imp extends KitImports, Tk extends TokenPurposes = Reco
 	}
 	: never
 
-export type CronOptions<Acts, S, U, Is, Ix extends AnyDbIndex, M = never, Ks = never, Sg = never, Purposes extends string = never> =
+export type CronOptions<Acts, S, U, Is, Ix extends AnyDbIndex, M = never, Ks = never, Sg = never, Purposes extends string = never, Sv = never> =
 	& Owned<'kind' | 'schedule'>
 	& { readonly actions: Acts; readonly limits?: JobLimitsOption; readonly retries?: number }
 	& DeclaredFields<S, U, never, Is, Ix>
@@ -105,6 +117,7 @@ export type CronOptions<Acts, S, U, Is, Ix extends AnyDbIndex, M = never, Ks = n
 	& KicksField<Ks>
 	& SignsField<Sg, Purposes>
 	& JobEgressField
+	& ServicesField<Sv>
 
 /** The mail transport a job reaches, inferred from its optional field and then required, like a declared field. */
 type MailerField<M> =
@@ -126,13 +139,16 @@ export interface CronBuilder<
 	D extends Declared<SqlMode, unknown, never, string, JobMailer>,
 	Ks = never,
 	Sg = never,
+	Sv = never,
 > {
 	handle(
-		handler: (args: { readonly ctx: JobKitContext<K, Acts, D> & KickContext<Ks> & TokensContext<K, Sg> }) => void | Promise<void>,
+		handler: (
+			args: { readonly ctx: JobKitContext<K, Acts, D> & KickContext<Ks> & TokensContext<K, Sg> & ServicesContext<Sv> },
+		) => void | Promise<void>,
 	): KitCronJob<Acts, D>
 }
 
-export type WebhookOptions<B, Acts, I, S, U, Ix extends AnyDbIndex, Ks = never, Sg = never, Purposes extends string = never> =
+export type WebhookOptions<B, Acts, I, S, U, Ix extends AnyDbIndex, Ks = never, Sg = never, Purposes extends string = never, Sv = never> =
 	& Owned<'kind' | 'path'>
 	& {
 		readonly scheme: WebhookScheme
@@ -146,6 +162,7 @@ export type WebhookOptions<B, Acts, I, S, U, Ix extends AnyDbIndex, Ks = never, 
 	& KicksField<Ks>
 	& SignsField<Sg, Purposes>
 	& EgressField
+	& ServicesField<Sv>
 
 /** A webhook of the kit, handled. */
 export interface KitWebhook<B extends string, Acts extends string, I extends Schema, D> extends WebhookMount<B, Acts, I> {
@@ -161,10 +178,14 @@ export interface WebhookBuilder<
 	D extends Declared<SqlMode, unknown, never, never>,
 	Ks = never,
 	Sg = never,
+	Sv = never,
 > {
 	handle(
 		handler: (
-			args: { readonly input: SchemaOutput<I>; readonly ctx: WebhookKitContext<K, B, Acts, D> & KickContext<Ks> & TokensContext<K, Sg> },
+			args: {
+				readonly input: SchemaOutput<I>
+				readonly ctx: WebhookKitContext<K, B, Acts, D> & KickContext<Ks> & TokensContext<K, Sg> & ServicesContext<Sv>
+			},
 		) => void | Promise<void>,
 	): KitWebhook<B, Acts, I, D>
 }
@@ -264,10 +285,11 @@ export interface App<K extends KitTypes> {
 		const M extends JobMailer = never,
 		const Ks extends readonly string[] = never,
 		const Sg extends readonly string[] = never,
+		const Sv extends readonly string[] = never,
 	>(
 		schedule: string,
-		options: CronOptions<Acts, S, U, Is, K['index'], M, Ks, Sg, keyof K['tokens'] & string>,
-	): CronBuilder<K, Acts[number], Declared<S, U, never, Is, M>, Ks, Sg>
+		options: CronOptions<Acts, S, U, Is, K['index'], M, Ks, Sg, keyof K['tokens'] & string, Sv>,
+	): CronBuilder<K, Acts[number], Declared<S, U, never, Is, M>, Ks, Sg, Sv>
 	/**
 	 * A webhook whose deliveries `scheme` verifies, bound per value of `boundTo` or once for the application (`'app'`);
 	 * the contract mounts it by name.
@@ -280,10 +302,11 @@ export interface App<K extends KitTypes> {
 		const U extends UnscopedDeclaration<K['tables'], UnscopedMode> = never,
 		const Ks extends readonly string[] = never,
 		const Sg extends readonly string[] = never,
+		const Sv extends readonly string[] = never,
 	>(
 		path: Path,
-		options: WebhookOptions<B, Acts, I, S, U, K['index'], Ks, Sg, keyof K['tokens'] & string>,
-	): WebhookBuilder<K, B, Acts[number], I, Declared<S, U, never, never>, Ks, Sg>
+		options: WebhookOptions<B, Acts, I, S, U, K['index'], Ks, Sg, keyof K['tokens'] & string, Sv>,
+	): WebhookBuilder<K, B, Acts[number], I, Declared<S, U, never, never>, Ks, Sg, Sv>
 	/** A share SPA under `prefix` and its procedures under `<prefix>/api`, for an anonymous key bound to one object. */
 	link<
 		const LD extends K['dimension'],

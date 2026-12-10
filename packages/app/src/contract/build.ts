@@ -54,6 +54,7 @@ import {
 	type MailTemplates,
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
+	MAX_SERVICES,
 	MESSAGE_KINDS,
 	type MessageKind,
 	type MountArtifact,
@@ -67,6 +68,8 @@ import {
 	type RoleArtifact,
 	type SchemaShape,
 	type ScopeBinding,
+	type ServiceArtifact,
+	serviceProblem,
 	tableActions,
 	type TablePolicyArtifact,
 	type TerminalArtifact,
@@ -171,7 +174,7 @@ const FRAMEWORK_TABLE_PREFIX = 'fabrika_'
 /** The most origins one site calls: a site that reaches more is an integration hub, which a connector import serves. */
 const MAX_EGRESS_ORIGINS = 16
 const DECLARED_ALLOWED =
-	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }"
+	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }, services: ['<service>']"
 const CSP_FIELDS = ['connectSrc', 'imgSrc', 'frameAncestors', 'scriptSrc', 'frameSrc', 'styleSrc', 'fontSrc', 'camera', 'wasm']
 /** An environment variable an application reads; a challenge names its secret by one. */
 const APPLICATION_VARIABLE = /^[A-Z][A-Z0-9_]*$/
@@ -211,6 +214,10 @@ class ArtifactBuilder {
 	readonly #publicVariables: { readonly where: string; readonly field: string; readonly name: string }[] = []
 	/** The file kinds the contract declares, by name: read before the mounts, whose file fields and outputs name them. */
 	#fileKinds: Record<string, FileKindArtifact> = {}
+	/** The private services the contract declares, by name (ADR-0097): read before the mounts, whose sites name them. */
+	#services: Record<string, ServiceArtifact> = {}
+	/** The sites that name each service in `services`. */
+	readonly #calling = new Map<string, string[]>()
 
 	constructor(
 		contract: ContractDeclaration<SchemaShape>,
@@ -233,6 +240,7 @@ class ArtifactBuilder {
 		const roles = this.#roles()
 		const tokens = this.#tokens()
 		this.#fileKinds = this.#readFileKinds()
+		this.#services = this.#readServices()
 		const mounts: Record<string, MountArtifact> = {}
 		for (const [name, mount] of Object.entries(contract.mounts)) {
 			if (this.#name(`mount '${name}'`, name)) {
@@ -260,6 +268,7 @@ class ArtifactBuilder {
 			}
 		}
 		const jobs = this.#jobs()
+		this.#checkServicesCalled()
 		const exports = this.#exports()
 		const imports = this.#imports()
 		const csp = this.#csp(contract.csp)
@@ -288,6 +297,7 @@ class ArtifactBuilder {
 			jobs,
 			exports,
 			imports,
+			...(Object.keys(this.#services).length === 0 ? {} : { services: this.#services }),
 			csp,
 			tables,
 			endpoints: this.#endpoints,
@@ -2418,6 +2428,7 @@ class ArtifactBuilder {
 		const signs = this.#signs(where, value['signs'], place)
 		const egress = this.#egress(where, value['egress'], place)
 		const clientCertificates = this.#clientCertificates(where, value['clientCertificates'], egress, value['egress'] !== undefined)
+		const services = this.#siteServices(where, site, value['services'], place)
 		const reach: DeclaredReach = {
 			sql: this.#sqlMode(where, value['sql'], place.readOnly),
 			unscoped: this.#unscoped(where, value['unscoped'], place.readOnly),
@@ -2434,6 +2445,7 @@ class ArtifactBuilder {
 			...(signs.length === 0 ? {} : { signs }),
 			...(egress === null ? {} : { egress }),
 			...(clientCertificates === null ? {} : { clientCertificates }),
+			...(services.length === 0 ? {} : { services }),
 		}
 		if (place.kind !== 'rpc') {
 			this.#rpcOnly(where, 'connect', value['connect'])
@@ -2444,7 +2456,7 @@ class ArtifactBuilder {
 		if (
 			reach.sql !== null || Object.keys(reach.unscoped).length > 0 || reach.connect.length > 0 || reach.issues !== null
 			|| reach.mailer !== undefined || reach.actions !== undefined || reach.kicks !== undefined || reach.binds !== undefined
-			|| reach.signs !== undefined || reach.egress !== undefined || reach.clientCertificates !== undefined
+			|| reach.signs !== undefined || reach.egress !== undefined || reach.clientCertificates !== undefined || reach.services !== undefined
 		) {
 			this.#declared[site] = reach
 		}
@@ -2641,6 +2653,121 @@ class ArtifactBuilder {
 	 * every public host (ADR-0075), which only a cron job declares: it calls outside any transaction, and its schedule,
 	 * not a caller, decides when. `null` when it declares none or after a problem.
 	 */
+	// ── Private services ────────────────────────────────────────────────────────────────────────
+
+	/** The contract's `services` section, parsed (ADR-0097): each service within `serviceProblem`'s bounds, at most `MAX_SERVICES`. */
+	#readServices(): Record<string, ServiceArtifact> {
+		const value = this.#contract.services
+		if (value === undefined) {
+			return {}
+		}
+		if (!isRecord(value)) {
+			this.#problem('services', `is not an object of services (allowed: ${SERVICE_ALLOWED})`)
+			return {}
+		}
+		const names = Object.keys(value)
+		if (names.length > MAX_SERVICES) {
+			this.#problem('services', `declares ${names.length} services (allowed: at most ${MAX_SERVICES} in this version)`)
+		}
+		const services: Record<string, ServiceArtifact> = {}
+		for (const [name, declared] of Object.entries(value)) {
+			const service = this.#service(`service '${name}'`, declared)
+			if (service === null) {
+				continue
+			}
+			const problem = serviceProblem(name, service)
+			if (problem === null) {
+				services[name] = { ...service, egress: [...service.egress].sort() }
+			} else {
+				this.#problem(`service '${name}'`, problem)
+			}
+		}
+		return services
+	}
+
+	/** One service as written, with each optional field normalized, or `null` after a problem with its form. */
+	#service(where: string, value: unknown): ServiceArtifact | null {
+		if (!isRecord(value)) {
+			this.#problem(where, `is not an object (allowed: ${SERVICE_ALLOWED})`)
+			return null
+		}
+		for (const key of Object.keys(value)) {
+			if (!SERVICE_FIELDS.some((field) => field === key)) {
+				this.#problem(where, `'${key}' is not a service field (allowed: ${SERVICE_FIELDS.join(', ')})`)
+			}
+		}
+		const { image, port, vcpu, memoryMib, maxInstances, egress } = value
+		const strings = egress === undefined ? [] : Array.isArray(egress) ? egress.filter((origin) => typeof origin === 'string') : null
+		if (typeof image !== 'string') {
+			this.#problem(where, "has no image (allowed: image: 'docker.io/<namespace>/<repository>@sha256:<digest>')")
+		} else if (typeof port !== 'number' || typeof maxInstances !== 'number') {
+			this.#problem(where, 'needs a port and maxInstances, each a number')
+		} else if ((vcpu !== undefined && typeof vcpu !== 'number') || (memoryMib !== undefined && typeof memoryMib !== 'number')) {
+			this.#problem(where, 'has a vcpu or memoryMib that is not a number')
+		} else if (strings === null || (Array.isArray(egress) && strings.length !== egress.length)) {
+			this.#problem(where, "has an egress that is not a list of origins (allowed: egress: ['https://api.example.com'])")
+		} else {
+			return {
+				image,
+				port,
+				vcpu: typeof vcpu === 'number' ? vcpu : null,
+				memoryMib: typeof memoryMib === 'number' ? memoryMib : null,
+				maxInstances,
+				egress: strings,
+			}
+		}
+		return null
+	}
+
+	/**
+	 * The services a site calls (`ctx.services`), each one the contract declares. Only a site that runs as the
+	 * application calls one: a credentialed procedure, a webhook or a job, never a public, link or export procedure.
+	 */
+	#siteServices(where: string, site: string, value: unknown, place: DeclaringSite): string[] {
+		if (value === undefined) {
+			return []
+		}
+		const refusedBy = place.kind === 'export'
+			? 'an export procedure'
+			: place.kind === 'link'
+			? 'a link procedure'
+			: place.kind === 'rpc' && place.actions !== null
+			? 'a public procedure'
+			: null
+		if (refusedBy !== null) {
+			this.#problem(where, `declares services, which ${refusedBy} never does: a credentialed procedure, a webhook or a job calls a service`)
+			return []
+		}
+		if (!Array.isArray(value) || value.length === 0 || !value.every((name) => typeof name === 'string')) {
+			this.#problem(where, "services is not a list of service names (allowed: services: ['<service>'])")
+			return []
+		}
+		const names: string[] = value.filter((name) => typeof name === 'string')
+		this.#unique(where, 'services', names)
+		const declared = isRecord(this.#contract.services) ? Object.keys(this.#contract.services) : []
+		for (const name of names) {
+			if (!declared.includes(name)) {
+				this.#problem(where, `services '${name}' is not a service of the contract${suggestion(name, declared)}`)
+			}
+			this.#calling.set(name, [...(this.#calling.get(name) ?? []), site])
+		}
+		return [...new Set(names)].sort()
+	}
+
+	/** Every declared service is called by a site of the staged kit; a `defineContract` contract declares none. */
+	#checkServicesCalled(): void {
+		for (const name of Object.keys(this.#services)) {
+			if (!this.#kit) {
+				this.#problem(
+					`service '${name}'`,
+					'is declared by a contract without the staged kit, whose sites cannot call it (allowed: app.contract of defineApp)',
+				)
+			} else if (!this.#calling.has(name)) {
+				this.#problem(`service '${name}'`, "is called by no site (allowed: services: ['" + name + "'] on the procedure, webhook or job that calls it)")
+			}
+		}
+	}
+
 	#egress(where: string, value: unknown, place: DeclaringSite): DeclaredEgress | null {
 		if (value === undefined) {
 			return null
@@ -3013,6 +3140,9 @@ class ArtifactBuilder {
 }
 
 /** Where a declaration stands: what kind of site, whether it runs read-only, and an RPC endpoint's access form. */
+const SERVICE_FIELDS = ['image', 'port', 'vcpu', 'memoryMib', 'maxInstances', 'egress'] as const
+const SERVICE_ALLOWED = "services: { <name>: { image: '<registry>/<repository>@sha256:<digest>', port, maxInstances, vcpu?, memoryMib?, egress? } }"
+
 type DeclaringSite =
 	/** `actions` are a public procedure's workload actions; `null` for a credentialed procedure. */
 	| { readonly kind: 'rpc'; readonly readOnly: boolean; readonly access: AccessDeclaration; readonly actions: readonly string[] | null }

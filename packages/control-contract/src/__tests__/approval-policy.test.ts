@@ -3,11 +3,13 @@ import {
 	ACTION_CATEGORIES,
 	APPROVAL_CATEGORIES,
 	type ApprovalPolicy,
+	approvalPolicySchema,
 	approvalSettingsSchema,
 	APPROVER_CATEGORIES,
 	type CategorizedChange,
 	DEFAULT_APPROVAL_CATEGORIES,
 	gate,
+	LISTED_CATEGORIES,
 	modesOf,
 	PERMISSIVE_POLICY,
 	PERMISSIVE_SETTINGS,
@@ -16,6 +18,7 @@ import {
 	requesterMayApprove,
 	requesterPersonId,
 	requiredStepUp,
+	REVIEW_REASONS,
 	STEP_UP_CATEGORIES,
 	STRICT_POLICY,
 	STRICT_SETTINGS,
@@ -28,9 +31,10 @@ const deletes: CategorizedChange = { effect: 'neutral', review: 'closer', reason
 const roleGrant: CategorizedChange = { effect: 'widens', rule: 'role.grants' }
 const plain: CategorizedChange = { effect: 'widens', rule: 'endpoint.added', audience: { reach: 'human', requirement: null } }
 const legacyCloser: CategorizedChange = { effect: 'widens', review: 'closer' }
+const service: CategorizedChange = { effect: 'widens', review: 'closer', reason: 'service', rule: 'service.image' }
 
 describe('the strict and permissive presets', () => {
-	test('strict: six closer-review categories plan, deletes-data, external roles, public endpoints and CSP person, grants and agent-write off', () => {
+	test('strict: six closer-review categories plan, deletes-data, service, external roles, public endpoints and CSP person, grants and agent-write off', () => {
 		expect(STRICT_POLICY).toEqual({
 			'off-road': 'plan',
 			'anyone-calls': 'plan',
@@ -39,6 +43,7 @@ describe('the strict and permissive presets', () => {
 			adoption: 'plan',
 			terminal: 'plan',
 			'deletes-data': 'person',
+			service: 'person',
 			'role-actions': 'off',
 			'role-external': 'person',
 			'role-added': 'off',
@@ -56,8 +61,9 @@ describe('the strict and permissive presets', () => {
 		})
 	})
 
-	test('permissive: every category off', () => {
-		expect(POLICY_CATEGORIES.every((category) => PERMISSIVE_POLICY[category] === 'off')).toBe(true)
+	test('permissive: every category off but service, whose only mode is person', () => {
+		expect(POLICY_CATEGORIES.filter((category) => PERMISSIVE_POLICY[category] !== 'off')).toEqual(['service'])
+		expect(PERMISSIVE_POLICY.service).toBe('person')
 	})
 
 	test('every preset value is a mode its category takes', () => {
@@ -69,7 +75,10 @@ describe('the strict and permissive presets', () => {
 
 describe('the mode matrix', () => {
 	test('a deploy line takes off, plan or person; grants off or person; an action off, person or refuse', () => {
-		for (const category of APPROVAL_CATEGORIES.filter((c) => c !== 'grants')) expect(modesOf(category)).toEqual(['off', 'plan', 'person'])
+		for (const category of APPROVAL_CATEGORIES.filter((c) => c !== 'grants' && c !== 'service')) {
+			expect(modesOf(category)).toEqual(['off', 'plan', 'person'])
+		}
+		expect(modesOf('service')).toEqual(['person'])
 		expect(modesOf('grants')).toEqual(['off', 'person'])
 		for (const category of ACTION_CATEGORIES) expect(modesOf(category)).toEqual(['off', 'person', 'refuse'])
 		expect(modesOf('agent-write')).toEqual(['off', 'refuse'])
@@ -112,8 +121,32 @@ describe('gate', () => {
 		expect(gate({ lines: [offRoad], actions: ['deploy-request', 'secrets'] }, refusing)).toEqual({ kind: 'refuse', categories: ['deploy-request'] })
 	})
 
-	test('the permissive preset passes every line', () => {
+	test('the permissive preset passes every line but a service line', () => {
 		expect(gate({ lines: [offRoad, deletes, legacyCloser, roleGrant] }, PERMISSIVE_POLICY)).toEqual({ kind: 'pass' })
+		expect(gate({ lines: [offRoad, service] }, PERMISSIVE_POLICY)).toEqual({ kind: 'wait', mode: 'person', lines: [service], actions: [] })
+	})
+
+	test('a service line waits for a person under every preset and whatever a plan covers (ADR-0097 §8)', () => {
+		const everything = { covers: () => true }
+		for (const policy of [STRICT_POLICY, PERMISSIVE_POLICY, policyFromCategories([])]) {
+			expect(gate({ lines: [service] }, policy, everything)).toEqual({ kind: 'wait', mode: 'person', lines: [service], actions: [] })
+		}
+	})
+
+	test('the policy refuses any other mode for service', () => {
+		expect(approvalPolicySchema.safeParse({ ...STRICT_POLICY, service: 'off' }).success).toBe(false)
+		expect(approvalPolicySchema.safeParse({ ...STRICT_POLICY, service: 'plan' }).success).toBe(false)
+		expect(approvalPolicySchema.safeParse(STRICT_POLICY).success).toBe(true)
+	})
+
+	test('a closer line stored before lines carried a reason does not stand for service', () => {
+		expect(gate({ lines: [legacyCloser] }, { ...STRICT_POLICY, 'deletes-data': 'off' })).toEqual({
+			kind: 'wait',
+			mode: 'plan',
+			lines: [legacyCloser],
+			actions: [],
+		})
+		expect(REVIEW_REASONS).toContain('service')
 	})
 })
 
@@ -125,6 +158,13 @@ describe('the conversion from the earlier category list', () => {
 	test('an added category becomes person, a removed one off; the actions keep their defaults', () => {
 		const policy = policyFromCategories([...DEFAULT_APPROVAL_CATEGORIES.filter((category) => category !== 'people'), 'role-actions', 'grants'])
 		expect(policy).toEqual({ ...STRICT_POLICY, people: 'off', 'role-actions': 'person', grants: 'person' })
+	})
+
+	test('the earlier list never names service, which a Control released before it does not read', () => {
+		expect(LISTED_CATEGORIES).not.toContain('service')
+		expect(DEFAULT_APPROVAL_CATEGORIES).not.toContain('service')
+		expect(waitingCategories(STRICT_POLICY)).not.toContain('service')
+		expect(policyFromCategories([]).service).toBe('person')
 	})
 
 	test('the categories that wait read back the list the policy came from, so a Control rolled back reads it as before', () => {

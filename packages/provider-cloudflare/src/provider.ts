@@ -2,6 +2,7 @@ import {
 	CLOUDFLARE_APPLICATION_BINDING,
 	CLOUDFLARE_APPLICATION_CLASS,
 	CLOUDFLARE_FILES_BINDING,
+	CLOUDFLARE_SERVICE_BINDING,
 	CLOUDFLARE_VERSION_BINDING,
 	type ContractCheck,
 	contractChecks,
@@ -56,6 +57,8 @@ import {
 	assertGeneratedConfigs,
 	assertGeneration,
 	assertStateNamespace,
+	CTX_EXPORTS_FLAG,
+	ctxExportsByDate,
 	type DeploymentBounds,
 	frameworkValues,
 	type GeneratedResource,
@@ -81,6 +84,7 @@ import {
 	servesAlarms,
 	servesOps,
 	servesRawSql,
+	servesServices,
 } from './contract-support'
 import { assertCustomDomainsOwned } from './custom-domains'
 import { deployOrder } from './deploy-order'
@@ -102,6 +106,8 @@ import { awaitQueuesListed } from './queue-visibility'
 import { assertResourcesOwned } from './resource-ownership'
 import { CHECKOUT_INSTALL_ARGS, type LocationHint, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
 import { defaultReconcileSchema } from './schema'
+import { serviceContainerName, ServiceObjectBinding, serviceRuntime } from './service-container'
+import { assertServiceClassKept, assertServiceContainerOwned, deleteOwnServiceContainer, type ServiceContainerTarget } from './service-ownership'
 import { type AssetMount, assetMounts, SPA_ASSETS, SPA_ASSETS_DIRECTORY, stageSpaAssets } from './spa-assets'
 import { assertWorkersOwned } from './worker-ownership'
 import { proxyScriptName } from './worker-secrets'
@@ -182,7 +188,12 @@ type ApplicationTarget = Pick<
 >
 
 /** The bindings the platform writes into a contract application's Worker (ADR-0065). */
-const PLATFORM_BINDINGS: ReadonlySet<string> = new Set([CLOUDFLARE_APPLICATION_BINDING, CLOUDFLARE_FILES_BINDING, CLOUDFLARE_VERSION_BINDING])
+const PLATFORM_BINDINGS: ReadonlySet<string> = new Set([
+	CLOUDFLARE_APPLICATION_BINDING,
+	CLOUDFLARE_FILES_BINDING,
+	CLOUDFLARE_SERVICE_BINDING,
+	CLOUDFLARE_VERSION_BINDING,
+])
 
 /** An application never names a variable only the platform writes, whether or not this deploy writes it. */
 const assertNoFrameworkVariables = (config: CloudflareAppConfig, application: Worker, run: ApplicationTarget): void => {
@@ -284,11 +295,13 @@ const applicationRuntime = (
 	entry: string | null,
 	alarms: boolean,
 	version: boolean,
+	services: boolean,
 ): ApplicationRuntime => ({
 	filesBucket: runFilesBucket(run),
 	crons: needsMinuteTick(contract) ? [alarms ? repairTick(run) : MINUTE_TICK] : [],
 	entry,
 	version,
+	service: services ? serviceRuntime(contract, remoteName(runRemoteEnv(run), serviceContainerName(run.appId))) : null,
 })
 
 /** Where the check step works: the application directory, beside its config and contract, and the config it reads. */
@@ -601,12 +614,18 @@ const withApplicationRuntime = (
 	assets: boolean,
 ): Worker => {
 	const application = applicationWorker(authored)
+	const flags = application.options.compatibility_flags ?? []
 	const configured = new Worker({
 		...application.options,
 		...(ops ? { vars: { ...application.options.vars, ...objectVariables(run.applicationObjects ?? DEFAULT_OBJECTS) } } : {}),
 		...(assets ? { assets: { ...SPA_ASSETS } } : {}),
+		...(runtime.service !== null && !flags.includes(CTX_EXPORTS_FLAG) && !ctxExportsByDate(application.options.compatibility_date)
+			? { compatibility_flags: [...flags, CTX_EXPORTS_FLAG] }
+			: {}),
 		bindings: {
 			[CLOUDFLARE_APPLICATION_BINDING]: new DurableObject({ name: `${run.appId}-application`, className: CLOUDFLARE_APPLICATION_CLASS }),
+			// Second, so oblaka numbers its migration `v0002` (ADR-0097 §5).
+			...(runtime.service === null ? {} : { [CLOUDFLARE_SERVICE_BINDING]: new ServiceObjectBinding(runtime.service) }),
 			...application.options.bindings,
 			[CLOUDFLARE_FILES_BINDING]: filesBucketBinding(run),
 			...(runtime.version ? { [CLOUDFLARE_VERSION_BINDING]: new VersionMetadata() } : {}),
@@ -919,6 +938,54 @@ const ownScripts = ({ run, worker, bounds }: StepEnv): readonly string[] => [
 	...(bounds.proxy === null ? [] : [bounds.proxy]),
 ]
 
+/** The application Worker and its container application, by remote name (ADR-0097 §5). */
+const serviceTarget = (env: StepEnv): ServiceContainerTarget => ({
+	script: `${runRemoteEnv(env.run)}-${applicationWorker(env.worker).options.name}`,
+	container: remoteName(runRemoteEnv(env.run), serviceContainerName(env.run.appId)),
+})
+
+/**
+ * Before any upload: a release below the services gate does not replace a Worker that already carries the service's
+ * class, and a declared service takes no container application of its name that another namespace holds (ADR-0097 §7).
+ */
+const assertServiceAccount = async (env: StepEnv): Promise<void> => {
+	const { run, bounds } = env
+	const service = bounds.application?.service ?? null
+	const target = serviceTarget(env)
+	if (run.dryRun) {
+		run.log(
+			service !== null && service.container !== null
+				? `  [dry-run] would check that no other namespace holds the container application ${target.container}`
+				: `  [dry-run] would check that ${target.script} does not carry the private service's class already`,
+		)
+		return
+	}
+	assertRunning(run.signal)
+	const api = { accountId: env.credentials.accountId, apiToken: env.credentials.apiToken, fetch: env.cf.cloudflareApi }
+	if (service === null) await assertServiceClassKept(api, target.script, run.signal)
+	else if (service.container !== null) await assertServiceContainerOwned(api, target, run.signal)
+}
+
+/**
+ * After every Worker deployed: a release that serves services and declares none deletes its own container application,
+ * which Cloudflare keeps when the entry is gone. A failed deploy never reaches it, so the running version keeps its container.
+ */
+const deleteRemovedService = async (env: StepEnv): Promise<void> => {
+	const service = env.bounds.application?.service ?? null
+	if (service === null || service.container !== null) return
+	const { run } = env
+	const target = serviceTarget(env)
+	if (run.dryRun) {
+		run.log(`  [dry-run] would delete the container application ${target.container} if this environment's service object holds it`)
+		return
+	}
+	assertRunning(run.signal)
+	const api = { accountId: env.credentials.accountId, apiToken: env.credentials.apiToken, fetch: env.cf.cloudflareApi }
+	if (await deleteOwnServiceContainer(api, target, run.signal) !== null) {
+		run.log(`  deleted the container application ${target.container}: the contract declares no service`)
+	}
+}
+
 const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: string): Promise<void> => {
 	const { run, bounds } = env
 	const scripts = ownScripts(env)
@@ -1034,6 +1101,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			// Fabrika, and no hostname another Worker or a DNS record holds.
 			if (env.platformResources === 'refuse') {
 				await assertOwnedWorkersAndResources(env, stateNamespace(config, run))
+				await assertServiceAccount(env)
 				await assertOwnedDomain(env)
 			}
 			assertRunning(signal)
@@ -1127,6 +1195,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			// Swept only once every Worker is deployed: a failed sweep must not leave the new application behind the old proxy.
 			// A platform component's own secrets carry framework names (IAM's mail transport), so only an application's are swept.
 			if (applicationDir === undefined || env.platformResources !== 'refuse') return
+			await deleteRemovedService(env)
 			if (await deleteStaleSecrets(env, applicationDir) === 0) return
 			// `wrangler deploy` keeps every secret its file does not name, so a delete cannot ride in the upload. Deployed
 			// again, the application's last deployment carries the delay Control waits for, not Cloudflare's default.
@@ -1303,9 +1372,14 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	}
 	// A local deploy reads the contract with this release and runs it in the object, so it is gated as this release is.
 	const framework = run.approved === undefined ? undefined : run.approved.framework
+	// A private service runs only on a release Control names: a local deploy writes no container (ADR-0097).
 	const gates = run.approved === undefined
-		? { capsSegments: true, servesSql: true }
-		: { capsSegments: framework !== undefined && capsJobSegments(framework), servesSql: framework !== undefined && servesRawSql(framework) }
+		? { capsSegments: true, servesSql: true, servesServices: false }
+		: {
+			capsSegments: framework !== undefined && capsJobSegments(framework),
+			servesSql: framework !== undefined && servesRawSql(framework),
+			servesServices: framework !== undefined && servesServices(framework),
+		}
 	if (platformResources === 'refuse' && contract !== null) assertCloudflareContract(contract, gates)
 	// Read once, before `resources()` runs the checkout's code again: nothing below reads the config's schema.
 	const schema = configSchema(loaded.config)
@@ -1332,8 +1406,9 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const entry = release !== undefined && pinsGeneratedEntry(release) ? pinnedEntry : null
 	const alarms = release !== undefined && servesAlarms(release)
 	const version = release !== undefined && recordsMigrationBookmark(release)
+	const services = release !== undefined && servesServices(release)
 	const runtime = platformResources === 'refuse' && contract !== null && objectRuntime
-		? applicationRuntime(run, contract, entry, alarms, version)
+		? applicationRuntime(run, contract, entry, alarms, version, services)
 		: null
 	const managed = withManagedEnvironment(loaded.config, proxied, run, contractEnvironment(run.managedEnvironment, served))
 	const identified = platformResources === 'refuse'
@@ -1498,8 +1573,14 @@ export const composeLocalApplication = (options: LocalApplicationOptions): Worke
 			...localWorkloadKeys(contract, options.workloadKeys),
 		}),
 	}
-	// The local run reads the contract with this release, so it is gated as a local deploy is.
-	assertCloudflareContract(contract, { capsSegments: true, servesSql: true })
+	// The local run reads the contract with this release and binds the service as a deploy does; Lopata starts no instance.
+	assertCloudflareContract(contract, { capsSegments: true, servesSql: true, servesServices: true })
+	const [service] = Object.keys(contract.services ?? {})
+	if (service !== undefined) {
+		console.info(
+			`composeLocalApplication: the private service \`${service}\` does not start locally: Lopata's container cannot run it without network, so its calls answer unavailable (ADR-0097)`,
+		)
+	}
 	assertContractSchema(configSchema(config), contract, 'refuse')
 	const served: ServedContract = { contract, digest: contractDigest(contract) }
 	const proxied = platformProxied(config.resources({ env, ...domain }), served, target, false)
@@ -1524,5 +1605,6 @@ export const composeLocalApplication = (options: LocalApplicationOptions): Worke
 			'composeLocalApplication: the contract serves SPA files; stage them first with `await stageLocalAssets(contract, <application root>)` and pass its result as `assets`',
 		)
 	}
-	return withManifestVariable(withApplicationRuntime(connected, target, applicationRuntime(target, contract, null, true, false), false, spaAssets))
+	const runtime = applicationRuntime(target, contract, null, true, false, true)
+	return withManifestVariable(withApplicationRuntime(connected, target, runtime, false, spaAssets))
 }

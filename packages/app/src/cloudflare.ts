@@ -34,6 +34,7 @@ export {
 	FabrikaApplication,
 	type ImplementationLoader,
 } from './cloudflare/application.js'
+export { serviceClasses, type ServiceContainer, type ServiceState } from './cloudflare/service.js'
 
 /** Minimal structural view of a Workers `ExecutionContext`. */
 export interface CloudflareExecutionContext extends RequestExecutionContext {

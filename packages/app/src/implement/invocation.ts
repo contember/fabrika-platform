@@ -48,6 +48,8 @@ export interface SiteDeclaration {
 	readonly egress: DeclaredEgress
 	/** The application variables of the client certificate the guard presents to each origin named here (ADR-0093). */
 	readonly clientCertificates: Readonly<Record<string, ClientCertificateVariables>>
+	/** The private services `ctx.services` reaches (ADR-0097). */
+	readonly services: readonly string[]
 }
 
 /** A public procedure's reach: the texts the verified signed tokens of its request carry, which name the rows it changes. */
@@ -93,6 +95,7 @@ export const NO_DECLARATION: SiteDeclaration = Object.freeze({
 	signs: Object.freeze([]),
 	egress: Object.freeze([]),
 	clientCertificates: Object.freeze({}),
+	services: Object.freeze([]),
 })
 
 function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -186,6 +189,11 @@ export function parseDeclaration(where: string, declared: unknown, kind: DataKin
 		problems.push(`${where}: egress is not a list of origins or '${PUBLIC_EGRESS}'`)
 	}
 	const egress: DeclaredEgress = egressField === PUBLIC_EGRESS ? PUBLIC_EGRESS : Object.freeze([...new Set(origins)].sort())
+	const servicesField = ownField(declared, 'services')
+	const services = Array.isArray(servicesField) ? servicesField.filter((name): name is string => typeof name === 'string') : []
+	if (servicesField !== undefined && (!Array.isArray(servicesField) || services.length !== servicesField.length)) {
+		problems.push(`${where}: services is not a list of service names`)
+	}
 	return Object.freeze({
 		sql: sql === 'read' || sql === 'write' ? sql : null,
 		unscoped: Object.freeze(unscoped),
@@ -197,6 +205,7 @@ export function parseDeclaration(where: string, declared: unknown, kind: DataKin
 		signs: Object.freeze([...new Set(signs)].sort()),
 		egress,
 		clientCertificates: parseClientCertificates(where, ownField(declared, 'clientCertificates'), problems),
+		services: Object.freeze([...new Set(services)].sort()),
 	})
 }
 
@@ -276,6 +285,7 @@ export function approvedReach(site: string, artifact: ContractArtifact): SiteDec
 			clientCertificates: Object.freeze(
 				Object.fromEntries(Object.entries(reach.clientCertificates ?? {}).map(([origin, variables]) => [origin, Object.freeze({ ...variables })])),
 			),
+			services: Object.freeze([...(reach.services ?? [])]),
 		})
 }
 
@@ -302,6 +312,7 @@ function describeDeclaration(declaration: SiteDeclaration): string {
 					.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
 					.map(([origin, variables]) => [origin, CLIENT_CERTIFICATE_FIELDS.map((field) => variables[field] ?? null)]),
 			}),
+		...(declaration.services.length === 0 ? {} : { services: declaration.services }),
 	})
 }
 

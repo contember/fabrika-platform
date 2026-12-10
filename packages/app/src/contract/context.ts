@@ -472,6 +472,25 @@ export type KickContext<Ks> = [Ks] extends [never]
 	: Ks extends readonly (infer N extends string)[] ? { kick(job: N, options?: KickOptions): void }
 	: never
 
+/**
+ * `ctx.services.<name>` of a site that declares `services: ['<name>']` (ADR-0097): the private service the platform runs
+ * from the contract's image, reached over HTTP. It holds no secret, has no route and reaches only its own egress.
+ */
+export type ServicesContext<Sv> = [Sv] extends [never]
+	? { readonly services: Unavailable<"declare services: ['<service>'] on this site to call a private service"> }
+	: Sv extends readonly (infer N extends string)[] ? { readonly services: { readonly [S in N]: ServiceClient } }
+	: never
+
+/** One private service. Its answer is the service's own; a full pool or an instance that did not start is `unavailable`. */
+export interface ServiceClient {
+	fetch(request: Request): Promise<ServiceResult>
+}
+
+/** `unavailable` and `timeout` say the service could not answer, never what it would have answered. */
+export type ServiceResult =
+	| { readonly outcome: 'ok'; readonly response: Response }
+	| { readonly outcome: 'unavailable' | 'timeout'; readonly message: string }
+
 /** When a kicked job runs: at `at`, a `Date`; without options, as soon as the site committed. */
 export interface KickOptions {
 	readonly at: Date
