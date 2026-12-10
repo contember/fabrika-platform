@@ -256,8 +256,8 @@ this one import.
   so the bounds refuse an IAM binding under any name whose `props` are not exactly its Worker's. The proxy's stays
   unmarked so that a proxy deployed by an older release keeps obtaining grants.
 - **A checkout's Worker graph is rebuilt from this package's `Worker` class** (`runnerWorkerGraph`,
-  `src/checkout.ts`). The checkout installs its own `oblaka-iac`, so `instanceof Worker` fails on its objects,
-  and oblaka's processor itself recurses only into Workers of its own class. A Worker is recognised by
+  `src/checkout.ts`). The checkout installs its own `oblaka-iac`, so this package's own `instanceof Worker` checks
+  fail on its objects (oblaka's processor recognises them by resource kind since 0.0.23). A Worker is recognised by
   `getId().resource === 'worker'`; its options are carried over as they are, and other bindings stay the
   checkout's objects. `isolated-checkout.test.ts` deploys a config with a second copy of `oblaka-iac`.
 - **`assets` is ALLOWED but BOUNDED** (on the generated config). Its `directory` is resolved against the
