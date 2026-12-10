@@ -157,6 +157,8 @@ describe('printedSchemaTypes', () => {
 	test('names the file the CLI writes, and numbers every line between the markers, an empty one too', () => {
 		expect(SCHEMA_TYPES_FILE).toBe(SCHEMA_FILE)
 		expect(SCHEMA_TYPES_BEGIN).toContain(SCHEMA_TYPES_FILE)
+		// A reader that takes every numbered line from the whole log must not take the marker for line 1.
+		expect(SCHEMA_TYPES_BEGIN).not.toMatch(/\d{5}\|/)
 		expect(printedSchemaTypes('a\n\nb\n')).toEqual([SCHEMA_TYPES_BEGIN, '00001|a', '00002|', '00003|b', SCHEMA_TYPES_END])
 		expect(printedSchemaTypes('')).toEqual([SCHEMA_TYPES_BEGIN, SCHEMA_TYPES_END])
 		expect(committedFrom(printedSchemaTypes(REGENERATED))).toBe(REGENERATED)
