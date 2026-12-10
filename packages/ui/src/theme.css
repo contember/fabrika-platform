@@ -100,7 +100,8 @@
 	--fui-table-head-tracking: normal;
 	/* A table cell's padding (the head shares its inline padding), and a hovered row's background. */
 	--fui-table-cell-padding-x: var(--fui-space-3);
-	--fui-table-cell-padding-y: var(--fui-space-1);
+	/* `0px`, not `0`: a cell with a second line reads it inside max(), which refuses a unitless zero. */
+	--fui-table-cell-padding-y: 0px;
 	--fui-table-row-hover: var(--fui-surface-muted);
 	/* The widths a DataTable column takes by its `width`. */
 	--fui-column-width-xs: 64px;

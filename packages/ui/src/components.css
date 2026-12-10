@@ -900,6 +900,16 @@ a.fui-button:hover {
 	border-bottom: var(--fui-border-width) solid var(--fui-border);
 }
 
+/* A column head carries the cell class too; it shares only the inline padding. */
+.fui-table__head.fui-table__cell {
+	padding-block: 0;
+}
+
+/* A cell with a second line keeps some room above and below it, whatever the row padding. */
+.fui-table__cell--secondary {
+	padding-block: max(var(--fui-table-cell-padding-y), var(--fui-space-1));
+}
+
 .fui-table__row:last-child > .fui-table__cell {
 	border-bottom: 0;
 }
@@ -1001,20 +1011,23 @@ a.fui-button:hover {
 	position: relative;
 }
 
-.fui-table__cell--row-link a::after {
+.fui-table__row--link > .fui-table__cell--row-link a::after {
 	content: '';
 	position: absolute;
 	inset: 0;
 }
 
-/* The row's other controls stay above its link; the link itself stays unpositioned, so its box spans the row. */
-.fui-table__row--link :is(a, button, input, select, textarea, label) {
+/* The row's other controls, and the whole selection cell, stay above its link. `:where` lets an app's class still win. */
+.fui-table__row--link :where(a, button, input, select, textarea, label),
+.fui-table__row--link > .fui-table__select {
 	position: relative;
 	z-index: var(--fui-z-raised);
 }
 
+/* The link itself stays unpositioned and unlayered, so its box spans the row even inside a flex item such as Inline. */
 .fui-table__row--link .fui-table__cell.fui-table__cell--row-link a {
 	position: static;
+	z-index: auto;
 }
 
 .fui-table__message {

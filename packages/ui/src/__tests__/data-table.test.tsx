@@ -230,9 +230,10 @@ describe('a linked row and a secondary line', () => {
 		expect(cells.map((cell) => cell.querySelector('.fui-table__secondary')?.textContent ?? null)).toEqual([null, '250 EUR', null])
 		expect(cells[1]?.lastElementChild?.className).toBe('fui-table__secondary')
 		expect(cells[1]?.firstElementChild?.tagName).toBe('A')
+		expect(cells.map((cell) => cell.classList.contains('fui-table__cell--secondary'))).toEqual([false, true, false])
 	})
 
-	test('a linked row keeps its selection checkbox operable', async () => {
+	test('a linked, selected row keeps both its link and its selected state', async () => {
 		function Linked() {
 			const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
 			return (
@@ -254,27 +255,38 @@ describe('a linked row and a secondary line', () => {
 
 // happy-dom runs no layout or hit testing, so the stretched link is checked on the stylesheet: the link's box spans the
 // positioned row, the row's other controls sit above it and under the sticky head, and the sizes are tokens.
+// These match the stylesheet's source, since happy-dom runs no layout or hit testing: they guard the rules against
+// removal and the cascade decisions below; the stretched link itself was checked in a browser.
 describe('the stylesheet of a linked row', () => {
 	const components = readFileSync(new URL('../components.css', import.meta.url), 'utf8')
 	const theme = readFileSync(new URL('../theme.css', import.meta.url), 'utf8')
 
-	test('the link stretches over the positioned row; the other controls are raised; the link itself stays static', () => {
+	test('the link stretches over the positioned row; the other controls and the selection cell are raised', () => {
 		expect(components).toMatch(/\.fui-table__row--link \{\s*position: relative;/)
-		expect(components).toMatch(/\.fui-table__cell--row-link a::after \{[^}]*position: absolute;[^}]*inset: 0;/)
+		expect(components).toMatch(/\.fui-table__row--link > \.fui-table__cell--row-link a::after \{[^}]*position: absolute;[^}]*inset: 0;/)
+		// `:where` keeps the raise at one class, so an application's own class on such a control still wins.
 		expect(components).toMatch(
-			/\.fui-table__row--link :is\(a, button, input, select, textarea, label\) \{\s*position: relative;\s*z-index: var\(--fui-z-raised\);/,
+			/\.fui-table__row--link :where\(a, button, input, select, textarea, label\),\s*\.fui-table__row--link > \.fui-table__select \{\s*position: relative;\s*z-index: var\(--fui-z-raised\);/,
 		)
-		expect(components).toMatch(/\.fui-table__row--link \.fui-table__cell\.fui-table__cell--row-link a \{\s*position: static;/)
 		const raised = Number(/--fui-z-raised: (\d+);/.exec(theme)?.[1])
 		const sticky = Number(/--fui-z-sticky: (\d+);/.exec(theme)?.[1])
 		expect(raised).toBeGreaterThan(0)
 		expect(raised).toBeLessThan(sticky)
 	})
 
-	test('the padding and the hover read tokens; the head shares the inline padding', () => {
+	// A z-index on a flex item (the link inside Inline) layers it even when static, and its box then covers the checkbox.
+	test('the row link stays static and unlayered', () => {
+		expect(components).toMatch(/\.fui-table__row--link \.fui-table__cell\.fui-table__cell--row-link a \{\s*position: static;\s*z-index: auto;/)
+	})
+
+	test('the padding and the hover read tokens; a head keeps no vertical padding; a two-line cell keeps some', () => {
 		for (const token of ['--fui-table-cell-padding-x', '--fui-table-cell-padding-y', '--fui-table-row-hover']) expect(theme).toContain(`${token}:`)
-		expect(components).toMatch(/\.fui-table__head \{[^}]*padding: 0 var\(--fui-table-cell-padding-x\);/)
+		expect(theme).toContain('--fui-table-cell-padding-y: 0px;')
 		expect(components).toMatch(/\.fui-table__cell \{[^}]*padding: var\(--fui-table-cell-padding-y\) var\(--fui-table-cell-padding-x\);/)
+		const head = components.indexOf('.fui-table__head.fui-table__cell {')
+		expect(head).toBeGreaterThan(components.indexOf('.fui-table__cell {'))
+		expect(components.slice(head, components.indexOf('}', head))).toContain('padding-block: 0;')
+		expect(components).toMatch(/\.fui-table__cell--secondary \{\s*padding-block: max\(var\(--fui-table-cell-padding-y\), var\(--fui-space-1\)\);/)
 		expect(components).toMatch(/\.fui-table__row:hover > \.fui-table__cell \{\s*background: var\(--fui-table-row-hover\);/)
 	})
 })

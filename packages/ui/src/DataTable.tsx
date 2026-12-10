@@ -193,10 +193,11 @@ export function DataTable<Row>({
 									)}
 									{columns.map((column) => {
 										const secondary = column.secondary?.(row)
+										const hasSecondary = secondary != null && secondary !== false
 										return (
-											<td key={column.key} className={cellClassName(column)}>
+											<td key={column.key} className={classNames(cellClassName(column), hasSecondary && 'fui-table__cell--secondary')}>
 												{column.cell(row)}
-												{secondary != null && secondary !== false && <span className="fui-table__secondary">{secondary}</span>}
+												{hasSecondary && <span className="fui-table__secondary">{secondary}</span>}
 											</td>
 										)
 									})}
