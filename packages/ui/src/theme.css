@@ -98,6 +98,10 @@
 	--fui-table-head-color: var(--fui-text-muted);
 	--fui-table-head-transform: none;
 	--fui-table-head-tracking: normal;
+	/* A table cell's padding (the head shares its inline padding), and a hovered row's background. */
+	--fui-table-cell-padding-x: var(--fui-space-3);
+	--fui-table-cell-padding-y: var(--fui-space-1);
+	--fui-table-row-hover: var(--fui-surface-muted);
 	/* The widths a DataTable column takes by its `width`. */
 	--fui-column-width-xs: 64px;
 	--fui-column-width-sm: 120px;
@@ -118,6 +122,8 @@
 	--fui-disabled-opacity: 0.6;
 	--fui-spin-duration: 700ms;
 	--fui-pulse-duration: 1.2s;
+	/* A control lifted above a linked row's stretched link, under the sticky table head. */
+	--fui-z-raised: 1;
 	--fui-z-sticky: 2;
 	--fui-z-overlay: 100;
 	--fui-z-toast: 110;

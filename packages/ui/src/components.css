@@ -879,7 +879,7 @@ a.fui-button:hover {
 	top: 0;
 	z-index: var(--fui-z-sticky);
 	height: var(--fui-row-height);
-	padding: 0 var(--fui-space-3);
+	padding: 0 var(--fui-table-cell-padding-x);
 	font-size: var(--fui-table-head-size);
 	font-weight: var(--fui-table-head-weight);
 	color: var(--fui-table-head-color);
@@ -893,7 +893,7 @@ a.fui-button:hover {
 
 .fui-table__cell {
 	height: var(--fui-row-height);
-	padding: 0 var(--fui-space-3);
+	padding: var(--fui-table-cell-padding-y) var(--fui-table-cell-padding-x);
 	text-align: left;
 	white-space: nowrap;
 	vertical-align: middle;
@@ -977,7 +977,7 @@ a.fui-button:hover {
 }
 
 .fui-table__row:hover > .fui-table__cell {
-	background: var(--fui-surface-muted);
+	background: var(--fui-table-row-hover);
 }
 
 .fui-table__row--selected > .fui-table__cell,
@@ -987,6 +987,34 @@ a.fui-button:hover {
 
 .fui-table__row--skeleton:hover > .fui-table__cell {
 	background: none;
+}
+
+/* A line under a cell's content. */
+.fui-table__secondary {
+	display: block;
+	font-size: var(--fui-text-sm);
+	color: var(--fui-text-muted);
+}
+
+/* A linked row: its link's box stretches over the row, so a click anywhere follows it. */
+.fui-table__row--link {
+	position: relative;
+}
+
+.fui-table__cell--row-link a::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+}
+
+/* The row's other controls stay above its link; the link itself stays unpositioned, so its box spans the row. */
+.fui-table__row--link :is(a, button, input, select, textarea, label) {
+	position: relative;
+	z-index: var(--fui-z-raised);
+}
+
+.fui-table__row--link .fui-table__cell.fui-table__cell--row-link a {
+	position: static;
 }
 
 .fui-table__message {

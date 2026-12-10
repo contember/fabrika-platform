@@ -14,6 +14,13 @@ export interface Column<Row> {
 	readonly width?: ColumnWidth
 	/** Its cells wrap their text, a long token anywhere; the column keeps at least its `width`, else `md` (`lg` with `grow`). */
 	readonly wrap?: boolean
+	/** A muted line under the cell's content, such as a contact's email under the name. */
+	readonly secondary?: (row: Row) => ReactNode
+	/**
+	 * The cell holds the row's one link (the router's `Link`, or an `<a>`), and a click anywhere on the row follows it.
+	 * Other controls in the row (a checkbox, a button, another link) stay clickable; the row's text is no longer selectable.
+	 */
+	readonly rowLink?: boolean
 }
 
 export type ColumnWidth = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
@@ -104,6 +111,8 @@ export function DataTable<Row>({
 		selection.onChange(next)
 	}
 
+	const linkedRows = columns.some((column) => column.rowLink === true)
+
 	const cellClassName = (column: Column<Row>) =>
 		classNames(
 			'fui-table__cell',
@@ -111,6 +120,7 @@ export function DataTable<Row>({
 			column.grow && 'fui-table__cell--grow',
 			column.width !== undefined && `fui-table__cell--width-${column.width}`,
 			column.wrap && 'fui-table__cell--wrap',
+			column.rowLink && 'fui-table__cell--row-link',
 		)
 
 	return (
@@ -175,17 +185,21 @@ export function DataTable<Row>({
 							const key = rowKey(row)
 							const selected = selection?.selected.has(key) ?? false
 							return (
-								<tr key={key} className={classNames('fui-table__row', selected && 'fui-table__row--selected')}>
+								<tr key={key} className={classNames('fui-table__row', linkedRows && 'fui-table__row--link', selected && 'fui-table__row--selected')}>
 									{selection && (
 										<td className="fui-table__cell fui-table__select">
 											<Checkbox label={selectRowLabel(row)} hideLabel checked={selected} onChange={(checked) => setRow(key, checked)} />
 										</td>
 									)}
-									{columns.map((column) => (
-										<td key={column.key} className={cellClassName(column)}>
-											{column.cell(row)}
-										</td>
-									))}
+									{columns.map((column) => {
+										const secondary = column.secondary?.(row)
+										return (
+											<td key={column.key} className={cellClassName(column)}>
+												{column.cell(row)}
+												{secondary != null && secondary !== false && <span className="fui-table__secondary">{secondary}</span>}
+											</td>
+										)
+									})}
 								</tr>
 							)
 						})}

@@ -64,7 +64,7 @@ export function Deals(): ReactNode {
 		(stage === '' || deal.stage === stageOf(stage)) && deal.title.toLowerCase().includes(search.trim().toLowerCase())
 	)
 	const columns: readonly Column<Deal>[] = [
-		{ key: 'title', header: 'Title', grow: true, cell: (deal) => <Link to="deal" params={{ id: deal.id }}>{deal.title}</Link> },
+		{ key: 'title', header: 'Title', grow: true, rowLink: true, cell: (deal) => <Link to="deal" params={{ id: deal.id }}>{deal.title}</Link> },
 		{ key: 'company', header: 'Company', cell: (deal) => name(deal.companyId) },
 		{ key: 'stage', header: 'Stage', cell: (deal) => <StatusPill tone={stageTone(deal.stage)}>{stageLabel(deal.stage)}</StatusPill> },
 		{ key: 'value', header: 'Value', align: 'end', cell: (deal) => money(deal.value) },

@@ -25,7 +25,7 @@ export function Tasks(): ReactNode {
 	const count = (of: TaskTab) => tasks.items.filter((task) => tabOf(task) === of).length
 	const shown = tasks.items.filter((task) => tabOf(task) === tab)
 	const columns: readonly Column<Task>[] = [
-		{ key: 'title', header: 'Task', grow: true, cell: (task) => <Link to="deal" params={{ id: task.dealId }}>{task.title}</Link> },
+		{ key: 'title', header: 'Task', grow: true, rowLink: true, cell: (task) => <Link to="deal" params={{ id: task.dealId }}>{task.title}</Link> },
 		{ key: 'due', header: 'Due', cell: (task) => day(task.dueOn) },
 		{ key: 'assignee', header: 'Assignee', cell: (task) => task.assigneeLabel },
 		{
