@@ -613,12 +613,16 @@ describe('dev sandbox deploy', () => {
 		)
 	})
 
-	test('the relayed build output masks every value of the environment and the sandbox key', async () => {
-		const { control } = deployHarness({ buildOutput: [`token ${APP_SECRET}\n`, `key ${SANDBOX_KEY} and ${PROXY_SECRET}\n`] })
+	test('the relayed build output masks the secrets, the managed credentials and the sandbox key, and no public value', async () => {
+		const origin = `https://${WORKSPACE}.dev.example.test`
+		const { control } = deployHarness({
+			buildOutput: [`token ${APP_SECRET}\n`, `key ${SANDBOX_KEY} and ${PROXY_SECRET}\n`, `serving ${origin} on 3000\n`],
+		})
 		const events = freshEvents()
 		await control.deploy(deployInput(events))
 		expect(events.logs).toContain('  │ token [redacted]')
 		expect(events.logs).toContain('  │ key [redacted] and [redacted]')
+		expect(events.logs).toContain(`  │ serving ${origin} on 3000`)
 	})
 
 	test('refuses what a sandbox cannot give, with one line each, before any Box call', async () => {

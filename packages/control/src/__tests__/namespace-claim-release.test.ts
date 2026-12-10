@@ -184,11 +184,14 @@ for (const backend of backends) {
 
 		test("an environment created again is held by the deleted one's run in flight, never by its finished runs", async () => {
 			const w = await world()
-			const lease = await acquireLease(w.db.registry.namespaceLocks(), runLeaseKey('notes', 'dev'))
-			if (lease === null) throw new Error('the run lease is free in a fresh world')
 			const run = (id: string) =>
 				w.db.runs.createRun({ id, appId: 'notes', env: 'dev', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:operator' })
-			// A run parked for approval outlives the deletion, and an approval would queue it again (its deadline is now, so the sweep may expire it).
+			w.resources.live.clear()
+			expect((await w.release()).status).toBe(200)
+			const lease = await acquireLease(w.db.registry.namespaceLocks(), runLeaseKey('notes', 'dev'))
+			if (lease === null) throw new Error('the run lease is free once the release ended')
+			// A run parked for approval after the release outlives the deletion, and an approval would queue it again (its
+			// deadline is now, so the sweep may expire it).
 			await run('run-parked')
 			expect(await w.db.runs.markRunStarted('run-parked', 'logs/run-parked', lease.fence())).toBe(true)
 			expect(await w.db.runs.parkRunForApproval('run-parked', '{}', { reason: 'requested', ttlSeconds: 0 }, lease.fence())).toBe(true)
@@ -196,8 +199,6 @@ for (const backend of backends) {
 			expect(await w.db.runs.markRunStarted('run-succeeded', 'logs/run-succeeded', lease.fence())).toBe(true)
 			expect(await w.db.runs.markRunFinished('run-succeeded', 'succeeded', 0, lease.fence())).toBe(true)
 			await lease.release()
-			w.resources.live.clear()
-			expect((await w.release()).status).toBe(200)
 			expect((await w.call('apps.environments.delete', { appId: 'notes', env: 'dev' })).status).toBe(200)
 
 			const again = {
@@ -232,6 +233,47 @@ for (const backend of backends) {
 			await settling.release()
 			expect((await w.call('apps.environments.put', again)).status).toBe(200)
 			expect(await w.db.registry.getAppEnv('notes', 'dev')).toMatchObject({ namespace_id: 'dev' })
+		}, WORLD_TEST_TIMEOUT_MS)
+
+		test('refuses while a run of the environment is pending, running or waiting for approval, and releases once it ended', async () => {
+			const w = await world()
+			w.resources.live.clear()
+			const refusal = {
+				error: 'app env notes/dev has a run that is pending, running or waiting for approval; let it end or refuse it before releasing its claims',
+			}
+			const refused = async () => {
+				const answer = await w.release()
+				expect(answer.status).toBe(409)
+				expect(await answer.json()).toEqual(refusal)
+				expect(w.resources.checked).toEqual([])
+				expect(await w.claims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
+			}
+			await w.db.runs.createRun({ id: 'run-1', appId: 'notes', env: 'dev', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:operator' })
+			await refused()
+
+			const lease = await acquireLease(w.db.registry.namespaceLocks(), runLeaseKey('notes', 'dev'))
+			if (lease === null) throw new Error('the run lease is free while no run holds it')
+			expect(await w.db.runs.markRunStarted('run-1', 'logs/run-1', lease.fence())).toBe(true)
+			// A run inside its provider deploy holds the environment's lease, not the namespace's.
+			const busy = await w.release()
+			expect(busy.status).toBe(409)
+			expect(await busy.json()).toEqual({ error: 'another operation holds app env notes/dev; retry when it finishes' })
+			await lease.release()
+			// A run left running after its holder's lease went may still be creating services.
+			await refused()
+
+			const parking = await acquireLease(w.db.registry.namespaceLocks(), runLeaseKey('notes', 'dev'))
+			if (parking === null) throw new Error('the run lease is free once released')
+			expect(await w.db.runs.parkRunForApproval('run-1', '{}', { reason: 'requested', ttlSeconds: 0 }, parking.fence())).toBe(true)
+			await parking.release()
+			await refused()
+
+			const ending = await acquireLease(w.db.registry.namespaceLocks(), runLeaseKey('notes', 'dev'))
+			if (ending === null) throw new Error('the run lease is free once released')
+			expect(await w.db.runs.expireParkedRun('run-1', ending.fence())).toBe(true)
+			await ending.release()
+			expect((await w.release()).status).toBe(200)
+			expect(await w.claims()).toEqual(['service:proxy'])
 		}, WORLD_TEST_TIMEOUT_MS)
 
 		test('a read-back that fails releases nothing and says why', async () => {
