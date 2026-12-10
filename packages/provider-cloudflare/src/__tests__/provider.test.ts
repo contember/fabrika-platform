@@ -3147,10 +3147,10 @@ describe('a Custom Domain the deploy does not own', () => {
 		expect(changedNothing(result.steps)).toBe(true)
 		expect(rec.provisions).toEqual([])
 		expect(touched()).toEqual([])
-		// The two Workers' settings (neither exists), then the Custom Domain.
-		expect(seen).toHaveLength(3)
+		// The two Workers' settings (neither exists), the connector's proxy it binds by name, then the Custom Domain.
+		expect(seen).toHaveLength(4)
 		// The account token goes to Cloudflare's API as a bearer, and a redirect is never followed.
-		expect(sent).toEqual(Array.from({ length: 3 }, () => ({ authorization: 'Bearer tok-1', redirect: 'manual' })))
+		expect(sent).toEqual(Array.from({ length: 4 }, () => ({ authorization: 'Bearer tok-1', redirect: 'manual' })))
 	})
 
 	test('held by an address record of its zone is refused before any resource, migration or Worker', async () => {
@@ -3191,6 +3191,7 @@ describe('a Custom Domain the deploy does not own', () => {
 		expect(seen.map((url) => new URL(url).pathname)).toEqual([
 			'/client/v4/accounts/acc-1/workers/scripts/stage-demo/settings',
 			'/client/v4/accounts/acc-1/workers/scripts/stage-demo-proxy/settings',
+			'/client/v4/accounts/acc-1/workers/scripts/stage-catalog-proxy/settings',
 			'/client/v4/accounts/acc-1/workers/domains',
 		])
 		expect(touched().filter((command) => command.startsWith('deploy '))).toHaveLength(2)
@@ -3207,6 +3208,7 @@ describe('a Custom Domain the deploy does not own', () => {
 		expect(seen.map((url) => new URL(url).pathname + new URL(url).search)).toEqual([
 			'/client/v4/accounts/acc-1/workers/scripts/stage-demo/settings',
 			'/client/v4/accounts/acc-1/workers/scripts/stage-demo-proxy/settings',
+			'/client/v4/accounts/acc-1/workers/scripts/stage-catalog-proxy/settings',
 			'/client/v4/accounts/acc-1/workers/domains?hostname=stage.example.com',
 			'/client/v4/zones?name=stage.example.com&account.id=acc-1',
 			'/client/v4/zones/zone-stage.example.com/dns_records?name=stage.example.com',
@@ -3485,6 +3487,246 @@ describe('a D1 database, KV namespace, R2 bucket or queue this installation does
 	})
 })
 
+describe('a Worker or queue of another installation that an application binds by name', () => {
+	// A service, a Durable Object's or workflow's script, a transfer's `from_script` and a raw queue binding are bound by
+	// name and never adopted; without a prefix every name passes the bounds, so only the other installation's mark tells.
+	const ISSUER = 'https://iam.example.com'
+	const OTHER_ISSUER = 'https://iam.other.example.com'
+	const handed = { FABRIKA_IAM_ISSUER: ISSUER }
+	const own = { 'stage-demo': ISSUER, 'stage-demo-proxy': ISSUER }
+	const touched = (): string[] => rec.commands.filter((command) => command.command === 'wrangler').map((command) => command.args.join(' '))
+	/** An application without the object runtime, whose Worker carries `extra` as raw config keys (`framework: null`). */
+	const naming = (extra: Record<string, unknown>, bindings: Worker['options']['bindings'] = {}, name = 'demo'): CloudflareAppConfig =>
+		config({
+			id: name,
+			resources: () => new Worker({ dir: '.', ...PRIVATE, name, compatibility_flags: [], bindings: { ...bindings, REF: emitting(extra) }, main: ENTRY }),
+		})
+	const references = (script: string): ReadonlyArray<readonly [Record<string, unknown>, string]> => [
+		[{ services: [{ binding: 'OTHER', service: script }] }, `Worker \`stage-demo\` binds service \`${script}\` as \`OTHER\``],
+		[
+			{ durable_objects: { bindings: [{ name: 'ROOM', class_name: 'Room', script_name: script }] } },
+			`Worker \`stage-demo\` binds the Durable Object script \`${script}\` as \`ROOM\``,
+		],
+		[
+			{ workflows: [{ binding: 'FLOW', name: 'stage-demo-flow', class_name: 'Flow', script_name: script }] },
+			`Worker \`stage-demo\` binds the workflow script \`${script}\` as \`FLOW\``,
+		],
+		[
+			{ migrations: [{ tag: 'v1', transferred_classes: [{ from: 'Room', from_script: script, to: 'Room' }] }] },
+			`Worker \`stage-demo\` takes the Durable Object classes of script \`${script}\` in migration \`v1\``,
+		],
+	]
+	const foreignWorker = (subject: string): string =>
+		`cloudflare: ${subject}, a Worker of another Fabrika installation (it carries another installation's FABRIKA_IAM_ISSUER); an application references no Worker of another installation`
+	/** The three ways a Worker binds a queue by name: a raw producer, a raw consumer, and a declared consumer's dead-letter queue. */
+	const queueReferences = (queue: string): ReadonlyArray<readonly [CloudflareAppConfig, string]> => [
+		[naming({ queues: { producers: [{ binding: 'OUT', queue }] } }), `Worker \`stage-demo\` produces to queue \`${queue}\` as \`OUT\``],
+		[naming({ queues: { consumers: [{ queue }] } }), `Worker \`stage-demo\` consumes queue \`${queue}\``],
+		[
+			naming({}, { JOBS: new Queue({ name: 'demo-jobs', consumer: { deadLetterQueue: queue } }) }),
+			`Worker \`stage-demo\` dead-letters queue \`stage-demo-jobs\` into \`${queue}\``,
+		],
+	]
+	const foreignQueue = (subject: string, script: string, how = 'binds'): string =>
+		`cloudflare: ${subject}, a queue of another Fabrika installation: \`${script}\` ${how} it (it carries another installation's FABRIKA_IAM_ISSUER); an application binds no queue of another installation`
+	const asApplication = (cloudflareApi: CloudflareApiFetch) => ({ framework: null, managedEnvironment: handed, cloudflareApi })
+
+	test('a Worker that carries another installation’s mark is refused by each kind of reference, before any resource', async () => {
+		for (const [extra, subject] of references('stage-other')) {
+			const result = await deploy(rec, naming(extra), asApplication(fakeCloudflareApi({ workers: { ...own, 'stage-other': OTHER_ISSUER } })))
+			expect(stepError(result, 'provision-resources')).toBe(foreignWorker(subject))
+			expect(changedNothing(result.steps)).toBe(true)
+		}
+		expect(rec.provisions).toEqual([])
+		expect(touched()).toEqual([])
+	})
+
+	test('a Worker outside Fabrika, one of this installation, one that does not exist and one the run deploys pass', async () => {
+		const accounts: ReadonlyArray<Readonly<Record<string, string | null>>> = [
+			{ ...own, 'stage-other': null },
+			{ ...own, 'stage-other': ISSUER },
+			own,
+		]
+		for (const workers of accounts) {
+			for (const [extra] of references('stage-other')) {
+				expect((await deploy(rec, naming(extra), asApplication(fakeCloudflareApi({ workers })))).status).toBe('succeeded')
+			}
+		}
+		// The run's own Workers are the Worker check's: a reference to one is not read again.
+		const seen: string[] = []
+		const self = naming({ durable_objects: { bindings: [{ name: 'ROOM', class_name: 'Room', script_name: 'stage-demo' }] } })
+		expect((await deploy(rec, self, asApplication(fakeCloudflareApi({ workers: own, seen })))).status).toBe('succeeded')
+		expect(seen.filter((url) => url.includes('/workers/scripts/stage-demo/'))).toHaveLength(1)
+	})
+
+	test('a service binding that provisioning turns to a Worker of another installation is refused before any upload', async () => {
+		const result = await deploy(rec, naming({}), {
+			...asApplication(fakeCloudflareApi({ workers: { ...own, 'stage-other': OTHER_ISSUER } })),
+			generatedServices: [{ binding: 'OTHER', service: 'stage-other' }],
+		})
+		expect(stepError(result, 'deploy-worker')).toBe(foreignWorker('Worker `stage-demo` binds service `stage-other` as `OTHER`'))
+		expect(touched().filter((command) => command.startsWith('deploy'))).toEqual([])
+	})
+
+	test('a queue that a Worker of another installation consumes or produces to is refused as a producer, consumer or dead-letter queue', async () => {
+		const workers = { ...own, 'stage-other': OTHER_ISSUER }
+		for (const holder of [{ consumers: ['stage-other'] }, { namedConsumers: ['stage-other'] }, { producers: ['stage-other'] }]) {
+			const cloudflareApi = fakeCloudflareApi({ workers, queues: [{ queue_name: 'stage-other-jobs', ...holder }] })
+			for (const [app, subject] of queueReferences('stage-other-jobs')) {
+				const result = await deploy(rec, app, asApplication(cloudflareApi))
+				expect(stepError(result, 'provision-resources')).toBe(foreignQueue(subject, 'stage-other'))
+			}
+		}
+		expect(rec.provisions).toEqual([])
+	})
+
+	test('a queue another installation’s consumer dead-letters into is refused, though nothing binds it', async () => {
+		const cloudflareApi = fakeCloudflareApi({
+			workers: { ...own, 'stage-other': OTHER_ISSUER },
+			queues: [{ queue_name: 'stage-other-jobs', consumers: ['stage-other'], deadLetterQueue: 'stage-other-dlq' }, { queue_name: 'stage-other-dlq' }],
+		})
+		for (const [app, subject] of queueReferences('stage-other-dlq')) {
+			const result = await deploy(rec, app, asApplication(cloudflareApi))
+			expect(stepError(result, 'provision-resources')).toBe(foreignQueue(subject, 'stage-other', 'dead-letters into'))
+		}
+		expect(rec.provisions).toEqual([])
+	})
+
+	test('a queue nobody binds, or one a Worker outside Fabrika or of this installation binds, passes', async () => {
+		const accounts: ReadonlyArray<Parameters<typeof fakeCloudflareApi>[0]> = [
+			{ workers: own },
+			{ workers: own, queues: [{ queue_name: 'stage-other-jobs' }] },
+			{ workers: { ...own, 'stage-other': null }, queues: [{ queue_name: 'stage-other-jobs', consumers: ['stage-other'] }] },
+			{ workers: { ...own, 'stage-other': ISSUER }, queues: [{ queue_name: 'stage-other-jobs', producers: ['stage-other'] }] },
+			{
+				workers: { ...own, 'stage-other': null },
+				queues: [{ queue_name: 'stage-other-in', consumers: ['stage-other'], deadLetterQueue: 'stage-other-jobs' }],
+			},
+			// The run's own Worker consumes it; it is not read again.
+			{ workers: own, queues: [{ queue_name: 'stage-other-jobs', consumers: ['stage-demo'] }] },
+		]
+		for (const account of accounts) {
+			for (const [app] of queueReferences('stage-other-jobs')) {
+				expect((await deploy(rec, app, asApplication(fakeCloudflareApi(account)))).status).toBe('succeeded')
+			}
+		}
+	})
+
+	test('every page of the queue list is read, and a full page that does not say whether another follows fails the deploy', async () => {
+		const queues = [
+			{ queue_name: 'stage-a' },
+			{ queue_name: 'stage-b' },
+			{ queue_name: 'stage-other-jobs', consumers: ['stage-other'] },
+		]
+		const workers = { ...own, 'stage-other': OTHER_ISSUER }
+		const seen: string[] = []
+		const paged = fakeCloudflareApi({ workers, queues, queuesPerPage: 2, seen })
+		const [app, subject] = queueReferences('stage-other-jobs')[0] ?? [naming({}), '']
+		expect(stepError(await deploy(rec, app, asApplication(paged)), 'provision-resources')).toBe(foreignQueue(subject, 'stage-other'))
+		expect(seen.filter((url) => url.includes('/queues')).map((url) => new URL(url).search)).toEqual(['?page=1&per_page=100', '?page=2&per_page=100'])
+
+		// A list that answers no `result_info`: a page shorter than asked for is the last, a full one leaves it open.
+		const fake = fakeCloudflareApi({ workers })
+		const unpaged = (listed: readonly unknown[]): CloudflareApiFetch => (url, init) =>
+			new URL(url).pathname.endsWith('/queues')
+				? Promise.resolve(Response.json({ success: true, errors: [], messages: [], result: listed }))
+				: fake(url, init)
+		const listed = (queue: string, consumers: readonly string[]) => ({ queue_name: queue, consumers: consumers.map((script) => ({ script })) })
+		const short = [listed('stage-a', []), listed('stage-other-jobs', ['stage-other'])]
+		expect(stepError(await deploy(rec, app, asApplication(unpaged(short))), 'provision-resources')).toBe(foreignQueue(subject, 'stage-other'))
+		const free = [listed('stage-a', []), listed('stage-other-jobs', [])]
+		expect((await deploy(rec, app, asApplication(unpaged(free)))).status).toBe('succeeded')
+		const full = Array.from({ length: 100 }, (_, index) => listed(`stage-q${index}`, []))
+		expect(stepError(await deploy(rec, app, asApplication(unpaged(full))), 'provision-resources')).toBe(
+			'cloudflare: reading the queues of the account: page 1 of the list is full and does not say whether another page follows',
+		)
+	})
+
+	test('a Worker the API cannot read fails the deploy rather than passing', async () => {
+		const fake = fakeCloudflareApi({ workers: own })
+		const cloudflareApi: CloudflareApiFetch = (url, init) =>
+			url.includes('/workers/scripts/stage-other/')
+				? Promise.resolve(Response.json({ success: false, errors: [{ code: 10000, message: 'Authentication error' }], result: null }, { status: 403 }))
+				: fake(url, init)
+		const result = await deploy(rec, naming(references('stage-other')[0]?.[0] ?? {}), asApplication(cloudflareApi))
+		expect(stepError(result, 'provision-resources')).toBe('cloudflare: reading the settings of stage-other failed: 10000 Authentication error')
+		expect(rec.provisions).toEqual([])
+	})
+
+	test("two installations in one account: the unprefixed one references none of the prefixed one's Workers or queues", async () => {
+		// Installation A, with `stg-`, has deployed `crm` in `stage`; B, without a prefix, deploys `demo` in `stage`.
+		const ISSUER_A = 'https://iam.a.example.com'
+		const ISSUER_B = 'https://iam.b.example.com'
+		const account = {
+			workers: {
+				'stg-stage-crm': ISSUER_A,
+				'stg-stage-crm-proxy': ISSUER_A,
+				'stg-stage-tools': ISSUER_A,
+				'stage-demo': ISSUER_B,
+				'stage-demo-proxy': ISSUER_B,
+				'stage-tools': ISSUER_B,
+			},
+			queues: [
+				{ queue_name: 'stg-stage-crm-jobs', consumers: ['stg-stage-crm'], producers: ['stg-stage-crm'], deadLetterQueue: 'stg-stage-crm-dlq' },
+				{ queue_name: 'stg-stage-crm-dlq' },
+				{ queue_name: 'stage-demo-dlq', consumers: ['stage-tools'] },
+			],
+		}
+		const asB = { framework: null, managedEnvironment: { FABRIKA_IAM_ISSUER: ISSUER_B }, cloudflareApi: fakeCloudflareApi(account) }
+		for (const [extra, subject] of [...references('stg-stage-crm'), ...references('stg-stage-crm-proxy')]) {
+			expect(stepError(await deploy(rec, naming(extra), asB), 'provision-resources')).toBe(foreignWorker(subject))
+		}
+		for (const [app, subject] of queueReferences('stg-stage-crm-jobs')) {
+			expect(stepError(await deploy(rec, app, asB), 'provision-resources')).toBe(foreignQueue(subject, 'stg-stage-crm'))
+		}
+		for (const [app, subject] of queueReferences('stg-stage-crm-dlq')) {
+			expect(stepError(await deploy(rec, app, asB), 'provision-resources')).toBe(foreignQueue(subject, 'stg-stage-crm', 'dead-letters into'))
+		}
+		expect(rec.provisions).toEqual([])
+		expect(touched()).toEqual([])
+
+		// Each deploys its own normally: B referencing a Worker and queues of its own installation, A of its own.
+		const ownOfB = naming(
+			{ services: [{ binding: 'TOOLS', service: 'stage-tools' }], queues: { producers: [{ binding: 'OUT', queue: 'stage-demo-dlq' }] } },
+			{ JOBS: new Queue({ name: 'demo-jobs', consumer: { deadLetterQueue: 'stage-demo-dlq' } }) },
+		)
+		expect((await deploy(rec, ownOfB, asB)).status).toBe('succeeded')
+		const ownOfA = naming(
+			{ services: [{ binding: 'TOOLS', service: 'stg-stage-tools' }] },
+			{ JOBS: new Queue({ name: 'crm-jobs', consumer: { deadLetterQueue: 'stg-stage-crm-dlq' } }) },
+			'crm',
+		)
+		const a = await deploy(rec, ownOfA, {
+			appId: 'crm',
+			namePrefix: 'stg-',
+			framework: null,
+			managedEnvironment: { FABRIKA_IAM_ISSUER: ISSUER_A },
+			// Its declared `crm-jobs` exists already; its own marked Worker consumes it, so it is A's (the adoption check).
+			cloudflareApi: fakeCloudflareApi(account),
+		})
+		expect(a.status).toBe('succeeded')
+		expect(rec.provisions.map((input) => input.env)).toEqual(['stage', 'stg-stage'])
+	})
+
+	test('a dry run and a platform deploy read nothing', async () => {
+		const seen: string[] = []
+		const cloudflareApi = fakeCloudflareApi({
+			workers: { 'stage-other': OTHER_ISSUER },
+			queues: [{ queue_name: 'stage-other-dlq', consumers: ['stage-other'] }],
+			seen,
+		})
+		const both = naming({ services: [{ binding: 'OTHER', service: 'stage-other' }] }, {
+			JOBS: new Queue({ name: 'demo-jobs', consumer: { deadLetterQueue: 'stage-other-dlq' } }),
+		})
+		expect((await deploy(rec, both, { framework: null, dryRun: true, managedEnvironment: handed, cloudflareApi })).status).toBe('succeeded')
+		expect(rec.logs).toContain(
+			'  [dry-run] would check that none of stage-other, stage-catalog-proxy, stage-demo-jobs, stage-other-dlq, which it binds by name, belongs to another installation',
+		)
+		expect((await deploy(rec, both, { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
+		expect(seen).toEqual([])
+	})
+})
+
 describe("an installation's resource-name prefix", () => {
 	const ISSUER_A = 'https://iam.a.example.com'
 	const ISSUER_B = 'https://iam.b.example.com'
@@ -3528,10 +3770,11 @@ describe("an installation's resource-name prefix", () => {
 			cloudflareApi: fakeCloudflareApi({ workers: account, seen: seenB }),
 		})
 		expect(b.status).toBe('succeeded')
-		// B reads and uploads only its own names; A's Workers are never touched.
+		// B reads and uploads only its own names, and the connector's proxy of its own installation; A's Workers are never touched.
 		expect(seenB.flatMap((url) => /\/workers\/scripts\/([^/]+)\//.exec(new URL(url).pathname)?.[1] ?? [])).toEqual([
 			'stg-stage-demo',
 			'stg-stage-demo-proxy',
+			'stg-stage-catalog-proxy',
 		])
 		expect(rec.provisions.map((input) => input.env)).toEqual(['stg-stage'])
 		const { configs } = await generateWranglerConfigs(provisioned().root, 'stg-stage')

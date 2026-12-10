@@ -59,6 +59,8 @@ import {
 	frameworkValues,
 	type GeneratedResource,
 	generateWranglerConfigs,
+	type NameReference,
+	nameReferences,
 	type StateNamespaceOwner,
 } from './bounds'
 import { runnerWorkerGraph } from './checkout'
@@ -81,6 +83,7 @@ import {
 import { assertCustomDomainsOwned } from './custom-domains'
 import { deployOrder } from './deploy-order'
 import { filesBucketName, filesBucketRemote } from './files-bucket'
+import { assertNoForeignReferences, type ForeignReferenceReads, foreignReferenceReads } from './foreign-references'
 import { localWorkloadKeyVariables } from './local-workload-keys'
 import { parseSecretNames, splitManagedEnvironment, staleManagedSecrets, withSecretsFile } from './managed-secrets'
 import { buildPlan, type CloudflareStep, findMigratableDatabases } from './plan'
@@ -827,6 +830,10 @@ interface StepEnv {
 	readonly codeUpdateDelay: number | null
 	/** Every resource the run applies, from the generation checked before any step. */
 	readonly resources: readonly GeneratedResource[]
+	/** The Workers and queues the generation binds by name alone (`nameReferences`); none outside an application deploy. */
+	readonly references: readonly NameReference[]
+	/** The account reads the foreign-reference checks of the run share, each made once. */
+	readonly foreignReads: ForeignReferenceReads
 	generatedConfigs: readonly GeneratedConfig[]
 }
 
@@ -899,18 +906,25 @@ const assertOwnedDomain = async (env: StepEnv): Promise<void> => {
 }
 
 /**
- * Refuse a Worker the deploy would upload over that this installation does not own: the application Worker and its proxy
- * are checked by their remote names before any resource is provisioned, migrated or uploaded.
+ * Before any resource: the run takes over no Worker, references no Worker or dead-letter queue of another installation,
+ * and adopts no D1 database, KV namespace, R2 bucket or queue the installation does not own (`worker-ownership.ts`,
+ * `foreign-references.ts`, `resource-ownership.ts`).
  */
-/**
- * Before any resource: the run takes over no Worker and adopts no D1 database, KV namespace, R2 bucket or queue the
- * installation does not own (`worker-ownership.ts`, `resource-ownership.ts`).
- */
+/** The Workers an application deploy uploads: the application Worker and its proxy, by remote name. */
+const ownScripts = ({ run, worker, bounds }: StepEnv): readonly string[] => [
+	`${runRemoteEnv(run)}-${applicationWorker(worker).options.name}`,
+	...(bounds.proxy === null ? [] : [bounds.proxy]),
+]
+
 const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: string): Promise<void> => {
 	const { run, bounds } = env
-	const scripts = [`${runRemoteEnv(run)}-${applicationWorker(env.worker).options.name}`, ...(bounds.proxy === null ? [] : [bounds.proxy])]
+	const scripts = ownScripts(env)
 	if (run.dryRun) {
 		run.log(`  [dry-run] would check that this installation owns any existing Worker of ${scripts.join(', ')} and any resource it adopts`)
+		if (env.references.length > 0) {
+			const named = [...new Set(env.references.map((reference) => reference.remote))].join(', ')
+			run.log(`  [dry-run] would check that none of ${named}, which it binds by name, belongs to another installation`)
+		}
 		return
 	}
 	assertRunning(run.signal)
@@ -918,6 +932,7 @@ const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: stri
 	const issuer = managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? ''
 	const state = { namespace: stateNamespace, env: runRemoteEnv(run) }
 	const marked = await assertWorkersOwned(api, issuer, scripts, state, run.signal)
+	await assertNoForeignReferences(env.foreignReads, env.references, scripts)
 	// The files bucket the platform gives a contract application is named by Control's pointer, which records it, and a
 	// relocated one Control created itself. An application without a contract has none, so its own bucket of that name is checked.
 	const filesBucket = `r2_bucket:${filesBucketName(run.appId, run.filesLocation ?? null)}`
@@ -1061,6 +1076,10 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			const configs = env.generatedConfigs
 			// The configs oblaka wrote, not the generation checked before the run: a stateful binding can emit differently twice.
 			assertGeneratedConfigs(configs, env.bounds)
+			if (env.platformResources === 'refuse' && !dryRun) {
+				assertRunning(signal)
+				await assertNoForeignReferences(env.foreignReads, nameReferences(configs, env.bounds), ownScripts(env))
+			}
 			if (configs.length === 0) {
 				await wranglerDeploy(env, dir, env.versionSecrets, env.prebuilt !== null, env.codeUpdateDelay)
 				return
@@ -1370,6 +1389,12 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		prebuilt: options.prebuilt ?? null,
 		codeUpdateDelay: platformResources === 'refuse' ? APPLICATION_CODE_UPDATE_DELAY_S : (options.codeUpdateDelay ?? null),
 		resources: generation.resources,
+		references: platformResources === 'refuse' ? nameReferences(generation.configs, bounds) : [],
+		foreignReads: foreignReferenceReads(
+			{ accountId: options.accountId, apiToken: options.apiToken, fetch: cf.cloudflareApi },
+			managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? '',
+			run.signal,
+		),
 		generatedConfigs: [],
 	}
 	const result = await runSteps(buildPlan(loaded.config, worker, env.checks), run, (step) => runStep(step, env))

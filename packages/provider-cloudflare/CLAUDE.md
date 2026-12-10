@@ -432,6 +432,22 @@ this one import.
   upload, so a first deploy that failed after `provision-resources` leaves a Worker only the state proves. A 404 is
   free. A Worker that carries another issuer is refused whatever the state says: installations without a prefix share
   one state namespace. Both marks are the installation's own records, never the name.
+- **An application deploy binds no Worker or queue of another installation by name** (`src/foreign-references.ts`).
+  With an empty prefix the bounds pass every name, so the deploy checks what its configs name without deploying it
+  (`nameReferences` in `src/bounds.ts`; the run's own Workers and the installation's IAM left out), twice: on the
+  open-time generation between the Worker check and the resource check, and on the configs oblaka wrote, in
+  `deploy-worker` before any upload, with the same memoized reads (`foreignReferenceReads`). Application deploys only,
+  never on a dry run.
+  - A Worker named by `services[].service`, a Durable Object's or workflow's `script_name`, or
+    `migrations[].transferred_classes[].from_script` is refused when it carries another installation's
+    `FABRIKA_IAM_ISSUER` (`readWorker`, the Worker check's reader).
+  - A queue named by `queues.producers[].queue`, `queues.consumers[].queue` or a consumer's `dead_letter_queue` is
+    refused when a Worker carrying such a mark consumes it, produces to it, or names it as its own dead-letter queue.
+    The queue list is read page by page (`cloudflareList`); one whose end it cannot tell fails.
+  - Unmarked Workers, missing ones and the installation's own stay bindable; a read that fails with anything but a 404
+    fails the deploy. The refusal never prints an issuer.
+  - Not covered: a raw `r2_buckets[].bucket_name` (no API answers which Workers bind a bucket), and a Worker name that
+    does not exist yet (taken before the other installation creates it, it passes on both sides).
 - **An application deploy adopts no D1 database, KV namespace, R2 bucket or queue the installation does not own**
   (`src/resource-ownership.ts`, right after the Worker check, same conditions). oblaka adopts one by name when the
   run's state has no record of it, so for each such resource the run applies (from the open-time generation,

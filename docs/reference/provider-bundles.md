@@ -771,8 +771,28 @@ second installation in an account takes its own account label in `init` (such as
 keys the installer's env file, which holds the first installation's keys.
 
 The prefix protects the installation that carries it: no name it binds lacks the prefix. An installation without one
-still binds whatever name its applications declare, a prefixed installation's included, so two installations that must
-not reach each other both carry a prefix.
+passes every name through that bound. Against another installation in the account it then has three checks, each
+reading that installation's mark (its `FABRIKA_IAM_ISSUER`, the same one the Worker check below reads):
+
+- **Workers referenced by name.** Before any resource, and again on the configs it is about to upload, an application
+  deploy reads each Worker its configs name without deploying it (a service binding, a Durable Object's or a workflow's
+  `script_name`, a migration's `transferred_classes[].from_script`) and refuses one that carries an issuer that is not
+  its installation's.
+- **Queues.** It refuses a queue it produces to, consumes or dead-letters into when a Worker carrying another
+  installation's issuer consumes it, produces to it, or names it as its own dead-letter queue. It reads every page of
+  the account's queue list; a list that does not say where it ends fails the deploy.
+- **Adoption.** It adopts no existing D1 database, KV namespace, R2 bucket or queue the installation does not own (below).
+
+A Worker outside fabrika (no such variable), a queue that only such Workers or nobody bind, the run's own Workers and
+its installation's IAM stay bindable. A Worker the API cannot read for any reason but a 404 fails the deploy. A dry run
+and a platform deploy skip these checks. Two things are not covered:
+
+- **A raw R2 binding.** `r2_buckets[].bucket_name` naming another installation's bucket deploys: Cloudflare answers no
+  question of which Workers bind a bucket, so there is no mark to read.
+- **A Worker that does not exist yet.** A name nothing holds passes, so an unprefixed application that references a
+  name before the other installation creates that Worker keeps it, and both deploys pass.
+
+Two installations that must not reach each other therefore still both carry a prefix.
 
 An application deploy takes over no Worker of the account that another installation, or nothing of fabrika, deployed.
 Before any resource, the deploy reads the settings of the application Worker and its proxy (`<env>-<app>`,

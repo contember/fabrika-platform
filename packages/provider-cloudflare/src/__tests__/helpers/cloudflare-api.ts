@@ -17,7 +17,8 @@ export interface FakeCloudflareAccount {
 	readonly kv?: Readonly<Record<string, Readonly<Record<string, string>>>>
 	/**
 	 * The account's D1 databases, R2 buckets and queues; absent, it holds none. A queue lists its consumer and producer
-	 * scripts; `namedConsumers` are answered under `script_name`, the field Cloudflare documents beside the `script` it returns.
+	 * scripts; `namedConsumers` are answered under `script_name`, the field Cloudflare documents beside the `script` it returns;
+	 * every consumer of a queue with `deadLetterQueue` names it as its `dead_letter_queue`.
 	 */
 	readonly d1?: ReadonlyArray<{ readonly uuid: string; readonly name: string }>
 	readonly r2?: readonly string[]
@@ -27,8 +28,11 @@ export interface FakeCloudflareAccount {
 			readonly consumers?: readonly string[]
 			readonly namedConsumers?: readonly string[]
 			readonly producers?: readonly string[]
+			readonly deadLetterQueue?: string
 		}
 	>
+	/** The most queues the list answers on one page, whatever page size is asked for; by default the size asked for. */
+	readonly queuesPerPage?: number
 	/** Extra bindings of each Worker the account holds, beside its issuer, as its settings answer them. */
 	readonly workerBindings?: Readonly<Record<string, ReadonlyArray<Record<string, string>>>>
 	/** The DNS records of the account's zones. */
@@ -115,18 +119,32 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 			)
 		}
 		if (/^\/accounts\/[^/]+\/queues$/.test(path)) {
+			// Paged as Cloudflare pages it: `page` and `per_page` asked for, `result_info` answered (20 a page by default).
+			const page = Number(parsed.searchParams.get('page') ?? '1')
+			const asked = Number(parsed.searchParams.get('per_page') ?? '20')
+			const perPage = Math.min(asked, account.queuesPerPage ?? asked)
+			const queues = (account.queues ?? []).map((queue) => {
+				const deadLetter = queue.deadLetterQueue === undefined ? {} : { dead_letter_queue: queue.deadLetterQueue }
+				return {
+					queue_id: `q-${queue.queue_name}`,
+					queue_name: queue.queue_name,
+					consumers: [
+						...(queue.consumers ?? []).map((script) => ({ script, type: 'worker', ...deadLetter })),
+						...(queue.namedConsumers ?? []).map((script_name) => ({ script_name, type: 'worker', ...deadLetter })),
+					],
+					producers: (queue.producers ?? []).map((script) => ({ script, type: 'worker' })),
+				}
+			})
+			const result = queues.slice((page - 1) * perPage, page * perPage)
+			const total_pages = Math.ceil(queues.length / perPage)
 			return Promise.resolve(
-				answer(
-					(account.queues ?? []).map((queue) => ({
-						queue_id: `q-${queue.queue_name}`,
-						queue_name: queue.queue_name,
-						consumers: [
-							...(queue.consumers ?? []).map((script) => ({ script, type: 'worker' })),
-							...(queue.namedConsumers ?? []).map((script_name) => ({ script_name, type: 'worker' })),
-						],
-						producers: (queue.producers ?? []).map((script) => ({ script, type: 'worker' })),
-					})),
-				),
+				Response.json({
+					success: true,
+					errors: [],
+					messages: [],
+					result,
+					result_info: { page, per_page: perPage, count: result.length, total_count: queues.length, total_pages },
+				}),
 			)
 		}
 		if (path === '/zones') {

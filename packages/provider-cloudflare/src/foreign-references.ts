@@ -1,0 +1,76 @@
+// A Worker or queue a deploy binds by name without deploying it (a service, a Durable Object's or workflow's script, the
+// script a migration takes classes from, a queue it produces to, consumes or dead-letters into) is adopted by no step,
+// so no ownership check sees it, and with an empty resource-name prefix every name passes the bounds. So a
+// deploy refuses such a reference to another installation: a Worker that carries another installation's mark, or a
+// queue such a Worker binds or dead-letters into. A Worker outside Fabrika, and a queue no marked Worker of another
+// installation binds, stay bindable.
+
+import { FABRIKA_IAM_ISSUER } from '@fabrika/auth-core'
+import type { NameReference } from './bounds'
+import { type AccountQueue, accountQueues, deadLetteringScripts, queueScripts } from './resource-ownership'
+import { readWorker, type WorkerMark } from './worker-ownership'
+import type { WorkerSecretsOptions } from './worker-secrets'
+
+/** The account reads of one run, each made once: a Worker's mark by name, and the queue list. */
+export interface ForeignReferenceReads {
+	readonly markOf: (script: string) => Promise<WorkerMark | null>
+	readonly queues: () => Promise<readonly AccountQueue[]>
+}
+
+/**
+ * The reads both checks of a run share. The queue list is read once: the queues of another installation it shows exist
+ * before the run provisions anything, and a queue the run creates is its own.
+ */
+export function foreignReferenceReads(options: WorkerSecretsOptions, issuer: string, signal: AbortSignal): ForeignReferenceReads {
+	const marks = new Map<string, Promise<WorkerMark | null>>()
+	let queues: Promise<readonly AccountQueue[]> | undefined
+	return {
+		markOf: (script) => {
+			const known = marks.get(script)
+			if (known !== undefined) return known
+			const read = readWorker(options, issuer, script, signal).then((worker) => worker?.mark ?? null)
+			marks.set(script, read)
+			return read
+		},
+		queues: () => {
+			queues ??= accountQueues(options, 'reading the queues of the account', signal)
+			return queues
+		},
+	}
+}
+
+const foreignMark = `it carries another installation's ${FABRIKA_IAM_ISSUER}`
+
+/**
+ * Refuse each reference to another installation. `own` are the Workers the run deploys itself, which the Worker check
+ * proved the installation's or free; they are never read here.
+ */
+export async function assertNoForeignReferences(
+	reads: ForeignReferenceReads,
+	references: readonly NameReference[],
+	own: readonly string[],
+): Promise<void> {
+	const foreign = async (script: string): Promise<boolean> => !own.includes(script) && await reads.markOf(script) === 'foreign'
+	for (const reference of references) {
+		if (reference.kind === 'worker') {
+			if (await foreign(reference.remote)) {
+				throw new Error(
+					`cloudflare: ${reference.subject}, a Worker of another Fabrika installation (${foreignMark}); an application references no Worker of another installation`,
+				)
+			}
+			continue
+		}
+		const queues = await reads.queues()
+		const queue = queues.find((item) => item.queue_name === reference.remote)
+		const holders: ReadonlyArray<{ readonly script: string; readonly how: string }> = [
+			...[...(queue === undefined ? [] : queueScripts(queue))].map((script) => ({ script, how: 'binds' })),
+			...[...deadLetteringScripts(queues, reference.remote)].map((script) => ({ script, how: 'dead-letters into' })),
+		]
+		for (const { script, how } of holders) {
+			if (!await foreign(script)) continue
+			throw new Error(
+				`cloudflare: ${reference.subject}, a queue of another Fabrika installation: \`${script}\` ${how} it (${foreignMark}); an application binds no queue of another installation`,
+			)
+		}
+	}
+}

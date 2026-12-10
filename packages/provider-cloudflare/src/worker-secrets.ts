@@ -34,7 +34,13 @@ const envelopeSchema = z.object({
 	result: z.unknown(),
 	// Some Cloudflare endpoints answer a success with `"errors": null` (the Workers Custom Domains list does).
 	errors: z.array(z.object({ code: z.number().optional(), message: z.string() }).passthrough()).nullish(),
+	result_info: z.unknown(),
 })
+const resultInfoSchema = z.object({ page: z.number().int().min(1), per_page: z.number().int().min(1), total_count: z.number().int().min(0) })
+	.passthrough()
+
+/** The page size a paged list is asked for; the answer's own `result_info.per_page` decides where its pages end. */
+const LIST_PAGE_SIZE = 100
 const bindingSchema = z.object({ type: z.string(), name: z.string() }).passthrough()
 const settingsSchema = z.object({ bindings: z.array(bindingSchema) }).passthrough()
 const serviceBindingSchema = z.object({ type: z.literal('service'), name: z.string(), service: z.string() }).passthrough()
@@ -115,6 +121,46 @@ export async function cloudflareResult(
 	url: string,
 	init: { readonly method: string; readonly body?: FormData; readonly json?: unknown; readonly nullOn?: number; readonly signal: AbortSignal },
 ): Promise<unknown> {
+	const envelope = await cloudflareEnvelope(options, what, url, init)
+	return envelope === null ? null : envelope.result
+}
+
+/**
+ * Every item of a paged list. With `result_info`, its pages are followed as it describes them, since the API may answer
+ * fewer per page than asked. Without it, a page shorter than the size asked for is the last; a full one cannot tell
+ * whether another follows, so it fails: a check that missed a later page would read its items as absent.
+ */
+export async function cloudflareList(options: WorkerSecretsOptions, what: string, url: string, signal: AbortSignal): Promise<unknown[]> {
+	const items: unknown[] = []
+	for (let page = 1;; page++) {
+		const paged = new URL(url)
+		paged.searchParams.set('page', String(page))
+		paged.searchParams.set('per_page', String(LIST_PAGE_SIZE))
+		const envelope = await cloudflareEnvelope(options, what, paged.toString(), { method: 'GET', signal })
+		if (envelope === null || !Array.isArray(envelope.result)) throw new Error(`cloudflare: ${what}: unexpected response (page ${page} of the list)`)
+		items.push(...envelope.result)
+		if (envelope.result_info === undefined || envelope.result_info === null) {
+			if (envelope.result.length < LIST_PAGE_SIZE) return items
+			throw new Error(`cloudflare: ${what}: page ${page} of the list is full and does not say whether another page follows`)
+		}
+		const info = resultInfoSchema.safeParse(envelope.result_info)
+		if (!info.success || info.data.page !== page) throw new Error(`cloudflare: ${what}: unexpected response (page ${page} of the list)`)
+		if (info.data.page * info.data.per_page >= info.data.total_count) {
+			if (items.length < info.data.total_count) {
+				throw new Error(`cloudflare: ${what}: the list counts ${info.data.total_count} items, its pages hold ${items.length}`)
+			}
+			return items
+		}
+		if (envelope.result.length === 0) throw new Error(`cloudflare: ${what}: page ${page} is empty, though the list counts more items`)
+	}
+}
+
+async function cloudflareEnvelope(
+	options: WorkerSecretsOptions,
+	what: string,
+	url: string,
+	init: { readonly method: string; readonly body?: FormData; readonly json?: unknown; readonly nullOn?: number; readonly signal: AbortSignal },
+): Promise<z.infer<typeof envelopeSchema> | null> {
 	const response = await options.fetch(url, {
 		method: init.method,
 		headers: {
@@ -141,5 +187,5 @@ export async function cloudflareResult(
 		const reason = first === undefined ? `HTTP ${response.status}` : `${first.code === undefined ? '' : `${first.code} `}${first.message}`
 		throw new Error(`cloudflare: ${what} failed: ${reason}`)
 	}
-	return parsed.data.result
+	return parsed.data
 }
