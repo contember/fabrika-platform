@@ -3,7 +3,7 @@
 // as the installation's own record of what it owns; oblaka saves it even when provisioning fails part way.
 
 import { z } from 'zod'
-import { CF_API, cloudflareResult, type WorkerSecretsOptions } from './worker-secrets'
+import { CF_API, cloudflareList, cloudflareResult, type WorkerSecretsOptions } from './worker-secrets'
 
 const namespacesSchema = z.array(z.object({ id: z.string(), title: z.string() }).passthrough())
 const bulkSchema = z.object({ values: z.record(z.string(), z.string().nullable()) }).passthrough()
@@ -25,14 +25,14 @@ const parseJson = (text: string): unknown => {
 	}
 }
 
-/** The account's KV namespaces, title and id. */
+/** The account's KV namespaces, title and id, every page: one missed would read the state or a taken title as absent. */
 export async function kvNamespaces(
 	options: WorkerSecretsOptions,
 	what: string,
 	signal: AbortSignal,
 ): Promise<ReadonlyArray<{ id: string; title: string }>> {
-	const url = `${accountUrl(options)}/storage/kv/namespaces?per_page=1000`
-	const namespaces = namespacesSchema.safeParse(await cloudflareResult(options, what, url, { method: 'GET', signal }))
+	const url = `${accountUrl(options)}/storage/kv/namespaces`
+	const namespaces = namespacesSchema.safeParse(await cloudflareList(options, what, url, signal))
 	if (!namespaces.success) throw new Error(`cloudflare: ${what}: unexpected response`)
 	return namespaces.data
 }
