@@ -10,6 +10,7 @@
 // Platform credentials (the CF API token, IAM provisioning creds) are NOT resolved here — they are
 // fabrika's own Worker secrets (src/env.ts). This seam only turns per-app secret refs into values.
 
+import type { SecretValuesKeeper } from '@fabrika/control-contract'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import type { AppEnvRow } from './db'
 import { parseVaultRef, type SecretScope, type Vault, type VaultSecretPurpose } from './vault'
@@ -20,6 +21,11 @@ import { parseVaultRef, type SecretScope, type Vault, type VaultSecretPurpose } 
  */
 export function providerKeepsSecrets(provider: Pick<ControlProvider, 'secrets'>, appEnv: Pick<AppEnvRow, 'kind'>): boolean {
 	return provider.secrets !== undefined && appEnv.kind !== 'dev'
+}
+
+/** Who keeps the installation's app secret values: a provider that keeps them takes no value for all environments. */
+export function secretValuesKeptBy(provider: Pick<ControlProvider, 'secrets'>): SecretValuesKeeper {
+	return provider.secrets === undefined ? 'vault' : 'provider'
 }
 
 /**

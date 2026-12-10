@@ -230,7 +230,9 @@ other environment, before the provider prepares anything, and the write maps a r
   is `descriptor_mismatch`. Keep the bound source's types requiring the digest, so Zerops cannot forget it.
 - **App secrets are vault-only** (`src/secret-resolver.ts`, D4). `apps.secrets.put` and `vault.set` take the
   plaintext VALUE and seal it (or hand it to a provider that manages secrets itself, `providerKeepsSecrets`, never for
-  a `dev` environment, whose sandboxes keep none); no API accepts a ref.
+  a `dev` environment, whose sandboxes keep none); no API accepts a ref. Where the provider keeps them, no value is for
+  all environments (`secretTarget` answers 400, ADR-0004); `installation` reports it as `secretValuesKeptBy`, so the
+  console does not offer one.
   The resolver knows only `vault:`; any other stored ref — a row from before this rule — THROWS rather than
   deploy with a wrong or empty credential, and is never migrated. It handles ONLY per-app `pipeline.secrets`;
   platform creds are fabrika's own Worker config. `apps.secrets.delete` and `vault.delete` are one use case
