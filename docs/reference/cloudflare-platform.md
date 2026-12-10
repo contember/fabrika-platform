@@ -183,7 +183,8 @@ facts.
   date of 2025-11-17 or later (Cloudflare's documentation).
   - It also exposes a plain-object named export (`export const Gate = { fetch }`): a Durable Object's
     `this.ctx.exports.Gate.fetch(…)` reached it in local workerd 1.20261129.1 with the flag and date 2025-10-01.
-    `FabrikaServiceEgress` is such an export. A container intercept handing a request to one is _not verified live_.
+    `FabrikaServiceEgress` is such an export. On a live account (December 2026, date 2025-10-01 with the flag) an
+    `interceptOutboundHttp` to it carried the container's request to the gate and the gate's answer back.
 - **Environment.** The container sees Cloudflare's own variables (`CLOUDFLARE_APPLICATION_ID`,
   `CLOUDFLARE_DURABLE_OBJECT_ID`, location and region), the image's, and what `start({ env })` passes. It sees no
   Worker variable or secret.
@@ -193,12 +194,22 @@ facts.
   - The account API (`GET /accounts/{id}/containers/applications`) lists each application with
     `durable_objects.namespace_id`.
 - **Foreign binding.** Another Worker on the account can bind the class with `script_name`, call it, and so make it
-  start its container.
+  start its container. Calling a new name creates that Durable Object, which the containers API then lists with no
+  instance placed.
 - **Lifecycle.**
   - Redeploying without the `containers` entry leaves the container application in place, and the class still starts
     containers.
   - Deleting the Worker leaves the container application too, until it is deleted through the API.
   - Adding the entry back is "no changes".
+- **Idle stop.** The platform stops an instance (SIGTERM, exit 143) about 27 s after its Durable Object's last request
+  ended, although `setInactivityTimeout(600000)` was set (live, December 2026). Cloudflare's own Containers class
+  keeps its object alive with an alarm handler that waits until its `sleepAfter` (`@cloudflare/containers`, source
+  read at 0.0.25).
+- **Restart in a pool of one.** A `start()` while the stopped instance is still being released fails: the awaited
+  `setInactivityTimeout` rejects with "There is no container instance that can be provided to this Durable Object, try
+  again later", and the replacement VM is placed and started within about 8 s.
+- **`running`.** workerd sets `running` on `start()` and clears it only when a `monitor()` promise settles, so an
+  object that never calls `monitor()` reads a stopped instance as running (`api/container.c++`, source read).
 - **Capacity.** At `max_instances`, `start()` does not throw; the container never comes up, and the next call to the
   Worker answers 1101.
 - **Cold start.** The time to the first answer of a fresh instance was:

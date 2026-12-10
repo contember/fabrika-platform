@@ -16,7 +16,8 @@ None widens what a service reaches; each costs an author a clear answer, or the 
   outbound intercepts nor `setInactivityTimeout` (read at 0.35.0). `FabrikaService` therefore starts nothing there, and
   every local call answers `unavailable` (`packages/app/src/cloudflare/service.ts`).
 - **A retried call can run twice.** `callService` retries any rejection of the port's `fetch` until the start deadline,
-  including one raised after the instance received the request. A non-idempotent call can then run twice.
+  including one raised after the instance received the request. A non-idempotent call can then run twice. Live, a
+  service asked to fetch an undeclared origin lost the connection, and the call was sent again for the whole 30 s.
 - **A platform refusal reads as the service's answer.** `FabrikaService` answers 404 for a missing hop secret or a
   bundled contract that is not the deployed one, and `ctx.services` reports it as `ok`
   (`packages/app/src/implement/services.ts`).

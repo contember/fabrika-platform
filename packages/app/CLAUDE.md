@@ -1031,7 +1031,7 @@ vocabulary (`packages/db/CLAUDE.md`).
   aborted). On Cloudflare the generated entry always exports `FabrikaService` and `FabrikaServiceEgress`
   (`serviceClasses(approvedContract)`, parsed lazily); the class answers 404 without the hop secret or when the bundled
   contract is not the deployed digest, starts the container with `enableInternet: false` and one intercept per declared
-  origin (with its port; one start per container, and none on a runtime without the intercepts: Lopata), and forwards no `FABRIKA_HOP_HEADERS`. The gate is a plain object entrypoint, not a `WorkerEntrypoint`.
+  origin (with its port; one start per container, retried with the connection within `SERVICE_START_MS`, and none on a runtime without the intercepts: Lopata), watches it with `monitor()`, holds its object with an alarm until `SERVICE_IDLE_MS` after the last call, and forwards no `FABRIKA_HOP_HEADERS`. The gate is a plain object entrypoint, not a `WorkerEntrypoint`.
 - **On Cloudflare a `FABRIKA_CONNECT_<IMPORT>` service binding carries the call** (the deployer generates
   it; the Cloudflare object keeps it from `deps`); the request URL names the owner's host, which its proxy Worker
   selects the application by. `connect-binding.test.ts` pins in Lopata that a binding routes by the binding,

@@ -28,12 +28,18 @@ export interface ServiceContainer {
 	interceptOutboundHttp?(target: string, gate: unknown): Promise<void>
 	interceptOutboundHttps?(target: string, gate: unknown): Promise<void>
 	setInactivityTimeout?(milliseconds: number): Promise<void>
+	// Settles when the instance stops or its start fails; only then does workerd turn `running` back to false.
+	monitor?(): Promise<void>
 }
 
-/** What the class needs of its `DurableObjectState`: the container, and `exports` (the `enable_ctx_exports` flag). */
+/**
+ * What the class needs of its `DurableObjectState`: the container, `exports` (the `enable_ctx_exports` flag), and the
+ * alarm that holds the object while its instance should run.
+ */
 export interface ServiceState {
 	readonly container?: ServiceContainer
 	readonly exports?: Readonly<Record<string, unknown>>
+	readonly storage?: { setAlarm(scheduledTime: number): Promise<void> }
 }
 
 /** The service a deployment runs, from its approved contract: its name, port and declared egress. */
@@ -49,6 +55,8 @@ export const SERVICE_START_MS = 30_000
 const SERVICE_RETRY_MS = 250
 /** An idle instance stops after this; the next call starts it again. */
 export const SERVICE_IDLE_MS = 10 * 60_000
+/** How long one alarm holds the object before it arms the next: well inside an alarm handler's wall-time limit. */
+export const SERVICE_HOLD_MS = 3 * 60_000
 /** The largest request body the class buffers for a call, which it may send more than once while the instance starts. */
 export const SERVICE_MAX_REQUEST_BYTES = 32 * 1024 * 1024
 
@@ -78,7 +86,10 @@ export function serviceConfig(encoded: string, env: Readonly<Record<string, unkn
 
 /** `FabrikaService` and `FabrikaServiceEgress` over the entry's bundled contract, which each parses once per isolate. */
 export function serviceClasses(encoded: string): {
-	readonly FabrikaService: new(state: ServiceState, env: Readonly<Record<string, unknown>>) => { fetch(request: Request): Promise<Response> }
+	readonly FabrikaService: new(state: ServiceState, env: Readonly<Record<string, unknown>>) => {
+		fetch(request: Request): Promise<Response>
+		alarm(): Promise<void>
+	}
 	readonly FabrikaServiceEgress: { fetch(request: Request, env: Readonly<Record<string, unknown>>): Promise<Response> }
 } {
 	let parsed: ServiceConfig | null | undefined
@@ -90,6 +101,8 @@ export function serviceClasses(encoded: string): {
 		readonly #state: ServiceState
 		readonly #env: Readonly<Record<string, unknown>>
 		readonly #secret: Uint8Array | null
+		#lastCall = 0
+		#holding = false
 
 		constructor(state: ServiceState, env: Readonly<Record<string, unknown>>) {
 			this.#state = state
@@ -108,7 +121,41 @@ export function serviceClasses(encoded: string): {
 			if (config === null) {
 				return new Response(null, { status: 404 })
 			}
-			return await callService(this.#state, config, request)
+			const answer = await callService(this.#state, config, request)
+			this.#lastCall = Date.now()
+			await this.#hold()
+			return answer
+		}
+
+		/**
+		 * Holds the object, and with it the instance, until `SERVICE_IDLE_MS` after the last call. workerd stops the
+		 * instance seconds after its object goes idle, whatever `setInactivityTimeout` says, so an object left alone
+		 * between two calls a minute apart cold-starts every time, and a pool of one refuses the start meanwhile.
+		 */
+		async alarm(): Promise<void> {
+			const left = this.#lastCall + SERVICE_IDLE_MS - Date.now()
+			if (left <= 0 || this.#state.container?.running !== true) {
+				this.#holding = false
+				return
+			}
+			await new Promise((resolve) => setTimeout(resolve, Math.min(left, SERVICE_HOLD_MS)))
+			try {
+				await this.#state.storage?.setAlarm(Date.now())
+			} catch {
+				this.#holding = false
+			}
+		}
+
+		async #hold(): Promise<void> {
+			const storage = this.#state.storage
+			if (this.#holding || storage === undefined) return
+			this.#holding = true
+			try {
+				await storage.setAlarm(Date.now())
+			} catch {
+				// The answer stands; the next call tries to hold the object again.
+				this.#holding = false
+			}
 		}
 	}
 	return {
@@ -124,57 +171,48 @@ export function serviceClasses(encoded: string): {
 
 /**
  * One call: the instance started with the options this class fixes, then the request rebuilt for the container without
- * the hop secret or any `X-Fabrika-*` header. Throws when the instance does not accept a connection in time, so the
- * caller's `ctx.services` answers `unavailable`.
+ * the hop secret or any `X-Fabrika-*` header. Throws when the instance does not start or accept a connection in time, so
+ * the caller's `ctx.services` answers `unavailable`.
  */
 export async function callService(state: ServiceState, config: ServiceConfig, request: Request): Promise<Response> {
-	const container = await startedContainer(state, config)
+	const container = state.container
+	if (container === undefined) {
+		throw new Error('the object has no container')
+	}
+	const isolation = isolationOf(container, state.exports?.[CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT], config.egress)
 	const body = request.method === 'GET' || request.method === 'HEAD' ? null : await boundedBody(request)
 	const headers = new Headers(request.headers)
 	for (const name of FABRIKA_HOP_HEADERS) headers.delete(name)
 	const target = new URL(request.url)
 	const url = `http://service${target.pathname}${target.search}`
-	const port = container.getTcpPort(config.port)
 	const deadline = Date.now() + SERVICE_START_MS
 	for (;;) {
 		try {
-			return await port.fetch(new Request(url, { method: request.method, headers, body, redirect: 'manual' }))
+			await startedContainer(container, isolation)
+			return await container.getTcpPort(config.port).fetch(new Request(url, { method: request.method, headers, body, redirect: 'manual' }))
 		} catch {
-			// The instance is starting, or never will (a full pool fails silently): retry until the deadline.
+			// Starting, or refused a start while the stopped instance is still released (a pool of one), or never will
+			// (a full pool fails silently): retry until the deadline.
 			if (Date.now() >= deadline) throw new Error('the service did not accept a connection in time')
 			await new Promise((resolve) => setTimeout(resolve, SERVICE_RETRY_MS))
 		}
 	}
 }
 
-/** Each container's start under way: concurrent calls to a stopped instance wait for one start instead of racing it. */
-const starting = new WeakMap<ServiceContainer, Promise<void>>()
-
-async function startedContainer(state: ServiceState, config: ServiceConfig): Promise<ServiceContainer> {
-	const container = state.container
-	if (container === undefined) {
-		throw new Error('the object has no container')
-	}
-	const pending = starting.get(container)
-	if (pending !== undefined) {
-		await pending
-	} else if (!container.running) {
-		const start = startIsolated(container, state.exports?.[CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT], config.egress)
-		starting.set(container, start)
-		try {
-			await start
-		} finally {
-			starting.delete(container)
-		}
-	}
-	return container
+/** What starting an instance takes of the runtime, checked before the first attempt: a missing one never appears. */
+interface Isolation {
+	readonly http: NonNullable<ServiceContainer['interceptOutboundHttp']>
+	readonly https: NonNullable<ServiceContainer['interceptOutboundHttps']>
+	readonly idle: NonNullable<ServiceContainer['setInactivityTimeout']>
+	readonly gate: unknown
+	readonly egress: readonly ServiceOrigin[]
 }
 
 /**
- * Starts the instance with no internet, each declared origin intercepted to the gate first. A runtime without the
- * intercepts or the idle timeout (Lopata, whose `ctx.container` also ignores `enableInternet`) starts nothing.
+ * The intercepts and the idle timeout, or a throw: a runtime without them (Lopata, whose `ctx.container` also ignores
+ * `enableInternet`) starts nothing, and egress without the gate in `ctx.exports` starts nothing either.
  */
-async function startIsolated(container: ServiceContainer, gate: unknown, egress: readonly ServiceOrigin[]): Promise<void> {
+function isolationOf(container: ServiceContainer, gate: unknown, egress: readonly ServiceOrigin[]): Isolation {
 	const { interceptOutboundHttp: http, interceptOutboundHttps: https, setInactivityTimeout: idle } = container
 	if (http === undefined || https === undefined || idle === undefined) {
 		throw new Error('the runtime cannot start the service without network')
@@ -182,12 +220,37 @@ async function startIsolated(container: ServiceContainer, gate: unknown, egress:
 	if (egress.length > 0 && gate === undefined) {
 		throw new Error('ctx.exports has no egress gate')
 	}
+	return { http, https, idle, gate, egress }
+}
+
+/** Each container's start under way: concurrent calls to a stopped instance wait for one start instead of racing it. */
+const starting = new WeakMap<ServiceContainer, Promise<void>>()
+
+async function startedContainer(container: ServiceContainer, isolation: Isolation): Promise<void> {
+	const pending = starting.get(container)
+	if (pending !== undefined) {
+		await pending
+	} else if (!container.running) {
+		const start = startIsolated(container, isolation)
+		starting.set(container, start)
+		try {
+			await start
+		} finally {
+			starting.delete(container)
+		}
+	}
+}
+
+/** Starts the instance with no internet, each declared origin intercepted to the gate first. */
+async function startIsolated(container: ServiceContainer, { http, https, idle, gate, egress }: Isolation): Promise<void> {
 	for (const origin of egress) {
 		// A non-default port is part of the target; without it HTTPS is intercepted on 443 and HTTP on 80 only.
 		const target = origin.port === '' ? origin.host : `${origin.host}:${origin.port}`
 		await Reflect.apply(origin.protocol === 'https:' ? https : http, container, [target, gate])
 	}
 	container.start({ enableInternet: false })
+	// Watched so that a stopped instance, or a start the pool refused, reads as not running and the next attempt starts it.
+	container.monitor?.().catch(() => undefined)
 	await Reflect.apply(idle, container, [SERVICE_IDLE_MS])
 }
 

@@ -92,6 +92,10 @@ registry. The platform writes and owns the container; the application reaches it
      intercept for HTTP and HTTPS per declared egress host, to `FabrikaServiceEgress`. Nothing in a call chooses an
      option.
    - It routes each stateless call to one of `maxInstances` named instances.
+   - It holds its object with an alarm until 10 minutes after the last call. The platform stops an instance seconds
+     after its object goes idle, so without the hold every call a minute apart would cold-start.
+   - A call retries a start the platform refuses, as it retries the connection, within one 30 s budget. It watches
+     the instance (`monitor()`), so a stopped one starts again on the next call.
 4. **The egress gate.** `FabrikaServiceEgress` forwards a request only when its scheme, host and port are a declared
    origin.
    - It checks the request it receives, not the server name that matched the intercept.
@@ -190,8 +194,8 @@ registry. The platform writes and owns the container; the application reaches it
     `v0002` and the rollback limit above. A container is provisioned only once it declares a service.
 - **Docs.** ADR-0086's refusal of containers now covers an authored container only, and ADR-0083's permissive preset
   leaves `service` at `person`. The security reference pages describe the built rules.
-- **Verified so far.** In local workerd, a Durable Object reaches a plain-object named export through `ctx.exports`. A
-  container intercept that hands a request to that export is not yet verified on a live account.
+- **Verified so far.** On a live account, a container intercept hands the request to the plain-object gate and an
+  undeclared origin gets no answer. Another Worker that binds the class gets 404 and places no instance.
 
 ## Alternatives considered
 

@@ -261,8 +261,9 @@ platform runs beside the application, with no route, no secret, no data and no i
   `ctx.services.solver.fetch(new Request('http://solver/solve', { method: 'POST', body }))`. It answers
   `{ outcome: 'ok', response }` with the service's own answer, or `unavailable` (no instance came up: a full pool, a
   cold start past 30 s) or `timeout`; it never throws. A public, link or export procedure calls none.
-- The first call to an instance waits for its cold start, seconds on a node without the image; a mutation holds the
-  environment's transaction meanwhile, so a long call belongs in a job.
+- An instance stays up 10 minutes after its last call. The first call to an instance waits for its cold start,
+  seconds on a node without the image; a mutation holds the environment's transaction meanwhile, so a long call
+  belongs in a job.
 - A new image, size or cap waits for a person on a protected environment. In tests, `testKit(app, { services: { solver:
   (request) => … } })` stands in for it; without a stand-in a call answers `unavailable`. Bun does not run a service,
   and neither does the local Cloudflare run (Lopata cannot start one without network): there it answers `unavailable`.

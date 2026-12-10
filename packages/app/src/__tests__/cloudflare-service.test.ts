@@ -12,9 +12,17 @@ import {
 	PROXY_TOKEN_HEADER,
 	type ServiceOrigin,
 } from '@fabrika/auth-core'
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, jest, test } from 'bun:test'
 import { z } from 'zod/v4'
-import { bindingServices, gateEgress, serviceClasses, serviceConfig, type ServiceContainer } from '../cloudflare/service'
+import {
+	bindingServices,
+	gateEgress,
+	SERVICE_HOLD_MS,
+	SERVICE_IDLE_MS,
+	serviceClasses,
+	serviceConfig,
+	type ServiceContainer,
+} from '../cloudflare/service'
 
 const SECRET = 's'.repeat(40)
 const vocabulary = defineVocabulary({ app: 'solver', dimensions: {}, actions: { 'plans.solve': 'Solve' }, roles: {} })
@@ -43,10 +51,34 @@ class FakeContainer implements ServiceContainer {
 	readonly intercepts: string[] = []
 	readonly received: Request[] = []
 	failures = 0
+	/** Starts the pool refuses, as Cloudflare does while a stopped instance of a pool of one is still released. */
+	refusals = 0
+	#refused = false
+	#stop: (() => void) | null = null
 
 	start(options: { readonly enableInternet: boolean }): void {
 		this.started.push(options)
 		this.running = true
+		this.#refused = this.refusals > 0
+		if (this.#refused) this.refusals -= 1
+	}
+	monitor(): Promise<void> {
+		if (this.#refused) {
+			return Promise.resolve().then(() => {
+				this.running = false
+				throw new Error('There is no container instance that can be provided to this Durable Object, try again later')
+			})
+		}
+		return new Promise((resolve) => {
+			this.#stop = () => {
+				this.running = false
+				resolve()
+			}
+		})
+	}
+	/** The instance exits, as on an idle timeout or a platform stop. */
+	stop(): void {
+		this.#stop?.()
 	}
 	getTcpPort(port: number) {
 		return {
@@ -69,7 +101,7 @@ class FakeContainer implements ServiceContainer {
 		return Promise.resolve()
 	}
 	setInactivityTimeout(): Promise<void> {
-		return Promise.resolve()
+		return this.#refused ? Promise.reject(new Error('There is no container instance that can be provided to this Durable Object')) : Promise.resolve()
 	}
 }
 
@@ -116,6 +148,25 @@ describe('FabrikaService', () => {
 		expect(container.intercepts).toHaveLength(3)
 	})
 
+	test('a start the pool refuses is retried within the deadline', async () => {
+		const container = new FakeContainer()
+		container.refusals = 2
+		const service = new FabrikaService({ container, exports: { FabrikaServiceEgress: {} } }, env)
+		const answer = await service.fetch(new Request('http://solver/solve', { headers: { [PROXY_SECRET_HEADER]: SECRET } }))
+		expect(await answer.text()).toBe('port 8080')
+		expect(container.started).toHaveLength(3)
+	})
+
+	test('an instance that stopped is started again by the next call', async () => {
+		const container = new FakeContainer()
+		const service = new FabrikaService({ container, exports: { FabrikaServiceEgress: {} } }, env)
+		const call = () => service.fetch(new Request('http://solver/solve', { headers: { [PROXY_SECRET_HEADER]: SECRET } }))
+		expect((await call()).status).toBe(200)
+		container.stop()
+		expect((await call()).status).toBe(200)
+		expect(container.started).toHaveLength(2)
+	})
+
 	test('starts nothing on a runtime without the outbound intercepts, whose container would reach the network', async () => {
 		const started: unknown[] = []
 		const bare = {
@@ -139,6 +190,61 @@ describe('FabrikaService', () => {
 		const service = new Fresh({ container }, { ...env, [FABRIKA_CONTRACT_DIGEST]: 'other' })
 		expect((await service.fetch(new Request('http://solver/', { headers: { [PROXY_SECRET_HEADER]: SECRET } }))).status).toBe(404)
 		expect(container.started).toEqual([])
+	})
+})
+
+describe('the hold', () => {
+	const { FabrikaService } = serviceClasses(encoded)
+	class FakeStorage {
+		readonly alarms: number[] = []
+		setAlarm(scheduledTime: number): Promise<void> {
+			this.alarms.push(scheduledTime)
+			return Promise.resolve()
+		}
+	}
+	const setUp = () => {
+		const container = new FakeContainer()
+		const storage = new FakeStorage()
+		const service = new FabrikaService({ container, storage, exports: { FabrikaServiceEgress: {} } }, env)
+		const call = () => service.fetch(new Request('http://solver/solve', { headers: { [PROXY_SECRET_HEADER]: SECRET } }))
+		return { container, storage, service, call }
+	}
+
+	test('a call arms one alarm, and a call while the object is held arms none', async () => {
+		const { storage, call } = setUp()
+		await call()
+		await call()
+		expect(storage.alarms).toHaveLength(1)
+	})
+
+	test('the alarm holds the object until the idle time after the last call, then lets it go', async () => {
+		jest.useFakeTimers()
+		try {
+			const { storage, service, call } = setUp()
+			await call()
+			const held = service.alarm()
+			jest.advanceTimersByTime(SERVICE_HOLD_MS)
+			await held
+			expect(storage.alarms).toHaveLength(2)
+			jest.setSystemTime(Date.now() + SERVICE_IDLE_MS)
+			await service.alarm()
+			expect(storage.alarms).toHaveLength(2)
+			await call()
+			expect(storage.alarms).toHaveLength(3)
+		} finally {
+			jest.useRealTimers()
+		}
+	})
+
+	test('an object that served no call, or whose instance stopped, is not held', async () => {
+		const fresh = setUp()
+		await fresh.service.alarm()
+		expect(fresh.storage.alarms).toEqual([])
+		const stopped = setUp()
+		await stopped.call()
+		stopped.container.stop()
+		await stopped.service.alarm()
+		expect(stopped.storage.alarms).toHaveLength(1)
 	})
 })
 
