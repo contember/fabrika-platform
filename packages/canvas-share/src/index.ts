@@ -180,6 +180,9 @@ async function handleGetCanvas(shareId: string, filename: string, env: Env): Pro
 			'Content-Type': obj.httpMetadata?.contentType || 'application/javascript',
 			// Compiled canvas JS is immutable per share — cache aggressively.
 			'Cache-Control': 'public, max-age=31536000, immutable',
+			// Loaded as a module script; opened on its own, it is an inert document, like an upload.
+			'X-Content-Type-Options': 'nosniff',
+			'Content-Security-Policy': "default-src 'none'; sandbox",
 		},
 	})
 }

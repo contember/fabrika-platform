@@ -115,6 +115,15 @@ describe('a revoked or expired share', () => {
 	})
 })
 
+describe('canvas files', () => {
+	test('are served inert when opened on their own', async () => {
+		const { testEnv, shareId } = await setUp()
+		const served = await testEnv.fetch(`${ORIGIN}/s/${shareId}/canvas/plan.js`)
+		expect(served.status).toBe(200)
+		expect(Object.fromEntries(served.headers)).toMatchObject(INERT)
+	})
+})
+
 describe('uploads', () => {
 	test('accepts a PNG, names it by the type its content carries and serves it inert', async () => {
 		const { testEnv, upload } = await setUp()
@@ -166,6 +175,11 @@ describe('the share page', () => {
 		expect(sandbox.split(' ')).toContain('allow-scripts')
 		expect(sandbox).not.toContain('allow-same-origin')
 		expect(directives).toContain("default-src 'none'")
+		expect(directives).toContain("frame-ancestors 'none'")
+		// The canvas contract: stylesheets, audio and video may come from any https URL.
+		for (const directive of ['style-src', 'media-src']) {
+			expect(directives.find((entry) => entry.startsWith(`${directive} `))?.split(' ')).toContain('https:')
+		}
 
 		const nonce = csp.match(/'nonce-([0-9a-f]+)'/)?.[1]
 		expect(nonce).toBeDefined()

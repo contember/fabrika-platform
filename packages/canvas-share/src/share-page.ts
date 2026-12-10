@@ -14,12 +14,14 @@ export function sharePageCsp(origin: string, nonce: string): string {
 		'sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads',
 		"default-src 'none'",
 		`script-src 'nonce-${nonce}' ${origin} blob: https://cdn.jsdelivr.net https://unpkg.com`,
-		`style-src 'unsafe-inline' ${origin} https://unpkg.com`,
+		`style-src 'unsafe-inline' ${origin} https:`,
 		`connect-src ${origin}`,
 		`img-src ${origin} data: blob: https:`,
 		`font-src ${origin} data: https:`,
+		`media-src ${origin} data: blob: https:`,
 		"base-uri 'none'",
 		"form-action 'none'",
+		"frame-ancestors 'none'",
 	].join('; ')
 }
 
