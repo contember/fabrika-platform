@@ -504,8 +504,7 @@ composes them with, from the minimal `fabrika.config.ts` and the compiled contra
 into the application Worker's ignored `wrangler.jsonc`, with a `FABRIKA_PROXY_SECRET` it draws anew each time; the Worker sends it on its hop to the object, and the proxy Worker sends
 none. The proxy Worker's manifest is its `FABRIKA_PROXY_MANIFEST_JSON` variable: Lopata applies no wrangler `define`, so
 the local composition does not bake it as a deploy does, and a proxy bundle without a baked manifest reads the variable.
-`bun run oblaka` writes the application Worker's config only when the example and `@fabrika/provider-cloudflare` resolve
-one copy of `oblaka-iac`, because oblaka recurses only into Workers of its own class. Lopata must show `APP -> example-app`, `IAM -> propustka-worker (PropustkaApplication)`,
+Lopata must show `APP -> example-app`, `IAM -> propustka-worker (PropustkaApplication)`,
 `FABRIKA_APPLICATION -> FabrikaApplication` and `FABRIKA_FILES (example-app-files)`; the app Worker config has no
 public route and sets `workers_dev: false` and `preview_urls: false`. `lopata.config.ts` gives the app Worker the local
 host `app.localhost`, so a request can skip the proxy, and IAM `iam.localhost`. IAM's issuer is therefore
