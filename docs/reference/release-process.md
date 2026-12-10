@@ -102,6 +102,32 @@ A diagnostic that the ported release reports is fixed at its cause in the same c
 2. Commit the result as `chore: release v1.2.3` and land it on `main`.
 3. Tag that commit `v1.2.3` and push the tag. `.github/workflows/release.yml` verifies, validates, packs, smokes, publishes and runs the registry smoke.
 4. Upgrade an installation only once that run is green, so the release is on npm. Do not upgrade an installation to a tag whose publish failed ([Deployment boundary](#deployment-boundary)).
+5. Roll it out to a staging installation first, and to production only once the staging smoke test passes ([Rolling a release out](#rolling-a-release-out)).
+
+## Rolling a release out
+
+Every release, dev prereleases included, reaches a staging installation before production. Production moves only once staging's smoke test has passed on that release. A `next` prerelease is the release most likely to break something, and an installation runs whatever tag its pin names, so the order matters most for those.
+
+**The staging installation** is an installation of its own: its own IAM, Control, Operations, sidecar repository and GitHub Environment. Nothing of production's is shared but the cloud account. On Cloudflare it shares the account through a resource-name prefix (`init --name-prefix=<prefix>`, [Installation commands](provider-bundles.md#installation-commands)), so none of its names can reach production's. Its applications' repositories live under a GitHub owner of their own, so its GitHub App reaches no repository of production's. It serves one smoke application, a copy of `examples/app` in a repository of its own, with the example's tests: a deploy's `check` step runs them, and an application without tests fails it.
+
+**Steps:**
+
+1. **Bump staging.**
+   - On Cloudflare: set `fabrika.ref` in the staging sidecar repository to the tag and push it. When the release changes the sidecar workflow, re-run `init` with the release's CLI instead ([Deployment boundary](#deployment-boundary)).
+   - On Zerops: run `fabrika platform upgrade --provider=zerops --to=<tag>` against the staging installation.
+   - Wait for its platform workflow to be green.
+2. **Pin the smoke application** to the release: from a checkout of the tag, run `bun scripts/release.ts example-pin <smoke checkout> --tag=<tag>` ([Pinning the standalone example](#pinning-the-standalone-example)), then `bun install` in the smoke checkout, then commit and push to its trigger ref. That push is also the webhook check below.
+3. **Smoke test** under a device grant of preset `deploy` for the smoke application ([`cli-device-grant.md`](cli-device-grant.md)). Each check must hold:
+   - The run of that push succeeds (`fabrika control runs list --app=<id>`). If the push started none, run `fabrika control deploy --app=<id> --env=<env> --wait` to see the deploy itself; the webhook check has then failed.
+   - The deployed release is the pushed commit: the application Worker's `FABRIKA_RELEASE` names it. Another push to the same repository may start the deploy instead.
+   - The application Worker and its proxy carry staging's IAM issuer as `FABRIKA_IAM_ISSUER`, and every resource of the environment carries staging's prefix.
+   - An unauthenticated request to the environment's domain answers a redirect to staging's IAM login.
+   - No Worker outside staging's prefix changed. Snapshot every Worker's `modified_on` before the bump and after the smoke test. Another deployer in a shared account changes its own Workers meanwhile, so match any change against the times of staging's runs.
+4. **Upgrade production** the same way as step 1, only once every check of step 3 has held on that release.
+
+If a check fails, production stays on its current release. Fix the cause and cut the next release; it goes through staging again.
+
+The smoke environment is not `prod`. A new environment named `prod` is protected, and only a person sets a protected environment's domain, so a smoke environment of any other name lets the whole procedure run under an agent's grant. Setting its trigger ref once (`fabrika control apps environments put … --trigger-ref=<ref>`) takes a grant that holds `app.manage`, such as the preset `create`.
 
 ## Cutting a hotfix
 
