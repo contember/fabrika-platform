@@ -15,10 +15,20 @@ export interface FakeCloudflareAccount {
 	readonly workerIds?: Readonly<Record<string, string>>
 	/** The account's KV namespaces by title, each key with its stored text (an oblaka state namespace keys its state by env). */
 	readonly kv?: Readonly<Record<string, Readonly<Record<string, string>>>>
-	/** The account's D1 databases, R2 buckets and queues; absent, it holds none. A queue lists its consumer and producer scripts. */
+	/**
+	 * The account's D1 databases, R2 buckets and queues; absent, it holds none. A queue lists its consumer and producer
+	 * scripts; `namedConsumers` are answered under `script_name`, the field Cloudflare documents beside the `script` it returns.
+	 */
 	readonly d1?: ReadonlyArray<{ readonly uuid: string; readonly name: string }>
 	readonly r2?: readonly string[]
-	readonly queues?: ReadonlyArray<{ readonly queue_name: string; readonly consumers?: readonly string[]; readonly producers?: readonly string[] }>
+	readonly queues?: ReadonlyArray<
+		{
+			readonly queue_name: string
+			readonly consumers?: readonly string[]
+			readonly namedConsumers?: readonly string[]
+			readonly producers?: readonly string[]
+		}
+	>
 	/** Extra bindings of each Worker the account holds, beside its issuer, as its settings answer them. */
 	readonly workerBindings?: Readonly<Record<string, ReadonlyArray<Record<string, string>>>>
 	/** The DNS records of the account's zones. */
@@ -110,7 +120,10 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 					(account.queues ?? []).map((queue) => ({
 						queue_id: `q-${queue.queue_name}`,
 						queue_name: queue.queue_name,
-						consumers: (queue.consumers ?? []).map((script) => ({ script, type: 'worker' })),
+						consumers: [
+							...(queue.consumers ?? []).map((script) => ({ script, type: 'worker' })),
+							...(queue.namedConsumers ?? []).map((script_name) => ({ script_name, type: 'worker' })),
+						],
 						producers: (queue.producers ?? []).map((script) => ({ script, type: 'worker' })),
 					})),
 				),

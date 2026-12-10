@@ -100,6 +100,8 @@ export interface CloudflareRunnerJob {
 	readonly operationsOrigin?: string
 	/** `<app>@<env>` of every Cloudflare deployment in Control's registry; the deploy refuses another application's names. */
 	readonly installationApps?: readonly string[]
+	/** The custom oblaka state namespace of each Cloudflare deployment that has one; no application creates or binds one. */
+	readonly stateNamespaces?: ReadonlyArray<{ readonly deployment: string; readonly namespace: string }>
 	/** IAM's Worker by its remote name; the application and its proxy bind it whatever env they deploy in. */
 	readonly iamService?: string
 	/** The installation's trace head sampling rate, written on the application Worker and its proxy; absent, no `traces`. */
@@ -184,6 +186,8 @@ const stringRecordSchema = z.preprocess(
  * Validate the Worker-to-runner JSON boundary by VALUE, not only by type: every field here becomes an
  * argv element, a filesystem path or a hostname inside the deploy container.
  */
+const deploymentIdSchema = z.string().refine((id) => !hasUnsafeChars(id) && parseAppEnvironmentId(id) !== null)
+
 export const cloudflareRunnerJobSchema = z.object({
 	runId: z.string().regex(UUID),
 	repoUrl: z.string().refine((value) => !hasUnsafeChars(value) && isHttpsUrl(value)),
@@ -198,7 +202,8 @@ export const cloudflareRunnerJobSchema = z.object({
 	domain: z.string().refine((value) => isProxyHost(value.toLowerCase())).optional(),
 	crossOrigins: z.array(z.string().refine(isCrossOrigin)).max(MAX_CROSS_ORIGINS).optional(),
 	operationsOrigin: z.string().refine((origin) => isPolicyOrigin(origin, ['https:', 'http:'])).optional(),
-	installationApps: z.array(z.string().refine((id) => !hasUnsafeChars(id) && parseAppEnvironmentId(id) !== null)).optional(),
+	installationApps: z.array(deploymentIdSchema).optional(),
+	stateNamespaces: z.array(z.object({ deployment: deploymentIdSchema, namespace: z.string().min(1) })).optional(),
 	iamService: z.string().refine(isWorkerName).optional(),
 	traceSampling: z.number().refine(isTraceSampling).optional(),
 	locationHint: z.string().refine(isLocationHint).optional(),
@@ -245,6 +250,11 @@ export type CloudflareRunOutcome = ProviderTerminalOutcome & {
 /** What the runner reports for a run after a control-plane restart: its persisted outcome, or still in flight. */
 export type CloudflareRunRecovery = CloudflareRunOutcome | { readonly state: 'running' }
 
+/** A Cloudflare deployment in Control's registry, with its stored target, whose custom state namespace no application may take. */
+export interface InstallationDeployment extends AppEnvironment {
+	readonly target?: ProviderEnvelope
+}
+
 export interface CloudflareControlOptions {
 	readonly accountId: string
 	readonly apiToken: string
@@ -261,7 +271,7 @@ export interface CloudflareControlOptions {
 	/** The installation's R2 location hint (`FABRIKA_CLOUDFLARE_LOCATION_HINT`), sent with each job. */
 	readonly locationHint?: LocationHint
 	/** Every Cloudflare deployment in Control's registry, sent with each job so another application's names are refused. */
-	installationApps?(signal: AbortSignal): Promise<readonly AppEnvironment[]>
+	installationApps?(signal: AbortSignal): Promise<readonly InstallationDeployment[]>
 	resolveSource(input: ProviderSourceResolutionInput): Promise<ProviderSourceResolution>
 	prepareClone(source: ProviderSource, signal: AbortSignal, sourceBinding?: ProviderSourceBinding): Promise<CloudflareCloneSource>
 	startRun(job: CloudflareRunnerJob): Promise<CloudflareRunOutcome>
@@ -377,11 +387,15 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 	if (stateless) assertStatelessEnvironment(input.managedEnvironment, release)
 	const source = await awaitWithSignal(input.signal, () => options.prepareClone(input.app.source, input.signal, input.sourceBinding))
 	const listInstallationApps = options.installationApps
-	const installationApps = listInstallationApps === undefined
+	const deployments = listInstallationApps === undefined
 		? undefined
-		: (await awaitWithSignal(input.signal, () => listInstallationApps(input.signal))).map((deployment) =>
-			appEnvironmentId(deployment.app, deployment.env)
-		)
+		: await awaitWithSignal(input.signal, () => listInstallationApps(input.signal))
+	const installationApps = deployments?.map((deployment) => appEnvironmentId(deployment.app, deployment.env))
+	const stateNamespaces = deployments?.flatMap((deployment) => {
+		if (deployment.target === undefined) return []
+		const { stateNamespace } = decodeEnvelope('target', 'cloudflare', deployment.target, cloudflareStoredTargetCodec)
+		return stateNamespace === undefined ? [] : [{ deployment: appEnvironmentId(deployment.app, deployment.env), namespace: stateNamespace }]
+	})
 	const managedEnvironment: Record<string, string> = {}
 	for (const [name, { value }] of Object.entries(input.managedEnvironment)) {
 		// An older release's Worker would demand the hop secret from a proxy Worker that never sends it.
@@ -407,6 +421,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 			: { crossOrigins: input.environment.crossOrigins }),
 		...(input.environment.operationsOrigin === undefined ? {} : { operationsOrigin: input.environment.operationsOrigin }),
 		...(installationApps === undefined ? {} : { installationApps }),
+		...(stateNamespaces === undefined || stateNamespaces.length === 0 ? {} : { stateNamespaces }),
 		...(options.iamService === undefined || options.iamService === '' ? {} : { iamService: options.iamService }),
 		...(options.traceSampling === undefined ? {} : { traceSampling: options.traceSampling }),
 		...(options.locationHint === undefined ? {} : { locationHint: options.locationHint }),

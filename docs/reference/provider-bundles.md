@@ -790,10 +790,14 @@ declares that the account already holds and the installation does not own. It ow
 application's state namespace, under the environment) records, which oblaka then uses without looking the name up, and
 one the environment's own application Worker or proxy, carrying the installation's issuer, already binds (a queue: whose
 consumer or producer it is). The second keeps an environment whose state was lost deployable, and an installation
-upgraded onto this check converges without a step: what its applications bind is theirs. A resource the account does
-not hold is created. The files bucket is the platform's: Control's pointer names it, and a relocated one Control
-created itself. Nothing reads or writes another application's state namespace: no application may create or bind a
-resource named `<prefix><app>-state` for any application of the installation, nor its own state namespace.
+upgraded onto this check converges without a step: what its applications bind is theirs. A KV namespace is the
+exception: oblaka never adopts one and creates it instead, which fails on a taken title, so an environment that lost its
+state cannot redeploy a KV namespace until the state is restored. A resource the account does not hold is created. The
+files bucket the platform gives a contract application is the platform's: Control's pointer names it, and a relocated
+one Control created itself. Nothing reads or writes another application's state namespace: no application may create
+or bind a resource named like its own state namespace, `<prefix><app>-state` of any application of the installation,
+or a custom state namespace Control records for any of its Cloudflare deployments (sent with each job as
+`stateNamespaces`, under the installation's prefix).
 
 A Cloudflare installation turns on Workers traces with `FABRIKA_CLOUDFLARE_TRACE_SAMPLING`, a variable of its GitHub
 Environment: a head sampling rate from 0 to 1 with at most six decimal places (`0` turns traces off). IAM's Worker

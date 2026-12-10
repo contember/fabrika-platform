@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import type { CloudflareAppConfig } from './authoring'
+import type { StateNamespaceOwner } from './bounds'
 import { type CloudflareCollaborators, defaultCloudflareCollaborators, loadCloudflareConfig } from './collaborators'
 import { buildCloudflareBundle, type CloudflareBuildResult, fetchCheckTools, parseBuildValues } from './isolated-build'
 import { openPrebuiltApplication } from './isolated-deploy'
@@ -25,6 +26,7 @@ import {
 	parseTraceSampling,
 	type RunnerApprovedAccess,
 	runnerApprovedAccessSchema,
+	STATE_NAMESPACES_ENV,
 	TRACE_SAMPLING_ENV,
 } from './runner-protocol'
 
@@ -74,6 +76,7 @@ export const parseReturnOrigins = (raw: string | undefined): readonly string[] |
 }
 
 const installationAppsSchema = z.array(z.string())
+const stateNamespacesSchema = z.array(z.object({ deployment: z.string(), namespace: z.string().min(1) }))
 const crossOriginsSchema = z.array(z.string())
 
 /**
@@ -139,6 +142,27 @@ export const parseInstallationApps = (raw: string | undefined): readonly AppEnvi
 		const deployment = parseAppEnvironmentId(id)
 		if (deployment === null) throw new Error(`${INSTALLATION_APPS_ENV} holds \`${id.slice(0, 80)}\`, which is not \`<app>@<env>\``)
 		return deployment
+	})
+}
+
+/**
+ * Decode `FABRIKA_INSTALLATION_STATE_NAMESPACES`, the custom state namespaces of the deployments Control registered, as
+ * the runner writes it. Undefined when absent; anything malformed fails the deploy rather than dropping the refusal it feeds.
+ */
+export const parseStateNamespaces = (raw: string | undefined): readonly StateNamespaceOwner[] | undefined => {
+	if (raw === undefined || raw === '') return undefined
+	let decoded: unknown
+	try {
+		decoded = JSON.parse(raw)
+	} catch {
+		throw new Error(`${STATE_NAMESPACES_ENV} is not a JSON array`)
+	}
+	const entries = stateNamespacesSchema.safeParse(decoded)
+	if (!entries.success) throw new Error(`${STATE_NAMESPACES_ENV} is not a JSON array of \`{ deployment, namespace }\``)
+	return entries.data.map(({ deployment, namespace }) => {
+		const parsed = parseAppEnvironmentId(deployment)
+		if (parsed === null) throw new Error(`${STATE_NAMESPACES_ENV} holds \`${deployment.slice(0, 80)}\`, which is not \`<app>@<env>\``)
+		return { app: parsed.app, namespace }
 	})
 }
 
@@ -243,6 +267,7 @@ type ControlValues = Pick<
 	| 'operationsOrigin'
 	| 'returnOrigins'
 	| 'installationApps'
+	| 'stateNamespaces'
 	| 'applicationObjects'
 	| 'iamService'
 	| 'traceSampling'
@@ -255,6 +280,7 @@ export const controlValues = (): ControlValues => {
 	const domain = environmentValue('FABRIKA_CONTROL_DOMAIN')
 	const returnOrigins = parseReturnOrigins(environmentValue('FABRIKA_IAM_RETURN_ORIGINS'))
 	const installationApps = parseInstallationApps(environmentValue(INSTALLATION_APPS_ENV))
+	const stateNamespaces = parseStateNamespaces(environmentValue(STATE_NAMESPACES_ENV))
 	const crossOrigins = parseCrossOrigins(environmentValue(CROSS_ORIGINS_ENV))
 	const operationsOrigin = environmentValue(OPERATIONS_ORIGIN_ENV)
 	const applicationObjects = parseApplicationObjectsEnvironment(environmentValue(APPLICATION_OBJECTS_ENV))
@@ -268,6 +294,7 @@ export const controlValues = (): ControlValues => {
 		...(operationsOrigin === undefined ? {} : { operationsOrigin }),
 		...(returnOrigins === undefined ? {} : { returnOrigins }),
 		...(installationApps === undefined ? {} : { installationApps }),
+		...(stateNamespaces === undefined ? {} : { stateNamespaces }),
 		...(applicationObjects === undefined ? {} : { applicationObjects }),
 		...(iamService === undefined ? {} : { iamService }),
 		...(traceSampling === undefined ? {} : { traceSampling }),

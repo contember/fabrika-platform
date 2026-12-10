@@ -590,6 +590,12 @@ describe('Runner pipeline', () => {
 
 		const absent = await executorEnv(baseJob({ vars: { FABRIKA_INSTALLATION_APPS: '[]' } }))
 		expect(absent).not.toHaveProperty('FABRIKA_INSTALLATION_APPS')
+
+		const stateNamespaces = [{ deployment: 'notes@prod', namespace: 'notes-shared-state' }]
+		const named = await executorEnv(baseJob({ stateNamespaces, secrets: { FABRIKA_INSTALLATION_STATE_NAMESPACES: '[]' } }))
+		expect(named?.['FABRIKA_INSTALLATION_STATE_NAMESPACES']).toBe('[{"deployment":"notes@prod","namespace":"notes-shared-state"}]')
+		const unnamed = await executorEnv(baseJob({ vars: { FABRIKA_INSTALLATION_STATE_NAMESPACES: '[]' } }))
+		expect(unnamed).not.toHaveProperty('FABRIKA_INSTALLATION_STATE_NAMESPACES')
 	})
 
 	test('the trace sampling rate reaches the executor as Control sent it, and no job-supplied name replaces or plants it', async () => {

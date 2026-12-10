@@ -24,7 +24,7 @@ const bucketSchema = z.object({ name: z.string() }).passthrough()
 const queuesSchema = z.array(
 	z.object({
 		queue_name: z.string(),
-		consumers: z.array(z.object({ script: z.string().optional() }).passthrough()).nullish(),
+		consumers: z.array(z.object({ script: z.string().optional(), script_name: z.string().optional() }).passthrough()).nullish(),
 		producers: z.array(z.object({ script: z.string().optional() }).passthrough()).nullish(),
 	}).passthrough(),
 )
@@ -40,8 +40,8 @@ export interface ResourceOwnershipInput {
 	readonly state: OblakaStateLocation
 	/** The bindings of each Worker of the environment that carries the installation's mark (`assertWorkersOwned`). */
 	readonly marked: ReadonlyMap<string, readonly WorkerBinding[]>
-	/** Remote names the platform names from a record of its own (the files bucket Control's pointer names). */
-	readonly platformNamed: ReadonlySet<string>
+	/** Resources, keyed `<kind>:<declared name>`, the platform owns by a record of its own (the files bucket Control's pointer names). */
+	readonly platformOwned: ReadonlySet<string>
 }
 
 /** What the account holds under one remote name: whether it exists, and how a marked Worker would show it bound. */
@@ -56,8 +56,9 @@ interface Existing {
 export async function assertResourcesOwned(options: WorkerSecretsOptions, input: ResourceOwnershipInput, signal: AbortSignal): Promise<void> {
 	const candidates = new Map<string, GeneratedResource>()
 	for (const resource of input.resources) {
-		if (OWNED_KINDS[resource.kind] === undefined || input.platformNamed.has(resource.remote)) continue
-		candidates.set(`${resource.kind}:${resource.name}`, resource)
+		const key = `${resource.kind}:${resource.name}`
+		if (OWNED_KINDS[resource.kind] === undefined || input.platformOwned.has(key)) continue
+		candidates.set(key, resource)
 	}
 	if (candidates.size === 0) return
 	const recorded = await recordedResources(options, input.state, signal)
@@ -112,14 +113,16 @@ function accountLookup(options: WorkerSecretsOptions, signal: AbortSignal): (res
 			}
 			case 'queue': {
 				queues ??= (async () => {
-					const url = `${accountUrl(options)}/queues?per_page=500`
+					// oblaka's own request, so the check sees what oblaka would adopt.
+					const url = `${accountUrl(options)}/queues?per_page=1000`
 					const parsed = queuesSchema.safeParse(await cloudflareResult(options, what, url, { method: 'GET', signal }))
 					if (!parsed.success) throw new Error(`cloudflare: ${what}: unexpected response`)
 					return parsed.data
 				})()
 				const queue = (await queues).find((item) => item.queue_name === remote)
 				if (queue === undefined) return null
-				const scripts = new Set([...(queue.consumers ?? []), ...(queue.producers ?? [])].flatMap((item) => item.script ?? []))
+				const consumers = (queue.consumers ?? []).flatMap((item) => item.script ?? item.script_name ?? [])
+				const scripts = new Set([...consumers, ...(queue.producers ?? []).flatMap((item) => item.script ?? [])])
 				return {
 					boundBy: (bindings, script) => scripts.has(script) || bindsAny(queueBindingSchema, bindings, (b) => b.queue_name === remote),
 				}

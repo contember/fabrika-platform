@@ -253,6 +253,7 @@ const deploy = (
 		/** `false` deploys the config as it is, without the schema the helper adds to a contract application's. */
 		readonly declaresSchema?: false
 		readonly installationApps?: readonly AppEnvironment[]
+		readonly stateNamespaces?: ReadonlyArray<{ readonly app: string; readonly namespace: string }>
 		/** IAM's Worker by its remote name, as Control names it; none by default. */
 		readonly iamService?: string
 		/** The installation's trace sampling rate, as Control names it; none by default. */
@@ -326,6 +327,7 @@ const deploy = (
 				},
 			}),
 		...(options.installationApps === undefined ? {} : { installationApps: options.installationApps }),
+		...(options.stateNamespaces === undefined ? {} : { stateNamespaces: options.stateNamespaces }),
 		...(options.iamService === undefined ? {} : { iamService: options.iamService }),
 		...(options.traceSampling === undefined ? {} : { traceSampling: options.traceSampling }),
 		...(options.locationHint === undefined ? {} : { locationHint: options.locationHint }),
@@ -1716,6 +1718,14 @@ describe("another application's names (ADR-0048)", () => {
 		})
 			.then(() => 'deployed', (error: unknown) => (error instanceof Error ? error.message : String(error)))
 		expect(raw).toContain('binds R2 bucket `prod-x-state`, the oblaka state namespace of application `prod-x`')
+		// A custom namespace Control records for another deployment, under the installation's prefix.
+		const stateNamespaces = [{ app: 'notes', namespace: 'prod-shared-state' }]
+		await expect(deploy(rec, binding({ CACHE: new KVNamespace({ name: 'shared-state' }) }), { env: 'prod', stateNamespaces })).rejects.toThrow(
+			'becomes `prod-shared-state`, the oblaka state namespace of application `notes`',
+		)
+		await expect(
+			deploy(rec, binding({ CACHE: new KVNamespace({ name: 'shared-state' }) }), { env: 'prod', namePrefix: 'stg-', stateNamespaces }),
+		).rejects.toThrow('becomes `stg-prod-shared-state`, the oblaka state namespace of application `notes`')
 		expect(rec.provisions).toHaveLength(0)
 	})
 
@@ -3403,6 +3413,7 @@ describe('a D1 database, KV namespace, R2 bucket or queue this installation does
 	})
 
 	test('an environment whose state was lost keeps what its own marked Worker binds', async () => {
+		// The check passes the bound KV namespace too; oblaka then creates rather than adopts it, which fails on the taken title.
 		const workers = { 'stage-demo': ISSUER, 'stage-demo-proxy': ISSUER }
 		const workerBindings: Record<string, ReadonlyArray<Record<string, string>>> = {
 			'stage-demo': [
@@ -3414,6 +3425,8 @@ describe('a D1 database, KV namespace, R2 bucket or queue this installation does
 		const queues = [{ queue_name: 'stage-demo-jobs', consumers: ['stage-demo'] }]
 		const account = { ...held, queues, kv: { 'stage-demo-cache': {} }, workers, workerBindings }
 		expect((await deploy(rec, declared, { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi(account) })).status).toBe('succeeded')
+		const named = { ...account, queues: [{ queue_name: 'stage-demo-jobs', namedConsumers: ['stage-demo'] }] }
+		expect((await deploy(rec, declared, { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi(named) })).status).toBe('succeeded')
 		// A Worker of another installation that binds them proves nothing for this one.
 		const foreign = { ...account, workers: { 'stage-demo': 'https://iam.other.example.com' } }
 		const refused = await deploy(rec, declared, { managedEnvironment: handed, cloudflareApi: fakeCloudflareApi(foreign) })
@@ -3451,6 +3464,24 @@ describe('a D1 database, KV namespace, R2 bucket or queue this installation does
 		const account = fakeCloudflareApi({ r2: ['stage-demo-files-eeur'] })
 		const result = await deploy(rec, config(), { contract: notesArtifact, filesLocation: 'eeur', managedEnvironment: handed, cloudflareApi: account })
 		expect(result.status).toBe('succeeded')
+		// The exemption is the bucket's alone: a database or queue that takes its name is checked like any other.
+		const sharing = binds({ DB: new D1Database({ name: 'demo-files-eeur' }), JOBS: new Queue({ name: 'demo-files-eeur' }) })
+		const named = fakeCloudflareApi({ r2: ['stage-demo-files-eeur'], d1: [{ uuid: 'd1-uuid', name: 'stage-demo-files-eeur' }] })
+		const refused = await deploy(rec, sharing, { contract: notesArtifact, filesLocation: 'eeur', managedEnvironment: handed, cloudflareApi: named })
+		expect(stepError(refused, 'provision-resources')).toBe(refusal('D1 database', 'stage-demo-files-eeur'))
+		const queued = fakeCloudflareApi({ r2: ['stage-demo-files-eeur'], queues: [{ queue_name: 'stage-demo-files-eeur' }] })
+		const refusedQueue = await deploy(rec, sharing, {
+			contract: notesArtifact,
+			filesLocation: 'eeur',
+			managedEnvironment: handed,
+			cloudflareApi: queued,
+		})
+		expect(stepError(refusedQueue, 'provision-resources')).toBe(refusal('queue', 'stage-demo-files-eeur'))
+		// A release that predates the object runtime gets no files bucket, so its own bucket of that name is its to prove.
+		const own = binds({ FILES: new R2Bucket({ name: 'demo-files' }) })
+		const held = fakeCloudflareApi({ r2: ['stage-demo-files'] })
+		const refusedOwn = await deploy(rec, own, { framework: null, managedEnvironment: handed, cloudflareApi: held })
+		expect(stepError(refusedOwn, 'provision-resources')).toBe(refusal('R2 bucket', 'stage-demo-files'))
 	})
 })
 

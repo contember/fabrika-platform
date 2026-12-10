@@ -59,6 +59,7 @@ import {
 	frameworkValues,
 	type GeneratedResource,
 	generateWranglerConfigs,
+	type StateNamespaceOwner,
 } from './bounds'
 import { runnerWorkerGraph } from './checkout'
 import { deferredCodeUpdateArgs } from './code-update'
@@ -917,10 +918,11 @@ const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: stri
 	const issuer = managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? ''
 	const state = { namespace: stateNamespace, env: runRemoteEnv(run) }
 	const marked = await assertWorkersOwned(api, issuer, scripts, state, run.signal)
-	// The files bucket is named by Control's pointer, which records it, and a relocated one Control created itself.
-	const filesBucket = filesBucketName(run.appId, run.filesLocation ?? null)
-	const platformNamed = new Set(env.resources.filter((item) => item.kind === 'r2_bucket' && item.name === filesBucket).map((item) => item.remote))
-	await assertResourcesOwned(api, { resources: env.resources, state, marked, platformNamed }, run.signal)
+	// The files bucket the platform gives a contract application is named by Control's pointer, which records it, and a
+	// relocated one Control created itself. An application without a contract has none, so its own bucket of that name is checked.
+	const filesBucket = `r2_bucket:${filesBucketName(run.appId, run.filesLocation ?? null)}`
+	const platformOwned = new Set(bounds.application === null ? [] : [filesBucket])
+	await assertResourcesOwned(api, { resources: env.resources, state, marked, platformOwned }, run.signal)
 }
 
 /**
@@ -1207,6 +1209,8 @@ export interface CloudflareDeployRun {
 	readonly approved?: RunnerApprovedAccess
 	/** Every Cloudflare deployment of the installation in Control's registry; a name of another application is refused. */
 	readonly installationApps?: readonly AppEnvironment[]
+	/** The custom state namespace of each deployment Control records one for, by its name before the installation's prefix. */
+	readonly stateNamespaces?: readonly StateNamespaceOwner[]
 	/**
 	 * IAM's Worker by its remote name, as Control names the installation's; the application and its proxy bind it whatever
 	 * env they deploy in. Absent (a local deploy, an older Control), they bind `${env}-propustka-worker`.
@@ -1318,6 +1322,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		env: run.env,
 		namePrefix: namePrefixOf(run),
 		stateNamespace: stateNamespace(loaded.config, run),
+		stateNamespaces: (run.stateNamespaces ?? []).map((owner) => ({ app: owner.app, namespace: `${namePrefixOf(run)}${owner.namespace}` })),
 		...(run.domain === undefined ? {} : { domain: run.domain }),
 		cwd: dir,
 		platformResources,

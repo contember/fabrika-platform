@@ -9,7 +9,7 @@
 // The runner is not a core port: it is consumed only while composing the Cloudflare provider below.
 
 import type { IamRpc } from '@fabrika/auth'
-import { type AppEnvironment, readEnvironmentName } from '@fabrika/auth-core'
+import { readEnvironmentName } from '@fabrika/auth-core'
 import { type EmailSender, emailSenderFromEnv, pickEmailEnvironment } from '@fabrika/email'
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import type { GitHubAppFetch } from '@fabrika/github-app'
@@ -21,6 +21,7 @@ import {
 	type CloudflareRunOutcome,
 	type CloudflareRunRecovery,
 	createCloudflareControlProvider,
+	type InstallationDeployment,
 	parseLocationHint,
 	parseNamePrefix,
 	parseTraceSampling,
@@ -28,6 +29,7 @@ import {
 import type { ControlProvider, ProviderSourceBinding } from '@fabrika/provider-contract'
 import { type RelayResult, type RunnerStatus, runnerStatusSchema, type VozkaRunner } from '@fabrika/runner-cloudflare'
 import { z } from 'zod'
+import { parseStoredEnvelope } from './api/provider-envelope'
 import { type ControlRepositories, createControlRepositories } from './db'
 import type { Env } from './env'
 import { gitHubAppClientFactory, vaultGitHubCredentials } from './github/connections/credentials'
@@ -347,10 +349,17 @@ function canonicalRepository(repoUrl: string): SourceRepository {
 	return { owner, name }
 }
 
-/** Every Cloudflare deployment in the registry. A deploy refuses the names of every other application among them (ADR-0048). */
-export async function cloudflareDeployments(repositories: Pick<ControlRepositories, 'registry'>): Promise<AppEnvironment[]> {
+/**
+ * Every Cloudflare deployment in the registry, with its stored target. A deploy refuses the names of every other application
+ * among them (ADR-0048), and the custom state namespace any of them records.
+ */
+export async function cloudflareDeployments(repositories: Pick<ControlRepositories, 'registry'>): Promise<InstallationDeployment[]> {
 	const rows = await repositories.registry.listAppEnvsByProvider('cloudflare')
-	return rows.map((row) => ({ app: row.app_id, env: row.env }))
+	return rows.map((row) => ({
+		app: row.app_id,
+		env: row.env,
+		target: parseStoredEnvelope(row.provider_target_json, `target for ${row.app_id}/${row.env}`),
+	}))
 }
 
 /** The installation's settings every application deploy carries, read from the Worker's vars. */

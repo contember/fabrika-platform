@@ -38,6 +38,8 @@ export interface DeploymentBounds {
 	 * take its name, nor the default one of any application of the installation (`<namePrefix><app>-state`).
 	 */
 	readonly stateNamespace: string
+	/** The custom oblaka state namespaces of the installation's deployments, by remote name; none may be taken either. */
+	readonly stateNamespaces?: readonly StateNamespaceOwner[]
 	/** The one hostname this environment may route; a route on any other host belongs to another app. */
 	readonly domain?: string
 	/** The directory a generated config's relative `path` is resolved against: the deploy's worker directory. */
@@ -205,26 +207,37 @@ interface ApplicationNames {
 	readonly namePrefix: string
 	/** The deployment's own oblaka state namespace. */
 	readonly stateNamespace: string
+	readonly stateNamespaces: readonly StateNamespaceOwner[]
 }
 
-const applicationNames = ({ env, namePrefix, stateNamespace, iamAppId, installation, iamService }: DeploymentBounds): ApplicationNames => {
+/** A deployment's custom oblaka state namespace, by its remote name, and the application it belongs to. */
+export interface StateNamespaceOwner {
+	readonly app: string
+	readonly namespace: string
+}
+
+const applicationNames = (
+	{ env, namePrefix, stateNamespace, stateNamespaces, iamAppId, installation, iamService }: DeploymentBounds,
+): ApplicationNames => {
 	const self = parseAppEnvironmentId(iamAppId)
 	if (self === null || self.env !== env) {
 		throw new Error(`cloudflare: \`${iamAppId}\` is not the application id of environment \`${env}\``)
 	}
 	if (!isNamePrefix(namePrefix)) throw new Error(`cloudflare: \`${namePrefix}\` is not a resource-name prefix`)
 	const iam = iamService ?? (env === 'local' ? IAM_SERVICE : `${remoteEnvironment(namePrefix, env)}-${IAM_SERVICE}`)
-	return { self, installation, iam, namePrefix, stateNamespace }
+	return { self, installation, iam, namePrefix, stateNamespace, stateNamespaces: stateNamespaces ?? [] }
 }
 
 /**
- * The application whose oblaka state namespace `remote` is, or null: the deployment's own, or the default
- * `<namePrefix><app>-state` of any application of the installation. A namespace of that name records what its
- * application owns, so one an application created or bound would let it plant ownership records.
+ * The application whose oblaka state namespace `remote` is, or null: the deployment's own, the default
+ * `<namePrefix><app>-state` of any application of the installation, or a custom one Control records for a deployment. A
+ * namespace of that name records what its application owns, so one an application created or bound would let it plant
+ * ownership records.
  */
-const stateNamespaceOwner = (remote: string, { self, installation, namePrefix, stateNamespace }: ApplicationNames): string | null => {
-	if (remote === stateNamespace) return self.app
-	return [self, ...installation].find((deployment) => remote === `${namePrefix}${deployment.app}-state`)?.app ?? null
+const stateNamespaceOwner = (remote: string, names: ApplicationNames): string | null => {
+	if (remote === names.stateNamespace) return names.self.app
+	const byDefault = [names.self, ...names.installation].find((deployment) => remote === `${names.namePrefix}${deployment.app}-state`)
+	return byDefault?.app ?? names.stateNamespaces.find((owner) => owner.namespace === remote)?.app ?? null
 }
 
 /**
