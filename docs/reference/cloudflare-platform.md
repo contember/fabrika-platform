@@ -207,5 +207,10 @@ facts.
 
   Cloudflare does not cache images pulled from Docker Hub, ECR or Google Artifact Registry (Cloudflare's
   documentation).
-- **Local.** Lopata (source read at 0.24.0) starts a container in Docker and honours `enableInternet: false`, but implements no
+- **`enable_ctx_exports` from 2025-11-17.** workerd turns `ctx.exports` on by date from 2025-11-17 and refuses the
+  enable flag on such a date ("became the default … does not need to be specified"; `compatibility-date.c++`, source
+  read).
+- **Local.** Lopata (source read at 0.24.0) starts a container in Docker and honours `enableInternet: false` for a
+  `ContainerBase` subclass; its low-level `ctx.container.start()` ignores the option and starts with network (its
+  runtime's default), and has no `setInactivityTimeout` (source read at 0.35.0). It implements no
   outbound intercepts (`lopata/src/bindings/container*.ts`). _Not verified live._

@@ -1,0 +1,56 @@
+---
+id: 320
+title: Private service follow-ups: a local run, the call's edges and two unprobed API shapes
+blocked-by: []
+---
+
+# 320 — Private service follow-ups: a local run, the call's edges and two unprobed API shapes
+
+**Summary.** The review of the first implementation of
+[ADR-0097](../decisions/0097-an-application-calls-a-private-service-container-the-platform-owns.md) left these items.
+None widens what a service reaches; each costs an author a clear answer, or the deploy an early refusal.
+
+## Problem
+
+- **No local run.** Lopata's `ctx.container` ignores `enableInternet` (its runtime defaults to `true`) and has neither
+  outbound intercepts nor `setInactivityTimeout` (read at 0.35.0). `FabrikaService` therefore starts nothing there, and
+  every local call answers `unavailable` (`packages/app/src/cloudflare/service.ts`).
+- **A retried call can run twice.** `callService` retries any rejection of the port's `fetch` until the start deadline,
+  including one raised after the instance received the request. A non-idempotent call can then run twice.
+- **A platform refusal reads as the service's answer.** `FabrikaService` answers 404 for a missing hop secret or a
+  bundled contract that is not the deployed one, and `ctx.services` reports it as `ok`
+  (`packages/app/src/implement/services.ts`).
+- **Two Cloudflare API shapes are read but not probed live.**
+  - The one-way door reads `default_environment.script.migration_tag` from `GET /workers/services/{name}`. An absent
+    field passes.
+  - The ownership check assumes `?name=` filters `GET /containers/applications` to one page
+    (`packages/provider-cloudflare/src/service-ownership.ts`).
+- **The cleanup's read runs after the upload.** A deploy without a service lists the container applications after its
+  Workers deployed. A token without Containers Read fails a run whose version already serves.
+- **The artifact parser refuses `services` only on a public procedure.** A link or export site that carries it is
+  refused only by `buildArtifact`.
+
+## Approach / acceptance
+
+- **Lopata.**
+  - `ctx.container.start()` honours `enableInternet`.
+  - `setInactivityTimeout` and both intercepts exist. Its intercepts route to the given `Fetcher`, or the methods stay
+    absent.
+  - Raise the pin, and a Lopata test shows a local call answering through the gate.
+- **The call's edges.**
+  - Retry only while the port refuses the connection.
+  - `FabrikaService` refuses with a marker that the binding maps to `unavailable`.
+  - A test covers each.
+- **The API shapes.**
+  - Record both shapes in `docs/reference/cloudflare-platform.md` from a live probe.
+  - Fail closed when a contract application's Worker answers no `migration_tag`.
+- **The deploy.** Read the container applications in `provision-resources`, and keep only the delete after the deploy.
+- **The parser.** It refuses `services` on a link or export site, as `buildArtifact` does.
+
+## Touch points
+
+`packages/app/src/cloudflare/service.ts`, `packages/app/src/implement/services.ts`,
+`packages/app/src/contract/artifact-schema.ts`, `packages/provider-cloudflare/src/service-ownership.ts`,
+`packages/provider-cloudflare/src/provider.ts`, Lopata's `src/bindings/container.ts`.
+
+<!-- Origin: review round 1 of contember/fabrika-platform#706. -->
