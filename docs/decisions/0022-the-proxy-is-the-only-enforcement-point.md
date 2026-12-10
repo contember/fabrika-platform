@@ -229,8 +229,9 @@ framework and the Cloudflare proxy Worker read them from the one `headerPolicy`.
   the camera, and the reason it is not the default. `'wasm-unsafe-eval'` lets a script that already runs on the page
   compile WebAssembly from bytes; it adds no `eval` of text and no new script origin, so `script-src` still decides
   what runs, but compiled code is opaque to review and can carry what a script would be refused for. Both are lines of
-  the approval diff (`csp.feature`, category `csp`, which waits for a person by default), so the person who approves
-  the contract sees what the pages gain and why.
+  the approval diff (`csp.feature`, category `csp`), so the person who approves the contract sees what the pages gain
+  and why. Only a protected environment (`prod` by default) waits for that person, as for every category (ADR-0083); on
+  an unprotected one the run logs the lines and publishes at once.
 - **Why `self` only.** `camera=(self)` admits the documents of the application's own origin (each of its hosts for its
   own pages) and nothing else: an embedded frame of another origin gets no camera even with an `allow="camera"`
   attribute, so a contract that names a `frameSrc` widget does not hand it the camera. No form names another origin:

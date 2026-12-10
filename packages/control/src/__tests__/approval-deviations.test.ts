@@ -1,6 +1,7 @@
 // Steps off the paved road in the reviewed snapshot: the reach each site declares and the database code the migrations
 // declare. A new or widened one waits on a protected environment and applies at once elsewhere, always marked for
 // closer review; a moved handler is no change; a refused migration fails the run; an old digest stays what it was.
+// A page capability (the camera, WebAssembly) is gated the same way: only a protected environment waits for it.
 
 import { canonicalArtifactJson, canonicalJson, sha256Hex } from '@fabrika/auth-core'
 import { readContractSource } from '@fabrika/check/contract'
@@ -265,6 +266,37 @@ describe('declared reach in the reviewed snapshot', () => {
 			effect: 'narrows',
 			line: 'The contract moves to the staged kit: each site reaches only what it declares',
 		})
+	})
+})
+
+describe('a page capability in the reviewed snapshot', () => {
+	test('the camera and WebAssembly park on a protected environment and publish at once on an unprotected one', async () => {
+		const w = await world()
+		await publish(w, 'prod')
+		await publish(w, 'stage')
+
+		const health = "health: c.health('/healthz'),"
+		const contract = w.files['fabrika.contract.ts']
+		if (contract === undefined || !contract.includes(health)) throw new Error('the kit contract declares a health endpoint')
+		w.files = {
+			...w.files,
+			'fabrika.contract.ts': contract.replace(health, `${health}\n\tcsp: { camera: { purpose: 'Scan a barcode' }, wasm: { purpose: 'Decode it' } },`),
+		}
+		const lines = [
+			'The pages may use the camera on the application\'s own origin (`Permissions-Policy: camera=(self)`), for `"Scan a barcode"`',
+			'The pages may compile WebAssembly in any script they run (`script-src \'wasm-unsafe-eval\'`), for `"Decode it"`',
+		]
+		const stage = await deploy(w, 'stage')
+		expect(stage.status).toBe('succeeded')
+		expect(classified(stage).outcome).toBe('widening')
+		expect(wordsOf(classified(stage).changes)).toEqual(lines.map((line) => ({ effect: 'widens', line })))
+		// Both lines are category `csp`, which waits by default; an unprotected environment runs no gate at all.
+		expect(waitsForApproval(classified(stage).changes, DEFAULT_APPROVAL_CATEGORIES)).toBe(true)
+
+		const prod = await deploy(w, 'prod')
+		expect(prod.status).toBe('awaiting_approval')
+		expect(wordsOf(classified(prod).changes)).toEqual(lines.map((line) => ({ effect: 'widens', line })))
+		expect([...w.logs.values()].join('\n')).toContain('access: access widens on protected `prod` (2 changes, 2 widening,')
 	})
 })
 
