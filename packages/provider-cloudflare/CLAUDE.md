@@ -432,6 +432,15 @@ this one import.
   upload, so a first deploy that failed after `provision-resources` leaves a Worker only the state proves. A 404 is
   free. A Worker that carries another issuer is refused whatever the state says: installations without a prefix share
   one state namespace. Both marks are the installation's own records, never the name.
+- **An application deploy binds no Worker or dead-letter queue of another installation by name**
+  (`src/foreign-references.ts`, between the Worker check and the resource check, same conditions). With an empty prefix
+  the bounds pass every name, so for each Worker the open-time generation names without deploying it (`nameReferences`
+  in `src/bounds.ts`: `services[].service`, a Durable Object's or workflow's `script_name`,
+  `migrations[].transferred_classes[].from_script`; the run's own Workers and the installation's IAM left out) the deploy
+  reads its settings (`readWorker`, the Worker check's reader) and refuses one that carries another installation's
+  `FABRIKA_IAM_ISSUER`; a consumer's `dead_letter_queue` is refused when a Worker carrying such a mark consumes or
+  produces to it (the queues list). Unmarked Workers, missing ones and the installation's own stay bindable; a read that
+  fails with anything but a 404 fails the deploy. The refusal never prints an issuer.
 - **An application deploy adopts no D1 database, KV namespace, R2 bucket or queue the installation does not own**
   (`src/resource-ownership.ts`, right after the Worker check, same conditions). oblaka adopts one by name when the
   run's state has no record of it, so for each such resource the run applies (from the open-time generation,

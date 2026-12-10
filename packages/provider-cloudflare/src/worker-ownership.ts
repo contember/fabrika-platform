@@ -39,14 +39,40 @@ async function workerHasId(options: WorkerSecretsOptions, script: string, id: st
 	return worker.data.id === id && worker.data.name === script
 }
 
+/** Whose mark a Worker carries: this installation's, another installation's, or none (outside Fabrika, or not marked yet). */
+export type WorkerMark = 'own' | 'foreign' | 'unmarked'
+
+/**
+ * The bindings of the Worker `script` and whose mark it carries, or null when the account holds no such script. The mark
+ * is the plain variable `FABRIKA_IAM_ISSUER`: holding `issuer`, it is this installation's; any other binding of that name
+ * is another installation's. Without an issuer no mark is this installation's.
+ */
+export async function readWorker(
+	options: WorkerSecretsOptions,
+	issuer: string,
+	script: string,
+	signal: AbortSignal,
+): Promise<{ readonly mark: WorkerMark; readonly bindings: readonly WorkerBinding[] } | null> {
+	const what = `reading the settings of ${script}`
+	const result = await cloudflareResult(options, what, `${scriptUrl(options, script)}/settings`, { method: 'GET', nullOn: 404, signal })
+	if (result === null) return null
+	const settings = settingsSchema.safeParse(result)
+	if (!settings.success) throw new Error(`cloudflare: ${what}: unexpected response`)
+	const bindings = settings.data.bindings
+	const marks = bindings
+		.map((binding) => plainTextSchema.safeParse(binding))
+		.flatMap((parsed) => parsed.success && parsed.data.name === FABRIKA_IAM_ISSUER ? [parsed.data.text] : [])
+	if (issuer !== '' && marks.length === 1 && marks[0] === issuer) return { mark: 'own', bindings }
+	return { mark: bindings.some((binding) => binding.name === FABRIKA_IAM_ISSUER) ? 'foreign' : 'unmarked', bindings }
+}
+
 /**
  * Refuse each of `scripts` that exists in the account and that this installation does not own. It owns one that carries
- * its mark, the plain variable `FABRIKA_IAM_ISSUER` holding `issuer`, which every application Worker and proxy it
- * deployed carries and no Worker of another installation or outside Fabrika does; or one that carries no such variable
- * at all and that its oblaka state (`state`) records under this name and id, which is how a Worker oblaka created for a
- * deploy that failed before uploading it is known. A missing script is free; without an issuer no mark is this
- * installation's. Answers the bindings of each Worker that carries the mark, by name: what the installation's own
- * Workers of the environment bind is the installation's.
+ * its mark (`readWorker`), which every application Worker and proxy it deployed carries and no Worker of another
+ * installation or outside Fabrika does; or one that carries no mark at all and that its oblaka state (`state`) records
+ * under this name and id, which is how a Worker oblaka created for a deploy that failed before uploading it is known. A
+ * missing script is free. Answers the bindings of each Worker that carries the mark, by name: what the installation's
+ * own Workers of the environment bind is the installation's.
  */
 export async function assertWorkersOwned(
 	options: WorkerSecretsOptions,
@@ -58,21 +84,15 @@ export async function assertWorkersOwned(
 	let recorded: ReadonlyMap<string, string> | undefined
 	const marked = new Map<string, readonly WorkerBinding[]>()
 	for (const script of scripts) {
-		const what = `reading the settings of ${script}`
-		const result = await cloudflareResult(options, what, `${scriptUrl(options, script)}/settings`, { method: 'GET', nullOn: 404, signal })
-		if (result === null) continue
-		const settings = settingsSchema.safeParse(result)
-		if (!settings.success) throw new Error(`cloudflare: ${what}: unexpected response`)
-		const marks = settings.data.bindings
-			.map((binding) => plainTextSchema.safeParse(binding))
-			.flatMap((parsed) => parsed.success && parsed.data.name === FABRIKA_IAM_ISSUER ? [parsed.data.text] : [])
-		if (issuer !== '' && marks.length === 1 && marks[0] === issuer) {
-			marked.set(script, settings.data.bindings)
+		const worker = await readWorker(options, issuer, script, signal)
+		if (worker === null) continue
+		if (worker.mark === 'own') {
+			marked.set(script, worker.bindings)
 			continue
 		}
 		// The state proves only a Worker no deploy has marked yet: two installations without a prefix share one state
 		// namespace, so a record never outweighs another installation's mark.
-		if (settings.data.bindings.some((binding) => binding.name === FABRIKA_IAM_ISSUER)) throw notOwned(script)
+		if (worker.mark === 'foreign') throw notOwned(script)
 		recorded ??= await recordedWorkers(options, state, signal)
 		const id = recorded.get(script)
 		if (id !== undefined && await workerHasId(options, script, id, signal)) continue

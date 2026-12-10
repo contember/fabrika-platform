@@ -28,6 +28,24 @@ const queuesSchema = z.array(
 		producers: z.array(z.object({ script: z.string().optional() }).passthrough()).nullish(),
 	}).passthrough(),
 )
+/** A queue of the account, as the queues list answers it. */
+export type AccountQueue = z.infer<typeof queuesSchema>[number]
+
+/** The account's queues, with oblaka's own request, so a check sees what oblaka would adopt. */
+export async function accountQueues(options: WorkerSecretsOptions, what: string, signal: AbortSignal): Promise<readonly AccountQueue[]> {
+	const url = `${accountUrl(options)}/queues?per_page=1000`
+	const parsed = queuesSchema.safeParse(await cloudflareResult(options, what, url, { method: 'GET', signal }))
+	if (!parsed.success) throw new Error(`cloudflare: ${what}: unexpected response`)
+	return parsed.data
+}
+
+/** The scripts that consume a queue or produce to it, which is how a queue binding shows on the queue. */
+export const queueScripts = (queue: AccountQueue): ReadonlySet<string> =>
+	new Set([
+		...(queue.consumers ?? []).flatMap((item) => item.script ?? item.script_name ?? []),
+		...(queue.producers ?? []).flatMap((item) => item.script ?? []),
+	])
+
 const d1BindingSchema = z.object({ type: z.literal('d1'), id: z.string().optional(), database_id: z.string().optional() }).passthrough()
 const kvBindingSchema = z.object({ type: z.literal('kv_namespace'), namespace_id: z.string() }).passthrough()
 const r2BindingSchema = z.object({ type: z.literal('r2_bucket'), bucket_name: z.string() }).passthrough()
@@ -85,7 +103,7 @@ const bindsAny = <T>(schema: z.ZodType<T>, bindings: readonly WorkerBinding[], m
 /** Reads the account once per kind that lists, and answers what it holds under a resource's remote name. */
 function accountLookup(options: WorkerSecretsOptions, signal: AbortSignal): (resource: GeneratedResource) => Promise<Existing | null> {
 	let kv: Promise<ReadonlyArray<{ id: string; title: string }>> | undefined
-	let queues: Promise<z.infer<typeof queuesSchema>> | undefined
+	let queues: Promise<readonly AccountQueue[]> | undefined
 	return async (resource) => {
 		const remote = resource.remote
 		const what = `reading the ${OWNED_KINDS[resource.kind]} ${remote}`
@@ -112,17 +130,10 @@ function accountLookup(options: WorkerSecretsOptions, signal: AbortSignal): (res
 				return { boundBy: (bindings) => bindsAny(r2BindingSchema, bindings, (b) => b.bucket_name === remote) }
 			}
 			case 'queue': {
-				queues ??= (async () => {
-					// oblaka's own request, so the check sees what oblaka would adopt.
-					const url = `${accountUrl(options)}/queues?per_page=1000`
-					const parsed = queuesSchema.safeParse(await cloudflareResult(options, what, url, { method: 'GET', signal }))
-					if (!parsed.success) throw new Error(`cloudflare: ${what}: unexpected response`)
-					return parsed.data
-				})()
+				queues ??= accountQueues(options, what, signal)
 				const queue = (await queues).find((item) => item.queue_name === remote)
 				if (queue === undefined) return null
-				const consumers = (queue.consumers ?? []).flatMap((item) => item.script ?? item.script_name ?? [])
-				const scripts = new Set([...consumers, ...(queue.producers ?? []).flatMap((item) => item.script ?? [])])
+				const scripts = queueScripts(queue)
 				return {
 					boundBy: (bindings, script) => scripts.has(script) || bindsAny(queueBindingSchema, bindings, (b) => b.queue_name === remote),
 				}

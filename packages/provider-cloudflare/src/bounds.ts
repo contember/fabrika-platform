@@ -413,6 +413,65 @@ const assertResourceBindings = (worker: string, config: WranglerConfig, names: A
 	}
 }
 
+/** A Worker or queue a generated config names by its remote name alone, which no step of the run adopts or deploys. */
+export interface NameReference {
+	readonly kind: 'worker' | 'dead_letter_queue'
+	readonly remote: string
+	/** Reads as the start of a refusal: "Worker `demo` binds service `other` as `OTHER`". */
+	readonly subject: string
+}
+
+/**
+ * The Workers and queues the generated configs bind by name: a service, a Durable Object's or a workflow's script, the
+ * script a migration takes Durable Object classes from, and a queue consumer's dead-letter queue. A Worker the run
+ * deploys itself is left out, and so is the installation's IAM, whose name Control gives (`iamService`) and the IAM
+ * binding check pins.
+ */
+export const nameReferences = (configs: readonly GeneratedConfig[], bounds: DeploymentBounds): readonly NameReference[] => {
+	const { iam } = applicationNames(bounds)
+	const own = new Set(configs.flatMap((generated) => generated.config.name ?? []))
+	const references: NameReference[] = []
+	const worker = (remote: unknown, subject: (remote: string) => string): void => {
+		if (typeof remote === 'string' && !own.has(remote)) references.push({ kind: 'worker', remote, subject: subject(remote) })
+	}
+	for (const generated of configs) {
+		const config = generated.config
+		const name = config.name ?? generated.path
+		for (const entry of entries(config.services, name, 'services')) {
+			const service = field(entry, 'service')
+			if (service === iam) continue
+			worker(service, (remote) => `Worker \`${name}\` binds service \`${remote}\` as \`${String(field(entry, 'binding'))}\``)
+		}
+		for (const entry of entries(config.durable_objects?.bindings, name, 'durable_objects.bindings')) {
+			worker(
+				field(entry, 'script_name'),
+				(remote) => `Worker \`${name}\` binds the Durable Object script \`${remote}\` as \`${String(field(entry, 'name'))}\``,
+			)
+		}
+		for (const entry of entries(config.workflows, name, 'workflows')) {
+			worker(
+				field(entry, 'script_name'),
+				(remote) => `Worker \`${name}\` binds the workflow script \`${remote}\` as \`${String(field(entry, 'binding'))}\``,
+			)
+		}
+		for (const migration of entries(config.migrations, name, 'migrations')) {
+			for (const transfer of entries(field(migration, 'transferred_classes'), name, 'migrations.transferred_classes')) {
+				worker(
+					field(transfer, 'from_script'),
+					(remote) => `Worker \`${name}\` takes the Durable Object classes of script \`${remote}\` in migration \`${String(field(migration, 'tag'))}\``,
+				)
+			}
+		}
+		for (const entry of entries(config.queues?.consumers, name, 'queues.consumers')) {
+			const remote = field(entry, 'dead_letter_queue')
+			if (typeof remote !== 'string') continue
+			const subject = `Worker \`${name}\` dead-letters queue \`${String(field(entry, 'queue'))}\` into \`${remote}\``
+			references.push({ kind: 'dead_letter_queue', remote, subject })
+		}
+	}
+	return references
+}
+
 /**
  * `assets.directory` is resolved against the generated `wrangler.jsonc`'s own directory and uploaded PUBLICLY: wrangler
  * walks it and ignores only `.assetsignore`/`_redirects`/`_headers`, so `.` would publish the checkout's `.git/config`.
