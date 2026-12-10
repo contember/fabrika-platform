@@ -253,8 +253,6 @@ describe('a linked row and a secondary line', () => {
 	})
 })
 
-// happy-dom runs no layout or hit testing, so the stretched link is checked on the stylesheet: the link's box spans the
-// positioned row, the row's other controls sit above it and under the sticky head, and the sizes are tokens.
 // These match the stylesheet's source, since happy-dom runs no layout or hit testing: they guard the rules against
 // removal and the cascade decisions below; the stretched link itself was checked in a browser.
 describe('the stylesheet of a linked row', () => {
@@ -263,7 +261,9 @@ describe('the stylesheet of a linked row', () => {
 
 	test('the link stretches over the positioned row; the other controls and the selection cell are raised', () => {
 		expect(components).toMatch(/\.fui-table__row--link \{\s*position: relative;/)
-		expect(components).toMatch(/\.fui-table__row--link > \.fui-table__cell--row-link a::after \{[^}]*position: absolute;[^}]*inset: 0;/)
+		expect(components).toMatch(
+			/\.fui-table__row--link > \.fui-table__cell--row-link a:not\(\.fui-table__secondary a\)::after \{[^}]*position: absolute;[^}]*inset: 0;/,
+		)
 		// `:where` keeps the raise at one class, so an application's own class on such a control still wins.
 		expect(components).toMatch(
 			/\.fui-table__row--link :where\(a, button, input, select, textarea, label\),\s*\.fui-table__row--link > \.fui-table__select \{\s*position: relative;\s*z-index: var\(--fui-z-raised\);/,
@@ -276,7 +276,9 @@ describe('the stylesheet of a linked row', () => {
 
 	// A z-index on a flex item (the link inside Inline) layers it even when static, and its box then covers the checkbox.
 	test('the row link stays static and unlayered', () => {
-		expect(components).toMatch(/\.fui-table__row--link \.fui-table__cell\.fui-table__cell--row-link a \{\s*position: static;\s*z-index: auto;/)
+		expect(components).toMatch(
+			/\.fui-table__row--link \.fui-table__cell\.fui-table__cell--row-link a:not\(\.fui-table__secondary a\) \{\s*position: static;\s*z-index: auto;/,
+		)
 	})
 
 	test('the padding and the hover read tokens; a head keeps no vertical padding; a two-line cell keeps some', () => {

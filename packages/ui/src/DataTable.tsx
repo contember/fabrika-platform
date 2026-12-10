@@ -14,7 +14,7 @@ export interface Column<Row> {
 	readonly width?: ColumnWidth
 	/** Its cells wrap their text, a long token anywhere; the column keeps at least its `width`, else `md` (`lg` with `grow`). */
 	readonly wrap?: boolean
-	/** A muted line under the cell's content, such as a contact's email under the name. */
+	/** A muted line under the cell's content, such as a contact's email under the name; a link in it stays its own link, not the row's. */
 	readonly secondary?: (row: Row) => ReactNode
 	/**
 	 * The cell holds the row's one link (the router's `Link`, or an `<a>`), and a click anywhere on the row follows it.

@@ -1011,7 +1011,8 @@ a.fui-button:hover {
 	position: relative;
 }
 
-.fui-table__row--link > .fui-table__cell--row-link a::after {
+/* A link in the secondary line is not the row's link: it stays a raised control of its own. */
+.fui-table__row--link > .fui-table__cell--row-link a:not(.fui-table__secondary a)::after {
 	content: '';
 	position: absolute;
 	inset: 0;
@@ -1025,7 +1026,7 @@ a.fui-button:hover {
 }
 
 /* The link itself stays unpositioned and unlayered, so its box spans the row even inside a flex item such as Inline. */
-.fui-table__row--link .fui-table__cell.fui-table__cell--row-link a {
+.fui-table__row--link .fui-table__cell.fui-table__cell--row-link a:not(.fui-table__secondary a) {
 	position: static;
 	z-index: auto;
 }
