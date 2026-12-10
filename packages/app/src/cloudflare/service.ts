@@ -24,10 +24,10 @@ export interface ServiceContainer {
 	readonly running: boolean
 	start(options: { readonly enableInternet: boolean }): void
 	getTcpPort(port: number): { fetch(request: Request): Promise<Response> }
-	// Lopata implements neither (ADR-0097 §10); without them the container, started without internet, reaches nothing.
-	interceptOutboundHttp?(host: string, target: unknown): Promise<void>
-	interceptOutboundHttps?(host: string, target: unknown): Promise<void>
-	setInactivityTimeout(milliseconds: number): Promise<void>
+	// Lopata's `ctx.container` has none of these three (and ignores `enableInternet`), so the class starts nothing there.
+	interceptOutboundHttp?(target: string, gate: unknown): Promise<void>
+	interceptOutboundHttps?(target: string, gate: unknown): Promise<void>
+	setInactivityTimeout?(milliseconds: number): Promise<void>
 }
 
 /** What the class needs of its `DurableObjectState`: the container, and `exports` (the `enable_ctx_exports` flag). */
@@ -128,20 +128,7 @@ export function serviceClasses(encoded: string): {
  * caller's `ctx.services` answers `unavailable`.
  */
 export async function callService(state: ServiceState, config: ServiceConfig, request: Request): Promise<Response> {
-	const container = state.container
-	if (container === undefined) {
-		throw new Error('the object has no container')
-	}
-	if (!container.running) {
-		const gate = state.exports?.[CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT]
-		for (const origin of config.egress) {
-			if (gate === undefined) throw new Error('ctx.exports has no egress gate')
-			const intercept = origin.protocol === 'https:' ? container.interceptOutboundHttps : container.interceptOutboundHttp
-			if (intercept !== undefined) await intercept.call(container, origin.host, gate)
-		}
-		container.start({ enableInternet: false })
-		await container.setInactivityTimeout(SERVICE_IDLE_MS)
-	}
+	const container = await startedContainer(state, config)
 	const body = request.method === 'GET' || request.method === 'HEAD' ? null : await boundedBody(request)
 	const headers = new Headers(request.headers)
 	for (const name of FABRIKA_HOP_HEADERS) headers.delete(name)
@@ -158,6 +145,50 @@ export async function callService(state: ServiceState, config: ServiceConfig, re
 			await new Promise((resolve) => setTimeout(resolve, SERVICE_RETRY_MS))
 		}
 	}
+}
+
+/** Each container's start under way: concurrent calls to a stopped instance wait for one start instead of racing it. */
+const starting = new WeakMap<ServiceContainer, Promise<void>>()
+
+async function startedContainer(state: ServiceState, config: ServiceConfig): Promise<ServiceContainer> {
+	const container = state.container
+	if (container === undefined) {
+		throw new Error('the object has no container')
+	}
+	const pending = starting.get(container)
+	if (pending !== undefined) {
+		await pending
+	} else if (!container.running) {
+		const start = startIsolated(container, state.exports?.[CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT], config.egress)
+		starting.set(container, start)
+		try {
+			await start
+		} finally {
+			starting.delete(container)
+		}
+	}
+	return container
+}
+
+/**
+ * Starts the instance with no internet, each declared origin intercepted to the gate first. A runtime without the
+ * intercepts or the idle timeout (Lopata, whose `ctx.container` also ignores `enableInternet`) starts nothing.
+ */
+async function startIsolated(container: ServiceContainer, gate: unknown, egress: readonly ServiceOrigin[]): Promise<void> {
+	const { interceptOutboundHttp: http, interceptOutboundHttps: https, setInactivityTimeout: idle } = container
+	if (http === undefined || https === undefined || idle === undefined) {
+		throw new Error('the runtime cannot start the service without network')
+	}
+	if (egress.length > 0 && gate === undefined) {
+		throw new Error('ctx.exports has no egress gate')
+	}
+	for (const origin of egress) {
+		// A non-default port is part of the target; without it HTTPS is intercepted on 443 and HTTP on 80 only.
+		const target = origin.port === '' ? origin.host : `${origin.host}:${origin.port}`
+		await Reflect.apply(origin.protocol === 'https:' ? https : http, container, [target, gate])
+	}
+	container.start({ enableInternet: false })
+	await Reflect.apply(idle, container, [SERVICE_IDLE_MS])
 }
 
 async function boundedBody(request: Request): Promise<ArrayBuffer> {
@@ -210,7 +241,8 @@ export function bindingServices(env: Readonly<Record<string, unknown>>): Service
 		const headers = new Headers(request.headers)
 		for (const name of FABRIKA_HOP_HEADERS) headers.delete(name)
 		headers.set(PROXY_SECRET_HEADER, secret)
-		const answer: unknown = await Reflect.apply(fetchOf, stub, [new Request(request, { headers, signal })])
+		// The hop carries the secret, so a redirect the service answers is its answer, never followed.
+		const answer: unknown = await Reflect.apply(fetchOf, stub, [new Request(request, { headers, signal, redirect: 'manual' })])
 		if (!(answer instanceof Response)) {
 			throw new Error('the service binding answered something that is not a Response')
 		}

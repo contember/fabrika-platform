@@ -29,7 +29,7 @@ const contract = app.contract((c) => ({
 			image: `docker.io/library/python@sha256:${'a'.repeat(64)}`,
 			port: 8080,
 			maxInstances: 3,
-			egress: ['https://api.example.com', 'http://data.example.com'],
+			egress: ['https://api.example.com', 'http://data.example.com', 'https://files.example.com:8443'],
 		},
 	},
 }))
@@ -97,13 +97,39 @@ describe('FabrikaService', () => {
 		)
 		expect(await answer.text()).toBe('port 8080')
 		expect(container.started).toEqual([{ enableInternet: false }])
-		expect(container.intercepts.sort()).toEqual(['http data.example.com', 'https api.example.com'])
+		expect(container.intercepts.sort()).toEqual(['http data.example.com', 'https api.example.com', 'https files.example.com:8443'])
 		const [forwarded] = container.received
 		expect(forwarded?.url).toBe('http://service/solve?x=1')
 		expect(forwarded?.headers.get(PROXY_SECRET_HEADER)).toBeNull()
 		expect(forwarded?.headers.get(PROXY_TOKEN_HEADER)).toBeNull()
 		expect(forwarded?.headers.get('Content-Type')).toBe('text/plain')
 		expect(await forwarded?.text()).toBe('payload')
+	})
+
+	test('concurrent calls to a stopped instance start it once', async () => {
+		const container = new FakeContainer()
+		const service = new FabrikaService({ container, exports: { FabrikaServiceEgress: {} } }, env)
+		const call = () => service.fetch(new Request('http://solver/solve', { headers: { [PROXY_SECRET_HEADER]: SECRET } }))
+		const answers = await Promise.all([call(), call(), call()])
+		expect(answers.map((answer) => answer.status)).toEqual([200, 200, 200])
+		expect(container.started).toEqual([{ enableInternet: false }])
+		expect(container.intercepts).toHaveLength(3)
+	})
+
+	test('starts nothing on a runtime without the outbound intercepts, whose container would reach the network', async () => {
+		const started: unknown[] = []
+		const bare = {
+			running: false,
+			start: (options: { readonly enableInternet: boolean }) => {
+				started.push(options)
+			},
+			getTcpPort: () => ({ fetch: () => Promise.resolve(new Response('reached')) }),
+		}
+		const service = new FabrikaService({ container: bare, exports: { FabrikaServiceEgress: {} } }, env)
+		expect(service.fetch(new Request('http://solver/solve', { headers: { [PROXY_SECRET_HEADER]: SECRET } }))).rejects.toThrow(
+			'the runtime cannot start the service without network',
+		)
+		expect(started).toEqual([])
 	})
 
 	test('serves nothing when the bundled contract is not the deployed one', async () => {
@@ -126,6 +152,23 @@ describe('the egress gate', () => {
 		expect((await gateEgress([origin], new Request(`http://127.0.0.1:${server.port}/v1`))).status).toBe(403)
 		expect((await gateEgress([origin], new Request(`https://localhost:${server.port}/v1`))).status).toBe(403)
 		expect((await gateEgress([origin], new Request('http://localhost:1/v1'))).status).toBe(403)
+	})
+
+	test('hands a redirect back to the container instead of following it', async () => {
+		const redirecting = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => Response.redirect('http://127.0.0.1:1/elsewhere', 302) })
+		try {
+			const declared: ServiceOrigin = {
+				origin: `http://localhost:${redirecting.port}`,
+				protocol: 'http:',
+				host: 'localhost',
+				port: String(redirecting.port),
+			}
+			const answer = await gateEgress([declared], new Request(`http://localhost:${redirecting.port}/`))
+			expect(answer.status).toBe(302)
+			expect(answer.headers.get('location')).toBe('http://127.0.0.1:1/elsewhere')
+		} finally {
+			redirecting.stop(true)
+		}
 	})
 
 	test('the class reads its origins from the bundled contract', async () => {
@@ -160,6 +203,8 @@ describe("the object's binding", () => {
 		expect(calls.every((call) => /^solver-[0-2]$/.test(call.name))).toBe(true)
 		expect(calls.every((call) => call.request.headers.get(PROXY_SECRET_HEADER) === SECRET && call.request.headers.get(PROXY_TOKEN_HEADER) === null))
 			.toBe(true)
+		// The hop carries the secret: a redirect the service answers must never be followed with it.
+		expect(calls.every((call) => call.request.redirect === 'manual')).toBe(true)
 	})
 
 	test('is absent without the namespace or the secret', () => {

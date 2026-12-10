@@ -255,6 +255,8 @@ platform runs beside the application, with no route, no secret, no data and no i
 - `port` is where the image serves HTTP; `vcpu` and `memoryMib` are the least it needs (the provider's smallest size
   without them); `maxInstances` (at most 20) is how many run at once.
 - `egress: ['https://api.example.com']` lists the exact `https:` or `http:` origins the image may call; no pattern.
+  For `https:` the image must trust `/etc/cloudflare/certs/cloudflare-containers-ca.crt`, the certificate the platform's
+  egress gate presents.
 - A credentialed procedure, a webhook or a job that calls it declares `services: ['solver']` and gets
   `ctx.services.solver.fetch(new Request('http://solver/solve', { method: 'POST', body }))`. It answers
   `{ outcome: 'ok', response }` with the service's own answer, or `unavailable` (no instance came up: a full pool, a
@@ -262,4 +264,5 @@ platform runs beside the application, with no route, no secret, no data and no i
 - The first call to an instance waits for its cold start, seconds on a node without the image; a mutation holds the
   environment's transaction meanwhile, so a long call belongs in a job.
 - A new image, size or cap waits for a person on a protected environment. In tests, `testKit(app, { services: { solver:
-  (request) => … } })` stands in for it; without a stand-in a call answers `unavailable`. Bun does not run a service.
+  (request) => … } })` stands in for it; without a stand-in a call answers `unavailable`. Bun does not run a service,
+  and neither does the local Cloudflare run (Lopata cannot start one without network): there it answers `unavailable`.
