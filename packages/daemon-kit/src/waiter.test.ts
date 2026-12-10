@@ -356,3 +356,68 @@ describe('probe', () => {
 		expect(result).toBe('from the socket')
 	})
 })
+
+describe('a probe in flight when the connection fails', () => {
+	/** A socket that opens, then asks for a recheck and drops while that probe is still reading. */
+	function dropDuringProbe(sockets: FakeSocket[]): () => FakeSocket {
+		return () => {
+			const socket = new FakeSocket()
+			sockets.push(socket)
+			queueMicrotask(() => {
+				socket.deliver({ type: 'run' })
+				socket.drop()
+			})
+			return socket
+		}
+	}
+
+	test("settles with the probe's answer, which a consuming probe would otherwise lose", async () => {
+		const sockets: FakeSocket[] = []
+		let answer: (value: { value: string } | undefined) => void = () => {}
+		const result = waitForEvent<string>({
+			url: 'ws://localhost/ws/wait/topic',
+			onFrame: readFrame,
+			timeoutMs: 1_000,
+			alreadyProbed: true,
+			reconnect: { attempts: 3, delayMs: 0 },
+			probe: () => new Promise((resolve) => (answer = resolve)),
+			createSocket: dropDuringProbe(sockets),
+		})
+		await Bun.sleep(5)
+		answer({ value: 'consumed' })
+
+		expect(await result).toBe('consumed')
+		expect(sockets).toHaveLength(1)
+	})
+
+	test('fails as the connection did once the probe comes up empty', async () => {
+		let answer: (value: { value: string } | undefined) => void = () => {}
+		const result = waitForEvent<string>({
+			url: 'ws://localhost/ws/wait/topic',
+			onFrame: readFrame,
+			timeoutMs: 1_000,
+			alreadyProbed: true,
+			probe: () => new Promise((resolve) => (answer = resolve)),
+			createSocket: dropDuringProbe([]),
+		})
+		await Bun.sleep(5)
+		answer(undefined)
+
+		const error = await result.catch((caught: unknown) => caught)
+		expect(error).toBeInstanceOf(WaitError)
+		expect(error).toMatchObject({ reason: 'closed' })
+	})
+
+	test('the deadline does not wait for a probe that never answers', async () => {
+		const error = await waitForEvent<string>({
+			url: 'ws://localhost/ws/wait/topic',
+			onFrame: readFrame,
+			timeoutMs: 50,
+			alreadyProbed: true,
+			probe: () => new Promise(() => {}),
+			createSocket: dropDuringProbe([]),
+		}).catch((caught: unknown) => caught)
+
+		expect(error).toMatchObject({ reason: 'timeout' })
+	})
+})

@@ -48,7 +48,10 @@ export interface WaitOptions<T> {
 	 * already did that read — see `alreadyProbed`), again once the socket opens —
 	 * closing the race where the event lands between the two — and whenever a
 	 * frame asks for a recheck. A probe that rejects is dropped: the socket, not
-	 * the probe, is what the wait ultimately hangs on.
+	 * the probe, is what the wait ultimately hangs on. A socket that closes or
+	 * errors waits for a probe in flight, and that probe's answer settles the
+	 * wait, so a probe that consumes what it reads never loses it to a dropped
+	 * connection. A failing frame and the deadline do not wait.
 	 */
 	probe?(): Promise<{ value: T } | undefined>
 	/**
@@ -126,9 +129,16 @@ function connectAndWait<T>(
 		}
 
 		let settled = false
+		let probing = 0
+		let failure: Error | null = null
 		// The value is wrapped so a settling `T` of any shape stays distinguishable.
 		const finish = (outcome: { value: T } | Error) => {
 			if (settled) return
+			// A probe may consume what it read, so its answer outranks a dropped connection; the deadline does not wait.
+			if (outcome instanceof WaitError && outcome.retryable && probing > 0) {
+				failure ??= outcome
+				return
+			}
 			settled = true
 			clearTimeout(timer)
 			socket.close()
@@ -140,9 +150,12 @@ function connectAndWait<T>(
 
 		const runProbe = () => {
 			if (!options.probe) return
-			options.probe().then((result) => {
+			probing++
+			options.probe().catch(() => undefined).then((result) => {
+				probing--
 				if (result) finish(result)
-			}).catch(() => {})
+				else if (probing === 0 && failure !== null) finish(failure)
+			})
 		}
 
 		socket.onopen = () => runProbe()
