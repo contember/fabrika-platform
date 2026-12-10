@@ -695,7 +695,13 @@ node the object's column stores (the statement compared it, so a `uuid` spelled 
   key of a tenant hop included, so a table with only `(project_id, org_id) references projects (id, org_id)` takes no
   path. An insert's condition is judged on the written row; one with a path in the insert's transaction, every
   row on its paths locked `FOR SHARE` first (`readPaths`; a `some` after a path locks every row naming the row it
-  reached). `insertProblem` refuses a `none`, a `some` under `not` (a row inserted meanwhile falsifies them, and no
+  reached, so a `some` over a widely referenced row locks every row naming it on each insert). A column a path of the
+  table's `when` or `relationWhen` starts from is in no update list and no column write action (`checkPathKeysFixed`):
+  an update's condition is judged on the row before the write, so writing the key would put the row under a parent
+  the condition refuses (a line under a closed order). An upsert updates the update list only, and a move is judged
+  at its destination as an insert (below), so neither writes around it. **Known gap, for every path:** an update or a
+  delete takes no lock on the rows its condition's paths read, so a concurrent write may change such a row (close the
+  order) between the statement's judgement and its commit; only an insert locks them. `insertProblem` refuses a `none`, a `some` under `not` (a row inserted meanwhile falsifies them, and no
   lock holds that), a `some` of the rows naming the inserted row, and a `some` of the inserted table's own rows at any
   depth: judged after the write, it would count the inserted row itself. A move is an insert into its target: the
   target `Ref`'s action's condition judges the moved row after the update, in its transaction, the same way

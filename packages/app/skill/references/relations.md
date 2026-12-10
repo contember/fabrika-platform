@@ -228,9 +228,14 @@ export const tables = defineTables(vocabulary, columns)({
 - A path follows foreign keys: `'project_id.ends_at'` reads the task's project. The column needs a single-column
   `REFERENCES <table> (id)`, and the hop must stay in the row's tenant: the row's own container or parent column, a
   key into a reference table, or a key that holds every ancestor the two tables share (below). An application table
-  has no tenant, so its path may follow a key into another application table: `'order_id.closed'` on an order's lines
-  freezes the lines of a closed order. A dimension or child table's path never reaches an application table. A view's path starts at
-  its parent column, which needs no foreign key.
+  has no tenant, so its path may follow a key into another application table: `'order_id.closed': { eq: false }` as
+  the lines' write condition refuses an insert, update or delete of a line once its order is closed. A dimension or
+  child table's path never reaches an application table, and an application table's `some` never reads a dimension
+  or child table's rows. A view's path starts at its parent column, which needs no foreign key.
+- The column a path starts from is never written while a `when` follows it: the policy refuses it in `update` and as
+  a column's `write` (re-pointing a line would move it under a closed order unjudged). Insert a new row instead. An
+  insert locks the rows its path reads until it commits; an update or a delete does not, so an order that closes
+  concurrently can still see one last change to its line commit.
 - `{ some: { <table>: <condition> } }` holds when a row of `<table>` whose single-column foreign key names this row
   meets the condition, `none` when no such row does: on `projects`, `{ some: { tasks: { done: { eq: false } } } }` is
   a project with an open task. The rows' foreign key is held like a path's hop, so it keeps to the row's tenant, and

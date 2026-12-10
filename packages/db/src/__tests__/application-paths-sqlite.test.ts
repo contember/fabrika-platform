@@ -16,7 +16,12 @@ import { TestAuthority } from './fixtures/authority'
 const vocabulary = {
 	app: 'orders',
 	dimensions: { shop: {} },
-	actions: { 'orders.read': 'Read the orders', 'orders.close': 'Close an order', 'lines.write': 'Edit the lines of an open order' },
+	actions: {
+		'orders.read': 'Read the orders',
+		'orders.close': 'Close an order',
+		'lines.write': 'Edit the lines of an open order',
+		'lines.move': 'Move a line to another order',
+	},
 	roles: {},
 } as const
 
@@ -50,9 +55,12 @@ const OPEN: ConditionPolicy<'id' | 'order_id' | 'qty'> = { 'order_id.closed': { 
 interface Conditions {
 	readonly orders?: ConditionPolicy<'id' | 'closed'>
 	readonly notes?: ConditionPolicy<'id' | 'shop_id' | 'order_id' | 'body'>
+	/** What the lines' updates write; by default only the quantity. */
+	readonly update?: readonly ('qty' | 'order_id')[]
+	readonly orderWriters?: readonly ('lines.write' | 'lines.move')[]
 }
 
-function tablesWith(lines: ConditionPolicy<'id' | 'order_id' | 'qty'>, { orders, notes }: Conditions = {}) {
+function tablesWith(lines: ConditionPolicy<'id' | 'order_id' | 'qty'>, { orders, notes, update = ['qty'], orderWriters }: Conditions = {}) {
 	return defineTables(vocabulary, columns)({
 		shops: { scope: { dimension: 'shop' }, actions: { read: 'orders.read' }, version: 'version' },
 		orders: {
@@ -65,8 +73,9 @@ function tablesWith(lines: ConditionPolicy<'id' | 'order_id' | 'qty'>, { orders,
 			scope: { app: 'the lines of an order' },
 			actions: { read: 'orders.read', insert: 'lines.write', update: 'lines.write', delete: 'lines.write' },
 			insert: ['order_id', 'qty'],
-			update: ['qty'],
+			update,
 			when: { 'lines.write': lines },
+			...(orderWriters === undefined ? {} : { columns: { order_id: { write: orderWriters } } }),
 		},
 		notes: {
 			scope: { child: 'shops' },
@@ -147,6 +156,16 @@ describe("an application table's condition along a key into another application 
 		])
 	})
 
+	test('an update that names the order is refused before it reaches the database, so a line never moves under a closed order', async () => {
+		await expect(lines('lines.write', 'order_lines.update', 'l-open', { order_id: 'o-closed' })).rejects.toThrow(
+			'order_id is not an update column of order_lines (update columns: qty)',
+		)
+		expect(stored()).toEqual([
+			{ id: 'l-closed', order_id: 'o-closed', qty: 1 },
+			{ id: 'l-open', order_id: 'o-open', qty: 1 },
+		])
+	})
+
 	test('closing the order freezes its lines from the next statement on', async () => {
 		await lines('orders.close', 'orders.update', 'o-open', { closed: 1 })
 		await expect(lines('lines.write', 'order_lines.update', 'l-open', { qty: 7 })).rejects.toThrow('order_lines not found')
@@ -174,10 +193,41 @@ describe("an application table's condition along a key into another application 
 	})
 })
 
+describe('the policy keeps the column a path starts from out of every write', () => {
+	const refusal = (writer: string) =>
+		`order_lines: when.lines.write follows a path from order_id, so no update writes order_id: an update would point the row at rows the condition never judged; remove order_id from ${writer}, or drop the path`
+
+	test('an update list that names it is refused, and an upsert, which updates that list, with it', () => {
+		expect(() => tablesWith(OPEN, { update: ['qty', 'order_id'] })).toThrow(refusal('update'))
+	})
+
+	test('a column write action on it is refused', () => {
+		expect(() => tablesWith(OPEN, { orderWriters: ['lines.move'] })).toThrow(refusal('its write actions'))
+		expect(() => tablesWith(OPEN, { orderWriters: ['lines.move', 'lines.write'] })).toThrow(refusal('its write actions'))
+	})
+
+	test('a some of the rows naming the row starts from its key, which no update writes', () => {
+		expect(() => tablesWith(OPEN, { orders: { some: { order_lines: { qty: { gt: 0 } } } } })).not.toThrow()
+	})
+
+	test('a policy whose writes leave the path column out parses', () => {
+		expect(() => tablesWith(OPEN)).not.toThrow()
+		// Without a path, the key is an ordinary column: an update or its own write action writes it.
+		expect(() => tablesWith({ qty: { gt: 0 } }, { update: ['qty', 'order_id'] })).not.toThrow()
+		expect(() => tablesWith({ qty: { gt: 0 } }, { orderWriters: ['lines.move'] })).not.toThrow()
+	})
+})
+
 describe('the policy keeps a hop into an application table between application tables', () => {
 	test("a dimension or child table's path does not reach an application table", () => {
 		expect(() => tablesWith(OPEN, { notes: { 'order_id.closed': { eq: 0 } } })).toThrow(
 			"notes: when.lines.write.order_id.closed: notes.order_id leads to orders, outside the row's own containment",
+		)
+	})
+
+	test("an application table's some does not read the rows of a child table naming it", () => {
+		expect(() => tablesWith(OPEN, { orders: { some: { notes: { body: { eq: 'ok' } } } } })).toThrow(
+			"orders: when.orders.close.some: notes.order_id is outside orders's containment",
 		)
 	})
 })

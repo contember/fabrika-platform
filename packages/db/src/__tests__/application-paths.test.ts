@@ -140,6 +140,13 @@ describe.skipIf(!hasPostgres)("an application table's condition along a key into
 		expect(await admin((sql) => sql.unsafe(`select order_id, qty from ${schema}.order_lines order by id`))).toEqual([{ order_id: 'o-closed', qty: 1 }])
 	})
 
+	test('an update that names the order is refused before the database, since no update writes a path column', async () => {
+		await expect(whileWriting('update', ['l-closed', { order_id: 'o-open' }], async () => undefined)).rejects.toThrow(
+			'order_id is not an update column of order_lines (update columns: qty)',
+		)
+		expect(await admin((sql) => sql.unsafe(`select order_id from ${schema}.order_lines where id = 'l-closed'`))).toEqual([{ order_id: 'o-closed' }])
+	})
+
 	test('an insert holds the order it read until the commit, and no other order', async () => {
 		const outcome = await whileWriting('insert', [{ order_id: 'o-open', qty: 3 }], async () => ({
 			named: await concurrently("update orders set closed = true where id = 'o-open'"),

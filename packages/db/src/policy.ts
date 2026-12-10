@@ -25,6 +25,7 @@ import {
 	type HopRule,
 	insertProblem,
 	parseCondition,
+	readPaths,
 	singleForeignKey,
 	splitPath,
 } from './conditions'
@@ -1730,6 +1731,7 @@ function linkTables(parsed: readonly ParsedTable[], vocabulary: VocabularyModel,
 			const when = parseWhen(linked, root, whenInput, conditionTable, hopRule)
 			const relationWhen = parseRelationWhen(linked, root, relationWhenInput, vocabulary, conditionTable, hopRule)
 			const reveals = parseReveals(linked, readThrough, revealsInput, vocabulary, conditionTable, hopRule)
+			checkPathKeysFixed(linked, when, relationWhen)
 			const memberReveals = parseMemberReveals(linked, readThrough, memberRevealsInput, vocabulary, conditionTable, hopRule)
 			const access = parseAccess(linked, accessInput, vocabulary, views)
 			for (let position = 0; position < access.length; position++) {
@@ -1751,6 +1753,49 @@ function linkTables(parsed: readonly ParsedTable[], vocabulary: VocabularyModel,
 	}
 	checkRevealSources(models, sources)
 	return freeze(models)
+}
+
+/**
+ * No update and no column write action writes a column a condition's path starts from. An update that points the row
+ * at another row is judged on the row before it only, so it could put the row under a parent the condition refuses (a
+ * line under a closed order). A move is judged at its destination as an insert is, so containment needs no rule here.
+ */
+function checkPathKeysFixed(
+	table: Pick<ParsedTable, 'name' | 'update' | 'columnWrites'>,
+	when: Readonly<Record<string, ConditionModel>>,
+	relationWhen: Readonly<Record<string, Readonly<Record<string, ConditionModel>>>>,
+): void {
+	const check = (condition: ConditionModel, what: string): void => {
+		const paths = readPaths(condition)
+		for (let index = 0; index < paths.length; index++) {
+			const column = paths[index]?.[0]?.from ?? ''
+			const writers = ownEntry(table.columnWrites, column)
+			if (inSet(table.update, column) || (writers !== undefined && writers.length > 0)) {
+				throw new PolicyError(
+					`${table.name}: ${what} follows a path from ${column}, so no update writes ${column}: an update would point the row at rows the condition never judged; remove ${column} from ${
+						inSet(table.update, column) ? 'update' : 'its write actions'
+					}, or drop the path`,
+				)
+			}
+		}
+	}
+	const actions = ownKeys(when)
+	for (let index = 0; index < actions.length; index++) {
+		const action = actions[index] ?? ''
+		const condition = ownEntry(when, action)
+		if (condition !== undefined) check(condition, `when.${action}`)
+	}
+	const relations = ownKeys(relationWhen)
+	for (let index = 0; index < relations.length; index++) {
+		const relation = relations[index] ?? ''
+		const conditions = ownEntry(relationWhen, relation) ?? {}
+		const narrowed = ownKeys(conditions)
+		for (let position = 0; position < narrowed.length; position++) {
+			const action = narrowed[position] ?? ''
+			const condition = ownEntry(conditions, action)
+			if (condition !== undefined) check(condition, `relationWhen.${relation}.${action}`)
+		}
+	}
 }
 
 /** A reveal is matched through the relation's source rows, so a relation that access views alone serve reveals nothing. */

@@ -130,7 +130,10 @@ rows followed by a path from them. A condition's path follows at most three fore
 the `some` and every hop inside it counted together. A hop's subquery reads its target unscoped, so a hop follows only
 a row's own container or parent column, a foreign key that also holds every ancestor the two tables share and
 references the target's key, a key into a reference table, or, from an application table, a key into another
-application table, since neither has a tenant; a `some` follows such a key backwards, but never one into a reference
+application table, since neither has a tenant. No update and no column write action writes the column a path
+starts from, so a write never re-points a row past its condition; the parent's state then holds its children to the
+condition on every write, an insert locking the path rows until it commits. An update or a delete takes no such lock,
+for any path, so a concurrent change of the parent can still land between its statement and its commit; a `some` follows such a key backwards, but never one into a reference
 table, whose row every tenant's rows name: it reads only rows of the named row's own tenant. Every hop also
 needs a single-column foreign key on its column, which the subquery follows: along a containment chain that is a second
 foreign key beside the composite one that holds the tenant, so a table with only `(project_id, org_id) references
