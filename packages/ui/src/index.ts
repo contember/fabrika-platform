@@ -39,6 +39,7 @@ export {
 } from './inputs'
 export { type Gap, Inline, type InlineProps, Stack, type StackProps } from './layout'
 export { PageHeader, type PageHeaderProps } from './PageHeader'
+export { Progress, type ProgressProps } from './Progress'
 export {
 	type CreatedRouter,
 	createRouter,
@@ -65,7 +66,9 @@ export {
 	Spinner,
 	type SpinnerProps,
 } from './states'
+export { type StatItem, Stats, type StatsProps } from './Stats'
 export { StatusPill, type StatusPillProps } from './StatusPill'
+export { type StepItem, Steps, type StepsProps } from './Steps'
 export { type TabItem, Tabs, type TabsProps } from './Tabs'
 export { Timeline, type TimelineItem, type TimelineProps } from './Timeline'
 export { type ToastApi, type ToastOptions, ToastProvider, type ToastProviderProps, type ToastTone, useToast } from './Toast'

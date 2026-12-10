@@ -1007,6 +1007,238 @@ a.fui-button:hover {
 	background: none;
 }
 
+/* Stats */
+
+.fui-stats {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(var(--fui-stat-min-width), 1fr));
+	gap: var(--fui-space-3);
+	margin: 0;
+}
+
+.fui-stat {
+	display: flex;
+	flex-direction: column;
+	gap: var(--fui-space-1);
+	min-width: 0;
+	padding: var(--fui-space-4);
+	background: var(--fui-surface);
+	border: var(--fui-border-width) solid var(--fui-border);
+	border-radius: var(--fui-radius-lg);
+}
+
+.fui-stat__label {
+	font-size: var(--fui-text-sm);
+	color: var(--fui-text-muted);
+}
+
+.fui-stat__value {
+	margin: 0;
+	font-size: var(--fui-stat-value-size);
+	font-weight: var(--fui-weight-semibold);
+	line-height: var(--fui-line-height-tight);
+	font-variant-numeric: tabular-nums;
+	color: var(--fui-text);
+}
+
+.fui-stat__delta,
+.fui-stat__hint {
+	margin: 0;
+	font-size: var(--fui-text-sm);
+}
+
+.fui-stat__delta {
+	font-weight: var(--fui-weight-medium);
+	font-variant-numeric: tabular-nums;
+}
+
+.fui-stat__delta--success {
+	color: var(--fui-success-text);
+}
+
+.fui-stat__delta--danger {
+	color: var(--fui-danger-text);
+}
+
+.fui-stat__delta--neutral,
+.fui-stat__hint {
+	color: var(--fui-text-muted);
+}
+
+/* Progress: the bar's colour is the element's `color`, which each engine's value part paints with. */
+
+.fui-progress {
+	display: flex;
+	flex-direction: column;
+	gap: var(--fui-space-1);
+	width: 100%;
+	min-width: 0;
+}
+
+.fui-progress__head {
+	display: flex;
+	justify-content: space-between;
+	gap: var(--fui-space-2);
+	font-size: var(--fui-text-sm);
+}
+
+.fui-progress__label {
+	color: var(--fui-text);
+	font-weight: var(--fui-weight-medium);
+}
+
+.fui-progress__value {
+	color: var(--fui-text-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.fui-progress__bar {
+	display: block;
+	width: 100%;
+	height: var(--fui-progress-height);
+	overflow: hidden;
+	color: var(--fui-accent);
+	background: var(--fui-border);
+	border: 0;
+	border-radius: var(--fui-radius-full);
+	appearance: none;
+}
+
+.fui-progress__bar::-webkit-progress-bar {
+	background: var(--fui-border);
+	border-radius: var(--fui-radius-full);
+}
+
+.fui-progress__bar::-webkit-progress-value {
+	background: currentColor;
+	border-radius: var(--fui-radius-full);
+}
+
+.fui-progress__bar::-moz-progress-bar {
+	background: currentColor;
+	border-radius: var(--fui-radius-full);
+}
+
+.fui-progress--success .fui-progress__bar {
+	color: var(--fui-success);
+}
+
+.fui-progress--warning .fui-progress__bar {
+	color: var(--fui-warning);
+}
+
+.fui-progress--danger .fui-progress__bar {
+	color: var(--fui-danger);
+}
+
+/* Steps: a stepper's numbered markers joined by a line, or a trail of documents after separators. */
+
+.fui-steps {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	gap: var(--fui-space-2) var(--fui-space-3);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.fui-steps__item {
+	display: flex;
+	align-items: flex-start;
+	gap: var(--fui-space-2);
+	min-width: 0;
+}
+
+.fui-steps--stepper .fui-steps__item {
+	flex: 1;
+}
+
+.fui-steps--stepper .fui-steps__item:not(:last-child)::after {
+	content: '';
+	flex: 1;
+	align-self: center;
+	min-width: var(--fui-space-4);
+	height: 1px;
+	background: var(--fui-border-strong);
+}
+
+.fui-steps__marker {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	width: var(--fui-step-marker-size);
+	height: var(--fui-step-marker-size);
+	font-size: var(--fui-text-sm);
+	font-weight: var(--fui-weight-semibold);
+	font-variant-numeric: tabular-nums;
+	color: var(--fui-text-muted);
+	background: var(--fui-surface);
+	border: var(--fui-border-width) solid var(--fui-border-strong);
+	border-radius: var(--fui-radius-full);
+}
+
+.fui-steps__item--done .fui-steps__marker {
+	color: var(--fui-success-text);
+	background: var(--fui-success-soft);
+	border-color: var(--fui-success-soft);
+}
+
+.fui-steps__item--current .fui-steps__marker {
+	color: var(--fui-accent-contrast);
+	background: var(--fui-accent);
+	border-color: var(--fui-accent);
+}
+
+.fui-steps__body {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: var(--fui-step-marker-size);
+	justify-content: center;
+}
+
+.fui-steps__label {
+	font-size: var(--fui-text-sm);
+	font-weight: var(--fui-weight-medium);
+	color: var(--fui-text-muted);
+}
+
+.fui-steps__item--current .fui-steps__label,
+.fui-steps__item--done .fui-steps__label {
+	color: var(--fui-text);
+}
+
+.fui-steps__item--current .fui-steps__label {
+	font-weight: var(--fui-weight-semibold);
+}
+
+a.fui-steps__label {
+	color: var(--fui-accent);
+}
+
+.fui-steps__meta {
+	font-size: var(--fui-text-xs);
+	color: var(--fui-text-muted);
+}
+
+.fui-steps--trail .fui-steps__item + .fui-steps__item::before {
+	content: '›';
+	color: var(--fui-text-muted);
+}
+
+/* A narrow screen wraps the steps instead of squeezing the lines between them. */
+@media (max-width: 768px) {
+	.fui-steps--stepper .fui-steps__item {
+		flex: none;
+	}
+
+	.fui-steps--stepper .fui-steps__item:not(:last-child)::after {
+		display: none;
+	}
+}
+
 /* FieldList */
 
 .fui-field-list {
