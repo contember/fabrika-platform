@@ -452,10 +452,13 @@ this one import.
     The queue list is read page by page (`cloudflareList`); one whose end it cannot tell fails.
   - Unmarked Workers and the installation's own stay bindable; a read that fails with anything but a 404 fails the
     deploy. The refusal never prints an issuer.
-  - Without a prefix, a missing Worker is refused unless `isInstallationName` (`src/bounds.ts`) holds: under a
-    deployment's `<env>-<app>`, or a connector's producer proxy. Another installation could create it later.
-  - A raw `r2_buckets[].bucket_name` must be an R2 resource of the run's generation (`assertGeneratedIds`): no API answers
-    which Workers bind a bucket, so the binding cannot be judged by its holders.
+  - Without a prefix, a missing Worker is refused, whatever its name. Two may be missing: a connector's own service binding
+    to its producer's proxy (`NameReference.service` against `bounds.connectors`), and a migration's transfer source
+    (`NameReference.transfer`). A missing Worker is not memoized, so the upload check reads it again.
+  - A raw `r2_buckets[].bucket_name` must be an R2 resource of the run's generation (`assertDeclaredBuckets`), on the
+    generation and again in `deploy-worker`: no API answers which Workers bind a bucket.
+  - Not covered: an unmarked Worker of another installation (oblaka's placeholder after a failed first deploy), and a
+    connector's producer proxy while it is missing.
 - **An application deploy adopts no D1 database, KV namespace, R2 bucket or queue the installation does not own**
   (`src/resource-ownership.ts`, right after the Worker check, same conditions). oblaka adopts one by name when the
   run's state has no record of it, so for each such resource the run applies (from the open-time generation,

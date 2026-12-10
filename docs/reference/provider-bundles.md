@@ -771,8 +771,8 @@ second installation in an account takes its own account label in `init` (such as
 keys the installer's env file, which holds the first installation's keys.
 
 The prefix protects the installation that carries it: no name it binds lacks the prefix. An installation without one
-passes every name through that bound. Against another installation in the account it then has three checks, each
-reading that installation's mark (its `FABRIKA_IAM_ISSUER`, the same one the Worker check below reads):
+passes every name through that bound. Against another installation in the account it then has three checks that read
+that installation's mark (its `FABRIKA_IAM_ISSUER`, the same one the Worker check below reads), and two that need none:
 
 - **Workers referenced by name.** Before any resource, and again on the configs it is about to upload, an application
   deploy reads each Worker its configs name without deploying it (a service binding, a Durable Object's or a workflow's
@@ -782,18 +782,29 @@ reading that installation's mark (its `FABRIKA_IAM_ISSUER`, the same one the Wor
   installation's issuer consumes it, produces to it, or names it as its own dead-letter queue. It reads every page of
   the account's queue list; a list that does not say where it ends fails the deploy.
 - **Adoption.** It adopts no existing D1 database, KV namespace, R2 bucket or queue the installation does not own (below).
-
-- **A Worker that does not exist yet.** Without a prefix, a Worker the account does not hold is refused unless its name
-  is one the installation deploys itself: under a deployment's `<env>-<app>`, or the proxy of a producer a connector binds.
-  Otherwise another installation could create it later, and the reference would bind that Worker.
+- **A Worker that does not exist yet.** Without a prefix, a Worker the account does not hold is refused, whatever its
+  name: names alone do not tell which installation will create it, and the reference would then bind that Worker. Two
+  references may be missing. One is a connector's service binding to its producer's proxy, which the platform writes for
+  a connection Control admitted, and which may be deployed after its consumer. The other is a migration's transfer
+  source, which binds nothing, and which names a removed Worker once the transfer has applied. A missing Worker is read
+  again before the upload.
 - **A raw R2 binding.** Cloudflare answers no question of which Workers bind a bucket, so there is no mark to read. A
   bucket a Worker binds must therefore be an R2 resource of the deployment's own generation (its declared buckets and the
-  files bucket), which the adoption check below covers; any other `r2_buckets[].bucket_name` is refused, as a literal D1
-  or KV id is.
+  files bucket), which the adoption check covers. Any other `r2_buckets[].bucket_name` is refused, on the generation and
+  again on the configs oblaka wrote, as a literal D1 or KV id is. oblaka names a bucket `<env>-<name>`, so an application
+  that binds a bucket created outside it moves the data to a declared bucket first.
 
 A Worker outside fabrika (no such variable), a queue that only such Workers or nobody bind, the run's own Workers and
 its installation's IAM stay bindable. A Worker the API cannot read for any reason but a 404 fails the deploy. A dry run
-and a platform deploy skip these checks.
+and a platform deploy skip these checks. Two things are not covered:
+
+- **An unmarked Worker of another installation.** oblaka creates a Worker without the mark while provisioning, and
+  `wrangler deploy` adds the mark. A first deploy that fails between the two leaves the other installation's Worker
+  unmarked, and it reads as a Worker outside fabrika.
+- **A connector's producer proxy, while it is missing.** Another installation could create a Worker of that name
+  between this deploy's upload and the producer's first deploy.
+
+Two installations that must not reach each other therefore still both carry a prefix.
 
 An application deploy takes over no Worker of the account that another installation, or nothing of fabrika, deployed.
 Before any resource, the deploy reads the settings of the application Worker and its proxy (`<env>-<app>`,

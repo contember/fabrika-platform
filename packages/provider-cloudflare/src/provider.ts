@@ -52,6 +52,7 @@ import { assertLiteralAssets } from './assets'
 import type { CloudflareAppConfig } from './authoring'
 import {
 	type ApplicationRuntime,
+	assertDeclaredBuckets,
 	assertGeneratedConfigs,
 	assertGeneration,
 	assertStateNamespace,
@@ -1083,6 +1084,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			const configs = env.generatedConfigs
 			// The configs oblaka wrote, not the generation checked before the run: a stateful binding can emit differently twice.
 			assertGeneratedConfigs(configs, env.bounds)
+			if (env.platformResources === 'refuse') assertDeclaredBuckets(configs, env.resources)
 			if (env.platformResources === 'refuse' && !dryRun) {
 				assertRunning(signal)
 				await assertNoForeignReferences(env.foreignReads, nameReferences(configs, env.bounds), ownScripts(env), env.bounds)

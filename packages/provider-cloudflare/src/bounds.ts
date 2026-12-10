@@ -270,20 +270,6 @@ const foreignApplication = (remote: string, { self, installation, namePrefix }: 
 }
 
 /**
- * Whether `remote` is a Worker name the installation itself deploys: under a deployment's names, `<namePrefix><env>-<app>`
- * or below it, or the proxy of a producer a connector binds, which the platform names from the contract and which may be
- * registered after its consumer. A Worker missing under such a name is not yet another installation's.
- */
-export const isInstallationName = (remote: string, bounds: DeploymentBounds): boolean => {
-	if (Object.values(bounds.connectors).includes(remote)) return true
-	const { self, installation, namePrefix } = applicationNames(bounds)
-	return [self, ...installation].some((deployment) => {
-		const prefix = `${remoteEnvironment(namePrefix, deployment.env)}-${deployment.app}`
-		return remote === prefix || remote.startsWith(`${prefix}-`)
-	})
-}
-
-/**
  * An env name may contain `-`, so env `prod-propustka` + Worker `worker` lands on IAM's `prod-propustka-worker`: a
  * remote name that equals or ends with `-<platform name>` is a platform resource, wherever the env/name split falls.
  */
@@ -438,6 +424,10 @@ export interface NameReference {
 	readonly remote: string
 	/** Reads as the start of a refusal: "Worker `demo` binds service `other` as `OTHER`". */
 	readonly subject: string
+	/** The binding of a service reference, by which a connector the platform writes is told apart. */
+	readonly service?: string
+	/** A migration's source script, which the transfer reads once when it applies and never binds. */
+	readonly transfer?: true
 }
 
 /**
@@ -450,8 +440,10 @@ export const nameReferences = (configs: readonly GeneratedConfig[], bounds: Depl
 	const { iam } = applicationNames(bounds)
 	const own = new Set(configs.flatMap((generated) => generated.config.name ?? []))
 	const references: NameReference[] = []
-	const worker = (remote: unknown, subject: (remote: string) => string): void => {
-		if (typeof remote === 'string' && !own.has(remote)) references.push({ kind: 'worker', remote, subject: subject(remote) })
+	const worker = (remote: unknown, subject: (remote: string) => string, how: { service?: unknown; transfer?: true } = {}): void => {
+		if (typeof remote !== 'string' || own.has(remote)) return
+		const service = typeof how.service === 'string' ? { service: how.service } : {}
+		references.push({ kind: 'worker', remote, subject: subject(remote), ...service, ...(how.transfer === true ? { transfer: true } : {}) })
 	}
 	for (const generated of configs) {
 		const config = generated.config
@@ -459,7 +451,8 @@ export const nameReferences = (configs: readonly GeneratedConfig[], bounds: Depl
 		for (const entry of entries(config.services, name, 'services')) {
 			const service = field(entry, 'service')
 			if (service === iam) continue
-			worker(service, (remote) => `Worker \`${name}\` binds service \`${remote}\` as \`${String(field(entry, 'binding'))}\``)
+			const binding = field(entry, 'binding')
+			worker(service, (remote) => `Worker \`${name}\` binds service \`${remote}\` as \`${String(binding)}\``, { service: binding })
 		}
 		for (const entry of entries(config.durable_objects?.bindings, name, 'durable_objects.bindings')) {
 			worker(
@@ -478,6 +471,7 @@ export const nameReferences = (configs: readonly GeneratedConfig[], bounds: Depl
 				worker(
 					field(transfer, 'from_script'),
 					(remote) => `Worker \`${name}\` takes the Durable Object classes of script \`${remote}\` in migration \`${String(field(migration, 'tag'))}\``,
+					{ transfer: true },
 				)
 			}
 		}
@@ -758,13 +752,9 @@ export const assertGeneratedConfigs = (configs: readonly GeneratedConfig[], boun
 	}
 }
 
-/**
- * The ids a resource of this generation run was given, and the R2 buckets it declares: a literal id in a config would
- * bind something else by id, and a raw bucket name a bucket no ownership check saw, perhaps another installation's.
- */
+/** The ids a resource of this generation run was given; a literal id in a config would bind something else by id. */
 const assertGeneratedIds = (generation: ConfigGeneration): void => {
 	const ids = new Set(generation.resources.map((resource) => resource.id).filter((id) => id !== null))
-	const buckets = new Set(generation.resources.filter((resource) => resource.kind === 'r2_bucket').map((resource) => resource.remote))
 	for (const generated of generation.configs) {
 		const worker = generated.config.name ?? generated.path
 		const bound = (kind: string, id: unknown): void => {
@@ -774,6 +764,18 @@ const assertGeneratedIds = (generation: ConfigGeneration): void => {
 		}
 		for (const entry of entries(generated.config.d1_databases, worker, 'd1_databases')) bound('D1 database', field(entry, 'database_id'))
 		for (const entry of entries(generated.config.kv_namespaces, worker, 'kv_namespaces')) bound('KV namespace', field(entry, 'id'))
+	}
+}
+
+/**
+ * Every R2 bucket the configs bind is an R2 resource of the deployment's generation (its declared buckets and the files
+ * bucket), which the adoption check saw. No API answers which Workers bind a bucket, so a raw bucket name, perhaps
+ * another installation's, cannot be judged by its holders. Checked on the generation and again on the configs oblaka wrote.
+ */
+export const assertDeclaredBuckets = (configs: readonly GeneratedConfig[], resources: readonly GeneratedResource[]): void => {
+	const buckets = new Set(resources.filter((resource) => resource.kind === 'r2_bucket').map((resource) => resource.remote))
+	for (const generated of configs) {
+		const worker = generated.config.name ?? generated.path
 		for (const entry of entries(generated.config.r2_buckets, worker, 'r2_buckets')) {
 			const bucket = field(entry, 'bucket_name')
 			if (typeof bucket !== 'string' || !buckets.has(bucket)) {
@@ -816,7 +818,10 @@ export const assertGeneration = (generation: ConfigGeneration, bounds: Deploymen
 		}
 	}
 	assertGeneratedConfigs(generation.configs, bounds)
-	if (bounds.platformResources === 'refuse') assertGeneratedIds(generation)
+	if (bounds.platformResources === 'refuse') {
+		assertGeneratedIds(generation)
+		assertDeclaredBuckets(generation.configs, generation.resources)
+	}
 }
 
 /** The KV namespace oblaka keeps deploy state in is the ONE name it uses verbatim (`KVStateStorage`): no env prefix. */
