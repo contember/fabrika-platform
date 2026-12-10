@@ -9,7 +9,7 @@ import { z } from 'zod'
 import type { GeneratedResource } from './bounds'
 import { accountUrl, kvNamespaces, type OblakaStateLocation, recordedResources } from './oblaka-state'
 import type { WorkerBinding } from './worker-ownership'
-import { cloudflareResult, type WorkerSecretsOptions } from './worker-secrets'
+import { cloudflareList, cloudflareResult, type WorkerSecretsOptions } from './worker-secrets'
 
 /** The kinds oblaka adopts or creates by name, and how an error names each. */
 const OWNED_KINDS: Readonly<Record<string, string>> = {
@@ -24,27 +24,36 @@ const bucketSchema = z.object({ name: z.string() }).passthrough()
 const queuesSchema = z.array(
 	z.object({
 		queue_name: z.string(),
-		consumers: z.array(z.object({ script: z.string().optional(), script_name: z.string().optional() }).passthrough()).nullish(),
+		consumers: z.array(
+			z.object({ script: z.string().optional(), script_name: z.string().optional(), dead_letter_queue: z.string().optional() }).passthrough(),
+		).nullish(),
 		producers: z.array(z.object({ script: z.string().optional() }).passthrough()).nullish(),
 	}).passthrough(),
 )
 /** A queue of the account, as the queues list answers it. */
 export type AccountQueue = z.infer<typeof queuesSchema>[number]
 
-/** The account's queues, with oblaka's own request, so a check sees what oblaka would adopt. */
+/** Every queue of the account, all pages of the list: one on a page the check skipped would read as absent. */
 export async function accountQueues(options: WorkerSecretsOptions, what: string, signal: AbortSignal): Promise<readonly AccountQueue[]> {
-	const url = `${accountUrl(options)}/queues?per_page=1000`
-	const parsed = queuesSchema.safeParse(await cloudflareResult(options, what, url, { method: 'GET', signal }))
+	const parsed = queuesSchema.safeParse(await cloudflareList(options, what, `${accountUrl(options)}/queues`, signal))
 	if (!parsed.success) throw new Error(`cloudflare: ${what}: unexpected response`)
 	return parsed.data
 }
 
+const consumerScript = (consumer: NonNullable<AccountQueue['consumers']>[number]): string | undefined => consumer.script ?? consumer.script_name
+
 /** The scripts that consume a queue or produce to it, which is how a queue binding shows on the queue. */
 export const queueScripts = (queue: AccountQueue): ReadonlySet<string> =>
 	new Set([
-		...(queue.consumers ?? []).flatMap((item) => item.script ?? item.script_name ?? []),
+		...(queue.consumers ?? []).flatMap((item) => consumerScript(item) ?? []),
 		...(queue.producers ?? []).flatMap((item) => item.script ?? []),
 	])
+
+/** The scripts that consume a queue of the account with `name` as their dead-letter queue. */
+export const deadLetteringScripts = (queues: readonly AccountQueue[], name: string): ReadonlySet<string> =>
+	new Set(
+		queues.flatMap((queue) => (queue.consumers ?? []).flatMap((item) => item.dead_letter_queue === name ? consumerScript(item) ?? [] : [])),
+	)
 
 const d1BindingSchema = z.object({ type: z.literal('d1'), id: z.string().optional(), database_id: z.string().optional() }).passthrough()
 const kvBindingSchema = z.object({ type: z.literal('kv_namespace'), namespace_id: z.string() }).passthrough()

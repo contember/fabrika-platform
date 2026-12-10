@@ -413,9 +413,9 @@ const assertResourceBindings = (worker: string, config: WranglerConfig, names: A
 	}
 }
 
-/** A Worker or queue a generated config names by its remote name alone, which no step of the run adopts or deploys. */
+/** A Worker or queue a generated config names by its remote name, which no Worker check of the run deploys or reads. */
 export interface NameReference {
-	readonly kind: 'worker' | 'dead_letter_queue'
+	readonly kind: 'worker' | 'queue'
 	readonly remote: string
 	/** Reads as the start of a refusal: "Worker `demo` binds service `other` as `OTHER`". */
 	readonly subject: string
@@ -423,9 +423,9 @@ export interface NameReference {
 
 /**
  * The Workers and queues the generated configs bind by name: a service, a Durable Object's or a workflow's script, the
- * script a migration takes Durable Object classes from, and a queue consumer's dead-letter queue. A Worker the run
- * deploys itself is left out, and so is the installation's IAM, whose name Control gives (`iamService`) and the IAM
- * binding check pins.
+ * script a migration takes Durable Object classes from, and every queue a Worker produces to, consumes, or dead-letters
+ * into, whether a declared resource or a raw binding wrote it. A Worker the run deploys itself is left out, and so is
+ * the installation's IAM, whose name Control gives (`iamService`) and the IAM binding check pins.
  */
 export const nameReferences = (configs: readonly GeneratedConfig[], bounds: DeploymentBounds): readonly NameReference[] => {
 	const { iam } = applicationNames(bounds)
@@ -462,11 +462,16 @@ export const nameReferences = (configs: readonly GeneratedConfig[], bounds: Depl
 				)
 			}
 		}
+		const queue = (remote: unknown, subject: (remote: string) => string): void => {
+			if (typeof remote === 'string') references.push({ kind: 'queue', remote, subject: subject(remote) })
+		}
+		for (const entry of entries(config.queues?.producers, name, 'queues.producers')) {
+			queue(field(entry, 'queue'), (remote) => `Worker \`${name}\` produces to queue \`${remote}\` as \`${String(field(entry, 'binding'))}\``)
+		}
 		for (const entry of entries(config.queues?.consumers, name, 'queues.consumers')) {
-			const remote = field(entry, 'dead_letter_queue')
-			if (typeof remote !== 'string') continue
-			const subject = `Worker \`${name}\` dead-letters queue \`${String(field(entry, 'queue'))}\` into \`${remote}\``
-			references.push({ kind: 'dead_letter_queue', remote, subject })
+			const consumed = field(entry, 'queue')
+			queue(consumed, (remote) => `Worker \`${name}\` consumes queue \`${remote}\``)
+			queue(field(entry, 'dead_letter_queue'), (remote) => `Worker \`${name}\` dead-letters queue \`${String(consumed)}\` into \`${remote}\``)
 		}
 	}
 	return references
