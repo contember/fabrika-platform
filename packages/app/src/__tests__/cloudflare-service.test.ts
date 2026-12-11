@@ -167,6 +167,18 @@ describe('FabrikaService', () => {
 		expect(container.started).toHaveLength(2)
 	})
 
+	test('an instance that ran before the object existed and then stopped is started again', async () => {
+		const container = new FakeContainer()
+		container.running = true
+		const service = new FabrikaService({ container, exports: { FabrikaServiceEgress: {} } }, env)
+		const call = () => service.fetch(new Request('http://solver/solve', { headers: { [PROXY_SECRET_HEADER]: SECRET } }))
+		expect((await call()).status).toBe(200)
+		expect(container.started).toEqual([])
+		container.stop()
+		expect((await call()).status).toBe(200)
+		expect(container.started).toHaveLength(1)
+	})
+
 	test('starts nothing on a runtime without the outbound intercepts, whose container would reach the network', async () => {
 		const started: unknown[] = []
 		const bare = {
@@ -197,14 +209,20 @@ describe('the hold', () => {
 	const { FabrikaService } = serviceClasses(encoded)
 	class FakeStorage {
 		readonly alarms: number[] = []
+		readonly values = new Map<string, number>()
 		setAlarm(scheduledTime: number): Promise<void> {
 			this.alarms.push(scheduledTime)
 			return Promise.resolve()
 		}
+		get(key: string): Promise<unknown> {
+			return Promise.resolve(this.values.get(key))
+		}
+		put(key: string, value: number): Promise<void> {
+			this.values.set(key, value)
+			return Promise.resolve()
+		}
 	}
-	const setUp = () => {
-		const container = new FakeContainer()
-		const storage = new FakeStorage()
+	const setUp = (container = new FakeContainer(), storage = new FakeStorage()) => {
 		const service = new FabrikaService({ container, storage, exports: { FabrikaServiceEgress: {} } }, env)
 		const call = () => service.fetch(new Request('http://solver/solve', { headers: { [PROXY_SECRET_HEADER]: SECRET } }))
 		return { container, storage, service, call }
@@ -231,6 +249,45 @@ describe('the hold', () => {
 			expect(storage.alarms).toHaveLength(2)
 			await call()
 			expect(storage.alarms).toHaveLength(3)
+		} finally {
+			jest.useRealTimers()
+		}
+	})
+
+	test('a call while the alarm waits keeps the object held for the idle time after it', async () => {
+		jest.useFakeTimers()
+		try {
+			const { storage, service, call } = setUp()
+			await call()
+			const held = service.alarm()
+			jest.advanceTimersByTime(SERVICE_HOLD_MS - 1000)
+			jest.setSystemTime(Date.now() + SERVICE_IDLE_MS - SERVICE_HOLD_MS)
+			await call()
+			jest.advanceTimersByTime(1000)
+			await held
+			expect(storage.alarms).toHaveLength(2)
+			jest.setSystemTime(Date.now() + SERVICE_HOLD_MS)
+			const again = service.alarm()
+			jest.advanceTimersByTime(SERVICE_HOLD_MS)
+			await again
+			expect(storage.alarms).toHaveLength(3)
+		} finally {
+			jest.useRealTimers()
+		}
+	})
+
+	test('an object reconstructed while held keeps the hold of the call before it', async () => {
+		jest.useFakeTimers()
+		try {
+			const first = setUp()
+			await first.call()
+			const reconstructed = setUp(first.container, first.storage)
+			const held = reconstructed.service.alarm()
+			await Promise.resolve()
+			await Promise.resolve()
+			jest.advanceTimersByTime(SERVICE_HOLD_MS)
+			await held
+			expect(first.storage.alarms).toHaveLength(2)
 		} finally {
 			jest.useRealTimers()
 		}

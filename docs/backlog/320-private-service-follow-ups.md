@@ -17,7 +17,9 @@ None widens what a service reaches; each costs an author a clear answer, or the 
   every local call answers `unavailable` (`packages/app/src/cloudflare/service.ts`).
 - **A retried call can run twice.** `callService` retries any rejection of the port's `fetch` until the start deadline,
   including one raised after the instance received the request. A non-idempotent call can then run twice. Live, a
-  service asked to fetch an undeclared origin lost the connection, and the call was sent again for the whole 30 s.
+  service asked to fetch an undeclared origin lost the connection, and the call was sent again for the whole 30 s. An
+  image that exits right after it boots is started again on every attempt of that budget, and a start refused for
+  good (an intercept the runtime rejects) is retried as long.
 - **A platform refusal reads as the service's answer.** `FabrikaService` answers 404 for a missing hop secret or a
   bundled contract that is not the deployed one, and `ctx.services` reports it as `ok`
   (`packages/app/src/implement/services.ts`).
@@ -43,7 +45,7 @@ None widens what a service reaches; each costs an author a clear answer, or the 
     absent.
   - Raise the pin, and a Lopata test shows a local call answering through the gate.
 - **The call's edges.**
-  - Retry only while the port refuses the connection.
+  - Retry only while the port refuses the connection, or the pool refuses the start.
   - `FabrikaService` refuses with a marker that the binding maps to `unavailable`.
   - A test covers each.
 - **The API shapes.**

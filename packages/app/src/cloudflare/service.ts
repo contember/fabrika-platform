@@ -39,8 +39,17 @@ export interface ServiceContainer {
 export interface ServiceState {
 	readonly container?: ServiceContainer
 	readonly exports?: Readonly<Record<string, unknown>>
-	readonly storage?: { setAlarm(scheduledTime: number): Promise<void> }
+	readonly storage?: ServiceStorage
 }
+
+/** The object's storage the hold uses: its alarm, and the last call's time, which outlives a reconstructed object. */
+export interface ServiceStorage {
+	setAlarm(scheduledTime: number): Promise<void>
+	get(key: string): Promise<unknown>
+	put(key: string, value: number): Promise<void>
+}
+
+const LAST_CALL_KEY = 'fabrika:service:last-call'
 
 /** The service a deployment runs, from its approved contract: its name, port and declared egress. */
 export interface ServiceConfig {
@@ -123,7 +132,7 @@ export function serviceClasses(encoded: string): {
 			}
 			const answer = await callService(this.#state, config, request)
 			this.#lastCall = Date.now()
-			await this.#hold()
+			await this.#hold(this.#lastCall)
 			return answer
 		}
 
@@ -133,6 +142,11 @@ export function serviceClasses(encoded: string): {
 		 * between two calls a minute apart cold-starts every time, and a pool of one refuses the start meanwhile.
 		 */
 		async alarm(): Promise<void> {
+			if (this.#lastCall === 0) {
+				// A reconstructed object: the hold's deadline is the stored last call's.
+				const stored = await this.#state.storage?.get(LAST_CALL_KEY).catch(() => undefined)
+				if (typeof stored === 'number' && this.#lastCall === 0) this.#lastCall = stored
+			}
 			const left = this.#lastCall + SERVICE_IDLE_MS - Date.now()
 			if (left <= 0 || this.#state.container?.running !== true) {
 				this.#holding = false
@@ -146,11 +160,13 @@ export function serviceClasses(encoded: string): {
 			}
 		}
 
-		async #hold(): Promise<void> {
+		async #hold(lastCall: number): Promise<void> {
 			const storage = this.#state.storage
-			if (this.#holding || storage === undefined) return
-			this.#holding = true
+			if (storage === undefined) return
 			try {
+				await storage.put(LAST_CALL_KEY, lastCall)
+				if (this.#holding) return
+				this.#holding = true
 				await storage.setAlarm(Date.now())
 			} catch {
 				// The answer stands; the next call tries to hold the object again.
@@ -226,11 +242,26 @@ function isolationOf(container: ServiceContainer, gate: unknown, egress: readonl
 /** Each container's start under way: concurrent calls to a stopped instance wait for one start instead of racing it. */
 const starting = new WeakMap<ServiceContainer, Promise<void>>()
 
+/** The containers whose instance a `monitor()` watches, so that its stop reads as not running. */
+const watched = new WeakSet<ServiceContainer>()
+
+/**
+ * Watches the running instance once. An object built while its instance already runs (after a redeploy or an eviction)
+ * did not start it, and without the watch a later stop would leave `running` true and every call refused.
+ */
+function watch(container: ServiceContainer): void {
+	if (container.monitor === undefined || watched.has(container)) return
+	watched.add(container)
+	container.monitor().catch(() => undefined).finally(() => watched.delete(container))
+}
+
 async function startedContainer(container: ServiceContainer, isolation: Isolation): Promise<void> {
 	const pending = starting.get(container)
 	if (pending !== undefined) {
 		await pending
-	} else if (!container.running) {
+	} else if (container.running) {
+		watch(container)
+	} else {
 		const start = startIsolated(container, isolation)
 		starting.set(container, start)
 		try {
@@ -249,8 +280,8 @@ async function startIsolated(container: ServiceContainer, { http, https, idle, g
 		await Reflect.apply(origin.protocol === 'https:' ? https : http, container, [target, gate])
 	}
 	container.start({ enableInternet: false })
-	// Watched so that a stopped instance, or a start the pool refused, reads as not running and the next attempt starts it.
-	container.monitor?.().catch(() => undefined)
+	// A start the pool refused settles the watch too, so the next attempt starts it again.
+	watch(container)
 	await Reflect.apply(idle, container, [SERVICE_IDLE_MS])
 }
 

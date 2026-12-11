@@ -92,8 +92,9 @@ registry. The platform writes and owns the container; the application reaches it
      intercept for HTTP and HTTPS per declared egress host, to `FabrikaServiceEgress`. Nothing in a call chooses an
      option.
    - It routes each stateless call to one of `maxInstances` named instances.
-   - It holds its object with an alarm until 10 minutes after the last call. The platform stops an instance seconds
-     after its object goes idle, so without the hold every call a minute apart would cold-start.
+   - It holds its object with an alarm until 10 minutes after the last call, whose time it keeps in storage so a
+     reconstructed object keeps the hold. The platform stops an instance seconds after its object goes idle, so
+     without the hold every call a minute apart would cold-start.
    - A call retries a start the platform refuses, as it retries the connection, within one 30 s budget. It watches
      the instance (`monitor()`), so a stopped one starts again on the next call.
 4. **The egress gate.** `FabrikaServiceEgress` forwards a request only when its scheme, host and port are a declared
@@ -184,7 +185,8 @@ registry. The platform writes and owns the container; the application reaches it
   ([backlog 203](../backlog/203-deleting-an-app-or-env-leaves-its-secrets-and-iam-keys.md)). Re-creating the
   environment then needs the operator step named in Decision 7.
 - **Cost.** Containers need Workers Paid, which an installation already has because its runner is a container.
-  Billing runs per 10 ms of active instance, and `maxInstances` caps the spend.
+  Billing runs per 10 ms of active instance, and `maxInstances` caps the spend. The hold keeps an instance, and its
+  object's alarm, running for up to 10 minutes after each call.
 - **Rollout on an existing installation.**
   - **Installation.** Upgrading changes no generated installation file, environment variable or installation-level
     provider state. The runner and Control converge on `fabrika platform upgrade` as a pair.
