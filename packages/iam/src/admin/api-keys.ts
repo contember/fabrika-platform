@@ -149,6 +149,8 @@ function boundsKeyExpiry(c: AdminContext): boolean {
 /** A key with its service principal and grant, checked and written as statements of one transaction, with their records. */
 interface ProvisionPlan {
 	readonly principalId: string
+	/** The credential the plan writes: the one whose secret `apiKey` is. */
+	readonly credentialId: string
 	readonly apiKey: string
 	readonly statements: SqlStatement[]
 	/** Where the key's grant acts, which the `credentials` mode judges. */
@@ -189,6 +191,7 @@ async function planProvision(c: AdminContext, input: ProvisionApiKeyRequest, rec
 	// CF client_id), its grant, the bound credential and their records, in one transaction. Shown once.
 	const principalId = uuidv7()
 	const grantId = uuidv7()
+	const credentialId = uuidv7()
 	const apiKey = `${API_KEY_PREFIX}${generateToken()}`
 	const { principals, grants, credentials, audit } = c.services.repositories
 	const statements = [
@@ -203,7 +206,7 @@ async function planProvision(c: AdminContext, input: ProvisionApiKeyRequest, rec
 			grantedBy: c.admin.id,
 			expiresAt,
 		}),
-		...credentials.credentialStatements(uuidv7(), {
+		...credentials.credentialStatements(credentialId, {
 			tokenHash: await hashToken(apiKey),
 			label,
 			principalId,
@@ -237,7 +240,7 @@ async function planProvision(c: AdminContext, input: ProvisionApiKeyRequest, rec
 			},
 		})),
 	]
-	return { principalId, apiKey, statements, reach: grantReach(app, scope.scopeType, scope.scopeValues) }
+	return { principalId, credentialId, apiKey, statements, reach: grantReach(app, scope.scopeType, scope.scopeValues) }
 }
 
 /** Where a grant at `app` acts: globally, or in each of its scope values. */
@@ -291,6 +294,7 @@ export async function provisionRequestedApiKeyUseCase(c: AdminContext, input: Pr
 			credentials.requestedKeyStatement({
 				approval_request_id: input.approvalRequest.id,
 				principal_id: plan.principalId,
+				credential_id: plan.credentialId,
 				input_digest: digest,
 				jwe,
 				expires_at: input.expiresAt,
@@ -307,7 +311,7 @@ export async function provisionRequestedApiKeyUseCase(c: AdminContext, input: Pr
 
 /**
  * The key an approval request issued, for Control's follow of an execution it did not see end. `jwe` is null once IAM
- * dropped its copy: the key was issued, and was fetched or no longer opens anything.
+ * dropped its copy: the key was issued, and was fetched, or its secret no longer authenticates.
  */
 export async function requestedApiKeyUseCase(c: AdminContext, input: RequestedApiKeyInput): Promise<RequestedApiKeyResponse> {
 	const issued = await c.services.repositories.credentials.getRequestedKey(input.approvalRequestId)

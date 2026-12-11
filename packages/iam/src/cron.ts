@@ -25,7 +25,7 @@ export const INVITATION_RETENTION_SECONDS = 7 * 24 * 60 * 60 // 7 days past expi
 
 /**
  * Prune old auth-log rows, audit rows past an operator's retention, password action tokens, login throttles, spent handoff codes and delegation
- * grants, old invitations, dead sessions, ended terminal identifications and unanswered passkey challenges, clear the requested keys' copies that open nothing, record the passkeys
+ * grants, old invitations, dead sessions, ended terminal identifications and unanswered passkey challenges, clear the copies of requested keys whose secret no longer authenticates, record the passkeys
  * migration 0047 removed, and re-wrap TOTP secrets under the first `FABRIKA_IAM_DATA_KEY`. Registered through `waitUntil`
  * because a Worker scheduled handler that returns before its writes settle is cut off; in a process the supervised promise
  * means a failure is logged rather than fatal.
@@ -53,7 +53,7 @@ export function runIamMaintenance(env: Env, ctx: RequestContext, now: number = D
 			services.repositories.terminals.pruneIdentifications(nowSeconds),
 			// Passkey challenges live five minutes and are single-use; this sweeps the ones nobody answered.
 			services.repositories.passkeys.pruneChallenges(nowSeconds),
-			// IAM's copy of a requested key that no longer opens anything: expired, or its principal has no live credential.
+			// IAM's copy of a requested key whose secret no longer authenticates: expired, or its credential revoked or rotated.
 			services.repositories.credentials.clearDeadRequestedKeys(nowSeconds),
 			// Passkeys migration 0047 removed: each gets its `iam.passkey.reset` record (reason `rp_moved`), then goes.
 			recordMovedPasskeys(services),

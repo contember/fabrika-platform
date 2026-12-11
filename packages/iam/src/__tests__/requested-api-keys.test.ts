@@ -212,22 +212,29 @@ for (const backend of backends) {
 			expect((await w.rpc(PROVISIONING_KEY, 'apiKeys.requestedFetched', { approvalRequestId: 'request-2' })).status).toBe(200)
 		})
 
-		test("the maintenance drops IAM's copy of an expired or revoked key and keeps a live one's", async () => {
+		test("the maintenance drops IAM's copy of an expired, revoked or rotated key and keeps a live one's", async () => {
 			const w = await world()
-			const live = await w.asAda('apiKeys.provisionRequested', w.ask())
-			const revoked = await w.asAda(
-				'apiKeys.provisionRequested',
-				w.ask({ approvalRequest: { id: 'request-2', requester: { id: 'kim', label: 'kim' } } }),
-			)
-			const revokedKey = revoked.result
-			if (typeof revokedKey !== 'object' || revokedKey === null || !('principalId' in revokedKey) || typeof revokedKey.principalId !== 'string') {
-				throw new Error('no key')
+			const principalOf = (result: unknown): string => {
+				if (typeof result !== 'object' || result === null || !('principalId' in result) || typeof result.principalId !== 'string') {
+					throw new Error('no key')
+				}
+				return result.principalId
 			}
-			expect((await w.asAda('apiKeys.revoke', { principalId: revokedKey.principalId })).status).toBe(200)
+			const requested = (id: string) => w.ask({ approvalRequest: { id, requester: { id: 'kim', label: 'kim' } } })
+			const live = await w.asAda('apiKeys.provisionRequested', w.ask())
+			const revoked = principalOf((await w.asAda('apiKeys.provisionRequested', requested('request-2'))).result)
+			const rotated = principalOf((await w.asAda('apiKeys.provisionRequested', requested('request-3'))).result)
+			// The row names the credential the JWE holds, the principal's first.
+			const [original] = await w.repositories.credentials.listCredentialsForPrincipal(rotated)
+			expect((await w.repositories.credentials.getRequestedKey('request-3'))?.credential_id).toBe(original?.id ?? 'none')
+			expect((await w.asAda('apiKeys.revoke', { principalId: revoked })).status).toBe(200)
+			// A rotation leaves the principal a live credential under a new secret: the copy of the old one opens nothing.
+			expect((await w.asAda('apiKeys.rotate', { principalId: rotated })).status).toBe(200)
 
 			const now = Math.floor(Date.now() / 1000)
-			expect(await w.repositories.credentials.clearDeadRequestedKeys(now)).toBe(1)
+			expect(await w.repositories.credentials.clearDeadRequestedKeys(now)).toBe(2)
 			expect((await w.repositories.credentials.getRequestedKey('request-2'))?.jwe).toBeNull()
+			expect((await w.repositories.credentials.getRequestedKey('request-3'))?.jwe).toBeNull()
 			const kept = await w.repositories.credentials.getRequestedKey('request-1')
 			expect(kept?.jwe).toEqual(expect.any(String))
 			expect(live.result).toMatchObject({ jwe: kept?.jwe })
@@ -250,13 +257,19 @@ for (const backend of backends) {
 }
 
 describe('an installation upgraded to clearable requested keys', () => {
-	test('migration 0056 keeps every requested key and its JWE, and lets IAM clear the JWE afterwards', async () => {
+	test("migration 0056 keeps every requested key and its JWE, names its principal's first credential, and lets IAM clear it", async () => {
 		const h = createHarness(migrationsBefore('0056_requested_key_jwe_cleared.sql'))
 		const principalId = '0190a000-0000-7000-8000-0000000000aa'
+		const first = '0190a000-0000-7000-8000-0000000000b1'
+		const second = '0190a000-0000-7000-8000-0000000000b2'
 		h.sqlite.run(
 			`INSERT INTO principals (id, type, external_id, email, label, activated_at, created_at) VALUES (?, 'service', NULL, NULL, 'ci', 1, 1)`,
 			[principalId],
 		)
+		const credential =
+			`INSERT INTO credentials (id, token_hash, label, principal_id, app, issued_by, expires_at, created_at) VALUES (?, ?, 'ci', ?, NULL, NULL, 5, ?)`
+		h.sqlite.run(credential, [second, 'hash-second', principalId, 2])
+		h.sqlite.run(credential, [first, 'hash-first', principalId, 1])
 		h.sqlite.run(
 			`INSERT INTO requested_api_keys (approval_request_id, principal_id, input_digest, jwe, expires_at, created_at) VALUES ('request-1', ?, 'sha256:aa', 'jwe-1', 5, 1)`,
 			[principalId],
@@ -265,6 +278,7 @@ describe('an installation upgraded to clearable requested keys', () => {
 		expect(await h.repositories.credentials.getRequestedKey('request-1')).toEqual({
 			approval_request_id: 'request-1',
 			principal_id: principalId,
+			credential_id: first,
 			input_digest: 'sha256:aa',
 			jwe: 'jwe-1',
 			expires_at: 5,
