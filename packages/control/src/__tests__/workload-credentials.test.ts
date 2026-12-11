@@ -84,10 +84,11 @@ async function setup() {
 	const issuer = new RecordingIssuer()
 	const clock = { now: T0 }
 	const credentials = new VaultWorkloadCredentials(workloadCredentials, () => Promise.resolve(vault), issuer, () => clock.now)
-	const lease = await acquireLease(new SqlDeployLocks(harness.d1), 'notes:prod')
+	const locks = new SqlDeployLocks(harness.d1)
+	const lease = await acquireLease(locks, 'notes:prod')
 	if (lease === null) throw new Error('the environment lease is free')
 	const fence = () => lease.fence()
-	return { harness, issuer, clock, credentials, vault, lease, fence, held: { fence }, additive: { additive: true, fence } }
+	return { harness, issuer, clock, credentials, vault, locks, lease, fence, held: { fence }, additive: { additive: true, fence } }
 }
 
 describe('VaultWorkloadCredentials', () => {
@@ -132,7 +133,9 @@ describe('VaultWorkloadCredentials', () => {
 		const flaky = new VaultWorkloadCredentials(
 			{
 				list: (appId, env) => records.list(appId, env),
-				delete: (appId, env, kind, name, fence) => records.delete(appId, env, kind, name, fence),
+				drop: (row, fence, at) => records.drop(row, fence, at),
+				listRevocations: () => records.listRevocations(),
+				deleteRevocation: (revocation) => records.deleteRevocation(revocation),
 				markHandedBy: (appId, env, kind, name, credentialId, run) => records.markHandedBy(appId, env, kind, name, credentialId, run),
 				confirm: (appId, env, kind, name, credentialId) => records.confirm(appId, env, kind, name, credentialId),
 				referencesVaultRow: (ref) => records.referencesVaultRow(ref),
@@ -225,14 +228,17 @@ describe('VaultWorkloadCredentials', () => {
 		expect(queryRows(harness.sqlite, 'SELECT label FROM vault')).toHaveLength(2)
 	})
 
-	test('the sweep deletes an old vault copy no record names, and keeps the recorded ones and a fresh one', async () => {
-		const { harness, credentials, vault, held } = await setup()
+	test('the sweep deletes an old vault copy no record names, under its environment lease, and keeps the recorded ones and a fresh one', async () => {
+		const { harness, credentials, vault, locks, lease, held } = await setup()
 		await credentials.reconcile('notes', 'prod', workloadsOnly, held)
 		const purpose = workloadKeyPurpose('notes', 'prod', 'job', 'gone')
 		await vault.putSecret(purpose.scope, purpose.label, 'px_orphan')
 		const sealedAt = Math.floor(Date.now() / 1000)
-		expect(await credentials.sweepOrphanedCopies(sealedAt - 60)).toBe(0)
-		expect(await credentials.sweepOrphanedCopies(sealedAt + 60)).toBe(1)
+		// A run holds the environment: its issuance may be on its way to recording the copy.
+		expect(await credentials.sweepOrphanedCopies(sealedAt + 60, locks)).toBe(0)
+		await lease.release()
+		expect(await credentials.sweepOrphanedCopies(sealedAt - 60, locks)).toBe(0)
+		expect(await credentials.sweepOrphanedCopies(sealedAt + 60, locks)).toBe(1)
 		expect(queryRows(harness.sqlite, 'SELECT label FROM vault ORDER BY label').map((row) => row['label'])).toEqual([
 			'platform:workload-key:notes@prod:job:purgeDeleted',
 			'platform:workload-key:notes@prod:webhook:github',
@@ -351,17 +357,25 @@ describe('VaultWorkloadCredentials for connectors', () => {
 		expect(queryRows(harness.sqlite, 'SELECT * FROM vault')).toEqual([])
 	})
 
-	test('a revocation IAM does not confirm fails the retire and keeps the record, so the next success revokes', async () => {
+	test('a revocation IAM does not confirm stays queued with the record gone, so a re-added import gets a new key the retry leaves live', async () => {
 		const { harness, issuer, credentials, held, fence } = await setup()
 		await credentials.reconcile('notes', 'prod', importing({ catalog }), held)
 		issuer.failRevoke = true
-		await expect(credentials.retire('notes', 'prod', [], fence)).rejects.toThrow('IAM could not be asked')
-		expect(queryRows(harness.sqlite, 'SELECT kind, name FROM app_env_workload_credentials')).toEqual([{ kind: 'app', name: 'catalog' }])
-		expect(issuer.valid.size).toBe(1)
-		issuer.failRevoke = false
-		await credentials.retire('notes', 'prod', [], fence)
-		expect(issuer.valid.size).toBe(0)
+		await expect(credentials.retire('notes', 'prod', [], fence)).rejects.toThrow('IAM did not confirm 1 connector key revocation(s)')
 		expect(queryRows(harness.sqlite, 'SELECT * FROM app_env_workload_credentials')).toEqual([])
+		expect(queryRows(harness.sqlite, 'SELECT owner, through FROM app_env_workload_key_revocations')).toEqual([{
+			owner: 'catalog',
+			through: 'app:notes:1',
+		}])
+		expect(issuer.valid.size).toBe(1)
+		// The import comes back before IAM answers: the dropped key is never handed again; a new one is issued.
+		const back = await credentials.reconcile('notes', 'prod', importing({ catalog }), held)
+		expect(back.variables).toEqual({ FABRIKA_CONNECT_CATALOG_KEY: 'px_app_notes_2' })
+		expect(issuer.issued.at(-1)?.keep).toBeNull()
+		issuer.failRevoke = false
+		expect(await credentials.retryRevocations()).toEqual({ revoked: 1, failed: 0 })
+		expect([...issuer.valid.keys()]).toEqual(['app:notes:2'])
+		expect(queryRows(harness.sqlite, 'SELECT * FROM app_env_workload_key_revocations')).toEqual([])
 	})
 })
 

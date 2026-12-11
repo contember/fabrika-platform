@@ -105,6 +105,8 @@ export function parseHandedWorkloadVariables(stored: string | null): HandedWorkl
 /** The run an environment records as the version it runs (`app_env_running_versions`), and the candidates after it. */
 export interface RunningVersionRecord {
 	readonly runId: string
+	/** When the record was written (unix seconds): a run that finished since may have changed what runs. */
+	readonly recordedAt: number
 	readonly candidates: readonly string[]
 }
 
@@ -782,7 +784,7 @@ export class RunRepository {
 	/**
 	 * A failed run that reached its provider, handed workload keys and did not report that it changed nothing may be the
 	 * version that runs: it joins the environment's candidates until a provider deploy succeeds again. Runs in the batch
-	 * that failed it, after the failure, so a write that matched no row adds nothing.
+	 * that failed it; a run that had failed before, and that a later provider success has settled, is not added again.
 	 */
 	private recordRunningCandidate(id: string, fence: LeaseFence): SqlStatement {
 		return this.d1
@@ -791,6 +793,8 @@ export class RunRepository {
 				WHERE id = ? AND status = 'failed' AND external_run_id IS NOT NULL AND handed_workload_variables IS NOT NULL
 					AND deployed_at IS NULL AND COALESCE(failure_cause, '') <> 'untouched'
 					AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = runs.app_id || ':' || runs.env AND holder = ? AND expires_at > ?)
+					AND NOT EXISTS (SELECT 1 FROM app_env_running_versions p
+						WHERE p.app_id = runs.app_id AND p.env = runs.env AND p.run_id <> runs.id AND p.recorded_at > runs.finished_at)
 				ON CONFLICT DO NOTHING`)
 			.bind(id, fence.holder, fence.nowMs)
 	}
@@ -826,51 +830,57 @@ export class RunRepository {
 		])
 	}
 
-	/** The run an environment records as the version it runs, and the candidates after it; null without a record. */
+	/** The run an environment records as the version it runs, when, and the candidates after it; null without a record. */
 	async getRunningVersion(appId: string, env: string): Promise<RunningVersionRecord | null> {
 		const row = await this.d1
-			.prepare('SELECT run_id FROM app_env_running_versions WHERE app_id = ? AND env = ?')
+			.prepare('SELECT run_id, recorded_at FROM app_env_running_versions WHERE app_id = ? AND env = ?')
 			.bind(appId, env)
-			.first<{ run_id: string }>()
+			.first<{ run_id: string; recorded_at: number }>()
 		if (row === null) return null
 		const { results } = await this.d1
 			.prepare('SELECT run_id FROM app_env_running_candidates WHERE app_id = ? AND env = ? ORDER BY run_id')
 			.bind(appId, env)
 			.all<{ run_id: string }>()
-		return { runId: row.run_id, candidates: results.map((candidate) => candidate.run_id) }
+		return { runId: row.run_id, recordedAt: row.recorded_at, candidates: results.map((candidate) => candidate.run_id) }
 	}
 
 	/**
-	 * Whether a run of the environment after `runId` reached its provider and finished in a way that may have changed the
-	 * running version without recording the workload key slots it handed: an older Control instance ran it.
+	 * Whether a run of the environment that finished at or after `since` (when the record was written) may have changed
+	 * the running version without the record knowing: an older Control instance started it (no slots recorded), or
+	 * settled one this Control started (no `deployed_at` on a success, no candidate for an ambiguous failure). A dry run,
+	 * which records no migration barrier and no snapshot, changes nothing.
 	 */
-	async hasUnrecordedRunAfter(appId: string, env: string, runId: string): Promise<boolean> {
+	async hasUnrecordedRunAfter(appId: string, env: string, since: number): Promise<boolean> {
 		const row = await this.d1
-			.prepare(`SELECT 1 AS found FROM runs WHERE app_id = ? AND env = ? AND id > ? AND external_run_id IS NOT NULL
-				AND handed_workload_variables IS NULL AND (status = 'succeeded' OR (status = 'failed' AND COALESCE(failure_cause, '') <> 'untouched'))
+			.prepare(`SELECT 1 AS found FROM runs r WHERE r.app_id = ? AND r.env = ? AND r.finished_at >= ? AND r.external_run_id IS NOT NULL
+				AND (r.migration_barrier IS NOT NULL OR r.snapshot_json IS NOT NULL) AND r.deployed_at IS NULL
+				AND (r.status = 'succeeded' OR (r.status = 'failed' AND COALESCE(r.failure_cause, '') <> 'untouched'
+					AND (r.handed_workload_variables IS NULL OR NOT EXISTS (SELECT 1 FROM app_env_running_candidates c
+						WHERE c.app_id = r.app_id AND c.env = r.env AND c.run_id = r.id))))
 				LIMIT 1`)
-			.bind(appId, env, runId)
+			.bind(appId, env, since)
 			.first<{ found: number }>()
 		return row !== null
 	}
 
 	/**
-	 * The runs an environment's running record is rebuilt from: the newest whose provider deploy succeeded, and every later
-	 * one that reached its provider and failed without saying it changed nothing. Runs are ordered by their UUIDv7 ids, as
-	 * everywhere else; an older Control's success has no `deployed_at`, so a success that stored a snapshot (no dry run
-	 * does) counts as well.
+	 * The runs an environment's running record is rebuilt from, in the order their versions went live, not the order the
+	 * runs were created (an older queued run may deploy after a newer one): the last whose provider deploy succeeded, and
+	 * every run that reached its provider and failed, without saying it changed nothing, at or after that. An older
+	 * Control's success has no `deployed_at`, so its finish counts, for a success that stored a snapshot (no dry run does).
 	 */
 	async listRunningVersionHistory(appId: string, env: string): Promise<{ readonly running: RunRow | null; readonly candidates: RunRow[] }> {
 		const running = await this.d1
-			.prepare(
-				`SELECT * FROM runs WHERE app_id = ? AND env = ? AND (deployed_at IS NOT NULL OR (status = 'succeeded' AND snapshot_json IS NOT NULL)) ORDER BY id DESC LIMIT 1`,
-			)
+			.prepare(`SELECT * FROM runs WHERE app_id = ? AND env = ? AND (deployed_at IS NOT NULL OR (status = 'succeeded' AND snapshot_json IS NOT NULL))
+				ORDER BY COALESCE(NULLIF(deployed_at, 0), finished_at) DESC, id DESC LIMIT 1`)
 			.bind(appId, env)
 			.first<RunRow>()
+		const since = running === null ? 0 : running.deployed_at !== null && running.deployed_at > 0 ? running.deployed_at : running.finished_at ?? 0
 		const { results } = await this.d1
-			.prepare(`SELECT * FROM runs WHERE app_id = ? AND env = ? AND id > ? AND external_run_id IS NOT NULL
-				AND status = 'failed' AND COALESCE(failure_cause, '') <> 'untouched' AND deployed_at IS NULL ORDER BY id`)
-			.bind(appId, env, running?.id ?? '')
+			.prepare(`SELECT * FROM runs WHERE app_id = ? AND env = ? AND id <> ? AND finished_at >= ? AND external_run_id IS NOT NULL
+				AND (migration_barrier IS NOT NULL OR snapshot_json IS NOT NULL)
+				AND status = 'failed' AND COALESCE(failure_cause, '') <> 'untouched' AND deployed_at IS NULL ORDER BY finished_at, id`)
+			.bind(appId, env, running?.id ?? '', since)
 			.all<RunRow>()
 		return { running, candidates: results }
 	}

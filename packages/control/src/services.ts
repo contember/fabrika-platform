@@ -353,7 +353,15 @@ export function proxySecretDeps(env: Env): { proxySecrets?: ProxySecrets; vault?
 
 export async function cancelRun(env: Env, provider: ControlProvider, run: RunRow): Promise<void> {
 	await cancelDeploy(
-		{ repositories: repositories(env), provider, lock: locks(env), runLogs: env.RUN_LOGS, ...platformTransportDeps(env), ...iamSchemaDeps(env) },
+		{
+			repositories: repositories(env),
+			provider,
+			lock: locks(env),
+			runLogs: env.RUN_LOGS,
+			...platformTransportDeps(env),
+			...iamSchemaDeps(env),
+			...workloadCredentialDeps(env),
+		},
 		run,
 	)
 }

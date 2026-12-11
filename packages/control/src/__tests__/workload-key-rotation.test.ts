@@ -133,19 +133,25 @@ async function world(issuer: WorkloadKeyIssuer, clock: { now: number }) {
 	 * the provider's `outcome`. A success becomes the running version and hands its keys; a failure after the provider
 	 * may run too.
 	 */
-	const deployAs = (outcome: 'succeeded' | 'failed', deployed: ContractArtifact = contract, options: { readonly confirm?: boolean } = {}) =>
+	/** `refused`: the provider deployed, and a later step (the IAM schema) failed the run. */
+	const deployAs = (
+		outcome: 'succeeded' | 'refused' | 'failed',
+		deployed: ContractArtifact = contract,
+		options: { readonly confirm?: boolean } = {},
+	) =>
 		underLease(async (fence) => {
 			const run = await runs.createRun({ id: uuidv7(), appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
 			await harness.d1.prepare("UPDATE runs SET status = 'running' WHERE id = ?").bind(run.id).run()
 			const handed = await credentials.reconcile('notes', 'prod', deployed, { handedBy: run.id, fence })
 			await runs.recordHandedWorkloadVariables(run.id, handed.slots, fence())
 			await runs.recordInitialRunExternalId(run.id, `external-${run.id}`, undefined, fence())
-			if (outcome === 'succeeded') {
+			await harness.d1.prepare('UPDATE runs SET migration_barrier = 0 WHERE id = ?').bind(run.id).run()
+			if (outcome !== 'failed') {
 				await runs.recordProviderSucceeded(run.id, fence(), true)
 				await credentials.retire('notes', 'prod', handed.slots, fence)
 				Object.assign(running.held, handed.variables)
 			}
-			await runs.markRunFinished(run.id, outcome, null, fence())
+			await runs.markRunFinished(run.id, outcome === 'succeeded' ? 'succeeded' : 'failed', null, fence())
 			// The maintenance pass's first step: the running version holds what a deployed run handed.
 			if (options.confirm !== false) await harness.repositories.workloadCredentials.confirmHanded()
 			return { runId: run.id, variables: handed.variables }
@@ -441,8 +447,11 @@ describe('the maintenance pass renews workload keys without a deploy', () => {
 			trigger: 'manual',
 			actor: 'user:test',
 		})
-		await w.harness.d1.prepare(`UPDATE runs SET status = 'succeeded', external_run_id = 'older', snapshot_json = ?, deployed_at = 0 WHERE id = ?`).bind(
+		await w.harness.d1.prepare(
+			`UPDATE runs SET status = 'succeeded', external_run_id = 'older', snapshot_json = ?, deployed_at = 0, finished_at = ? WHERE id = ?`,
+		).bind(
 			JSON.stringify({ version: 1, contract, migrations: [], checker: '0.9.0' }),
+			clock.now + 60,
 			older.id,
 		).run()
 		await w.harness.d1.prepare('UPDATE runs SET handed_workload_variables = NULL WHERE id = ?').bind(older.id).run()
@@ -455,35 +464,102 @@ describe('the maintenance pass renews workload keys without a deploy', () => {
 		} finally {
 			info.mockRestore()
 		}
-		expect(await w.harness.repositories.runs.getRunningVersion('notes', 'prod')).toEqual({ runId: older.id, candidates: [] })
+		expect(await w.harness.repositories.runs.getRunningVersion('notes', 'prod')).toMatchObject({ runId: older.id, candidates: [] })
 		expect((await w.harness.repositories.runs.getRun(older.id))?.handed_workload_variables).toBe(
 			JSON.stringify(handedWorkloadSlots('notes', 'prod', contract)),
 		)
 	})
 
-	test('a variable two versions that may run read from different keys is written by neither', async () => {
+	test('a key two versions that may run read under one variable is neither renewed nor confirmed, and its expiry still warns', async () => {
 		const issuer = new RecordingIssuer()
 		const clock = { now: 1_800_000_000 }
 		const w = await world(issuer, clock)
 		const { runId } = await w.deployAs('succeeded')
+		const deployedAt = clock.now
 		const failed = await w.deployAs('failed')
 		// The failed version read the job's variable from the webhook's record.
 		await w.harness.d1.prepare('UPDATE runs SET handed_workload_variables = ? WHERE id = ?').bind(
 			JSON.stringify([{ kind: 'webhook', name: 'github', variables: [JOB_VARIABLE, WEBHOOK_VARIABLE] }]),
 			failed.runId,
 		).run()
-		expect(await w.harness.repositories.runs.getRunningVersion('notes', 'prod')).toEqual({ runId, candidates: [failed.runId] })
+		expect(await w.harness.repositories.runs.getRunningVersion('notes', 'prod')).toMatchObject({ runId, candidates: [failed.runId] })
 		clock.now += MAX_KEY_LIFETIME_SECONDS - 10 * DAY
 		const warn = spyOn(console, 'warn').mockImplementation(() => {})
 		try {
-			expect(await rotateWorkloadKeys(w.deps)).toEqual({ written: 2, confirmed: 0, busy: 0, failed: 0 })
+			expect(await rotateWorkloadKeys(w.deps)).toEqual({ written: 0, confirmed: 0, busy: 0, failed: 0 })
 			expect(warn.mock.calls.map((call) => call.join(' '))).toEqual([
-				'workload keys: notes/prod: 1 variable(s) name different keys in the versions that may run; left to the next deploy',
+				'workload keys: notes/prod: 2 key(s) share a variable with another key in the versions that may run; left to the next deploy',
 			])
 		} finally {
 			warn.mockRestore()
 		}
-		expect(Object.keys(w.running.writes[0] ?? {})).toEqual([WEBHOOK_VARIABLE])
+		expect(issuer.issued).toHaveLength(2)
+		expect(w.running.writes).toEqual([])
+		expect((await w.harness.repositories.workloadCredentials.listExpiring(clock.now + 11 * DAY, 0)).map((key) => key.expires_at)).toEqual([
+			deployedAt + MAX_KEY_LIFETIME_SECONDS,
+			deployedAt + MAX_KEY_LIFETIME_SECONDS,
+		])
+	})
+
+	test('a key a run handed counts as held once its provider deploy succeeded, even when a later step failed the run', async () => {
+		const issuer = new RecordingIssuer()
+		const clock = { now: 1_800_000_000 }
+		const w = await world(issuer, clock)
+		await w.deployAs('refused', contract, { confirm: false })
+		expect(await rotateWorkloadKeys(w.deps)).toEqual({ written: 0, confirmed: 2, busy: 0, failed: 0 })
+		expect(w.running.writes).toEqual([])
+	})
+
+	test('a run an older Control settled after the record was written makes the pass rebuild the record from the runs', async () => {
+		const issuer = new RecordingIssuer()
+		const clock = { now: 1_800_000_000 }
+		const w = await world(issuer, clock)
+		await w.deployAs('succeeded')
+		clock.now += 60
+		// This Control started the run and recorded its slots; an older instance finished it: no `deployed_at`.
+		const settled = await w.harness.repositories.runs.createRun({
+			id: uuidv7(),
+			appId: 'notes',
+			env: 'prod',
+			ref: 'refs/heads/main',
+			trigger: 'manual',
+			actor: 'user:test',
+		})
+		await w.harness.d1.prepare(`UPDATE runs SET status = 'succeeded', external_run_id = 'settled', migration_barrier = 0, finished_at = ?,
+			snapshot_json = ?, handed_workload_variables = ? WHERE id = ?`).bind(
+			clock.now,
+			JSON.stringify({ version: 1, contract, migrations: [], checker: '0.9.0' }),
+			JSON.stringify(handedWorkloadSlots('notes', 'prod', contract)),
+			settled.id,
+		).run()
+		clock.now += MAX_KEY_LIFETIME_SECONDS - 10 * DAY
+		const info = spyOn(console, 'info').mockImplementation(() => {})
+		try {
+			expect(await rotateWorkloadKeys(w.deps)).toEqual({ written: 2, confirmed: 0, busy: 0, failed: 0 })
+		} finally {
+			info.mockRestore()
+		}
+		expect(await w.harness.repositories.runs.getRunningVersion('notes', 'prod')).toMatchObject({ runId: settled.id, candidates: [] })
+	})
+
+	test("a rebuild that had to guess a run's keys from the approved contract renews them and stores nothing", async () => {
+		const issuer = new RecordingIssuer()
+		const clock = { now: 1_800_000_000 }
+		const w = await world(issuer, clock)
+		await w.deploy()
+		// As an older Control left it, with a snapshot this release cannot read.
+		await w.harness.d1.prepare("UPDATE runs SET handed_workload_variables = NULL, deployed_at = 0, snapshot_json = 'not a snapshot'").run()
+		await w.harness.d1.prepare('DELETE FROM app_env_running_versions').run()
+		clock.now += MAX_KEY_LIFETIME_SECONDS - 10 * DAY
+		const warn = spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			expect(await rotateWorkloadKeys(w.deps)).toEqual({ written: 2, confirmed: 0, busy: 0, failed: 0 })
+			expect(warn.mock.calls.map((call) => call.join(' ')).join('\n')).toContain('has no readable snapshot')
+		} finally {
+			warn.mockRestore()
+		}
+		expect(await w.harness.repositories.runs.getRunningVersion('notes', 'prod')).toBeNull()
+		expect(queryRows(w.harness.sqlite, 'SELECT handed_workload_variables FROM runs')).toEqual([{ handed_workload_variables: null }])
 	})
 
 	test('a provider that writes no managed credential renews nothing', () => {

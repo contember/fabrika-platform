@@ -1328,7 +1328,7 @@ describe('workload keys from the approved contract', () => {
 		}
 		const records = () => queryRows(w.sqlite, "SELECT kind, name FROM app_env_workload_credentials WHERE env = 'stage'")
 		const first = await run({ state: 'succeeded' })
-		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toEqual({ runId: first, candidates: [] })
+		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toMatchObject({ runId: first, candidates: [] })
 		expect(JSON.parse((await w.db.runs.getRun(first))?.handed_workload_variables ?? 'null')).toEqual([
 			{ kind: 'job', name: 'nightly', variables: ['FABRIKA_JOB_NIGHTLY_KEY'] },
 		])
@@ -1338,26 +1338,26 @@ describe('workload keys from the approved contract', () => {
 		const dry = await run({ state: 'succeeded' }, true)
 		expect((await w.db.runs.getRun(dry))?.handed_workload_variables).toBe('[]')
 		expect((await w.db.runs.getRun(dry))?.deployed_at).toBeNull()
-		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toEqual({ runId: first, candidates: [] })
+		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toMatchObject({ runId: first, candidates: [] })
 
 		// The provider deployed, and IAM refused the schema afterwards: the run failed, and its version runs.
 		refuseSchema = true
 		const refused = await run({ state: 'succeeded' })
 		refuseSchema = false
 		expect((await w.db.runs.getRun(refused))?.status).toBe('failed')
-		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toEqual({ runId: refused, candidates: [] })
+		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toMatchObject({ runId: refused, candidates: [] })
 
 		w.contract = BASE
 		const failed = await run({ state: 'failed' })
-		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toEqual({ runId: refused, candidates: [failed] })
+		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toMatchObject({ runId: refused, candidates: [failed] })
 		expect(records()).toEqual([{ kind: 'job', name: 'nightly' }])
 		// A failure the provider says changed nothing is no candidate; a second ambiguous one joins the first.
 		await run({ state: 'failed', untouched: true })
 		const again = await run({ state: 'failed' })
-		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toEqual({ runId: refused, candidates: [failed, again] })
+		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toMatchObject({ runId: refused, candidates: [failed, again] })
 
 		const last = await run({ state: 'succeeded' })
-		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toEqual({ runId: last, candidates: [] })
+		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toMatchObject({ runId: last, candidates: [] })
 		expect((await w.db.runs.getRun(last))?.deployed_at).not.toBeNull()
 		expect(records()).toEqual([])
 		expect(queryRows(w.sqlite, "SELECT label FROM vault WHERE label LIKE 'platform:workload-key:%'")).toEqual([])

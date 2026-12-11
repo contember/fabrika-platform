@@ -6,17 +6,20 @@
 // logged and never returned over the API.
 
 import {
+	type AppEnvironment,
 	appEnvironmentId,
 	connectVariables,
 	type ContractArtifact,
 	contractWorkloads,
 	MAX_KEY_LIFETIME_SECONDS,
 	type OwnWorkloadKind,
+	parseAppEnvironmentId,
 	workloadKeyVariable,
 } from '@fabrika/auth-core'
+import type { DeployLocks } from '@fabrika/platform'
 import type { HandedWorkloadSlot, WorkloadCredentialRepository, WorkloadCredentialRow } from './db'
 import { iamProvisioningClient, type IamProvisioningOptions } from './iam-provisioning'
-import type { LeaseFence } from './lease'
+import { acquireLease, type LeaseFence, runLeaseKey } from './lease'
 import type { Vault, VaultSecretPurpose } from './vault'
 
 export type WorkloadKind = OwnWorkloadKind
@@ -64,8 +67,9 @@ export interface WorkloadCredentialsPort {
 	 */
 	reconcile(appId: string, env: string, artifact: ContractArtifact | null, options: WorkloadKeyReconcileOptions): Promise<HandedWorkloadKeys>
 	/**
-	 * Once a provider deploy succeeded: drop every record none of `running` names, revoking a dropped import's connector
-	 * key at its owner first (`through` the recorded key). A failed revocation throws and keeps the record.
+	 * Once a provider deploy succeeded: drop every record none of `running` names. A dropped import's record goes with its
+	 * revocation queued in the same write, then IAM is asked to revoke the pair's keys up to the recorded one (`through`);
+	 * one IAM does not confirm stays queued for the maintenance pass, and this throws.
 	 */
 	retire(appId: string, env: string, running: readonly HandedWorkloadSlot[], fence: () => LeaseFence): Promise<void>
 	/**
@@ -76,11 +80,13 @@ export interface WorkloadCredentialsPort {
 	 */
 	renew(appId: string, env: string, slots: readonly HandedWorkloadSlot[], fence: () => LeaseFence): Promise<readonly PendingWorkloadKey[]>
 	/**
-	 * Delete every workload-key copy in the vault, sealed at or before `createdBefore`, that no record names: a crash
-	 * between sealing a newly issued key and recording it, or between dropping a record and its copy, leaves one. Answers
-	 * how many it deleted.
+	 * Delete every workload-key copy in the vault, sealed at or before `createdBefore`, that no record names, each under
+	 * its environment's lease (one a run holds is left to a later pass): a crash between sealing a newly issued key and
+	 * recording it, or between dropping a record and its copy, leaves one. Answers how many it deleted.
 	 */
-	sweepOrphanedCopies(createdBefore: number): Promise<number>
+	sweepOrphanedCopies(createdBefore: number, locks: DeployLocks): Promise<number>
+	/** Revoke each queued connector revocation at its owner; one IAM does not confirm stays queued. */
+	retryRevocations(): Promise<{ readonly revoked: number; readonly failed: number }>
 	/** Record that the running version holds these keys; a record since replaced by another key is left as it is. */
 	confirm(appId: string, env: string, keys: readonly PendingWorkloadKey[]): Promise<void>
 }
@@ -124,6 +130,12 @@ export interface WorkloadKeyReconcileOptions extends KeyReconcileOptions {
 }
 
 const WORKLOAD_KEY_LABEL_PREFIX = 'platform:workload-key:'
+
+/** The environment a workload key's vault label names (`platform:workload-key:<app>@<env>:<kind>:<name>`). */
+function workloadKeyEnvironment(label: string): AppEnvironment | null {
+	if (!label.startsWith(WORKLOAD_KEY_LABEL_PREFIX)) return null
+	return parseAppEnvironmentId(label.slice(WORKLOAD_KEY_LABEL_PREFIX.length).split(':', 1)[0] ?? '')
+}
 
 /** The `{ scope, label }` a workload key is sealed under — the only record of which workload owns its vault row. */
 export function workloadKeyPurpose(appId: string, env: string, kind: CredentialKind, name: string): VaultSecretPurpose {
@@ -208,7 +220,10 @@ function credentialSlot(appId: string, env: string, slot: HandedWorkloadSlot): C
 
 export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 	constructor(
-		private readonly records: Pick<WorkloadCredentialRepository, 'list' | 'put' | 'delete' | 'markHandedBy' | 'confirm' | 'referencesVaultRow'>,
+		private readonly records: Pick<
+			WorkloadCredentialRepository,
+			'list' | 'put' | 'drop' | 'markHandedBy' | 'confirm' | 'referencesVaultRow' | 'listRevocations' | 'deleteRevocation'
+		>,
 		private readonly vault: () => Promise<Vault>,
 		private readonly issuer: WorkloadKeyIssuer,
 		private readonly now: () => number = () => Math.floor(Date.now() / 1000),
@@ -240,26 +255,57 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 		const dropped = recorded.filter((row) => !running.some((slot) => slot.kind === row.kind && slot.name === row.name))
 		if (dropped.length === 0) return
 		const vault = await this.vault()
-		// IAM revokes the keys of a job, webhook or public procedure the reconciled schema no longer declares. An import
-		// removed here is still declared by its owner, so Control revokes the pair's keys itself, before it forgets the
-		// record: a failed revocation keeps the record, and the next success revokes again.
 		for (const row of dropped) {
-			if (row.kind === 'app') {
-				await this.issuer.revoke({ app: appEnvironmentId(row.name, env), kind: 'app', name: appId, through: row.credential_id })
-			}
-			if (!(await this.records.delete(appId, env, row.kind, row.name, fence()))) {
+			if (!(await this.records.drop(row, fence(), this.now()))) {
 				throw new Error(`the record of the ${row.kind} '${row.name}' was not dropped: the lease was lost`)
 			}
 			await vault.delete(row.value_ref)
 		}
+		const revocations = await this.retryRevocations()
+		if (revocations.failed > 0) {
+			throw new Error(`IAM did not confirm ${revocations.failed} connector key revocation(s); the maintenance pass retries them`)
+		}
 	}
 
-	async sweepOrphanedCopies(createdBefore: number): Promise<number> {
+	async retryRevocations(): Promise<{ readonly revoked: number; readonly failed: number }> {
+		let revoked = 0
+		let failed = 0
+		// IAM revokes the keys of a job, webhook or public procedure the reconciled schema no longer declares. A dropped
+		// import is still declared by its owner, so Control revokes the pair's keys itself.
+		for (const revocation of await this.records.listRevocations()) {
+			try {
+				await this.issuer.revoke({
+					app: appEnvironmentId(revocation.owner, revocation.env),
+					kind: 'app',
+					name: revocation.app_id,
+					through: revocation.through,
+				})
+			} catch {
+				failed++
+				continue
+			}
+			await this.records.deleteRevocation(revocation)
+			revoked++
+		}
+		return { revoked, failed }
+	}
+
+	async sweepOrphanedCopies(createdBefore: number, locks: DeployLocks): Promise<number> {
 		const vault = await this.vault()
 		let deleted = 0
 		for (const sealed of await vault.listSealed('platform', WORKLOAD_KEY_LABEL_PREFIX, createdBefore)) {
-			if (await this.records.referencesVaultRow(sealed.ref)) continue
-			if (await vault.delete(sealed.ref)) deleted++
+			const environment = workloadKeyEnvironment(sealed.label)
+			if (environment === null) continue
+			// Every issuance seals and records under its environment's lease: holding it, no copy is on its way to a record.
+			const lease = await acquireLease(locks, runLeaseKey(environment.app, environment.env))
+			if (lease === null) continue
+			try {
+				if (await this.records.referencesVaultRow(sealed.ref)) continue
+				lease.assertHeld()
+				if (await vault.delete(sealed.ref)) deleted++
+			} finally {
+				await lease.release()
+			}
 		}
 		return deleted
 	}

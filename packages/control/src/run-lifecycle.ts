@@ -1994,15 +1994,10 @@ function relaysMail(deps: Pick<RunDeps, 'provider' | 'mailRelay'>, appEnv: AppEn
 }
 
 /**
- * Revoke the relay keys of an environment whose version now runs without the relay. Only a succeeded run does: until
- * its version runs, the previous one sends with its key. `appEnv` is the run's own publication, which no other run can
- * replace before this one settles. A failure leaves the keys to their expiry or the next succeeded run.
- */
-/**
  * The provider deployed the run's version, though a later step may still fail the run: record it (`deployed_at`), make
  * it the version the environment runs outside a `dev` environment, and drop the workload key records it does not name.
- * A dry run (no migration barrier recorded) and a run an older Control started (no slots recorded) change nothing; a
- * workspace's bootstrap drops nothing, since the environment's other sandboxes may hold those keys.
+ * A dry run (no migration barrier recorded) records nothing. A workspace's bootstrap and a run an older Control started
+ * (no slots recorded) drop nothing: the environment's other sandboxes, or a version Control cannot name, may hold them.
  */
 async function recordDeployedVersion(
 	deps: Pick<RunDeps, 'repositories' | 'workloadCredentials'>,
@@ -2025,6 +2020,11 @@ async function recordDeployedVersion(
 	}
 }
 
+/**
+ * Revoke the relay keys of an environment whose version now runs without the relay. Only a succeeded run does: until
+ * its version runs, the previous one sends with its key. `appEnv` is the run's own publication, which no other run can
+ * replace before this one settles. A failure leaves the keys to their expiry or the next succeeded run.
+ */
 async function retirePlatformKeys(
 	deps: Pick<RunDeps, 'platformTransport' | 'provider' | 'mailRelay'>,
 	appEnv: AppEnvRow,
@@ -2335,7 +2335,7 @@ export async function settleRunCancellation(
 }
 
 export async function cancelDeploy(
-	deps: Pick<RunDeps, 'repositories' | 'provider' | 'lock' | 'leaseClock' | 'platformTransport' | 'iamSchema' | 'runLogs'>,
+	deps: Pick<RunDeps, 'repositories' | 'provider' | 'lock' | 'leaseClock' | 'platformTransport' | 'iamSchema' | 'runLogs' | 'workloadCredentials'>,
 	run: RunRow,
 ): Promise<void> {
 	const cancelling = await deps.repositories.runs.requestRunCancellation(run.id)

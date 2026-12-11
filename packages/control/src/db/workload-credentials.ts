@@ -35,6 +35,14 @@ export interface ExpiringWorkloadKey {
 	expires_at: number
 }
 
+/** A dropped import's connector keys at its owner `owner`, to be revoked up to the credential `through`. */
+export interface WorkloadKeyRevocation {
+	app_id: string
+	env: string
+	owner: string
+	through: string
+}
+
 /** An environment with a workload key the maintenance pass has to renew or hand to its running version. */
 export interface DueWorkloadKeyEnvironment {
 	app_id: string
@@ -104,18 +112,49 @@ export class WorkloadCredentialRepository {
 		return (results[1]?.results.length ?? 0) > 0
 	}
 
-	/** Forget the record of one workload, fenced on the environment's lease like `put`; `false` when the lease was lost. */
-	async delete(appId: string, env: string, kind: WorkloadCredentialRow['kind'], name: string, fence: LeaseFence): Promise<boolean> {
-		const lease = this.lease(appId, env, fence)
+	/**
+	 * Forget the record `row`, fenced on the environment's lease like `put`; `false` when the lease was lost. A connector
+	 * record (kind `app`) queues the revocation of its pair's keys at the owner, up to the recorded one, in the same batch:
+	 * once the record is gone no deploy can hand that key again, and the queue survives a failed revocation.
+	 */
+	async drop(row: Pick<WorkloadCredentialRow, 'app_id' | 'env' | 'kind' | 'name' | 'credential_id'>, fence: LeaseFence, at: number): Promise<boolean> {
+		const lease = this.lease(row.app_id, row.env, fence)
 		const results = await this.d1.batch([
 			lease.lock,
 			this.d1
-				.prepare(`DELETE FROM app_env_workload_credentials WHERE app_id = ? AND env = ? AND kind = ? AND name = ? AND ${lease.exists} RETURNING name`)
-				.bind(appId, env, kind, name, ...lease.binds),
+				.prepare(`DELETE FROM app_env_workload_credentials
+					WHERE app_id = ? AND env = ? AND kind = ? AND name = ? AND credential_id = ? AND ${lease.exists} RETURNING name`)
+				.bind(row.app_id, row.env, row.kind, row.name, row.credential_id, ...lease.binds),
+			...(row.kind === 'app'
+				? [
+					this.d1
+						.prepare(`INSERT INTO app_env_workload_key_revocations (app_id, env, owner, through, created_at)
+							SELECT ?, ?, ?, ?, ? WHERE ${lease.exists}
+							AND NOT EXISTS (SELECT 1 FROM app_env_workload_credentials WHERE app_id = ? AND env = ? AND kind = 'app' AND name = ?)
+							ON CONFLICT DO NOTHING`)
+						.bind(row.app_id, row.env, row.name, row.credential_id, at, ...lease.binds, row.app_id, row.env, row.name),
+				]
+				: []),
 			// The lease row tells a lost lease from a record that was gone already.
 			this.d1.prepare('SELECT 1 AS held FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?').bind(...lease.binds),
 		])
-		return (results[2]?.results.length ?? 0) > 0
+		return (results.at(-1)?.results.length ?? 0) > 0
+	}
+
+	/** Every connector revocation a dropped import still waits for. */
+	async listRevocations(): Promise<WorkloadKeyRevocation[]> {
+		const { results } = await this.d1
+			.prepare('SELECT app_id, env, owner, through FROM app_env_workload_key_revocations ORDER BY created_at, app_id, env, owner')
+			.all<WorkloadKeyRevocation>()
+		return results
+	}
+
+	/** IAM confirmed the revocation: it is done. */
+	async deleteRevocation(revocation: WorkloadKeyRevocation): Promise<void> {
+		await this.d1
+			.prepare('DELETE FROM app_env_workload_key_revocations WHERE app_id = ? AND env = ? AND owner = ? AND through = ?')
+			.bind(revocation.app_id, revocation.env, revocation.owner, revocation.through)
+			.run()
 	}
 
 	/** Whether any record names the vault row `ref`: one no record names is a copy a crashed issuance left behind. */

@@ -1063,9 +1063,18 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		await keys.confirm('acme', 'prod', 'job', 'sweep', 'key-2')
 		expect(await keys.list('acme', 'prod')).toEqual([{ ...renewed, pending: 0, handed_by: null, held_expires_at: null }])
 		expect(await keys.listDue(at + 15 * 86_400)).toEqual([])
-		expect(await keys.delete('acme', 'prod', 'job', 'sweep', { holder: 'another holder', nowMs: Date.now() })).toBe(false)
-		expect(await keys.delete('acme', 'prod', 'job', 'sweep', lease.fence())).toBe(true)
+		const recorded = { ...renewed, credential_id: 'key-2' }
+		expect(await keys.drop(recorded, { holder: 'another holder', nowMs: Date.now() }, at)).toBe(false)
+		expect(await keys.drop(recorded, lease.fence(), at)).toBe(true)
 		expect(await keys.list('acme', 'prod')).toEqual([])
+		// A connector record goes with its revocation queued in the same write.
+		const connector: WorkloadCredentialRow = { ...row, kind: 'app', name: 'catalog', value_ref: 'ref-3', credential_id: 'key-3' }
+		expect(await keys.put(connector, null, lease.fence())).toBe(true)
+		expect(await keys.drop(connector, lease.fence(), at)).toBe(true)
+		const queued = { app_id: 'acme', env: 'prod', owner: 'catalog', through: 'key-3' }
+		expect(await keys.listRevocations()).toEqual([queued])
+		await keys.deleteRevocation(queued)
+		expect(await keys.listRevocations()).toEqual([])
 		await lease.release()
 	})
 
@@ -1080,6 +1089,7 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 			const run = await db.runs.createRun({ id: uuidv7(), appId: 'acme', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
 			await raw.prepare("UPDATE runs SET status = 'running' WHERE id = ?").bind(run.id).run()
 			expect(await db.runs.recordHandedWorkloadVariables(run.id, slots, lease.fence())).toBe(true)
+			expect(await db.runs.recordRunMigrationBarrier(run.id, false, lease.fence())).toBe(true)
 			await db.runs.recordInitialRunExternalId(run.id, `ext-${run.id}`, undefined, lease.fence())
 			return run.id
 		}
@@ -1090,20 +1100,32 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect(await db.runs.markRunFinished(failed, 'failed', 1, lease.fence())).toBe(true)
 		const untouched = await started()
 		expect(await db.runs.markRunFinished(untouched, 'failed', 1, lease.fence(), true)).toBe(true)
-		expect(await db.runs.getRunningVersion('acme', 'prod')).toEqual({ runId: first, candidates: [failed] })
-		expect(await db.runs.hasUnrecordedRunAfter('acme', 'prod', first)).toBe(false)
+		const recorded = await db.runs.getRunningVersion('acme', 'prod')
+		expect(recorded).toMatchObject({ runId: first, candidates: [failed] })
+		const since = recorded?.recordedAt ?? 0
+		expect(await db.runs.hasUnrecordedRunAfter('acme', 'prod', since)).toBe(false)
 		const history = await db.runs.listRunningVersionHistory('acme', 'prod')
 		expect(history.running?.id).toBe(first)
 		expect(history.candidates.map((run) => run.id)).toEqual([failed])
 		// A run an older Control started records no slots: the record is rebuilt.
 		const older = await db.runs.createRun({ id: uuidv7(), appId: 'acme', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
-		await raw.prepare("UPDATE runs SET status = 'succeeded', external_run_id = 'ext-older' WHERE id = ?").bind(older.id).run()
-		expect(await db.runs.hasUnrecordedRunAfter('acme', 'prod', first)).toBe(true)
+		await raw.prepare(
+			"UPDATE runs SET status = 'succeeded', external_run_id = 'ext-older', migration_barrier = 0, snapshot_json = '{}', finished_at = ? WHERE id = ?",
+		).bind(
+			since,
+			older.id,
+		).run()
+		expect(await db.runs.hasUnrecordedRunAfter('acme', 'prod', since)).toBe(true)
+		// The history follows when versions went live, not when runs were created: `first` went live after `older` finished.
+		await raw.prepare('UPDATE runs SET deployed_at = ? WHERE id = ?').bind(since + 10, first).run()
+		expect((await db.runs.listRunningVersionHistory('acme', 'prod')).running?.id).toBe(first)
+		await raw.prepare('UPDATE runs SET deployed_at = ? WHERE id = ?').bind(since - 10, first).run()
+		expect((await db.runs.listRunningVersionHistory('acme', 'prod')).running?.id).toBe(older.id)
 		expect(await db.runs.storeRunningVersion('acme', 'prod', { runId: older.id, slots }, [], { holder: 'another holder', nowMs: Date.now() })).toBe(
 			false,
 		)
 		expect(await db.runs.storeRunningVersion('acme', 'prod', { runId: older.id, slots }, [], lease.fence())).toBe(true)
-		expect(await db.runs.getRunningVersion('acme', 'prod')).toEqual({ runId: older.id, candidates: [] })
+		expect(await db.runs.getRunningVersion('acme', 'prod')).toMatchObject({ runId: older.id, candidates: [] })
 		expect((await db.runs.getRun(older.id))?.handed_workload_variables).toBe(JSON.stringify(slots))
 		// A later provider success clears the candidates even outside the pointer (a `dev` environment's).
 		const next = await started()
@@ -1111,7 +1133,7 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect((await db.runs.getRunningVersion('acme', 'prod'))?.candidates).toEqual([next])
 		const last = await started()
 		expect(await db.runs.recordProviderSucceeded(last, lease.fence(), false)).toBe(true)
-		expect(await db.runs.getRunningVersion('acme', 'prod')).toEqual({ runId: older.id, candidates: [] })
+		expect(await db.runs.getRunningVersion('acme', 'prod')).toMatchObject({ runId: older.id, candidates: [] })
 		await lease.release()
 	})
 

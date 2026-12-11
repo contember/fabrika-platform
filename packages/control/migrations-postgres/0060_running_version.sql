@@ -7,6 +7,10 @@
 -- `app_env_running_candidates` each later run that reached the provider and failed without the provider saying it
 -- changed nothing: any of them may be the version that runs. An environment without a row has its record rebuilt from
 -- its runs by the first renewal, so no row needs an upgrade step here.
+--
+-- `app_env_workload_key_revocations` holds the connector keys a dropped import still has at its owner: the record is
+-- deleted and the revocation queued in one batch, so a revoked key is never handed again, and the queue is retried
+-- until IAM confirms (`through`: revoke the pair's keys up to this credential).
 ALTER TABLE runs ADD COLUMN handed_workload_variables TEXT;
 ALTER TABLE runs ADD COLUMN deployed_at INTEGER;
 UPDATE runs SET deployed_at = 0 WHERE status = 'succeeded' AND snapshot_json IS NOT NULL;
@@ -23,5 +27,14 @@ CREATE TABLE app_env_running_candidates (
 	env    TEXT NOT NULL,
 	run_id TEXT NOT NULL,
 	PRIMARY KEY (app_id, env, run_id),
+	FOREIGN KEY (app_id, env) REFERENCES app_envs(app_id, env) ON DELETE CASCADE
+);
+CREATE TABLE app_env_workload_key_revocations (
+	app_id     TEXT NOT NULL,
+	env        TEXT NOT NULL,
+	owner      TEXT NOT NULL,
+	through    TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (app_id, env, owner, through),
 	FOREIGN KEY (app_id, env) REFERENCES app_envs(app_id, env) ON DELETE CASCADE
 );

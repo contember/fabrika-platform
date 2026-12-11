@@ -118,7 +118,9 @@ async function rotateEnvironment(
 /**
  * The slots each version the environment may run reads its keys from: the recorded running run's and each candidate's
  * (a failed run that reached its provider). The record is rebuilt from the runs when there is none (an installation
- * upgraded to it), when a run it names recorded no slots, or when an older Control instance ran a deploy after it.
+ * upgraded to it), when a run it names recorded no slots, or when a run an older Control instance started or settled
+ * finished since it was written. A rebuild that had to guess a run's slots (its snapshot unreadable) is used for this
+ * pass only and not stored, so the next pass reads the runs again.
  */
 async function runningSlots(
 	deps: WorkloadKeyRotationDeps,
@@ -127,7 +129,7 @@ async function runningSlots(
 ): Promise<readonly (readonly HandedWorkloadSlot[])[]> {
 	const runs = deps.repositories.runs
 	const recorded = await runs.getRunningVersion(row.app_id, row.env)
-	if (recorded !== null && !(await runs.hasUnrecordedRunAfter(row.app_id, row.env, recorded.runId))) {
+	if (recorded !== null && !(await runs.hasUnrecordedRunAfter(row.app_id, row.env, recorded.recordedAt))) {
 		const sets: (readonly HandedWorkloadSlot[])[] = []
 		for (const runId of [recorded.runId, ...recorded.candidates]) {
 			const slots = parseHandedWorkloadVariables((await runs.getRun(runId))?.handed_workload_variables ?? null)
@@ -137,32 +139,42 @@ async function runningSlots(
 		if (sets.length === 1 + recorded.candidates.length) return sets
 	}
 	const history = await runs.listRunningVersionHistory(row.app_id, row.env)
-	const candidates = await Promise.all(history.candidates.map(async (run) => ({ runId: run.id, slots: await slotsOfRun(deps, row, run) })))
+	const candidates = await Promise.all(history.candidates.map(async (run) => ({ runId: run.id, ...(await slotsOfRun(deps, row, run)) })))
 	if (history.running === null) {
 		// Nothing deployed that Control knows of: the approved contract names what a deploy would hand.
 		return [handedWorkloadSlots(row.app_id, row.env, approvedProviderAccess(row).access?.contract ?? null), ...candidates.map((run) => run.slots)]
 	}
-	const running = { runId: history.running.id, slots: await slotsOfRun(deps, row, history.running) }
+	const running = { runId: history.running.id, ...(await slotsOfRun(deps, row, history.running)) }
+	const sets = [running.slots, ...candidates.map((run) => run.slots)]
+	if (running.guessed || candidates.some((run) => run.guessed)) return sets
 	if (!(await runs.storeRunningVersion(row.app_id, row.env, running, candidates, lease.fence()))) {
 		lease.assertWritten(false)
 	}
 	console.info(`workload keys: rebuilt the running version of ${row.app_id}/${row.env} from its runs (${candidates.length} candidate(s))`)
-	return [running.slots, ...candidates.map((run) => run.slots)]
-}
-
-/** The slots a run handed: as it recorded them, else as its stored snapshot's contract names them. */
-async function slotsOfRun(deps: WorkloadKeyRotationDeps, row: AppEnvRow, run: RunRow): Promise<readonly HandedWorkloadSlot[]> {
-	const recorded = parseHandedWorkloadVariables(run.handed_workload_variables)
-	if (recorded !== null) return recorded
-	const snapshot = run.snapshot_json === null ? null : readableSnapshot(await deps.repositories.runs.document(run.snapshot_json))
-	if (snapshot !== null) return handedWorkloadSlots(row.app_id, row.env, snapshot.contract)
-	console.warn(`workload keys: run ${run.id} of ${row.app_id}/${row.env} has no readable snapshot; its keys are read from the approved contract`)
-	return handedWorkloadSlots(row.app_id, row.env, approvedProviderAccess(row).access?.contract ?? null)
+	return sets
 }
 
 /**
- * One slot per record, with the variables every version reads it under. A variable two records claim is written by
- * neither: the versions disagree about which key it holds, and the deploy that settles it hands the right one.
+ * The slots a run handed: as it recorded them, else as its stored snapshot's contract names them, else (guessed) as the
+ * approved contract does.
+ */
+async function slotsOfRun(
+	deps: WorkloadKeyRotationDeps,
+	row: AppEnvRow,
+	run: RunRow,
+): Promise<{ readonly slots: readonly HandedWorkloadSlot[]; readonly guessed: boolean }> {
+	const recorded = parseHandedWorkloadVariables(run.handed_workload_variables)
+	if (recorded !== null) return { slots: recorded, guessed: false }
+	const snapshot = run.snapshot_json === null ? null : readableSnapshot(await deps.repositories.runs.document(run.snapshot_json))
+	if (snapshot !== null) return { slots: handedWorkloadSlots(row.app_id, row.env, snapshot.contract), guessed: false }
+	console.warn(`workload keys: run ${run.id} of ${row.app_id}/${row.env} has no readable snapshot; its keys are read from the approved contract`)
+	return { slots: handedWorkloadSlots(row.app_id, row.env, approvedProviderAccess(row).access?.contract ?? null), guessed: true }
+}
+
+/**
+ * One slot per record, with the variables every version reads it under. A record whose variable another record also
+ * claims is left out: the versions disagree about which key that variable holds, so the pass neither renews nor confirms
+ * it, its held key keeps its expiry warning, and the deploy that settles which version runs hands the right one.
  */
 function unionOfSlots(appId: string, env: string, sets: readonly (readonly HandedWorkloadSlot[])[]): HandedWorkloadSlot[] {
 	const records = new Map<string, { readonly kind: HandedWorkloadSlot['kind']; readonly name: string; readonly variables: Set<string> }>()
@@ -176,15 +188,15 @@ function unionOfSlots(appId: string, env: string, sets: readonly (readonly Hande
 			owners.set(variable, (owners.get(variable) ?? new Set<string>()).add(record))
 		}
 	}
-	const contested = new Set([...owners].filter(([, claimed]) => claimed.size > 1).map(([variable]) => variable))
+	const contested = new Set([...owners.values()].filter((claimed) => claimed.size > 1).flatMap((claimed) => [...claimed]))
 	if (contested.size > 0) {
 		console.warn(
-			`workload keys: ${appId}/${env}: ${contested.size} variable(s) name different keys in the versions that may run; left to the next deploy`,
+			`workload keys: ${appId}/${env}: ${contested.size} key(s) share a variable with another key in the versions that may run; left to the next deploy`,
 		)
 	}
-	return [...records.values()].map((entry) => ({
+	return [...records].filter(([record]) => !contested.has(record)).map(([, entry]) => ({
 		kind: entry.kind,
 		name: entry.name,
-		variables: [...entry.variables].filter((variable) => !contested.has(variable)),
+		variables: [...entry.variables],
 	}))
 }

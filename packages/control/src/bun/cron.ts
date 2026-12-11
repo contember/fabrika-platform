@@ -21,7 +21,16 @@ import { runMaintenance } from '../cron'
 import { devSandboxDepsOf, maintainDevSandboxes } from '../dev/service'
 import { reconcileProviderRuns } from '../provider-reconcile'
 import { operationDeploys } from '../run-lifecycle'
-import { buildRunDeps, iamSchemaDeps, locks, operationsReleaseDeps, opsTransportDeps, platformTransportDeps, repositories } from '../services'
+import {
+	buildRunDeps,
+	iamSchemaDeps,
+	locks,
+	operationsReleaseDeps,
+	opsTransportDeps,
+	platformTransportDeps,
+	repositories,
+	workloadCredentialDeps,
+} from '../services'
 import type { Runtime } from './runtime'
 
 async function main(createRuntime: () => Runtime): Promise<void> {
@@ -52,6 +61,7 @@ async function main(createRuntime: () => Runtime): Promise<void> {
 					operations: operationsReleaseDeps(runtime.env),
 					...platformTransportDeps(runtime.env),
 					...iamSchemaDeps(runtime.env),
+					...workloadCredentialDeps(runtime.env),
 				}),
 			// A provider with workspace sandboxes parks and removes them.
 			...(sandboxes === undefined ? {} : { devIdle: () => maintainDevSandboxes(sandboxes, Math.floor(Date.now() / 1000)) }),
