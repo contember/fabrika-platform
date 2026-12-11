@@ -250,6 +250,15 @@ export const provisionKeyKind = requestKind<KeyInput, KeyBefore, AskedKey>({
 		// IAM issues at most one key per request id, so what it holds under it is this execution's.
 		const issued = await keys.requested(row.id)
 		if (issued === null) return { state: 'failed', error: 'IAM issued no key under this request, so none was issued; ask again if it is still needed' }
+		// IAM dropped its copy: the key was issued, then expired, revoked or rotated. Withdraw a delivery the interrupted
+		// execution left and revoke the key, so a rotated secret is not left live with nobody tracking it.
+		if (issued.jwe === null) {
+			const deliveries = c.repositories.approvalRequestDeliveries
+			await deliveries.expire(row.id)
+			await keys.revoke(issued.principalId)
+			await deliveries.markRevoked(row.id)
+			return { state: 'executed', result: resultOf(input, issued.principalId) }
+		}
 		await c.repositories.approvalRequestDeliveries.put({
 			requestId: row.id,
 			principalId: issued.principalId,

@@ -149,6 +149,8 @@ function boundsKeyExpiry(c: AdminContext): boolean {
 /** A key with its service principal and grant, checked and written as statements of one transaction, with their records. */
 interface ProvisionPlan {
 	readonly principalId: string
+	/** The credential the plan writes: the one whose secret `apiKey` is. */
+	readonly credentialId: string
 	readonly apiKey: string
 	readonly statements: SqlStatement[]
 	/** Where the key's grant acts, which the `credentials` mode judges. */
@@ -189,6 +191,7 @@ async function planProvision(c: AdminContext, input: ProvisionApiKeyRequest, rec
 	// CF client_id), its grant, the bound credential and their records, in one transaction. Shown once.
 	const principalId = uuidv7()
 	const grantId = uuidv7()
+	const credentialId = uuidv7()
 	const apiKey = `${API_KEY_PREFIX}${generateToken()}`
 	const { principals, grants, credentials, audit } = c.services.repositories
 	const statements = [
@@ -203,7 +206,7 @@ async function planProvision(c: AdminContext, input: ProvisionApiKeyRequest, rec
 			grantedBy: c.admin.id,
 			expiresAt,
 		}),
-		...credentials.credentialStatements(uuidv7(), {
+		...credentials.credentialStatements(credentialId, {
 			tokenHash: await hashToken(apiKey),
 			label,
 			principalId,
@@ -237,7 +240,7 @@ async function planProvision(c: AdminContext, input: ProvisionApiKeyRequest, rec
 			},
 		})),
 	]
-	return { principalId, apiKey, statements, reach: grantReach(app, scope.scopeType, scope.scopeValues) }
+	return { principalId, credentialId, apiKey, statements, reach: grantReach(app, scope.scopeType, scope.scopeValues) }
 }
 
 /** Where a grant at `app` acts: globally, or in each of its scope values. */
@@ -291,6 +294,7 @@ export async function provisionRequestedApiKeyUseCase(c: AdminContext, input: Pr
 			credentials.requestedKeyStatement({
 				approval_request_id: input.approvalRequest.id,
 				principal_id: plan.principalId,
+				credential_id: plan.credentialId,
 				input_digest: digest,
 				jwe,
 				expires_at: input.expiresAt,
@@ -305,10 +309,23 @@ export async function provisionRequestedApiKeyUseCase(c: AdminContext, input: Pr
 	return { principalId: plan.principalId, jwe, expiresAt: input.expiresAt }
 }
 
-/** The key an approval request issued, for Control's follow of an execution it did not see end. */
+/**
+ * The key an approval request issued, for Control's follow of an execution it did not see end. `jwe` is null once IAM
+ * dropped its copy: the key was issued, and was fetched, or its secret no longer authenticates.
+ */
 export async function requestedApiKeyUseCase(c: AdminContext, input: RequestedApiKeyInput): Promise<RequestedApiKeyResponse> {
 	const issued = await c.services.repositories.credentials.getRequestedKey(input.approvalRequestId)
 	return { key: issued === null ? null : { principalId: issued.principal_id, jwe: issued.jwe, expiresAt: issued.expires_at } }
+}
+
+/**
+ * Control reports that the requester fetched the key an approval request issued, so IAM drops its own copy (ADR-0083 §8).
+ * The provisioning key only, as Control holds it. Like a prune it writes no change record: the copy grants nothing.
+ */
+export async function requestedApiKeyFetchedUseCase(c: AdminContext, input: RequestedApiKeyInput): Promise<OkResponse> {
+	if (c.admin.id !== PROVISIONING_ADMIN_ID) return fail(403, 'only Control reports a requested key fetched, with the provisioning key')
+	await c.services.repositories.credentials.clearRequestedKey(input.approvalRequestId)
+	return { ok: true }
 }
 
 /** What a requested key binds, so a repeat under the same request id is told apart from a different ask. */
@@ -329,6 +346,9 @@ function requestedKeyDigest(input: ProvisionRequestedApiKeyRequest): string {
 function sameRequestedKey(issued: RequestedApiKeyRow, digest: string): RequestedApiKey {
 	if (issued.input_digest !== digest) {
 		return fail(409, 'this approval request already issued a key for a different ask; nothing was issued')
+	}
+	if (issued.jwe === null) {
+		return fail(409, 'this approval request already issued its key, which was fetched or has ended; nothing was issued')
 	}
 	return { principalId: issued.principal_id, jwe: issued.jwe, expiresAt: issued.expires_at }
 }

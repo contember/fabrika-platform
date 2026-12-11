@@ -20,7 +20,7 @@ import {
 	type DecideApprovalRequestInput,
 } from '@fabrika/control-contract'
 import type { IamAdministrationScope } from '@fabrika/iam-contract'
-import { type DeployLocks, uuidv7 } from '@fabrika/platform'
+import { type DeployLocks, uuidv7, type WaitUntil } from '@fabrika/platform'
 import type { JsonValue } from '@fabrika/provider-contract'
 import { fail } from '../../api/domain'
 import type { ApprovalRequestDecider, ApprovalRequestRow, ControlRepositories } from '../../db'
@@ -29,7 +29,7 @@ import type { LeaseClock } from '../../lease'
 import { type ConsoleAdmission, isConsolePerson, requireHumanApprover, requireOtherThanRequester } from '../human'
 import { issueStepUpChallenge, type PasskeyStepUpPort, requestStepUpBinding, requireStepUp } from '../step-up'
 import { acquireRequestLease, actionOf, discardRequest, executeApprovedRequest } from './execute'
-import { type IamApprover, IamUnreachableError } from './iam'
+import { type IamApprover, type IamRequestedKeys, IamUnreachableError } from './iam'
 import type {
 	RequestActionContext,
 	RequestApprover,
@@ -37,8 +37,10 @@ import type {
 	RequesterAt,
 	RequestExecutionContext,
 	RequestKind,
+	RequestKindContext,
 	RequestKindRegistry,
 } from './kind'
+import { provisionKeyKind } from './kinds/keys'
 import { PRODUCTION_REQUEST_KINDS } from './production'
 import { refusedKindReason } from './refused'
 import {
@@ -204,19 +206,25 @@ export async function getApprovalRequestUseCase(c: ApprovalRequestReadContext, i
 
 /**
  * The key an approved request issued, handed to its requester once (ADR-0083 §8): encrypted to the public key it sent,
- * deleted as it is handed out. Only the requester reads it (`isRequester`); anyone else is answered as for an absent
- * request. Refused: a request that has not issued its key yet (409), one that issued none (404), and a key fetched
- * already or past its deadline (410).
+ * deleted as it is handed out, and then dropped from IAM's copy too. Only the requester reads it (`isRequester`); anyone
+ * else is answered as for an absent request. Only an `executed` request hands out its key: one that closed otherwise
+ * keeps any key an interrupted execution left until the deadline sweep revokes it. Refused: a request that has not
+ * issued its key yet (409), one that issued none (404), and a key fetched already or past its deadline (410).
  */
-export async function fetchApprovalRequestKeyUseCase(c: ApprovalRequestReadContext, id: string): Promise<ApprovalRequestKeyResponse> {
+export async function fetchApprovalRequestKeyUseCase(
+	c: ApprovalRequestReadContext & Pick<RequestKindContext, 'iamKeys'> & { readonly background?: WaitUntil },
+	id: string,
+): Promise<ApprovalRequestKeyResponse> {
 	const row = await c.repositories.approvalRequests.get(id)
 	if (row === null || !isRequester(c.auth, row)) fail(404, 'approval request not found')
+	if (row.state === 'pending' || row.state === 'approved' || row.state === 'executing' || row.state === 'unknown') {
+		fail(409, `the request is ${row.state}: no key has been issued for it yet; fetch it once it is executed`)
+	}
+	if (row.state !== 'executed') fail(404, `the request is ${row.state} and issued no key`)
 	const delivery = await c.repositories.approvalRequestDeliveries.get(id)
 	if (delivery === null) {
-		if (row.state === 'pending' || row.state === 'approved' || row.state === 'executing' || row.state === 'unknown') {
-			fail(409, `the request is ${row.state}: no key has been issued for it yet; fetch it once it is executed`)
-		}
-		fail(404, `the request is ${row.state} and issued no key`)
+		if (row.kind !== provisionKeyKind.kind) fail(404, 'the request is executed and issued no key')
+		fail(410, 'the key was issued, but it has expired or was revoked since; ask for a new one')
 	}
 	const jwe = await c.repositories.approvalRequestDeliveries.take(id)
 	if (jwe === null) {
@@ -224,10 +232,23 @@ export async function fetchApprovalRequestKeyUseCase(c: ApprovalRequestReadConte
 			410,
 			delivery.state === 'fetched'
 				? 'the key was fetched already; it is handed out once, so ask for a new one if it was lost'
-				: 'the key was not fetched before its deadline, so it was dropped and revoked; ask for a new one',
+				: 'the key is no longer held: it was not fetched before its deadline, or it expired or was revoked since; ask for a new one',
 		)
 	}
+	// The answer does not wait on IAM: a report that fails is not retried, and IAM's maintenance drops the copy at expiry.
+	const reported = reportKeyFetched(c.iamKeys, id)
+	if (c.background === undefined) await reported
+	else c.background(reported)
 	return { jwe }
+}
+
+async function reportKeyFetched(keys: IamRequestedKeys | undefined, id: string): Promise<void> {
+	if (keys === undefined) return
+	try {
+		await keys.fetched(id)
+	} catch {
+		console.warn(`approval request ${id}: Control could not tell IAM the key was fetched; IAM drops its copy when the key expires`)
+	}
 }
 
 /**

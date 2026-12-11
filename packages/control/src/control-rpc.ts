@@ -641,7 +641,7 @@ export function createControlRpcRouter(
 					controlCall(() => challengeApprovalRequestUseCase(approvalRequestContext(ctx), input))
 				),
 				fetchKey: rpc.procedure.input(approvalRequestId).mutation(({ ctx, input }) =>
-					controlCall(() => fetchApprovalRequestKeyUseCase(approvalRequestContext(ctx), input.id))
+					controlCall(() => fetchApprovalRequestKeyUseCase({ ...approvalRequestContext(ctx), background: ctx.env.WAIT_UNTIL }, input.id))
 				),
 				raw: rpc.procedure.input(approvalRequestId).query(({ ctx, input }) =>
 					controlCall(() => getApprovalRequestRawUseCase(approvalRequestContext(ctx), input.id))
