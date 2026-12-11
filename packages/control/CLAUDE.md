@@ -1137,7 +1137,8 @@ other environment, before the provider prepares anything, and the write maps a r
   a kind with `createsEnvironment` (the put) becomes a request, judged by `getStartingProtection` (`requestReachOf`,
   `rules.ts`); any other non-person's write there is a 403, and `register` keeps the person rules above. An
   all-environments write is also a write to each such absent environment (`absentStartingProtected`), which would
-  inherit the layer: where its starting protection holds the category back, the write is a 403 unless it changes nothing. The put's
+  inherit the layer: where its starting protection holds the category back, the write is a 403 unless it changes nothing;
+  `requestReachOf` adds them to an explicit request of the layer, so its creation, deciders and execution judge them. The put's
   request binds the absence, the starting protection and the provider's `describeArtifact` and declared names, and
   `approvals.requests.raw` answers its target and manifest (`RequestKindDefinition.raw`) to a person in the console who
   decides it and may carry it out. Its execution hands the put the before-state it judged (`putAppEnvUseCase`'s
