@@ -56,6 +56,7 @@ const IAM: Readonly<Record<string, Judged>> = {
 	'apiKeys.provision': { category: 'credentials' },
 	// The execution of a `credentials` request a person approved in Control, by that person in a session (ADR-0083 §8).
 	'apiKeys.provisionRequested': { category: 'credentials' },
+	'apiKeys.requestedFetched': { exempt: "drops IAM's encrypted copy of a key Control handed out; the provisioning key only" },
 	// A new secret for the principal's grants.
 	'apiKeys.rotate': { category: 'credentials' },
 	'apiKeys.revoke': { exempt: NARROWS },

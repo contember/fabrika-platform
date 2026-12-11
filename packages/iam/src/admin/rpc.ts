@@ -281,6 +281,10 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			.input(z.object({ approvalRequestId: nonEmpty.max(200) }))
 			.require(ADMIN_ACTION)
 			.query(({ ctx, input }) => adminUseCases.requestedApiKey(context(ctx), input)),
+		requestedFetched: t.procedure
+			.input(z.object({ approvalRequestId: nonEmpty.max(200) }))
+			.require(ADMIN_ACTION)
+			.mutation(({ ctx, input }) => adminUseCases.requestedApiKeyFetched(context(ctx), input)),
 		rotate: t.procedure
 			.input(z.object({ principalId: nonEmpty, expiresAt: z.number().finite().nullable().optional() }))
 			.require(ADMIN_ACTION)

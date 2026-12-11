@@ -305,10 +305,23 @@ export async function provisionRequestedApiKeyUseCase(c: AdminContext, input: Pr
 	return { principalId: plan.principalId, jwe, expiresAt: input.expiresAt }
 }
 
-/** The key an approval request issued, for Control's follow of an execution it did not see end. */
+/**
+ * The key an approval request issued, for Control's follow of an execution it did not see end. `jwe` is null once IAM
+ * dropped its copy: the key was issued, and was fetched or no longer opens anything.
+ */
 export async function requestedApiKeyUseCase(c: AdminContext, input: RequestedApiKeyInput): Promise<RequestedApiKeyResponse> {
 	const issued = await c.services.repositories.credentials.getRequestedKey(input.approvalRequestId)
 	return { key: issued === null ? null : { principalId: issued.principal_id, jwe: issued.jwe, expiresAt: issued.expires_at } }
+}
+
+/**
+ * Control reports that the requester fetched the key an approval request issued, so IAM drops its own copy (ADR-0083 §8).
+ * The provisioning key only, as Control holds it. Like a prune it writes no change record: the copy grants nothing.
+ */
+export async function requestedApiKeyFetchedUseCase(c: AdminContext, input: RequestedApiKeyInput): Promise<OkResponse> {
+	if (c.admin.id !== PROVISIONING_ADMIN_ID) return fail(403, 'only Control reports a requested key fetched, with the provisioning key')
+	await c.services.repositories.credentials.clearRequestedKey(input.approvalRequestId)
+	return { ok: true }
 }
 
 /** What a requested key binds, so a repeat under the same request id is told apart from a different ask. */
@@ -329,6 +342,9 @@ function requestedKeyDigest(input: ProvisionRequestedApiKeyRequest): string {
 function sameRequestedKey(issued: RequestedApiKeyRow, digest: string): RequestedApiKey {
 	if (issued.input_digest !== digest) {
 		return fail(409, 'this approval request already issued a key for a different ask; nothing was issued')
+	}
+	if (issued.jwe === null) {
+		return fail(409, 'this approval request already issued its key, which was fetched or has ended; nothing was issued')
 	}
 	return { principalId: issued.principal_id, jwe: issued.jwe, expiresAt: issued.expires_at }
 }

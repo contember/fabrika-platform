@@ -60,7 +60,8 @@ export interface RequestedApiKeyRow {
 	principal_id: string
 	/** `sha256:<hex>` of what was asked, so a repeat that asks for something else is told apart. */
 	input_digest: string
-	jwe: string
+	/** Null once Control reported it fetched, or once the key expired or its principal holds no live credential. */
+	jwe: string | null
 	expires_at: number
 	created_at: number
 }
@@ -307,7 +308,7 @@ export class CredentialRepository {
 	 * The INSERT recording the key an approval request issued, for the batch that issues it: its primary key makes a second
 	 * issuance under the same request id fail the whole batch.
 	 */
-	requestedKeyStatement(row: Omit<RequestedApiKeyRow, 'created_at'>): SqlStatement {
+	requestedKeyStatement(row: Omit<RequestedApiKeyRow, 'created_at' | 'jwe'> & { jwe: string }): SqlStatement {
 		return this.db
 			.prepare(`INSERT INTO requested_api_keys (approval_request_id, principal_id, input_digest, jwe, expires_at, created_at)
 				VALUES (?, ?, ?, ?, ?, ?)`)
@@ -317,6 +318,30 @@ export class CredentialRepository {
 	/** The key an approval request issued, or null when it issued none. */
 	async getRequestedKey(approvalRequestId: string): Promise<RequestedApiKeyRow | null> {
 		return this.db.prepare('SELECT * FROM requested_api_keys WHERE approval_request_id = ?').bind(approvalRequestId).first<RequestedApiKeyRow>()
+	}
+
+	/** Drop IAM's copy of the key an approval request issued, once its requester fetched it from Control. */
+	async clearRequestedKey(approvalRequestId: string): Promise<boolean> {
+		const cleared = await this.db
+			.prepare('UPDATE requested_api_keys SET jwe = NULL WHERE approval_request_id = ? AND jwe IS NOT NULL RETURNING approval_request_id')
+			.bind(approvalRequestId)
+			.all<{ approval_request_id: string }>()
+		return cleared.results.length > 0
+	}
+
+	/** Drop IAM's copy of every requested key that no longer opens anything: expired, or its principal holds no live credential. */
+	async clearDeadRequestedKeys(now: number): Promise<number> {
+		const cleared = await this.db
+			.prepare(`UPDATE requested_api_keys SET jwe = NULL
+				WHERE jwe IS NOT NULL AND (expires_at <= ? OR NOT EXISTS (
+					SELECT 1 FROM credentials
+					WHERE credentials.principal_id = requested_api_keys.principal_id
+						AND credentials.revoked_at IS NULL AND (credentials.expires_at IS NULL OR credentials.expires_at > ?)
+				))
+				RETURNING approval_request_id`)
+			.bind(now, now)
+			.all<{ approval_request_id: string }>()
+		return cleared.results.length
 	}
 
 	/** Revoke a credential by id (idempotent — already-revoked → false). `audit` is written exactly when this call revoked it. */

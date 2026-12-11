@@ -141,6 +141,7 @@ const INPUTS: Record<string, unknown> = {
 		approvalRequest: { id: 'nobody', requester: { id: 'nobody', label: 'nobody' } },
 	},
 	'apiKeys.requested': { approvalRequestId: 'nobody' },
+	'apiKeys.requestedFetched': { approvalRequestId: 'nobody' },
 	'workloads.issueKey': { app: 'nowhere@prod', kind: 'job', name: 'nightly', expiresAt: 4_102_444_800, keep: null },
 	'workloads.revokeKeys': { app: 'nowhere@prod', kind: 'app', name: 'shop' },
 	'membershipKeys.issue': { app: 'nowhere@prod', expiresAt: 4_102_444_800, keep: null },

@@ -65,7 +65,17 @@ export interface RequestedApiKeyInput {
 	approvalRequestId: string
 }
 
-/** `apiKeys.requested`: the key an approval request issued, or null when it issued none. */
+/**
+ * `apiKeys.requested`: the key an approval request issued, or null when it issued none. Its `jwe` is null once IAM
+ * dropped its copy: the requester fetched the key, or the key expired or was revoked.
+ */
 export interface RequestedApiKeyResponse {
-	key: RequestedApiKey | null
+	key: IssuedRequestedApiKey | null
+}
+
+/** A requested key as `apiKeys.requested` answers it. */
+export interface IssuedRequestedApiKey {
+	principalId: string
+	jwe: string | null
+	expiresAt: number
 }

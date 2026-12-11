@@ -13,6 +13,7 @@ import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { mintFromKey } from '../tokens'
 import { adminTokenFor, createHarness, makeServicesFor, TEST_SIGNING_KEYS } from './helpers/harness'
 import { membershipFixture, ORIGIN } from './helpers/membership'
+import { migrationFile, migrationsBefore } from './helpers/migrations'
 import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
 
 if (!hasPostgres) console.warn(`requested-api-keys.test.ts Postgres half ${skipReason}`)
@@ -191,6 +192,50 @@ for (const backend of backends) {
 			expect(await w.serviceKeys()).toBe(0)
 		})
 
+		test('IAM drops its copy once Control reports it fetched: the provisioning key only, and the request id still issues no second key', async () => {
+			const w = await world()
+			const issued = await w.asAda('apiKeys.provisionRequested', w.ask())
+			const key = issued.result
+			if (typeof key !== 'object' || key === null || !('principalId' in key) || typeof key.principalId !== 'string') throw new Error('no key')
+			expect((await w.asAda('apiKeys.requestedFetched', { approvalRequestId: 'request-1' })).status).toBe(403)
+			expect((await w.rpc(PROVISIONING_KEY, 'apiKeys.requested', { approvalRequestId: 'request-1' })).result).toEqual({ key: issued.result })
+
+			expect((await w.rpc(PROVISIONING_KEY, 'apiKeys.requestedFetched', { approvalRequestId: 'request-1' })).status).toBe(200)
+			expect((await w.repositories.credentials.getRequestedKey('request-1'))?.jwe).toBeNull()
+			const followed = await w.rpc(PROVISIONING_KEY, 'apiKeys.requested', { approvalRequestId: 'request-1' })
+			expect(followed.result).toEqual({ key: { principalId: key.principalId, jwe: null, expiresAt: w.ask().expiresAt } })
+			const again = await w.asAda('apiKeys.provisionRequested', w.ask())
+			expect(again.status).toBe(409)
+			expect(await w.serviceKeys()).toBe(1)
+			// Reporting it twice, or for a request that issued nothing, changes nothing.
+			expect((await w.rpc(PROVISIONING_KEY, 'apiKeys.requestedFetched', { approvalRequestId: 'request-1' })).status).toBe(200)
+			expect((await w.rpc(PROVISIONING_KEY, 'apiKeys.requestedFetched', { approvalRequestId: 'request-2' })).status).toBe(200)
+		})
+
+		test("the maintenance drops IAM's copy of an expired or revoked key and keeps a live one's", async () => {
+			const w = await world()
+			const live = await w.asAda('apiKeys.provisionRequested', w.ask())
+			const revoked = await w.asAda(
+				'apiKeys.provisionRequested',
+				w.ask({ approvalRequest: { id: 'request-2', requester: { id: 'kim', label: 'kim' } } }),
+			)
+			const revokedKey = revoked.result
+			if (typeof revokedKey !== 'object' || revokedKey === null || !('principalId' in revokedKey) || typeof revokedKey.principalId !== 'string') {
+				throw new Error('no key')
+			}
+			expect((await w.asAda('apiKeys.revoke', { principalId: revokedKey.principalId })).status).toBe(200)
+
+			const now = Math.floor(Date.now() / 1000)
+			expect(await w.repositories.credentials.clearDeadRequestedKeys(now)).toBe(1)
+			expect((await w.repositories.credentials.getRequestedKey('request-2'))?.jwe).toBeNull()
+			const kept = await w.repositories.credentials.getRequestedKey('request-1')
+			expect(kept?.jwe).toEqual(expect.any(String))
+			expect(live.result).toMatchObject({ jwe: kept?.jwe })
+
+			expect(await w.repositories.credentials.clearDeadRequestedKeys(w.ask().expiresAt)).toBe(1)
+			expect((await w.repositories.credentials.getRequestedKey('request-1'))?.jwe).toBeNull()
+		})
+
 		test('the key holds exactly the actions asked, in the scope asked', async () => {
 			const w = await world()
 			const issued = await w.asAda('apiKeys.provisionRequested', w.ask())
@@ -203,3 +248,29 @@ for (const backend of backends) {
 		})
 	})
 }
+
+describe('an installation upgraded to clearable requested keys', () => {
+	test('migration 0056 keeps every requested key and its JWE, and lets IAM clear the JWE afterwards', async () => {
+		const h = createHarness(migrationsBefore('0056_requested_key_jwe_cleared.sql'))
+		const principalId = '0190a000-0000-7000-8000-0000000000aa'
+		h.sqlite.run(
+			`INSERT INTO principals (id, type, external_id, email, label, activated_at, created_at) VALUES (?, 'service', NULL, NULL, 'ci', 1, 1)`,
+			[principalId],
+		)
+		h.sqlite.run(
+			`INSERT INTO requested_api_keys (approval_request_id, principal_id, input_digest, jwe, expires_at, created_at) VALUES ('request-1', ?, 'sha256:aa', 'jwe-1', 5, 1)`,
+			[principalId],
+		)
+		h.sqlite.exec(migrationFile('0056_requested_key_jwe_cleared.sql'))
+		expect(await h.repositories.credentials.getRequestedKey('request-1')).toEqual({
+			approval_request_id: 'request-1',
+			principal_id: principalId,
+			input_digest: 'sha256:aa',
+			jwe: 'jwe-1',
+			expires_at: 5,
+			created_at: 1,
+		})
+		expect(await h.repositories.credentials.clearRequestedKey('request-1')).toBe(true)
+		expect((await h.repositories.credentials.getRequestedKey('request-1'))?.jwe).toBeNull()
+	})
+})

@@ -1082,6 +1082,8 @@ export interface IamAdminRpcContract {
 		provisionRequested: RpcProcedure<ProvisionRequestedApiKeyRequest, RequestedApiKey>
 		/** The key an approval request issued, by its id: how Control follows an execution whose outcome it did not see. */
 		requested: RpcProcedure<RequestedApiKeyInput, RequestedApiKeyResponse>
+		/** Control reports the key an approval request issued fetched, so IAM drops its copy: the provisioning key only. */
+		requestedFetched: RpcProcedure<RequestedApiKeyInput, OkResponse>
 		rotate: RpcProcedure<RotateApiKeyInput, RotateApiKeyResponse>
 		revoke: RpcProcedure<ApiKeyIdInput, OkResponse>
 	}
