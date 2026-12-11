@@ -129,5 +129,5 @@ export {
 	type SupersededRun,
 } from './db/runs'
 export { TokenKeyRepository, type TokenKeyRow } from './db/token-keys'
-export { WorkloadCredentialRepository, type WorkloadCredentialRow } from './db/workload-credentials'
+export { WorkloadCredentialRepository, type WorkloadCredentialRow, type WorkloadKeyRevocation } from './db/workload-credentials'
 export { type WorkspaceInput, WorkspaceRepository, type WorkspaceRow } from './db/workspaces'

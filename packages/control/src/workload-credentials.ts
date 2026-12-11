@@ -14,10 +14,11 @@ import {
 	MAX_KEY_LIFETIME_SECONDS,
 	type OwnWorkloadKind,
 	parseAppEnvironmentId,
+	WORKLOAD_KINDS,
 	workloadKeyVariable,
 } from '@fabrika/auth-core'
 import type { DeployLocks } from '@fabrika/platform'
-import type { HandedWorkloadSlot, WorkloadCredentialRepository, WorkloadCredentialRow } from './db'
+import type { HandedWorkloadSlot, WorkloadCredentialRepository, WorkloadCredentialRow, WorkloadKeyRevocation } from './db'
 import { iamProvisioningClient, type IamProvisioningOptions } from './iam-provisioning'
 import { acquireLease, type LeaseFence, runLeaseKey } from './lease'
 import type { Vault, VaultSecretPurpose } from './vault'
@@ -131,10 +132,22 @@ export interface WorkloadKeyReconcileOptions extends KeyReconcileOptions {
 
 const WORKLOAD_KEY_LABEL_PREFIX = 'platform:workload-key:'
 
-/** The environment a workload key's vault label names (`platform:workload-key:<app>@<env>:<kind>:<name>`). */
+/**
+ * The environment a workload key's vault label names (`platform:workload-key:<app>@<env>:<kind>:<name>`), or null when the
+ * label names none or more than one: an environment name may contain `:`, and a wrong one would lease another environment.
+ */
 function workloadKeyEnvironment(label: string): AppEnvironment | null {
 	if (!label.startsWith(WORKLOAD_KEY_LABEL_PREFIX)) return null
-	return parseAppEnvironmentId(label.slice(WORKLOAD_KEY_LABEL_PREFIX.length).split(':', 1)[0] ?? '')
+	const rest = label.slice(WORKLOAD_KEY_LABEL_PREFIX.length)
+	const parses: AppEnvironment[] = []
+	for (let at = rest.indexOf(':'); at !== -1; at = rest.indexOf(':', at + 1)) {
+		const environment = parseAppEnvironmentId(rest.slice(0, at))
+		const [kind = '', ...name] = rest.slice(at + 1).split(':')
+		if (environment !== null && WORKLOAD_KINDS.some((known) => known === kind) && name.join(':') !== '') {
+			parses.push(environment)
+		}
+	}
+	return parses.length === 1 ? parses[0] ?? null : null
 }
 
 /** The `{ scope, label }` a workload key is sealed under — the only record of which workload owns its vault row. */
@@ -261,18 +274,23 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 			}
 			await vault.delete(row.value_ref)
 		}
-		const revocations = await this.retryRevocations()
+		// Only this environment's: another one's failure is the maintenance pass's to retry, not this run's to report.
+		const revocations = await this.#revoke(await this.records.listRevocations({ appId, env }))
 		if (revocations.failed > 0) {
 			throw new Error(`IAM did not confirm ${revocations.failed} connector key revocation(s); the maintenance pass retries them`)
 		}
 	}
 
 	async retryRevocations(): Promise<{ readonly revoked: number; readonly failed: number }> {
+		return this.#revoke(await this.records.listRevocations())
+	}
+
+	async #revoke(queued: readonly WorkloadKeyRevocation[]): Promise<{ readonly revoked: number; readonly failed: number }> {
 		let revoked = 0
 		let failed = 0
 		// IAM revokes the keys of a job, webhook or public procedure the reconciled schema no longer declares. A dropped
 		// import is still declared by its owner, so Control revokes the pair's keys itself.
-		for (const revocation of await this.records.listRevocations()) {
+		for (const revocation of queued) {
 			try {
 				await this.issuer.revoke({
 					app: appEnvironmentId(revocation.owner, revocation.env),
@@ -295,7 +313,8 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 		let deleted = 0
 		for (const sealed of await vault.listSealed('platform', WORKLOAD_KEY_LABEL_PREFIX, createdBefore)) {
 			const environment = workloadKeyEnvironment(sealed.label)
-			if (environment === null) continue
+			// A recorded copy is kept without taking the lease, which would hold off a deploy of the environment.
+			if (environment === null || (await this.records.referencesVaultRow(sealed.ref))) continue
 			// Every issuance seals and records under its environment's lease: holding it, no copy is on its way to a record.
 			const lease = await acquireLease(locks, runLeaseKey(environment.app, environment.env))
 			if (lease === null) continue

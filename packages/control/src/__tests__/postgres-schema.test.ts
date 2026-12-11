@@ -1104,6 +1104,10 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect(recorded).toMatchObject({ runId: first, candidates: [failed] })
 		const since = recorded?.recordedAt ?? 0
 		expect(await db.runs.hasUnrecordedRunAfter('acme', 'prod', since)).toBe(false)
+		// A failure an older Control settled records no candidate: the record may not know its version.
+		await raw.prepare('DELETE FROM app_env_running_candidates WHERE run_id = ?').bind(failed).run()
+		expect(await db.runs.hasUnrecordedRunAfter('acme', 'prod', since)).toBe(true)
+		await raw.prepare('INSERT INTO app_env_running_candidates (app_id, env, run_id) VALUES (?, ?, ?)').bind('acme', 'prod', failed).run()
 		const history = await db.runs.listRunningVersionHistory('acme', 'prod')
 		expect(history.running?.id).toBe(first)
 		expect(history.candidates.map((run) => run.id)).toEqual([failed])
@@ -1119,6 +1123,10 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		// The history follows when versions went live, not when runs were created: `first` went live after `older` finished.
 		await raw.prepare('UPDATE runs SET deployed_at = ? WHERE id = ?').bind(since + 10, first).run()
 		expect((await db.runs.listRunningVersionHistory('acme', 'prod')).running?.id).toBe(first)
+		// Two successes in one second cannot be ordered: the one not chosen stays a candidate.
+		await raw.prepare('UPDATE runs SET deployed_at = ? WHERE id = ?').bind(since, first).run()
+		const tied = await db.runs.listRunningVersionHistory('acme', 'prod')
+		expect([tied.running?.id, ...tied.candidates.map((run) => run.id)]).toEqual(expect.arrayContaining([first, older.id]))
 		await raw.prepare('UPDATE runs SET deployed_at = ? WHERE id = ?').bind(since - 10, first).run()
 		expect((await db.runs.listRunningVersionHistory('acme', 'prod')).running?.id).toBe(older.id)
 		expect(await db.runs.storeRunningVersion('acme', 'prod', { runId: older.id, slots }, [], { holder: 'another holder', nowMs: Date.now() })).toBe(

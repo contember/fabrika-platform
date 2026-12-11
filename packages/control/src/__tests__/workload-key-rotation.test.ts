@@ -470,6 +470,23 @@ describe('the maintenance pass renews workload keys without a deploy', () => {
 		)
 	})
 
+	test('a rebuild renews the keys of every success in the second the running version went live', async () => {
+		const issuer = new RecordingIssuer()
+		const clock = { now: 1_800_000_000 }
+		const w = await world(issuer, clock)
+		const created = (await w.deployAs('succeeded', { ...contract, jobs: {} })).runId
+		const queued = (await w.deployAs('succeeded')).runId
+		// The run created first went live last, in the same second: its id cannot order the two.
+		const full = JSON.stringify(handedWorkloadSlots('notes', 'prod', contract))
+		const webhookOnly = JSON.stringify(handedWorkloadSlots('notes', 'prod', { ...contract, jobs: {} }))
+		await w.harness.d1.prepare('UPDATE runs SET deployed_at = ?, handed_workload_variables = ? WHERE id = ?').bind(clock.now, full, created).run()
+		await w.harness.d1.prepare('UPDATE runs SET deployed_at = ?, handed_workload_variables = ? WHERE id = ?').bind(clock.now, webhookOnly, queued).run()
+		await w.harness.d1.prepare('DELETE FROM app_env_running_versions').run()
+		clock.now += MAX_KEY_LIFETIME_SECONDS - 10 * DAY
+		expect(await rotateWorkloadKeys(w.deps)).toEqual({ written: 2, confirmed: 0, busy: 0, failed: 0 })
+		expect(Object.keys(w.running.writes[0] ?? {}).sort()).toEqual([JOB_VARIABLE, WEBHOOK_VARIABLE])
+	})
+
 	test('a key two versions that may run read under one variable is neither renewed nor confirmed, and its expiry still warns', async () => {
 		const issuer = new RecordingIssuer()
 		const clock = { now: 1_800_000_000 }

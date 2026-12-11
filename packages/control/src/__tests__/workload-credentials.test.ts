@@ -134,7 +134,7 @@ describe('VaultWorkloadCredentials', () => {
 			{
 				list: (appId, env) => records.list(appId, env),
 				drop: (row, fence, at) => records.drop(row, fence, at),
-				listRevocations: () => records.listRevocations(),
+				listRevocations: (of) => records.listRevocations(of),
 				deleteRevocation: (revocation) => records.deleteRevocation(revocation),
 				markHandedBy: (appId, env, kind, name, credentialId, run) => records.markHandedBy(appId, env, kind, name, credentialId, run),
 				confirm: (appId, env, kind, name, credentialId) => records.confirm(appId, env, kind, name, credentialId),
@@ -243,6 +243,32 @@ describe('VaultWorkloadCredentials', () => {
 			'platform:workload-key:notes@prod:job:purgeDeleted',
 			'platform:workload-key:notes@prod:webhook:github',
 		])
+	})
+
+	test('the sweep leases the environment a label names even with a colon in its name, and skips a label that names two', async () => {
+		const { harness, credentials, vault, locks, lease } = await setup()
+		await harness.repositories.registry.upsertAppEnv({
+			appId: 'notes',
+			env: 'prod:blue',
+			namespaceId: null,
+			provider: 'test',
+			providerTargetJson: '{}',
+			providerArtifactJson: '{}',
+		})
+		await lease.release()
+		const blue = await acquireLease(locks, 'notes:prod:blue')
+		if (blue === null) throw new Error('the environment lease is free')
+		const orphan = workloadKeyPurpose('notes', 'prod:blue', 'job', 'gone')
+		await vault.putSecret(orphan.scope, orphan.label, 'px_orphan')
+		// `notes@prod:job:job:x` reads as the job `job:x` of `prod` and as the job `x` of `prod:job`.
+		const ambiguous = workloadKeyPurpose('notes', 'prod:job', 'job', 'x')
+		await vault.putSecret(ambiguous.scope, ambiguous.label, 'px_ambiguous')
+		const after = Math.floor(Date.now() / 1000) + 60
+		// A run holds `notes:prod:blue`, not `notes:prod`: the copy may be on its way to a record.
+		expect(await credentials.sweepOrphanedCopies(after, locks)).toBe(0)
+		await blue.release()
+		expect(await credentials.sweepOrphanedCopies(after, locks)).toBe(1)
+		expect(queryRows(harness.sqlite, 'SELECT label FROM vault').map((row) => row['label'])).toEqual([ambiguous.label])
 	})
 })
 
@@ -376,6 +402,30 @@ describe('VaultWorkloadCredentials for connectors', () => {
 		expect(await credentials.retryRevocations()).toEqual({ revoked: 1, failed: 0 })
 		expect([...issuer.valid.keys()]).toEqual(['app:notes:2'])
 		expect(queryRows(harness.sqlite, 'SELECT * FROM app_env_workload_key_revocations')).toEqual([])
+	})
+
+	test('a queued revocation outlives the deletion of the consuming environment', async () => {
+		const { harness, issuer, credentials, held, fence, lease } = await setup()
+		await credentials.reconcile('notes', 'prod', importing({ catalog }), held)
+		issuer.failRevoke = true
+		await expect(credentials.retire('notes', 'prod', [], fence)).rejects.toThrow('IAM did not confirm 1 connector key revocation(s)')
+		await lease.release()
+		expect(await harness.repositories.registry.deleteAppEnv('notes', 'prod')).toBe(true)
+		issuer.failRevoke = false
+		expect(await credentials.retryRevocations()).toEqual({ revoked: 1, failed: 0 })
+		expect(issuer.valid.size).toBe(0)
+	})
+
+	test("a deploy's success reports only its own environment's revocations, not another one's still queued", async () => {
+		const { harness, issuer, credentials, held, fence } = await setup()
+		await credentials.reconcile('notes', 'prod', workloadsOnly, held)
+		harness.sqlite.run(
+			"INSERT INTO app_env_workload_key_revocations (app_id, env, owner, through, created_at) VALUES ('other', 'prod', 'catalog', 'app:other:9', 0)",
+		)
+		issuer.failRevoke = true
+		await credentials.retire('notes', 'prod', [], fence)
+		expect(queryRows(harness.sqlite, 'SELECT * FROM app_env_workload_credentials')).toEqual([])
+		expect(await credentials.retryRevocations()).toEqual({ revoked: 0, failed: 1 })
 	})
 })
 

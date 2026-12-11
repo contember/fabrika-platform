@@ -141,10 +141,12 @@ export class WorkloadCredentialRepository {
 		return (results.at(-1)?.results.length ?? 0) > 0
 	}
 
-	/** Every connector revocation a dropped import still waits for. */
-	async listRevocations(): Promise<WorkloadKeyRevocation[]> {
+	/** Every connector revocation a dropped import still waits for: the installation's, or one environment's. */
+	async listRevocations(of?: { readonly appId: string; readonly env: string }): Promise<WorkloadKeyRevocation[]> {
+		const where = of === undefined ? '' : ' WHERE app_id = ? AND env = ?'
 		const { results } = await this.d1
-			.prepare('SELECT app_id, env, owner, through FROM app_env_workload_key_revocations ORDER BY created_at, app_id, env, owner')
+			.prepare(`SELECT app_id, env, owner, through FROM app_env_workload_key_revocations${where} ORDER BY created_at, app_id, env, owner`)
+			.bind(...(of === undefined ? [] : [of.appId, of.env]))
 			.all<WorkloadKeyRevocation>()
 		return results
 	}

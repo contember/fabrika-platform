@@ -866,8 +866,9 @@ export class RunRepository {
 	/**
 	 * The runs an environment's running record is rebuilt from, in the order their versions went live, not the order the
 	 * runs were created (an older queued run may deploy after a newer one): the last whose provider deploy succeeded, and
-	 * every run that reached its provider and failed, without saying it changed nothing, at or after that. An older
-	 * Control's success has no `deployed_at`, so its finish counts, for a success that stored a snapshot (no dry run does).
+	 * as candidates every run that reached its provider and failed, without saying it changed nothing, at or after that,
+	 * and every other success in the same second, which a one-second stamp cannot order. An older Control's success has
+	 * no `deployed_at`, so its finish counts, for a success that stored a snapshot (no dry run does).
 	 */
 	async listRunningVersionHistory(appId: string, env: string): Promise<{ readonly running: RunRow | null; readonly candidates: RunRow[] }> {
 		const running = await this.d1
@@ -877,10 +878,13 @@ export class RunRepository {
 			.first<RunRow>()
 		const since = running === null ? 0 : running.deployed_at !== null && running.deployed_at > 0 ? running.deployed_at : running.finished_at ?? 0
 		const { results } = await this.d1
-			.prepare(`SELECT * FROM runs WHERE app_id = ? AND env = ? AND id <> ? AND finished_at >= ? AND external_run_id IS NOT NULL
-				AND (migration_barrier IS NOT NULL OR snapshot_json IS NOT NULL)
-				AND status = 'failed' AND COALESCE(failure_cause, '') <> 'untouched' AND deployed_at IS NULL ORDER BY finished_at, id`)
-			.bind(appId, env, running?.id ?? '', since)
+			.prepare(`SELECT * FROM runs WHERE app_id = ? AND env = ? AND id <> ?
+				AND ((finished_at >= ? AND external_run_id IS NOT NULL AND (migration_barrier IS NOT NULL OR snapshot_json IS NOT NULL)
+						AND status = 'failed' AND COALESCE(failure_cause, '') <> 'untouched' AND deployed_at IS NULL)
+					OR ((deployed_at IS NOT NULL OR (status = 'succeeded' AND snapshot_json IS NOT NULL))
+						AND COALESCE(NULLIF(deployed_at, 0), finished_at) >= ?))
+				ORDER BY finished_at, id`)
+			.bind(appId, env, running?.id ?? '', since, since)
 			.all<RunRow>()
 		return { running, candidates: results }
 	}
