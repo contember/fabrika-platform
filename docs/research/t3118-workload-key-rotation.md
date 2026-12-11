@@ -546,7 +546,7 @@ What the reviewer found sound:
 | Q2 (b) vault sweep                                                                                                                                                         | +0.5                       |
 | Q4 connector drop at the success point                                                                                                                                     | +1.5                       |
 | review rounds (two reviewers each: credentials and migrations are risk areas) and CI                                                                                       | 1.5–2                      |
-| **total**                                                                                                                                                                  | **about 10–13 h, two PRs** |
+| **total**                                                                                                                                                                  | **about 11–14 h, two PRs** |
 
 **Waits on the user**
 
