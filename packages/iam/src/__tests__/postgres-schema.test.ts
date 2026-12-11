@@ -158,6 +158,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0052_github_accounts.sql' },
 			{ bundle: 'iam', name: '0053_second_factor_key_id.sql' },
 			{ bundle: 'iam', name: '0054_device_requested_lifetime.sql' },
+			{ bundle: 'iam', name: '0055_workload_key_sequence.sql' },
 		])
 	})
 
@@ -229,12 +230,12 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 })
 
 describe.skipIf(!hasPostgres)('the Postgres schema — column types the row shapes depend on', () => {
-	test('every seconds-valued timestamp column is int4, so it decodes as a JS number', async () => {
+	test('every seconds-valued timestamp column and every workload key number is int4, so it decodes as a JS number', async () => {
 		// The rule from the migration header: a column a row shape types `number` must be INTEGER,
 		// because Bun decodes int8/numeric as a STRING by column OID. This asserts the schema side.
 		const { results } = await raw
 			.prepare(`SELECT table_name, column_name, data_type FROM information_schema.columns
-				WHERE table_schema = ? AND column_name IN ('created_at','disabled_at','expires_at','revoked_at')
+				WHERE table_schema = ? AND column_name IN ('created_at','disabled_at','expires_at','revoked_at','key_seq','workload_seq','workload_parent_seq')
 				ORDER BY table_name, column_name`)
 			.bind(fixture?.schema ?? '')
 			.all<{ table_name: string; column_name: string; data_type: string }>()

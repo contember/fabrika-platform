@@ -3113,6 +3113,9 @@ describe('the application Worker `defineApp` builds for a config without `resour
 			const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}')
 			asked.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization'), redirect: init?.redirect, input: body })
 			const name = typeof body === 'object' && body !== null ? Reflect.get(Reflect.get(body, 'input'), 'name') : ''
+			if (typeof body === 'object' && body !== null && Reflect.get(body, 'method') === 'workloads.revokeKeys') {
+				return Response.json({ result: { revoked: 1 } })
+			}
 			return Response.json({ result: { key: `px_${String(name)}`, credentialId: 'c', principalId: 'p', expiresAt: 0 } })
 		}
 		const now = new Date('2026-11-21T00:00:00Z')
@@ -3129,12 +3132,17 @@ describe('the application Worker `defineApp` builds for a config without `resour
 			expiresAt: now.getTime() / 1000 + 30 * 24 * 3600,
 			variables: { FABRIKA_JOB_PURGE_DELETED_KEY: 'px_purgeDeleted', FABRIKA_WEBHOOK_GITHUB_KEY: 'px_github' },
 		})
-		expect(asked.map(({ url, authorization, redirect }) => ({ url, authorization, redirect }))).toEqual([
-			{ url: `${LOCAL_IAM}/admin/rpc`, authorization: 'Bearer px_provisioning', redirect: 'manual' },
-			{ url: `${LOCAL_IAM}/admin/rpc`, authorization: 'Bearer px_provisioning', redirect: 'manual' },
-		])
+		const rpc: { url: string; authorization: string | null; redirect: RequestRedirect | undefined } = {
+			url: `${LOCAL_IAM}/admin/rpc`,
+			authorization: 'Bearer px_provisioning',
+			redirect: 'manual',
+		}
+		expect(asked.map(({ url, authorization, redirect }) => ({ url, authorization, redirect }))).toEqual([rpc, rpc, rpc, rpc])
+		// An issuance without a kept key revokes nothing, so the earlier composition's keys are revoked first.
 		expect(asked.map(({ input }) => input)).toEqual([
+			{ method: 'workloads.revokeKeys', input: { app: 'demo@local', kind: 'job', name: 'purgeDeleted' } },
 			{ method: 'workloads.issueKey', input: { app: 'demo@local', kind: 'job', name: 'purgeDeleted', expiresAt: issued.expiresAt, keep: null } },
+			{ method: 'workloads.revokeKeys', input: { app: 'demo@local', kind: 'webhook', name: 'github' } },
 			{ method: 'workloads.issueKey', input: { app: 'demo@local', kind: 'webhook', name: 'github', expiresAt: issued.expiresAt, keep: null } },
 		])
 	})

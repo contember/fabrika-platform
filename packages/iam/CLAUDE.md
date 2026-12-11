@@ -350,10 +350,16 @@ fails if that stops being true — it is the guard, not documentation of one.
   app no delegated endpoint, no link mount, no dimension that lists its members, no people of its own
   (`app_members`) and no terminal (`app_terminals`) deletes its keys in the same batch (the schema holds no
   per-endpoint list fact, so a members-declaring dimension keeps the key).
-- **`workloads.issueKey` NEVER REVOKES THE KEY THE CALLER NAMES AS ACTIVE.** It creates the principal on first use,
-  issues a key of at most 30 days, and revokes every other key of the workload except `keep` (the credential id
-  Control has recorded). A key issued by an attempt whose record failed is therefore an orphan the next issuance
-  revokes, and the running version's key stays valid until Control records its replacement.
+- **`workloads.issueKey` REVOKES ONLY A KEY NO RECORD CAN NAME ANY MORE, never by a clock.** It creates the principal on
+  first use and issues a key of at most 30 days under the workload's next number (`workload_principals.key_seq`,
+  incremented in the issuing batch, so issuances of one workload take turns on that row; `0055_workload_key_sequence.sql`).
+  The key records the number of `keep`, the credential id Control has recorded, as its parent. It revokes the keys numbered
+  below `keep` and the keys issued on top of a key below it; it never revokes `keep`, a key issued on top of `keep` (a
+  concurrent issuer may record that one), or anything when `keep` is null or unknown. Control replaces a record only with
+  a key issued on top of it, so a late issuer that names a replaced key revokes nothing recorded since, whatever clock
+  or second the keys were stamped in. An orphan of a failed record goes with the issuance that keeps the key recorded
+  after it. A key issued before numbering counts as 0. `workloads.revokeKeys` with `through` revokes only keys numbered
+  no higher than that credential, so a late revocation cannot reach a key issued for a record created again since.
 - **A REQUESTED KEY LEAVES IAM ONLY ENCRYPTED TO THE AGENT'S PUBLIC KEY** (ADR-0083 §8, `apiKeys.provisionRequested`,
   `src/key-delivery.ts`). Control calls it when a person approves an agent's `credentials` request, with that person's
   console token: a signed-in session only (a key, the provisioning key included, is 403), `iam.admin`, the checks of

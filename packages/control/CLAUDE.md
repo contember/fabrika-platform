@@ -336,8 +336,8 @@ other environment, before the provider prepares anything, and the write maps a r
   the provisioning key (`iamWorkloadKeyIssuer`, at `FABRIKA_IAM_ISSUER`), sealed under
   `workloadKeyPurpose(app, env, kind, name)` and recorded in `app_env_workload_credentials` (vault ref, IAM's
   credential id and expiry). Every issuance names the recorded credential as `keep`, so IAM never revokes the key
-  the running version holds; a key issued by a deploy whose record failed is revoked by the next issuance, and its
-  vault row is deleted at once. A removed workload's record and vault row are deleted. Each key is handed as
+  the running version holds; a key issued by a deploy whose record failed is revoked by the issuance that keeps the key
+  recorded after it, and its vault row is deleted at once. A removed workload's record and vault row are deleted. Each key is handed as
   `FABRIKA_<KIND>_<NAME>_KEY` (a public procedure's as `FABRIKA_PROCEDURE_<ID>_<8 hex>_KEY`) and redacted
   from the run log. Two workloads whose names map to one variable are refused. Without a vault, an issuer or a
   provisioning key a contract with a workload fails the run. What a key may do is IAM's: the schema reconcile
