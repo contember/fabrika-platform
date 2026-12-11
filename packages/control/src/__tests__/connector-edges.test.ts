@@ -4,9 +4,11 @@
 
 import { exportDescription } from '@fabrika/app/contract'
 import { readContractSource } from '@fabrika/check/contract'
+import { STRICT_POLICY } from '@fabrika/control-contract'
 import { uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, ProviderDeployInput } from '@fabrika/provider-contract'
 import { describe, expect, spyOn, test } from 'bun:test'
+import { storedPolicy } from '../approval/categories'
 import { approvedSnapshot } from '../approval/snapshot'
 import { describeConnector } from '../connectors'
 import type { ControlRepositories } from '../db'
@@ -16,7 +18,7 @@ import { Vault } from '../vault'
 import { VaultWorkloadCredentials, type WorkloadKeyIssuer } from '../workload-credentials'
 import { memoryCommits } from './helpers/commits'
 import { createHarness, harnessDatabase } from './helpers/harness'
-import { makeFakeLock } from './helpers/lock'
+import { fixtureProtect, makeFakeLock } from './helpers/lock'
 import { mapRunLogs } from './helpers/run-logs'
 
 const COMMIT = 'c'.repeat(40)
@@ -162,10 +164,13 @@ function deps(w: World): RunDeps {
 	}
 }
 
-async function deploy(w: World, app: string, source: string): Promise<string> {
+async function deploy(w: World, app: string, source: string, by: 'person' | 'agent' = 'person'): Promise<string> {
 	w.sources.set(repository(app), source)
 	const runId = uuidv7()
-	await w.db.runs.createRun({ id: runId, appId: app, env: ENV, ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
+	const actor = by === 'person' ? 'user:test' : 'service:agent'
+	// A non-person's manual run names its commit (ADR-0050 §4).
+	const ref = by === 'person' ? 'refs/heads/main' : COMMIT
+	await w.db.runs.createRun({ id: runId, appId: app, env: ENV, ref, trigger: 'manual', actor, byPerson: by === 'person' })
 	const quiet = spyOn(console, 'error').mockImplementation(() => {})
 	try {
 		return (await executeDeploy(deps(w), { runId })).status
@@ -212,6 +217,20 @@ describe('a consumer deploy', () => {
 		expect(runLog(w)).toContain("imports 'doesNotExist', which catalog@stage does not export")
 		expect(w.issued).toEqual([])
 		expect(await deploy(w, 'catalog', CATALOG)).toBe('succeeded')
+	})
+
+	test("at a protected owner gets its key only for the export the owner's approved contract serves, never a waiting one", async () => {
+		const w = await world()
+		expect(await deploy(w, 'catalog', CATALOG)).toBe('succeeded')
+		await fixtureProtect(w.db.registry, makeFakeLock(w.db), { appId: 'catalog', env: ENV }, true, Date.now, storedPolicy(STRICT_POLICY))
+		// The owner's next export waits for a person there, so no consumer may import it yet, and no key is issued for it.
+		expect(await deploy(w, 'catalog', CATALOG_WITH_LIST, 'agent')).toBe('awaiting_approval')
+		expect(await deploy(w, 'shop', shopSource(digestOf(CATALOG_WITH_LIST), 'catalog', "'get', 'list'"))).toBe('failed')
+		expect(runLog(w)).toContain('the vendored snapshot is not what catalog@stage serves')
+		expect(w.issued).toEqual([])
+		// The unprotected consumer's deploy of the approved export issues its key at the protected owner, with no person.
+		expect(await deploy(w, 'shop', shopSource(digestOf(CATALOG)), 'agent')).toBe('succeeded')
+		expect(w.issued).toEqual(['catalog@stage/app:shop'])
 	})
 
 	test('is refused when its vendored snapshot is not what the owner serves, or the owner exports nothing to it', async () => {

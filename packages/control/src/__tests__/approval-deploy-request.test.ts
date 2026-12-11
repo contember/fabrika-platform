@@ -26,6 +26,7 @@ import {
 	listApprovalsUseCase,
 	setEnvironmentProtectionUseCase,
 } from '../approval/api'
+import { storedPolicy } from '../approval/categories'
 import { parseApproval, parseClassification } from '../approval/publish'
 import { parseDeployRequest } from '../approval/request'
 import { challengeApprovalRequestUseCase, decideApprovalRequestUseCase } from '../approval/requests/api'
@@ -302,7 +303,7 @@ describe("a non-person's deploy of a protected environment under each mode", () 
 			const parked = await requested(w, kind)
 			expect(parked.status).toBe('awaiting_approval')
 
-			await choose(w, 'prod', { ...STRICT_POLICY, 'deploy-request': 'off' })
+			await choose(w, 'prod', { ...STRICT_POLICY, 'deploy-request': 'off', credentials: 'off' })
 			expect((await requested(w, kind)).status).toBe('succeeded')
 			expect(w.deploys).toBe(1)
 
@@ -312,6 +313,29 @@ describe("a non-person's deploy of a protected environment under each mode", () 
 			expect(refused.message).toContain('refuses a deploy a non-person asks for (deploy-request: refuse)')
 		})
 	}
+
+	test("off is refused beside a credentials mode that takes a person, since every deploy issues its workloads' keys", async () => {
+		const w = await world()
+		for (const credentials of ['person', 'refuse'] as const) {
+			const refused = await status(choose(w, 'prod', { ...STRICT_POLICY, 'deploy-request': 'off', credentials }))
+			expect({ credentials, status: refused.status }).toEqual({ credentials, status: 400 })
+			expect(refused.message).toContain(`\`credentials\` \`${credentials}\``)
+		}
+		expect((await w.db.registry.getAppEnv('notes', 'prod'))?.approval_policy).toBeNull()
+		await choose(w, 'prod', { ...STRICT_POLICY, 'deploy-request': 'off', credentials: 'off' })
+
+		// A row stored before the rule keeps working, may be unprotected, and is refused only when saved protected again.
+		await fixtureProtect(
+			w.db.registry,
+			makeFakeLock(w.db),
+			{ appId: 'notes', env: 'prod' },
+			true,
+			Date.now,
+			storedPolicy({ ...STRICT_POLICY, 'deploy-request': 'off' }),
+		)
+		expect((await status(setEnvironmentProtectionUseCase(approvals(w), { appId: 'notes', env: 'prod', protected: true }))).status).toBe(400)
+		expect((await protectAsConsole(approvals(w), { appId: 'notes', env: 'prod', protected: false }, 'p-ada')).protected).toBe(false)
+	})
 
 	test('a request names a commit SHA, never a ref, and never a workspace branch', async () => {
 		const w = await world()
@@ -504,7 +528,7 @@ describe('a manual deploy of a protected environment deploys only a commit its t
 	test("a non-person's run that parks for nobody is checked, whatever `deployRequestCommits` says", async () => {
 		const w = await world()
 		await published(w)
-		await choose(w, 'prod', { ...STRICT_POLICY, 'deploy-request': 'off' }, { ...STRICT_SETTINGS, deployRequestCommits: 'any' })
+		await choose(w, 'prod', { ...STRICT_POLICY, 'deploy-request': 'off', credentials: 'off' }, { ...STRICT_SETTINGS, deployRequestCommits: 'any' })
 		w.answer = (input) => Promise.resolve({ message: 'wip', merged: input.commitSha !== FEATURE })
 		const agent = await triggerDeployUseCase(runs(w, 'oauth'), { appId: 'notes', env: 'prod', ref: 'refs/heads/feature' })
 		expect((await executeDeploy(resolvingTo(w, FEATURE), { runId: agent.id })).status).toBe('failed')
@@ -541,7 +565,7 @@ describe('the restart check judges the environment as it is when the run starts'
 	test('off deploys it, and person parks it unless an approval covers it', async () => {
 		const w = await world()
 		const off = await queued(w)
-		await choose(w, 'prod', { ...STRICT_POLICY, 'deploy-request': 'off' })
+		await choose(w, 'prod', { ...STRICT_POLICY, 'deploy-request': 'off', credentials: 'off' })
 		expect((await executeDeploy(deps(w), { runId: off })).status).toBe('succeeded')
 
 		await choose(w, 'prod', STRICT_POLICY)

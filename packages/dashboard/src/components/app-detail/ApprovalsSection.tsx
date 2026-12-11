@@ -36,6 +36,7 @@ import {
 	parkedRunsAt,
 	policyChange,
 	type PolicyChoice,
+	policyConflictText,
 	policyDifferences,
 	type PresetName,
 	PRESETS,
@@ -309,6 +310,7 @@ export function PolicyEditor({ appId, env, onDone, onCancel }: { appId: string; 
 	const preset = PRESETS.find((option) => option.name === base) ?? PRESETS[0]
 	const fromPreset = policyDifferences(after, preset)
 	const stepUp = protectionStepUp(env, true, after)
+	const conflict = policyConflictText(chosen)
 
 	function choose(category: PolicyCategory, mode: ApprovalMode) {
 		const parsed = approvalPolicySchema.safeParse({ ...chosen, [category]: mode })
@@ -458,6 +460,11 @@ export function PolicyEditor({ appId, env, onDone, onCancel }: { appId: string; 
 						<DecisionFailureText failure={error} />
 					</div>
 				)}
+				{conflict !== null && (
+					<div className="error-text small" role="alert">
+						{conflict}
+					</div>
+				)}
 				<div className="save-bar">
 					<span className={check === null ? 'muted' : 'warn-text'}>{saveStatus(changes, check !== null)}</span>
 					<span className="spacer" />
@@ -467,7 +474,7 @@ export function PolicyEditor({ appId, env, onDone, onCancel }: { appId: string; 
 					<button
 						type="button"
 						className={check === null ? 'primary' : undefined}
-						disabled={changes === 0 || ttl === null || days === null || locked}
+						disabled={changes === 0 || ttl === null || days === null || conflict !== null || locked}
 						onClick={() => void apply()}
 					>
 						Save approvals

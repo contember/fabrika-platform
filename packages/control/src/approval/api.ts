@@ -21,6 +21,7 @@ import {
 	CONTROL_ACTIONS,
 	gate,
 	type PolicyCategory,
+	policyConflict,
 	requesterMayApprove,
 	requiredApprovers,
 	requiredStepUp,
@@ -294,6 +295,8 @@ async function requireProtectionChange(
 	// ADR-0050: a dev environment runs unreviewed workspace heads, and approval never applies to it.
 	if (before.kind === 'dev' && input.protected) fail(409, 'a dev environment is never protected')
 	if (before.authoring === 1 && input.protected) fail(409, authoringNeverProtected(input.env))
+	const conflict = input.protected ? policyConflict(input.policy ?? appEnvPolicy(before)) : null
+	if (conflict !== null) fail(400, conflict)
 	return { person, before }
 }
 

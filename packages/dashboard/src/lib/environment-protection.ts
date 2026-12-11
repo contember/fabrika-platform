@@ -14,6 +14,7 @@ import {
 	PERMISSIVE_SETTINGS,
 	POLICY_CATEGORIES,
 	type PolicyCategory,
+	policyConflict,
 	policyFromCategories,
 	REQUEST_TTL_HOURS,
 	STEP_UP_CATEGORIES,
@@ -163,6 +164,17 @@ export const APPROVAL_CATEGORY_GROUPS: readonly { readonly title: string; readon
 		],
 	},
 ]
+
+/**
+ * Why the form may not save `policy`, in the form's words, or null when it may: Control refuses the same choice
+ * (`policyConflict`), since every deploy issues its jobs', webhooks' and connectors' keys.
+ */
+export function policyConflictText(policy: ApprovalPolicy): string | null {
+	if (policyConflict(policy) === null) return null
+	return `${categoryLabel('deploy-request')} goes through without a person, while ${categoryLabel('credentials').toLowerCase()} `
+		+ `${policy.credentials === 'refuse' ? 'is refused' : 'waits for one'}. Every deploy hands out its jobs', webhooks' and connectors' keys, `
+		+ 'so let such a deploy wait for a person too, or let keys through.'
+}
 
 /** What a category's passkey confirms: deciding a pending item, or, for `agent-write`, allowing an agent to write. */
 export function stepUpVerb(category: PolicyCategory): string {
