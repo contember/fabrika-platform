@@ -138,6 +138,38 @@ describe('checkInstalledHeads', () => {
 
 		expect(await checkInstalledHeads(deps)).toMatchObject({ triggered: 1 })
 		expect(queue.sent).toHaveLength(1)
+		// The check's own run is the newest push run and names A: no further deploy.
+		expect(await checkInstalledHeads(deps)).toMatchObject({ triggered: 0, unchanged: 1 })
+		expect(queue.sent).toHaveLength(1)
+	})
+
+	test("a person's deploy of a head whose push was lost covers it", async () => {
+		const { db, sqlite } = await privateApp()
+		const pushed = uuidv7()
+		await db.runs.createRun({
+			id: pushed,
+			appId: 'app',
+			env: 'prod',
+			ref: 'refs/heads/main',
+			commitSha: SHA_A,
+			trigger: 'webhook',
+			actor: 'webhook:conn-acme',
+		})
+		settle(sqlite, pushed, 'succeeded')
+		const manual = uuidv7()
+		await db.runs.createRun({ id: manual, appId: 'app', env: 'prod', ref: 'refs/heads/main', commitSha: SHA_B, trigger: 'manual', actor: 'user:u' })
+		settle(sqlite, manual, 'succeeded')
+		await db.polling.upsertRepoPollState({ appId: 'app', env: 'prod', lastSeenSha: SHA_B, lastPolledAt: NOW - 300 })
+		const queue = makeQueue()
+		const deps: HeadCheckDeps = {
+			repositories: db,
+			commits: gitHubCommitSource(githubHeads(new Map([['main', SHA_B]])).metadata, boundToken),
+			queue,
+			now: () => NOW,
+		}
+
+		expect(await checkInstalledHeads(deps)).toMatchObject({ unchanged: 1, triggered: 0 })
+		expect(queue.sent).toEqual([])
 	})
 
 	test("a person's rollback to an older commit is not undone", async () => {
