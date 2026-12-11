@@ -209,6 +209,7 @@ for (const backend of backends) {
 				anonymousReadability: () => Promise.resolve('readable'),
 				defaultBranch: () => Promise.resolve('main'),
 				branchPaths: () => Promise.resolve(new Set<string>()),
+				branchHead: () => Promise.reject(new Error('no branch is read')),
 				requestedCommit: (input) => memoryCommits().requestedCommit(input),
 				open: (input) =>
 					memoryCommits(tree(commitMigrations.get(input.commitSha) ?? [], commitContracts.get(input.commitSha) ?? healthOnly(APP))).open(input),

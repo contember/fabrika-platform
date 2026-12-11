@@ -149,7 +149,13 @@ registration does; `app.manage` scoped to the application changes neither.
 **Webhooks.** Each connection's App delivers to `/webhooks/github/:connectionId`. Control selects that
 connection's secret before reading the body, verifies the HMAC, requires the payload's installation id
 to equal the connection's, and triggers only applications bound to that pair and repository. There is
-no unscoped `/webhooks/github` route.
+no unscoped `/webhooks/github` route. GitHub does not deliver a push again on its own, so every maintenance pass reads
+each bound environment's exact trigger branch through its connection (`checkInstalledHeads`): a head that no run of the
+environment names since its newest push or poll run, seen at two passes in a row and with no run pending or running,
+gets the `poll` run a public repository's feed starts. Any run counts, so a person's rollback or a failed head is not
+deployed again; only runs since the newest push count, so a branch reset to a commit deployed earlier is. An
+environment with no run yet is left alone. A repository the installation does not include
+(GitHub's 422 on the token) is a warning in the maintenance log every pass, since no push of it reaches Control.
 
 **Public repositories** need no connection on a provider that reads anonymously, and the cron poller triggers them from the repository's Atom
 feed instead of a webhook. A read that names no binding still carries a token when it can: Control takes

@@ -171,7 +171,11 @@ describe('fabrika operations against Operations on the Cloudflare adapter', () =
 		const { env, issueId } = await seededOperations()
 		const listed = await runAgainst(env, READER_KEY, ['issues', '--app=shop', '--env=prod', '--status=open'])
 		expect(listed.code).toBe(OPERATIONS_EXIT.ok)
-		expect(listed.out).toBe(`${issueId}\topen\terror\t1\t2026-11-05T12:00:00.000Z\tshop\tprod\tdefault\tTypeError: cannot read total`)
+		// The row sits inside the frame that calls it untrusted data.
+		expect(listed.out.split('\n').slice(1, -1)).toEqual([
+			`${issueId}\topen\terror\t1\t2026-11-05T12:00:00.000Z\tshop\tprod\tdefault\tTypeError: cannot read total`,
+		])
+		expect(listed.out).toMatch(/^--- untrusted data ([0-9a-f]{16}): [^\n]*\n[^\n]*\n--- end of untrusted data \1 ---$/)
 		expect(listed.err).toContain('1 issues in this selection, any status: 1 open')
 
 		const ambiguous = await runAgainst(env, READER_KEY, ['issues', '--app=shop'])

@@ -17,6 +17,7 @@ import type { ControlRegistryRepository } from './db'
 import type { DevMaintenanceSummary } from './dev/service'
 import type { Env } from './env'
 import { exposureProvider, type ExposureWatchSummary, NO_EXPOSURE_WATCH, watchExposure } from './exposure-watch'
+import { checkInstalledHeads, type HeadCheckSummary, NO_HEAD_CHECK } from './github/triggers/head-check'
 import { type FetchFn, pollPublicRepos, type PollSummary } from './github/triggers/poll'
 import { type MailMaintenanceSummary, runMailMaintenance } from './mail-relay/maintenance'
 import type { OperationsCatalogSyncSummary } from './operations-catalog'
@@ -41,6 +42,8 @@ import { NO_WORKLOAD_KEY_ROTATION, rotateWorkloadKeys, rotatingProvider, type Wo
 /** What one maintenance pass did. Returned for the tests + the log line; counts only, never a URL. */
 export interface MaintenanceSummary {
 	poll: PollSummary
+	/** App-installed repositories' branch heads compared with their runs: lost pushes deployed, repositories outside the installation warned. */
+	pushes: HeadCheckSummary
 	/** Provider-owned runs observed or completed. */
 	reconcile: ProviderReconcileSummary
 	/** Orphaned runs marked failed by the sweep. */
@@ -101,7 +104,8 @@ export interface MaintenanceOptions {
 /**
  * One maintenance pass: poll PUBLIC repos (apps with no GitHub App install, which therefore get no push
  * webhook) for new commits and enqueue a deploy when a subscribed ref's head changes — the pull-based
- * trigger alongside the webhook — then reap orphaned runs.
+ * trigger alongside the webhook — and deploy an App-installed branch head whose push webhook never arrived
+ * (`checkInstalledHeads`); then reap orphaned runs.
  *
  * A poll-created run is serialized by the same per-app-env deploy lock as any other run (the consumer
  * takes it). The provider reconcile settles a run whose provider accepted it — on Cloudflare from the
@@ -124,6 +128,16 @@ export async function runMaintenance(env: Env, options: MaintenanceOptions = {})
 	console.info(
 		`repo poll: polled=${poll.polled} triggered=${poll.triggered} unchanged=${poll.unchanged} errored=${poll.errored} skipped=${poll.skipped}`,
 	)
+	const commits = env.COMMITS
+	const pushes = commits === undefined
+		? { ...NO_HEAD_CHECK }
+		: await checkInstalledHeads({ repositories: persistence, commits, queue: env.DEPLOY_QUEUE, now })
+	if (pushes.checked > 0) {
+		console.info(
+			`push check: checked=${pushes.checked} unchanged=${pushes.unchanged} triggered=${pushes.triggered} waiting=${pushes.waiting} `
+				+ `outside-installation=${pushes.outsideInstallation} errored=${pushes.errored} skipped=${pushes.skipped}`,
+		)
+	}
 	const reconcile = options.reconcile === undefined
 		? { checked: 0, succeeded: 0, failed: 0, inProgress: 0, waiting: 0 }
 		: await options.reconcile()
@@ -226,6 +240,7 @@ export async function runMaintenance(env: Env, options: MaintenanceOptions = {})
 	}
 	return {
 		poll,
+		pushes,
 		reconcile,
 		swept,
 		parked,

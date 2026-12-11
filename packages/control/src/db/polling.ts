@@ -18,7 +18,7 @@ export interface RepoPollStateRow {
 	last_error: string | null
 }
 
-// ── Repo polling (public repos: no GitHub App install → pulled, not pushed) ───
+// ── Repo polling (public repos: no GitHub App install → pulled, not pushed) and the installed repos' head check ───
 
 export class RepoPollingRepository {
 	constructor(protected readonly d1: SqlDatabase) {}
@@ -29,6 +29,39 @@ export class RepoPollingRepository {
 	 * envs (null trigger_ref) are never polled. Joins apps + app_envs so the poller has both rows.
 	 */
 	async getPollEligibleEnvs(): Promise<Array<{ app: AppRow; appEnv: AppEnvRow }>> {
+		return await this.triggerEnvs('a.github_installation_id IS NULL')
+	}
+
+	/**
+	 * The (app, env) pairs whose deploy trigger is the GitHub App's push webhook: an app bound to a connection and its
+	 * installation, with a subscribed ref. The head check compares their branch heads with their runs, so a lost
+	 * delivery still deploys.
+	 */
+	async getInstalledTriggerEnvs(): Promise<Array<{ app: AppRow; appEnv: AppEnvRow }>> {
+		return await this.triggerEnvs('a.github_installation_id IS NOT NULL AND a.github_connection_id IS NOT NULL')
+	}
+
+	/**
+	 * What the runs of one environment say about a branch head: whether it has any run, one still pending or running,
+	 * and one of exactly that commit, in any status, since the newest push or poll run (all runs when there is none).
+	 * Since then, so a branch reset to a commit deployed earlier counts as new; any status, so a person's rollback and
+	 * a failed head are not deployed again. Run ids are UUIDv7, ordered by creation.
+	 */
+	async headRunState(input: { appId: string; env: string; commitSha: string }): Promise<{ anyRun: boolean; inFlight: boolean; atCommit: boolean }> {
+		const row = await this.d1
+			.prepare(`SELECT
+					CASE WHEN EXISTS (SELECT 1 FROM runs WHERE app_id = ? AND env = ?) THEN 1 ELSE 0 END AS any_run,
+					CASE WHEN EXISTS (SELECT 1 FROM runs WHERE app_id = ? AND env = ? AND status IN ('pending', 'running')) THEN 1 ELSE 0 END AS in_flight,
+					CASE WHEN EXISTS (
+						SELECT 1 FROM runs WHERE app_id = ? AND env = ? AND LOWER(commit_sha) = ?
+							AND id >= COALESCE((SELECT MAX(id) FROM runs WHERE app_id = ? AND env = ? AND trigger IN ('webhook', 'poll')), '')
+					) THEN 1 ELSE 0 END AS at_commit`)
+			.bind(input.appId, input.env, input.appId, input.env, input.appId, input.env, input.commitSha.toLowerCase(), input.appId, input.env)
+			.first<{ any_run: number; in_flight: number; at_commit: number }>()
+		return { anyRun: row?.any_run === 1, inFlight: row?.in_flight === 1, atCommit: row?.at_commit === 1 }
+	}
+
+	private async triggerEnvs(appCondition: string): Promise<Array<{ app: AppRow; appEnv: AppEnvRow }>> {
 		const { results } = await this.d1
 			.prepare(`SELECT
 					a.id AS a_id, a.repo_url AS a_repo_url, a.default_branch AS a_default_branch, a.worker_dir AS a_worker_dir,
@@ -47,7 +80,7 @@ export class RepoPollingRepository {
 						e.suspended_from_mode AS e_suspended_from_mode, e.created_at AS e_created_at
 				FROM apps a
 				JOIN app_envs e ON e.app_id = a.id
-				WHERE a.github_installation_id IS NULL AND e.trigger_ref IS NOT NULL
+				WHERE ${appCondition} AND e.trigger_ref IS NOT NULL
 				ORDER BY a.id, e.env`)
 			.all<PollEligibleJoinRow>()
 		return results.map((r) => ({
@@ -126,7 +159,7 @@ export class RepoPollingRepository {
 	}
 }
 
-/** The flattened, prefixed shape of the apps⋈app_envs join in `getPollEligibleEnvs` (no `as` casts). */
+/** The flattened, prefixed shape of the apps⋈app_envs join in `triggerEnvs` (no `as` casts). */
 interface PollEligibleJoinRow {
 	a_id: string
 	a_repo_url: string
