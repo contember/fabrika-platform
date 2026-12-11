@@ -52,7 +52,7 @@ export async function gateDirectWrite<T>(c: ApprovalRequestContext, write: Direc
 	if (absent === undefined && !judging(reach).some((appEnv) => holds(appEnv, write.category))) return apply()
 	// A request would show no change, and a builder's put before each deploy would never reach the deploy.
 	if (await changesNothing(c, write)) return apply()
-	if (absent !== undefined) fail(403, startsProtectedRefusal(absent.env, write.category))
+	if (absent !== undefined) fail(403, absentLayerRefusal(absent.env, write.category))
 	throw approvalRequested(await createApprovalRequestUseCase(c, { kind: write.kind, input: write.input }))
 }
 
@@ -72,6 +72,13 @@ function startsProtectedRefusal(env: string, category: ActionCategory): string {
 	return `environment \`${env}\` starts protected (it is \`prod\`, or it was protected when it was deleted) and does not exist yet, so a `
 		+ `${category} write there has no request to wait in: only a person makes it, in the console, or an agent asks for the environment `
 		+ 'first (apps.environments.put waits for a person) and writes it once it exists'
+}
+
+/** Why a non-person's write of the all-environments layer is refused while an environment that starts protected is absent. */
+function absentLayerRefusal(env: string, category: ActionCategory): string {
+	return `the all-environments ${category} layer reaches environment \`${env}\`, which starts protected (it is \`prod\`, or it was `
+		+ 'protected when it was deleted) and does not exist yet: a person makes this write in the console, an agent writes it per '
+		+ 'environment, or asks for it with approvals.requests.create, which that environment judges as it starts'
 }
 
 /** The answer of a routed write: it did not apply, and the message names the link, so an older client shows it too. */

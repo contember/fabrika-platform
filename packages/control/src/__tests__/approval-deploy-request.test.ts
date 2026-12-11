@@ -13,7 +13,7 @@ import {
 	STRICT_POLICY,
 	STRICT_SETTINGS,
 } from '@fabrika/control-contract'
-import { uuidv7 } from '@fabrika/platform'
+import { type DeployLocks, uuidv7 } from '@fabrika/platform'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { ControlApiError } from '../api/domain'
@@ -335,6 +335,31 @@ describe("a non-person's deploy of a protected environment under each mode", () 
 		)
 		expect((await status(setEnvironmentProtectionUseCase(approvals(w), { appId: 'notes', env: 'prod', protected: true }))).status).toBe(400)
 		expect((await protectAsConsole(approvals(w), { appId: 'notes', env: 'prod', protected: false }, 'p-ada')).protected).toBe(false)
+	})
+
+	test('protecting judges the policy it keeps under the lease, so a save that stored the combination meanwhile is refused', async () => {
+		const w = await world()
+		await choose(w, 'prod', { ...STRICT_POLICY, 'deploy-request': 'off', credentials: 'off' })
+		expect((await protectAsConsole(approvals(w), { appId: 'notes', env: 'prod', protected: false }, 'p-ada')).protected).toBe(false)
+		const locks = makeFakeLock(w.db)
+		let raced = false
+		// Another console save lands between the check before the lease and the lease: unprotected, it may store anything.
+		const racing: DeployLocks = {
+			acquire: async (key, holder, ttlMs) => {
+				if (!raced) {
+					raced = true
+					const policy = storedPolicy({ ...STRICT_POLICY, 'deploy-request': 'off', credentials: 'person' })
+					await fixtureProtect(w.db.registry, makeFakeLock(w.db), { appId: 'notes', env: 'prod' }, false, Date.now, policy)
+				}
+				return locks.acquire(key, holder, ttlMs)
+			},
+			renew: (key, holder, ttlMs) => locks.renew(key, holder, ttlMs),
+			release: (key, holder) => locks.release(key, holder),
+		}
+		const refused = await status(setEnvironmentProtectionUseCase({ ...approvals(w), lock: racing }, { appId: 'notes', env: 'prod', protected: true }))
+		expect(raced).toBe(true)
+		expect(refused.status).toBe(400)
+		expect((await w.db.registry.getAppEnv('notes', 'prod'))?.protected).toBe(0)
 	})
 
 	test('a request names a commit SHA, never a ref, and never a workspace branch', async () => {

@@ -295,9 +295,14 @@ async function requireProtectionChange(
 	// ADR-0050: a dev environment runs unreviewed workspace heads, and approval never applies to it.
 	if (before.kind === 'dev' && input.protected) fail(409, 'a dev environment is never protected')
 	if (before.authoring === 1 && input.protected) fail(409, authoringNeverProtected(input.env))
-	const conflict = input.protected ? policyConflict(input.policy ?? appEnvPolicy(before)) : null
-	if (conflict !== null) fail(400, conflict)
+	refuseConflictingPolicy(before, input)
 	return { person, before }
+}
+
+/** Refuse protecting with `deploy-request` looser than `credentials` (ADR-0083 §2), judged against `held`. */
+function refuseConflictingPolicy(held: AppEnvRow, input: ProtectionChallengeInput): void {
+	const conflict = input.protected ? policyConflict(input.policy ?? appEnvPolicy(held)) : null
+	if (conflict !== null) fail(400, conflict)
 }
 
 /**
@@ -345,6 +350,8 @@ export async function setEnvironmentProtectionUseCase(c: ApprovalUseCaseContext,
 	let row: AppEnvRow | null = null
 	try {
 		const held = await c.repositories.registry.getAppEnv(input.appId, input.env) ?? fail(404, 'app env not found')
+		// A concurrent change may have stored the policy this one keeps since the check before the lease.
+		refuseConflictingPolicy(held, input)
 		const stepUp = await requireStepUp(c.stepUp, protectionStepUp(held, input), protectionStepUpBinding(input), person, input.stepUp, 'change')
 		const before = iamGatesOf(held)
 		const after = iamGatesOf({

@@ -95,16 +95,18 @@ export async function reachOf(
 }
 
 /**
- * The environments a request of `kind` reaches (`reachOf`), and for a kind that creates its environment
+ * The environments a request of `kind` reaches (`reachOf`). Under `ALL_ENVIRONMENTS` also each absent one that starts
+ * protected (`absentStartingProtected`), which inherits the layer once created. For a kind that creates its environment
  * (`createsEnvironment`) an absent one that starts protected: its starting protection, the tombstone's or `prod`'s
  * (`getStartingProtection`), judges the request until the environment exists. Null otherwise when absent.
  */
 export async function requestReachOf(
-	registry: Pick<ControlRegistryRepository, 'getApp' | 'getAppEnv' | 'listAppEnvs' | 'getStartingProtection'>,
+	registry: Pick<ControlRegistryRepository, 'getApp' | 'getAppEnv' | 'listAppEnvs' | 'getStartingProtection' | 'listKeptProtectedEnvs'>,
 	coordinates: RequestCoordinates,
 	kind: Pick<RequestKind, 'createsEnvironment'> | undefined,
 ): Promise<readonly JudgedEnvironment[] | null> {
 	const reach = await reachOf(registry, coordinates)
+	if (reach !== null && coordinates.env === ALL_ENVIRONMENTS) return [...reach, ...(await absentStartingProtected(registry, coordinates.appId, reach))]
 	if (reach !== null || kind?.createsEnvironment !== true || coordinates.env === ALL_ENVIRONMENTS) return reach
 	if ((await registry.getApp(coordinates.appId)) === null) return null
 	const starting = await registry.getStartingProtection(coordinates.appId, coordinates.env)
