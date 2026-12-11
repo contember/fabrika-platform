@@ -579,7 +579,7 @@ describe('a dev bootstrap beside the rest of the namespace', () => {
 		const transport = new VaultPlatformTransport(w.db.platformTransportKeys, () => Promise.resolve(w.vault))
 		await transport.issue('notes', 'dev', 'mail')
 		await transport.issue('crm', 'dev', 'mail')
-		const asked: Array<{ appId: string; workload?: boolean; membership?: boolean; retired?: boolean }> = []
+		const asked: Array<{ appId: string; workload?: boolean; membership?: boolean; membershipRetired?: boolean; retired?: boolean }> = []
 		const recording: RunDeps = {
 			...deps(w),
 			workloadCredentials: {
@@ -596,8 +596,8 @@ describe('a dev bootstrap beside the rest of the namespace', () => {
 				confirm: () => Promise.resolve(),
 			},
 			membershipTransport: {
-				reconcile: (appId, _env, _needed, options) =>
-					Promise.resolve(void asked.push({ appId, membership: options?.additive === true })).then(() => null),
+				reconcile: (appId) => Promise.resolve(void asked.push({ appId, membership: true })).then(() => null),
+				retire: (appId) => Promise.resolve(void asked.push({ appId, membershipRetired: true })),
 			},
 		}
 		const workspaceId = await readySandbox(w)
@@ -610,7 +610,8 @@ describe('a dev bootstrap beside the rest of the namespace', () => {
 			{ appId: 'notes', workload: true },
 			{ appId: 'notes', membership: true },
 			{ appId: 'crm', workload: false },
-			{ appId: 'crm', membership: false },
+			{ appId: 'crm', membership: true },
+			{ appId: 'crm', membershipRetired: true },
 			{ appId: 'crm', retired: true },
 		])
 		expect(await w.db.runs.getRunningVersion('notes', 'dev')).toBeNull()

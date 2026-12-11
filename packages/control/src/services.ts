@@ -361,6 +361,7 @@ export async function cancelRun(env: Env, provider: ControlProvider, run: RunRow
 			...platformTransportDeps(env),
 			...iamSchemaDeps(env),
 			...workloadCredentialDeps(env),
+			...membershipTransportDeps(env),
 		},
 		run,
 	)

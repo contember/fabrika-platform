@@ -16,6 +16,7 @@ import {
 	buildRunDeps,
 	iamSchemaDeps,
 	locks,
+	membershipTransportDeps,
 	operationsReleaseDeps,
 	opsTransportDeps,
 	platformTransportDeps,
@@ -171,6 +172,7 @@ export class Vozka extends WorkerEntrypoint<WorkerBindings> {
 					...platformTransportDeps(env),
 					...iamSchemaDeps(env),
 					...workloadCredentialDeps(env),
+					...membershipTransportDeps(env),
 				}),
 		})
 	}
