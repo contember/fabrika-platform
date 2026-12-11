@@ -302,7 +302,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   - `policies.create`, `policies.update` and `PUT /admin/apps/:app/schema` change what every holder of a role holds (a
     grant names its role by key alone, so a policy created under a deleted role's key reaches the keys still naming it);
     whether the change widens a key is not judged, so a machine caller is refused wherever the application's mode is not
-    `off`.
+    `off`. At IAM's own audience they are installation administration and not judged (ADR-0083 §9): a machine caller
+    holding `iam.admin` may give a policy there `iam.admin`, which widens the keys its holders issued.
   - `principals.update` re-enabling a disabled principal: a service principal's grants, judged as `apiKeys.rotate` judges
     them; a workload principal's (a job, a webhook, a connector) own environment, whose schema declares what it holds.
     Disabling narrows and is not judged.
