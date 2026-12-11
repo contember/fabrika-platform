@@ -68,6 +68,17 @@ export class ApprovalRequestDeliveryRepository {
 		return results
 	}
 
+	/** One waiting key withdrawn before its deadline: `waiting` → `expired`, the JWE cleared, for the sweep to revoke. */
+	async expire(requestId: string): Promise<boolean> {
+		return this.changed(
+			`UPDATE approval_request_deliveries SET state = 'expired', jwe = NULL, updated_at = ? WHERE request_id = ? AND state = 'waiting'`,
+			[
+				this.now(),
+				requestId,
+			],
+		)
+	}
+
 	/** Expired keys not yet revoked in IAM. */
 	async listExpired(): Promise<ApprovalRequestDeliveryRow[]> {
 		const { results } = await this.db

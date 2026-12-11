@@ -418,8 +418,9 @@ deadline, or an hour after the key was issued when that is later, the sweep drop
 in IAM, a key an interrupted execution left on a request that closed otherwise included. IAM keeps its own copy of the
 JWE under the request id, readable by `iam.admin` (`apiKeys.requested`) and useless without the private key, until
 Control reports it fetched (`apiKeys.requestedFetched`, the provisioning key only) or its daily maintenance finds the key
-expired or revoked; the row stays, so the request id still issues no second key, and a follow that finds it without
-its JWE settles `executed` with nothing to hand out. No DTO, audit row or log line carries the JWE.
+expired, revoked or rotated; the row stays, so the request id still issues no second key, and a follow that finds it without
+its JWE withdraws any delivery the interrupted execution left, revokes the key and settles `executed` with nothing to
+hand out. No DTO, audit row or log line carries the JWE.
 
 **IAM's direct path meets the same mode.** A `px_` key holding `iam.admin` issues keys without any person, so IAM's own
 key issuance meets the `credentials` mode Control mirrors (§4) for every caller that is not a person in a signed-in

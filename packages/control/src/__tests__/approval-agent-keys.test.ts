@@ -361,6 +361,7 @@ for (const backend of backends) {
 			return {
 				db,
 				iam: opened.iam,
+				provisioning,
 				clock,
 				ada,
 				bob,
@@ -542,36 +543,61 @@ for (const backend of backends) {
 			expect(await w.authenticates(await w.open(jwe))).toBe(false)
 		})
 
-		test('a lost execution whose key IAM no longer holds settles executed and hands out nothing', async () => {
+		test('a lost execution whose key was rotated since withdraws the delivery it left, revokes the key, and hands out nothing', async () => {
 			const w = await world()
 			const created = await w.ask()
 			const ada = await w.person(w.ada, 'ada')
 			const approver = ada.iamApprover
 			if (approver === undefined) throw new Error('no IAM approver')
 			let principalId = ''
+			let jwe = ''
 			const lost = {
 				...ada,
 				iamApprover: {
 					...approver,
 					provisionRequestedKey: async (input: Parameters<typeof approver.provisionRequestedKey>[0]) => {
-						principalId = (await approver.provisionRequestedKey(input)).principalId
+						const key = await approver.provisionRequestedKey(input)
+						principalId = key.principalId
+						jwe = key.jwe
 						throw new Error('connection reset')
 					},
 				},
 			}
 			expect((await w.approve(created.id, lost)).state).toBe('unknown')
-			// The key is revoked in IAM before Control follows it, and IAM's maintenance drops its copy.
-			expect(await w.iam.principals.getPrincipalById(principalId)).not.toBeNull()
-			const revoked = await w.iam.credentials.listCredentialsForPrincipal(principalId)
-			for (const credential of revoked) await w.iam.credentials.revokeCredential(credential.id)
+			// The interrupted execution had stored its delivery; while the request is unknown nobody fetches it.
+			const row = await w.db.approvalRequests.get(created.id)
+			await w.db.approvalRequestDeliveries.put({ requestId: created.id, principalId, jwe, deadline: row?.deadline ?? 0 })
+			expect(await status(fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id))).toMatchObject({ status: 409 })
+			// An administrator rotates the key before Control follows it, and IAM's maintenance drops the copy of the old secret.
+			const rotated = await w.provisioning.apiKeys.rotate({ principalId })
+			expect(await w.authenticates(rotated.apiKey)).toBe(true)
 			expect(await w.iam.credentials.clearDeadRequestedKeys(Math.floor(Date.now() / 1000))).toBe(1)
 
 			const swept = await sweepApprovalRequests({ repositories: w.db, lock: w.locks, iamGrants: w.iamGrants, iamKeys: w.iamKeys })
 			expect(swept.settled).toBe(1)
 			expect((await w.db.approvalRequests.get(created.id))?.state).toBe('executed')
-			expect(await w.db.approvalRequestDeliveries.get(created.id)).toBeNull()
+			expect(await w.db.approvalRequestDeliveries.get(created.id)).toMatchObject({ state: 'revoked', jwe: null })
 			expect(await status(fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id))).toMatchObject({ status: 410 })
+			expect(await w.authenticates(rotated.apiKey)).toBe(false)
 			expect(await w.issuedKeys()).toBe(1)
+		})
+
+		test('the key is answered even when IAM does not take the fetched report, which runs in the background', async () => {
+			const w = await world()
+			const created = await w.ask()
+			await w.approve(created.id)
+			const background: Promise<unknown>[] = []
+			const failing = {
+				...w.agent('kim'),
+				iamKeys: { ...w.iamKeys, fetched: () => Promise.reject(new Error('IAM is down')) },
+				background: (promise: Promise<unknown>) => void background.push(promise),
+			}
+			const fetched = await fetchApprovalRequestKeyUseCase(failing, created.id)
+			expect(await w.open(fetched.jwe)).toStartWith('px_')
+			expect(background).toHaveLength(1)
+			await Promise.all(background)
+			// IAM kept its copy; its maintenance drops it once the key expires or is revoked.
+			expect((await w.iam.credentials.getRequestedKey(created.id))?.jwe).toEqual(expect.any(String))
 		})
 
 		test('a key nobody fetched by the deadline is revoked in IAM, and the request records it', async () => {

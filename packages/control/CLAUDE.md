@@ -1165,8 +1165,12 @@ other environment, before the provider prepares anything, and the write maps a r
   Control (`refuseApprover`), and under `credentialCeiling: requester` the requester too, from its token at creation.
   IAM issues it as the approver (`apiKeys.provisionRequested`, keyed by the request id, so `follow` reads it back by
   that id) and answers a JWE. The JWE waits in `approval_request_deliveries` until `fetchKey` hands it to the requester
-  once (`isRequester`) and clears it; `sweepUnfetchedKeys` (cron) clears one past its deadline and revokes the key in
-  IAM. The JWE is never in a DTO, an audit row or a log line.
+  once (`isRequester`), only while the request is `executed`, and clears it; then Control reports it to IAM
+  (`apiKeys.requestedFetched`, in the background through `WAIT_UNTIL`, not retried), which drops its own copy.
+  `sweepUnfetchedKeys` (cron) clears one past its deadline and revokes the key in IAM, a delivery an interrupted
+  execution left on a request that closed otherwise included. A `follow` that finds IAM's row without its JWE (the key
+  expired, was revoked or rotated) withdraws any waiting delivery, revokes the key and settles `executed`; `fetchKey`
+  then answers 410. The JWE is never in a DTO, an audit row or a log line.
 - **Never log a secret/credential** (see root). The run row is written before the queue is touched (durable trigger).
 - **`fabrika.config.ts` is the source of truth** for fabrika's own resources; keep `oblaka.ts` a thin shim (see root).
 

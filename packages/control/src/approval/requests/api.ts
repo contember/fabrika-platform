@@ -20,7 +20,7 @@ import {
 	type DecideApprovalRequestInput,
 } from '@fabrika/control-contract'
 import type { IamAdministrationScope } from '@fabrika/iam-contract'
-import { type DeployLocks, uuidv7 } from '@fabrika/platform'
+import { type DeployLocks, uuidv7, type WaitUntil } from '@fabrika/platform'
 import type { JsonValue } from '@fabrika/provider-contract'
 import { fail } from '../../api/domain'
 import type { ApprovalRequestDecider, ApprovalRequestRow, ControlRepositories } from '../../db'
@@ -29,7 +29,7 @@ import type { LeaseClock } from '../../lease'
 import { type ConsoleAdmission, isConsolePerson, requireHumanApprover, requireOtherThanRequester } from '../human'
 import { issueStepUpChallenge, type PasskeyStepUpPort, requestStepUpBinding, requireStepUp } from '../step-up'
 import { acquireRequestLease, actionOf, discardRequest, executeApprovedRequest } from './execute'
-import { type IamApprover, IamUnreachableError } from './iam'
+import { type IamApprover, type IamRequestedKeys, IamUnreachableError } from './iam'
 import type {
 	RequestActionContext,
 	RequestApprover,
@@ -212,7 +212,7 @@ export async function getApprovalRequestUseCase(c: ApprovalRequestReadContext, i
  * issued its key yet (409), one that issued none (404), and a key fetched already or past its deadline (410).
  */
 export async function fetchApprovalRequestKeyUseCase(
-	c: ApprovalRequestReadContext & Pick<RequestKindContext, 'iamKeys'>,
+	c: ApprovalRequestReadContext & Pick<RequestKindContext, 'iamKeys'> & { readonly background?: WaitUntil },
 	id: string,
 ): Promise<ApprovalRequestKeyResponse> {
 	const row = await c.repositories.approvalRequests.get(id)
@@ -232,16 +232,23 @@ export async function fetchApprovalRequestKeyUseCase(
 			410,
 			delivery.state === 'fetched'
 				? 'the key was fetched already; it is handed out once, so ask for a new one if it was lost'
-				: 'the key was not fetched before its deadline, so it was dropped and revoked; ask for a new one',
+				: 'the key is no longer held: it was not fetched before its deadline, or it expired or was revoked since; ask for a new one',
 		)
 	}
+	// The answer does not wait on IAM: a report that fails is not retried, and IAM's maintenance drops the copy at expiry.
+	const reported = reportKeyFetched(c.iamKeys, id)
+	if (c.background === undefined) await reported
+	else c.background(reported)
+	return { jwe }
+}
+
+async function reportKeyFetched(keys: IamRequestedKeys | undefined, id: string): Promise<void> {
+	if (keys === undefined) return
 	try {
-		await c.iamKeys?.fetched(id)
+		await keys.fetched(id)
 	} catch {
-		// IAM's copy opens only with the requester's private key; its maintenance drops it once the key expires.
 		console.warn(`approval request ${id}: Control could not tell IAM the key was fetched; IAM drops its copy when the key expires`)
 	}
-	return { jwe }
 }
 
 /**
