@@ -337,7 +337,10 @@ other environment, before the provider prepares anything, and the write maps a r
   `workloadKeyPurpose(app, env, kind, name)` and recorded in `app_env_workload_credentials` (vault ref, IAM's
   credential id and expiry). Every issuance names the recorded credential as `keep`, so IAM never revokes the key
   the running version holds; a key issued by a deploy whose record failed is revoked by the issuance that keeps the key
-  recorded after it, and its vault row is deleted at once. A removed workload's record and vault row are deleted. Each key is handed as
+  recorded after it, and its vault row is deleted at once. Every record write (`put`, `delete`) is fenced on the
+  `<app>:<env>` lease. The run records the slots it hands (`runs.handed_workload_variables`, names only; `[]` for a dry
+  run) before its provider call. A removed workload's record and vault row stay until a provider deploy without it
+  succeeds (`retire`, below). Each key is handed as
   `FABRIKA_<KIND>_<NAME>_KEY` (a public procedure's as `FABRIKA_PROCEDURE_<ID>_<8 hex>_KEY`) and redacted
   from the run log. Two workloads whose names map to one variable are refused. Without a vault, an issuer or a
   provisioning key a contract with a workload fails the run. What a key may do is IAM's: the schema reconcile
@@ -345,18 +348,31 @@ other environment, before the provider prepares anything, and the write maps a r
 - **The maintenance pass renews workload keys without a deploy (`src/workload-key-rotation.ts`), where the provider
   declares `managedCredentials` (Cloudflare).** Under each environment's `<app>:<env>` lease, skipping one a run holds or
   still runs and one a data operation keeps from `open` (a deploy is refused there too, ADR-0069; a long hold can
-  postpone renewal past expiry, and the 7-day expiry warning still fires), `renew` re-issues every recorded key of the approved contract with no more than half its 30 days left
+  postpone renewal past expiry, and the 7-day expiry warning still fires), `renew` re-issues every recorded key the
+  version that runs reads with no more than half its 30 days left
   (`keep` = the recorded key, so IAM keeps the one the running version holds valid until its own expiry), records it
   `pending = 1` with `held_expires_at` (the expiry of the key still running), and the provider writes every pending key
   to the running version; only then is the row confirmed. A deploy records each key it issues or reads back while
-  pending as `handed_by` its run, and the pass confirms one whose run succeeded without a write and writes one whose run
-  failed. A failed write is one `console.error` line (coordinates and the message, never a key) and stays pending for
+  pending as `handed_by` its run, and the pass confirms one whose run's provider deploy succeeded (`deployed_at`) without
+  a write and writes one whose run ended without it. A failed write is one `console.error` line (coordinates and the message, never a key) and stays pending for
   the next pass. Before the pass the replaced key is never revoked: a pending key is re-issued only once it is itself
   below the threshold, by which time the key it replaced has expired. The pass checks its lease before each IAM
   issuance and record write, and a record write is a compare-and-set on the key it replaces, so a writer that lost
-  the race records nothing. `dev` environments are skipped (their sandboxes
+  the race records nothing. What the running version reads is the union of the slots of `app_env_running_versions`'s
+  run and of each `app_env_running_candidates` run (a run that reached its provider and failed without `untouched`,
+  cleared by the next provider success); a variable two records claim is written by neither, with a warning. Without
+  a record, or when a run it names recorded no slots, or when a run an older Control ran (no slots) follows it, the pass
+  rebuilds it from the runs (`listRunningVersionHistory`, a run's slots else its snapshot's contract) under the lease.
+  `dev` environments are skipped (their sandboxes
   are bootstrapped before expiry). A provider without the capability (Zerops, AWS) still renews only at a deploy, so an
   environment of it not deployed for 30 days loses its workloads' keys.
+- **A provider deploy's success is recorded where Control sees it (`recordDeployedVersion` in `src/run-lifecycle.ts`)**:
+  in `deployRun`, `settleUnfinishedRun` and a cancellation that lost to activation, before the IAM schema, which may
+  still fail the run. It sets `runs.deployed_at`, clears the candidates, moves the running record outside `dev`, and
+  then `retire` drops every record the run's slots do not name (revoking a dropped import's connector key `through`
+  the recorded one). A dry run (no migration barrier) and a workspace bootstrap (`lane`) retire nothing; a failed retire
+  is a `console.error` line, and the next success retries. The maintenance pass also deletes a `platform:workload-key:`
+  vault copy no record names once an hour old (`sweepOrphanedCopies`).
 - **A held key with a week or less left warns the application's Operations** (`src/workload-key-expiry.ts`): at most one
   `WorkloadKeyExpiring` warning per key and day, the keys of one environment in one event (`expiry_warned_at`, cleared
   by every new key) to the ingest of its
@@ -389,9 +405,10 @@ other environment, before the provider prepares anything, and the write maps a r
   the contract imports from, at `<owner>@<env>` naming the consumer, recorded as kind `app` named by the owner
   (`declaredConnectors`), and hands it under each import's `FABRIKA_CONNECT_<IMPORT>_KEY`; `connectorAddresses`
   adds the owner environment's `https://<domain>` as `_URL` and fails a deploy whose owner has none. When the last
-  import of an owner goes, IAM's `workloads.revokeKeys` revokes every key of the pair (the owner still declares the
-  consumer, so its schema reconcile would not) before the record and vault row are deleted; a failed revocation
-  fails the deploy and keeps the record. A consumer import of a procedure the owner's export lacks is refused. Publication
+  import of an owner goes, the deploy without it hands nothing for it, and once its provider succeeds, `retire` asks
+  IAM's `workloads.revokeKeys` to revoke the pair's keys up to the recorded one (`through`; the owner still declares the
+  consumer, so its schema reconcile would not) before the record and vault row are deleted; a failed revocation keeps
+  the record, and the next success revokes again. A consumer import of a procedure the owner's export lacks is refused. Publication
   (`assertConnectorEdges` in `src/approval/publish.ts`) runs before classification and fails the run, approved or
   not, when a consumer's import is not exactly the owner's approved export of the same environment
   (`consumerEdgeProblems`), or when an owner's candidate breaks an approved consumer's import

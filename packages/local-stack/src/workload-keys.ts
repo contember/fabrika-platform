@@ -63,7 +63,7 @@ export const ensureNotesWorkloadKeys = async (): Promise<void> => {
 		}
 		const expiresAt = Math.floor(Date.now() / 1000) + MAX_KEY_LIFETIME_SECONDS
 		// An issuance that keeps nothing revokes nothing: the key it replaces goes first.
-		await issuer.revoke({ app: LOCAL_NOTES_IAM_APP_ID, kind: workload.kind, name: workload.name })
+		await issuer.revoke({ app: LOCAL_NOTES_IAM_APP_ID, kind: workload.kind, name: workload.name, through: null })
 		const fresh = await issuer.issue({ app: LOCAL_NOTES_IAM_APP_ID, kind: workload.kind, name: workload.name, expiresAt, keep: null })
 		keys.set(variable, fresh.key)
 		issued += 1

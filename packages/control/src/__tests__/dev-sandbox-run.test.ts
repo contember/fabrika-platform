@@ -584,8 +584,14 @@ describe('a dev bootstrap beside the rest of the namespace', () => {
 			...deps(w),
 			workloadCredentials: {
 				reconcile: (appId, _env, _contract, options) =>
-					Promise.resolve(void asked.push({ appId, workload: options?.additive === true })).then(() => ({ variables: {}, expiresAt: KEYS_EXPIRE_AT })),
+					Promise.resolve(void asked.push({ appId, workload: options.additive === true })).then(() => ({
+						variables: {},
+						expiresAt: KEYS_EXPIRE_AT,
+						slots: [],
+					})),
+				retire: () => Promise.resolve(),
 				renew: () => Promise.resolve([]),
+				sweepOrphanedCopies: () => Promise.resolve(0),
 				confirm: () => Promise.resolve(),
 			},
 			membershipTransport: {

@@ -1,17 +1,18 @@
 // The maintenance pass that keeps an environment's workload keys valid without a deploy. A key with no more than
 // `WORKLOAD_KEY_ROTATE_BELOW_SECONDS` left is re-issued and recorded as pending, IAM keeping the replaced one valid until
 // its own expiry; the provider then writes every pending key to the version the environment runs. Only a write that
-// landed, or a succeeded run that handed the key, clears the pending mark, so a failed write is retried by the next pass
+// landed, or a run that handed the key and whose provider deploy succeeded, clears the pending mark, so a failed write is retried by the next pass
 // while the replaced key still works. Logs coordinates and counts only, never a key.
 
 import type { DeployLocks } from '@fabrika/platform'
 import type { ControlProvider, ProviderManagedCredentials } from '@fabrika/provider-contract'
+import { readableSnapshot } from './approval/publish'
 import { approvedProviderAccess } from './approval/snapshot'
 import { recordedMaintenance } from './data-operations'
-import type { ControlRepositories } from './db'
-import { acquireLease, runLeaseKey } from './lease'
+import { type AppEnvRow, type ControlRepositories, type HandedWorkloadSlot, parseHandedWorkloadVariables, type RunRow } from './db'
+import { acquireLease, type Lease, runLeaseKey } from './lease'
 import { providerEnvironment } from './run-lifecycle'
-import { type PendingWorkloadKey, WORKLOAD_KEY_ROTATE_BELOW_SECONDS, type WorkloadCredentialsPort } from './workload-credentials'
+import { handedWorkloadSlots, type PendingWorkloadKey, WORKLOAD_KEY_ROTATE_BELOW_SECONDS, type WorkloadCredentialsPort } from './workload-credentials'
 
 /** What one pass did, by environment and key counts. */
 export interface WorkloadKeyRotationSummary {
@@ -56,7 +57,7 @@ export async function rotateWorkloadKeys(deps: WorkloadKeyRotationDeps): Promise
 			continue
 		}
 		try {
-			const outcome = await rotateEnvironment(deps, appId, env, lease.signal, () => lease.assertHeld())
+			const outcome = await rotateEnvironment(deps, appId, env, lease)
 			if (outcome === 'busy') summary.busy++
 			else {
 				summary.written += outcome.written
@@ -80,9 +81,9 @@ async function rotateEnvironment(
 	deps: WorkloadKeyRotationDeps,
 	appId: string,
 	env: string,
-	signal: AbortSignal,
-	assertHeld: () => void,
+	lease: Lease,
 ): Promise<'busy' | { readonly written: number; readonly confirmed: number }> {
+	const assertHeld = () => lease.assertHeld()
 	const row = await deps.repositories.registry.getAppEnv(appId, env)
 	if (row === null || row.kind === 'dev' || row.provider !== deps.provider.id) return { written: 0, confirmed: 0 }
 	// A run still running after its holder's lease went (a Control restart) may be writing the Worker itself.
@@ -90,14 +91,14 @@ async function rotateEnvironment(
 	// A write is a new version of the application, which a deploy may not make either while a data operation keeps the
 	// environment from `open` (ADR-0069 "Leases"): a backup leaves the lease free between passes.
 	if ((await recordedMaintenance(deps, { appId, env })) !== 'open') return 'busy'
-	const contract = approvedProviderAccess(row).access?.contract ?? null
-	const pending = await deps.credentials.renew(appId, env, contract, assertHeld)
+	const slots = unionOfSlots(appId, env, await runningSlots(deps, row, lease))
+	const pending = await deps.credentials.renew(appId, env, slots, () => lease.fence())
 	const handed: PendingWorkloadKey[] = []
 	const unhanded: PendingWorkloadKey[] = []
 	for (const key of pending) {
 		const run = key.handedBy === null ? null : await deps.repositories.runs.getRun(key.handedBy)
-		if (run?.status === 'succeeded') handed.push(key)
-		else if (run === null || run.status === 'failed') unhanded.push(key)
+		if (run !== null && run.deployed_at !== null) handed.push(key)
+		else if (run === null || run.status !== 'pending' && run.status !== 'running') unhanded.push(key)
 		// Otherwise the run that handed it has not settled: its outcome decides, at a later pass.
 	}
 	await deps.credentials.confirm(appId, env, handed)
@@ -107,9 +108,83 @@ async function rotateEnvironment(
 		for (const variable of key.variables) values[variable] = key.key
 	}
 	assertHeld()
-	await deps.provider.managedCredentials.write({ environment: await providerEnvironment(deps.repositories, row), values, signal })
+	await deps.provider.managedCredentials.write({ environment: await providerEnvironment(deps.repositories, row), values, signal: lease.signal })
 	assertHeld()
 	await deps.credentials.confirm(appId, env, unhanded)
 	console.info(`workload keys: wrote ${unhanded.length} key(s) to the running version of ${appId}/${env}`)
 	return { written: unhanded.length, confirmed: handed.length }
+}
+
+/**
+ * The slots each version the environment may run reads its keys from: the recorded running run's and each candidate's
+ * (a failed run that reached its provider). The record is rebuilt from the runs when there is none (an installation
+ * upgraded to it), when a run it names recorded no slots, or when an older Control instance ran a deploy after it.
+ */
+async function runningSlots(
+	deps: WorkloadKeyRotationDeps,
+	row: AppEnvRow,
+	lease: Lease,
+): Promise<readonly (readonly HandedWorkloadSlot[])[]> {
+	const runs = deps.repositories.runs
+	const recorded = await runs.getRunningVersion(row.app_id, row.env)
+	if (recorded !== null && !(await runs.hasUnrecordedRunAfter(row.app_id, row.env, recorded.runId))) {
+		const sets: (readonly HandedWorkloadSlot[])[] = []
+		for (const runId of [recorded.runId, ...recorded.candidates]) {
+			const slots = parseHandedWorkloadVariables((await runs.getRun(runId))?.handed_workload_variables ?? null)
+			if (slots === null) break
+			sets.push(slots)
+		}
+		if (sets.length === 1 + recorded.candidates.length) return sets
+	}
+	const history = await runs.listRunningVersionHistory(row.app_id, row.env)
+	const candidates = await Promise.all(history.candidates.map(async (run) => ({ runId: run.id, slots: await slotsOfRun(deps, row, run) })))
+	if (history.running === null) {
+		// Nothing deployed that Control knows of: the approved contract names what a deploy would hand.
+		return [handedWorkloadSlots(row.app_id, row.env, approvedProviderAccess(row).access?.contract ?? null), ...candidates.map((run) => run.slots)]
+	}
+	const running = { runId: history.running.id, slots: await slotsOfRun(deps, row, history.running) }
+	if (!(await runs.storeRunningVersion(row.app_id, row.env, running, candidates, lease.fence()))) {
+		lease.assertWritten(false)
+	}
+	console.info(`workload keys: rebuilt the running version of ${row.app_id}/${row.env} from its runs (${candidates.length} candidate(s))`)
+	return [running.slots, ...candidates.map((run) => run.slots)]
+}
+
+/** The slots a run handed: as it recorded them, else as its stored snapshot's contract names them. */
+async function slotsOfRun(deps: WorkloadKeyRotationDeps, row: AppEnvRow, run: RunRow): Promise<readonly HandedWorkloadSlot[]> {
+	const recorded = parseHandedWorkloadVariables(run.handed_workload_variables)
+	if (recorded !== null) return recorded
+	const snapshot = run.snapshot_json === null ? null : readableSnapshot(await deps.repositories.runs.document(run.snapshot_json))
+	if (snapshot !== null) return handedWorkloadSlots(row.app_id, row.env, snapshot.contract)
+	console.warn(`workload keys: run ${run.id} of ${row.app_id}/${row.env} has no readable snapshot; its keys are read from the approved contract`)
+	return handedWorkloadSlots(row.app_id, row.env, approvedProviderAccess(row).access?.contract ?? null)
+}
+
+/**
+ * One slot per record, with the variables every version reads it under. A variable two records claim is written by
+ * neither: the versions disagree about which key it holds, and the deploy that settles it hands the right one.
+ */
+function unionOfSlots(appId: string, env: string, sets: readonly (readonly HandedWorkloadSlot[])[]): HandedWorkloadSlot[] {
+	const records = new Map<string, { readonly kind: HandedWorkloadSlot['kind']; readonly name: string; readonly variables: Set<string> }>()
+	const owners = new Map<string, Set<string>>()
+	for (const slot of sets.flat()) {
+		const record = `${slot.kind}:${slot.name}`
+		const entry = records.get(record) ?? { kind: slot.kind, name: slot.name, variables: new Set<string>() }
+		records.set(record, entry)
+		for (const variable of slot.variables) {
+			entry.variables.add(variable)
+			owners.set(variable, (owners.get(variable) ?? new Set<string>()).add(record))
+		}
+	}
+	const contested = new Set([...owners].filter(([, claimed]) => claimed.size > 1).map(([variable]) => variable))
+	if (contested.size > 0) {
+		console.warn(
+			`workload keys: ${appId}/${env}: ${contested.size} variable(s) name different keys in the versions that may run; left to the next deploy`,
+		)
+	}
+	return [...records.values()].map((entry) => ({
+		kind: entry.kind,
+		name: entry.name,
+		variables: [...entry.variables].filter((variable) => !contested.has(variable)),
+	}))
 }

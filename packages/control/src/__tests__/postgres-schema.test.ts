@@ -27,7 +27,7 @@ import type { Env } from '../env'
 import { type PublishGitHubConnectionInput } from '../github/connections/model'
 import { githubAppCredentialSecretLabel, githubManifestStateSecretLabel, githubWebhookSecretLabel } from '../github/connections/secrets'
 import { GitHubConnectionStore } from '../github/connections/store'
-import { CATALOG_LEASE_KEY, LEASE_TTL_MS } from '../lease'
+import { acquireLease, CATALOG_LEASE_KEY, LEASE_TTL_MS } from '../lease'
 import type { DeployJobMessage } from '../run-lifecycle'
 import { Vault } from '../vault'
 import { cancelStoreScenario, handoffStoreScenario } from './helpers/handoff-store'
@@ -203,6 +203,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0057_files_relocation.sql' },
 			{ bundle: 'control', name: '0058_github_review_plans.sql' },
 			{ bundle: 'control', name: '0059_restore_export.sql' },
+			{ bundle: 'control', name: '0060_running_version.sql' },
 		])
 	})
 
@@ -263,7 +264,8 @@ describe.skipIf(!hasPostgres)('the Postgres schema — column types the row shap
 			.prepare(`SELECT table_name, column_name, data_type FROM information_schema.columns
 				WHERE table_schema = ?
 				  AND column_name IN (
-					'created_at','started_at','finished_at','cancel_requested_at','last_polled_at','rotated_at','exit_code','github_installation_id'
+					'created_at','started_at','finished_at','cancel_requested_at','last_polled_at','rotated_at','exit_code','github_installation_id',
+					'deployed_at','recorded_at'
 				  )
 				  AND table_name <> 'jobs'
 				ORDER BY table_name, column_name`)
@@ -1008,6 +1010,8 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })
 		await db.registry.upsertAppEnv(providerEnvironment('acme', 'prod'))
 		const keys = db.workloadCredentials
+		const lease = await acquireLease(new SqlDeployLocks(raw), 'acme:prod')
+		if (lease === null) throw new Error('the environment lease is free')
 		const at = now()
 		const row: WorkloadCredentialRow = {
 			app_id: 'acme',
@@ -1022,8 +1026,12 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 			held_expires_at: null,
 			expiry_warned_at: null,
 		}
-		expect(await keys.put(row, null)).toBe(true)
-		expect(await keys.put({ ...row, credential_id: 'key-x' }, null)).toBe(false)
+		// A writer that lost the lease records nothing.
+		expect(await keys.put(row, null, { holder: 'another holder', nowMs: Date.now() })).toBe(false)
+		expect(await keys.put(row, null, lease.fence())).toBe(true)
+		expect(await keys.put({ ...row, credential_id: 'key-x' }, null, lease.fence())).toBe(false)
+		expect(await keys.referencesVaultRow('ref-1')).toBe(true)
+		expect(await keys.referencesVaultRow('ref-x')).toBe(false)
 		expect(await keys.listDue(at + 15 * 86_400)).toEqual([{ app_id: 'acme', env: 'prod' }])
 		expect(await keys.listExpiring(at + 7 * 86_400, at - 86_400)).toEqual([
 			{ app_id: 'acme', env: 'prod', kind: 'job', name: 'sweep', credential_id: 'key-1', expires_at: at + 3 * 86_400 },
@@ -1040,12 +1048,12 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 			pending: 1,
 			held_expires_at: row.expires_at,
 		}
-		expect(await keys.put(renewed, 'key-x')).toBe(false)
-		expect(await keys.put(renewed, 'key-1')).toBe(true)
+		expect(await keys.put(renewed, 'key-x', lease.fence())).toBe(false)
+		expect(await keys.put(renewed, 'key-1', lease.fence())).toBe(true)
 		expect((await keys.listExpiring(at + 7 * 86_400, at - 86_400)).map((key) => key.expires_at)).toEqual([at + 3 * 86_400])
 		const run = await db.runs.createRun({ id: uuidv7(), appId: 'acme', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
 		await keys.markHandedBy('acme', 'prod', 'job', 'sweep', 'key-2', run.id)
-		await raw.prepare("UPDATE runs SET status = 'succeeded' WHERE id = ?").bind(run.id).run()
+		await raw.prepare("UPDATE runs SET status = 'succeeded', deployed_at = ? WHERE id = ?").bind(at, run.id).run()
 		expect(await keys.listExpiring(at + 7 * 86_400, at - 86_400)).toEqual([])
 		// A later run reading the key back does not take it over from the succeeded one, which the pass confirms.
 		const later = await db.runs.createRun({ id: uuidv7(), appId: 'acme', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
@@ -1055,6 +1063,56 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		await keys.confirm('acme', 'prod', 'job', 'sweep', 'key-2')
 		expect(await keys.list('acme', 'prod')).toEqual([{ ...renewed, pending: 0, handed_by: null, held_expires_at: null }])
 		expect(await keys.listDue(at + 15 * 86_400)).toEqual([])
+		expect(await keys.delete('acme', 'prod', 'job', 'sweep', { holder: 'another holder', nowMs: Date.now() })).toBe(false)
+		expect(await keys.delete('acme', 'prod', 'job', 'sweep', lease.fence())).toBe(true)
+		expect(await keys.list('acme', 'prod')).toEqual([])
+		await lease.release()
+	})
+
+	test('the running version: a provider success moves the pointer, a failure after the provider adds a candidate, a rebuild replaces both', async () => {
+		await reset()
+		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })
+		await db.registry.upsertAppEnv(providerEnvironment('acme', 'prod'))
+		const lease = await acquireLease(new SqlDeployLocks(raw), 'acme:prod')
+		if (lease === null) throw new Error('the environment lease is free')
+		const slots = [{ kind: 'job' as const, name: 'sweep', variables: ['FABRIKA_JOB_SWEEP_KEY'] }]
+		const started = async (): Promise<string> => {
+			const run = await db.runs.createRun({ id: uuidv7(), appId: 'acme', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
+			await raw.prepare("UPDATE runs SET status = 'running' WHERE id = ?").bind(run.id).run()
+			expect(await db.runs.recordHandedWorkloadVariables(run.id, slots, lease.fence())).toBe(true)
+			await db.runs.recordInitialRunExternalId(run.id, `ext-${run.id}`, undefined, lease.fence())
+			return run.id
+		}
+		const first = await started()
+		expect(await db.runs.recordProviderSucceeded(first, lease.fence(), true)).toBe(true)
+		expect(await db.runs.markRunFinished(first, 'succeeded', 0, lease.fence())).toBe(true)
+		const failed = await started()
+		expect(await db.runs.markRunFinished(failed, 'failed', 1, lease.fence())).toBe(true)
+		const untouched = await started()
+		expect(await db.runs.markRunFinished(untouched, 'failed', 1, lease.fence(), true)).toBe(true)
+		expect(await db.runs.getRunningVersion('acme', 'prod')).toEqual({ runId: first, candidates: [failed] })
+		expect(await db.runs.hasUnrecordedRunAfter('acme', 'prod', first)).toBe(false)
+		const history = await db.runs.listRunningVersionHistory('acme', 'prod')
+		expect(history.running?.id).toBe(first)
+		expect(history.candidates.map((run) => run.id)).toEqual([failed])
+		// A run an older Control started records no slots: the record is rebuilt.
+		const older = await db.runs.createRun({ id: uuidv7(), appId: 'acme', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
+		await raw.prepare("UPDATE runs SET status = 'succeeded', external_run_id = 'ext-older' WHERE id = ?").bind(older.id).run()
+		expect(await db.runs.hasUnrecordedRunAfter('acme', 'prod', first)).toBe(true)
+		expect(await db.runs.storeRunningVersion('acme', 'prod', { runId: older.id, slots }, [], { holder: 'another holder', nowMs: Date.now() })).toBe(
+			false,
+		)
+		expect(await db.runs.storeRunningVersion('acme', 'prod', { runId: older.id, slots }, [], lease.fence())).toBe(true)
+		expect(await db.runs.getRunningVersion('acme', 'prod')).toEqual({ runId: older.id, candidates: [] })
+		expect((await db.runs.getRun(older.id))?.handed_workload_variables).toBe(JSON.stringify(slots))
+		// A later provider success clears the candidates even outside the pointer (a `dev` environment's).
+		const next = await started()
+		expect(await db.runs.markRunFinished(next, 'failed', 1, lease.fence())).toBe(true)
+		expect((await db.runs.getRunningVersion('acme', 'prod'))?.candidates).toEqual([next])
+		const last = await started()
+		expect(await db.runs.recordProviderSucceeded(last, lease.fence(), false)).toBe(true)
+		expect(await db.runs.getRunningVersion('acme', 'prod')).toEqual({ runId: older.id, candidates: [] })
+		await lease.release()
 	})
 
 	test('operations catalog: a reconcile is recorded only while its writer holds the catalog lease', async () => {

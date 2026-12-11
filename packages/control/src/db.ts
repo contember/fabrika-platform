@@ -116,7 +116,18 @@ export {
 } from './db/registry-types'
 export { RelocationRepository, type RelocationRow } from './db/relocations'
 export { ApplicationObjectsRepository, type ApplicationObjectsRow, type RestoreDeploy, RestoreRepository, type RestoreRow } from './db/restores'
-export { parseProviderJson, RunRepository, type RunRow, type RunStatus, type RunTrigger, serializeProviderJson, type SupersededRun } from './db/runs'
+export {
+	type HandedWorkloadSlot,
+	parseHandedWorkloadVariables,
+	parseProviderJson,
+	type RunningVersionRecord,
+	RunRepository,
+	type RunRow,
+	type RunStatus,
+	type RunTrigger,
+	serializeProviderJson,
+	type SupersededRun,
+} from './db/runs'
 export { TokenKeyRepository, type TokenKeyRow } from './db/token-keys'
 export { WorkloadCredentialRepository, type WorkloadCredentialRow } from './db/workload-credentials'
 export { type WorkspaceInput, WorkspaceRepository, type WorkspaceRow } from './db/workspaces'

@@ -50,6 +50,7 @@ import { iamPasskeyStepUp } from '../approval/step-up'
 import { LIST_FAILED_CODE } from '../data-operations'
 import type { AppEnvRow, ControlRepositories, RunRow } from '../db'
 import { SourceDescriptorMismatch } from '../github/source/failure'
+import type { IamSchemaPort } from '../iam-schema'
 import { acquireLease, LEASE_TTL_MS, type LeaseFence, runLeaseKey } from '../lease'
 import { type InstallationMail, NO_INSTALLATION_MAIL } from '../mail-transport'
 import { type MembershipKeyIssuer, VaultMembershipTransport } from '../membership-transport'
@@ -1295,6 +1296,71 @@ describe('workload keys from the approved contract', () => {
 			quiet.mockRestore()
 		}
 		expect(w.deploys).toEqual([])
+	})
+
+	test('a deploy becomes the running version; a dropped job keeps its record through a failed deploy and goes with a succeeded one', async () => {
+		const w = world()
+		await seed(w)
+		w.contract = WITH_JOB
+		const { workloadCredentials } = await credentialed(w)
+		const accepting = provider(w)
+		let refuseSchema = false
+		const iamSchema: IamSchemaPort = {
+			apply: () => refuseSchema ? Promise.reject(new Error('IAM refused the schema')) : Promise.resolve(),
+		}
+		// The provider accepts each deploy (an external id), so a failure afterwards may have replaced the running version.
+		const run = async (outcome: ProviderDeployOutcome, dryRun = false) => {
+			if (!dryRun) w.nextOutcome = outcome
+			const runId = await createdRun(w, 'stage')
+			await executeDeploy({
+				...deps(w),
+				workloadCredentials,
+				iamSchema,
+				provider: {
+					...accepting,
+					deploy: async (input) => {
+						await input.events.externalId(`external-${runId}`)
+						return accepting.deploy(input)
+					},
+				},
+			}, { runId, ...(dryRun ? { dryRun } : {}) })
+			return runId
+		}
+		const records = () => queryRows(w.sqlite, "SELECT kind, name FROM app_env_workload_credentials WHERE env = 'stage'")
+		const first = await run({ state: 'succeeded' })
+		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toEqual({ runId: first, candidates: [] })
+		expect(JSON.parse((await w.db.runs.getRun(first))?.handed_workload_variables ?? 'null')).toEqual([
+			{ kind: 'job', name: 'nightly', variables: ['FABRIKA_JOB_NIGHTLY_KEY'] },
+		])
+		expect(records()).toEqual([{ kind: 'job', name: 'nightly' }])
+
+		// A dry run hands nothing and moves nothing.
+		const dry = await run({ state: 'succeeded' }, true)
+		expect((await w.db.runs.getRun(dry))?.handed_workload_variables).toBe('[]')
+		expect((await w.db.runs.getRun(dry))?.deployed_at).toBeNull()
+		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toEqual({ runId: first, candidates: [] })
+
+		// The provider deployed, and IAM refused the schema afterwards: the run failed, and its version runs.
+		refuseSchema = true
+		const refused = await run({ state: 'succeeded' })
+		refuseSchema = false
+		expect((await w.db.runs.getRun(refused))?.status).toBe('failed')
+		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toEqual({ runId: refused, candidates: [] })
+
+		w.contract = BASE
+		const failed = await run({ state: 'failed' })
+		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toEqual({ runId: refused, candidates: [failed] })
+		expect(records()).toEqual([{ kind: 'job', name: 'nightly' }])
+		// A failure the provider says changed nothing is no candidate; a second ambiguous one joins the first.
+		await run({ state: 'failed', untouched: true })
+		const again = await run({ state: 'failed' })
+		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toEqual({ runId: refused, candidates: [failed, again] })
+
+		const last = await run({ state: 'succeeded' })
+		expect(await w.db.runs.getRunningVersion('notes', 'stage')).toEqual({ runId: last, candidates: [] })
+		expect((await w.db.runs.getRun(last))?.deployed_at).not.toBeNull()
+		expect(records()).toEqual([])
+		expect(queryRows(w.sqlite, "SELECT label FROM vault WHERE label LIKE 'platform:workload-key:%'")).toEqual([])
 	})
 
 	test('a dry run issues no key, and a contract without a workload needs none', async () => {

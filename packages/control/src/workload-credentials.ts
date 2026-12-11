@@ -14,8 +14,9 @@ import {
 	type OwnWorkloadKind,
 	workloadKeyVariable,
 } from '@fabrika/auth-core'
-import type { WorkloadCredentialRepository, WorkloadCredentialRow } from './db'
+import type { HandedWorkloadSlot, WorkloadCredentialRepository, WorkloadCredentialRow } from './db'
 import { iamProvisioningClient, type IamProvisioningOptions } from './iam-provisioning'
+import type { LeaseFence } from './lease'
 import type { Vault, VaultSecretPurpose } from './vault'
 
 export type WorkloadKind = OwnWorkloadKind
@@ -47,23 +48,39 @@ export interface WorkloadKeyIssuer {
 		readonly credentialId: string
 		readonly expiresAt: number
 	}>
-	/** Revoke every key of the workload, the one a rotation kept included (`workloads.revokeKeys`). */
-	revoke(input: { readonly app: string; readonly kind: CredentialKind; readonly name: string }): Promise<void>
+	/**
+	 * Revoke the workload's keys, the one a rotation kept included (`workloads.revokeKeys`): those issued no later than
+	 * `through`, the last key Control recorded, so a late call cannot revoke a key issued for a record created again since;
+	 * every one with null, for a caller that records none.
+	 */
+	revoke(input: { readonly app: string; readonly kind: CredentialKind; readonly name: string; readonly through: string | null }): Promise<void>
 }
 
 export interface WorkloadCredentialsPort {
 	/**
-	 * The keys `artifact` needs, by framework variable: each recorded key that is still fresh, or a newly issued one;
-	 * the record of a workload or an owner the contract no longer names is dropped. A contract with no job, webhook,
-	 * public procedure or import needs none.
+	 * The keys `artifact` needs, by framework variable: each recorded key that is still fresh, or a newly issued one. A
+	 * record the contract no longer names stays: the running version may still read it until this deploy's provider
+	 * succeeds (`retire`). A contract with no job, webhook, public procedure or import needs none.
 	 */
-	reconcile(appId: string, env: string, artifact: ContractArtifact | null, options?: KeyReconcileOptions): Promise<HandedWorkloadKeys>
+	reconcile(appId: string, env: string, artifact: ContractArtifact | null, options: WorkloadKeyReconcileOptions): Promise<HandedWorkloadKeys>
 	/**
-	 * Without a deploy: re-issue every recorded key of `artifact` with no more than `WORKLOAD_KEY_ROTATE_BELOW_SECONDS`
-	 * left, and answer each recorded key the running version may not hold yet, the re-issued ones included. IAM keeps the
-	 * replaced key valid until its own expiry (`keep`), so the running version works on until it holds the new one.
+	 * Once a provider deploy succeeded: drop every record none of `running` names, revoking a dropped import's connector
+	 * key at its owner first (`through` the recorded key). A failed revocation throws and keeps the record.
 	 */
-	renew(appId: string, env: string, artifact: ContractArtifact | null, assertHeld?: () => void): Promise<readonly PendingWorkloadKey[]>
+	retire(appId: string, env: string, running: readonly HandedWorkloadSlot[], fence: () => LeaseFence): Promise<void>
+	/**
+	 * Without a deploy: re-issue every recorded key of `slots` (the ones the running version reads, under their variables)
+	 * with no more than `WORKLOAD_KEY_ROTATE_BELOW_SECONDS` left, and answer each recorded key the running version may not
+	 * hold yet, the re-issued ones included. IAM keeps the replaced key valid until its own expiry (`keep`), so the running
+	 * version works on until it holds the new one.
+	 */
+	renew(appId: string, env: string, slots: readonly HandedWorkloadSlot[], fence: () => LeaseFence): Promise<readonly PendingWorkloadKey[]>
+	/**
+	 * Delete every workload-key copy in the vault, sealed at or before `createdBefore`, that no record names: a crash
+	 * between sealing a newly issued key and recording it, or between dropping a record and its copy, leaves one. Answers
+	 * how many it deleted.
+	 */
+	sweepOrphanedCopies(createdBefore: number): Promise<number>
 	/** Record that the running version holds these keys; a record since replaced by another key is left as it is. */
 	confirm(appId: string, env: string, keys: readonly PendingWorkloadKey[]): Promise<void>
 }
@@ -80,10 +97,14 @@ export interface PendingWorkloadKey {
 	readonly key: string
 }
 
-/** The keys a deploy hands, by framework variable, and when the first of them expires (null when it hands none). */
+/**
+ * The keys a deploy hands, by framework variable, when the first of them expires (null when it hands none), and the
+ * slots they fill, which the run records before its provider call.
+ */
 export interface HandedWorkloadKeys {
 	readonly variables: Readonly<Record<string, string>>
 	readonly expiresAt: number | null
+	readonly slots: readonly HandedWorkloadSlot[]
 }
 
 /**
@@ -97,9 +118,16 @@ export interface KeyReconcileOptions {
 	readonly handedBy?: string
 }
 
+export interface WorkloadKeyReconcileOptions extends KeyReconcileOptions {
+	/** The run's lease: every record write is fenced on it. */
+	readonly fence: () => LeaseFence
+}
+
+const WORKLOAD_KEY_LABEL_PREFIX = 'platform:workload-key:'
+
 /** The `{ scope, label }` a workload key is sealed under — the only record of which workload owns its vault row. */
 export function workloadKeyPurpose(appId: string, env: string, kind: CredentialKind, name: string): VaultSecretPurpose {
-	return { scope: 'platform', label: `platform:workload-key:${appEnvironmentId(appId, env)}:${kind}:${name}` }
+	return { scope: 'platform', label: `${WORKLOAD_KEY_LABEL_PREFIX}${appEnvironmentId(appId, env)}:${kind}:${name}` }
 }
 
 /**
@@ -164,56 +192,81 @@ function credentialSlots(appId: string, env: string, artifact: ContractArtifact 
 	return [...workloads, ...connectors]
 }
 
+const handedSlot = (slot: CredentialSlot): HandedWorkloadSlot => ({ kind: slot.kind, name: slot.name, variables: slot.variables })
+
+/** The slots a version deployed from `artifact` reads its workload keys from: what its run records as handed. */
+export function handedWorkloadSlots(appId: string, env: string, artifact: ContractArtifact | null): HandedWorkloadSlot[] {
+	return credentialSlots(appId, env, artifact).map(handedSlot)
+}
+
+/** The slot a running version's recorded `HandedWorkloadSlot` names: where IAM issues its key, under the recorded variables. */
+function credentialSlot(appId: string, env: string, slot: HandedWorkloadSlot): CredentialSlot {
+	return slot.kind === 'app'
+		? { kind: 'app', name: slot.name, iamApp: appEnvironmentId(slot.name, env), iamName: appId, variables: slot.variables }
+		: { kind: slot.kind, name: slot.name, iamApp: appEnvironmentId(appId, env), iamName: slot.name, variables: slot.variables }
+}
+
 export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 	constructor(
-		private readonly records: Pick<WorkloadCredentialRepository, 'list' | 'put' | 'delete' | 'markHandedBy' | 'confirm'>,
+		private readonly records: Pick<WorkloadCredentialRepository, 'list' | 'put' | 'delete' | 'markHandedBy' | 'confirm' | 'referencesVaultRow'>,
 		private readonly vault: () => Promise<Vault>,
 		private readonly issuer: WorkloadKeyIssuer,
 		private readonly now: () => number = () => Math.floor(Date.now() / 1000),
 	) {}
 
-	async reconcile(
-		appId: string,
-		env: string,
-		artifact: ContractArtifact | null,
-		options: KeyReconcileOptions = {},
-	): Promise<HandedWorkloadKeys> {
-		const additive = options.additive === true
+	async reconcile(appId: string, env: string, artifact: ContractArtifact | null, options: WorkloadKeyReconcileOptions): Promise<HandedWorkloadKeys> {
 		const slots = credentialSlots(appId, env, artifact)
-		const recorded = await this.records.list(appId, env)
+		const handed = slots.map(handedSlot)
 		const keys: Record<string, string> = {}
 		let expiresAt: number | null = null
-		if (slots.length === 0 && recorded.length === 0) {
-			return { variables: keys, expiresAt }
+		if (slots.length === 0) {
+			return { variables: keys, expiresAt, slots: handed }
 		}
+		const recorded = await this.records.list(appId, env)
 		const vault = await this.vault()
 		const now = this.now()
 		for (const slot of slots) {
-			const handed = await this.#keyOf(vault, appId, env, slot, recorded, now, options)
+			const key = await this.#keyOf(vault, appId, env, slot, recorded, now, options)
 			for (const variable of slot.variables) {
-				keys[variable] = handed.key
+				keys[variable] = key.key
 			}
-			expiresAt = expiresAt === null ? handed.expiresAt : Math.min(expiresAt, handed.expiresAt)
+			expiresAt = expiresAt === null ? key.expiresAt : Math.min(expiresAt, key.expiresAt)
 		}
-		// IAM revokes the keys of a job, webhook or public procedure the reconciled schema no longer declares. An import removed here is
-		// still declared by its owner, so Control revokes the pair's keys itself, before it forgets the record: a failed
-		// revocation fails the deploy and keeps the record, and the retry revokes again.
-		if (additive) return { variables: keys, expiresAt }
-		for (const row of recorded) {
-			if (!slots.some((slot) => slot.kind === row.kind && slot.name === row.name)) {
-				if (row.kind === 'app') {
-					await this.issuer.revoke({ app: appEnvironmentId(row.name, env), kind: 'app', name: appId })
-				}
-				await this.records.delete(appId, env, row.kind, row.name)
-				await vault.delete(row.value_ref)
-			}
-		}
-		return { variables: keys, expiresAt }
+		return { variables: keys, expiresAt, slots: handed }
 	}
 
-	async renew(appId: string, env: string, artifact: ContractArtifact | null, assertHeld?: () => void): Promise<readonly PendingWorkloadKey[]> {
+	async retire(appId: string, env: string, running: readonly HandedWorkloadSlot[], fence: () => LeaseFence): Promise<void> {
 		const recorded = await this.records.list(appId, env)
-		const slots = credentialSlots(appId, env, artifact).flatMap((slot) => {
+		const dropped = recorded.filter((row) => !running.some((slot) => slot.kind === row.kind && slot.name === row.name))
+		if (dropped.length === 0) return
+		const vault = await this.vault()
+		// IAM revokes the keys of a job, webhook or public procedure the reconciled schema no longer declares. An import
+		// removed here is still declared by its owner, so Control revokes the pair's keys itself, before it forgets the
+		// record: a failed revocation keeps the record, and the next success revokes again.
+		for (const row of dropped) {
+			if (row.kind === 'app') {
+				await this.issuer.revoke({ app: appEnvironmentId(row.name, env), kind: 'app', name: appId, through: row.credential_id })
+			}
+			if (!(await this.records.delete(appId, env, row.kind, row.name, fence()))) {
+				throw new Error(`the record of the ${row.kind} '${row.name}' was not dropped: the lease was lost`)
+			}
+			await vault.delete(row.value_ref)
+		}
+	}
+
+	async sweepOrphanedCopies(createdBefore: number): Promise<number> {
+		const vault = await this.vault()
+		let deleted = 0
+		for (const sealed of await vault.listSealed('platform', WORKLOAD_KEY_LABEL_PREFIX, createdBefore)) {
+			if (await this.records.referencesVaultRow(sealed.ref)) continue
+			if (await vault.delete(sealed.ref)) deleted++
+		}
+		return deleted
+	}
+
+	async renew(appId: string, env: string, running: readonly HandedWorkloadSlot[], fence: () => LeaseFence): Promise<readonly PendingWorkloadKey[]> {
+		const recorded = await this.records.list(appId, env)
+		const slots = running.map((slot) => credentialSlot(appId, env, slot)).flatMap((slot) => {
 			// A key no deploy recorded is not the running version's: the next deploy issues it.
 			const row = recorded.find((candidate) => candidate.kind === slot.kind && candidate.name === slot.name)
 			return row === undefined ? [] : [{ slot, row }]
@@ -227,7 +280,7 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 			// A pending key this old outlived the key it replaced, which had less than the threshold left: `keep` loses nothing.
 			const current = row.expires_at - now > WORKLOAD_KEY_ROTATE_BELOW_SECONDS
 				? { row, key: row.pending === 1 ? await vault.getSecretForPurpose(row.value_ref, purpose) : null }
-				: await this.#issue(vault, appId, env, slot, row, now, { pending: true, handedBy: null, ...(assertHeld === undefined ? {} : { assertHeld }) })
+				: await this.#issue(vault, appId, env, slot, row, now, { pending: true, handedBy: null, fence })
 			if (current.row.pending !== 1 || current.key === null) continue
 			pending.push({
 				kind: slot.kind,
@@ -254,7 +307,7 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 		slot: CredentialSlot,
 		recorded: readonly WorkloadCredentialRow[],
 		now: number,
-		options: KeyReconcileOptions,
+		options: WorkloadKeyReconcileOptions,
 	): Promise<{ readonly key: string; readonly expiresAt: number }> {
 		const purpose = workloadKeyPurpose(appId, env, slot.kind, slot.name)
 		const row = recorded.find((candidate) => candidate.kind === slot.kind && candidate.name === slot.name)
@@ -266,7 +319,7 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 			return { key: await vault.getSecretForPurpose(row.value_ref, purpose), expiresAt: row.expires_at }
 		}
 		// A dev sandbox's deploy is not the environment's running version: its sandboxes are bootstrapped before expiry.
-		const issued = await this.#issue(vault, appId, env, slot, row, now, { pending: options.additive !== true, handedBy })
+		const issued = await this.#issue(vault, appId, env, slot, row, now, { pending: options.additive !== true, handedBy, fence: options.fence })
 		return { key: issued.key, expiresAt: issued.row.expires_at }
 	}
 
@@ -282,11 +335,12 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 		slot: CredentialSlot,
 		row: WorkloadCredentialRow | undefined,
 		now: number,
-		handoff: { readonly pending: boolean; readonly handedBy: string | null; readonly assertHeld?: () => void },
+		handoff: { readonly pending: boolean; readonly handedBy: string | null; readonly fence: () => LeaseFence },
 	): Promise<{ readonly row: WorkloadCredentialRow; readonly key: string }> {
 		const purpose = workloadKeyPurpose(appId, env, slot.kind, slot.name)
-		// Only the lease holder may issue: a second issuer's key is an orphan its failed record leaves behind.
-		handoff.assertHeld?.()
+		// Only the lease holder may issue (`fence` throws once it is lost): a second issuer's key is an orphan its failed
+		// record leaves behind.
+		handoff.fence()
 		const issued = await this.issuer.issue({
 			app: slot.iamApp,
 			kind: slot.kind,
@@ -312,14 +366,14 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 		}
 		let recorded: boolean
 		try {
-			handoff.assertHeld?.()
-			recorded = await this.records.put(next, row?.credential_id ?? null)
+			recorded = await this.records.put(next, row?.credential_id ?? null, handoff.fence())
 		} catch (error) {
 			await vault.delete(ref)
 			throw error
 		}
 		if (!recorded) {
-			// Another writer recorded its own key meanwhile: that record stands, and this key is an orphan.
+			// Another writer recorded its own key meanwhile, or this one lost the lease: the record stands, and this key is an
+			// orphan IAM revokes with the issuance that keeps the key recorded after it.
 			await vault.delete(ref)
 			throw new Error(`the key of the ${slot.kind} '${slot.name}' was replaced while it was issued; the next pass or deploy retries`)
 		}
@@ -347,7 +401,7 @@ export function iamWorkloadKeyIssuer(options: IamWorkloadKeyIssuerOptions): Work
 			return { key: issued.key, credentialId: issued.credentialId, expiresAt: issued.expiresAt }
 		},
 		async revoke(input) {
-			await client.workloads.revokeKeys({ app: input.app, kind: input.kind, name: input.name })
+			await client.workloads.revokeKeys({ app: input.app, kind: input.kind, name: input.name, through: input.through })
 		},
 	}
 }
