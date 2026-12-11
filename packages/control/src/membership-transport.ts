@@ -15,13 +15,16 @@ import {
 } from '@fabrika/auth-core'
 import type { MembershipKeyRepository } from './db'
 import { iamProvisioningClient, type IamProvisioningOptions } from './iam-provisioning'
+import type { LeaseFence } from './lease'
 import type { Vault, VaultSecretPurpose } from './vault'
-import type { KeyReconcileOptions } from './workload-credentials'
 
 /** A key with less than this left is replaced, so a running version never holds one that IAM stops honouring. */
 export const MEMBERSHIP_KEY_ROTATE_BELOW_SECONDS = MAX_KEY_LIFETIME_SECONDS / 2
 
-/** IAM's `membershipKeys.issue`: every key of the environment but `keep` and the new one is deleted. */
+/**
+ * IAM's `membershipKeys.issue`: the new key is numbered after every earlier one, and each key numbered below `keep` or
+ * issued on top of one below it is deleted; without a known `keep`, none is.
+ */
 export interface MembershipKeyIssuer {
 	issue(input: {
 		readonly app: string
@@ -31,13 +34,22 @@ export interface MembershipKeyIssuer {
 	}): Promise<{ readonly key: string; readonly id: string; readonly expiresAt: number }>
 }
 
+export interface MembershipKeyReconcileOptions {
+	/** The run's lease: the record write is fenced on it. */
+	readonly fence: () => LeaseFence
+}
+
 export interface MembershipTransportPort {
 	/**
 	 * The environment's key while `needed`: the recorded key while it is fresh, or a newly issued one. Without need the
-	 * record is dropped (IAM deletes the key with the schema reconcile that leaves the application no such operation).
-	 * `additive` (see `KeyReconcileOptions`): the record is never dropped.
+	 * record stays: the running version may still read the key until this deploy's provider succeeds (`retire`).
 	 */
-	reconcile(appId: string, env: string, needed: boolean, options?: KeyReconcileOptions): Promise<HandedMembershipKey | null>
+	reconcile(appId: string, env: string, needed: boolean, options: MembershipKeyReconcileOptions): Promise<HandedMembershipKey | null>
+	/**
+	 * Once a provider deploy of a version that needs no key succeeded: drop the record and its vault row. IAM deletes the
+	 * key with the schema reconcile that leaves the application no membership operation.
+	 */
+	retire(appId: string, env: string, fence: () => LeaseFence): Promise<void>
 }
 
 export interface HandedMembershipKey {
@@ -70,42 +82,55 @@ export function membershipKeyPurpose(appId: string, env: string): VaultSecretPur
 
 export class VaultMembershipTransport implements MembershipTransportPort {
 	constructor(
-		private readonly records: Pick<MembershipKeyRepository, 'get' | 'put' | 'delete'>,
+		private readonly records: Pick<MembershipKeyRepository, 'get' | 'put' | 'drop'>,
 		private readonly vault: () => Promise<Vault>,
 		private readonly issuer: MembershipKeyIssuer,
 		private readonly now: () => number = () => Math.floor(Date.now() / 1000),
 	) {}
 
-	async reconcile(appId: string, env: string, needed: boolean, options: KeyReconcileOptions = {}): Promise<HandedMembershipKey | null> {
-		const additive = options.additive === true
+	async reconcile(appId: string, env: string, needed: boolean, options: MembershipKeyReconcileOptions): Promise<HandedMembershipKey | null> {
+		if (!needed) return null
 		const row = await this.records.get(appId, env)
-		if (!needed) {
-			if (row !== null && !additive) {
-				await this.records.delete(appId, env)
-				await (await this.vault()).delete(row.value_ref)
-			}
-			return null
-		}
 		const vault = await this.vault()
 		const purpose = membershipKeyPurpose(appId, env)
 		const now = this.now()
 		if (row !== null && row.expires_at - now > MEMBERSHIP_KEY_ROTATE_BELOW_SECONDS) {
 			return { key: await vault.getSecretForPurpose(row.value_ref, purpose), expiresAt: row.expires_at }
 		}
-		// The recorded key stays IAM's active one until the record below names the new key; a failure in between leaves
-		// the new key an orphan, which the next issuance deletes.
+		// Only the lease holder may issue (`fence` throws once it is lost). The recorded key stays valid until the record
+		// below names the new one; a failure in between leaves the new key an orphan, which the issuance that keeps the key
+		// recorded after it deletes.
+		options.fence()
 		const issued = await this.issuer.issue({ app: appEnvironmentId(appId, env), expiresAt: now + MAX_KEY_LIFETIME_SECONDS, keep: row?.key_id ?? null })
 		const ref = await vault.putSecret(purpose.scope, purpose.label, issued.key)
+		let recorded: boolean
 		try {
-			await this.records.put({ app_id: appId, env, value_ref: ref, key_id: issued.id, expires_at: issued.expiresAt })
+			recorded = await this.records.put(
+				{ app_id: appId, env, value_ref: ref, key_id: issued.id, expires_at: issued.expiresAt },
+				row?.key_id ?? null,
+				options.fence(),
+			)
 		} catch (error) {
 			await vault.delete(ref)
 			throw error
+		}
+		if (!recorded) {
+			await vault.delete(ref)
+			throw new Error('the membership transport key was replaced while it was issued, or the lease was lost; the next deploy retries')
 		}
 		if (row !== null) {
 			await vault.delete(row.value_ref)
 		}
 		return { key: issued.key, expiresAt: issued.expiresAt }
+	}
+
+	async retire(appId: string, env: string, fence: () => LeaseFence): Promise<void> {
+		const row = await this.records.get(appId, env)
+		if (row === null) return
+		if (!(await this.records.drop(row, fence()))) {
+			throw new Error('the membership transport key record was not dropped: it changed, or the lease was lost')
+		}
+		await (await this.vault()).delete(row.value_ref)
 	}
 }
 

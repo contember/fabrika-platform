@@ -2132,10 +2132,14 @@ describe('the membership transport key from the approved contract', () => {
 		expect((await executeDeploy(keyedDeps, { runId: await createdRun(w, 'stage') })).status).toBe('succeeded')
 		expect(await w.db.membershipKeys.get('notes', 'stage')).not.toBeNull()
 		w.contract = BASE
+		// A deploy without the need whose provider fails leaves the running version, which still reads the key.
+		w.nextOutcome = { state: 'failed' }
+		expect((await executeDeploy(keyedDeps, { runId: await createdRun(w, 'stage') })).status).toBe('failed')
+		expect(await w.db.membershipKeys.get('notes', 'stage')).not.toBeNull()
 		expect((await executeDeploy(keyedDeps, { runId: await createdRun(w, 'stage') })).status).toBe('succeeded')
 		expect(issued).toEqual(['notes@stage:none'])
-		expect(w.deploys.map((input) => input.managedEnvironment['FABRIKA_IAM_RPC_KEY']?.value !== null)).toEqual([false, true, false])
-		expect(w.deploys.map((input) => input.managedEnvironment['FABRIKA_IAM_RPC_URL']?.value !== null)).toEqual([false, true, false])
+		expect(w.deploys.map((input) => input.managedEnvironment['FABRIKA_IAM_RPC_KEY']?.value !== null)).toEqual([false, true, false, false])
+		expect(w.deploys.map((input) => input.managedEnvironment['FABRIKA_IAM_RPC_URL']?.value !== null)).toEqual([false, true, false, false])
 		expect(await w.db.membershipKeys.get('notes', 'stage')).toBeNull()
 	})
 

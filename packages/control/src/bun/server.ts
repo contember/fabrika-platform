@@ -30,7 +30,15 @@ import { decodeMailDispatchMessage, type MailDispatchMessage } from '../mail-rel
 import { closeCatalogProjection, releaseHeldCatalogLeases } from '../operations-catalog'
 import { reconcileProviderRuns } from '../provider-reconcile'
 import type { ControlJobMessage } from '../run-lifecycle'
-import { iamSchemaDeps, locks, operationsReleaseDeps, platformTransportDeps, repositories, workloadCredentialDeps } from '../services'
+import {
+	iamSchemaDeps,
+	locks,
+	membershipTransportDeps,
+	operationsReleaseDeps,
+	platformTransportDeps,
+	repositories,
+	workloadCredentialDeps,
+} from '../services'
 import type { Runtime } from './runtime'
 
 /** Build the server's fetch handler for an assembled env. Exported so a test can drive it directly. */
@@ -151,6 +159,7 @@ export async function startControlServer(runtime: Runtime): Promise<void> {
 		...platformTransportDeps(runtime.env),
 		...iamSchemaDeps(runtime.env),
 		...workloadCredentialDeps(runtime.env),
+		...membershipTransportDeps(runtime.env),
 	})
 	console.info(
 		`Provider startup reconcile: checked=${reconciliation.checked} succeeded=${reconciliation.succeeded} `

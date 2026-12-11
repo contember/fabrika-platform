@@ -267,21 +267,45 @@ describe('the membership transport', () => {
 })
 
 describe('membershipKeys.issue', () => {
-	test('keeps the key the caller recorded and deletes every other key of the environment', async () => {
+	test('two issuers that keep the same key both keep theirs, until an issuance keeps the one recorded', async () => {
 		const t = await transport()
 		const owner = await t.f.person('owner')
-		const active = await t.issue()
-		// Control asks for a second key and fails to record it: the active key stays, the orphan goes at the next issuance.
-		const orphan = await t.issue(APP, active.id)
-		const replacement = await t.issue(APP, active.id)
 		const list = async (key: string) => t.client(key).listMembers({ ...(await caller(owner)), scope: { type: 'workspace', value: 'w' } })
-		expect(await list(active.key)).toEqual({ ok: false, reason: 'not_allowed' })
-		expect(await list(replacement.key)).toEqual({ ok: false, reason: 'not_allowed' })
-		await expect(list(orphan.key)).rejects.toBeInstanceOf(IamTransportError)
-		// Once the replacement is recorded, the next rotation keeps it and deletes the key it replaced.
-		await t.issue(APP, replacement.id)
-		await expect(list(active.key)).rejects.toBeInstanceOf(IamTransportError)
-		expect(await list(replacement.key)).toEqual({ ok: false, reason: 'not_allowed' })
+		const live = async (key: string) => list(key).then(() => true, () => false)
+		const active = await t.issue()
+		// A deploy and a stalled one both read `active` as recorded: neither issuance deletes the other's key, which its
+		// issuer may already have recorded.
+		const stalled = await t.issue(APP, active.id)
+		const recorded = await t.issue(APP, active.id)
+		expect(await live(active.key)).toBe(true)
+		expect(await live(stalled.key)).toBe(true)
+		expect(await live(recorded.key)).toBe(true)
+		// The next rotation keeps the recorded key: the key it replaced and the one issued beside it go.
+		const next = await t.issue(APP, recorded.id)
+		expect(await live(active.key)).toBe(false)
+		expect(await live(stalled.key)).toBe(false)
+		expect(await live(recorded.key)).toBe(true)
+		expect(await live(next.key)).toBe(true)
+		// A late issuance that still keeps the deleted `active` deletes nothing, not the recorded key.
+		await t.issue(APP, active.id)
+		expect(await live(recorded.key)).toBe(true)
+	})
+
+	test('an issuance without a recorded key deletes nothing, and a key issued before numbering counts as the first', async () => {
+		const harness = createHarness()
+		const t = await transport({ repositories: harness.repositories })
+		const owner = await t.f.person('owner')
+		const live = async (key: string) =>
+			t.client(key).listMembers({ ...(await caller(owner)), scope: { type: 'workspace', value: 'w' } }).then(() => true, () => false)
+		const first = await t.issue()
+		const second = await t.issue(APP, null)
+		expect(await live(first.key)).toBe(true)
+		expect(await live(second.key)).toBe(true)
+		// As an IAM before numbering left it: `first` has no number. Keeping `second` deletes it.
+		harness.sqlite.run('UPDATE membership_transport_keys SET seq = NULL, parent_seq = NULL WHERE id = ?', [first.id])
+		await t.issue(APP, second.id)
+		expect(await live(first.key)).toBe(false)
+		expect(await live(second.key)).toBe(true)
 	})
 
 	test('issues only for an application environment, and at most 30 days ahead', async () => {
@@ -341,8 +365,9 @@ if (!hasPostgres) {
 
 describe.skipIf(!hasPostgres)('the membership transport on Postgres', () => {
 	let fixture: PostgresFixture | null = null
+	// Several connections: concurrent issuances then race in transactions of their own.
 	beforeAll(async () => {
-		fixture = await createPostgres('iam_membership_transport')
+		fixture = await createPostgres('iam_membership_transport', { max: 4 })
 	})
 	afterAll(async () => {
 		await fixture?.close()
@@ -370,5 +395,21 @@ describe.skipIf(!hasPostgres)('the membership transport on Postgres', () => {
 		const { links: _links, delegations: _delegations, ...rest } = NOTES_SCHEMA
 		expect((await t.f.putSchema(withoutMembers(rest))).status).toBe(200)
 		await expect(client.listMembers({ ...(await caller(owner)), scope })).rejects.toBeInstanceOf(IamTransportError)
+	})
+
+	test('concurrent issuances that keep the same key are numbered one after the other and delete none of each other', async () => {
+		if (fixture === null) throw new Error('no Postgres fixture')
+		const t = await transport({ repositories: createPostgresIamRepositories(fixture.db) })
+		const owner = await t.f.person('concurrent-owner')
+		const live = async (key: string) =>
+			t.client(key).listMembers({ ...(await caller(owner)), scope: { type: 'workspace', value: 'w' } }).then(() => true, () => false)
+		const active = await t.issue()
+		const issued = await Promise.all(Array.from({ length: 4 }, () => t.issue(APP, active.id)))
+		for (const key of [active, ...issued]) expect(await live(key.key)).toBe(true)
+		const [recorded, ...others] = issued
+		if (recorded === undefined) throw new Error('no key issued')
+		await t.issue(APP, recorded.id)
+		expect(await live(recorded.key)).toBe(true)
+		for (const key of [active, ...others]) expect(await live(key.key)).toBe(false)
 	})
 })

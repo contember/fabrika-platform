@@ -347,7 +347,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   nothing); a call whose `app` is not the key's is `not_allowed` before the operation runs. It serves `createScope`,
   `assignMember`, `revokeMember`, `listMembers`, `listAppMembers`, `findMember`, `issueLink` and `revokeLink`, never `requestDelegation`: only the
   proxy obtains a grant. The caller is still the token in the body. `membershipKeys.issue` (admin RPC) issues a key
-  for an `<app>@<env>` id only, ≤30 days, and deletes every other key of it except `keep`; a reconcile that leaves the
+  for an `<app>@<env>` id only, ≤30 days, numbered after every earlier key of the id
+  (`membership_transport_key_counters`), and deletes only a key numbered below `keep` or issued on top of one below it
+  (none without a known `keep`), so a concurrent issuer's key that may be recorded survives; a reconcile that leaves the
   app no delegated endpoint, no link mount, no dimension that lists its members, no people of its own
   (`app_members`) and no terminal (`app_terminals`) deletes its keys in the same batch (the schema holds no
   per-endpoint list fact, so a members-declaring dimension keeps the key).

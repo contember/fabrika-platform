@@ -25,6 +25,7 @@ import {
 	buildRunDeps,
 	iamSchemaDeps,
 	locks,
+	membershipTransportDeps,
 	operationsReleaseDeps,
 	opsTransportDeps,
 	platformTransportDeps,
@@ -62,6 +63,7 @@ async function main(createRuntime: () => Runtime): Promise<void> {
 					...platformTransportDeps(runtime.env),
 					...iamSchemaDeps(runtime.env),
 					...workloadCredentialDeps(runtime.env),
+					...membershipTransportDeps(runtime.env),
 				}),
 			// A provider with workspace sandboxes parks and removes them.
 			...(sandboxes === undefined ? {} : { devIdle: () => maintainDevSandboxes(sandboxes, Math.floor(Date.now() / 1000)) }),

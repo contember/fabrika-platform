@@ -1097,6 +1097,30 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		await lease.release()
 	})
 
+	test('membership keys: a compare-and-set record and a drop, both fenced on the lease', async () => {
+		await reset()
+		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })
+		await db.registry.upsertAppEnv(providerEnvironment('acme', 'prod'))
+		const keys = db.membershipKeys
+		const lease = await acquireLease(new SqlDeployLocks(raw), 'acme:prod')
+		if (lease === null) throw new Error('the environment lease is free')
+		const lost = { holder: 'another holder', nowMs: Date.now() }
+		const row = { app_id: 'acme', env: 'prod', value_ref: 'ref-1', key_id: 'key-1', expires_at: now() + 86_400 }
+		expect(await keys.put(row, null, lost)).toBe(false)
+		expect(await keys.put(row, null, lease.fence())).toBe(true)
+		// A second first write, and a write that replaces a key no longer recorded, change nothing.
+		expect(await keys.put({ ...row, key_id: 'key-x' }, null, lease.fence())).toBe(false)
+		expect(await keys.put({ ...row, key_id: 'key-2' }, 'key-x', lease.fence())).toBe(false)
+		expect(await keys.put({ ...row, key_id: 'key-2' }, 'key-1', lost)).toBe(false)
+		expect(await keys.put({ ...row, key_id: 'key-2' }, 'key-1', lease.fence())).toBe(true)
+		expect((await keys.get('acme', 'prod'))?.key_id).toBe('key-2')
+		expect(await keys.drop({ app_id: 'acme', env: 'prod', key_id: 'key-1' }, lease.fence())).toBe(false)
+		expect(await keys.drop({ app_id: 'acme', env: 'prod', key_id: 'key-2' }, lost)).toBe(false)
+		expect(await keys.drop({ app_id: 'acme', env: 'prod', key_id: 'key-2' }, lease.fence())).toBe(true)
+		expect(await keys.get('acme', 'prod')).toBeNull()
+		await lease.release()
+	})
+
 	test('the running version: a provider success moves the pointer, a failure after the provider adds a candidate, a rebuild replaces both', async () => {
 		await reset()
 		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })

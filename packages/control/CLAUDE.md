@@ -405,9 +405,11 @@ other environment, before the provider prepares anything, and the write maps a r
   mount) `executeDeploy` reconciles one key per
   environment the same way: read back while more than half its 30 days are left, otherwise IAM's
   `membershipKeys.issue` with `keep`, sealed under `membershipKeyPurpose(app, env)` and recorded in
-  `app_env_membership_keys`. It hands `FABRIKA_IAM_RPC_URL` (`FABRIKA_IAM_ISSUER`) and `FABRIKA_IAM_RPC_KEY`, both
+  `app_env_membership_keys` in place of the key it replaces, fenced on the `<app>:<env>` lease (a write that finds
+  another key recorded, or a lost lease, fails the deploy and leaves the record). It hands `FABRIKA_IAM_RPC_URL` (`FABRIKA_IAM_ISSUER`) and `FABRIKA_IAM_RPC_KEY`, both
   null otherwise, and redacts the key. In the application that variable is this key, never the installation's RPC
-  key. Without need the record and vault row go; IAM deletes the key with the reconcile. The key adds no authority.
+  key. Without need the record and vault row stay until that deploy's provider succeeds (`recordDeployedVersion`, never
+  for a workspace sandbox); IAM deletes the key with the reconcile. The key adds no authority.
 - **A consumer's connector keys come from the APPROVED contract too, and an edge Control would break is refused**
   (`src/connectors.ts`, ADR-0022 "Principal kinds"). The same reconcile issues one `app` key per owner application
   the contract imports from, at `<owner>@<env>` naming the consumer, recorded as kind `app` named by the owner

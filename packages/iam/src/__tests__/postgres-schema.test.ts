@@ -160,6 +160,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0054_device_requested_lifetime.sql' },
 			{ bundle: 'iam', name: '0055_workload_key_sequence.sql' },
 			{ bundle: 'iam', name: '0056_requested_key_jwe_cleared.sql' },
+			{ bundle: 'iam', name: '0057_membership_key_sequence.sql' },
 		])
 	})
 

@@ -126,7 +126,12 @@ import {
 	platformMailOrigin,
 	relaysInstallationMail,
 } from './mail-transport'
-import { type HandedMembershipKey, type MembershipTransportPort, needsMembershipTransport } from './membership-transport'
+import {
+	type HandedMembershipKey,
+	type MembershipKeyReconcileOptions,
+	type MembershipTransportPort,
+	needsMembershipTransport,
+} from './membership-transport'
 import { ingestOrigin } from './operations-catalog'
 import { type OperationsReleaseProjectionDeps, projectOperationsRun } from './operations-releases'
 import { type OpsKeysPort, reconcileOpsKey } from './ops-key'
@@ -142,7 +147,6 @@ import {
 	declaredConnectors,
 	declaredWorkloads,
 	type HandedWorkloadKeys,
-	type KeyReconcileOptions,
 	type WorkloadCredentialsPort,
 	type WorkloadKeyReconcileOptions,
 } from './workload-credentials'
@@ -1230,7 +1234,7 @@ async function deployUnder(
 		const membership = dryRun
 			? null
 			: await reconcileMembershipKey(deps, app.id, appEnv.env, namespaceProxy && needsMembershipTransport(approvedContract), {
-				additive: sandbox !== null,
+				fence: () => invocation.lease.fence(),
 			})
 		const membershipKey = membership?.key ?? null
 		managedEnvironment[MEMBERSHIP_URL_VARIABLE] = membershipKey === null ? null : membershipTransportOrigin(deps.iamIssuer)
@@ -1425,7 +1429,7 @@ async function deployUnder(
 						runLogs.log(`[dry-run] would reconcile the authz schema of \`${appEnvironmentId(app.id, appEnv.env)}\` with IAM`)
 					}
 				} else {
-					await recordDeployedVersion(deps, invocation, appEnv)
+					await recordDeployedVersion(deps, invocation, approvedRow)
 					const schema = await applyApprovedSchema(deps, appEnv, access, invocation.work.signal)
 					if (schema !== null) {
 						runLogs.log(`reconcile-schema failed: ${schema.reason}`)
@@ -1881,7 +1885,7 @@ async function reconcileMembershipKey(
 	appId: string,
 	env: string,
 	needed: boolean,
-	options: KeyReconcileOptions,
+	options: MembershipKeyReconcileOptions,
 ): Promise<HandedMembershipKey | null> {
 	if (deps.membershipTransport !== undefined) {
 		return deps.membershipTransport.reconcile(appId, env, needed, options)
@@ -1995,18 +1999,20 @@ function relaysMail(deps: Pick<RunDeps, 'provider' | 'mailRelay'>, appEnv: AppEn
 
 /**
  * The provider deployed the run's version, though a later step may still fail the run: record it (`deployed_at`), make
- * it the version the environment runs outside a `dev` environment, and drop the workload key records it does not name.
- * A dry run (no migration barrier recorded) records nothing. A workspace's bootstrap and a run an older Control started
- * (no slots recorded) drop nothing: the environment's other sandboxes, or a version Control cannot name, may hold them.
+ * it the version the environment runs outside a `dev` environment, and drop the workload key records it does not name,
+ * and the membership key record when it needs none. `publication` is the run's own. A dry run (no migration barrier
+ * recorded) records nothing. A workspace's bootstrap and a run an older Control started (no slots recorded) drop no
+ * workload key record: the environment's other sandboxes, or a version Control cannot name, may hold them.
  */
 async function recordDeployedVersion(
-	deps: Pick<RunDeps, 'repositories' | 'workloadCredentials'>,
+	deps: Pick<RunDeps, 'repositories' | 'workloadCredentials' | 'membershipTransport' | 'provider'>,
 	invocation: RunInvocation,
-	appEnv: Pick<AppEnvRow, 'kind'>,
+	publication: AppEnvRow,
 ): Promise<void> {
 	const run = await deps.repositories.runs.getRun(invocation.runId)
 	if (run === null || run.migration_barrier === null) return
-	await invocation.write((fence) => deps.repositories.runs.recordProviderSucceeded(run.id, fence, run.lane === null && appEnv.kind !== 'dev'))
+	await invocation.write((fence) => deps.repositories.runs.recordProviderSucceeded(run.id, fence, run.lane === null && publication.kind !== 'dev'))
+	if (run.lane === null) await retireMembershipKey(deps, invocation, publication, run.id)
 	const slots = parseHandedWorkloadVariables(run.handed_workload_variables)
 	if (run.lane !== null || slots === null || deps.workloadCredentials === undefined) return
 	try {
@@ -2015,6 +2021,29 @@ async function recordDeployedVersion(
 		// The message only: an error object may carry a request, and so a key.
 		console.error(
 			`deploy run ${run.id}: dropping the workload key records its version no longer names failed; the next succeeded deploy retries: `
+				+ (error instanceof Error ? error.message : 'unknown error'),
+		)
+	}
+}
+
+/** Drop the membership key record of an environment whose deployed version needs no key; a failure is left to the next. */
+async function retireMembershipKey(
+	deps: Pick<RunDeps, 'membershipTransport' | 'provider'>,
+	invocation: RunInvocation,
+	publication: AppEnvRow,
+	runId: string,
+): Promise<void> {
+	const namespaceProxy = publication.namespace_id !== null && deps.provider.namespaces?.republish !== undefined
+	if (
+		deps.membershipTransport === undefined || (namespaceProxy && needsMembershipTransport(approvedProviderAccess(publication).access?.contract ?? null))
+	) {
+		return
+	}
+	try {
+		await deps.membershipTransport.retire(publication.app_id, publication.env, () => invocation.lease.fence())
+	} catch (error) {
+		console.error(
+			`deploy run ${runId}: dropping the membership key record its version no longer needs failed; the next succeeded deploy retries: `
 				+ (error instanceof Error ? error.message : 'unknown error'),
 		)
 	}
@@ -2104,7 +2133,10 @@ async function logSupersededRuns(deps: Pick<RunDeps, 'runLogs'>, runId: string, 
 }
 
 export type RunSettleDeps =
-	& Pick<RunDeps, 'repositories' | 'provider' | 'operations' | 'runLogs' | 'platformTransport' | 'iamSchema' | 'workloadCredentials'>
+	& Pick<
+		RunDeps,
+		'repositories' | 'provider' | 'operations' | 'runLogs' | 'platformTransport' | 'iamSchema' | 'workloadCredentials' | 'membershipTransport'
+	>
 	& {
 		projectTerminal?: typeof projectTerminalRun
 	}
