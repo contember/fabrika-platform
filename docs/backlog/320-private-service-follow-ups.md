@@ -28,6 +28,10 @@ None widens what a service reaches; each costs an author a clear answer, or the 
     (`packages/provider-cloudflare/src/service-ownership.ts`).
 - **The cleanup's read runs after the upload.** A deploy without a service lists the container applications after its
   Workers deployed. A token without Containers Read fails a run whose version already serves.
+- **A later egress answer arrived without its body.** Live, an image's first request through the gate to a declared
+  `http:` origin got the whole page. Each later one, a minute apart on the same instance, got 200 and the headers with
+  an empty body, although the gate answered `ok` every time. The cause is not known. The likely one is the image
+  reusing its connection to the intercepted origin.
 - **The artifact parser refuses `services` only on a public procedure.** A link or export site that carries it is
   refused only by `buildArtifact`.
 
@@ -46,6 +50,8 @@ None widens what a service reaches; each costs an author a clear answer, or the 
   - Record both shapes in `docs/reference/cloudflare-platform.md` from a live probe.
   - Fail closed when a contract application's Worker answers no `migration_tag`.
 - **The deploy.** Read the container applications in `provision-resources`, and keep only the delete after the deploy.
+- **The reused connection.** A live probe sends two requests over one intercepted connection, then two over separate
+  ones, and records which loses its body. The fix goes where the probe points, the gate or a platform report.
 - **The parser.** It refuses `services` on a link or export site, as `buildArtifact` does.
 
 ## Touch points
