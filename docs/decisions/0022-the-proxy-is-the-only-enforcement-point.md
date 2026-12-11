@@ -464,9 +464,10 @@ reconcile that no longer declares the workload revokes its keys. Control issues 
 webhook and per public procedure of the approved contract (`workloads.issueKey` on IAM's admin RPC, with the
 provisioning key), seals it in its vault and writes it as `FABRIKA_<KIND>_<NAME>_KEY`, or for a public procedure as
 `FABRIKA_PROCEDURE_<ID>_<8 hex of the id's SHA-256>_KEY`; it rotates a key
-once less than half of its 30 days is left. Each issuance names the key Control recorded as active, and IAM revokes
-every other key of the workload but the new one, so the running version keeps its key until Control records the
-replacement. A workload principal resolves no grant and can be given none, and the schema reconcile refuses a public
+once less than half of its 30 days is left. IAM numbers each key of a workload, and each issuance names the key Control
+recorded as active (`keep`): IAM revokes only the keys numbered below it and those issued on top of a key numbered below
+it, which no record can name any more, so neither the running version's key nor a concurrent issuer's replacement is
+revoked. An issuance that keeps nothing revokes nothing. A workload principal resolves no grant and can be given none, and the schema reconcile refuses a public
 workload whose action an application role grants.
 The application exchanges its own job, webhook or public procedure key at `POST /auth/workload/token` on IAM's public
 origin, which signs only for a workload key of the named application: it checks the key's format, reads a body of at

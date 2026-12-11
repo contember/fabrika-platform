@@ -568,6 +568,14 @@ function liveKeys(h: Harness): string[] {
 
 const sorted = (...ids: string[]): string[] => [...ids].sort()
 
+/** The `revoked` count the last `workloads.issueKey` recorded in its audit event. */
+function lastIssueRevoked(h: Harness): unknown {
+	const row = h.sqlite
+		.query<{ metadata: string }, []>("SELECT metadata FROM audit_events WHERE action = 'iam.workload.key.issue' ORDER BY rowid DESC LIMIT 1")
+		.get()
+	return row === null ? undefined : prop(JSON.parse(row.metadata), 'revoked')
+}
+
 /** Move every workload key of the test back `seconds`, as if that much time passed before the next call. */
 function age(h: Harness, seconds: number): void {
 	h.sqlite.run('UPDATE credentials SET created_at = created_at - ? WHERE label = ?', [seconds, 'job:nightly'])
@@ -591,9 +599,11 @@ describe('the issuance order of a workload key', () => {
 		age(h, 3600)
 		const slower = await issue(active)
 		expect(liveKeys(h)).toEqual(sorted(active, faster, slower))
+		expect(lastIssueRevoked(h)).toBe(0)
 		// The faster one's key was recorded: the next rotation keeps it and revokes what no record can name.
 		const next = await issue(faster)
 		expect(liveKeys(h)).toEqual(sorted(faster, next))
+		expect(lastIssueRevoked(h)).toBe(2)
 	})
 
 	test('two first issuances revoke nothing; the loser goes once a key numbered above it is kept', async () => {
@@ -639,6 +649,15 @@ describe('the issuance order of a workload key', () => {
 		await issue('0190a000-0000-7000-8000-000000000000')
 		expect(liveKeys(h)).toContain(contender)
 		expect(liveKeys(h)).toContain(after)
+	})
+
+	test('a kept key past its expiry is not revoked by the issuance that keeps it', async () => {
+		const { h, issue } = await setUp()
+		const kept = await issue(null)
+		h.sqlite.run('UPDATE credentials SET expires_at = 1 WHERE id = ?', [kept])
+		await issue(kept)
+		expect(h.sqlite.query<{ revoked_at: number | null }, [string]>('SELECT revoked_at FROM credentials WHERE id = ?').get(kept)?.revoked_at)
+			.toBeNull()
 	})
 
 	test('a record created again after a drop: a late issuer and a late revocation that name the dropped key leave its key live', async () => {

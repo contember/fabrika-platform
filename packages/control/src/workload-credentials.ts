@@ -272,7 +272,8 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 
 	/**
 	 * Issue the slot's next key and record it, replacing `row`. The recorded key stays IAM's active one until the record
-	 * names the new key; a failure in between leaves the new key an orphan, which the next issuance revokes.
+	 * names the new key; a failure in between leaves the new key an orphan, which the issuance that keeps the key recorded
+	 * after it revokes.
 	 */
 	async #issue(
 		vault: Vault,
