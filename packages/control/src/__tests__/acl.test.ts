@@ -5,6 +5,7 @@ import type { ControlJobMessage } from '../run-lifecycle'
 import type { ControlRpcDeps } from '../services'
 import { createHarness } from './helpers/harness'
 import { allowAllAuth, authWithActions, authWithPermissions } from './helpers/iam'
+import { fixtureProtect, makeFakeLock } from './helpers/lock'
 import { fakeControlProvider, providerEnvironment } from './helpers/provider'
 import { rpcRequest, rpcResult } from './helpers/rpc'
 
@@ -227,6 +228,8 @@ describe('ACL enforcement (resolved auth context)', () => {
 
 		// Without a protected environment, a key changes the app.
 		const unprotected = await seeded(service)
+		// A `prod` deleted while protected keeps its protection for the next one, which inherits the app's fields.
+		await fixtureProtect(unprotected.repositories.registry, makeFakeLock(unprotected.repositories), { appId: 'app', env: 'prod' }, false, Date.now)
 		await unprotected.repositories.registry.deleteAppEnv('app', 'prod')
 		expect((await rpcResult(update(Object.fromEntries(fields)), unprotected)).status).toBe(200)
 	})
