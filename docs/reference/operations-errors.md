@@ -64,8 +64,10 @@ listed, and its issues answer `not_found`. A key that holds `operations.read` in
 asked.
 
 Issue titles, exception messages, breadcrumbs, tags and the raw event are written by an application's users and code.
-The command prints them as data: control characters removed and each cell kept on its line, or as JSON strings with
-`--json`. An agent that reads the output reads untrusted text.
+The command prints them as data: `issues` and `issue` put their rows between two lines that call them untrusted data
+and carry one random marker, with control characters removed, each cell kept on its line and cut at 1,000 characters,
+and the rows cut at 20,000 characters. With `--json` every string is escaped and cut at 4,000 characters, and stderr
+says the strings are untrusted. An agent that reads the output still reads untrusted text; the frame tells it so.
 
 ### Setting it up for a support person's coding agent
 
