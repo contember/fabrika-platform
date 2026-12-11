@@ -73,6 +73,13 @@ export function archiveCommitSource(source: TarballRepositorySource, metadata: G
 				...(input.sourceBinding === undefined ? {} : { privateBinding: input.sourceBinding }),
 				signal: input.signal,
 			}),
+		branchHead: (input) =>
+			source.branchHead({
+				repository: repositoryOf(input.repoUrl),
+				branch: input.branch,
+				...(input.sourceBinding === undefined ? {} : { privateBinding: input.sourceBinding }),
+				signal: input.signal,
+			}),
 		// One archive pass of the branch that keeps no file: the tarball endpoint is not counted by the REST limit.
 		async branchPaths(input) {
 			try {

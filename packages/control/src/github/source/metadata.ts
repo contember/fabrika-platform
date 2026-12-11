@@ -23,6 +23,7 @@ const commitSchema = z.object({
 const messageCommitSchema = z.object({ sha: objectIdSchema, commit: z.object({ message: z.string() }) })
 // A branch name as git allows it, bounded: it is stored and later read as `refs/heads/<name>`.
 const repositorySchema = z.object({ default_branch: z.string().min(1).max(255).regex(/^[^\s\p{Cc}~^:?*[\\]+$/u) })
+const branchRefSchema = z.object({ ref: z.string(), object: z.object({ type: z.literal('commit'), sha: objectIdSchema }) })
 const compareSchema = z.object({ status: z.enum(['identical', 'ahead', 'behind', 'diverged']), merge_base_commit: z.object({ sha: objectIdSchema }) })
 const treeResponseSchema = z.object({ sha: z.string(), truncated: z.literal(false), tree: z.array(z.unknown()) })
 const treeEntrySchema = z.object({
@@ -85,6 +86,26 @@ export class GitHubMetadataClient {
 		const parsed = repositorySchema.safeParse(await this.requestJson(prefix(repository), token, signal, 'resolve', GITHUB_COMMIT_MAX_RESPONSE_BYTES))
 		if (!parsed.success) throw rejected('resolve')
 		return parsed.data.default_branch
+	}
+
+	/**
+	 * The commit a branch points at, through the exact-ref endpoint: `/commits/<name>` would resolve a same-named tag
+	 * as readily as the branch.
+	 */
+	async branchHead(repository: SourceRepository, branch: string, token: string | undefined, signal: AbortSignal): Promise<string> {
+		const ref = `refs/heads/${branch}`
+		if (branch === '' || !fullRefName(ref)) throw rejected('resolve')
+		const parsed = branchRefSchema.safeParse(
+			await this.requestJson(
+				`${prefix(repository)}/git/ref/heads/${branch.split('/').map(encodeURIComponent).join('/')}`,
+				token,
+				signal,
+				'resolve',
+				GITHUB_COMMIT_MAX_RESPONSE_BYTES,
+			),
+		)
+		if (!parsed.success || parsed.data.ref !== ref) throw rejected('resolve')
+		return parsed.data.object.sha
 	}
 
 	/** The message of an exact commit. */

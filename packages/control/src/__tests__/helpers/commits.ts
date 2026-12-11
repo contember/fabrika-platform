@@ -41,6 +41,7 @@ export function memoryCommits(
 		anonymousReadability: () => Promise.resolve(readability),
 		defaultBranch: () => Promise.resolve('main'),
 		branchPaths: () => Promise.resolve(new Set(Object.keys(tree))),
+		branchHead: () => Promise.resolve('0'.repeat(40)),
 		requestedCommit: (input: RequestedCommitInput) => Promise.resolve({ message: 'Test commit', merged: input.mergedInto === null ? null : true }),
 		open: (input) => {
 			opened.push(input)
