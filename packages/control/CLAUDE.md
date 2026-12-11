@@ -101,8 +101,8 @@ the signed payload); (2) the manual Deploy button (`triggerDeploy`); (3) the cro
 poller (`src/github/triggers/poll.ts`, wired in `scheduled`) for PUBLIC repos with no App install — it conditional-
 GETs the repo's commits/tags Atom feed (ETag) and enqueues on a new head sha (`runs.trigger='poll'`). The same pass
 backs up (1) (`src/github/triggers/head-check.ts`): it reads each App-bound environment's exact trigger branch through
-`CommitSource.branchHead` and starts the same `poll` run for a head no run of the environment names, seen at two passes
-in a row with nothing pending or running (a lost delivery); a repository outside the installation is a warning each pass.
+`CommitSource.branchHead` and starts the same `poll` run for a head no run of the environment names since its newest
+push or poll run (`headRunState`), seen at two passes in a row with nothing pending or running (a lost delivery); a repository outside the installation is a warning each pass.
 
 An env's `trigger_ref` is an exact git ref OR a `*`-GLOB (`src/ref-match.ts` `refMatches`), most usefully
 `refs/tags/v*` to deploy on every version tag. It is STORED IN FULL, because a push names its ref in full and the

@@ -1005,6 +1005,25 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect((await db.polling.getRepoPollState('public-app', 'prod'))?.last_seen_sha).toBe('bbb')
 	})
 
+	test('the push check reads a head against the runs since the newest push run, as integers', async () => {
+		await reset()
+		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })
+		await db.registry.upsertAppEnv(providerEnvironment('acme', 'prod', { triggerRef: 'refs/heads/main' }))
+		const head = { appId: 'acme', env: 'prod', commitSha: 'A'.repeat(40) }
+		expect(await db.polling.headRunState(head)).toEqual({ anyRun: false, inFlight: false, atCommit: false })
+
+		const run = (commitSha: string, trigger: 'webhook' | 'manual') =>
+			db.runs.createRun({ id: uuidv7(), appId: 'acme', env: 'prod', ref: 'refs/heads/main', commitSha, trigger, actor: trigger })
+		await run('a'.repeat(40), 'webhook')
+		expect(await db.polling.headRunState(head)).toEqual({ anyRun: true, inFlight: true, atCommit: true })
+		// A newer push run of another commit: the older run of the head no longer covers it.
+		await run('b'.repeat(40), 'webhook')
+		expect((await db.polling.headRunState(head)).atCommit).toBe(false)
+		// A person's run of the head after that push covers it.
+		await run('a'.repeat(40), 'manual')
+		expect((await db.polling.headRunState(head)).atCommit).toBe(true)
+	})
+
 	test('workload keys: a compare-and-set record, the due and expiring queries, hand-over and warning marks', async () => {
 		await reset()
 		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })

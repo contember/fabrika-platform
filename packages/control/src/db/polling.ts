@@ -43,15 +43,20 @@ export class RepoPollingRepository {
 
 	/**
 	 * What the runs of one environment say about a branch head: whether it has any run, one still pending or running,
-	 * and one of exactly that commit, in any status.
+	 * and one of exactly that commit, in any status, since the newest push or poll run (all runs when there is none).
+	 * Since then, so a branch reset to a commit deployed earlier counts as new; any status, so a person's rollback and
+	 * a failed head are not deployed again. Run ids are UUIDv7, ordered by creation.
 	 */
 	async headRunState(input: { appId: string; env: string; commitSha: string }): Promise<{ anyRun: boolean; inFlight: boolean; atCommit: boolean }> {
 		const row = await this.d1
 			.prepare(`SELECT
 					CASE WHEN EXISTS (SELECT 1 FROM runs WHERE app_id = ? AND env = ?) THEN 1 ELSE 0 END AS any_run,
 					CASE WHEN EXISTS (SELECT 1 FROM runs WHERE app_id = ? AND env = ? AND status IN ('pending', 'running')) THEN 1 ELSE 0 END AS in_flight,
-					CASE WHEN EXISTS (SELECT 1 FROM runs WHERE app_id = ? AND env = ? AND LOWER(commit_sha) = ?) THEN 1 ELSE 0 END AS at_commit`)
-			.bind(input.appId, input.env, input.appId, input.env, input.appId, input.env, input.commitSha.toLowerCase())
+					CASE WHEN EXISTS (
+						SELECT 1 FROM runs WHERE app_id = ? AND env = ? AND LOWER(commit_sha) = ?
+							AND id >= COALESCE((SELECT MAX(id) FROM runs WHERE app_id = ? AND env = ? AND trigger IN ('webhook', 'poll')), '')
+					) THEN 1 ELSE 0 END AS at_commit`)
+			.bind(input.appId, input.env, input.appId, input.env, input.appId, input.env, input.commitSha.toLowerCase(), input.appId, input.env)
 			.first<{ any_run: number; in_flight: number; at_commit: number }>()
 		return { anyRun: row?.any_run === 1, inFlight: row?.in_flight === 1, atCommit: row?.at_commit === 1 }
 	}

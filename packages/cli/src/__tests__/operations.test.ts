@@ -10,6 +10,7 @@ import type {
 	OperationsSourceSummaryDto,
 } from '@fabrika/operations-contract/operator-api'
 import { describe, expect, test } from 'bun:test'
+import { z } from 'zod'
 import { runCli } from '..'
 import type { ControlOAuthDependencies } from '../control-oauth.js'
 import { MISSING_CONTROL_CREDENTIAL } from '../control.js'
@@ -365,6 +366,7 @@ describe('operations issue', () => {
 		expect(exception?.endsWith(`… [${payload.replace('\n', ' ').length - 1_000} more characters cut]`)).toBe(true)
 		expect(rows.every((line) => line.length < 1_100)).toBe(true)
 		expect(rows.join('\n').length).toBeLessThanOrEqual(20_000)
+		expect(rows.join('\n').length).toBeGreaterThan(19_000)
 		expect(rows.at(-1)).toMatch(/^cut\t\d+ more rows; --json prints them$/)
 
 		const json = await run(['issue', 'issue-1', '--json'], {
@@ -386,6 +388,9 @@ describe('operations issue', () => {
 		collect(parsed)
 		expect(Math.max(...strings.map((text) => text.length))).toBeLessThan(4_100)
 		expect(json.out).toContain(`${'A'.repeat(100)}… [`)
+		const answer = z.object({ event: z.object({ detail: z.object({ rawEvent: z.string() }) }) }).parse(parsed)
+		expect(answer.event.detail.rawEvent.length).toBeLessThan(4_100)
+		expect(answer.event.detail.rawEvent).toEndWith(' more characters cut]')
 	})
 
 	test('--json carries the issue and the event with its raw payload; --event reads that occurrence', async () => {

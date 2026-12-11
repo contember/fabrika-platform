@@ -1,3 +1,4 @@
+import { uuidv7 } from '@fabrika/platform'
 import type { Database } from 'bun:sqlite'
 import { describe, expect, test } from 'bun:test'
 import type { GitHubSourceCredentials } from '../github/connections/credentials'
@@ -14,6 +15,9 @@ import { providerEnvironment } from './helpers/provider'
 const SHA_A = 'a'.repeat(40)
 const SHA_B = 'b'.repeat(40)
 const NOW = 1_700_000_000
+// Run ids are UUIDv7: the check orders runs by id. These are older than every run a test creates.
+const RUN_A = uuidv7()
+const ENV_RUNS = { prod: uuidv7(), stage: uuidv7() }
 const BINDING = { githubConnectionId: 'conn-acme', githubInstallationId: 42 }
 
 function makeQueue(): { sent: DeployJobMessage[]; send(message: DeployJobMessage): Promise<void> } {
@@ -79,7 +83,7 @@ describe('checkInstalledHeads', () => {
 		const { db, sqlite } = await privateApp()
 		// The webhook delivered the push of A: its run names A.
 		await db.runs.createRun({
-			id: 'run-a',
+			id: RUN_A,
 			appId: 'app',
 			env: 'prod',
 			ref: 'refs/heads/main',
@@ -87,7 +91,7 @@ describe('checkInstalledHeads', () => {
 			trigger: 'webhook',
 			actor: 'webhook:conn-acme',
 		})
-		settle(sqlite, 'run-a', 'succeeded')
+		settle(sqlite, RUN_A, 'succeeded')
 		const heads = new Map([['main', SHA_A]])
 		const github = githubHeads(heads)
 		const queue = makeQueue()
@@ -116,10 +120,59 @@ describe('checkInstalledHeads', () => {
 		expect(queue.sent).toHaveLength(1)
 	})
 
+	test('a branch reset to a commit deployed earlier, whose push was lost, deploys that commit again', async () => {
+		const { db, sqlite } = await privateApp()
+		for (const commitSha of [SHA_A, SHA_B]) {
+			const id = uuidv7()
+			await db.runs.createRun({ id, appId: 'app', env: 'prod', ref: 'refs/heads/main', commitSha, trigger: 'webhook', actor: 'webhook:conn-acme' })
+			settle(sqlite, id, 'succeeded')
+		}
+		await db.polling.upsertRepoPollState({ appId: 'app', env: 'prod', lastSeenSha: SHA_A, lastPolledAt: NOW - 300 })
+		const queue = makeQueue()
+		const deps: HeadCheckDeps = {
+			repositories: db,
+			commits: gitHubCommitSource(githubHeads(new Map([['main', SHA_A]])).metadata, boundToken),
+			queue,
+			now: () => NOW,
+		}
+
+		expect(await checkInstalledHeads(deps)).toMatchObject({ triggered: 1 })
+		expect(queue.sent).toHaveLength(1)
+	})
+
+	test("a person's rollback to an older commit is not undone", async () => {
+		const { db, sqlite } = await privateApp()
+		const pushed = uuidv7()
+		await db.runs.createRun({
+			id: pushed,
+			appId: 'app',
+			env: 'prod',
+			ref: 'refs/heads/main',
+			commitSha: SHA_B,
+			trigger: 'webhook',
+			actor: 'webhook:conn-acme',
+		})
+		settle(sqlite, pushed, 'succeeded')
+		const rollback = uuidv7()
+		await db.runs.createRun({ id: rollback, appId: 'app', env: 'prod', ref: SHA_A, commitSha: SHA_A, trigger: 'manual', actor: 'user:u' })
+		settle(sqlite, rollback, 'succeeded')
+		await db.polling.upsertRepoPollState({ appId: 'app', env: 'prod', lastSeenSha: SHA_B, lastPolledAt: NOW - 300 })
+		const queue = makeQueue()
+		const deps: HeadCheckDeps = {
+			repositories: db,
+			commits: gitHubCommitSource(githubHeads(new Map([['main', SHA_B]])).metadata, boundToken),
+			queue,
+			now: () => NOW,
+		}
+
+		expect(await checkInstalledHeads(deps)).toMatchObject({ unchanged: 1, triggered: 0 })
+		expect(queue.sent).toEqual([])
+	})
+
 	test('a delivered push is never deployed twice', async () => {
 		const { db, sqlite } = await privateApp()
-		await db.runs.createRun({ id: 'run-a', appId: 'app', env: 'prod', ref: 'refs/heads/main', commitSha: SHA_A, trigger: 'manual', actor: 'user:u' })
-		settle(sqlite, 'run-a', 'succeeded')
+		await db.runs.createRun({ id: RUN_A, appId: 'app', env: 'prod', ref: 'refs/heads/main', commitSha: SHA_A, trigger: 'manual', actor: 'user:u' })
+		settle(sqlite, RUN_A, 'succeeded')
 		const heads = new Map([['main', SHA_B]])
 		const queue = makeQueue()
 		const deps: HeadCheckDeps = { repositories: db, commits: gitHubCommitSource(githubHeads(heads).metadata, boundToken), queue, now: () => NOW }
@@ -127,7 +180,7 @@ describe('checkInstalledHeads', () => {
 		// The tick reads B before the webhook's run exists; the webhook lands before the next tick.
 		expect(await checkInstalledHeads(deps)).toMatchObject({ waiting: 1 })
 		await db.runs.createRun({
-			id: 'run-b',
+			id: uuidv7(),
 			appId: 'app',
 			env: 'prod',
 			ref: 'refs/heads/main',
@@ -142,7 +195,7 @@ describe('checkInstalledHeads', () => {
 	test('a head seen while a run is still pending waits for it to settle', async () => {
 		const { db } = await privateApp()
 		await db.runs.createRun({
-			id: 'run-a',
+			id: RUN_A,
 			appId: 'app',
 			env: 'prod',
 			ref: 'refs/heads/main',
@@ -181,7 +234,7 @@ describe('checkInstalledHeads', () => {
 	test('a repository outside the GitHub App installation is warned of, and nothing deploys', async () => {
 		const { db, sqlite } = await privateApp()
 		await db.runs.createRun({
-			id: 'run-a',
+			id: RUN_A,
 			appId: 'app',
 			env: 'prod',
 			ref: 'refs/heads/main',
@@ -189,7 +242,7 @@ describe('checkInstalledHeads', () => {
 			trigger: 'webhook',
 			actor: 'webhook:conn-acme',
 		})
-		settle(sqlite, 'run-a', 'succeeded')
+		settle(sqlite, RUN_A, 'succeeded')
 		await db.polling.upsertRepoPollState({ appId: 'app', env: 'prod', lastSeenSha: SHA_B, lastPolledAt: NOW - 300 })
 		const github = githubHeads(new Map([['main', SHA_B]]))
 		// What the vault credentials raise when GitHub answers 422 to the repository-scoped token.
@@ -226,7 +279,7 @@ describe('checkInstalledHeads', () => {
 		const { db, sqlite } = await privateApp('refs/heads/gone')
 		await db.registry.upsertAppEnv(providerEnvironment('app', 'stage', { triggerRef: 'refs/heads/main' }))
 		await db.runs.createRun({
-			id: 'run-a',
+			id: RUN_A,
 			appId: 'app',
 			env: 'stage',
 			ref: 'refs/heads/main',
@@ -234,7 +287,7 @@ describe('checkInstalledHeads', () => {
 			trigger: 'webhook',
 			actor: 'webhook:conn-acme',
 		})
-		settle(sqlite, 'run-a', 'succeeded')
+		settle(sqlite, RUN_A, 'succeeded')
 		await db.polling.upsertRepoPollState({ appId: 'app', env: 'stage', lastSeenSha: SHA_B, lastPolledAt: NOW - 300 })
 		const queue = makeQueue()
 		const deps: HeadCheckDeps = {
@@ -251,9 +304,9 @@ describe('checkInstalledHeads', () => {
 	test('a queue that refuses one environment fails only that environment, and the pass goes on', async () => {
 		const { db, sqlite } = await privateApp()
 		await db.registry.upsertAppEnv(providerEnvironment('app', 'stage', { triggerRef: 'refs/heads/stage' }))
-		for (const env of ['prod', 'stage']) {
+		for (const [env, id] of Object.entries(ENV_RUNS)) {
 			await db.runs.createRun({
-				id: `run-${env}`,
+				id,
 				appId: 'app',
 				env,
 				ref: 'refs/heads/x',
@@ -261,7 +314,7 @@ describe('checkInstalledHeads', () => {
 				trigger: 'webhook',
 				actor: 'webhook:conn-acme',
 			})
-			settle(sqlite, `run-${env}`, 'succeeded')
+			settle(sqlite, id, 'succeeded')
 			await db.polling.upsertRepoPollState({ appId: 'app', env, lastSeenSha: SHA_B, lastPolledAt: NOW - 300 })
 		}
 		const sent: DeployJobMessage[] = []

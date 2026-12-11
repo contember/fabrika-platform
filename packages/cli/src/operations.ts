@@ -626,18 +626,19 @@ const cappedStrings = (value: unknown): unknown => {
 /** A marker an event cannot know, so it cannot close the frame early. */
 const frameMarker = (): string => Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) => byte.toString(16).padStart(2, '0')).join('')
 
-/** The rows up to `ROWS_LIMIT` characters, then one `cut` row naming how many went. */
+/** The rows up to `ROWS_LIMIT` characters with their line breaks, the `cut` row naming how many went included. */
 const boundedRows = (rows: readonly string[]): string[] => {
+	if (rows.reduce((size, line) => size + line.length + 1, -1) <= ROWS_LIMIT) return [...rows]
+	// Room for the `cut` row: its words, a count of any length a page can reach, and its line break.
+	const budget = ROWS_LIMIT - 64
 	const kept: string[] = []
-	let size = 0
-	for (const [index, line] of rows.entries()) {
+	let size = -1
+	for (const line of rows) {
+		if (size + line.length + 1 > budget) break
 		size += line.length + 1
-		if (size > ROWS_LIMIT) {
-			kept.push(row('cut', `${rows.length - index} more rows; --json prints them`))
-			break
-		}
 		kept.push(line)
 	}
+	kept.push(row('cut', `${rows.length - kept.length} more rows; --json prints them`))
 	return kept
 }
 
