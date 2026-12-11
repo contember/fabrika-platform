@@ -4,11 +4,12 @@
 // for a renewed key, and a warning Operations did not take sent again by the next pass.
 
 import type { ContractArtifact } from '@fabrika/auth-core'
-import { uuidv7 } from '@fabrika/platform'
+import { SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { acquireLease } from '../lease'
 import { Vault } from '../vault'
-import { type CredentialKind, VaultWorkloadCredentials, type WorkloadKeyIssuer } from '../workload-credentials'
+import { type CredentialKind, handedWorkloadSlots, VaultWorkloadCredentials, type WorkloadKeyIssuer } from '../workload-credentials'
 import { warnExpiringWorkloadKeys } from '../workload-key-expiry'
 import { createHarness, queryRows } from './helpers/harness'
 
@@ -70,6 +71,9 @@ async function world(options: { ingest?: boolean } = {}) {
 		new Issuer(),
 		() => clock.now,
 	)
+	const lease = await acquireLease(new SqlDeployLocks(harness.d1), 'notes:prod')
+	if (lease === null) throw new Error('the environment lease is free')
+	const fence = () => lease.fence()
 	const sent: Sent[] = []
 	const answers: number[] = []
 	const ingest = async (request: Request): Promise<Response> => {
@@ -86,7 +90,7 @@ async function world(options: { ingest?: boolean } = {}) {
 	const pass = () => warnExpiringWorkloadKeys({ repositories: harness.repositories, ingest, now: () => clock.now })
 	/** A deploy that succeeded: its keys are what the running version holds. */
 	const deploy = async () => {
-		await credentials.reconcile('notes', 'prod', contract)
+		await credentials.reconcile('notes', 'prod', contract, { fence })
 		await harness.d1.prepare('UPDATE app_env_workload_credentials SET pending = 0, handed_by = NULL, held_expires_at = NULL').run()
 	}
 	/** A deploy that hands its keys as the run `status` ends: the maintenance pass reads the run's outcome. */
@@ -99,8 +103,10 @@ async function world(options: { ingest?: boolean } = {}) {
 			trigger: 'manual',
 			actor: 'user:test',
 		})
-		await credentials.reconcile('notes', 'prod', contract, { handedBy: run.id })
-		await harness.d1.prepare('UPDATE runs SET status = ? WHERE id = ?').bind(status, run.id).run()
+		await credentials.reconcile('notes', 'prod', contract, { handedBy: run.id, fence })
+		// A run whose provider deploy succeeded records when; a failed one never got there.
+		await harness.d1.prepare('UPDATE runs SET status = ?, deployed_at = ? WHERE id = ?').bind(status, status === 'succeeded' ? clock.now : null, run.id)
+			.run()
 		return run.id
 	}
 	/** The maintenance order: keys a succeeded run handed are confirmed, then the warning pass runs. */
@@ -109,7 +115,7 @@ async function world(options: { ingest?: boolean } = {}) {
 		return await pass()
 	}
 	const handedBy = () => queryRows(harness.sqlite, 'SELECT pending, handed_by FROM app_env_workload_credentials ORDER BY kind')
-	return { clock, harness, credentials, sent, answers, pass, deploy, deployAs, maintain, handedBy }
+	return { clock, harness, credentials, fence, sent, answers, pass, deploy, deployAs, maintain, handedBy }
 }
 
 describe('Operations is warned before a workload key the running version holds expires', () => {
@@ -180,7 +186,10 @@ describe('Operations is warned before a workload key the running version holds e
 
 		// The maintenance renewal issued new keys that no write handed: the replaced ones run out at day 50.
 		w.clock.now = START + 36 * DAY
-		expect((await w.credentials.renew('notes', 'prod', contract)).map((key) => key.name)).toEqual(['purgeDeleted', 'github'])
+		expect((await w.credentials.renew('notes', 'prod', handedWorkloadSlots('notes', 'prod', contract), w.fence)).map((key) => key.name)).toEqual([
+			'purgeDeleted',
+			'github',
+		])
 		w.clock.now = START + 44 * DAY
 		expect(await w.pass()).toEqual({ warned: 1, failed: 0 })
 		expect(w.sent.at(-1)?.event).toMatchObject({ level: 'warning' })

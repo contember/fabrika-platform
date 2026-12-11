@@ -579,13 +579,20 @@ describe('a dev bootstrap beside the rest of the namespace', () => {
 		const transport = new VaultPlatformTransport(w.db.platformTransportKeys, () => Promise.resolve(w.vault))
 		await transport.issue('notes', 'dev', 'mail')
 		await transport.issue('crm', 'dev', 'mail')
-		const asked: Array<{ appId: string; workload?: boolean; membership?: boolean }> = []
+		const asked: Array<{ appId: string; workload?: boolean; membership?: boolean; retired?: boolean }> = []
 		const recording: RunDeps = {
 			...deps(w),
 			workloadCredentials: {
 				reconcile: (appId, _env, _contract, options) =>
-					Promise.resolve(void asked.push({ appId, workload: options?.additive === true })).then(() => ({ variables: {}, expiresAt: KEYS_EXPIRE_AT })),
+					Promise.resolve(void asked.push({ appId, workload: options.additive === true })).then(() => ({
+						variables: {},
+						expiresAt: KEYS_EXPIRE_AT,
+						slots: [],
+					})),
+				retire: (appId) => Promise.resolve(void asked.push({ appId, retired: true })),
 				renew: () => Promise.resolve([]),
+				sweepOrphanedCopies: () => Promise.resolve(0),
+				retryRevocations: () => Promise.resolve({ revoked: 0, failed: 0 }),
 				confirm: () => Promise.resolve(),
 			},
 			membershipTransport: {
@@ -597,12 +604,17 @@ describe('a dev bootstrap beside the rest of the namespace', () => {
 		expect((await bootstrap(w, workspaceId, recording)).status).toBe('succeeded')
 		expect((await w.db.devSandboxes.get(workspaceId))?.keys_expire_at).toBe(KEYS_EXPIRE_AT)
 		expect((await deployRun(w, 'crm', null, recording)).status).toBe('succeeded')
+		// The bootstrap drops no record other sandboxes may read and becomes no running version of its `dev` environment;
+		// crm's environment is a standard one.
 		expect(asked).toEqual([
 			{ appId: 'notes', workload: true },
 			{ appId: 'notes', membership: true },
 			{ appId: 'crm', workload: false },
 			{ appId: 'crm', membership: false },
+			{ appId: 'crm', retired: true },
 		])
+		expect(await w.db.runs.getRunningVersion('notes', 'dev')).toBeNull()
+		expect(await w.db.runs.getRunningVersion('crm', 'dev')).not.toBeNull()
 		// Neither version relays mail: only the standard deploy revokes its environment's relay key.
 		expect((await w.db.platformTransportKeys.listForAppEnv('notes', 'dev')).filter((row) => row.receiver === 'mail')).toHaveLength(1)
 		expect(await w.db.platformTransportKeys.listForAppEnv('crm', 'dev')).toEqual([])

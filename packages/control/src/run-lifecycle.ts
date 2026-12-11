@@ -92,6 +92,7 @@ import {
 	type DevSandboxRow,
 	isUnconfirmedNamespaceUpdate,
 	type OperationsCatalogRepository,
+	parseHandedWorkloadVariables,
 	parseProviderJson,
 	type RunRepository,
 	type RunRow,
@@ -143,6 +144,7 @@ import {
 	type HandedWorkloadKeys,
 	type KeyReconcileOptions,
 	type WorkloadCredentialsPort,
+	type WorkloadKeyReconcileOptions,
 } from './workload-credentials'
 
 export type RunOutcome = ProviderTerminalOutcome
@@ -1217,7 +1219,13 @@ async function deployUnder(
 		Object.assign(managedEnvironment, mailEnvironment)
 		const workloadKeys = dryRun
 			? NO_WORKLOAD_KEYS
-			: await reconcileWorkloadKeys(deps.workloadCredentials, app.id, appEnv.env, approvedContract, { additive: sandbox !== null, handedBy: runId })
+			: await reconcileWorkloadKeys(deps.workloadCredentials, app.id, appEnv.env, approvedContract, {
+				additive: sandbox !== null,
+				handedBy: runId,
+				fence: () => invocation.lease.fence(),
+			})
+		// Before the provider call: once this version may run, a renewal keeps the records these slots name (a dry run, none).
+		await invocation.write((fence) => runs.recordHandedWorkloadVariables(runId, workloadKeys.slots, fence))
 		Object.assign(managedEnvironment, workloadKeys.variables, await connectorAddresses(deps.repositories.registry, appEnv.env, approvedContract))
 		const membership = dryRun
 			? null
@@ -1417,6 +1425,7 @@ async function deployUnder(
 						runLogs.log(`[dry-run] would reconcile the authz schema of \`${appEnvironmentId(app.id, appEnv.env)}\` with IAM`)
 					}
 				} else {
+					await recordDeployedVersion(deps, invocation, appEnv)
 					const schema = await applyApprovedSchema(deps, appEnv, access, invocation.work.signal)
 					if (schema !== null) {
 						runLogs.log(`reconcile-schema failed: ${schema.reason}`)
@@ -1816,7 +1825,7 @@ async function reconcileWorkloadKeys(
 	appId: string,
 	env: string,
 	contract: ContractArtifact | null,
-	options: KeyReconcileOptions,
+	options: WorkloadKeyReconcileOptions,
 ): Promise<HandedWorkloadKeys> {
 	if (credentials !== undefined) {
 		return credentials.reconcile(appId, env, contract, options)
@@ -1829,7 +1838,7 @@ async function reconcileWorkloadKeys(
 	return NO_WORKLOAD_KEYS
 }
 
-const NO_WORKLOAD_KEYS: HandedWorkloadKeys = { variables: {}, expiresAt: null }
+const NO_WORKLOAD_KEYS: HandedWorkloadKeys = { variables: {}, expiresAt: null, slots: [] }
 
 /** The environment's Web Push keys (ADR-0088 §9); `null` for a contract that does not notify. */
 async function reconcilePushKeys(
@@ -1985,6 +1994,33 @@ function relaysMail(deps: Pick<RunDeps, 'provider' | 'mailRelay'>, appEnv: AppEn
 }
 
 /**
+ * The provider deployed the run's version, though a later step may still fail the run: record it (`deployed_at`), make
+ * it the version the environment runs outside a `dev` environment, and drop the workload key records it does not name.
+ * A dry run (no migration barrier recorded) records nothing. A workspace's bootstrap and a run an older Control started
+ * (no slots recorded) drop nothing: the environment's other sandboxes, or a version Control cannot name, may hold them.
+ */
+async function recordDeployedVersion(
+	deps: Pick<RunDeps, 'repositories' | 'workloadCredentials'>,
+	invocation: RunInvocation,
+	appEnv: Pick<AppEnvRow, 'kind'>,
+): Promise<void> {
+	const run = await deps.repositories.runs.getRun(invocation.runId)
+	if (run === null || run.migration_barrier === null) return
+	await invocation.write((fence) => deps.repositories.runs.recordProviderSucceeded(run.id, fence, run.lane === null && appEnv.kind !== 'dev'))
+	const slots = parseHandedWorkloadVariables(run.handed_workload_variables)
+	if (run.lane !== null || slots === null || deps.workloadCredentials === undefined) return
+	try {
+		await deps.workloadCredentials.retire(run.app_id, run.env, slots, () => invocation.lease.fence())
+	} catch (error) {
+		// The message only: an error object may carry a request, and so a key.
+		console.error(
+			`deploy run ${run.id}: dropping the workload key records its version no longer names failed; the next succeeded deploy retries: `
+				+ (error instanceof Error ? error.message : 'unknown error'),
+		)
+	}
+}
+
+/**
  * Revoke the relay keys of an environment whose version now runs without the relay. Only a succeeded run does: until
  * its version runs, the previous one sends with its key. `appEnv` is the run's own publication, which no other run can
  * replace before this one settles. A failure leaves the keys to their expiry or the next succeeded run.
@@ -2067,9 +2103,11 @@ async function logSupersededRuns(deps: Pick<RunDeps, 'runLogs'>, runId: string, 
 	}
 }
 
-export type RunSettleDeps = Pick<RunDeps, 'repositories' | 'provider' | 'operations' | 'runLogs' | 'platformTransport' | 'iamSchema'> & {
-	projectTerminal?: typeof projectTerminalRun
-}
+export type RunSettleDeps =
+	& Pick<RunDeps, 'repositories' | 'provider' | 'operations' | 'runLogs' | 'platformTransport' | 'iamSchema' | 'workloadCredentials'>
+	& {
+		projectTerminal?: typeof projectTerminalRun
+	}
 
 /** The reason a run settled by a new owner ends with: its holder stopped before any provider accepted the work. */
 export const RUN_INTERRUPTED_REASON =
@@ -2182,6 +2220,7 @@ export async function settleUnfinishedRun(deps: RunSettleDeps, invocation: RunIn
 		let state = outcome.state
 		let exitCode = outcome.exitCode ?? null
 		if (state === 'succeeded' && outcome.dryRun !== true) {
+			await recordDeployedVersion(deps, invocation, appEnv)
 			const schema = await applyApprovedSchema(deps, appEnv, environment.access, invocation.work.signal)
 			if (schema !== null) {
 				await logSettlement(deps, run, `reconcile-schema failed: ${schema.reason}`)
@@ -2244,7 +2283,7 @@ export async function projectTerminalRun(
  * cancellation never implies rollback (ADR-0044).
  */
 export async function settleRunCancellation(
-	deps: Pick<RunDeps, 'repositories' | 'provider' | 'platformTransport' | 'iamSchema' | 'runLogs'>,
+	deps: Pick<RunDeps, 'repositories' | 'provider' | 'platformTransport' | 'iamSchema' | 'runLogs' | 'workloadCredentials'>,
 	invocation: RunInvocation,
 ): Promise<'succeeded' | 'failed' | null> {
 	const cancelling = await invocation.read()
@@ -2277,6 +2316,7 @@ export async function settleRunCancellation(
 		outcome = result.outcome ?? 'failed'
 		// Cancellation never implies rollback: a version that went live gets its schema like any succeeded run.
 		if (outcome === 'succeeded') {
+			await recordDeployedVersion(deps, invocation, appEnv)
 			const schema = await applyApprovedSchema(deps, appEnv, environment.access, invocation.lease.signal)
 			if (schema !== null) {
 				await logSettlement(deps, cancelling, `reconcile-schema failed: ${schema.reason}`)
@@ -2295,7 +2335,7 @@ export async function settleRunCancellation(
 }
 
 export async function cancelDeploy(
-	deps: Pick<RunDeps, 'repositories' | 'provider' | 'lock' | 'leaseClock' | 'platformTransport' | 'iamSchema' | 'runLogs'>,
+	deps: Pick<RunDeps, 'repositories' | 'provider' | 'lock' | 'leaseClock' | 'platformTransport' | 'iamSchema' | 'runLogs' | 'workloadCredentials'>,
 	run: RunRow,
 ): Promise<void> {
 	const cancelling = await deps.repositories.runs.requestRunCancellation(run.id)

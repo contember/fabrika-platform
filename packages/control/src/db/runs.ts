@@ -1,6 +1,7 @@
-import { sha256Hex } from '@fabrika/auth-core'
+import { sha256Hex, WORKLOAD_KINDS, type WorkloadKind } from '@fabrika/auth-core'
 import type { BlobStore, SqlDatabase, SqlStatement } from '@fabrika/platform'
 import { type JsonValue, MAX_PROVIDER_STATE_BYTES } from '@fabrika/provider-contract'
+import { z } from 'zod'
 import type { LeaseFence } from '../lease'
 import { runCoordinateLockStatements } from './coordinate-lock'
 import { firstRow } from './returning'
@@ -68,7 +69,45 @@ export interface RunRow {
 	 * reported that it stopped before its first migration or deploy (`untouched`).
 	 */
 	failure_cause: 'rejected' | 'expired' | 'untouched' | null
+	/**
+	 * The workload key slots the run handed, as JSON (`[{ kind, name, variables }]`, names only), written before its
+	 * provider call; NULL for a run that never got that far, and for one an older Control ran. Read through
+	 * `parseHandedWorkloadVariables`.
+	 */
+	handed_workload_variables: string | null
+	/** When Control saw the run's provider deploy succeed (unix seconds), even if a later step failed the run; 0 before the column. */
+	deployed_at: number | null
 	// `pending_access_json` is no longer read or written; the column stays until a later migration release drops it.
+}
+
+/** One workload key a run handed: the record it is kept under and the variables it travels as. */
+export interface HandedWorkloadSlot {
+	readonly kind: WorkloadKind
+	readonly name: string
+	readonly variables: readonly string[]
+}
+
+const handedWorkloadSlotsSchema = z.array(z.object({ kind: z.enum(WORKLOAD_KINDS), name: z.string().min(1), variables: z.array(z.string().min(1)) }))
+
+/** The slots a run recorded in `handed_workload_variables`; null when it recorded none, or a value that does not parse. */
+export function parseHandedWorkloadVariables(stored: string | null): HandedWorkloadSlot[] | null {
+	if (stored === null) return null
+	let value: unknown
+	try {
+		value = JSON.parse(stored)
+	} catch {
+		return null
+	}
+	const parsed = handedWorkloadSlotsSchema.safeParse(value)
+	return parsed.success ? parsed.data : null
+}
+
+/** The run an environment records as the version it runs (`app_env_running_versions`), and the candidates after it. */
+export interface RunningVersionRecord {
+	readonly runId: string
+	/** When the record was written (unix seconds): a run that finished since may have changed what runs. */
+	readonly recordedAt: number
+	readonly candidates: readonly string[]
 }
 
 // Serialization must reject cycles, non-plain objects and hidden keys before JSON.stringify can erase them.
@@ -186,6 +225,7 @@ export class RunRepository {
 		values: (string | number | null)[],
 		fence: LeaseFence,
 		supersede?: { readonly into: SupersededRun[] | undefined },
+		after: readonly SqlStatement[] = [],
 	): Promise<boolean> {
 		// The lease row must stay locked through the mutation: an EXISTS alone races takeover on Postgres.
 		const results = await this.d1.batch<SupersededRun>([
@@ -197,6 +237,7 @@ export class RunRepository {
 					WHERE lock_key = runs.app_id || ':' || runs.env AND holder = ? AND expires_at > ?)
 				RETURNING id, log_key`).bind(...values, fence.holder, fence.nowMs),
 			...(supersede === undefined ? [] : [this.supersedeParkedRuns(id, fence)]),
+			...after,
 		])
 		supersede?.into?.push(...(results[2]?.results ?? []).map((row) => ({ id: row.id, log_key: row.log_key })))
 		return (results[1]?.results.length ?? 0) > 0
@@ -713,6 +754,7 @@ export class RunRepository {
 			[status, exitCode, this.now(), status === 'failed' && untouched ? 'untouched' : null, id],
 			fence,
 			status === 'succeeded' ? { into: superseded } : undefined,
+			status === 'failed' ? [this.recordRunningCandidate(id, fence)] : [],
 		)
 	}
 
@@ -735,6 +777,154 @@ export class RunRepository {
 			[status, this.now(), id],
 			fence,
 			status === 'succeeded' ? { into: superseded } : undefined,
+			status === 'failed' ? [this.recordRunningCandidate(id, fence)] : [],
+		)
+	}
+
+	/**
+	 * A failed run that reached its provider, handed workload keys and did not report that it changed nothing may be the
+	 * version that runs: it joins the environment's candidates until a provider deploy succeeds again. Runs in the batch
+	 * that failed it; a run that had failed before, and that a later provider success has settled, is not added again.
+	 */
+	private recordRunningCandidate(id: string, fence: LeaseFence): SqlStatement {
+		return this.d1
+			.prepare(`INSERT INTO app_env_running_candidates (app_id, env, run_id)
+				SELECT app_id, env, id FROM runs
+				WHERE id = ? AND status = 'failed' AND external_run_id IS NOT NULL AND handed_workload_variables IS NOT NULL
+					AND deployed_at IS NULL AND COALESCE(failure_cause, '') <> 'untouched'
+					AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = runs.app_id || ':' || runs.env AND holder = ? AND expires_at > ?)
+					AND NOT EXISTS (SELECT 1 FROM app_env_running_versions p
+						WHERE p.app_id = runs.app_id AND p.env = runs.env AND p.run_id <> runs.id AND p.recorded_at > runs.finished_at)
+				ON CONFLICT DO NOTHING`)
+			.bind(id, fence.holder, fence.nowMs)
+	}
+
+	/** Record the workload key slots the run hands (`handed_workload_variables`), before its provider call. */
+	async recordHandedWorkloadVariables(id: string, slots: readonly HandedWorkloadSlot[], fence: LeaseFence): Promise<boolean> {
+		return this.mutateRun(id, 'UPDATE runs SET handed_workload_variables = ? WHERE id = ?', [JSON.stringify(slots), id], fence)
+	}
+
+	/**
+	 * Record that the run's provider deploy succeeded (`deployed_at`), before any later step can still fail the run: the
+	 * candidates of failed runs before it no longer run. With `running`, the run also becomes the version its environment
+	 * runs.
+	 */
+	async recordProviderSucceeded(id: string, fence: LeaseFence, running: boolean): Promise<boolean> {
+		const now = this.now()
+		const lease = "EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = runs.app_id || ':' || runs.env AND holder = ? AND expires_at > ?)"
+		return this.mutateRun(id, 'UPDATE runs SET deployed_at = COALESCE(deployed_at, ?) WHERE id = ?', [now, id], fence, undefined, [
+			...(running
+				? [
+					this.d1
+						.prepare(`INSERT INTO app_env_running_versions (app_id, env, run_id, recorded_at)
+							SELECT app_id, env, id, ? FROM runs WHERE id = ? AND ${lease}
+							ON CONFLICT (app_id, env) DO UPDATE SET run_id = excluded.run_id, recorded_at = excluded.recorded_at`)
+						.bind(now, id, fence.holder, fence.nowMs),
+				]
+				: []),
+			this.d1
+				.prepare(`DELETE FROM app_env_running_candidates
+					WHERE EXISTS (SELECT 1 FROM runs WHERE runs.id = ? AND runs.app_id = app_env_running_candidates.app_id
+						AND runs.env = app_env_running_candidates.env AND ${lease})`)
+				.bind(id, fence.holder, fence.nowMs),
+		])
+	}
+
+	/** The run an environment records as the version it runs, when, and the candidates after it; null without a record. */
+	async getRunningVersion(appId: string, env: string): Promise<RunningVersionRecord | null> {
+		const row = await this.d1
+			.prepare('SELECT run_id, recorded_at FROM app_env_running_versions WHERE app_id = ? AND env = ?')
+			.bind(appId, env)
+			.first<{ run_id: string; recorded_at: number }>()
+		if (row === null) return null
+		const { results } = await this.d1
+			.prepare('SELECT run_id FROM app_env_running_candidates WHERE app_id = ? AND env = ? ORDER BY run_id')
+			.bind(appId, env)
+			.all<{ run_id: string }>()
+		return { runId: row.run_id, recordedAt: row.recorded_at, candidates: results.map((candidate) => candidate.run_id) }
+	}
+
+	/**
+	 * Whether a run of the environment that finished at or after `since` (when the record was written) may have changed
+	 * the running version without the record knowing: an older Control instance started it (no slots recorded), or
+	 * settled one this Control started (no `deployed_at` on a success, no candidate for an ambiguous failure). A dry run,
+	 * which records no migration barrier and no snapshot, changes nothing.
+	 */
+	async hasUnrecordedRunAfter(appId: string, env: string, since: number): Promise<boolean> {
+		const row = await this.d1
+			.prepare(`SELECT 1 AS found FROM runs r WHERE r.app_id = ? AND r.env = ? AND r.finished_at >= ? AND r.external_run_id IS NOT NULL
+				AND (r.migration_barrier IS NOT NULL OR r.snapshot_json IS NOT NULL) AND r.deployed_at IS NULL
+				AND (r.status = 'succeeded' OR (r.status = 'failed' AND COALESCE(r.failure_cause, '') <> 'untouched'
+					AND (r.handed_workload_variables IS NULL OR NOT EXISTS (SELECT 1 FROM app_env_running_candidates c
+						WHERE c.app_id = r.app_id AND c.env = r.env AND c.run_id = r.id))))
+				LIMIT 1`)
+			.bind(appId, env, since)
+			.first<{ found: number }>()
+		return row !== null
+	}
+
+	/**
+	 * The runs an environment's running record is rebuilt from, in the order their versions went live, not the order the
+	 * runs were created (an older queued run may deploy after a newer one): the last whose provider deploy succeeded, and
+	 * as candidates every run that reached its provider and failed, without saying it changed nothing, at or after that,
+	 * and every other success in the same second, which a one-second stamp cannot order. An older Control's success has
+	 * no `deployed_at`, so its finish counts, for a success that stored a snapshot (no dry run does).
+	 */
+	async listRunningVersionHistory(appId: string, env: string): Promise<{ readonly running: RunRow | null; readonly candidates: RunRow[] }> {
+		const running = await this.d1
+			.prepare(`SELECT * FROM runs WHERE app_id = ? AND env = ? AND (deployed_at IS NOT NULL OR (status = 'succeeded' AND snapshot_json IS NOT NULL))
+				ORDER BY COALESCE(NULLIF(deployed_at, 0), finished_at) DESC, id DESC LIMIT 1`)
+			.bind(appId, env)
+			.first<RunRow>()
+		const since = running === null ? 0 : running.deployed_at !== null && running.deployed_at > 0 ? running.deployed_at : running.finished_at ?? 0
+		const { results } = await this.d1
+			.prepare(`SELECT * FROM runs WHERE app_id = ? AND env = ? AND id <> ?
+				AND ((finished_at >= ? AND external_run_id IS NOT NULL AND (migration_barrier IS NOT NULL OR snapshot_json IS NOT NULL)
+						AND status = 'failed' AND COALESCE(failure_cause, '') <> 'untouched' AND deployed_at IS NULL)
+					OR ((deployed_at IS NOT NULL OR (status = 'succeeded' AND snapshot_json IS NOT NULL))
+						AND COALESCE(NULLIF(deployed_at, 0), finished_at) >= ?))
+				ORDER BY finished_at, id`)
+			.bind(appId, env, running?.id ?? '', since, since)
+			.all<RunRow>()
+		return { running, candidates: results }
+	}
+
+	/**
+	 * Store a rebuilt running record under the environment's lease: the slots each named run handed, the running run and
+	 * its candidates, replacing any record there was.
+	 */
+	async storeRunningVersion(
+		appId: string,
+		env: string,
+		running: { readonly runId: string; readonly slots: readonly HandedWorkloadSlot[] },
+		candidates: readonly { readonly runId: string; readonly slots: readonly HandedWorkloadSlot[] }[],
+		fence: LeaseFence,
+	): Promise<boolean> {
+		const lease = 'EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)'
+		const held = [`${appId}:${env}`, fence.holder, fence.nowMs]
+		return this.mutateRun(
+			running.runId,
+			'UPDATE runs SET handed_workload_variables = ? WHERE id = ? AND app_id = ? AND env = ?',
+			[JSON.stringify(running.slots), running.runId, appId, env],
+			fence,
+			undefined,
+			[
+				...candidates.map((candidate) =>
+					this.d1
+						.prepare(`UPDATE runs SET handed_workload_variables = ? WHERE id = ? AND app_id = ? AND env = ? AND ${lease}`)
+						.bind(JSON.stringify(candidate.slots), candidate.runId, appId, env, ...held)
+				),
+				this.d1
+					.prepare(`INSERT INTO app_env_running_versions (app_id, env, run_id, recorded_at) SELECT ?, ?, ?, ? WHERE ${lease}
+						ON CONFLICT (app_id, env) DO UPDATE SET run_id = excluded.run_id, recorded_at = excluded.recorded_at`)
+					.bind(appId, env, running.runId, this.now(), ...held),
+				this.d1.prepare(`DELETE FROM app_env_running_candidates WHERE app_id = ? AND env = ? AND ${lease}`).bind(appId, env, ...held),
+				...candidates.map((candidate) =>
+					this.d1
+						.prepare(`INSERT INTO app_env_running_candidates (app_id, env, run_id) SELECT ?, ?, ? WHERE ${lease} ON CONFLICT DO NOTHING`)
+						.bind(appId, env, candidate.runId, ...held)
+				),
+			],
 		)
 	}
 
