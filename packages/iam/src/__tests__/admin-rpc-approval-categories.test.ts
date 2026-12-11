@@ -228,9 +228,10 @@ describe('every IAM administration mutation is judged by an approval category or
 		expect(restAdmitted).toEqual([])
 
 		// IAM's own audience is installation administration (ADR-0083 §9): a machine caller holding `iam.admin` may give a
-		// policy there `iam.admin`, which restores what the keys of every holder's issuer cover, because a person gave it.
+		// policy there `iam.admin`, which restores the whole set of every key a holder issued for someone else, because a person
+		// gave it. Its schema there is the machine caller's to write too.
 		const installation = { key: 'operators', name: 'Operators', permissions: ['iam.admin'] }
-		expect((await restCall(provisioningKey, 'PUT', `/admin/apps/${IAM_APP_ID}/schema`, IAM_APP_SCHEMA)).status).toBe(200)
+		expect((await restCall(machine, 'PUT', `/admin/apps/${IAM_APP_ID}/schema`, IAM_APP_SCHEMA)).status).toBe(200)
 		expect((await rpc(machine, 'policies.create', { app: IAM_APP_ID, policy: { ...installation, permissions: ['iam.users.manage'] } })).status)
 			.toBe(200)
 		expect((await rpc(machine, 'policies.update', { app: IAM_APP_ID, key: installation.key, policy: installation })).status).toBe(200)
