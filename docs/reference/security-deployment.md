@@ -326,10 +326,11 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   issuance when later; the sweep then drops an unfetched JWE and revokes the key in IAM (`iam.apikey.revoke`), retrying
   on a later pass when IAM does not answer.
   `ApprovalRequestDto.delivery` says whether the key waits, was fetched, or was dropped and revoked; no DTO, audit row
-  or log line carries the JWE, and the plaintext never reaches Control. Known gap: a key requester has no OAuth client,
-  so any key of the same principal fetches its request's JWE, which only the private key in the requesting process
-  opens. Such a fetch also uses up the delivery: the requester's own fetch then answers 410, and since the key counts
-  as fetched, the sweep never revokes it, so it stays valid until its expiry (at most 30 days).
+  or log line carries the JWE, and the plaintext never reaches Control. Accepted by decision (ADR-0083 §8): a key
+  requester has no OAuth client, so any key of the same principal fetches its request's JWE, which only the private key
+  in the requesting process opens. Such a fetch also uses up the delivery: the requester's own fetch then answers 410,
+  and since the key counts as fetched, the sweep never revokes it, so it stays valid until its expiry (at most 30 days).
+  No one gains access outside the principal; the worst case is a swap between its own keys.
 - **IAM's direct path meets the same mode**
   ([`credentials-gate.ts`](../../packages/iam/src/credentials-gate.ts), ADR-0083 §8). Control writes each
   environment's `credentials` mode (`off` when unprotected) to IAM beside its grant gate, in the same

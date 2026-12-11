@@ -427,7 +427,11 @@ JWE under the request id, readable by `iam.admin` (`apiKeys.requested`) and usel
 Control reports it fetched (`apiKeys.requestedFetched`, the provisioning key only) or its daily maintenance finds the key
 expired, revoked or rotated; the row stays, so the request id still issues no second key, and a follow that finds it without
 its JWE withdraws any delivery the interrupted execution left, revokes the key and settles `executed` with nothing to
-hand out. No DTO, audit row or log line carries the JWE.
+hand out. No DTO, audit row or log line carries the JWE. A key requester has no OAuth client, so another key of the
+same principal can fetch the delivery first: the requester's own fetch then answers 410, and the key, counted as
+fetched, stays valid until its expiry. This is accepted, not bound to the requesting key: only the private key in the
+requesting process opens the JWE, so no one gains access outside the principal, and the worst case is a swap between
+the principal's own keys. Binding it would need the requesting key's id in the verified token, a protocol change.
 
 **IAM's direct path meets the same mode.** A `px_` key holding `iam.admin` issues keys without any person, so IAM's own
 key issuance meets the `credentials` mode Control mirrors (§4) for every caller that is not a person in a signed-in
