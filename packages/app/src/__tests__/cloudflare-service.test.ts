@@ -23,6 +23,7 @@ import {
 	serviceClasses,
 	serviceConfig,
 	type ServiceContainer,
+	sizedAnswer,
 } from '../cloudflare/service'
 
 const SECRET = 's'.repeat(40)
@@ -306,6 +307,15 @@ describe('the hold', () => {
 	})
 })
 
+function streamOf(text: string): ReadableStream<Uint8Array> {
+	return new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode(text))
+			controller.close()
+		},
+	})
+}
+
 describe('the egress gate', () => {
 	const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: (request) => new Response(`reached ${new URL(request.url).pathname}`) })
 	afterAll(() => server.stop(true))
@@ -335,41 +345,45 @@ describe('the egress gate', () => {
 		}
 	})
 
-	test('gives an answer without a length, or an encoded one, its length; streams one that declares it', async () => {
+	test('gives a chunked answer its length through the gate', async () => {
 		const text = 'chunked answer '.repeat(100)
 		const upstream = Bun.serve({
 			port: 0,
 			hostname: '127.0.0.1',
-			fetch: (request) => {
-				const path = new URL(request.url).pathname
-				if (path === '/sized') return new Response(text, { headers: { 'content-type': 'text/plain' } })
-				if (path === '/gzip') return new Response(Bun.gzipSync(text), { headers: { 'content-encoding': 'gzip' } })
-				const stream = new ReadableStream<Uint8Array>({
-					start(controller) {
-						controller.enqueue(new TextEncoder().encode(text))
-						controller.close()
-					},
-				})
-				return new Response(stream, { status: 201, headers: { 'content-type': 'text/plain' } })
-			},
+			fetch: () => new Response(streamOf(text), { status: 201, headers: { 'content-type': 'text/plain' } }),
 		})
 		try {
 			const declared: ServiceOrigin = { origin: `http://localhost:${upstream.port}`, protocol: 'http:', host: 'localhost', port: String(upstream.port) }
-			const chunked = await gateEgress([declared], new Request(`http://localhost:${upstream.port}/chunked`))
-			expect(chunked.status).toBe(201)
-			expect(chunked.headers.get('content-length')).toBe(String(text.length))
-			expect(chunked.headers.get('content-type')).toBe('text/plain')
-			expect(await chunked.text()).toBe(text)
-			const gzip = await gateEgress([declared], new Request(`http://localhost:${upstream.port}/gzip`))
-			expect(gzip.headers.get('content-encoding')).toBeNull()
-			expect(gzip.headers.get('content-length')).toBe(String(text.length))
-			expect(await gzip.text()).toBe(text)
-			const sized = await gateEgress([declared], new Request(`http://localhost:${upstream.port}/sized`))
-			expect(sized.headers.get('content-length')).toBe(String(text.length))
-			expect(await sized.text()).toBe(text)
+			const answer = await gateEgress([declared], new Request(`http://localhost:${upstream.port}/`))
+			expect(answer.status).toBe(201)
+			expect(answer.headers.get('content-length')).toBe(String(text.length))
+			expect(answer.headers.get('content-type')).toBe('text/plain')
+			expect(await answer.text()).toBe(text)
 		} finally {
 			upstream.stop(true)
 		}
+	})
+
+	// The answers below stand for what workerd hands a Worker: a `gzip` or `br` body read decoded, any other raw.
+	test('an answer that declares its length goes back unread, encoded or not', async () => {
+		const answer = new Response(streamOf('raw'), { headers: { 'content-length': '3', 'content-encoding': 'gzip' } })
+		expect(await sizedAnswer(answer)).toBe(answer)
+	})
+
+	test('a decoded answer without a length loses its encoding header, any other keeps it', async () => {
+		const decoded = await sizedAnswer(new Response(streamOf('decoded text'), { headers: { 'content-encoding': 'gzip' } }))
+		expect(decoded.headers.get('content-encoding')).toBeNull()
+		expect(decoded.headers.get('content-length')).toBe('12')
+		expect(await decoded.text()).toBe('decoded text')
+		const raw = await sizedAnswer(new Response(streamOf('deflated'), { headers: { 'content-encoding': 'deflate' } }))
+		expect(raw.headers.get('content-encoding')).toBe('deflate')
+		expect(raw.headers.get('content-length')).toBe('8')
+		expect(await raw.text()).toBe('deflated')
+	})
+
+	test('a decoded partial answer goes back unread: its range counts encoded bytes', async () => {
+		const answer = new Response(streamOf('part'), { status: 206, headers: { 'content-encoding': 'gzip', 'content-range': 'bytes 0-3/10' } })
+		expect(await sizedAnswer(answer)).toBe(answer)
 	})
 
 	test('refuses an answer without a length over the bound', async () => {

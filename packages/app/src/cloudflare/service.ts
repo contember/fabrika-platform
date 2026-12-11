@@ -316,13 +316,23 @@ export async function gateEgress(origins: readonly ServiceOrigin[], request: Req
 	return await sizedAnswer(answer)
 }
 
+/** The `Content-Encoding` values workerd decodes as a Worker reads a body, matched exactly as it matches them (`br` from `brotli_content_encoding`, on by date). */
+const DECODED_ENCODINGS = new Set(['gzip', 'br'])
+
 /**
- * The answer with a length the container's client can frame. One that declares its length and is not encoded streams
- * through; any other is read whole, decoded, within `SERVICE_MAX_UNSIZED_ANSWER_BYTES` (else 502), and sent with its
- * length: live, a chunked answer through the intercept reached the image's HTTP client as an empty body.
+ * The answer with a length the container's client can frame: live, a chunked answer through the intercept reached the
+ * image's HTTP client as an empty body. One that declares its length goes back unread, so the runtime passes its bytes
+ * and length through, encoded or not. One without is read whole within `SERVICE_MAX_UNSIZED_ANSWER_BYTES` (else 502)
+ * and sent with its length; a body the runtime decoded loses its encoding header, any other keeps it.
  */
-async function sizedAnswer(answer: Response): Promise<Response> {
-	if (answer.body === null || (answer.headers.has('content-length') && !answer.headers.has('content-encoding'))) {
+export async function sizedAnswer(answer: Response): Promise<Response> {
+	if (answer.body === null || answer.headers.has('content-length')) {
+		return answer
+	}
+	const encoding = answer.headers.get('content-encoding')
+	const decoded = encoding !== null && DECODED_ENCODINGS.has(encoding)
+	if (decoded && answer.status === 206) {
+		// Its range counts encoded bytes, which the read would not return.
 		return answer
 	}
 	const body = await readBoundedBytes(answer.body, { maxBytes: SERVICE_MAX_UNSIZED_ANSWER_BYTES })
@@ -330,8 +340,10 @@ async function sizedAnswer(answer: Response): Promise<Response> {
 		return new Response('egress answer too large: without a length an answer is read whole, and this one is over the bound\n', { status: 502 })
 	}
 	const headers = new Headers(answer.headers)
-	// The runtime handed the body decoded; an encoding header would make it encode the body again, without a length.
-	headers.delete('content-encoding')
+	if (decoded) {
+		// Kept, the header would make the runtime encode the body again, without a length.
+		headers.delete('content-encoding')
+	}
 	headers.delete('transfer-encoding')
 	headers.set('content-length', String(body.byteLength))
 	return new Response(body, { status: answer.status, statusText: answer.statusText, headers })

@@ -102,11 +102,13 @@ registry. The platform writes and owns the container; the application reaches it
    - It checks the request it receives, not the server name that matched the intercept.
    - It sends with `redirect: 'manual'`, so a redirect goes back to the container, not to its target.
    - It adds no credential: a service holds none.
-   - It gives the container an answer with a length. An answer that declares its length and is not encoded streams
-     through. Any other is read whole, decoded, and sent with its length, up to 4 MiB
-     (`SERVICE_MAX_UNSIZED_ANSWER_BYTES`); a longer one is a 502. Live, a chunked answer through the intercept reached
-     the image's HTTP client as an empty body. The bound is small because every request of the isolate shares its
-     128 MB and egress is for API calls; a download that needs more must declare its length.
+   - It gives the container an answer with a length. An answer that declares its length goes back unread, and
+     workerd passes its bytes and length through, encoded or not. One without is read whole, up to 4 MiB
+     (`SERVICE_MAX_UNSIZED_ANSWER_BYTES`), and sent with its length; a longer one is a 502. A `gzip` or `br` body,
+     which workerd decodes as it is read, loses its encoding header; any other encoding stays as it came. A decoded
+     partial answer (206) goes back unread, because its range counts encoded bytes. Live, a chunked answer through
+     the intercept reached the image's HTTP client as an empty body. The bound is small because every request of the
+     isolate shares its 128 MB and egress is for API calls; a download that needs more must declare its length.
    - It is a plain-object named export, not a `WorkerEntrypoint`, which the intercept reaches through `ctx.exports`
      (`enable_ctx_exports`).
    - Another Worker on the account can bind it as a named entrypoint. It then gets a forwarder to the declared origins
