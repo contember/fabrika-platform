@@ -40,6 +40,10 @@ export interface CredentialRow {
 	link_dimension: string | null
 	/** JSON array of the link's containment chain (`{type, value}`, the object first). */
 	link_chain: string | null
+	/** A workload key's number in its workload's issuance order; NULL on every other credential and on a workload key issued before numbering. */
+	workload_seq: number | null
+	/** The number of the key a workload key was issued on top of (`keep`); NULL when the issuer named none or an unknown one. */
+	workload_parent_seq: number | null
 }
 
 /** One inline grant on a credential (the `credential_grants` table). Matched by `permits`. */

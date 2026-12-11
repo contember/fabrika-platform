@@ -295,7 +295,7 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.issueWorkloadKey(context(ctx), input)),
 		revokeKeys: t.procedure
-			.input(z.object({ app: nonEmpty, kind: z.enum(WORKLOAD_KINDS), name: nonEmpty }))
+			.input(z.object({ app: nonEmpty, kind: z.enum(WORKLOAD_KINDS), name: nonEmpty, through: nonEmpty.nullable().optional() }))
 			.require(ADMIN_ACTION)
 			.mutation(({ ctx, input }) => adminUseCases.revokeWorkloadKeys(context(ctx), input)),
 	}),

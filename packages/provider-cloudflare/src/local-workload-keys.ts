@@ -32,8 +32,9 @@ export interface LocalWorkloadKeys {
 }
 
 /**
- * Issues a fresh key for every workload of the contract, as a deploy's Control does. IAM revokes the workload's
- * earlier keys, so a running local application keeps working only until it is composed again with these.
+ * Issues a fresh key for every workload of the contract, as a deploy's Control does, after revoking the workload's
+ * earlier keys: a running local application keeps working only until it is composed again with these. An issuance
+ * without a kept key revokes nothing itself, so the revocation is asked for first.
  */
 export const issueLocalWorkloadKeys = async (options: LocalWorkloadKeyOptions): Promise<LocalWorkloadKeys> => {
 	const iam = createIamAdminClient({
@@ -45,6 +46,7 @@ export const issueLocalWorkloadKeys = async (options: LocalWorkloadKeyOptions): 
 	const expiresAt = Math.floor((options.now ?? new Date()).getTime() / 1000) + MAX_KEY_LIFETIME_SECONDS
 	const variables: Record<string, string> = {}
 	for (const { kind, name } of contractWorkloads(options.contract)) {
+		await iam.workloads.revokeKeys({ app, kind, name })
 		const issued = await iam.workloads.issueKey({ app, kind, name, expiresAt, keep: null })
 		variables[workloadKeyVariable(kind, name)] = issued.key
 	}

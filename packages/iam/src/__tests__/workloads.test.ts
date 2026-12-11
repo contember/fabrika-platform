@@ -226,8 +226,8 @@ describe("a public procedure's key", () => {
 describe('an installation upgraded to the public workload kind', () => {
 	test('keeps every job, webhook and connector workload, and each key still mints what it minted', async () => {
 		// The reconcile of this release also writes `app_terminals`, `app_agents` (whose file also alters the device
-		// attempts of 0034) and a dimension's `value_list` and `value_source`, reads `external_apps`, and records where each
-		// request came from (0050): later and independent.
+		// attempts of 0034) and a dimension's `value_list` and `value_source`, reads `external_apps`, records where each
+		// request came from (0050), and numbers workload keys (0055): later and independent.
 		const h = createHarness(
 			[
 				migrationsBefore('0020_public_workloads.sql'),
@@ -240,6 +240,7 @@ describe('an installation upgraded to the public workload kind', () => {
 				migrationFile('0038_oauth_client_registry.sql'),
 				migrationFile('0042_agent_grants.sql'),
 				migrationFile('0050_request_client.sql'),
+				migrationFile('0055_workload_key_sequence.sql'),
 			].join('\n'),
 		)
 		const workloads: AppSchema['workloads'] = [
@@ -251,6 +252,9 @@ describe('an installation upgraded to the public workload kind', () => {
 		const keys = await Promise.all(workloads.map((workload) => issued(h, { kind: workload.kind, name: workload.name })))
 		const before = await Promise.all(keys.map(async (key) => actionsOf(await minted(h, key.key))))
 		h.sqlite.exec(migrationFile('0020_public_workloads.sql'))
+		// This early schema has 0055 before 0020, whose rebuild of `workload_principals` drops the counter 0055 adds; an
+		// installation applies them in order, so the counter is added back as 0055 states it.
+		h.sqlite.exec('ALTER TABLE workload_principals ADD COLUMN key_seq INTEGER NOT NULL DEFAULT 0')
 		expect(await Promise.all(keys.map(async (key) => actionsOf(await minted(h, key.key))))).toEqual(before)
 		expect(before).toEqual([['notes.purge@global'], ['notes.read@global'], ['notes.read@global']])
 		const job = await minted(h, keys[0]?.key ?? '')
@@ -312,20 +316,21 @@ describe("a consuming application's connector key", () => {
 })
 
 describe('workloads.issueKey', () => {
-	test('keeps the active key a failed record left in place, and revokes the orphan the failed attempt issued', async () => {
+	test('keeps the active key a failed record left in place, and revokes the orphan once a key issued after it is kept', async () => {
 		const h = createHarness()
 		expect((await reconcile(h, schema([{ kind: 'job', name: 'nightly', actions: ['notes.purge'] }]))).status).toBe(200)
 		const active = await issued(h, { kind: 'job', name: 'nightly' })
 		// Control asks for B and fails to record it: A stays its active key.
 		const orphan = await issued(h, { kind: 'job', name: 'nightly', keep: active.credentialId })
 		expect(orphan.principalId).toBe(active.principalId)
+		// The retry names A too: the orphan may as well be a concurrent issuer's key about to be recorded, so it stays.
 		const retried = await issued(h, { kind: 'job', name: 'nightly', keep: active.credentialId })
 		expect(actionsOf(await minted(h, active.key))).toEqual(['notes.purge@global'])
-		expect(await minted(h, orphan.key)).toBe('invalid_key')
-		expect(actionsOf(await minted(h, retried.key))).toEqual(['notes.purge@global'])
-		// Once the retried key is recorded, the next rotation keeps it and revokes the key it replaced.
+		expect(actionsOf(await minted(h, orphan.key))).toEqual(['notes.purge@global'])
+		// Once the retried key is recorded, the next rotation keeps it and revokes the key it replaced and the orphan.
 		const next = await issued(h, { kind: 'job', name: 'nightly', keep: retried.credentialId })
 		expect(await minted(h, active.key)).toBe('invalid_key')
+		expect(await minted(h, orphan.key)).toBe('invalid_key')
 		expect(actionsOf(await minted(h, retried.key))).toEqual(['notes.purge@global'])
 		expect(actionsOf(await minted(h, next.key))).toEqual(['notes.purge@global'])
 	})
@@ -549,5 +554,160 @@ describe(`POST ${WORKLOAD_TOKEN_PATH}`, () => {
 			exec,
 		)
 		expect(declared.status).toBe(413)
+	})
+})
+
+/** The live credentials of the workload `nightly`, by id, sorted. */
+function liveKeys(h: Harness): string[] {
+	return h.sqlite
+		.query<{ id: string }, [string]>(`SELECT c.id FROM credentials c JOIN workload_principals w ON w.principal_id = c.principal_id
+			WHERE w.app = ? AND w.name = 'nightly' AND c.revoked_at IS NULL ORDER BY c.id`)
+		.all(APP)
+		.map((row) => row.id)
+}
+
+const sorted = (...ids: string[]): string[] => [...ids].sort()
+
+/** Move every workload key of the test back `seconds`, as if that much time passed before the next call. */
+function age(h: Harness, seconds: number): void {
+	h.sqlite.run('UPDATE credentials SET created_at = created_at - ? WHERE label = ?', [seconds, 'job:nightly'])
+}
+
+// Two issuers that read the same recorded key: a maintenance pass that lost its lease during the call and the pass or
+// deploy that took over. Control records one key in place of the one it read (a compare-and-set), so only one of them
+// records; IAM must never revoke the key the other one recorded, whatever order, clock or second the calls arrive in.
+describe('the issuance order of a workload key', () => {
+	async function setUp(): Promise<{ h: Harness; issue: (keep: string | null) => Promise<string> }> {
+		const h = createHarness()
+		expect((await reconcile(h, schema([{ kind: 'job', name: 'nightly', actions: ['notes.purge'] }]))).status).toBe(200)
+		return { h, issue: async (keep) => (await issued(h, { kind: 'job', name: 'nightly', keep })).credentialId }
+	}
+
+	test('a late issuer that names the replaced key revokes nothing issued after it, however late it comes', async () => {
+		const { h, issue } = await setUp()
+		const active = await issue(null)
+		const faster = await issue(active)
+		// The slower issuer read the same record as the faster one, and its call arrives an hour later.
+		age(h, 3600)
+		const slower = await issue(active)
+		expect(liveKeys(h)).toEqual(sorted(active, faster, slower))
+		// The faster one's key was recorded: the next rotation keeps it and revokes what no record can name.
+		const next = await issue(faster)
+		expect(liveKeys(h)).toEqual(sorted(faster, next))
+	})
+
+	test('two first issuances revoke nothing; the loser goes once a key numbered above it is kept', async () => {
+		const { h, issue } = await setUp()
+		const recorded = await issue(null)
+		const loser = await issue(null)
+		expect(liveKeys(h)).toEqual(sorted(recorded, loser))
+		const second = await issue(recorded)
+		expect(liveKeys(h)).toEqual(sorted(recorded, loser, second))
+		const third = await issue(second)
+		expect(liveKeys(h)).toEqual(sorted(second, third))
+	})
+
+	test('a replacement stamped earlier than the key it replaced (clock skew between instances) is not revoked', async () => {
+		const { h, issue } = await setUp()
+		const active = await issue(null)
+		const faster = await issue(active)
+		h.sqlite.run('UPDATE credentials SET created_at = (SELECT created_at - 10 FROM credentials WHERE id = ?) WHERE id = ?', [active, faster])
+		await issue(active)
+		expect(liveKeys(h)).toContain(faster)
+	})
+
+	test('keys issued in one second are ordered by their numbers: an orphan of that second is revoked', async () => {
+		const { h, issue } = await setUp()
+		const active = await issue(null)
+		const orphan = await issue(active)
+		const recorded = await issue(active)
+		h.sqlite.run('UPDATE credentials SET created_at = 1000 WHERE label = ?', ['job:nightly'])
+		const next = await issue(recorded)
+		expect(liveKeys(h)).toEqual(sorted(recorded, next))
+		expect(liveKeys(h)).not.toContain(orphan)
+	})
+
+	test('the kept key stays even when it was revoked or expired, and a kept key the workload does not hold revokes nothing', async () => {
+		const { h, issue } = await setUp()
+		const old = await issue(null)
+		const kept = await issue(old)
+		h.sqlite.run('UPDATE credentials SET revoked_at = 1 WHERE id = ?', [kept])
+		const after = await issue(kept)
+		expect(h.sqlite.query<{ revoked_at: number }, [string]>('SELECT revoked_at FROM credentials WHERE id = ?').get(kept)?.revoked_at).toBe(1)
+		expect(liveKeys(h)).toEqual([after])
+		const contender = await issue(after)
+		await issue('0190a000-0000-7000-8000-000000000000')
+		expect(liveKeys(h)).toContain(contender)
+		expect(liveKeys(h)).toContain(after)
+	})
+
+	test('a record created again after a drop: a late issuer and a late revocation that name the dropped key leave its key live', async () => {
+		const { h, issue } = await setUp()
+		const dropped = await issue(null)
+		// The drop revokes the workload's keys up to the one its record named, and a later deploy records a new key.
+		const revoke = (through: string) =>
+			call(h, '/admin/rpc', {
+				method: 'POST',
+				bearer: PROVISIONING_KEY,
+				body: { method: 'workloads.revokeKeys', input: { app: APP, kind: 'job', name: 'nightly', through } },
+			})
+		expect(prop(await (await revoke(dropped)).json(), 'result')).toEqual({ revoked: 1 })
+		const recreated = await issue(null)
+		// An issuer that read the dropped record before the drop, and the drop's own call, both arrive late.
+		await issue(dropped)
+		expect(prop(await (await revoke(dropped)).json(), 'result')).toEqual({ revoked: 0 })
+		expect(liveKeys(h)).toContain(recreated)
+	})
+
+	test('revokeKeys with an unknown bound revokes nothing, and without one revokes every key', async () => {
+		const { h, issue } = await setUp()
+		const first = await issue(null)
+		await issue(first)
+		const revoke = (through: string | undefined) =>
+			call(h, '/admin/rpc', {
+				method: 'POST',
+				bearer: PROVISIONING_KEY,
+				body: { method: 'workloads.revokeKeys', input: { app: APP, kind: 'job', name: 'nightly', ...(through === undefined ? {} : { through }) } },
+			})
+		expect(prop(await (await revoke('0190a000-0000-7000-8000-000000000000')).json(), 'result')).toEqual({ revoked: 0 })
+		expect(liveKeys(h)).toHaveLength(2)
+		expect(prop(await (await revoke(undefined)).json(), 'result')).toEqual({ revoked: 2 })
+		expect(liveKeys(h)).toEqual([])
+	})
+})
+
+describe('an installation upgraded to numbered workload keys', () => {
+	test('a key issued before the upgrade stays through the first issuance that keeps it, and goes with the next', async () => {
+		const h = createHarness(migrationsBefore('0055_workload_key_sequence.sql'))
+		expect((await reconcile(h, schema([{ kind: 'job', name: 'nightly', actions: ['notes.purge'] }]))).status).toBe(200)
+		const principalId = '0190a000-0000-7000-8000-0000000000aa'
+		const legacy = '0190a000-0000-7000-8000-0000000000bb'
+		const orphan = '0190a000-0000-7000-8000-0000000000cc'
+		h.sqlite.run(
+			`INSERT INTO principals (id, type, external_id, email, label, activated_at, created_at) VALUES (?, 'service', ?, NULL, 'job:nightly', 1, 1)`,
+			[
+				principalId,
+				`workload:${APP}:job:nightly`,
+			],
+		)
+		h.sqlite.run(`INSERT INTO workload_principals (principal_id, app, kind, name) VALUES (?, ?, 'job', 'nightly')`, [principalId, APP])
+		for (const [id, hash] of [[legacy, 'hash-legacy'], [orphan, 'hash-orphan']]) {
+			h.sqlite.run(
+				`INSERT INTO credentials (id, token_hash, label, principal_id, app, issued_by, expires_at, created_at) VALUES (?, ?, 'job:nightly', ?, ?, NULL, ?, 1)`,
+				[
+					id ?? '',
+					hash ?? '',
+					principalId,
+					APP,
+					Math.floor(Date.now() / 1000) + DAY,
+				],
+			)
+		}
+		h.sqlite.exec(migrationFile('0055_workload_key_sequence.sql'))
+		const first = await issued(h, { kind: 'job', name: 'nightly', keep: legacy })
+		expect(first.principalId).toBe(principalId)
+		expect(liveKeys(h)).toEqual(sorted(legacy, orphan, first.credentialId))
+		const second = await issued(h, { kind: 'job', name: 'nightly', keep: first.credentialId })
+		expect(liveKeys(h)).toEqual(sorted(first.credentialId, second.credentialId))
 	})
 })
