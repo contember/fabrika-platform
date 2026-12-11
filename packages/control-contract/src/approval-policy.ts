@@ -323,6 +323,18 @@ export function gate<T extends CategorizedChange>(change: GatedChange<T>, policy
 	return { kind: 'wait', mode: mode === 'plan' ? 'plan' : 'person', lines, actions: waiting }
 }
 
+/**
+ * Why a protected environment may not hold `policy`, or null when it may (ADR-0083 §8). Every deploy issues the keys of
+ * its jobs, webhooks and connectors with the operator's provisioning key, which `credentials` does not judge, so a
+ * `deploy-request` of `off` beside a `credentials` that takes a person would hand an agent's deploy keys no person saw.
+ */
+export function policyConflict(policy: Pick<ApprovalPolicy, 'deploy-request' | 'credentials'>): string | null {
+	if (policy['deploy-request'] !== 'off' || policy.credentials === 'off') return null
+	return `a deploy an agent or a key starts goes through at once (\`deploy-request\` \`off\`), yet keys take a person (\`credentials\` `
+		+ `\`${policy.credentials}\`): every deploy issues its jobs', webhooks' and connectors' keys, so set \`deploy-request\` to \`person\` `
+		+ 'or `refuse`, or `credentials` to `off`'
+}
+
 /** Which commit a non-person may ask to deploy to a protected environment (ADR-0050 §4): a merged one, or any. */
 export const DEPLOY_REQUEST_COMMITS = ['merged', 'any'] as const
 

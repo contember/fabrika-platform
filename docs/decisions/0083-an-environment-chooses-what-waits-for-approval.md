@@ -102,7 +102,11 @@ confirmed with a passkey bound to the device attempt while its `stepUp` is `weba
 whose approval no passkey confirmed is refused there as under `refuse`, so a protected environment fails closed.
 
 A write to the all-environments layer (`env: null`) is a write to every protected environment of the application, and
-the strictest of their modes applies; the request names them all. An `apps.update` reaches every environment of the
+the strictest of their modes applies; the request names them all. It is also a write to every environment that does
+not exist yet but starts protected (`prod`, or one deleted while protected), which would inherit the layer: while one
+is absent, a non-person's write that its starting protection holds back is refused (403), as a write naming it is,
+even where an existing environment would have taken it as a request. An explicit request of the layer
+(`approvals.requests.create`) is judged by those environments too, as they start. An `apps.update` reaches every environment of the
 application the same way.
 
 Each action category holds on every direct write of the procedures it covers. The write meets the gate before it runs:
@@ -157,7 +161,10 @@ They change through `apps.environments.protect`, under the rules of the flag: `a
 person in the console, the environment's deployment lease, a refusal while a run is `running`, and one audit row
 (`access.protect`, with the policy and the settings before and after). A change that weakens what deciding takes in a
 category with `stepUp: webauthn` also takes a passkey assertion bound to the change (ADR-0050 §5), and the audit row
-names the passkey; turning `credentialCeiling` to `approver` weakens `credentials`. The change advances
+names the passkey; turning `credentialCeiling` to `approver` weakens `credentials`. A protected environment may not
+hold `deploy-request` `off` beside a `credentials` that takes a person or refuses (400, `policyConflict`): every
+deploy issues its workloads' keys (§8), so an agent's deploy would hand out keys no person saw. A row stored before the
+rule keeps working and is refused only when it is saved protected again; turning protection off stays open. The change advances
 `protection_revision` and `generation`, so a run classified under the old choice classifies again. There is no installation level of defaults or floors yet.
 
 ### 3. The modes and the gate
@@ -460,9 +467,12 @@ Two issuances keep their rule, both made with the provisioning key, the operator
 exempts on every path: Control's own workload, membership and connector keys, which every deploy issues, and the
 bootstrap `POST /admin/api-keys`, which makes the first machine caller before any console or key exists. A
 non-provisioning key on that REST path meets the mode like any other caller. The deploy exemption gives workload keys to
-whoever may deploy, so an environment's `deploy-request` should be at least as strict as its `credentials`, and a
-connector key lands at the owner environment from a consumer's deploy, bounded by the export the owner approved
-([backlog 305](../backlog/305-deploy-request-looser-than-credentials.md)).
+whoever may deploy, so a protected environment's `deploy-request` may not be `off` while its `credentials` takes a
+person or refuses (§2). A connector key lands at the owner environment from a consumer's deploy, which the owner's `credentials`
+mode does not judge: the consumer's deploy publishes, and so is issued the key, only when its import is exactly an export
+the owner's approved contract serves to it, and the key holds no more than that export; an export still waiting for a
+person at the owner counts for nothing. The maintenance pass renews a key issued so without judging the edge again;
+the owner cannot publish a contract that breaks it (`ownerEdgeProblems`).
 
 `apiKeys.provision` from a machine caller (a key, the admin device grant) takes an expiry at most 30 days ahead, as
 every issuance by an application or a machine does; a later one or none is refused (400), not clamped, so the caller

@@ -297,6 +297,69 @@ for (const backend of backends) {
 			expect((await w.repositories.registry.listAppVars('memo')).map((row) => row.env).sort()).toEqual(['prod', 'qa'])
 		})
 
+		test('the all-environments layer takes a person while an environment that starts protected is absent, which would inherit it', async () => {
+			const w = await world()
+			const { registry } = w.repositories
+			await registry.createApp({ id: 'memo', repoUrl: 'github.com/acme/memo', defaultBranch: 'main' })
+			await registry.upsertAppEnv(providerEnvironment('memo', 'stage', { triggerRef: 'refs/heads/develop' }))
+			const writes: readonly [string, JsonValue][] = [
+				['apps.variables.put', { appId: 'memo', variable: { name: 'REGION', value: 'eu', env: null } }],
+				['apps.secrets.put', { appId: 'memo', secret: { name: 'API_KEY', value: SECRET, env: null } }],
+				['vault.set', { appId: 'memo', name: 'API_KEY', value: SECRET, env: null }],
+				['apps.update', { appId: 'memo', app: { buildCmd: 'bun run build' } }],
+			]
+			for (const caller of ['agent', 'key'] as const) {
+				for (const [method, input] of writes) {
+					const answer = await call(w, caller, method, input)
+					expect({ caller, method, status: answer.status }).toEqual({ caller, method, status: 403 })
+					expect(answer.error?.message).toContain('reaches environment `prod`, which starts protected')
+					expect(JSON.stringify(answer)).not.toContain(SECRET)
+				}
+			}
+			expect(await registry.listAppVars('memo')).toEqual([])
+			expect(await registry.listAppSecrets('memo')).toEqual([])
+			expect((await registry.getApp('memo'))?.build_cmd).toBeNull()
+			expect(await w.repositories.approvalRequests.listPending(10)).toEqual([])
+			// A write that changes nothing still applies, so a builder's repeated patch is not refused.
+			expect((await call(w, 'key', 'apps.update', { appId: 'memo', app: { defaultBranch: 'main' } })).status).toBe(200)
+
+			// Once `prod` exists unprotected, the layer is open to a key; a person in the console writes it either way.
+			expect((await call(w, 'person', 'apps.variables.put', writes[0]?.[1] ?? null)).status).toBe(200)
+			await registry.upsertAppEnv(providerEnvironment('memo', 'prod', { triggerRef: 'refs/heads/main' }))
+			await fixtureProtect(registry, w.locks, { appId: 'memo', env: 'prod' }, false, Date.now)
+			const region = { appId: 'memo', variable: { name: 'REGION', value: 'us', env: null } }
+			expect((await call(w, 'key', 'apps.variables.put', region)).status).toBe(200)
+
+			// A deleted environment that was protected starts protected again, so it holds the layer the same way.
+			await fixtureProtect(registry, w.locks, { appId: 'memo', env: 'stage' }, true, Date.now, storedPolicy(PERMISSIVE_POLICY))
+			const stage = await registry.getAppEnv('memo', 'stage')
+			if (stage === null) throw new Error('the world has no stage')
+			expect(await registry.deleteAppEnv('memo', 'stage', stage.generation)).toBe(true)
+			expect((await call(w, 'key', 'apps.variables.put', { appId: 'memo', variable: { name: 'REGION', value: 'sa', env: null } })).status).toBe(200)
+			expect((await registry.listAppVars('memo')).map((row) => row.value)).toEqual(['sa'])
+			await registry.upsertAppEnv(providerEnvironment('memo', 'stage', { triggerRef: 'refs/heads/develop' }))
+			await fixtureProtect(registry, w.locks, { appId: 'memo', env: 'stage' }, true, Date.now, storedPolicy(STRICT_POLICY))
+			const kept = await registry.getAppEnv('memo', 'stage')
+			if (kept === null) throw new Error('the world has no stage')
+			expect(await registry.deleteAppEnv('memo', 'stage', kept.generation)).toBe(true)
+			const answer = await call(w, 'key', 'apps.variables.put', { appId: 'memo', variable: { name: 'REGION', value: 'ap', env: null } })
+			expect(answer.status).toBe(403)
+			expect(answer.error?.message).toContain('reaches environment `stage`, which starts protected')
+			expect((await registry.listAppVars('memo')).map((row) => row.value)).toEqual(['sa'])
+
+			// An explicit request of the layer is judged by the absent environment too: its kept `refuse` holds.
+			await registry.upsertAppEnv(providerEnvironment('memo', 'stage', { triggerRef: 'refs/heads/develop' }))
+			await fixtureProtect(registry, w.locks, { appId: 'memo', env: 'stage' }, true, Date.now, storedPolicy({ ...STRICT_POLICY, variables: 'refuse' }))
+			const refusing = await registry.getAppEnv('memo', 'stage')
+			if (refusing === null) throw new Error('the world has no stage')
+			expect(await registry.deleteAppEnv('memo', 'stage', refusing.generation)).toBe(true)
+			const asked = { kind: 'apps.variables.put', input: { appId: 'memo', variable: { name: 'REGION', value: 'ap', env: null } } }
+			const request = await call(w, 'key', 'approvals.requests.create', asked)
+			expect(request.status).toBe(403)
+			expect(request.error?.message).toContain('`stage`')
+			expect(await w.repositories.approvalRequests.listPending(10)).toEqual([])
+		})
+
 		test('a write that changes nothing applies at once with no request; one that changes something files one', async () => {
 			const w = await world()
 			const stored = {

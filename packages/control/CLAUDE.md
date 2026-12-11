@@ -1090,7 +1090,9 @@ other environment, before the provider prepares anything, and the write maps a r
   change of the flag bumps `protection_revision` and `generation`, and a registry write bumps `generation`, so an
   in-flight publication loses. Registry put and delete apply only at the generation they read (409 otherwise), and
   every write of an environment takes its coordinate lock first (`DATABASE.md`). `apps.environments.protect` takes
-  the environment's deployment lease and answers 409 while a run holds it or is still `running`.
+  the environment's deployment lease and answers 409 while a run holds it or is still `running`, and refuses (400) a
+  protected policy whose `deploy-request` is `off` while `credentials` is not (`policyConflict`, in the contract, which
+  the console's form shows too): every deploy issues its workloads' keys with the provisioning key.
   `requesterMayApprove: false` on any waiting category (`requesterMayApprove` in the contract) keeps the requester's
   person from approving a parked deploy request (`requireOtherThanRequester`); where that person is unknown (a service
   key's issuer, which no token names) nobody approves it, and anyone may refuse it.
@@ -1133,7 +1135,10 @@ other environment, before the provider prepares anything, and the write maps a r
   answers 409 `approval_requested` (`ControlApiError` with `data` `{ id, url, state, fingerprint? }`, the link in the
   message), never 200. On an environment that does not exist but `startsProtected` (`prod`, or a kept protection), only
   a kind with `createsEnvironment` (the put) becomes a request, judged by `getStartingProtection` (`requestReachOf`,
-  `rules.ts`); any other non-person's write there is a 403, and `register` keeps the person rules above. The put's
+  `rules.ts`); any other non-person's write there is a 403, and `register` keeps the person rules above. An
+  all-environments write is also a write to each such absent environment (`absentStartingProtected`), which would
+  inherit the layer: where its starting protection holds the category back, the write is a 403 unless it changes nothing;
+  `requestReachOf` adds them to an explicit request of the layer, so its creation, deciders and execution judge them. The put's
   request binds the absence, the starting protection and the provider's `describeArtifact` and declared names, and
   `approvals.requests.raw` answers its target and manifest (`RequestKindDefinition.raw`) to a person in the console who
   decides it and may carry it out. Its execution hands the put the before-state it judged (`putAppEnvUseCase`'s

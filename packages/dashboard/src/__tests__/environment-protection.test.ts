@@ -30,6 +30,7 @@ import {
 	parkedRunsAt,
 	policyChange,
 	type PolicyChoice,
+	policyConflictText,
 	policyDifferences,
 	presetOf,
 	protectionChangeFailure,
@@ -239,6 +240,19 @@ describe('turning approvals on and off for an environment', () => {
 describe('approval modes', () => {
 	const editor = (env: AppEnvDto): string =>
 		renderToStaticMarkup(createElement(PolicyEditor, { appId: 'notes', env, onDone: () => undefined, onCancel: () => undefined }))
+
+	test('a deploy an agent starts may not go through while a key it asks for waits for a person: the form says why and saves nothing', () => {
+		expect(policyConflictText(STRICT_POLICY)).toBeNull()
+		expect(policyConflictText(PERMISSIVE_POLICY)).toBeNull()
+		expect(policyConflictText({ ...STRICT_POLICY, 'deploy-request': 'off', credentials: 'off' })).toBeNull()
+		const conflict = { ...STRICT_POLICY, 'deploy-request': 'off' } satisfies ApprovalPolicy
+		expect(policyConflictText(conflict)).toContain('A deploy started by an agent or a key goes through without a person')
+		expect(policyConflictText({ ...conflict, credentials: 'refuse' })).toContain('is refused')
+		// A row saved before the rule shows the reason at once.
+		const markup = editor({ ...environment('prod', true), approvalPolicy: conflict })
+		expect(markup).toContain('role="alert"')
+		expect(markup).toContain('let such a deploy wait for a person too, or let keys through')
+	})
 	const radios = (markup: string, category: string): string[] =>
 		[...markup.matchAll(new RegExp(`<input type="radio"[^>]*name="prod-${category}"[^>]*>`, 'g'))].map((match) => match[0])
 

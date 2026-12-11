@@ -712,6 +712,15 @@ export class ControlRegistryRepository {
 			?? { protected: defaultProtected(env), protection_revision: 0, approval_categories: null, approval_policy: null, approval_settings: null }
 	}
 
+	/** The environments of `appId` whose kept protection (a deleted one's, or a coordinate lock's) starts them protected. */
+	async listKeptProtectedEnvs(appId: string): Promise<string[]> {
+		const { results } = await this.d1
+			.prepare('SELECT env FROM app_env_protection WHERE app_id = ? AND protected = 1 ORDER BY env')
+			.bind(appId)
+			.all<{ env: string }>()
+		return results.map((row) => row.env)
+	}
+
 	/** Every environment an operator marked as an MCP authoring target. */
 	/** The `protected` flag a deleted environment of these coordinates left (ADR-0050), or null when none was deleted. */
 	async getKeptProtection(appId: string, env: string): Promise<number | null> {

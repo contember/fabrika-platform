@@ -7,8 +7,11 @@
 
 import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
 
+/** The one environment a new environment starts protected as, when no deleted one left its protection. */
+export const STARTS_PROTECTED_ENV = 'prod'
+
 /** A new environment is protected by default only as `prod`. */
-export const defaultProtected = (env: string): number => (env === 'prod' ? 1 : 0)
+export const defaultProtected = (env: string): number => (env === STARTS_PROTECTED_ENV ? 1 : 0)
 
 export function coordinateLockStatements(d1: SqlDatabase, appId: string, env: string): SqlStatement[] {
 	return [
