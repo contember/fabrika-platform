@@ -365,8 +365,9 @@ if (!hasPostgres) {
 
 describe.skipIf(!hasPostgres)('the membership transport on Postgres', () => {
 	let fixture: PostgresFixture | null = null
+	// Several connections: concurrent issuances then race in transactions of their own.
 	beforeAll(async () => {
-		fixture = await createPostgres('iam_membership_transport')
+		fixture = await createPostgres('iam_membership_transport', { max: 4 })
 	})
 	afterAll(async () => {
 		await fixture?.close()

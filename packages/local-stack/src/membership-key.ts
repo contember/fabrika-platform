@@ -53,8 +53,8 @@ export const membershipKeyAccepted = async (key: string): Promise<boolean> => {
 
 /**
  * Make sure `.state/notes-membership.env` holds a key IAM accepts while the Notes contract manages members. A stored
- * key is kept, because it may be the one a deploy wrote and Control still records: issuing deletes the environment's
- * other keys, so a fresh one would revoke Control's. Called once IAM knows the Notes schema.
+ * key is kept, because it may be the one a deploy wrote and Control still records; a fresh one keeps none
+ * (`keep: null`), so it deletes no other key. Called once IAM knows the Notes schema.
  */
 export const ensureNotesMembershipKey = async (): Promise<void> => {
 	if (!needsMembershipTransport(notesContract)) {
