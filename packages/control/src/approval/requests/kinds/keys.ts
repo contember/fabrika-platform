@@ -250,6 +250,8 @@ export const provisionKeyKind = requestKind<KeyInput, KeyBefore, AskedKey>({
 		// IAM issues at most one key per request id, so what it holds under it is this execution's.
 		const issued = await keys.requested(row.id)
 		if (issued === null) return { state: 'failed', error: 'IAM issued no key under this request, so none was issued; ask again if it is still needed' }
+		// IAM dropped its copy: the key was issued, and has expired or was revoked since, so nothing is left to hand out.
+		if (issued.jwe === null) return { state: 'executed', result: resultOf(input, issued.principalId) }
 		await c.repositories.approvalRequestDeliveries.put({
 			requestId: row.id,
 			principalId: issued.principalId,

@@ -37,8 +37,10 @@ import type {
 	RequesterAt,
 	RequestExecutionContext,
 	RequestKind,
+	RequestKindContext,
 	RequestKindRegistry,
 } from './kind'
+import { provisionKeyKind } from './kinds/keys'
 import { PRODUCTION_REQUEST_KINDS } from './production'
 import { refusedKindReason } from './refused'
 import {
@@ -204,19 +206,25 @@ export async function getApprovalRequestUseCase(c: ApprovalRequestReadContext, i
 
 /**
  * The key an approved request issued, handed to its requester once (ADR-0083 §8): encrypted to the public key it sent,
- * deleted as it is handed out. Only the requester reads it (`isRequester`); anyone else is answered as for an absent
- * request. Refused: a request that has not issued its key yet (409), one that issued none (404), and a key fetched
- * already or past its deadline (410).
+ * deleted as it is handed out, and then dropped from IAM's copy too. Only the requester reads it (`isRequester`); anyone
+ * else is answered as for an absent request. Only an `executed` request hands out its key: one that closed otherwise
+ * keeps any key an interrupted execution left until the deadline sweep revokes it. Refused: a request that has not
+ * issued its key yet (409), one that issued none (404), and a key fetched already or past its deadline (410).
  */
-export async function fetchApprovalRequestKeyUseCase(c: ApprovalRequestReadContext, id: string): Promise<ApprovalRequestKeyResponse> {
+export async function fetchApprovalRequestKeyUseCase(
+	c: ApprovalRequestReadContext & Pick<RequestKindContext, 'iamKeys'>,
+	id: string,
+): Promise<ApprovalRequestKeyResponse> {
 	const row = await c.repositories.approvalRequests.get(id)
 	if (row === null || !isRequester(c.auth, row)) fail(404, 'approval request not found')
+	if (row.state === 'pending' || row.state === 'approved' || row.state === 'executing' || row.state === 'unknown') {
+		fail(409, `the request is ${row.state}: no key has been issued for it yet; fetch it once it is executed`)
+	}
+	if (row.state !== 'executed') fail(404, `the request is ${row.state} and issued no key`)
 	const delivery = await c.repositories.approvalRequestDeliveries.get(id)
 	if (delivery === null) {
-		if (row.state === 'pending' || row.state === 'approved' || row.state === 'executing' || row.state === 'unknown') {
-			fail(409, `the request is ${row.state}: no key has been issued for it yet; fetch it once it is executed`)
-		}
-		fail(404, `the request is ${row.state} and issued no key`)
+		if (row.kind !== provisionKeyKind.kind) fail(404, 'the request is executed and issued no key')
+		fail(410, 'the key was issued, but it has expired or was revoked since; ask for a new one')
 	}
 	const jwe = await c.repositories.approvalRequestDeliveries.take(id)
 	if (jwe === null) {
@@ -226,6 +234,12 @@ export async function fetchApprovalRequestKeyUseCase(c: ApprovalRequestReadConte
 				? 'the key was fetched already; it is handed out once, so ask for a new one if it was lost'
 				: 'the key was not fetched before its deadline, so it was dropped and revoked; ask for a new one',
 		)
+	}
+	try {
+		await c.iamKeys?.fetched(id)
+	} catch {
+		// IAM's copy opens only with the requester's private key; its maintenance drops it once the key expires.
+		console.warn(`approval request ${id}: Control could not tell IAM the key was fetched; IAM drops its copy when the key expires`)
 	}
 	return { jwe }
 }

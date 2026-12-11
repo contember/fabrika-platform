@@ -5,6 +5,7 @@
 // the deadline is revoked. On SQLite always, and with IAM and Control both on Postgres when FABRIKA_TEST_POSTGRES_URL
 // is set.
 
+import { RpcError } from '@fabrika/app'
 import type { AuthContext, DomainEvent } from '@fabrika/auth'
 import { permits } from '@fabrika/auth-core'
 import {
@@ -359,6 +360,7 @@ for (const backend of backends) {
 			await protect('prod')
 			return {
 				db,
+				iam: opened.iam,
 				clock,
 				ada,
 				bob,
@@ -406,9 +408,10 @@ for (const backend of backends) {
 			const plaintext = await w.open(fetched.jwe)
 			expect(plaintext.startsWith('px_')).toBe(true)
 			expect(await w.authenticates(plaintext)).toBe(true)
-			// Fetching deletes it: the second fetch finds nothing.
+			// Fetching deletes it: the second fetch finds nothing, and IAM dropped its own copy.
 			expect(await status(fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id))).toMatchObject({ status: 410 })
 			expect((await getApprovalRequestUseCase(w.agent('kim'), created.id)).delivery).toMatchObject({ state: 'fetched' })
+			expect(await w.iam.credentials.getRequestedKey(created.id)).toMatchObject({ jwe: null })
 
 			const [record] = await w.iamAudit('iam.apikey.create')
 			expect(record).toEqual({
@@ -483,23 +486,91 @@ for (const backend of backends) {
 			expect(swept.settled).toBe(1)
 			expect((await w.db.approvalRequests.get(created.id))?.state).toBe('executed')
 			expect(await w.issuedKeys()).toBe(1)
-			const fetched = await fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id)
-			expect(fetched.jwe).toBe(issued ?? '')
-			expect(await w.authenticates(await w.open(fetched.jwe))).toBe(true)
 
 			// A repeat of the issuance itself, with the same request id, answers that key too.
 			const row = await w.db.approvalRequests.get(created.id)
-			const repeat = await approver.provisionRequestedKey({
-				label: 'ci deploys',
-				app: CONTROL_APP_ID,
-				permissions: [CONTROL_ACTIONS.DEPLOY_TRIGGER],
-				scopeType: 'app',
-				scopeValue: 'notes',
-				expiresAt: JSON.parse(row?.input_json ?? '{}').expiresAt,
-				recipient: w.publicKey,
-				approvalRequest: { id: created.id, requester: { id: 'kim', label: 'kim via agent', clientId: AGENT_CLIENT } },
-			})
-			expect(repeat.jwe).toBe(fetched.jwe)
+			const repeatIssuance = () =>
+				approver.provisionRequestedKey({
+					label: 'ci deploys',
+					app: CONTROL_APP_ID,
+					permissions: [CONTROL_ACTIONS.DEPLOY_TRIGGER],
+					scopeType: 'app',
+					scopeValue: 'notes',
+					expiresAt: JSON.parse(row?.input_json ?? '{}').expiresAt,
+					recipient: w.publicKey,
+					approvalRequest: { id: created.id, requester: { id: 'kim', label: 'kim via agent', clientId: AGENT_CLIENT } },
+				})
+			expect((await repeatIssuance()).jwe).toBe(issued ?? '')
+
+			const fetched = await fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id)
+			expect(fetched.jwe).toBe(issued ?? '')
+			expect(await w.authenticates(await w.open(fetched.jwe))).toBe(true)
+			// Once fetched, IAM holds no copy to answer a repeat with, and issues no second key.
+			expect(await repeatIssuance().catch((cause: unknown) => (cause instanceof RpcError ? cause.httpStatus : cause))).toBe(409)
+			expect(await w.issuedKeys()).toBe(1)
+		})
+
+		test('a request that did not close executed hands out no key, and the deadline sweep revokes one its execution left', async () => {
+			const w = await world()
+			const created = await w.ask()
+			const ada = await w.person(w.ada, 'ada')
+			const approver = ada.iamApprover
+			if (approver === undefined) throw new Error('no IAM approver')
+			let principalId = ''
+			let jwe = ''
+			// IAM issues the key, and Control closes the request failed: the late answer of an execution it gave up on.
+			const refused = {
+				...ada,
+				iamApprover: {
+					...approver,
+					provisionRequestedKey: async (input: Parameters<typeof approver.provisionRequestedKey>[0]) => {
+						const key = await approver.provisionRequestedKey(input)
+						principalId = key.principalId
+						jwe = key.jwe
+						throw new RpcError({ httpStatus: 400, type: 'bad_request', message: 'refused' })
+					},
+				},
+			}
+			expect((await w.approve(created.id, refused)).state).toBe('failed')
+			const row = await w.db.approvalRequests.get(created.id)
+			await w.db.approvalRequestDeliveries.put({ requestId: created.id, principalId, jwe, deadline: row?.deadline ?? 0 })
+
+			expect(await status(fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id))).toMatchObject({ status: 404 })
+			expect(await w.sweepKeys()).toEqual({ expired: 0, revoked: 0 })
+			w.clock.offset = (row?.deadline ?? 0) - Math.floor(Date.now() / 1000) + 1
+			expect(await w.sweepKeys()).toEqual({ expired: 1, revoked: 1 })
+			expect(await w.authenticates(await w.open(jwe))).toBe(false)
+		})
+
+		test('a lost execution whose key IAM no longer holds settles executed and hands out nothing', async () => {
+			const w = await world()
+			const created = await w.ask()
+			const ada = await w.person(w.ada, 'ada')
+			const approver = ada.iamApprover
+			if (approver === undefined) throw new Error('no IAM approver')
+			let principalId = ''
+			const lost = {
+				...ada,
+				iamApprover: {
+					...approver,
+					provisionRequestedKey: async (input: Parameters<typeof approver.provisionRequestedKey>[0]) => {
+						principalId = (await approver.provisionRequestedKey(input)).principalId
+						throw new Error('connection reset')
+					},
+				},
+			}
+			expect((await w.approve(created.id, lost)).state).toBe('unknown')
+			// The key is revoked in IAM before Control follows it, and IAM's maintenance drops its copy.
+			expect(await w.iam.principals.getPrincipalById(principalId)).not.toBeNull()
+			const revoked = await w.iam.credentials.listCredentialsForPrincipal(principalId)
+			for (const credential of revoked) await w.iam.credentials.revokeCredential(credential.id)
+			expect(await w.iam.credentials.clearDeadRequestedKeys(Math.floor(Date.now() / 1000))).toBe(1)
+
+			const swept = await sweepApprovalRequests({ repositories: w.db, lock: w.locks, iamGrants: w.iamGrants, iamKeys: w.iamKeys })
+			expect(swept.settled).toBe(1)
+			expect((await w.db.approvalRequests.get(created.id))?.state).toBe('executed')
+			expect(await w.db.approvalRequestDeliveries.get(created.id)).toBeNull()
+			expect(await status(fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id))).toMatchObject({ status: 410 })
 			expect(await w.issuedKeys()).toBe(1)
 		})
 

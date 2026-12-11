@@ -9,6 +9,7 @@ import {
 	type IamAdministrationScope,
 	iamAdministrationScope,
 	type IamAdminRpcContract,
+	type IssuedRequestedApiKey,
 	type PermissionEntry,
 	type ProvisionRequestedApiKeyRequest,
 	type RequestedApiKey,
@@ -168,16 +169,26 @@ const requestedKeySchema = z.object({ principalId: z.string().min(1), jwe: z.str
 
 /** The keys approval requests issued in IAM, read and revoked with Control's provisioning key. */
 export interface IamRequestedKeys {
-	/** The key the request issued, still encrypted to its requester; null when IAM issued none under it. */
-	requested(approvalRequestId: string): Promise<RequestedApiKey | null>
+	/**
+	 * The key the request issued, still encrypted to its requester; null when IAM issued none under it. Its `jwe` is null
+	 * once IAM dropped its copy: the key was issued, and was fetched, expired or revoked since.
+	 */
+	requested(approvalRequestId: string): Promise<IssuedRequestedApiKey | null>
+	/** Tell IAM the requester fetched the key, so IAM drops its own encrypted copy. */
+	fetched(approvalRequestId: string): Promise<void>
 	/** Revoke the key of `principalId`; one IAM no longer knows counts as revoked. */
 	revoke(principalId: string): Promise<void>
 }
 
+const issuedKeySchema = z.object({ principalId: z.string().min(1), jwe: z.string().min(1).nullable(), expiresAt: z.number().int() })
+
 export function iamRequestedKeys(client: InferRpcClient<IamAdminRpcContract>): IamRequestedKeys {
 	return {
 		async requested(approvalRequestId) {
-			return z.object({ key: requestedKeySchema.nullable() }).parse(await client.apiKeys.requested({ approvalRequestId })).key
+			return z.object({ key: issuedKeySchema.nullable() }).parse(await client.apiKeys.requested({ approvalRequestId })).key
+		},
+		async fetched(approvalRequestId) {
+			await client.apiKeys.requestedFetched({ approvalRequestId })
 		},
 		async revoke(principalId) {
 			try {
