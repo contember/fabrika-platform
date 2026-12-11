@@ -169,7 +169,7 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [297](297-control-accepts-any-default-branch.md): Control stores any string as an application's default branch, so a workspace branch or a name git refuses becomes what Deploy runs.
 - [301](301-framework-secrets-stay-in-the-initial-environment.md): The captured framework variables leave `process.env` but stay in `/proc/self/environ`, which code in the same process can read.
 - [302](302-scope-value-keys-pile-up-unbounded.md): Each scope-value call writes a 60-second key that is never pruned, and nothing bounds how often an administrator asks.
-- [304](304-a-requested-key-can-outlive-its-request.md): A key an agent asked for can stay valid unheld after a mid-call lease expiry or a used-up delivery; IAM never clears its encrypted copy; three paths untested.
+- [304](304-a-requested-key-can-outlive-its-request.md): A key an agent asked for can stay valid unheld after a mid-call lease expiry or a used-up delivery; four paths untested.
 - [307](307-security-alert-privileged-list-can-stall.md): 500 or more privileged sign-ins within 15 minutes stall the security alerts' mark, so newer privileged sign-ins go unalerted for up to a day.
 - [308](308-verify-the-ses-email-adapter-on-a-live-account.md): The SES email adapter and the AWS installation's SES grant follow AWS's documentation and are checked against a stubbed `fetch` only; confirm them on a live account.
 - [309](309-ses-bounces-and-complaints-reach-the-platform.md): SES reports bounces and complaints to an event destination or the Return-Path, which Fabrika reads neither of, so a bounced sign-in mail shows as `sent`.
