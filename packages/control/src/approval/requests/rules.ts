@@ -19,7 +19,7 @@ import {
 	STRICT_SETTINGS,
 } from '@fabrika/control-contract'
 import { canAtCoordinates } from '../../api/runs'
-import type { AppEnvRow, ApprovalRequestRow, ControlRegistryRepository } from '../../db'
+import { type AppEnvRow, type ApprovalRequestRow, type ControlRegistryRepository, STARTS_PROTECTED_ENV } from '../../db'
 import { appScope } from '../../iam'
 import { appEnvPolicy, appEnvSettings } from '../categories'
 import type { RequesterPerson } from '../human'
@@ -110,6 +110,21 @@ export async function requestReachOf(
 	const starting = await registry.getStartingProtection(coordinates.appId, coordinates.env)
 	if (starting.protected !== 1) return null
 	return [{ ...starting, app_id: coordinates.appId, env: coordinates.env }]
+}
+
+/**
+ * The environments an all-environments write would reach once they exist and that start protected: an absent `prod`, or
+ * an absent one whose kept protection is on (ADR-0083 §1). Each is judged by the protection it starts with.
+ */
+export async function absentStartingProtected(
+	registry: Pick<ControlRegistryRepository, 'listKeptProtectedEnvs' | 'getStartingProtection'>,
+	appId: string,
+	reach: readonly Pick<AppEnvRow, 'env'>[],
+): Promise<JudgedEnvironment[]> {
+	const present = new Set(reach.map((appEnv) => appEnv.env))
+	const absent = [...new Set([STARTS_PROTECTED_ENV, ...(await registry.listKeptProtectedEnvs(appId))])].filter((env) => !present.has(env))
+	const starting = await Promise.all(absent.map(async (env) => ({ ...(await registry.getStartingProtection(appId, env)), app_id: appId, env })))
+	return starting.filter((appEnv) => appEnv.protected === 1)
 }
 
 /** The environments whose modes and settings judge a request: the protected ones it reaches (ADR-0083 §1). */

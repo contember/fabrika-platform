@@ -42,7 +42,7 @@ export {
 } from './db/backups'
 export { BuilderConnectionRepository } from './db/builder-connections'
 export { type ControlRepositories, type ControlRepositoryOptions, createControlRepositories } from './db/composition'
-export { defaultProtected } from './db/coordinate-lock'
+export { defaultProtected, STARTS_PROTECTED_ENV } from './db/coordinate-lock'
 export {
 	DATA_OPERATION_STATES,
 	type DataOperationAdvance,

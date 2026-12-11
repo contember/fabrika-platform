@@ -11,7 +11,7 @@ import { ControlApiError, fail } from '../../api/domain'
 import { isConsolePerson, startsProtected } from '../human'
 import { type ApprovalRequestContext, createApprovalRequestUseCase, kindsOf, refusedToNonPerson } from './api'
 import type { RequestCoordinates } from './kind'
-import { judging, policyOf, reachOf, refusingEnvironment } from './rules'
+import { absentStartingProtected, type JudgedEnvironment, judging, policyOf, reachOf, refusingEnvironment } from './rules'
 
 /** One direct write the gate judges: the procedure, which is also the kind of the request it becomes. */
 export interface DirectWrite {
@@ -45,10 +45,20 @@ export async function gateDirectWrite<T>(c: ApprovalRequestContext, write: Direc
 	}
 	const refusing = refusingEnvironment(reach, write.category)
 	if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, write.category))
-	if (!judging(reach).some((appEnv) => gate({ lines: [], actions: [write.category] }, policyOf(appEnv)).kind === 'wait')) return apply()
+	// The layer an all-environments write sets is inherited by an environment created later, which may start protected.
+	const absent = write.coordinates.env === ALL_ENVIRONMENTS
+		? (await absentStartingProtected(c.repositories.registry, write.coordinates.appId, reach)).find((appEnv) => holds(appEnv, write.category))
+		: undefined
+	if (absent === undefined && !judging(reach).some((appEnv) => holds(appEnv, write.category))) return apply()
 	// A request would show no change, and a builder's put before each deploy would never reach the deploy.
 	if (await changesNothing(c, write)) return apply()
+	if (absent !== undefined) fail(403, startsProtectedRefusal(absent.env, write.category))
 	throw approvalRequested(await createApprovalRequestUseCase(c, { kind: write.kind, input: write.input }))
+}
+
+/** Whether an environment's modes hold back a non-person's write of `category`: it waits there, or is refused. */
+function holds(appEnv: JudgedEnvironment, category: ActionCategory): boolean {
+	return gate({ lines: [], actions: [category] }, policyOf(appEnv)).kind !== 'pass'
 }
 
 /** Whether the write's kind tells that it changes nothing where it acts now; a kind that cannot tell (a secret) never does. */
