@@ -201,6 +201,9 @@ facts.
     containers.
   - Deleting the Worker leaves the container application too, until it is deleted through the API.
   - Adding the entry back is "no changes".
+- **A chunked answer through the intercept.** A container image's fast HTTP client (fortio's) read a chunked answer that the
+  intercept's Worker streamed as an empty body on seven calls of eight; the same answer with `Content-Length` arrived
+  whole every time, and the image's Go standard client read the streamed chunked answer whole (live, December 2026).
 - **Idle stop.** The platform stops an instance (SIGTERM, exit 143) about 27 s after its Durable Object's last request
   ended, although `setInactivityTimeout(600000)` was set (live, December 2026). Cloudflare's own Containers class
   keeps its object alive with an alarm handler that waits until its `sleepAfter` (`@cloudflare/containers`, source

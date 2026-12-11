@@ -15,6 +15,7 @@ import {
 } from '@fabrika/auth-core'
 import { timingSafeEqual } from 'node:crypto'
 import { parseEncodedArtifact } from '../contract/artifact-schema.js'
+import { readBoundedBytes } from '../implement/bounded.js'
 import { proxySecretDigest } from '../implement/dispatch.js'
 import type { ServiceBinding } from '../implement/services.js'
 import { CLOUDFLARE_SERVICE_BINDING, CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT } from './names.js'
@@ -68,6 +69,11 @@ export const SERVICE_IDLE_MS = 10 * 60_000
 export const SERVICE_HOLD_MS = 3 * 60_000
 /** The largest request body the class buffers for a call, which it may send more than once while the instance starts. */
 export const SERVICE_MAX_REQUEST_BYTES = 32 * 1024 * 1024
+/**
+ * The largest egress answer the gate reads whole to give it a length (one without `Content-Length`, or encoded). Every
+ * request of the isolate shares its 128 MB, and egress is for API calls, so a few concurrent answers must fit.
+ */
+export const SERVICE_MAX_UNSIZED_ANSWER_BYTES = 4 * 1024 * 1024
 
 /**
  * The service of `encoded` (the entry's bundled contract), or `null`: a contract without one, or one that is not the
@@ -306,7 +312,29 @@ export async function gateEgress(origins: readonly ServiceOrigin[], request: Req
 	if (!serviceOriginAdmits(origins, url)) {
 		return egressRefused()
 	}
-	return await fetch(new Request(url, { method: request.method, headers: request.headers, body: request.body, redirect: 'manual' }))
+	const answer = await fetch(new Request(url, { method: request.method, headers: request.headers, body: request.body, redirect: 'manual' }))
+	return await sizedAnswer(answer)
+}
+
+/**
+ * The answer with a length the container's client can frame. One that declares its length and is not encoded streams
+ * through; any other is read whole, decoded, within `SERVICE_MAX_UNSIZED_ANSWER_BYTES` (else 502), and sent with its
+ * length: live, a chunked answer through the intercept reached the image's HTTP client as an empty body.
+ */
+async function sizedAnswer(answer: Response): Promise<Response> {
+	if (answer.body === null || (answer.headers.has('content-length') && !answer.headers.has('content-encoding'))) {
+		return answer
+	}
+	const body = await readBoundedBytes(answer.body, { maxBytes: SERVICE_MAX_UNSIZED_ANSWER_BYTES })
+	if (body === null) {
+		return new Response('egress answer too large: without a length an answer is read whole, and this one is over the bound\n', { status: 502 })
+	}
+	const headers = new Headers(answer.headers)
+	// The runtime handed the body decoded; an encoding header would make it encode the body again, without a length.
+	headers.delete('content-encoding')
+	headers.delete('transfer-encoding')
+	headers.set('content-length', String(body.byteLength))
+	return new Response(body, { status: answer.status, statusText: answer.statusText, headers })
 }
 
 function egressRefused(): Response {

@@ -256,7 +256,8 @@ platform runs beside the application, with no route, no secret, no data and no i
   without them); `maxInstances` (at most 20) is how many run at once.
 - `egress: ['https://api.example.com']` lists the exact `https:` or `http:` origins the image may call; no pattern.
   For `https:` the image must trust `/etc/cloudflare/certs/cloudflare-containers-ca.crt`, the certificate the platform's
-  egress gate presents.
+  egress gate presents. An answer without `Content-Length` (or an encoded one) reaches the image whole with its length,
+  up to 4 MiB; a longer one is a 502, so egress suits API calls, not large downloads.
 - A credentialed procedure, a webhook or a job that calls it declares `services: ['solver']` and gets
   `ctx.services.solver.fetch(new Request('http://solver/solve', { method: 'POST', body }))`. It answers
   `{ outcome: 'ok', response }` with the service's own answer, or `unavailable` (no instance came up: a full pool, a

@@ -19,6 +19,7 @@ import {
 	gateEgress,
 	SERVICE_HOLD_MS,
 	SERVICE_IDLE_MS,
+	SERVICE_MAX_UNSIZED_ANSWER_BYTES,
 	serviceClasses,
 	serviceConfig,
 	type ServiceContainer,
@@ -331,6 +332,71 @@ describe('the egress gate', () => {
 			expect(answer.headers.get('location')).toBe('http://127.0.0.1:1/elsewhere')
 		} finally {
 			redirecting.stop(true)
+		}
+	})
+
+	test('gives an answer without a length, or an encoded one, its length; streams one that declares it', async () => {
+		const text = 'chunked answer '.repeat(100)
+		const upstream = Bun.serve({
+			port: 0,
+			hostname: '127.0.0.1',
+			fetch: (request) => {
+				const path = new URL(request.url).pathname
+				if (path === '/sized') return new Response(text, { headers: { 'content-type': 'text/plain' } })
+				if (path === '/gzip') return new Response(Bun.gzipSync(text), { headers: { 'content-encoding': 'gzip' } })
+				const stream = new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode(text))
+						controller.close()
+					},
+				})
+				return new Response(stream, { status: 201, headers: { 'content-type': 'text/plain' } })
+			},
+		})
+		try {
+			const declared: ServiceOrigin = { origin: `http://localhost:${upstream.port}`, protocol: 'http:', host: 'localhost', port: String(upstream.port) }
+			const chunked = await gateEgress([declared], new Request(`http://localhost:${upstream.port}/chunked`))
+			expect(chunked.status).toBe(201)
+			expect(chunked.headers.get('content-length')).toBe(String(text.length))
+			expect(chunked.headers.get('content-type')).toBe('text/plain')
+			expect(await chunked.text()).toBe(text)
+			const gzip = await gateEgress([declared], new Request(`http://localhost:${upstream.port}/gzip`))
+			expect(gzip.headers.get('content-encoding')).toBeNull()
+			expect(gzip.headers.get('content-length')).toBe(String(text.length))
+			expect(await gzip.text()).toBe(text)
+			const sized = await gateEgress([declared], new Request(`http://localhost:${upstream.port}/sized`))
+			expect(sized.headers.get('content-length')).toBe(String(text.length))
+			expect(await sized.text()).toBe(text)
+		} finally {
+			upstream.stop(true)
+		}
+	})
+
+	test('refuses an answer without a length over the bound', async () => {
+		const upstream = Bun.serve({
+			port: 0,
+			hostname: '127.0.0.1',
+			fetch: () => {
+				const chunk = new Uint8Array(1024 * 1024)
+				let sent = 0
+				const stream = new ReadableStream<Uint8Array>({
+					pull(controller) {
+						if (sent > SERVICE_MAX_UNSIZED_ANSWER_BYTES) {
+							controller.close()
+							return
+						}
+						sent += chunk.byteLength
+						controller.enqueue(chunk)
+					},
+				})
+				return new Response(stream)
+			},
+		})
+		try {
+			const declared: ServiceOrigin = { origin: `http://localhost:${upstream.port}`, protocol: 'http:', host: 'localhost', port: String(upstream.port) }
+			expect((await gateEgress([declared], new Request(`http://localhost:${upstream.port}/`))).status).toBe(502)
+		} finally {
+			upstream.stop(true)
 		}
 	})
 
