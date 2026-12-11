@@ -348,8 +348,8 @@ describe('operations issue', () => {
 				...EVENT.detail,
 				exceptions: EVENT.detail.exceptions.map((exception) => ({ ...exception, value: payload })),
 				breadcrumbs: Array.from({ length: 500 }, (_, index) => ({ timestamp: 'now', message: `${index} ${'B'.repeat(200)}` })),
+				rawEvent: JSON.stringify({ message: payload }),
 			},
-			rawEvent: JSON.stringify({ message: payload }),
 		}
 		const result = await run(['issue', 'issue-1'], {
 			...ACCESS,

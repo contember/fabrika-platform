@@ -134,7 +134,7 @@ export async function runMaintenance(env: Env, options: MaintenanceOptions = {})
 		: await checkInstalledHeads({ repositories: persistence, commits, queue: env.DEPLOY_QUEUE, now })
 	if (pushes.checked > 0) {
 		console.info(
-			`push check: checked=${pushes.checked} triggered=${pushes.triggered} waiting=${pushes.waiting} `
+			`push check: checked=${pushes.checked} unchanged=${pushes.unchanged} triggered=${pushes.triggered} waiting=${pushes.waiting} `
 				+ `outside-installation=${pushes.outsideInstallation} errored=${pushes.errored} skipped=${pushes.skipped}`,
 		)
 	}

@@ -128,9 +128,11 @@ holds no write: a triage, alert or health-check procedure is never reachable fro
   match exactly one source of the `sources` answer; several is a usage error that lists them. `health` filters its
   whole answer.
 - Answers are parsed by projections of the contract's DTOs (`z.ZodType<Dto>`), so a field a newer Operations adds is
-  dropped. Issue and event text is the application's users' and code's: human output strips control characters and
-  turns a tab or line break inside a cell into a space; `--json` prints the parsed value with DEL, C1 controls and line
-  separators escaped too (`JSON.stringify` escapes C0 only).
+  dropped. Issue and event text is the application's users' and code's, and agents read it: `issues` and `issue` print
+  their rows between two lines that call them untrusted data and share one random marker (`emitEventText`); human output
+  strips control characters, turns a tab or line break inside a cell into a space and cuts a cell at `CELL_LIMIT` and
+  the rows at `ROWS_LIMIT`; `--json` prints the parsed value with every string cut at `JSON_STRING_LIMIT`, DEL, C1
+  controls and line separators escaped too (`JSON.stringify` escapes C0 only), and a note on stderr.
 - Stable exit codes (`OPERATIONS_EXIT`): 0 answered, 1 call failed, 2 usage, 3 the key (missing, refused, no
   `operations.read`), 4 not found. `runOperationsCli` returns the code and takes its environment, fetch and output as
   `OperationsIo`; `packages/operations/src/__tests__/cli-read.test.ts` runs it against the real operator RPC on the

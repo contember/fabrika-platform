@@ -248,6 +248,53 @@ describe('checkInstalledHeads', () => {
 		expect((await db.polling.getRepoPollState('app', 'prod'))?.last_error).toBe('source resolve failed (ref_not_found)')
 	})
 
+	test('a queue that refuses one environment fails only that environment, and the pass goes on', async () => {
+		const { db, sqlite } = await privateApp()
+		await db.registry.upsertAppEnv(providerEnvironment('app', 'stage', { triggerRef: 'refs/heads/stage' }))
+		for (const env of ['prod', 'stage']) {
+			await db.runs.createRun({
+				id: `run-${env}`,
+				appId: 'app',
+				env,
+				ref: 'refs/heads/x',
+				commitSha: SHA_A,
+				trigger: 'webhook',
+				actor: 'webhook:conn-acme',
+			})
+			settle(sqlite, `run-${env}`, 'succeeded')
+			await db.polling.upsertRepoPollState({ appId: 'app', env, lastSeenSha: SHA_B, lastPolledAt: NOW - 300 })
+		}
+		const sent: DeployJobMessage[] = []
+		let refused = false
+		const queue = {
+			send(message: DeployJobMessage): Promise<void> {
+				if (!refused) {
+					refused = true
+					return Promise.reject(new Error('queue unavailable'))
+				}
+				sent.push(message)
+				return Promise.resolve()
+			},
+		}
+		const deps: HeadCheckDeps = {
+			repositories: db,
+			commits: gitHubCommitSource(githubHeads(new Map([['main', SHA_B], ['stage', SHA_B]])).metadata, boundToken),
+			queue,
+			now: () => NOW,
+		}
+
+		const errors: string[] = []
+		const original = console.error
+		console.error = (message: string) => errors.push(message)
+		try {
+			expect(await checkInstalledHeads(deps)).toMatchObject({ checked: 2, errored: 1, triggered: 1 })
+		} finally {
+			console.error = original
+		}
+		expect(errors).toEqual(['push check: app/prod: queue unavailable'])
+		expect(sent).toHaveLength(1)
+	})
+
 	test('a public app, a tag and a glob are not checked', async () => {
 		const { db, sqlite } = createHarness()
 		insertConnection(sqlite)
