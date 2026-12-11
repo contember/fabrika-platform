@@ -4,6 +4,7 @@
 // and a `credentials` one until it refuses a machine caller under `person`.
 
 import type { PolicyCategory } from '@fabrika/control-contract'
+import { IAM_APP_ID, IAM_APP_SCHEMA } from '@fabrika/iam-contract'
 import { unusedDatabase } from '@fabrika/platform/testing'
 import { describe, expect, test } from 'bun:test'
 import { grantIdOf } from '../admin/grant-support'
@@ -225,6 +226,15 @@ describe('every IAM administration mutation is judged by an approval category or
 			if (answer.status !== 403) restAdmitted.push(`${route} → ${answer.status} ${await answer.text()}`)
 		}
 		expect(restAdmitted).toEqual([])
+
+		// IAM's own audience is installation administration (ADR-0083 §9): a machine caller holding `iam.admin` may give a
+		// policy there `iam.admin`, which restores the whole set of every key a holder issued for someone else, because a person
+		// gave it. Its schema there is the machine caller's to write too.
+		const installation = { key: 'operators', name: 'Operators', permissions: ['iam.admin'] }
+		expect((await restCall(machine, 'PUT', `/admin/apps/${IAM_APP_ID}/schema`, IAM_APP_SCHEMA)).status).toBe(200)
+		expect((await rpc(machine, 'policies.create', { app: IAM_APP_ID, policy: { ...installation, permissions: ['iam.users.manage'] } })).status)
+			.toBe(200)
+		expect((await rpc(machine, 'policies.update', { app: IAM_APP_ID, key: installation.key, policy: installation })).status).toBe(200)
 
 		expect(Object.keys(EXCEPTIONS).filter((exception) => exception.includes(' ') || IAM[exception] !== undefined)).toEqual(Object.keys(EXCEPTIONS))
 		for (const exception of Object.keys(EXCEPTIONS)) {

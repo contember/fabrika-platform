@@ -427,7 +427,11 @@ JWE under the request id, readable by `iam.admin` (`apiKeys.requested`) and usel
 Control reports it fetched (`apiKeys.requestedFetched`, the provisioning key only) or its daily maintenance finds the key
 expired, revoked or rotated; the row stays, so the request id still issues no second key, and a follow that finds it without
 its JWE withdraws any delivery the interrupted execution left, revokes the key and settles `executed` with nothing to
-hand out. No DTO, audit row or log line carries the JWE.
+hand out. No DTO, audit row or log line carries the JWE. A key requester has no OAuth client, so another key of the
+same principal can fetch the delivery first: the requester's own fetch then answers 410, and the key, counted as
+fetched, stays valid until its expiry. This is accepted, not bound to the requesting key: only the private key in the
+requesting process opens the JWE, so no one gains access outside the principal, and the worst case is a swap between
+the principal's own keys. Binding it would need the requesting key's id in the verified token, a protocol change.
 
 **IAM's direct path meets the same mode.** A `px_` key holding `iam.admin` issues keys without any person, so IAM's own
 key issuance meets the `credentials` mode Control mirrors (§4) for every caller that is not a person in a signed-in
@@ -498,7 +502,12 @@ These are not categories, and no mode or plan applies to them. They always take 
   administrators, signing and vault keys, the provisioning key, the second-factor reset), which keeps its rule: a
   session where it needs one, and a `px_` key holding `iam.admin` where it accepts one, because a person chose to give
   that key `iam.admin`. Issuing a key is not installation administration where the key acts at an application: there it
-  meets the application's `credentials` mode (§8). A key at IAM itself or Operations keeps this rule;
+  meets the application's `credentials` mode (§8). A key at IAM itself or Operations keeps this rule, and so does a
+  policy or role at IAM's own audience (and Operations', which the gate does not judge either) and IAM's own schema: a machine caller holding `iam.admin` (a `px_` key or the
+  `admin` device grant) may give one `iam.admin`. That makes every holder an installation administrator, and so restores
+  the whole set of every key a holder issued for someone else (§8), past the `credentials` mode of where those keys act.
+  It is trusted for the same reason: `iam.admin` is the right meant to administer IAM, and a person gave it to that
+  key. A grant of `iam.admin` to one principal is still judged by the reach of its issued keys (§8);
 - source connections and builder pairing, a browser flow anyway.
 
 No request may name any of them, nor these, which keep the rule they have today: namespace removal and claim release
@@ -513,7 +522,7 @@ provisioning key's two exceptions with their reason, and it checks that each gat
 key under `person`. No mode applies to the installation's own
 resources, which keep their rule: namespaces and the mail gate (`namespace.manage` and `mail.manage`, global, which no
 command-line preset carries), and IAM's named policies and an application's return origins (`iam.admin`), save that a
-machine caller's creation or edit of a policy meets `credentials` (§8).
+machine caller's creation or edit of a policy at an application, or at Control's console audience, meets `credentials` (§8).
 
 ### Rollout
 
