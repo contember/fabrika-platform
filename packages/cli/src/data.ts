@@ -84,7 +84,7 @@ one when the move fails, and a later move needs it deleted first. It starts a da
 \`operations\` follows it, and \`recover\` acts on one that stops. It needs \`data.manage\`.
 
 \`import\` replaces the environment's data with the rows of a SQLite file, such as the database a local run of the
-application left on disk (ADR-0098). The file is dumped in one read transaction, so it may be open meanwhile; the dump
+application left on disk (ADR-0099). The file is dumped in one read transaction, so it may be open meanwhile; the dump
 and its manifest are uploaded to the environment's files bucket through the links Control hands out, which nobody sees,
 and the import starts as a side restore: the serving object is frozen read-only and backed up, the dump is imported
 into a new clone object with every row's key kept and each table's row count and hash checked, and the clone serves

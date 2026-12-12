@@ -211,7 +211,7 @@ async function admittedStep(target: ImportTarget, step: OpsImportRequest): Promi
 	}
 }
 
-/** Whether `manifest` is the one a person approved, when the step names its digest (ADR-0098). */
+/** Whether `manifest` is the one a person approved, when the step names its digest (ADR-0099). */
 function approved(manifest: OpsDumpManifest, digest: string | undefined): boolean {
 	return digest === undefined || opsImportDigest(manifest) === digest
 }
@@ -305,7 +305,7 @@ function beginAck(manifest: OpsDumpManifest, seeded: readonly OpsSeededTable[] |
 
 /**
  * The KV key under which `begin` records, in the transaction that clears the target, the rows the migrations wrote
- * into each table (ADR-0098), so a retried `begin` answers the same. It stays for the object's life, as the receipt does.
+ * into each table (ADR-0099), so a retried `begin` answers the same. It stays for the object's life, as the receipt does.
  */
 const SEEDED_KEY = `${IMPORT_MARKER_KEY}:seeded`
 

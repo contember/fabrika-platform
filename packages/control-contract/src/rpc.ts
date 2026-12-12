@@ -397,7 +397,7 @@ export interface ControlRpcContract {
 		 * `data.dump`, held globally, audited. The link is a credential that works once and dies within minutes.
 		 */
 		dump: RpcProcedure<DataDumpInput, DataDumpDto>
-		/** An import's upload (ADR-0098), under `data.manage` on an environment that is not protected. */
+		/** An import's upload (ADR-0099), under `data.manage` on an environment that is not protected. */
 		imports: {
 			upload: RpcProcedure<AppEnvironmentInput, DataImportUploadDto>
 		}
@@ -531,7 +531,7 @@ export interface DataOperationDto {
 	 */
 	readonly rollbackAndOpen: boolean
 	/**
-	 * An import's dump (ADR-0098): its id under `__fabrika/backups/import/` and the digest a person approved it by. `null`
+	 * An import's dump (ADR-0099): its id under `__fabrika/backups/import/` and the digest a person approved it by. `null`
 	 * for every other kind; a console older than the field reads an import as a restore's steps.
 	 */
 	readonly importDump?: { readonly dump: string; readonly digest: string } | null
@@ -557,9 +557,9 @@ export type DataOperationListInput = z.infer<typeof dataOperationListInputSchema
  * started here. A restore names the time `at` (ISO 8601 with an offset) its environment's data is recovered as of. A
  * relocation moves the environment's files bucket to the installation's location hint and names nothing else.
  */
-/** A dump id Control assigned to an import's upload: a UUIDv7 (ADR-0098). */
+/** A dump id Control assigned to an import's upload: a UUIDv7 (ADR-0099). */
 export const IMPORT_DUMP_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-/** The digest of an import's manifest a person approves: SHA-256 hex (ADR-0098). */
+/** The digest of an import's manifest a person approves: SHA-256 hex (ADR-0099). */
 export const IMPORT_DIGEST_PATTERN = /^[0-9a-f]{64}$/
 
 export const startDataOperationInputSchema = z.discriminatedUnion('kind', [
@@ -579,7 +579,7 @@ export const startDataOperationInputSchema = z.discriminatedUnion('kind', [
 export type StartDataOperationInput = z.infer<typeof startDataOperationInputSchema>
 
 /**
- * Where an import's dump is uploaded (ADR-0098): the dump id Control assigned, a write URL for its data and one for its
+ * Where an import's dump is uploaded (ADR-0099): the dump id Control assigned, a write URL for its data and one for its
  * manifest, both credentials valid until `expiresAt` (ms), and the digest of the contract the environment runs, which a
  * dump made from a file records. The manifest names the object `import` and this dump; an import of it starts once
  * `expiresAt` passed, so nothing replaces what was approved.

@@ -64,7 +64,7 @@ export const CONTROL_ACTIONS = Object.freeze({
 	/** Run maintenance transitions, backups and restores, and recover an interrupted operation. Scoped by app/environment. */
 	DATA_MANAGE: 'data.manage',
 	/**
-	 * Replace an environment's rows with a dump made elsewhere (ADR-0098): who approves an import, or starts one from the
+	 * Replace an environment's rows with a dump made elsewhere (ADR-0099): who approves an import, or starts one from the
 	 * console, holds it. Checked as a global grant only, and in no preset of the command-line client.
 	 */
 	DATA_CONTENT_WRITE: 'data.content.write',

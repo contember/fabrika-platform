@@ -1,4 +1,4 @@
-// The import guard and the release an import needs (ADR-0098), apart from the operation that runs them.
+// The import guard and the release an import needs (ADR-0099), apart from the operation that runs them.
 
 import { OPS_EMPTY_TABLE_HASH, sha256Hex } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'

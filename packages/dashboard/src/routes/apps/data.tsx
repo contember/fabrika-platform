@@ -88,7 +88,7 @@ const RESTORE_STEPS: readonly { readonly step: DataOperationStep; readonly effec
 	},
 ]
 
-/** An import (ADR-0098) is a side restore that loads an uploaded dump and ends once the clone serves. */
+/** An import (ADR-0099) is a side restore that loads an uploaded dump and ends once the clone serves. */
 const IMPORT_STEPS: readonly { readonly step: DataOperationStep; readonly effect: string }[] = [
 	{ step: 'list', effect: 'The upload window closes and the uploaded dump is checked against the approved one; a deploy lists the clone object.' },
 	{ step: 'restrict', effect: 'The serving object is frozen read-only.' },

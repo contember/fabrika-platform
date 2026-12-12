@@ -1,4 +1,4 @@
-// The upload of a dump an import loads (ADR-0098) against a fake Cloudflare: a presigned PUT of one key, signed with the
+// The upload of a dump an import loads (ADR-0099) against a fake Cloudflare: a presigned PUT of one key, signed with the
 // credentials derived from the account token, and a bounded read of what was written. No request follows a redirect,
 // and no error quotes the token, the derived secret or a URL.
 

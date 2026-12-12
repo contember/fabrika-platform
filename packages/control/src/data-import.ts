@@ -1,4 +1,4 @@
-// An import of a dump the environment did not take (ADR-0098): where it is uploaded, when its upload window closes, how
+// An import of a dump the environment did not take (ADR-0099): where it is uploaded, when its upload window closes, how
 // Control verifies what was uploaded against what a person approved, and the guard that keeps it off an object holding
 // rows of its own. The operation itself is a side restore (`startImport` in `data-operations.ts`).
 
@@ -20,7 +20,7 @@ import type { ProviderDumpUploads } from '@fabrika/provider-contract'
 import { DATA_IMPORT_SINCE } from './approval/floors'
 import { comparePrecedence, parseRelease } from './approval/readers'
 
-/** Whether an application at `framework` imports a dump (ADR-0098); an unrecorded release is an older one. */
+/** Whether an application at `framework` imports a dump (ADR-0099); an unrecorded release is an older one. */
 export function importsDumps(framework: string | undefined): boolean {
 	const release = framework === undefined ? null : parseRelease(framework)
 	return release !== null && comparePrecedence(release, DATA_IMPORT_SINCE) >= 0
@@ -119,7 +119,7 @@ function sameLedger(a: readonly OpsMigration[], b: readonly OpsMigration[]): boo
 const MIGRATION_LEDGER = 'fabrika_migrations'
 
 /**
- * The tables where the serving object holds other rows than its migrations wrote (ADR-0098): its backup's manifest
+ * The tables where the serving object holds other rows than its migrations wrote (ADR-0099): its backup's manifest
  * against what `begin` found the same migrations wrote into the clone, by count and hash, the ledger by count only. A
  * table counts unless it is one of the framework's bookkeeping tables; a table on one side only is empty on the other.
  * Any difference is refused, fewer rows and an edited row included: the import replaces what the object holds, and

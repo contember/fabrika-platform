@@ -212,7 +212,7 @@ export interface DataOperationDeps {
 	 * interrupted.
 	 */
 	files?: ProviderFilesRelocation
-	/** Where an import's dump was uploaded, read back (ADR-0098); without it an import is refused, and one resumed stays interrupted. */
+	/** Where an import's dump was uploaded, read back (ADR-0099); without it an import is refused, and one resumed stays interrupted. */
 	dumpUploads?: ProviderDumpUploads
 	/** The wait between a restore's `arm` and its `verify`, and before it inspects the clone; real time by default. */
 	wait?: (ms: number, signal: AbortSignal) => Promise<void>
@@ -323,7 +323,7 @@ export const FILES_REFUSED_CLOSED_CODE = 'files_refused_closed'
 export const SEAL_REFUSED_CODE = 'seal_refused'
 
 /**
- * An import's uploaded dump is not the one approved, or cannot load into the environment (ADR-0098): found before
+ * An import's uploaded dump is not the one approved, or cannot load into the environment (ADR-0099): found before
  * anything was frozen, the environment stays open; found by the importer (`digest_mismatch`), it opens again.
  */
 export const IMPORT_MISMATCH_CODE = 'import_mismatch'
@@ -697,7 +697,7 @@ export interface StartImportInput {
 }
 
 /**
- * Record an import of an uploaded dump (ADR-0098) as a side restore whose clone loads that dump instead of the
+ * Record an import of an uploaded dump (ADR-0099) as a side restore whose clone loads that dump instead of the
  * original's backup: list the clone, freeze and back up the serving object, load the dump into the clone, which
  * `begin` refuses past the parts when the serving object held other rows than its migrations wrote, move ordinary
  * traffic to it, and end once it serves. The original stays `inspect`, holding what it held. It starts only on an open,
@@ -1247,7 +1247,7 @@ class OperationDriver {
 
 	/**
 	 * The uploaded dump of an import held to the approved digest and to `ledger`, the serving object's migrations
-	 * (ADR-0098). `interrupted` when the storage gave no answer to act on, or the composition cannot name the bucket.
+	 * (ADR-0099). `interrupted` when the storage gave no answer to act on, or the composition cannot name the bucket.
 	 */
 	async verifyImport(
 		expected: { readonly dump: string; readonly digest: string },
@@ -2175,7 +2175,7 @@ class OperationDriver {
 
 	/**
 	 * Load a dump into the clone (ADR-0070 §6): the original's backup, holding `parts` parts, or an import's `upload`
-	 * (ADR-0098), whose manifest Control verified, every step naming its approved digest, and whose `begin` asks what the
+	 * (ADR-0099), whose manifest Control verified, every step naming its approved digest, and whose `begin` asks what the
 	 * migrations wrote, held to `guard` before any part loads. Fenced `inspect` at the record's generation. Every step is replayed from `begin`, which the importer
 	 * resumes from its marker, and a loaded part or a set link answers its receipt again. A `begin` refused as `not_fresh`
 	 * after a `complete` whose answer was lost is answered by the completion receipt.

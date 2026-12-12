@@ -126,7 +126,7 @@ export interface DataOperationRow {
 	/** That refusal's storage error code, `AccessDenied` say; `null` when it named none. */
 	files_refusal_code: string | null
 	/**
-	 * A `restore` that imports a dump the environment did not take (ADR-0098): the dump's id under
+	 * A `restore` that imports a dump the environment did not take (ADR-0099): the dump's id under
 	 * `__fabrika/backups/import/`, and the digest of its manifest a person approved. `null` for every other operation.
 	 */
 	import_dump: string | null
@@ -155,7 +155,7 @@ export type DataOperationInput =
 		| { kind: 'relocate'; relocation: RelocationBuckets }
 	)
 
-/** The uploaded dump an import loads into its clone (ADR-0098), and the digest of the manifest a person approved. */
+/** The uploaded dump an import loads into its clone (ADR-0099), and the digest of the manifest a person approved. */
 export interface OperationImport {
 	readonly dump: string
 	readonly digest: string

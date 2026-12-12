@@ -97,7 +97,7 @@ label the envelope a registration carries.
 ([ADR-0069](../../docs/decisions/0069-control-reaches-an-application-environments-object.md),
 [ADR-0070](../../docs/decisions/0070-data-protection-of-an-application-environment-on-cloudflare.md)): `inspect`
 (`data.view`, or `data.content` with `--content`), `maintenance`, `operations`, `recover`, `backups`, `backups schedule`,
-`restore --at=<time>`, `relocate-files` (ADR-0070 §12) and `import <file.sqlite>` (ADR-0098), each one `data.*`
+`restore --at=<time>`, `relocate-files` (ADR-0070 §12) and `import <file.sqlite>` (ADR-0099), each one `data.*`
 procedure but `import`, which is two. It resolves no provider.
 
 - It uses the `control` area's client (`connectControl`): the same origin rule, environment-only key, no redirect and

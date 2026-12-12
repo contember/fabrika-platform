@@ -1,5 +1,5 @@
 // A consistent dump of a SQLite file, an application object's database a local run left on disk, in the format the
-// object's own export writes (ADR-0070 §2, ADR-0098): the export's steps run over the file, read inside one read
+// object's own export writes (ADR-0070 §2, ADR-0099): the export's steps run over the file, read inside one read
 // transaction, and its parts are collected in memory instead of the environment's bucket. Bun only.
 
 import {

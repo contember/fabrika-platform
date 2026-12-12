@@ -1,4 +1,4 @@
-// `data.imports.upload` (ADR-0098): where a dump the environment did not take is uploaded before an import of it. Control
+// `data.imports.upload` (ADR-0099): where a dump the environment did not take is uploaded before an import of it. Control
 // assigns the dump id and hands two presigned PUT URLs into the environment's files bucket, under a key no deploy lists.
 // The URLs are credentials: they go to the caller in the answer and nowhere else, never the audit row.
 

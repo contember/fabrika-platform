@@ -860,7 +860,7 @@ export interface ProviderFilesRelocation {
 }
 
 /**
- * How a dump made outside the environment reaches its files bucket, for an import (ADR-0098): Control issues a write URL
+ * How a dump made outside the environment reaches its files bucket, for an import (ADR-0099): Control issues a write URL
  * for one key, and reads back what was written. A URL is a credential; no method logs or throws one, and every request
  * that carries a credential follows no redirect.
  */
@@ -1038,7 +1038,7 @@ export interface ControlProvider {
 	readonly backups?: ProviderBackups
 	/** Absent means no environment of this provider has a files bucket Control can move (ADR-0070 §12). */
 	readonly filesRelocation?: ProviderFilesRelocation
-	/** Absent means no environment of this provider imports a dump made elsewhere (ADR-0098); it needs `filesRelocation` too. */
+	/** Absent means no environment of this provider imports a dump made elsewhere (ADR-0099); it needs `filesRelocation` too. */
 	readonly dumpUploads?: ProviderDumpUploads
 	/** Absent means the provider deploys public sources only. */
 	readonly source?: ProviderSourceCapabilities

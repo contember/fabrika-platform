@@ -831,7 +831,7 @@ export interface OpsDumpManifest {
 }
 
 /**
- * The object name an imported dump lies under (ADR-0098): `__fabrika/backups/import/<dump>/`. No deploy lists an object
+ * The object name an imported dump lies under (ADR-0099): `__fabrika/backups/import/<dump>/`. No deploy lists an object
  * of that name, so no backup Control takes lies there.
  */
 export const OPS_IMPORT_OBJECT = 'import'
@@ -1006,7 +1006,7 @@ export interface OpsDumpSource {
 /**
  * What every import step names: the fresh target, published `inspect` under the operation's generation, and the backup.
  * `digest`, when named, is the `opsImportDigest` a person approved: the object refuses the step with `digest_mismatch`
- * unless the manifest it reads has that digest (ADR-0098). An older importer refuses the key.
+ * unless the manifest it reads has that digest (ADR-0099). An older importer refuses the key.
  */
 export interface OpsImportScope {
 	readonly object: string
@@ -1017,7 +1017,7 @@ export interface OpsImportScope {
 
 /**
  * Verifies the manifest, checks the target is fresh, and migrates it to the manifest's ledger. `seeded` asks for the
- * rows the migrations wrote into each table before `begin` changed any of them (ADR-0098); an older importer refuses the
+ * rows the migrations wrote into each table before `begin` changed any of them (ADR-0099); an older importer refuses the
  * key.
  */
 export interface OpsImportBegin extends OpsImportScope {
@@ -1079,7 +1079,7 @@ export interface OpsSeededTable {
 /**
  * The framework's tables whose rows a booted object writes without any request a person or a client made: the job
  * scheduler's, the list cursor key and the public procedures' admission counters. An import compares every other table
- * of the serving object with what its migrations wrote (ADR-0098). The names are `@fabrika/db`'s.
+ * of the serving object with what its migrations wrote (ADR-0099). The names are `@fabrika/db`'s.
  */
 export const OPS_IMPORT_BOOKKEEPING_TABLES: readonly string[] = Object.freeze([
 	'fabrika_job_leases',
@@ -1396,7 +1396,7 @@ export const OPS_DATA_REFUSALS = [
 	'not_rewindable',
 	'version_changed',
 	'wrong_target',
-	// An import step that names an approved digest found a manifest with another one (ADR-0098).
+	// An import step that names an approved digest found a manifest with another one (ADR-0099).
 	'digest_mismatch',
 ] as const
 

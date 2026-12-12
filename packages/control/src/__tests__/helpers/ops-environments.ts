@@ -160,7 +160,7 @@ export class FakeEnvironments implements OpsTransport {
 	/** Whether the target time lies outside the recovery window. */
 	bookmarkUnavailable = false
 	/**
-	 * The rows the migrations wrote into each table of a clone, which a `begin` that asks answers as `seeded` (ADR-0098);
+	 * The rows the migrations wrote into each table of a clone, which a `begin` that asks answers as `seeded` (ADR-0099);
 	 * `null` for a release before the field, whose `begin` answers none.
 	 */
 	seededRows: number | null = 3

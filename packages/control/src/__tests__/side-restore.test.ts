@@ -1242,7 +1242,7 @@ for (const backend of backends) {
 			expect(await nothing.operations()).toEqual([])
 		})
 
-		describe('an import of an uploaded dump (ADR-0098)', () => {
+		describe('an import of an uploaded dump (ADR-0099)', () => {
 			/** Records the import as `data.start` does, the upload already made; the clock past the upload window or not. */
 			async function startUploaded(f: Awaited<ReturnType<typeof open>>, options: { isProtected?: boolean; digest?: string } = {}) {
 				const dump = uuidv7()

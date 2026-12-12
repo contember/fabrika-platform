@@ -1,5 +1,5 @@
 // The publish floors: the first framework release whose source enforces a field an artifact may state (ADR-0062,
-// ADR-0073 §5), or serves an operation Control drives (ADR-0098). A floor is the release after the source version when its enforcement lands, since the source version
+// ADR-0073 §5), or serves an operation Control drives (ADR-0099). A floor is the release after the source version when its enforcement lands, since the source version
 // names the last release cut. `enforcement-floors.test.ts` holds that, and `scripts/release.ts` refuses a tag below a
 // floor of its own source and a hotfix whose tag reaches a floor its base is below. Type imports only: the release
 // script loads this module.
@@ -20,7 +20,7 @@ export const RELATION_WHEN_SINCE: Release = { text: '0.9.0-dev.14', major: 0, mi
 
 /**
  * The first framework release whose importer takes an import's approved digest on every step and answers the hash of
- * the rows its migrations wrote (ADR-0098). An earlier one refuses both keys with the uniform refusal, which Control
+ * the rows its migrations wrote (ADR-0099). An earlier one refuses both keys with the uniform refusal, which Control
  * reads as an unreachable object, so an import into it would keep the environment frozen.
  */
 export const DATA_IMPORT_SINCE: Release = { text: '0.9.0-dev.96', major: 0, minor: 9, patch: 0 }

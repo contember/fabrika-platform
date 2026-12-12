@@ -1,4 +1,4 @@
-// How a dump made outside an environment reaches its files bucket for an import (`ProviderDumpUploads`, ADR-0098): a
+// How a dump made outside an environment reaches its files bucket for an import (`ProviderDumpUploads`, ADR-0099): a
 // presigned `PUT` of one key over R2's S3 API, and a bounded read of what was written. Part of the oblaka-free `./runner`
 // entry, as the files relocation is. A presigned URL is a credential: no error quotes one.
 

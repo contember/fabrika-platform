@@ -80,7 +80,7 @@ export async function exportStep(source: ExportSource, barrier: MaintenanceBarri
 	return result.kind === 'ran' ? result.value : staleRefusal(result.published)
 }
 
-/** One step of a diagnostic dump outside any object: `@fabrika/app/dump`'s dump of a file (ADR-0098). */
+/** One step of a diagnostic dump outside any object: `@fabrika/app/dump`'s dump of a file (ADR-0099). */
 export async function diagnosticExportStep(source: ExportSource, step: OpsExportRequest): Promise<Response> {
 	if (step.consistent) {
 		throw new Error('a consistent export step runs in the barrier of its object')

@@ -6,7 +6,7 @@ blocked-by: []
 
 # 321 — Data import follow-ups
 
-**Summary.** Four findings of the data import's first review (ADR-0098) that block nothing: uploads are never
+**Summary.** Four findings of the data import's first review (ADR-0099) that block nothing: uploads are never
 deleted, the import carries the developer's framework bookkeeping, a link may outlive its window by seconds, and no
 test drives an import's approval request to its execution.
 

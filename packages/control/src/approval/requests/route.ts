@@ -22,7 +22,7 @@ export interface DirectWrite {
 	/** The procedure's checked input, which the request stores as asked. */
 	readonly input: JsonValue
 	/**
-	 * The write waits for a person whatever the environment's protection: an import of a dump (ADR-0098), whose rows no
+	 * The write waits for a person whatever the environment's protection: an import of a dump (ADR-0099), whose rows no
 	 * agent or key writes unseen. Every non-person's such write becomes a request.
 	 */
 	readonly alwaysWaits?: true

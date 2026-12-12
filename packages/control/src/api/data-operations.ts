@@ -34,7 +34,7 @@ export interface DataUseCaseContext {
 	readonly deploys?: () => Promise<OperationDeploys>
 	/** The provider's files bucket primitives (ADR-0070 §12); absent, a relocation is refused. */
 	readonly files?: ProviderFilesRelocation
-	/** Where an import's dump was uploaded, read back (ADR-0098); absent, an import is refused. */
+	/** Where an import's dump was uploaded, read back (ADR-0099); absent, an import is refused. */
 	readonly dumpUploads?: ProviderDumpUploads
 	/** An approved request's execution: the operation is its operation, under the lease it holds. */
 	readonly held?: HeldOperation
