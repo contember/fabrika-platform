@@ -82,8 +82,9 @@ to do it.**
      marked destructive is a `deletes-data` line (default `person`). The approval page names it as the application's
      own declaration, not a reading by the platform.
    - **Protected environments wait for the marker.** It is built before any opted-in application holds production
-     data. Until it is built, Control refuses an owned-database contract on a protected environment, so no such
-     environment publishes a migration nobody was asked about.
+     data. Until it is built, Control refuses an owned-database contract on a protected environment, including one that
+     starts protected (a new `prod`). It also refuses to protect an environment that publishes such a contract, so no
+     protected environment publishes a migration nobody was asked about.
 
 5. **Grants are split by what they describe.**
    - **IAM holds what a person is:** global role grants and scope values ([ADR-0085](0085-a-grant-holds-a-set-of-scope-values.md)),
@@ -106,11 +107,15 @@ to do it.**
    - **The token.** It verifies `X-Fabrika-Token` with `@fabrika/jwks` against `FABRIKA_IAM_ISSUER` and
      `FABRIKA_IAM_APP_ID`, and turns `perms` into its own principal. The token arrives on every request, so the
      application keeps no staff session of its own.
-   - **The endpoint.** It serves only the endpoint named in `X-Fabrika-Endpoint`. Every operation has its own method
-     and path; no envelope carries several endpoints in one request.
+   - **The endpoint.** It serves a request only under `X-Fabrika-Endpoint: <id>@<digest>`, and only when its own
+     selection over the contract's endpoint table (`planEndpoint`) picks the same endpoint and the endpoint's digest
+     (`endpointDigest`) equals its own. A missing header or any disagreement is a 503; only a health endpoint may arrive
+     without the header (ADR-0022). Every operation has its own method and path, and no envelope carries several
+     endpoints in one request.
    - **The proxy hop.** On Zerops it refuses a request without the environment's `X-Fabrika-Proxy-Secret`.
-   - **The digest.** At start it checks `FABRIKA_CONTRACT_DIGEST`, computed by `contractDigest`, which is exported
-     from `@fabrika/auth-core` and becomes protocol. On a mismatch it answers 503.
+   - **The digest.** At start it compares its contract's digest (`contractDigest`) with `FABRIKA_CONTRACT_DIGEST` and
+     refuses to start on a mismatch (ADR-0022). It computes both digests with the `@fabrika/auth-core` of the same
+     minor as the `@fabrika/app` its contract pins.
    - **Health.** It serves a health endpoint, and the workload key exchange for any declared workload.
    - **No staff login of its own.** Sessions, second factor, password reset and CSRF for staff are IAM's and the
      proxy's. An end customer's identity on a public route stays the application's (rule 6).
@@ -124,15 +129,16 @@ to do it.**
      ([deployment namespaces](../reference/deployment-namespaces.md#presets)). A `cheap` namespace refuses it, because
      the framework needs cluster-level roles the shared service must not hold.
    - **The bootstrap.** The provider runs the application's declared bootstrap command once per database with the
-     service's superuser, for example to create its roles and a `BYPASSRLS` maintenance role. That credential never
-     reaches the serving process ([ADR-0082](0082-framework-secrets-reach-the-application-only-through-its-launcher.md)).
+     service's superuser, for example to create its roles and a `BYPASSRLS` maintenance role. The bootstrap is a provider
+     step of its own, and the superuser credential is never a variable of the application's services, so it never
+     reaches the serving process or the worker.
    - **Build, migrate and start.** The provider runs the application's own build, migrate and start commands, and a
      worker process when the contract declares one, as an explicit second branch beside the generated chain. The build
      step is protocol, so the first chain is not relaxed.
 
-9. **The checker's framework rules do not apply.** The refusal of database drivers, storage clients and token
-   libraries (`packages/check/src/rules/modules.ts`) is framework API. The package-replacement rule, which protects the
-   packages the platform trusts by name, still applies.
+9. **The checker's framework rules do not apply.** The refusal of database drivers, storage clients, token
+   libraries, raw network and process modules and `Bun.fetch` (`packages/check/src/rules/modules.ts`) is framework API.
+   The package-replacement rule, which protects the packages the platform trusts by name, still applies.
 
 10. **The first application is a test application.** The first to opt in is a fresh application made from such a
     framework's own template, deployed to a test installation on Zerops. No client application is the first, and none
@@ -150,24 +156,32 @@ to do it.**
     marker is honest. A lint bug or a disguised statement passes.
   - The platform's isolation guarantees for application data (`run_<id>` without DDL, the scoped data layer) do not
     hold; the framework's own guarantees replace them, unverified by the platform.
+  - The egress guard does not hold: the checker's refusal of raw network modules and `Bun.fetch` (rule 9) does not
+    apply, so the application reaches whatever its own code calls.
+  - A public endpoint (rule 6) runs with the application's whole data reach. A contract application's public procedure
+    runs as its own workload ([ADR-0063](0063-a-public-procedure-runs-as-its-own-workload.md)); here the application's
+    own authorization is all that narrows it.
   - Backups are the provider's. On Zerops that is a logical dump, hourly at best, with no point-in-time recovery
     ([Zerops platform](../reference/zerops-platform.md)). An application that needs point-in-time recovery waits for a
     provider that offers it.
 - **Two kinds of grant.** Administrators manage global roles in the console and assignments in the application.
   The console says which roles an application declares; it does not show the assignments.
-- **The digest function becomes public protocol.** Its canonical form may then change only additively inside
-  ADR-0062's window.
+- **The digest functions become public protocol.** `contractDigest` and `endpointDigest` are computed by the
+  runtime as well as by the platform. Under ADR-0062 rules 1 and 2 a canonical form is fixed within a framework minor and
+  may differ between minors. So the runtime takes them from the `@fabrika/auth-core` of the minor its contract pins.
 - **Rollout.** Additive. No generated installation file, variable or provider state changes until an application
   deploys an owned-database contract. An existing installation converges on `fabrika platform upgrade` with nothing
   to do. An application already on the platform is unaffected: its contract has no `database` field and is read as
   before.
 - **Build order.** Nothing is built by this record. When an application wants to opt in:
-  1. the reader, the snapshot and the approval lines (rules 2–4);
+  1. the reader, the snapshot, the one-time line and the refusal on protected environments (rules 2, 3 and 4's
+     last point);
   2. the Zerops branch with the dedicated database and the bootstrap (rule 8);
   3. the checker exemption (rule 9);
-  4. on the framework's side, the generator, the token check and the hop (rule 7).
+  4. on the framework's side, the generator, the token, endpoint and digest checks and the hop (rule 7).
 
-  The test application of rule 10 proves them together. Rule 4's marker comes before a protected environment.
+  The test application of rule 10 proves them together on an unprotected environment. Rule 4's marker and its
+  `deletes-data` line are a later step, built before any opted-in application holds production data.
 
 ## Alternatives considered
 
