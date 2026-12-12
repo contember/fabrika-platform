@@ -72,7 +72,7 @@ bun test src/__tests__/cloudflare-alarm.test.ts            # the object's alarm 
 bun test src/__tests__/cloudflare-ops.test.ts       # the ops channel at the object: authentication, the uniform refusal, inspect
 bun test src/__tests__/cloudflare-maintenance.test.ts  # the barrier: transitions published to R2, the drain, the write fence, cold starts
 bun test src/__tests__/cloudflare-export.test.ts    # the dump producer over bun:sqlite and Lopata's R2: hashes, lossless values, part sizes, refusals
-bun test src/__tests__/cloudflare-import.test.ts    # the importer: each step, retries, refusals, and a round trip through the producer
+bun test src/__tests__/cloudflare-import.test.ts    # the importer: each step, retries, refusals, `seeded`, a round trip, a SQLite file's dump
 bun test src/__tests__/cloudflare-restore.test.ts   # the point-in-time restore steps over a recovery double: sentinel, bookmarks, barrier turn
 bun test src/__tests__/cloudflare-tracker.test.ts   # the isolate's pending-work tracker: timers and waitUntil, scrubbed bounded stacks
 bun test src/__tests__/dev-launcher.test.ts     # the dev launcher against a stub of Control's source receiver: the digest decision, migrate and reset (the last two need FABRIKA_TEST_POSTGRES_URL)
@@ -118,13 +118,17 @@ src/
     export.ts         the ops operation `export` (ADR-0070 §2–§4): begin, keyset parts as fixed-size gzip members,
                       complete with the manifest; reads sqlite_schema and the PRAGMAs, never boots the application
     import.ts         the ops operation `import` (ADR-0070 §6): a consistent backup loaded into a fresh object step by
-                      step; the import marker in KV commits with each step's rows
+                      step; the import marker in KV commits with each step's rows; `begin` with `seeded` answers the
+                      count and hash of the rows the clone's migrations wrote before it changes any; a step that names
+                      `digest` runs only on a manifest with that `opsImportDigest` (ADR-0099)
     restore.ts        the original object's point-in-time restore (ADR-0070 §9): prepare keeps the operation's
                       sentinel and bookmarks under its own KV key, arm arms the restore and resets the object in the
                       barrier's turn, verify reads the sentinel; a step naming a migration record is the in-place
                       rewind on the serving object, under its guards
     tracker.ts        the ops operation `timers` (ADR-0070 §10): the isolate's live timers and `waitUntil` promises
                       with scrubbed, bounded stacks, while switched on
+  dump-file.ts        @fabrika/app/dump — dumpSqliteFile: a SQLite file's consistent dump under the object `import`,
+                      the export's own steps in one read transaction, its parts in memory (ADR-0099); Bun only
   bun.ts              Bun handler, background-task tracking, graceful drain; serveContract; the local `directory`
                       mail provider, which boot honours only under a loopback issuer
   disk-assets.ts      diskAssets: the SPA mounts from their build directories, as the Bun deploy and the test kit serve them

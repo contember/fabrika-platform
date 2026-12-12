@@ -155,6 +155,8 @@ for (const backend of backends) {
 				recovery_rollback: 0,
 				files_refusal_status: null,
 				files_refusal_code: null,
+				import_dump: null,
+				import_digest: null,
 			})
 			expect(await operations.get(refused.id)).toEqual(created)
 		})

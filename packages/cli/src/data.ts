@@ -6,6 +6,7 @@ import {
 	OPS_MIGRATION_FAILURES,
 	OPS_ROW_COUNT_CAP,
 	type OpsContentView,
+	opsImportDigest,
 	type OpsView,
 	parseApplicationObjectName,
 	parseOpsContentView,
@@ -15,11 +16,14 @@ import {
 	DATA_OPERATION_RESOLUTIONS,
 	type DataBackupDto,
 	type DataBackupScheduleDto,
+	type DataImportUploadDto,
 	type DataOperationDto,
 	startDataOperationInputSchema,
 } from '@fabrika/control-contract'
+import { stat } from 'node:fs/promises'
 import { z } from 'zod'
 import { ApprovalPendingError, connectControl, type ControlClient, directWrite, withoutControlKey } from './control.js'
+import { credentialOriginOf } from './credential-origin.js'
 
 const USAGE = `fabrika env — an application environment's data, through the control plane
 
@@ -32,6 +36,7 @@ Usage:
   fabrika env backups schedule <app> <env> [on|off] [--wait] [--json]
   fabrika env restore <app> <env> --at=<time> [--wait] [--json]
   fabrika env relocate-files <app> <env> [--wait] [--json]
+  fabrika env import <app> <env> <file.sqlite> [--wait] [--json]
 
 \`inspect\` prints the environment's data view: the object's maintenance mode and generation, the database size and
 each table's row count (a count at ${OPS_ROW_COUNT_CAP} reads \`${OPS_ROW_COUNT_CAP}+\`: it is capped), the applied migrations,
@@ -78,6 +83,18 @@ version drains. The old bucket is kept, sealed so that it serves nothing, until 
 one when the move fails, and a later move needs it deleted first. It starts a data operation and prints it;
 \`operations\` follows it, and \`recover\` acts on one that stops. It needs \`data.manage\`.
 
+\`import\` replaces the environment's data with the rows of a SQLite file, such as the database a local run of the
+application left on disk (ADR-0099). The file is dumped in one read transaction, so it may be open meanwhile; the dump
+and its manifest are uploaded to the environment's files bucket through the links Control hands out, which nobody sees,
+and the import starts as a side restore: the serving object is frozen read-only and backed up, the dump is imported
+into a new clone object with every row's key kept and each table's row count and hash checked, and the clone serves
+from then on; the original is kept in \`inspect\`, serving nothing. It is refused on a protected environment, and fails
+\`holds_rows\` when the serving object holds rows its migrations did not write: it replaces only an environment nobody
+used yet. The file must hold the migrations the environment runs, no more and no fewer. It always waits for a person,
+who needs \`data.content.write\` granted globally; the link goes to stdout and the command exits 75 (\`--wait\` follows
+it). The upload links work for 10 minutes, and the import starts only once they expired, so nothing replaces the dump
+approved. It needs \`data.manage\`.
+
 On a protected environment whose \`data\` category waits for a person (ADR-0083), a write by a key or an agent does not
 apply: Control stores it as an approval request, the request's \`<id> <state> <url>\` goes to stdout, and the command
 exits 75. Hand the person the link. \`--wait\` follows the request to its end instead and succeeds only when it executed.
@@ -120,6 +137,7 @@ const COMMAND_FORMS: Readonly<Record<string, string>> = {
 	'backups schedule': '<app> <env> [on|off] [--wait] [--json]',
 	restore: '<app> <env> --at=<time> [--wait] [--json]',
 	'relocate-files': '<app> <env> [--wait] [--json]',
+	import: '<app> <env> <file.sqlite> [--wait] [--json]',
 }
 
 const parseEnvArgs = (argv: readonly string[]): EnvArgs => {
@@ -194,6 +212,8 @@ const dataOperationSchema: z.ZodType<DataOperationLine, z.ZodTypeDef, unknown> =
 	rewindRefusal: z.string().regex(ERROR_CODE).nullable().default(null),
 	// Absent from a Control before the roll back and open recovery.
 	rollbackAndOpen: z.boolean().default(false),
+	// Absent from a Control before the import.
+	importDump: z.object({ dump: z.string().uuid(), digest: z.string().regex(/^[0-9a-f]{64}$/) }).nullable().default(null),
 	// Absent from a Control before the files bucket relocation.
 	filesRefusal: z.object({ status: z.number().int().min(400).max(499), code: z.string().regex(/^[A-Za-z]{1,64}$/).nullable() }).nullable()
 		.default(null),
@@ -456,6 +476,64 @@ const runRelocateFiles = async (args: EnvArgs, env: Environment): Promise<void> 
 	emitOperation(args, parseOperation(result, { appId, env: environment }))
 }
 
+/** A link a dump is uploaded to: https, or http to a loopback host (a local stack). */
+const uploadUrl = z.string().refine((raw) => {
+	try {
+		return credentialOriginOf(new URL(raw).origin) !== null
+	} catch {
+		return false
+	}
+})
+
+const dataImportUploadSchema: z.ZodType<DataImportUploadDto, z.ZodTypeDef, unknown> = z.object({
+	dump: z.string().uuid(),
+	dataUrl: uploadUrl,
+	manifestUrl: uploadUrl,
+	expiresAt: z.number().int().nonnegative(),
+	contractDigest: z.string().min(1),
+})
+
+/**
+ * \`PUT\` one object to a presigned link. The link is a credential and the whole of it: no message names it, and a
+ * transport error, whose own message may quote it, is reported as the fact only.
+ */
+const putUpload = async (what: string, url: string, body: Uint8Array<ArrayBuffer> | string): Promise<void> => {
+	let response: Response
+	try {
+		response = await fetch(url, { method: 'PUT', body, redirect: 'manual' })
+	} catch {
+		throw new Error(`the upload of the dump's ${what} got no answer`)
+	}
+	await response.body?.cancel().catch(() => {})
+	if (response.status !== 200) throw new Error(`the upload of the dump's ${what} answered ${response.status}`)
+}
+
+const runImport = async (args: EnvArgs, env: Environment): Promise<void> => {
+	const [appId = '', environment = '', file = ''] = words('import', args, 3)
+	const target = { appId, env: environment }
+	// Checked before Control mints the links, which a missing file would waste.
+	const found = await stat(file).catch(() => null)
+	if (found === null || !found.isFile()) throw new Error(`${file} is not a file`)
+	const client = controlClient(args, env)
+	const parsed = dataImportUploadSchema.safeParse(await client.data.imports.upload(target))
+	if (!parsed.success) throw new Error('Control returned unreadable upload links')
+	const upload = parsed.data
+	const { dumpSqliteFile } = await import('@fabrika/app/dump')
+	const dumped = await dumpSqliteFile(file, upload.contractDigest)
+	// The file's dump is named \`import\` already; the id is Control's, which its links and its approval name.
+	const manifest = { ...dumped.manifest, dump: upload.dump }
+	if (Date.now() >= upload.expiresAt) throw new Error('the upload links expired while the file was dumped; run again')
+	await putUpload('data', upload.dataUrl, dumped.data)
+	await putUpload('manifest', upload.manifestUrl, JSON.stringify(manifest))
+	const digest = opsImportDigest(manifest)
+	const rows = manifest.tables.reduce((sum, table) => sum + table.rows, 0)
+	note(`uploaded ${manifest.tables.length} tables, ${rows} rows, as dump ${upload.dump}; its digest is ${digest}`)
+	note(`the import starts once the upload links expire, at ${new Date(upload.expiresAt).toISOString()}`)
+	const result = await directWrite(client, args, () => client.data.start({ ...target, kind: 'import', dump: upload.dump, digest }))
+	if (result === null) return
+	emitOperation(args, parseOperation(result, target))
+}
+
 const commandRun = (command: string): ((args: EnvArgs, env: Environment) => Promise<void>) | undefined => {
 	switch (command) {
 		case 'inspect':
@@ -472,6 +550,8 @@ const commandRun = (command: string): ((args: EnvArgs, env: Environment) => Prom
 			return runRestore
 		case 'relocate-files':
 			return runRelocateFiles
+		case 'import':
+			return runImport
 		default:
 			return undefined
 	}

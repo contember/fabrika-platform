@@ -125,6 +125,12 @@ export interface DataOperationRow {
 	files_refusal_status: number | null
 	/** That refusal's storage error code, `AccessDenied` say; `null` when it named none. */
 	files_refusal_code: string | null
+	/**
+	 * A `restore` that imports a dump the environment did not take (ADR-0099): the dump's id under
+	 * `__fabrika/backups/import/`, and the digest of its manifest a person approved. `null` for every other operation.
+	 */
+	import_dump: string | null
+	import_digest: string | null
 }
 
 export interface DataOperationFields {
@@ -145,9 +151,15 @@ export type DataOperationInput =
 		| { kind: Exclude<DataOperationKind, 'recovery' | 'migrate' | 'restore' | 'relocate'> }
 		| { kind: 'recovery'; recovers: { operationId: string; resolution: DataOperationResolution } }
 		| { kind: 'migrate'; runId: string; recordsBookmark: boolean; dataLoss: boolean }
-		| { kind: 'restore'; restore: { at: string; original: string; clone: string } }
+		| { kind: 'restore'; restore: { at: string; original: string; clone: string }; import?: OperationImport }
 		| { kind: 'relocate'; relocation: RelocationBuckets }
 	)
+
+/** The uploaded dump an import loads into its clone (ADR-0099), and the digest of the manifest a person approved. */
+export interface OperationImport {
+	readonly dump: string
+	readonly digest: string
+}
 
 /** The buckets a relocation moves between: the source at its recorded location (`null`: as created), the target at the hint. */
 export interface RelocationBuckets {
@@ -252,8 +264,8 @@ export class DataOperationRepository {
 			this.d1
 				.prepare(`INSERT INTO app_env_data_operations
 					(id, app_id, env, kind, step, target_mode, generation, state, error_code, actor, created_at, updated_at, finished_at,
-						recovers_operation_id, resolution, run_id, records_bookmark, data_loss, recovery_rollback)
-				SELECT ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?
+						recovers_operation_id, resolution, run_id, records_bookmark, data_loss, recovery_rollback, import_dump, import_digest)
+				SELECT ?, ?, ?, ?, ?, ?, ?, 'running', NULL, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?
 				WHERE EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)
 				RETURNING *`)
 				.bind(
@@ -273,6 +285,8 @@ export class DataOperationRepository {
 					input.kind === 'migrate' && input.recordsBookmark ? 1 : 0,
 					input.kind === 'migrate' && input.dataLoss ? 1 : 0,
 					input.kind === 'recovery' && input.recovers.resolution === 'rollback' ? 1 : 0,
+					input.kind === 'restore' ? input.import?.dump ?? null : null,
+					input.kind === 'restore' ? input.import?.digest ?? null : null,
 					key,
 					fence.holder,
 					fence.nowMs,

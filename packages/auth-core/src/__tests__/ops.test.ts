@@ -21,6 +21,7 @@ import {
 	OPS_DUMP_PART_MAX_ROWS,
 	OPS_DUMP_PART_SIZE,
 	OPS_EMPTY_TABLE_HASH,
+	OPS_IMPORT_OBJECT,
 	OPS_METHOD,
 	OPS_MIGRATION_RECORD_KEY,
 	OPS_MODES,
@@ -53,6 +54,7 @@ import {
 	type OpsImportBeginAck,
 	type OpsImportComplete,
 	type OpsImportCompleteAck,
+	opsImportDigest,
 	type OpsImportDiscard,
 	type OpsImportLink,
 	type OpsImportLinkAck,
@@ -1072,6 +1074,7 @@ describe('the import request', () => {
 	const source: OpsDumpSource = { object: 'application', dump: DUMP }
 	const scope = { object: OPS_REHEARSAL_OBJECT, generation: 5, source }
 	const begin: OpsImportBegin = { ...scope, step: 'begin' }
+	const seeding: OpsImportBegin = { ...begin, seeded: true }
 	const part: OpsImportPart = { ...scope, step: 'part', part: 1 }
 	const link: OpsImportLink = { ...scope, step: 'link', part: 2 }
 	const verify: OpsImportVerify = { ...scope, step: 'verify', cursor }
@@ -1079,9 +1082,27 @@ describe('the import request', () => {
 	const discard: OpsImportDiscard = { object: OPS_REHEARSAL_OBJECT, generation: 5, step: 'discard' }
 
 	test('loads a backup into a fresh object step by step, every step under a generation', () => {
-		for (const request of [begin, part, link, { ...verify, cursor: null }, verify, complete, discard]) {
+		for (const request of [begin, seeding, part, link, { ...verify, cursor: null }, verify, complete, discard]) {
 			expect(parseOpsImportRequest(request)).toEqual(request)
 		}
+	})
+
+	test("begin asks for the migrations' rows only as true", () => {
+		for (const seeded of [false, 'true', null, 1]) {
+			expect(parseOpsImportRequest({ ...begin, seeded })).toBeNull()
+		}
+		expect(parseOpsImportRequest({ ...part, seeded: true })).toBeNull()
+	})
+
+	test('every step but discard may name the approved digest, as 64 lowercase hex', () => {
+		const digest = 'a'.repeat(64)
+		for (const request of [begin, seeding, part, link, verify, complete]) {
+			expect(parseOpsImportRequest({ ...request, digest })).toEqual({ ...request, digest })
+			for (const wrong of ['A'.repeat(64), 'a'.repeat(63), null, 1]) {
+				expect(parseOpsImportRequest({ ...request, digest: wrong })).toBeNull()
+			}
+		}
+		expect(parseOpsImportRequest({ ...discard, digest })).toBeNull()
 	})
 
 	test('refuses an unknown key, a wrong type and a missing field at every step', () => {
@@ -1109,6 +1130,33 @@ describe('the import answers', () => {
 		for (const body of [...variants(ack, { step: 'part', parts: 0 }), { ...ack, parts: OPS_DUMP_MAX_PARTS + 1 }]) {
 			expect(parseOpsImportBeginAck(body)).toBeNull()
 		}
+	})
+
+	test("begin answers the migrations' rows of each table when asked, each table once", () => {
+		const hash = 'b'.repeat(64)
+		const authors = { name: 'authors', rows: 2, hash }
+		const ack: OpsImportBeginAck = { step: 'begin', parts: 2, seeded: [authors, { name: 'books', rows: 0, hash: OPS_EMPTY_TABLE_HASH }] }
+		expect(parseOpsImportBeginAck(ack)).toEqual(ack)
+		expect(parseOpsImportBeginAck({ ...ack, seeded: [] })).toEqual({ ...ack, seeded: [] })
+		const refused = [
+			{ ...ack, seeded: null },
+			{ ...ack, seeded: [{ ...authors, rows: -1 }] },
+			{ ...ack, seeded: [{ ...authors, rows: 1.5 }] },
+			{ ...ack, seeded: [{ name: 'authors', rows: 2 }] },
+			{ ...ack, seeded: [{ ...authors, hash: 'B'.repeat(64) }] },
+			{ ...ack, seeded: [{ ...authors, extra: true }] },
+			{ ...ack, seeded: [authors, { ...authors, rows: 1 }] },
+		]
+		for (const body of refused) {
+			expect(parseOpsImportBeginAck(body)).toBeNull()
+		}
+	})
+
+	test('an import is approved by its digest, which ignores where the dump lies and nothing else', () => {
+		const moved = { ...manifest, object: OPS_IMPORT_OBJECT, dump: '01900000-0000-7000-8000-000000000001' }
+		expect(opsImportDigest(moved)).toBe(opsImportDigest(manifest))
+		expect(opsImportDigest({ ...manifest, consistent: !manifest.consistent })).not.toBe(opsImportDigest(manifest))
+		expect(opsImportDigest({ ...manifest, tables: [] })).not.toBe(opsImportDigest(manifest))
 	})
 
 	test('a part answers the rows it loaded and how many wait for the link pass', () => {

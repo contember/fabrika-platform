@@ -28,8 +28,14 @@ const HEADER = [
 	'',
 ].join('\n')
 
-/** Single-quoted for dprint, with the two characters that could end the literal escaped. */
-const quote = (value: string): string => `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`
+/**
+ * Quoted as dprint's `preferSingle` writes it: single quotes unless the text holds more of them than double quotes, the
+ * backslash and the chosen quote escaped.
+ */
+const quote = (value: string): string => {
+	const mark = value.split("'").length > value.split('"').length ? '"' : "'"
+	return `${mark}${value.replaceAll('\\', '\\\\').replaceAll(mark, `\\${mark}`)}${mark}`
+}
 
 /** A bare property key where the identifier grammar allows one, a quoted key otherwise. */
 const key = (value: string): string => (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(value) ? value : quote(value))

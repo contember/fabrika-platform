@@ -16,6 +16,7 @@ import {
 	OPS_DUMP_PART_MAX_ROWS,
 	OPS_DUMP_PART_SIZE,
 	OPS_EMPTY_TABLE_HASH,
+	OPS_IMPORT_BOOKKEEPING_TABLES,
 	OPS_STALE_STATUS,
 	type OpsDataRefusal,
 	type OpsDataRefusalReason,
@@ -33,12 +34,15 @@ import {
 	opsDumpValueBinding,
 	type OpsImportBeginAck,
 	type OpsImportCompleteAck,
+	opsImportDigest,
 	type OpsImportDiscardAck,
 	type OpsImportLinkAck,
 	type OpsImportPartAck,
 	type OpsImportRequest,
 	type OpsImportVerifyAck,
+	type OpsSeededTable,
 	type OpsStaleRefusal,
+	parseOpsImportBeginAck,
 	parseOpsImportCompleteAck,
 	parseOpsImportLinkAck,
 	parseOpsImportPartAck,
@@ -177,7 +181,7 @@ async function admittedStep(target: ImportTarget, step: OpsImportRequest): Promi
 		return await discard(target)
 	}
 	if (step.step === 'begin') {
-		return await begin(target, step.source)
+		return await begin(target, step.source, step.seeded === true, step.digest)
 	}
 	if (importing(kv, step.source) === null) {
 		const completed = step.step === 'complete' ? readCompleted(kv, step.source) : null
@@ -186,6 +190,9 @@ async function admittedStep(target: ImportTarget, step: OpsImportRequest): Promi
 	const manifest = await readManifest(target.bucket, step.source)
 	if (manifest === null) {
 		return refused('invalid_manifest')
+	}
+	if (!approved(manifest, step.digest)) {
+		return refused('digest_mismatch')
 	}
 	if (step.step === 'complete') {
 		return complete(target.storage, step.source, manifest)
@@ -204,6 +211,11 @@ async function admittedStep(target: ImportTarget, step: OpsImportRequest): Promi
 	}
 }
 
+/** Whether `manifest` is the one a person approved, when the step names its digest (ADR-0099). */
+function approved(manifest: OpsDumpManifest, digest: string | undefined): boolean {
+	return digest === undefined || opsImportDigest(manifest) === digest
+}
+
 function answered(response: Response): TurnStep<Response> {
 	return { value: response, holdUntil: null }
 }
@@ -219,11 +231,14 @@ function importing(kv: ImportKv, source: OpsDumpSource): ImportMarker | null {
  * ledger, checks the schema and its plan, then clears the target in one transaction that records `begin` done. A retry
  * under the same backup resumes after what the marker records.
  */
-async function begin(target: ImportTarget, source: OpsDumpSource): Promise<Response> {
+async function begin(target: ImportTarget, source: OpsDumpSource, seeded: boolean, digest: string | undefined): Promise<Response> {
 	const { storage } = target
 	const manifest = await readManifest(target.bucket, source)
 	if (manifest === null) {
 		return refused('invalid_manifest')
+	}
+	if (!approved(manifest, digest)) {
+		return refused('digest_mismatch')
 	}
 	if (!manifest.consistent) {
 		return refused('fuzzy_dump')
@@ -233,7 +248,7 @@ async function begin(target: ImportTarget, source: OpsDumpSource): Promise<Respo
 		return refused('not_fresh')
 	}
 	if (marker?.begun === true) {
-		return beginAck(manifest)
+		return beginAck(manifest, seeded ? readSeeded(storage.kv) : undefined)
 	}
 	if (marker === null && holdsTables(storage)) {
 		return refused('not_fresh')
@@ -260,6 +275,8 @@ async function begin(target: ImportTarget, source: OpsDumpSource): Promise<Respo
 		return jsonResponse(plan, OPS_DATA_REFUSED_STATUS)
 	}
 	storage.transactionSync(() => {
+		// Read before anything below changes a row, so each hash is the one an export of these rows states.
+		const written = readSeededTables(storage, plan)
 		for (const entry of readDdl(storage)) {
 			if (entry.type === 'trigger') {
 				storage.sql.exec(`DROP TRIGGER ${quote(entry.name)}`)
@@ -274,14 +291,60 @@ async function begin(target: ImportTarget, source: OpsDumpSource): Promise<Respo
 		for (const table of [...plan].reverse()) {
 			storage.sql.exec(`DELETE FROM ${quote(table.name)}`)
 		}
+		storage.kv.put(SEEDED_KEY, JSON.stringify(written))
 		writeMarker(storage.kv, { source, begun: true, loaded: 0, verified: null })
 	})
-	return beginAck(manifest)
+	return beginAck(manifest, seeded ? readSeeded(storage.kv) : undefined)
 }
 
-function beginAck(manifest: OpsDumpManifest): Response {
-	const ack: OpsImportBeginAck = { step: 'begin', parts: manifest.parts.length }
+/** `seeded` is answered only to a request that asked for it, so an older Control parses what it always did. */
+function beginAck(manifest: OpsDumpManifest, seeded: readonly OpsSeededTable[] | undefined): Response {
+	const ack: OpsImportBeginAck = { step: 'begin', parts: manifest.parts.length, ...(seeded === undefined ? {} : { seeded }) }
 	return jsonResponse(ack, 200)
+}
+
+/**
+ * The KV key under which `begin` records, in the transaction that clears the target, the rows the migrations wrote
+ * into each table (ADR-0099), so a retried `begin` answers the same. It stays for the object's life, as the receipt does.
+ */
+const SEEDED_KEY = `${IMPORT_MARKER_KEY}:seeded`
+
+/**
+ * The rows each table of `plan` holds now, counted and hashed page by page as `verify` reads them, so the hash equals
+ * the one an export's manifest states for the same rows; the framework's bookkeeping tables left out, in load order.
+ */
+function readSeededTables(storage: SqliteStorage, plan: readonly OpsDumpTablePlan[]): OpsSeededTable[] {
+	return plan.filter((table) => !OPS_IMPORT_BOOKKEEPING_TABLES.includes(table.name)).map((table) => {
+		let rows = 0
+		let hash = OPS_EMPTY_TABLE_HASH
+		let after: string | null = null
+		for (;;) {
+			const page = readPage(storage, table, after)
+			rows += page.length
+			hash = foldOpsTableHash(hash, page.map((row) => encodeOpsDumpRow(row)))
+			const last = page.at(-1)?.[0]
+			if (page.length < OPS_DUMP_PAGE_ROWS) {
+				return { name: table.name, rows, hash }
+			}
+			if (last?.type !== 'integer') {
+				throw new Error('a full page did not end with a rowid')
+			}
+			after = last.value
+		}
+	})
+}
+
+/** What `begin` recorded; `undefined` for a `begin` of a release before the record. */
+function readSeeded(kv: ImportKv): readonly OpsSeededTable[] | undefined {
+	const raw = kv.get(SEEDED_KEY)
+	if (raw === undefined) {
+		return undefined
+	}
+	const ack = typeof raw === 'string' ? parseOpsImportBeginAck({ step: 'begin', parts: 1, seeded: parseJson(raw) }) : null
+	if (ack?.seeded === undefined) {
+		throw new Error('the seeded rows recorded in KV storage do not parse')
+	}
+	return ack.seeded
 }
 
 /**

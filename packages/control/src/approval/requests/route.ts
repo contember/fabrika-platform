@@ -21,6 +21,11 @@ export interface DirectWrite {
 	readonly coordinates: RequestCoordinates
 	/** The procedure's checked input, which the request stores as asked. */
 	readonly input: JsonValue
+	/**
+	 * The write waits for a person whatever the environment's protection: an import of a dump (ADR-0099), whose rows no
+	 * agent or key writes unseen. Every non-person's such write becomes a request.
+	 */
+	readonly alwaysWaits?: true
 }
 
 /**
@@ -33,6 +38,7 @@ export interface DirectWrite {
  */
 export async function gateDirectWrite<T>(c: ApprovalRequestContext, write: DirectWrite, apply: () => Promise<T>): Promise<T> {
 	if (isConsolePerson(c.auth, c.admission)) return apply()
+	if (write.alwaysWaits === true) throw approvalRequested(await createApprovalRequestUseCase(c, { kind: write.kind, input: write.input }))
 	const reach = await reachOf(c.repositories.registry, write.coordinates)
 	if (reach === null) {
 		const { appId, env } = write.coordinates

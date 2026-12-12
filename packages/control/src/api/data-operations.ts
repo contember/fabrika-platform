@@ -4,13 +4,14 @@
 import type { AuthContext } from '@fabrika/auth'
 import { CONTROL_ACTIONS, type DataOperationDto, type RecoverDataOperationInput, type StartDataOperationInput } from '@fabrika/control-contract'
 import type { DeployLocks } from '@fabrika/platform'
-import type { ProviderFilesRelocation } from '@fabrika/provider-contract'
+import type { ProviderDumpUploads, ProviderFilesRelocation } from '@fabrika/provider-contract'
 import { type ConsoleAdmission, requirePersonWhileSuspended } from '../approval/human'
 import {
 	type DataOperationDeps,
 	type HeldOperation,
 	type OperationDeploys,
 	type OpsTransport,
+	startImport,
 	startMaintenance,
 	startRecovery,
 	startRelocation,
@@ -33,6 +34,8 @@ export interface DataUseCaseContext {
 	readonly deploys?: () => Promise<OperationDeploys>
 	/** The provider's files bucket primitives (ADR-0070 §12); absent, a relocation is refused. */
 	readonly files?: ProviderFilesRelocation
+	/** Where an import's dump was uploaded, read back (ADR-0099); absent, an import is refused. */
+	readonly dumpUploads?: ProviderDumpUploads
 	/** An approved request's execution: the operation is its operation, under the lease it holds. */
 	readonly held?: HeldOperation
 	/** The request a console call arrived on: a suspended protected environment's operations are a person's. */
@@ -48,6 +51,26 @@ export async function startDataOperationUseCase(c: DataUseCaseContext, input: St
 		const deps = await deployingDeps(c)
 		return dataOperationResult(
 			await startRestore(deps, { appId: input.appId, env: input.env, at: new Date(input.at).toISOString(), actor: runActor(c.auth), ...held }),
+		)
+	}
+	if (input.kind === 'import') {
+		// The rows an import writes are content: only a holder of the global grant, which no preset carries, starts one, and an
+		// approved request runs as its approver, whom the request's kind held to the same grant.
+		if (!c.auth.can(CONTROL_ACTIONS.DATA_CONTENT_WRITE)) {
+			fail(403, `not authorized: an import needs global ${CONTROL_ACTIONS.DATA_CONTENT_WRITE}`)
+		}
+		const deps = await deployingDeps(c)
+		const { appId, env } = input
+		return dataOperationResult(
+			await startImport(deps, {
+				appId,
+				env,
+				dump: input.dump,
+				digest: input.digest,
+				actor: runActor(c.auth),
+				isProtected: async () => (await c.repositories.registry.getAppEnv(appId, env))?.protected === 1,
+				...held,
+			}),
 		)
 	}
 	if (input.kind === 'relocate') {
@@ -86,6 +109,6 @@ async function deployingDeps(c: DataUseCaseContext): Promise<DataOperationDeps> 
 	return { ...deps, ...filesOf(c), deploys: await c.deploys() }
 }
 
-function filesOf(c: DataUseCaseContext): { files?: ProviderFilesRelocation } {
-	return c.files === undefined ? {} : { files: c.files }
+function filesOf(c: DataUseCaseContext): { files?: ProviderFilesRelocation; dumpUploads?: ProviderDumpUploads } {
+	return { ...(c.files === undefined ? {} : { files: c.files }), ...(c.dumpUploads === undefined ? {} : { dumpUploads: c.dumpUploads }) }
 }

@@ -721,6 +721,25 @@ other environment, before the provider prepares anything, and the write maps a r
   else the original, pointed back first. It settles with the clone `open` and the original `inspect` without the
   clone's boot, so a clone that never boots is a broken deploy an ordinary deploy repairs; only the rewind needs
   `serve`'s boot answer. A restore deploy without an outcome or an unclear answer leaves the recovery interrupted.
+- **An import is a side restore from an uploaded dump (`startImport`, `data.start` kind `import`; `src/data-import.ts`,
+  ADR-0099).** `data.imports.upload` (`src/api/data-import.ts`, `data.manage`) assigns the dump id and answers two
+  presigned `PUT` links into the files bucket from the provider's `dumpUploads`; the links are credentials, in the
+  answer only, and a provider error is a bare 502. The hand-out is audited without them before they leave; a failed
+  audit hands out none. The start is refused on a protected environment, always becomes an
+  approval request for a caller that is not a person in the console (`DirectWrite.alwaysWaits`), and needs
+  `data.content.write` granted globally from the person who starts or approves it (`refuseApprover`). It records a
+  `restore` with `import_dump` and `import_digest` (migration `0061`), whose DTO reads as kind `import`. The clone runs the
+  newest succeeded run's commit, so an import whose run pins a release before `DATA_IMPORT_SINCE` (`approval/floors.ts`,
+  read from that run's stored snapshot through `OperationDeploys.redeployedFramework`, never the publication, which a
+  failed deploy may have moved) is refused at the start (`framework_too_old`): its importer would refuse the keys below
+  with the uniform refusal, and the environment would stay frozen. `list` waits until the upload window
+  closes (`importUploadEnds`), then checks the manifest again (`verifyUploadedImport`: the dump, consistent, the
+  approved `opsImportDigest`, the serving object's ledger; else `import_mismatch`). `import` loads
+  `__fabrika/backups/import/<dump>/`, every step but `discard` naming the approved digest (the importer's
+  `digest_mismatch` is `import_mismatch`), and asks `begin` for `seeded`: any table whose count or hash differs from
+  the original backup's manifest, read from the bucket (`readBackupTables`, `rowsBeyondMigrations`; the ledger by count
+  only), or a missing answer, discards the clone and reopens the original (`holds_rows`). It ends at `serve` once the
+  clone boots; the original stays `inspect`, with no rewind or check.
 - **A files bucket relocation is a `relocate` data operation (`startRelocation`, `data.start` kind `relocate`;
   ADR-0070 §12).** It needs the provider's `filesRelocation` (`DataOperationDeps.files`, composed in the RPC, the
   approval kind and both crons) and is recorded and driven as a restore is, its progress in `app_env_relocations`

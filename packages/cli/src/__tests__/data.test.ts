@@ -1,6 +1,10 @@
-import { OPS_ROW_COUNT_CAP, type OpsContentView, type OpsView } from '@fabrika/auth-core'
+import { OPS_ROW_COUNT_CAP, type OpsContentView, opsImportDigest, type OpsView, readOpsDumpManifest } from '@fabrika/auth-core'
 import type { DataBackupDto, DataOperationDto } from '@fabrika/control-contract'
+import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { runCli } from '..'
 import { ApprovalPendingError } from '../control.js'
 import { ENV_USAGE, runEnvCli } from '../data.js'
@@ -46,6 +50,7 @@ const OPERATION: DataOperationDto = {
 	rewindRefusal: null,
 	filesRefusal: null,
 	rollbackAndOpen: false,
+	importDump: null,
 }
 const STUCK_ID = '0192c4a0-0000-7000-8000-0000000000aa'
 const OPERATION_LINE = `${OPERATION.id}\tmaintenance\trunning\trestrict\tread-only\t8\t-\t2025-10-24T12:00:00.000Z`
@@ -116,6 +121,7 @@ describe('env routing and help', () => {
 				'env backups schedule <app> <env> [on|off]',
 				'env restore <app> <env> --at=<time>',
 				'env relocate-files <app> <env>',
+				'env import <app> <env> <file.sqlite>',
 			]
 		) {
 			expect(ENV_USAGE).toContain(form)
@@ -124,7 +130,7 @@ describe('env routing and help', () => {
 
 	test('the top-level usage lists the env area', async () => {
 		const { out } = await captureOutput(() => runCli(['--help']))
-		expect(out).toContain('fabrika env <inspect|maintenance|operations|recover|backups|restore|relocate-files>')
+		expect(out).toContain('fabrika env <inspect|maintenance|operations|recover|backups|restore|relocate-files|import>')
 	})
 
 	test('routes `fabrika env <command>` to the area, with the key from the process environment', async () => {
@@ -705,5 +711,136 @@ describe('a data write that waits for a person', () => {
 		expect(control.methods).toEqual(['data.start', 'approvals.requests.get'])
 		expect(out).toBe('q1\tdata.start\tnotes\tprod\texecuted')
 		await expect(runEnvCli('inspect', ['notes', 'prod', '--wait'], CONTROL_ENV)).rejects.toThrow('--wait applies to a write')
+	})
+})
+
+describe('env import', () => {
+	const DUMP = '0192c4a0-0000-7000-8000-0000000000d1'
+	const SIGNATURE = 'X-Amz-Signature=feedface'
+	const linkOf = (name: string): string => `https://bucket.example/__fabrika/backups/import/${DUMP}/${name}?${SIGNATURE}`
+	const upload = (overrides: Record<string, unknown> = {}) => ({
+		dump: DUMP,
+		dataUrl: linkOf('data.ndjson.gz'),
+		manifestUrl: linkOf('manifest.json'),
+		expiresAt: Date.now() + 600_000,
+		contractDigest: `sha256:${'b'.repeat(64)}`,
+		...overrides,
+	})
+	const url = 'https://console.example.test/approvals/requests/q1'
+	const waiting = {
+		error: { type: 'approval_requested', message: `the change was not made: it waits for a person: ${url}`, data: { id: 'q1', url, state: 'pending' } },
+	}
+
+	interface Seen {
+		readonly rpc: { method: string; input: unknown }[]
+		readonly puts: { url: string; body: Uint8Array; redirect: RequestRedirect | undefined }[]
+	}
+
+	/** Control answers each RPC with the next envelope (an error one is a 409); the bucket answers every PUT with `putStatus`. */
+	const fakeImport = (envelopes: unknown[], putStatus = 200): Seen => {
+		const seen: Seen = { rpc: [], puts: [] }
+		globalThis.fetch = asFetch(async (input, init) => {
+			if (init?.method === 'PUT') {
+				const body = init.body
+				seen.puts.push({
+					url: String(input),
+					body: body instanceof Uint8Array ? body : new TextEncoder().encode(typeof body === 'string' ? body : ''),
+					redirect: init.redirect,
+				})
+				return new Response(null, { status: putStatus })
+			}
+			const raw = init?.body
+			const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : null
+			seen.rpc.push({
+				method: typeof parsed === 'object' && parsed !== null ? String(Reflect.get(parsed, 'method')) : '',
+				input: typeof parsed === 'object' && parsed !== null ? Reflect.get(parsed, 'input') : null,
+			})
+			const next = envelopes.shift()
+			if (next === undefined) throw new Error('no answer left')
+			const status = typeof next === 'object' && next !== null && 'error' in next ? 409 : 200
+			return new Response(JSON.stringify(next), { status, headers: { 'content-type': 'application/json' } })
+		})
+		return seen
+	}
+
+	/** A SQLite file of one table and two rows, in a directory of its own; `use` gets its path. */
+	const withFile = async (use: (path: string) => Promise<void>): Promise<void> => {
+		const directory = mkdtempSync(join(tmpdir(), 'fabrika-env-import-'))
+		try {
+			const path = join(directory, 'local.sqlite')
+			const database = new Database(path, { create: true })
+			database.run('CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL)')
+			database.run("INSERT INTO notes VALUES ('0192c4a0-0000-7000-8000-000000000101', 'one'), ('0192c4a0-0000-7000-8000-000000000102', 'two')")
+			database.close()
+			await use(path)
+		} finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
+	}
+
+	const failureOf = async (run: () => Promise<void>): Promise<{ failure: unknown; out: string; err: string }> => {
+		let failure: unknown = null
+		const output = await captureOutput(async () => {
+			try {
+				await run()
+			} catch (error) {
+				failure = error
+			}
+		})
+		return { failure, ...output }
+	}
+
+	test("uploads the file's dump under Control's id, then asks for the import by the manifest's digest, which waits for a person", async () => {
+		await withFile(async (path) => {
+			const seen = fakeImport([{ result: upload() }, waiting])
+			const { failure, out, err } = await failureOf(() => runEnvCli('import', ['notes', 'stage', path], CONTROL_ENV))
+
+			expect(seen.rpc.map((call) => call.method)).toEqual(['data.imports.upload', 'data.start'])
+			expect(seen.rpc[0]?.input).toEqual({ appId: 'notes', env: 'stage' })
+			expect(seen.puts.map((put) => put.url)).toEqual([linkOf('data.ndjson.gz'), linkOf('manifest.json')])
+			expect(seen.puts.every((put) => put.redirect === 'manual')).toBe(true)
+			const manifest = readOpsDumpManifest(new TextDecoder().decode(seen.puts[1]?.body))
+			expect(manifest).toMatchObject({ dump: DUMP, object: 'import', consistent: true, contractDigest: `sha256:${'b'.repeat(64)}` })
+			expect(manifest?.tables).toEqual([expect.objectContaining({ name: 'notes', rows: 2 })])
+			expect(seen.puts[0]?.body.byteLength).toBe(manifest?.parts.reduce((sum, part) => sum + part.size, 0))
+			const digest = manifest === null ? '' : opsImportDigest(manifest)
+			expect(seen.rpc[1]?.input).toEqual({ appId: 'notes', env: 'stage', kind: 'import', dump: DUMP, digest })
+
+			expect(failure).toBeInstanceOf(ApprovalPendingError)
+			expect(out).toBe(`q1\tpending\t${url}`)
+			expect(err).toContain(`uploaded 1 tables, 2 rows, as dump ${DUMP}; its digest is ${digest}`)
+			// The links are credentials: nothing printed carries one.
+			expect(`${out}\n${err}`).not.toContain(SIGNATURE)
+		})
+	})
+
+	test('a refused upload stops before the import is asked for, naming neither link', async () => {
+		await withFile(async (path) => {
+			const seen = fakeImport([{ result: upload() }], 403)
+			const { failure, out, err } = await failureOf(() => runEnvCli('import', ['notes', 'stage', path], CONTROL_ENV))
+			expect(failure instanceof Error ? failure.message : '').toBe("the upload of the dump's data answered 403")
+			expect(seen.rpc.map((call) => call.method)).toEqual(['data.imports.upload'])
+			expect(`${out}\n${err}`).not.toContain(SIGNATURE)
+		})
+	})
+
+	test('refuses expired links and links to a plain-http host before uploading anything', async () => {
+		await withFile(async (path) => {
+			for (const answer of [upload({ expiresAt: Date.now() - 1 }), upload({ dataUrl: 'http://bucket.example/data?x=1' })]) {
+				const seen = fakeImport([{ result: answer }])
+				const { failure } = await failureOf(() => runEnvCli('import', ['notes', 'stage', path], CONTROL_ENV))
+				expect(failure).toBeInstanceOf(Error)
+				expect(failure instanceof Error ? failure.message : '').not.toContain('bucket.example')
+				expect(seen.puts).toEqual([])
+				expect(seen.rpc.map((call) => call.method)).toEqual(['data.imports.upload'])
+			}
+		})
+	})
+
+	test('a missing file is refused before Control is asked for links', async () => {
+		const seen = fakeImport([])
+		await expect(runEnvCli('import', ['notes', 'stage', '/nonexistent/local.sqlite'], CONTROL_ENV)).rejects.toThrow('is not a file')
+		await expect(runEnvCli('import', ['notes', 'stage'], CONTROL_ENV)).rejects.toThrow('Usage: fabrika env import <app> <env> <file.sqlite>')
+		expect(seen.rpc).toEqual([])
 	})
 })

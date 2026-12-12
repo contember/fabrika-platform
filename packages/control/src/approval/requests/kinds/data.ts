@@ -5,7 +5,13 @@
 // a suspension is the registry's record and a republish.
 
 import type { ApplicationObjects } from '@fabrika/auth-core'
-import { type ApprovalRequestDescription, CONTROL_ACTIONS, DATA_OPERATION_RESOLUTIONS } from '@fabrika/control-contract'
+import {
+	type ApprovalRequestDescription,
+	CONTROL_ACTIONS,
+	DATA_OPERATION_RESOLUTIONS,
+	IMPORT_DIGEST_PATTERN,
+	IMPORT_DUMP_PATTERN,
+} from '@fabrika/control-contract'
 import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { setBackupScheduleUseCase } from '../../../api/backup-schedule'
@@ -188,6 +194,13 @@ const startInput = z.discriminatedUnion('kind', [
 	z.object({ appId: appIdField, env: envField, kind: z.literal('backup') }),
 	z.object({ appId: appIdField, env: envField, kind: z.literal('restore'), at: z.string().datetime({ offset: true }) }),
 	z.object({ appId: appIdField, env: envField, kind: z.literal('relocate') }),
+	z.object({
+		appId: appIdField,
+		env: envField,
+		kind: z.literal('import'),
+		dump: z.string().regex(IMPORT_DUMP_PATTERN),
+		digest: z.string().regex(IMPORT_DIGEST_PATTERN),
+	}),
 ])
 type StartInput = z.infer<typeof startInput>
 
@@ -226,6 +239,7 @@ function dataContext(c: RequestExecutionContext, execution: RequestExecution): D
 		...(c.maintenance === undefined ? {} : { lock: c.maintenance.lock, ops: c.maintenance.ops }),
 		...(c.deploys === undefined ? {} : { deploys: c.deploys }),
 		...(c.provider.filesRelocation === undefined ? {} : { files: c.provider.filesRelocation }),
+		...(c.provider.dumpUploads === undefined ? {} : { dumpUploads: c.provider.dumpUploads }),
 		held: heldOperation(execution),
 		admission: c.admission,
 	}
@@ -265,15 +279,23 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 	admit: (c, input) => {
 		if (input.kind === 'backup') fail(501, 'backups are not available in this release')
 		requireOperations(c)
-		if (input.kind === 'restore' || input.kind === 'relocate') {
+		if (input.kind === 'restore' || input.kind === 'relocate' || input.kind === 'import') {
 			if (c.deploys === undefined) fail(503, NO_DEPLOYS)
 		}
 		if (input.kind === 'restore' && !(Date.parse(input.at) < Date.now())) fail(400, 'the restore time must lie in the past')
 		if (input.kind === 'relocate' && c.provider.filesRelocation === undefined) {
 			fail(409, "this installation's provider has no files bucket Control can move")
 		}
+		if (input.kind === 'import' && (c.provider.filesRelocation === undefined || c.provider.dumpUploads === undefined)) {
+			fail(409, "this installation's provider takes no upload of a dump")
+		}
 		return Promise.resolve()
 	},
+	// An import writes rows no agent or key wrote unseen: its approver holds the content grant no preset carries.
+	refuseApprover: (approver, input) =>
+		input.kind !== 'import' || approver.can(CONTROL_ACTIONS.DATA_CONTENT_WRITE)
+			? null
+			: `approving runs the import as you, and you do not hold global ${CONTROL_ACTIONS.DATA_CONTENT_WRITE}; another person decides it`,
 	captureBefore: operationBeforeOf,
 	execute: (c, input, execution) =>
 		outcomeOf(async () => {
@@ -296,6 +318,21 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 					{ label: 'As of', value: ownText(input.at) },
 					...objectFacts(before),
 					{ label: 'Kept', value: ownText('the original is frozen and kept for an operator to read; ordinary traffic moves to the restored copy') },
+				],
+			}
+		}
+		if (input.kind === 'import') {
+			return {
+				summary: [ownText(`Replace the data of ${input.appId}@${input.env} with an uploaded dump`)],
+				facts: [
+					{ label: 'Dump', value: ownText(input.dump) },
+					{ label: 'Manifest digest', value: ownText(input.digest) },
+					...objectFacts(before),
+					{
+						label: 'Refused',
+						value: ownText("when the serving object holds rows its migrations did not write, or the upload is not this digest's"),
+					},
+					{ label: 'Kept', value: ownText('the original is frozen and kept for an operator to read; ordinary traffic moves to the imported copy') },
 				],
 			}
 		}

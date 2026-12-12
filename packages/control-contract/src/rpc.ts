@@ -397,6 +397,10 @@ export interface ControlRpcContract {
 		 * `data.dump`, held globally, audited. The link is a credential that works once and dies within minutes.
 		 */
 		dump: RpcProcedure<DataDumpInput, DataDumpDto>
+		/** An import's upload (ADR-0099), under `data.manage` on an environment that is not protected. */
+		imports: {
+			upload: RpcProcedure<AppEnvironmentInput, DataImportUploadDto>
+		}
 		/** Consistent backups (ADR-0070): listed and their schedule read under `data.read`, the schedule set under `data.manage`. */
 		backups: {
 			list: RpcProcedure<DataOperationListInput, CursorList<DataBackupDto>>
@@ -423,7 +427,7 @@ export interface DescribeConnectorRequest {
 /** What an application environment's object admits (ADR-0069 §3). */
 export type MaintenanceMode = 'open' | 'read-only' | 'closed' | 'inspect'
 
-export type DataOperationKind = 'maintenance' | 'backup' | 'migrate' | 'recovery' | 'restore' | 'relocate'
+export type DataOperationKind = 'maintenance' | 'backup' | 'migrate' | 'recovery' | 'restore' | 'relocate' | 'import'
 
 /**
  * Where an operation stands: `reconcile` reads the record and the object's published state (a recovery's first step),
@@ -526,6 +530,11 @@ export interface DataOperationDto {
 	 * in-place `arm` the recovery settles first. `false` for every other operation.
 	 */
 	readonly rollbackAndOpen: boolean
+	/**
+	 * An import's dump (ADR-0099): its id under `__fabrika/backups/import/` and the digest a person approved it by. `null`
+	 * for every other kind; a console older than the field reads an import as a restore's steps.
+	 */
+	readonly importDump?: { readonly dump: string; readonly digest: string } | null
 }
 
 export const DATA_OPERATION_MAX_PAGE_SIZE = 100
@@ -548,14 +557,40 @@ export type DataOperationListInput = z.infer<typeof dataOperationListInputSchema
  * started here. A restore names the time `at` (ISO 8601 with an offset) its environment's data is recovered as of. A
  * relocation moves the environment's files bucket to the installation's location hint and names nothing else.
  */
+/** A dump id Control assigned to an import's upload: a UUIDv7 (ADR-0099). */
+export const IMPORT_DUMP_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+/** The digest of an import's manifest a person approves: SHA-256 hex (ADR-0099). */
+export const IMPORT_DIGEST_PATTERN = /^[0-9a-f]{64}$/
+
 export const startDataOperationInputSchema = z.discriminatedUnion('kind', [
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('maintenance'), mode: maintenanceMode }).strict(),
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('backup') }).strict(),
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('restore'), at: z.string().datetime({ offset: true }) }).strict(),
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('relocate') }).strict(),
+	z.object({
+		appId: nonEmpty,
+		env: nonEmpty,
+		kind: z.literal('import'),
+		dump: z.string().regex(IMPORT_DUMP_PATTERN),
+		digest: z.string().regex(IMPORT_DIGEST_PATTERN),
+	}).strict(),
 ])
 
 export type StartDataOperationInput = z.infer<typeof startDataOperationInputSchema>
+
+/**
+ * Where an import's dump is uploaded (ADR-0099): the dump id Control assigned, a write URL for its data and one for its
+ * manifest, both credentials valid until `expiresAt` (ms), and the digest of the contract the environment runs, which a
+ * dump made from a file records. The manifest names the object `import` and this dump; an import of it starts once
+ * `expiresAt` passed, so nothing replaces what was approved.
+ */
+export interface DataImportUploadDto {
+	readonly dump: string
+	readonly dataUrl: string
+	readonly manifestUrl: string
+	readonly expiresAt: number
+	readonly contractDigest: string
+}
 
 /**
  * Recover an environment whose operation `operationId` is stuck: fence it with a fresh generation, then resume that

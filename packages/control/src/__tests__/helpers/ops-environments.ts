@@ -8,6 +8,7 @@ import {
 	OPS_EMPTY_TABLE_HASH,
 	type OpsDataRefusalReason,
 	type OpsDumpCursor,
+	type OpsDumpManifest,
 	type OpsDumpTable,
 	type OpsExportRequest,
 	type OpsImportRequest,
@@ -158,6 +159,17 @@ export class FakeEnvironments implements OpsTransport {
 	recordBookmark: string | null = RECORD_BOOKMARK
 	/** Whether the target time lies outside the recovery window. */
 	bookmarkUnavailable = false
+	/**
+	 * The rows the migrations wrote into each table of a clone, which a `begin` that asks answers as `seeded` (ADR-0099);
+	 * `null` for a release before the field, whose `begin` answers none.
+	 */
+	seededRows: number | null = 3
+	/** Whether the rows the migrations wrote differ from the backup's while their count matches: another hash. */
+	seededEdited = false
+	/** The digest a clone's import steps must name, as the importer holds them to the uploaded manifest; `null`: any. */
+	importDigest: string | null = null
+	/** The manifest each export wrote beside its parts, by `<object>/<dump>`, as the object writes it to the files bucket. */
+	readonly manifests = new Map<string, OpsDumpManifest>()
 	/** The objects the deployed version lists, which the channel alone reaches (the uniform refusal otherwise); `null`: any. */
 	listed: ReadonlySet<string> | null = null
 
@@ -319,6 +331,7 @@ export class FakeEnvironments implements OpsTransport {
 					parts: request.parts.map(({ part, size, sha256 }) => ({ part, size, sha256 })),
 				})
 				if (manifest === null) throw new Error('the fake wrote a manifest the wire refuses')
+				this.manifests.set(`${request.object}/${request.dump}`, manifest)
 				return { kind: 'ok', value: { step: 'complete', manifest } }
 			}
 		}
@@ -391,13 +404,23 @@ export class FakeEnvironments implements OpsTransport {
 			this.imports.set(request.object, { marker: null, tables: false, completed: null })
 			return { kind: 'ok', value: { step: 'discard' } }
 		}
+		if (this.importDigest !== null && request.digest !== this.importDigest) {
+			return refusal('digest_mismatch')
+		}
 		if (request.step === 'begin') {
 			if ((target.marker !== null && target.marker.dump !== request.source.dump) || (target.marker === null && target.tables)) {
 				return refusal('not_fresh')
 			}
 			target.marker ??= { dump: request.source.dump, loaded: new Set() }
 			target.tables = true
-			return { kind: 'ok', value: { step: 'begin', parts: this.parts } }
+			const written = (index: number): OpsDumpTable => {
+				const rows = table(index + 1, this.seededRows ?? 0)
+				return this.seededEdited ? { ...rows, hash: digest(`edited t${index + 1}`) } : rows
+			}
+			const seeded = request.seeded === true && this.seededRows !== null
+				? { seeded: Array.from({ length: this.parts }, (_, index) => written(index)) }
+				: {}
+			return { kind: 'ok', value: { step: 'begin', parts: this.parts, ...seeded } }
 		}
 		const marker = target.marker
 		if (marker === null || marker.dump !== request.source.dump) {

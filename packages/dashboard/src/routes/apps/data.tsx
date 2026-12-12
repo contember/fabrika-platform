@@ -88,6 +88,18 @@ const RESTORE_STEPS: readonly { readonly step: DataOperationStep; readonly effec
 	},
 ]
 
+/** An import (ADR-0099) is a side restore that loads an uploaded dump and ends once the clone serves. */
+const IMPORT_STEPS: readonly { readonly step: DataOperationStep; readonly effect: string }[] = [
+	{ step: 'list', effect: 'The upload window closes and the uploaded dump is checked against the approved one; a deploy lists the clone object.' },
+	{ step: 'restrict', effect: 'The serving object is frozen read-only.' },
+	{ step: 'backup', effect: 'A consistent backup of it is taken.' },
+	{ step: 'verify', effect: 'The backup is rehearsed.' },
+	{ step: 'import', effect: 'The dump is imported into the clone; any row beyond its migrations discards the clone.' },
+	{ step: 'promote', effect: 'The clone is opened; the original is set to inspect.' },
+	{ step: 'point', effect: 'A deploy points ordinary traffic at the clone.' },
+	{ step: 'serve', effect: 'The platform waits until the clone serves.' },
+]
+
 /** A restore that failed before its clone served goes back to the original. */
 const RESTORE_BACK_STEPS: readonly { readonly step: DataOperationStep; readonly effect: string }[] = [
 	{ step: 'revert', effect: 'A deploy points ordinary traffic back at the original.' },
@@ -630,6 +642,8 @@ function operationTitle(kind: DataOperationDto['kind']): string {
 			return 'Restore'
 		case 'relocate':
 			return 'Files bucket move'
+		case 'import':
+			return 'Import'
 	}
 }
 
@@ -990,7 +1004,7 @@ export function OperationProgress({ operation }: { operation: DataOperationDto }
 					)}
 				</Field>
 			</div>
-			{operation.kind === 'restore' && <RestoreSteps operation={operation} />}
+			{(operation.kind === 'restore' || operation.kind === 'import') && <RestoreSteps operation={operation} />}
 			{operation.kind === 'migrate' && operation.recordsBookmark && <MigrationSteps operation={operation} />}
 		</>
 	)
@@ -998,7 +1012,8 @@ export function OperationProgress({ operation }: { operation: DataOperationDto }
 
 function RestoreSteps({ operation }: { operation: DataOperationDto }) {
 	const back = RESTORE_BACK_STEPS.some((entry) => entry.step === operation.step)
-	return <StepsTable operation={operation} steps={back ? RESTORE_BACK_STEPS : RESTORE_STEPS} />
+	if (back) return <StepsTable operation={operation} steps={RESTORE_BACK_STEPS} />
+	return <StepsTable operation={operation} steps={operation.kind === 'import' ? IMPORT_STEPS : RESTORE_STEPS} />
 }
 
 function MigrationSteps({ operation }: { operation: DataOperationDto }) {

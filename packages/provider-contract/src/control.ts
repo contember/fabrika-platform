@@ -859,6 +859,18 @@ export interface ProviderFilesRelocation {
 	bound(target: { readonly appId: string; readonly env: string }, signal: AbortSignal): Promise<string | null>
 }
 
+/**
+ * How a dump made outside the environment reaches its files bucket, for an import (ADR-0099): Control issues a write URL
+ * for one key, and reads back what was written. A URL is a credential; no method logs or throws one, and every request
+ * that carries a credential follows no redirect.
+ */
+export interface ProviderDumpUploads {
+	/** A URL that takes one `PUT` of the object `key` in `bucket` until `expiresInSeconds` from now. */
+	uploadUrl(bucket: string, key: string, expiresInSeconds: number, signal: AbortSignal): Promise<string>
+	/** The object's bytes; null when there is none of that key. Throws past `maxBytes`, reading no more than that. */
+	read(bucket: string, key: string, maxBytes: number, signal: AbortSignal): Promise<Uint8Array | null>
+}
+
 /** Where a data store lives: beside the installation's own services, or in a deployment namespace. */
 export type ProviderDataStorePlacement = { readonly kind: 'installation' } | { readonly kind: 'namespace'; readonly namespaceId: string }
 
@@ -1026,6 +1038,8 @@ export interface ControlProvider {
 	readonly backups?: ProviderBackups
 	/** Absent means no environment of this provider has a files bucket Control can move (ADR-0070 §12). */
 	readonly filesRelocation?: ProviderFilesRelocation
+	/** Absent means no environment of this provider imports a dump made elsewhere (ADR-0099); it needs `filesRelocation` too. */
+	readonly dumpUploads?: ProviderDumpUploads
 	/** Absent means the provider deploys public sources only. */
 	readonly source?: ProviderSourceCapabilities
 	/**

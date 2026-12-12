@@ -55,6 +55,7 @@ export {
 	type DataOperationState,
 	type DataOperationStep,
 	type MaintenanceMode,
+	type OperationImport,
 	recoveryResolution,
 	type RelocationBuckets,
 	REWIND_OUTCOMES,
