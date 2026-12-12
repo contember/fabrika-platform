@@ -25,6 +25,8 @@ decided work or status.
   and a native Blob Storage adapter because Blob Storage speaks no S3.
 - [A Google Cloud provider](gcp-provider.md): GKE Autopilot rather than Cloud Run, Cloud SQL, Cloud Build and Cloud
   Storage; a Kubernetes provider other clouds could reuse.
+- [A Fly.io provider](fly-provider.md): Machines with Control's own build and blue/green, a custom private network per
+  namespace, Tigris over S3, and Managed Postgres, which refuses the `CREATEROLE` application roles need.
 - [A dev environment for MCP authoring](mcp-dev-containers.md) — a `dev` environment that takes each workspace
   commit in about two seconds through an in-container launcher that pulls from Control; measured on Zerops.
 - [Approvals an agent asks for](agent-requested-approvals.md) — one approval gate with a mode per environment and change
