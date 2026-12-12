@@ -29,7 +29,8 @@ activation gate is Control's to build.
 
 Effort, after the shared prerequisites: about 43 person-days for a first usable provider and 50 to 78 for parity if
 applications take one MPG cluster each (which needs a framework and protocol change), about 46 and 53 to 87 if Fabrika
-runs its own PostgreSQL. That is about Azure's size (39 and 48 to 76). A small installation costs roughly $77 to $114 a month at list prices.
+runs its own PostgreSQL. That is about Azure's size (39 and 48 to 76). A small installation costs roughly $77 to $114
+a month at list prices.
 
 ## How Fly.io maps onto the provider contract
 
@@ -155,16 +156,16 @@ so one MPG cluster with its `fly-user` holds them, as one PostgreSQL service doe
 credential (`applicationRuntimeUrl`, `packages/app/src/bun.ts`), each role's password being the HMAC of its name under
 the provisioning password (ADR-0017). MPG generates its users' passwords, so the migration and the runtime credentials
 must come from the platform as new `FABRIKA_*` variables: an additive protocol change under
-[ADR-0062](../decisions/0062-a-platform-release-serves-older-framework-releases.md). An application pinned to a framework
-release without that mode hands the MPG credential to `provisionPostgresRoles`, which refuses it, so a Fly installation
-must refuse every release older than the first one with the mode, as N5 does for the storage region.
+[ADR-0062](../decisions/0062-a-platform-release-serves-older-framework-releases.md). An application pinned to a
+framework release without that mode hands the MPG credential to `provisionPostgresRoles`, which refuses it, so a Fly
+installation must refuse every release older than the first one with the mode, as N5 does for the storage region.
 
 **Recommendation:** MPG for the platform. For applications, it hangs on the reachability check above. If an MPG
 cluster is reachable from a namespace's network, A, provided the people who decide accept the provider-made role family
 (an ADR-0017 change with the ledger's protection argued again, a protocol addition, and a framework floor for Fly). If
 it is not, A gives up the network per namespace, and B is the answer: the database inside the namespace's network, at
-the price of Fabrika operating a database, which it has avoided on every other cloud. Fly's older unmanaged Postgres (`fly pg`) is B with Fly's scripts; Fly's own page on it is
-titled "This Is Not Managed Postgres".
+the price of Fabrika operating a database, which it has avoided on every other cloud. Fly's older unmanaged Postgres
+(`fly pg`) is B with Fly's scripts; Fly's own page on it is titled "This Is Not Managed Postgres".
 
 ### Files: Tigris
 
@@ -234,10 +235,10 @@ federation (Fly issues OIDC tokens to its Machines, for other clouds). So:
     refuses the installation's own project" is held by Control's code, plus an attenuated token if Fly's macaroons can
     exclude named apps (undocumented).
   - **A second organization for the namespaces.** Control holds a token of that organization alone, which is the
-    stronger boundary. But Fly documents a Flycast address for another organization (`--org`) only on that
-    organization's default network, not on one of its custom networks, which is where each namespace lives. Unless a
-    live check shows otherwise, every call from a namespace to IAM, Control or Operations then goes over the platform's
-    public origins, through Fly Proxy and TLS, and those routes must be public.
+    stronger boundary. Fly documents a Flycast address for another organization (`--org`), but not which of that
+    organization's networks it lands on, nor a way to place it on one of its custom networks, where each namespace
+    lives. Unless a live check shows that it can, every call from a namespace to IAM, Control or Operations then goes
+    over the platform's public origins, through Fly Proxy and TLS, and those routes must be public.
 - **The sidecar pipeline** keeps an org token in a GitHub Environment secret, as with Zerops' integration token.
 - **Attenuation** (narrowing a macaroon to apps or actions) is what would hold the build's push to one repository; its
   limits are not documented.
@@ -276,7 +277,8 @@ Option B of the PostgreSQL decision replaces the first four rows with what Fabri
 - **An app never changes network**, so a namespace move is a new app.
 - **Logs** have no REST endpoint; the build log goes through Tigris and service logs need Fly's internal log stream.
 - **Data location and procurement.** Fly is a US company with EU regions; where MPG keeps its backups is not stated on
-  the MPG pages read (a search result attributed "the nearest AWS S3 region" to Fly, unverified). The reason AWS and Azure came up (an operator's IT department that knows them) does not carry to Fly.
+  the MPG pages read. The reason AWS and Azure came up (an operator's IT department that knows them) does not carry
+  to Fly.
 
 ## Size of the provider
 
