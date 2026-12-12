@@ -7,7 +7,16 @@
 // this signer refuses such a path instead (see the refusals below).
 
 import { describe, expect, test } from 'bun:test'
-import { canonicalRequest, presignGet, type SignableRequest, type SigningCredentials, type SigningScope, signRequest, stringToSign } from '../sigv4'
+import {
+	canonicalRequest,
+	presignGet,
+	presignPut,
+	type SignableRequest,
+	type SigningCredentials,
+	type SigningScope,
+	signRequest,
+	stringToSign,
+} from '../sigv4'
 
 const credentials: SigningCredentials = { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY' }
 const scope: SigningScope = { region: 'us-east-1', service: 'service' }
@@ -365,5 +374,27 @@ describe('presignGet', () => {
 		expect(await refused({ origin, path: '/test.txt' }, 604801)).toContain('expiry')
 		expect(await refused({ origin, path: '/a/../b' }, 60)).toContain('path')
 		expect(await refused({ origin: 'http://examplebucket.s3.amazonaws.com', path: '/test.txt' }, 60)).toContain('origin')
+	})
+})
+
+describe('presignPut', () => {
+	const example = { accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY' }
+	const s3 = { region: 'us-east-1', service: 's3' }
+	const day = new Date('2013-05-24T00:00:00Z')
+	const request = { origin: 'https://examplebucket.s3.amazonaws.com', path: '/test.txt' }
+
+	test('signs the method: the query of a read, another signature', async () => {
+		const read = new URL(await presignGet(request, example, s3, day, 600))
+		const write = new URL(await presignPut(request, example, s3, day, 600))
+		const unsigned = (url: URL) => [...url.searchParams].filter(([name]) => name !== 'X-Amz-Signature')
+		expect(unsigned(write)).toEqual(unsigned(read))
+		expect(write.searchParams.get('X-Amz-Signature')).toMatch(/^[0-9a-f]{64}$/)
+		expect(write.searchParams.get('X-Amz-Signature')).not.toBe(read.searchParams.get('X-Amz-Signature'))
+	})
+
+	test('refuses what a read refuses', async () => {
+		const refused = (expires: number) => presignPut(request, example, s3, day, expires).then(() => '', (error: unknown) => String(error))
+		expect(await refused(0)).toContain('expiry')
+		expect(await refused(604801)).toContain('expiry')
 	})
 })

@@ -238,6 +238,33 @@ export async function presignGet(
 	expiresInSeconds: number,
 	options: { readonly allowInsecureOrigin?: boolean } = {},
 ): Promise<string> {
+	return await presign('GET', request, credentials, scope, at, expiresInSeconds, options)
+}
+
+/**
+ * A presigned `PUT` of `path` at `origin`, signed as `presignGet` signs a read: whoever holds the URL writes that one
+ * object, any body, until it expires. The URL is a credential.
+ */
+export async function presignPut(
+	request: { readonly origin: string; readonly path: string },
+	credentials: SigningCredentials,
+	scope: SigningScope,
+	at: Date,
+	expiresInSeconds: number,
+	options: { readonly allowInsecureOrigin?: boolean } = {},
+): Promise<string> {
+	return await presign('PUT', request, credentials, scope, at, expiresInSeconds, options)
+}
+
+async function presign(
+	method: 'GET' | 'PUT',
+	request: { readonly origin: string; readonly path: string },
+	credentials: SigningCredentials,
+	scope: SigningScope,
+	at: Date,
+	expiresInSeconds: number,
+	options: { readonly allowInsecureOrigin?: boolean },
+): Promise<string> {
 	checkScopeAndCredentials(scope, credentials)
 	if (!Number.isInteger(expiresInSeconds) || expiresInSeconds < 1 || expiresInSeconds > MAX_PRESIGNED_SECONDS) refuse('the expiry is out of bounds')
 	const { accessKeyId, secretAccessKey, sessionToken } = credentials
@@ -255,7 +282,7 @@ export async function presignGet(
 	]
 	if (sessionToken !== undefined) query.push(['X-Amz-Security-Token', sessionToken])
 	const search = canonicalQuery(query)
-	const canonical = canonicalText('GET', path, search, { host: url.host }, 'UNSIGNED-PAYLOAD')
+	const canonical = canonicalText(method, path, search, { host: url.host }, 'UNSIGNED-PAYLOAD')
 	const signed = await signature(secretAccessKey, date, signedScope, await stringToSign(stamp, signedScope, canonical.text))
 	return `${url.origin}${path}?${search}&X-Amz-Signature=${signed}`
 }

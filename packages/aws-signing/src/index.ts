@@ -17,6 +17,7 @@ export {
 	encodeRfc3986,
 	MAX_PRESIGNED_SECONDS,
 	presignGet,
+	presignPut,
 	sha256Hex,
 	type SignableRequest,
 	signature,

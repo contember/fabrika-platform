@@ -516,6 +516,10 @@ this one import.
   `refusal` answers `too_large` above R2's single-upload limit, since `CopyObject`'s own is undocumented and
   `files-relocation.live.test.ts` (`FABRIKA_LIVE_CF_R2_*`, run 2026-12-02) did not reach it, and `unaddressable` for a
   key the signer refuses.
+- **An import's dump reaches the files bucket through `dumpUploads`** (`src/dump-uploads.ts`, ADR-0098): a presigned
+  `PUT` of one key (`R2S3Client.presignPut`, `@fabrika/aws-signing`'s `presignPut`, with the credentials derived from
+  the account token, valid as long as Control asks) and a read of it bounded in bytes (`ProviderDumpUploads.read`), no
+  redirect followed. The URL is a credential: Control hands it to the caller who asked and puts it nowhere else.
 - **A relocated files bucket is bound by Control's pointer alone** (ADR-0070 §12): `ProviderDeployInput.filesLocation`,
   `CloudflareRunnerJob.filesLocation`, `FABRIKA_RUNNER_FILES_LOCATION`, then `withApplicationRuntime` binds
   `<env>-<app>-files-<location>` (`src/files-bucket.ts`) and the bounds refuse any other `FABRIKA_FILES` bucket. Absent,

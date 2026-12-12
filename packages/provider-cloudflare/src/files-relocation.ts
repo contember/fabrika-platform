@@ -5,7 +5,7 @@
 // quotes one, nor a response body that could echo one.
 
 import { OPS_STATE_KEY } from '@fabrika/auth-core'
-import { sha256Hex, type SignableRequest, type SigningCredentials, signRequest } from '@fabrika/aws-signing'
+import { presignPut, sha256Hex, type SignableRequest, type SigningCredentials, signRequest } from '@fabrika/aws-signing'
 import {
 	isRefusalForGood,
 	type ProviderFilesObject,
@@ -64,6 +64,8 @@ export interface R2S3Request {
 /** R2's S3 API signed with the S3 credentials of the account token; a redirect is refused, any other answer returned. */
 export interface R2S3Client {
 	send(request: R2S3Request, signal: AbortSignal): Promise<Response>
+	/** A presigned `PUT` of `key` in `bucket`, valid `expiresInSeconds` from now. The URL is a credential. */
+	presignPut(bucket: string, key: string, expiresInSeconds: number, signal: AbortSignal): Promise<string>
 }
 
 /**
@@ -111,7 +113,21 @@ function assertBucket(bucket: string): void {
 /** The S3 client of one account; the credentials are derived once, on the first request. */
 export function createR2S3Client(options: WorkerSecretsOptions): R2S3Client {
 	let credentials: SigningCredentials | null = null
+	const origin = () => `https://${options.accountId}.r2.cloudflarestorage.com`
 	return {
+		async presignPut(bucket, key, expiresInSeconds, signal) {
+			if (!ACCOUNT_ID.test(options.accountId)) throw new Error('cloudflare: the account id is not one')
+			assertBucket(bucket)
+			assertSignableKey(key)
+			credentials ??= await deriveCredentials(options, signal)
+			return await presignPut(
+				{ origin: origin(), path: `/${bucket}/${key}` },
+				credentials,
+				{ region: 'auto', service: 's3' },
+				new Date(),
+				expiresInSeconds,
+			)
+		},
 		async send(request, signal) {
 			if (!ACCOUNT_ID.test(options.accountId)) throw new Error('cloudflare: the account id is not one')
 			assertBucket(request.bucket)
@@ -120,7 +136,7 @@ export function createR2S3Client(options: WorkerSecretsOptions): R2S3Client {
 			const signed = await signRequest(
 				{
 					method: request.method,
-					origin: `https://${options.accountId}.r2.cloudflarestorage.com`,
+					origin: origin(),
 					path: request.key === undefined ? `/${request.bucket}` : `/${request.bucket}/${request.key}`,
 					...(request.query === undefined ? {} : { query: request.query }),
 					...(request.headers === undefined ? {} : { headers: request.headers }),
@@ -151,7 +167,7 @@ export function createR2S3Client(options: WorkerSecretsOptions): R2S3Client {
  * A refused S3 request: its status and S3's error code, never the message, which may quote the request. A 4xx other than
  * a timeout or a throttle is a refusal a retry does not change.
  */
-async function refused(what: string, response: Response): Promise<never> {
+export async function refused(what: string, response: Response): Promise<never> {
 	const text = await response.text().catch(() => '')
 	const code = /<Code>([A-Za-z]{1,64})<\/Code>/.exec(text)?.[1] ?? null
 	const { status } = response
