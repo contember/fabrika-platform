@@ -978,6 +978,20 @@ describe('following a running operation', () => {
 		])
 	})
 
+	test('an import shows its own steps, ending once the clone serves', () => {
+		const html = renderToStaticMarkup(<OperationProgress operation={restore({ kind: 'import', step: 'import' })} />)
+		expect(stepRows(html)).toEqual([
+			['list', 'done'],
+			['restrict', 'done'],
+			['backup', 'done'],
+			['verify', 'done'],
+			['import', 'current'],
+			['promote', 'pending'],
+			['point', 'pending'],
+			['serve', 'pending'],
+		])
+	})
+
 	test('a restore that failed before the clone served shows the way back to the original', () => {
 		const back = restore({ step: 'revert', state: 'running', errorCode: null })
 		expect(renderToStaticMarkup(<RestoreSituation operation={back} />)).toContain('putting the original back')

@@ -724,7 +724,8 @@ other environment, before the provider prepares anything, and the write maps a r
 - **An import is a side restore from an uploaded dump (`startImport`, `data.start` kind `import`; `src/data-import.ts`,
   ADR-0099).** `data.imports.upload` (`src/api/data-import.ts`, `data.manage`) assigns the dump id and answers two
   presigned `PUT` links into the files bucket from the provider's `dumpUploads`; the links are credentials, in the
-  answer only, and a provider error is a bare 502. The start is refused on a protected environment, always becomes an
+  answer only, and a provider error is a bare 502. The hand-out is audited without them before they leave; a failed
+  audit hands out none. The start is refused on a protected environment, always becomes an
   approval request for a caller that is not a person in the console (`DirectWrite.alwaysWaits`), and needs
   `data.content.write` granted globally from the person who starts or approves it (`refuseApprover`). It records a
   `restore` with `import_dump` and `import_digest` (migration `0061`), whose DTO reads as kind `import`. An application

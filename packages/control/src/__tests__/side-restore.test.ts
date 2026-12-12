@@ -1464,10 +1464,16 @@ for (const backend of backends) {
 			test('data.imports.upload hands two URLs into the files bucket under the dump Control assigns, never on a protected environment', async () => {
 				const f = await open()
 				await f.deployFirst()
+				const audited: unknown[] = []
+				let auditFails = false
 				const call = async () => {
+					const auth = authWithPermissions([{ action: 'data.manage', scope: { type: 'app', value: APP } }])
 					const deps: ControlRpcDeps = {
 						repositories: f.b.repositories,
-						auth: authWithPermissions([{ action: 'data.manage', scope: { type: 'app', value: APP } }]),
+						auth: {
+							...auth,
+							audit: (event) => (auditFails ? Promise.reject(new Error('audit down')) : Promise.resolve(void audited.push(event))),
+						},
 						queue: { send: () => Promise.resolve() },
 						logs: { get: () => Promise.resolve(null) },
 						provider: f.provider,
@@ -1489,6 +1495,15 @@ for (const backend of backends) {
 					contractDigest: expect.stringMatching(/^sha256:/),
 				})
 				expect(keys.manifest).toBe(`__fabrika/backups/import/${dump}/manifest.json`)
+				// The hand-out is audited, without the links: they are credentials.
+				expect(audited).toEqual([expect.objectContaining({ action: 'data.imports.upload', metadata: expect.objectContaining({ dump }) })])
+				expect(JSON.stringify(audited)).not.toContain(IMPORT_BUCKET)
+				// A failed audit hands out no link.
+				auditFails = true
+				const unaudited = await call()
+				expect(unaudited.status).toBe(500)
+				expect(JSON.stringify(unaudited.body)).not.toContain(IMPORT_BUCKET)
+				auditFails = false
 				await fixtureProtect(f.b.repositories.registry, f.locks, TARGET, true)
 				expect((await call()).status).toBe(409)
 			})

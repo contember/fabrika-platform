@@ -1,6 +1,6 @@
 // `data.imports.upload` (ADR-0098): where a dump the environment did not take is uploaded before an import of it. Control
 // assigns the dump id and hands two presigned PUT URLs into the environment's files bucket, under a key no deploy lists.
-// The URLs are credentials: they go to the caller in the answer and nowhere else.
+// The URLs are credentials: they go to the caller in the answer and nowhere else, never the audit row.
 
 import { CONTROL_ACTIONS, type DataImportUploadDto } from '@fabrika/control-contract'
 import { uuidv7 } from '@fabrika/platform'
@@ -31,14 +31,20 @@ export async function dataImportUploadUseCase(
 	const seconds = Math.floor((expiresAt - (c.now ?? Date.now)()) / 1000)
 	if (seconds <= 0) fail(500, 'the upload window closed before it was issued')
 	const keys = importDumpKeys(dump)
+	let urls: readonly [string, string]
 	try {
-		const [dataUrl, manifestUrl] = await Promise.all([
-			uploads.uploadUrl(bucket, keys.data, seconds, c.signal),
-			uploads.uploadUrl(bucket, keys.manifest, seconds, c.signal),
-		])
-		return { dump, dataUrl, manifestUrl, expiresAt, contractDigest: access.contractDigest }
+		urls = await Promise.all([uploads.uploadUrl(bucket, keys.data, seconds, c.signal), uploads.uploadUrl(bucket, keys.manifest, seconds, c.signal)])
 	} catch {
 		// The provider's error may quote what it signed with; only the fact leaves.
 		fail(502, "the provider could not issue an upload into the environment's files bucket")
 	}
+	// Audited before the links leave, without them: links the audit did not record are never handed out, and die unused.
+	await c.auth.audit({
+		action: 'data.imports.upload',
+		resourceType: 'app_env',
+		resourceId: `${input.appId}/${input.env}`,
+		metadata: { appId: input.appId, env: input.env, dump, expiresAt },
+	})
+	const [dataUrl, manifestUrl] = urls
+	return { dump, dataUrl, manifestUrl, expiresAt, contractDigest: access.contractDigest }
 }
