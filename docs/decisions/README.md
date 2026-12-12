@@ -120,3 +120,4 @@ a commit message suffices.
 | [0095](0095-what-an-aws-installation-pays-for-at-rest.md)                                          | What an AWS installation pays for at rest: its own CloudTrail trail a required choice; the two balancers stay (proposed) |
 | [0096](0096-the-azure-provider-calls-azure-without-the-sdk.md)                                     | The Azure provider calls Azure without the SDK (proposed)                                                                |
 | [0097](0097-an-application-calls-a-private-service-container-the-platform-owns.md)                 | An application calls a private service container that the platform owns                                                  |
+| [0098](0098-an-application-on-a-foreign-runtime-owns-its-database.md)                              | An application on a foreign runtime may run behind the platform and owns its database (proposed)                         |
