@@ -3,7 +3,8 @@
 **Status of the idea.** Researched on 2026-11-24 from the code at `11e8da5bf` and each vendor's official documentation
 and price lists. Nothing deployed, no cloud account touched. Not decided. Each cloud has its own page with the mapping,
 the reasons and the checklist: [AWS](aws-provider.md), [Azure](azure-provider.md), [Google Cloud](gcp-provider.md).
-This page puts them side by side and lists the provider-neutral work all three need first.
+This page puts them side by side and lists the provider-neutral work all three need first. A smaller cloud,
+[Fly.io](fly-provider.md), was analysed later against the same prerequisites.
 
 ## Side by side
 
