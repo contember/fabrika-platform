@@ -38,6 +38,7 @@ export {
 	type TextareaProps,
 } from './inputs'
 export { type Gap, Inline, type InlineProps, Stack, type StackProps } from './layout'
+export { NavDrawer, type NavDrawerProps } from './NavDrawer'
 export { PageHeader, type PageHeaderProps } from './PageHeader'
 export { Progress, type ProgressProps } from './Progress'
 export {

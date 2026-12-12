@@ -1,6 +1,6 @@
-import { type MouseEvent, type ReactNode, useEffect, useId, useState } from 'react'
+import { type ReactNode, useCallback, useId, useState } from 'react'
 import { classNames } from './class-names'
-import { Dialog } from './Dialog'
+import { NavDrawer } from './NavDrawer'
 import { CountBadge } from './states'
 
 export interface NavItem {
@@ -113,27 +113,8 @@ export function AppShell({
 }: AppShellProps) {
 	const [menuOpen, setMenuOpen] = useState(false)
 	const drawerId = useId()
-	const closeMenu = () => setMenuOpen(false)
-	// Following any link in the drawer (an item, or a brand that links to the start page) closes it; opening one in a new tab does not.
-	const closeOnFollowedLink = (event: MouseEvent<HTMLElement>) => {
-		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-		const link = event.target instanceof Element ? event.target.closest('a[href]') : null
-		if (link === null || link.hasAttribute('download')) return
-		const target = link.getAttribute('target')
-		if (target === null || target === '' || target === '_self') closeMenu()
-	}
+	const closeMenu = useCallback(() => setMenuOpen(false), [])
 	const showTopBar = topBar !== false && (user !== undefined || actions !== undefined)
-
-	// A screen that widens past the breakpoint shows the sidebar: the drawer would only hold the page locked behind it.
-	useEffect(() => {
-		if (!menuOpen) return
-		const narrow = window.matchMedia(NARROW_SCREEN)
-		const onChange = () => {
-			if (!narrow.matches) setMenuOpen(false)
-		}
-		narrow.addEventListener('change', onChange)
-		return () => narrow.removeEventListener('change', onChange)
-	}, [menuOpen])
 
 	return (
 		<div className={classNames('fui-app', 'fui-shell', navStyle === 'filled' && 'fui-shell--nav-filled', className)}>
@@ -163,19 +144,17 @@ export function AppShell({
 				</header>
 				<main className="fui-shell__main">{children}</main>
 			</div>
-			<Dialog
+			<NavDrawer
 				open={menuOpen}
-				placement="left"
 				id={drawerId}
-				title={<span onClick={closeOnFollowedLink}>{brand}</span>}
+				title={brand}
 				onClose={closeMenu}
 				closeLabel={closeMenuLabel}
 				className="fui-shell__drawer"
+				narrowScreen={NARROW_SCREEN}
 			>
-				<div onClick={closeOnFollowedLink}>
-					<NavList nav={nav} label={navLabel} />
-				</div>
-			</Dialog>
+				<NavList nav={nav} label={navLabel} />
+			</NavDrawer>
 		</div>
 	)
 }
