@@ -1387,7 +1387,7 @@ for (const backend of backends) {
 				// A key holding everything still asks: the environment is not protected, and the import waits all the same.
 				const asked = await call([grant('data.manage'), { action: 'data.content.write', scope: null }], true)
 				expect(asked.status).toBe(409)
-				expect(String(asked.body.error)).toContain('https://console.test/approvals/requests/')
+				expect(JSON.stringify(asked.body)).toContain('https://console.test/approvals/requests/')
 				expect(await f.operations()).toEqual([])
 				// A person in the console without the global content grant is refused.
 				expect((await call([grant('data.manage')], false)).status).toBe(403)
@@ -1426,7 +1426,8 @@ for (const backend of backends) {
 				}
 				const answer = await call()
 				expect(answer.status).toBe(200)
-				const dump: string = answer.body.dump
+				const body = answer.body
+				const dump = typeof body === 'object' && body !== null && 'dump' in body && typeof body.dump === 'string' ? body.dump : ''
 				const keys = importDumpKeys(dump)
 				expect(answer.body).toMatchObject({
 					dataUrl: expect.stringContaining(`${IMPORT_BUCKET}/${keys.data}`),
