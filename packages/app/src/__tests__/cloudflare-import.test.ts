@@ -30,6 +30,7 @@ import {
 	type OpsDumpValue,
 	type OpsExportPartAck,
 	type OpsExportScope,
+	opsImportDigest,
 	type OpsImportRequest,
 	opsKeyDigest,
 	type OpsPublishedState,
@@ -463,13 +464,15 @@ describe('a consistent backup', () => {
 
 	test('begin answers the rows the migrations wrote into each table only when asked, and a retry answers the same', async () => {
 		const objects = new Map<string, Uint8Array>()
-		const seeding = [...APP_MIGRATIONS, { name: '0004_seed.sql', sql: `INSERT INTO employees (id, name) VALUES (100, 'seed'), (101, 'seed');` }]
+		// The second row's manager is a deferred column, which `begin` sets NULL after it read the rows.
+		const seed = `INSERT INTO employees (id, name, manager_id) VALUES (100, 'seed', NULL), (101, 'seed', 100);`
+		const seeding = [...APP_MIGRATIONS, { name: '0004_seed.sql', sql: seed }]
 		const seeded = objectStorage()
 		await migrateSqlite(
 			{ exec: (query, ...bindings) => seeded.storage.sql.exec(query, ...bindings), transactionSync: (fn) => seeded.storage.transactionSync(fn) },
 			release(seeding),
 		)
-		writeDump(objects, seeded.storage)
+		const manifest = writeDump(objects, seeded.storage)
 		const target = freshTarget(objects, { migrations: release(seeding) })
 		const ledger = seeded.storage.sql.exec('SELECT name FROM fabrika_migrations').toArray().length
 
@@ -477,13 +480,32 @@ describe('a consistent backup', () => {
 		const again = parseOpsImportBeginAck((await step(target, { ...scope(), step: 'begin', seeded: true })).body)
 		const plain = parseOpsImportBeginAck((await step(target, { ...scope(), step: 'begin' })).body)
 
-		expect(first?.seeded).toContainEqual({ name: 'employees', rows: 2 })
-		expect(first?.seeded).toContainEqual({ name: 'notes', rows: 0 })
+		// The same rows hash as an export of them states: the seeded source's own manifest.
+		const employees = manifest.tables.find((table) => table.name === 'employees')
+		if (employees === undefined) throw new Error('the dump lists no employees')
+		expect(first?.seeded).toContainEqual({ name: 'employees', rows: 2, hash: employees.hash })
+		expect(first?.seeded).toContainEqual({ name: 'notes', rows: 0, hash: OPS_EMPTY_TABLE_HASH })
 		expect(first?.seeded?.find((table) => table.name === 'fabrika_migrations')?.rows).toBe(ledger)
 		expect(first?.seeded?.map((table) => table.name)).not.toContain('fabrika_job_leases')
 		expect(again).toEqual(first)
 		expect(plain).toEqual({ step: 'begin', parts: 1 })
 		expect(one(target.storage, 'SELECT count(*) FROM employees')).toBe(0)
+	})
+
+	test('a step that names a digest runs only on the manifest with that digest', async () => {
+		const objects = new Map<string, Uint8Array>()
+		const source = await sourceDatabase()
+		const manifest = writeDump(objects, source.storage)
+		const target = freshTarget(objects)
+		const other = 'f'.repeat(64)
+
+		expect(await refusal(target, { ...scope(), step: 'begin', digest: other })).toEqual({ refused: 'digest_mismatch', table: null })
+		expect(one(target.storage, `SELECT count(*) FROM sqlite_schema WHERE name = 'employees'`)).toBe(0)
+		const digest = opsImportDigest(manifest)
+		expect(parseOpsImportBeginAck((await step(target, { ...scope(), step: 'begin', digest })).body)).toEqual({ step: 'begin', parts: 1 })
+		expect(await refusal(target, { ...scope(), step: 'part', part: 1, digest: other })).toEqual({ refused: 'digest_mismatch', table: null })
+		expect(one(target.storage, 'SELECT count(*) FROM employees')).toBe(0)
+		expect(parseOpsImportPartAck((await step(target, { ...scope(), step: 'part', part: 1, digest })).body)).toMatchObject({ part: 1 })
 	})
 
 	test('a dump of a SQLite file imports, its rows keeping their keys, and the file is left unchanged', async () => {

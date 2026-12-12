@@ -119,7 +119,8 @@ src/
                       complete with the manifest; reads sqlite_schema and the PRAGMAs, never boots the application
     import.ts         the ops operation `import` (ADR-0070 §6): a consistent backup loaded into a fresh object step by
                       step; the import marker in KV commits with each step's rows; `begin` with `seeded` answers the
-                      rows the clone's migrations wrote before it clears them (ADR-0099)
+                      count and hash of the rows the clone's migrations wrote before it changes any; a step that names
+                      `digest` runs only on a manifest with that `opsImportDigest` (ADR-0099)
     restore.ts        the original object's point-in-time restore (ADR-0070 §9): prepare keeps the operation's
                       sentinel and bookmarks under its own KV key, arm arms the restore and resets the object in the
                       barrier's turn, verify reads the sentinel; a step naming a migration record is the in-place

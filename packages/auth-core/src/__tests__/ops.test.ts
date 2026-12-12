@@ -1094,6 +1094,17 @@ describe('the import request', () => {
 		expect(parseOpsImportRequest({ ...part, seeded: true })).toBeNull()
 	})
 
+	test('every step but discard may name the approved digest, as 64 lowercase hex', () => {
+		const digest = 'a'.repeat(64)
+		for (const request of [begin, seeding, part, link, verify, complete]) {
+			expect(parseOpsImportRequest({ ...request, digest })).toEqual({ ...request, digest })
+			for (const wrong of ['A'.repeat(64), 'a'.repeat(63), null, 1]) {
+				expect(parseOpsImportRequest({ ...request, digest: wrong })).toBeNull()
+			}
+		}
+		expect(parseOpsImportRequest({ ...discard, digest })).toBeNull()
+	})
+
 	test('refuses an unknown key, a wrong type and a missing field at every step', () => {
 		const bodies = [
 			...variants(begin, { object: 'Rehearsal', generation: null, source: 'application', step: 'load' }),
@@ -1122,16 +1133,19 @@ describe('the import answers', () => {
 	})
 
 	test("begin answers the migrations' rows of each table when asked, each table once", () => {
-		const ack: OpsImportBeginAck = { step: 'begin', parts: 2, seeded: [{ name: 'authors', rows: 2 }, { name: 'books', rows: 0 }] }
+		const hash = 'b'.repeat(64)
+		const authors = { name: 'authors', rows: 2, hash }
+		const ack: OpsImportBeginAck = { step: 'begin', parts: 2, seeded: [authors, { name: 'books', rows: 0, hash: OPS_EMPTY_TABLE_HASH }] }
 		expect(parseOpsImportBeginAck(ack)).toEqual(ack)
 		expect(parseOpsImportBeginAck({ ...ack, seeded: [] })).toEqual({ ...ack, seeded: [] })
 		const refused = [
 			{ ...ack, seeded: null },
-			{ ...ack, seeded: [{ name: 'authors', rows: -1 }] },
-			{ ...ack, seeded: [{ name: 'authors', rows: 1.5 }] },
-			{ ...ack, seeded: [{ name: 'authors' }] },
-			{ ...ack, seeded: [{ name: 'authors', rows: 1, extra: true }] },
-			{ ...ack, seeded: [{ name: 'authors', rows: 1 }, { name: 'authors', rows: 2 }] },
+			{ ...ack, seeded: [{ ...authors, rows: -1 }] },
+			{ ...ack, seeded: [{ ...authors, rows: 1.5 }] },
+			{ ...ack, seeded: [{ name: 'authors', rows: 2 }] },
+			{ ...ack, seeded: [{ ...authors, hash: 'B'.repeat(64) }] },
+			{ ...ack, seeded: [{ ...authors, extra: true }] },
+			{ ...ack, seeded: [authors, { ...authors, rows: 1 }] },
 		]
 		for (const body of refused) {
 			expect(parseOpsImportBeginAck(body)).toBeNull()

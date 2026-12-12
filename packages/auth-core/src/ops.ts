@@ -1003,16 +1003,22 @@ export interface OpsDumpSource {
 	readonly dump: string
 }
 
-/** What every import step names: the fresh target, published `inspect` under the operation's generation, and the backup. */
+/**
+ * What every import step names: the fresh target, published `inspect` under the operation's generation, and the backup.
+ * `digest`, when named, is the `opsImportDigest` a person approved: the object refuses the step with `digest_mismatch`
+ * unless the manifest it reads has that digest (ADR-0098). An older importer refuses the key.
+ */
 export interface OpsImportScope {
 	readonly object: string
 	readonly generation: number
 	readonly source: OpsDumpSource
+	readonly digest?: string
 }
 
 /**
  * Verifies the manifest, checks the target is fresh, and migrates it to the manifest's ledger. `seeded` asks for the
- * rows the migrations wrote into each table before `begin` cleared it (ADR-0098); an older importer refuses the key.
+ * rows the migrations wrote into each table before `begin` changed any of them (ADR-0098); an older importer refuses the
+ * key.
  */
 export interface OpsImportBegin extends OpsImportScope {
 	readonly step: 'begin'
@@ -1056,16 +1062,18 @@ export interface OpsImportBeginAck {
 	readonly step: 'begin'
 	readonly parts: number
 	/**
-	 * Only when the request asked for it: each table the migrations wrote rows into before `begin` cleared it, with their
-	 * count, in load order, leaving out the framework's own scheduling and admission tables (`OPS_IMPORT_BOOKKEEPING_TABLES`).
+	 * Only when the request asked for it: every table of the plan with the rows the migrations wrote into it before
+	 * `begin` changed any of them, in load order, leaving out the framework's own scheduling and admission tables
+	 * (`OPS_IMPORT_BOOKKEEPING_TABLES`).
 	 */
 	readonly seeded?: readonly OpsSeededTable[]
 }
 
-/** A table and how many rows the migrations wrote into it. */
+/** A table, how many rows the migrations wrote into it, and their hash as an export's manifest states a table's. */
 export interface OpsSeededTable {
 	readonly name: string
 	readonly rows: number
+	readonly hash: string
 }
 
 /**
@@ -1122,23 +1130,27 @@ export function parseOpsImportRequest(body: unknown): OpsImportRequest | null {
 	if (step === 'discard') return exactKeys(body, ['step', 'object', 'generation']) ? { step, object, generation } : null
 	const source = readSource(prop(body, 'source'))
 	if (source === null) return null
-	const scope = { object, generation, source }
+	const named = prop(body, 'digest')
+	const digest = named === undefined ? undefined : readMatch(named, SHA256_HEX)
+	if (digest === null) return null
+	const scope = { object, generation, source, ...(digest === undefined ? {} : { digest }) }
+	const scopeKeys = digest === undefined ? IMPORT_SCOPE_KEYS : [...IMPORT_SCOPE_KEYS, 'digest']
 	switch (step) {
 		case 'begin': {
 			const seeded = prop(body, 'seeded')
-			if (seeded === undefined) return exactKeys(body, [...IMPORT_SCOPE_KEYS, 'step']) ? { ...scope, step } : null
-			return seeded === true && exactKeys(body, [...IMPORT_SCOPE_KEYS, 'step', 'seeded']) ? { ...scope, step, seeded } : null
+			if (seeded === undefined) return exactKeys(body, [...scopeKeys, 'step']) ? { ...scope, step } : null
+			return seeded === true && exactKeys(body, [...scopeKeys, 'step', 'seeded']) ? { ...scope, step, seeded } : null
 		}
 		case 'complete':
-			return exactKeys(body, [...IMPORT_SCOPE_KEYS, 'step']) ? { ...scope, step } : null
+			return exactKeys(body, [...scopeKeys, 'step']) ? { ...scope, step } : null
 		case 'part':
 		case 'link': {
 			const part = readPartNumber(prop(body, 'part'))
-			return exactKeys(body, [...IMPORT_SCOPE_KEYS, 'step', 'part']) && part !== null ? { ...scope, step, part } : null
+			return exactKeys(body, [...scopeKeys, 'step', 'part']) && part !== null ? { ...scope, step, part } : null
 		}
 		case 'verify': {
 			const cursor = readNullable(prop(body, 'cursor'), readCursor)
-			return exactKeys(body, [...IMPORT_SCOPE_KEYS, 'step', 'cursor']) && cursor !== undefined ? { ...scope, step, cursor } : null
+			return exactKeys(body, [...scopeKeys, 'step', 'cursor']) && cursor !== undefined ? { ...scope, step, cursor } : null
 		}
 		default:
 			return null
@@ -1158,7 +1170,8 @@ export function parseOpsImportBeginAck(body: unknown): OpsImportBeginAck | null 
 function readSeededTable(value: unknown): OpsSeededTable | null {
 	const name = readMatch(prop(value, 'name'), TABLE_NAME)
 	const rows = readCount(prop(value, 'rows'))
-	return exactKeys(value, ['name', 'rows']) && name !== null && rows !== null ? { name, rows } : null
+	const hash = readMatch(prop(value, 'hash'), SHA256_HEX)
+	return exactKeys(value, ['name', 'rows', 'hash']) && name !== null && rows !== null && hash !== null ? { name, rows, hash } : null
 }
 
 export function parseOpsImportPartAck(body: unknown): OpsImportPartAck | null {
@@ -1383,6 +1396,8 @@ export const OPS_DATA_REFUSALS = [
 	'not_rewindable',
 	'version_changed',
 	'wrong_target',
+	// An import step that names an approved digest found a manifest with another one (ADR-0098).
+	'digest_mismatch',
 ] as const
 
 export type OpsDataRefusalReason = (typeof OPS_DATA_REFUSALS)[number]
