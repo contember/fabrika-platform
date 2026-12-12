@@ -156,8 +156,8 @@ to do it.**
     marker is honest. A lint bug or a disguised statement passes.
   - The platform's isolation guarantees for application data (`run_<id>` without DDL, the scoped data layer) do not
     hold; the framework's own guarantees replace them, unverified by the platform.
-  - The egress guard does not hold: the checker's refusal of raw network modules and `Bun.fetch` (rule 9) does not
-    apply, so the application reaches whatever its own code calls.
+  - The egress guard does not hold: it is `@fabrika/app`'s runtime wrapper, which such an application does not run,
+    and the checker's refusal of raw network modules and `Bun.fetch` (rule 9) does not apply.
   - A public endpoint (rule 6) runs with the application's whole data reach. A contract application's public procedure
     runs as its own workload ([ADR-0063](0063-a-public-procedure-runs-as-its-own-workload.md)); here the application's
     own authorization is all that narrows it.
