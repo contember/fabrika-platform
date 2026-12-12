@@ -728,10 +728,11 @@ other environment, before the provider prepares anything, and the write maps a r
   audit hands out none. The start is refused on a protected environment, always becomes an
   approval request for a caller that is not a person in the console (`DirectWrite.alwaysWaits`), and needs
   `data.content.write` granted globally from the person who starts or approves it (`refuseApprover`). It records a
-  `restore` with `import_dump` and `import_digest` (migration `0061`), whose DTO reads as kind `import`. An application
-  pinned before `DATA_IMPORT_SINCE` (`approval/floors.ts`, read from the approved snapshot through
-  `OperationDeploys.approvedFramework`) is refused at the start (`framework_too_old`): its importer would refuse the
-  keys below with the uniform refusal, and the environment would stay frozen. `list` waits until the upload window
+  `restore` with `import_dump` and `import_digest` (migration `0061`), whose DTO reads as kind `import`. The clone runs the
+  newest succeeded run's commit, so an import whose run pins a release before `DATA_IMPORT_SINCE` (`approval/floors.ts`,
+  read from that run's stored snapshot through `OperationDeploys.redeployedFramework`, never the publication, which a
+  failed deploy may have moved) is refused at the start (`framework_too_old`): its importer would refuse the keys below
+  with the uniform refusal, and the environment would stay frozen. `list` waits until the upload window
   closes (`importUploadEnds`), then checks the manifest again (`verifyUploadedImport`: the dump, consistent, the
   approved `opsImportDigest`, the serving object's ledger; else `import_mismatch`). `import` loads
   `__fabrika/backups/import/<dump>/`, every step but `discard` naming the approved digest (the importer's

@@ -24,6 +24,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DATA_IMPORT_SINCE } from '../approval/floors'
 import { startDataOperationKind } from '../approval/requests/kinds/data'
+import { approvedSnapshot } from '../approval/snapshot'
 import { runBackupSchedule } from '../backups'
 import { IMPORT_UPLOAD_WINDOW_MS, importDumpKeys } from '../data-import'
 import {
@@ -248,8 +249,8 @@ for (const backend of backends) {
 			}
 			const state = {
 				serves: true,
-				/** The framework release the approved snapshot pins, as Control reads it; `null`: the snapshot's own. */
-				framework: null as string | null,
+				/** The `@fabrika/app` release the commit's lockfile pins; by default the release whose importer an import needs. */
+				framework: DATA_IMPORT_SINCE.text,
 				/** Where in the object's requests each deploy happened, and the pointer it was handed. */
 				deploys: [] as { at: number; objects: ApplicationObjects | undefined }[],
 				verdict: (_objects: ApplicationObjects | undefined): Verdict => 'succeeded',
@@ -304,8 +305,7 @@ for (const backend of backends) {
 				runLogs: store,
 				commits: memoryCommits({
 					'fabrika.contract.ts': healthOnly(APP),
-					// At the release whose importer an import needs, which the source version may not have reached yet.
-					'bun.lock': frameworkLockfile(DATA_IMPORT_SINCE.text),
+					'bun.lock': frameworkLockfile(state.framework),
 					[`db/migrations/${MIGRATION}`]: 'CREATE TABLE notes (id TEXT PRIMARY KEY);',
 					[`${NEXT_ROOT}/fabrika.contract.ts`]: healthOnly(APP),
 					[`${NEXT_ROOT}/db/migrations/${MIGRATION}`]: 'CREATE TABLE notes (id TEXT PRIMARY KEY);',
@@ -333,7 +333,7 @@ for (const backend of backends) {
 					},
 					deploys: {
 						servesDataOperations: (target) => real.servesDataOperations(target),
-						approvedFramework: (target) => state.framework === null ? real.approvedFramework(target) : Promise.resolve(state.framework),
+						redeployedFramework: (target) => real.redeployedFramework(target),
 						finishRun: (lease, runId, status) => real.finishRun(lease, runId, status),
 						run: async (lease, runId, objects) => {
 							const [operation] = await operations()
@@ -1349,16 +1349,25 @@ for (const backend of backends) {
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 			})
 
-			test('an application pinned before the importer that takes the digest is refused before anything is recorded', async () => {
+			test('an application whose running commit pins a release before the importer that takes the digest is refused before anything is recorded', async () => {
 				const f = await open()
+				f.state.framework = '0.9.0-dev.95'
 				await f.deployFirst()
-				for (const framework of ['0.9.0-dev.95', 'not a release']) {
-					f.state.framework = framework
-					expect((await startUploaded(f)).started).toEqual({ kind: 'refused', reason: 'framework_too_old' })
-				}
+				expect((await startUploaded(f)).started).toEqual({ kind: 'refused', reason: 'framework_too_old' })
+				// A deploy that raises the pin publishes its snapshot and fails: the clone would still run the older commit.
+				f.state.framework = DATA_IMPORT_SINCE.text
+				f.state.verdict = () => 'failed'
+				const failed = await f.run()
+				expect(await executeDeploy(f.runDeps(), { runId: failed })).toMatchObject({ status: 'failed' })
+				f.fake.sent.length = 0
+				const published = await f.b.repositories.registry.getAppEnv(APP, ENV)
+				expect(published === null ? null : approvedSnapshot(published).snapshot.framework).toBe(DATA_IMPORT_SINCE.text)
+				expect((await startUploaded(f)).started).toEqual({ kind: 'refused', reason: 'framework_too_old' })
 				expect(await f.operations()).toEqual([])
 				expect(f.fake.sent).toEqual([])
-				f.state.framework = '0.9.0-dev.96'
+				// Once a deploy of it succeeded, the clone runs it.
+				f.state.verdict = () => 'succeeded'
+				await f.deployFirst()
 				expect((await startUploaded(f)).started).toMatchObject({ kind: 'started' })
 			})
 

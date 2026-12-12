@@ -49,7 +49,9 @@ We will import a dump that the environment did not take, as a side restore whose
    - The application must pin a framework release at or after `DATA_IMPORT_SINCE` (`0.9.0-dev.96`), whose importer
      takes the keys below. An older importer refuses an unknown key with the uniform refusal, which Control reads as an
      object that does not answer, so the operation would stay running with the environment frozen. The start refuses
-     such an application (`framework_too_old`), reading the release from the approved snapshot.
+     such an application (`framework_too_old`). It reads the release from the stored snapshot of the run the clone
+     redeploys, the environment's newest succeeded run, never from the publication: a deploy that raised the pin and
+     failed still published its snapshot.
    - The manifest is read and checked at the start, and again once the upload window has closed. The `list` step
      waits for that. Each check requires: the manifest is there and parses; it names `import` and this dump; it is
      consistent; its digest is the approved one; its ledger equals the serving object's (`inspect`). A mismatch fails

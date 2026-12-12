@@ -182,8 +182,11 @@ export interface OperationDeployed {
 export interface OperationDeploys {
 	/** Whether the environment has a domain and its approved release is one the provider serves the data operations at. */
 	servesDataOperations(target: OpsTarget): Promise<boolean>
-	/** The framework release the environment's approved snapshot pins; `undefined` when it records none. */
-	approvedFramework(target: OpsTarget): Promise<string | undefined>
+	/**
+	 * The framework release the run a restore's deploys redeploy pins (`redeployable`), from its stored snapshot: the clone
+	 * runs that release, which a failed deploy's publication may not be. `undefined` when there is none or it records none.
+	 */
+	redeployedFramework(target: OpsTarget): Promise<string | undefined>
 	/**
 	 * Runs the pending run `runId` under `lease` with `pointer` written over the recorded one, and settles it as far as it
 	 * can. Answers whether this deploy's provider confirmed that nothing runs the version it replaced (`replacedRunning`);
@@ -718,7 +721,7 @@ export async function startImport(deps: DataOperationDeps, input: StartImportInp
 		if ((await recordedMaintenance(deps, input)) !== 'open') return { kind: 'refused', reason: 'not_open' }
 		if ((await redeployable(deps, input)) === null) return { kind: 'refused', reason: 'nothing_deployed' }
 		if (!(await deploys.servesDataOperations(input))) return { kind: 'refused', reason: 'not_served' }
-		if (!importsDumps(await deploys.approvedFramework(input))) return { kind: 'refused', reason: 'framework_too_old' }
+		if (!importsDumps(await deploys.redeployedFramework(input))) return { kind: 'refused', reason: 'framework_too_old' }
 		const objects = await recordedObjects(deps, input)
 		if (objects.objects.length >= MAX_APPLICATION_OBJECTS) return { kind: 'refused', reason: 'too_many_objects' }
 		const probe = await driver.inspect()
