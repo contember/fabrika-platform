@@ -111,6 +111,11 @@
 			"bun": "./src/agent-skill.ts",
 			"types": "./src/agent-skill.ts",
 			"default": "./src/agent-skill.ts"
+		},
+		"./dump": {
+			"bun": "./src/dump-file.ts",
+			"types": "./src/dump-file.ts",
+			"default": "./src/dump-file.ts"
 		}
 	},
 	"scripts": {

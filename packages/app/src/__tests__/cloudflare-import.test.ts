@@ -16,6 +16,7 @@ import {
 	OPS_DUMP_PART_MAX_RAW_BYTES,
 	OPS_DUMP_PART_SIZE,
 	OPS_EMPTY_TABLE_HASH,
+	OPS_IMPORT_OBJECT,
 	OPS_STALE_STATUS,
 	opsDumpColumnProjection,
 	type OpsDumpCursor,
@@ -54,6 +55,8 @@ import { migrateSqlite, type SqliteMigrationBundle } from '@fabrika/db/sqlite-mi
 import { Database as BunDatabase } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createTestEnv, type TestEnv } from 'lopata/testing'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
 import { applicationMigrations } from '../build'
@@ -64,6 +67,7 @@ import { describeDumpSchema, IMPORT_MARKER_KEY, importStep, type ImportStorage, 
 import { MaintenanceBarrier } from '../cloudflare/maintenance'
 import { CLOUDFLARE_FILES_BINDING } from '../cloudflare/names'
 import { OPS_ENDPOINT, type OpsTarget } from '../cloudflare/ops'
+import { dumpSqliteFile, FILE_BOOKMARK } from '../dump-file'
 import { notesApp as fixtureApp } from './cloudflare-fixture/src/app'
 import type { NotesWorld } from './cloudflare-fixture/src/world'
 import { frameworkEnvFor, keepingProcessEnvironment, keySource, ORIGIN, PROXY_SECRET, workloadTokensFor } from './fixtures/implement/harness'
@@ -350,27 +354,27 @@ async function refusal(target: Target, request: OpsImportRequest): Promise<unkno
 }
 
 /** Every step Control drives, each answer parsed by the wire's parser; the tables `verify` reported. */
-async function importAll(target: Target): Promise<OpsDumpTable[]> {
-	const begun = parseOpsImportBeginAck((await step(target, { ...scope(), step: 'begin' })).body)
+async function importAll(target: Target, source: OpsDumpSource = SOURCE): Promise<OpsDumpTable[]> {
+	const begun = parseOpsImportBeginAck((await step(target, { ...scope(source), step: 'begin' })).body)
 	if (begun === null) throw new Error('begin did not answer its acknowledgement')
 	const linked: number[] = []
 	for (let part = 1; part <= begun.parts; part++) {
-		const loaded = parseOpsImportPartAck((await step(target, { ...scope(), step: 'part', part })).body)
+		const loaded = parseOpsImportPartAck((await step(target, { ...scope(source), step: 'part', part })).body)
 		expect(loaded).not.toBeNull()
 		if ((loaded?.deferred ?? 0) > 0) linked.push(part)
 	}
 	for (const part of linked) {
-		expect(parseOpsImportLinkAck((await step(target, { ...scope(), step: 'link', part })).body)).not.toBeNull()
+		expect(parseOpsImportLinkAck((await step(target, { ...scope(source), step: 'link', part })).body)).not.toBeNull()
 	}
 	const verified: OpsDumpTable[] = []
 	let cursor: OpsDumpCursor | null = null
 	do {
-		const answer = parseOpsImportVerifyAck((await step(target, { ...scope(), step: 'verify', cursor })).body)
+		const answer = parseOpsImportVerifyAck((await step(target, { ...scope(source), step: 'verify', cursor })).body)
 		if (answer === null) throw new Error('verify did not answer its acknowledgement')
 		verified.push(...answer.tables)
 		cursor = answer.next
 	} while (cursor !== null)
-	expect(parseOpsImportCompleteAck((await step(target, { ...scope(), step: 'complete' })).body)).toEqual({ step: 'complete', source: SOURCE })
+	expect(parseOpsImportCompleteAck((await step(target, { ...scope(source), step: 'complete' })).body)).toEqual({ step: 'complete', source })
 	return verified
 }
 
@@ -455,6 +459,64 @@ describe('a consistent backup', () => {
 		expect(one(target.storage, 'SELECT count(*) FROM fabrika_migrations')).toBe(0)
 		expect(one(target.storage, `SELECT count(*) FROM sqlite_schema WHERE type = 'trigger'`)).toBe(0)
 		expect(await importAll(target)).toHaveLength(tablesOf(source.storage).length)
+	})
+
+	test('begin answers the rows the migrations wrote into each table only when asked, and a retry answers the same', async () => {
+		const objects = new Map<string, Uint8Array>()
+		const seeding = [...APP_MIGRATIONS, { name: '0004_seed.sql', sql: `INSERT INTO employees (id, name) VALUES (100, 'seed'), (101, 'seed');` }]
+		const seeded = objectStorage()
+		await migrateSqlite(
+			{ exec: (query, ...bindings) => seeded.storage.sql.exec(query, ...bindings), transactionSync: (fn) => seeded.storage.transactionSync(fn) },
+			release(seeding),
+		)
+		writeDump(objects, seeded.storage)
+		const target = freshTarget(objects, { migrations: release(seeding) })
+		const ledger = seeded.storage.sql.exec('SELECT name FROM fabrika_migrations').toArray().length
+
+		const first = parseOpsImportBeginAck((await step(target, { ...scope(), step: 'begin', seeded: true })).body)
+		const again = parseOpsImportBeginAck((await step(target, { ...scope(), step: 'begin', seeded: true })).body)
+		const plain = parseOpsImportBeginAck((await step(target, { ...scope(), step: 'begin' })).body)
+
+		expect(first?.seeded).toContainEqual({ name: 'employees', rows: 2 })
+		expect(first?.seeded).toContainEqual({ name: 'notes', rows: 0 })
+		expect(first?.seeded?.find((table) => table.name === 'fabrika_migrations')?.rows).toBe(ledger)
+		expect(first?.seeded?.map((table) => table.name)).not.toContain('fabrika_job_leases')
+		expect(again).toEqual(first)
+		expect(plain).toEqual({ step: 'begin', parts: 1 })
+		expect(one(target.storage, 'SELECT count(*) FROM employees')).toBe(0)
+	})
+
+	test('a dump of a SQLite file imports, its rows keeping their keys, and the file is left unchanged', async () => {
+		const source = await sourceDatabase()
+		const directory = mkdtempSync(join(tmpdir(), 'fabrika-dump-file-'))
+		try {
+			const path = join(directory, 'object.sqlite')
+			writeFileSync(path, source.database.serialize())
+			const before = readFileSync(path)
+
+			const dumped = await dumpSqliteFile(path, `sha256:${'b'.repeat(64)}`)
+
+			expect(readFileSync(path).equals(before)).toBe(true)
+			expect(dumped.manifest).toMatchObject({ object: OPS_IMPORT_OBJECT, consistent: true, bookmark: FILE_BOOKMARK })
+			const objects = new Map<string, Uint8Array>()
+			const ref = { object: OPS_IMPORT_OBJECT, dump: dumped.manifest.dump, consistent: true }
+			objects.set(OPS_DUMP_KEY(ref, 'data'), dumped.data)
+			objects.set(OPS_DUMP_KEY(ref, 'manifest'), new TextEncoder().encode(JSON.stringify(dumped.manifest)))
+			const target = freshTarget(objects)
+
+			const verified = await importAll(target, { object: OPS_IMPORT_OBJECT, dump: dumped.manifest.dump })
+
+			expect(verified).toEqual([...dumped.manifest.tables])
+			expect(tablesOf(target.storage)).toEqual(tablesOf(source.storage))
+			expect(one(target.storage, `SELECT CAST(big AS TEXT) FROM notes WHERE id = 4`)).toBe(BEYOND_DOUBLE)
+			expect(target.storage.sql.exec('SELECT id, manager_id FROM employees ORDER BY id').toArray()).toEqual([
+				{ id: 1, manager_id: 3 },
+				{ id: 2, manager_id: 1 },
+				{ id: 3, manager_id: 2 },
+			])
+		} finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
 	})
 })
 

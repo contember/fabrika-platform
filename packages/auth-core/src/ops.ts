@@ -831,6 +831,21 @@ export interface OpsDumpManifest {
 }
 
 /**
+ * The object name an imported dump lies under (ADR-0098): `__fabrika/backups/import/<dump>/`. No deploy lists an object
+ * of that name, so no backup Control takes lies there.
+ */
+export const OPS_IMPORT_OBJECT = 'import'
+
+/**
+ * What a person approves an import by: the SHA-256 of the parsed manifest with its `object` and `dump` blanked, which
+ * Control assigns only once the dump's location is issued. Every table's count and hash, every part's size and SHA-256,
+ * the ledger and the DDL are in it, so the dump the importer loads is the one approved.
+ */
+export function opsImportDigest(manifest: OpsDumpManifest): string {
+	return sha256Hex(JSON.stringify({ ...manifest, object: '', dump: '' }))
+}
+
+/**
  * A manifest Control holds or an answer carries; every table's DDL lists it, its parts are whole, and its
  * `JSON.stringify` is at most `OPS_DUMP_MANIFEST_MAX_BYTES` in UTF-8, wherever it came from.
  */
@@ -995,9 +1010,13 @@ export interface OpsImportScope {
 	readonly source: OpsDumpSource
 }
 
-/** Verifies the manifest, checks the target is fresh, and migrates it to the manifest's ledger. */
+/**
+ * Verifies the manifest, checks the target is fresh, and migrates it to the manifest's ledger. `seeded` asks for the
+ * rows the migrations wrote into each table before `begin` cleared it (ADR-0098); an older importer refuses the key.
+ */
 export interface OpsImportBegin extends OpsImportScope {
 	readonly step: 'begin'
+	readonly seeded?: true
 }
 
 /** Loads part `part`, writing a foreign key the load order cannot satisfy as `NULL`. */
@@ -1036,7 +1055,34 @@ export type OpsImportRequest = OpsImportBegin | OpsImportPart | OpsImportLink | 
 export interface OpsImportBeginAck {
 	readonly step: 'begin'
 	readonly parts: number
+	/**
+	 * Only when the request asked for it: each table the migrations wrote rows into before `begin` cleared it, with their
+	 * count, in load order, leaving out the framework's own scheduling and admission tables (`OPS_IMPORT_BOOKKEEPING_TABLES`).
+	 */
+	readonly seeded?: readonly OpsSeededTable[]
 }
+
+/** A table and how many rows the migrations wrote into it. */
+export interface OpsSeededTable {
+	readonly name: string
+	readonly rows: number
+}
+
+/**
+ * The framework's tables whose rows a booted object writes without any request a person or a client made: the job
+ * scheduler's, the list cursor key and the public procedures' admission counters. An import compares every other table
+ * of the serving object with what its migrations wrote (ADR-0098). The names are `@fabrika/db`'s.
+ */
+export const OPS_IMPORT_BOOKKEEPING_TABLES: readonly string[] = Object.freeze([
+	'fabrika_job_leases',
+	'fabrika_job_kicks',
+	'fabrika_wakes',
+	'fabrika_job_schedule',
+	'fabrika_list_cursor_key',
+	'fabrika_form_admissions',
+	'fabrika_form_challenges',
+	'fabrika_form_bytes',
+])
 
 /** `deferred` counts the loaded rows whose deferred foreign keys wait for the link pass. */
 export interface OpsImportPartAck {
@@ -1078,7 +1124,11 @@ export function parseOpsImportRequest(body: unknown): OpsImportRequest | null {
 	if (source === null) return null
 	const scope = { object, generation, source }
 	switch (step) {
-		case 'begin':
+		case 'begin': {
+			const seeded = prop(body, 'seeded')
+			if (seeded === undefined) return exactKeys(body, [...IMPORT_SCOPE_KEYS, 'step']) ? { ...scope, step } : null
+			return seeded === true && exactKeys(body, [...IMPORT_SCOPE_KEYS, 'step', 'seeded']) ? { ...scope, step, seeded } : null
+		}
 		case 'complete':
 			return exactKeys(body, [...IMPORT_SCOPE_KEYS, 'step']) ? { ...scope, step } : null
 		case 'part':
@@ -1097,7 +1147,18 @@ export function parseOpsImportRequest(body: unknown): OpsImportRequest | null {
 
 export function parseOpsImportBeginAck(body: unknown): OpsImportBeginAck | null {
 	const parts = readPartNumber(prop(body, 'parts'))
-	return exactKeys(body, ['step', 'parts']) && prop(body, 'step') === 'begin' && parts !== null ? { step: 'begin', parts } : null
+	if (prop(body, 'step') !== 'begin' || parts === null) return null
+	if (!hasKey(body, 'seeded')) return exactKeys(body, ['step', 'parts']) ? { step: 'begin', parts } : null
+	const seeded = readList(prop(body, 'seeded'), readSeededTable)
+	return exactKeys(body, ['step', 'parts', 'seeded']) && seeded !== null && distinct(seeded.map((table) => table.name))
+		? { step: 'begin', parts, seeded }
+		: null
+}
+
+function readSeededTable(value: unknown): OpsSeededTable | null {
+	const name = readMatch(prop(value, 'name'), TABLE_NAME)
+	const rows = readCount(prop(value, 'rows'))
+	return exactKeys(value, ['name', 'rows']) && name !== null && rows !== null ? { name, rows } : null
 }
 
 export function parseOpsImportPartAck(body: unknown): OpsImportPartAck | null {
