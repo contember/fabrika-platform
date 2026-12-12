@@ -27,33 +27,33 @@ infrastructure template engine (Fly dropped its Terraform provider on purpose), 
 one-app tokens, registry access scoped to the whole organization, and an in-place reboot on a Machine update, so the
 activation gate is Control's to build.
 
-Effort, after the shared prerequisites: about 41 person-days for a first usable provider and 48 to 75 for parity if
-applications take one MPG cluster each, 5 to 12 more if Fabrika runs its own PostgreSQL. That is Azure's size (39 and
-48 to 76). A small installation costs roughly $80 to $115 a month at list prices.
+Effort, after the shared prerequisites: about 43 person-days for a first usable provider and 50 to 78 for parity if
+applications take one MPG cluster each (which needs a framework and protocol change), about 46 and 53 to 87 if Fabrika
+runs its own PostgreSQL. That is about Azure's size (39 and 48 to 76). A small installation costs roughly $77 to $114 a month at list prices.
 
 ## How Fly.io maps onto the provider contract
 
-| Fabrika concept                           | Zerops today                                                 | Fly.io                                                                                                              | Rejected                                                               |
-| ----------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Installation (one cloud, ADR-0011)        | One Zerops project for the platform                          | One Fly.io organization for the platform, a second for the namespaces (see Identity), one region                    | One organization for everything                                        |
-| Long-running service                      | Zerops runtime service, `alpine/bun@1.3`                     | A Fly app per service and environment, one or more Machines with `restart: always` and no autostop                  | Autostop or suspend (a cold start per call)                            |
-| Build (ADR-0003: no runner)               | Zerops build container, triggered over REST                  | A one-off build Machine Control creates per run: BuildKit over the rendered `Dockerfile`, push to `registry.fly.io` | Fly's remote builder or Depot (flyctl only); a build in GitHub Actions |
-| Source transport (ADR-0029)               | Control streams the GitHub tarball to the app version upload | The same stream as an S3 multipart upload to a Tigris bucket; the build Machine reads it by a presigned GET         | One presigned PUT (needs a length)                                     |
-| Deploy and activation                     | `build-and-deploy`, readiness check gates activation         | Control's own blue/green: new Machines by digest, readiness checks pass, then the old Machines go                   | Update in place (reboots the only Machine)                             |
-| Migrations                                | `run.initCommands` on every container start                  | A one-off Machine (`restart: no`, `auto_destroy`) of the new image in the environment's init app, per command       | A `depends_on` init container per Machine                              |
-| Run checkpoint and recovery (ADR-0044)    | `{ appVersionId, triggered }`                                | `{ buildToken, buildMachineId?, initMachineIds?, machineIds?, secretsVersion? }`, a marker before each call         |                                                                        |
-| Secrets (ADR-0004)                        | Sensitive service variables                                  | App secrets over REST, versioned; a Machine created with `min_secrets_version` sees the run's write                 | Per-Machine `files` of raw values                                      |
-| Managed environment                       | Service variables plus literals in the descriptor            | The Machine config's `env`, plus the app secrets the deploy wrote                                                   |                                                                        |
-| Deployment namespace (ADR-0014)           | One Zerops project with its own proxy                        | One custom private network (6PN) holding the namespace's proxy app and its applications' apps                       | Apps on the organization's default network                             |
-| Private network trust (ADR-0022 rule 5)   | Everything in a project reaches every port                   | The same: every Machine on one 6PN reaches every port of the others; other 6PNs are unreachable                     | Flycast between namespaces                                             |
-| Public entry and TLS                      | Project L7 balancer, Zerops subdomain or custom domain       | The proxy app's public IPs (shared IPv4, IPv6) and Fly Proxy, ACME certificates through the API                     | A dedicated IPv4 per namespace (optional)                              |
-| PostgreSQL                                | Managed `postgresql:single@18` / `ha@18` service             | Undecided: MPG for the platform; MPG per application environment, or PostgreSQL Fabrika runs on Machines            | Fly's unmanaged Postgres (`fly pg`)                                    |
-| Object storage                            | Zerops object storage (MinIO), static keys                   | Tigris over S3, a bucket per application environment, static keys                                                   | Volumes (one Machine, one host)                                        |
-| Outbound email (ADR-0019)                 | An adapter (Postmark, Resend, …) or Control's relay          | The same adapters unchanged                                                                                         |                                                                        |
-| Cron (`run.crontab`)                      | Zerops crontab in the container                              | The serving process keeps cron wakes (N7, built)                                                                    | Scheduled Machines (hourly to monthly only)                            |
-| Service logs                              | Zerops project log service                                   | Fly's log stream inside the organization (no log endpoint in the Machines API); to verify                           |                                                                        |
-| Installation tooling (ADR-0025, ADR-0027) | `platform install/deploy/upgrade --provider=zerops`          | The installation model (N9) applied as idempotent Machines API calls, `plan` as a diff against what exists          | Terraform (Fly's provider is gone)                                     |
-| Sidecar pipeline credential               | A Zerops integration token in a GitHub Environment           | A Fly organization token in a GitHub Environment, as on Zerops                                                      | GitHub OIDC (Fly does not accept it)                                   |
+| Fabrika concept                           | Zerops today                                                 | Fly.io                                                                                                                           | Rejected                                                               |
+| ----------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Installation (one cloud, ADR-0011)        | One Zerops project for the platform                          | One Fly.io organization in one region: the platform's apps on its default network, each namespace on a custom network of its own | A second organization for the namespaces (see Identity)                |
+| Long-running service                      | Zerops runtime service, `alpine/bun@1.3`                     | A Fly app per service and environment, one or more Machines with `restart: always` and no autostop                               | Autostop or suspend (a cold start per call)                            |
+| Build (ADR-0003: no runner)               | Zerops build container, triggered over REST                  | A one-off build Machine Control creates per run: BuildKit over the rendered `Dockerfile`, push to `registry.fly.io`              | Fly's remote builder or Depot (flyctl only); a build in GitHub Actions |
+| Source transport (ADR-0029)               | Control streams the GitHub tarball to the app version upload | The same stream as an S3 multipart upload to a Tigris bucket; the build Machine reads it by a presigned GET                      | One presigned PUT (needs a length)                                     |
+| Deploy and activation                     | `build-and-deploy`, readiness check gates activation         | Control's own blue/green: new Machines by digest, readiness checks pass, then the old Machines go                                | Update in place (reboots the only Machine)                             |
+| Migrations                                | `run.initCommands` on every container start                  | A one-off Machine (`restart: no`, `auto_destroy`) of the new image in the environment's init app, per command                    | A `depends_on` init container per Machine                              |
+| Run checkpoint and recovery (ADR-0044)    | `{ appVersionId, triggered }`                                | `{ buildToken, buildMachineId?, initMachineIds?, machineIds?, secretsVersion? }`, a marker before each call                      |                                                                        |
+| Secrets (ADR-0004)                        | Sensitive service variables                                  | App secrets over REST, versioned; a Machine created with `min_secrets_version` sees the run's write                              | Per-Machine `files` of raw values                                      |
+| Managed environment                       | Service variables plus literals in the descriptor            | The Machine config's `env`, plus the app secrets the deploy wrote                                                                |                                                                        |
+| Deployment namespace (ADR-0014)           | One Zerops project with its own proxy                        | One custom private network (6PN) holding the namespace's proxy app and its applications' apps                                    | Apps on the organization's default network                             |
+| Private network trust (ADR-0022 rule 5)   | Everything in a project reaches every port                   | The same: every Machine on one 6PN reaches every port of the others; other 6PNs are unreachable                                  | Flycast between namespaces                                             |
+| Public entry and TLS                      | Project L7 balancer, Zerops subdomain or custom domain       | The proxy app's public IPs (shared IPv4, IPv6) and Fly Proxy, ACME certificates through the API                                  | A dedicated IPv4 per namespace (optional)                              |
+| PostgreSQL                                | Managed `postgresql:single@18` / `ha@18` service             | Undecided: MPG for the platform; MPG per application environment, or PostgreSQL Fabrika runs on Machines                         | Fly's unmanaged Postgres (`fly pg`)                                    |
+| Object storage                            | Zerops object storage (MinIO), static keys                   | Tigris over S3, a bucket per application environment, static keys                                                                | Volumes (one Machine, one host)                                        |
+| Outbound email (ADR-0019)                 | An adapter (Postmark, Resend, …) or Control's relay          | The same adapters unchanged                                                                                                      |                                                                        |
+| Cron (`run.crontab`)                      | Zerops crontab in the container                              | The serving process keeps cron wakes (N7, built)                                                                                 | Scheduled Machines (hourly to monthly only)                            |
+| Service logs                              | Zerops project log service                                   | Fly's log stream inside the organization (no log endpoint in the Machines API); to verify                                        |                                                                        |
+| Installation tooling (ADR-0025, ADR-0027) | `platform install/deploy/upgrade --provider=zerops`          | The installation model (N9) applied as idempotent Machines API calls, `plan` as a diff against what exists                       | Terraform (Fly's provider is gone)                                     |
+| Sidecar pipeline credential               | A Zerops integration token in a GitHub Environment           | A Fly organization token in a GitHub Environment, as on Zerops                                                                   | GitHub OIDC (Fly does not accept it)                                   |
 
 ## The service choices
 
@@ -120,11 +120,15 @@ for the schema check against a newer schema.
 [cluster configuration](https://docs.fly.io/postgres/cluster-configuration)):
 
 - A primary and a replica with automatic failover on every plan, within one region; storage replicated across nodes.
-- Backups kept 10 days: a daily full, a differential every 6 hours, an incremental every hour, WAL archived
-  continuously; point-in-time restore to any moment in that window into a **new cluster** (the Developer plan has daily
-  backups and no point-in-time restore). Not configurable.
-- Reachable only from the organization's private network, PgBouncer on paid plans, PostgreSQL 16, 17, and 18 on v2
+- Backups kept 10 days, with point-in-time restore within that window into a **new cluster** (the Developer plan has
+  daily backups and no point-in-time restore). No setting for the retention was found.
+- Reachable only from "your organization's private network", PgBouncer on paid plans, PostgreSQL 16, 17, and 18 on v2
   clusters (the API's enum still lists 16 and 17).
+- **No network to choose.** The cluster create, fork and restore requests have no network field, and apps on a custom
+  6PN "can never communicate unless explicitly configured to do so" with other networks. Whether an application on a
+  namespace's custom network reaches an MPG cluster at all is undocumented: the first live check, and the one that
+  decides between options A and B below. The platform's apps stay on the organization's default network, which MPG
+  does serve.
 - A REST API under `/v1/postgres`: clusters, databases, users with a role, their credentials and password rotation,
   backups on demand, restore by backup or `pitr_time`, fork, extensions.
 - Plans per month: Developer $4 (256 MB), Basic $38 (shared-2x, 1 GB), Starter $72; storage $0.28 a GB-month.
@@ -138,19 +142,28 @@ cluster-wide roles; `schema_admin` cannot create databases, and nobody gets `CRE
 So `provisionPostgresRoles` refuses an MPG credential (N12 fails), and two applications in one cluster cannot be kept
 apart: a `writer` reaches every database. The options:
 
-| Option                                                  | Isolation between applications                            | Backups                                                                                                          | Cost per application environment                      | Framework change                                                                                                                                                                                |
-| ------------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **A. One MPG cluster per application environment**      | A cluster each                                            | MPG's, PITR 10 days (not on Developer)                                                                           | Basic $38, Developer $4                               | A role mode where the provider makes the family (`schema_admin` migrates, `writer` serves), with weaker checks: a `writer` keeps DML on the ledger, which ADR-0017's verification refuses today |
-| **B. PostgreSQL Fabrika runs on Machines and a volume** | ADR-0017 unchanged: Fabrika holds the superuser           | Fabrika's: volume snapshots (daily, 5 days by default) and WAL archived to Tigris with a tool such as pgBackRest | One Machine and a volume per namespace, a few dollars | None                                                                                                                                                                                            |
-| **C. A managed PostgreSQL outside Fly**                 | ADR-0017 unchanged where the provider grants `CREATEROLE` | That provider's                                                                                                  | That provider's                                       | None; the database leaves the private network and is reached over TLS on the internet                                                                                                           |
+| Option                                                  | Isolation between applications                            | Backups                                                                                                          | Cost per application environment                      | Framework change                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. One MPG cluster per application environment**      | A cluster each                                            | MPG's, PITR 10 days (not on Developer)                                                                           | Basic $38, Developer $4                               | A role mode where the provider makes the family (`schema_admin` migrates, `writer` serves), with weaker checks: a `writer` keeps DML on the ledger, which ADR-0017's verification refuses today; MPG generates the passwords, so both credentials reach the application as new `FABRIKA_*` variables (platform protocol); and the cluster must be reachable from the namespace's network (unverified) |
+| **B. PostgreSQL Fabrika runs on Machines and a volume** | ADR-0017 unchanged: Fabrika holds the superuser           | Fabrika's: volume snapshots (daily, 5 days by default) and WAL archived to Tigris with a tool such as pgBackRest | One Machine and a volume per namespace, a few dollars | None                                                                                                                                                                                                                                                                                                                                                                                                  |
+| **C. A managed PostgreSQL outside Fly**                 | ADR-0017 unchanged where the provider grants `CREATEROLE` | That provider's                                                                                                  | That provider's                                       | None; the database leaves the private network and is reached over TLS on the internet                                                                                                                                                                                                                                                                                                                 |
 
 The platform's own databases are not affected: IAM and Control already share one database and Operations has its own,
 so one MPG cluster with its `fly-user` holds them, as one PostgreSQL service does on Zerops.
 
-**Recommendation:** MPG for the platform. For applications, A if the people who decide accept a provider-made role
-family as an additive framework mode (an ADR-0017 change, with the ledger's protection argued again); B only if an
-installation needs many small applications on Fly and accepts that Fabrika then operates a database, which it has
-avoided on every other cloud. Fly's older unmanaged Postgres (`fly pg`) is B with Fly's scripts; Fly's own page on it is
+**Option A is more than a framework mode.** Today the launcher derives `run_<id>`'s URL from the provisioning
+credential (`applicationRuntimeUrl`, `packages/app/src/bun.ts`), each role's password being the HMAC of its name under
+the provisioning password (ADR-0017). MPG generates its users' passwords, so the migration and the runtime credentials
+must come from the platform as new `FABRIKA_*` variables: an additive protocol change under
+[ADR-0062](../decisions/0062-a-platform-release-serves-older-framework-releases.md). An application pinned to a framework
+release without that mode hands the MPG credential to `provisionPostgresRoles`, which refuses it, so a Fly installation
+must refuse every release older than the first one with the mode, as N5 does for the storage region.
+
+**Recommendation:** MPG for the platform. For applications, it hangs on the reachability check above. If an MPG
+cluster is reachable from a namespace's network, A, provided the people who decide accept the provider-made role family
+(an ADR-0017 change with the ledger's protection argued again, a protocol addition, and a framework floor for Fly). If
+it is not, A gives up the network per namespace, and B is the answer: the database inside the namespace's network, at
+the price of Fabrika operating a database, which it has avoided on every other cloud. Fly's older unmanaged Postgres (`fly pg`) is B with Fly's scripts; Fly's own page on it is
 titled "This Is Not Managed Postgres".
 
 ### Files: Tigris
@@ -187,9 +200,11 @@ Three consequences:
 
 - **Moving an environment to another namespace makes a new Fly app** (its name derived from the namespace), with its
   secrets and Machines; the old app is deleted after.
-- **The namespace proxy reaches IAM** across networks through a Flycast address of IAM allocated into each namespace's
-  network (`private_v6` with `network`), which admits only that network
-  ([Flycast](https://docs.fly.io/networking/flycast)).
+- **The namespace proxy reaches IAM** (and an application reaches Control and Operations) across networks through a
+  Flycast address of the platform service allocated into each namespace's network (`private_v6` with `network`), which
+  admits only that network ([Flycast](https://docs.fly.io/networking/flycast)). A `network` names a custom network of
+  the app's own organization, and organizations' networks are isolated from each other, so this holds while the
+  namespaces share the platform's organization (see Identity).
 - **Readiness on the private network.** `<app>.internal` answers every started Machine, healthy or not, and cordoning
   affects only Fly Proxy. A namespace proxy that dials `<app>.internal` could reach a new Machine before its checks
   pass. Either the proxy dials a Flycast address of the application inside the namespace, which goes through Fly Proxy
@@ -212,10 +227,17 @@ Fly's tokens are macaroons scoped to one organization (org tokens) or one app (d
 ([tokens](https://docs.fly.io/security/tokens)). There is no IAM policy, no permissions boundary and no GitHub OIDC
 federation (Fly issues OIDC tokens to its Machines, for other clouds). So:
 
-- **Control's token is an org token.** It must create apps, networks, Machines, certificates, secrets and clusters. To
-  keep it off the installation's own apps, the namespaces live in an organization of their own: Control holds a token
-  of that organization alone, and the operator's pipeline holds the platform organization's. That is the Fly form of
-  "reconcile refuses the installation's own project".
+- **Control's token is an org token.** It must create apps, networks, Machines, certificates, secrets and clusters, so
+  it also reaches the installation's own apps. Two ways to bound it, each with a cost:
+  - **One organization (proposed).** The namespaces share the platform's organization, so the platform services reach
+    them by Flycast inside the private network. Control's token reaches the installation's own apps, and "reconcile
+    refuses the installation's own project" is held by Control's code, plus an attenuated token if Fly's macaroons can
+    exclude named apps (undocumented).
+  - **A second organization for the namespaces.** Control holds a token of that organization alone, which is the
+    stronger boundary. But Fly documents a Flycast address for another organization (`--org`) only on that
+    organization's default network, not on one of its custom networks, which is where each namespace lives. Unless a
+    live check shows otherwise, every call from a namespace to IAM, Control or Operations then goes over the platform's
+    public origins, through Fly Proxy and TLS, and those routes must be public.
 - **The sidecar pipeline** keeps an org token in a GitHub Environment secret, as with Zerops' integration token.
 - **Attenuation** (narrowing a macaroon to apps or actions) is what would hold the build's push to one repository; its
   limits are not documented.
@@ -253,8 +275,8 @@ Option B of the PostgreSQL decision replaces the first four rows with what Fabri
 - **No templates, no stack rollback.** The installation is a reconciler of API calls.
 - **An app never changes network**, so a namespace move is a new app.
 - **Logs** have no REST endpoint; the build log goes through Tigris and service logs need Fly's internal log stream.
-- **Data location and procurement.** Fly is a US company with EU regions, and MPG keeps its backups in the nearest AWS
-  S3 region. The reason AWS and Azure came up (an operator's IT department that knows them) does not carry to Fly.
+- **Data location and procurement.** Fly is a US company with EU regions; where MPG keeps its backups is not stated on
+  the MPG pages read (a search result attributed "the nearest AWS S3 region" to Fly, unverified). The reason AWS and Azure came up (an operator's IT department that knows them) does not carry to Fly.
 
 ## Size of the provider
 
@@ -262,25 +284,26 @@ Measured at `d80021047`: `provider-azure` has about 4,200 lines of source and 3,
 checklist and a thin installation; `provider-aws` about 18,300 and 9,000, most of the difference its installation, its
 secrets and the balancer. A Fly provider lands nearer Azure: its client is smaller (plain JSON with a bearer, no
 SigV4, no long-running operations), while its build, activation gate and installation reconciler are code Azure gets
-from the cloud. Control's composition root is about 110 lines, as Azure's and AWS's are.
+from the cloud. Control's composition root is between Azure's (about 107 lines) and AWS's (about 151).
 
 The shared prerequisites N1 to N5 and N7 are in `main`, N9 is decided; N6 is not needed. In order:
 
-| Step                                                                                                                            |       Parity | First usable |
-| ------------------------------------------------------------------------------------------------------------------------------- | -----------: | -----------: |
-| 1. Package, codecs, `defineApp`, conformance over a fake Machines API                                                           |          3–4 |            3 |
-| 2. Machines API client and fakes (apps, Machines, secrets, IPs, certificates, MPG), the bearer kept to its origin               |          1–2 |            1 |
-| 3. Build: the S3 part writer to Tigris, the build Machine and its image, digest by tag, log relay                               |          5–8 |            5 |
-| 4. Deploy: init Machines, blue/green with readiness, checkpoint, reconcile, cancel                                              |         7–11 |            7 |
-| 5. Secrets and the managed environment                                                                                          |            1 |            1 |
-| 6. PostgreSQL, option A: MPG per environment, the framework's provider-made role mode, backup before migration, restore runbook |          5–8 |            5 |
-| 7. Tigris: a bucket and, if Tigris allows, a key per environment                                                                |          1–2 |            1 |
-| 8. Namespaces: a network each, the proxy app, certificates, IAM by Flycast, claims                                              |          5–8 |            4 |
-| 9. Installation: the model as API calls, `plan`, install, deploy, upgrade, two organizations, the sidecar, the guide            |        10–15 |            7 |
-| 10. Backup view, logs                                                                                                           |          2–4 |            1 |
-| 11. Live bring-up, `fly-platform.md`, an ADR                                                                                    |         8–12 |            6 |
-| **Fly.io package total (option A)**                                                                                             |    **48–75** |     **≈ 41** |
-| Option B in place of step 6: a PostgreSQL Machine, WAL archiving, restore, failover runbook                                     | +5–12 over A |    +5 over A |
+| Step                                                                                                                                                                                        |    Parity | First usable |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: | -----------: |
+| 1. Package, codecs, `defineApp`, conformance over a fake Machines API                                                                                                                       |       3–4 |            3 |
+| 2. Machines API client and fakes (apps, Machines, secrets, IPs, certificates, MPG), the bearer kept to its origin                                                                           |       1–2 |            1 |
+| 3. Build: the S3 part writer to Tigris, the build Machine and its image, digest by tag, log relay                                                                                           |       5–8 |            5 |
+| 4. Deploy: init Machines, blue/green with readiness, checkpoint, reconcile, cancel                                                                                                          |      7–11 |            7 |
+| 5. Secrets and the managed environment                                                                                                                                                      |         1 |            1 |
+| 6. PostgreSQL, option A: MPG per environment; the provider-made role mode (an ADR-0017 change), its `FABRIKA_*` variables and the framework floor; backup before migration, restore runbook |      7–11 |            7 |
+| 7. Tigris: a bucket and, if Tigris allows, a key per environment                                                                                                                            |       1–2 |            1 |
+| 8. Namespaces: a network each, the proxy app, certificates, IAM by Flycast, claims                                                                                                          |       5–8 |            4 |
+| 9. Installation: the model as API calls, `plan`, install, deploy, upgrade, the organization and its tokens, the sidecar, the guide                                                          |     10–15 |            7 |
+| 10. Backup view, logs                                                                                                                                                                       |       2–4 |            1 |
+| 11. Live bring-up, `fly-platform.md`, an ADR                                                                                                                                                |      8–12 |            6 |
+| **Fly.io package total (option A)**                                                                                                                                                         | **50–78** |     **≈ 43** |
+| Option B in place of step 6: a PostgreSQL Machine, WAL archiving, restore, failover runbook (no framework change)                                                                           |     10–20 |           10 |
+| **Fly.io package total (option B)**                                                                                                                                                         | **53–87** |     **≈ 46** |
 
 ## Running cost of one small installation
 
@@ -308,17 +331,22 @@ point-in-time recovery at that price. Support is extra ($29 Standard, $199 Premi
 1. **Which installation wants Fly, and why?** Cost, regions, or MPG's recovery window. The rule of
    [the comparison](cloud-providers.md#one-kubernetes-provider-instead) holds: no provider package before an
    installation commits to it.
-2. **Application databases:** accept a provider-made role family on MPG (option A, an ADR-0017 change with weaker
-   ledger protection and $38 a month per application environment), have Fabrika operate PostgreSQL on Fly (option B),
-   or reach a managed PostgreSQL outside Fly (option C)?
+2. **Application databases:** accept a provider-made role family on MPG (option A: an ADR-0017 change with weaker
+   ledger protection, new `FABRIKA_*` variables in the platform protocol, a framework floor below which a Fly
+   installation refuses an application, and $38 a month per application environment; and only if MPG is reachable
+   from a namespace's network), have Fabrika operate PostgreSQL on Fly (option B), or reach a managed PostgreSQL outside
+   Fly (option C)?
 3. **Control running its own build VM** on Fly, with Fly's registry shared by the organization: acceptable once the
    push is held to one repository, or a reason to stop?
-4. **Two Fly organizations per installation** (platform, namespaces) as the only boundary for Control's token: enough,
-   or is an organization per namespace needed, which the Machines API has no call to create?
+4. **Control's token:** one organization, with the namespaces reached privately and Control kept off the
+   installation's own apps by its code (and attenuation, if Fly allows it), or a second organization for the
+   namespaces, with every call from a namespace to the platform over public origins?
 5. **Is Fly a cheaper tier beside Zerops** for operators who do not need AWS or Azure by name, or not worth a fourth
    cloud next to them?
 
-The live checks the first test organization settles: a deploy token's registry push and its scope; whether Fly Proxy
+The live checks the first test organization settles: whether an application on a custom network reaches an MPG cluster
+(it decides between options A and B); a deploy token's registry push and its scope; whether a token can be attenuated
+to exclude named apps; whether Fly Proxy
 appends to a client's `X-Forwarded-For`; readiness on the private network (`.internal` or Flycast inside a network);
 Tigris addressing and per-bucket keys; PostgreSQL 18 on MPG through the API; and what a Flycast address placed into
 another network admits.
