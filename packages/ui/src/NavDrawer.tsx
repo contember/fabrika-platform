@@ -12,8 +12,8 @@ export interface NavDrawerProps {
 	readonly id?: string
 	readonly closeLabel?: string
 	readonly className?: string
-	/** The narrow screen the drawer serves, as a media query: once the screen no longer matches, it closes. */
-	readonly narrowScreen?: string
+	/** The narrow screen the drawer serves, as the shell's own media query: once the screen no longer matches, it closes. */
+	readonly narrowScreen: string
 }
 
 /**
@@ -28,7 +28,7 @@ export function NavDrawer({
 	id,
 	closeLabel = 'Close menu',
 	className,
-	narrowScreen = '(max-width: 768px)',
+	narrowScreen,
 }: NavDrawerProps) {
 	// Opening a link in a new tab keeps the drawer; following one in this page closes it.
 	const closeOnFollowedLink = (event: MouseEvent<HTMLElement>) => {

@@ -21,8 +21,9 @@ export function shortcutLabel(): string {
 
 /**
  * Opens on ⌘K (Ctrl K off a Mac) from anywhere in the console, and closes on the same keys or Escape. On a Mac, Ctrl K
- * stays the text fields' delete-to-end-of-line. While a modal is up the shortcut does nothing: a blocking one (a key
- * shown once) must not be left by navigating away, and two layers of dialog would close together on Escape.
+ * stays the text fields' delete-to-end-of-line. While a modal or the narrow screen's navigation drawer is up the shortcut
+ * does nothing: a blocking one (a key shown once) must not be left by navigating away, and two layers of dialog would
+ * close together on Escape.
  */
 export function usePaletteShortcut(enabled: boolean, setOpen: (update: (open: boolean) => boolean) => void) {
 	useEffect(() => {
@@ -31,7 +32,7 @@ export function usePaletteShortcut(enabled: boolean, setOpen: (update: (open: bo
 		function onKey(event: KeyboardEvent) {
 			if (event.defaultPrevented || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return
 			if (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return
-			if (document.querySelector('.modal-backdrop:not(.palette-backdrop)') !== null) return
+			if (document.querySelector('.modal-backdrop:not(.palette-backdrop), .fui-dialog-overlay') !== null) return
 			event.preventDefault()
 			setOpen((open) => !open)
 		}

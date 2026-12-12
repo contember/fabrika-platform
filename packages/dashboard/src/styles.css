@@ -531,7 +531,16 @@ p a:not(.btn) {
 	padding-left: var(--s-1);
 }
 
+/* The console's scrim, which follows the OS theme as the kit's tokens do not. */
+.fui-dialog-overlay:has(> .console-drawer) {
+	background: light-dark(rgba(16, 27, 40, 0.34), rgba(4, 6, 9, 0.62));
+}
+
+/* Square like the menu button; the console's base button rule would stretch it. */
 .console-drawer .fui-dialog__close {
+	width: 2.25rem;
+	height: 2.25rem;
+	min-height: 0;
 	color: var(--rail-ink-2);
 }
 
