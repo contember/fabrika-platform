@@ -116,7 +116,9 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
 
 - **`src/styles.css` is the console's ONLY design system.** `src/access/styles.css` holds styles for the
   Access-only widgets (pickers, grant grid, JSON view) written in these tokens. Do not put base, shell,
-  table, button or badge rules there.
+  table, button or badge rules there. The one kit component is `NavDrawer` from `@fabrika/ui`, the rail's navigation
+  below 860px (`_layout.tsx`): `main.tsx` loads the kit's styles for it (every rule `.fui-` scoped), and `styles.css`
+  dresses it as the rail (`.console-drawer`).
 - **One copy of each shared piece.** `components/` (`Icon`, `Modal`, `Table`, `ConfirmDialog`, `Status`,
   `RouteError`, `Reading`, `FilterGroup`) and `lib/format.ts` serve all three planes. Formatters take epoch **seconds**;
   Operations timestamps are milliseconds, so divide by 1000 at the call site.

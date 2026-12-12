@@ -31,6 +31,7 @@ export type IconName =
 	| 'bolt'
 	| 'filter'
 	| 'terminal'
+	| 'menu'
 	// Direction
 	| 'chevron-right'
 	| 'chevron-down'
@@ -138,6 +139,7 @@ const GLYPHS: Record<IconName, ReactNode> = {
 		</>
 	),
 	close: <path d="M6.2 6.2 17.8 17.8M17.8 6.2 6.2 17.8" />,
+	menu: <path d="M4 6.5h16M4 12h16M4 17.5h16" />,
 	check: <path d="M4.75 12.4 9.5 17.15 19.25 6.85" />,
 	alert: (
 		<>
