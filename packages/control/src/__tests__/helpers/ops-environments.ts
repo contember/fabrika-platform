@@ -158,6 +158,11 @@ export class FakeEnvironments implements OpsTransport {
 	recordBookmark: string | null = RECORD_BOOKMARK
 	/** Whether the target time lies outside the recovery window. */
 	bookmarkUnavailable = false
+	/**
+	 * The rows the migrations wrote into each table of a clone, which a `begin` that asks answers as `seeded` (ADR-0098);
+	 * `null` for a release before the field, whose `begin` answers none.
+	 */
+	seededRows: number | null = 3
 	/** The objects the deployed version lists, which the channel alone reaches (the uniform refusal otherwise); `null`: any. */
 	listed: ReadonlySet<string> | null = null
 
@@ -397,7 +402,10 @@ export class FakeEnvironments implements OpsTransport {
 			}
 			target.marker ??= { dump: request.source.dump, loaded: new Set() }
 			target.tables = true
-			return { kind: 'ok', value: { step: 'begin', parts: this.parts } }
+			const seeded = request.seeded === true && this.seededRows !== null
+				? { seeded: Array.from({ length: this.parts }, (_, index) => ({ name: `t${index + 1}`, rows: this.seededRows ?? 0 })) }
+				: {}
+			return { kind: 'ok', value: { step: 'begin', parts: this.parts, ...seeded } }
 		}
 		const marker = target.marker
 		if (marker === null || marker.dump !== request.source.dump) {

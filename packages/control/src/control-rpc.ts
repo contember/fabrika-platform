@@ -43,6 +43,7 @@ import {
 	revokeBuilderPairing,
 } from './api/builder-pairing'
 import { dataDumpUseCase } from './api/data-dump'
+import { dataImportUploadUseCase } from './api/data-import'
 import { failUnavailable } from './api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from './api/data-operations'
 import { fail } from './api/domain'
@@ -726,7 +727,13 @@ export function createControlRpcRouter(
 					await requireDataEnvironment(dataContext(ctx), CONTROL_ACTIONS.DATA_MANAGE, input.appId, input.env)
 					return gated(
 						ctx,
-						{ kind: 'data.start', category: 'data', coordinates: { appId: input.appId, env: input.env }, input },
+						{
+							kind: 'data.start',
+							category: 'data',
+							coordinates: { appId: input.appId, env: input.env },
+							input,
+							...(input.kind === 'import' ? { alwaysWaits: true as const } : {}),
+						},
 						() => startDataOperationUseCase(dataContext(ctx), input),
 					)
 				})
@@ -741,6 +748,12 @@ export function createControlRpcRouter(
 					)
 				})
 			),
+			// An import's upload (ADR-0098): two presigned PUTs into the environment's files bucket, under `data.manage`.
+			imports: rpc.router({
+				upload: rpc.procedure.input(dataEnvironment).mutation(({ ctx, input }) =>
+					controlCall(() => dataImportUploadUseCase({ ...dataContext(ctx), signal: ctx.request.signal }, input))
+				),
+			}),
 			// The installation's and every application's databases, for a copy outside the account: a global grant, never a
 			// preset's, and no approval gate, so a scheduled copy under a key holding only `data.dump` runs unattended.
 			dump: rpc.procedure.input(dataDumpInputSchema).require(CONTROL_ACTIONS.DATA_DUMP).mutation(({ ctx, input }) =>
@@ -781,6 +794,7 @@ export function createControlRpcRouter(
 			...(deps.opsTransport === undefined ? {} : { ops: deps.opsTransport }),
 			...(runDeps === undefined ? {} : { deploys: async () => operationDeploys(await runDeps()) }),
 			...(ctx.provider.filesRelocation === undefined ? {} : { files: ctx.provider.filesRelocation }),
+			...(ctx.provider.dumpUploads === undefined ? {} : { dumpUploads: ctx.provider.dumpUploads }),
 			admission: { request: ctx.request },
 		}
 	}

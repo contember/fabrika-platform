@@ -4,22 +4,35 @@
 // pass drives it under the lease. Against the fake ops environment and a provider double, with the real deploy path, SQL
 // lease and records on SQLite always and on Postgres when FABRIKA_TEST_POSTGRES_URL is set.
 
-import { type ApplicationObjects, MAX_APPLICATION_OBJECTS } from '@fabrika/auth-core'
+import {
+	type ApplicationObjects,
+	MAX_APPLICATION_OBJECTS,
+	OPS_DUMP_PART_SIZE,
+	OPS_IMPORT_OBJECT,
+	type OpsDumpManifest,
+	opsImportDigest,
+	parseOpsDumpManifest,
+	sha256Hex,
+} from '@fabrika/auth-core'
 import { type BlobStore, type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
 import { checkoutRelativeDirectory } from '@fabrika/provider-cloudflare/runner'
-import type { ControlProvider } from '@fabrika/provider-contract'
+import type { ControlProvider, ProviderDumpUploads, ProviderFilesRelocation } from '@fabrika/provider-contract'
 import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { startDataOperationKind } from '../approval/requests/kinds/data'
 import { runBackupSchedule } from '../backups'
+import { IMPORT_UPLOAD_WINDOW_MS, importDumpKeys } from '../data-import'
 import {
 	advanceDataOperation,
 	BACKUP_FAILED_CODE,
 	BOOKMARK_UNAVAILABLE_CODE,
 	type DataOperationDeps,
 	EXPORT_FAILED_CODE,
+	HOLDS_ROWS_CODE,
 	IMPORT_FAILED_CODE,
+	IMPORT_MISMATCH_CODE,
 	LIST_FAILED_CODE,
 	NEW_VERSION_DEADLINE_S,
 	OBJECTS_NOT_DEPLOYED_CODE,
@@ -31,8 +44,10 @@ import {
 	REHEARSAL_FAILED_CODE,
 	restoreClone,
 	REWIND_FAILED_CODE,
+	startImport,
 	startRecovery,
 	startRestore,
+	toDataOperationDto,
 	UNEXPECTED_SCHEMA_CODE,
 } from '../data-operations'
 import { type ControlRepositories, createControlRepositories, type DataOperationStep, readTableRows, type RestoreDeploy } from '../db'
@@ -46,7 +61,7 @@ import { healthOnly } from './helpers/contracts'
 import { createHarness } from './helpers/harness'
 import { authWithPermissions } from './helpers/iam'
 import { fixtureProtect } from './helpers/lock'
-import { FakeEnvironments, key, type Sent } from './helpers/ops-environments'
+import { FakeEnvironments, key, type Sent, table } from './helpers/ops-environments'
 import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
 import { providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
 import { rpcRequest, rpcResult } from './helpers/rpc'
@@ -105,6 +120,53 @@ function importInto(clone: string, g: number): string[] {
 		`import ${clone} verify @${g}`,
 		`import ${clone} complete @${g}`,
 	]
+}
+
+/** The files bucket of every environment, which only names its bucket here: an import reads its upload from it. */
+const IMPORT_BUCKET = `${ENV}-${APP}-files`
+
+function namingFiles(): ProviderFilesRelocation {
+	const unused = () => Promise.reject(new Error('an import moves no files bucket'))
+	return {
+		locationHint: null,
+		refusal: () => null,
+		bucketName: (target, location) => (location === null ? `${target.env}-${target.appId}-files` : null),
+		location: unused,
+		create: unused,
+		list: unused,
+		copy: unused,
+		head: unused,
+		digest: unused,
+		seal: unused,
+		bound: unused,
+	}
+}
+
+/** A manifest a dump of a SQLite file carries once the CLI named it Control's upload: the object `import`, `dump`. */
+function importManifest(dump: string, parts = 3): OpsDumpManifest {
+	const manifest = parseOpsDumpManifest({
+		format: 1,
+		dump,
+		object: OPS_IMPORT_OBJECT,
+		consistent: true,
+		createdAt: '2027-01-15T08:00:00.000Z',
+		bookmark: 'file',
+		release: '0.9.0',
+		contractDigest: `sha256:${sha256Hex('contract')}`,
+		ddl: Array.from(
+			{ length: parts },
+			(_, index) => ({ type: 'table', name: `t${index + 1}`, table: `t${index + 1}`, sql: `CREATE TABLE t${index + 1} (id)` }),
+		),
+		migrations: [APPLIED],
+		tables: Array.from({ length: parts }, (_, index) => table(index + 1)),
+		parts: Array.from({ length: parts }, (_, index) => ({
+			part: index + 1,
+			size: index === parts - 1 ? 512 : OPS_DUMP_PART_SIZE,
+			sha256: sha256Hex(`part ${index + 1}`),
+		})),
+	})
+	if (manifest === null) throw new Error('the test built a manifest the wire refuses')
+	return manifest
 }
 
 interface Backend {
@@ -194,6 +256,16 @@ for (const backend of backends) {
 				/** Whether a deploy that moves the serving object leaves it where it was (the version did not take the pointer). */
 				ignoresServing: false,
 			}
+			/** What was uploaded into the files bucket, by `<bucket>/<key>`; the URLs it hands out name the key. */
+			const uploaded = new Map<string, string>()
+			const files = namingFiles()
+			const uploads: ProviderDumpUploads = {
+				uploadUrl: (bucket, key, seconds) => Promise.resolve(`https://storage.test/${bucket}/${key}?expires=${seconds}`),
+				read: (bucket, key) => {
+					const text = uploaded.get(`${bucket}/${key}`)
+					return Promise.resolve(text === undefined ? null : new TextEncoder().encode(text))
+				},
+			}
 			const provider: ControlProvider = {
 				id: TEST_PROVIDER_ID,
 				normalizeRegistration: (input) => input,
@@ -202,6 +274,8 @@ for (const backend of backends) {
 				resolveSource: () => Promise.resolve({ commitSha: 'a'.repeat(40) }),
 				opsChannel: () => state.serves,
 				dataOperations: () => state.serves,
+				filesRelocation: files,
+				dumpUploads: uploads,
 				deploy: async (input) => {
 					state.deploys.push({ at: fake.requests().length, objects: input.applicationObjects })
 					const verdict = state.verdict(input.applicationObjects)
@@ -242,6 +316,8 @@ for (const backend of backends) {
 					repositories: b.repositories,
 					lock: locks,
 					ops: fake,
+					files,
+					dumpUploads: uploads,
 					clock: () => clock.ms,
 					wait: (ms) => {
 						clock.ms += ms
@@ -329,7 +405,13 @@ for (const backend of backends) {
 				provider,
 				logs,
 				clock,
+				uploaded,
 			}
+		}
+
+		/** Uploads `manifest` where Control told the CLI to, as the CLI does after the data. */
+		function upload(f: { uploaded: Map<string, string> }, manifest: OpsDumpManifest): void {
+			f.uploaded.set(`${IMPORT_BUCKET}/${importDumpKeys(manifest.dump).manifest}`, JSON.stringify(manifest))
 		}
 
 		/** Writes under the environment's lease, as a holder Control's records accept. */
@@ -1149,6 +1231,212 @@ for (const backend of backends) {
 			const nothing = await open()
 			expect(await refusal(nothing)).toEqual({ kind: 'refused', reason: 'nothing_deployed' })
 			expect(await nothing.operations()).toEqual([])
+		})
+
+		describe('an import of an uploaded dump (ADR-0098)', () => {
+			/** Records the import as `data.start` does, the upload already made; the clock past the upload window or not. */
+			async function startUploaded(f: Awaited<ReturnType<typeof open>>, options: { isProtected?: boolean; digest?: string } = {}) {
+				const dump = uuidv7()
+				const manifest = importManifest(dump)
+				upload(f, manifest)
+				const started = await startImport(f.deps(), {
+					...TARGET,
+					dump,
+					digest: options.digest ?? opsImportDigest(manifest),
+					actor: 'user:test',
+					isProtected: () => Promise.resolve(options.isProtected ?? false),
+				})
+				return { dump, manifest, started }
+			}
+
+			test('waits out the upload window, loads the dump into a clone it asks what the migrations wrote, and ends once the clone serves', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const { dump, started } = await startUploaded(f)
+				if (started.kind !== 'started') throw new Error(`the import did not start: ${JSON.stringify(started)}`)
+				const id = started.operation.id
+				const clone = restoreClone(id)
+				expect(toDataOperationDto(started.operation)).toMatchObject({ kind: 'import', step: 'list', importDump: { dump } })
+
+				// Before the window closes nothing is listed or frozen: the upload URLs still take a PUT.
+				expect(await f.drive(id)).toMatchObject({ kind: 'driven' })
+				expect(f.state.deploys).toEqual([])
+				expect(await f.operations()).toMatchObject([{ id, state: 'running', step: 'list' }])
+
+				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.fake.sent.length = 0
+				await f.drive(id)
+				expect(f.timeline()).toEqual([
+					// A successor fences the original at its step's mode first, then lists the clone.
+					'state application open @3',
+					'inspect',
+					'deploy application',
+					`inspect ${clone}`,
+					// The original is backed up and rehearsed as a restore's is; the clone then loads the upload, not that backup.
+					...backupAndRehearsal(4),
+					...importInto(clone, 4),
+					`state ${clone} open @5`,
+					'state application inspect @5',
+					`deploy ${clone}`,
+					'restore application prepare @5',
+					// The clone booted: the import ends there, and the original is never armed.
+					`migrate ${clone} @5`,
+				])
+				expect(await f.operations()).toMatchObject([{ id, kind: 'restore', state: 'succeeded', step: 'serve', import_dump: dump }])
+				expect(await recordedObjects(f.b, TARGET)).toEqual({ object: clone, objects: ['application', 'rehearsal', clone] })
+				expect(f.mode(clone)).toMatchObject({ mode: 'open' })
+				expect(f.mode('application')).toMatchObject({ mode: 'inspect' })
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test('an object holding rows its migrations did not write is refused: the clone is wiped and the original opens again', async () => {
+				const f = await open()
+				await f.deployFirst()
+				// The migrations write nothing, and the original's backup holds 3 rows in each table.
+				f.fake.seededRows = 0
+				const { started } = await startUploaded(f)
+				if (started.kind !== 'started') throw new Error('the import did not start')
+				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				await f.drive(started.operation.id)
+				const clone = restoreClone(started.operation.id)
+				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: HOLDS_ROWS_CODE }])
+				// No part of the dump reached the clone, which was discarded.
+				expect(f.fake.requests().filter((request) => request.startsWith(`import ${clone} part`))).toEqual([])
+				expect(f.fake.requests()).toContain(`import ${clone} discard @3`)
+				expect(f.mode('application')).toMatchObject({ mode: 'open' })
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				expect(await f.restoreRow()).toMatchObject({ failure: HOLDS_ROWS_CODE })
+			})
+
+			test('an object whose release does not say what its migrations wrote is refused the same way', async () => {
+				const f = await open()
+				await f.deployFirst()
+				f.fake.seededRows = null
+				const { started } = await startUploaded(f)
+				if (started.kind !== 'started') throw new Error('the import did not start')
+				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				await f.drive(started.operation.id)
+				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: HOLDS_ROWS_CODE }])
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test('a protected environment is refused before anything is recorded or asked', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const { started } = await startUploaded(f, { isProtected: true })
+				expect(started).toEqual({ kind: 'refused', reason: 'protected' })
+				expect(await f.operations()).toEqual([])
+				expect(f.fake.sent).toEqual([])
+			})
+
+			test('an upload whose manifest is not the approved digest, or not the ledger the object applied, is refused at the start', async () => {
+				const f = await open()
+				await f.deployFirst()
+				expect((await startUploaded(f, { digest: 'f'.repeat(64) })).started).toEqual({ kind: 'refused', reason: 'digest_mismatch' })
+				f.fake.ledger = []
+				expect((await startUploaded(f)).started).toEqual({ kind: 'refused', reason: 'ledger_mismatch' })
+				const missing = await startImport(f.deps(), {
+					...TARGET,
+					dump: uuidv7(),
+					digest: 'a'.repeat(64),
+					actor: 'user:test',
+					isProtected: () => Promise.resolve(false),
+				})
+				expect(missing).toEqual({ kind: 'refused', reason: 'not_uploaded' })
+				expect(await f.operations()).toEqual([])
+			})
+
+			test('a manifest replaced inside the upload window fails the import before anything is listed or frozen', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const { dump, started } = await startUploaded(f)
+				if (started.kind !== 'started') throw new Error('the import did not start')
+				upload(f, importManifest(dump, 2))
+				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				await f.drive(started.operation.id)
+				expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'list', error_code: IMPORT_MISMATCH_CODE }])
+				expect(f.state.deploys).toEqual([])
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test('data.start of an import waits for a person, whoever asks; a person needs data.content.write, and so does its approver', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const dump = uuidv7()
+				const manifest = importManifest(dump)
+				upload(f, manifest)
+				const input = { ...TARGET, kind: 'import', dump, digest: opsImportDigest(manifest) }
+				const call = async (permissions: { action: string; scope: { type: 'app'; value: string } | null }[], bearer: boolean) => {
+					const deps: ControlRpcDeps = {
+						repositories: f.b.repositories,
+						auth: authWithPermissions(permissions),
+						queue: { send: () => Promise.resolve() },
+						logs: { get: () => Promise.resolve(null) },
+						provider: f.provider,
+						lock: f.locks,
+						cancelRun: () => Promise.resolve(),
+						opsTransport: f.fake,
+						runDeps: () => Promise.resolve(f.runDeps()),
+					}
+					const request = rpcRequest('data.start', input)
+					if (bearer) request.headers.set('authorization', 'Bearer px_test')
+					const response = await rpcResult(request, deps, { consoleOrigin: 'https://console.test' })
+					return { status: response.status, body: await response.json() }
+				}
+				const grant = (action: string) => ({ action, scope: { type: 'app' as const, value: APP } })
+				// A key holding everything still asks: the environment is not protected, and the import waits all the same.
+				const asked = await call([grant('data.manage'), { action: 'data.content.write', scope: null }], true)
+				expect(asked.status).toBe(409)
+				expect(String(asked.body.error)).toContain('https://console.test/approvals/requests/')
+				expect(await f.operations()).toEqual([])
+				// A person in the console without the global content grant is refused.
+				expect((await call([grant('data.manage')], false)).status).toBe(403)
+				expect(await f.operations()).toEqual([])
+				// The approver of such a request must hold it too; any other data.start is not held to it.
+				const refusal = (input: unknown, permissions: { action: string; scope: null }[]) => {
+					const action = startDataOperationKind.action(input)
+					if (!action.ok) throw new Error(action.error)
+					return action.action.refuseApprover(authWithPermissions(permissions))
+				}
+				const asApprover = { ...TARGET, kind: 'import', dump, digest: 'a'.repeat(64) }
+				expect(refusal(asApprover, [{ action: 'access.approve', scope: null }])).toContain('data.content.write')
+				expect(refusal(asApprover, [{ action: 'data.content.write', scope: null }])).toBeNull()
+				expect(refusal({ ...TARGET, kind: 'relocate' }, [])).toBeNull()
+				// A person holding it starts it, and the maintenance pass drives it.
+				const person = await call([grant('data.manage'), { action: 'data.content.write', scope: null }], false)
+				expect(person).toMatchObject({ status: 200, body: { kind: 'import', state: 'running', step: 'list', importDump: { dump } } })
+			})
+
+			test('data.imports.upload hands two URLs into the files bucket under the dump Control assigns, never on a protected environment', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const call = async () => {
+					const deps: ControlRpcDeps = {
+						repositories: f.b.repositories,
+						auth: authWithPermissions([{ action: 'data.manage', scope: { type: 'app', value: APP } }]),
+						queue: { send: () => Promise.resolve() },
+						logs: { get: () => Promise.resolve(null) },
+						provider: f.provider,
+						lock: f.locks,
+						cancelRun: () => Promise.resolve(),
+						opsTransport: f.fake,
+					}
+					const response = await rpcResult(rpcRequest('data.imports.upload', TARGET), deps)
+					return { status: response.status, body: await response.json() }
+				}
+				const answer = await call()
+				expect(answer.status).toBe(200)
+				const dump: string = answer.body.dump
+				const keys = importDumpKeys(dump)
+				expect(answer.body).toMatchObject({
+					dataUrl: expect.stringContaining(`${IMPORT_BUCKET}/${keys.data}`),
+					manifestUrl: expect.stringContaining(`${IMPORT_BUCKET}/${keys.manifest}`),
+					contractDigest: expect.stringMatching(/^sha256:/),
+				})
+				expect(keys.manifest).toBe(`__fabrika/backups/import/${dump}/manifest.json`)
+				await fixtureProtect(f.b.repositories.registry, f.locks, TARGET, true)
+				expect((await call()).status).toBe(409)
+			})
 		})
 
 		test('data.start records a restore under data.manage and returns it unstarted; a caller without it gets the same 404', async () => {

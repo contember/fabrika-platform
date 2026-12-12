@@ -1112,6 +1112,7 @@ export type {
 	DataBackupState,
 	DataBackupTableRows,
 	DataDumpInput,
+	DataImportUploadDto,
 	DataOperationDto,
 	DataOperationKind,
 	DataOperationListInput,

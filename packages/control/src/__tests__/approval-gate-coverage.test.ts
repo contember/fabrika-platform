@@ -97,6 +97,10 @@ const CONTROL: Readonly<Record<string, Judged>> = {
 	'data.start': { category: 'data' },
 	'data.recover': { category: 'data' },
 	'data.backups.setSchedule': { category: 'data' },
+	'data.imports.upload': {
+		exempt:
+			'hands out upload URLs under a key no deploy lists and no backup is taken under; the import of what is uploaded is a data.start that always waits for a person',
+	},
 	'data.dump': {
 		exempt:
 			'hands out a link to a backup the provider keeps (with fresh, one it takes first), under a global grant no preset carries, audited; changes no application or platform data',

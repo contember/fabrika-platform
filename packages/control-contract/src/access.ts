@@ -64,6 +64,11 @@ export const CONTROL_ACTIONS = Object.freeze({
 	/** Run maintenance transitions, backups and restores, and recover an interrupted operation. Scoped by app/environment. */
 	DATA_MANAGE: 'data.manage',
 	/**
+	 * Replace an environment's rows with a dump made elsewhere (ADR-0098): who approves an import, or starts one from the
+	 * console, holds it. Checked as a global grant only, and in no preset of the command-line client.
+	 */
+	DATA_CONTENT_WRITE: 'data.content.write',
+	/**
 	 * Fetch a one-time link to a database backup the provider stored, of the installation's own databases or of any
 	 * application's, for a copy outside the installation's account. Checked as a global grant only: a backup holds every
 	 * tenant, and a namespace's shared database every application of it. Nothing else reads with it.
@@ -81,6 +86,7 @@ export const CONTROL_GLOBAL_ACTIONS: readonly string[] = Object.freeze([
 	CONTROL_ACTIONS.MAIL_CONTENT_READ,
 	CONTROL_ACTIONS.MAIL_MANAGE,
 	CONTROL_ACTIONS.DATA_CONTENT_READ,
+	CONTROL_ACTIONS.DATA_CONTENT_WRITE,
 	CONTROL_ACTIONS.DATA_DUMP,
 ])
 
