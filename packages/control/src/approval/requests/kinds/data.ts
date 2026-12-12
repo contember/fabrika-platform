@@ -5,7 +5,13 @@
 // a suspension is the registry's record and a republish.
 
 import type { ApplicationObjects } from '@fabrika/auth-core'
-import { type ApprovalRequestDescription, CONTROL_ACTIONS, DATA_OPERATION_RESOLUTIONS } from '@fabrika/control-contract'
+import {
+	type ApprovalRequestDescription,
+	CONTROL_ACTIONS,
+	DATA_OPERATION_RESOLUTIONS,
+	IMPORT_DIGEST_PATTERN,
+	IMPORT_DUMP_PATTERN,
+} from '@fabrika/control-contract'
 import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { setBackupScheduleUseCase } from '../../../api/backup-schedule'
@@ -188,7 +194,13 @@ const startInput = z.discriminatedUnion('kind', [
 	z.object({ appId: appIdField, env: envField, kind: z.literal('backup') }),
 	z.object({ appId: appIdField, env: envField, kind: z.literal('restore'), at: z.string().datetime({ offset: true }) }),
 	z.object({ appId: appIdField, env: envField, kind: z.literal('relocate') }),
-	z.object({ appId: appIdField, env: envField, kind: z.literal('import'), dump: z.string(), digest: z.string() }),
+	z.object({
+		appId: appIdField,
+		env: envField,
+		kind: z.literal('import'),
+		dump: z.string().regex(IMPORT_DUMP_PATTERN),
+		digest: z.string().regex(IMPORT_DIGEST_PATTERN),
+	}),
 ])
 type StartInput = z.infer<typeof startInput>
 

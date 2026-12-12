@@ -86,7 +86,7 @@ import {
 } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { isBundledMigration, type MigrationEntry, parseSnapshot } from './approval/snapshot'
-import { type ImportMismatch, importUploadEnds, rowsBeyondMigrations, verifyUploadedImport } from './data-import'
+import { type ImportMismatch, importsDumps, importUploadEnds, readBackupTables, rowsBeyondMigrations, verifyUploadedImport } from './data-import'
 import type {
 	BackupCheckpoint,
 	BackupPartRow,
@@ -102,7 +102,7 @@ import type {
 	RestoreRow,
 	RunRow,
 } from './db'
-import { readTableRows, recoveryResolution } from './db'
+import { recoveryResolution } from './db'
 import { acquireLease, type Lease, type LeaseClock, runLeaseKey } from './lease'
 import type { OpsKey } from './ops-key'
 
@@ -182,6 +182,8 @@ export interface OperationDeployed {
 export interface OperationDeploys {
 	/** Whether the environment has a domain and its approved release is one the provider serves the data operations at. */
 	servesDataOperations(target: OpsTarget): Promise<boolean>
+	/** The framework release the environment's approved snapshot pins; `undefined` when it records none. */
+	approvedFramework(target: OpsTarget): Promise<string | undefined>
 	/**
 	 * Runs the pending run `runId` under `lease` with `pointer` written over the recorded one, and settles it as far as it
 	 * can. Answers whether this deploy's provider confirmed that nothing runs the version it replaced (`replacedRunning`);
@@ -249,6 +251,7 @@ export type DataOperationRefusal =
 	| 'files_unavailable'
 	| 'no_uploads'
 	| 'protected'
+	| 'framework_too_old'
 	| ImportMismatch
 	| OpsUnavailable
 
@@ -320,8 +323,8 @@ export const FILES_REFUSED_CLOSED_CODE = 'files_refused_closed'
 export const SEAL_REFUSED_CODE = 'seal_refused'
 
 /**
- * An import's uploaded dump is not the one approved, or cannot load into the environment (ADR-0098), found before
- * anything was frozen: the environment stays open.
+ * An import's uploaded dump is not the one approved, or cannot load into the environment (ADR-0098): found before
+ * anything was frozen, the environment stays open; found by the importer (`digest_mismatch`), it opens again.
  */
 export const IMPORT_MISMATCH_CODE = 'import_mismatch'
 /**
@@ -345,6 +348,12 @@ export const RELOCATION_STEPS = [
 
 /** How much of a multipart object one verify `digest` compares: a range, recorded once both sides agree. */
 export const VERIFY_RANGE_BYTES = 64 * 1024 * 1024
+
+/** What an import's refused load records: the guard's refusal, a manifest no longer the approved one, or a failure. */
+function importFailure(code: string): string {
+	if (code === HOLDS_ROWS_CODE) return HOLDS_ROWS_CODE
+	return code === 'digest_mismatch' ? IMPORT_MISMATCH_CODE : IMPORT_FAILED_CODE
+}
 
 const REOPENED_CODES: ReadonlySet<string | null> = new Set([
 	BACKUP_FAILED_CODE,
@@ -709,6 +718,7 @@ export async function startImport(deps: DataOperationDeps, input: StartImportInp
 		if ((await recordedMaintenance(deps, input)) !== 'open') return { kind: 'refused', reason: 'not_open' }
 		if ((await redeployable(deps, input)) === null) return { kind: 'refused', reason: 'nothing_deployed' }
 		if (!(await deploys.servesDataOperations(input))) return { kind: 'refused', reason: 'not_served' }
+		if (!importsDumps(await deploys.approvedFramework(input))) return { kind: 'refused', reason: 'framework_too_old' }
 		const objects = await recordedObjects(deps, input)
 		if (objects.objects.length >= MAX_APPLICATION_OBJECTS) return { kind: 'refused', reason: 'too_many_objects' }
 		const probe = await driver.inspect()
@@ -1268,15 +1278,29 @@ class OperationDriver {
 	}
 
 	/**
-	 * Why `begin`'s answer leaves an import's clone unloaded: the serving object's backup holds other rows than the
-	 * clone's migrations wrote, or either side did not say (an object of a release before `seeded`); `null` when not.
+	 * The tables the serving object's backup holds, from its manifest in the files bucket; `null` when the manifest is
+	 * not that backup's, `interrupted` when the storage gave no answer to act on or the composition cannot name the bucket.
 	 */
-	private rowsGuard(backup: BackupRow): (seeded: readonly OpsSeededTable[] | undefined) => string | null {
-		return (seeded) => {
-			const held = readTableRows(backup.table_rows)
-			if (seeded === undefined || held === null) return HOLDS_ROWS_CODE
-			return rowsBeyondMigrations(held, seeded).length === 0 ? null : HOLDS_ROWS_CODE
+	private async backupTables(backup: BackupRow): Promise<
+		{ readonly kind: 'ok'; readonly tables: readonly OpsDumpTable[] | null } | {
+			readonly kind: 'interrupted'
 		}
+	> {
+		const files = this.deps.files
+		const uploads = this.deps.dumpUploads
+		if (files === undefined || uploads === undefined) return { kind: 'interrupted' }
+		const bucket = files.bucketName(this.target, await recordedFilesLocation(this.deps, this.target))
+		if (bucket === null) return { kind: 'interrupted' }
+		const read = await this.files((signal) => readBackupTables(uploads, bucket, { object: backup.object, dump: backup.dump_id }, signal))
+		return read.kind === 'ok' ? { kind: 'ok', tables: read.value } : { kind: 'interrupted' }
+	}
+
+	/**
+	 * Why `begin`'s answer leaves an import's clone unloaded: the serving object's backup holds other rows than the
+	 * clone's migrations wrote, or the importer did not say; `null` when not.
+	 */
+	private rowsGuard(held: readonly OpsDumpTable[]): (seeded: readonly OpsSeededTable[] | undefined) => string | null {
+		return (seeded) => seeded === undefined || rowsBeyondMigrations(held, seeded).length > 0 ? HOLDS_ROWS_CODE : null
 	}
 
 	/** Whether `row`'s `open` checks the binding first: a relocation's, or a recovery's of one. */
@@ -1888,15 +1912,28 @@ class OperationDriver {
 			}
 			case 'import': {
 				if (restore.failure !== null) return await reopen()
-				const imported = row.import_dump === null
-					? await this.importClone(row, restore, { object: backup.object, dump: backup.dump_id }, backup.parts)
-					: await this.importClone(row, restore, { object: OPS_IMPORT_OBJECT, dump: row.import_dump }, null, this.rowsGuard(backup))
+				let imported: DataResult<null>
+				if (row.import_dump === null) {
+					imported = await this.importClone(row, restore, { object: backup.object, dump: backup.dump_id }, backup.parts)
+				} else {
+					if (row.import_digest === null) throw new Error('an import records no approved digest')
+					const held = await this.backupTables(backup)
+					if (held.kind === 'interrupted') return { kind: 'done', result: 'interrupted' }
+					// A backup whose manifest is not its own proves nothing about what the object holds.
+					imported = held.tables === null ? { kind: 'failed', code: IMPORT_FAILED_CODE } : await this.importClone(
+						row,
+						restore,
+						{ object: OPS_IMPORT_OBJECT, dump: row.import_dump },
+						null,
+						{ digest: row.import_digest, guard: this.rowsGuard(held.tables) },
+					)
+				}
 				if (imported.kind === 'paused' || imported.kind === 'interrupted') return { kind: 'done', result: imported.kind }
 				// A refused import does not pass on a retry of the same dump: the original opens again and the clone, which
 				// holds the import marker and so never boots, is wiped where it still can be.
 				if (imported.kind === 'failed') {
 					await this.importStep({ step: 'discard', object: restore.clone, generation: (await this.require(row.id)).generation })
-					return await abandon(imported.code === HOLDS_ROWS_CODE ? HOLDS_ROWS_CODE : IMPORT_FAILED_CODE)
+					return await abandon(importFailure(imported.code))
 				}
 				return {
 					kind: 'next',
@@ -2137,9 +2174,9 @@ class OperationDriver {
 	}
 
 	/**
-	 * Load a dump into the clone (ADR-0070 §6): the original's backup, holding `parts` parts, or an import's upload
-	 * (ADR-0098), whose manifest Control verified and whose `begin` asks what the migrations wrote, held to `guard` before
-	 * any part loads. Fenced `inspect` at the record's generation. Every step is replayed from `begin`, which the importer
+	 * Load a dump into the clone (ADR-0070 §6): the original's backup, holding `parts` parts, or an import's `upload`
+	 * (ADR-0098), whose manifest Control verified, every step naming its approved digest, and whose `begin` asks what the
+	 * migrations wrote, held to `guard` before any part loads. Fenced `inspect` at the record's generation. Every step is replayed from `begin`, which the importer
 	 * resumes from its marker, and a loaded part or a set link answers its receipt again. A `begin` refused as `not_fresh`
 	 * after a `complete` whose answer was lost is answered by the completion receipt.
 	 */
@@ -2148,23 +2185,23 @@ class OperationDriver {
 		restore: RestoreRow,
 		source: { readonly object: string; readonly dump: string },
 		parts: number | null,
-		guard?: (seeded: readonly OpsSeededTable[] | undefined) => string | null,
+		upload?: { readonly digest: string; readonly guard: (seeded: readonly OpsSeededTable[] | undefined) => string | null },
 	): Promise<DataResult<null>> {
 		const fenced = await this.publish(row, 'inspect', restore.clone)
 		if (fenced.kind === 'refused') return { kind: 'failed', code: fenced.code }
 		if (fenced.kind !== 'acked') return fenced
-		const scope = { object: restore.clone, generation: fenced.row.generation, source }
+		const scope = { object: restore.clone, generation: fenced.row.generation, source, ...(upload === undefined ? {} : { digest: upload.digest }) }
 		const complete = async (): Promise<DataResult<null>> => {
 			const completed = await this.importStep({ ...scope, step: 'complete' })
 			if (completed.kind !== 'ok') return completed
 			if (completed.value.step !== 'complete' || completed.value.source.dump !== source.dump) return invalidAnswer()
 			return { kind: 'ok', value: null }
 		}
-		const begun = await this.importStep({ ...scope, step: 'begin', ...(guard === undefined ? {} : { seeded: true }) })
+		const begun = await this.importStep({ ...scope, step: 'begin', ...(upload === undefined ? {} : { seeded: true }) })
 		if (begun.kind === 'failed' && begun.code === 'not_fresh') return await complete()
 		if (begun.kind !== 'ok') return begun
 		if (begun.value.step !== 'begin' || (parts !== null && begun.value.parts !== parts)) return invalidAnswer()
-		const refused = guard?.(begun.value.seeded) ?? null
+		const refused = upload?.guard(begun.value.seeded) ?? null
 		if (refused !== null) return { kind: 'failed', code: refused }
 		const deferred: number[] = []
 		for (let part = 1; part <= begun.value.parts; part++) {

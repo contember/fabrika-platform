@@ -1,4 +1,5 @@
 import type { DataOperationDto } from '@fabrika/control-contract'
+import { DATA_IMPORT_SINCE } from '../approval/floors'
 import { type DataOperationOutcome, type OpsUnavailable, toDataOperationDto } from '../data-operations'
 import { fail } from './domain'
 
@@ -28,6 +29,12 @@ export function dataOperationResult(outcome: DataOperationOutcome): DataOperatio
 	if (outcome.reason === 'files_unavailable') fail(502, "the provider gave no usable answer about the environment's files bucket")
 	if (outcome.reason === 'no_uploads') fail(409, "this installation's provider takes no upload of a dump")
 	if (outcome.reason === 'protected') fail(409, 'the environment is protected: no dump is imported into a protected environment')
+	if (outcome.reason === 'framework_too_old') {
+		fail(
+			409,
+			`the environment's application pins a framework release before ${DATA_IMPORT_SINCE.text}, whose importer this needs: raise its pin and deploy`,
+		)
+	}
 	if (outcome.reason === 'not_uploaded') fail(409, 'no manifest was uploaded for that dump: upload the data, then the manifest')
 	if (outcome.reason === 'invalid_manifest') fail(409, 'the uploaded manifest does not parse as a dump manifest')
 	if (outcome.reason === 'wrong_dump') fail(409, 'the uploaded manifest names another object or dump than Control assigned to the upload')

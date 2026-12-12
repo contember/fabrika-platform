@@ -46,16 +46,27 @@ We will import a dump that the environment did not take, as a side restore whose
    approves it needs `data.content.write` granted globally. No device preset carries it.
 4. **The guards, all in Control.**
    - A protected environment is refused, at the upload and at the start (`protected`).
+   - The application must pin a framework release at or after `DATA_IMPORT_SINCE` (`0.9.0-dev.96`), whose importer
+     takes the keys below. An older importer refuses an unknown key with the uniform refusal, which Control reads as an
+     object that does not answer, so the operation would stay running with the environment frozen. The start refuses
+     such an application (`framework_too_old`), reading the release from the approved snapshot.
    - The manifest is read and checked at the start, and again once the upload window has closed. The `list` step
-     waits for that, so nothing loaded can be replaced after it was checked. Each check requires: the manifest is
-     there and parses; it names `import` and this dump; it is consistent; its digest is the approved one; its ledger
-     equals the serving object's (`inspect`). A mismatch fails the operation `import_mismatch`.
+     waits for that. Each check requires: the manifest is there and parses; it names `import` and this dump; it is
+     consistent; its digest is the approved one; its ledger equals the serving object's (`inspect`). A mismatch fails
+     the operation `import_mismatch`.
+   - Every importer step but `discard` names the approved digest (`digest`), and the importer refuses one whose
+     manifest, which it reads from the bucket at each step, has another (`digest_mismatch`). A presigned link may
+     outlive the window by a little, so the window alone does not keep the manifest from changing after the check; the
+     digest does, and each part is checked against the manifest's SHA-256. A refusal discards the clone, reopens the
+     original and fails `import_mismatch`.
    - An object that holds rows beyond its migrations' own is refused (`holds_rows`). The importer's `begin`, asked
-     with `seeded: true`, migrates the fresh clone to the manifest's ledger and answers each table's row count before
-     it clears them: the rows the migrations alone write. Control compares them with the row counts of the original's
-     backup, taken in the same operation. Any difference fails the import, fewer rows included. The framework's own
-     scheduling and admission tables are left out (`OPS_IMPORT_BOOKKEEPING_TABLES`). An object of a release without
-     `seeded`, or a backup without row counts, fails the same way.
+     with `seeded: true`, migrates the fresh clone to the manifest's ledger and, before it changes any row, answers
+     each table's row count and hash, computed as an export computes them: the rows the migrations alone write.
+     Control compares them with the counts and hashes in the manifest of the original's backup, taken in the same
+     operation and read from the bucket. Any difference fails the import, fewer rows and edited rows included. The
+     migration ledger is compared by count only, since each row records when it was applied. The framework's own
+     scheduling and admission tables are left out (`OPS_IMPORT_BOOKKEEPING_TABLES`). A `begin` that answers no
+     `seeded`, or a backup whose manifest is not its own, fails the import.
 5. **The operation.** It is a `restore` data operation that records `import_dump` and `import_digest` (migration
    `0061`). Its DTO reads as kind `import`. Its steps are the side restore's (ADR-0070 §9) up to `serve`: `list`,
    `restrict`, `backup`, `verify`, `import` (from the uploaded dump, with the guard), `promote`, `point`, `serve`. It
@@ -63,24 +74,27 @@ We will import a dump that the environment did not take, as a side restore whose
    refused import discards the clone and reopens the original. Recovery is the restore's.
 
 **Invariant:** an import never runs on a protected environment, never replaces rows its object's migrations did not
-write, and never starts without a person who holds `data.content.write`.
+write, never loads a manifest other than the approved one, and never starts without a person who holds
+`data.content.write`.
 
 ## Consequences
 
 - An application with a fixture can bring it to a non-protected environment that nobody has used: run the application
   locally at the commit the environment runs, then `fabrika env import <app> <env> <file.sqlite>`. Every key and
   reference is kept, and each table's count and hash are checked as for a backup.
-- The application must pin a framework release whose importer answers `seeded`. On an older one every import fails
-  `holds_rows`.
+- The application must pin `0.9.0-dev.96` or later; on an older release the start is refused.
+- A migration that writes different rows on every run (a random value, the time) makes every import fail `holds_rows`,
+  since the clone's rows never equal the original's. Such seed data belongs in the dump instead.
 - Only rows are imported. Stored file objects are not copied, so a row that names a file names one that is absent.
 - An environment that was used cannot take an import. Its operator deletes and recreates it first.
 - The original object is kept in `inspect`, as after a restore. Nothing deletes it.
 - Protection is read when the import starts. Protecting the environment while an import runs does not stop it.
 - Zerops and AWS have no `dumpUploads`; the upload answers that the provider does not offer it.
 - **Rollout.** Migration `0061` adds two nullable columns to `app_env_data_operations`; an existing installation gets
-  them with its Control upgrade. No generated installation file, environment variable or provider state changes. A
-  Control rolled back below this release drives a running import as a restore to the time it started, from the backup
-  it took, which changes no rows.
+  them with its Control upgrade. The generated console schema of the Zerops and AWS installations lists
+  `data.content.write`, which `fabrika platform upgrade` sends to IAM; until then no one holds it, so every import is
+  refused. No environment variable or provider state changes. A Control rolled back below this release drives a running
+  import as a restore to the time it started, from the backup it took, which changes no rows.
 
 ## Alternatives considered
 

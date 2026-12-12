@@ -7,6 +7,7 @@
 import {
 	type ApplicationObjects,
 	MAX_APPLICATION_OBJECTS,
+	OPS_DUMP_KEY,
 	OPS_DUMP_PART_SIZE,
 	OPS_IMPORT_OBJECT,
 	type OpsDumpManifest,
@@ -21,6 +22,7 @@ import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DATA_IMPORT_SINCE } from '../approval/floors'
 import { startDataOperationKind } from '../approval/requests/kinds/data'
 import { runBackupSchedule } from '../backups'
 import { IMPORT_UPLOAD_WINDOW_MS, importDumpKeys } from '../data-import'
@@ -56,7 +58,7 @@ import { VaultOpsKeys } from '../ops-key'
 import { executeDeploy, operationDeploys, type RunDeps } from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
 import type { ControlRpcDeps } from '../services'
-import { memoryCommits } from './helpers/commits'
+import { frameworkLockfile, memoryCommits } from './helpers/commits'
 import { healthOnly } from './helpers/contracts'
 import { createHarness } from './helpers/harness'
 import { authWithPermissions } from './helpers/iam'
@@ -246,6 +248,8 @@ for (const backend of backends) {
 			}
 			const state = {
 				serves: true,
+				/** The framework release the approved snapshot pins, as Control reads it; `null`: the snapshot's own. */
+				framework: null as string | null,
 				/** Where in the object's requests each deploy happened, and the pointer it was handed. */
 				deploys: [] as { at: number; objects: ApplicationObjects | undefined }[],
 				verdict: (_objects: ApplicationObjects | undefined): Verdict => 'succeeded',
@@ -262,7 +266,9 @@ for (const backend of backends) {
 			const uploads: ProviderDumpUploads = {
 				uploadUrl: (bucket, key, seconds) => Promise.resolve(`https://storage.test/${bucket}/${key}?expires=${seconds}`),
 				read: (bucket, key) => {
-					const text = uploaded.get(`${bucket}/${key}`)
+					// A backup's manifest is the one its export wrote beside its parts, in the environment's bucket.
+					const written = [...fake.manifests.values()].find((manifest) => OPS_DUMP_KEY(manifest, 'manifest') === key)
+					const text = uploaded.get(`${bucket}/${key}`) ?? (written === undefined ? undefined : JSON.stringify(written))
 					return Promise.resolve(text === undefined ? null : new TextEncoder().encode(text))
 				},
 			}
@@ -298,6 +304,8 @@ for (const backend of backends) {
 				runLogs: store,
 				commits: memoryCommits({
 					'fabrika.contract.ts': healthOnly(APP),
+					// At the release whose importer an import needs, which the source version may not have reached yet.
+					'bun.lock': frameworkLockfile(DATA_IMPORT_SINCE.text),
 					[`db/migrations/${MIGRATION}`]: 'CREATE TABLE notes (id TEXT PRIMARY KEY);',
 					[`${NEXT_ROOT}/fabrika.contract.ts`]: healthOnly(APP),
 					[`${NEXT_ROOT}/db/migrations/${MIGRATION}`]: 'CREATE TABLE notes (id TEXT PRIMARY KEY);',
@@ -325,6 +333,7 @@ for (const backend of backends) {
 					},
 					deploys: {
 						servesDataOperations: (target) => real.servesDataOperations(target),
+						approvedFramework: (target) => state.framework === null ? real.approvedFramework(target) : Promise.resolve(state.framework),
 						finishRun: (lease, runId, status) => real.finishRun(lease, runId, status),
 						run: async (lease, runId, objects) => {
 							const [operation] = await operations()
@@ -1252,8 +1261,10 @@ for (const backend of backends) {
 			test('waits out the upload window, loads the dump into a clone it asks what the migrations wrote, and ends once the clone serves', async () => {
 				const f = await open()
 				await f.deployFirst()
-				const { dump, started } = await startUploaded(f)
+				const { dump, manifest, started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error(`the import did not start: ${JSON.stringify(started)}`)
+				// Every import step but the discard names the approved digest, or the clone refuses it.
+				f.fake.importDigest = opsImportDigest(manifest)
 				const id = started.operation.id
 				const clone = restoreClone(id)
 				expect(toDataOperationDto(started.operation)).toMatchObject({ kind: 'import', step: 'list', importDump: { dump } })
@@ -1306,6 +1317,49 @@ for (const backend of backends) {
 				expect(f.mode('application')).toMatchObject({ mode: 'open' })
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 				expect(await f.restoreRow()).toMatchObject({ failure: HOLDS_ROWS_CODE })
+			})
+
+			test('an object holding as many rows as its migrations wrote, but other ones, is refused the same way', async () => {
+				const f = await open()
+				await f.deployFirst()
+				f.fake.seededEdited = true
+				const { started } = await startUploaded(f)
+				if (started.kind !== 'started') throw new Error('the import did not start')
+				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				await f.drive(started.operation.id)
+				const clone = restoreClone(started.operation.id)
+				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: HOLDS_ROWS_CODE }])
+				expect(f.fake.requests().filter((request) => request.startsWith(`import ${clone} part`))).toEqual([])
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test('a manifest the importer finds with another digest than the approved one loads nothing, and the original opens again', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const { started } = await startUploaded(f)
+				if (started.kind !== 'started') throw new Error('the import did not start')
+				// The upload was replaced after Control checked it: the importer reads another manifest at its own step.
+				f.fake.importDigest = 'f'.repeat(64)
+				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				await f.drive(started.operation.id)
+				const clone = restoreClone(started.operation.id)
+				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: IMPORT_MISMATCH_CODE }])
+				expect(f.fake.requests().filter((request) => request.startsWith(`import ${clone} part`))).toEqual([])
+				expect(f.mode('application')).toMatchObject({ mode: 'open' })
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test('an application pinned before the importer that takes the digest is refused before anything is recorded', async () => {
+				const f = await open()
+				await f.deployFirst()
+				for (const framework of ['0.9.0-dev.95', 'not a release']) {
+					f.state.framework = framework
+					expect((await startUploaded(f)).started).toEqual({ kind: 'refused', reason: 'framework_too_old' })
+				}
+				expect(await f.operations()).toEqual([])
+				expect(f.fake.sent).toEqual([])
+				f.state.framework = '0.9.0-dev.96'
+				expect((await startUploaded(f)).started).toMatchObject({ kind: 'started' })
 			})
 
 			test('an object whose release does not say what its migrations wrote is refused the same way', async () => {

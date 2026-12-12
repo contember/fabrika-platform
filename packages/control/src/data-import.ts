@@ -5,16 +5,26 @@
 import {
 	OPS_DUMP_KEY,
 	OPS_DUMP_MANIFEST_MAX_BYTES,
+	OPS_EMPTY_TABLE_HASH,
 	OPS_IMPORT_BOOKKEEPING_TABLES,
 	OPS_IMPORT_OBJECT,
 	type OpsDumpManifest,
+	type OpsDumpSource,
+	type OpsDumpTable,
 	opsImportDigest,
 	type OpsMigration,
 	type OpsSeededTable,
 	readOpsDumpManifest,
 } from '@fabrika/auth-core'
 import type { ProviderDumpUploads } from '@fabrika/provider-contract'
-import type { BackupTableRows } from './db/backups'
+import { DATA_IMPORT_SINCE } from './approval/floors'
+import { comparePrecedence, parseRelease } from './approval/readers'
+
+/** Whether an application at `framework` imports a dump (ADR-0098); an unrecorded release is an older one. */
+export function importsDumps(framework: string | undefined): boolean {
+	const release = framework === undefined ? null : parseRelease(framework)
+	return release !== null && comparePrecedence(release, DATA_IMPORT_SINCE) >= 0
+}
 
 /**
  * How long the upload URLs Control hands out take a `PUT`, counted from the dump id's UUIDv7 time. An import verifies
@@ -55,21 +65,46 @@ export async function verifyUploadedImport(
 	expected: { readonly dump: string; readonly digest: string; readonly ledger: readonly OpsMigration[] },
 	signal: AbortSignal,
 ): Promise<ImportVerdict> {
-	const bytes = await uploads.read(bucket, importDumpKeys(expected.dump).manifest, OPS_DUMP_MANIFEST_MAX_BYTES, signal)
-	if (bytes === null) return { kind: 'mismatch', reason: 'not_uploaded' }
-	let text: string
-	try {
-		text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-	} catch {
-		return { kind: 'mismatch', reason: 'invalid_manifest' }
-	}
-	const manifest = readOpsDumpManifest(text)
-	if (manifest === null) return { kind: 'mismatch', reason: 'invalid_manifest' }
+	const manifest = await readManifest(uploads, bucket, importDumpKeys(expected.dump).manifest, signal)
+	if (manifest === 'absent') return { kind: 'mismatch', reason: 'not_uploaded' }
+	if (manifest === 'invalid') return { kind: 'mismatch', reason: 'invalid_manifest' }
 	if (manifest.object !== OPS_IMPORT_OBJECT || manifest.dump !== expected.dump) return { kind: 'mismatch', reason: 'wrong_dump' }
 	if (!manifest.consistent) return { kind: 'mismatch', reason: 'not_consistent' }
 	if (opsImportDigest(manifest) !== expected.digest) return { kind: 'mismatch', reason: 'digest_mismatch' }
 	if (!sameLedger(manifest.migrations, expected.ledger)) return { kind: 'mismatch', reason: 'ledger_mismatch' }
 	return { kind: 'ok', manifest }
+}
+
+/**
+ * The tables a consistent backup's manifest states, with their counts and hashes; `null` when the manifest is missing,
+ * does not parse or names another dump. A storage error is thrown.
+ */
+export async function readBackupTables(
+	uploads: ProviderDumpUploads,
+	bucket: string,
+	backup: OpsDumpSource,
+	signal: AbortSignal,
+): Promise<readonly OpsDumpTable[] | null> {
+	const manifest = await readManifest(uploads, bucket, OPS_DUMP_KEY({ ...backup, consistent: true }, 'manifest'), signal)
+	if (manifest === 'absent' || manifest === 'invalid') return null
+	return manifest.object === backup.object && manifest.dump === backup.dump && manifest.consistent ? manifest.tables : null
+}
+
+async function readManifest(
+	uploads: ProviderDumpUploads,
+	bucket: string,
+	key: string,
+	signal: AbortSignal,
+): Promise<OpsDumpManifest | 'absent' | 'invalid'> {
+	const bytes = await uploads.read(bucket, key, OPS_DUMP_MANIFEST_MAX_BYTES, signal)
+	if (bytes === null) return 'absent'
+	let text: string
+	try {
+		text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+	} catch {
+		return 'invalid'
+	}
+	return readOpsDumpManifest(text) ?? 'invalid'
 }
 
 /** The same migrations, bundle, name and checksum, in any order. */
@@ -80,17 +115,28 @@ function sameLedger(a: readonly OpsMigration[], b: readonly OpsMigration[]): boo
 	return left.size === a.length && right.size === b.length && left.size === right.size && [...left].every((row) => right.has(row))
 }
 
+/** `@fabrika/db`'s migration ledger: each row records when it was applied, so only its count can match. */
+const MIGRATION_LEDGER = 'fabrika_migrations'
+
 /**
- * The tables where the serving object holds other rows than its migrations wrote (ADR-0098): its backup's counts
- * against what `begin` found the same migrations wrote into the clone. A table counts unless it is one of the
- * framework's bookkeeping tables; a table on one side only counts as 0 on the other. Any count that differs is
- * refused, fewer rows included: the import replaces what the object holds, and Control cannot tell an edit from data.
+ * The tables where the serving object holds other rows than its migrations wrote (ADR-0098): its backup's manifest
+ * against what `begin` found the same migrations wrote into the clone, by count and hash, the ledger by count only. A
+ * table counts unless it is one of the framework's bookkeeping tables; a table on one side only is empty on the other.
+ * Any difference is refused, fewer rows and an edited row included: the import replaces what the object holds, and
+ * Control cannot tell an edit from data. A migration that writes other rows on every run (a random or a time value)
+ * therefore refuses every import.
  */
-export function rowsBeyondMigrations(backup: readonly BackupTableRows[], seeded: readonly OpsSeededTable[]): string[] {
-	const counted = (rows: readonly { readonly name: string; readonly rows: number }[]): Map<string, number> =>
-		new Map(rows.filter((table) => !OPS_IMPORT_BOOKKEEPING_TABLES.includes(table.name)).map((table) => [table.name, table.rows]))
+export function rowsBeyondMigrations(backup: readonly OpsDumpTable[], seeded: readonly OpsSeededTable[]): string[] {
+	const counted = (tables: readonly OpsSeededTable[]): Map<string, OpsSeededTable> =>
+		new Map(tables.filter((table) => !OPS_IMPORT_BOOKKEEPING_TABLES.includes(table.name)).map((table) => [table.name, table]))
 	const held = counted(backup)
 	const written = counted(seeded)
 	const names = new Set([...held.keys(), ...written.keys()])
-	return [...names].filter((name) => (held.get(name) ?? 0) !== (written.get(name) ?? 0)).sort()
+	const differs = (name: string): boolean => {
+		const left = held.get(name)
+		const right = written.get(name)
+		if ((left?.rows ?? 0) !== (right?.rows ?? 0)) return true
+		return name !== MIGRATION_LEDGER && (left?.hash ?? OPS_EMPTY_TABLE_HASH) !== (right?.hash ?? OPS_EMPTY_TABLE_HASH)
+	}
+	return [...names].filter(differs).sort()
 }

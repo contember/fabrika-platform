@@ -906,8 +906,8 @@ fails `files_refused`; `fabrika env operations <app> <env> --json` shows its sta
 
 **Importing a prepared data set** into an environment nobody has used yet, such as a demonstration or staging one, is
 a data operation a person approves ([ADR-0099](../decisions/0099-an-environment-imports-a-dump-it-did-not-take.md)).
-It needs a non-protected environment at a release that serves the data operations, an application pinned to a framework
-release whose importer answers `seeded`, and `data.manage`:
+It needs a non-protected environment at a release that serves the data operations, an application pinned to framework
+`0.9.0-dev.96` or later (an older pin is refused at the start), and `data.manage`:
 
 1. Run the application locally at the commit the environment runs and write the data set into it. The local object's
    SQLite file must hold exactly the migrations the environment has applied.
@@ -918,9 +918,11 @@ release whose importer answers `seeded`, and `data.manage`:
    loads the dump into a new clone with every key kept and each table's count and hash checked, and points traffic at
    the clone. `fabrika env operations <app> <env>` follows it.
 
-It fails `holds_rows` when the serving object holds rows its migrations did not write, and `import_mismatch` when the
-uploaded manifest is not the approved one or another ledger than the environment's. Either reopens the original.
-Stored file objects are not imported.
+It fails `holds_rows` when the serving object holds rows its migrations did not write (another count or hash in any
+table), and `import_mismatch` when the uploaded manifest is not the approved one or another ledger than the
+environment's. Either reopens the original. A migration that writes different rows on every run, such as a random value
+or the time, fails every import `holds_rows`: put such rows in the data set instead. Stored file objects are not
+imported.
 
 The CLI maps the official `cloudflare` and `zerops` ids to
 `@fabrika/provider-<cloud>/installation` and treats any other provider value as an importable package

@@ -1130,6 +1130,8 @@ export {
 	DATA_OPERATION_RESOLUTIONS,
 	dataDumpInputSchema,
 	dataOperationListInputSchema,
+	IMPORT_DIGEST_PATTERN,
+	IMPORT_DUMP_PATTERN,
 	recoverDataOperationInputSchema,
 	startDataOperationInputSchema,
 } from './rpc.js'

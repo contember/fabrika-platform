@@ -297,6 +297,7 @@ for (const backend of backends) {
 				provider: shape === 'object' ? fakeControlProvider : keepingProvider(store, prepared),
 				deploys: {
 					servesDataOperations: () => Promise.resolve(true),
+					approvedFramework: () => Promise.resolve(undefined),
 					run: () => Promise.resolve({ replacedRunning: false }),
 					finishRun: () => Promise.resolve(),
 				},

@@ -840,6 +840,10 @@ export function operationDeploys(deps: RunDeps): OperationDeploys {
 			const { access } = approvedProviderAccess(row)
 			return access !== undefined && deps.provider.opsChannel?.(access) === true && deps.provider.dataOperations?.(access) === true
 		},
+		async approvedFramework(target) {
+			const row = await deps.repositories.registry.getAppEnv(target.appId, target.env)
+			return row === null ? undefined : approvedSnapshot(row).snapshot.framework
+		},
 		async run(lease, runId, pointer) {
 			const result = await executeDeployUnderLease(deps, { runId }, lease, pointer)
 			lease.assertHeld()

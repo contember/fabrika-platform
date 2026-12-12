@@ -1,0 +1,53 @@
+// The import guard and the release an import needs (ADR-0098), apart from the operation that runs them.
+
+import { OPS_EMPTY_TABLE_HASH, sha256Hex } from '@fabrika/auth-core'
+import { describe, expect, test } from 'bun:test'
+import { importsDumps, rowsBeyondMigrations } from '../data-import'
+
+const hash = (text: string): string => sha256Hex(text)
+
+describe('the rows beyond the migrations', () => {
+	const ledger = { name: 'fabrika_migrations', rows: 4, hash: hash('ledger at boot') }
+	const roles = { name: 'roles', rows: 2, hash: hash('two roles') }
+	const notes = { name: 'notes', rows: 0, hash: OPS_EMPTY_TABLE_HASH }
+	const seeded = [ledger, roles, notes]
+
+	test('an object holding exactly what its migrations wrote holds none; the ledger counts by its rows alone', () => {
+		const held = [{ ...ledger, hash: hash('ledger applied later') }, roles, notes]
+		expect(rowsBeyondMigrations(held, seeded)).toEqual([])
+	})
+
+	test('more rows, fewer rows and edited rows all count', () => {
+		const held = [ledger, { ...roles, rows: 1, hash: hash('one role') }, { ...notes, rows: 1, hash: hash('a note') }]
+		expect(rowsBeyondMigrations(held, seeded)).toEqual(['notes', 'roles'])
+		expect(rowsBeyondMigrations([ledger, { ...roles, hash: hash('two other roles') }, notes], seeded)).toEqual(['roles'])
+		expect(rowsBeyondMigrations([{ ...ledger, rows: 5 }, roles, notes], seeded)).toEqual(['fabrika_migrations'])
+	})
+
+	test('a table on one side only is empty on the other', () => {
+		expect(rowsBeyondMigrations([...seeded, { name: 'drafts', rows: 0, hash: OPS_EMPTY_TABLE_HASH }], seeded)).toEqual([])
+		expect(rowsBeyondMigrations([...seeded, { name: 'drafts', rows: 1, hash: hash('a draft') }], seeded)).toEqual(['drafts'])
+		expect(rowsBeyondMigrations([ledger, notes], seeded)).toEqual(['roles'])
+	})
+
+	test("the framework's bookkeeping tables never count", () => {
+		const held = [...seeded, { name: 'fabrika_job_leases', rows: 3, hash: hash('leases') }, {
+			name: 'fabrika_list_cursor_key',
+			rows: 1,
+			hash: hash('key'),
+		}]
+		expect(rowsBeyondMigrations(held, [...seeded, { name: 'fabrika_list_cursor_key', rows: 1, hash: hash('another key') }])).toEqual([])
+	})
+})
+
+describe('the release an import needs', () => {
+	test('from the importer that takes the digest on, prereleases ordered by precedence; an unrecorded one is older', () => {
+		expect(importsDumps('0.9.0-dev.96')).toBe(true)
+		expect(importsDumps('0.9.0-dev.100')).toBe(true)
+		expect(importsDumps('0.9.0')).toBe(true)
+		expect(importsDumps('0.9.0-dev.95')).toBe(false)
+		expect(importsDumps('0.8.4')).toBe(false)
+		expect(importsDumps(undefined)).toBe(false)
+		expect(importsDumps('latest')).toBe(false)
+	})
+})

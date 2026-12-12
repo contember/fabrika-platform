@@ -727,12 +727,17 @@ other environment, before the provider prepares anything, and the write maps a r
   answer only, and a provider error is a bare 502. The start is refused on a protected environment, always becomes an
   approval request for a caller that is not a person in the console (`DirectWrite.alwaysWaits`), and needs
   `data.content.write` granted globally from the person who starts or approves it (`refuseApprover`). It records a
-  `restore` with `import_dump` and `import_digest` (migration `0061`), whose DTO reads as kind `import`. `list` waits
-  until the upload window closes (`importUploadEnds`), then checks the manifest again (`verifyUploadedImport`: the
-  dump, consistent, the approved `opsImportDigest`, the serving object's ledger; else `import_mismatch`). `import`
-  loads `__fabrika/backups/import/<dump>/` and asks `begin` for `seeded`: any table whose count differs from the
-  original's backup (`rowsBeyondMigrations`), or a missing answer, discards the clone and reopens the original
-  (`holds_rows`). It ends at `serve` once the clone boots; the original stays `inspect`, with no rewind or check.
+  `restore` with `import_dump` and `import_digest` (migration `0061`), whose DTO reads as kind `import`. An application
+  pinned before `DATA_IMPORT_SINCE` (`approval/floors.ts`, read from the approved snapshot through
+  `OperationDeploys.approvedFramework`) is refused at the start (`framework_too_old`): its importer would refuse the
+  keys below with the uniform refusal, and the environment would stay frozen. `list` waits until the upload window
+  closes (`importUploadEnds`), then checks the manifest again (`verifyUploadedImport`: the dump, consistent, the
+  approved `opsImportDigest`, the serving object's ledger; else `import_mismatch`). `import` loads
+  `__fabrika/backups/import/<dump>/`, every step but `discard` naming the approved digest (the importer's
+  `digest_mismatch` is `import_mismatch`), and asks `begin` for `seeded`: any table whose count or hash differs from
+  the original backup's manifest, read from the bucket (`readBackupTables`, `rowsBeyondMigrations`; the ledger by count
+  only), or a missing answer, discards the clone and reopens the original (`holds_rows`). It ends at `serve` once the
+  clone boots; the original stays `inspect`, with no rewind or check.
 - **A files bucket relocation is a `relocate` data operation (`startRelocation`, `data.start` kind `relocate`;
   ADR-0070 §12).** It needs the provider's `filesRelocation` (`DataOperationDeps.files`, composed in the RPC, the
   approval kind and both crons) and is recorded and driven as a restore is, its progress in `app_env_relocations`
