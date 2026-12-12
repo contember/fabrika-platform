@@ -77,6 +77,10 @@ Entra ID is that provider; this decision is the Users part. Groups and their map
   every IAM start; the Zerops platform proxy publishes the new rows from its generated manifest at the next
   `fabrika platform upgrade` (until then `/scim/v2` answers the proxy's 403); IAM's Cloudflare Worker serves them at its
   next deploy. No variable changes, and nothing is provisioned until an administrator creates a token.
+- The SCIM token has no expiry, by design: it stays valid until an administrator rotates or removes it. The identity
+  provider does not renew the token it holds, so an expiry would stop provisioning silently, and with it every
+  deprovisioning, until someone noticed. An administrator's rotation or removal (§7) is the control over a token that
+  leaked or is no longer needed.
 - An administrator who disables a provisioned person in the console can be overridden by the provider's next
   `active=true` for that person. The provider is the authority on whether a person is active.
 
