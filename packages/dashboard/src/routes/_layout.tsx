@@ -1,6 +1,7 @@
 import { Link, Outlet, useNavigate, useRoute } from '@buzola/router'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { NavDrawer } from '@fabrika/ui'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 // The console ships from the installation's own checkout, whose packages carry the release's version
 // (`release:validate` holds every package and the tag to it), so the console's version is the installation's.
 import { version as fabrikaVersion } from '../../package.json'
@@ -144,17 +145,27 @@ export default function RootLayout() {
 	const [paletteOpen, setPaletteOpen] = useState(false)
 	// Only once the session is read: a press before that would open the palette seconds later, over whatever is then shown.
 	usePaletteShortcut(session !== null, setPaletteOpen)
+	const [menuOpen, setMenuOpen] = useState(false)
+	const closeMenu = useCallback(() => setMenuOpen(false), [])
+	const drawerId = useId()
 
 	return (
 		<div className="app-shell">
 			<aside className="sidebar">
 				<div className="brand">
-					<span className="brand-badge">
-						<span className="brand-mark" aria-hidden="true">
-							<BrandMark size={26} />
-						</span>
-						<span className="brand-name">fabrika</span>
-					</span>
+					{/* A narrow screen has no room for the rail: this button opens it as the kit's drawer. */}
+					<button
+						type="button"
+						className="menu-button"
+						aria-label="Menu"
+						aria-expanded={menuOpen}
+						aria-controls={drawerId}
+						disabled={session === null}
+						onClick={() => setMenuOpen(true)}
+					>
+						<Icon name="menu" />
+					</button>
+					<Brand />
 				</div>
 				<button type="button" className="palette-trigger" onClick={() => setPaletteOpen(true)} aria-keyshortcuts="Meta+K Control+K">
 					<Icon name="search" />
@@ -179,8 +190,32 @@ export default function RootLayout() {
 						)}
 				</div>
 			</main>
+			<NavDrawer
+				open={menuOpen && session !== null}
+				id={drawerId}
+				title={<Brand />}
+				onClose={closeMenu}
+				className="console-drawer"
+				narrowScreen={NARROW_SCREEN}
+			>
+				{session !== null && <Navigation caller={session} pathname={pathname} />}
+			</NavDrawer>
 			{paletteOpen && session !== null && <Palette session={session} onClose={() => setPaletteOpen(false)} />}
 		</div>
+	)
+}
+
+// The breakpoint in styles.css below which the rail folds into the page's top bar and its navigation into the drawer.
+const NARROW_SCREEN = '(max-width: 860px)'
+
+function Brand() {
+	return (
+		<span className="brand-badge">
+			<span className="brand-mark" aria-hidden="true">
+				<BrandMark size={26} />
+			</span>
+			<span className="brand-name">fabrika</span>
+		</span>
 	)
 }
 

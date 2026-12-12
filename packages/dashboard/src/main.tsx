@@ -7,6 +7,8 @@ import { pageRegistry, routes } from './buzola.gen'
 import '@fontsource-variable/ibm-plex-sans/wght.css'
 import '@fontsource/ibm-plex-mono/400.css'
 import '@fontsource/ibm-plex-mono/500.css'
+// The kit's styles, for the one kit component the console uses (the narrow screen's navigation drawer); `./styles.css` follows and dresses it.
+import '@fabrika/ui/styles.css'
 import './access/styles.css'
 import './styles.css'
 

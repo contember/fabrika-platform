@@ -330,14 +330,14 @@ p a:not(.btn) {
 }
 
 /* The logo on the rail: mark and wordmark, no tile. */
-.sidebar .brand-badge {
+:is(.sidebar, .console-drawer) .brand-badge {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.6875rem;
 	color: var(--rail-logo);
 }
 
-.sidebar .brand-mark {
+:is(.sidebar, .console-drawer) .brand-mark {
 	display: grid;
 	place-items: center;
 }
@@ -347,7 +347,7 @@ p a:not(.btn) {
 }
 
 /* Set like the designer's lockup (`fabrika-lockup.svg`): bold and tightly tracked. */
-.sidebar .brand-name {
+:is(.sidebar, .console-drawer) .brand-name {
 	font-size: 1.5rem;
 	font-weight: 700;
 	letter-spacing: -0.035em;
@@ -367,7 +367,7 @@ p a:not(.btn) {
 	scrollbar-color: var(--rail-scrollbar) transparent;
 }
 
-.sidebar nav {
+:is(.sidebar, .console-drawer) nav {
 	display: flex;
 	flex-direction: column;
 	gap: var(--s-3);
@@ -375,18 +375,18 @@ p a:not(.btn) {
 	flex: none;
 }
 
-.sidebar .nav-section {
+:is(.sidebar, .console-drawer) .nav-section {
 	display: flex;
 	flex-direction: column;
 	gap: 2px;
 }
 
 /* The frame draws no lines: sections are set apart by their labels and the space above them. */
-.sidebar .nav-section + .nav-section {
+:is(.sidebar, .console-drawer) .nav-section + .nav-section {
 	padding-top: var(--s-3);
 }
 
-.sidebar .nav-section-label {
+:is(.sidebar, .console-drawer) .nav-section-label {
 	padding: 0 var(--s-3) var(--s-2);
 	font-family: var(--font-mono);
 	font-size: 0.625rem;
@@ -396,7 +396,7 @@ p a:not(.btn) {
 	color: var(--rail-ink-3);
 }
 
-.sidebar .nav-item {
+:is(.sidebar, .console-drawer) .nav-item {
 	display: flex;
 	align-items: center;
 	gap: var(--s-3);
@@ -409,34 +409,34 @@ p a:not(.btn) {
 	transition: background 0.12s ease, color 0.12s ease;
 }
 
-.sidebar .nav-item .icon {
+:is(.sidebar, .console-drawer) .nav-item .icon {
 	color: var(--rail-ink-3);
 	transition: color 0.12s ease;
 }
 
-.sidebar .nav-item:hover {
+:is(.sidebar, .console-drawer) .nav-item:hover {
 	background: var(--rail-hover);
 	color: var(--rail-ink);
 	text-decoration: none;
 }
 
-.sidebar .nav-item:hover .icon {
+:is(.sidebar, .console-drawer) .nav-item:hover .icon {
 	color: var(--rail-ink-2);
 }
 
 /* The page you are on: a lighter ground and brighter ink, no colour. A blue tile here beside the blue
    logo read as two logos. */
-.sidebar .nav-item.active {
+:is(.sidebar, .console-drawer) .nav-item.active {
 	background: var(--rail-active);
 	color: var(--rail-ink);
 	font-weight: 600;
 }
 
-.sidebar .nav-item.active .icon {
+:is(.sidebar, .console-drawer) .nav-item.active .icon {
 	color: var(--blueprint);
 }
 
-.sidebar :focus-visible {
+:is(.sidebar, .console-drawer) :focus-visible {
 	outline-color: var(--rail-ink);
 }
 
@@ -482,6 +482,75 @@ p a:not(.btn) {
 	color: var(--ink-3);
 	font-size: var(--t-xs);
 	line-height: 1.4;
+}
+
+
+/* The menu button exists only on a narrow screen, where it leads the rail's head (see the 860px block). */
+.sidebar .menu-button {
+	display: none;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	width: 2.25rem;
+	height: 2.25rem;
+	margin-right: var(--s-2);
+	min-height: 0;
+	margin-left: calc(var(--s-2) * -1);
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: var(--r-2);
+	background: none;
+	color: var(--rail-ink-2);
+}
+
+.sidebar .menu-button .icon {
+	width: 1.25rem;
+	height: 1.25rem;
+}
+
+.sidebar .menu-button:hover:not(:disabled) {
+	border-color: transparent;
+	background: var(--rail-hover);
+	color: var(--rail-ink);
+}
+
+/* The kit's drawer, dressed as the rail: its ground, its ink, the console's face. */
+.fui-dialog.console-drawer {
+	gap: 0;
+	padding: 0 var(--s-4) var(--s-4);
+	border-color: var(--rule);
+	background: var(--rail);
+	color: var(--rail-ink-2);
+	font-family: inherit;
+	font-size: inherit;
+}
+
+.console-drawer .fui-dialog__header {
+	align-items: center;
+	min-height: var(--shell-bar);
+	padding-left: var(--s-1);
+}
+
+/* The console's scrim, which follows the OS theme as the kit's tokens do not. */
+.fui-dialog-overlay:has(> .console-drawer) {
+	background: light-dark(rgba(16, 27, 40, 0.34), rgba(4, 6, 9, 0.62));
+}
+
+/* Square like the menu button; the console's base button rule would stretch it. */
+.console-drawer .fui-dialog__close {
+	width: 2.25rem;
+	height: 2.25rem;
+	min-height: 0;
+	color: var(--rail-ink-2);
+}
+
+.console-drawer .fui-dialog__close:hover {
+	background: var(--rail-hover);
+	color: var(--rail-ink);
+}
+
+.console-drawer nav {
+	padding-top: var(--s-2);
 }
 
 
@@ -4832,39 +4901,13 @@ th.numeric {
 		padding-bottom: var(--s-2);
 	}
 
+	/* The navigation moves into the drawer the menu button opens (`NavDrawer` from the kit). */
 	.sidebar-scroll {
-		overflow: visible;
-		margin-inline: 0;
-		padding: 0;
+		display: none;
 	}
 
-	.sidebar nav {
-		flex-direction: row;
-		gap: var(--s-4);
-		padding: var(--s-2) 0;
-		overflow-x: auto;
-	}
-
-	.sidebar .nav-section {
-		flex-direction: row;
-		flex: 0 0 auto;
-		gap: var(--s-1);
-	}
-
-	.sidebar .nav-section + .nav-section {
-		padding-top: 0;
-		border-top: none;
-		padding-left: var(--s-3);
-	}
-
-	.sidebar .nav-section-label {
-		align-self: center;
-		padding: 0 var(--s-2) 0 0;
-		white-space: nowrap;
-	}
-
-	.sidebar .nav-item {
-		white-space: nowrap;
+	.sidebar .menu-button {
+		display: inline-flex;
 	}
 
 	.sidebar .brand {
