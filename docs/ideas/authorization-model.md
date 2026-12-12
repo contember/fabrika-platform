@@ -1,6 +1,6 @@
 # One authorization model for the platform and the runtimes behind it
 
-A proposal: the platform and any runtime framework it fronts (see [a foreign runtime](foreign-runtime.md)) share one
+A proposal: the platform and any runtime framework it fronts (see [ADR-0098](../decisions/0098-an-application-on-a-foreign-runtime-owns-its-database.md)) share one
 authorization model in **concepts and guarantees**, not in code. Each keeps its own implementation; when a foreign
 runtime declares its access to the platform, the mapping is mechanical because both sides mean the same thing by an
 action, a role, a node and a grant, and both give the same twelve guarantees.
