@@ -1,0 +1,97 @@
+---
+id: 0099
+title: An environment imports a dump it did not take
+status: accepted
+date: 2026-12-12
+---
+
+# 0099: An environment imports a dump it did not take
+
+## Context
+
+An application's demonstration or staging environment needs a prepared data set: rows that refer to each other by
+fixed keys, written on a developer's machine. There is no way to load one on a Cloudflare installation:
+
+- **The data layer stamps every key.** `@fabrika/db` gives each inserted row a fresh UUIDv7 key, so an application
+  procedure that writes the rows loses their identity, and with it every reference between them. A procedure would also
+  have to pass every table's policy and would sit in the contract of every installation, real ones included.
+- **The importer loads only the environment's own backups.** The importer of
+  [ADR-0070](0070-data-protection-of-an-application-environment-on-cloudflare.md) §6 loads a consistent dump that
+  Control took into the environment's bucket, keys kept, each table's row count and hash checked. Nothing else can
+  put a dump there.
+- **Nobody reaches the object's database from outside.** A local run's SQLite file can be read, but a Durable Object's
+  database is reached only through the ops channel ([ADR-0069](0069-control-reaches-an-application-environments-object.md)).
+
+Replacing an environment's data is the most destructive data operation there is. It must not reach a production
+environment, it must not erase what people wrote, and an agent must not be able to run it alone.
+
+## Decision
+
+We will import a dump that the environment did not take, as a side restore whose source is an uploaded dump.
+
+1. **The dump.** `dumpSqliteFile(path, contractDigest)` (`@fabrika/app/dump`) runs the export's own steps
+   (ADR-0070 §2) over a SQLite file opened read-only, inside one read transaction, and collects the parts in memory.
+   The result is the ADR-0070 format, consistent, under the object `import` (`OPS_IMPORT_OBJECT`). The bookmark is
+   `file`. The contract digest is recorded, not checked; the migration ledger is checked (rule 4).
+2. **The upload.** `data.imports.upload` (`data.manage` at the coordinates, refused on a protected environment)
+   assigns a dump id (UUIDv7) and answers two presigned `PUT` links into the environment's files bucket, at
+   `__fabrika/backups/import/<dump>/data.ndjson.gz` and `manifest.json`. The links are valid until 10 minutes after the
+   id's time (`IMPORT_UPLOAD_WINDOW_MS`). The provider issues them (`ProviderDumpUploads`, Cloudflare only). The links
+   are credentials: Control hands them to the caller and puts them nowhere else, and the CLI prints neither. The
+   upload is not an approval-gated write, because the environment reads nothing from it until an import is approved.
+3. **The approval.** `data.start` kind `import` names the dump and its digest: `opsImportDigest`, the SHA-256 of the
+   parsed manifest with `object` and `dump` blanked. The manifest holds each table's count and hash and each part's
+   size and SHA-256, so the digest binds the rows. From any caller but a person in the console, the start is always an
+   approval request (`gateDirectWrite`'s `alwaysWaits`), whatever the environment's policy. The person who starts or
+   approves it needs `data.content.write` granted globally. No device preset carries it.
+4. **The guards, all in Control.**
+   - A protected environment is refused, at the upload and at the start (`protected`).
+   - The manifest is read and checked at the start, and again once the upload window has closed. The `list` step
+     waits for that, so nothing loaded can be replaced after it was checked. Each check requires: the manifest is
+     there and parses; it names `import` and this dump; it is consistent; its digest is the approved one; its ledger
+     equals the serving object's (`inspect`). A mismatch fails the operation `import_mismatch`.
+   - An object that holds rows beyond its migrations' own is refused (`holds_rows`). The importer's `begin`, asked
+     with `seeded: true`, migrates the fresh clone to the manifest's ledger and answers each table's row count before
+     it clears them: the rows the migrations alone write. Control compares them with the row counts of the original's
+     backup, taken in the same operation. Any difference fails the import, fewer rows included. The framework's own
+     scheduling and admission tables are left out (`OPS_IMPORT_BOOKKEEPING_TABLES`). An object of a release without
+     `seeded`, or a backup without row counts, fails the same way.
+5. **The operation.** It is a `restore` data operation that records `import_dump` and `import_digest` (migration
+   `0061`). Its DTO reads as kind `import`. Its steps are the side restore's (ADR-0070 §9) up to `serve`: `list`,
+   `restrict`, `backup`, `verify`, `import` (from the uploaded dump, with the guard), `promote`, `point`, `serve`. It
+   succeeds once the clone boots. The original stays in `inspect` with its rows, and there is no rewind or check. A
+   refused import discards the clone and reopens the original. Recovery is the restore's.
+
+**Invariant:** an import never runs on a protected environment, never replaces rows its object's migrations did not
+write, and never starts without a person who holds `data.content.write`.
+
+## Consequences
+
+- An application with a fixture can bring it to a non-protected environment that nobody has used: run the application
+  locally at the commit the environment runs, then `fabrika env import <app> <env> <file.sqlite>`. Every key and
+  reference is kept, and each table's count and hash are checked as for a backup.
+- The application must pin a framework release whose importer answers `seeded`. On an older one every import fails
+  `holds_rows`.
+- Only rows are imported. Stored file objects are not copied, so a row that names a file names one that is absent.
+- An environment that was used cannot take an import. Its operator deletes and recreates it first.
+- The original object is kept in `inspect`, as after a restore. Nothing deletes it.
+- Protection is read when the import starts. Protecting the environment while an import runs does not stop it.
+- Zerops and AWS have no `dumpUploads`; the upload answers that the provider does not offer it.
+- **Rollout.** Migration `0061` adds two nullable columns to `app_env_data_operations`; an existing installation gets
+  them with its Control upgrade. No generated installation file, environment variable or provider state changes. A
+  Control rolled back below this release drives a running import as a restore to the time it started, from the backup
+  it took, which changes no rows.
+
+## Alternatives considered
+
+- **A seed procedure in the application, admitted only on the demonstration environment.** It would need a write
+  action on every table in every installation's contract, and the data layer stamps every key, so the rows lose their
+  identity. Rejected.
+- **Let the data layer accept a caller's key.** That breaks the layer's guarantee that it alone mints keys, for every
+  application. Rejected.
+- **Send the dump through Control's RPC.** It is bounded by the request size, and Control would hold and stream the
+  data. The presigned links keep the bytes between the caller and the bucket. Rejected.
+- **Import into the serving object in place.** There is no way back if the dump is wrong. The side restore keeps the
+  original, and the clone serves only after its counts and hashes passed. Rejected.
+- **Let an agent's grant run it.** Replacing the data is content, which no preset writes. A person approves every
+  import.

@@ -904,6 +904,24 @@ fails `files_refused`; `fabrika env operations <app> <env> --json` shows its sta
 `files_refused_closed` or `unexpected_bucket` leaves the environment closed for a person: read the binding, then
 `fabrika env recover`.
 
+**Importing a prepared data set** into an environment nobody has used yet, such as a demonstration or staging one, is
+a data operation a person approves ([ADR-0099](../decisions/0099-an-environment-imports-a-dump-it-did-not-take.md)).
+It needs a non-protected environment at a release that serves the data operations, an application pinned to a framework
+release whose importer answers `seeded`, and `data.manage`:
+
+1. Run the application locally at the commit the environment runs and write the data set into it. The local object's
+   SQLite file must hold exactly the migrations the environment has applied.
+2. `fabrika env import <app> <env> <file.sqlite>` dumps the file, uploads it to the environment's files bucket through
+   two links Control issues (valid for 10 minutes), and starts the import. Its approval link goes to stdout. The person
+   who approves it needs `data.content.write` granted globally.
+3. Once the links have expired and the import is approved, Control freezes the serving object read-only, backs it up,
+   loads the dump into a new clone with every key kept and each table's count and hash checked, and points traffic at
+   the clone. `fabrika env operations <app> <env>` follows it.
+
+It fails `holds_rows` when the serving object holds rows its migrations did not write, and `import_mismatch` when the
+uploaded manifest is not the approved one or another ledger than the environment's. Either reopens the original.
+Stored file objects are not imported.
+
 The CLI maps the official `cloudflare` and `zerops` ids to
 `@fabrika/provider-<cloud>/installation` and treats any other provider value as an importable package
 specifier.

@@ -121,3 +121,4 @@ a commit message suffices.
 | [0096](0096-the-azure-provider-calls-azure-without-the-sdk.md)                                     | The Azure provider calls Azure without the SDK (proposed)                                                                |
 | [0097](0097-an-application-calls-a-private-service-container-the-platform-owns.md)                 | An application calls a private service container that the platform owns                                                  |
 | [0098](0098-an-application-on-a-foreign-runtime-owns-its-database.md)                              | An application on a foreign runtime may run behind the platform and owns its database (proposed)                         |
+| [0099](0099-an-environment-imports-a-dump-it-did-not-take.md)                                      | An environment imports a dump it did not take: a side restore from an uploaded dump, approved by a person                |
