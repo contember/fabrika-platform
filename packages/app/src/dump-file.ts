@@ -22,7 +22,7 @@ import { diagnosticExportStep } from './cloudflare/export.js'
 /** A dump of a file: its manifest, consistent, and its data, the bytes `data.ndjson.gz` holds. */
 export interface DumpedFile {
 	readonly manifest: OpsDumpManifest
-	readonly data: Uint8Array
+	readonly data: Uint8Array<ArrayBuffer>
 }
 
 /**
@@ -142,8 +142,8 @@ function storedValue(value: unknown): SqliteValue {
 
 /** The calls the export makes of an R2 bucket, kept in memory: one multipart upload, then the manifest. */
 class MemoryBucket {
-	readonly objects = new Map<string, Uint8Array>()
-	readonly #uploads = new Map<string, { readonly key: string; readonly parts: Map<number, Uint8Array> }>()
+	readonly objects = new Map<string, Uint8Array<ArrayBuffer>>()
+	readonly #uploads = new Map<string, { readonly key: string; readonly parts: Map<number, Uint8Array<ArrayBuffer>> }>()
 
 	createMultipartUpload(key: string): { uploadId: string } {
 		const uploadId = Bun.randomUUIDv7()
@@ -185,7 +185,7 @@ class MemoryBucket {
 	}
 }
 
-function concat(chunks: readonly Uint8Array[]): Uint8Array {
+function concat(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
 	const joined = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0))
 	let offset = 0
 	for (const chunk of chunks) {

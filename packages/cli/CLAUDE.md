@@ -97,7 +97,8 @@ label the envelope a registration carries.
 ([ADR-0069](../../docs/decisions/0069-control-reaches-an-application-environments-object.md),
 [ADR-0070](../../docs/decisions/0070-data-protection-of-an-application-environment-on-cloudflare.md)): `inspect`
 (`data.view`, or `data.content` with `--content`), `maintenance`, `operations`, `recover`, `backups`, `backups schedule`,
-`restore --at=<time>` and `relocate-files` (ADR-0070 §12), each one `data.*` procedure. It resolves no provider.
+`restore --at=<time>`, `relocate-files` (ADR-0070 §12) and `import <file.sqlite>` (ADR-0098), each one `data.*`
+procedure but `import`, which is two. It resolves no provider.
 
 - It uses the `control` area's client (`connectControl`): the same origin rule, environment-only key, no redirect and
   dropped key-carrying answers. Every diagnostic has the key cut out.
@@ -109,6 +110,10 @@ label the envelope a registration carries.
   A command that prints one operation names its `filesRefusal` (a files request refused for good) on stderr.
 - Human output and every diagnostic have control characters removed but tab and line feed: the content view's boot
   failure text is the application's own. `--json` prints the parsed value.
+- `import` asks `data.imports.upload` for two presigned links, dumps the file with `@fabrika/app/dump` (imported only
+  by this command), `PUT`s the data and then the manifest under Control's dump id, and starts the import with
+  `opsImportDigest` of that manifest. The links are credentials: no output or error names one, a transport error is
+  reported as the fact only, and a link that is not https (or http to loopback) is refused before anything is sent.
 - A 501 means the control plane's release does not offer the procedure: the command exits 1 and says retrying will not
   help. A failed or running operation is an answer: exit 0, and stderr names the follow-up command.
 
