@@ -100,6 +100,33 @@ the default: most site data is public and a feed needs no credential.
 
 Rejected by the direction this decision serves: the internal system is the application, the site only shows it.
 
+## Variant under discussion: a publish target
+
+The site host edits and previews as today (its editor, sandboxes and agent), and publishes to a target: its own hosting,
+or a Fabrika installation next to the applications. Read from the code; what was not run is marked (guess).
+
+What Fabrika lacks to host a multi-page static site well:
+
+- **Pages and 404s.** A static mount is an SPA mount: a path that names no file gets the mount's root `index.html`
+  (`packages/app/src/disk-assets.ts`, `cloudflare/bindings.ts`), so a missing page is a 200 with the home page, and on
+  Bun `/about` may serve the home page instead of `about/index.html` (guess). No custom 404 page.
+- **Redirects and headers.** `_redirects` and `_headers` are kept out of the staged assets
+  (`provider-cloudflare/src/spa-assets.ts`); there is no redirect table for a mount.
+- **Cache.** The proxy sets `no-store` unless a row declares `http.cache`, which only a public `GET` query may
+  (`proxy-core/src/headers.ts`); static pages and assets likely get no long cache (guess).
+- **Domains.** One hostname per environment's proxy on Cloudflare (`assertCustomDomainsOwned`); bound by hand on Zerops
+  (`reference/deployment-namespaces.md`). Apex plus `www`, several domains and redirects between them are not modelled.
+- **Build.** Only a `@fabrika/app` contract deploys; an Astro build would run as the application's SPA build or as a
+  new site kind (guess at the size).
+- **Forms and analytics.** Forms are intakes (this ADR). Fabrika has no visitor analytics; Operations covers errors.
+
+What the site host would need: a deploy target beside its own hosting (an artifact handed to Control, or a commit to a
+repository Fabrika deploys), and the preview kept on its side.
+
+What it changes for feeds and intakes: the site and the applications share an installation and can share an origin, so
+no CORS or listed origins, a feed may be read at build time inside the installation, and an intake may use the
+installation's IAM for signed-in visitors. The `/site/v1` shape stays the same, so a site can move between targets.
+
 ## Open questions
 
 1. Convention only, or a framework helper that generates feeds, intakes and the `/site/v1` listing?
