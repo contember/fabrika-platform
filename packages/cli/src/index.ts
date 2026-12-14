@@ -15,7 +15,7 @@ Usage:
   fabrika platform init --provider=<cloudflare|zerops> [provider options]
   fabrika platform plan --provider=<cloudflare|zerops> [provider options]
   fabrika platform deploy --provider=<cloudflare|zerops> [provider options]
-  fabrika platform admin --provider=zerops --email=<address> [provider options]
+  fabrika platform admin --provider=<cloudflare|zerops> --email=<address> [provider options]
   fabrika platform upgrade --provider=zerops --to=<tag> [<installation>] [--sidecar=<path>|<owner>/<name>]
   fabrika app deploy [--provider=cloudflare] --env=<env> [--config=<path>] [--dry-run]
   fabrika app build [--provider=zerops] --env=<env> [--config=<path>] [--output=<path>]
@@ -73,9 +73,9 @@ FABRIKA_CONTROL_KEY. It is read-only. Run \`fabrika operations --help\` for its 
 
 Which platform commands exist, and how WIDE each one is, is the provider's own answer — Zerops'
 \`platform deploy\` owns the whole ordered sequence while Cloudflare's is one step of a scaffolded
-workflow (ADR-0027), and only Zerops offers \`platform install\`, the from-scratch bring-up,
-\`platform admin\`, which admits the first human to what that bring-up created, and \`platform upgrade\`,
-which rolls a running installation onto a newer published release. Run
+workflow (ADR-0027). Only Zerops offers \`platform install\`, the from-scratch bring-up, and \`platform upgrade\`,
+which rolls a running installation onto a newer published release. Both offer \`platform admin\`, which grants a
+person IAM's cross-app admin role; on Cloudflare, run it before closing init's bootstrap-admin hatch. Run
 \`fabrika platform <command> --provider=<name> --help\` for that surface.
 `
 

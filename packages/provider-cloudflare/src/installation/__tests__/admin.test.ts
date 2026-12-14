@@ -1,5 +1,5 @@
 import { createIamAdminClient } from '@fabrika/installation-init'
-import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -99,6 +99,9 @@ const fakeIam = (): { collaborators: CloudflareAdminCollaborators; calls: Call[]
 }
 
 let configHome = ''
+const output: string[] = []
+/** Everything the command wrote to the console in this test. */
+const logged = (): readonly string[] => output
 const previous: Record<string, string | undefined> = {}
 const TOUCHED = ['XDG_CONFIG_HOME', 'FABRIKA_IAM_PROVISIONING_KEY', 'FABRIKA_IAM_HOSTNAME', 'FABRIKA_PLATFORM_ADMIN_EMAIL']
 
@@ -109,10 +112,13 @@ beforeEach(async () => {
 	}
 	configHome = await mkdtemp(join(tmpdir(), 'fabrika-cloudflare-admin-'))
 	process.env['XDG_CONFIG_HOME'] = configHome
-	spyOn(console, 'log').mockImplementation(() => {})
+	output.length = 0
+	spyOn(console, 'log').mockImplementation((...values) => void output.push(values.map(String).join(' ')))
+	spyOn(console, 'info').mockImplementation((...values) => void output.push(values.map(String).join(' ')))
 })
 
 afterEach(async () => {
+	mock.restore()
 	for (const name of TOUCHED) {
 		const value = previous[name]
 		if (value === undefined) delete process.env[name]
@@ -146,6 +152,9 @@ describe('platform admin on a Cloudflare installation', () => {
 		expect(created.map((call) => call.input)).toEqual([{ principalId: 'principal-1', roleKey: 'admin', app: null }])
 		expect(result.principal).toBe('existing')
 		expect(result.grant).toBe('created')
+		const shown = [...logged(), ...iam.printed].join('\n')
+		expect(shown).toContain('granted the cross-app `admin` role')
+		expect(shown).not.toContain(KEY)
 	})
 
 	test('a re-run grants nothing twice', async () => {
