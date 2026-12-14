@@ -29,4 +29,21 @@ describe('defaultCloudflareCollaborators.runCommand', () => {
 			await rm(dir, { recursive: true, force: true })
 		}
 	})
+	test('stops the child when passing its output on fails, and fails with that error once it has exited', async () => {
+		let pid = 0
+		const run = defaultCloudflareCollaborators.runCommand({
+			command: 'sh',
+			// `exec` makes the sleep the child itself, under the pid it prints.
+			args: ['-c', 'echo $$; exec sleep 30'],
+			cwd: tmpdir(),
+			onOutput: (_stream, text) => {
+				pid = Number.parseInt(text, 10)
+				throw new Error('the log is gone')
+			},
+			signal: AbortSignal.timeout(20_000),
+		})
+		await expect(run).rejects.toThrow('the log is gone')
+		expect(pid).toBeGreaterThan(0)
+		expect(() => process.kill(pid, 0)).toThrow()
+	})
 })

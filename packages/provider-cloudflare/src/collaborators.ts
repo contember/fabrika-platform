@@ -138,13 +138,26 @@ const defaultRunCommand: CommandRunner = async (spec) => {
 		kill()
 	}
 	spec.signal?.addEventListener('abort', kill, { once: true })
+	// A failed `onOutput` stops the child; the streams are still read to their end, so it has exited when this throws.
+	let outputFailure: { readonly error: unknown } | undefined
+	const onOutput = spec.onOutput
+	const forward = (stream: 'stdout' | 'stderr') =>
+		onOutput === undefined ? undefined : (text: string): void => {
+			if (outputFailure !== undefined) return
+			try {
+				onOutput(stream, text)
+			} catch (error) {
+				outputFailure = { error }
+				kill()
+			}
+		}
 	try {
-		const onOutput = spec.onOutput
 		const [stdout, stderr, exitCode] = await Promise.all([
-			readOutput(proc.stdout, onOutput === undefined ? undefined : (text) => onOutput('stdout', text)),
-			readOutput(proc.stderr, onOutput === undefined ? undefined : (text) => onOutput('stderr', text)),
+			readOutput(proc.stdout, forward('stdout')),
+			readOutput(proc.stderr, forward('stderr')),
 			proc.exited,
 		])
+		if (outputFailure !== undefined) throw outputFailure.error
 		return { exitCode, stdout, stderr }
 	} finally {
 		spec.signal?.removeEventListener('abort', kill)
