@@ -224,6 +224,34 @@ describe('checkInstalledHeads', () => {
 		expect(queue.sent).toEqual([])
 	})
 
+	test('two overlapping passes deploy a lost push once', async () => {
+		const { db, sqlite } = await privateApp()
+		await db.runs.createRun({
+			id: RUN_A,
+			appId: 'app',
+			env: 'prod',
+			ref: 'refs/heads/main',
+			commitSha: SHA_A,
+			trigger: 'webhook',
+			actor: 'webhook:conn-acme',
+		})
+		settle(sqlite, RUN_A, 'succeeded')
+		await db.polling.upsertRepoPollState({ appId: 'app', env: 'prod', lastSeenSha: SHA_B, lastPolledAt: NOW - 300 })
+		const queue = makeQueue()
+		const deps: HeadCheckDeps = {
+			repositories: db,
+			commits: gitHubCommitSource(githubHeads(new Map([['main', SHA_B]])).metadata, boundToken),
+			queue,
+			now: () => NOW,
+		}
+
+		// A rolling deploy runs two maintenance processes; both read B before either has created its run.
+		await Promise.all([checkInstalledHeads(deps), checkInstalledHeads(deps)])
+
+		expect(await db.runs.listRuns({ appId: 'app', env: 'prod', statuses: ['pending'], limit: 10 })).toHaveLength(1)
+		expect(queue.sent).toHaveLength(1)
+	})
+
 	test('a head seen while a run is still pending waits for it to settle', async () => {
 		const { db } = await privateApp()
 		await db.runs.createRun({

@@ -850,6 +850,19 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect(await db.registry.getAppEnv('acme', 'stage')).toMatchObject({ protected: 1, protection_revision: 1 })
 	})
 
+	test('an automatic run that waits for a concurrent one of the same commit creates none', async () => {
+		await reset()
+		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })
+		await db.registry.upsertAppEnv(stage, { absent: true })
+		const automatic = { appId: 'acme', env: 'stage', ref: 'refs/heads/main', commitSha: 'a'.repeat(40), actor: 'poll' }
+		const outcome = await interleaved(
+			(check) => check.runs.createAutomaticRun({ id: uuidv7(), ...automatic, trigger: 'poll' }),
+			(webhook) => webhook.runs.createAutomaticRun({ id: uuidv7(), ...automatic, trigger: 'webhook' }),
+		)
+		expect(outcome).toEqual({ status: 'fulfilled', value: null })
+		expect(await db.runs.listRuns({ appId: 'acme', env: 'stage', limit: 10 })).toHaveLength(1)
+	})
+
 	test('approved access: a recreation that waits for a deletion starts from what that deletion left', async () => {
 		await reset()
 		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })

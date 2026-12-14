@@ -103,6 +103,9 @@ GETs the repo's commits/tags Atom feed (ETag) and enqueues on a new head sha (`r
 backs up (1) (`src/github/triggers/head-check.ts`): it reads each App-bound environment's exact trigger branch through
 `CommitSource.branchHead` and starts the same `poll` run for a head no run of the environment names since its newest
 push or poll run (`headRunState`), seen at two passes in a row with nothing pending or running (a lost delivery); a repository outside the installation is a warning each pass.
+The webhook, the poll and the check create their run with `createAutomaticRun`, which under the environment's coordinate
+lock inserts nothing when a pending, running, parked or succeeded run already holds the commit since the newest webhook
+or poll run, so a late delivery or an overlapping maintenance pass never deploys a commit twice; a manual run is never deduplicated.
 
 An env's `trigger_ref` is an exact git ref OR a `*`-GLOB (`src/ref-match.ts` `refMatches`), most usefully
 `refs/tags/v*` to deploy on every version tag. It is STORED IN FULL, because a push names its ref in full and the

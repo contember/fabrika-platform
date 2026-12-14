@@ -265,7 +265,7 @@ export async function pollPublicRepos(deps: PollDeps): Promise<PollSummary> {
 
 			// New head (branch) / new matching tag → trigger a deploy of THIS (app, env), like a verified
 			// webhook push. The deployed ref is always concrete (the branch ref, or the resolved tag).
-			const run = await deps.repositories.runs.createRun({
+			const run = await deps.repositories.runs.createAutomaticRun({
 				id: uuidv7(),
 				appId: app.id,
 				env: appEnv.env,
@@ -274,7 +274,8 @@ export async function pollPublicRepos(deps: PollDeps): Promise<PollSummary> {
 				trigger: 'poll',
 				actor: 'poll',
 			})
-			await deps.queue.send({ runId: run.id })
+			// Null: an overlapping pass already created the run of this head.
+			if (run !== null) await deps.queue.send({ runId: run.id })
 			await deps.repositories.polling.upsertRepoPollState({
 				appId: app.id,
 				env: appEnv.env,
@@ -283,7 +284,8 @@ export async function pollPublicRepos(deps: PollDeps): Promise<PollSummary> {
 				lastPolledAt: polledAt,
 				lastError: null,
 			})
-			summary.triggered++
+			if (run === null) summary.unchanged++
+			else summary.triggered++
 		} catch (err) {
 			// Never log the error object verbatim (it could carry a URL); a short message only.
 			await recordError(deps, app.id, appEnv.env, prior, polledAt, err instanceof Error ? err.message : 'poll error', summary)
