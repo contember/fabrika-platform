@@ -37,6 +37,7 @@ import {
 	warn,
 } from '@fabrika/installation-init'
 import { NAME_PREFIX_ENV, parseNamePrefix, PLATFORM_NAMES_ENV, type PlatformNameScheme, platformNameScheme } from '../platform-names'
+import { CLOSE_HATCH_TITLE, closeHatchLines, cloudflareAdminCommand } from './admin'
 import { type CfAccount, type CfZone, findZone, listAccounts, selectAccount, verifyToken } from './cloudflare'
 import { envPath, fromEnv, openEnvFile, persistEnv } from './envfile'
 import { type InitInput, NAME_PREFIX_FLAG, parseInitAccount, parseInitArgs, PLACEHOLDER_OIDC_CLIENT_ID, rerunCommand } from './init-options'
@@ -173,6 +174,7 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 		repo: collected.platformRepo,
 		account: collected.account,
 		controlPlaneDomain: collected.controlPlaneDomain,
+		iamHost: collected.iamHostname,
 		dir,
 		ref: await readFabrikaRef(dir),
 		passwordEnabled: collected.passwordEnabled,
@@ -598,6 +600,8 @@ export interface FinalNotes {
 	readonly repo: string
 	readonly account: string
 	readonly controlPlaneDomain: string
+	/** IAM's public hostname, which `platform admin` names. */
+	readonly iamHost: string
 	readonly dir: string
 	readonly ref: string
 	readonly passwordEnabled: boolean
@@ -615,10 +619,13 @@ export function finalNotes(notes: FinalNotes): void {
 	ok(`Installer env file (0600): ${envPath()}`)
 	reportProtection('Branch protection on main', notes.branchProtection, 'not checked')
 	reportEnvironmentPolicy(repo, notes.environmentPolicy, notes.branchProtection)
-	info('The fabrika control plane came up with the bootstrap-admin escape hatch OPEN (FABRIKA_CONTROL_BOOTSTRAP_ADMINS set).')
-	action('OPERATOR ACTION — close the hatch after IAM grants you the fabrika admin role', [
-		`1. gh variable set FABRIKA_CONTROL_BOOTSTRAP_ADMINS --repo ${repo} --env ${account} --body '[]'`,
-		`2. gh workflow run platform.yml --repo ${repo}`,
+	info('The fabrika control plane came up with the bootstrap-admin escape hatch OPEN (FABRIKA_CONTROL_BOOTSTRAP_ADMINS and')
+	info('FABRIKA_IAM_BOOTSTRAP_ADMINS set). The hatch is your only admission until IAM grants you its admin role.')
+	action(CLOSE_HATCH_TITLE, [
+		'1. Once the workflow has deployed IAM, grant yourself the cross-app admin role (it reads the provisioning key from',
+		`   the installer env file): ${cloudflareAdminCommand(account, notes.iamHost)}`,
+		'2. Only after it reports the grant, close the hatch. Closing it first leaves the installation without an administrator.',
+		...closeHatchLines(repo, account).map((line) => `   ${line}`),
 		'3. Authorization is then fully IAM-owned.',
 	])
 	info('Public repositories deploy without a GitHub App. Connect private GitHub source in Control.')

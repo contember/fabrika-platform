@@ -308,6 +308,7 @@ describe('Cloudflare installer closing summary', () => {
 					repo: 'acme/fabrika-platform',
 					account: 'acme',
 					controlPlaneDomain: 'fabrika.example.com',
+					iamHost: 'iam.example.com',
 					dir: '/tmp/checkout',
 					ref: 'v0.1.0',
 					passwordEnabled: false,
@@ -323,6 +324,29 @@ describe('Cloudflare installer closing summary', () => {
 			expect(printed).toContain('Environment deployment-branch policy: NOT applied (HTTP 403')
 			expect(printed).toContain('gh api …later…')
 			expect(printed).toContain('https://fabrika.example.com/settings/source')
+		})
+	})
+
+	test('tells the operator to grant the IAM admin role with `platform admin` before closing either half of the hatch', async () => {
+		await withOpenEnvFile(async () => {
+			const printed = await captured(() =>
+				finalNotes({
+					repo: 'acme/fabrika-platform',
+					account: 'acme',
+					controlPlaneDomain: 'fabrika.example.com',
+					iamHost: 'iam.example.com',
+					dir: '/tmp/checkout',
+					ref: 'v0.1.0',
+					passwordEnabled: true,
+				})
+			)
+
+			const admin = printed.indexOf('fabrika platform admin --provider=cloudflare acme --email=<you> --iam-host=iam.example.com')
+			const closeControl = printed.indexOf("gh variable set FABRIKA_CONTROL_BOOTSTRAP_ADMINS --repo acme/fabrika-platform --env acme --body '[]'")
+			const closeIam = printed.indexOf("gh variable set FABRIKA_IAM_BOOTSTRAP_ADMINS --repo acme/fabrika-platform --env acme --body '[]'")
+			expect(admin).toBeGreaterThan(-1)
+			expect(closeControl).toBeGreaterThan(admin)
+			expect(closeIam).toBeGreaterThan(admin)
 		})
 	})
 })
@@ -350,6 +374,7 @@ describe('Cloudflare installer protection summary', () => {
 		repo: 'acme/fabrika-platform',
 		account: 'acme',
 		controlPlaneDomain: 'fabrika.example.com',
+		iamHost: 'iam.example.com',
 		dir: '/tmp/checkout',
 		ref: 'v0.1.0',
 		passwordEnabled: false,

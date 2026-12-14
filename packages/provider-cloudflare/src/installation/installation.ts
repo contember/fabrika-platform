@@ -8,6 +8,7 @@ import { deployCloudflareConfig } from '../command'
 import { NAME_PREFIX_ENV, parseNamePrefix, platformNames } from '../platform-names'
 import type { PlatformIamTarget } from '../provider'
 import { defaultReconcileSchema } from '../schema'
+import { adminCommand } from './admin'
 import { initCommand } from './init'
 import { cloudflareMcpAuthoring } from './mcp-authoring'
 
@@ -23,6 +24,7 @@ Commands:
   fabrika platform deploy --provider=cloudflare --runner-config=<path> --worker-config=<path> [--env=<env>]
   fabrika platform plan --provider=cloudflare --component-config=<path> [--env=<env>]
   fabrika platform deploy --provider=cloudflare --component-config=<path> [--env=<env>]
+  fabrika platform admin --provider=cloudflare <account> --email=<you> --iam-host=<host> [--reissue]
 
 init prompts for nothing. Every value is a flag or the environment variable beside it, flag first:
   --account-id=<id>             CLOUDFLARE_ACCOUNT_ID             required when the token acts on several accounts
@@ -55,6 +57,15 @@ terminal.
 The pair form deploys the executor then the control plane. The single-component form deploys exactly
 one platform config (IAM, Operations) — the stages a pipeline runs before that pair exists. Both may
 name a platform resource; \`fabrika app deploy\` may not.
+
+admin grants a mailbox the cross-app IAM admin role (inviting it when IAM does not know it), and issues
+its password enrollment when it has none; the URL is printed once. Run it once IAM is deployed and before
+closing the bootstrap-admin hatch: the hatch admits init's --admins without any grant, so closing it first
+leaves the installation without an administrator. It reads FABRIKA_IAM_PROVISIONING_KEY from the account's
+installer env file (or the environment); it has no flag.
+  --email=<address>             FABRIKA_PLATFORM_ADMIN_EMAIL      the administrator's mailbox
+  --iam-host=<host>             FABRIKA_IAM_HOSTNAME              IAM's hostname, as init named it
+  --reissue                                                       replace an outstanding enrollment
 `
 
 /** IAM's origin and the provisioning key, when the stage names both; a component with a schema needs them. */
@@ -129,6 +140,10 @@ const run = async (command: InstallationCommand, argv: readonly string[]): Promi
 		await initCommand(argv)
 		return
 	}
+	if (command === 'admin') {
+		await adminCommand(argv)
+		return
+	}
 	if (command !== 'plan' && command !== 'deploy') {
 		// The router already filters on `commands`, so this is unreachable today — and it is the branch that
 		// keeps it unreachable: without it, a command added to the contract later falls through to a deploy.
@@ -139,7 +154,7 @@ const run = async (command: InstallationCommand, argv: readonly string[]): Promi
 
 export const cloudflareInstallationCli: InstallationCli = {
 	provider: 'cloudflare',
-	commands: ['init', 'plan', 'deploy'],
+	commands: ['init', 'plan', 'deploy', 'admin'],
 	usage: USAGE,
 	run,
 }
