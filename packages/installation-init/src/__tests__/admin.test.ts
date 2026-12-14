@@ -367,6 +367,16 @@ describe('the first administrator', () => {
 		expect(iam.issued).toHaveLength(0)
 	})
 
+	test('an answer that echoes the provisioning key never puts it into the error', async () => {
+		const iam = fakeIam({ refuse: { method: 'principals.list', status: 401, message: `refused Authorization: Bearer ${KEY}` } })
+
+		const failure = await ensureFirstAdministrator(iam.client, { email: 'operator@example.test' }).then(() => undefined, (error: unknown) => error)
+
+		expect(failure).toBeInstanceOf(Error)
+		expect(String(failure)).toContain('principals.list failed: refused Authorization: Bearer [provisioning key] (HTTP 401)')
+		expect(String(failure)).not.toContain(KEY)
+	})
+
 	test('an unreachable IAM fails closed and says so', async () => {
 		const iam = fakeIam({ unreachable: true })
 
