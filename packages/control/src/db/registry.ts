@@ -82,6 +82,15 @@ const appEnvTombstoneSql = `INSERT INTO app_env_protection (app_id, env, protect
 		approval_policy, approval_settings)
 	SELECT app_id, env, protected, generation + 1, protection_revision, approval_categories, approval_policy, approval_settings FROM app_envs`
 
+/**
+ * Queues the revocation at IAM of every key the records of the environments it selects name, up to the recorded one:
+ * their own workloads' at `<app>@<env>`, and their connector keys at each owner. The records go with the environment.
+ */
+const queueKeyRevocationsSql = `INSERT INTO app_env_workload_key_revocations (app_id, env, owner, kind, name, through, created_at)
+	SELECT c.app_id, c.env, CASE WHEN c.kind = 'app' THEN c.name ELSE c.app_id END, c.kind,
+		CASE WHEN c.kind = 'app' THEN c.app_id ELSE c.name END, c.credential_id, ?
+	FROM app_env_workload_credentials c`
+
 const APP_ENV_TOMBSTONE_CONFLICT = `ON CONFLICT (app_id, env) DO UPDATE SET
 	protected = excluded.protected, generation = excluded.generation, protection_revision = excluded.protection_revision,
 	approval_categories = excluded.approval_categories, approval_policy = excluded.approval_policy,
@@ -290,9 +299,13 @@ export class ControlRegistryRepository {
 		const results = await this.d1.batch([
 			...lock,
 			this.d1.prepare(`${appEnvTombstoneSql} WHERE app_id = ? ${APP_ENV_TOMBSTONE_CONFLICT}`).bind(id),
+			this.d1
+				.prepare(`${queueKeyRevocationsSql} WHERE c.app_id = ? AND EXISTS (SELECT 1 FROM apps WHERE id = ?${unchanged.sql})
+					ON CONFLICT DO NOTHING`)
+				.bind(this.now(), id, id, ...unchanged.values),
 			this.d1.prepare(`DELETE FROM apps WHERE id = ?${unchanged.sql} RETURNING id`).bind(id, ...unchanged.values),
 		])
-		if ((results[lock.length + 1]?.results.length ?? 0) > 0) return true
+		if ((results[lock.length + 2]?.results.length ?? 0) > 0) return true
 		if (expected !== undefined && (await this.getApp(id)) !== null) throw new AppEnvChangedError(id, '*')
 		return false
 	}
@@ -1131,9 +1144,13 @@ export class ControlRegistryRepository {
 		const results = await this.d1.batch([
 			...lock,
 			this.d1.prepare(`${appEnvTombstoneSql} WHERE app_id = ? AND env = ?${at.sql} ${APP_ENV_TOMBSTONE_CONFLICT}`).bind(appId, env, ...at.values),
+			this.d1
+				.prepare(`${queueKeyRevocationsSql} WHERE c.app_id = ? AND c.env = ?
+					AND EXISTS (SELECT 1 FROM app_envs WHERE app_id = ? AND env = ?${at.sql}) ON CONFLICT DO NOTHING`)
+				.bind(this.now(), appId, env, appId, env, ...at.values),
 			this.d1.prepare(`DELETE FROM app_envs WHERE app_id = ? AND env = ?${at.sql} RETURNING app_id`).bind(appId, env, ...at.values),
 		])
-		if ((results[lock.length + 1]?.results.length ?? 0) > 0) return true
+		if ((results[lock.length + 2]?.results.length ?? 0) > 0) return true
 		if (expected !== undefined && (await this.getAppEnv(appId, env)) !== null) throw new AppEnvChangedError(appId, env)
 		return false
 	}

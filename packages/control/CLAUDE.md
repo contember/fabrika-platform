@@ -419,7 +419,11 @@ other environment, before the provider prepares anything, and the write maps a r
   the record and queues the revocation in one fenced write (`app_env_workload_key_revocations`), so the key is never
   handed again (a re-added import gets a new one), then asks IAM's `workloads.revokeKeys` to revoke the pair's keys up to
   the recorded one (`through`; the owner still declares the consumer, so its schema reconcile would not); one IAM does
-  not confirm stays queued for the maintenance pass, even past the deletion of the consuming environment. A consumer import of a procedure the owner's export lacks is refused. Publication
+  not confirm stays queued for the maintenance pass, even past the deletion of the consuming environment. Deleting an
+  environment, or its application, queues in its own batch the revocation of every key its records name (its own
+  workloads' and its connector keys at each owner, `through` the recorded one), which the maintenance pass's
+  `retryRevocations` sends: IAM keeps a deleted environment's schema, so nothing else would revoke them. A consumer
+  import of a procedure the owner's export lacks is refused. Publication
   (`assertConnectorEdges` in `src/approval/publish.ts`) runs before classification and fails the run, approved or
   not, when a consumer's import is not exactly the owner's approved export of the same environment
   (`consumerEdgeProblems`), or when an owner's candidate breaks an approved consumer's import

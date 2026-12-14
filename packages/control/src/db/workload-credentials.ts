@@ -35,11 +35,16 @@ export interface ExpiringWorkloadKey {
 	expires_at: number
 }
 
-/** A dropped import's connector keys at its owner `owner`, to be revoked up to the credential `through`. */
+/**
+ * Keys to revoke up to the credential `through`: the workload's of `kind` named `name` at `<owner>@<env>`. A dropped
+ * import's connector keys are at its owner, named by the consumer `app_id`; a deleted environment's own are at `app_id`.
+ */
 export interface WorkloadKeyRevocation {
 	app_id: string
 	env: string
 	owner: string
+	kind: WorkloadKind
+	name: string
 	through: string
 }
 
@@ -128,11 +133,11 @@ export class WorkloadCredentialRepository {
 			...(row.kind === 'app'
 				? [
 					this.d1
-						.prepare(`INSERT INTO app_env_workload_key_revocations (app_id, env, owner, through, created_at)
-							SELECT ?, ?, ?, ?, ? WHERE ${lease.exists}
+						.prepare(`INSERT INTO app_env_workload_key_revocations (app_id, env, owner, kind, name, through, created_at)
+							SELECT ?, ?, ?, 'app', ?, ?, ? WHERE ${lease.exists}
 							AND NOT EXISTS (SELECT 1 FROM app_env_workload_credentials WHERE app_id = ? AND env = ? AND kind = 'app' AND name = ?)
 							ON CONFLICT DO NOTHING`)
-						.bind(row.app_id, row.env, row.name, row.credential_id, at, ...lease.binds, row.app_id, row.env, row.name),
+						.bind(row.app_id, row.env, row.name, row.app_id, row.credential_id, at, ...lease.binds, row.app_id, row.env, row.name),
 				]
 				: []),
 			// The lease row tells a lost lease from a record that was gone already.
@@ -141,11 +146,11 @@ export class WorkloadCredentialRepository {
 		return (results.at(-1)?.results.length ?? 0) > 0
 	}
 
-	/** Every connector revocation a dropped import still waits for: the installation's, or one environment's. */
+	/** Every revocation still waiting for IAM: the installation's, or one environment's. */
 	async listRevocations(of?: { readonly appId: string; readonly env: string }): Promise<WorkloadKeyRevocation[]> {
 		const where = of === undefined ? '' : ' WHERE app_id = ? AND env = ?'
 		const { results } = await this.d1
-			.prepare(`SELECT app_id, env, owner, through FROM app_env_workload_key_revocations${where} ORDER BY created_at, app_id, env, owner`)
+			.prepare(`SELECT app_id, env, owner, kind, name, through FROM app_env_workload_key_revocations${where} ORDER BY created_at, app_id, env, owner`)
 			.bind(...(of === undefined ? [] : [of.appId, of.env]))
 			.all<WorkloadKeyRevocation>()
 		return results
