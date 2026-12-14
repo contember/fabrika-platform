@@ -718,7 +718,7 @@ const decodeIssueKeyResult = (value: unknown): IssueKeyResult => {
 const registrationLine = (result: RegisterAppResponse): string => `${result.app.id}\t${result.env.env}\t${result.env.provider}`
 
 /**
- * `--worker-dir`: the application root inside the checkout, normalized as a Cloudflare deploy reads it (the console's
+ * `--worker-dir`: the application root inside the checkout, which only a Cloudflare deploy reads, normalized as it reads it (the console's
  * `workerDirPath` and the provider's `checkoutRelativeDirectory`); absent for the checkout's root, the registry default.
  * Refused when absolute, climbing out with `..`, or holding whitespace or a control character.
  */
@@ -854,6 +854,10 @@ export const registerCompiledManifest = async (
 	env: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<void> => {
 	const flags = parseControlFlags(argv)
+	// Only a Cloudflare deploy reads `workerDir`, and Cloudflare app tooling has no `app register`.
+	if (flags.values.has('worker-dir')) {
+		throw new Error('`app register` takes no --worker-dir: only a Cloudflare deploy reads it; use `control register`.')
+	}
 	for (const refused of ['manifest', 'output']) {
 		if (flags.values.has(refused)) {
 			throw new Error(

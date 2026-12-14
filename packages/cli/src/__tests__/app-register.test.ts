@@ -188,6 +188,9 @@ describe('app register', () => {
 		await expect(registerCompiledManifest([...registrationFlags, '--output=out.json'], compile, CONTROL_ENV)).rejects.toThrow(
 			'takes no --output',
 		)
+		await expect(registerCompiledManifest([...registrationFlags, '--worker-dir=app'], compile, CONTROL_ENV)).rejects.toThrow(
+			'takes no --worker-dir',
+		)
 		expect(compiled).toBe(0)
 	})
 

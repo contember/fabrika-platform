@@ -76,7 +76,8 @@ label the envelope a registration carries.
 - `register` CREATES; a changed manifest goes through `apps environments put`,
   which replaces one environment's envelopes and clears every placement field
   left out. Both are one procedure of the contract, so neither invents a merge.
-- `register --worker-dir=<path>` registers the application root inside the checkout (`workerDir`), checked and
+- `register --worker-dir=<path>` registers the application root inside the checkout (`workerDir`, which only a
+  Cloudflare deploy reads; `app register` refuses the flag), checked and
   normalized as the console checks it: relative, no `..`, no whitespace or control character; the root is left out.
   The CLI has no verb that changes it later: the console's build settings do (`apps.update`).
 - `--cross-origin=<origin>` is the one REPEATABLE option (`Flags.repeated`; every other option keeps its last value):
