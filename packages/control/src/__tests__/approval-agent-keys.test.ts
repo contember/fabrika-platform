@@ -323,12 +323,21 @@ for (const backend of backends) {
 				return new TextDecoder().decode((await compactDecrypt(jwe, pair.privateKey)).plaintext)
 			}
 
-			/** Whether `key` exchanges for a console token holding `action` at the application. */
-			async function authenticates(key: string, action: string = CONTROL_ACTIONS.DEPLOY_TRIGGER): Promise<boolean> {
-				const minted = await mintFromKey(makeServicesFor(opened.iam, { environment: 'stage', issuer: IAM_ORIGIN }), {
+			const mint = (key: string) =>
+				mintFromKey(makeServicesFor(opened.iam, { environment: 'stage', issuer: IAM_ORIGIN }), {
 					FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
 					ENVIRONMENT: 'stage',
 				}, { app: CONTROL_APP_ID, key, requestId: 'r' })
+
+			/** IAM's reason for refusing to mint from `key`, or null when it mints. */
+			async function mintRefusal(key: string): Promise<string | null> {
+				const minted = await mint(key)
+				return minted.result.ok ? null : minted.result.reason
+			}
+
+			/** Whether `key` exchanges for a console token holding `action` at the application. */
+			async function authenticates(key: string, action: string = CONTROL_ACTIONS.DEPLOY_TRIGGER): Promise<boolean> {
+				const minted = await mint(key)
 				if (!minted.result.ok) return false
 				const [, payload] = minted.result.token.split('.')
 				const claims: unknown = JSON.parse(atob((payload ?? '').replaceAll('-', '+').replaceAll('_', '/')))
@@ -380,6 +389,7 @@ for (const backend of backends) {
 				approve,
 				open,
 				authenticates,
+				mintRefusal,
 				issuedKeys,
 				iamAudit,
 				controlRows,
@@ -573,7 +583,7 @@ for (const backend of backends) {
 			// Long before the delivery's deadline: nobody may fetch it, so it is dead now.
 			expect(await w.sweepKeys()).toEqual({ expired: 1, revoked: 1 })
 			expect(await w.db.approvalRequestDeliveries.get(created.id)).toMatchObject({ state: 'revoked', jwe: null })
-			expect(await w.authenticates(plaintext)).toBe(false)
+			expect(await w.mintRefusal(plaintext)).toBe('invalid_key')
 		})
 
 		test('a key IAM issued after its request closed failed, never recorded in Control, is revoked by the next sweep', async () => {
@@ -606,7 +616,7 @@ for (const backend of backends) {
 
 			expect(await w.sweepKeys()).toEqual({ expired: 1, revoked: 1 })
 			expect(await w.db.approvalRequestDeliveries.get(created.id)).toMatchObject({ state: 'revoked', jwe: null })
-			expect(await w.authenticates(plaintext)).toBe(false)
+			expect(await w.mintRefusal(plaintext)).toBe('invalid_key')
 			expect(await status(fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id))).toMatchObject({ status: 404 })
 			expect(await w.sweepKeys()).toEqual({ expired: 0, revoked: 0 })
 		})
