@@ -27,6 +27,8 @@ export class HttpIamAdminGateway implements HttpService {
 				headers,
 				...(request.method === 'GET' || request.method === 'HEAD' ? {} : { body: request.body }),
 				redirect: 'manual',
+				// A caller that gave up (a lost lease) must not leave the call to finish at IAM.
+				signal: request.signal,
 			}),
 		)
 	}

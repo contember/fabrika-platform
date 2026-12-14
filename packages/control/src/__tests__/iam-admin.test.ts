@@ -114,6 +114,31 @@ describe('IAM admin gateway', () => {
 	})
 })
 
+describe("the private gateway carries the caller's abort signal", () => {
+	test('an aborted call never reaches IAM, so a lease Control lost stops a key issuance before IAM issues it', async () => {
+		let reached = 0
+		const server = Bun.serve({
+			port: 0,
+			fetch() {
+				reached++
+				return Response.json({ ok: true })
+			},
+		})
+		try {
+			const aborted = new AbortController()
+			aborted.abort()
+			const gateway = new HttpIamAdminGateway(`http://127.0.0.1:${server.port}`)
+			const call = gateway.fetch(
+				new Request('http://control.localhost/admin/rpc/apiKeys.provisionRequested', { method: 'POST', body: '{}', signal: aborted.signal }),
+			)
+			await expect(call).rejects.toThrow()
+			expect(reached).toBe(0)
+		} finally {
+			await server.stop(true)
+		}
+	})
+})
+
 // Admission is the proxy's (ADR-0022): `console-admission.test.ts` drives cross-site, same-site and same-origin
 // sessions and bearers through the real proxy, so this gateway reads no origin at all.
 
