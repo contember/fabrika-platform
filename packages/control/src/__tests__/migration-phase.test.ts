@@ -589,9 +589,10 @@ for (const backend of backends) {
 		test('a migration that deletes data in the first deploy at a gated release is refused, and the run names both steps of the first deploy', async () => {
 			await refusedDrop(
 				await open(),
-				'the version running does not hold it yet, which is expected on a new environment, so no backup can be taken. '
+				'the version running does not hold it yet, which is expected on a new environment or on the first deploy that installs it '
+					+ '(after a pin raise or a new domain), so no restore point can be kept. '
 					+ 'Deploy in two steps: 1. deploy a version without that migration, which installs the barrier; '
-					+ '2. deploy the version with it, which Control backs up before it migrates',
+					+ '2. deploy the version with it, which Control migrates only behind a restore point',
 			)
 		})
 

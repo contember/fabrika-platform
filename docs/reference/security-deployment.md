@@ -67,9 +67,12 @@ that declares no service deletes its own container application
 **Gate 17 on a new environment: the first deploy takes two steps.** On Cloudflare Control backs up an environment before
 a migration that may change stored data only through the version running, once that version holds the backup barrier.
 A new environment runs no such version, so a first deploy that brings such a migration is refused before anything
-deploys, and its run log says so. This is expected. Deploy a version without that migration first, which installs the
-barrier; then deploy the version with it, which Control backs up before it migrates. The check is not skipped for a new
-environment: an application registered again under the same id keeps its Worker and its data.
+deploys, and its run log says so. This is expected, and the same holds for the first deploy of an existing environment
+that installs the barrier: after its pin is raised to a release that holds it, or after it gets a domain. Deploy a
+version without that migration first, which installs the barrier; then deploy the version with it, which Control
+migrates behind a restore point: the bookmark the new version records, or a backup on a release that records none.
+The check is not skipped for a new environment: an application registered again under the same id keeps its Worker and
+its data.
 
 Gate 18 guards against mistakes, not a hostile build: the authored `pipeline.build` and the application's tests run
 before it in the same build. On Cloudflare that build runs in the runner's build sandbox, as its own user with no
