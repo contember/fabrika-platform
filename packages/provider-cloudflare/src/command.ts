@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import type { CloudflareAppConfig } from './authoring'
 import type { StateNamespaceOwner } from './bounds'
-import { type CloudflareCollaborators, defaultCloudflareCollaborators, loadCloudflareConfig } from './collaborators'
+import { type CloudflareCollaborators, type CommandOutput, defaultCloudflareCollaborators, loadCloudflareConfig } from './collaborators'
 import { buildCloudflareBundle, type CloudflareBuildResult, fetchCheckTools, parseBuildValues } from './isolated-build'
 import { openPrebuiltApplication } from './isolated-deploy'
 import { type CloudflareDeployResult, type CloudflareDeployRun, createCloudflareDeployer, type PlatformIamTarget } from './provider'
@@ -422,6 +422,8 @@ export interface CloudflareBuildCommandOptions {
 	readonly dryRun?: boolean
 	readonly signal?: AbortSignal
 	readonly log?: (line: string) => void
+	/** Where the output of `pipeline.build` and the checks goes as it arrives; by default the executor's own stdout and stderr. */
+	readonly output?: CommandOutput
 }
 
 /** The tools the checks run, fetched while the sandbox still has network; run outside the checkout. */
@@ -454,5 +456,6 @@ export const buildCloudflareCommand = async (options: CloudflareBuildCommandOpti
 		dryRun: options.dryRun ?? false,
 		signal: options.signal ?? new AbortController().signal,
 		log: options.log ?? ((line) => console.log(line)),
+		output: options.output ?? ((stream, text) => (stream === 'stdout' ? process.stdout : process.stderr).write(text)),
 	})
 }

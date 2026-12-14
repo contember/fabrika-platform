@@ -70,7 +70,7 @@ import {
 } from './bounds'
 import { runnerWorkerGraph } from './checkout'
 import { deferredCodeUpdateArgs } from './code-update'
-import { type CloudflareCollaborators, type CommandResult, defaultCloudflareCollaborators } from './collaborators'
+import { type CloudflareCollaborators, type CommandOutput, type CommandResult, defaultCloudflareCollaborators } from './collaborators'
 import { configSchema } from './config-schema'
 import {
 	assertCloudflareContract,
@@ -388,7 +388,10 @@ const checkError = (subject: CheckSubject, result: { exitCode: number; stdout: s
 }
 
 /** What the check step reads of a run: the build half of an isolated deploy has no other part of one. */
-export type CheckRun = Pick<CloudflareDeployRun, 'approved' | 'dryRun' | 'log' | 'signal'>
+export type CheckRun = Pick<CloudflareDeployRun, 'approved' | 'dryRun' | 'log' | 'signal'> & {
+	/** Where each command's output goes while it runs; without it the output is read only when the command ends. */
+	readonly output?: CommandOutput
+}
 
 /** One checkout command in `cwd`, with only what `entryBuildEnvironment` passes on. */
 const runCheckoutCommand = async (
@@ -399,7 +402,14 @@ const runCheckoutCommand = async (
 	args: readonly string[],
 ): Promise<CommandResult> => {
 	assertRunning(run.signal)
-	return await cf.runCommand({ command, args: [...args], cwd, ...entryBuildEnvironment(), signal: run.signal })
+	return await cf.runCommand({
+		command,
+		args: [...args],
+		cwd,
+		...entryBuildEnvironment(),
+		signal: run.signal,
+		...(run.output === undefined ? {} : { onOutput: run.output }),
+	})
 }
 
 /** The largest schema types file a failed check prints. */
@@ -501,6 +511,7 @@ export const runChecks = async (target: CheckTarget, run: CheckRun, cf: Pick<Clo
 		return
 	}
 	const shell = async (step: ContractCheck): Promise<void> => {
+		run.log(`  check: ${step.name}`)
 		const result = await runCheckoutCommand(cf, run, target.cwd, 'sh', ['-c', step.command])
 		if (result.exitCode !== 0) throw checkError(step.name, result)
 	}
@@ -511,9 +522,11 @@ export const runChecks = async (target: CheckTarget, run: CheckRun, cf: Pick<Clo
 	}
 	// Every `node_modules` the CLI is looked for in, so none the tests left on the way wins the lookup.
 	for (const dir of cliSearchPath(target)) await rm(resolve(dir, 'node_modules'), { recursive: true, force: true })
+	run.log(`  check: bun ${CHECKOUT_INSTALL_ARGS.join(' ')} into an empty node_modules`)
 	const installed = await runCheckoutCommand(cf, run, target.root, 'bun', CHECKOUT_INSTALL_ARGS)
 	if (installed.exitCode !== 0) throw commandError(`bun ${CHECKOUT_INSTALL_ARGS.join(' ')}`, installed)
 	const cli = await applicationCli(target)
+	run.log(`  check: fabrika ${entryArgs.join(' ')}`)
 	const built = await runCheckoutCommand(cf, run, target.cwd, cli, entryArgs)
 	if (built.exitCode !== 0) throw commandError('fabrika app build', built)
 	// Written afresh, so a file or link the tests left under that name is never what `tsc` reads or what is written through.
