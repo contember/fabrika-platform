@@ -642,6 +642,16 @@
 	--altcha-spinner-color: var(--fui-text-muted);
 }
 
+/* NotificationsToggle: the button, and under it the message of a click that failed. */
+
+.fui-notifications {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--fui-space-2);
+	margin: 0;
+}
+
 /* Button */
 
 .fui-button {
