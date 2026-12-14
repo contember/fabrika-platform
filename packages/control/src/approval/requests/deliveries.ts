@@ -2,7 +2,6 @@
 // deadline, or whose request closed other than executed, is dropped from Control and revoked in IAM, so a key nobody
 // holds does not stay valid until it expires.
 
-import { MAX_KEY_LIFETIME_SECONDS } from '@fabrika/auth-core'
 import type { IssuedRequestedApiKey } from '@fabrika/iam-contract'
 import type { ControlRepositories } from '../../db'
 import type { IamRequestedKeys } from './iam'
@@ -29,6 +28,9 @@ export interface UnfetchedKeySweepSummary {
 	revoked: number
 }
 
+/** IAM commits a late key only while it still handles the call Control gave up on: minutes, so a day is ample. */
+export const LATE_ISSUANCE_WINDOW_SECONDS = 24 * 60 * 60
+
 export interface UnfetchedKeySweepDeps {
 	readonly repositories: Pick<ControlRepositories, 'approvalRequestDeliveries'>
 	/** IAM, where an expired key is revoked; absent, it stays expired until a pass that reaches IAM. */
@@ -37,8 +39,8 @@ export interface UnfetchedKeySweepDeps {
 
 /**
  * Drop every waiting key past its deadline or of a request that closed other than executed, then revoke each expired
- * one in IAM. A failed request that recorded no key is asked of IAM by its id, as long as a key it issued may still be
- * live: Control gave up on the call, which IAM may have answered after the request closed. A revocation that fails is
+ * one in IAM. A failed request that recorded no key is asked of IAM by its id for `LATE_ISSUANCE_WINDOW_SECONDS` after
+ * it closed: Control gave up on the call, which IAM may have answered after the request closed. A revocation that fails is
  * tried again on the next pass; it is logged without the error, which may carry the credentialed request.
  */
 export async function sweepUnfetchedKeys(deps: UnfetchedKeySweepDeps): Promise<UnfetchedKeySweepSummary> {
@@ -46,7 +48,7 @@ export async function sweepUnfetchedKeys(deps: UnfetchedKeySweepDeps): Promise<U
 	let expired = (await deliveries.expireUnfetched()).length
 	let revoked = 0
 	if (deps.iamKeys === undefined) return { expired, revoked }
-	for (const request of await deliveries.listFailedUndelivered(KEY_REQUEST_KIND, MAX_KEY_LIFETIME_SECONDS)) {
+	for (const request of await deliveries.listFailedUndelivered(KEY_REQUEST_KIND, LATE_ISSUANCE_WINDOW_SECONDS)) {
 		let issued: IssuedRequestedApiKey | null
 		try {
 			issued = await deps.iamKeys.requested(request.id)

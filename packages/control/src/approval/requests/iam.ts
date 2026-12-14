@@ -16,7 +16,7 @@ import {
 } from '@fabrika/iam-contract'
 import type { HttpService } from '@fabrika/platform'
 import { z } from 'zod'
-import { consoleIamClient } from '../console-iam'
+import { consoleIamClients } from '../console-iam'
 
 /** A grant a principal holds at one application, as a request binds it. */
 export const heldGrantSchema = z.object({
@@ -137,8 +137,9 @@ export interface IamApprover {
 
 /** The approver's IAM, over the console's IAM gateway transport; null without a console token on `request`. */
 export function consoleIamApprover(gateway: HttpService, request: Request): IamApprover | null {
-	const client = consoleIamClient(gateway, request)
-	if (client === null) return null
+	const clientFor = consoleIamClients(gateway, request)
+	if (clientFor === null) return null
+	const client = clientFor()
 	return {
 		async administration() {
 			let answered: unknown
@@ -161,9 +162,7 @@ export function consoleIamApprover(gateway: HttpService, request: Request): IamA
 				: { kind: 'granted', grantId: answered.id }
 		},
 		async provisionRequestedKey(input, signal) {
-			const call = signal === undefined ? client : consoleIamClient(gateway, request, signal)
-			if (call === null) throw new Error('unreachable: the console token was read above')
-			return requestedKeySchema.parse(await call.apiKeys.provisionRequested(input))
+			return requestedKeySchema.parse(await clientFor(signal).apiKeys.provisionRequested(input))
 		},
 	}
 }
