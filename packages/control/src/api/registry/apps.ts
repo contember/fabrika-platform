@@ -1,7 +1,7 @@
 import type { AppDto, AppOptionalFields, CreateAppRequest, ListResponse, OkResponse, UpdateAppRequest } from '@fabrika/control-contract'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { gatePasses, isConsolePerson, requireHumanForProtectedDelete, requirePersonToRedirect } from '../../approval/human'
-import { AppEnvChangedError, type AppEnvRow, type AppRow, type NamespaceResourceClaimRow } from '../../db'
+import { AppEnvChangedError, AppEnvLeaseHeldError, type AppEnvRow, type AppRow, type NamespaceResourceClaimRow } from '../../db'
 import { anonymousSourceRefusal, ownerConnectionBinding } from '../../github/connections/owner-source'
 import { SourceFailure } from '../../github/source/failure'
 import { normalizeRepoUrl, parseGitHubRepo } from '../../github/triggers/push-event'
@@ -108,6 +108,7 @@ export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): P
 		const expected = envs.map((row) => ({ env: row.env, generation: row.generation }))
 		if (!(await c.repositories.registry.deleteApp(id, expected))) fail(404, 'app not found')
 	} catch (cause) {
+		if (cause instanceof AppEnvLeaseHeldError) fail(409, `${cause.message}; retry`)
 		if (cause instanceof AppEnvChangedError) fail(409, `app ${id} changed while the request ran; retry`)
 		throw cause
 	}

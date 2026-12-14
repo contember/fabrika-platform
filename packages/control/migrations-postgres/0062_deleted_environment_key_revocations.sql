@@ -1,6 +1,14 @@
--- A deleted environment's keys are revoked at IAM: its deletion queues every key its records name, its own workloads'
--- and its connector keys at each owner. A row now names the workload whose keys it revokes: at `<owner>@<env>`, of
--- `kind`, named `name` (a connector key's name is the consuming application).
-ALTER TABLE app_env_workload_key_revocations ADD COLUMN kind TEXT NOT NULL DEFAULT 'app';
-ALTER TABLE app_env_workload_key_revocations ADD COLUMN name TEXT NOT NULL DEFAULT '';
-UPDATE app_env_workload_key_revocations SET name = app_id;
+-- A deleted environment's own workload keys (job, webhook, public procedure) are revoked at IAM: its deletion queues
+-- one row per recorded key here, revoked up to that credential (`through`), and the maintenance pass sends them. Its
+-- connector keys go to `app_env_workload_key_revocations` as a dropped import's do. A table of its own, because a
+-- Control of an earlier release, still running during a rolling upgrade, reads every row of that one as a connector's.
+-- No foreign key: the environment is gone, and a revocation IAM has not confirmed must stay.
+CREATE TABLE app_env_deleted_workload_key_revocations (
+	app_id     TEXT NOT NULL,
+	env        TEXT NOT NULL,
+	kind       TEXT NOT NULL,
+	name       TEXT NOT NULL,
+	through    TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (app_id, env, kind, name, through)
+);

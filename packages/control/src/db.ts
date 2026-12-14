@@ -96,6 +96,7 @@ export { PushKeyRepository, type PushKeyRow } from './db/push-keys'
 export { ControlRegistryRepository, isUnconfirmedNamespaceUpdate } from './db/registry'
 export {
 	AppEnvChangedError,
+	AppEnvLeaseHeldError,
 	appEnvCrossOrigins,
 	AppEnvDomainConflictError,
 	type AppEnvExpectation,

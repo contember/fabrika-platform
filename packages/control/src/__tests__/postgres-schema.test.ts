@@ -21,7 +21,7 @@ import { applyMigrations } from '../bun/migrate'
 import { createFetchHandler } from '../bun/server'
 import { runDeployJob } from '../consumer'
 import { runMaintenance } from '../cron'
-import { AppEnvChangedError, type AppEnvInput, type ControlRepositories, createControlRepositories } from '../db'
+import { AppEnvChangedError, type AppEnvInput, AppEnvLeaseHeldError, type ControlRepositories, createControlRepositories } from '../db'
 import type { WorkloadCredentialRow, WorkloadKeyRevocation } from '../db/workload-credentials'
 import type { Env } from '../env'
 import { type PublishGitHubConnectionInput } from '../github/connections/model'
@@ -1099,6 +1099,9 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		// Deleting the environment queues the revocation of every key its records name, its own and its connectors'.
 		expect(await keys.put({ ...connector, credential_id: 'key-4' }, null, lease.fence())).toBe(true)
 		expect(await keys.put({ ...row, credential_id: 'key-5' }, null, lease.fence())).toBe(true)
+		// While a run holds the lease, the deletion is refused and queues nothing.
+		await expect(db.registry.deleteAppEnv('acme', 'prod')).rejects.toThrow(AppEnvLeaseHeldError)
+		expect(await keys.listRevocations()).toEqual([])
 		await lease.release()
 		expect(await db.registry.deleteAppEnv('acme', 'prod')).toBe(true)
 		expect(await keys.listRevocations()).toEqual([

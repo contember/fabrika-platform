@@ -17,6 +17,7 @@ import {
 import { createIamApp } from '../../../iam/src/app'
 import { BUN_PASSWORD_HASHING } from '../../../iam/src/node/password-hashing'
 import { mintFromKey } from '../../../iam/src/tokens'
+import { AppEnvChangedError, AppEnvLeaseHeldError } from '../db'
 import { acquireLease, runLeaseKey } from '../lease'
 import { Vault } from '../vault'
 import { iamWorkloadKeyIssuer, VaultWorkloadCredentials } from '../workload-credentials'
@@ -145,18 +146,40 @@ describe('deleting an application environment', () => {
 
 	test('a revocation IAM does not confirm stays queued, and a deletion that does not apply queues none', async () => {
 		const { h, harness, credentials } = await world()
+		const queued = () => harness.repositories.workloadCredentials.listRevocations()
 		// At a generation the environment no longer has, nothing is deleted and nothing is queued.
 		const generation = (await harness.repositories.registry.getAppEnv('shop', 'prod'))?.generation ?? 0
-		await expect(harness.repositories.registry.deleteAppEnv('shop', 'prod', generation + 1)).rejects.toThrow()
-		expect(queryRows(harness.sqlite, 'SELECT * FROM app_env_workload_key_revocations')).toEqual([])
+		await expect(harness.repositories.registry.deleteAppEnv('shop', 'prod', generation + 1)).rejects.toThrow(AppEnvChangedError)
+		expect(await queued()).toEqual([])
 		expect(await harness.repositories.registry.deleteAppEnv('shop', 'prod', generation)).toBe(true)
 		h.sqlite.close()
 		expect(await credentials.retryRevocations()).toEqual({ revoked: 0, failed: 3 })
-		expect(queryRows(harness.sqlite, 'SELECT owner, kind, name FROM app_env_workload_key_revocations ORDER BY kind, name')).toEqual([
+		expect((await queued()).map(({ owner, kind, name }) => ({ owner, kind, name }))).toEqual([
 			{ owner: 'notes', kind: 'app', name: 'shop' },
 			{ owner: 'shop', kind: 'job', name: 'purgeDeleted' },
 			{ owner: 'shop', kind: 'webhook', name: 'github' },
 		])
+		// A Control of an earlier release reads every row of this table as a connector's: it holds only connector keys.
+		expect(queryRows(harness.sqlite, 'SELECT app_id, env, owner FROM app_env_workload_key_revocations')).toEqual([
+			{ app_id: 'shop', env: 'prod', owner: 'notes' },
+		])
 		iam = null
+	})
+
+	test('while a run holds the environment lease, a deletion is refused and queues nothing, so no key it issues escapes', async () => {
+		const { h, harness, credentials, keys } = await world()
+		const locks = new SqlDeployLocks(harness.d1)
+		const run = await acquireLease(locks, runLeaseKey('shop', 'prod'))
+		if (run === null) throw new Error('the environment lease is free')
+		await expect(harness.repositories.registry.deleteAppEnv('shop', 'prod')).rejects.toThrow(AppEnvLeaseHeldError)
+		await expect(harness.repositories.registry.deleteApp('shop')).rejects.toThrow(AppEnvLeaseHeldError)
+		expect(await harness.repositories.workloadCredentials.listRevocations()).toEqual([])
+		expect(await harness.repositories.registry.getAppEnv('shop', 'prod')).not.toBeNull()
+		await run.release()
+		// Once the run released it, the deletion applies and leaves the lease free.
+		expect(await harness.repositories.registry.deleteAppEnv('shop', 'prod')).toBe(true)
+		expect(queryRows(harness.sqlite, 'SELECT * FROM deploy_locks')).toEqual([])
+		expect(await credentials.retryRevocations()).toEqual({ revoked: 3, failed: 0 })
+		expect(await exchanges(h, keys.job, 'shop@prod')).toBe(false)
 	})
 })

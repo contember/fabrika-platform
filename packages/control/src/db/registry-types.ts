@@ -166,6 +166,15 @@ export class AppEnvChangedError extends Error {
 	}
 }
 
+/** A run or the maintenance pass holds the environment's lease, so a deletion would miss a key it is issuing. */
+export class AppEnvLeaseHeldError extends AppEnvChangedError {
+	constructor(appId: string, env: string) {
+		super(appId, env)
+		this.message = env === '*' ? `a deployment of app ${appId} is running` : `a deployment of app env ${appId}/${env} is running`
+		this.name = 'AppEnvLeaseHeldError'
+	}
+}
+
 /** Another environment of the app already deploys on this trigger ref; `idx_app_envs_trigger` holds one per app. */
 export class AppEnvTriggerRefConflictError extends Error {
 	constructor(readonly appId: string, readonly env: string, readonly triggerRef: string, readonly otherEnv: string) {

@@ -205,7 +205,9 @@ export async function runMaintenance(env: Env, options: MaintenanceOptions = {})
 	if (keyStore !== undefined) {
 		const revocations = await keyStore.retryRevocations()
 		if (revocations.revoked > 0 || revocations.failed > 0) {
-			console.info(`connector keys: revoked=${revocations.revoked} failed=${revocations.failed} for dropped imports`)
+			console.info(
+				`workload keys: revoked=${revocations.revoked} failed=${revocations.failed} queued revocation(s) of dropped imports and deleted environments`,
+			)
 		}
 		const orphanedKeys = await keyStore.sweepOrphanedCopies(now() - KEY_COPY_ORPHAN_AGE_SECONDS, locks(env))
 		if (orphanedKeys > 0) console.info(`workload keys: deleted ${orphanedKeys} vault copy(ies) no record names`)
