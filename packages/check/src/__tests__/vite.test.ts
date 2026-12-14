@@ -124,6 +124,7 @@ describe('a Vite build of the SPA through the plugin', () => {
 		expect(result.error).toContain("fabrika.contract.ts is not the contract of the plugin's root")
 	})
 
+	// A Vite build and a page run, each in a process of its own: about 4 s on one idle vCPU, past 5 s on a loaded one.
 	test('the page calls its endpoint at the contract path and renders the answer the output schema admits', () => {
 		const root = materialize(spaTree())
 		expect(viteBuild(root).ok).toBe(true)
@@ -134,7 +135,7 @@ describe('a Vite build of the SPA through the plugin', () => {
 		})
 		// An answer the contract's output schema refuses never reaches the page.
 		expect(runPage(root, { rows: [{ stage: 'archived', deals: 3 }] }).text).toBe('')
-	})
+	}, 30_000)
 
 	test('a page over a group client bundles the groups it calls, and neither the contract nor any other group', () => {
 		const root = materialize(groupPageTree())
@@ -149,7 +150,7 @@ describe('a Vite build of the SPA through the plugin', () => {
 			requests: [{ method: 'POST', url: 'https://crm.example.test/api/deals.pipeline', body: JSON.stringify({ orgId: 'org-1' }) }],
 			text: `lead · proposal · won · lost: ${JSON.stringify(answer)}`,
 		})
-	})
+	}, 30_000)
 
 	test('a handler the reader refuses fails the build', () => {
 		const tree = spaTree()
