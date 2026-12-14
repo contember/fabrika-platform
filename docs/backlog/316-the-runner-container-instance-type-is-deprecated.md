@@ -6,19 +6,19 @@ blocked-by: []
 
 # 316 — The runner's container instance type is deprecated
 
-**Summary.** The runner's production container uses the instance type `standard`, which wrangler 4.170 warns is
-deprecated in favour of `standard-1`; a later wrangler will remove it and refuse the runner's config. Small.
+**Summary.** The runner's local container uses the instance type `dev`, which wrangler 4.170 warns is a deprecated
+alias of `lite`; a later wrangler will remove it and refuse the runner's config. Small.
 
 ## Problem
 
-`instanceTypeFor` in `packages/runner-cloudflare/fabrika-runner.config.ts` returns `standard` for `prod` (and `dev`
-for `local`, which wrangler 4.170 also names a deprecated alias, of `lite`). oblaka's `Container` types
-`instanceType` as `'dev' | 'basic' | 'standard'`, so the newer names cannot be written without an oblaka release.
+`instanceTypeFor` in `packages/runner-cloudflare/fabrika-runner.config.ts` returns `dev` for `local`. oblaka's
+`Container` types `instanceType` as `'dev' | 'basic' | 'standard'`; production's `standard-4` is written over oblaka's
+entry by `RunnerContainerResource` in the same file until oblaka accepts the named types.
 
 ## Approach / acceptance
 
-Map the stages to the current names (`standard-1`, `lite`) once oblaka accepts them, after checking that each names
-the same size as the old alias. Raise the oblaka pin per the root `CLAUDE.md`, regenerate the committed
+Map `local` to `lite` once oblaka accepts the named types, after checking that it names the same size as `dev`, and
+drop `RunnerContainerResource` for oblaka's own `Container`. Raise the oblaka pin per the root `CLAUDE.md`, regenerate the committed
 `wrangler.jsonc` of `runner-cloudflare` with `bun run oblaka`, and confirm a dry run of wrangler prints no
 deprecation warning for the runner.
 

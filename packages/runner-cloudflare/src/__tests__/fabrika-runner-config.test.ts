@@ -74,6 +74,18 @@ describe('defineApp(runner config)', () => {
 		expect(container.options.rolloutActiveGracePeriod).toBe(1_200)
 	})
 
+	test.each([
+		['local', 'dev'],
+		['stage', 'basic'],
+		// The build step runs the application's tests, tsc and the bundler: half a vCPU ran a real suite past the budget.
+		['prod', 'standard-4'],
+	])('%s runs its container as %p', (env, instanceType) => {
+		const container = binding(buildRunnerWorker({ env }), 'RUNNER')
+		if (!(container instanceof Container)) throw new Error(`${env}: RUNNER must be a Container`)
+		const config = container.configureBinding({ config: {}, binding: 'RUNNER', env })
+		expect(config.containers?.map((entry) => [entry.class_name, entry.instance_type])).toEqual([['RunnerContainer', instanceType]])
+	})
+
 	test('it is INFRA: no schema, and the only runtime secret is the caller key', () => {
 		expect(config.schema).toBeUndefined()
 		// The Worker DOES hold one credential now — the shared key it verifies on every RPC. Anything
