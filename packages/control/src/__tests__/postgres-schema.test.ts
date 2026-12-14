@@ -22,7 +22,7 @@ import { createFetchHandler } from '../bun/server'
 import { runDeployJob } from '../consumer'
 import { runMaintenance } from '../cron'
 import { AppEnvChangedError, type AppEnvInput, type ControlRepositories, createControlRepositories } from '../db'
-import type { WorkloadCredentialRow } from '../db/workload-credentials'
+import type { WorkloadCredentialRow, WorkloadKeyRevocation } from '../db/workload-credentials'
 import type { Env } from '../env'
 import { type PublishGitHubConnectionInput } from '../github/connections/model'
 import { githubAppCredentialSecretLabel, githubManifestStateSecretLabel, githubWebhookSecretLabel } from '../github/connections/secrets'
@@ -1105,7 +1105,7 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		const connector: WorkloadCredentialRow = { ...row, kind: 'app', name: 'catalog', value_ref: 'ref-3', credential_id: 'key-3' }
 		expect(await keys.put(connector, null, lease.fence())).toBe(true)
 		expect(await keys.drop(connector, lease.fence(), at)).toBe(true)
-		const queued = { app_id: 'acme', env: 'prod', owner: 'catalog', kind: 'app', name: 'acme', through: 'key-3' }
+		const queued: WorkloadKeyRevocation = { app_id: 'acme', env: 'prod', owner: 'catalog', kind: 'app', name: 'acme', through: 'key-3' }
 		expect(await keys.listRevocations()).toEqual([queued])
 		await keys.deleteRevocation(queued)
 		expect(await keys.listRevocations()).toEqual([])
