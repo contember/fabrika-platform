@@ -50,7 +50,7 @@ import {
 	fetchApprovalRequestKeyUseCase,
 	getApprovalRequestUseCase,
 } from '../approval/requests/api'
-import { sweepUnfetchedKeys } from '../approval/requests/deliveries'
+import { LATE_ISSUANCE_WINDOW_SECONDS, sweepUnfetchedKeys } from '../approval/requests/deliveries'
 import { sweepApprovalRequests } from '../approval/requests/execute'
 import { consoleIamApprover, iamGrantsReader, iamRequestedKeys } from '../approval/requests/iam'
 import { iamPasskeyStepUp } from '../approval/step-up'
@@ -619,6 +619,33 @@ for (const backend of backends) {
 			expect(await w.mintRefusal(plaintext)).toBe('invalid_key')
 			expect(await status(fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id))).toMatchObject({ status: 404 })
 			expect(await w.sweepKeys()).toEqual({ expired: 0, revoked: 0 })
+		})
+
+		test('a request that closed failed more than a day ago is no longer asked of IAM', async () => {
+			const w = await world()
+			const created = await w.ask()
+			const ada = await w.person(w.ada, 'ada')
+			const approver = ada.iamApprover
+			if (approver === undefined) throw new Error('no IAM approver')
+			const asked: Parameters<typeof approver.provisionRequestedKey>[0][] = []
+			const abandoned = {
+				...ada,
+				iamApprover: {
+					...approver,
+					provisionRequestedKey: (input: Parameters<typeof approver.provisionRequestedKey>[0]) => {
+						asked.push(input)
+						return Promise.reject(new RpcError({ httpStatus: 400, type: 'bad_request', message: 'refused' }))
+					},
+				},
+			}
+			expect((await w.approve(created.id, abandoned)).state).toBe('failed')
+			const [late] = asked
+			if (late === undefined) throw new Error('the execution never called IAM')
+			await approver.provisionRequestedKey(late)
+
+			w.clock.offset = LATE_ISSUANCE_WINDOW_SECONDS + 1
+			expect(await w.sweepKeys()).toEqual({ expired: 0, revoked: 0 })
+			expect(await w.db.approvalRequestDeliveries.get(created.id)).toBeNull()
 		})
 
 		test('the issuance runs under the execution’s lease: an aborted lease stops the call before IAM issues a key', async () => {
