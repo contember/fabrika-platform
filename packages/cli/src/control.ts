@@ -119,6 +119,7 @@ Usage:
   fabrika control register --provider=<name> --app=<id> --repo=<url> --env=<name> --manifest=<path>
                            [--domain=<host>] [--public-origin=<url>] [--trigger-ref=<ref>]
                            [--namespace=<id>] [--installation-id=<n|none>] [--cross-origin=<origin> ...]
+                           [--worker-dir=<path>]
   fabrika control namespaces list
   fabrika control namespaces get     --namespace=<id>
   fabrika control namespaces plan   --namespace=<id> --env=<name> --preset=<cheap|mid|full> [placement]
@@ -716,6 +717,26 @@ const decodeIssueKeyResult = (value: unknown): IssueKeyResult => {
 
 const registrationLine = (result: RegisterAppResponse): string => `${result.app.id}\t${result.env.env}\t${result.env.provider}`
 
+/**
+ * `--worker-dir`: the application root inside the checkout, which only a Cloudflare deploy reads, normalized as it reads it (the console's
+ * `workerDirPath` and the provider's `checkoutRelativeDirectory`); absent for the checkout's root, the registry default.
+ * Refused when absolute, climbing out with `..`, or holding whitespace or a control character.
+ */
+const workerDir = (flags: Flags): string | undefined => {
+	const raw = optional(flags, 'worker-dir')
+	if (raw === undefined) return undefined
+	const unsafe = /\s/.test(raw) || [...raw].some((char) => {
+		const code = char.codePointAt(0) ?? 0
+		return code < 0x20 || code === 0x7f
+	})
+	const segments = raw.split('/')
+	if (raw.startsWith('/') || unsafe || segments.includes('..')) {
+		throw new Error('--worker-dir is a path inside the repository: relative, without "..", spaces or control characters')
+	}
+	const path = segments.filter((segment) => segment !== '' && segment !== '.').join('/')
+	return path === '' ? undefined : path
+}
+
 /** Everything a registration carries except the manifest, read from flags before any manifest exists. */
 type RegistrationInputs = Omit<RegisterAppRequest, 'target' | 'artifact'>
 
@@ -729,6 +750,7 @@ const registrationInputs = (flags: Flags): RegistrationInputs => {
 	const origins = crossOrigins(flags)
 	const triggerRef = optional(flags, 'trigger-ref')
 	const namespaceId = optional(flags, 'namespace')
+	const dir = workerDir(flags)
 	return {
 		id: required(flags, 'app'),
 		repoUrl: required(flags, 'repo'),
@@ -744,6 +766,7 @@ const registrationInputs = (flags: Flags): RegistrationInputs => {
 		...(origins === undefined ? {} : { crossOrigins: origins }),
 		...(triggerRef === undefined ? {} : { triggerRef }),
 		...(namespaceId === undefined ? {} : { namespaceId }),
+		...(dir === undefined ? {} : { workerDir: dir }),
 	}
 }
 
@@ -831,6 +854,10 @@ export const registerCompiledManifest = async (
 	env: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<void> => {
 	const flags = parseControlFlags(argv)
+	// Only a Cloudflare deploy reads `workerDir`, and Cloudflare app tooling has no `app register`.
+	if (flags.values.has('worker-dir')) {
+		throw new Error('`app register` takes no --worker-dir: only a Cloudflare deploy reads it; use `control register`.')
+	}
 	for (const refused of ['manifest', 'output']) {
 		if (flags.values.has(refused)) {
 			throw new Error(

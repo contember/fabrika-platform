@@ -348,7 +348,8 @@ which holds the application's own `package.json` and `bun.lock`. Control reads t
 ([`release-process.md`](release-process.md#the-framework-window)), and never reads a lockfile above it; the runner runs
 `bun install` there. An application in a monorepo subdirectory therefore needs its own `bun.lock` in `workerDir`, and
 that directory must sit outside every parent workspace's `workspaces` globs: inside them, `bun install` installs it as
-a member of that workspace against the root's lockfile and writes none of its own.
+a member of that workspace against the root's lockfile and writes none of its own. `fabrika control register
+--worker-dir=<path>` registers that directory with the application; afterwards the console's build settings change it.
 
 The Cloudflare runner also owns the build filesystem, so it can upload bounded
 source maps to the release-scoped Operations artifact endpoint. Zerops builds
