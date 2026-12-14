@@ -1,4 +1,3 @@
-import { uuidv7 } from '@fabrika/platform'
 import { describe, expect, test } from 'bun:test'
 import { ConnectionWebhookVerifier, normalizeRepoUrl } from '../github/triggers/push-event'
 import { handleWebhook, type WebhookDeps } from '../github/triggers/webhook'
@@ -433,66 +432,6 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 		expect(response.status).toBe(200)
 		const [run] = await db.runs.listRuns({ limit: 10 })
 		expect(run?.commit_sha).toBe(commit)
-	})
-
-	describe('a late delivery of a commit an automatic run already holds', () => {
-		const SHA_X = 'c'.repeat(40)
-		const SHA_Y = 'd'.repeat(40)
-
-		async function deliver(harness: ReturnType<typeof createHarness>, queue: ReturnType<typeof makeQueue>): Promise<Response> {
-			const request = await pushWebhookRequest({
-				ref: 'refs/heads/deploy/prod',
-				cloneUrl: 'https://github.com/acme/app.git',
-				after: SHA_X,
-				installationId: 42,
-				secret: SECRET,
-			})
-			return handleWebhook(request, { repositories: harness.db, verifier, queue, connectionId: CONNECTION_ID })
-		}
-
-		async function priorRun(harness: ReturnType<typeof createHarness>, commitSha: string, status: 'pending' | 'succeeded' | 'failed') {
-			const run = await harness.db.runs.createRun({
-				id: uuidv7(),
-				appId: 'app',
-				env: 'prod',
-				ref: 'refs/heads/deploy/prod',
-				commitSha,
-				trigger: 'poll',
-				actor: 'poll',
-			})
-			harness.sqlite.query('UPDATE runs SET status = ? WHERE id = ?').run(status, run.id)
-			return run
-		}
-
-		for (const status of ['pending', 'succeeded'] as const) {
-			test(`creates no second run while the push check's ${status} run holds the commit`, async () => {
-				const harness = createHarness()
-				await seedRegistry(harness, 'https://github.com/acme/app.git')
-				await priorRun(harness, SHA_X, status)
-				const queue = makeQueue()
-
-				const response = await deliver(harness, queue)
-
-				expect(response.status).toBe(204)
-				expect(queue.sent).toEqual([])
-				expect(await harness.db.runs.listRuns({ limit: 10 })).toHaveLength(1)
-			})
-		}
-
-		test('still deploys a commit whose earlier run failed, or that a newer push moved the branch away from', async () => {
-			for (const prior of [[SHA_X, 'failed'], [SHA_Y, 'succeeded']] as const) {
-				const harness = createHarness()
-				await seedRegistry(harness, 'https://github.com/acme/app.git')
-				await priorRun(harness, SHA_X, 'succeeded')
-				await priorRun(harness, prior[0], prior[1])
-				const queue = makeQueue()
-
-				const response = await deliver(harness, queue)
-
-				expect(response.status).toBe(200)
-				expect(queue.sent).toHaveLength(1)
-			}
-		})
 	})
 
 	test('does not misreport a post-verification queue failure as an authentication failure', async () => {

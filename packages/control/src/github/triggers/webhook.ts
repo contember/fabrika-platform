@@ -73,8 +73,7 @@ export async function handleWebhook(request: Request, deps: WebhookDeps): Promis
 			if (appEnv.trigger_ref === null || !refMatches(appEnv.trigger_ref, push.ref)) {
 				continue
 			}
-			// A delivery late past the push check, or redelivered, finds its commit held by that run and creates none.
-			const run = await deps.repositories.runs.createAutomaticRun({
+			const run = await deps.repositories.runs.createRun({
 				id: uuidv7(),
 				appId: app.id,
 				env: appEnv.env,
@@ -83,7 +82,6 @@ export async function handleWebhook(request: Request, deps: WebhookDeps): Promis
 				trigger: 'webhook',
 				actor: `webhook:${deps.connectionId}`,
 			})
-			if (run === null) continue
 			await deps.queue.send({ runId: run.id })
 			triggered.push(run.id)
 		}

@@ -137,7 +137,7 @@ async function checkEnvironment(deps: HeadCheckDeps, target: CheckedEnvironment)
 		return 'waiting'
 	}
 	console.warn(`push check: ${app.id}/${env}: ${target.triggerRef} is at ${head}, which no run names and no webhook delivered; deploying it`)
-	const run = await deps.repositories.runs.createAutomaticRun({
+	const run = await deps.repositories.runs.createRun({
 		id: uuidv7(),
 		appId: app.id,
 		env,
@@ -146,8 +146,7 @@ async function checkEnvironment(deps: HeadCheckDeps, target: CheckedEnvironment)
 		trigger: 'poll',
 		actor: 'poll',
 	})
-	// Null: an overlapping pass, or a webhook that landed since the read, already holds the head.
-	if (run !== null) await deps.queue.send({ runId: run.id })
+	await deps.queue.send({ runId: run.id })
 	await record(head, null)
-	return run === null ? 'unchanged' : 'triggered'
+	return 'triggered'
 }

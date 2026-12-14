@@ -3,7 +3,7 @@ import type { BlobStore, SqlDatabase, SqlStatement } from '@fabrika/platform'
 import { type JsonValue, MAX_PROVIDER_STATE_BYTES } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import type { LeaseFence } from '../lease'
-import { coordinateLockStatements, runCoordinateLockStatements } from './coordinate-lock'
+import { runCoordinateLockStatements } from './coordinate-lock'
 import { firstRow } from './returning'
 
 export type RunTrigger = 'webhook' | 'manual' | 'poll'
@@ -275,51 +275,6 @@ export class RunRepository {
 					input.requestJson ?? null,
 				),
 		)
-	}
-
-	/**
-	 * A webhook push's or a poll's `pending` run, unless a run of the environment (no workspace lane) holds its commit: one pending,
-	 * running, parked or succeeded since the environment's newest webhook or poll run. Null when one does. A tag poll knows
-	 * no commit and matches its concrete tag ref instead. A person's deploy uses `createRun` and is never deduplicated.
-	 */
-	async createAutomaticRun(input: {
-		id: string
-		appId: string
-		env: string
-		ref: string
-		commitSha: string | null
-		trigger: Exclude<RunTrigger, 'manual'>
-		actor: string
-	}): Promise<RunRow | null> {
-		const held = input.commitSha === null ? 'held.commit_sha IS NULL AND held.ref = ?' : 'LOWER(held.commit_sha) = ?'
-		const results = await this.d1.batch<RunRow>([
-			// The environment's row lock makes the NOT EXISTS see a concurrent claim on Postgres too, which only it needs.
-			...coordinateLockStatements(this.d1, input.appId, input.env),
-			this.d1
-				.prepare(`INSERT INTO runs (id, app_id, env, ref, commit_sha, trigger, status, actor)
-					SELECT ?, ?, ?, ?, ?, ?, 'pending', ?
-					WHERE NOT EXISTS (
-						SELECT 1 FROM runs held WHERE held.app_id = ? AND held.env = ? AND held.lane IS NULL AND ${held}
-							AND held.status IN ('pending', 'running', 'awaiting_approval', 'succeeded')
-							AND held.id >= COALESCE((SELECT MAX(id) FROM runs WHERE app_id = ? AND env = ? AND trigger IN ('webhook', 'poll')), '')
-					)
-					RETURNING *`)
-				.bind(
-					input.id,
-					input.appId,
-					input.env,
-					input.ref,
-					input.commitSha,
-					input.trigger,
-					input.actor,
-					input.appId,
-					input.env,
-					input.commitSha === null ? input.ref : input.commitSha.toLowerCase(),
-					input.appId,
-					input.env,
-				),
-		])
-		return results[2]?.results[0] ?? null
 	}
 
 	/** The newest run that deployed one ref to one environment. */
