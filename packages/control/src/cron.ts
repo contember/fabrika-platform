@@ -29,6 +29,7 @@ import {
 	grantApprovalDeps,
 	iamGrantsDeps,
 	locks,
+	membershipTransportDeps,
 	operationsReleaseDeps,
 	replayOperationsCatalogProjection,
 	repositories,
@@ -206,8 +207,13 @@ export async function runMaintenance(env: Env, options: MaintenanceOptions = {})
 		if (revocations.revoked > 0 || revocations.failed > 0) {
 			console.info(`connector keys: revoked=${revocations.revoked} failed=${revocations.failed} for dropped imports`)
 		}
-		const orphanedKeys = await keyStore.sweepOrphanedCopies(now() - WORKLOAD_KEY_ORPHAN_AGE_SECONDS, locks(env))
+		const orphanedKeys = await keyStore.sweepOrphanedCopies(now() - KEY_COPY_ORPHAN_AGE_SECONDS, locks(env))
 		if (orphanedKeys > 0) console.info(`workload keys: deleted ${orphanedKeys} vault copy(ies) no record names`)
+	}
+	const membershipTransport = membershipTransportDeps(env).membershipTransport
+	if (membershipTransport !== undefined) {
+		const orphanedCopies = await membershipTransport.sweepOrphanedCopies(now() - KEY_COPY_ORPHAN_AGE_SECONDS, locks(env))
+		if (orphanedCopies > 0) console.info(`membership keys: deleted ${orphanedCopies} vault copy(ies) no record names`)
 	}
 	const workloadKeyExpiry = await warnExpiringWorkloadKeys({
 		repositories: persistence,
@@ -272,8 +278,8 @@ async function checkExposure(env: Env, options: MaintenanceOptions, now: () => n
 	})
 }
 
-/** An unrecorded workload-key copy this old is left from a crash; the sweep also takes its environment's lease. */
-const WORKLOAD_KEY_ORPHAN_AGE_SECONDS = 3600
+/** An unrecorded key copy this old is left from a crash or a failed delete; the sweep also takes its environment's lease. */
+const KEY_COPY_ORPHAN_AGE_SECONDS = 3600
 
 /** Without a provider that writes managed credentials, or without a vault and IAM, keys reach an application only by a deploy. */
 async function renewWorkloadKeys(env: Env, provider: ControlProvider | undefined, now: () => number): Promise<WorkloadKeyRotationSummary> {

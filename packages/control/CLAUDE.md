@@ -379,8 +379,9 @@ other environment, before the provider prepares anything, and the write maps a r
   workspace bootstrap (`lane`) and an older Control's run (no slots) retire nothing; a failed retire is a
   `console.error` line, and the next success retries. Every settle composition (the Worker's and the Bun process's
   reconcile pass, `cancelRun`) passes `workloadCredentialDeps`. The maintenance pass also retries queued connector
-  revocations (`retryRevocations`) and deletes a `platform:workload-key:` vault copy no record names once an hour old,
-  each under its environment's lease, so no issuance is between sealing and recording it (`sweepOrphanedCopies`).
+  revocations (`retryRevocations`) and deletes a `platform:workload-key:` or `platform:membership-key:` vault copy no
+  record names once an hour old, each under its environment's lease, so no issuance is between sealing and recording it
+  (`sweepOrphanedCopies` of each); a failed delete after a rotation or a retire leaves one.
 - **A held key with a week or less left warns the application's Operations** (`src/workload-key-expiry.ts`): at most one
   `WorkloadKeyExpiring` warning per key and day, the keys of one environment in one event (`expiry_warned_at`, cleared
   by every new key) to the ingest of its

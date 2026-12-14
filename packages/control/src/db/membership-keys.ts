@@ -49,6 +49,11 @@ export class MembershipKeyRepository {
 		return (results[1]?.results.length ?? 0) > 0
 	}
 
+	/** Whether the record names the vault row `ref`: one it does not is a copy a failed delete or a crashed issuance left. */
+	async referencesVaultRow(ref: string): Promise<boolean> {
+		return (await this.d1.prepare('SELECT 1 AS found FROM app_env_membership_keys WHERE value_ref = ? LIMIT 1').bind(ref).first()) !== null
+	}
+
 	/** The lease row locked through the write (an EXISTS alone races a takeover on Postgres), and the check the write carries. */
 	private lease(appId: string, env: string, fence: LeaseFence): { lock: SqlStatement; exists: string; binds: (string | number)[] } {
 		const binds = [`${appId}:${env}`, fence.holder, fence.nowMs]
