@@ -317,7 +317,7 @@ export class ControlRegistryRepository {
 		]
 		const results = await this.d1.batch([
 			...leading,
-			this.d1.prepare(`${appEnvTombstoneSql} WHERE app_id = ? ${APP_ENV_TOMBSTONE_CONFLICT}`).bind(id),
+			this.d1.prepare(`${appEnvTombstoneSql} WHERE app_id = ? AND ${held} ${APP_ENV_TOMBSTONE_CONFLICT}`).bind(id, holder, id),
 			...queueKeyRevocations.map((sql) =>
 				this.d1
 					.prepare(`${sql} c.app_id = ? AND ${held} AND EXISTS (SELECT 1 FROM apps WHERE id = ?${unchanged.sql}) ON CONFLICT DO NOTHING`)
@@ -1179,7 +1179,9 @@ export class ControlRegistryRepository {
 		]
 		const results = await this.d1.batch([
 			...leading,
-			this.d1.prepare(`${appEnvTombstoneSql} WHERE app_id = ? AND env = ?${at.sql} ${APP_ENV_TOMBSTONE_CONFLICT}`).bind(appId, env, ...at.values),
+			this.d1
+				.prepare(`${appEnvTombstoneSql} WHERE app_id = ? AND env = ?${at.sql} AND ${held} ${APP_ENV_TOMBSTONE_CONFLICT}`)
+				.bind(appId, env, ...at.values, key, holder),
 			...queueKeyRevocations.map((sql) =>
 				this.d1
 					.prepare(`${sql} c.app_id = ? AND c.env = ? AND ${held}

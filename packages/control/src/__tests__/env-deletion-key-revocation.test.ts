@@ -171,9 +171,12 @@ describe('deleting an application environment', () => {
 		const locks = new SqlDeployLocks(harness.d1)
 		const run = await acquireLease(locks, runLeaseKey('shop', 'prod'))
 		if (run === null) throw new Error('the environment lease is free')
+		const protection = queryRows(harness.sqlite, 'SELECT * FROM app_env_protection ORDER BY app_id, env')
 		await expect(harness.repositories.registry.deleteAppEnv('shop', 'prod')).rejects.toThrow(AppEnvLeaseHeldError)
 		await expect(harness.repositories.registry.deleteApp('shop')).rejects.toThrow(AppEnvLeaseHeldError)
 		expect(await harness.repositories.workloadCredentials.listRevocations()).toEqual([])
+		// A refused deletion writes nothing, its tombstone included.
+		expect(queryRows(harness.sqlite, 'SELECT * FROM app_env_protection ORDER BY app_id, env')).toEqual(protection)
 		expect(await harness.repositories.registry.getAppEnv('shop', 'prod')).not.toBeNull()
 		await run.release()
 		// Once the run released it, the deletion applies and leaves the lease free.
