@@ -1,5 +1,6 @@
 // The keys approved requests issued, waiting for the agent that asked (ADR-0083 §8). A key nobody fetched by its
-// deadline is dropped from Control and revoked in IAM, so a key nobody holds does not stay valid until it expires.
+// deadline, or whose request closed other than executed, is dropped from Control and revoked in IAM, so a key nobody
+// holds does not stay valid until it expires.
 
 import type { ControlRepositories } from '../../db'
 import type { IamRequestedKeys } from './iam'
@@ -14,7 +15,7 @@ export function keyDeliveryDeadline(requestDeadline: number, now: number): numbe
 
 /** What the sweep did with unfetched keys. */
 export interface UnfetchedKeySweepSummary {
-	/** Waiting keys past their deadline, dropped from Control. */
+	/** Waiting keys past their deadline or of a request that closed otherwise, dropped from Control. */
 	expired: number
 	/** Expired keys revoked in IAM, this pass or left from an earlier one. */
 	revoked: number
@@ -27,8 +28,9 @@ export interface UnfetchedKeySweepDeps {
 }
 
 /**
- * Drop every waiting key past its deadline, then revoke each expired one in IAM. A revocation that fails is tried again
- * on the next pass; it is logged without the error, which may carry the credentialed request.
+ * Drop every waiting key past its deadline or of a request that closed other than executed, then revoke each expired
+ * one in IAM. A revocation that fails is tried again on the next pass; it is logged without the error, which may carry
+ * the credentialed request.
  */
 export async function sweepUnfetchedKeys(deps: UnfetchedKeySweepDeps): Promise<UnfetchedKeySweepSummary> {
 	const deliveries = deps.repositories.approvalRequestDeliveries

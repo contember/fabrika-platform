@@ -511,7 +511,7 @@ for (const backend of backends) {
 			expect(await w.issuedKeys()).toBe(1)
 		})
 
-		test('a request that did not close executed hands out no key, and the deadline sweep revokes one its execution left', async () => {
+		test('a request that did not close executed hands out no key, and the next sweep revokes one its execution left', async () => {
 			const w = await world()
 			const created = await w.ask()
 			const ada = await w.person(w.ada, 'ada')
@@ -537,10 +537,12 @@ for (const backend of backends) {
 			await w.db.approvalRequestDeliveries.put({ requestId: created.id, principalId, jwe, deadline: row?.deadline ?? 0 })
 
 			expect(await status(fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id))).toMatchObject({ status: 404 })
-			expect(await w.sweepKeys()).toEqual({ expired: 0, revoked: 0 })
-			w.clock.offset = (row?.deadline ?? 0) - Math.floor(Date.now() / 1000) + 1
+			const plaintext = await w.open(jwe)
+			expect(await w.authenticates(plaintext)).toBe(true)
+			// Long before the delivery's deadline: nobody may fetch it, so it is dead now.
 			expect(await w.sweepKeys()).toEqual({ expired: 1, revoked: 1 })
-			expect(await w.authenticates(await w.open(jwe))).toBe(false)
+			expect(await w.db.approvalRequestDeliveries.get(created.id)).toMatchObject({ state: 'revoked', jwe: null })
+			expect(await w.authenticates(plaintext)).toBe(false)
 		})
 
 		test('a lost execution whose key was rotated since withdraws the delivery it left, revokes the key, and hands out nothing', async () => {

@@ -57,12 +57,17 @@ export class ApprovalRequestDeliveryRepository {
 		return taken ? row.jwe : null
 	}
 
-	/** Waiting keys whose deadline passed: `waiting` → `expired`, the JWE cleared. Answers the requests it expired. */
+	/**
+	 * Waiting keys nobody can fetch any more: `waiting` → `expired`, the JWE cleared. Their deadline passed, or their
+	 * request closed other than `executed`, which `take`'s caller requires. Answers the requests it expired.
+	 */
 	async expireUnfetched(): Promise<ApprovalRequestDeliveryRow[]> {
 		const now = this.now()
 		const { results } = await this.db
 			.prepare(`UPDATE approval_request_deliveries SET state = 'expired', jwe = NULL, updated_at = ?
-				WHERE state = 'waiting' AND deadline <= ? RETURNING *`)
+				WHERE state = 'waiting' AND (deadline <= ? OR request_id IN (
+					SELECT id FROM approval_requests WHERE state IN ('rejected', 'expired', 'failed', 'stale')
+				)) RETURNING *`)
 			.bind(now, now)
 			.all<ApprovalRequestDeliveryRow>()
 		return results

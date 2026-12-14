@@ -422,7 +422,7 @@ key under the request id with the provisioning key, so a retry never issues a se
 the requester (the same principal through the same OAuth client, or through no client for a key) fetches it once with
 `approvals.requests.fetchKey`, which deletes Control's copy, and only once the request is `executed`; at the request's
 deadline, or an hour after the key was issued when that is later, the sweep drops an unfetched one and revokes the key
-in IAM, a key an interrupted execution left on a request that closed otherwise included. IAM keeps its own copy of the
+in IAM; a key an interrupted execution left on a request that closed otherwise, the next sweep drops and revokes at once. IAM keeps its own copy of the
 JWE under the request id, readable by `iam.admin` (`apiKeys.requested`) and useless without the private key, until
 Control reports it fetched (`apiKeys.requestedFetched`, the provisioning key only) or its daily maintenance finds the key
 expired, revoked or rotated; the row stays, so the request id still issues no second key, and a follow that finds it without
