@@ -426,6 +426,44 @@ describe('control register', () => {
 	test('refuses to invent the envelope provider', async () => {
 		await expect(runControlCli('register', ['--app=notes'], undefined, CONTROL_ENV)).rejects.toThrow('--provider=<name> is required')
 	})
+
+	test('--worker-dir registers the application root inside the repository, normalized', async () => {
+		const captured = captureFetch({ result: { app: { id: 'notes' }, env: { env: 'prod', provider: 'cloudflare' } } })
+		const args = (dir: string) => [
+			`--manifest=${import.meta.dir}/fixtures/manifest.json`,
+			'--app=notes',
+			'--repo=https://github.com/acme/notes',
+			'--env=prod',
+			`--worker-dir=${dir}`,
+		]
+		await captureStdout(() => runControlCli('register', args('./app/'), 'cloudflare', CONTROL_ENV))
+		await captureStdout(() => runControlCli('register', args('.'), 'cloudflare', CONTROL_ENV))
+		expect(captured.calls[0]?.body).toMatchObject({ method: 'register', input: { workerDir: 'app' } })
+		// The checkout's root is the registry's default, so it is left out rather than sent.
+		expect(captured.calls[1]?.body).toHaveProperty('input.id', 'notes')
+		expect(captured.calls[1]?.body).not.toHaveProperty('input.workerDir')
+	})
+
+	test('--worker-dir outside the repository is refused before any request', async () => {
+		const captured = captureFetch({ result: {} })
+		for (const dir of ['/srv/app', '../app', 'app/../..', 'my app', 'app\tx']) {
+			await expect(
+				runControlCli(
+					'register',
+					[
+						`--manifest=${import.meta.dir}/fixtures/manifest.json`,
+						'--app=notes',
+						'--repo=https://github.com/acme/notes',
+						'--env=prod',
+						`--worker-dir=${dir}`,
+					],
+					'cloudflare',
+					CONTROL_ENV,
+				),
+			).rejects.toThrow('--worker-dir is a path inside the repository')
+		}
+		expect(captured.calls).toEqual([])
+	})
 })
 
 describe('control register public origin', () => {
