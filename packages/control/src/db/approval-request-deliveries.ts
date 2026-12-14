@@ -84,6 +84,32 @@ export class ApprovalRequestDeliveryRepository {
 		)
 	}
 
+	/**
+	 * Failed requests of `kind` whose execution started, closed within the last `closedWithin` seconds, with no delivery
+	 * recorded: IAM may have issued their key after Control gave up on the call.
+	 */
+	async listFailedUndelivered(kind: string, closedWithin: number): Promise<{ id: string }[]> {
+		const { results } = await this.db
+			.prepare(`SELECT id FROM approval_requests
+				WHERE kind = ? AND state = 'failed' AND operation_id IS NOT NULL AND updated_at > ?
+					AND NOT EXISTS (SELECT 1 FROM approval_request_deliveries WHERE request_id = approval_requests.id)
+				ORDER BY id`)
+			.bind(kind, this.now() - closedWithin)
+			.all<{ id: string }>()
+		return results
+	}
+
+	/** Record a key nobody may fetch as `expired`, for the sweep to revoke; false when its request has a delivery already. */
+	async putExpired(input: { readonly requestId: string; readonly principalId: string }): Promise<boolean> {
+		const now = this.now()
+		const result = await this.db
+			.prepare(`INSERT INTO approval_request_deliveries (request_id, principal_id, jwe, state, deadline, created_at, updated_at)
+				VALUES (?, ?, NULL, 'expired', ?, ?, ?) ON CONFLICT (request_id) DO NOTHING RETURNING request_id`)
+			.bind(input.requestId, input.principalId, now, now, now)
+			.all<{ request_id: string }>()
+		return result.results.length > 0
+	}
+
 	/** Expired keys not yet revoked in IAM. */
 	async listExpired(): Promise<ApprovalRequestDeliveryRow[]> {
 		const { results } = await this.db

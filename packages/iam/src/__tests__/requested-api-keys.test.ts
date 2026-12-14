@@ -180,6 +180,55 @@ for (const backend of backends) {
 			expect((await w.rpc(PROVISIONING_KEY, 'apiKeys.requested', { approvalRequestId: 'request-2' })).result).toEqual({ key: null })
 		})
 
+		test('encrypted to an X25519 recipient: its private key opens it, and the key mints', async () => {
+			const w = await world()
+			const pair = await generateKeyPair('ECDH-ES', { crv: 'X25519', extractable: true })
+			const jwk = await exportJWK(pair.publicKey)
+			if (typeof jwk.x !== 'string') throw new Error('no public key')
+			const recipient: RecipientPublicKey = { kty: 'OKP', crv: 'X25519', x: jwk.x }
+			const issued = await w.asAda('apiKeys.provisionRequested', w.ask({ recipient }))
+			expect(issued.status).toBe(200)
+			const key = issued.result
+			if (typeof key !== 'object' || key === null || !('jwe' in key) || typeof key.jwe !== 'string') throw new Error('no key')
+			expect(decodeProtectedHeader(key.jwe)).toMatchObject({ alg: 'ECDH-ES', enc: 'A256GCM', kid: recipientKeyThumbprint(recipient) })
+
+			const plaintext = new TextDecoder().decode((await compactDecrypt(key.jwe, pair.privateKey)).plaintext)
+			expect(plaintext.startsWith('px_')).toBe(true)
+			expect(await w.open(key.jwe).then(() => 'opened', () => 'refused')).toBe('refused')
+			const minted = await mintFromKey(makeServicesFor(w.repositories, { environment: 'stage', issuer: ORIGIN }), {
+				FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
+				ENVIRONMENT: 'stage',
+			}, { app: CONSOLE, key: plaintext, requestId: 'r' })
+			expect(minted.result.ok).toBe(true)
+		})
+
+		test('two concurrent repeats under one request id issue one key, and both answer it', async () => {
+			const w = await world()
+			const [first, second] = await Promise.all([w.asAda('apiKeys.provisionRequested', w.ask()), w.asAda('apiKeys.provisionRequested', w.ask())])
+			expect(first?.status).toBe(200)
+			expect(second).toEqual(first)
+			expect(await w.serviceKeys()).toBe(1)
+			const followed = await w.rpc(PROVISIONING_KEY, 'apiKeys.requested', { approvalRequestId: 'request-1' })
+			expect(followed.result).toEqual({ key: first?.result })
+		})
+
+		test('a px_ key holding iam.admin is refused: only a signed-in person issues a requested key', async () => {
+			const w = await world()
+			const provisioned = await w.asAda('apiKeys.provision', { label: 'admin key', type: 'service', roleKey: 'admin', expiresAt: w.ask().expiresAt })
+			const adminKey = provisioned.result
+			if (typeof adminKey !== 'object' || adminKey === null || !('apiKey' in adminKey) || typeof adminKey.apiKey !== 'string') {
+				throw new Error('no admin key')
+			}
+			expect(adminKey.apiKey.startsWith('px_')).toBe(true)
+			// It administers IAM, so the refusal is the session rule, not a missing right.
+			expect((await w.rpc(adminKey.apiKey, 'principals.list', {})).status).toBe(200)
+
+			const refused = await w.rpc(adminKey.apiKey, 'apiKeys.provisionRequested', w.ask())
+			expect(refused.status).toBe(403)
+			expect(await w.serviceKeys()).toBe(1)
+			expect((await w.rpc(PROVISIONING_KEY, 'apiKeys.requested', { approvalRequestId: 'request-1' })).result).toEqual({ key: null })
+		})
+
 		test('refused, issuing nothing: a key caller, an expiry past 30 days, a wildcard, a private JWK, another curve', async () => {
 			const w = await world()
 			expect((await w.rpc(PROVISIONING_KEY, 'apiKeys.provisionRequested', w.ask())).status).toBe(403)

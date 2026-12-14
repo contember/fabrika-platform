@@ -23,7 +23,7 @@ import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import type { AppEnvRow, ApprovalRequestRow } from '../../../db'
 import { appScope } from '../../../iam'
-import { keyDeliveryDeadline } from '../deliveries'
+import { KEY_REQUEST_KIND, keyDeliveryDeadline } from '../deliveries'
 import { requestKind, type RequestKindContext, type RequestOutcome } from '../kind'
 import { judging, policyOf, reachOf, settingsOf } from '../rules'
 import { agentText, appIdField, ownText, timeText } from './shared'
@@ -147,7 +147,7 @@ function actionsText(input: KeyInput): ApprovalRequestText {
 }
 
 export const provisionKeyKind = requestKind<KeyInput, KeyBefore, AskedKey>({
-	kind: 'iam.apiKeys.provision',
+	kind: KEY_REQUEST_KIND,
 	category: 'credentials',
 	input: keyInput,
 	before: keyBefore,
@@ -227,7 +227,7 @@ export const provisionKeyKind = requestKind<KeyInput, KeyBefore, AskedKey>({
 				expiresAt: input.expiresAt,
 				recipient: input.publicKey,
 				approvalRequest: approvalRequestOf(row),
-			})
+			}, execution.signal)
 		} catch (cause) {
 			// IAM's refusal of the approver's issuance is an outcome; anything else leaves it for `follow`, by the request id.
 			if (cause instanceof RpcError && cause.httpStatus !== undefined && cause.httpStatus >= 400 && cause.httpStatus < 500) {

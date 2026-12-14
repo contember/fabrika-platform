@@ -130,8 +130,9 @@ export interface IamApprover {
 	/**
 	 * A key the person approved for the agent that asked (`apiKeys.provisionRequested`), encrypted to the agent's public
 	 * key; a repeat under the same request answers the same key. IAM's refusal throws as an `RpcError` with its status.
+	 * `signal` aborts the call; IAM may still have issued the key, which the sweep finds by the request id.
 	 */
-	provisionRequestedKey(input: ProvisionRequestedApiKeyRequest): Promise<RequestedApiKey>
+	provisionRequestedKey(input: ProvisionRequestedApiKeyRequest, signal?: AbortSignal): Promise<RequestedApiKey>
 }
 
 /** The approver's IAM, over the console's IAM gateway transport; null without a console token on `request`. */
@@ -159,8 +160,10 @@ export function consoleIamApprover(gateway: HttpService, request: Request): IamA
 				? { kind: 'requested', grantRequestId: answered.pending.id, status: answered.pending.status }
 				: { kind: 'granted', grantId: answered.id }
 		},
-		async provisionRequestedKey(input) {
-			return requestedKeySchema.parse(await client.apiKeys.provisionRequested(input))
+		async provisionRequestedKey(input, signal) {
+			const call = signal === undefined ? client : consoleIamClient(gateway, request, signal)
+			if (call === null) throw new Error('unreachable: the console token was read above')
+			return requestedKeySchema.parse(await call.apiKeys.provisionRequested(input))
 		},
 	}
 }

@@ -6,7 +6,7 @@
 // is set.
 
 import { RpcError } from '@fabrika/app'
-import type { AuthContext, DomainEvent } from '@fabrika/auth'
+import { type AuthContext, createIam, type DomainEvent, type IamBinding } from '@fabrika/auth'
 import { permits } from '@fabrika/auth-core'
 import {
 	type ApprovalPolicy,
@@ -37,6 +37,7 @@ import { TestAuthenticator } from '../../../iam/src/__tests__/helpers/webauthn'
 import { createIamApp } from '../../../iam/src/app'
 import { createPostgresIamRepositories, type IamRepositories } from '../../../iam/src/db'
 import { BUN_PASSWORD_HASHING } from '../../../iam/src/node/password-hashing'
+import { getSigner } from '../../../iam/src/signing'
 import { mintFromKey } from '../../../iam/src/tokens'
 import { controlSchema } from '../../fabrika.schema'
 import { ControlApiError } from '../api/domain'
@@ -427,6 +428,36 @@ for (const backend of backends) {
 			expect(decision?.decided_step_up_credential_id).toEqual(expect.any(String))
 		})
 
+		test('Control authorizes the issued key at app:<id> for exactly the actions asked, and nowhere else', async () => {
+			const w = await world()
+			const created = await w.ask(w.keyInput({ actions: [CONTROL_ACTIONS.DEPLOY_TRIGGER, CONTROL_ACTIONS.DEPLOY_READ] }))
+			expect((await w.approve(created.id)).state).toBe('executed')
+			const plaintext = await w.open((await fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id)).jwe)
+			const minted = await mintFromKey(makeServicesFor(w.iam, { environment: 'stage', issuer: IAM_ORIGIN }), {
+				FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
+				ENVIRONMENT: 'stage',
+			}, { app: CONTROL_APP_ID, key: plaintext, requestId: 'r' })
+			if (!minted.result.ok) throw new Error('the key does not exchange')
+
+			// Control verifies the token as its own routes do: locally, against IAM's published keys.
+			const signer = await getSigner({ FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS, ENVIRONMENT: 'stage' })
+			const binding: IamBinding = {
+				getJwks: () => Promise.resolve(signer.jwks()),
+				listPrincipals: () => Promise.resolve({ ok: false, reason: 'not_allowed' }),
+				audit: () => Promise.resolve(),
+			}
+			const control = createIam({ IAM: binding, FABRIKA_IAM_ISSUER: IAM_ORIGIN }, { appId: CONTROL_APP_ID })
+			const authenticated = await control.authenticate(new Request(`${CONSOLE}/api/rpc`, { headers: { 'X-Fabrika-Token': minted.result.token } }))
+			if (!authenticated.ok) throw new Error(`Control refused the key's token: ${authenticated.reason}`)
+			const auth = authenticated.context
+			expect(auth.principal?.type).toBe('service')
+			expect(auth.can(CONTROL_ACTIONS.DEPLOY_TRIGGER, appScope('notes'))).toBe(true)
+			expect(auth.can(CONTROL_ACTIONS.DEPLOY_READ, appScope('notes'))).toBe(true)
+			expect(auth.can(CONTROL_ACTIONS.SECRET_MANAGE, appScope('notes'))).toBe(false)
+			expect(auth.can(CONTROL_ACTIONS.DEPLOY_TRIGGER, appScope('other'))).toBe(false)
+			expect(auth.can(CONTROL_ACTIONS.DEPLOY_TRIGGER)).toBe(false)
+		})
+
 		test('the page shows who asks, for whom, the actions, the expiry and the thumbprint, the agent’s text marked', async () => {
 			const w = await world()
 			const expiresAt = Math.floor(Date.now() / 1000) + 3 * DAY
@@ -543,6 +574,85 @@ for (const backend of backends) {
 			expect(await w.sweepKeys()).toEqual({ expired: 1, revoked: 1 })
 			expect(await w.db.approvalRequestDeliveries.get(created.id)).toMatchObject({ state: 'revoked', jwe: null })
 			expect(await w.authenticates(plaintext)).toBe(false)
+		})
+
+		test('a key IAM issued after its request closed failed, never recorded in Control, is revoked by the next sweep', async () => {
+			const w = await world()
+			const created = await w.ask()
+			const ada = await w.person(w.ada, 'ada')
+			const approver = ada.iamApprover
+			if (approver === undefined) throw new Error('no IAM approver')
+			const asked: Parameters<typeof approver.provisionRequestedKey>[0][] = []
+			// Control gives up on the call and closes the request failed; IAM commits the key only afterwards.
+			const abandoned = {
+				...ada,
+				iamApprover: {
+					...approver,
+					provisionRequestedKey: (input: Parameters<typeof approver.provisionRequestedKey>[0]) => {
+						asked.push(input)
+						return Promise.reject(new RpcError({ httpStatus: 400, type: 'bad_request', message: 'refused' }))
+					},
+				},
+			}
+			expect((await w.approve(created.id, abandoned)).state).toBe('failed')
+			const [late] = asked
+			if (late === undefined) throw new Error('the execution never called IAM')
+			expect(await w.sweepKeys()).toEqual({ expired: 0, revoked: 0 })
+
+			const issued = await approver.provisionRequestedKey(late)
+			const plaintext = await w.open(issued.jwe)
+			expect(await w.authenticates(plaintext)).toBe(true)
+			expect(await w.db.approvalRequestDeliveries.get(created.id)).toBeNull()
+
+			expect(await w.sweepKeys()).toEqual({ expired: 1, revoked: 1 })
+			expect(await w.db.approvalRequestDeliveries.get(created.id)).toMatchObject({ state: 'revoked', jwe: null })
+			expect(await w.authenticates(plaintext)).toBe(false)
+			expect(await status(fetchApprovalRequestKeyUseCase(w.agent('kim'), created.id))).toMatchObject({ status: 404 })
+			expect(await w.sweepKeys()).toEqual({ expired: 0, revoked: 0 })
+		})
+
+		test('the issuance runs under the execution’s lease: an aborted lease stops the call before IAM issues a key', async () => {
+			const w = await world()
+			const created = await w.ask()
+			const ada = await w.person(w.ada, 'ada')
+			const approver = ada.iamApprover
+			if (approver === undefined) throw new Error('no IAM approver')
+			const signals: (AbortSignal | undefined)[] = []
+			const watched = {
+				...ada,
+				iamApprover: {
+					...approver,
+					provisionRequestedKey: (input: Parameters<typeof approver.provisionRequestedKey>[0], signal?: AbortSignal) => {
+						signals.push(signal)
+						return approver.provisionRequestedKey(input, signal)
+					},
+				},
+			}
+			expect((await w.approve(created.id, watched)).state).toBe('executed')
+			expect(signals).toHaveLength(1)
+			expect(signals[0]).toBeInstanceOf(AbortSignal)
+
+			// A transport that honours the request's signal, as `fetch` and a service binding do.
+			const transport = iamTransport(w.iam)
+			const honouring: HttpService = {
+				fetch: (request) => request.signal.aborted ? Promise.reject(new DOMException('aborted', 'AbortError')) : transport.fetch(request),
+			}
+			const token = await adminTokenFor(w.iam, w.ada.id, { issuer: IAM_ORIGIN })
+			const viaGateway = consoleIamApprover(honouring, new Request(`${CONSOLE}/api/rpc`, { method: 'POST', headers: { 'X-Fabrika-Token': token } }))
+			if (viaGateway === null) throw new Error('no IAM approver')
+			const before = await w.issuedKeys()
+			const aborted = viaGateway.provisionRequestedKey({
+				label: 'ci deploys',
+				app: CONTROL_APP_ID,
+				permissions: [CONTROL_ACTIONS.DEPLOY_TRIGGER],
+				scopeType: 'app',
+				scopeValue: 'notes',
+				expiresAt: Math.floor(Date.now() / 1000) + DAY,
+				recipient: w.publicKey,
+				approvalRequest: { id: 'another-request', requester: { id: 'kim', label: 'kim via agent' } },
+			}, AbortSignal.abort())
+			expect(await aborted.then(() => 'issued', () => 'aborted')).toBe('aborted')
+			expect(await w.issuedKeys()).toBe(before)
 		})
 
 		test('a lost execution whose key was rotated since withdraws the delivery it left, revokes the key, and hands out nothing', async () => {

@@ -1202,7 +1202,9 @@ other environment, before the provider prepares anything, and the write maps a r
   once (`isRequester`), only while the request is `executed`, and clears it; then Control reports it to IAM
   (`apiKeys.requestedFetched`, in the background through `WAIT_UNTIL`, not retried), which drops its own copy.
   `sweepUnfetchedKeys` (cron) clears one past its deadline, or one an interrupted execution left on a request that
-  closed otherwise (at once), and revokes the key in IAM. A `follow` that finds IAM's row without its JWE (the key
+  closed otherwise (at once), and revokes the key in IAM; it also asks IAM, by the request id, for a key a failed
+  execution recorded none of (IAM may answer after Control gave up on the call, which `execution.signal` aborts) for
+  as long as such a key may live, and revokes it. A `follow` that finds IAM's row without its JWE (the key
   expired, was revoked or rotated) withdraws any waiting delivery, revokes the key and settles `executed`; `fetchKey`
   then answers 410. The JWE is never in a DTO, an audit row or a log line.
 - **Never log a secret/credential** (see root). The run row is written before the queue is touched (durable trigger).
