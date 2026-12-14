@@ -552,7 +552,10 @@ scaffolds a workflow that deploys IAM, Operations, then the runner/control pair 
 runner/control pair (`--runner-config` + `--worker-config`) or one component (`--component-config`);
 the two forms are mutually exclusive. Each component deploys through `deployCloudflareConfig`.
 
-- `installation.ts` — `installationCli`: init, plan, and deploy dispatch. `index.ts` — the subpath surface.
+- `installation.ts` — `installationCli`: init, plan, deploy and admin dispatch. `index.ts` — the subpath surface.
+- `admin.ts` — `platform admin <account>`: the cross-app IAM `admin` grant (`ensureFirstAdministrator`, as on Zerops),
+  with the provisioning key from the account's installer env file. `init` admits `--admins` through the bootstrap hatch
+  alone, so its closing notes name this command before the hatch closes (Control's and IAM's lists).
 - `init-options.ts` — `parseInitArgs`: every init input is a flag or the variable beside it (flag first; the
   variables are the Environment's own names), credentials from the environment only, `--yes` for unattended.
 - `init.ts` — the orchestrator: CF token → account/zones → IAM and email config → vault key → provisioning

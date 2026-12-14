@@ -147,7 +147,7 @@ const credential = (env: CommandEnv, variable: string, what: string): string => 
 }
 
 /** A bare hostname: no scheme, path, port or credentials. */
-const checkedHost = (value: string, flag: string, variable: string): string => {
+export const checkedHost = (value: string, flag: string, variable: string): string => {
 	const host = value.toLowerCase()
 	const parsed = URL.canParse(`https://${host}`) ? new URL(`https://${host}`) : undefined
 	if (parsed === undefined || parsed.hostname !== host || parsed.pathname !== '/' || !host.includes('.')) {

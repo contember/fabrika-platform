@@ -154,15 +154,13 @@ describe('installation capabilities', () => {
 		await expect(runCli(['platform', 'deploy', '--provider=zerops', '--source-dir=fixture-checkout'])).rejects.toThrow('FABRIKA_ZEROPS_PROJECT_ID')
 	})
 
-	test('routes `platform admin` generically, and Cloudflare answers that it does not offer it', async () => {
-		// Routing is the contract's job, not this router's: `admin` reaches the Zerops installation because
-		// it declares the capability, and the same call against Cloudflare prints that provider's usage.
+	test('routes `platform admin` generically to every installation that declares it', async () => {
+		// Routing is the contract's job, not this router's: `admin` reaches each installation because it
+		// declares the capability, and each rejection comes from that installation's own argument parsing.
 		await expect(runCli(['platform', 'admin', '--provider=zerops', '--email=operator@example.test'])).rejects.toThrow(
 			'FABRIKA_PLATFORM_IAM_HOST',
 		)
-		await expect(runCli(['platform', 'admin', '--provider=cloudflare'])).rejects.toThrow(
-			'cloudflare installation does not support `platform admin`',
-		)
+		await expect(runCli(['platform', 'admin', '--provider=cloudflare'])).rejects.toThrow('name ONE account')
 	})
 
 	test('routes `platform upgrade` the same way, and Cloudflare needs no code to refuse it', async () => {

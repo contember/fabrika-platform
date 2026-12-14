@@ -14,11 +14,13 @@ itself, or stop needing one. Effort M.
 
 `fabrika platform init --provider=cloudflare` writes two admission lists into the operator's GitHub
 Environment — `FABRIKA_IAM_BOOTSTRAP_ADMINS` and `FABRIKA_CONTROL_BOOTSTRAP_ADMINS`
-(`packages/provider-cloudflare/src/installation/init.ts:235`, `:220`) — and then prints how to close them
-(`:684-686`):
+(`packages/provider-cloudflare/src/installation/init.ts`, `environmentPayload`) — and then prints how to close them
+(`finalNotes`): first `fabrika platform admin --provider=cloudflare <account>`, which writes the operator's cross-app
+`admin` grant (`ensureFirstAdministrator`), then
 
-> `1. gh variable set FABRIKA_CONTROL_BOOTSTRAP_ADMINS … --body '[]'`
-> `2. gh workflow run platform.yml …`
+> `gh variable set FABRIKA_CONTROL_BOOTSTRAP_ADMINS … --body '[]'`
+> `gh variable set FABRIKA_IAM_BOOTSTRAP_ADMINS … --body '[]'`
+> `gh workflow run platform.yml …`
 
 While the list is set, IAM treats a matching email as an admin unconditionally: `isBootstrapAdmin`
 short-circuits role resolution (`packages/iam/src/resolve.ts:20`, `packages/iam/src/services.ts:121`).
@@ -33,7 +35,7 @@ never closed is 59 all over again — prefer a mechanism that closes itself."_
 **The Zerops path already avoids it, by not having one.** `platform deploy --provider=zerops` writes no
 credential and no admission list, so `init` has nothing to seed and the operator has nothing to reset;
 a test asserts no Environment key contains `BOOTSTRAP`. A fresh Zerops installation gets its first administrator
-from `fabrika platform admin --email=<address>`, which writes that person's cross-app grant (`ensureFirstAdministrator`, `packages/installation-init/src/admin.ts`).
+from `fabrika platform admin --provider=zerops --email=<address>`, which writes that person's cross-app grant (`ensureFirstAdministrator`, `packages/installation-init/src/admin.ts`).
 
 ## Approach / acceptance
 
@@ -44,8 +46,8 @@ Pick a mechanism that cannot be left open. Candidates, none decided:
   Closest to "closes itself"; needs a durable spent-marker per installation.
 - **Bind it to a deploy.** The list applies only to the installation version that introduced it, so the
   next `platform deploy` closes it whether or not anyone remembers.
-- **Remove it entirely,** as Zerops did, and seed one real grant at install time instead. The Zerops
-  path's `platform admin` (`ensureFirstAdministrator`) is the candidate for that grant.
+- **Remove it entirely,** as Zerops did, and seed one real grant at install time instead. `platform admin`
+  (`ensureFirstAdministrator`, on both providers) is the candidate for that grant.
 
 Whichever is chosen, the acceptance is the same and has two halves:
 

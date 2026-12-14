@@ -53,8 +53,16 @@ Public repositories deploy without a GitHub App. To deploy private repositories,
 control plane at **Settings → Source**: each connection is a GitHub App owned by an organization or a personal account, whose key
 Control keeps in its encrypted vault, never in this Environment.
 
-To close the escape hatch once IAM grants you admin, set the `{{ACCOUNT}}` Environment variable
-`FABRIKA_CONTROL_BOOTSTRAP_ADMINS` to `[]` and re-run the workflow.
+The `--admins` of init are admitted through a bootstrap escape hatch, with no IAM grant. Before you close
+it, grant yourself IAM's cross-app admin role, or the installation is left without an administrator:
+
+```sh
+fabrika platform admin --provider=cloudflare {{ACCOUNT}} --email=<you> --iam-host=<iam host>
+```
+
+It reads `FABRIKA_IAM_PROVISIONING_KEY` from the installer env file and is safe to re-run. Once it reports the
+grant, set the `{{ACCOUNT}}` Environment variables `FABRIKA_CONTROL_BOOTSTRAP_ADMINS` and
+`FABRIKA_IAM_BOOTSTRAP_ADMINS` to `[]` and re-run the workflow.
 
 IAM authentication methods are independent Environment switches: `FABRIKA_IAM_OIDC_ENABLED` and
 `FABRIKA_IAM_PASSWORD_ENABLED`. At least one must be `true`. Password enrollment is managed through

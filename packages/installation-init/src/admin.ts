@@ -58,13 +58,25 @@ export const createIamAdminClient = ({ origin, provisioningKey, fetch: fetcher }
 	return createRpcClient<IamAdminRpcContract>({
 		baseUrl: `${origin.replace(/\/+$/, '')}/admin/rpc`,
 		bounceOnAuth: false,
-		fetch: (input, init) => {
+		fetch: async (input, init) => {
 			const headers = new Headers(init?.headers)
 			headers.set('authorization', `Bearer ${provisioningKey}`)
 			// The provisioning key must never reach a redirect target; the client reads a 3xx as a failed call.
-			return call(input, { ...init, headers, redirect: 'manual' })
+			return withoutKey(await call(input, { ...init, headers, redirect: 'manual' }), provisioningKey)
 		},
 	})
+}
+
+/**
+ * The answer with every copy of the key replaced. An error message is read off the answer and printed, so an IAM or a
+ * front that echoes the request's `Authorization` would otherwise put the key on the operator's terminal.
+ */
+const withoutKey = async (response: Response, provisioningKey: string): Promise<Response> => {
+	const redact = (text: string): string => text.replaceAll(provisioningKey, '[provisioning key]')
+	const body = await response.text()
+	const headers = new Headers(response.headers)
+	if (body.includes(provisioningKey)) headers.delete('content-length')
+	return new Response(redact(body), { status: response.status, statusText: redact(response.statusText), headers })
 }
 
 export interface FirstAdministratorRequest {
