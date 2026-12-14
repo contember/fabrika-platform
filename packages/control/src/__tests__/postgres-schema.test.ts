@@ -21,8 +21,8 @@ import { applyMigrations } from '../bun/migrate'
 import { createFetchHandler } from '../bun/server'
 import { runDeployJob } from '../consumer'
 import { runMaintenance } from '../cron'
-import { AppEnvChangedError, type AppEnvInput, type ControlRepositories, createControlRepositories } from '../db'
-import type { WorkloadCredentialRow } from '../db/workload-credentials'
+import { AppEnvChangedError, type AppEnvInput, AppEnvLeaseHeldError, type ControlRepositories, createControlRepositories } from '../db'
+import type { WorkloadCredentialRow, WorkloadKeyRevocation } from '../db/workload-credentials'
 import type { Env } from '../env'
 import { type PublishGitHubConnectionInput } from '../github/connections/model'
 import { githubAppCredentialSecretLabel, githubManifestStateSecretLabel, githubWebhookSecretLabel } from '../github/connections/secrets'
@@ -205,6 +205,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0059_restore_export.sql' },
 			{ bundle: 'control', name: '0060_running_version.sql' },
 			{ bundle: 'control', name: '0061_data_import.sql' },
+			{ bundle: 'control', name: '0062_deleted_environment_key_revocations.sql' },
 		])
 	})
 
@@ -1091,11 +1092,22 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		const connector: WorkloadCredentialRow = { ...row, kind: 'app', name: 'catalog', value_ref: 'ref-3', credential_id: 'key-3' }
 		expect(await keys.put(connector, null, lease.fence())).toBe(true)
 		expect(await keys.drop(connector, lease.fence(), at)).toBe(true)
-		const queued = { app_id: 'acme', env: 'prod', owner: 'catalog', through: 'key-3' }
+		const queued: WorkloadKeyRevocation = { app_id: 'acme', env: 'prod', owner: 'catalog', kind: 'app', name: 'acme', through: 'key-3' }
 		expect(await keys.listRevocations()).toEqual([queued])
 		await keys.deleteRevocation(queued)
 		expect(await keys.listRevocations()).toEqual([])
+		// Deleting the environment queues the revocation of every key its records name, its own and its connectors'.
+		expect(await keys.put({ ...connector, credential_id: 'key-4' }, null, lease.fence())).toBe(true)
+		expect(await keys.put({ ...row, credential_id: 'key-5' }, null, lease.fence())).toBe(true)
+		// While a run holds the lease, the deletion is refused and queues nothing.
+		await expect(db.registry.deleteAppEnv('acme', 'prod')).rejects.toThrow(AppEnvLeaseHeldError)
+		expect(await keys.listRevocations()).toEqual([])
 		await lease.release()
+		expect(await db.registry.deleteAppEnv('acme', 'prod')).toBe(true)
+		expect(await keys.listRevocations()).toEqual([
+			{ app_id: 'acme', env: 'prod', owner: 'acme', kind: 'job', name: 'sweep', through: 'key-5' },
+			{ app_id: 'acme', env: 'prod', owner: 'catalog', kind: 'app', name: 'acme', through: 'key-4' },
+		])
 	})
 
 	test('membership keys: a compare-and-set record and a drop, both fenced on the lease', async () => {

@@ -379,8 +379,9 @@ other environment, before the provider prepares anything, and the write maps a r
   workspace bootstrap (`lane`) and an older Control's run (no slots) retire nothing; a failed retire is a
   `console.error` line, and the next success retries. Every settle composition (the Worker's and the Bun process's
   reconcile pass, `cancelRun`) passes `workloadCredentialDeps`. The maintenance pass also retries queued connector
-  revocations (`retryRevocations`) and deletes a `platform:workload-key:` vault copy no record names once an hour old,
-  each under its environment's lease, so no issuance is between sealing and recording it (`sweepOrphanedCopies`).
+  revocations (`retryRevocations`) and deletes a `platform:workload-key:` or `platform:membership-key:` vault copy no
+  record names once an hour old, each under its environment's lease, so no issuance is between sealing and recording it
+  (`sweepOrphanedCopies` of each); a failed delete after a rotation or a retire leaves one.
 - **A held key with a week or less left warns the application's Operations** (`src/workload-key-expiry.ts`): at most one
   `WorkloadKeyExpiring` warning per key and day, the keys of one environment in one event (`expiry_warned_at`, cleared
   by every new key) to the ingest of its
@@ -419,7 +420,14 @@ other environment, before the provider prepares anything, and the write maps a r
   the record and queues the revocation in one fenced write (`app_env_workload_key_revocations`), so the key is never
   handed again (a re-added import gets a new one), then asks IAM's `workloads.revokeKeys` to revoke the pair's keys up to
   the recorded one (`through`; the owner still declares the consumer, so its schema reconcile would not); one IAM does
-  not confirm stays queued for the maintenance pass, even past the deletion of the consuming environment. A consumer import of a procedure the owner's export lacks is refused. Publication
+  not confirm stays queued for the maintenance pass, even past the deletion of the consuming environment. Deleting an
+  environment, or its application, claims each environment's lease in its own batch (a held one is a 409,
+  `AppEnvLeaseHeldError`, so no key being issued escapes), queues the revocation of every key its records name
+  `through` the recorded one, and releases the lease: connector keys as a dropped import's, its own workloads' in
+  `app_env_deleted_workload_key_revocations` (a table an earlier release, which reads every connector row as one, never
+  reads). The maintenance pass's `retryRevocations` sends both: IAM keeps a deleted environment's schema, so nothing
+  else would revoke them. A consumer
+  import of a procedure the owner's export lacks is refused. Publication
   (`assertConnectorEdges` in `src/approval/publish.ts`) runs before classification and fails the run, approved or
   not, when a consumer's import is not exactly the owner's approved export of the same environment
   (`consumerEdgeProblems`), or when an owner's candidate breaks an approved consumer's import
@@ -1193,8 +1201,10 @@ other environment, before the provider prepares anything, and the write maps a r
   that id) and answers a JWE. The JWE waits in `approval_request_deliveries` until `fetchKey` hands it to the requester
   once (`isRequester`), only while the request is `executed`, and clears it; then Control reports it to IAM
   (`apiKeys.requestedFetched`, in the background through `WAIT_UNTIL`, not retried), which drops its own copy.
-  `sweepUnfetchedKeys` (cron) clears one past its deadline and revokes the key in IAM, a delivery an interrupted
-  execution left on a request that closed otherwise included. A `follow` that finds IAM's row without its JWE (the key
+  `sweepUnfetchedKeys` (cron) clears one past its deadline, or one an interrupted execution left on a request that
+  closed otherwise (at once), and revokes the key in IAM; it also asks IAM, by the request id, for a key a failed
+  execution recorded none of (IAM may answer after Control gave up on the call, which `execution.signal` aborts) for
+  as long as such a key may live, and revokes it. A `follow` that finds IAM's row without its JWE (the key
   expired, was revoked or rotated) withdraws any waiting delivery, revokes the key and settles `executed`; `fetchKey`
   then answers 410. The JWE is never in a DTO, an audit row or a log line.
 - **Never log a secret/credential** (see root). The run row is written before the queue is touched (durable trigger).

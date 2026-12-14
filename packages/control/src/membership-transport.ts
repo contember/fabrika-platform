@@ -12,10 +12,12 @@ import {
 	endpointDelegation,
 	endpointDirectory,
 	MAX_KEY_LIFETIME_SECONDS,
+	parseAppEnvironmentId,
 } from '@fabrika/auth-core'
+import type { DeployLocks } from '@fabrika/platform'
 import type { MembershipKeyRepository } from './db'
 import { iamProvisioningClient, type IamProvisioningOptions } from './iam-provisioning'
-import type { LeaseFence } from './lease'
+import { acquireLease, type LeaseFence, runLeaseKey } from './lease'
 import type { Vault, VaultSecretPurpose } from './vault'
 
 /** A key with less than this left is replaced, so a running version never holds one that IAM stops honouring. */
@@ -50,6 +52,12 @@ export interface MembershipTransportPort {
 	 * key with the schema reconcile that leaves the application no membership operation.
 	 */
 	retire(appId: string, env: string, fence: () => LeaseFence): Promise<void>
+	/**
+	 * Delete every membership-key copy in the vault, sealed at or before `createdBefore`, that no record names, each under
+	 * its environment's lease (one a run holds is left to a later pass): a failed delete after a rotation or a retire, or a
+	 * crash between sealing and recording, leaves one. Answers how many it deleted.
+	 */
+	sweepOrphanedCopies(createdBefore: number, locks: DeployLocks): Promise<number>
 }
 
 export interface HandedMembershipKey {
@@ -75,14 +83,16 @@ export function needsMembershipTransport(artifact: ContractArtifact | null): boo
 		|| artifact.terminal !== undefined
 }
 
+const MEMBERSHIP_KEY_LABEL_PREFIX = 'platform:membership-key:'
+
 /** The `{ scope, label }` the key is sealed under — the only record of which environment owns its vault row. */
 export function membershipKeyPurpose(appId: string, env: string): VaultSecretPurpose {
-	return { scope: 'platform', label: `platform:membership-key:${appEnvironmentId(appId, env)}` }
+	return { scope: 'platform', label: `${MEMBERSHIP_KEY_LABEL_PREFIX}${appEnvironmentId(appId, env)}` }
 }
 
 export class VaultMembershipTransport implements MembershipTransportPort {
 	constructor(
-		private readonly records: Pick<MembershipKeyRepository, 'get' | 'put' | 'drop'>,
+		private readonly records: Pick<MembershipKeyRepository, 'get' | 'put' | 'drop' | 'referencesVaultRow'>,
 		private readonly vault: () => Promise<Vault>,
 		private readonly issuer: MembershipKeyIssuer,
 		private readonly now: () => number = () => Math.floor(Date.now() / 1000),
@@ -131,6 +141,27 @@ export class VaultMembershipTransport implements MembershipTransportPort {
 			throw new Error('the membership transport key record was not dropped: it changed, or the lease was lost')
 		}
 		await (await this.vault()).delete(row.value_ref)
+	}
+
+	async sweepOrphanedCopies(createdBefore: number, locks: DeployLocks): Promise<number> {
+		const vault = await this.vault()
+		let deleted = 0
+		for (const sealed of await vault.listSealed('platform', MEMBERSHIP_KEY_LABEL_PREFIX, createdBefore)) {
+			const environment = parseAppEnvironmentId(sealed.label.slice(MEMBERSHIP_KEY_LABEL_PREFIX.length))
+			// A recorded copy is kept without taking the lease, which would hold off a deploy of the environment.
+			if (environment === null || (await this.records.referencesVaultRow(sealed.ref))) continue
+			// Every issuance seals and records under its environment's lease: holding it, no copy is on its way to a record.
+			const lease = await acquireLease(locks, runLeaseKey(environment.app, environment.env))
+			if (lease === null) continue
+			try {
+				if (await this.records.referencesVaultRow(sealed.ref)) continue
+				lease.assertHeld()
+				if (await vault.delete(sealed.ref)) deleted++
+			} finally {
+				await lease.release()
+			}
+		}
+		return deleted
 	}
 }
 

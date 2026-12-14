@@ -318,7 +318,8 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   IAM's `apiKeys.requested` for the key under the request id with the provisioning key, so no retry issues a second.
   The JWE waits in `approval_request_deliveries`; `approvals.requests.fetchKey` hands it to the requester once (the same
   principal and OAuth client) and deletes Control's copy, only while the request is `executed`: 409 before the key is
-  issued, 404 for a request that closed otherwise (its sweep revokes any key an interrupted execution left), 410 once
+  issued, 404 for a request that closed otherwise (its next sweep revokes any key an interrupted execution left, one
+  IAM issued after a failed execution gave up included, found by the request id), 410 once
   fetched or past the deadline, and for an executed request whose key IAM had already dropped when Control followed it
   (Control then revokes that key), 404 to anyone else. IAM keeps its own copy in `requested_api_keys`, which
   `apiKeys.requested` answers to any `iam.admin` caller and which is useless without the private key, until Control

@@ -86,7 +86,7 @@ export interface WorkloadCredentialsPort {
 	 * recording it, or between dropping a record and its copy, leaves one. Answers how many it deleted.
 	 */
 	sweepOrphanedCopies(createdBefore: number, locks: DeployLocks): Promise<number>
-	/** Revoke each queued connector revocation at its owner; one IAM does not confirm stays queued. */
+	/** Revoke each queued revocation: a dropped import's connector keys, a deleted environment's keys. One IAM does not confirm stays queued. */
 	retryRevocations(): Promise<{ readonly revoked: number; readonly failed: number }>
 	/** Record that the running version holds these keys; a record since replaced by another key is left as it is. */
 	confirm(appId: string, env: string, keys: readonly PendingWorkloadKey[]): Promise<void>
@@ -289,13 +289,13 @@ export class VaultWorkloadCredentials implements WorkloadCredentialsPort {
 		let revoked = 0
 		let failed = 0
 		// IAM revokes the keys of a job, webhook or public procedure the reconciled schema no longer declares. A dropped
-		// import is still declared by its owner, so Control revokes the pair's keys itself.
+		// import is still declared by its owner, and a deleted environment's schema stays at IAM, so Control revokes those.
 		for (const revocation of queued) {
 			try {
 				await this.issuer.revoke({
 					app: appEnvironmentId(revocation.owner, revocation.env),
-					kind: 'app',
-					name: revocation.app_id,
+					kind: revocation.kind,
+					name: revocation.name,
 					through: revocation.through,
 				})
 			} catch {

@@ -35,11 +35,16 @@ export interface ExpiringWorkloadKey {
 	expires_at: number
 }
 
-/** A dropped import's connector keys at its owner `owner`, to be revoked up to the credential `through`. */
+/**
+ * Keys to revoke up to the credential `through`: the workload's of `kind` named `name` at `<owner>@<env>`. A dropped
+ * import's connector keys are at its owner, named by the consumer `app_id`; a deleted environment's own are at `app_id`.
+ */
 export interface WorkloadKeyRevocation {
 	app_id: string
 	env: string
 	owner: string
+	kind: WorkloadKind
+	name: string
 	through: string
 }
 
@@ -141,22 +146,31 @@ export class WorkloadCredentialRepository {
 		return (results.at(-1)?.results.length ?? 0) > 0
 	}
 
-	/** Every connector revocation a dropped import still waits for: the installation's, or one environment's. */
+	/** Every revocation still waiting for IAM: the installation's, or one environment's. */
 	async listRevocations(of?: { readonly appId: string; readonly env: string }): Promise<WorkloadKeyRevocation[]> {
 		const where = of === undefined ? '' : ' WHERE app_id = ? AND env = ?'
+		const binds = of === undefined ? [] : [of.appId, of.env]
 		const { results } = await this.d1
-			.prepare(`SELECT app_id, env, owner, through FROM app_env_workload_key_revocations${where} ORDER BY created_at, app_id, env, owner`)
-			.bind(...(of === undefined ? [] : [of.appId, of.env]))
+			.prepare(`SELECT app_id, env, owner, kind, name, through FROM (
+					SELECT app_id, env, owner, 'app' AS kind, app_id AS name, through, created_at FROM app_env_workload_key_revocations${where}
+					UNION ALL
+					SELECT app_id, env, app_id AS owner, kind, name, through, created_at FROM app_env_deleted_workload_key_revocations${where}
+				) queued ORDER BY created_at, app_id, env, owner, kind, name`)
+			.bind(...binds, ...binds)
 			.all<WorkloadKeyRevocation>()
 		return results
 	}
 
 	/** IAM confirmed the revocation: it is done. */
 	async deleteRevocation(revocation: WorkloadKeyRevocation): Promise<void> {
-		await this.d1
-			.prepare('DELETE FROM app_env_workload_key_revocations WHERE app_id = ? AND env = ? AND owner = ? AND through = ?')
-			.bind(revocation.app_id, revocation.env, revocation.owner, revocation.through)
-			.run()
+		const statement = revocation.kind === 'app'
+			? this.d1
+				.prepare('DELETE FROM app_env_workload_key_revocations WHERE app_id = ? AND env = ? AND owner = ? AND through = ?')
+				.bind(revocation.app_id, revocation.env, revocation.owner, revocation.through)
+			: this.d1
+				.prepare('DELETE FROM app_env_deleted_workload_key_revocations WHERE app_id = ? AND env = ? AND kind = ? AND name = ? AND through = ?')
+				.bind(revocation.app_id, revocation.env, revocation.kind, revocation.name, revocation.through)
+		await statement.run()
 	}
 
 	/** Whether any record names the vault row `ref`: one no record names is a copy a crashed issuance left behind. */

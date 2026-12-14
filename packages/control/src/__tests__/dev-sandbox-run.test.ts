@@ -598,6 +598,7 @@ describe('a dev bootstrap beside the rest of the namespace', () => {
 			membershipTransport: {
 				reconcile: (appId) => Promise.resolve(void asked.push({ appId, membership: true })).then(() => null),
 				retire: (appId) => Promise.resolve(void asked.push({ appId, membershipRetired: true })),
+				sweepOrphanedCopies: () => Promise.resolve(0),
 			},
 		}
 		const workspaceId = await readySandbox(w)

@@ -15,6 +15,7 @@ import {
 	type AppEnvDomainRow,
 	type AppEnvExpectation,
 	type AppEnvInput,
+	AppEnvLeaseHeldError,
 	type AppEnvRow,
 	AppEnvTriggerRefConflictError,
 	type AppInput,
@@ -81,6 +82,21 @@ const appEnvInsertValues = (input: AppEnvInput): (string | number | null)[] => [
 const appEnvTombstoneSql = `INSERT INTO app_env_protection (app_id, env, protected, generation, protection_revision, approval_categories,
 		approval_policy, approval_settings)
 	SELECT app_id, env, protected, generation + 1, protection_revision, approval_categories, approval_policy, approval_settings FROM app_envs`
+
+/**
+ * The revocation at IAM of every key the records of the deleted environments name, up to the recorded one: a connector
+ * key at its owner, queued as a dropped import's, and an own workload's at `<app>@<env>`. The records go with the
+ * environment by cascade. Each statement takes its time, then the filter on `c`.
+ */
+const queueKeyRevocations = [
+	`INSERT INTO app_env_workload_key_revocations (app_id, env, owner, through, created_at)
+	SELECT c.app_id, c.env, c.name, c.credential_id, ? FROM app_env_workload_credentials c WHERE c.kind = 'app' AND`,
+	`INSERT INTO app_env_deleted_workload_key_revocations (app_id, env, kind, name, through, created_at)
+	SELECT c.app_id, c.env, c.kind, c.name, c.credential_id, ? FROM app_env_workload_credentials c WHERE c.kind <> 'app' AND`,
+]
+
+/** How long a deletion's own claim on an environment's lease would last; the deletion releases it in the same batch. */
+const DELETION_LEASE_MS = 90_000
 
 const APP_ENV_TOMBSTONE_CONFLICT = `ON CONFLICT (app_id, env) DO UPDATE SET
 	protected = excluded.protected, generation = excluded.generation, protection_revision = excluded.protection_revision,
@@ -286,14 +302,34 @@ export class ControlRegistryRepository {
 				}))`,
 				values: [id, expected.length, id, ...expected.flatMap((row) => [row.env, row.generation])],
 			}
+		// Each environment's lease, claimed and released in this batch: no run or renewal is issuing a key it would miss.
+		const holder = `deletion:${crypto.randomUUID()}`
+		const nowMs = Date.now()
+		const held = `(SELECT COUNT(*) FROM deploy_locks WHERE holder = ?) = (SELECT COUNT(*) FROM app_envs WHERE app_id = ?)`
 		const lock = appCoordinateLockStatements(this.d1, id)
-		const results = await this.d1.batch([
+		const leading = [
+			this.d1
+				.prepare(`INSERT INTO deploy_locks (lock_key, holder, expires_at) SELECT app_id || ':' || env, ?, ? FROM app_envs WHERE app_id = ?
+					ON CONFLICT (lock_key) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at
+					WHERE deploy_locks.expires_at <= ?`)
+				.bind(holder, nowMs + DELETION_LEASE_MS, id, nowMs),
 			...lock,
-			this.d1.prepare(`${appEnvTombstoneSql} WHERE app_id = ? ${APP_ENV_TOMBSTONE_CONFLICT}`).bind(id),
-			this.d1.prepare(`DELETE FROM apps WHERE id = ?${unchanged.sql} RETURNING id`).bind(id, ...unchanged.values),
+		]
+		const results = await this.d1.batch([
+			...leading,
+			this.d1.prepare(`${appEnvTombstoneSql} WHERE app_id = ? AND ${held} ${APP_ENV_TOMBSTONE_CONFLICT}`).bind(id, holder, id),
+			...queueKeyRevocations.map((sql) =>
+				this.d1
+					.prepare(`${sql} c.app_id = ? AND ${held} AND EXISTS (SELECT 1 FROM apps WHERE id = ?${unchanged.sql}) ON CONFLICT DO NOTHING`)
+					.bind(this.now(), id, holder, id, id, ...unchanged.values)
+			),
+			this.d1.prepare(`DELETE FROM apps WHERE id = ? AND ${held}${unchanged.sql} RETURNING id`).bind(id, holder, id, ...unchanged.values),
+			this.d1.prepare('DELETE FROM deploy_locks WHERE holder = ?').bind(holder),
 		])
-		if ((results[lock.length + 1]?.results.length ?? 0) > 0) return true
-		if (expected !== undefined && (await this.getApp(id)) !== null) throw new AppEnvChangedError(id, '*')
+		if ((results[leading.length + 1 + queueKeyRevocations.length]?.results.length ?? 0) > 0) return true
+		if ((await this.getApp(id)) === null) return false
+		if (await this.anyLeaseHeld(id)) throw new AppEnvLeaseHeldError(id, '*')
+		if (expected !== undefined) throw new AppEnvChangedError(id, '*')
 		return false
 	}
 
@@ -1127,14 +1163,50 @@ export class ControlRegistryRepository {
 	 */
 	async deleteAppEnv(appId: string, env: string, expected?: number): Promise<boolean> {
 		const at = expected === undefined ? { sql: '', values: [] } : { sql: ' AND generation = ?', values: [expected] }
+		// The environment's lease, claimed and released in this batch: no run or renewal is issuing a key it would miss.
+		const key = runLeaseKey(appId, env)
+		const holder = `deletion:${crypto.randomUUID()}`
+		const nowMs = Date.now()
+		const held = 'EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ?)'
 		const lock = coordinateLockStatements(this.d1, appId, env)
-		const results = await this.d1.batch([
+		const leading = [
+			this.d1
+				.prepare(`INSERT INTO deploy_locks (lock_key, holder, expires_at) VALUES (?, ?, ?)
+					ON CONFLICT (lock_key) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at
+					WHERE deploy_locks.expires_at <= ?`)
+				.bind(key, holder, nowMs + DELETION_LEASE_MS, nowMs),
 			...lock,
-			this.d1.prepare(`${appEnvTombstoneSql} WHERE app_id = ? AND env = ?${at.sql} ${APP_ENV_TOMBSTONE_CONFLICT}`).bind(appId, env, ...at.values),
-			this.d1.prepare(`DELETE FROM app_envs WHERE app_id = ? AND env = ?${at.sql} RETURNING app_id`).bind(appId, env, ...at.values),
+		]
+		const results = await this.d1.batch([
+			...leading,
+			this.d1
+				.prepare(`${appEnvTombstoneSql} WHERE app_id = ? AND env = ?${at.sql} AND ${held} ${APP_ENV_TOMBSTONE_CONFLICT}`)
+				.bind(appId, env, ...at.values, key, holder),
+			...queueKeyRevocations.map((sql) =>
+				this.d1
+					.prepare(`${sql} c.app_id = ? AND c.env = ? AND ${held}
+						AND EXISTS (SELECT 1 FROM app_envs WHERE app_id = ? AND env = ?${at.sql}) ON CONFLICT DO NOTHING`)
+					.bind(this.now(), appId, env, key, holder, appId, env, ...at.values)
+			),
+			this.d1
+				.prepare(`DELETE FROM app_envs WHERE app_id = ? AND env = ?${at.sql} AND ${held} RETURNING app_id`)
+				.bind(appId, env, ...at.values, key, holder),
+			this.d1.prepare('DELETE FROM deploy_locks WHERE lock_key = ? AND holder = ?').bind(key, holder),
 		])
-		if ((results[lock.length + 1]?.results.length ?? 0) > 0) return true
-		if (expected !== undefined && (await this.getAppEnv(appId, env)) !== null) throw new AppEnvChangedError(appId, env)
+		if ((results[leading.length + 1 + queueKeyRevocations.length]?.results.length ?? 0) > 0) return true
+		if ((await this.getAppEnv(appId, env)) === null) return false
+		if (await this.anyLeaseHeld(appId, env)) throw new AppEnvLeaseHeldError(appId, env)
+		if (expected !== undefined) throw new AppEnvChangedError(appId, env)
+		return false
+	}
+
+	/** Whether a live lease holds the environment, or with `env` omitted any environment of the app. */
+	private async anyLeaseHeld(appId: string, env?: string): Promise<boolean> {
+		const keys = env === undefined ? (await this.listAppEnvs(appId)).map((row) => runLeaseKey(row.app_id, row.env)) : [runLeaseKey(appId, env)]
+		for (const key of keys) {
+			const row = await this.d1.prepare('SELECT 1 AS held FROM deploy_locks WHERE lock_key = ? AND expires_at > ?').bind(key, Date.now()).first()
+			if (row !== null) return true
+		}
 		return false
 	}
 

@@ -4,10 +4,16 @@
 
 import { type ContractArtifact, directoryReach, MAX_KEY_LIFETIME_SECONDS } from '@fabrika/auth-core'
 import { SqlDeployLocks } from '@fabrika/platform'
-import { describe, expect, test } from 'bun:test'
+import { unusedDatabase } from '@fabrika/platform/testing'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { createHarness as createIamHarness, TEST_SIGNING_KEYS } from '../../../iam/src/__tests__/helpers/harness'
+import { membershipFixture, NOTES_SCHEMA, ORIGIN as IAM_ORIGIN } from '../../../iam/src/__tests__/helpers/membership'
+import { createIamApp } from '../../../iam/src/app'
+import { BUN_PASSWORD_HASHING } from '../../../iam/src/node/password-hashing'
 import { acquireLease } from '../lease'
 import {
+	iamMembershipKeyIssuer,
 	MEMBERSHIP_KEY_ROTATE_BELOW_SECONDS,
 	type MembershipKeyIssuer,
 	needsMembershipTransport,
@@ -18,6 +24,7 @@ import { createHarness, queryRows } from './helpers/harness'
 
 const VAULT_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(5)))
 const T0 = 1_800_000_000
+const PROVISIONING_KEY = `px_${'p'.repeat(43)}`
 
 /**
  * IAM's issuance as `membershipKeys.issue` does it: keys are numbered, and an issuance that keeps key k deletes every key
@@ -68,7 +75,7 @@ async function setup() {
 	const lease = await acquireLease(locks, 'notes:prod')
 	if (lease === null) throw new Error('the environment lease is free')
 	const fence = () => lease.fence()
-	return { harness, vault, issuer, clock, transport, lease, fence, held: { fence } }
+	return { harness, vault, issuer, clock, transport, locks, lease, fence, held: { fence } }
 }
 
 describe('needsMembershipTransport', () => {
@@ -149,6 +156,7 @@ describe('VaultMembershipTransport', () => {
 			{
 				get: (appId, env) => records.get(appId, env),
 				drop: (row, fence) => records.drop(row, fence),
+				referencesVaultRow: (ref) => records.referencesVaultRow(ref),
 				put: (row, replaces, fence) => {
 					if (failNextPut) {
 						failNextPut = false
@@ -240,5 +248,81 @@ describe('VaultMembershipTransport', () => {
 		await expect(transport.retire('notes', 'prod', () => ({ holder: 'a lost holder', nowMs: Date.now() }))).rejects.toThrow('was not dropped')
 		expect(queryRows(harness.sqlite, 'SELECT key_id FROM app_env_membership_keys')).toEqual([{ key_id: 'key-1' }])
 		expect(queryRows(harness.sqlite, 'SELECT label FROM vault')).toHaveLength(1)
+	})
+
+	test('the sweep deletes an old vault copy a failed delete left, under the environment lease, and keeps the recorded one and a fresh one', async () => {
+		const { harness, vault, clock, transport, locks, lease, held } = await setup()
+		await transport.reconcile('notes', 'prod', true, held)
+		clock.now = T0 + MAX_KEY_LIFETIME_SECONDS
+		// The rotation records key-2, then fails to delete key-1's copy.
+		const deletes = spyOn(vault, 'delete').mockRejectedValueOnce(new Error('the vault went away'))
+		await expect(transport.reconcile('notes', 'prod', true, held)).rejects.toThrow('the vault went away')
+		deletes.mockRestore()
+		expect(queryRows(harness.sqlite, 'SELECT label FROM vault')).toHaveLength(2)
+		const sealedAt = Math.floor(Date.now() / 1000)
+		// A run holds the environment: its issuance may be on its way to recording the copy.
+		expect(await transport.sweepOrphanedCopies(sealedAt + 60, locks)).toBe(0)
+		await lease.release()
+		expect(await transport.sweepOrphanedCopies(sealedAt - 60, locks)).toBe(0)
+		expect(await transport.sweepOrphanedCopies(sealedAt + 60, locks)).toBe(1)
+		const recorded = await harness.repositories.membershipKeys.get('notes', 'prod')
+		if (recorded === null) throw new Error('the rotation recorded key-2')
+		expect(recorded.key_id).toBe('key-2')
+		expect(queryRows(harness.sqlite, 'SELECT id FROM vault').map((row) => `vault:${String(row['id'])}`)).toEqual([recorded.value_ref])
+	})
+
+	test('a retire whose vault delete failed leaves a copy of a key IAM refuses, and the sweep deletes it', async () => {
+		const iam = createIamHarness()
+		try {
+			const fixture = await membershipFixture(iam.repositories)
+			const iamApp = createIamApp({ membershipTransport: true })
+			const iamFetch = (request: Request) =>
+				iamApp.fetch(request, {
+					DB: unusedDatabase,
+					REPOSITORIES: iam.repositories,
+					PASSWORD_HASHING: BUN_PASSWORD_HASHING,
+					HUMAN_EMAIL_DOMAINS: '[]',
+					HUMAN_EMAILS: '[]',
+					IAM_BOOTSTRAP_ADMINS: '[]',
+					ENVIRONMENT: 'stage',
+					ISSUER: IAM_ORIGIN,
+					FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
+					FABRIKA_IAM_PROVISIONING_KEY: PROVISIONING_KEY,
+					OIDC_ISSUER: 'https://idp.test',
+					OIDC_CLIENT_ID: 'client',
+					OIDC_CLIENT_SECRET: 'secret',
+					OIDC_SCOPES: '',
+					OIDC_REQUIRE_VERIFIED_EMAIL: 'true',
+				}, { waitUntil() {} })
+			/** Whether IAM's membership transport takes `key`: 401 is an absent, unknown or expired key. */
+			const honoured = async (key: string) =>
+				(await iamFetch(
+					new Request(`${IAM_ORIGIN}/membership/listMembers`, { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: '{}' }),
+				)).status !== 401
+			const { harness, vault, locks, lease, held, fence } = await setup()
+			const transport = new VaultMembershipTransport(
+				harness.repositories.membershipKeys,
+				() => Promise.resolve(vault),
+				iamMembershipKeyIssuer({ origin: IAM_ORIGIN, provisioningKey: PROVISIONING_KEY, fetch: (input, init) => iamFetch(new Request(input, init)) }),
+			)
+			const handed = await transport.reconcile('notes', 'prod', true, held)
+			if (handed === null) throw new Error('the reconcile issued a key')
+			expect(await honoured(handed.key)).toBe(true)
+			const deletes = spyOn(vault, 'delete').mockRejectedValueOnce(new Error('the vault went away'))
+			await expect(transport.retire('notes', 'prod', fence)).rejects.toThrow('the vault went away')
+			deletes.mockRestore()
+			expect(queryRows(harness.sqlite, 'SELECT * FROM app_env_membership_keys')).toEqual([])
+			// The schema reconcile of the version that needs no key deletes it at IAM; the copy outlives it.
+			const { links: _links, delegations: _delegations, ...rest } = NOTES_SCHEMA
+			const withoutMembers = { ...rest, scopes: rest.scopes.map(({ members: _members, ...scope }) => scope) }
+			expect((await fixture.putSchema(withoutMembers)).status).toBe(200)
+			expect(await honoured(handed.key)).toBe(false)
+			expect(queryRows(harness.sqlite, 'SELECT label FROM vault')).toEqual([{ label: 'platform:membership-key:notes@prod' }])
+			await lease.release()
+			expect(await transport.sweepOrphanedCopies(Math.floor(Date.now() / 1000) + 60, locks)).toBe(1)
+			expect(queryRows(harness.sqlite, 'SELECT * FROM vault')).toEqual([])
+		} finally {
+			iam.sqlite.close()
+		}
 	})
 })

@@ -100,6 +100,7 @@ export {
 	AppEnvDomainConflictError,
 	type AppEnvExpectation,
 	type AppEnvInput,
+	AppEnvLeaseHeldError,
 	type AppEnvRow,
 	AppEnvTriggerRefConflictError,
 	type AppInput,
