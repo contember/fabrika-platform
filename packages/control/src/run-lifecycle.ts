@@ -1311,7 +1311,10 @@ async function deployUnder(
 				? 'the environment has no domain. Give it one, deploy once without that migration, then deploy it'
 				: !barrier
 				? "the application's framework release does not hold the barrier. Raise its @fabrika/app pin to a release that does, deploy once without that migration, then deploy it"
-				: 'the version running does not hold it yet. Deploy once without that migration, then deploy it'
+				// Never skipped on a new environment: an application registered again under the same id keeps its Worker and data.
+				: 'the version running does not hold it yet, which is expected on a new environment, so no backup can be taken. '
+					+ 'Deploy in two steps: 1. deploy a version without that migration, which installs the barrier; '
+					+ '2. deploy the version with it, which Control backs up before it migrates'
 			throw new Error(
 				`${named} may change stored data, `
 					+ `and Control backs up this environment before a migration only once the version running holds the backup barrier: ${cause}`,

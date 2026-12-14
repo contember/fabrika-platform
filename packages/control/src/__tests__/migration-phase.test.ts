@@ -586,8 +586,13 @@ for (const backend of backends) {
 			)
 		}
 
-		test('a migration that deletes data in the first deploy at a gated release is refused: the version running holds no barrier yet', async () => {
-			await refusedDrop(await open(), 'the version running does not hold it yet. Deploy once without that migration, then deploy it')
+		test('a migration that deletes data in the first deploy at a gated release is refused, and the run names both steps of the first deploy', async () => {
+			await refusedDrop(
+				await open(),
+				'the version running does not hold it yet, which is expected on a new environment, so no backup can be taken. '
+					+ 'Deploy in two steps: 1. deploy a version without that migration, which installs the barrier; '
+					+ '2. deploy the version with it, which Control backs up before it migrates',
+			)
 		})
 
 		test('a migration that deletes data at a release without the barrier is refused, and the run names the pin raise', async () => {
