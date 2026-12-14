@@ -51,6 +51,7 @@ class RunnerContainerResource extends Container {
 	readonly instanceType: RunnerInstanceType
 
 	constructor(options: Omit<ContainerOptions, 'instanceType'> & { readonly instanceType: RunnerInstanceType }) {
+		// A placeholder oblaka's type accepts: `configureBinding` writes `this.instanceType` over it, so never read `options.instanceType`.
 		super({ ...options, instanceType: 'basic' })
 		this.instanceType = options.instanceType
 	}

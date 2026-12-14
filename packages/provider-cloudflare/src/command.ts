@@ -455,7 +455,8 @@ export const buildCloudflareCommand = async (options: CloudflareBuildCommandOpti
 		values,
 		dryRun: options.dryRun ?? false,
 		signal: options.signal ?? new AbortController().signal,
-		log: options.log ?? ((line) => console.log(line)),
+		// One writer for the log lines and the streamed output, so a `check:` line never overtakes the output before it.
+		log: options.log ?? ((line) => process.stdout.write(`${line}\n`)),
 		output: options.output ?? ((stream, text) => (stream === 'stdout' ? process.stdout : process.stderr).write(text)),
 	})
 }
