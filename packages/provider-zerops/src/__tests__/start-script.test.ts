@@ -73,6 +73,7 @@ const executionOf = (appId: string): ZeropsLockedExecution => ({
 	storageHostname: null,
 	runtimePackages: [],
 	sourceMaps: null,
+	owned: null,
 })
 
 /**

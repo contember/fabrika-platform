@@ -17,6 +17,7 @@ import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-a
 import { createZeropsApi, type ZeropsApi, ZeropsApiError, type ZeropsAppVersionStatus, type ZeropsServiceEnv } from '../api'
 import { useSharedPostgres } from '../authoring'
 import { createZeropsControlProvider, type ZeropsControlProviderOptions, zeropsStoredTargetCodec } from '../control'
+import { readExposure } from '../exposure'
 import { compileFabrikaManifest, createZeropsArtifactSourceDescriptor, zeropsArtifactCodec } from '../manifest'
 import { ZEROPS_SHARED_POSTGRES_CONNECTION_STRING, zeropsNamespacePreset, zeropsNamespaceTargetCodec } from '../namespace'
 import type { OlderProxyReaders } from '../namespace/proxy-reads'
@@ -26,6 +27,7 @@ import type { ZeropsAppConfig } from '../types'
 import { approvedContract } from './fixtures/access'
 import { SOURCE_DESCRIPTOR } from './fixtures/descriptor'
 import { rejectedDescriptorCorpus } from './fixtures/descriptor-corpus'
+import { OWNED_CONTRACT, OWNED_RUNTIME } from './fixtures/owned'
 
 interface Recorded {
 	calls: string[]
@@ -241,8 +243,11 @@ const makeApi = (
 		findProjects: async () => [],
 		listProjectServices: async () => [],
 		listServiceEnv: async () => records.map((record) => ({ ...record })),
-		createServiceEnv: async () => {
-			throw new Error('the control provider writes service variables only through putServiceEnv')
+		// Create-only; only an owned database's login passwords are written this way, at registration.
+		createServiceEnv: async ({ serviceId, key, value, sensitive }) => {
+			if (!key.startsWith('FABRIKA_DATABASE_')) throw new Error('the control provider writes service variables only through putServiceEnv')
+			recorded.envWrites.push({ serviceId, key, value, sensitive })
+			records.push({ id: `env-${key}`, key, sensitive: true })
 		},
 		putServiceEnv: async ({ serviceId, key, value, sensitive }) => {
 			recorded.envWrites.push({ serviceId, key, value, sensitive })
@@ -2333,5 +2338,223 @@ describe('Zerops ControlProvider database dump', () => {
 		expect(refused).toBeInstanceOf(ProviderBackupDownloadError)
 		expect(refused).toMatchObject({ code: 'noDatabase', message: 'zerops: notes/prod declares no database' })
 		expect(calls).toEqual([])
+	})
+})
+
+describe('Zerops ControlProvider: an application that owns its database (ADR-0098 rule 8)', () => {
+	const ownedConfig: ZeropsAppConfig = {
+		id: 'notes',
+		target: {
+			platform: 'zerops',
+			services: () => [{ hostname: 'notesdb', type: 'postgresql:single@18' }, { hostname: 'notes', type: 'alpine/bun@1.3' }],
+			deployService: 'notes',
+			contract: { ...OWNED_CONTRACT, app: 'notes' },
+			proxy: { upstream: 'notes:3000', ...contractProxyTable({ ...OWNED_CONTRACT, app: 'notes' }) },
+			runtime: { owned: OWNED_RUNTIME },
+		},
+	}
+	const ownedArtifact = async () => ({
+		provider: 'zerops',
+		version: zeropsArtifactCodec.version,
+		payload: zeropsArtifactCodec.encode(
+			compileFabrikaManifest(ownedConfig, 'prod', await createZeropsArtifactSourceDescriptor('zerops:\n  - setup: notes\n')),
+		),
+	})
+	const namespace = (cheap: boolean): ProviderDeploymentNamespace => ({
+		...readyNamespace(),
+		target: {
+			provider: 'zerops',
+			version: zeropsNamespaceTargetCodec.version,
+			payload: zeropsNamespaceTargetCodec.encode({
+				projectId: 'project-1',
+				proxySource: PROXY_SOURCE,
+				proxyServiceId: 'proxy-service-1',
+				...(cheap ? { postgres: { type: 'postgresql:ha@18' as const }, postgresServiceId: 'postgres-service-1' } : {}),
+				ready: true,
+			}),
+		},
+	})
+	const CHEAP_REFUSAL =
+		'zerops: an application that owns its database runs only in a `mid` or `full` namespace: its bootstrap creates cluster-level roles, which the shared PostgreSQL of the `cheap` namespace `apps-prod` must not hold (ADR-0098 rule 8)'
+	const registrationControl = (api: ZeropsApi) =>
+		createTestControlProvider({
+			accessToken: 'zt-secret',
+			api,
+			namespaces: {
+				clientId: 'client-1',
+				proxySource: PROXY_SOURCE,
+				iamUrl: 'https://iam.example.test',
+				iamKey: 'proxy-key',
+				olderProxies: OLDER_PROXIES,
+			},
+		})
+
+	test('a cheap namespace refuses its deploy before any platform call', async () => {
+		const control = createTestControlProvider({ accessToken: 'zt-secret', api: makeApi(recorded) })
+		const environmentOf = async (cheap: boolean) =>
+			environment({ namespace: namespace(cheap), artifact: await ownedArtifact(), access: approvedContract({ ...OWNED_CONTRACT, app: 'notes' }) })
+		await expect(control.deploy({ ...deployInput(recorded), environment: await environmentOf(true) })).rejects.toThrow(CHEAP_REFUSAL)
+		expect(recorded.calls).toEqual([])
+		// A `mid` namespace admits it: the deploy reaches the import.
+		await control.deploy({ ...deployInput(recorded), environment: await environmentOf(false) })
+		expect(recorded.calls[0]).toBe('importServices')
+	})
+
+	test('a cheap namespace refuses its registration before the import', async () => {
+		const prepare = registrationControl(makeApi(recorded)).namespaces?.prepareRegistration
+		if (prepare === undefined) throw new Error('expected registration preparation')
+		await expect(prepare({
+			registration: {
+				app,
+				environment: environment({
+					namespace: namespace(true),
+					target: { provider: 'zerops', version: zeropsStoredTargetCodec.version, payload: {} },
+					artifact: await ownedArtifact(),
+				}),
+			},
+			signal: new AbortController().signal,
+		})).rejects.toThrow(CHEAP_REFUSAL)
+		expect(recorded.imports).toEqual([])
+	})
+
+	test('its secrets take no login password name of any login, nor the bootstrap credential, before any platform call', async () => {
+		const control = createTestControlProvider({ accessToken: 'zt-secret', api: makeApi(recorded) })
+		if (control.secrets === undefined) throw new Error('missing secrets')
+		const owned = environment({
+			namespace: namespace(false),
+			artifact: await ownedArtifact(),
+			access: approvedContract({ ...OWNED_CONTRACT, app: 'notes' }),
+		})
+		for (const name of ['FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD', 'FABRIKA_DATABASE_SHOP_OLD_PASSWORD', 'FABRIKA_BOOTSTRAP_DATABASE_URL']) {
+			const refusal = `\`${name}\` is kept for the login passwords and the bootstrap of an application that owns its database`
+			await expect(control.secrets.put({ environment: owned, name, value: 'x' })).rejects.toThrow(refusal)
+			await expect(control.secrets.delete({ environment: owned, name })).rejects.toThrow(refusal)
+			await expect(control.deploy({ ...deployInput(recorded), environment: owned, secrets: { [name]: 'x' } })).rejects.toThrow(refusal)
+		}
+		expect(recorded.calls).toEqual([])
+		expect(recorded.envWrites).toEqual([])
+		expect(recorded.envDeletes).toEqual([])
+	})
+
+	test('an application that does not own its database stores and deletes a secret of such a name, as before the rule', async () => {
+		for (const name of ['FABRIKA_DATABASE_REGION', 'FABRIKA_DATABASE_NOTES_PASSWORD', 'FABRIKA_BOOTSTRAP_DATABASE_URL']) {
+			recorded = fresh()
+			const api: ZeropsApi = { ...makeApi(recorded), listServiceEnv: async () => [{ id: 'env-legacy', key: name, sensitive: true }] }
+			const control = createTestControlProvider({ accessToken: 'zt-secret', api })
+			if (control.secrets === undefined) throw new Error('missing secrets')
+			await control.secrets.put({ environment: environment(), name, value: 'x' })
+			expect(recorded.envWrites.map(({ key }) => key)).toEqual([name])
+			await control.secrets.delete({ environment: environment(), name })
+			expect(recorded.envDeletes).toEqual(['env-legacy'])
+		}
+	})
+
+	test('a failed password write leaves the bucket provenance recorded, so a retried registration deploys', async () => {
+		const bucketConfig: ZeropsAppConfig = {
+			...ownedConfig,
+			target: {
+				...ownedConfig.target,
+				services: () => [
+					{ hostname: 'notesdb', type: 'postgresql:single@18' },
+					{ hostname: 'notes', type: 'alpine/bun@1.3' },
+					{ hostname: 'notesfiles', type: 'object-storage', objectStorageSize: 1 },
+				],
+			},
+		}
+		const manifest = compileFabrikaManifest(bucketConfig, 'prod', await createZeropsArtifactSourceDescriptor('zerops:\n  - setup: notes\n'))
+		const hostnames = ['notesdb', 'notes', 'notesfiles']
+		const created = new Set<string>()
+		const records: ZeropsServiceEnv[] = []
+		let failures = 1
+		const base = makeApi(recorded)
+		const api: ZeropsApi = {
+			...base,
+			findService: async ({ hostname }) => created.has(hostname) ? { id: `${hostname}-id`, name: hostname, subdomainAccess: false } : null,
+			// The first import creates every service; a retry's import reports no creation for a service that exists.
+			importServices: async ({ projectId, yaml }) => {
+				recorded.imports.push({ projectId, yaml })
+				const first = created.size === 0
+				for (const hostname of hostnames) created.add(hostname)
+				return {
+					projectId,
+					services: hostnames.map((hostname) => ({
+						id: `${hostname}-id`,
+						name: hostname,
+						processes: first ? [{ id: `create-${hostname}`, actionName: 'stack.create', serviceStackId: `${hostname}-id` }] : [],
+					})),
+				}
+			},
+			listServiceEnv: async () => records.map((record) => ({ ...record })),
+			putServiceEnv: async ({ key, value, sensitive }) => {
+				const index = records.findIndex((record) => record.key === key)
+				if (index !== -1) records.splice(index, 1)
+				records.push(sensitive ? { id: `env-${key}`, key, sensitive: true } : { id: `env-${key}`, key, sensitive: false, content: value })
+			},
+			createServiceEnv: async ({ key }) => {
+				if (key === 'FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD' && failures-- > 0) {
+					throw new ZeropsApiError('zerops: create service env failed (500)', 500, '')
+				}
+				if (records.some((record) => record.key === key)) throw new ZeropsApiError('zerops: create-only service env failed (400)', 400, '')
+				records.push({ id: `env-${key}`, key, sensitive: true })
+			},
+		}
+		const prepare = registrationControl(api).namespaces?.prepareRegistration
+		if (prepare === undefined) throw new Error('expected registration preparation')
+		const registration = {
+			app,
+			environment: environment({
+				namespace: namespace(false),
+				target: { provider: 'zerops', version: zeropsStoredTargetCodec.version, payload: {} },
+				artifact: { provider: 'zerops', version: zeropsArtifactCodec.version, payload: zeropsArtifactCodec.encode(manifest) },
+			}),
+		}
+		await expect(prepare({ registration, signal: new AbortController().signal })).rejects.toThrow('create service env failed')
+		// Control deletes the failed registration; the retry finds every service and creates none.
+		const retried = await prepare({ registration, signal: new AbortController().signal })
+		const stored = zeropsStoredTargetCodec.decode(retried.environment.target.payload)
+		if ('kind' in stored) throw new Error('expected a service target')
+		expect(stored).toEqual({ serviceId: 'notes-id' })
+		expect(records.map(({ key }) => key).sort()).toEqual([
+			'FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD',
+			'FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD',
+			'FABRIKA_STORAGE_PROVENANCE',
+		])
+		// The deploy's exposure read-back still proves the bucket the first import created.
+		const exposure = await readExposure({
+			api,
+			artifact: manifest,
+			projectId: 'project-1',
+			serviceId: stored.serviceId,
+			created: new Map(),
+			createdBuckets: stored.createdBuckets ?? [],
+			signal: new AbortController().signal,
+			assertRunning: () => {},
+		})
+		expect(exposure.findings).toEqual([])
+		expect(exposure.bucketIds).toEqual(['notesfiles-id'])
+	})
+
+	test("its registration creates each login's password, so the bootstrap can run before the first deploy", async () => {
+		const api = makeApi(recorded, () => 'ACTIVE', true)
+		let registered = false
+		const prepare = registrationControl({ ...api, findService: async (input) => registered ? api.findService(input) : null }).namespaces
+			?.prepareRegistration
+		if (prepare === undefined) throw new Error('expected registration preparation')
+		await prepare({
+			registration: {
+				app,
+				environment: environment({
+					namespace: namespace(false),
+					target: { provider: 'zerops', version: zeropsStoredTargetCodec.version, payload: {} },
+					artifact: await ownedArtifact(),
+				}),
+			},
+			signal: new AbortController().signal,
+		})
+		registered = true
+		expect(recorded.envWrites.map(({ serviceId, key, sensitive }) => ({ serviceId, key, sensitive }))).toEqual([
+			{ serviceId: 'service-1', key: 'FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD', sensitive: true },
+			{ serviceId: 'service-1', key: 'FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD', sensitive: true },
+		])
 	})
 })

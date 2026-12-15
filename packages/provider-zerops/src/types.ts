@@ -117,6 +117,11 @@ export interface ZeropsSourceTarget {
 	contract?: ContractArtifact
 	/** System packages for the runtime image of a contract application, from a closed list. */
 	runtimePackages?: ZeropsRuntimePackage[]
+	/**
+	 * What an application that owns its database runs (ADR-0098 rule 8): only with a contract that declares
+	 * `database: 'owned'`, and then required. The platform runs these commands instead of the generated chain.
+	 */
+	runtime?: { owned: ZeropsOwnedRuntime }
 	services: (ctx: ZeropsResourceContext) => ZeropsServiceSpec[]
 	project?: ZeropsProjectSpec
 	/**
@@ -125,6 +130,34 @@ export interface ZeropsSourceTarget {
 	 * like a token); a name listed here is stored as written. A real credential goes in `pipeline.secrets`.
 	 */
 	notSecret?: readonly string[]
+}
+
+/**
+ * The commands of an application that owns its database, each one shell command run in its checkout. A command holds
+ * printable ASCII without a quote, a backquote, a backslash or `$`: the platform writes it into generated scripts, and
+ * Zerops may resolve a braced `${name}` in a command.
+ */
+export interface ZeropsOwnedRuntime {
+	/**
+	 * Run once per database, before the first deploy, with `FABRIKA_BOOTSTRAP_DATABASE_URL` (the PostgreSQL service's
+	 * superuser) and each login's password (`FABRIKA_DATABASE_<LOGIN>_PASSWORD`): it creates or updates both logins and the
+	 * application's roles. An operator step today (`docs/reference/zerops-platform.md`); no deploy runs it.
+	 */
+	bootstrap: string
+	/** The build, in the checkout; the platform's package-replacement check runs after it. */
+	build: string
+	/** Every container's init command, before `start`, with `FABRIKA_APP_DATABASE_URL`: the `logins.migrate` login. */
+	migrate: string
+	/** The server, `exec`ed with `FABRIKA_APP_RUNTIME_DATABASE_URL` (the `logins.serve` login) and no other login. */
+	start: string
+	/** The database logins the bootstrap creates: the one the application migrates with and the one it serves with. */
+	logins: { migrate: string; serve: string }
+	/**
+	 * Requests `deploy.temporaryShutdown`, which asks Zerops to stop the old containers before it starts this release's.
+	 * That they have stopped before its migrate runs is unverified (`docs/reference/zerops-platform.md`), so a migration
+	 * must stay safe beside the old release.
+	 */
+	drain?: boolean
 }
 
 export interface ZeropsAppConfig extends AppConfigBase {

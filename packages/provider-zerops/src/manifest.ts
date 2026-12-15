@@ -13,18 +13,21 @@ import {
 	FABRIKA_CHECK_VERSION,
 	LOCKED_APP_ID_PATTERN,
 	lockedAuthoredBuild,
+	ownedAuthoredBuild,
 	READINESS_PATH_PATTERN,
 	ZEROPS_RUNTIME_PACKAGES,
 	zeropsAssetRoots,
 	type ZeropsContractRun,
 	zeropsContractRun,
 	type ZeropsLockedExecution,
+	type ZeropsOwnedExecution,
 	type ZeropsRuntimePackage,
 } from './execution'
-import { assertAuthoredManagedDocument, assertAuthoredManagedInputs } from './managed-env'
+import { assertAuthoredManagedDocument, assertAuthoredManagedInputs, environmentEntries } from './managed-env'
+import { assertOwnedDatabaseNamesUnused, loginPasswordVariable, ownedRuntimeSchema } from './owned-database'
 import { assertNoAuthoredPlainCredential } from './plain-credentials'
 import { allowedReferenceHosts, foreignReferenceHost, platformOnlyServiceReference } from './service-references'
-import type { ZeropsAppConfig, ZeropsNamespaceResourceRequirement, ZeropsProxySpec, ZeropsSharedPostgresBinding } from './types'
+import type { ZeropsAppConfig, ZeropsNamespaceResourceRequirement, ZeropsOwnedRuntime, ZeropsProxySpec, ZeropsSharedPostgresBinding } from './types'
 
 export const FABRIKA_MANIFEST_VERSION = 3
 export const ZEROPS_SOURCE_DESCRIPTOR_MAX_BYTES = 256 * 1024
@@ -79,6 +82,8 @@ export interface FabrikaManifest {
 		/** Present for a contract application, whose run section and server build the platform generates. */
 		contract?: ZeropsContractRun
 		runtimePackages?: ZeropsRuntimePackage[]
+		/** Present for an application that owns its database: its own commands run instead of the generated chain. */
+		owned?: ZeropsOwnedRuntime
 	}
 }
 
@@ -319,6 +324,7 @@ const contractRunSchema = z.object({
 	jobs: z.array(z.object({ name: z.string().regex(CONTRACT_JOB_NAME_PATTERN), schedule: z.string().regex(CRON_SCHEDULE_PATTERN) }).strict()),
 	files: z.literal(true).optional(),
 	scan: z.literal(true).optional(),
+	owned: z.literal(true).optional(),
 }).strict()
 
 const runtimePackagesSchema = z.array(z.enum(ZEROPS_RUNTIME_PACKAGES)).refine((packages) => new Set(packages).size === packages.length)
@@ -333,6 +339,7 @@ const manifestTargetSchema = z.object({
 	namespaceResources: namespaceResourcesSchema.optional(),
 	contract: contractRunSchema.optional(),
 	runtimePackages: runtimePackagesSchema.optional(),
+	owned: ownedRuntimeSchema.optional(),
 })
 
 const importDocumentError = (issue: z.ZodIssue, path: readonly (string | number)[]): string => {
@@ -371,6 +378,8 @@ const targetError = (issue: z.ZodIssue | undefined): string => {
 			return 'invalid fabrika manifest contract run'
 		case 'runtimePackages':
 			return `invalid fabrika manifest runtime packages (allowed: ${ZEROPS_RUNTIME_PACKAGES.join(', ')}, each once)`
+		case 'owned':
+			return issue.code === 'custom' ? issue.message : 'invalid fabrika manifest runtime.owned (fields: bootstrap, build, migrate, start, logins, drain)'
 		default:
 			return 'invalid fabrika manifest Zerops target'
 	}
@@ -407,7 +416,11 @@ const isDescriptorSetup = (value: JsonValue, setup: string): value is { readonly
  * on that port and `Bun.SQL`'s `prefer` does not fall back to plaintext; the port stays inside the project's network.
  */
 const zeropsProvisioningDatabaseUrl = (host: string): string =>
-	`postgresql://\${${host}_superUser}:\${${host}_superUserPassword}@\${${host}_hostname}:\${${host}_port}/\${${host}_dbName}?sslmode=disable`
+	zeropsDirectDatabaseUrl(host, `\${${host}_superUser}`, `\${${host}_superUserPassword}`)
+
+/** A login on the direct port of `host`, with `${…}` references Zerops resolves at runtime. */
+const zeropsDirectDatabaseUrl = (host: string, user: string, password: string): string =>
+	`postgresql://${user}:${password}@\${${host}_hostname}:\${${host}_port}/\${${host}_dbName}?sslmode=disable`
 
 /** The PostgreSQL service a contract application uses: its own, or the namespace's shared one. */
 export interface ApplicationDatabaseService {
@@ -455,6 +468,47 @@ const applicationStorageHostname = (services: FabrikaManifestImportDocument['ser
 	return own[0] ?? null
 }
 
+/** The PostgreSQL service an application that owns its database runs on: one of its own, never the namespace's. */
+const ownedDatabaseHostname = (
+	services: FabrikaManifestImportDocument['services'],
+	namespaceResources: readonly ZeropsNamespaceResourceRequirement[] | undefined,
+): string => {
+	const database = applicationDatabase(services, namespaceResources)
+	if (database === null || database.shared) {
+		throw new Error(
+			"invalid fabrika manifest: an application that owns its database declares one PostgreSQL service of its own; a namespace's shared PostgreSQL cannot hold its cluster-level roles (ADR-0098 rule 8)",
+		)
+	}
+	return database.hostname
+}
+
+/**
+ * The application's own chain, when its contract owns its database. Each login's URL names the service on the direct
+ * port, as the provisioning URL does, with the password the login's service variable holds: no superuser reference.
+ */
+const ownedExecution = (manifest: FabrikaManifest, runtime: ZeropsOwnedRuntime): ZeropsOwnedExecution => {
+	const host = ownedDatabaseHostname(manifest.target.importDocument.services, manifest.target.namespaceResources)
+	const url = (login: string): string => zeropsDirectDatabaseUrl(host, login, `\${${loginPasswordVariable(login)}}`)
+	return { runtime, migrateDatabaseUrl: url(runtime.logins.migrate), serveDatabaseUrl: url(runtime.logins.serve) }
+}
+
+/**
+ * The owned chain the approved contract selects (ADR-0098 rule 8): the artifact's `runtime.owned` exactly when the
+ * contract declares `database: 'owned'`, so neither the configuration alone nor the contract alone selects it.
+ */
+const selectOwnedExecution = (manifest: FabrikaManifest, contract: ZeropsContractRun): ZeropsOwnedExecution | null => {
+	const runtime = manifest.target.owned
+	if (contract.owned === true && runtime === undefined) {
+		throw new Error(
+			"zerops: the approved contract owns its database (database: 'owned'), and the artifact declares no runtime.owned; declare runtime: { owned } in fabrika.config.ts",
+		)
+	}
+	if (contract.owned !== true && runtime !== undefined) {
+		throw new Error("zerops: the artifact declares runtime.owned, and the approved contract does not declare database: 'owned'")
+	}
+	return runtime === undefined ? null : ownedExecution(manifest, runtime)
+}
+
 /**
  * What the platform renders a contract application's execution descriptor from, or null for any other application.
  * The manifest is the one this release's `fabrika app build` wrote, so its build checks with this release.
@@ -462,16 +516,18 @@ const applicationStorageHostname = (services: FabrikaManifestImportDocument['ser
 export const lockedExecutionOf = (manifest: FabrikaManifest): ZeropsLockedExecution | null => {
 	const { contract } = manifest.target
 	if (contract === undefined) return null
+	const owned = selectOwnedExecution(manifest, contract)
 	return {
 		appId: manifest.app.id,
 		contract,
 		checkRelease: FABRIKA_CHECK_VERSION,
 		framework: FABRIKA_CHECK_VERSION,
-		databaseUrl: applicationDatabaseUrl(manifest.target.importDocument.services, manifest.target.namespaceResources),
+		databaseUrl: owned === null ? applicationDatabaseUrl(manifest.target.importDocument.services, manifest.target.namespaceResources) : null,
 		databaseConnections: null,
 		storageHostname: applicationStorageHostname(manifest.target.importDocument.services),
 		runtimePackages: manifest.target.runtimePackages ?? [],
 		sourceMaps: null,
+		owned,
 	}
 }
 
@@ -496,16 +552,18 @@ export function lockedExecutionFor(
 	if (!LOCKED_APP_ID_PATTERN.test(manifest.app.id)) throw new Error('zerops: a contract application id must match [a-z0-9][a-z0-9-]*')
 	const contract = zeropsContractRun(access.contract, access.contractDigest)
 	assertScanMemory(manifest.target.importDocument.services, manifest.target.deployService, contract)
+	const owned = selectOwnedExecution(manifest, contract)
 	return {
 		appId: manifest.app.id,
 		contract,
 		checkRelease: access.checker,
 		framework: access.framework ?? null,
-		databaseUrl: applicationDatabaseUrl(manifest.target.importDocument.services, manifest.target.namespaceResources),
+		databaseUrl: owned === null ? applicationDatabaseUrl(manifest.target.importDocument.services, manifest.target.namespaceResources) : null,
 		databaseConnections: null,
 		storageHostname: applicationStorageHostname(manifest.target.importDocument.services),
 		runtimePackages: manifest.target.runtimePackages ?? [],
 		sourceMaps: artifactUpload === undefined ? null : sourceMapUpload(artifactUpload, access.contract),
+		owned,
 	}
 }
 
@@ -550,7 +608,7 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 		const gates = target.error.issues.find((issue) => issue.path[0] === 'proxy' && issue.path[1] === 'gates')
 		throw new Error(targetError(gates ?? target.error.issues[0]))
 	}
-	const { sourceDescriptor, deployService, importDocument, zeropsSetup, proxy, namespaceResources, contract, runtimePackages } = target.data
+	const { sourceDescriptor, deployService, importDocument, zeropsSetup, proxy, namespaceResources, contract, runtimePackages, owned } = target.data
 	assertAuthoredManagedDocument(importDocument.services)
 	if (importDocument.project !== undefined) assertAuthoredManagedDocument(importDocument.project)
 	assertAuthoredManagedInputs({ variableNames: vars, secretNames: secrets })
@@ -565,7 +623,8 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 		// Refused first: a contract application's setup may not extend another, so its executed setup is the selected one alone.
 		const entries = parsedDescriptor.document['zerops']
 		const entry = Array.isArray(entries) ? entries.find((candidate) => isDescriptorSetup(candidate, selectedSetup)) : undefined
-		if (entry !== undefined) lockedAuthoredBuild(entry, selectedSetup)
+		if (entry !== undefined && owned === undefined) lockedAuthoredBuild(entry, selectedSetup)
+		if (entry !== undefined && owned !== undefined) ownedAuthoredBuild(entry, selectedSetup)
 	} else {
 		assertOwnRunWhenExtending(parsedDescriptor, selectedSetup)
 	}
@@ -586,6 +645,24 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 		throw new Error(
 			'invalid fabrika manifest: a contract application is served behind the endpoint table of the same contract (`proxy: { upstream, ...contractProxyTable(artifact) }`)',
 		)
+	}
+	if (owned !== undefined && contract?.owned !== true) {
+		throw new Error("invalid fabrika manifest: runtime.owned runs only with a contract that declares database: 'owned'")
+	}
+	if (contract?.owned === true && owned === undefined) {
+		throw new Error(
+			"invalid fabrika manifest: a contract that declares database: 'owned' runs the application's own commands; declare runtime: { owned }",
+		)
+	}
+	if (owned !== undefined) {
+		ownedDatabaseHostname(importDocument.services, namespaceResources)
+		assertOwnedDatabaseNamesUnused([
+			...vars,
+			...secrets,
+			...environmentEntries(importDocument.services).map(([name]) => name),
+			...(importDocument.project === undefined ? [] : environmentEntries(importDocument.project).map(([name]) => name)),
+			...environmentEntries(parsedDescriptor.document).map(([name]) => name),
+		])
 	}
 	if (contract !== undefined) {
 		if (!LOCKED_APP_ID_PATTERN.test(id)) throw new Error('invalid fabrika manifest: a contract application id must match [a-z0-9][a-z0-9-]*')
@@ -624,6 +701,7 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 			...(namespaceResources !== undefined ? { namespaceResources } : {}),
 			...(contract !== undefined ? { contract } : {}),
 			...(runtimePackages !== undefined ? { runtimePackages } : {}),
+			...(owned !== undefined ? { owned } : {}),
 		},
 	}
 }
@@ -663,6 +741,7 @@ export function compileFabrikaManifest(config: ZeropsAppConfig, env: string, sou
 					? undefined
 					: zeropsContractRun(config.target.contract, contractDigest(config.target.contract)),
 				runtimePackages: config.target.runtimePackages,
+				owned: config.target.runtime?.owned,
 			},
 		}
 		// The JSON copy is the artifact's own form: authored objects lose inherited fields and undefined keys once, here.

@@ -39,9 +39,10 @@ import {
 } from '../provider'
 import type { ZeropsServiceType } from '../schema.generated'
 import type { ZeropsSourceArchive } from '../source/port'
-import type { ZeropsAppConfig, ZeropsRuntimeTarget, ZeropsServiceSpec } from '../types'
+import type { ZeropsAppConfig, ZeropsOwnedRuntime, ZeropsRuntimeTarget, ZeropsServiceSpec } from '../types'
 import { approvedContract } from './fixtures/access'
 import { SOURCE_DESCRIPTOR } from './fixtures/descriptor'
+import { OWNED_CONTRACT, OWNED_RUNTIME } from './fixtures/owned'
 
 /** A clock that moves only when the fake sleeps or a fake request takes time; a timeout aborts once it is passed. */
 class FakeClock implements ZeropsClock {
@@ -352,8 +353,13 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 			recorded.calls.push('listServiceEnv')
 			return records.map(withoutSensitiveContent)
 		},
-		createServiceEnv: async () => {
-			throw new Error('the deploy driver writes service variables only through putServiceEnv')
+		// Create-only, as the platform answers a duplicate; only an owned database's login passwords are written this way.
+		createServiceEnv: async ({ key, value, sensitive }) => {
+			if (!key.startsWith('FABRIKA_DATABASE_')) throw new Error('the deploy driver writes service variables only through putServiceEnv')
+			recorded.calls.push(`createServiceEnv:${key}`)
+			if (records.some((record) => record.key === key)) throw new ZeropsApiError('zerops: create-only service env failed (400)', 400, '')
+			recorded.envWrites.push({ key, value, sensitive })
+			records.push({ id: `env-${key}`, key, content: value, sensitive })
 		},
 		putServiceEnv: async ({ key, value, sensitive }) => {
 			recorded.calls.push(`putServiceEnv:${key}`)
@@ -2027,6 +2033,90 @@ describe('a contract application deploy', () => {
 
 		expect(stepError(result, 'verify-exposure')).toContain('service `files` is a bucket the platform did not create private (no provenance)')
 		expect(recorded.calls).not.toContain('createAppVersion:service-1')
+		expect(recorded.builds).toEqual([])
+	})
+})
+
+describe('a deploy of an application that owns its database (ADR-0098 rule 8)', () => {
+	const ownedArtifact = async (runtime: ZeropsOwnedRuntime) => {
+		const config: ZeropsAppConfig = {
+			id: 'shop',
+			target: {
+				platform: 'zerops',
+				services: () => [DB, API],
+				deployService: 'api',
+				contract: OWNED_CONTRACT,
+				proxy: { upstream: 'api:3000', ...contractProxyTable(OWNED_CONTRACT) },
+				runtime: { owned: runtime },
+			},
+		}
+		return compileFabrikaManifest(config, 'prod', await createZeropsArtifactSourceDescriptor('zerops:\n  - setup: api\n'))
+	}
+	const ownedRun = async (serviceEnv: StoredServiceEnv[], runtime = OWNED_RUNTIME): Promise<ZeropsDeployResult> =>
+		createZeropsDeployer(() => makeCollaborators(recorded, { serviceEnv }))({
+			...deployRun(recorded),
+			appId: 'shop',
+			access: approvedContract(OWNED_CONTRACT),
+			artifact: await ownedArtifact(runtime),
+		})
+	const PASSWORDS = ['FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD', 'FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD']
+
+	test("generates each login's password once, sensitive, and a redeploy keeps both", async () => {
+		const serviceEnv: StoredServiceEnv[] = []
+		expect((await ownedRun(serviceEnv)).status).toBe('succeeded')
+		const generated = recorded.envWrites.filter((write) => PASSWORDS.includes(write.key))
+		expect(generated.map(({ key, sensitive }) => ({ key, sensitive }))).toEqual(PASSWORDS.map((key) => ({ key, sensitive: true })))
+		for (const { value } of generated) expect(value).toMatch(/^[0-9a-f]{64}$/)
+		const stored = serviceEnv.filter((record) => PASSWORDS.includes(record.key)).map((record) => record.content)
+
+		recorded = fresh()
+		expect((await ownedRun(serviceEnv)).status).toBe('succeeded')
+		expect(recorded.calls.filter((call) => call.startsWith('createServiceEnv') || PASSWORDS.some((key) => call === `putServiceEnv:${key}`))).toEqual([])
+		expect(serviceEnv.filter((record) => PASSWORDS.includes(record.key)).map((record) => record.content)).toEqual(stored)
+		expect(recorded.logs).toContain('  FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD: kept')
+	})
+
+	test("a renamed login gets a new password, and the earlier one stays on the service for a rollback, out of the server's start", async () => {
+		const serviceEnv: StoredServiceEnv[] = []
+		expect((await ownedRun(serviceEnv)).status).toBe('succeeded')
+		const earlier = serviceEnv.find((record) => record.key === 'FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD')?.content
+
+		recorded = fresh()
+		const renamed: ZeropsOwnedRuntime = { ...OWNED_RUNTIME, logins: { ...OWNED_RUNTIME.logins, migrate: 'shop_owner' } }
+		expect((await ownedRun(serviceEnv, renamed)).status).toBe('succeeded')
+		expect(recorded.envWrites.map(({ key }) => key).filter((key) => key.startsWith('FABRIKA_DATABASE_'))).toEqual([
+			'FABRIKA_DATABASE_SHOP_OWNER_PASSWORD',
+		])
+		expect(recorded.calls.filter((call) => call.startsWith('deleteServiceEnv'))).toEqual([])
+		expect(serviceEnv.find((record) => record.key === 'FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD')?.content).toBe(earlier)
+		// The start script strips every login password the service holds, the earlier login's too.
+		expect(recorded.builds[0]?.zeropsYaml).toContain('for (k in ENVIRON)')
+		expect(recorded.builds[0]?.zeropsYaml).toContain('/^FABRIKA_DATABASE_[A-Z][A-Z0-9_]*_PASSWORD/')
+	})
+
+	test('writes the PostgreSQL superuser into no service variable, and builds the generated owned setup', async () => {
+		expect((await ownedRun([])).status).toBe('succeeded')
+		for (const write of recorded.envWrites) {
+			expect(write.key).not.toBe('FABRIKA_BOOTSTRAP_DATABASE_URL')
+			expect(write.value).not.toContain('superUser')
+		}
+		const [build] = recorded.builds
+		expect(build?.zeropsYaml).toContain('sh /var/www/fabrika/owned-start.generated.sh')
+		expect(build?.zeropsYaml).not.toContain('superUser')
+		expect(recorded.logs).toContain('  the application owns its database and sizes its own connections')
+	})
+
+	test('refuses a deploy service that holds the bootstrap credential, before any write or build', async () => {
+		const result = await ownedRun([{
+			id: 'env-bootstrap',
+			key: 'FABRIKA_BOOTSTRAP_DATABASE_URL',
+			content: 'postgresql://postgres:x@db:5432/db',
+			sensitive: true,
+		}])
+		expect(stepError(result, 'write-service-env')).toBe(
+			'zerops: the deploy service holds FABRIKA_BOOTSTRAP_DATABASE_URL, the PostgreSQL superuser, which no runtime service may hold; delete the variable, then deploy again',
+		)
+		expect(recorded.envWrites).toEqual([])
 		expect(recorded.builds).toEqual([])
 	})
 })

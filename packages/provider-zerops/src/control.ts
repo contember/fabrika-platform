@@ -23,7 +23,7 @@ import { createZeropsApi, waitForProcess, type ZeropsApi, ZeropsServiceEnvValueT
 import { createZeropsBackups, type ZeropsEnvironmentDatabase } from './backups'
 import { lockfileBuildBaseRefusal } from './build-base'
 import { defaultSleep, defaultZeropsCollaborators, type Sleeper } from './collaborators'
-import { createdServices, type ExposureAlerter, isObjectStorageType, readExposure } from './exposure'
+import { createdServices, type ExposureAlerter, formatStorageProvenance, isObjectStorageType, readExposure, STORAGE_PROVENANCE_KEY } from './exposure'
 import { assertApplicationSecretName, assertAuthoredManagedInputs, assertAuthoredManagedName, assertNoFrameworkReference } from './managed-env'
 import {
 	applicationDatabaseOf,
@@ -46,6 +46,7 @@ import {
 import { namespaceError, ZEROPS_DEV_TARGET_RETIRED } from './namespace/errors'
 import { assertNamespaceProxyAcceptsSandboxes, assertNamespaceProxyReads, type OlderProxyReaders } from './namespace/proxy-reads'
 import type { ZeropsNamespaceSandboxHost } from './namespace/types'
+import { assertOwnedDatabaseNamesUnused, isOwnedDatabaseVariableName, missingLoginPasswords } from './owned-database'
 import { createZeropsDeployer } from './provider'
 import { zeropsRunAttempt } from './run-attempt'
 import { deploySandbox, parseSandboxCheckpoint } from './sandbox/deploy'
@@ -181,6 +182,17 @@ const resolvedEnvironment = (
 	return { ...decoded, projectId }
 }
 
+/**
+ * ADR-0098 rule 8: the bootstrap of an application that owns its database creates cluster-level roles, which the shared
+ * PostgreSQL of a `cheap` namespace must not hold.
+ */
+const assertOwnedDatabasePlacement = (namespaceId: string, namespaceTarget: ZeropsNamespaceTarget, owned: boolean): void => {
+	if (!owned || namespaceTarget.postgres === undefined) return
+	throw new Error(
+		`zerops: an application that owns its database runs only in a \`mid\` or \`full\` namespace: its bootstrap creates cluster-level roles, which the shared PostgreSQL of the \`cheap\` namespace \`${namespaceId}\` must not hold (ADR-0098 rule 8)`,
+	)
+}
+
 const assertEnvironmentOfApp = (app: ProviderApp, environment: ProviderEnvironment): void => {
 	if (app.id !== environment.appId) {
 		throw new Error(`Zerops environment belongs to app \`${environment.appId}\`, expected \`${app.id}\``)
@@ -248,6 +260,10 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 		assertFabrikaManifestCoordinates(artifact.app, { appId: environment.appId, env: environment.env })
 		return artifact
 	}
+
+	/** Whether the approved contract or the artifact says the application owns its database; a mismatch is refused later. */
+	const ownsDatabase = (environment: ProviderEnvironment, artifact: FabrikaManifest = artifactFor(environment)): boolean =>
+		environment.access?.contract.database === 'owned' || artifact.target.owned !== undefined
 
 	/** The environment's own PostgreSQL service, or the namespace's shared one; a dev environment's sandboxes have neither. */
 	const environmentDatabase = (environment: ProviderEnvironment): ZeropsEnvironmentDatabase => {
@@ -424,6 +440,9 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 			const placement = resolvedEnvironment(input.environment, { requireReady: true })
 			assertNamespaceProxyReads(placement.namespace.id, input.environment.access, placement.namespaceTarget.proxySource, options.namespaces)
 			const artifact = artifactFor(input.environment)
+			const owned = ownsDatabase(input.environment, artifact)
+			if (owned) assertOwnedDatabaseNamesUnused([...Object.keys(input.vars), ...Object.keys(input.secrets)])
+			assertOwnedDatabasePlacement(placement.namespace.id, placement.namespaceTarget, owned)
 			await verifyZeropsArtifactSourceDescriptor(artifact.target.sourceDescriptor)
 			let source: ZeropsRuntimeTarget['source']
 			if (!input.dryRun) {
@@ -549,6 +568,7 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 		secrets: {
 			put: async (input) => {
 				assertApplicationSecretName(input.name)
+				if (isOwnedDatabaseVariableName(input.name) && ownsDatabase(input.environment)) assertOwnedDatabaseNamesUnused([input.name])
 				assertNoFrameworkReference(input.name)
 				assertNoFrameworkReference(input.value)
 				assertNoPlatformOnlyReference(input.name)
@@ -578,6 +598,8 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 			},
 			delete: async (input) => {
 				assertAuthoredManagedName(input.name)
+				// An owned database's login password is no secret to delete: the bootstrap set the login's password from it.
+				if (isOwnedDatabaseVariableName(input.name) && ownsDatabase(input.environment)) assertOwnedDatabaseNamesUnused([input.name])
 				const stored = decodeEnvironment(input.environment).target
 				// A dev environment's put refuses, so there is nothing to delete.
 				if ('kind' in stored) return
@@ -616,6 +638,7 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 							appId: input.registration.app.id,
 							env: input.registration.environment.env,
 						})
+						assertOwnedDatabasePlacement(namespace.id, namespaceTarget, manifest.target.owned !== undefined)
 						const hostnames = manifestServiceHostnames(manifest)
 						const observed = await Promise.all(hostnames.map(async (hostname) => ({
 							hostname,
@@ -659,6 +682,25 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 							const id = isObjectStorageType(service.type) ? created.get(service.hostname) : undefined
 							return id === undefined ? [] : [id]
 						})
+						// The logins' passwords exist from registration on, so the bootstrap can run before the first deploy.
+						const owned = manifest.target.owned
+						if (owned !== undefined) {
+							// Their writes can fail, and a failed registration is deleted, so the import's evidence is first
+							// recorded where a retry and the deploy read it: the provenance marker on the deploy service.
+							if (createdBuckets.length > 0) {
+								await api.putServiceEnv({
+									serviceId: discovered.id,
+									key: STORAGE_PROVENANCE_KEY,
+									value: formatStorageProvenance(createdBuckets),
+									sensitive: false,
+									signal: input.signal,
+								})
+							}
+							const keys = (await api.listServiceEnv({ serviceId: discovered.id, signal: input.signal })).map((record) => record.key)
+							for (const { key, value } of missingLoginPasswords(owned, keys)) {
+								await api.createServiceEnv({ serviceId: discovered.id, key, value, sensitive: true, signal: input.signal })
+							}
+						}
 						return normalizeRegistration({
 							app: input.registration.app,
 							environment: {

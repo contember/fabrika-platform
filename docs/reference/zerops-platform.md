@@ -1522,6 +1522,90 @@ application's process (ADR-0017). No application configuration may reference a `
 manifest's services and `zerops.yaml`, a deploy-time variable and `secrets.put` each refuse it
 (`platformOnlyServiceReference`, `packages/provider-zerops/src/service-references.ts`).
 
+#### An application that owns its database (ADR-0098 rule 8)
+
+An application whose approved contract declares `database: 'owned'` runs its own chain instead of the generated one
+([ADR-0098](../decisions/0098-an-application-on-a-foreign-runtime-owns-its-database.md)). Its `defineApp` declares
+`runtime: { owned: { bootstrap, build, migrate, start, logins: { migrate, serve }, drain? } }`
+(`ZeropsOwnedRuntime`, `packages/provider-zerops/src/types.ts`). `migrate` and `start` are each one executable and its
+arguments, words of `[A-Za-z0-9_./:=@%+,-]` split by single spaces, the executable not starting with `-` (`exec --`
+runs nothing and succeeds): the generated script `exec`s it, so a shell list
+(`a && b`) would run only its first command, and the script's exit status is the command's. More steps go into a script
+of the application. `build` and `bootstrap` are one line of printable ASCII without a quote, a backquote, a backslash or
+`$`. None of them can hold a `${name}` reference, which Zerops may resolve in a command and which could otherwise name
+the superuser.
+
+- **Selection.** The approved contract selects the branch, never the configuration alone. An approved owned contract
+  without `runtime.owned`, or `runtime.owned` without one, is refused at build, at decode and at deploy
+  (`selectOwnedExecution`, `packages/provider-zerops/src/manifest.ts`).
+- **The database.** Exactly one PostgreSQL service of the application's own. A `cheap` namespace refuses the
+  application at registration and at deploy, and the manifest refuses `useSharedPostgres()`: the bootstrap creates
+  cluster-level roles, which the shared `postgres` must not hold. A `dev` environment refuses it at registration and at
+  deploy, whether the artifact or the approved contract declares it: a workspace sandbox runs the framework's recipe on
+  the local superuser (`assertSandboxArtifact`, `packages/provider-zerops/src/sandbox/dev-artifact.ts`).
+- **The generated setup** (`renderOwnedSetup`, `packages/provider-zerops/src/execution.ts`): the build runs
+  `runtime.owned.build`, then `fabrika-check` of the pinned `@fabrika/check` (the package-replacement rule), then
+  writes two scripts. No authored command runs after the check. The authored setup keeps `build.base` (one name, which
+  the run section starts on too) and `build.os`. Every container runs `fabrika/owned-migrate.generated.sh` as its init
+  command (`exec` of `migrate`; a failure fails the init command), then `fabrika/owned-start.generated.sh` as
+  `run.start`. The start script unsets `FABRIKA_APP_DATABASE_URL` and every `FABRIKA_DATABASE_<LOGIN>_PASSWORD` its
+  environment holds (`<LOGIN>` matching `[A-Z][A-Z0-9_]*`, the same family an owned application may not author), a
+  renamed login's too, before it `exec`s `start`. It lists them with awk and checks with awk that none is left: when
+  any is, or awk is missing, the script fails and the server does not start. So of the database variables the platform
+  generates the server inherits only `FABRIKA_APP_RUNTIME_DATABASE_URL`. The readiness and health checks request the contract's health endpoint, as for
+  any contract application. There is no crontab and no connection sizing: the application sizes its own pool.
+- **The logins.** `FABRIKA_APP_DATABASE_URL` (the `migrate` login) and `FABRIKA_APP_RUNTIME_DATABASE_URL` (the `serve`
+  login) are `run.envVariables` of the form
+  `postgresql://<login>:${FABRIKA_DATABASE_<LOGIN>_PASSWORD}@${<db>_hostname}:${<db>_port}/${<db>_dbName}?sslmode=disable`:
+  the direct port, because pgBouncer on `portTls` refuses a role the service did not create (above). Each password is
+  a sensitive variable of the deploy service, 32 random bytes as hex. Registration creates it, and every deploy creates
+  it when it is absent, create-only (`POST`, never a `PUT`): a sensitive value cannot be read back, and the bootstrap
+  set the login's password from it, so a redeploy keeps it. Nothing removes one: after a login is renamed, the earlier
+  login's password stays on the service for a rollback, and only the start script keeps it from the server. Before the
+  passwords, registration records the buckets its import created in `FABRIKA_STORAGE_PROVENANCE`, so a failed password
+  write and a retried registration keep their evidence (ADR-0043). A deploy service that holds
+  `FABRIKA_BOOTSTRAP_DATABASE_URL` is refused. The application's configuration, deploy-time variables and secrets may
+  not use `FABRIKA_BOOTSTRAP_DATABASE_URL` or any `FABRIKA_DATABASE_<LOGIN>_PASSWORD`, and `secrets.delete` does not
+  remove one; an application that does not own its database keeps those names.
+- **What this guarantees, and what not.** The guarantees above are about what the provider generates and writes: no
+  generated command, generated variable or provider write holds the superuser, and the server does not inherit the
+  migrating login. They do not confine the application's own code. Inside one project a container can write a
+  `${<host>_<KEY>}` reference into its own service and receive the value at its next start (above), so an application
+  that wants the superuser can reach it; the migrating login's password also stays a variable of the service the server
+  runs on.
+- **A release that drains** (`drain: true`) requests `deploy.temporaryShutdown: true`, which asks Zerops to stop the
+  old containers before it starts the new ones, whose init command migrates. UNVERIFIED: that the old containers have
+  stopped before a new container's init commands run, and how long a stopping container may drain. Until a live deploy
+  shows the order, a migration must stay safe beside the old release.
+- UNVERIFIED, no live deploy yet: that the login URLs resolve on a deploy service, and that a failed `fabrika-check` or
+  a failed init command keeps the version from activating, as for the generated chain.
+- UNVERIFIED: a `run.envVariables` reference to a SENSITIVE variable of the same service. The reference to a plain one
+  resolves in the init commands and the process (verified 2026-09-23, above).
+
+**The bootstrap is an operator step.** The platform has no step that runs a command with the superuser outside every
+runtime service's variables: a service's init commands, start and processes share one environment (above), Zerops'
+REST API has no exec into a runtime container (Box has one, but only a `dev` namespace runs a Box host), whether a
+build container reaches the project's private network is unverified, and so is whether Zerops resolves
+`${<db>_superUserPassword}` inside an init command's text. The candidate provider step is a throwaway service in the
+application's project, built from the same commit, whose init command runs the bootstrap; it needs its own version
+lifecycle and recovery (ADR-0044) and a live experiment first. Until then, once per database:
+
+1. Register the environment (`fabrika control register`). The registration creates the services and both
+   `FABRIKA_DATABASE_<LOGIN>_PASSWORD` variables on the deploy service. To choose the passwords instead, set both
+   variables, sensitive and as hex, before the first deploy; no deploy replaces one.
+2. In the Zerops GUI, read the PostgreSQL service's `superUser` and `superUserPassword`, and the two password
+   variables of the deploy service. The API reads a sensitive value `REDACTED` outside sudo mode (above); UNVERIFIED:
+   that the GUI shows it. Where it does not, choose the passwords as step 1 says.
+3. Join the project's network (`zcli vpn up <project id>`) and run the application's `bootstrap` command in its
+   checkout at the commit to deploy, with
+   `FABRIKA_BOOTSTRAP_DATABASE_URL=postgresql://<superUser>:<superUserPassword>@<db hostname>:5432/db?sslmode=disable`
+   and each `FABRIKA_DATABASE_<LOGIN>_PASSWORD` in its environment only. Never write either into a Zerops variable.
+4. Deploy. A deploy before the bootstrap fails in its init command: the logins do not exist yet, so `migrate` cannot
+   connect, and the version never activates.
+
+Run the bootstrap again (it creates or updates) when the application changes its roles. A login password that changes
+on the service needs the bootstrap run again before the next deploy.
+
 #### A contract with files sweeps hourly
 
 A contract that declares a file kind (or, from a 0.4, 0.5 or 0.6 application, a file collection) gets

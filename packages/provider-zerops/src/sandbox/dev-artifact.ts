@@ -16,11 +16,18 @@ const SANDBOX = 'a dev environment runs in workspace sandboxes'
 const isMapping = (value: JsonValue | undefined): value is { readonly [key: string]: JsonValue } =>
 	typeof value === 'object' && value !== null && !Array.isArray(value)
 
-/** Refuse what a sandbox cannot give an application, one line each: object storage, the ClamAV scan, runtime packages. */
+/**
+ * Refuse what a sandbox cannot give an application, one line each: an owned database, object storage, the ClamAV scan,
+ * runtime packages.
+ */
 export function assertSandboxArtifact(
 	manifest: FabrikaManifest,
-	contract: Pick<ZeropsContractRun, 'scan'> | undefined = manifest.target.contract,
+	contract: Pick<ZeropsContractRun, 'scan' | 'owned'> | undefined = manifest.target.contract,
 ): void {
+	// A sandbox runs the framework's recipe on the local superuser, never an application's own commands (ADR-0098 rule 8).
+	if (manifest.target.owned !== undefined || contract?.owned === true) {
+		throw new Error(`zerops: ${SANDBOX}, which run no application that owns its database (database: 'owned', runtime.owned)`)
+	}
 	const storage = manifest.target.importDocument.services.find((service) =>
 		typeof service['type'] === 'string' && isObjectStorageType(service['type'])
 	)

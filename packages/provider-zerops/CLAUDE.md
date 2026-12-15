@@ -181,6 +181,20 @@ bun test
   `parseFabrikaManifest`, and `verify-exposure` refuses a bucket without platform provenance before the build. Generated file lines go through
   `printf` single-quoted: they may hold no `'` and no `$`, which is why the app id must match
   `[a-z0-9][a-z0-9-]*` and the health path is a literal path.
+- **An application that owns its database runs its own chain (ADR-0098 rule 8, `renderOwnedSetup` in `src/execution.ts`).**
+  Only the APPROVED contract's `database: 'owned'` selects it, and only together with the artifact's `runtime.owned`
+  (`selectOwnedExecution`, `src/manifest.ts`); either alone is refused. Its build runs the application's build, then the
+  pinned `fabrika-check`, then writes the migrate and start scripts; no authored command runs after the check. `migrate`
+  and `start` are one executable (not starting with `-`) and its arguments, which the scripts `exec`. The start script
+  unsets the migrating URL and EVERY login password variable it inherits, a renamed login's too, and fails closed (awk
+  re-checks; missing awk fails it). The stripped family and the reserved one are one pattern (`LOGIN_PASSWORD_FAMILY`
+  and its awk form in `src/owned-database.ts`); change both together. The two login URLs reference
+  `FABRIKA_DATABASE_<LOGIN>_PASSWORD`, which registration and every deploy create sensitive ONLY when absent
+  (`createServiceEnv`, never `putServiceEnv`) and nothing removes: the bootstrap set the login's password from it and it
+  cannot be read back. Registration records bucket provenance before those writes. The names are reserved for owned
+  applications only (`assertOwnedDatabaseNamesUnused`); never add them to the shared `assertAuthoredManagedName`, which
+  would break older artifacts. Nothing here writes or references the superuser for it; a `cheap` namespace and a `dev`
+  environment refuse it. The bootstrap is an operator step (`docs/reference/zerops-platform.md`).
 - **A contract build uploads its SPA source maps last, and never fails on them (backlog 36).** When Control hands
   `artifactUpload`, `write-service-env` writes its bearer as the SENSITIVE service variable
   `FABRIKA_SOURCE_MAP_UPLOAD_KEY` (and removes it from a run without one), and the generated build lifts it with
