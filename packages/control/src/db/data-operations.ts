@@ -1,4 +1,4 @@
-import { DEFAULT_APPLICATION_OBJECT, OPS_REHEARSAL_OBJECT, type OpsMigrationFailureReason } from '@fabrika/auth-core'
+import { DEFAULT_APPLICATION_OBJECT, OPS_REHEARSAL_OBJECT, type OpsDataRefusal, type OpsMigrationFailureReason } from '@fabrika/auth-core'
 import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
 import { type LeaseFence, runLeaseKey } from '../lease'
 import { type BackupCheckpoint, backupCheckpoint } from './backups'
@@ -131,6 +131,10 @@ export interface DataOperationRow {
 	 */
 	import_dump: string | null
 	import_digest: string | null
+	/** Why the object refused a step of the operation's import, its refusal code; `null` while none was. */
+	import_refusal: string | null
+	/** The table that refusal named; `null` when it named none. */
+	import_refusal_table: string | null
 }
 
 export interface DataOperationFields {
@@ -200,6 +204,8 @@ export interface DataOperationAdvance {
 const ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/
 /** A storage's own error code, as S3 names one. */
 const STORAGE_CODE = /^[A-Za-z]{1,64}$/
+/** A table an import refusal names, as the wire's parser admits one. */
+const REFUSED_TABLE = /^[a-z_][a-z0-9_]{0,62}$/
 
 function storedResolution(resolution: DataOperationResolution): StoredResolution {
 	return resolution === 'rollback' ? 'open' : resolution
@@ -561,6 +567,25 @@ export class DataOperationRepository {
 					files_refusal_status = COALESCE(files_refusal_status, ?)
 				WHERE id = ? AND state = 'running'`,
 			[...code.values, refusal.status, id],
+			fence,
+		)
+	}
+
+	/**
+	 * Records why the object refused a step of a running operation's import (a restore's or an upload's): its refusal code
+	 * and the table it named. The first one recorded stays.
+	 */
+	async importRefused(id: string, refusal: OpsDataRefusal, fence: LeaseFence): Promise<boolean> {
+		if (!ERROR_CODE.test(refusal.refused)) throw new Error("an import refusal's code is lowercase snake_case, at most 64 characters")
+		if (refusal.table !== null && !REFUSED_TABLE.test(refusal.table)) throw new Error("an import refusal's table is a table name")
+		const table = refusal.table === null ? { sql: 'NULL', values: [] } : { sql: '?', values: [refusal.table] }
+		return await this.mutate(
+			id,
+			`UPDATE app_env_data_operations
+				SET import_refusal_table = CASE WHEN import_refusal IS NULL THEN ${table.sql} ELSE import_refusal_table END,
+					import_refusal = COALESCE(import_refusal, ?)
+				WHERE id = ? AND state = 'running'`,
+			[...table.values, refusal.refused, id],
 			fence,
 		)
 	}

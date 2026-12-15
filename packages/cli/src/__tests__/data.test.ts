@@ -51,6 +51,7 @@ const OPERATION: DataOperationDto = {
 	filesRefusal: null,
 	rollbackAndOpen: false,
 	importDump: null,
+	importRefusal: null,
 }
 const STUCK_ID = '0192c4a0-0000-7000-8000-0000000000aa'
 const OPERATION_LINE = `${OPERATION.id}\tmaintenance\trunning\trestrict\tread-only\t8\t-\t2025-10-24T12:00:00.000Z`
@@ -266,6 +267,29 @@ describe('env maintenance', () => {
 		expect(err.split('\n')[0]).toBe('the storage refused a files request for good: HTTP 403 AccessDenied')
 		for (const filesRefusal of [{ status: 503, code: null }, { status: 403, code: 'Access\x1b[2JDenied' }]) {
 			fakeControl({ result: { ...failed, filesRefusal } })
+			await expect(runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV)).rejects.toThrow(
+				'Control returned an unreadable data operation',
+			)
+		}
+	})
+
+	test("an import the clone refused is named on stderr by the clone's refusal code and table; a malformed one is refused", async () => {
+		const failed = {
+			...OPERATION,
+			kind: 'import',
+			state: 'failed',
+			errorCode: 'import_failed',
+			importRefusal: { code: 'part_mismatch', table: 'notes' },
+		}
+		fakeControl({ result: failed })
+		const { err } = await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV))
+		expect(err.split('\n')[0]).toBe('the clone refused the import: part_mismatch (table notes)')
+		fakeControl({ result: { ...failed, importRefusal: { code: 'schema_mismatch', table: null } } })
+		expect((await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV))).err.split('\n')[0]).toBe(
+			'the clone refused the import: schema_mismatch',
+		)
+		for (const importRefusal of [{ code: 'Schema Mismatch', table: null }, { code: 'part_mismatch', table: 'no\x1b[2Jtes' }]) {
+			fakeControl({ result: { ...failed, importRefusal } })
 			await expect(runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV)).rejects.toThrow(
 				'Control returned an unreadable data operation',
 			)

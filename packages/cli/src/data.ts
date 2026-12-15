@@ -214,6 +214,10 @@ const dataOperationSchema: z.ZodType<DataOperationLine, z.ZodTypeDef, unknown> =
 	rollbackAndOpen: z.boolean().default(false),
 	// Absent from a Control before the import.
 	importDump: z.object({ dump: z.string().uuid(), digest: z.string().regex(/^[0-9a-f]{64}$/) }).nullable().default(null),
+	// Absent from a Control before it recorded an import's refusal.
+	importRefusal: z.object({ code: z.string().regex(ERROR_CODE), table: z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/).nullable() }).nullable().default(
+		null,
+	),
 	// Absent from a Control before the files bucket relocation.
 	filesRefusal: z.object({ status: z.number().int().min(400).max(499), code: z.string().regex(/^[A-Za-z]{1,64}$/).nullable() }).nullable()
 		.default(null),
@@ -372,6 +376,11 @@ const emitOperation = (args: EnvArgs, operation: DataOperationLine): void => {
 	if (operation.filesRefusal !== null) {
 		const { status, code } = operation.filesRefusal
 		note(`the storage refused a files request for good: HTTP ${status}${code === null ? '' : ` ${code}`}`)
+	}
+	const refusal = operation.importRefusal ?? null
+	if (refusal !== null) {
+		const { code, table } = refusal
+		note(`the clone refused the import: ${code}${table === null ? '' : ` (table ${table})`}`)
 	}
 	if (operation.state === 'failed') note(`open the environment past it: fabrika env recover ${coordinates} ${operation.id} open`)
 	emit(args, operation, () => operationLine(operation))
