@@ -235,7 +235,8 @@ async function complete(source: ExportSource, step: OpsExportComplete): Promise<
 		contractDigest: source.contractDigest,
 		ddl,
 		migrations,
-		tables: step.tables,
+		// The stable hashes stay Control's: an older release's importer refuses a manifest table with a key it does not know.
+		tables: step.tables.map(({ name, rows, hash }) => ({ name, rows, hash })),
 		parts: step.parts.map(({ part, size, sha256 }) => ({ part, size, sha256 })),
 	}
 	const ack = parseOpsExportCompleteAck({ step: 'complete', manifest })

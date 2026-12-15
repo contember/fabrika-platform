@@ -405,28 +405,50 @@ describe('the schema rule plans what it accepts', () => {
 })
 
 describe('the stable hash leaves out a column whose default is a time or a random value', () => {
-	test('a call of a date and time function or of random, or a CURRENT_ keyword, in any case; no other default', () => {
+	test('a CURRENT_ keyword, a call of random, or a date and time function that reads the clock; no fixed value', () => {
 		for (
 			const declared of [
 				`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-				`(STRFTIME ('%s', 'now'))`,
+				`(STRFTIME ('%s', 'NOW'))`,
+				`strftime('%s')`,
 				'CURRENT_TIMESTAMP',
 				'current_date',
 				'CURRENT_TIME',
-				`datetime('now')`,
-				`date('now')`,
+				`datetime('now', '+1 day')`,
+				'date()',
+				`date("now")`,
 				`time('now')`,
 				`julianday('now')`,
 				'unixepoch()',
 				`timediff('now', '2020-01-01')`,
+				`(lower(datetime('now')))`,
 				'(abs(random()) % 100)',
 				'(lower(hex(randomblob(16))))',
+				'("random"())',
+				'(random /* a comment */ ())',
 			]
 		) {
-			expect(opsVolatileDefault(declared)).toBe(true)
+			expect({ declared, volatile: opsVolatileDefault(declared) }).toEqual({ declared, volatile: true })
 		}
-		for (const declared of [null, '0', `'draft'`, `'now'`, `x'00'`, '(1 + 2)', `upper('a')`, `'up_date'`, `my_date('x')`, `'current_x'`]) {
-			expect(opsVolatileDefault(declared)).toBe(false)
+		for (
+			const declared of [
+				null,
+				'0',
+				`'draft'`,
+				`'now'`,
+				`'CURRENT_TIMESTAMP'`,
+				`x'00'`,
+				'(1 + 2)',
+				`upper('a')`,
+				`my_date('now')`,
+				`date('2000-01-01')`,
+				`strftime('%Y', '2020-01-01')`,
+				`timediff('2020-01-01', '2021-01-01')`,
+				`'random()'`,
+				`date('now'`,
+			]
+		) {
+			expect({ declared, volatile: opsVolatileDefault(declared) }).toEqual({ declared, volatile: false })
 		}
 	})
 

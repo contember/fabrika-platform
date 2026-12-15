@@ -107,6 +107,20 @@ async function readManifest(
 	return readOpsDumpManifest(text) ?? 'invalid'
 }
 
+/**
+ * The manifest's tables, each with the stable hash the export's recorded part answers stated for the same name, count
+ * and hash. The manifest carries none, so an older release's importer still reads it (ADR-0070 §4).
+ */
+export function withStableHashes(manifest: readonly OpsDumpTable[], recorded: readonly OpsDumpTable[]): OpsDumpTable[] {
+	const answered = new Map(recorded.map((table) => [table.name, table]))
+	return manifest.map(({ name, rows, hash }) => {
+		const answer = answered.get(name)
+		return answer?.rows === rows && answer.hash === hash && answer.stableHash !== undefined
+			? { name, rows, hash, stableHash: answer.stableHash }
+			: { name, rows, hash }
+	})
+}
+
 /** The same migrations, bundle, name and checksum, in any order. */
 function sameLedger(a: readonly OpsMigration[], b: readonly OpsMigration[]): boolean {
 	const key = (row: OpsMigration): string => JSON.stringify([row.bundle, row.name, row.checksum])

@@ -166,6 +166,10 @@ export class FakeEnvironments implements OpsTransport {
 	seededRows: number | null = 3
 	/** Whether the rows the migrations wrote differ from the backup's while their count matches: another hash. */
 	seededEdited = false
+	/** Whether the export's part answers and the importer's `seeded` state stable hashes (ADR-0070 §4), as a release with them does. */
+	stableHashes = false
+	/** Whether the rows the migrations wrote differ from the backup's also without their time- and random-defaulted columns. */
+	seededStableEdited = false
 	/** The digest a clone's import steps must name, as the importer holds them to the uploaded manifest; `null`: any. */
 	importDigest: string | null = null
 	/** The manifest each export wrote beside its parts, by `<object>/<dump>`, as the object writes it to the files bucket. */
@@ -298,6 +302,12 @@ export class FakeEnvironments implements OpsTransport {
 		return fault === 'lose' ? { kind: 'unavailable', reason: 'unreachable' } : answer
 	}
 
+	/** Part `part`'s table as the export answers it: with its stable hash when the release states one. */
+	private answered(part: number, rows: number): OpsDumpTable {
+		const dumped = table(part, rows)
+		return this.stableHashes ? { ...dumped, stableHash: rows === 0 ? dumped.hash : digest(`stable t${part} ${rows}`) } : dumped
+	}
+
 	private exportAnswer(request: OpsExportRequest, since: number): OpsDataAnswer<OpsExportAck> {
 		const rows = this.rows.get(request.object) ?? 3
 		switch (request.step) {
@@ -310,12 +320,15 @@ export class FakeEnvironments implements OpsTransport {
 			case 'part': {
 				expect(request.cursor).toEqual(request.part === 1 ? null : cursorAt(request.part))
 				const next = request.part < this.parts ? cursorAt(request.part + 1) : null
-				return { kind: 'ok', value: { step: 'part', uploaded: uploadedPart(request.part, this.parts), tables: [table(request.part, rows)], next } }
+				return {
+					kind: 'ok',
+					value: { step: 'part', uploaded: uploadedPart(request.part, this.parts), tables: [this.answered(request.part, rows)], next },
+				}
 			}
 			case 'complete': {
 				const parts = Array.from({ length: this.parts }, (_, index) => uploadedPart(index + 1, this.parts))
 				expect(request.parts).toEqual(parts)
-				expect(request.tables).toEqual(parts.map((part) => table(part.part, rows)))
+				expect(request.tables).toEqual(parts.map((part) => this.answered(part.part, rows)))
 				const manifest = parseOpsDumpManifest({
 					format: 1,
 					dump: request.dump,
@@ -327,7 +340,7 @@ export class FakeEnvironments implements OpsTransport {
 					contractDigest: `sha256:${digest('contract')}`,
 					ddl: request.tables.map((dumped) => ({ type: 'table', name: dumped.name, table: dumped.name, sql: `CREATE TABLE ${dumped.name} (id)` })),
 					migrations: [],
-					tables: request.tables,
+					tables: request.tables.map(({ name, rows: count, hash }) => ({ name, rows: count, hash })),
 					parts: request.parts.map(({ part, size, sha256 }) => ({ part, size, sha256 })),
 				})
 				if (manifest === null) throw new Error('the fake wrote a manifest the wire refuses')
@@ -414,8 +427,9 @@ export class FakeEnvironments implements OpsTransport {
 			target.marker ??= { dump: request.source.dump, loaded: new Set() }
 			target.tables = true
 			const written = (index: number): OpsDumpTable => {
-				const rows = table(index + 1, this.seededRows ?? 0)
-				return this.seededEdited ? { ...rows, hash: digest(`edited t${index + 1}`) } : rows
+				const rows = this.answered(index + 1, this.seededRows ?? 0)
+				const edited = this.seededEdited ? { ...rows, hash: digest(`edited t${index + 1}`) } : rows
+				return this.seededStableEdited ? { ...edited, stableHash: digest(`edited stable t${index + 1}`) } : edited
 			}
 			const seeded = request.seeded === true && this.seededRows !== null
 				? { seeded: Array.from({ length: this.parts }, (_, index) => written(index)) }

@@ -1388,6 +1388,33 @@ for (const backend of backends) {
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 			})
 
+			test('rows that differ only in their time- and random-defaulted columns import, by the stable hashes both sides state', async () => {
+				const f = await open()
+				await f.deployFirst()
+				f.fake.stableHashes = true
+				f.fake.seededEdited = true
+				const { manifest, started } = await startUploaded(f)
+				if (started.kind !== 'started') throw new Error('the import did not start')
+				f.fake.importDigest = opsImportDigest(manifest)
+				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				await f.drive(started.operation.id)
+				const clone = restoreClone(started.operation.id)
+				expect(await f.operations()).toMatchObject([{ state: 'succeeded', import_refusal: null }])
+				expect(f.fake.requests().filter((request) => request.startsWith(`import ${clone} part`))).not.toEqual([])
+			})
+
+			test('rows that differ beyond those columns are refused, naming the table', async () => {
+				const f = await open()
+				await f.deployFirst()
+				f.fake.stableHashes = true
+				f.fake.seededStableEdited = true
+				const { started } = await startUploaded(f)
+				if (started.kind !== 'started') throw new Error('the import did not start')
+				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				await f.drive(started.operation.id)
+				expect(await f.operations()).toMatchObject([{ state: 'failed', import_refusal: HOLDS_ROWS_CODE, import_refusal_table: 't1' }])
+			})
+
 			test('a manifest the importer finds with another digest than the approved one loads nothing, and the original opens again', async () => {
 				const f = await open()
 				await f.deployFirst()

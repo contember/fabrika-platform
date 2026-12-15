@@ -72,9 +72,13 @@ restore.
    reads in several statements over the same rows, in one synchronous turn (`readOpsDumpPage`, which the importer's
    verification reads with too); a row loads with its rowid inline, so a table at 100 columns binds no more than 100
    parameters. A retried step
-   replaces its part. It answers the part's size, SHA-256 and ETag, every table it finished with its row count and
-   hash, and the cursor where the next part starts. An answer with a next cursor whose part is not exactly 8 MiB does
-   not parse.
+   replaces its part. It answers the part's size, SHA-256 and ETag, every table it finished with its row count, hash
+   and stable hash, and the cursor where the next part starts. An answer with a next cursor whose part is not exactly
+   8 MiB does not parse. The stable hash is the same fold over each row without the columns whose declared `DEFAULT`
+   reads the clock or a random value (`opsVolatileDefault`: a `CURRENT_*` keyword, `random`/`randomblob`, or a date
+   and time function given `'now'` or no time value). It equals the hash for a table without one; an import's guard
+   compares it (ADR-0099). It is optional: an answer of a release before it states none, and a cursor without one
+   leaves its table without one.
 3. **`complete`** completes the upload with the parts Control recorded, writes the manifest beside the data, and
    answers the manifest.
 
@@ -96,8 +100,8 @@ manifest across an `open`, a data step or a migration. The barrier keeps the str
 release parses strictly, and never in KV, which point-in-time recovery rewinds. A cold start resumes it only from a
 record written at the published generation; otherwise the stretch starts at the published generation, which costs at
 most one restarted dump. An object that holds an import marker is refused as `wrong_mode`. Each step of a consistent
-dump runs in the barrier's turn (ADR-0069 §3), so no transition is acknowledged while a step reads. A cursor names a table, the last rowid read (as decimal text) and the count, the hash and the stable hash (§4) folded so far: a
-digest, never a value. The step code reads `sqlite_schema` and the tables directly. It needs neither the application's
+dump runs in the barrier's turn (ADR-0069 §3), so no transition is acknowledged while a step reads. A cursor names a table, the last rowid read (as decimal text) and the count, the hash and the stable hash (§3) folded
+so far: a digest, never a value. The step code reads `sqlite_schema` and the tables directly. It needs neither the application's
 boot nor the framework's tables, so it also dumps a database that cannot boot, or one restored to a time before those
 tables existed. R2's lifecycle aborts an upload that never completes.
 
@@ -237,10 +241,9 @@ refuses another format.
 - the framework release and the contract digest;
 - the DDL: every `sqlite_schema` entry that has SQL, with its type, name and table;
 - the migration ledger of both bundles, the framework's and the application's, with checksums and times;
-- every table in load order, with its exact row count, its hash and its stable hash: the same fold over each row
-  without the columns whose declared `DEFAULT` calls a date and time function or `random`/`randomblob`, or is a
-  `CURRENT_*` keyword (`opsVolatileDefault`). It equals the hash for a table without one, and an import's guard
-  compares it (ADR-0099). It is optional: a dump of a release before it states none;
+- every table in load order, with its exact row count and its hash. The stable hashes the parts answered stay in
+  Control's record of the parts: an importer of an older release refuses a manifest table with a key it does not
+  know, and a backup may be restored by one after a deploy back to it;
 - every part with its size and SHA-256.
 
 ### 5. Where dumps live, and for how long

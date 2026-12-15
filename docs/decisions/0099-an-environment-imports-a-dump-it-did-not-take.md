@@ -64,12 +64,13 @@ We will import a dump that the environment did not take, as a side restore whose
    - An object that holds rows beyond its migrations' own is refused (`holds_rows`). The importer's `begin`, asked
      with `seeded: true`, migrates the fresh clone to the manifest's ledger and, before it changes any row, answers
      each table's row count, hash and stable hash, computed as an export computes them: the rows the migrations alone
-     write. Control compares them with the ones in the manifest of the original's backup, taken in the same operation
-     and read from the bucket. Any difference fails the import, fewer rows and edited rows included. The hashes
-     compared are the stable ones (ADR-0070 §4) when both sides state one, so a seed row's column whose declared
-     `DEFAULT` is the time or a random value, which differs between two runs of the same migrations, does not count;
-     otherwise, against a dump or an importer of an older release, the full ones. A seed that names such a value in
-     its own `INSERT` still refuses every import. The migration ledger is compared by count only, since each row
+     write. Control compares them with the counts and hashes in the manifest of the original's backup, taken in the
+     same operation and read from the bucket, and the stable hashes its recorded part answers stated (ADR-0070 §3).
+     Any difference fails the import, fewer rows and edited rows included. The hashes compared are the stable ones
+     when both sides state one, so a column whose declared `DEFAULT` reads the clock or a random value, which a seed
+     row takes anew on every run of the same migrations, does not count, an edit of it included; otherwise, against an
+     export or an importer of an older release, the full ones. A migration or a trigger that writes such a value
+     itself still refuses every import. The migration ledger is compared by count only, since each row
      records when it was applied. The framework's own
      scheduling and admission tables are left out (`OPS_IMPORT_BOOKKEEPING_TABLES`). A `begin` that answers no
      `seeded`, or a backup whose manifest is not its own, fails the import.
@@ -92,8 +93,9 @@ write, never loads a manifest other than the approved one, and never starts with
   locally at the commit the environment runs, then `fabrika env import <app> <env> <file.sqlite>`. Every key and
   reference is kept, and each table's count and hash are checked as for a backup.
 - The application must pin `0.9.0-dev.96` or later; on an older release the start is refused.
-- A migration that writes different rows on every run (a random value, the time) makes every import fail `holds_rows`,
-  since the clone's rows never equal the original's. Such seed data belongs in the dump instead.
+- A migration or a trigger that writes a random value or the time itself makes every import fail `holds_rows`, since
+  the clone's rows never equal the original's. Such seed data belongs in the dump instead. A column that takes such a
+  value only through its declared `DEFAULT` does not count.
 - Only rows are imported. Stored file objects are not copied, so a row that names a file names one that is absent.
 - An environment that was used cannot take an import. Its operator deletes and recreates it first.
 - The original object is kept in `inspect`, as after a restore. Nothing deletes it.

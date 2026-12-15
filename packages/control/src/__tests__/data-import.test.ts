@@ -2,7 +2,7 @@
 
 import { OPS_EMPTY_TABLE_HASH, sha256Hex } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
-import { importsDumps, rowsBeyondMigrations } from '../data-import'
+import { importsDumps, rowsBeyondMigrations, withStableHashes } from '../data-import'
 
 const hash = (text: string): string => sha256Hex(text)
 
@@ -48,6 +48,21 @@ describe('the rows beyond the migrations', () => {
 			hash: hash('key'),
 		}]
 		expect(rowsBeyondMigrations(held, [...seeded, { name: 'fabrika_list_cursor_key', rows: 1, hash: hash('another key') }])).toEqual([])
+	})
+})
+
+describe("the stable hashes of a backup's tables", () => {
+	test("come from the parts' answers for the same count and hash, never from a table the manifest states otherwise", () => {
+		const statuses = { name: 'statuses', rows: 2, hash: hash('two statuses') }
+		const roles = { name: 'roles', rows: 1, hash: hash('one role') }
+		const answered = [{ ...statuses, stableHash: hash('stable statuses') }, { ...roles, rows: 3, stableHash: hash('stable roles') }]
+		expect(withStableHashes([statuses, roles, { name: 'notes', rows: 0, hash: OPS_EMPTY_TABLE_HASH }], answered)).toEqual([
+			{ ...statuses, stableHash: hash('stable statuses') },
+			roles,
+			{ name: 'notes', rows: 0, hash: OPS_EMPTY_TABLE_HASH },
+		])
+		expect(withStableHashes([statuses], [{ ...statuses, hash: hash('other rows'), stableHash: hash('stable') }])).toEqual([statuses])
+		expect(withStableHashes([statuses], [statuses])).toEqual([statuses])
 	})
 })
 

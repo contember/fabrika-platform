@@ -86,7 +86,15 @@ import {
 } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { isBundledMigration, type MigrationEntry, parseSnapshot } from './approval/snapshot'
-import { type ImportMismatch, importsDumps, importUploadEnds, readBackupTables, rowsBeyondMigrations, verifyUploadedImport } from './data-import'
+import {
+	type ImportMismatch,
+	importsDumps,
+	importUploadEnds,
+	readBackupTables,
+	rowsBeyondMigrations,
+	verifyUploadedImport,
+	withStableHashes,
+} from './data-import'
 import type {
 	BackupCheckpoint,
 	BackupPartRow,
@@ -1289,8 +1297,9 @@ class OperationDriver {
 	}
 
 	/**
-	 * The tables the serving object's backup holds, from its manifest in the files bucket; `null` when the manifest is
-	 * not that backup's, `interrupted` when the storage gave no answer to act on or the composition cannot name the bucket.
+	 * The tables the serving object's backup holds, from its manifest in the files bucket, with the stable hashes its
+	 * recorded parts answered; `null` when the manifest is not that backup's, `interrupted` when the storage gave no
+	 * answer to act on or the composition cannot name the bucket.
 	 */
 	private async backupTables(backup: BackupRow): Promise<
 		{ readonly kind: 'ok'; readonly tables: readonly OpsDumpTable[] | null } | {
@@ -1303,7 +1312,10 @@ class OperationDriver {
 		const bucket = files.bucketName(this.target, await recordedFilesLocation(this.deps, this.target))
 		if (bucket === null) return { kind: 'interrupted' }
 		const read = await this.files((signal) => readBackupTables(uploads, bucket, { object: backup.object, dump: backup.dump_id }, signal))
-		return read.kind === 'ok' ? { kind: 'ok', tables: read.value } : { kind: 'interrupted' }
+		if (read.kind !== 'ok') return { kind: 'interrupted' }
+		if (read.value === null) return { kind: 'ok', tables: null }
+		const recorded = (await this.backups.parts(backup.id)).flatMap((part) => recordedPart(part).tables)
+		return { kind: 'ok', tables: withStableHashes(read.value, recorded) }
 	}
 
 	/**
@@ -3457,7 +3469,6 @@ function describes(
 	const sameTables = manifest.tables.length === tables.length && manifest.tables.every((table, index) => {
 		const recorded = tables.at(index)
 		return recorded !== undefined && table.name === recorded.name && table.rows === recorded.rows && table.hash === recorded.hash
-			&& table.stableHash === recorded.stableHash
 	})
 	return manifest.dump === backup.dump_id && manifest.object === backup.object && manifest.consistent && manifest.bookmark === bookmark && sameParts
 		&& sameTables

@@ -668,16 +668,69 @@ export function foldOpsTableHash(hash: string, rows: Iterable<string>): string {
 }
 
 /**
- * A declared `DEFAULT` that calls one of SQLite's date and time functions or `random`/`randomblob`, or is one of the
- * `CURRENT_*` keywords: a migration that inserts a row without naming such a column writes another value on every run.
- * The text is `PRAGMA table_xinfo`'s `dflt_value`. A name inside a string or a comment also counts: a column counted too
- * many only leaves the table's stable hash, while one missed refuses the import.
+ * A declared `DEFAULT` (`PRAGMA table_xinfo`'s `dflt_value`) whose value differs between two runs: a `CURRENT_*`
+ * keyword, a call of `random` or `randomblob`, or a call of a date and time function that reads the clock, given `'now'`
+ * (in any case, anywhere in its arguments) or no time value at all. A migration that inserts a row without naming such a
+ * column writes another value on every run. A default that does not scan, or a fixed date, is not one: a column missed
+ * here refuses an import, while one counted wrongly would hide an edit of it.
  */
 export function opsVolatileDefault(declared: string | null): boolean {
-	return declared !== null && VOLATILE_DEFAULT.test(declared)
+	const tokens = declared === null ? null : sqlTokens(declared)
+	if (tokens === null) return false
+	return tokens.some((token, index) => {
+		if (token.kind !== 'name') return false
+		const name = asciiLower(token.text)
+		if (!token.quoted && CURRENT_KEYWORDS.includes(name)) return true
+		if (tokens[index + 1]?.kind !== 'open') return false
+		if (RANDOM_FUNCTIONS.includes(name)) return true
+		const timeValue = CLOCK_FUNCTIONS.get(name)
+		const args = timeValue === undefined ? null : callArguments(tokens, index + 1)
+		if (timeValue === undefined || args === null) return false
+		return args.length <= timeValue || args.some((arg) => arg.some(isNow))
+	})
 }
 
-const VOLATILE_DEFAULT = /\b(?:date|time|datetime|julianday|unixepoch|strftime|timediff|random|randomblob)\s*\(|\bcurrent_(?:timestamp|date|time)\b/i
+const CURRENT_KEYWORDS: readonly string[] = ['current_timestamp', 'current_date', 'current_time']
+const RANDOM_FUNCTIONS: readonly string[] = ['random', 'randomblob']
+/** Each date and time function with the position of its time value, which reads the clock when absent; `-1` when required. */
+const CLOCK_FUNCTIONS: ReadonlyMap<string, number> = new Map([
+	['date', 0],
+	['time', 0],
+	['datetime', 0],
+	['julianday', 0],
+	['unixepoch', 0],
+	['strftime', 1],
+	['timediff', -1],
+])
+
+/** `'now'`, or `"now"`, which SQLite reads as a string where no column of that name exists. */
+function isNow(token: SqlToken): boolean {
+	return (token.kind === 'string' || (token.kind === 'name' && token.quoted)) && asciiLower(token.text) === 'now'
+}
+
+/** The tokens of each top-level argument of the call whose `(` is at `open`; `null` when it does not close. */
+function callArguments(tokens: readonly SqlToken[], open: number): SqlToken[][] | null {
+	const args: SqlToken[][] = []
+	let current: SqlToken[] = []
+	let depth = 0
+	for (let index = open + 1; index < tokens.length; index++) {
+		const token = tokens[index]
+		if (token === undefined) break
+		if (token.kind === 'close' && depth === 0) {
+			if (current.length > 0 || args.length > 0) args.push(current)
+			return args
+		}
+		if (token.kind === 'comma' && depth === 0) {
+			args.push(current)
+			current = []
+			continue
+		}
+		if (token.kind === 'open') depth++
+		if (token.kind === 'close') depth--
+		current.push(token)
+	}
+	return null
+}
 
 /**
  * A row without the columns of `table.volatile`, the rowid kept: what a table's stable hash folds, so two migrations of
@@ -2038,7 +2091,8 @@ function describeForeignKeys(query: OpsDumpSchemaQuery, table: string, initially
 
 type SqlToken =
 	| { readonly kind: 'name'; readonly text: string; readonly quoted: boolean }
-	| { readonly kind: 'open' | 'close' | 'other' }
+	| { readonly kind: 'string'; readonly text: string }
+	| { readonly kind: 'open' | 'close' | 'comma' | 'other' }
 
 const WORD_CHAR = /[A-Za-z0-9_$\u0080-\uffff]/
 
@@ -2069,7 +2123,7 @@ export function checkNamesOf(sql: string): string[] | null {
 	return names
 }
 
-/** `sql` as words, quoted identifiers and parentheses; string literals, comments and whitespace dropped. */
+/** `sql` as words, quoted identifiers, string literals, parentheses and commas; comments and whitespace dropped. */
 function sqlTokens(sql: string): SqlToken[] | null {
 	const tokens: SqlToken[] = []
 	let index = 0
@@ -2098,7 +2152,7 @@ function sqlTokens(sql: string): SqlToken[] | null {
 				end = next + 1
 				break
 			}
-			if (char !== "'") tokens.push({ kind: 'name', text, quoted: true })
+			tokens.push(char === "'" ? { kind: 'string', text } : { kind: 'name', text, quoted: true })
 			index = end
 		} else if (WORD_CHAR.test(char)) {
 			let end = index + 1
@@ -2108,6 +2162,7 @@ function sqlTokens(sql: string): SqlToken[] | null {
 		} else {
 			if (char === '(') tokens.push({ kind: 'open' })
 			else if (char === ')') tokens.push({ kind: 'close' })
+			else if (char === ',') tokens.push({ kind: 'comma' })
 			else if (!/\s/.test(char)) tokens.push({ kind: 'other' })
 			index++
 		}
