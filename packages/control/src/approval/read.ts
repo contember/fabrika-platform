@@ -36,6 +36,7 @@ export const SNAPSHOT_LIMITS = {
 	 * read of the commit, a sequential GitHub request on Cloudflare.
 	 */
 	readerFiles: 512,
+	/** Per phase of discovery (`ReaderInputs`). */
 	readerRounds: 32,
 	/** One module's limit, which every reader of the window holds: an older reader parses what it is given before it counts. */
 	readerFileBytes: CONTRACT_LIMITS.moduleBytes,
@@ -193,12 +194,20 @@ export async function readAccessSnapshot(
 	const reader = await readerFor(framework)
 	const files = new Map<string, string>()
 	let chars = 0
-	for (let round = 0;; round++) {
-		const missing = reader.inputs(files, exists)
+	// Each phase of discovery (the contract's graph, then the tables') has its own rounds; files and bytes are bounded in all.
+	let phase = 0
+	let round = 0
+	for (;;) {
+		const { paths: missing, phase: asked } = reader.inputs(files, exists)
 		if (missing.length === 0) break
+		if (asked > phase) {
+			phase = asked
+			round = 0
+		}
 		if (round >= SNAPSHOT_LIMITS.readerRounds || files.size + missing.length > SNAPSHOT_LIMITS.readerFiles) {
 			throw new SnapshotRefused('contract-too-large')
 		}
+		round++
 		for (const path of missing) {
 			const text = await commit.read(inRepository(path), SNAPSHOT_LIMITS.readerFileBytes)
 			chars += text.length

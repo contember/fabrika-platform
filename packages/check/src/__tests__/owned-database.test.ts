@@ -39,6 +39,36 @@ describe('the reader of an owned contract', () => {
 		expect(readContractSource(commit).database).toBe('owned')
 	})
 
+	test('refuses an owned contract that imports src/db/tables.ts, without reading it', () => {
+		const commit = new Map(readTree(OWNED_ROOT, ['.ts', '.sql']))
+		commit.set(
+			'fabrika.contract.ts',
+			OWNED_CONTRACT.replace("import { z } from 'zod/v4'\n", "import { z } from 'zod/v4'\nimport { tables } from './src/db/tables'\n")
+				.replace('output: Product,', 'output: tables,'),
+		)
+		const files = readRefusingDataLayer(commit)
+		expect(files.has(TABLES_FILE)).toBe(false)
+		expect(() => readContractSources(files)).toThrow(
+			"imports src/db/tables.ts; an application that owns its database (database: 'owned') has no data layer the platform reads",
+		)
+	})
+
+	test('reports a contract it refuses without reading the tables', () => {
+		const unowned = new Map(Object.entries(CLEAN_APPLICATION))
+		const contract = unowned.get('fabrika.contract.ts') ?? ''
+		unowned.set('fabrika.contract.ts', contract.replace('defineContract(', 'defineContract(undefined, '))
+		for (
+			const commit of [
+				unowned,
+				new Map([...readTree(OWNED_ROOT, ['.ts', '.sql']), ['fabrika.contract.ts', `${OWNED_CONTRACT}\nexport const other = 1 + 1\n`]]),
+			]
+		) {
+			expect(commit.has(TABLES_FILE)).toBe(true)
+			const files = readRefusingDataLayer(commit)
+			expect(() => readContractSources(files)).toThrow(ContractSourceError)
+		}
+	})
+
 	test('an unowned contract still has its tables read', () => {
 		expect(fetchedByControl(new Map(Object.entries(CLEAN_APPLICATION))).has(TABLES_FILE)).toBe(true)
 	})

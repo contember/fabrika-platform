@@ -2,11 +2,11 @@
 
 import { CHECKER_VERSION, ContractError, contractReaderInputs, ContractSourceError, readContractSource } from '@fabrika/check-0.7/contract'
 import { from07, OLDER_ACCESS_TABLES } from '../formats'
-import type { ContractReader } from '../readers'
+import { type ContractReader, onePhase } from '../readers'
 
 export const reader: ContractReader = {
 	checker: CHECKER_VERSION,
-	inputs: contractReaderInputs,
+	inputs: onePhase(contractReaderInputs),
 	read(files) {
 		try {
 			return { ok: true, contract: from07(readContractSource(files)), accessTables: OLDER_ACCESS_TABLES }

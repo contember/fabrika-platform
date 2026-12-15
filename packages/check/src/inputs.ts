@@ -24,6 +24,12 @@ const directoriesOf = (path: string): string[] => {
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
+/** Paths the graph is not followed into: each one it reaches is added to `held` instead of being asked for. */
+export interface HoldBack {
+	readonly holds: (path: string) => boolean
+	readonly held: Set<string>
+}
+
 /**
  * The paths the reader reads of the graphs of `entries` (`fabrika.contract.ts`, then `src/db/tables.ts`) that `files`
  * does not hold yet, among the paths that `exists` at the commit: each entry, every module the shell slice of each
@@ -32,10 +38,16 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
  * files a `tsconfig.json` extends. A module is followed only once its text is in `files`, so the caller reads the answer,
  * adds it to `files` and asks again until the answer is empty (`contractReaderInputs`).
  */
-export function sourceGraphInputs(files: ReadonlyMap<string, string>, exists: (path: string) => boolean, entries: readonly string[]): string[] {
+export function sourceGraphInputs(
+	files: ReadonlyMap<string, string>,
+	exists: (path: string) => boolean,
+	entries: readonly string[],
+	holdBack?: HoldBack,
+): string[] {
 	const needed = new Set<string>()
 	const want = (path: string): void => {
-		if (exists(path) && !files.has(path)) needed.add(path)
+		if (holdBack?.holds(path) === true) holdBack.held.add(path)
+		else if (exists(path) && !files.has(path)) needed.add(path)
 	}
 	want(BUNFIG_FILE)
 	const visited = new Set<string>()
@@ -59,7 +71,8 @@ export function sourceGraphInputs(files: ReadonlyMap<string, string>, exists: (p
 			const resolution = resolveRelative(exists, path, specifier)
 			const targets = resolution.kind === 'file' ? [resolution.path] : resolution.kind === 'missing' ? [] : resolution.paths
 			for (const target of targets) {
-				if (isSourceFile(target)) queue.push(target)
+				if (holdBack?.holds(target) === true) holdBack.held.add(target)
+				else if (isSourceFile(target)) queue.push(target)
 				else want(target)
 			}
 		}

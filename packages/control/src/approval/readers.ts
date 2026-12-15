@@ -3,7 +3,14 @@
 // the newest patch of `@fabrika/check`, bundled as an exact npm alias, so Control fetches no code at run time. An older
 // reader is imported only when an application pins its minor, so a cold start of Control evaluates none of them.
 
-import { accessTables, CHECKER_VERSION, ContractError, contractReaderInputs, ContractSourceError, readContractSources } from '@fabrika/check/contract'
+import {
+	accessTables,
+	CHECKER_VERSION,
+	ContractError,
+	contractReaderRequest,
+	ContractSourceError,
+	readContractSources,
+} from '@fabrika/check/contract'
 import type { SnapshotContract } from './formats'
 
 /** The package whose locked version is the application's framework release: every contract imports it. */
@@ -25,18 +32,34 @@ export type ReaderOutcome =
 	/** The reader refused the contract; only the number of problems leaves it, never the checkout's text. */
 	| { readonly ok: false; readonly problems: number }
 
+/**
+ * What a reader asks for next. `phase` grows as discovery moves to another graph (this release reads the contract's,
+ * then the tables'); the snapshot read bounds the rounds of each phase on its own.
+ */
+export interface ReaderInputs {
+	readonly paths: readonly string[]
+	readonly phase: number
+}
+
+/** An older release's `contractReaderInputs`, which discovers every graph at once: one phase. */
+export const onePhase = (inputs: (files: ReadonlyMap<string, string>, exists: (path: string) => boolean) => string[]): ContractReader['inputs'] =>
+(
+	files,
+	exists,
+) => ({ paths: inputs(files, exists), phase: 0 })
+
 /** One release's static reader. Any error it throws besides a refusal is unexpected and may quote the checkout. */
 export interface ContractReader {
 	/** The `@fabrika/check` release of the reader, which a snapshot records as its `checker`. */
 	readonly checker: string
-	/** The paths the reader needs that `files` does not hold yet (`contractReaderInputs` of its release). */
-	inputs(files: ReadonlyMap<string, string>, exists: (path: string) => boolean): string[]
+	/** The paths the reader needs that `files` does not hold yet (`contractReaderInputs` of its release), and its phase. */
+	inputs(files: ReadonlyMap<string, string>, exists: (path: string) => boolean): ReaderInputs
 	read(files: ReadonlyMap<string, string>): ReaderOutcome
 }
 
 const currentReader: ContractReader = {
 	checker: CHECKER_VERSION,
-	inputs: contractReaderInputs,
+	inputs: contractReaderRequest,
 	read(files) {
 		try {
 			// A contract that owns its database is read without `src/db/tables.ts` (ADR-0098).

@@ -7,7 +7,7 @@ import type { AccessChangeDto } from '@fabrika/control-contract'
 import { describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { classifyAccess } from '../approval/diff'
-import { readAccessSnapshot } from '../approval/read'
+import { readAccessSnapshot, SnapshotRefused } from '../approval/read'
 import type { AccessSnapshot } from '../approval/snapshot'
 import type { CommitFiles } from '../github/source/commit-files'
 import { frameworkLockfile } from './helpers/commits'
@@ -96,6 +96,20 @@ describe('reading an owned contract', () => {
 		const read = await readAccessSnapshot(source, '', 'notes', { applied: [{ name: '0001_notes.sql', checksum: 'a'.repeat(64) }] })
 		expect(read.contract?.database).toBe('owned')
 		expect(read.migrations).toEqual([])
+		expect(source.opened.filter((path) => NOT_READ.has(path))).toEqual([])
+	})
+
+	test('an owned contract that imports its tables is refused without reading them', async () => {
+		const importing = `import { tables } from './src/db/tables'\n${OWNED.replace("'/healthz'", 'tables')}`
+		expect(importing).toContain('c.health(tables)')
+		const source = commit(importing)
+		await expect(readAccessSnapshot(source, '', 'notes')).rejects.toEqual(new SnapshotRefused('contract-invalid', 1))
+		expect(source.opened.filter((path) => NOT_READ.has(path))).toEqual([])
+	})
+
+	test('a contract the reader refuses is reported without reading the tables', async () => {
+		const source = commit(edited("app: 'notes',", 'app: `notes${1}`,'))
+		await expect(readAccessSnapshot(source, '', 'notes')).rejects.toBeInstanceOf(SnapshotRefused)
 		expect(source.opened.filter((path) => NOT_READ.has(path))).toEqual([])
 	})
 
