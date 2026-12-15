@@ -29,6 +29,7 @@ import { readSandboxScripts, SANDBOX_SCRIPT_FILES } from '../sandbox/scripts'
 import type { ZeropsSourcePort, ZeropsSourceUploadInput } from '../source/port'
 import type { ZeropsAppConfig, ZeropsServiceSpec } from '../types'
 import { approvedContract } from './fixtures/access'
+import { OWNED_CONTRACT, OWNED_RUNTIME } from './fixtures/owned'
 import { FakeBox } from './sandbox-fake-box'
 
 const WORKSPACE = '0192f3a4-5b6c-7d8e-9f01-23456789abcd'
@@ -46,6 +47,8 @@ const PROXY_SOURCE = {
 }
 /** A pin of a release before dev sandboxes: its proxy cannot parse a sandbox entry. */
 const UNMARKED_PROXY_SOURCE = { ...PROXY_SOURCE, descriptor: await createZeropsArtifactSourceDescriptor('zerops:\n  - setup: proxy\n') }
+/** The authored setup of an application that owns its database: no build command of its own. */
+const OWNED_DESCRIPTOR = await createZeropsArtifactSourceDescriptor('zerops:\n  - setup: notesapi\n')
 const DESCRIPTOR = await createZeropsArtifactSourceDescriptor(
 	'zerops:\n  - setup: notesapi\n    build:\n      buildCommands: ["bun run build:web"]\n',
 )
@@ -724,6 +727,53 @@ describe('dev sandbox deploy', () => {
 		expect(outcome).toBeInstanceOf(Error)
 		await Bun.sleep(10)
 		expect(box.commands()).toContainEqual(['/bin/sh', `/var/lib/fabrika/bin/${(await readSandboxScripts()).version}/stop.sh`, 'build'])
+	})
+})
+
+describe('an application that owns its database in a dev environment', () => {
+	const ownedContract = { ...OWNED_CONTRACT, app: 'notes' }
+	const ownedConfig = (): ZeropsAppConfig => ({
+		...devConfig(),
+		target: {
+			...devConfig().target,
+			contract: ownedContract,
+			proxy: { upstream: 'notesapi:3000', ...contractProxyTable(ownedContract) },
+			runtime: { owned: OWNED_RUNTIME },
+		},
+	})
+	const ownedArtifact = (): ProviderEnvironment['artifact'] => ({
+		provider: 'zerops',
+		version: zeropsArtifactCodec.version,
+		payload: zeropsArtifactCodec.encode(compileFabrikaManifest(ownedConfig(), 'dev', OWNED_DESCRIPTOR)),
+	})
+	const REFUSAL =
+		"zerops: a dev environment runs in workspace sandboxes, which run no application that owns its database (database: 'owned', runtime.owned)"
+
+	test('its registration is refused before anything is created', async () => {
+		const { control, box } = harness()
+		const preparation = control.namespaces?.prepareRegistration
+		if (preparation === undefined) throw new Error('the Zerops provider prepares registrations')
+		await expect(preparation({
+			registration: {
+				app: { id: 'notes', source: { repoUrl: 'https://github.com/acme/notes', ref: 'main' } },
+				environment: devEnvironment({
+					target: { provider: 'zerops', version: zeropsStoredTargetCodec.version, payload: {} },
+					artifact: ownedArtifact(),
+				}),
+			},
+			signal: signal(),
+		})).rejects.toThrow(REFUSAL)
+		expect(box.requests).toEqual([])
+	})
+
+	test('a deploy is refused before any sandbox request, whichever of the artifact and the approval declares it', async () => {
+		const { control, box } = deployHarness()
+		const ownedArtifactOnly = devEnvironment({ artifact: ownedArtifact(), access: approvedContract(notesArtifact) })
+		const ownedApprovalOnly = devEnvironment({ access: approvedContract(ownedContract) })
+		for (const environment of [ownedArtifactOnly, ownedApprovalOnly]) {
+			await expect(control.deploy(deployInput(freshEvents(), { environment }))).rejects.toThrow(REFUSAL)
+		}
+		expect(box.requests).toEqual([])
 	})
 })
 
