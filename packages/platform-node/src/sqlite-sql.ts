@@ -85,17 +85,18 @@ export function lexSqlite(sql: string): { readonly tokens: SqlToken[]; readonly 
 	return { tokens, unterminated }
 }
 
-/** The characters SQLite's tokenizer skips between tokens; `\v` is an illegal token there, and U+FEFF part of a name. */
+/** The characters SQLite's tokenizer skips between tokens; U+FEFF is part of a name. */
 const TOKENIZER_SPACE: ReadonlySet<string> = new Set([' ', '\t', '\n', '\r', '\f'])
 
 /**
  * `sql` with every comment and run of space between tokens written as one space, and none at either end; strings and
  * quoted names stay byte for byte. Two texts with the same layout-free form are the same statement to SQLite, which
  * keeps a schema object's text as the runtime handed it over: workerd keeps a migration's comments, Lopata writes each
- * as a space. Space is what SQLite's tokenizer skips, and a text holding U+0000, where SQLite stops reading, stays whole.
+ * as a space. That holds for text without parameters, which no schema object holds. Space is what SQLite's tokenizer
+ * skips. A text holding U+0000, where SQLite stops reading, or `\v`, which SQLite skips only after another space, stays whole.
  */
 export function layoutFreeSqlite(sql: string): string {
-	if (sql.includes('\0')) return sql
+	if (sql.includes('\0') || sql.includes('\v')) return sql
 	let text = ''
 	let spaced = false
 	let index = 0

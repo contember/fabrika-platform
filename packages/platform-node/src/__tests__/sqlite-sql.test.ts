@@ -59,8 +59,9 @@ describe('the layout-free form of SQLite text', () => {
 	})
 
 	test('treats as space only what SQLite skips, and keeps what ends or changes the parse', () => {
-		expect(layoutFreeSqlite('WHEN NEW.a IS NOT﻿NULL')).not.toBe(layoutFreeSqlite('WHEN NEW.a IS NOT NULL'))
+		expect(layoutFreeSqlite('WHEN NEW.a IS NOT\uFEFFNULL')).not.toBe(layoutFreeSqlite('WHEN NEW.a IS NOT NULL'))
 		expect(layoutFreeSqlite('AFTER\vINSERT')).not.toBe(layoutFreeSqlite('AFTER INSERT'))
+		expect(layoutFreeSqlite('AFTER/**/\vINSERT')).not.toBe(layoutFreeSqlite('AFTER \vINSERT'))
 		expect(layoutFreeSqlite('SELECT 2 /*')).not.toBe(layoutFreeSqlite('SELECT 2'))
 		expect(layoutFreeSqlite('SELECT 2 /* a\0b */')).not.toBe(layoutFreeSqlite('SELECT 2'))
 	})
