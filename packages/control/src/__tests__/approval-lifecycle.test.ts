@@ -32,6 +32,7 @@ import { republishNamespace } from '../api/namespaces'
 import { deleteAppUseCase } from '../api/registry/apps'
 import type { RegistryUseCaseContext } from '../api/registry/context'
 import { deleteAppEnvUseCase } from '../api/registry/environments'
+import { toAppEnvDto } from '../api/registry/registration'
 import { getRunLogUseCase } from '../api/runs'
 import {
 	type ApprovalUseCaseContext,
@@ -3072,6 +3073,8 @@ describe('an application that owns its database (ADR-0098 rule 4)', () => {
 		await seed(w)
 		w.contract = OWNED
 		expect((await deploy(w, 'stage')).status).toBe('succeeded')
+		const stage = await w.db.registry.getAppEnv('notes', 'stage')
+		expect(stage === null ? null : toAppEnvDto(stage).accessMap?.ownsDatabase).toBe(true)
 		const refused = setEnvironmentProtectionUseCase(approvals(w, auth()), { appId: 'notes', env: 'stage', protected: true })
 		await expect(refused).rejects.toMatchObject({
 			httpStatus: 409,

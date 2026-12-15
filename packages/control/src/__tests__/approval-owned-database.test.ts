@@ -6,6 +6,7 @@ import type { ContractArtifact } from '@fabrika/auth-core'
 import type { AccessChangeDto } from '@fabrika/control-contract'
 import { describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { accessMap } from '../approval/access-map'
 import { classifyAccess } from '../approval/diff'
 import { readAccessSnapshot, SnapshotRefused } from '../approval/read'
 import type { AccessSnapshot } from '../approval/snapshot'
@@ -20,6 +21,13 @@ const withoutExports: ContractArtifact = { ...notesArtifact, exports: {} }
 const facts = (changes: readonly AccessChangeDto[]) => changes.map(({ effect, line, reason, rule }) => ({ effect, line, reason, rule }))
 const databaseLines = (baseline: ContractArtifact, candidate: ContractArtifact) =>
 	facts(classifyAccess(snapshot(baseline), snapshot(candidate)).changes.filter((change) => change.rule === 'application.database'))
+
+describe('owning the database in the access map', () => {
+	test('the map of an owned contract says so, on every view that shows it; an unowned one does not', () => {
+		expect(accessMap(owned(notesArtifact)).ownsDatabase).toBe(true)
+		expect('ownsDatabase' in accessMap(notesArtifact)).toBe(false)
+	})
+})
 
 describe('owning the database in the approval diff', () => {
 	test('declaring it is one application-level off-road line', () => {

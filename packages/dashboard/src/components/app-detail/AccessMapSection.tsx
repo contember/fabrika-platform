@@ -2,7 +2,7 @@ import { Link } from '@buzola/router'
 import { appEnvironmentId } from '@fabrika/auth-core'
 import type { AppEnvDto } from '../../lib/api'
 import type { RoleHolders } from '../../lib/role-holders'
-import { AccessMapView } from '../AccessMap'
+import { AccessMapView, showsAccessMap } from '../AccessMap'
 
 /**
  * One environment's published access read by role: `holders` counts who holds each role (null when IAM gave no count),
@@ -20,7 +20,7 @@ export function AccessMapSection({ env, people, holders = null }: { env: AppEnvD
 				{people && <Link to="people" params={{ app: appEnvironmentId(env.appId, env.env) }}>Who holds them</Link>}
 			</div>
 			<p className="section-note">What each role may do on {env.env}: the actions it holds, and the endpoints and data each one reaches.</p>
-			{map.roles.length > 0
+			{showsAccessMap(map)
 				? <AccessMapView map={map} holders={holders} />
 				: env.publishedRunId === null
 				? <p className="muted">No roles are published on {env.env} yet.</p>

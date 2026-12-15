@@ -8,6 +8,9 @@ const SHOWN_ENDPOINTS = 8
 
 const CALLER_LABELS: Readonly<Record<string, string>> = { human: 'people', machine: 'scripts' }
 
+/** What the access map shows: its roles, or the notice of an application that owns its database (ADR-0098). */
+export const showsAccessMap = (map: AccessMapDto): boolean => map.roles.length > 0 || map.ownsDatabase === true
+
 /**
  * A contract's access read by role: each role, then each action it holds with the endpoints and data it reaches. With
  * `holders`, each role also says how many hold it.
@@ -16,6 +19,7 @@ export function AccessMapView({ map, holders = null }: { map: AccessMapDto; hold
 	const actions = new Map(map.actions.map((action) => [action.action, action]))
 	return (
 		<>
+			{map.ownsDatabase === true && <p className="notice" role="status">This application owns its database; its data reach is not read.</p>}
 			{map.roles.map((role) => <RoleAccess key={role.role} role={role} actions={actions} holders={holders} />)}
 			{map.memberEndpoints.length > 0 && (
 				<details className="surface">

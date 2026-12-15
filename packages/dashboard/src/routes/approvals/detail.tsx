@@ -9,7 +9,7 @@ import {
 	type SubjectRow,
 } from '@fabrika/control-contract'
 import { useState } from 'react'
-import { AccessMapView } from '../../components/AccessMap'
+import { AccessMapView, showsAccessMap } from '../../components/AccessMap'
 import { CloserReview } from '../../components/CloserReview'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { DecisionFailureNotice, StepUpHint } from '../../components/DecisionFailureNotice'
@@ -125,7 +125,7 @@ export default createPage()
 
 				<PlanAwareChange approval={approval} />
 
-				{approval.accessMap !== undefined && approval.accessMap.roles.length > 0 && (
+				{approval.accessMap !== undefined && showsAccessMap(approval.accessMap) && (
 					<section>
 						<div className="section-head">
 							<Icon name="shield" size={15} />
