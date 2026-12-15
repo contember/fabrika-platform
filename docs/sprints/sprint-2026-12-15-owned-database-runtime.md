@@ -25,7 +25,7 @@ achieve three things on a Zerops test installation:
   - An RPC procedure's path is `<prefix>/<dotted.path>`, unless a public procedure declares its own `http.path`
     (`packages/app/src/contract/defaults.ts:354-360`).
   - A declaration-only (`defineContract`) RPC procedure is a JSON `POST` (`packages/app/src/contract/build.ts:1294`).
-- ✔ **The wire constants are public in `@fabrika/auth-core`** (`src/wire.ts:4,39,52`, exported at `src/index.ts`):
+- ✔ **The wire constants are public in `@fabrika/auth-core`** (`src/wire.ts:4,39,52`, exported at `src/index.ts:36`):
   `X-Fabrika-Token`, `X-Fabrika-Endpoint`, `X-Fabrika-Proxy-Secret`.
 - ✔ **The framework's answers to a proxied request.**
   - A request without the hop secret is a 403, except on a health row, which a direct probe reaches
@@ -101,6 +101,7 @@ description.
        - 403 without the hop secret, except on the health row;
        - 503 on a missing or disagreeing endpoint decision;
        - 404 when no row serves the method and path;
+       - 401 on a missing or invalid token while IAM's keys are available (`request-checks.ts:89-100`);
        - 403 on a caller or permission failure;
        - 503 when IAM's keys are unavailable;
        - 400 on a refused content type.
@@ -146,8 +147,9 @@ description.
 
 ### WU1 — The owned contract in the reader, Control and the checker (effort M)
 
-- **Problem.** No reader accepts `database: 'owned'`, and there is no helper a foreign runtime can use to honour the
-  proxy hop.
+- **Problem.** No reader accepts `database: 'owned'` (`packages/check/src/contract.ts:87-91` reads every contract with
+  its tables), and the hop checks a foreign runtime would need are internal to `@fabrika/app`
+  (`packages/app/src/implement/request-checks.ts:71-145`, `boot.ts:328-370`).
 - **Verify first.** `readContractSource` on a `defineContract` without tables: what does it refuse today?
 - **Scope.**
   - Seam items 1 and 2.
@@ -170,7 +172,7 @@ description.
     - a 403 without the hop secret;
     - a direct probe of the health row, admitted without either header;
     - a valid decision for another route, refused;
-    - a refused token;
+    - a 401 on a missing token and on an invalid one;
     - an admitted human request with the token's claims;
     - an admitted `app:<id>` request on an export row;
     - a refused start on a digest mismatch.
@@ -179,8 +181,9 @@ description.
 
 ### WU2 — The owned runtime on Zerops (effort M–L)
 
-- **Problem.** The Zerops deploy generates the run section of an application's `zerops.yaml`, and nothing runs an
-  application's own commands or bootstrap.
+- **Problem.** The Zerops deploy generates the run section of an application's `zerops.yaml` from the approved artifact
+  (`packages/provider-zerops/src/manifest.ts:481-504`), writes only the superuser database URL
+  (`manifest.ts:403-437`), and has no step that runs an application's own commands or bootstrap.
 - **Verify first.**
   - How the provider writes the run section and the application's variables today.
   - Whether a one-off command with the superuser can run in the application's project without becoming a variable of
