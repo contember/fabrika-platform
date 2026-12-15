@@ -536,9 +536,10 @@ export interface DataOperationDto {
 	 */
 	readonly importDump?: { readonly dump: string; readonly digest: string } | null
 	/**
-	 * Why the object refused a step of a restore's or an import's load into its clone: its refusal code (`schema_mismatch`,
-	 * say) and the table it named, or `null`. `null` for every other operation and while no step was refused; absent from
-	 * an older Control.
+	 * Why a restore's or an import's load into its clone was refused: the code the object refused a step with
+	 * (`schema_mismatch`, say) or Control's own (`holds_rows`, naming the first table that holds other rows than its
+	 * migrations wrote), and the table named, or `null`. `null` for every other operation and while nothing was refused;
+	 * absent from an older Control.
 	 */
 	readonly importRefusal?: { readonly code: string; readonly table: string | null } | null
 }

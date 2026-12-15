@@ -54,6 +54,7 @@ export {
 	type DataOperationRow,
 	type DataOperationState,
 	type DataOperationStep,
+	type ImportRefusal,
 	type MaintenanceMode,
 	type OperationImport,
 	recoveryResolution,

@@ -208,8 +208,8 @@ function directValue(value: unknown): OpsDumpValue {
 }
 
 /** A table read straight from the database: its rowid, then every column, in rowid order. */
-function directRows(target: Harness, table: string): string[] {
-	const rows = target.reader.query<Record<string, unknown>, []>(`select rowid as "__rowid", * from "${table}" order by rowid`).all()
+function directRows(target: Harness, table: string, columns = '*'): string[] {
+	const rows = target.reader.query<Record<string, unknown>, []>(`select rowid as "__rowid", ${columns} from "${table}" order by rowid`).all()
 	return rows.map((row) => encodeOpsDumpRow(Object.values(row).map(directValue)))
 }
 
@@ -243,6 +243,8 @@ async function partsOf(target: Harness, table: string, rows: number): Promise<St
 	expect(lines(data).filter((line) => decodeOpsDumpLine(line)?.table === table)).toHaveLength(rows)
 	const hash = foldOpsTableHash(OPS_EMPTY_TABLE_HASH, directRows(target, table))
 	expect(manifest.tables.find((item) => item.name === table)).toEqual({ name: table, rows, hash })
+	// Without a volatile column, the stable hash the parts answer is the hash; the manifest carries none.
+	expect(acks.flatMap((ack) => ack.tables).find((item) => item.name === table)).toEqual({ name: table, rows, hash, stableHash: hash })
 	return parts
 }
 
@@ -546,7 +548,7 @@ describe('a consistent dump holds one state of the database', () => {
 		expect(again).toBe(first)
 		expect(created).toHaveLength(1)
 		const manifest = await complete(counted, consistent, again, [ack])
-		expect(manifest.tables).toEqual(ack.tables)
+		expect(manifest.tables).toEqual(ack.tables.map(({ name, rows, hash }) => ({ name, rows, hash })))
 	})
 
 	test('a begin retried after a data-only migration is refused, and the first upload can no longer complete', async () => {
@@ -729,6 +731,32 @@ describe('reading a table', () => {
 			rows: 2,
 			hash: foldOpsTableHash(OPS_EMPTY_TABLE_HASH, rows),
 		})
+	})
+
+	test('a column whose default is the time stays out of the stable hash the parts answer, folded across parts', async () => {
+		const target = await harness()
+		target.database.run(`CREATE TABLE stamped (id INTEGER PRIMARY KEY, n INTEGER, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))`)
+		target.database.run(`WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 60000) INSERT INTO stamped (n) SELECT i FROM s`)
+		const { manifest, acks } = await dump(target, consistent)
+		expect(acks.length).toBeGreaterThan(1)
+		const hash = foldOpsTableHash(OPS_EMPTY_TABLE_HASH, directRows(target, 'stamped'))
+		const stableHash = foldOpsTableHash(OPS_EMPTY_TABLE_HASH, directRows(target, 'stamped', 'id, n'))
+		expect(stableHash).not.toBe(hash)
+		expect(acks.flatMap((ack) => ack.tables).find((table) => table.name === 'stamped')).toEqual({ name: 'stamped', rows: 60_000, hash, stableHash })
+		expect(manifest.tables.find((table) => table.name === 'stamped')).toEqual({ name: 'stamped', rows: 60_000, hash })
+	}, 60_000)
+
+	test("a cursor without a stable hash, an older release's, leaves its table without one; the tables after it state theirs", async () => {
+		const target = await harness()
+		target.database.run(`WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 60000) INSERT INTO loose (k, v) SELECT 'k', i FROM s`)
+		const uploadId = await begin(target, consistent)
+		const first = await part(target, consistent, uploadId, 1, null)
+		if (first.next === null) throw new Error('the rows fit one part')
+		const { stableHash: _dropped, ...older } = first.next
+		const second = await part(target, consistent, uploadId, 2, older)
+		const finished = new Map(second.tables.map((table) => [table.name, table]))
+		expect(finished.get(older.table)?.stableHash).toBeUndefined()
+		expect(finished.get('sqlite_sequence')?.stableHash).toBe(OPS_EMPTY_TABLE_HASH)
 	})
 
 	test("a table at workerd's 100 columns, two result columns each, dumps in several statements over the same rows", async () => {

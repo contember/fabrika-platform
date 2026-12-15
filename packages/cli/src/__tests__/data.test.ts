@@ -283,10 +283,10 @@ describe('env maintenance', () => {
 		}
 		fakeControl({ result: failed })
 		const { err } = await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV))
-		expect(err.split('\n')[0]).toBe('the clone refused the import: part_mismatch (table notes)')
+		expect(err.split('\n')[0]).toBe('the import was refused: part_mismatch (table notes)')
 		fakeControl({ result: { ...failed, importRefusal: { code: 'schema_mismatch', table: null } } })
 		expect((await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV))).err.split('\n')[0]).toBe(
-			'the clone refused the import: schema_mismatch',
+			'the import was refused: schema_mismatch',
 		)
 		for (const importRefusal of [{ code: 'Schema Mismatch', table: null }, { code: 'part_mismatch', table: 'no\x1b[2Jtes' }]) {
 			fakeControl({ result: { ...failed, importRefusal } })
@@ -359,7 +359,7 @@ describe('env operations', () => {
 		const running = { ...OPERATION, id: '0192c4a0-0000-7000-8000-000000000000', importRefusal: { code: 'part_mismatch', table: 'notes' } }
 		fakeControl({ result: { items: [failed, running], nextCursor: null } })
 		const { err } = await captureOutput(() => runEnvCli('operations', ['notes', 'prod'], CONTROL_ENV))
-		expect(err).toBe(`${OPERATION.id}: the clone refused the import: schema_mismatch`)
+		expect(err).toBe(`${OPERATION.id}: the import was refused: schema_mismatch`)
 	})
 
 	test('an empty list prints no row and says so on stderr; --json still prints the result', async () => {

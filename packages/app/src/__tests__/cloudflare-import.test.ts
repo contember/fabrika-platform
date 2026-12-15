@@ -509,8 +509,8 @@ describe('a consistent backup', () => {
 		// The same rows hash as an export of them states: the seeded source's own manifest.
 		const employees = manifest.tables.find((table) => table.name === 'employees')
 		if (employees === undefined) throw new Error('the dump lists no employees')
-		expect(first?.seeded).toContainEqual({ name: 'employees', rows: 2, hash: employees.hash })
-		expect(first?.seeded).toContainEqual({ name: 'notes', rows: 0, hash: OPS_EMPTY_TABLE_HASH })
+		expect(first?.seeded).toContainEqual({ name: 'employees', rows: 2, hash: employees.hash, stableHash: employees.hash })
+		expect(first?.seeded).toContainEqual({ name: 'notes', rows: 0, hash: OPS_EMPTY_TABLE_HASH, stableHash: OPS_EMPTY_TABLE_HASH })
 		expect(first?.seeded?.find((table) => table.name === 'fabrika_migrations')?.rows).toBe(ledger)
 		expect(first?.seeded?.map((table) => table.name)).not.toContain('fabrika_job_leases')
 		expect(again).toEqual(first)
@@ -1193,10 +1193,16 @@ describe('the schema description', () => {
 		const plan = planOf(storage)
 		const byName = new Map(plan.map((table) => [table.name, table]))
 
-		expect(byName.get('employees')).toEqual({ name: 'employees', keyset: 'id', columns: ['id', 'name', 'manager_id'], deferred: ['manager_id'] })
+		expect(byName.get('employees')).toEqual({
+			name: 'employees',
+			keyset: 'id',
+			columns: ['id', 'name', 'manager_id'],
+			deferred: ['manager_id'],
+			volatile: [],
+		})
 		expect(byName.get('teams')?.deferred).toEqual(['lead_id'])
 		expect(byName.get('members')?.deferred).toEqual(['team_id'])
-		expect(byName.get('audit')).toEqual({ name: 'audit', keyset: 'rowid', columns: ['at', 'what'], deferred: [] })
+		expect(byName.get('audit')).toEqual({ name: 'audit', keyset: 'rowid', columns: ['at', 'what'], deferred: [], volatile: [] })
 		expect(byName.get('notes')?.deferred).toEqual([])
 		expect(plan.map((table) => table.name).indexOf('notes')).toBeLessThan(plan.map((table) => table.name).indexOf('sqlite_sequence'))
 	})
@@ -1266,8 +1272,11 @@ describe('a dump the producer wrote', () => {
 		return await response.json()
 	}
 
-	/** Every export step as Control drives them, into `bucket`: begin, the parts from cursor to cursor, complete. */
-	async function exportAll(storage: SqliteStorage, bucket: unknown): Promise<OpsDumpManifest> {
+	/**
+	 * Every export step as Control drives them, into `bucket`: begin, the parts from cursor to cursor, complete. The
+	 * manifest, and the tables the parts answered, which Control records.
+	 */
+	async function exportAll(storage: SqliteStorage, bucket: unknown): Promise<{ manifest: OpsDumpManifest; answered: OpsDumpTable[] }> {
 		const scope: OpsExportScope = { object: SOURCE.object, generation: GENERATION, consistent: true, dump: SOURCE.dump }
 		const recovery = {
 			getCurrentBookmark: () => Promise.resolve('bookmark-0001'),
@@ -1303,7 +1312,7 @@ describe('a dump the producer wrote', () => {
 			),
 		)
 		if (completed === null) throw new Error('complete did not answer its acknowledgement')
-		return completed.manifest
+		return { manifest: completed.manifest, answered: acks.flatMap((ack) => ack.tables) }
 	}
 
 	test('imports what the export wrote and verifies equal to its source', async () => {
@@ -1311,7 +1320,7 @@ describe('a dump the producer wrote', () => {
 		envs.push(testEnv)
 		const bucket = testEnv.env['FILES']
 		const source = await sourceDatabase()
-		const manifest = await exportAll(source.storage, bucket)
+		const { manifest } = await exportAll(source.storage, bucket)
 		const target: Target = { ...freshTarget(new Map()), bucket }
 
 		const verified = await importAll(target)
@@ -1322,6 +1331,42 @@ describe('a dump the producer wrote', () => {
 		expect(one(target.storage, `SELECT CAST(big AS TEXT) FROM notes WHERE id = 4`)).toBe(BEYOND_DOUBLE)
 		expect(one(target.storage, `SELECT typeof(body) || hex(body) FROM notes WHERE id = 4`)).toBe('text80')
 		expect(one(target.storage, `SELECT seq FROM sqlite_sequence WHERE name = 'notes'`)).toBe(12)
+	})
+
+	test('a seed whose column defaults to the time differs between two runs of the migrations, and states the same stable hash on both', async () => {
+		const testEnv = await createTestEnv({ bindings: { FILES: 'r2' } })
+		envs.push(testEnv)
+		const bucket = testEnv.env['FILES']
+		const seed =
+			`CREATE TABLE statuses (id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
+INSERT INTO statuses (name) VALUES ('open'), ('closed');
+INSERT INTO employees (id, name) VALUES (100, 'seed');`
+		const seeding = release([...APP_MIGRATIONS, { name: '0004_seed.sql', sql: seed }])
+		const serving = objectStorage()
+		await migrateSqlite(
+			{ exec: (query, ...bindings) => serving.storage.sql.exec(query, ...bindings), transactionSync: (fn) => serving.storage.transactionSync(fn) },
+			seeding,
+		)
+		const { manifest, answered } = await exportAll(serving.storage, bucket)
+		// The clone's migrations run milliseconds later, so the seed's `created_at` takes another value there.
+		await Bun.sleep(5)
+		const target: Target = { ...freshTarget(new Map(), { migrations: seeding }), bucket }
+
+		const begun = parseOpsImportBeginAck((await step(target, { ...scope(), step: 'begin', seeded: true })).body)
+
+		const held = new Map(answered.map((table) => [table.name, table]))
+		const written = new Map((begun?.seeded ?? []).map((table) => [table.name, table]))
+		const statuses = { held: held.get('statuses'), written: written.get('statuses') }
+		expect(statuses.written?.rows).toBe(2)
+		expect(statuses.written?.hash).not.toBe(statuses.held?.hash)
+		expect(statuses.written?.stableHash).toMatch(/^[0-9a-f]{64}$/)
+		expect(statuses.written?.stableHash).toBe(statuses.held?.stableHash)
+		// A table without such a column states its full hash twice, on both sides.
+		const employees = { held: held.get('employees'), written: written.get('employees') }
+		expect(employees.written).toEqual(employees.held)
+		expect(employees.held?.stableHash).toBe(employees.held?.hash)
+		// The manifest stays what an older release's importer reads: the stable hashes are Control's alone.
+		expect(manifest.tables.every((table) => !('stableHash' in table))).toBe(true)
 	})
 })
 

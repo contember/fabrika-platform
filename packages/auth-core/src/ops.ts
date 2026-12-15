@@ -667,6 +667,89 @@ export function foldOpsTableHash(hash: string, rows: Iterable<string>): string {
 	return current
 }
 
+/**
+ * A declared `DEFAULT` (`PRAGMA table_xinfo`'s `dflt_value`) whose value differs between two runs: a `CURRENT_*`
+ * keyword, a call of `random` or `randomblob`, or a call of a date and time function that reads the clock: its time
+ * value absent, or the literal `'now'`, `'subsec'` or `'subsecond'` alone. A migration that inserts a row without naming
+ * such a column writes another value on every run. A time value any expression computes, a fixed date and a default
+ * that does not scan are not: a column missed here refuses an import, while one counted wrongly would hide an edit of it.
+ */
+export function opsVolatileDefault(declared: string | null): boolean {
+	const tokens = declared === null ? null : sqlTokens(declared)
+	if (tokens === null) return false
+	return tokens.some((token, index) => {
+		if (token.kind !== 'name') return false
+		const name = asciiLower(token.text)
+		if (!token.quoted && CURRENT_KEYWORDS.includes(name)) return true
+		if (tokens[index + 1]?.kind !== 'open') return false
+		if (RANDOM_FUNCTIONS.includes(name)) return true
+		const clock = CLOCK_FUNCTIONS.get(name)
+		const args = clock === undefined ? null : callArguments(tokens, index + 1)
+		if (clock === undefined || args === null) return false
+		return clock.timeValues.some((position) => {
+			const arg = args[position]
+			if (arg === undefined) return clock.absentReadsClock
+			const [only] = arg
+			return arg.length === 1 && only !== undefined && readsClock(only)
+		})
+	})
+}
+
+const CURRENT_KEYWORDS: readonly string[] = ['current_timestamp', 'current_date', 'current_time']
+const RANDOM_FUNCTIONS: readonly string[] = ['random', 'randomblob']
+/** Each date and time function: the positions of its time values, and whether an absent one reads the clock. */
+const CLOCK_FUNCTIONS: ReadonlyMap<string, { readonly timeValues: readonly number[]; readonly absentReadsClock: boolean }> = new Map([
+	['date', { timeValues: [0], absentReadsClock: true }],
+	['time', { timeValues: [0], absentReadsClock: true }],
+	['datetime', { timeValues: [0], absentReadsClock: true }],
+	['julianday', { timeValues: [0], absentReadsClock: true }],
+	['unixepoch', { timeValues: [0], absentReadsClock: true }],
+	['strftime', { timeValues: [1], absentReadsClock: true }],
+	['timediff', { timeValues: [0, 1], absentReadsClock: false }],
+])
+
+/** The time values SQLite reads as the current time, in any case. */
+const CLOCK_TIME_VALUES: readonly string[] = ['now', 'subsec', 'subsecond']
+
+/** A string literal, or a double-quoted one, which SQLite reads as a string where no column of that name exists. */
+function readsClock(token: SqlToken): boolean {
+	return (token.kind === 'string' || (token.kind === 'name' && token.quoted)) && CLOCK_TIME_VALUES.includes(asciiLower(token.text))
+}
+
+/** The tokens of each top-level argument of the call whose `(` is at `open`; `null` when it does not close. */
+function callArguments(tokens: readonly SqlToken[], open: number): SqlToken[][] | null {
+	const args: SqlToken[][] = []
+	let current: SqlToken[] = []
+	let depth = 0
+	for (let index = open + 1; index < tokens.length; index++) {
+		const token = tokens[index]
+		if (token === undefined) break
+		if (token.kind === 'close' && depth === 0) {
+			if (current.length > 0 || args.length > 0) args.push(current)
+			return args
+		}
+		if (token.kind === 'comma' && depth === 0) {
+			args.push(current)
+			current = []
+			continue
+		}
+		if (token.kind === 'open') depth++
+		if (token.kind === 'close') depth--
+		current.push(token)
+	}
+	return null
+}
+
+/**
+ * A row without the columns of `table.volatile`, the rowid kept: what a table's stable hash folds, so two migrations of
+ * the same seed at different times hash alike. A table without such a column answers the row itself.
+ */
+export function opsStableRow(table: OpsDumpTablePlan, row: readonly OpsDumpValue[]): readonly OpsDumpValue[] {
+	if (table.volatile.length === 0) return row
+	const volatile = new Set(table.volatile)
+	return row.filter((_, index) => index === 0 || !volatile.has(table.columns[index - 1] ?? ''))
+}
+
 /** A column as `PRAGMA table_xinfo` describes it. */
 export interface OpsDumpSchemaColumn {
 	readonly name: string
@@ -677,6 +760,8 @@ export interface OpsDumpSchemaColumn {
 	readonly primaryKey: number
 	/** A generated column (`hidden` 2 or 3), which a dump does not carry. */
 	readonly generated: boolean
+	/** Whether its declared `DEFAULT` is a time or a random value (`opsVolatileDefault`). */
+	readonly volatileDefault: boolean
 }
 
 /** An index as `PRAGMA index_list` and `PRAGMA index_xinfo` (its key columns) describe it. */
@@ -731,6 +816,8 @@ export interface OpsDumpTablePlan {
 	readonly columns: readonly string[]
 	/** The columns of the foreign keys inside a cycle, which a part writes `NULL` and the link pass sets, in declaration order. */
 	readonly deferred: readonly string[]
+	/** The columns whose declared `DEFAULT` is a time or a random value, which a stable hash leaves out, in declaration order. */
+	readonly volatile: readonly string[]
 }
 
 /** The tables of a dump in load order: every parent outside a table's own cycle comes before it. */
@@ -772,6 +859,7 @@ export function planOpsDump(schema: OpsDumpSchema): OpsDumpPlan | OpsDataRefusal
 			keyset,
 			columns: table.columns.filter((column) => !column.generated).map((column) => column.name),
 			deferred: deferred.map((column) => column.name),
+			volatile: table.columns.filter((column) => !column.generated && column.volatileDefault).map((column) => column.name),
 		})
 	}
 	return { tables: plans }
@@ -784,6 +872,8 @@ export interface OpsDumpCursor {
 	readonly after: string | null
 	readonly rows: number
 	readonly hash: string
+	/** The stable hash folded so far; absent from a cursor of a release before it, whose dump states none for the table. */
+	readonly stableHash?: string
 }
 
 /** A table a dump holds, with its exact row count and its hash. */
@@ -791,6 +881,11 @@ export interface OpsDumpTable {
 	readonly name: string
 	readonly rows: number
 	readonly hash: string
+	/**
+	 * The hash of the same rows without the columns of the plan's `volatile` (`opsStableRow`), which equals `hash` for a
+	 * table without one. Absent from a dump or an answer of a release before it.
+	 */
+	readonly stableHash?: string
 }
 
 /** A part of a dump's data object: its number from 1, its size in bytes and the SHA-256 hex of its bytes. */
@@ -1069,11 +1164,13 @@ export interface OpsImportBeginAck {
 	readonly seeded?: readonly OpsSeededTable[]
 }
 
-/** A table, how many rows the migrations wrote into it, and their hash as an export's manifest states a table's. */
+/** A table, how many rows the migrations wrote into it, and their hashes as an export's manifest states a table's. */
 export interface OpsSeededTable {
 	readonly name: string
 	readonly rows: number
 	readonly hash: string
+	/** As `OpsDumpTable.stableHash`; absent from an answer of a release before it. */
+	readonly stableHash?: string
 }
 
 /**
@@ -1171,7 +1268,11 @@ function readSeededTable(value: unknown): OpsSeededTable | null {
 	const name = readMatch(prop(value, 'name'), TABLE_NAME)
 	const rows = readCount(prop(value, 'rows'))
 	const hash = readMatch(prop(value, 'hash'), SHA256_HEX)
-	return exactKeys(value, ['name', 'rows', 'hash']) && name !== null && rows !== null && hash !== null ? { name, rows, hash } : null
+	const stableHash = readStableHash(value, rows)
+	if (!exactKeys(value, ['name', 'rows', 'hash', ...stableKey(value)]) || name === null || rows === null || hash === null || stableHash === null) {
+		return null
+	}
+	return { name, rows, hash, ...stableHash }
 }
 
 export function parseOpsImportPartAck(body: unknown): OpsImportPartAck | null {
@@ -1711,15 +1812,28 @@ function readRowValues(raw: unknown): OpsDumpValue[] | null {
 }
 
 function readCursor(value: unknown): OpsDumpCursor | null {
-	if (!exactKeys(value, ['table', 'after', 'rows', 'hash'])) return null
+	if (!exactKeys(value, ['table', 'after', 'rows', 'hash', ...stableKey(value)])) return null
 	const table = readMatch(prop(value, 'table'), TABLE_NAME)
 	const after = readNullable(prop(value, 'after'), readRowid)
 	const rows = readCount(prop(value, 'rows'))
 	const hash = readMatch(prop(value, 'hash'), SHA256_HEX)
-	if (table === null || after === undefined || rows === null || hash === null) return null
+	const stableHash = readStableHash(value, rows)
+	if (table === null || after === undefined || rows === null || hash === null || stableHash === null) return null
 	// Before a table's first row nothing is folded; past a row, at least that row is.
 	if ((after === null) !== (rows === 0) || (rows === 0 && hash !== OPS_EMPTY_TABLE_HASH)) return null
-	return { table, after, rows, hash }
+	return { table, after, rows, hash, ...stableHash }
+}
+
+/** `['stableHash']` when `value` names one, so the exact-keys check admits the optional key. */
+function stableKey(value: unknown): readonly string[] {
+	return hasKey(value, 'stableHash') ? ['stableHash'] : []
+}
+
+/** An optional stable hash: `{}` without one, `null` when it does not parse or a table of no rows states another than the empty one. */
+function readStableHash(value: unknown, rows: number | null): { readonly stableHash?: string } | null {
+	if (!hasKey(value, 'stableHash')) return {}
+	const stableHash = readMatch(prop(value, 'stableHash'), SHA256_HEX)
+	return stableHash === null || (rows === 0 && stableHash !== OPS_EMPTY_TABLE_HASH) ? null : { stableHash }
 }
 
 function readRowid(value: unknown): string | null {
@@ -1733,12 +1847,13 @@ function readTables(value: unknown): readonly OpsDumpTable[] | null {
 }
 
 function readDumpTable(value: unknown): OpsDumpTable | null {
-	if (!exactKeys(value, ['name', 'rows', 'hash'])) return null
+	if (!exactKeys(value, ['name', 'rows', 'hash', ...stableKey(value)])) return null
 	const name = readMatch(prop(value, 'name'), TABLE_NAME)
 	const rows = readCount(prop(value, 'rows'))
 	const hash = readMatch(prop(value, 'hash'), SHA256_HEX)
-	if (name === null || rows === null || hash === null || (rows === 0 && hash !== OPS_EMPTY_TABLE_HASH)) return null
-	return { name, rows, hash }
+	const stableHash = readStableHash(value, rows)
+	if (name === null || rows === null || hash === null || stableHash === null || (rows === 0 && hash !== OPS_EMPTY_TABLE_HASH)) return null
+	return { name, rows, hash, ...stableHash }
 }
 
 function readDumpPart(value: unknown): OpsDumpPart | null {
@@ -1940,6 +2055,7 @@ function describeColumns(query: OpsDumpSchemaQuery, table: string): OpsDumpSchem
 			notNull: schemaFlag(row['notnull']),
 			primaryKey: schemaInteger(row['pk']),
 			generated: hidden === 2 || hidden === 3,
+			volatileDefault: opsVolatileDefault(typeof row['dflt_value'] === 'string' ? row['dflt_value'] : null),
 		}
 	})
 }
@@ -1983,7 +2099,8 @@ function describeForeignKeys(query: OpsDumpSchemaQuery, table: string, initially
 
 type SqlToken =
 	| { readonly kind: 'name'; readonly text: string; readonly quoted: boolean }
-	| { readonly kind: 'open' | 'close' | 'other' }
+	| { readonly kind: 'string'; readonly text: string }
+	| { readonly kind: 'open' | 'close' | 'comma' | 'other' }
 
 const WORD_CHAR = /[A-Za-z0-9_$\u0080-\uffff]/
 
@@ -2014,7 +2131,7 @@ export function checkNamesOf(sql: string): string[] | null {
 	return names
 }
 
-/** `sql` as words, quoted identifiers and parentheses; string literals, comments and whitespace dropped. */
+/** `sql` as words, quoted identifiers, string literals, parentheses and commas; comments and whitespace dropped. */
 function sqlTokens(sql: string): SqlToken[] | null {
 	const tokens: SqlToken[] = []
 	let index = 0
@@ -2043,7 +2160,7 @@ function sqlTokens(sql: string): SqlToken[] | null {
 				end = next + 1
 				break
 			}
-			if (char !== "'") tokens.push({ kind: 'name', text, quoted: true })
+			tokens.push(char === "'" ? { kind: 'string', text } : { kind: 'name', text, quoted: true })
 			index = end
 		} else if (WORD_CHAR.test(char)) {
 			let end = index + 1
@@ -2053,6 +2170,7 @@ function sqlTokens(sql: string): SqlToken[] | null {
 		} else {
 			if (char === '(') tokens.push({ kind: 'open' })
 			else if (char === ')') tokens.push({ kind: 'close' })
+			else if (char === ',') tokens.push({ kind: 'comma' })
 			else if (!/\s/.test(char)) tokens.push({ kind: 'other' })
 			index++
 		}

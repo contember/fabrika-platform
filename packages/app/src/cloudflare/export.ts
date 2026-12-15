@@ -4,6 +4,7 @@
 
 import {
 	encodeOpsDumpLine,
+	encodeOpsDumpRow,
 	foldOpsTableHash,
 	OPS_DATA_REFUSED_STATUS,
 	OPS_DUMP_FORMAT,
@@ -27,6 +28,7 @@ import {
 	type OpsExportRequest,
 	type OpsExportScope,
 	type OpsPublishedState,
+	opsStableRow,
 	type OpsStaleRefusal,
 	parseOpsExportBeginAck,
 	parseOpsExportCompleteAck,
@@ -233,7 +235,8 @@ async function complete(source: ExportSource, step: OpsExportComplete): Promise<
 		contractDigest: source.contractDigest,
 		ddl,
 		migrations,
-		tables: step.tables,
+		// The stable hashes stay Control's: an older release's importer refuses a manifest table with a key it does not know.
+		tables: step.tables.map(({ name, rows, hash }) => ({ name, rows, hash })),
 		parts: step.parts.map(({ part, size, sha256 }) => ({ part, size, sha256 })),
 	}
 	const ack = parseOpsExportCompleteAck({ step: 'complete', manifest })
@@ -328,16 +331,20 @@ function call(target: unknown, name: string): (...args: unknown[]) => unknown {
 // Reading: keyset pages of whole rows within the part's bounds.
 
 function fresh(table: string): OpsDumpCursor {
-	return { table, after: null, rows: 0, hash: OPS_EMPTY_TABLE_HASH }
+	return { table, after: null, rows: 0, hash: OPS_EMPTY_TABLE_HASH, stableHash: OPS_EMPTY_TABLE_HASH }
 }
 
-/** A row read for the part: its table, its rowid, and its line with the newline, where its canonical encoding starts at `rowStart`. */
+/**
+ * A row read for the part: its table, its rowid, and its line with the newline, where its canonical encoding starts at
+ * `rowStart`; `stable` is the encoding of its stable row, `null` when the table has no volatile column and it is the row.
+ */
 interface ReadRow {
 	readonly kind: 'row'
 	readonly table: string
 	readonly rowid: string
 	readonly line: Uint8Array
 	readonly rowStart: number
+	readonly stable: string | null
 }
 
 /** A table read to its end. */
@@ -390,7 +397,8 @@ function collect(storage: Storage, tables: readonly OpsDumpTablePlan[], start: O
 				if (rows + 1 > OPS_DUMP_PART_MAX_ROWS || raw + line.byteLength > OPS_DUMP_PART_MAX_RAW_BYTES) {
 					return rows === 0 ? { refused: 'row_too_large', table: table.name } : { items, breaker: table.name }
 				}
-				items.push({ kind: 'row', table: table.name, rowid, line, rowStart })
+				const stable = table.volatile.length === 0 ? null : encodeOpsDumpRow(opsStableRow(table, values))
+				items.push({ kind: 'row', table: table.name, rowid, line, rowStart, stable })
 				after = rowid
 				rows++
 				raw += line.byteLength
@@ -447,7 +455,10 @@ interface Settled {
 	readonly next: OpsDumpCursor | null
 }
 
-/** Folds the part's first `count` rows into their tables' hashes from `start`; only the rows the part keeps are hashed. */
+/**
+ * Folds the part's first `count` rows into their tables' hashes from `start`; only the rows the part keeps are hashed.
+ * A cursor without a stable hash, from a release before it, leaves its table without one.
+ */
 function settle(start: OpsDumpCursor, collected: Collected, count: number): Settled {
 	const decoder = new TextDecoder()
 	const finished: OpsDumpTable[] = []
@@ -456,14 +467,20 @@ function settle(start: OpsDumpCursor, collected: Collected, count: number): Sett
 	let kept = 0
 	for (const item of collected.items) {
 		if (item.kind === 'end') {
-			const { rows, hash } = at(cursor, item.table)
-			finished.push({ name: item.table, rows, hash })
+			const { rows, hash, stableHash } = at(cursor, item.table)
+			finished.push({ name: item.table, rows, hash, ...(stableHash === undefined ? {} : { stableHash }) })
 		} else if (kept === count) {
 			return { finished, next: at(cursor, item.table) }
 		} else {
 			const row = decoder.decode(item.line.subarray(item.rowStart, item.line.byteLength - '}\n'.length))
 			const before = at(cursor, item.table)
-			cursor = { table: item.table, after: item.rowid, rows: before.rows + 1, hash: foldOpsTableHash(before.hash, [row]) }
+			const hash = foldOpsTableHash(before.hash, [row])
+			const stableHash = before.stableHash === undefined
+				? undefined
+				: item.stable === null
+				? foldOpsTableHash(before.stableHash, [row])
+				: foldOpsTableHash(before.stableHash, [item.stable])
+			cursor = { table: item.table, after: item.rowid, rows: before.rows + 1, hash, ...(stableHash === undefined ? {} : { stableHash }) }
 			kept++
 		}
 	}

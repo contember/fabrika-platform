@@ -107,6 +107,20 @@ async function readManifest(
 	return readOpsDumpManifest(text) ?? 'invalid'
 }
 
+/**
+ * The manifest's tables, each with the stable hash the export's recorded part answers stated for the same name, count
+ * and hash. The manifest carries none, so an older release's importer still reads it (ADR-0070 §4).
+ */
+export function withStableHashes(manifest: readonly OpsDumpTable[], recorded: readonly OpsDumpTable[]): OpsDumpTable[] {
+	const answered = new Map(recorded.map((table) => [table.name, table]))
+	return manifest.map(({ name, rows, hash }) => {
+		const answer = answered.get(name)
+		return answer?.rows === rows && answer.hash === hash && answer.stableHash !== undefined
+			? { name, rows, hash, stableHash: answer.stableHash }
+			: { name, rows, hash }
+	})
+}
+
 /** The same migrations, bundle, name and checksum, in any order. */
 function sameLedger(a: readonly OpsMigration[], b: readonly OpsMigration[]): boolean {
 	const key = (row: OpsMigration): string => JSON.stringify([row.bundle, row.name, row.checksum])
@@ -120,11 +134,12 @@ const MIGRATION_LEDGER = 'fabrika_migrations'
 
 /**
  * The tables where the serving object holds other rows than its migrations wrote (ADR-0099): its backup's manifest
- * against what `begin` found the same migrations wrote into the clone, by count and hash, the ledger by count only. A
- * table counts unless it is one of the framework's bookkeeping tables; a table on one side only is empty on the other.
- * Any difference is refused, fewer rows and an edited row included: the import replaces what the object holds, and
- * Control cannot tell an edit from data. A migration that writes other rows on every run (a random or a time value)
- * therefore refuses every import.
+ * against what `begin` found the same migrations wrote into the clone, by count and hash, the ledger by count only. The
+ * stable hashes are compared when both sides state one, so a column whose declared `DEFAULT` is a time or a random value
+ * does not count; the full hashes otherwise. A table counts unless it is one of the framework's bookkeeping tables; a
+ * table on one side only is empty on the other. Any difference is refused, fewer rows and an edited row included: the
+ * import replaces what the object holds, and Control cannot tell an edit from data. A migration that writes a time or a
+ * random value it names itself therefore refuses every import.
  */
 export function rowsBeyondMigrations(backup: readonly OpsDumpTable[], seeded: readonly OpsSeededTable[]): string[] {
 	const counted = (tables: readonly OpsSeededTable[]): Map<string, OpsSeededTable> =>
@@ -136,7 +151,10 @@ export function rowsBeyondMigrations(backup: readonly OpsDumpTable[], seeded: re
 		const left = held.get(name)
 		const right = written.get(name)
 		if ((left?.rows ?? 0) !== (right?.rows ?? 0)) return true
-		return name !== MIGRATION_LEDGER && (left?.hash ?? OPS_EMPTY_TABLE_HASH) !== (right?.hash ?? OPS_EMPTY_TABLE_HASH)
+		if (name === MIGRATION_LEDGER) return false
+		const stable = left?.stableHash !== undefined && right?.stableHash !== undefined
+		const hashOf = (table: OpsSeededTable | undefined): string => (stable ? table?.stableHash : table?.hash) ?? OPS_EMPTY_TABLE_HASH
+		return hashOf(left) !== hashOf(right)
 	}
 	return [...names].filter(differs).sort()
 }

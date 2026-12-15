@@ -920,9 +920,11 @@ It needs a non-protected environment at a release that serves the data operation
 
 It fails `holds_rows` when the serving object holds rows its migrations did not write (another count or hash in any
 table), and `import_mismatch` when the uploaded manifest is not the approved one or another ledger than the
-environment's. Either reopens the original. A migration that writes different rows on every run, such as a random value
-or the time, fails every import `holds_rows`: put such rows in the data set instead. Stored file objects are not
-imported.
+environment's. Either reopens the original. A column whose declared `DEFAULT` reads the clock or a random value does
+not count, so a seed row that leaves its `created_at` to the default imports. A migration or a trigger that writes such a
+value itself writes different rows on every run and fails every import `holds_rows`: put such rows in the data set
+instead.
+`fabrika env operations` names the first table that differs. Stored file objects are not imported.
 
 The CLI maps the official `cloudflare` and `zerops` ids to
 `@fabrika/provider-<cloud>/installation` and treats any other provider value as an importable package
