@@ -535,6 +535,12 @@ export interface DataOperationDto {
 	 * for every other kind; a console older than the field reads an import as a restore's steps.
 	 */
 	readonly importDump?: { readonly dump: string; readonly digest: string } | null
+	/**
+	 * Why the object refused a step of a restore's or an import's load into its clone: its refusal code (`schema_mismatch`,
+	 * say) and the table it named, or `null`. `null` for every other operation and while no step was refused; absent from
+	 * an older Control.
+	 */
+	readonly importRefusal?: { readonly code: string; readonly table: string | null } | null
 }
 
 export const DATA_OPERATION_MAX_PAGE_SIZE = 100

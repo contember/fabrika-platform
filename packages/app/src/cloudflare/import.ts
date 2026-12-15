@@ -54,6 +54,7 @@ import {
 } from '@fabrika/auth-core'
 import type { SqliteStorage, SqliteValue } from '@fabrika/db/sqlite'
 import { migrateSqlite, type SqliteMigrationBundle } from '@fabrika/db/sqlite-migrate'
+import { layoutFreeSqlite } from '@fabrika/platform-node/sql'
 import { jsonResponse } from '../errors.js'
 import { method } from './bindings.js'
 import type { MaintenanceBarrier, TurnStep } from './maintenance.js'
@@ -815,9 +816,10 @@ function readDdl(storage: SqliteStorage): OpsDumpSchemaEntry[] {
 	})
 }
 
+/** The same schema objects, each one's SQL compared without its layout: the runtime that ran a migration decides its comments. */
 function sameDdl(left: readonly OpsDumpSchemaEntry[], right: readonly OpsDumpSchemaEntry[]): boolean {
 	const canonical = (entries: readonly OpsDumpSchemaEntry[]) =>
-		entries.map((entry) => JSON.stringify([entry.type, entry.name, entry.table, entry.sql])).sort(compareNames).join('\n')
+		entries.map((entry) => JSON.stringify([entry.type, entry.name, entry.table, layoutFreeSqlite(entry.sql)])).sort(compareNames).join('\n')
 	return left.length === right.length && canonical(left) === canonical(right)
 }
 

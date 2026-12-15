@@ -51,6 +51,7 @@ const OPERATION: DataOperationDto = {
 	filesRefusal: null,
 	rollbackAndOpen: false,
 	importDump: null,
+	importRefusal: null,
 }
 const STUCK_ID = '0192c4a0-0000-7000-8000-0000000000aa'
 const OPERATION_LINE = `${OPERATION.id}\tmaintenance\trunning\trestrict\tread-only\t8\t-\t2025-10-24T12:00:00.000Z`
@@ -272,6 +273,29 @@ describe('env maintenance', () => {
 		}
 	})
 
+	test("an import the clone refused is named on stderr by the clone's refusal code and table; a malformed one is refused", async () => {
+		const failed = {
+			...OPERATION,
+			kind: 'import',
+			state: 'failed',
+			errorCode: 'import_failed',
+			importRefusal: { code: 'part_mismatch', table: 'notes' },
+		}
+		fakeControl({ result: failed })
+		const { err } = await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV))
+		expect(err.split('\n')[0]).toBe('the clone refused the import: part_mismatch (table notes)')
+		fakeControl({ result: { ...failed, importRefusal: { code: 'schema_mismatch', table: null } } })
+		expect((await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV))).err.split('\n')[0]).toBe(
+			'the clone refused the import: schema_mismatch',
+		)
+		for (const importRefusal of [{ code: 'Schema Mismatch', table: null }, { code: 'part_mismatch', table: 'no\x1b[2Jtes' }]) {
+			fakeControl({ result: { ...failed, importRefusal } })
+			await expect(runEnvCli('maintenance', ['notes', 'prod', 'read-only'], CONTROL_ENV)).rejects.toThrow(
+				'Control returned an unreadable data operation',
+			)
+		}
+	})
+
 	test('--json prints the operation as JSON', async () => {
 		fakeControl({ result: OPERATION })
 		const { out } = await captureOutput(() => runEnvCli('maintenance', ['notes', 'prod', 'closed', '--json'], CONTROL_ENV))
@@ -322,6 +346,20 @@ describe('env operations', () => {
 		expect(control.calls[0]?.body).toEqual({ method: 'data.operations.list', input: { appId: 'notes', env: 'prod' } })
 		expect(out).toBe([OPERATION_LINE, `${older.id}\tmaintenance\tsucceeded\topen\tread-only\t8\t-\t2025-10-24T12:00:00.000Z`].join('\n'))
 		expect(err).toBe('')
+	})
+
+	test('names on stderr why the clone refused each failed import, and nothing for a refusal a running one got past', async () => {
+		const failed = {
+			...OPERATION,
+			kind: 'import',
+			state: 'failed',
+			errorCode: 'import_failed',
+			importRefusal: { code: 'schema_mismatch', table: null },
+		}
+		const running = { ...OPERATION, id: '0192c4a0-0000-7000-8000-000000000000', importRefusal: { code: 'part_mismatch', table: 'notes' } }
+		fakeControl({ result: { items: [failed, running], nextCursor: null } })
+		const { err } = await captureOutput(() => runEnvCli('operations', ['notes', 'prod'], CONTROL_ENV))
+		expect(err).toBe(`${OPERATION.id}: the clone refused the import: schema_mismatch`)
 	})
 
 	test('an empty list prints no row and says so on stderr; --json still prints the result', async () => {

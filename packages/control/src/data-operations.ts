@@ -1019,6 +1019,7 @@ export function toDataOperationDto(row: DataOperationRow): DataOperationDto {
 		filesRefusal: row.files_refusal_status === null ? null : { status: row.files_refusal_status, code: row.files_refusal_code },
 		rollbackAndOpen: rollbackOf(row) !== 'ineligible',
 		importDump: row.import_dump === null || row.import_digest === null ? null : { dump: row.import_dump, digest: row.import_digest },
+		importRefusal: row.import_refusal === null ? null : { code: row.import_refusal, table: row.import_refusal_table },
 	}
 }
 
@@ -1069,8 +1070,14 @@ type Published =
 
 type Step = { readonly kind: 'next'; readonly row: DataOperationRow } | { readonly kind: 'done'; readonly result: Exclude<DriveResult, 'lease_lost'> }
 
-/** Why a dump or rehearsal step stopped short of its answer: a code to fail with, the pass's end, or no answer to act on. */
-type DataStop = { readonly kind: 'failed'; readonly code: string } | { readonly kind: 'paused' } | { readonly kind: 'interrupted' }
+/**
+ * Why a dump or rehearsal step stopped short of its answer: a code to fail with (with the object's refusal when it
+ * refused the step), the pass's end, or no answer to act on.
+ */
+type DataStop =
+	| { readonly kind: 'failed'; readonly code: string; readonly refusal?: OpsDataRefusal }
+	| { readonly kind: 'paused' }
+	| { readonly kind: 'interrupted' }
 
 type DataResult<T> = { readonly kind: 'ok'; readonly value: T } | DataStop
 
@@ -1935,6 +1942,9 @@ class OperationDriver {
 				// A refused import does not pass on a retry of the same dump: the original opens again and the clone, which
 				// holds the import marker and so never boots, is wiped where it still can be.
 				if (imported.kind === 'failed') {
+					if (imported.refusal !== undefined) {
+						this.lease.assertWritten(await this.records.importRefused(row.id, imported.refusal, this.lease.fence()))
+					}
 					await this.importStep({ step: 'discard', object: restore.clone, generation: (await this.require(row.id)).generation })
 					return await abandon(importFailure(imported.code))
 				}
@@ -2201,7 +2211,11 @@ class OperationDriver {
 			return { kind: 'ok', value: null }
 		}
 		const begun = await this.importStep({ ...scope, step: 'begin', ...(upload === undefined ? {} : { seeded: true }) })
-		if (begun.kind === 'failed' && begun.code === 'not_fresh') return await complete()
+		if (begun.kind === 'failed' && begun.code === 'not_fresh') {
+			const completed = await complete()
+			// No completion receipt: the clone holds tables an import did not load, which is `begin`'s refusal.
+			return completed.kind === 'failed' && completed.code === 'no_import' ? begun : completed
+		}
 		if (begun.kind !== 'ok') return begun
 		if (begun.value.step !== 'begin' || (parts !== null && begun.value.parts !== parts)) return invalidAnswer()
 		const refused = upload?.guard(begun.value.seeded) ?? null
@@ -3032,7 +3046,7 @@ class OperationDriver {
 			const answer = await send(this.lease.signal)
 			this.lease.assertHeld()
 			if (answer.kind === 'ok') return answer
-			if (answer.kind === 'refused') return { kind: 'failed', code: answer.refusal.refused }
+			if (answer.kind === 'refused') return { kind: 'failed', code: answer.refusal.refused, refusal: answer.refusal }
 			if (answer.kind === 'stale') return { kind: 'failed', code: 'stale_generation' }
 			if (answer.reason !== 'unreachable') return { kind: 'failed', code: answer.reason }
 		}

@@ -267,7 +267,10 @@ reads anything.
    marker that names the backup into the target's KV storage, then applies the migrations up to the manifest's ledger:
    each bundle of the release must begin with exactly the manifest's files and checksums, files after them are not
    applied, and any difference is refused as `ledger_mismatch`. The resulting `sqlite_schema` must equal the manifest's
-   DDL, and the schema rule's plan of it must list the manifest's tables in the manifest's order (`schema_mismatch`).
+   DDL, each statement compared in its layout-free form (`layoutFreeSqlite`: comments and runs of space between tokens
+   as one space, strings and quoted names byte for byte), because SQLite keeps a statement's text as the runtime handed
+   it over and runtimes differ in the comments they keep (workerd keeps them; Lopata writes each as a space). The
+   schema rule's plan of it must list the manifest's tables in the manifest's order (`schema_mismatch`).
    It then clears the target, in one `transactionSync` that also records in the marker that `begin` is done:
    - it drops the triggers, so that no trigger fires on a removed or a loaded row;
    - it sets every deferred column of every table the manifest lists to `NULL`, which the schema rule guarantees each

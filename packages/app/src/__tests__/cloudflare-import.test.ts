@@ -84,7 +84,10 @@ const INT64_MAX = '9223372036854775807'
 /** 2^53 + 1, the first integer a double cannot hold. */
 const BEYOND_DOUBLE = '9007199254740993'
 
-/** A self-referencing table, a cycle of two, a trigger, an index and an AUTOINCREMENT counter that sorts after its table. */
+/**
+ * A self-referencing table, a cycle of two, a trigger, an index and an AUTOINCREMENT counter that sorts after its table;
+ * a line and a block comment, which SQLite keeps in the stored DDL as the runtime handed them over.
+ */
 const APP_MIGRATIONS = [
 	{
 		name: '0001_people.sql',
@@ -97,6 +100,7 @@ CREATE TABLE members (id INTEGER PRIMARY KEY, team_id INTEGER REFERENCES teams (
 		sql: `CREATE TABLE notes (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	employee_id INTEGER NOT NULL REFERENCES employees (id) ON DELETE CASCADE,
+	-- NULL once redacted.
 	body TEXT,
 	big INTEGER,
 	ratio REAL,
@@ -105,7 +109,10 @@ CREATE TABLE members (id INTEGER PRIMARY KEY, team_id INTEGER REFERENCES teams (
 CREATE INDEX notes_employee ON notes (employee_id);
 CREATE TABLE audit (at TEXT NOT NULL, what TEXT NOT NULL);`,
 	},
-	{ name: '0003_audit.sql', sql: `CREATE TRIGGER notes_audit AFTER INSERT ON notes BEGIN INSERT INTO audit (at, what) VALUES ('now', 'note'); END;` },
+	{
+		name: '0003_audit.sql',
+		sql: `CREATE TRIGGER notes_audit AFTER INSERT ON notes BEGIN /* every note */ INSERT INTO audit (at, what) VALUES ('now', 'note'); END;`,
+	},
 ]
 
 function release(app: readonly { readonly name: string; readonly sql: string }[] = APP_MIGRATIONS): readonly SqliteMigrationBundle[] {
@@ -420,6 +427,25 @@ describe('a consistent backup', () => {
 		expect(one(target.storage, `SELECT max(id) FROM notes`)).toBe(13)
 	})
 
+	test("imports a dump whose DDL a runtime stored without the migrations' comments, as Lopata stores it", async () => {
+		const objects = new Map<string, Uint8Array>()
+		const source = await sourceDatabase()
+		// Lopata's statement splitter writes each comment, a line comment with its line feed, as one space.
+		const lopata = (sql: string) => sql.replaceAll(/--[^\n]*\n|\/\*[\s\S]*?\*\//g, ' ')
+		const manifest = writeDump(objects, source.storage, {
+			edit: (written) => ({ ...written, ddl: written.ddl.map((entry) => ({ ...entry, sql: lopata(entry.sql) })) }),
+		})
+		expect(manifest.ddl.map((entry) => entry.sql)).not.toEqual(ddlOf(source.storage).map((entry) => entry.sql))
+		const target = freshTarget(objects)
+
+		expect(await importAll(target)).toEqual([...manifest.tables])
+
+		// The tables keep the text this release's migrations wrote; the trigger, recreated from the manifest, the dump's.
+		expect(ddlOf(target.storage).filter((entry) => entry.type !== 'trigger')).toEqual(ddlOf(source.storage).filter((entry) => entry.type !== 'trigger'))
+		target.storage.sql.exec(`INSERT INTO notes (employee_id, body) VALUES (1, 'after')`)
+		expect(one(target.storage, `SELECT count(*) FROM audit`)).toBe(4)
+	})
+
 	test('loads a part by its byte range: the first exactly the fixed size, a self-reference linked across parts', async () => {
 		const objects = new Map<string, Uint8Array>()
 		const source = await sourceDatabase()
@@ -602,6 +628,24 @@ describe('the importer refuses', () => {
 			}),
 		})
 		expect(await refusal(freshTarget(objects), { ...scope(), step: 'begin' })).toEqual({ refused: 'schema_mismatch', table: null })
+	})
+
+	test("a schema that differs from the migrations' only in a string, in how a name is quoted, or where two tokens meet", async () => {
+		const edits = [
+			(sql: string) => sql.replace("'note'", "'note '"),
+			(sql: string) => sql.replace('INSERT INTO audit', 'INSERT INTO "audit"'),
+			(sql: string) => sql.replace('AFTER INSERT', 'AFTERINSERT'),
+		]
+		for (const edit of edits) {
+			const objects = new Map<string, Uint8Array>()
+			writeDump(objects, (await sourceDatabase()).storage, {
+				edit: (manifest) => ({
+					...manifest,
+					ddl: manifest.ddl.map((entry) => entry.name === 'notes_audit' ? { ...entry, sql: edit(entry.sql) } : entry),
+				}),
+			})
+			expect(await refusal(freshTarget(objects), { ...scope(), step: 'begin' })).toEqual({ refused: 'schema_mismatch', table: null })
+		}
 	})
 
 	test('a part whose bytes do not match the manifest, and one that decompresses past the bound', async () => {

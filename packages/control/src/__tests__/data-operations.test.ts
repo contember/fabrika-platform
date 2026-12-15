@@ -840,6 +840,7 @@ describe('data RPC', () => {
 			'generation',
 			'id',
 			'importDump',
+			'importRefusal',
 			'kind',
 			'migrationFailure',
 			'recordsBookmark',

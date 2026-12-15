@@ -73,7 +73,9 @@ We will import a dump that the environment did not take, as a side restore whose
    `0061`). Its DTO reads as kind `import`. Its steps are the side restore's (ADR-0070 §9) up to `serve`: `list`,
    `restrict`, `backup`, `verify`, `import` (from the uploaded dump, with the guard), `promote`, `point`, `serve`. It
    succeeds once the clone boots. The original stays in `inspect` with its rows, and there is no rewind or check. A
-   refused import discards the clone and reopens the original. Recovery is the restore's.
+   refused import discards the clone and reopens the original. The clone's refusal code and the table it named are
+   recorded on the operation (`import_refusal`, `import_refusal_table`, migration `0063`; the DTO's `importRefusal`),
+   for an upload's import and a restore's alike. Recovery is the restore's.
 
 **Invariant:** an import never runs on a protected environment, never replaces rows its object's migrations did not
 write, never loads a manifest other than the approved one, and never starts without a person who holds

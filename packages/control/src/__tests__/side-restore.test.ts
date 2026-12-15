@@ -613,7 +613,9 @@ for (const backend of backends) {
 			const f = await open()
 			await f.deployFirst()
 			f.fake.fault = (sent) =>
-				sent.op === 'import' && sent.object !== 'rehearsal' && sent.step === 'part' && sent.part === 2 ? { refused: 'part_mismatch' } : undefined
+				sent.op === 'import' && sent.object !== 'rehearsal' && sent.step === 'part' && sent.part === 2
+					? { refused: 'part_mismatch', table: 'notes' }
+					: undefined
 			expect(await f.restore()).toMatchObject({
 				result: 'failed',
 				operation: { state: 'failed', step: 'open', generation: 4, error_code: IMPORT_FAILED_CODE },
@@ -624,6 +626,10 @@ for (const backend of backends) {
 			expect(f.state.deploys).toHaveLength(1)
 			expect(await f.restoreRow()).toMatchObject({ failure: IMPORT_FAILED_CODE })
 			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			// The clone's refusal is on the operation: the code and the table it named.
+			const [failed] = await f.operations()
+			if (failed === undefined) throw new Error('no operation')
+			expect(toDataOperationDto(failed).importRefusal).toEqual({ code: 'part_mismatch', table: 'notes' })
 		})
 
 		test('a pointer deploy no provider accepted fences the clone back and opens the original', async () => {
@@ -1317,6 +1323,45 @@ for (const backend of backends) {
 				expect(f.mode('application')).toMatchObject({ mode: 'open' })
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 				expect(await f.restoreRow()).toMatchObject({ failure: HOLDS_ROWS_CODE })
+			})
+
+			test("a step the clone refuses fails the import with the clone's refusal on the operation, and the original opens again", async () => {
+				const f = await open()
+				await f.deployFirst()
+				const { started } = await startUploaded(f)
+				if (started.kind !== 'started') throw new Error('the import did not start')
+				const clone = restoreClone(started.operation.id)
+				f.fake.fault = (sent) => sent.op === 'import' && sent.object === clone && sent.step === 'begin' ? { refused: 'schema_mismatch' } : undefined
+				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				await f.drive(started.operation.id)
+				expect(await f.operations()).toMatchObject([{
+					state: 'failed',
+					error_code: IMPORT_FAILED_CODE,
+					import_refusal: 'schema_mismatch',
+					import_refusal_table: null,
+				}])
+				const [failed] = await f.operations()
+				if (failed === undefined) throw new Error('no operation')
+				expect(toDataOperationDto(failed)).toMatchObject({ kind: 'import', importRefusal: { code: 'schema_mismatch', table: null } })
+				expect(f.fake.requests()).toContain(`import ${clone} discard @3`)
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test("a clone that holds tables and no completion receipt records begin's refusal, not the receipt probe's", async () => {
+				const f = await open()
+				await f.deployFirst()
+				const { started } = await startUploaded(f)
+				if (started.kind !== 'started') throw new Error('the import did not start')
+				const clone = restoreClone(started.operation.id)
+				f.fake.fault = (sent) => {
+					if (sent.op !== 'import' || sent.object !== clone) return undefined
+					if (sent.step === 'begin') return { refused: 'not_fresh' }
+					return sent.step === 'complete' ? { refused: 'no_import' } : undefined
+				}
+				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				await f.drive(started.operation.id)
+				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: IMPORT_FAILED_CODE, import_refusal: 'not_fresh' }])
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 			})
 
 			test('an object holding as many rows as its migrations wrote, but other ones, is refused the same way', async () => {
