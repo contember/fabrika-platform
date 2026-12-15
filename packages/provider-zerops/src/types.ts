@@ -152,7 +152,11 @@ export interface ZeropsOwnedRuntime {
 	start: string
 	/** The database logins the bootstrap creates: the one the application migrates with and the one it serves with. */
 	logins: { migrate: string; serve: string }
-	/** This release stops the old containers before its own migrate, so no old process runs against the new schema. */
+	/**
+	 * Requests `deploy.temporaryShutdown`, which asks Zerops to stop the old containers before it starts this release's.
+	 * That they have stopped before its migrate runs is unverified (`docs/reference/zerops-platform.md`), so a migration
+	 * must stay safe beside the old release.
+	 */
 	drain?: boolean
 }
 
