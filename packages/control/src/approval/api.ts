@@ -57,7 +57,7 @@ import {
 	type StoredClassification,
 } from './publish'
 import { deployRequester, parseDeployRequest, toDeployRequestDto } from './request'
-import { type AccessSnapshot, parseSnapshot } from './snapshot'
+import { type AccessSnapshot, approvedSnapshot, parseSnapshot } from './snapshot'
 import { issueStepUpChallenge, type PasskeyStepUpPort, protectionStepUpBinding, requireStepUp, runStepUpBinding } from './step-up'
 import { snapshotSurface } from './surface'
 
@@ -295,8 +295,19 @@ async function requireProtectionChange(
 	// ADR-0050: a dev environment runs unreviewed workspace heads, and approval never applies to it.
 	if (before.kind === 'dev' && input.protected) fail(409, 'a dev environment is never protected')
 	if (before.authoring === 1 && input.protected) fail(409, authoringNeverProtected(input.env))
+	refuseOwnedDatabase(before, input)
 	refuseConflictingPolicy(before, input)
 	return { person, before }
+}
+
+/** ADR-0098 rule 4: an environment that publishes a contract owning its database is not protected until its marker exists. */
+function refuseOwnedDatabase(held: AppEnvRow, input: ProtectionChallengeInput): void {
+	if (input.protected && approvedSnapshot(held).snapshot.contract?.database === 'owned') {
+		fail(
+			409,
+			"the environment publishes a contract that owns its database (database: 'owned'); it cannot be protected until such a contract declares its destructive migrations to the approval (ADR-0098 rule 4)",
+		)
+	}
 }
 
 /** Refuse protecting with `deploy-request` looser than `credentials` (ADR-0083 §2), judged against `held`. */
@@ -350,7 +361,8 @@ export async function setEnvironmentProtectionUseCase(c: ApprovalUseCaseContext,
 	let row: AppEnvRow | null = null
 	try {
 		const held = await c.repositories.registry.getAppEnv(input.appId, input.env) ?? fail(404, 'app env not found')
-		// A concurrent change may have stored the policy this one keeps since the check before the lease.
+		// A concurrent change may have stored the policy this one keeps, or published a contract, since the check before the lease.
+		refuseOwnedDatabase(held, input)
 		refuseConflictingPolicy(held, input)
 		const stepUp = await requireStepUp(c.stepUp, protectionStepUp(held, input), protectionStepUpBinding(input), person, input.stepUp, 'change')
 		const before = iamGatesOf(held)

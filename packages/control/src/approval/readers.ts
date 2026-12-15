@@ -3,15 +3,7 @@
 // the newest patch of `@fabrika/check`, bundled as an exact npm alias, so Control fetches no code at run time. An older
 // reader is imported only when an application pins its minor, so a cold start of Control evaluates none of them.
 
-import {
-	accessTables,
-	CHECKER_VERSION,
-	ContractError,
-	contractReaderInputs,
-	ContractSourceError,
-	readContractSource,
-	readTablesDefinition,
-} from '@fabrika/check/contract'
+import { accessTables, CHECKER_VERSION, ContractError, contractReaderInputs, ContractSourceError, readContractSources } from '@fabrika/check/contract'
 import type { SnapshotContract } from './formats'
 
 /** The package whose locked version is the application's framework release: every contract imports it. */
@@ -47,12 +39,9 @@ const currentReader: ContractReader = {
 	inputs: contractReaderInputs,
 	read(files) {
 		try {
-			const tables = readTablesDefinition(files)
-			return {
-				ok: true,
-				contract: { contract: readContractSource(files, tables ?? {}) },
-				accessTables: tables === null ? [] : accessTables(tables),
-			}
+			// A contract that owns its database is read without `src/db/tables.ts` (ADR-0098).
+			const { artifact, tables } = readContractSources(files)
+			return { ok: true, contract: { contract: artifact }, accessTables: tables === null ? [] : accessTables(tables) }
 		} catch (error) {
 			if (error instanceof ContractSourceError) return { ok: false, problems: error.findings.length }
 			if (error instanceof ContractError) return { ok: false, problems: error.problems.length }

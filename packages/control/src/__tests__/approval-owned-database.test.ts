@@ -1,0 +1,105 @@
+// An application that owns its database (ADR-0098) in Control: its contract is read without its tables or migrations,
+// the approval diff says once that the platform stops or starts reading its data reach, and its export is labelled as
+// read-only by the owner's own declaration.
+
+import type { ContractArtifact } from '@fabrika/auth-core'
+import type { AccessChangeDto } from '@fabrika/control-contract'
+import { describe, expect, test } from 'bun:test'
+import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { classifyAccess } from '../approval/diff'
+import { readAccessSnapshot } from '../approval/read'
+import type { AccessSnapshot } from '../approval/snapshot'
+import type { CommitFiles } from '../github/source/commit-files'
+import { frameworkLockfile } from './helpers/commits'
+import { BASE, edited } from './helpers/contracts'
+
+const snapshot = (contract: ContractArtifact): AccessSnapshot => ({ version: 1, contract, migrations: [], checker: '0.0.0' })
+const owned = (contract: ContractArtifact): ContractArtifact => ({ ...contract, database: 'owned' })
+const withoutExports: ContractArtifact = { ...notesArtifact, exports: {} }
+
+const facts = (changes: readonly AccessChangeDto[]) => changes.map(({ effect, line, reason, rule }) => ({ effect, line, reason, rule }))
+const databaseLines = (baseline: ContractArtifact, candidate: ContractArtifact) =>
+	facts(classifyAccess(snapshot(baseline), snapshot(candidate)).changes.filter((change) => change.rule === 'application.database'))
+
+describe('owning the database in the approval diff', () => {
+	test('declaring it is one application-level off-road line', () => {
+		expect(databaseLines(notesArtifact, owned(notesArtifact))).toEqual([
+			{ effect: 'widens', line: 'This application owns its database; its data reach is not read', reason: 'off-road', rule: 'application.database' },
+		])
+		expect(facts(classifyAccess(snapshot(notesArtifact), snapshot(owned(notesArtifact))).changes)).toHaveLength(1)
+	})
+
+	test('dropping it is one application-level off-road line', () => {
+		expect(databaseLines(owned(notesArtifact), notesArtifact)).toEqual([
+			{
+				effect: 'widens',
+				line: 'This application no longer owns its database; its data reach is read from now on',
+				reason: 'off-road',
+				rule: 'application.database',
+			},
+		])
+	})
+
+	test('an unchanged ownership shows no line, whatever else changes', () => {
+		expect(classifyAccess(snapshot(owned(notesArtifact)), snapshot(owned(notesArtifact))).changes).toEqual([])
+		const renamed = owned({ ...notesArtifact, actions: { ...notesArtifact.actions, 'notes.archive': 'Archive notes' } })
+		expect(classifyAccess(snapshot(owned(notesArtifact)), snapshot(renamed)).changes.length).toBeGreaterThan(0)
+		expect(databaseLines(owned(notesArtifact), renamed)).toEqual([])
+		expect(databaseLines(notesArtifact, { ...notesArtifact, actions: renamed.actions })).toEqual([])
+	})
+
+	test('the line stands beside the other changes of the same deploy', () => {
+		const renamed = owned({ ...notesArtifact, actions: { ...notesArtifact.actions, 'notes.archive': 'Archive notes' } })
+		const changes = classifyAccess(snapshot(notesArtifact), snapshot(renamed)).changes
+		expect(changes.filter((change) => change.rule === 'application.database')).toHaveLength(1)
+		expect(changes.length).toBeGreaterThan(1)
+	})
+
+	test("a new export of an owned application is read-only by the owner's own declaration", () => {
+		const lines = (candidate: ContractArtifact) =>
+			classifyAccess(snapshot(owned(withoutExports)), snapshot(candidate)).changes.filter((change) => change.subject?.kind === 'export').map((
+				change,
+			) => change.line)
+		expect(lines(owned(notesArtifact))).toEqual([
+			"New export `products` for `shop`, read-only by the owner's own declaration: the platform does not read its data layer",
+		])
+		expect(
+			classifyAccess(snapshot(withoutExports), snapshot(notesArtifact)).changes.filter((change) => change.subject?.kind === 'export').map((
+				change,
+			) => change.line),
+		).toEqual(['New export `products` for `shop`'])
+	})
+})
+
+const OWNED = edited("app: 'notes',", "app: 'notes',\n\tdatabase: 'owned',")
+const NOT_READ = new Set(['src/db/tables.ts', 'db/migrations/0001_notes.sql'])
+
+/** A commit with tables and migrations that fail on any read, so the test proves they are never opened. */
+function commit(contract: string): CommitFiles & { readonly opened: string[] } {
+	const tree: Record<string, string> = { 'fabrika.contract.ts': contract, 'bun.lock': frameworkLockfile() }
+	const opened: string[] = []
+	return {
+		opened,
+		paths: new Set([...Object.keys(tree), ...NOT_READ]),
+		read: (path) => {
+			opened.push(path)
+			if (NOT_READ.has(path)) return Promise.reject(new Error(`${path} is read`))
+			const text = tree[path]
+			return text === undefined ? Promise.reject(new Error(`no ${path}`)) : Promise.resolve(text)
+		},
+	}
+}
+
+describe('reading an owned contract', () => {
+	test('reads neither its tables nor its migrations, though both are present', async () => {
+		const source = commit(OWNED)
+		const read = await readAccessSnapshot(source, '', 'notes', { applied: [{ name: '0001_notes.sql', checksum: 'a'.repeat(64) }] })
+		expect(read.contract?.database).toBe('owned')
+		expect(read.migrations).toEqual([])
+		expect(source.opened.filter((path) => NOT_READ.has(path))).toEqual([])
+	})
+
+	test('an unowned contract of the same commit reads them', async () => {
+		await expect(readAccessSnapshot(commit(BASE), '', 'notes')).rejects.toThrow(/is read/)
+	})
+})

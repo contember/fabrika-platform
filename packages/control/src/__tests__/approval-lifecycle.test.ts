@@ -43,7 +43,7 @@ import {
 } from '../approval/api'
 import { appEnvCategories, appEnvPolicy, type IamGates, storedCategories } from '../approval/categories'
 import { convergeIamGates } from '../approval/iam-mirror'
-import { parseClassification } from '../approval/publish'
+import { OWNED_DATABASE_PROTECTED, parseClassification } from '../approval/publish'
 import { MIGRATION_GUIDE } from '../approval/readers'
 import { type AccessSnapshot, approvedSnapshot, parseSnapshot, serializeSnapshot } from '../approval/snapshot'
 import { iamPasskeyStepUp } from '../approval/step-up'
@@ -3050,5 +3050,46 @@ describe("a run's log keeps Control's lines beside the executor's (ADR-0044)", (
 		expect(restarted).toBeGreaterThan(waiting)
 		expect(runner).toBeGreaterThan(restarted)
 		expect(lines.every((line, i) => i === 0 || (lines[i - 1]?.ts ?? 0) <= line.ts)).toBe(true)
+	})
+})
+
+describe('an application that owns its database (ADR-0098 rule 4)', () => {
+	const OWNED = edited("app: 'notes',", "app: 'notes',\n\tdatabase: 'owned',")
+
+	test('an environment that starts protected refuses an owned contract before anyone is asked', async () => {
+		const w = world()
+		await seed(w)
+		w.contract = OWNED
+		const first = await deploy(w, 'prod')
+		expect(first.status).toBe('failed')
+		expect(w.logs.get(`runs/${first.runId}/control.ndjson`)).toContain(`access: ${OWNED_DATABASE_PROTECTED}`)
+		expect(await published(w, 'prod')).toEqual({ runId: null, generation: 0 })
+		expect(w.deploys).toEqual([])
+	})
+
+	test('an environment that publishes an owned contract cannot be protected', async () => {
+		const w = world()
+		await seed(w)
+		w.contract = OWNED
+		expect((await deploy(w, 'stage')).status).toBe('succeeded')
+		const refused = setEnvironmentProtectionUseCase(approvals(w, auth()), { appId: 'notes', env: 'stage', protected: true })
+		await expect(refused).rejects.toMatchObject({
+			httpStatus: 409,
+			message: "the environment publishes a contract that owns its database (database: 'owned'); it cannot be protected until such a contract "
+				+ 'declares its destructive migrations to the approval (ADR-0098 rule 4)',
+		})
+		expect((await w.db.registry.getAppEnv('notes', 'stage'))?.protected).toBe(0)
+	})
+
+	test('an environment protected after its run was created refuses the publication', async () => {
+		const w = world()
+		await seed(w)
+		w.contract = OWNED
+		const runId = uuidv7()
+		await w.db.runs.createRun({ id: runId, appId: 'notes', env: 'stage', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
+		await setEnvironmentProtectionUseCase(approvals(w, auth()), { appId: 'notes', env: 'stage', protected: true })
+		const outcome = await executeDeploy(deps(w), { runId })
+		expect(outcome.status).toBe('failed')
+		expect(await published(w, 'stage')).toEqual({ runId: null, generation: 1 })
 	})
 })
