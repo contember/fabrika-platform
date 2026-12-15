@@ -208,8 +208,8 @@ function directValue(value: unknown): OpsDumpValue {
 }
 
 /** A table read straight from the database: its rowid, then every column, in rowid order. */
-function directRows(target: Harness, table: string): string[] {
-	const rows = target.reader.query<Record<string, unknown>, []>(`select rowid as "__rowid", * from "${table}" order by rowid`).all()
+function directRows(target: Harness, table: string, columns = '*'): string[] {
+	const rows = target.reader.query<Record<string, unknown>, []>(`select rowid as "__rowid", ${columns} from "${table}" order by rowid`).all()
 	return rows.map((row) => encodeOpsDumpRow(Object.values(row).map(directValue)))
 }
 
@@ -242,7 +242,7 @@ async function partsOf(target: Harness, table: string, rows: number): Promise<St
 	}
 	expect(lines(data).filter((line) => decodeOpsDumpLine(line)?.table === table)).toHaveLength(rows)
 	const hash = foldOpsTableHash(OPS_EMPTY_TABLE_HASH, directRows(target, table))
-	expect(manifest.tables.find((item) => item.name === table)).toEqual({ name: table, rows, hash })
+	expect(manifest.tables.find((item) => item.name === table)).toEqual({ name: table, rows, hash, stableHash: hash })
 	return parts
 }
 
@@ -728,8 +728,21 @@ describe('reading a table', () => {
 			name: 'page',
 			rows: 2,
 			hash: foldOpsTableHash(OPS_EMPTY_TABLE_HASH, rows),
+			stableHash: foldOpsTableHash(OPS_EMPTY_TABLE_HASH, rows),
 		})
 	})
+
+	test('a column whose default is the time stays out of the stable hash, folded across parts', async () => {
+		const target = await harness()
+		target.database.run(`CREATE TABLE stamped (id INTEGER PRIMARY KEY, n INTEGER, at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))`)
+		target.database.run(`WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 60000) INSERT INTO stamped (n) SELECT i FROM s`)
+		const { manifest, acks } = await dump(target, consistent)
+		expect(acks.length).toBeGreaterThan(1)
+		const hash = foldOpsTableHash(OPS_EMPTY_TABLE_HASH, directRows(target, 'stamped'))
+		const stableHash = foldOpsTableHash(OPS_EMPTY_TABLE_HASH, directRows(target, 'stamped', 'id, n'))
+		expect(stableHash).not.toBe(hash)
+		expect(manifest.tables.find((table) => table.name === 'stamped')).toEqual({ name: 'stamped', rows: 60_000, hash, stableHash })
+	}, 60_000)
 
 	test("a table at workerd's 100 columns, two result columns each, dumps in several statements over the same rows", async () => {
 		const target = await harness()
@@ -745,6 +758,7 @@ describe('reading a table', () => {
 			name: 'wide',
 			rows: 2,
 			hash: foldOpsTableHash(OPS_EMPTY_TABLE_HASH, rows),
+			stableHash: foldOpsTableHash(OPS_EMPTY_TABLE_HASH, rows),
 		})
 	})
 })
@@ -811,6 +825,7 @@ describe('a consistent dump spans the generations of one stretch of modes that w
 			name: 'loose',
 			rows: 60_000,
 			hash: foldOpsTableHash(OPS_EMPTY_TABLE_HASH, rows),
+			stableHash: foldOpsTableHash(OPS_EMPTY_TABLE_HASH, rows),
 		})
 	}, 60_000)
 

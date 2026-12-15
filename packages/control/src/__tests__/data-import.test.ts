@@ -30,6 +30,17 @@ describe('the rows beyond the migrations', () => {
 		expect(rowsBeyondMigrations([ledger, notes], seeded)).toEqual(['roles'])
 	})
 
+	test('a seed whose time-defaulted column differs counts by its stable hash when both sides state one, by its full hash otherwise', () => {
+		const statuses = { name: 'statuses', rows: 2, hash: hash('seeded at boot'), stableHash: hash('seed without its time') }
+		const later = { ...statuses, hash: hash('seeded a second later') }
+		expect(rowsBeyondMigrations([...seeded, later], [...seeded, statuses])).toEqual([])
+		expect(rowsBeyondMigrations([...seeded, { ...later, stableHash: hash('an edited seed') }], [...seeded, statuses])).toEqual(['statuses'])
+		const { stableHash: _held, ...olderDump } = later
+		const { stableHash: _written, ...olderImporter } = statuses
+		expect(rowsBeyondMigrations([...seeded, olderDump], [...seeded, statuses])).toEqual(['statuses'])
+		expect(rowsBeyondMigrations([...seeded, later], [...seeded, olderImporter])).toEqual(['statuses'])
+	})
+
 	test("the framework's bookkeeping tables never count", () => {
 		const held = [...seeded, { name: 'fabrika_job_leases', rows: 3, hash: hash('leases') }, {
 			name: 'fabrika_list_cursor_key',

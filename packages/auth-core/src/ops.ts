@@ -667,6 +667,28 @@ export function foldOpsTableHash(hash: string, rows: Iterable<string>): string {
 	return current
 }
 
+/**
+ * A declared `DEFAULT` that calls one of SQLite's date and time functions or `random`/`randomblob`, or is one of the
+ * `CURRENT_*` keywords: a migration that inserts a row without naming such a column writes another value on every run.
+ * The text is `PRAGMA table_xinfo`'s `dflt_value`. A name inside a string or a comment also counts: a column counted too
+ * many only leaves the table's stable hash, while one missed refuses the import.
+ */
+export function opsVolatileDefault(declared: string | null): boolean {
+	return declared !== null && VOLATILE_DEFAULT.test(declared)
+}
+
+const VOLATILE_DEFAULT = /\b(?:date|time|datetime|julianday|unixepoch|strftime|timediff|random|randomblob)\s*\(|\bcurrent_(?:timestamp|date|time)\b/i
+
+/**
+ * A row without the columns of `table.volatile`, the rowid kept: what a table's stable hash folds, so two migrations of
+ * the same seed at different times hash alike. A table without such a column answers the row itself.
+ */
+export function opsStableRow(table: OpsDumpTablePlan, row: readonly OpsDumpValue[]): readonly OpsDumpValue[] {
+	if (table.volatile.length === 0) return row
+	const volatile = new Set(table.volatile)
+	return row.filter((_, index) => index === 0 || !volatile.has(table.columns[index - 1] ?? ''))
+}
+
 /** A column as `PRAGMA table_xinfo` describes it. */
 export interface OpsDumpSchemaColumn {
 	readonly name: string
@@ -677,6 +699,8 @@ export interface OpsDumpSchemaColumn {
 	readonly primaryKey: number
 	/** A generated column (`hidden` 2 or 3), which a dump does not carry. */
 	readonly generated: boolean
+	/** Whether its declared `DEFAULT` is a time or a random value (`opsVolatileDefault`). */
+	readonly volatileDefault: boolean
 }
 
 /** An index as `PRAGMA index_list` and `PRAGMA index_xinfo` (its key columns) describe it. */
@@ -731,6 +755,8 @@ export interface OpsDumpTablePlan {
 	readonly columns: readonly string[]
 	/** The columns of the foreign keys inside a cycle, which a part writes `NULL` and the link pass sets, in declaration order. */
 	readonly deferred: readonly string[]
+	/** The columns whose declared `DEFAULT` is a time or a random value, which a stable hash leaves out, in declaration order. */
+	readonly volatile: readonly string[]
 }
 
 /** The tables of a dump in load order: every parent outside a table's own cycle comes before it. */
@@ -772,6 +798,7 @@ export function planOpsDump(schema: OpsDumpSchema): OpsDumpPlan | OpsDataRefusal
 			keyset,
 			columns: table.columns.filter((column) => !column.generated).map((column) => column.name),
 			deferred: deferred.map((column) => column.name),
+			volatile: table.columns.filter((column) => !column.generated && column.volatileDefault).map((column) => column.name),
 		})
 	}
 	return { tables: plans }
@@ -784,6 +811,8 @@ export interface OpsDumpCursor {
 	readonly after: string | null
 	readonly rows: number
 	readonly hash: string
+	/** The stable hash folded so far; absent from a cursor of a release before it, whose dump states none for the table. */
+	readonly stableHash?: string
 }
 
 /** A table a dump holds, with its exact row count and its hash. */
@@ -791,6 +820,11 @@ export interface OpsDumpTable {
 	readonly name: string
 	readonly rows: number
 	readonly hash: string
+	/**
+	 * The hash of the same rows without the columns of the plan's `volatile` (`opsStableRow`), which equals `hash` for a
+	 * table without one. Absent from a dump or an answer of a release before it.
+	 */
+	readonly stableHash?: string
 }
 
 /** A part of a dump's data object: its number from 1, its size in bytes and the SHA-256 hex of its bytes. */
@@ -1069,11 +1103,13 @@ export interface OpsImportBeginAck {
 	readonly seeded?: readonly OpsSeededTable[]
 }
 
-/** A table, how many rows the migrations wrote into it, and their hash as an export's manifest states a table's. */
+/** A table, how many rows the migrations wrote into it, and their hashes as an export's manifest states a table's. */
 export interface OpsSeededTable {
 	readonly name: string
 	readonly rows: number
 	readonly hash: string
+	/** As `OpsDumpTable.stableHash`; absent from an answer of a release before it. */
+	readonly stableHash?: string
 }
 
 /**
@@ -1171,7 +1207,11 @@ function readSeededTable(value: unknown): OpsSeededTable | null {
 	const name = readMatch(prop(value, 'name'), TABLE_NAME)
 	const rows = readCount(prop(value, 'rows'))
 	const hash = readMatch(prop(value, 'hash'), SHA256_HEX)
-	return exactKeys(value, ['name', 'rows', 'hash']) && name !== null && rows !== null && hash !== null ? { name, rows, hash } : null
+	const stableHash = readStableHash(value, rows)
+	if (!exactKeys(value, ['name', 'rows', 'hash', ...stableKey(value)]) || name === null || rows === null || hash === null || stableHash === null) {
+		return null
+	}
+	return { name, rows, hash, ...stableHash }
 }
 
 export function parseOpsImportPartAck(body: unknown): OpsImportPartAck | null {
@@ -1711,15 +1751,28 @@ function readRowValues(raw: unknown): OpsDumpValue[] | null {
 }
 
 function readCursor(value: unknown): OpsDumpCursor | null {
-	if (!exactKeys(value, ['table', 'after', 'rows', 'hash'])) return null
+	if (!exactKeys(value, ['table', 'after', 'rows', 'hash', ...stableKey(value)])) return null
 	const table = readMatch(prop(value, 'table'), TABLE_NAME)
 	const after = readNullable(prop(value, 'after'), readRowid)
 	const rows = readCount(prop(value, 'rows'))
 	const hash = readMatch(prop(value, 'hash'), SHA256_HEX)
-	if (table === null || after === undefined || rows === null || hash === null) return null
+	const stableHash = readStableHash(value, rows)
+	if (table === null || after === undefined || rows === null || hash === null || stableHash === null) return null
 	// Before a table's first row nothing is folded; past a row, at least that row is.
 	if ((after === null) !== (rows === 0) || (rows === 0 && hash !== OPS_EMPTY_TABLE_HASH)) return null
-	return { table, after, rows, hash }
+	return { table, after, rows, hash, ...stableHash }
+}
+
+/** `['stableHash']` when `value` names one, so the exact-keys check admits the optional key. */
+function stableKey(value: unknown): readonly string[] {
+	return hasKey(value, 'stableHash') ? ['stableHash'] : []
+}
+
+/** An optional stable hash: `{}` without one, `null` when it does not parse or a table of no rows states another than the empty one. */
+function readStableHash(value: unknown, rows: number | null): { readonly stableHash?: string } | null {
+	if (!hasKey(value, 'stableHash')) return {}
+	const stableHash = readMatch(prop(value, 'stableHash'), SHA256_HEX)
+	return stableHash === null || (rows === 0 && stableHash !== OPS_EMPTY_TABLE_HASH) ? null : { stableHash }
 }
 
 function readRowid(value: unknown): string | null {
@@ -1733,12 +1786,13 @@ function readTables(value: unknown): readonly OpsDumpTable[] | null {
 }
 
 function readDumpTable(value: unknown): OpsDumpTable | null {
-	if (!exactKeys(value, ['name', 'rows', 'hash'])) return null
+	if (!exactKeys(value, ['name', 'rows', 'hash', ...stableKey(value)])) return null
 	const name = readMatch(prop(value, 'name'), TABLE_NAME)
 	const rows = readCount(prop(value, 'rows'))
 	const hash = readMatch(prop(value, 'hash'), SHA256_HEX)
-	if (name === null || rows === null || hash === null || (rows === 0 && hash !== OPS_EMPTY_TABLE_HASH)) return null
-	return { name, rows, hash }
+	const stableHash = readStableHash(value, rows)
+	if (name === null || rows === null || hash === null || stableHash === null || (rows === 0 && hash !== OPS_EMPTY_TABLE_HASH)) return null
+	return { name, rows, hash, ...stableHash }
 }
 
 function readDumpPart(value: unknown): OpsDumpPart | null {
@@ -1940,6 +1994,7 @@ function describeColumns(query: OpsDumpSchemaQuery, table: string): OpsDumpSchem
 			notNull: schemaFlag(row['notnull']),
 			primaryKey: schemaInteger(row['pk']),
 			generated: hidden === 2 || hidden === 3,
+			volatileDefault: opsVolatileDefault(typeof row['dflt_value'] === 'string' ? row['dflt_value'] : null),
 		}
 	})
 }

@@ -96,7 +96,7 @@ manifest across an `open`, a data step or a migration. The barrier keeps the str
 release parses strictly, and never in KV, which point-in-time recovery rewinds. A cold start resumes it only from a
 record written at the published generation; otherwise the stretch starts at the published generation, which costs at
 most one restarted dump. An object that holds an import marker is refused as `wrong_mode`. Each step of a consistent
-dump runs in the barrier's turn (ADR-0069 §3), so no transition is acknowledged while a step reads. A cursor names a table, the last rowid read (as decimal text) and the count and hash folded so far: a
+dump runs in the barrier's turn (ADR-0069 §3), so no transition is acknowledged while a step reads. A cursor names a table, the last rowid read (as decimal text) and the count, the hash and the stable hash (§4) folded so far: a
 digest, never a value. The step code reads `sqlite_schema` and the tables directly. It needs neither the application's
 boot nor the framework's tables, so it also dumps a database that cannot boot, or one restored to a time before those
 tables existed. R2's lifecycle aborts an upload that never completes.
@@ -237,7 +237,10 @@ refuses another format.
 - the framework release and the contract digest;
 - the DDL: every `sqlite_schema` entry that has SQL, with its type, name and table;
 - the migration ledger of both bundles, the framework's and the application's, with checksums and times;
-- every table in load order, with its exact row count and its hash;
+- every table in load order, with its exact row count, its hash and its stable hash: the same fold over each row
+  without the columns whose declared `DEFAULT` calls a date and time function or `random`/`randomblob`, or is a
+  `CURRENT_*` keyword (`opsVolatileDefault`). It equals the hash for a table without one, and an import's guard
+  compares it (ADR-0099). It is optional: a dump of a release before it states none;
 - every part with its size and SHA-256.
 
 ### 5. Where dumps live, and for how long

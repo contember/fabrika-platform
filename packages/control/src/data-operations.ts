@@ -3457,6 +3457,7 @@ function describes(
 	const sameTables = manifest.tables.length === tables.length && manifest.tables.every((table, index) => {
 		const recorded = tables.at(index)
 		return recorded !== undefined && table.name === recorded.name && table.rows === recorded.rows && table.hash === recorded.hash
+			&& table.stableHash === recorded.stableHash
 	})
 	return manifest.dump === backup.dump_id && manifest.object === backup.object && manifest.consistent && manifest.bookmark === bookmark && sameParts
 		&& sameTables

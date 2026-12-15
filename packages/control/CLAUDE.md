@@ -746,8 +746,9 @@ other environment, before the provider prepares anything, and the write maps a r
   `__fabrika/backups/import/<dump>/`, every step but `discard` naming the approved digest (the importer's
   `digest_mismatch` is `import_mismatch`), and asks `begin` for `seeded`: any table whose count or hash differs from
   the original backup's manifest, read from the bucket (`readBackupTables`, `rowsBeyondMigrations`; the ledger by count
-  only), or a missing answer, discards the clone and reopens the original (`holds_rows`). It ends at `serve` once the
-  clone boots; the original stays `inspect`, with no rewind or check.
+  only; the stable hashes when both sides state one), or a missing answer, discards the clone and reopens the original
+  (`holds_rows`, recorded with the first such table). It ends at `serve` once the clone boots; the original stays
+  `inspect`, with no rewind or check.
 - **A files bucket relocation is a `relocate` data operation (`startRelocation`, `data.start` kind `relocate`;
   ADR-0070 §12).** It needs the provider's `filesRelocation` (`DataOperationDeps.files`, composed in the RPC, the
   approval kind and both crons) and is recorded and driven as a restore is, its progress in `app_env_relocations`

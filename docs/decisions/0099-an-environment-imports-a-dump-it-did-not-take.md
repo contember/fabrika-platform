@@ -63,10 +63,14 @@ We will import a dump that the environment did not take, as a side restore whose
      original and fails `import_mismatch`.
    - An object that holds rows beyond its migrations' own is refused (`holds_rows`). The importer's `begin`, asked
      with `seeded: true`, migrates the fresh clone to the manifest's ledger and, before it changes any row, answers
-     each table's row count and hash, computed as an export computes them: the rows the migrations alone write.
-     Control compares them with the counts and hashes in the manifest of the original's backup, taken in the same
-     operation and read from the bucket. Any difference fails the import, fewer rows and edited rows included. The
-     migration ledger is compared by count only, since each row records when it was applied. The framework's own
+     each table's row count, hash and stable hash, computed as an export computes them: the rows the migrations alone
+     write. Control compares them with the ones in the manifest of the original's backup, taken in the same operation
+     and read from the bucket. Any difference fails the import, fewer rows and edited rows included. The hashes
+     compared are the stable ones (ADR-0070 §4) when both sides state one, so a seed row's column whose declared
+     `DEFAULT` is the time or a random value, which differs between two runs of the same migrations, does not count;
+     otherwise, against a dump or an importer of an older release, the full ones. A seed that names such a value in
+     its own `INSERT` still refuses every import. The migration ledger is compared by count only, since each row
+     records when it was applied. The framework's own
      scheduling and admission tables are left out (`OPS_IMPORT_BOOKKEEPING_TABLES`). A `begin` that answers no
      `seeded`, or a backup whose manifest is not its own, fails the import.
 5. **The operation.** It is a `restore` data operation that records `import_dump` and `import_digest` (migration

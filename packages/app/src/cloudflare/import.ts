@@ -41,6 +41,7 @@ import {
 	type OpsImportRequest,
 	type OpsImportVerifyAck,
 	type OpsSeededTable,
+	opsStableRow,
 	type OpsStaleRefusal,
 	parseOpsImportBeginAck,
 	parseOpsImportCompleteAck,
@@ -311,21 +312,23 @@ function beginAck(manifest: OpsDumpManifest, seeded: readonly OpsSeededTable[] |
 const SEEDED_KEY = `${IMPORT_MARKER_KEY}:seeded`
 
 /**
- * The rows each table of `plan` holds now, counted and hashed page by page as `verify` reads them, so the hash equals
- * the one an export's manifest states for the same rows; the framework's bookkeeping tables left out, in load order.
+ * The rows each table of `plan` holds now, counted and hashed page by page as `verify` reads them, so both hashes equal
+ * the ones an export's manifest states for the same rows; the framework's bookkeeping tables left out, in load order.
  */
 function readSeededTables(storage: SqliteStorage, plan: readonly OpsDumpTablePlan[]): OpsSeededTable[] {
 	return plan.filter((table) => !OPS_IMPORT_BOOKKEEPING_TABLES.includes(table.name)).map((table) => {
 		let rows = 0
 		let hash = OPS_EMPTY_TABLE_HASH
+		let stableHash = OPS_EMPTY_TABLE_HASH
 		let after: string | null = null
 		for (;;) {
 			const page = readPage(storage, table, after)
 			rows += page.length
 			hash = foldOpsTableHash(hash, page.map((row) => encodeOpsDumpRow(row)))
+			stableHash = foldOpsTableHash(stableHash, page.map((row) => encodeOpsDumpRow(opsStableRow(table, row))))
 			const last = page.at(-1)?.[0]
 			if (page.length < OPS_DUMP_PAGE_ROWS) {
-				return { name: table.name, rows, hash }
+				return { name: table.name, rows, hash, stableHash }
 			}
 			if (last?.type !== 'integer') {
 				throw new Error('a full page did not end with a rowid')

@@ -954,6 +954,27 @@ describe('the export answers', () => {
 		}
 	})
 
+	test('a table and a cursor may carry a stable hash, which a table of no rows states as the empty one; a manifest keeps it', () => {
+		const stable = { ...authors, stableHash: 'c'.repeat(64) }
+		const ack: OpsExportPartAck = { step: 'part', uploaded, tables: [stable], next: { ...cursor, stableHash: 'c'.repeat(64) } }
+		expect(parseOpsExportPartAck(ack)).toEqual(ack)
+		const empty = { name: 'empty', rows: 0, hash: OPS_EMPTY_TABLE_HASH, stableHash: OPS_EMPTY_TABLE_HASH }
+		expect(parseOpsExportPartAck({ ...ack, tables: [empty] })).toEqual({ ...ack, tables: [empty] })
+		expect(parseOpsDumpManifest({ ...manifest, tables: [stable, ...manifest.tables.slice(1)] })?.tables[0]).toEqual(stable)
+		const refused = [
+			{ ...ack, tables: [{ ...stable, stableHash: 'C'.repeat(64) }] },
+			{ ...ack, tables: [{ ...stable, stableHash: null }] },
+			{ ...ack, tables: [{ ...empty, stableHash: HASH }] },
+			{ ...ack, next: { ...cursor, stableHash: 1 } },
+		]
+		for (const body of refused) {
+			expect(parseOpsExportPartAck(body)).toBeNull()
+		}
+		const seeded: OpsImportBeginAck = { step: 'begin', parts: 1, seeded: [stable] }
+		expect(parseOpsImportBeginAck(seeded)).toEqual(seeded)
+		expect(parseOpsImportBeginAck({ ...seeded, seeded: [{ ...stable, stableHash: 'x' }] })).toBeNull()
+	})
+
 	test('a part short of the fixed size is the last one: its answer has no next cursor', () => {
 		const ack: OpsExportPartAck = { step: 'part', uploaded, tables: [authors], next: cursor }
 		expect(parseOpsExportPartAck(ack)).toEqual(ack)

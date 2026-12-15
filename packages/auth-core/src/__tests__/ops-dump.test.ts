@@ -19,6 +19,8 @@ import {
 	type OpsDumpSchemaTable,
 	type OpsDumpValue,
 	opsDumpValueBinding,
+	opsStableRow,
+	opsVolatileDefault,
 	planOpsDump,
 	readOpsDumpPage,
 	readOpsDumpValue,
@@ -35,6 +37,7 @@ interface ColumnRow {
 	notnull: number
 	pk: number
 	hidden: number
+	dflt_value: string | null
 }
 interface IndexRow {
 	name: string
@@ -63,7 +66,7 @@ function readSchema(db: Database): OpsDumpSchema {
 	return {
 		tables: listed.map((row): OpsDumpSchemaTable => {
 			const sql = db.query<{ sql: string | null }, [string]>(`SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?`).get(row.name)?.sql ?? ''
-			const columns = db.query<ColumnRow, [string]>(`SELECT name, type, "notnull", pk, hidden FROM pragma_table_xinfo(?)`).all(row.name)
+			const columns = db.query<ColumnRow, [string]>(`SELECT name, type, "notnull", pk, hidden, dflt_value FROM pragma_table_xinfo(?)`).all(row.name)
 			const indexes = db.query<IndexRow, [string]>(`SELECT name, "unique", origin, partial FROM pragma_index_list(?)`).all(row.name)
 			const keys = db.query<ForeignKeyRow, [string]>(`SELECT id, "table", "from", "to" FROM pragma_foreign_key_list(?) ORDER BY id, seq`).all(row.name)
 			const ids = [...new Set(keys.map((key) => key.id))]
@@ -79,6 +82,7 @@ function readSchema(db: Database): OpsDumpSchema {
 					notNull: column.notnull === 1,
 					primaryKey: column.pk,
 					generated: column.hidden === 2 || column.hidden === 3,
+					volatileDefault: opsVolatileDefault(column.dflt_value),
 				})),
 				indexes: indexes.map((index) => ({
 					unique: index.unique === 1,
@@ -320,9 +324,9 @@ describe('the schema rule plans what it accepts', () => {
 		`)
 		expect(plan(db)).toEqual({
 			tables: [
-				{ name: 'z_authors', keyset: 'id', columns: ['id', 'name'], deferred: [] },
-				{ name: 'm_notes', keyset: 'id', columns: ['id', 'author', 'body'], deferred: [] },
-				{ name: 'a_comments', keyset: 'id', columns: ['id', 'note'], deferred: [] },
+				{ name: 'z_authors', keyset: 'id', columns: ['id', 'name'], deferred: [], volatile: [] },
+				{ name: 'm_notes', keyset: 'id', columns: ['id', 'author', 'body'], deferred: [], volatile: [] },
+				{ name: 'a_comments', keyset: 'id', columns: ['id', 'note'], deferred: [], volatile: [] },
 			],
 		})
 		db.run(
@@ -346,7 +350,7 @@ describe('the schema rule plans what it accepts', () => {
 
 	test('a self-referencing cycle whose rows point at later rows loads NULL, then links', () => {
 		const db = database('CREATE TABLE nodes (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES nodes (id), name TEXT NOT NULL)')
-		expect(plan(db).tables).toEqual([{ name: 'nodes', keyset: 'id', columns: ['id', 'parent', 'name'], deferred: ['parent'] }])
+		expect(plan(db).tables).toEqual([{ name: 'nodes', keyset: 'id', columns: ['id', 'parent', 'name'], deferred: ['parent'], volatile: [] }])
 		db.run('PRAGMA foreign_keys = OFF')
 		db.run(`INSERT INTO nodes VALUES (1, 3, 'a'), (2, 2, 'self'), (3, NULL, 'root'), (4, 1, 'b')`)
 		db.run('PRAGMA foreign_keys = ON')
@@ -397,6 +401,67 @@ describe('the schema rule plans what it accepts', () => {
 			INSERT INTO plain (rowid, v) VALUES (9007199254740993, 'a');
 		`)
 		expectRoundTrip(db)
+	})
+})
+
+describe('the stable hash leaves out a column whose default is a time or a random value', () => {
+	test('a call of a date and time function or of random, or a CURRENT_ keyword, in any case; no other default', () => {
+		for (
+			const declared of [
+				`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+				`(STRFTIME ('%s', 'now'))`,
+				'CURRENT_TIMESTAMP',
+				'current_date',
+				'CURRENT_TIME',
+				`datetime('now')`,
+				`date('now')`,
+				`time('now')`,
+				`julianday('now')`,
+				'unixepoch()',
+				`timediff('now', '2020-01-01')`,
+				'(abs(random()) % 100)',
+				'(lower(hex(randomblob(16))))',
+			]
+		) {
+			expect(opsVolatileDefault(declared)).toBe(true)
+		}
+		for (const declared of [null, '0', `'draft'`, `'now'`, `x'00'`, '(1 + 2)', `upper('a')`, `'up_date'`, `my_date('x')`, `'current_x'`]) {
+			expect(opsVolatileDefault(declared)).toBe(false)
+		}
+	})
+
+	test('the plan lists such columns in declaration order, a generated one never; a stable row drops them and keeps the rowid', () => {
+		const db = database(`
+			CREATE TABLE seeded (
+				id INTEGER PRIMARY KEY,
+				name TEXT NOT NULL,
+				created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+				token BLOB DEFAULT (randomblob(8)),
+				kind TEXT DEFAULT 'plain',
+				shown TEXT AS (name || created_at)
+			);
+			CREATE TABLE plain (id INTEGER PRIMARY KEY, name TEXT);
+		`)
+		const [plain, seeded] = plan(db).tables
+		if (plain === undefined || seeded === undefined) throw new Error('the plan lists both tables')
+		expect(seeded).toEqual({
+			name: 'seeded',
+			keyset: 'id',
+			columns: ['id', 'name', 'created_at', 'token', 'kind'],
+			deferred: [],
+			volatile: ['created_at', 'token'],
+		})
+		expect(plain.volatile).toEqual([])
+		const row: OpsDumpValue[] = [
+			{ type: 'integer', value: '7' },
+			{ type: 'integer', value: '7' },
+			{ type: 'text', value: '61' },
+			{ type: 'text', value: '32303236' },
+			{ type: 'blob', value: '00' },
+			{ type: 'text', value: '78' },
+		]
+		expect(opsStableRow(seeded, row)).toEqual(row.filter((_, index) => index !== 3 && index !== 4))
+		expect(opsStableRow(plain, row.slice(0, 3))).toEqual(row.slice(0, 3))
 	})
 })
 
@@ -480,7 +545,7 @@ describe('lossless values in SQLite', () => {
 })
 
 describe("a page read stays within workerd's column limit", () => {
-	const wide = { name: 'wide', keyset: 'rowid', columns: Array.from({ length: 100 }, (_, index) => `c${index}`), deferred: [] }
+	const wide = { name: 'wide', keyset: 'rowid', columns: Array.from({ length: 100 }, (_, index) => `c${index}`), deferred: [], volatile: [] }
 
 	test('a table at the limit reads in statements of at most 100 result columns, joined by rowid', () => {
 		const database = new Database(':memory:')
@@ -538,7 +603,7 @@ describe('the names a CHECK reads', () => {
 		const schema = describeOpsDumpSchema((query, ...bindings) => db.query<Record<string, unknown>, string[]>(query).all(...bindings))
 		expect(schema.tables[0]?.checkNames).toEqual(['kind', 'in'])
 		expect(planOpsDump(schema)).toEqual({
-			tables: [{ name: 'invoices', keyset: 'rowid', columns: ['id', 'kind', 'proforma_id'], deferred: ['proforma_id'] }],
+			tables: [{ name: 'invoices', keyset: 'rowid', columns: ['id', 'kind', 'proforma_id'], deferred: ['proforma_id'], volatile: [] }],
 		})
 	})
 
