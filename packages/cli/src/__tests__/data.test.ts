@@ -348,6 +348,20 @@ describe('env operations', () => {
 		expect(err).toBe('')
 	})
 
+	test('names on stderr why the clone refused each failed import, and nothing for a refusal a running one got past', async () => {
+		const failed = {
+			...OPERATION,
+			kind: 'import',
+			state: 'failed',
+			errorCode: 'import_failed',
+			importRefusal: { code: 'schema_mismatch', table: null },
+		}
+		const running = { ...OPERATION, id: '0192c4a0-0000-7000-8000-000000000000', importRefusal: { code: 'part_mismatch', table: 'notes' } }
+		fakeControl({ result: { items: [failed, running], nextCursor: null } })
+		const { err } = await captureOutput(() => runEnvCli('operations', ['notes', 'prod'], CONTROL_ENV))
+		expect(err).toBe(`${OPERATION.id}: the clone refused the import: schema_mismatch`)
+	})
+
 	test('an empty list prints no row and says so on stderr; --json still prints the result', async () => {
 		fakeControl({ result: { items: [], nextCursor: null } })
 		expect(await captureOutput(() => runEnvCli('operations', ['notes', 'prod'], CONTROL_ENV))).toEqual({

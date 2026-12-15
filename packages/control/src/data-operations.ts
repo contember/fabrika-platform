@@ -2211,7 +2211,11 @@ class OperationDriver {
 			return { kind: 'ok', value: null }
 		}
 		const begun = await this.importStep({ ...scope, step: 'begin', ...(upload === undefined ? {} : { seeded: true }) })
-		if (begun.kind === 'failed' && begun.code === 'not_fresh') return await complete()
+		if (begun.kind === 'failed' && begun.code === 'not_fresh') {
+			const completed = await complete()
+			// No completion receipt: the clone holds tables an import did not load, which is `begin`'s refusal.
+			return completed.kind === 'failed' && completed.code === 'no_import' ? begun : completed
+		}
 		if (begun.kind !== 'ok') return begun
 		if (begun.value.step !== 'begin' || (parts !== null && begun.value.parts !== parts)) return invalidAnswer()
 		const refused = upload?.guard(begun.value.seeded) ?? null

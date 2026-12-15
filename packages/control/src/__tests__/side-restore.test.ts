@@ -1347,6 +1347,23 @@ for (const backend of backends) {
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 			})
 
+			test("a clone that holds tables and no completion receipt records begin's refusal, not the receipt probe's", async () => {
+				const f = await open()
+				await f.deployFirst()
+				const { started } = await startUploaded(f)
+				if (started.kind !== 'started') throw new Error('the import did not start')
+				const clone = restoreClone(started.operation.id)
+				f.fake.fault = (sent) => {
+					if (sent.op !== 'import' || sent.object !== clone) return undefined
+					if (sent.step === 'begin') return { refused: 'not_fresh' }
+					return sent.step === 'complete' ? { refused: 'no_import' } : undefined
+				}
+				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				await f.drive(started.operation.id)
+				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: IMPORT_FAILED_CODE, import_refusal: 'not_fresh' }])
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
 			test('an object holding as many rows as its migrations wrote, but other ones, is refused the same way', async () => {
 				const f = await open()
 				await f.deployFirst()
