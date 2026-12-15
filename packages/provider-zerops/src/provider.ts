@@ -1120,7 +1120,9 @@ const runStep = async (spec: ZeropsStep, env: StepEnv, deployRun: DeployRunConte
 				: renderLockedExecutionDescriptor(contents, artifact.target.zeropsSetup, release, sizedExecution(locked, attempt))
 			if (locked !== null && locked.owned !== null) {
 				log(`  the application's own build, migrate and start; package-replacement check @fabrika/check@${locked.checkRelease}`)
-				if (locked.owned.runtime.drain === true) log('  this release drains: the old containers stop before its migrate runs')
+				if (locked.owned.runtime.drain === true) {
+					log('  this release drains: requested deploy.temporaryShutdown, which asks Zerops to stop the old containers before it starts the new ones')
+				}
 			} else if (locked !== null) {
 				log(`  generated run section; build checks @fabrika/check@${locked.checkRelease}, typescript@${PLATFORM_TYPESCRIPT_VERSION}`)
 				if (locked.sourceMaps !== null) log(`  the build uploads the source maps of ${locked.sourceMaps.assetRoots.length} asset root(s)`)

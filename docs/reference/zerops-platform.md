@@ -1527,23 +1527,29 @@ manifest's services and `zerops.yaml`, a deploy-time variable and `secrets.put` 
 An application whose approved contract declares `database: 'owned'` runs its own chain instead of the generated one
 ([ADR-0098](../decisions/0098-an-application-on-a-foreign-runtime-owns-its-database.md)). Its `defineApp` declares
 `runtime: { owned: { bootstrap, build, migrate, start, logins: { migrate, serve }, drain? } }`
-(`ZeropsOwnedRuntime`, `packages/provider-zerops/src/types.ts`). Each command is one line of printable ASCII without a
-quote, a backquote, a backslash or `$`: the platform writes it into generated scripts, and Zerops may resolve a braced
-`${name}` in a command, which could otherwise name the superuser.
+(`ZeropsOwnedRuntime`, `packages/provider-zerops/src/types.ts`). `migrate` and `start` are each one executable and its
+arguments, words of `[A-Za-z0-9_./:=@%+,-]` split by single spaces: the generated script `exec`s it, so a shell list
+(`a && b`) would run only its first command, and the script's exit status is the command's. More steps go into a script
+of the application. `build` and `bootstrap` are one line of printable ASCII without a quote, a backquote, a backslash or
+`$`. None of them can hold a `${name}` reference, which Zerops may resolve in a command and which could otherwise name
+the superuser.
 
 - **Selection.** The approved contract selects the branch, never the configuration alone. An approved owned contract
   without `runtime.owned`, or `runtime.owned` without one, is refused at build, at decode and at deploy
   (`selectOwnedExecution`, `packages/provider-zerops/src/manifest.ts`).
 - **The database.** Exactly one PostgreSQL service of the application's own. A `cheap` namespace refuses the
   application at registration and at deploy, and the manifest refuses `useSharedPostgres()`: the bootstrap creates
-  cluster-level roles, which the shared `postgres` must not hold.
+  cluster-level roles, which the shared `postgres` must not hold. A `dev` environment refuses it at registration and at
+  deploy, whether the artifact or the approved contract declares it: a workspace sandbox runs the framework's recipe on
+  the local superuser (`assertSandboxArtifact`, `packages/provider-zerops/src/sandbox/dev-artifact.ts`).
 - **The generated setup** (`renderOwnedSetup`, `packages/provider-zerops/src/execution.ts`): the build runs
   `runtime.owned.build`, then `fabrika-check` of the pinned `@fabrika/check` (the package-replacement rule), then
   writes two scripts. No authored command runs after the check. The authored setup keeps `build.base` (one name, which
   the run section starts on too) and `build.os`. Every container runs `fabrika/owned-migrate.generated.sh` as its init
-  command (`exec` of `migrate`), then `fabrika/owned-start.generated.sh` as `run.start`. The start script unsets
-  `FABRIKA_APP_DATABASE_URL` and both password variables before it `exec`s `start`, so the server holds only
-  `FABRIKA_APP_RUNTIME_DATABASE_URL`. The readiness and health checks request the contract's health endpoint, as for
+  command (`exec` of `migrate`; a failure fails the init command), then `fabrika/owned-start.generated.sh` as
+  `run.start`. The start script unsets `FABRIKA_APP_DATABASE_URL` and every `FABRIKA_DATABASE_<LOGIN>_PASSWORD` its
+  environment holds, a renamed login's too, before it `exec`s `start`, so of the database variables the platform
+  generates the server inherits only `FABRIKA_APP_RUNTIME_DATABASE_URL`. The readiness and health checks request the contract's health endpoint, as for
   any contract application. There is no crontab and no connection sizing: the application sizes its own pool.
 - **The logins.** `FABRIKA_APP_DATABASE_URL` (the `migrate` login) and `FABRIKA_APP_RUNTIME_DATABASE_URL` (the `serve`
   login) are `run.envVariables` of the form
@@ -1551,11 +1557,25 @@ quote, a backquote, a backslash or `$`: the platform writes it into generated sc
   the direct port, because pgBouncer on `portTls` refuses a role the service did not create (above). Each password is
   a sensitive variable of the deploy service, 32 random bytes as hex. Registration creates it, and every deploy creates
   it when it is absent, create-only (`POST`, never a `PUT`): a sensitive value cannot be read back, and the bootstrap
-  set the login's password from it, so a redeploy keeps it. A deploy service that holds `FABRIKA_BOOTSTRAP_DATABASE_URL`
-  is refused. No application configuration may author either name.
-- **A release that drains** (`drain: true`) sets `deploy.temporaryShutdown: true`: Zerops stops the old containers
-  before it starts the new ones, whose init command migrates. UNVERIFIED: that the old containers have stopped before
-  a new container's init commands run, and how long a stopping container may drain.
+  set the login's password from it, so a redeploy keeps it. Nothing removes one: after a login is renamed, the earlier
+  login's password stays on the service for a rollback, and only the start script keeps it from the server. Before the
+  passwords, registration records the buckets its import created in `FABRIKA_STORAGE_PROVENANCE`, so a failed password
+  write and a retried registration keep their evidence (ADR-0043). A deploy service that holds
+  `FABRIKA_BOOTSTRAP_DATABASE_URL` is refused. The application's configuration, deploy-time variables and secrets may
+  not use `FABRIKA_BOOTSTRAP_DATABASE_URL` or any `FABRIKA_DATABASE_<LOGIN>_PASSWORD`, and `secrets.delete` does not
+  remove one; an application that does not own its database keeps those names.
+- **What this guarantees, and what not.** The guarantees above are about what the provider generates and writes: no
+  generated command, generated variable or provider write holds the superuser, and the server does not inherit the
+  migrating login. They do not confine the application's own code. Inside one project a container can write a
+  `${<host>_<KEY>}` reference into its own service and receive the value at its next start (above), so an application
+  that wants the superuser can reach it; the migrating login's password also stays a variable of the service the server
+  runs on.
+- **A release that drains** (`drain: true`) requests `deploy.temporaryShutdown: true`, which asks Zerops to stop the
+  old containers before it starts the new ones, whose init command migrates. UNVERIFIED: that the old containers have
+  stopped before a new container's init commands run, and how long a stopping container may drain. Until a live deploy
+  shows the order, a migration must stay safe beside the old release.
+- UNVERIFIED, no live deploy yet: that the login URLs resolve on a deploy service, and that a failed `fabrika-check` or
+  a failed init command keeps the version from activating, as for the generated chain.
 - UNVERIFIED: a `run.envVariables` reference to a SENSITIVE variable of the same service. The reference to a plain one
   resolves in the init commands and the process (verified 2026-09-23, above).
 

@@ -502,9 +502,10 @@ export function ownedBuildCommands(execution: ZeropsLockedExecution, owned: Zero
 
 /**
  * The generated setup of an application that owns its database: its build, then its migrate in every container's init
- * commands and its start, behind the contract's health endpoint. A release that drains stops the old containers before
- * the new ones start (`deploy.temporaryShutdown`), so their migrate runs with no old process left. No command here holds
- * the PostgreSQL superuser: the bootstrap runs outside every deploy.
+ * commands and its start, behind the contract's health endpoint. A release that drains requests
+ * `deploy.temporaryShutdown`, which asks Zerops to stop the old containers before the new ones start; that they have
+ * stopped before a new container's migrate runs is UNVERIFIED (`docs/reference/zerops-platform.md`). No command
+ * generated here holds the PostgreSQL superuser: the bootstrap runs outside every deploy.
  */
 export function renderOwnedSetup(
 	setup: string,
