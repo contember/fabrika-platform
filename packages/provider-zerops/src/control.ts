@@ -23,7 +23,7 @@ import { createZeropsApi, waitForProcess, type ZeropsApi, ZeropsServiceEnvValueT
 import { createZeropsBackups, type ZeropsEnvironmentDatabase } from './backups'
 import { lockfileBuildBaseRefusal } from './build-base'
 import { defaultSleep, defaultZeropsCollaborators, type Sleeper } from './collaborators'
-import { createdServices, type ExposureAlerter, isObjectStorageType, readExposure } from './exposure'
+import { createdServices, type ExposureAlerter, formatStorageProvenance, isObjectStorageType, readExposure, STORAGE_PROVENANCE_KEY } from './exposure'
 import { assertApplicationSecretName, assertAuthoredManagedInputs, assertAuthoredManagedName, assertNoFrameworkReference } from './managed-env'
 import {
 	applicationDatabaseOf,
@@ -680,6 +680,17 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 						// The logins' passwords exist from registration on, so the bootstrap can run before the first deploy.
 						const owned = manifest.target.owned
 						if (owned !== undefined) {
+							// Their writes can fail, and a failed registration is deleted, so the import's evidence is first
+							// recorded where a retry and the deploy read it: the provenance marker on the deploy service.
+							if (createdBuckets.length > 0) {
+								await api.putServiceEnv({
+									serviceId: discovered.id,
+									key: STORAGE_PROVENANCE_KEY,
+									value: formatStorageProvenance(createdBuckets),
+									sensitive: false,
+									signal: input.signal,
+								})
+							}
 							const keys = (await api.listServiceEnv({ serviceId: discovered.id, signal: input.signal })).map((record) => record.key)
 							for (const { key, value } of missingLoginPasswords(owned, keys)) {
 								await api.createServiceEnv({ serviceId: discovered.id, key, value, sensitive: true, signal: input.signal })
