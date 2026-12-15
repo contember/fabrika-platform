@@ -71,7 +71,7 @@ to do it.**
      not read.
    - **What it refuses.** Every field that describes or reaches the framework's own data layer: `files`, `jobs`,
      `services`, `tables`, `imports` and the staged kit's `declared` and `procedures`, each with a problem that names
-     it. Until the application's own caller kinds are designed, its RPC mounts admit `human` callers only, and it
+     it, and an import of `src/db/tables.ts` or a migration from any of its modules, which is refused unread. Until the application's own caller kinds are designed, its RPC mounts admit `human` callers only, and it
      declares no `machine`, `agent` or `link` mount.
    - **Exports stay.** Another application may consume an export of it, through the proxy as any connector does. The
      platform cannot see that an export procedure only reads, because it reads none of the application's data layer:
