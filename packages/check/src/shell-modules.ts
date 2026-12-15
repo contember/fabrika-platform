@@ -24,12 +24,13 @@ const isFile = (path: string): boolean => statSync(path, { throwIfNoEntry: false
 export function shellModules(root: string): ReadonlyMap<string, string> {
 	if (!isFile(join(root, CONTRACT_FILE))) return new Map()
 	const files = new Map<string, string>()
+	const exists = (path: string): boolean => isFile(join(root, path))
 	for (;;) {
-		const missing = contractReaderInputs(files, (path) => isFile(join(root, path)))
+		const missing = contractReaderInputs(files, exists)
 		if (missing.length === 0) break
 		for (const path of missing) files.set(path, readFileSync(join(root, path), 'utf8'))
 	}
-	readContract(files)
+	readContract(files, exists)
 	// The policies are refused here as the platform refuses them, instead of by `defineTables` in the browser.
 	const tables = readTablesDeclaration(files)
 	return new Map(

@@ -80,11 +80,11 @@ describe('owning the database in the approval diff', () => {
 })
 
 const OWNED = edited("app: 'notes',", "app: 'notes',\n\tdatabase: 'owned',")
-const NOT_READ = new Set(['src/db/tables.ts', 'db/migrations/0001_notes.sql'])
+const NOT_READ = new Set(['src/db/tables.ts', 'db/migrations/0001_notes.sql', 'db/migrations/app.ts'])
 
 /** A commit with tables and migrations that fail on any read, so the test proves they are never opened. */
-function commit(contract: string): CommitFiles & { readonly opened: string[] } {
-	const tree: Record<string, string> = { 'fabrika.contract.ts': contract, 'bun.lock': frameworkLockfile() }
+function commit(contract: string, others: Readonly<Record<string, string>> = {}): CommitFiles & { readonly opened: string[] } {
+	const tree: Record<string, string> = { ...others, 'fabrika.contract.ts': contract, 'bun.lock': frameworkLockfile() }
 	const opened: string[] = []
 	return {
 		opened,
@@ -115,8 +115,29 @@ describe('reading an owned contract', () => {
 		expect(source.opened.filter((path) => NOT_READ.has(path))).toEqual([])
 	})
 
-	test('a contract the reader refuses is reported without reading the tables', async () => {
-		const source = commit(edited("app: 'notes',", 'app: `notes${1}`,'))
+	test('an owned contract whose vocabulary imports from the data layer is refused without reading it', async () => {
+		for (const from of ['./src/db/tables', './db/migrations/app']) {
+			const source = commit(`import { name } from '${from}'\n${OWNED.replace("app: 'notes',", 'app: name,')}`)
+			await expect(readAccessSnapshot(source, '', 'notes')).rejects.toEqual(new SnapshotRefused('contract-invalid', 1))
+			expect({ from, read: source.opened.filter((path) => NOT_READ.has(path)) }).toEqual({ from, read: [] })
+		}
+	})
+
+	test('an owned contract may import a sibling of the tables module that is not the data layer', async () => {
+		const sibling = `export const health = '/healthz'\n`
+		const source = commit(`import { health } from './src/db/tables'\n${OWNED.replace("'/healthz'", 'health')}`, {
+			'src/db/tables.mts': sibling,
+		})
+		// This commit's tables module is absent: the import resolves to the sibling alone.
+		const paths = new Set([...source.paths].filter((path) => path !== 'src/db/tables.ts'))
+		const read = await readAccessSnapshot({ ...source, paths }, '', 'notes')
+		expect(read.contract?.database).toBe('owned')
+		expect(source.opened).toContain('src/db/tables.mts')
+	})
+
+	test('an owned contract the reader refuses is reported without reading the tables', async () => {
+		const source = commit(OWNED.replace("app: 'notes',", 'app: `notes${1}`,'))
+		expect(source.paths.has('src/db/tables.ts')).toBe(true)
 		await expect(readAccessSnapshot(source, '', 'notes')).rejects.toBeInstanceOf(SnapshotRefused)
 		expect(source.opened.filter((path) => NOT_READ.has(path))).toEqual([])
 	})

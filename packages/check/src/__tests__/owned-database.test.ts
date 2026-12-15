@@ -48,7 +48,7 @@ describe('the reader of an owned contract', () => {
 		)
 		const files = readRefusingDataLayer(commit)
 		expect(files.has(TABLES_FILE)).toBe(false)
-		expect(() => readContractSources(files)).toThrow(
+		expect(() => readContractSources(files, (path) => commit.has(path))).toThrow(
 			"imports src/db/tables.ts; an application that owns its database (database: 'owned') has no data layer the platform reads",
 		)
 	})

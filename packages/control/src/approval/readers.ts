@@ -54,16 +54,17 @@ export interface ContractReader {
 	readonly checker: string
 	/** The paths the reader needs that `files` does not hold yet (`contractReaderInputs` of its release), and its phase. */
 	inputs(files: ReadonlyMap<string, string>, exists: (path: string) => boolean): ReaderInputs
-	read(files: ReadonlyMap<string, string>): ReaderOutcome
+	/** `exists` names every path at the commit, so an import is resolved against what is there, read or not. */
+	read(files: ReadonlyMap<string, string>, exists: (path: string) => boolean): ReaderOutcome
 }
 
 const currentReader: ContractReader = {
 	checker: CHECKER_VERSION,
 	inputs: contractReaderRequest,
-	read(files) {
+	read(files, exists) {
 		try {
 			// A contract that owns its database is read without `src/db/tables.ts` (ADR-0098).
-			const { artifact, tables } = readContractSources(files)
+			const { artifact, tables } = readContractSources(files, exists)
 			return { ok: true, contract: { contract: artifact }, accessTables: tables === null ? [] : accessTables(tables) }
 		} catch (error) {
 			if (error instanceof ContractSourceError) return { ok: false, problems: error.findings.length }

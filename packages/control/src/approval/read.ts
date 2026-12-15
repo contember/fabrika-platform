@@ -215,7 +215,7 @@ export async function readAccessSnapshot(
 			files.set(path, text)
 		}
 	}
-	const { contract: read, accessTables } = readContract(reader, files)
+	const { contract: read, accessTables } = readContract(reader, files, exists)
 	if (read.contract.app !== appId) {
 		throw new SnapshotRefused('contract-app-mismatch')
 	}
@@ -245,10 +245,11 @@ export async function readAccessSnapshot(
 function readContract(
 	reader: ContractReader,
 	files: ReadonlyMap<string, string>,
+	exists: (path: string) => boolean,
 ): { readonly contract: SnapshotContract; readonly accessTables: readonly string[] } {
 	let outcome: ReaderOutcome
 	try {
-		outcome = reader.read(files)
+		outcome = reader.read(files, exists)
 	} catch {
 		// An unexpected reader error may quote the checkout; only the code leaves this function.
 		throw new SnapshotRefused('contract-unreadable')
