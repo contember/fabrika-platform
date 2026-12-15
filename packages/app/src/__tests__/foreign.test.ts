@@ -48,22 +48,31 @@ const ENV = {
 
 const grant = (action: string): PermissionEntry => ({ action, scope: null, source: 'grant' })
 
+/** What a test changes of a token IAM would mint: its issuer, its audience, or when it expires (seconds from now). */
+interface Minted {
+	readonly iss?: string
+	readonly app?: string
+	readonly expiresIn?: number
+}
+
 async function signed(
 	subject: string,
 	perms: PermissionEntry[],
 	kind: { readonly type: 'user' } | { readonly type: 'app'; readonly workload: string },
+	minted: Minted = {},
 ) {
 	const now = Math.floor(Date.now() / 1000)
+	const expiresAt = now + (minted.expiresIn ?? 300)
 	const claims = buildAccessClaims({
-		iss: ISSUER,
-		app: APP_ID,
+		iss: minted.iss ?? ISSUER,
+		app: minted.app ?? APP_ID,
 		subject,
 		...kind,
 		label: kind.type === 'user' ? 'ada@catalog.test' : null,
 		...(kind.type === 'user' ? { email: 'ada@catalog.test' } : {}),
 		permissions: perms,
-		issuedAt: now - 10,
-		expiresAt: now + 300,
+		issuedAt: Math.min(now - 10, expiresAt - 60),
+		expiresAt,
 	})
 	return new SignJWT({ ...accessTokenPayload(claims, 'entries') }).setProtectedHeader({ alg: 'ES256', kid: 'k1' }).sign((await signingKeys).privateKey)
 }
@@ -81,12 +90,13 @@ interface Hop {
 	readonly secret?: string | null
 	readonly token?: string
 	readonly contentType?: string
+	readonly fetchSite?: string
 }
 
 /** A request as the proxy forwards it: its secret, the endpoint it decided and the token, unless a test leaves one out. */
 function forwarded(path: string, hop: Hop = {}): Request {
 	const method = hop.method ?? 'POST'
-	const headers = new Headers({ 'Sec-Fetch-Site': 'same-origin' })
+	const headers = new Headers({ 'Sec-Fetch-Site': hop.fetchSite ?? 'same-origin' })
 	const decision = hop.decision === undefined ? decisionFor(method, path) : hop.decision
 	if (decision !== null) headers.set(ENDPOINT_HEADER, decision)
 	const secret = hop.secret === undefined ? PROXY_SECRET : hop.secret
@@ -195,6 +205,38 @@ describe('host.admit answers what the framework answers', () => {
 		const reader = await signed('user-1', [grant('catalog.product.read')], { type: 'user' })
 		expect((await refusal(host.admit(forwarded('/api/products.rename', { token: reader })))).status).toBe(403)
 		expect((await refusal(host.admit(forwarded('/api/products.get', { token: reader, contentType: 'text/plain' })))).status).toBe(400)
+	})
+
+	test('401 on a token of another issuer, of another audience, or expired', async () => {
+		const read = [grant('catalog.product.read')]
+		for (
+			const minted of [
+				{ iss: 'https://iam.elsewhere.test' },
+				{ app: 'catalog@stage' },
+				{ expiresIn: -120 },
+			]
+		) {
+			const token = await signed('user-1', read, { type: 'user' }, minted)
+			expect({ minted, status: (await refusal(host.admit(forwarded('/api/products.get', { token })))).status }).toEqual({ minted, status: 401 })
+		}
+	})
+
+	test('403 on a session request another site sends', async () => {
+		const token = await signed('user-1', [grant('catalog.product.read')], { type: 'user' })
+		expect((await refusal(host.admit(forwarded('/api/products.get', { token, fetchSite: 'cross-site' })))).status).toBe(403)
+	})
+
+	test('403 on either export route for a person, or an application the export does not list, holding the permission', async () => {
+		const read = [grant('catalog.product.read')]
+		const callers = [
+			await signed('user-1', read, { type: 'user' }),
+			await signed('app-warehouse', read, { type: 'app', workload: 'warehouse' }),
+		]
+		for (const path of ['/__fabrika/connect/products.v1.get', '/__fabrika/connect/products.v1']) {
+			for (const token of callers) {
+				expect({ path, status: (await refusal(host.admit(forwarded(path, { token })))).status }).toEqual({ path, status: 403 })
+			}
+		}
 	})
 
 	test('503 when IAM publishes no key set', async () => {
