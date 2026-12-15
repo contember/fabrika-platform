@@ -426,6 +426,9 @@ describe('the stable hash leaves out a column whose default is a time or a rando
 				'(lower(hex(randomblob(16))))',
 				'("random"())',
 				'(random /* a comment */ ())',
+				`unixepoch('subsec')`,
+				`datetime('SubSecond')`,
+				`strftime('%s', 'now', '+1 day')`,
 			]
 		) {
 			expect({ declared, volatile: opsVolatileDefault(declared) }).toEqual({ declared, volatile: true })
@@ -446,6 +449,10 @@ describe('the stable hash leaves out a column whose default is a time or a rando
 				`timediff('2020-01-01', '2021-01-01')`,
 				`'random()'`,
 				`date('now'`,
+				`strftime('now', '2000-01-01')`,
+				`date(coalesce('2020-01-01', 'now'))`,
+				`date('2020-01-01', 'now')`,
+				'timediff()',
 			]
 		) {
 			expect({ declared, volatile: opsVolatileDefault(declared) }).toEqual({ declared, volatile: false })

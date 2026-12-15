@@ -669,10 +669,10 @@ export function foldOpsTableHash(hash: string, rows: Iterable<string>): string {
 
 /**
  * A declared `DEFAULT` (`PRAGMA table_xinfo`'s `dflt_value`) whose value differs between two runs: a `CURRENT_*`
- * keyword, a call of `random` or `randomblob`, or a call of a date and time function that reads the clock, given `'now'`
- * (in any case, anywhere in its arguments) or no time value at all. A migration that inserts a row without naming such a
- * column writes another value on every run. A default that does not scan, or a fixed date, is not one: a column missed
- * here refuses an import, while one counted wrongly would hide an edit of it.
+ * keyword, a call of `random` or `randomblob`, or a call of a date and time function that reads the clock: its time
+ * value absent, or the literal `'now'`, `'subsec'` or `'subsecond'` alone. A migration that inserts a row without naming
+ * such a column writes another value on every run. A time value any expression computes, a fixed date and a default
+ * that does not scan are not: a column missed here refuses an import, while one counted wrongly would hide an edit of it.
  */
 export function opsVolatileDefault(declared: string | null): boolean {
 	const tokens = declared === null ? null : sqlTokens(declared)
@@ -683,29 +683,37 @@ export function opsVolatileDefault(declared: string | null): boolean {
 		if (!token.quoted && CURRENT_KEYWORDS.includes(name)) return true
 		if (tokens[index + 1]?.kind !== 'open') return false
 		if (RANDOM_FUNCTIONS.includes(name)) return true
-		const timeValue = CLOCK_FUNCTIONS.get(name)
-		const args = timeValue === undefined ? null : callArguments(tokens, index + 1)
-		if (timeValue === undefined || args === null) return false
-		return args.length <= timeValue || args.some((arg) => arg.some(isNow))
+		const clock = CLOCK_FUNCTIONS.get(name)
+		const args = clock === undefined ? null : callArguments(tokens, index + 1)
+		if (clock === undefined || args === null) return false
+		return clock.timeValues.some((position) => {
+			const arg = args[position]
+			if (arg === undefined) return clock.absentReadsClock
+			const [only] = arg
+			return arg.length === 1 && only !== undefined && readsClock(only)
+		})
 	})
 }
 
 const CURRENT_KEYWORDS: readonly string[] = ['current_timestamp', 'current_date', 'current_time']
 const RANDOM_FUNCTIONS: readonly string[] = ['random', 'randomblob']
-/** Each date and time function with the position of its time value, which reads the clock when absent; `-1` when required. */
-const CLOCK_FUNCTIONS: ReadonlyMap<string, number> = new Map([
-	['date', 0],
-	['time', 0],
-	['datetime', 0],
-	['julianday', 0],
-	['unixepoch', 0],
-	['strftime', 1],
-	['timediff', -1],
+/** Each date and time function: the positions of its time values, and whether an absent one reads the clock. */
+const CLOCK_FUNCTIONS: ReadonlyMap<string, { readonly timeValues: readonly number[]; readonly absentReadsClock: boolean }> = new Map([
+	['date', { timeValues: [0], absentReadsClock: true }],
+	['time', { timeValues: [0], absentReadsClock: true }],
+	['datetime', { timeValues: [0], absentReadsClock: true }],
+	['julianday', { timeValues: [0], absentReadsClock: true }],
+	['unixepoch', { timeValues: [0], absentReadsClock: true }],
+	['strftime', { timeValues: [1], absentReadsClock: true }],
+	['timediff', { timeValues: [0, 1], absentReadsClock: false }],
 ])
 
-/** `'now'`, or `"now"`, which SQLite reads as a string where no column of that name exists. */
-function isNow(token: SqlToken): boolean {
-	return (token.kind === 'string' || (token.kind === 'name' && token.quoted)) && asciiLower(token.text) === 'now'
+/** The time values SQLite reads as the current time, in any case. */
+const CLOCK_TIME_VALUES: readonly string[] = ['now', 'subsec', 'subsecond']
+
+/** A string literal, or a double-quoted one, which SQLite reads as a string where no column of that name exists. */
+function readsClock(token: SqlToken): boolean {
+	return (token.kind === 'string' || (token.kind === 'name' && token.quoted)) && CLOCK_TIME_VALUES.includes(asciiLower(token.text))
 }
 
 /** The tokens of each top-level argument of the call whose `(` is at `open`; `null` when it does not close. */

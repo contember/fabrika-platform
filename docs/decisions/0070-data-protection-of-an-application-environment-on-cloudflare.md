@@ -76,7 +76,8 @@ restore.
    and stable hash, and the cursor where the next part starts. An answer with a next cursor whose part is not exactly
    8 MiB does not parse. The stable hash is the same fold over each row without the columns whose declared `DEFAULT`
    reads the clock or a random value (`opsVolatileDefault`: a `CURRENT_*` keyword, `random`/`randomblob`, or a date
-   and time function given `'now'` or no time value). It equals the hash for a table without one; an import's guard
+   and time function whose time value is absent or the literal `'now'`, `'subsec'` or `'subsecond'` alone; a time
+   value an expression computes stays compared). It equals the hash for a table without one; an import's guard
    compares it (ADR-0099). It is optional: an answer of a release before it states none, and a cursor without one
    leaves its table without one.
 3. **`complete`** completes the upload with the parts Control recorded, writes the manifest beside the data, and
