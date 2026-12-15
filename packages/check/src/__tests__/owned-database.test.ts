@@ -74,6 +74,14 @@ describe('the checker of an owned application', () => {
 		expect(findings.map((finding) => finding.rule)).toEqual(['package-replacement'])
 	})
 
+	test('still refuses a module declaration that retypes a trusted package', async () => {
+		// The `package-replacement` case of rules.test.ts, under an owned contract.
+		const findings = await check({ ...application, 'src/types.d.ts': "declare module '@fabrika/app' {\n\texport const app: number\n}\n" })
+		expect(findings.map((finding) => `${finding.rule} ${finding.file}:${finding.line}:${finding.column}`)).toEqual([
+			'package-replacement src/types.d.ts:1:1',
+		])
+	})
+
 	test('still refuses what its contract may not declare', async () => {
 		const findings = await check({
 			...application,

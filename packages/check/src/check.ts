@@ -122,8 +122,8 @@ const isHeldToWriting = (file: string, generated: boolean): boolean => !generate
 
 /**
  * A module under `tools/` runs on a developer's machine, never in the application: it is held to how its source is
- * written (`type-assertion`, `any-type` and `suppression-comment` outside its tests; `capability-widening`), `key-literal`,
- * a `declare module` of a trusted package and the rules of its tests. Every other module rule guards code that runs in the
+ * written (`type-assertion`, `any-type` and `suppression-comment` outside its tests; `capability-widening`), `key-literal`
+ * and the rules of its tests. Every other module rule guards code that runs in the
  * application.
  */
 const checkToolModule = (module: ParsedModule, generated: boolean, findings: Finding[]): void => {
@@ -134,7 +134,6 @@ const checkToolModule = (module: ParsedModule, generated: boolean, findings: Fin
 		checkKeyLiteralNode(node, report)
 		if (writing) checkTypeNode(node, report)
 		checkCapabilityNode(node, report)
-		checkAmbientModule(node, report)
 		if (isTest) checkTestNode(node, ancestors, report)
 		checkMockModule(node, report)
 	})
@@ -187,7 +186,6 @@ const checkSourceModule = (
 		checkFrameworkWrite(node, ancestors, trusted, report)
 		if (writing) checkTypeNode(node, report)
 		checkCapabilityNode(node, report)
-		checkAmbientModule(node, report)
 		if (isTest) checkTestNode(node, ancestors, report)
 		checkMockModule(node, report)
 		checkStructureNode(place, node, report)
@@ -331,6 +329,11 @@ export const checkApplication = async (input: CheckInput): Promise<Finding[]> =>
 		modules.set(path, parsed.module)
 		references.set(path, moduleReferences(parsed.module.program))
 		if (isGeneratedModule(path, parsed.module)) generated.add(path)
+	}
+	// `package-replacement` (a `declare module` of a trusted package) holds every application, an owned one too (ADR-0098 rule 9).
+	for (const module of modules.values()) {
+		const report = reporter(module.file, findings)
+		walk(module.program, (node) => checkAmbientModule(node, report))
 	}
 	// The contract rules read each module's shell slice: a colocated handler, and what only it uses, is application
 	// code, which the other rules check in full.
