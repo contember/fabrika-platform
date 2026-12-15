@@ -1528,7 +1528,8 @@ An application whose approved contract declares `database: 'owned'` runs its own
 ([ADR-0098](../decisions/0098-an-application-on-a-foreign-runtime-owns-its-database.md)). Its `defineApp` declares
 `runtime: { owned: { bootstrap, build, migrate, start, logins: { migrate, serve }, drain? } }`
 (`ZeropsOwnedRuntime`, `packages/provider-zerops/src/types.ts`). `migrate` and `start` are each one executable and its
-arguments, words of `[A-Za-z0-9_./:=@%+,-]` split by single spaces: the generated script `exec`s it, so a shell list
+arguments, words of `[A-Za-z0-9_./:=@%+,-]` split by single spaces, the executable not starting with `-` (`exec --`
+runs nothing and succeeds): the generated script `exec`s it, so a shell list
 (`a && b`) would run only its first command, and the script's exit status is the command's. More steps go into a script
 of the application. `build` and `bootstrap` are one line of printable ASCII without a quote, a backquote, a backslash or
 `$`. None of them can hold a `${name}` reference, which Zerops may resolve in a command and which could otherwise name
@@ -1548,7 +1549,9 @@ the superuser.
   the run section starts on too) and `build.os`. Every container runs `fabrika/owned-migrate.generated.sh` as its init
   command (`exec` of `migrate`; a failure fails the init command), then `fabrika/owned-start.generated.sh` as
   `run.start`. The start script unsets `FABRIKA_APP_DATABASE_URL` and every `FABRIKA_DATABASE_<LOGIN>_PASSWORD` its
-  environment holds, a renamed login's too, before it `exec`s `start`, so of the database variables the platform
+  environment holds (`<LOGIN>` matching `[A-Z][A-Z0-9_]*`, the same family an owned application may not author), a
+  renamed login's too, before it `exec`s `start`. It lists them with awk and checks with awk that none is left: when
+  any is, or awk is missing, the script fails and the server does not start. So of the database variables the platform
   generates the server inherits only `FABRIKA_APP_RUNTIME_DATABASE_URL`. The readiness and health checks request the contract's health endpoint, as for
   any contract application. There is no crontab and no connection sizing: the application sizes its own pool.
 - **The logins.** `FABRIKA_APP_DATABASE_URL` (the `migrate` login) and `FABRIKA_APP_RUNTIME_DATABASE_URL` (the `serve`

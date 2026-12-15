@@ -13,8 +13,11 @@ const LOGIN_PASSWORD_SUFFIX = '_PASSWORD'
 /** The service variable that holds a login's password: `FABRIKA_DATABASE_<LOGIN>_PASSWORD`. */
 export const loginPasswordVariable = (login: string): string => `${LOGIN_PASSWORD_PREFIX}${login.toUpperCase()}${LOGIN_PASSWORD_SUFFIX}`
 
-/** A login password variable of any login, current or renamed: the family the start script strips. */
-const LOGIN_PASSWORD_FAMILY = /^FABRIKA_DATABASE_[A-Z0-9_]+_PASSWORD$/
+/**
+ * A login password variable of any login, current or renamed: `FABRIKA_DATABASE_<LOGIN>_PASSWORD` for a login of
+ * `LOGIN_PATTERN`, upper-cased. The names an owned application may not author and the start script strips are this one family.
+ */
+const LOGIN_PASSWORD_FAMILY = /^FABRIKA_DATABASE_[A-Z][A-Z0-9_]*_PASSWORD$/
 
 /**
  * Whether an application that owns its database may not author `name`: the platform writes the login passwords, its
@@ -34,14 +37,23 @@ export function assertOwnedDatabaseNamesUnused(names: Iterable<string>): void {
 }
 
 /**
- * The start script's line that takes the migrating login out of the server's environment: the migrating URL and every
- * login password variable the service holds, so a renamed login's password leaves too. Its stored value stays on the
- * service for a rollback. The current pair is named as well, in case the listing finds nothing.
+ * `LOGIN_PASSWORD_FAMILY` as an awk condition on `k`, without `$` or a quote, which a generated script line may not hold:
+ * the prefix, only name characters, and the suffix.
  */
-export const stripMigratingEnvironmentLine = (runtime: ZeropsOwnedRuntime): string =>
+const AWK_LOGIN_PASSWORD = 'k ~ /^FABRIKA_DATABASE_[A-Z][A-Z0-9_]*_PASSWORD/ && k !~ /[^A-Z0-9_]/ && substr(k, length(k) - 8) == \\"_PASSWORD\\"'
+
+/**
+ * The start script's lines that take the migrating login out of the server's environment: the migrating URL and every
+ * login password variable it inherits, so a renamed login's password leaves too. Its stored value stays on the service
+ * for a rollback. The second line fails the script when any of them is still there, or when awk is missing, so the
+ * server never starts with them.
+ */
+export const stripMigratingEnvironmentLines = (runtime: ZeropsOwnedRuntime): readonly string[] => [
 	`unset FABRIKA_APP_DATABASE_URL ${
 		loginPasswordVariables(runtime).join(' ')
-	} \`env | sed -n "s/^\\(FABRIKA_DATABASE_[A-Z0-9_]*_PASSWORD\\)=.*/\\1/p"\``
+	} \`awk "BEGIN { for (k in ENVIRON) if (${AWK_LOGIN_PASSWORD}) print k }"\``,
+	`awk "BEGIN { for (k in ENVIRON) if (k == \\"FABRIKA_APP_DATABASE_URL\\" || (${AWK_LOGIN_PASSWORD})) exit 1 }" || { echo "fabrika: the migrating login is still in the environment of the server, which does not start" >&2; exit 1; }`,
+]
 
 /** A PostgreSQL role name no quoting changes, short enough for its variable name. */
 const LOGIN_PATTERN = /^[a-z][a-z0-9_]{0,47}$/
@@ -59,14 +71,15 @@ const command = (field: string) =>
 
 /**
  * One executable and its arguments, words of `[A-Za-z0-9_./:=@%+,-]` split by single spaces: no shell list, pipe,
- * redirection or expansion. The generated script `exec`s it, so its exit status is the script's.
+ * redirection or expansion. The generated script `exec`s it, so its exit status is the script's. The executable does not
+ * start with `-`, which `exec` would read as its own option (`exec --` runs nothing and succeeds).
  */
-const SINGLE_COMMAND = /^[A-Za-z0-9_./:=@%+,-]+( [A-Za-z0-9_./:=@%+,-]+)*$/
+const SINGLE_COMMAND = /^[A-Za-z0-9_./:=@%+,][A-Za-z0-9_./:=@%+,-]*( [A-Za-z0-9_./:=@%+,-]+)*$/
 
 const singleCommand = (field: string) =>
 	z.string().refine((value) => SINGLE_COMMAND.test(value), {
 		message:
-			`invalid fabrika manifest: runtime.owned.${field} is one executable and its arguments (words of [A-Za-z0-9_./:=@%+,-] split by single spaces), with no shell list, pipe, redirection or expansion; put more steps into a script of the application`,
+			`invalid fabrika manifest: runtime.owned.${field} is one executable and its arguments (words of [A-Za-z0-9_./:=@%+,-] split by single spaces, the first not starting with -), with no shell list, pipe, redirection or expansion; put more steps into a script of the application`,
 	})
 
 const login = (field: string) =>

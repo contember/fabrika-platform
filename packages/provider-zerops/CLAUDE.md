@@ -185,8 +185,10 @@ bun test
   Only the APPROVED contract's `database: 'owned'` selects it, and only together with the artifact's `runtime.owned`
   (`selectOwnedExecution`, `src/manifest.ts`); either alone is refused. Its build runs the application's build, then the
   pinned `fabrika-check`, then writes the migrate and start scripts; no authored command runs after the check. `migrate`
-  and `start` are one executable and its arguments, which the scripts `exec`. The start script unsets the migrating URL
-  and EVERY `FABRIKA_DATABASE_*_PASSWORD` it inherits, a renamed login's too. The two login URLs reference
+  and `start` are one executable (not starting with `-`) and its arguments, which the scripts `exec`. The start script
+  unsets the migrating URL and EVERY login password variable it inherits, a renamed login's too, and fails closed (awk
+  re-checks; missing awk fails it). The stripped family and the reserved one are one pattern (`LOGIN_PASSWORD_FAMILY`
+  and its awk form in `src/owned-database.ts`); change both together. The two login URLs reference
   `FABRIKA_DATABASE_<LOGIN>_PASSWORD`, which registration and every deploy create sensitive ONLY when absent
   (`createServiceEnv`, never `putServiceEnv`) and nothing removes: the bootstrap set the login's password from it and it
   cannot be read back. Registration records bucket provenance before those writes. The names are reserved for owned

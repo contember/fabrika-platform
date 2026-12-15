@@ -2090,8 +2090,8 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		expect(recorded.calls.filter((call) => call.startsWith('deleteServiceEnv'))).toEqual([])
 		expect(serviceEnv.find((record) => record.key === 'FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD')?.content).toBe(earlier)
 		// The start script strips every login password the service holds, the earlier login's too.
-		expect(recorded.builds[0]?.zeropsYaml).toContain('sed -n')
-		expect(recorded.builds[0]?.zeropsYaml).toContain('FABRIKA_DATABASE_[A-Z0-9_]*_PASSWORD')
+		expect(recorded.builds[0]?.zeropsYaml).toContain('for (k in ENVIRON)')
+		expect(recorded.builds[0]?.zeropsYaml).toContain('/^FABRIKA_DATABASE_[A-Z][A-Z0-9_]*_PASSWORD/')
 	})
 
 	test('writes the PostgreSQL superuser into no service variable, and builds the generated owned setup', async () => {

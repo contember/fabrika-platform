@@ -21,7 +21,7 @@ import {
 	parseFabrikaManifest,
 	zeropsArtifactCodec,
 } from '../manifest'
-import { generateLoginPassword, missingLoginPasswords } from '../owned-database'
+import { generateLoginPassword, isOwnedDatabaseVariableName, missingLoginPasswords } from '../owned-database'
 import type { ZeropsAppConfig, ZeropsOwnedRuntime, ZeropsServiceSpec } from '../types'
 import { approvedContract } from './fixtures/access'
 import { OWNED_CONTRACT, OWNED_RUNTIME, UNOWNED_CONTRACT } from './fixtures/owned'
@@ -96,7 +96,7 @@ describe('the generated setup of an application that owns its database', () => {
 					`cd /tmp && bun x --bun -p @fabrika/check@${FABRIKA_CHECK_VERSION} fabrika-check /build/source`,
 					'mkdir -p fabrika',
 					"printf '%s\\n' '#!/bin/sh' 'set -eu' 'cd /var/www' 'exec bun run db:migrate' > fabrika/owned-migrate.generated.sh",
-					"printf '%s\\n' '#!/bin/sh' 'set -eu' 'cd /var/www' 'unset FABRIKA_APP_DATABASE_URL FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD `env | sed -n \"s/^\\(FABRIKA_DATABASE_[A-Z0-9_]*_PASSWORD\\)=.*/\\1/p\"`' 'exec bun run start' > fabrika/owned-start.generated.sh",
+					"printf '%s\\n' '#!/bin/sh' 'set -eu' 'cd /var/www' 'unset FABRIKA_APP_DATABASE_URL FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD `awk \"BEGIN { for (k in ENVIRON) if (k ~ /^FABRIKA_DATABASE_[A-Z][A-Z0-9_]*_PASSWORD/ && k !~ /[^A-Z0-9_]/ && substr(k, length(k) - 8) == \\\"_PASSWORD\\\") print k }\"`' 'awk \"BEGIN { for (k in ENVIRON) if (k == \\\"FABRIKA_APP_DATABASE_URL\\\" || (k ~ /^FABRIKA_DATABASE_[A-Z][A-Z0-9_]*_PASSWORD/ && k !~ /[^A-Z0-9_]/ && substr(k, length(k) - 8) == \\\"_PASSWORD\\\")) exit 1 }\" || { echo \"fabrika: the migrating login is still in the environment of the server, which does not start\" >&2; exit 1; }' 'exec bun run start' > fabrika/owned-start.generated.sh",
 				],
 				deployFiles: ['./'],
 			},
@@ -224,6 +224,8 @@ describe('the database of an application that owns it', () => {
 			'bun run ${shopdb_superUserPassword}',
 			"sh -c 'x'",
 			'bun  run start',
+			'--',
+			'-x bun run start',
 			'a\nb',
 			' ',
 		]
@@ -268,8 +270,9 @@ describe('the database of an application that owns it', () => {
 			)
 			await expect(compile({ ...ownedApp(), pipeline: { secrets: [name] } })).rejects.toThrow('is kept for the login passwords')
 		}
-		// Not a login password: the family is `FABRIKA_DATABASE_<LOGIN>_PASSWORD`.
-		expect((await compile({ ...ownedApp(), pipeline: { vars: ['FABRIKA_DATABASE_REGION'] } })).app.pipeline.vars).toEqual(['FABRIKA_DATABASE_REGION'])
+		// Not a login password: the family is `FABRIKA_DATABASE_<LOGIN>_PASSWORD`, and a login starts with a letter.
+		const outside = ['FABRIKA_DATABASE_REGION', 'FABRIKA_DATABASE__PASSWORD', 'FABRIKA_DATABASE_1_PASSWORD']
+		expect((await compile({ ...ownedApp(), pipeline: { vars: outside } })).app.pipeline.vars).toEqual(outside)
 	})
 
 	test('an application that does not own its database keeps those names, so an artifact of an earlier release still decodes', async () => {
@@ -295,7 +298,7 @@ describe('the generated scripts of an application that owns its database', () =>
 	}
 
 	const run = async (root: string, command: string, env: Record<string, string>): Promise<{ code: number; stdout: string }> => {
-		const child = Bun.spawn(['sh', '-c', command.replaceAll('/var/www', root)], {
+		const child = Bun.spawn(['/bin/sh', '-c', command.replaceAll('/var/www', root)], {
 			cwd: root,
 			env: { PATH: process.env['PATH'] ?? '', ...env },
 			stdout: 'pipe',
@@ -351,6 +354,46 @@ describe('the generated scripts of an application that owns its database', () =>
 		})
 		expect(started.code).toBe(0)
 		expect(started.stdout.trim().split(' ')).toEqual(['FABRIKA_APP_RUNTIME_DATABASE_URL'])
+	})
+
+	test('the variables the start script strips are exactly the names an owned application may not author', async () => {
+		const { root, start } = await built(PRINTING)
+		const candidates = [
+			'FABRIKA_DATABASE_SHOP_OLD_PASSWORD',
+			'FABRIKA_DATABASE_X_PASSWORD',
+			'FABRIKA_DATABASE_X_PASSWORDA_PASSWORD',
+			'FABRIKA_DATABASE__PASSWORD',
+			'FABRIKA_DATABASE_PASSWORD',
+			'FABRIKA_DATABASE_1_PASSWORD',
+			'FABRIKA_DATABASE_Xa_PASSWORD',
+			'FABRIKA_DATABASE_X_PASSWORD_URL',
+			'FABRIKA_DATABASE_REGION',
+		]
+		const started = await run(root, start, { ...SERVICE_ENVIRONMENT, ...Object.fromEntries(candidates.map((name) => [name, 'x'])) })
+		expect(started.code).toBe(0)
+		const kept = started.stdout.trim().split(' ')
+		expect(kept).toEqual([
+			'FABRIKA_APP_RUNTIME_DATABASE_URL',
+			'FABRIKA_DATABASE_1_PASSWORD',
+			'FABRIKA_DATABASE_PASSWORD',
+			'FABRIKA_DATABASE_REGION',
+			'FABRIKA_DATABASE_X_PASSWORD_URL',
+			'FABRIKA_DATABASE_Xa_PASSWORD',
+			'FABRIKA_DATABASE__PASSWORD',
+		])
+		for (const name of candidates) expect(isOwnedDatabaseVariableName(name)).toBe(!kept.includes(name))
+	})
+
+	test('without awk the start script fails before the server starts, so no login password reaches it', async () => {
+		const { root, start } = await built({ ...PRINTING, start: '/bin/echo started' })
+		// The shell itself by its absolute path: only awk is missing.
+		const script = `/bin/sh ${root}/fabrika/owned-start.generated.sh`
+		expect(start).toBe('sh /var/www/fabrika/owned-start.generated.sh')
+		const started = await run(root, script, { ...SERVICE_ENVIRONMENT, FABRIKA_DATABASE_SHOP_OLD_PASSWORD: 'o', PATH: '' })
+		expect(started.code).not.toBe(0)
+		expect(started.stdout).toBe('')
+		// With awk on the path the same script starts the server.
+		expect((await run(root, start, SERVICE_ENVIRONMENT)).stdout).toBe('started\n')
 	})
 
 	test('a failing migrate fails the init command, so the container never starts', async () => {
