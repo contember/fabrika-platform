@@ -3,7 +3,7 @@
 
 import { utf8Bytes } from './ast'
 import { parseJsonc } from './jsonc'
-import { CONTRACT_FILE, isRelativeSpecifier, isSourceFile, joinRelative, resolveRelative, TABLES_FILE } from './layout'
+import { isRelativeSpecifier, isSourceFile, joinRelative, resolveRelative } from './layout'
 import { CONTRACT_LIMITS } from './limits'
 import { importedSpecifiers } from './references'
 import { parseShellModule } from './slice'
@@ -25,21 +25,21 @@ const directoriesOf = (path: string): string[] => {
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /**
- * The paths `readContractSource` reads that `files` does not hold yet, among the paths that `exists` at the commit:
- * `fabrika.contract.ts` and `src/db/tables.ts`, every module the shell slice of each imports (an import only a
- * colocated handler uses is never followed) with every candidate of an import, the
+ * The paths the reader reads of the graphs of `entries` (`fabrika.contract.ts`, then `src/db/tables.ts`) that `files`
+ * does not hold yet, among the paths that `exists` at the commit: each entry, every module the shell slice of each
+ * imports (an import only a colocated handler uses is never followed) with every candidate of an import, the
  * `package.json`, `tsconfig.json` and `jsconfig.json` of each such module's directories, a root `bunfig.toml`, and the
  * files a `tsconfig.json` extends. A module is followed only once its text is in `files`, so the caller reads the answer,
- * adds it to `files` and asks again until the answer is empty.
+ * adds it to `files` and asks again until the answer is empty (`contractReaderInputs`).
  */
-export function contractReaderInputs(files: ReadonlyMap<string, string>, exists: (path: string) => boolean): string[] {
+export function sourceGraphInputs(files: ReadonlyMap<string, string>, exists: (path: string) => boolean, entries: readonly string[]): string[] {
 	const needed = new Set<string>()
 	const want = (path: string): void => {
 		if (exists(path) && !files.has(path)) needed.add(path)
 	}
 	want(BUNFIG_FILE)
 	const visited = new Set<string>()
-	const queue = [CONTRACT_FILE, TABLES_FILE].filter(exists)
+	const queue = entries.filter(exists)
 	for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
 		if (visited.has(path)) continue
 		visited.add(path)

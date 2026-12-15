@@ -8,6 +8,7 @@ import { type TablePolicies, tablePolicies, type Tables } from '@fabrika/db/tabl
 import { child, children, nodeCount, nodeDepth, type ParsedModule, utf8Bytes } from './ast'
 import { type Finding, formatFinding } from './finding'
 import { ModuleGraph } from './graph'
+import { sourceGraphInputs } from './inputs'
 import { CONTRACT_EXPORT, CONTRACT_FILE, isRelativeSpecifier, isSourceFile, resolveRelative, TABLES_EXPORT, TABLES_FILE } from './layout'
 import { CONTRACT_LIMITS } from './limits'
 import { ReaderProblems } from './reader/problems'
@@ -22,7 +23,6 @@ import { checkTrustedResolution } from './trust'
 export { ContractError } from '@fabrika/app/contract'
 export { accessTables } from '@fabrika/db/tables'
 export { type Finding, formatFinding } from './finding'
-export { contractReaderInputs } from './inputs'
 export { CONTRACT_FILE, MIGRATIONS_DIR, TABLES_FILE } from './layout'
 export { CONTRACT_LIMITS } from './limits'
 export { lockedRegistryVersion, LOCKFILE } from './lockfile'
@@ -53,8 +53,53 @@ export function readContractSource(
 	files: ReadonlyMap<string, string>,
 	tables?: Tables<unknown, unknown> | Readonly<Record<string, TablePolicyArtifact>>,
 ): ContractArtifact {
+	if (tables !== undefined) return compileContract(readContract(files), tables)
+	return readContractSources(files).artifact
+}
+
+/** The contract artifact, and the table policies of `src/db/tables.ts` it was compiled with (`null` when none were read). */
+export interface ContractSources {
+	readonly artifact: ContractArtifact
+	readonly tables: Tables<unknown, unknown> | null
+}
+
+/**
+ * The contract artifact of an application and the table policies it was compiled with, read from source. Ownership is
+ * decided from the contract first: a contract that owns its database (ADR-0098) is compiled without `src/db/tables.ts`,
+ * which is not read even when present. Throws as `readContractSource` does.
+ */
+export function readContractSources(files: ReadonlyMap<string, string>): ContractSources {
 	const contract = readContract(files)
-	return compileContract(contract, tables ?? readTablesDefinition(files) ?? {})
+	if (ownsDatabase(contract)) return { artifact: compileContract(contract, {}), tables: null }
+	const tables = readTablesDefinition(files)
+	return { artifact: compileContract(contract, tables ?? {}), tables }
+}
+
+/** Whether the contract declares that its application owns its database (`database: 'owned'`, ADR-0098). */
+export function ownsDatabase(contract: AnyContract): boolean {
+	return contract.vocabulary.database === 'owned'
+}
+
+/**
+ * The paths `readContractSources` reads that `files` does not hold yet, among the paths that `exists` at the commit
+ * (`sourceGraphInputs`): the graph of `fabrika.contract.ts`, then the graph of `src/db/tables.ts` unless the contract,
+ * read once its graph is complete, owns its database. A contract that cannot be read yet asks for the tables as well,
+ * so the reader reports what it refuses of both.
+ */
+export function contractReaderInputs(files: ReadonlyMap<string, string>, exists: (path: string) => boolean): string[] {
+	const contract = sourceGraphInputs(files, exists, [CONTRACT_FILE])
+	if (contract.length > 0 || !exists(TABLES_FILE) || contractOwnsDatabase(files)) return contract
+	return sourceGraphInputs(files, exists, [CONTRACT_FILE, TABLES_FILE])
+}
+
+/** Whether the contract in `files` is read and owns its database; `false` when it cannot be read. */
+function contractOwnsDatabase(files: ReadonlyMap<string, string>): boolean {
+	try {
+		return ownsDatabase(readContract(files))
+	} catch (error) {
+		if (error instanceof ContractSourceError) return false
+		throw error
+	}
 }
 
 /**

@@ -25,6 +25,7 @@ import { tables as multiTenantTables } from '../../../app/src/__tests__/fixtures
 import { contract as mutationKickContract } from '../../../app/src/__tests__/fixtures/mutation-kick/fabrika.contract'
 import { tables as mutationKickTables } from '../../../app/src/__tests__/fixtures/mutation-kick/src/db/tables'
 import { contract as notesContract } from '../../../app/src/__tests__/fixtures/notes-app/fabrika.contract'
+import { contract as ownedCatalogContract } from '../../../app/src/__tests__/fixtures/owned-catalog/fabrika.contract'
 import { contract as publicKickContract } from '../../../app/src/__tests__/fixtures/public-kick/fabrika.contract'
 import { tables as publicKickTables } from '../../../app/src/__tests__/fixtures/public-kick/src/db/tables'
 import { contract as scopedContract } from '../../../app/src/__tests__/fixtures/scoped-notes/fabrika.contract'
@@ -209,6 +210,11 @@ const fixtures: readonly Fixture[] = [
 		name: '@fabrika/app stored-files (file kinds, file fields and outputs, file columns, read from source)',
 		root: join(APP_TESTS, 'stored-files-fixture'),
 		evaluated: () => compileContract(storedFilesContract, storedFilesTables),
+	},
+	{
+		name: "@fabrika/app owned-catalog (database: 'owned'; its src/db/tables.ts, which the reader cannot read, is not read)",
+		root: join(APP_TESTS, 'fixtures', 'owned-catalog'),
+		evaluated: () => compileContract(ownedCatalogContract, {}),
 	},
 	{
 		name: '@fabrika/app connect/shop, whose import reads its digest from the vendored snapshot',
