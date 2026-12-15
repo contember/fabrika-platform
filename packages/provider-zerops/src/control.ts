@@ -46,6 +46,7 @@ import {
 import { namespaceError, ZEROPS_DEV_TARGET_RETIRED } from './namespace/errors'
 import { assertNamespaceProxyAcceptsSandboxes, assertNamespaceProxyReads, type OlderProxyReaders } from './namespace/proxy-reads'
 import type { ZeropsNamespaceSandboxHost } from './namespace/types'
+import { missingLoginPasswords } from './owned-database'
 import { createZeropsDeployer } from './provider'
 import { zeropsRunAttempt } from './run-attempt'
 import { deploySandbox, parseSandboxCheckpoint } from './sandbox/deploy'
@@ -179,6 +180,17 @@ const resolvedEnvironment = (
 		throw new Error(`Zerops deployment namespace \`${decoded.namespace.id}\` is not ready`)
 	}
 	return { ...decoded, projectId }
+}
+
+/**
+ * ADR-0098 rule 8: the bootstrap of an application that owns its database creates cluster-level roles, which the shared
+ * PostgreSQL of a `cheap` namespace must not hold.
+ */
+const assertOwnedDatabasePlacement = (namespaceId: string, namespaceTarget: ZeropsNamespaceTarget, owned: boolean): void => {
+	if (!owned || namespaceTarget.postgres === undefined) return
+	throw new Error(
+		`zerops: an application that owns its database runs only in a \`mid\` or \`full\` namespace: its bootstrap creates cluster-level roles, which the shared PostgreSQL of the \`cheap\` namespace \`${namespaceId}\` must not hold (ADR-0098 rule 8)`,
+	)
 }
 
 const assertEnvironmentOfApp = (app: ProviderApp, environment: ProviderEnvironment): void => {
@@ -424,6 +436,11 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 			const placement = resolvedEnvironment(input.environment, { requireReady: true })
 			assertNamespaceProxyReads(placement.namespace.id, input.environment.access, placement.namespaceTarget.proxySource, options.namespaces)
 			const artifact = artifactFor(input.environment)
+			assertOwnedDatabasePlacement(
+				placement.namespace.id,
+				placement.namespaceTarget,
+				input.environment.access?.contract.database === 'owned' || artifact.target.owned !== undefined,
+			)
 			await verifyZeropsArtifactSourceDescriptor(artifact.target.sourceDescriptor)
 			let source: ZeropsRuntimeTarget['source']
 			if (!input.dryRun) {
@@ -616,6 +633,7 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 							appId: input.registration.app.id,
 							env: input.registration.environment.env,
 						})
+						assertOwnedDatabasePlacement(namespace.id, namespaceTarget, manifest.target.owned !== undefined)
 						const hostnames = manifestServiceHostnames(manifest)
 						const observed = await Promise.all(hostnames.map(async (hostname) => ({
 							hostname,
@@ -659,6 +677,14 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 							const id = isObjectStorageType(service.type) ? created.get(service.hostname) : undefined
 							return id === undefined ? [] : [id]
 						})
+						// The logins' passwords exist from registration on, so the bootstrap can run before the first deploy.
+						const owned = manifest.target.owned
+						if (owned !== undefined) {
+							const keys = (await api.listServiceEnv({ serviceId: discovered.id, signal: input.signal })).map((record) => record.key)
+							for (const { key, value } of missingLoginPasswords(owned, keys)) {
+								await api.createServiceEnv({ serviceId: discovered.id, key, value, sensitive: true, signal: input.signal })
+							}
+						}
 						return normalizeRegistration({
 							app: input.registration.app,
 							environment: {

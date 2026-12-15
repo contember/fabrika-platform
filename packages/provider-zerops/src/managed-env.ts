@@ -8,14 +8,18 @@ import {
 	type PreparedZeropsDescriptor,
 	selectZeropsDescriptorSetup,
 } from './descriptor'
+import { isOwnedDatabaseVariableName } from './owned-database'
 
 const refuse = (): never => {
 	throw new Error('zerops: application configuration uses a Fabrika-managed environment name')
 }
 
-/** Refuse every framework-only name (ADR-0043), not only the ones a deploy writes today. */
+/**
+ * Refuse every framework-only name (ADR-0043), not only the ones a deploy writes today, and the names of an owned
+ * database's bootstrap and login passwords, which the platform alone writes.
+ */
 export function assertAuthoredManagedName(name: string): void {
-	if (isFrameworkVariableName(name)) refuse()
+	if (isFrameworkVariableName(name) || isOwnedDatabaseVariableName(name)) refuse()
 }
 
 /**

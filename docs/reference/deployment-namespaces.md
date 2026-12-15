@@ -324,6 +324,11 @@ hash. The final service hostname must remain lowercase alphanumeric and at most
 25 characters. A full namespace does not require the shared prefix because its
 exclusive app owns the entire project.
 
+An application that owns its database ([ADR-0098](../decisions/0098-an-application-on-a-foreign-runtime-owns-its-database.md)
+rule 8) runs only in a `mid` or `full` namespace: a `cheap` one refuses its registration and its deploy, because its
+bootstrap creates cluster-level roles the shared `postgres` must not hold
+([zerops-platform.md](./zerops-platform.md#an-application-that-owns-its-database-adr-0098-rule-8)).
+
 Cheap-mode consumers declare `useSharedPostgres()`. The manifest records a
 requirement for `service:postgres` and the cross-service reference
 `${postgres_connectionString}/${postgres_dbName}?sslmode=disable` instead of

@@ -91,6 +91,7 @@ import {
 	manifestServiceHostnames,
 	verifyZeropsArtifactSourceDescriptor,
 } from './manifest'
+import { FABRIKA_BOOTSTRAP_DATABASE_URL, loginPasswordVariables, missingLoginPasswords } from './owned-database'
 import { buildZeropsPlan, resolveDeployHostname, type ZeropsStep } from './plan'
 import { ZEROPS_VERSION_DEADLINE_MS, zeropsRunAttempt } from './run-attempt'
 import { allowedReferenceHosts, assertNoPlatformOnlyReference, foreignReferenceHost } from './service-references'
@@ -592,6 +593,8 @@ const writeServiceEnv = async (env: StepEnv): Promise<void> => {
 		key === 'FABRIKA_RELEASE' || value === null ? [] : [{ key, value, credential }]
 	)
 	const writtenKeys = new Set(written.map(({ key }) => key))
+	// Without approved access `raise-start-memory` refuses the run, as before; only an approved owned contract has logins.
+	const owned = env.run.access === undefined ? null : lockedExecutionFor(env.run.artifact, env.run, env.dryRun)?.owned ?? null
 	if (env.dryRun) {
 		const upload = env.run.artifactUpload !== undefined
 		const removed = Object.keys(managed).filter((key) => key !== 'FABRIKA_RELEASE' && !writtenKeys.has(key))
@@ -606,6 +609,9 @@ const writeServiceEnv = async (env: StepEnv): Promise<void> => {
 			}`,
 		)
 		log(`  [dry-run] would remove every other job, webhook, connector, mail and platform variable on ${serviceId}`)
+		if (owned !== null) {
+			log(`  [dry-run] would generate each absent login password on ${serviceId}: ${loginPasswordVariables(owned.runtime).join(', ')}`)
+		}
 		return
 	}
 	assertRunning(signal)
@@ -632,6 +638,27 @@ const writeServiceEnv = async (env: StepEnv): Promise<void> => {
 	const stale = new Set(staleManagedVariables(records.map((record) => record.key), new Set([...writtenKeys, 'FABRIKA_RELEASE'])))
 	for (const record of records) {
 		if (stale.has(record.key)) remove(record.key, record.id)
+	}
+	if (owned !== null) {
+		// ADR-0098 rule 8: the bootstrap's superuser is never a variable of a runtime service.
+		if (records.some((record) => record.key === FABRIKA_BOOTSTRAP_DATABASE_URL)) {
+			throw new Error(
+				`zerops: the deploy service holds ${FABRIKA_BOOTSTRAP_DATABASE_URL}, the PostgreSQL superuser, which no runtime service may hold; delete the variable, then deploy again`,
+			)
+		}
+		// Created only when absent: the bootstrap set each login's password from it, and a sensitive value cannot be read back.
+		const missing = missingLoginPasswords(owned.runtime, records.map((record) => record.key))
+		for (const key of loginPasswordVariables(owned.runtime)) {
+			const created = missing.find((entry) => entry.key === key)
+			changes.push(
+				created === undefined
+					? { line: `${key}: kept`, apply: null }
+					: {
+						line: `${key}: generated`,
+						apply: () => zerops.api.createServiceEnv({ serviceId, key, value: created.value, sensitive: true, signal }),
+					},
+			)
+		}
 	}
 	const provenance = env.attempt.storageProvenance
 	const marker = records.find((record) => record.key === STORAGE_PROVENANCE_KEY)
@@ -770,6 +797,10 @@ export const raiseMinRam = async (env: MinRamRaise, service: ZeropsService, host
 const sizeDatabase = async (env: StepEnv): Promise<void> => {
 	const { run, zerops, log, signal, dryRun, attempt } = env
 	const locked = lockedExecutionFor(run.artifact, run, dryRun)
+	if (locked !== null && locked.owned !== null) {
+		log('  the application owns its database and sizes its own connections')
+		return
+	}
 	const database = locked === null ? null : applicationDatabaseOf(run.artifact)
 	if (locked === null || database === null) {
 		log('  the application has no database')
@@ -1087,7 +1118,10 @@ const runStep = async (spec: ZeropsStep, env: StepEnv, deployRun: DeployRunConte
 			const descriptor = locked === null
 				? overlayRelease(contents, artifact.target.zeropsSetup, release)
 				: renderLockedExecutionDescriptor(contents, artifact.target.zeropsSetup, release, sizedExecution(locked, attempt))
-			if (locked !== null) {
+			if (locked !== null && locked.owned !== null) {
+				log(`  the application's own build, migrate and start; package-replacement check @fabrika/check@${locked.checkRelease}`)
+				if (locked.owned.runtime.drain === true) log('  this release drains: the old containers stop before its migrate runs')
+			} else if (locked !== null) {
 				log(`  generated run section; build checks @fabrika/check@${locked.checkRelease}, typescript@${PLATFORM_TYPESCRIPT_VERSION}`)
 				if (locked.sourceMaps !== null) log(`  the build uploads the source maps of ${locked.sourceMaps.assetRoots.length} asset root(s)`)
 			}

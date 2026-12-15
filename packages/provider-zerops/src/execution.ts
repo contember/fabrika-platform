@@ -1,8 +1,10 @@
 // The execution descriptor of a CONTRACT application (ADR-0043): the platform, not the repository, decides what
 // runs. Of the authored setup only `build.base`, `build.os` and the SPA's `build.buildCommands` survive; the rest of
-// the build, the deploy gate and the whole `run` section are generated here. PURE — no network, no filesystem.
+// the build, the deploy gate and the whole `run` section are generated here. An application that owns its database
+// (ADR-0098 rule 8) gets the owned branch instead: its own commands inside the generated setup. PURE — no network, no
+// filesystem.
 
-import { type ContractRecipe, contractRecipe } from '@fabrika/app/build'
+import { contractChecks, type ContractRecipe, contractRecipe } from '@fabrika/app/build'
 import {
 	type ContractArtifact,
 	FABRIKA_CONTRACT_DIGEST,
@@ -17,6 +19,8 @@ import packageManifest from '../package.json'
 import { renderYaml } from './compile'
 import { parseZeropsDescriptor, type PreparedZeropsDescriptor, selectZeropsDescriptorSetup } from './descriptor'
 import { assertAuthoredManagedDocument } from './managed-env'
+import { loginPasswordVariables } from './owned-database'
+import type { ZeropsOwnedRuntime } from './types'
 
 /** The port the generated entrypoint listens on (`PORT`), and the one the proxy dials. */
 export const ZEROPS_APPLICATION_PORT = 3000
@@ -59,7 +63,7 @@ export const ZEROPS_START_MIN_RAM_GB = 0.25
 /** The minimum RAM in GB the deploy service's containers need to start, or null when Zerops' floor suffices. */
 export function zeropsStartMinRam(execution: ZeropsLockedExecution): number | null {
 	if (execution.contract.scan === true) return ZEROPS_SCAN_MIN_RAM_GB
-	return execution.databaseUrl === null ? null : ZEROPS_START_MIN_RAM_GB
+	return execution.databaseUrl === null && execution.owned === null ? null : ZEROPS_START_MIN_RAM_GB
 }
 
 /** What a scanning application adds: ClamAV in the image with its first signatures, refreshed at start and daily. */
@@ -78,6 +82,17 @@ export interface ZeropsContractRun {
 	readonly files?: true
 	/** Present when a file collection scans its uploads: the build installs ClamAV and the crontab runs the scan. */
 	readonly scan?: true
+	/** Present when the contract declares `database: 'owned'`: the application's own commands run (ADR-0098 rule 8). */
+	readonly owned?: true
+}
+
+/** The run of an application that owns its database: its commands, and its two logins' URLs as `${…}` references. */
+export interface ZeropsOwnedExecution {
+	readonly runtime: ZeropsOwnedRuntime
+	/** `FABRIKA_APP_DATABASE_URL`: the migrating login on the application's own PostgreSQL service. */
+	readonly migrateDatabaseUrl: string
+	/** `FABRIKA_APP_RUNTIME_DATABASE_URL`: the serving login on the same service. */
+	readonly serveDatabaseUrl: string
 }
 
 /** Everything one locked execution descriptor is rendered from. */
@@ -94,7 +109,7 @@ export interface ZeropsLockedExecution {
 	 * reads; null when Control approved the access before it recorded the pin.
 	 */
 	readonly framework: string | null
-	/** A `${host_…}` reference to the application's PostgreSQL service, or null when it has none. */
+	/** A `${host_…}` reference to the application's PostgreSQL service, or null when it has none or owns its database. */
 	readonly databaseUrl: string | null
 	/**
 	 * The most connections each process of the application opens (`FABRIKA_APP_DATABASE_CONNECTIONS`), as the deploy's
@@ -106,6 +121,8 @@ export interface ZeropsLockedExecution {
 	readonly runtimePackages: readonly ZeropsRuntimePackage[]
 	/** Where the build uploads its source maps, without the bearer; null when Control minted no upload for the run. */
 	readonly sourceMaps: OperationsSourceMapBuildUpload | null
+	/** The application's own chain when the approved contract owns its database, else null: the generated chain runs. */
+	readonly owned: ZeropsOwnedExecution | null
 }
 
 /** The application ids the generated scripts may name: the contract's own id rule, so a script needs no quoting. */
@@ -136,6 +153,7 @@ export function zeropsContractRun(artifact: ContractArtifact, digest: string): Z
 		jobs: Object.entries(artifact.jobs).map(([name, job]) => ({ name, schedule: job.schedule })).sort(byName),
 		...(Object.keys(artifact.files).length > 0 || fileKinds.length > 0 ? { files: true } : {}),
 		...([...Object.values(artifact.files), ...fileKinds].some((declared) => declared.scan === true) ? { scan: true } : {}),
+		...(artifact.database === 'owned' ? { owned: true } : {}),
 	}
 }
 
@@ -432,6 +450,109 @@ export function renderLockedExecutionDescriptor(
 	const entries = parsed.document['zerops']
 	const entry = Array.isArray(entries) ? entries.find((candidate) => isMapping(candidate) && candidate['setup'] === selected) : undefined
 	if (!isMapping(entry)) throw new Error('zerops: descriptor requires setup entries')
-	const authored = lockedAuthoredBuild(entry, selected)
-	return { contents: renderYaml({ zerops: [renderLockedSetup(selected, authored, release, execution)] }), setup: selected }
+	const { owned } = execution
+	const rendered = owned === null
+		? renderLockedSetup(selected, lockedAuthoredBuild(entry, selected), release, execution)
+		: renderOwnedSetup(selected, ownedAuthoredBuild(entry, selected), release, execution, owned)
+	return { contents: renderYaml({ zerops: [rendered] }), setup: selected }
+}
+
+// ── The owned branch (ADR-0098 rule 8) ───────────────────────────────────────────────────────────
+
+const OWNED_MIGRATE_SCRIPT = 'fabrika/owned-migrate.generated.sh'
+const OWNED_START_SCRIPT = 'fabrika/owned-start.generated.sh'
+
+const refuseOwned = (setup: string, key: string, reason: string): never => {
+	throw new Error(
+		`invalid fabrika manifest: zerops.yaml setup \`${setup}\` sets \`${key}\`; ${reason} (allowed form: only \`build.base\`, one name, and \`build.os\`)`,
+	)
+}
+
+/**
+ * The authored setup of an application that owns its database: of the locked form it keeps `build.base`, one name the run
+ * section starts on too, and `build.os`. Its build is `runtime.owned.build`, so no authored command is kept.
+ */
+export function ownedAuthoredBuild(entry: { readonly [key: string]: JsonValue }, setup: string): AuthoredBuild {
+	const authored = lockedAuthoredBuild(entry, setup)
+	if (authored.commands.length > 0) {
+		refuseOwned(setup, 'build.buildCommands', 'an application that owns its database builds with `runtime.owned.build` of fabrika.config.ts')
+	}
+	if (Array.isArray(authored.base)) refuseOwned(setup, 'build.base', 'the run section starts on the build base, so it is one name')
+	return authored
+}
+
+const ownedScript = (lines: readonly string[]): readonly string[] => ['#!/bin/sh', 'set -eu', `cd ${RUNTIME_ROOT}`, ...lines]
+
+/**
+ * The build of an application that owns its database: its own build, then the package-replacement check of the pinned
+ * `@fabrika/check` (ADR-0098 rule 9), then the platform's scripts. No authored command runs after the check.
+ */
+export function ownedBuildCommands(execution: ZeropsLockedExecution, owned: ZeropsOwnedExecution): readonly string[] {
+	const [, , check] = contractChecks(SOURCE_ROOT, execution.checkRelease).checks
+	const { runtime } = owned
+	return [
+		runtime.build,
+		check.command,
+		'mkdir -p fabrika',
+		writeFileCommand(OWNED_MIGRATE_SCRIPT, ownedScript([`exec ${runtime.migrate}`])),
+		// The server holds the serving login only: the migrating login and both passwords leave its environment.
+		writeFileCommand(
+			OWNED_START_SCRIPT,
+			ownedScript([`unset FABRIKA_APP_DATABASE_URL ${loginPasswordVariables(runtime).join(' ')}`, `exec ${runtime.start}`]),
+		),
+	]
+}
+
+/**
+ * The generated setup of an application that owns its database: its build, then its migrate in every container's init
+ * commands and its start, behind the contract's health endpoint. A release that drains stops the old containers before
+ * the new ones start (`deploy.temporaryShutdown`), so their migrate runs with no old process left. No command here holds
+ * the PostgreSQL superuser: the bootstrap runs outside every deploy.
+ */
+export function renderOwnedSetup(
+	setup: string,
+	authored: AuthoredBuild,
+	release: string | null,
+	execution: ZeropsLockedExecution,
+	owned: ZeropsOwnedExecution,
+): { readonly [key: string]: JsonValue } {
+	const { contract } = execution
+	if (!CONTRACT_DIGEST_PATTERN.test(contract.digest)) throw new Error('zerops: a contract digest must be sha256:<64 hex digits>')
+	const probe = { port: ZEROPS_APPLICATION_PORT, path: contract.readinessPath }
+	const base = typeof authored.base === 'string' ? authored.base : ZEROPS_APPLICATION_RUNTIME
+	const envVariables: Record<string, string> = {
+		PORT: String(ZEROPS_APPLICATION_PORT),
+		[FABRIKA_CONTRACT_DIGEST]: contract.digest,
+		...(release === null ? {} : { FABRIKA_RELEASE: release }),
+		FABRIKA_APP_DATABASE_URL: owned.migrateDatabaseUrl,
+		FABRIKA_APP_RUNTIME_DATABASE_URL: owned.serveDatabaseUrl,
+		...(execution.storageHostname === null ? {} : storageVariables(execution.storageHostname)),
+	}
+	const packages = sortedUnique(execution.runtimePackages)
+	return {
+		setup,
+		build: {
+			base: [base],
+			...(authored.os === null ? {} : { os: authored.os }),
+			buildCommands: [...ownedBuildCommands(execution, owned)],
+			deployFiles: ['./'],
+		},
+		deploy: {
+			readinessCheck: {
+				exec: { command: readinessCommand(contract.readinessPath) },
+				retryPeriod: '10s',
+				failureTimeout: '180s',
+			},
+			...(owned.runtime.drain === true ? { temporaryShutdown: true } : {}),
+		},
+		run: {
+			base,
+			...(packages.length === 0 ? {} : { prepareCommands: [`sudo apk add --no-cache ${packages.join(' ')}`] }),
+			initCommands: [`sh ${RUNTIME_ROOT}/${OWNED_MIGRATE_SCRIPT}`],
+			start: `sh ${RUNTIME_ROOT}/${OWNED_START_SCRIPT}`,
+			ports: [{ port: ZEROPS_APPLICATION_PORT, httpSupport: true }],
+			healthCheck: { httpGet: probe, execPeriod: '10s', disconnectTimeout: '30s', recoveryTimeout: '10s', failureTimeout: '120s' },
+			envVariables,
+		},
+	}
 }

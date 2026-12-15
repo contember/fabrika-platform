@@ -131,6 +131,7 @@ export type {
 	ZeropsDuration,
 	ZeropsHealthCheckSpec,
 	ZeropsNamespaceResourceRequirement,
+	ZeropsOwnedRuntime,
 	ZeropsProjectSpec,
 	ZeropsProxySpec,
 	ZeropsReadinessCheckSpec,
