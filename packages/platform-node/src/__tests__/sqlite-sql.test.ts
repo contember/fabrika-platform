@@ -57,4 +57,11 @@ describe('the layout-free form of SQLite text', () => {
 		expect(layoutFreeSqlite('SELECT 1/**/e5')).toBe(layoutFreeSqlite('SELECT 1 e5'))
 		expect(layoutFreeSqlite('a<=b')).not.toBe(layoutFreeSqlite('a< =b'))
 	})
+
+	test('treats as space only what SQLite skips, and keeps what ends or changes the parse', () => {
+		expect(layoutFreeSqlite('WHEN NEW.a IS NOT﻿NULL')).not.toBe(layoutFreeSqlite('WHEN NEW.a IS NOT NULL'))
+		expect(layoutFreeSqlite('AFTER\vINSERT')).not.toBe(layoutFreeSqlite('AFTER INSERT'))
+		expect(layoutFreeSqlite('SELECT 2 /*')).not.toBe(layoutFreeSqlite('SELECT 2'))
+		expect(layoutFreeSqlite('SELECT 2 /* a\0b */')).not.toBe(layoutFreeSqlite('SELECT 2'))
+	})
 })

@@ -59,7 +59,7 @@ export function lexSqlite(sql: string): { readonly tokens: SqlToken[]; readonly 
 			// SQLite ends a comment at a line feed only: a carriage return does not end it.
 			const end = sql.indexOf('\n', index + 2)
 			skipTo(end === -1 ? sql.length : end)
-		} else if (char === '/' && next === '*') {
+		} else if (char === '/' && next === '*' && index + 2 < sql.length) {
 			const end = sql.indexOf('*/', index + 2)
 			if (end === -1) unterminated ??= line
 			skipTo(end === -1 ? sql.length : end + 2)
@@ -85,13 +85,17 @@ export function lexSqlite(sql: string): { readonly tokens: SqlToken[]; readonly 
 	return { tokens, unterminated }
 }
 
+/** The characters SQLite's tokenizer skips between tokens; `\v` is an illegal token there, and U+FEFF part of a name. */
+const TOKENIZER_SPACE: ReadonlySet<string> = new Set([' ', '\t', '\n', '\r', '\f'])
+
 /**
  * `sql` with every comment and run of space between tokens written as one space, and none at either end; strings and
  * quoted names stay byte for byte. Two texts with the same layout-free form are the same statement to SQLite, which
  * keeps a schema object's text as the runtime handed it over: workerd keeps a migration's comments, Lopata writes each
- * as a space.
+ * as a space. Space is what SQLite's tokenizer skips, and a text holding U+0000, where SQLite stops reading, stays whole.
  */
 export function layoutFreeSqlite(sql: string): string {
+	if (sql.includes('\0')) return sql
 	let text = ''
 	let spaced = false
 	let index = 0
@@ -103,14 +107,14 @@ export function layoutFreeSqlite(sql: string): string {
 	while (index < sql.length) {
 		const char = sql[index] ?? ''
 		const next = sql[index + 1] ?? ''
-		if (isSpace(char)) {
+		if (TOKENIZER_SPACE.has(char)) {
 			spaced = true
 			index++
 		} else if (char === '-' && next === '-') {
 			const end = sql.indexOf('\n', index + 2)
 			spaced = true
 			index = end === -1 ? sql.length : end + 1
-		} else if (char === '/' && next === '*') {
+		} else if (char === '/' && next === '*' && index + 2 < sql.length) {
 			const end = sql.indexOf('*/', index + 2)
 			spaced = true
 			index = end === -1 ? sql.length : end + 2
