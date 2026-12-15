@@ -19,7 +19,7 @@ import packageManifest from '../package.json'
 import { renderYaml } from './compile'
 import { parseZeropsDescriptor, type PreparedZeropsDescriptor, selectZeropsDescriptorSetup } from './descriptor'
 import { assertAuthoredManagedDocument } from './managed-env'
-import { loginPasswordVariables } from './owned-database'
+import { stripMigratingEnvironmentLine } from './owned-database'
 import type { ZeropsOwnedRuntime } from './types'
 
 /** The port the generated entrypoint listens on (`PORT`), and the one the proxy dials. */
@@ -495,11 +495,8 @@ export function ownedBuildCommands(execution: ZeropsLockedExecution, owned: Zero
 		check.command,
 		'mkdir -p fabrika',
 		writeFileCommand(OWNED_MIGRATE_SCRIPT, ownedScript([`exec ${runtime.migrate}`])),
-		// The server holds the serving login only: the migrating login and both passwords leave its environment.
-		writeFileCommand(
-			OWNED_START_SCRIPT,
-			ownedScript([`unset FABRIKA_APP_DATABASE_URL ${loginPasswordVariables(runtime).join(' ')}`, `exec ${runtime.start}`]),
-		),
+		// The server holds the serving login only: the migrating login and every login password leave its environment.
+		writeFileCommand(OWNED_START_SCRIPT, ownedScript([stripMigratingEnvironmentLine(runtime), `exec ${runtime.start}`])),
 	]
 }
 

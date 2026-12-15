@@ -17,6 +17,16 @@ export const loginPasswordVariable = (login: string): string => `${LOGIN_PASSWOR
 export const isOwnedDatabaseVariableName = (name: string): boolean =>
 	name === FABRIKA_BOOTSTRAP_DATABASE_URL || name.startsWith(LOGIN_PASSWORD_PREFIX)
 
+/**
+ * The start script's line that takes the migrating login out of the server's environment: the migrating URL and every
+ * login password variable the service holds, so a renamed login's password leaves too. Its stored value stays on the
+ * service for a rollback. The current pair is named as well, in case the listing finds nothing.
+ */
+export const stripMigratingEnvironmentLine = (runtime: ZeropsOwnedRuntime): string =>
+	`unset FABRIKA_APP_DATABASE_URL ${
+		loginPasswordVariables(runtime).join(' ')
+	} \`env | sed -n "s/^\\(FABRIKA_DATABASE_[A-Z0-9_]*_PASSWORD\\)=.*/\\1/p"\``
+
 /** A PostgreSQL role name no quoting changes, short enough for its variable name. */
 const LOGIN_PATTERN = /^[a-z][a-z0-9_]{0,47}$/
 
@@ -31,6 +41,18 @@ const command = (field: string) =>
 		message: `invalid fabrika manifest: runtime.owned.${field} is one command of printable ASCII without a quote, a backquote, a backslash or $`,
 	})
 
+/**
+ * One executable and its arguments, words of `[A-Za-z0-9_./:=@%+,-]` split by single spaces: no shell list, pipe,
+ * redirection or expansion. The generated script `exec`s it, so its exit status is the script's.
+ */
+const SINGLE_COMMAND = /^[A-Za-z0-9_./:=@%+,-]+( [A-Za-z0-9_./:=@%+,-]+)*$/
+
+const singleCommand = (field: string) =>
+	z.string().refine((value) => SINGLE_COMMAND.test(value), {
+		message:
+			`invalid fabrika manifest: runtime.owned.${field} is one executable and its arguments (words of [A-Za-z0-9_./:=@%+,-] split by single spaces), with no shell list, pipe, redirection or expansion; put more steps into a script of the application`,
+	})
+
 const login = (field: string) =>
 	z.string().refine((value) => LOGIN_PATTERN.test(value) && !SERVICE_USERS.has(value) && !value.startsWith('pg_'), {
 		message:
@@ -40,8 +62,8 @@ const login = (field: string) =>
 export const ownedRuntimeSchema = z.object({
 	bootstrap: command('bootstrap'),
 	build: command('build'),
-	migrate: command('migrate'),
-	start: command('start'),
+	migrate: singleCommand('migrate'),
+	start: singleCommand('start'),
 	logins: z.object({ migrate: login('migrate'), serve: login('serve') }).strict().refine((logins) => logins.migrate !== logins.serve, {
 		message: 'invalid fabrika manifest: runtime.owned.logins names two different logins, one to migrate with and one to serve with',
 	}),

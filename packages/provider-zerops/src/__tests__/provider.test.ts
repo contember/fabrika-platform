@@ -39,7 +39,7 @@ import {
 } from '../provider'
 import type { ZeropsServiceType } from '../schema.generated'
 import type { ZeropsSourceArchive } from '../source/port'
-import type { ZeropsAppConfig, ZeropsRuntimeTarget, ZeropsServiceSpec } from '../types'
+import type { ZeropsAppConfig, ZeropsOwnedRuntime, ZeropsRuntimeTarget, ZeropsServiceSpec } from '../types'
 import { approvedContract } from './fixtures/access'
 import { SOURCE_DESCRIPTOR } from './fixtures/descriptor'
 import { OWNED_CONTRACT, OWNED_RUNTIME } from './fixtures/owned'
@@ -2038,7 +2038,7 @@ describe('a contract application deploy', () => {
 })
 
 describe('a deploy of an application that owns its database (ADR-0098 rule 8)', () => {
-	const ownedArtifact = async () => {
+	const ownedArtifact = async (runtime: ZeropsOwnedRuntime) => {
 		const config: ZeropsAppConfig = {
 			id: 'shop',
 			target: {
@@ -2047,17 +2047,17 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 				deployService: 'api',
 				contract: OWNED_CONTRACT,
 				proxy: { upstream: 'api:3000', ...contractProxyTable(OWNED_CONTRACT) },
-				runtime: { owned: OWNED_RUNTIME },
+				runtime: { owned: runtime },
 			},
 		}
 		return compileFabrikaManifest(config, 'prod', await createZeropsArtifactSourceDescriptor('zerops:\n  - setup: api\n'))
 	}
-	const ownedRun = async (serviceEnv: StoredServiceEnv[]): Promise<ZeropsDeployResult> =>
+	const ownedRun = async (serviceEnv: StoredServiceEnv[], runtime = OWNED_RUNTIME): Promise<ZeropsDeployResult> =>
 		createZeropsDeployer(() => makeCollaborators(recorded, { serviceEnv }))({
 			...deployRun(recorded),
 			appId: 'shop',
 			access: approvedContract(OWNED_CONTRACT),
-			artifact: await ownedArtifact(),
+			artifact: await ownedArtifact(runtime),
 		})
 	const PASSWORDS = ['FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD', 'FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD']
 
@@ -2074,6 +2074,24 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		expect(recorded.calls.filter((call) => call.startsWith('createServiceEnv') || PASSWORDS.some((key) => call === `putServiceEnv:${key}`))).toEqual([])
 		expect(serviceEnv.filter((record) => PASSWORDS.includes(record.key)).map((record) => record.content)).toEqual(stored)
 		expect(recorded.logs).toContain('  FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD: kept')
+	})
+
+	test("a renamed login gets a new password, and the earlier one stays on the service for a rollback, out of the server's start", async () => {
+		const serviceEnv: StoredServiceEnv[] = []
+		expect((await ownedRun(serviceEnv)).status).toBe('succeeded')
+		const earlier = serviceEnv.find((record) => record.key === 'FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD')?.content
+
+		recorded = fresh()
+		const renamed: ZeropsOwnedRuntime = { ...OWNED_RUNTIME, logins: { ...OWNED_RUNTIME.logins, migrate: 'shop_owner' } }
+		expect((await ownedRun(serviceEnv, renamed)).status).toBe('succeeded')
+		expect(recorded.envWrites.map(({ key }) => key).filter((key) => key.startsWith('FABRIKA_DATABASE_'))).toEqual([
+			'FABRIKA_DATABASE_SHOP_OWNER_PASSWORD',
+		])
+		expect(recorded.calls.filter((call) => call.startsWith('deleteServiceEnv'))).toEqual([])
+		expect(serviceEnv.find((record) => record.key === 'FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD')?.content).toBe(earlier)
+		// The start script strips every login password the service holds, the earlier login's too.
+		expect(recorded.builds[0]?.zeropsYaml).toContain('sed -n')
+		expect(recorded.builds[0]?.zeropsYaml).toContain('FABRIKA_DATABASE_[A-Z0-9_]*_PASSWORD')
 	})
 
 	test('writes the PostgreSQL superuser into no service variable, and builds the generated owned setup', async () => {

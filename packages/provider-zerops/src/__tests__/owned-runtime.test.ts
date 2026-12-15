@@ -96,7 +96,7 @@ describe('the generated setup of an application that owns its database', () => {
 					`cd /tmp && bun x --bun -p @fabrika/check@${FABRIKA_CHECK_VERSION} fabrika-check /build/source`,
 					'mkdir -p fabrika',
 					"printf '%s\\n' '#!/bin/sh' 'set -eu' 'cd /var/www' 'exec bun run db:migrate' > fabrika/owned-migrate.generated.sh",
-					"printf '%s\\n' '#!/bin/sh' 'set -eu' 'cd /var/www' 'unset FABRIKA_APP_DATABASE_URL FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD' 'exec bun run start' > fabrika/owned-start.generated.sh",
+					"printf '%s\\n' '#!/bin/sh' 'set -eu' 'cd /var/www' 'unset FABRIKA_APP_DATABASE_URL FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD `env | sed -n \"s/^\\(FABRIKA_DATABASE_[A-Z0-9_]*_PASSWORD\\)=.*/\\1/p\"`' 'exec bun run start' > fabrika/owned-start.generated.sh",
 				],
 				deployFiles: ['./'],
 			},
@@ -211,10 +211,39 @@ describe('the database of an application that owns it', () => {
 		await expect(compile(withLogins({ migrate: 'shop', serve: 'Shop-Runtime' }))).rejects.toThrow('runtime.owned.logins.serve is a role name')
 	})
 
-	test('refuses a command a generated script line or Zerops would read as more than one command', async () => {
-		for (const start of ['bun run start; echo ${shopdb_superUserPassword}', "sh -c 'x'", 'a\nb', ' ']) {
-			await expect(compile(ownedApp({ runtime: { owned: { ...OWNED_RUNTIME, start } } }))).rejects.toThrow(
-				'runtime.owned.start is one command of printable ASCII',
+	test('migrate and start are one executable and its arguments: a shell list, pipe, redirection or expansion is refused', async () => {
+		const refused = [
+			'bun run prepare && bun run db:migrate',
+			'bun run db:migrate; echo done',
+			'bun run db:migrate || true',
+			'bun run db:migrate | tee log',
+			'bun run db:migrate > log',
+			'bun run db:migrate &',
+			'(bun run db:migrate)',
+			'bun run db:migrate *',
+			'bun run ${shopdb_superUserPassword}',
+			"sh -c 'x'",
+			'bun  run start',
+			'a\nb',
+			' ',
+		]
+		for (const field of ['migrate', 'start'] as const) {
+			for (const command of refused) {
+				await expect(compile(ownedApp({ runtime: { owned: { ...OWNED_RUNTIME, [field]: command } } }))).rejects.toThrow(
+					`runtime.owned.${field} is one executable and its arguments`,
+				)
+			}
+		}
+		const manifest = await compile(
+			ownedApp({ runtime: { owned: { ...OWNED_RUNTIME, migrate: 'bun run --cwd=apps/core db:migrate', start: 'bun dist/server.js' } } }),
+		)
+		expect(manifest.target.owned?.migrate).toBe('bun run --cwd=apps/core db:migrate')
+	})
+
+	test('the build and the bootstrap may be a command list, without a quote, a backquote, a backslash or $', async () => {
+		for (const build of ['bun install && bun run build ${shopdb_superUserPassword}', "sh -c 'x'", 'a\nb', ' ']) {
+			await expect(compile(ownedApp({ runtime: { owned: { ...OWNED_RUNTIME, build } } }))).rejects.toThrow(
+				'runtime.owned.build is one command of printable ASCII',
 			)
 		}
 	})
@@ -246,17 +275,17 @@ describe('the generated scripts of an application that owns its database', () =>
 	})
 
 	/** The service environment of a container: both logins, as Zerops resolves the references. */
-	const SERVICE_ENVIRONMENT = {
+	const SERVICE_ENVIRONMENT: Record<string, string> = {
 		FABRIKA_APP_DATABASE_URL: 'postgresql://shop_migrator:m@shopdb:5432/db',
 		FABRIKA_APP_RUNTIME_DATABASE_URL: 'postgresql://shop_runtime:r@shopdb:5432/db',
 		FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD: 'm',
 		FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD: 'r',
 	}
 
-	const run = async (root: string, command: string): Promise<{ code: number; stdout: string }> => {
+	const run = async (root: string, command: string, env: Record<string, string>): Promise<{ code: number; stdout: string }> => {
 		const child = Bun.spawn(['sh', '-c', command.replaceAll('/var/www', root)], {
 			cwd: root,
-			env: { PATH: process.env['PATH'] ?? '', ...SERVICE_ENVIRONMENT },
+			env: { PATH: process.env['PATH'] ?? '', ...env },
 			stdout: 'pipe',
 			stderr: 'inherit',
 		})
@@ -264,32 +293,56 @@ describe('the generated scripts of an application that owns its database', () =>
 		return { code, stdout }
 	}
 
-	test('migrate gets the migrating login, and start the serving login only', async () => {
+	/** Builds the scripts of `runtime` into a scratch root, as the build would: its init command and its start. */
+	const built = async (runtime: ZeropsOwnedRuntime): Promise<{ root: string; init: string; start: string }> => {
 		const root = mkdtempSync(join(tmpdir(), 'fabrika-owned-'))
 		roots.push(root)
 		// Each stand-in prints the names of the database variables it received, never a value.
 		const names = 'env | cut -d= -f1 | grep -E "DATABASE" | sort | tr "\\n" " "'
 		writeFileSync(join(root, 'names.sh'), `${names}\n`)
-		const runtime: ZeropsOwnedRuntime = { ...OWNED_RUNTIME, migrate: 'sh names.sh', start: 'sh names.sh' }
-		const manifest = await compile(ownedApp({ runtime: { owned: runtime } }))
-		const setup = render(manifest)
+		const setup = render(await compile(ownedApp({ runtime: { owned: runtime } })))
 		const commands = mapping(setup['build'])['buildCommands']
 		if (!Array.isArray(commands)) throw new Error('expected build commands')
 		mkdirSync(join(root, 'fabrika'))
 		for (const command of commands.slice(2)) {
 			if (typeof command !== 'string') throw new Error('expected a command')
-			expect((await run(root, command)).code).toBe(0)
+			expect((await run(root, command, {})).code).toBe(0)
 		}
 		const runSection = mapping(setup['run'])
 		const [init] = Array.isArray(runSection['initCommands']) ? runSection['initCommands'] : []
 		if (typeof init !== 'string' || typeof runSection['start'] !== 'string') throw new Error('expected an init command and a start')
+		return { root, init, start: runSection['start'] }
+	}
 
-		const migrated = await run(root, init)
+	const PRINTING: ZeropsOwnedRuntime = { ...OWNED_RUNTIME, migrate: 'sh names.sh', start: 'sh names.sh' }
+
+	test('migrate gets the migrating login, and start the serving login only', async () => {
+		const { root, init, start } = await built(PRINTING)
+		const migrated = await run(root, init, SERVICE_ENVIRONMENT)
 		expect(migrated.code).toBe(0)
 		expect(migrated.stdout.trim().split(' ')).toContain('FABRIKA_APP_DATABASE_URL')
 
-		const started = await run(root, runSection['start'])
+		const started = await run(root, start, SERVICE_ENVIRONMENT)
 		expect(started.code).toBe(0)
 		expect(started.stdout.trim().split(' ')).toEqual(['FABRIKA_APP_RUNTIME_DATABASE_URL'])
+	})
+
+	test("after a login is renamed, the earlier login's password, kept on the service, leaves the server's environment too", async () => {
+		const renamed: ZeropsOwnedRuntime = { ...PRINTING, logins: { migrate: 'shop_owner', serve: 'shop_server' } }
+		const { root, start } = await built(renamed)
+		const started = await run(root, start, {
+			...SERVICE_ENVIRONMENT,
+			FABRIKA_APP_DATABASE_URL: 'postgresql://shop_owner:o@shopdb:5432/db',
+			FABRIKA_APP_RUNTIME_DATABASE_URL: 'postgresql://shop_server:s@shopdb:5432/db',
+			FABRIKA_DATABASE_SHOP_OWNER_PASSWORD: 'o',
+			FABRIKA_DATABASE_SHOP_SERVER_PASSWORD: 's',
+		})
+		expect(started.code).toBe(0)
+		expect(started.stdout.trim().split(' ')).toEqual(['FABRIKA_APP_RUNTIME_DATABASE_URL'])
+	})
+
+	test('a failing migrate fails the init command, so the container never starts', async () => {
+		const { root, init } = await built({ ...PRINTING, migrate: 'false' })
+		expect((await run(root, init, SERVICE_ENVIRONMENT)).code).not.toBe(0)
 	})
 })
