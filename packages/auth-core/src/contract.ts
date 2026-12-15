@@ -96,6 +96,8 @@ export interface ContractArtifact extends EndpointTable {
 	 * the last token it signed may expire. Absent unless declared, so the digest stays.
 	 */
 	readonly tokens?: Readonly<Record<string, TokenPurposeArtifact>>
+	/** `owned`: the application owns its database and the platform reads no data layer (ADR-0098). Absent unless declared. */
+	readonly database?: 'owned'
 }
 
 /** One token purpose: the claims a token of it carries, and the most days a site may sign one for. */
