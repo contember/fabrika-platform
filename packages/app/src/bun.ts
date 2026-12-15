@@ -11,17 +11,17 @@ import { isScopedDatabase, type Session } from '@fabrika/db/framework'
 import type { PostgresOptions } from '@fabrika/db/postgres'
 import type { EmailProviderRegistry } from '@fabrika/email'
 import { directoryEmailProvider } from '@fabrika/email/directory'
-import { parseJwks } from '@fabrika/jwks'
 import type { FileObjectStore } from '@fabrika/platform'
 import { applicationRuntimeUrl, parseStorageConnection, S3BlobStore, type StorageConnection, storageConnectionProblems } from '@fabrika/platform-node'
 import { lookup } from 'node:dns/promises'
 import { diskAssets } from './disk-assets.js'
 import type { FetchService, RequestExecutionContext } from './fetch.js'
 import { clamscanScanner } from './files/clamscan.js'
-import { boot, BootError, type IamKeySource } from './implement/boot.js'
+import { boot, BootError } from './implement/boot.js'
 import { REQUEST_BUDGET_MS } from './implement/bounded.js'
 import { type CrashEvents, environmentCrashReporter, type ProcessCrashKind, reportFatalCrashes, reportWithin } from './implement/crashes.js'
 import { type CapturedEnvironment, captureEnvironment } from './implement/environment.js'
+import { issuerJwks } from './implement/hop.js'
 import { type ContractImplementation, isContractImplementation } from './implement/implement.js'
 import { issuerWorkloadTokens, type WorkloadTokenSource } from './implement/workload.js'
 import { type ContractJobs, JOB_CHECK_INTERVAL_MS, type JobRunOptions, type JobRunResult, type ProcessSchedule } from './jobs/runner.js'
@@ -29,6 +29,7 @@ import { makeProcessUndumpable } from './undumpable.js'
 
 export { diskAssets } from './disk-assets.js'
 export { clamscanArguments, type ClamscanOptions, clamscanScanner } from './files/clamscan.js'
+export { issuerJwks } from './implement/hop.js'
 
 export { markProductionProcess } from '@fabrika/db/production'
 
@@ -93,30 +94,6 @@ export function createBunHandler<Env>(app: FetchService<Env>, env: Env, options:
 }
 
 // ─── Contract applications ───────────────────────────────────────────
-
-/** IAM's public key set at the issuer's `/.well-known/jwks.json`, for a process with no IAM binding. */
-export function issuerJwks(issuer: unknown): IamKeySource {
-	return {
-		async getJwks() {
-			if (typeof issuer !== 'string') {
-				throw new Error('FABRIKA_IAM_ISSUER is not set')
-			}
-			// Never follow a redirect: the answer decides which keys vouch for a caller, and a 3xx is not ok below.
-			const response = await fetch(new URL('/.well-known/jwks.json', issuer), { headers: { accept: 'application/json' }, redirect: 'manual' })
-			if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
-				void response.body?.cancel().catch(() => undefined)
-				throw new Error(
-					`the issuer published no usable key set: it answered ${response.status}, a redirect, which is not followed; set FABRIKA_IAM_ISSUER to the origin IAM answers on directly`,
-				)
-			}
-			const jwks = response.ok ? parseJwks(await response.json()) : null
-			if (jwks === null) {
-				throw new Error('the issuer published no usable key set')
-			}
-			return jwks
-		},
-	}
-}
 
 export interface ContractServer {
 	/** The port the server listens on; `PORT=0` picks a free one. */
