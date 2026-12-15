@@ -66,4 +66,4 @@ export {
 	statementKind,
 	unicodeIdentifier,
 } from './sql-names'
-export { lexSqlite, SQLITE_PARAMETER_STARTS } from './sqlite-sql'
+export { layoutFreeSqlite, lexSqlite, SQLITE_PARAMETER_STARTS } from './sqlite-sql'

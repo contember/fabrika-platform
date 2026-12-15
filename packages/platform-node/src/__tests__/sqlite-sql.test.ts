@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { lexSqlite, statementsOf } from '../sql'
+import { layoutFreeSqlite, lexSqlite, statementsOf } from '../sql'
 
 const kinds = (sql: string) =>
 	lexSqlite(sql).tokens.map((token) => (token.kind === 'punct' ? token.char : `${token.kind}:${token.kind === 'dollar' ? token.body : token.text}`))
@@ -36,5 +36,25 @@ describe("SQLite's lexical rules", () => {
 		expect(lexSqlite('select [open').unterminated).toBe(1)
 		expect(lexSqlite('select 1 /* open').unterminated).toBe(1)
 		expect(lexSqlite('select `a`').unterminated).toBeUndefined()
+	})
+})
+
+describe('the layout-free form of SQLite text', () => {
+	test('writes every comment and run of space as one space, and none at either end', () => {
+		expect(layoutFreeSqlite('  CREATE TABLE t (\n\t-- why\n\ta TEXT, /* b */ b\tINT\r\n)  ')).toBe('CREATE TABLE t ( a TEXT, b INT )')
+		expect(layoutFreeSqlite('CREATE TABLE t (\n\t \ta TEXT, b INT )')).toBe(layoutFreeSqlite('CREATE TABLE t (\n\t-- why\n\ta TEXT, /* x */ b INT\n)'))
+		expect(layoutFreeSqlite('SELECT 1 -- to the end')).toBe('SELECT 1')
+	})
+
+	test('keeps strings and quoted names byte for byte, a comment marker inside them included', () => {
+		expect(layoutFreeSqlite(`SELECT 'a  -- b', "c  /* d */", \`e  f\`, [g  h], 'it''s  x'`)).toBe(
+			`SELECT 'a  -- b', "c  /* d */", \`e  f\`, [g  h], 'it''s  x'`,
+		)
+	})
+
+	test('keeps whether two tokens meet: a comment or a space between them is one space, none stays none', () => {
+		expect(layoutFreeSqlite('SELECT 1e5')).not.toBe(layoutFreeSqlite('SELECT 1 e5'))
+		expect(layoutFreeSqlite('SELECT 1/**/e5')).toBe(layoutFreeSqlite('SELECT 1 e5'))
+		expect(layoutFreeSqlite('a<=b')).not.toBe(layoutFreeSqlite('a< =b'))
 	})
 })

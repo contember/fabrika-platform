@@ -84,3 +84,50 @@ export function lexSqlite(sql: string): { readonly tokens: SqlToken[]; readonly 
 	}
 	return { tokens, unterminated }
 }
+
+/**
+ * `sql` with every comment and run of space between tokens written as one space, and none at either end; strings and
+ * quoted names stay byte for byte. Two texts with the same layout-free form are the same statement to SQLite, which
+ * keeps a schema object's text as the runtime handed it over: workerd keeps a migration's comments, Lopata writes each
+ * as a space.
+ */
+export function layoutFreeSqlite(sql: string): string {
+	let text = ''
+	let spaced = false
+	let index = 0
+	const emit = (part: string): void => {
+		if (spaced && text.length > 0) text += ' '
+		spaced = false
+		text += part
+	}
+	while (index < sql.length) {
+		const char = sql[index] ?? ''
+		const next = sql[index + 1] ?? ''
+		if (isSpace(char)) {
+			spaced = true
+			index++
+		} else if (char === '-' && next === '-') {
+			const end = sql.indexOf('\n', index + 2)
+			spaced = true
+			index = end === -1 ? sql.length : end + 1
+		} else if (char === '/' && next === '*') {
+			const end = sql.indexOf('*/', index + 2)
+			spaced = true
+			index = end === -1 ? sql.length : end + 2
+		} else if (char === "'" || char === '"' || char === '`' || char === '[') {
+			const close = char === '[' ? ']' : char
+			let at = index + 1
+			while (at < sql.length) {
+				if (sql[at] === close && close !== ']' && sql[at + 1] === close) at += 2
+				else if (sql[at] === close) break
+				else at++
+			}
+			emit(sql.slice(index, Math.min(at + 1, sql.length)))
+			index = at + 1
+		} else {
+			emit(char)
+			index++
+		}
+	}
+	return text
+}
