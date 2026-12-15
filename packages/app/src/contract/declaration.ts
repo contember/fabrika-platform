@@ -34,6 +34,8 @@ export interface ContractDeclaration<S> {
 	readonly terminal?: { readonly identify: string }
 	/** `true`: the application notifies people through Web Push (ADR-0088); `buildArtifact` refuses another value. */
 	readonly notifications?: unknown
+	/** `'owned'`: the application owns its database (ADR-0098); `buildArtifact` refuses another value. */
+	readonly database?: unknown
 }
 
 /**

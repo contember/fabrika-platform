@@ -134,7 +134,9 @@ export interface RelationDef<D extends string> {
 	readonly dimension: D
 }
 
-export interface Vocabulary<A extends string, D extends string, R extends string> extends Presentation, AppPeople<A>, AppTerminal, AppNotifications {
+export interface Vocabulary<A extends string, D extends string, R extends string>
+	extends Presentation, AppPeople<A>, AppTerminal, AppNotifications, AppDatabase
+{
 	readonly app: string
 	readonly dimensions: { readonly [K in D]: DimensionDef<A, D, R> }
 	readonly actions: { readonly [K in A]: string }
@@ -198,6 +200,20 @@ export interface AppNotifications {
 /** A vocabulary's notifications declaration, copied: it exists only when declared. */
 export function notificationsOf(vocabulary: AppNotifications): AppNotifications {
 	return vocabulary.notifications === undefined ? {} : { notifications: vocabulary.notifications }
+}
+
+/**
+ * `database: 'owned'`: the application runs on another runtime framework and owns its database (ADR-0098). Its contract
+ * declares no data layer (no tables, migrations, files, jobs, services or imports), and the platform reads none; its RPC
+ * mounts admit people only. A `defineContract` declaration only; the staged kit's vocabulary takes none.
+ */
+export interface AppDatabase {
+	readonly database?: 'owned'
+}
+
+/** A vocabulary's database declaration, copied: it exists only when declared. */
+export function databaseOf(vocabulary: AppDatabase): AppDatabase {
+	return vocabulary.database === undefined ? {} : { database: vocabulary.database }
 }
 
 /** How IAM names the application to a person: on its sign-in, password and invitation pages, and in its e-mails. */
@@ -641,7 +657,7 @@ export function defineContract<
 	const Dims extends { readonly [K in D]: DimensionDef<NoInfer<A>, NoInfer<D>, NoInfer<R>> },
 	const S extends Surface,
 >(
-	vocabulary: Presentation & AppPeople<NoInfer<A>> & AppTerminal & AppNotifications & {
+	vocabulary: Presentation & AppPeople<NoInfer<A>> & AppTerminal & AppNotifications & AppDatabase & {
 		readonly app: string
 		readonly dimensions: Dims & { readonly [K in D]: DimensionDef<NoInfer<A>, NoInfer<D>, NoInfer<R>> }
 		readonly actions: { readonly [K in A]: K extends `${string}*${string}` ? WildcardMessage : string }
@@ -659,6 +675,7 @@ export function defineContract<
 			...peopleOf(vocabulary),
 			...terminalOf(vocabulary),
 			...notificationsOf(vocabulary),
+			...databaseOf(vocabulary),
 		},
 		dimensions: vocabulary.dimensions,
 		surface: surface(surfaceKit()),
