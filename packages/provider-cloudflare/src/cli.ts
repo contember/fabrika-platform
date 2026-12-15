@@ -164,6 +164,9 @@ export const appCli: AppCli = {
 if (import.meta.main) {
 	await runCloudflareCli(process.argv.slice(2)).catch((error: unknown) => {
 		console.error(`fabrika-cloudflare-executor: ${error instanceof Error ? error.message : 'unknown error'}`)
-		process.exit(1)
+		// `process.exit` drops what a slow reader has not yet taken of the streamed build output; a handle left open still
+		// cannot hold the process past the timer.
+		process.exitCode = 1
+		setTimeout(() => process.exit(1), 5_000).unref()
 	})
 }

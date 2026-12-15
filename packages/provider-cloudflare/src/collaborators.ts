@@ -18,7 +18,12 @@ export interface CommandSpec {
 	readonly omitEnv?: readonly string[]
 	readonly stdin?: string
 	readonly signal?: AbortSignal
+	/** Each piece of the child's output as it arrives; the result still carries the whole of it. */
+	readonly onOutput?: CommandOutput
 }
+
+/** Where a child's output goes while it runs. */
+export type CommandOutput = (stream: 'stdout' | 'stderr', text: string) => void
 
 export interface CommandResult {
 	readonly exitCode: number
@@ -104,6 +109,20 @@ const childEnvironment = (spec: CommandSpec): Record<string, string | undefined>
 	return { ...inherited, ...spec.env }
 }
 
+/** The whole text of a child's stream, handed to `onOutput` piece by piece as it is read. */
+const readOutput = async (stream: ReadableStream<Uint8Array>, onText?: (text: string) => void): Promise<string> => {
+	const decoder = new TextDecoder()
+	let text = ''
+	for await (const chunk of stream) {
+		const piece = decoder.decode(chunk, { stream: true })
+		text += piece
+		if (piece !== '') onText?.(piece)
+	}
+	const tail = decoder.decode()
+	if (tail !== '') onText?.(tail)
+	return text + tail
+}
+
 const defaultRunCommand: CommandRunner = async (spec) => {
 	const proc = Bun.spawn([spec.command, ...spec.args], {
 		cwd: spec.cwd,
@@ -119,12 +138,26 @@ const defaultRunCommand: CommandRunner = async (spec) => {
 		kill()
 	}
 	spec.signal?.addEventListener('abort', kill, { once: true })
+	// A failed `onOutput` stops the child; the streams are still read to their end, so it has exited when this throws.
+	let outputFailure: { readonly error: unknown } | undefined
+	const onOutput = spec.onOutput
+	const forward = (stream: 'stdout' | 'stderr') =>
+		onOutput === undefined ? undefined : (text: string): void => {
+			if (outputFailure !== undefined) return
+			try {
+				onOutput(stream, text)
+			} catch (error) {
+				outputFailure = { error }
+				kill()
+			}
+		}
 	try {
 		const [stdout, stderr, exitCode] = await Promise.all([
-			new Response(proc.stdout).text(),
-			new Response(proc.stderr).text(),
+			readOutput(proc.stdout, forward('stdout')),
+			readOutput(proc.stderr, forward('stderr')),
 			proc.exited,
 		])
+		if (outputFailure !== undefined) throw outputFailure.error
 		return { exitCode, stdout, stderr }
 	} finally {
 		spec.signal?.removeEventListener('abort', kill)

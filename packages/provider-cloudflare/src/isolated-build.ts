@@ -23,7 +23,7 @@ import {
 	isBuildBindingName,
 } from './build-manifest'
 import { runnerWorkerGraph } from './checkout'
-import { type CloudflareCollaborators, defaultCloudflareCollaborators } from './collaborators'
+import { type CloudflareCollaborators, type CommandOutput, defaultCloudflareCollaborators } from './collaborators'
 import { configSchema } from './config-schema'
 import { pinsGeneratedEntry, runsInObject } from './contract-support'
 import { remoteEnvironment } from './platform-names'
@@ -57,6 +57,8 @@ export interface CloudflareBuildOptions {
 	readonly dryRun: boolean
 	readonly signal: AbortSignal
 	readonly log: (line: string) => void
+	/** The output of `pipeline.build` and the checks, passed on as it arrives, so a long step is not silent until it ends. */
+	readonly output?: CommandOutput
 	readonly collaborators?: Pick<CloudflareCollaborators, 'loadConfig' | 'readContract' | 'runCommand'>
 }
 
@@ -231,6 +233,7 @@ export const buildCloudflareBundle = async (options: CloudflareBuildOptions): Pr
 			env: pipelineBuildEnvironment(config.pipeline?.vars ?? [], options.values),
 			omitEnv: PLATFORM_CREDENTIAL_NAMES,
 			signal,
+			...(options.output === undefined ? {} : { onOutput: options.output }),
 		})
 		if (result.exitCode !== 0) {
 			throw refuse(`\`${build}\` failed (exit ${result.exitCode}): ${(result.stderr.trim() || result.stdout.trim() || '(no output)').slice(0, 2000)}`)
@@ -245,7 +248,7 @@ export const buildCloudflareBundle = async (options: CloudflareBuildOptions): Pr
 			regeneratesEntry,
 			tables: Object.keys(approved.contract.tables).length > 0,
 		}
-		await runChecks(target, { approved, dryRun, log, signal }, cf)
+		await runChecks(target, { approved, dryRun, log, signal, ...(options.output === undefined ? {} : { output: options.output }) }, cf)
 	}
 
 	const authored = runnerWorkerGraph(config.resources({ env, ...(options.domain === undefined ? {} : { domain: options.domain }) }))

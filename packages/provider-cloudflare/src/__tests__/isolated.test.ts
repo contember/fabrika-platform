@@ -9,7 +9,9 @@ import { D1Database, generateWranglerConfigs, KVNamespace, Worker } from '..'
 import { BUILD_MANIFEST_FILE, type BuildManifest, readBuildManifest } from '../build-manifest'
 import {
 	type CloudflareCollaborators,
+	type CommandOutput,
 	type CommandResult,
+	type CommandRunner,
 	type CommandSpec,
 	defaultCloudflareCollaborators,
 	type ProvisionInput,
@@ -118,7 +120,15 @@ const buildCommands = (rec: BuildRecord, fx: Fixture) => async (spec: CommandSpe
 	return { exitCode: 0, stdout: '', stderr: '' }
 }
 
-const runBuild = async (fx: Fixture, options: { readonly approved?: RunnerApprovedAccess; readonly dryRun?: boolean } = {}) => {
+const runBuild = async (
+	fx: Fixture,
+	options: {
+		readonly approved?: RunnerApprovedAccess
+		readonly dryRun?: boolean
+		readonly output?: CommandOutput
+		readonly commands?: CommandRunner
+	} = {},
+) => {
 	const rec: BuildRecord = { commands: [] }
 	const logs: string[] = []
 	const originalFetch = globalThis.fetch
@@ -137,11 +147,12 @@ const runBuild = async (fx: Fixture, options: { readonly approved?: RunnerApprov
 			dryRun: options.dryRun ?? false,
 			signal: new AbortController().signal,
 			log: (line) => logs.push(line),
+			...(options.output === undefined ? {} : { output: options.output }),
 			collaborators: {
 				// The real loader: the config is imported, here in the build and nowhere else.
 				loadConfig: defaultCloudflareCollaborators.loadConfig,
 				readContract: async () => notesArtifact,
-				runCommand: buildCommands(rec, fx),
+				runCommand: options.commands ?? buildCommands(rec, fx),
 			},
 		})
 	} finally {
@@ -231,6 +242,29 @@ describe('the isolated build', () => {
 		expect(existsSync(join(fx.out, 'sourcemaps', 'app.js.map'))).toBe(true)
 		// Nothing of the build evaluated the bundle it wrote.
 		expect(existsSync(fx.bundleRan)).toBe(false)
+	})
+
+	test('names each check before it runs, and passes on the output of the build and the checks while they run', async () => {
+		const fx = await fixture()
+		const config = join(fx.app, 'fabrika.config.ts')
+		await writeFile(config, (await readFile(config, 'utf8')).replace('pipeline: {', "pipeline: { build: 'bun run build',"))
+		const rec: BuildRecord = { commands: [] }
+		const output: string[] = []
+		const commands: CommandRunner = async (spec) => {
+			spec.onOutput?.('stderr', `${spec.command} ${spec.args.at(-1)}`)
+			return await buildCommands(rec, fx)(spec)
+		}
+		const { logs } = await runBuild(fx, { approved, output: (stream, text) => output.push(`${stream}: ${text}`), commands })
+		expect(logs.filter((line) => line.startsWith('  check: '))).toEqual(['  check: tests', '  check: fabrika-check'])
+		const streamed = rec.commands.filter((spec) => spec.command !== 'wrangler')
+		expect(streamed.map((spec) => spec.args.at(-1))).toEqual([
+			'bun run build',
+			expect.stringContaining('test'),
+			expect.stringContaining('fabrika-check'),
+		])
+		expect(output).toEqual(streamed.map((spec) => `stderr: ${spec.command} ${spec.args.at(-1)}`))
+		// wrangler's bundle keeps its output: the build logs only its failure.
+		expect(rec.commands.find((spec) => spec.command === 'wrangler')?.onOutput).toBeUndefined()
 	})
 
 	test('pipeline.build gets the declared vars and the public managed values, never an undeclared var or a managed credential', async () => {

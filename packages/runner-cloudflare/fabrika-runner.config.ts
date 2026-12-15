@@ -26,15 +26,43 @@ import {
 	Worker,
 } from '@fabrika/provider-cloudflare'
 
-/** Container instance type per stage — dev locally, larger off-local; any other env → basic. */
-const instanceTypeFor = (env: string): 'dev' | 'basic' | 'standard' => {
+type ContainerOptions = ConstructorParameters<typeof Container>[0]
+
+/** oblaka's own sizes, and the named one it does not know yet (backlog 316). */
+type RunnerInstanceType = ContainerOptions['instanceType'] | 'standard-4'
+
+/**
+ * Container instance type per stage. Production gets 4 vCPU and 12 GiB: the build step runs the application's own
+ * tests, `tsc` and the bundler inside `BUILD_BUDGET_MS`, and an application's suite that takes about 5 minutes on 4 vCPU
+ * ran past the 15 minutes on the half vCPU of `standard`. An instance is billed only while a run holds it.
+ */
+const instanceTypeFor = (env: string): RunnerInstanceType => {
 	if (env === 'local') {
 		return 'dev'
 	}
 	if (env === 'prod') {
-		return 'standard'
+		return 'standard-4'
 	}
 	return 'basic'
+}
+
+/** oblaka's `Container`, writing a named instance type it does not type yet over its own `containers` entry. */
+class RunnerContainerResource extends Container {
+	readonly instanceType: RunnerInstanceType
+
+	constructor(options: Omit<ContainerOptions, 'instanceType'> & { readonly instanceType: RunnerInstanceType }) {
+		// A placeholder oblaka's type accepts: `configureBinding` writes `this.instanceType` over it, so never read `options.instanceType`.
+		super({ ...options, instanceType: 'basic' })
+		this.instanceType = options.instanceType
+	}
+
+	override configureBinding(args: Parameters<Container['configureBinding']>[0]): ReturnType<Container['configureBinding']> {
+		const config = super.configureBinding(args)
+		const containers = (config.containers ?? []).map((entry) =>
+			entry.class_name === this.options.className ? { ...entry, instance_type: this.instanceType } : entry
+		)
+		return { ...config, containers }
+	}
 }
 
 /**
@@ -71,7 +99,7 @@ export const buildRunnerWorker = (ctx: ResourceContext): Worker => {
 			// container-application name is DISTINCT from the old `vozka-runner` one the control plane used
 			// (CF app names are account-global + tied to a DO namespace): the old `prod-vozka-runner` app
 			// stays bound to fabrika until fabrika redeploys without its Container, so this one must not clash.
-			RUNNER: new Container({
+			RUNNER: new RunnerContainerResource({
 				name: names.runnerContainer,
 				className: 'RunnerContainer',
 				// Every account builds from its pinned fabrika checkout; no cross-account image tag exists.
