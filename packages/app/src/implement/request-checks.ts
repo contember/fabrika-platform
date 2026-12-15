@@ -4,6 +4,7 @@
 
 import {
 	agentScopeAdmits,
+	type Caller as CallerKind,
 	type CredentialedEndpoint,
 	ENDPOINT_HEADER,
 	type EndpointRow,
@@ -19,6 +20,8 @@ import { ServerFault } from './faults'
 import { type AgentGrant, presentedBy, type Principal } from './principal'
 
 export interface Caller {
+	/** The caller kind the token presents, which the endpoint admits. */
+	readonly kind: CallerKind
 	readonly principal: Principal
 	/** The agent a person's token acts for (`ctx.agent`), or `null`. */
 	readonly agent: AgentGrant | null
@@ -115,6 +118,7 @@ export async function authorize(verification: CallerVerification, row: Credentia
 	}
 	admit(row, request)
 	return {
+		kind: presented.caller,
 		principal: presented.principal,
 		agent: presented.agent,
 		subject: verified.claims.sub,

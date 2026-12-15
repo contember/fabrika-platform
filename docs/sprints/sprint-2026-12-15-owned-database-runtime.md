@@ -92,8 +92,10 @@ description.
    ```
 
    - **`foreignHost(contract, env)`** compiles the contract. It checks `FABRIKA_CONTRACT_DIGEST`,
-     `FABRIKA_IAM_ISSUER`, `FABRIKA_IAM_APP_ID` and `FABRIKA_PROXY_SECRET`, and throws one error that names the
-     variables and never a value.
+     `FABRIKA_IAM_ISSUER`, `FABRIKA_IAM_APP_ID` and `FABRIKA_PROXY_SECRET`, and throws one error (`ForeignHostError`)
+     that names the variables. It shares the framework runtime's start checks, so a problem may quote the application
+     id or both digests; it never quotes the proxy secret. It refuses a contract without `database: 'owned'`.
+     (Changed by WU1: the seam said "never a value".)
    - **`host.admit(request)`** resolves to one of two results:
      - `{ endpoint: id, row, principal }`. `principal` is `null` on an anonymous row, or the verified token's claims:
        `sub`, the `perms`, and the caller kind, `human` or `app:<id>`.

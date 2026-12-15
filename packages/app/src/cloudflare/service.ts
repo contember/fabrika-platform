@@ -16,7 +16,7 @@ import {
 import { timingSafeEqual } from 'node:crypto'
 import { parseEncodedArtifact } from '../contract/artifact-schema.js'
 import { readBoundedBytes } from '../implement/bounded.js'
-import { proxySecretDigest } from '../implement/dispatch.js'
+import { proxySecretDigest } from '../implement/hop.js'
 import type { ServiceBinding } from '../implement/services.js'
 import { CLOUDFLARE_SERVICE_BINDING, CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT } from './names.js'
 

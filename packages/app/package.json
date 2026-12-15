@@ -112,6 +112,11 @@
 			"types": "./src/agent-skill.ts",
 			"default": "./src/agent-skill.ts"
 		},
+		"./foreign": {
+			"bun": "./src/foreign/index.ts",
+			"types": "./src/foreign/index.ts",
+			"default": "./src/foreign/index.ts"
+		},
 		"./dump": {
 			"bun": "./src/dump-file.ts",
 			"types": "./src/dump-file.ts",

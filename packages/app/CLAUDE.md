@@ -26,6 +26,8 @@ bun test src/__tests__/kit-scale.test.ts        # 200 kit endpoints in 10 group 
 bun test src/__tests__/orm-dispatch.test.ts     # ctx.db through boot: the invocation's transaction, handle binding (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/orm-types.test.ts        # the data mistakes of a kit handler, compiled by tsc
 bun test src/__tests__/implement.test.ts        # boot's request pipeline, with real tokens
+bun test src/__tests__/foreign.test.ts          # @fabrika/app/foreign: the start checks and every answer of admit, with real tokens
+bun test src/__tests__/owned-database.test.ts   # database: 'owned': the artifact, its refusals, the pinned unowned artifact
 bun test src/__tests__/scoped-database.test.ts  # a handler tree over @fabrika/db (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/endpoint-access.test.ts  # the endpoint access kit: own target, seeds, link holder, runJob (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/membership-stand-in.test.ts  # the kit's IAM stand-in: delegations, creates, members, links, live roles
@@ -127,6 +129,9 @@ src/
                       rewind on the serving object, under its guards
     tracker.ts        the ops operation `timers` (ADR-0070 §10): the isolate's live timers and `waitUntil` promises
                       with scrubbed, bounded stacks, while switched on
+  foreign/            @fabrika/app/foreign — the host of a foreign runtime that owns its database (ADR-0098 rule 7):
+                      foreignHost checks the digest and variables at start, admit runs the hop checks of
+                      implement/hop.ts and request-checks.ts. PLATFORM PROTOCOL: change it only additively
   dump-file.ts        @fabrika/app/dump — dumpSqliteFile: a SQLite file's consistent dump under the object `import`,
                       the export's own steps in one read transaction, its parts in memory (ADR-0099); Bun only
   bun.ts              Bun handler, background-task tracking, graceful drain; serveContract; the local `directory`
@@ -236,6 +241,8 @@ src/
     boot.ts           boot: framework variables, refusals, handler binding; each runtime's issuer; bootStatics, the
                       Cloudflare Worker's static endpoints from the bundled artifact alone
     dispatch.ts       ContractRuntime: the per-request pipeline and the error envelope
+    hop.ts            the start and hop checks dispatch, the adapters and @fabrika/app/foreign share: the framework
+                      variables, the contract digest, the proxy secret, the endpoint selection, the 5xx envelope
     request-checks.ts the proxy's endpoint decision, and a credentialed row's token, caller, requirement and admission
     statics.ts        the SPA and link mounts' answers, shared by dispatch and the Worker (answerStatic, ADR-0065 §9)
     capability.ts     Ref, Within, createCapabilityIssuer (a mint and its CapabilityAuthority)

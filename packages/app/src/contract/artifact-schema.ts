@@ -610,6 +610,7 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		terminal: z.strictObject({ identify: z.string().refine((path) => terminalIdentifyProblem(path) === null, 'not an identification path') })
 			.optional(),
 		notifications: z.literal(true).optional(),
+		database: z.literal('owned').optional(),
 		procedures: record(z.strictObject({
 			rate: z.strictObject({
 				perClient: bucket,

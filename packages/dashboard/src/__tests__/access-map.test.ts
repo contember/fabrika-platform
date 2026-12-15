@@ -128,6 +128,13 @@ describe('the access map in the console', () => {
 		expect(section(environment('dev', undefined))).toBe('')
 	})
 
+	test('an application that owns its database says its data reach is not read, with roles or without', () => {
+		const notice = 'This application owns its database; its data reach is not read.'
+		expect(section(environment('prod', { ...MAP, ownsDatabase: true }))).toContain(notice)
+		expect(section(environment('prod', { roles: [], actions: [], memberEndpoints: [], ownsDatabase: true }))).toContain(notice)
+		expect(section(environment('prod', MAP))).not.toContain(notice)
+	})
+
 	test('who holds the roles links to the people of that environment, for a caller who administers people', () => {
 		expect(section(environment('prod', MAP), true)).toContain('<a href="/people?app=notes%40prod">Who holds them</a>')
 		expect(section(environment('prod', MAP), false)).not.toContain('Who holds them')

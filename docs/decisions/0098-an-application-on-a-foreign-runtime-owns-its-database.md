@@ -65,9 +65,17 @@ to do it.**
    - **Read by its own release's reader.** The application's lockfile resolves `@fabrika/app`: the contract kit it
      generates for. The contract carries no handler modules.
    - **The declaration.** The contract states `database: 'owned'`.
-   - **What the reader does with it.** It accepts such a contract without `src/db/tables.ts` and `db/migrations/*`,
-     and the snapshot carries no layer 3 beyond rule 4's marker. The approval page and the console say in words that
-     the data layer is the application's and is not read.
+   - **What the reader does with it.** It decides ownership from the contract source first and then reads neither
+     `src/db/tables.ts` nor `db/migrations/*`, even when they are present, and the snapshot carries no layer 3 beyond
+     rule 4's marker. The approval page and the console say in words that the data layer is the application's and is
+     not read.
+   - **What it refuses.** Every field that describes or reaches the framework's own data layer: `files`, `jobs`,
+     `services`, `tables`, `imports` and the staged kit's `declared` and `procedures`, each with a problem that names
+     it, and an import of `src/db/tables.ts` or a migration from any of its modules, which is refused unread. Until the application's own caller kinds are designed, its RPC mounts admit `human` callers only, and it
+     declares no `machine`, `agent` or `link` mount.
+   - **Exports stay.** Another application may consume an export of it, through the proxy as any connector does. The
+     platform cannot see that an export procedure only reads, because it reads none of the application's data layer:
+     the approval labels each new export as read-only by the owner's own declaration.
 
 3. **The first deploy says so once.** A deploy that introduces `database: 'owned'`, or removes it, carries one
    closer-review line, reason `off-road`, on the application: "this application owns its database; its data reach is
@@ -103,7 +111,13 @@ to do it.**
    (category `public`, default `person`). The application's key or signature check is authorization. Such an endpoint
    never uses the installation-only forms (`protocol`, `service`).
 
-7. **What the runtime implements.** All of it is platform protocol (ADR-0062), not framework API:
+7. **What the runtime implements.** All of it is platform protocol (ADR-0062), not framework API. A runtime may meet
+   the token, endpoint, proxy-hop and digest duties below through `@fabrika/app/foreign`: `foreignHost(contract, env)`
+   checks the digest and the variables at start, and `host.admit(request)` runs the framework's own hop checks and
+   answers with the framework's own responses
+   ([application runtime](../reference/application-runtime.md#a-foreign-runtimes-host)). The host is the same code the
+   framework's runtime runs, so the two cannot drift; a runtime that implements the duties itself takes on keeping them
+   equal.
    - **The token.** It verifies `X-Fabrika-Token` with `@fabrika/jwks` against `FABRIKA_IAM_ISSUER` and
      `FABRIKA_IAM_APP_ID`, and turns `perms` into its own principal. The token arrives on every request, so the
      application keeps no staff session of its own.

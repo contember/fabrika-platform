@@ -386,6 +386,11 @@ export interface AccessMapDto {
 	actions: AccessMapActionDto[]
 	/** The endpoints any member reaches, whatever role it holds, by path. */
 	memberEndpoints: AccessMapEndpointDto[]
+	/**
+	 * The application owns its database (ADR-0098): the platform reads none of its data reach, so no action lists tables
+	 * or files. Absent otherwise, and from a Control released before it.
+	 */
+	ownsDatabase?: true
 }
 
 export interface AccessMapRoleDto {

@@ -75,7 +75,7 @@ export function accessMap(contract: ContractArtifact): AccessMapDto {
 				: []
 		}),
 	)
-	return { roles, actions, memberEndpoints }
+	return { roles, actions, memberEndpoints, ...(contract.database === 'owned' ? { ownsDatabase: true } : {}) }
 }
 
 function byPath(endpoints: AccessMapEndpointDto[]): AccessMapEndpointDto[] {

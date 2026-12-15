@@ -266,6 +266,7 @@ export async function publishRunSnapshot(
 		await assertConnectorEdges(deps.repositories.registry, run, candidate, active, input.log)
 		assertMountCompatibility(candidate, active, input.log)
 		assertDevLauncher(candidate, appEnv, input.log)
+		assertOwnedDatabaseUnprotected(candidate, appEnv, input.log)
 		await assertMailCustody(deps.repositories.runs, run, candidate, published, input.log)
 		assertRelationGrants(candidate, input.log)
 		assertServicesServed(candidate, input.servesServices === true, input.log)
@@ -474,6 +475,29 @@ function assertDevLauncher(candidate: AccessSnapshot, appEnv: AppEnvRow, log: (l
 	if (refusal === null) return
 	log(`access: ${refusal}`)
 	throw new FrameworkReleaseRefused(refusal)
+}
+
+/**
+ * Until an owned database's destructive migrations are a marker the approval shows (ADR-0098 rule 4), no protected
+ * environment publishes one: the platform reads none of its migrations, so nobody would be asked about one.
+ */
+export const OWNED_DATABASE_PROTECTED =
+	"the application owns its database (database: 'owned'), and a protected environment publishes no such contract until its destructive migrations are declared to the approval (ADR-0098 rule 4); deploy it to an unprotected environment"
+
+/** The contract owns its database and the environment is protected: refused before anything publishes, whoever approves. */
+export class OwnedDatabaseProtected extends Error {
+	override readonly name = 'OwnedDatabaseProtected'
+
+	constructor() {
+		super(OWNED_DATABASE_PROTECTED)
+	}
+}
+
+/** Read with the environment's row of this attempt, so a protection that landed since the read refuses it too. */
+function assertOwnedDatabaseUnprotected(candidate: AccessSnapshot, appEnv: AppEnvRow, log: (line: string) => void): void {
+	if (appEnv.protected !== 1 || candidate.contract?.database !== 'owned') return
+	log(`access: ${OWNED_DATABASE_PROTECTED}`)
+	throw new OwnedDatabaseProtected()
 }
 
 /**

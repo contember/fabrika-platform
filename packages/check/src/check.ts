@@ -4,7 +4,7 @@ import { accessTables, type TablePolicies, tablePolicies, type Tables } from '@f
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type AstNode, type ParsedModule, parseModule, walk } from './ast'
-import { contractModules, readContractModule } from './contract'
+import { contractModules, ownsDatabase, readContractModule } from './contract'
 import { applicationDialect } from './dialect'
 import { compareFindings, type Finding, reporter } from './finding'
 import { ModuleGraph } from './graph'
@@ -122,8 +122,8 @@ const isHeldToWriting = (file: string, generated: boolean): boolean => !generate
 
 /**
  * A module under `tools/` runs on a developer's machine, never in the application: it is held to how its source is
- * written (`type-assertion`, `any-type` and `suppression-comment` outside its tests; `capability-widening`), `key-literal`,
- * a `declare module` of a trusted package and the rules of its tests. Every other module rule guards code that runs in the
+ * written (`type-assertion`, `any-type` and `suppression-comment` outside its tests; `capability-widening`), `key-literal`
+ * and the rules of its tests. Every other module rule guards code that runs in the
  * application.
  */
 const checkToolModule = (module: ParsedModule, generated: boolean, findings: Finding[]): void => {
@@ -134,7 +134,6 @@ const checkToolModule = (module: ParsedModule, generated: boolean, findings: Fin
 		checkKeyLiteralNode(node, report)
 		if (writing) checkTypeNode(node, report)
 		checkCapabilityNode(node, report)
-		checkAmbientModule(node, report)
 		if (isTest) checkTestNode(node, ancestors, report)
 		checkMockModule(node, report)
 	})
@@ -187,7 +186,6 @@ const checkSourceModule = (
 		checkFrameworkWrite(node, ancestors, trusted, report)
 		if (writing) checkTypeNode(node, report)
 		checkCapabilityNode(node, report)
-		checkAmbientModule(node, report)
 		if (isTest) checkTestNode(node, ancestors, report)
 		checkMockModule(node, report)
 		checkStructureNode(place, node, report)
@@ -288,10 +286,16 @@ const isPublicTarget = (target: string): boolean => {
 	}
 }
 
-/** Runs every rule over one application and returns the findings in file, line and column order. */
+/**
+ * Runs every rule over one application and returns the findings in file, line and column order. An application that owns
+ * its database (ADR-0098 rule 9) runs on another runtime framework: the framework's rules over its modules, its tables
+ * and its migrations do not apply to it, and only the trust, package-replacement and contract rules run.
+ */
 export const checkApplication = async (input: CheckInput): Promise<Finding[]> => {
 	const tree: ApplicationTree = input.files === undefined ? await readApplicationTree(input.root) : { files: input.files, links: [] }
 	const findings: Finding[] = []
+	/** The findings of the framework's rules over the application's own modules, which an owned application is not held to. */
+	const application: Finding[] = []
 	const modules = new Map<string, ParsedModule>()
 	const references = new Map<string, readonly ModuleReference[]>()
 	const generated = new Set<string>()
@@ -315,46 +319,58 @@ export const checkApplication = async (input: CheckInput): Promise<Finding[]> =>
 	}
 	for (const path of checkedPaths) {
 		const text = tree.files.get(path) ?? ''
-		if (isJsonFile(path)) checkJsonStrings(text, reporter(path, findings))
+		if (isJsonFile(path)) checkJsonStrings(text, reporter(path, application))
 		if (!isSourceFile(path)) continue
 		const parsed = parseModule(path, text)
 		if (!parsed.ok) {
-			reporter(path, findings)(parsed.position, 'parse-error', parsed.message, 'source the TypeScript parser accepts')
+			reporter(path, application)(parsed.position, 'parse-error', parsed.message, 'source the TypeScript parser accepts')
 			continue
 		}
 		modules.set(path, parsed.module)
-		const referencesOfModule = moduleReferences(parsed.module.program)
-		references.set(path, referencesOfModule)
-		const isGenerated = isGeneratedModule(path, parsed.module)
-		if (isGenerated) generated.add(path)
-		if (isToolModule(path)) checkToolModule(parsed.module, isGenerated, findings)
-		else checkSourceModule(parsed.module, isGenerated, referencesOfModule, mappings, tree.files, findings, dependent)
+		references.set(path, moduleReferences(parsed.module.program))
+		if (isGeneratedModule(path, parsed.module)) generated.add(path)
+	}
+	// `package-replacement` (a `declare module` of a trusted package) holds every application, an owned one too (ADR-0098 rule 9).
+	for (const module of modules.values()) {
+		const report = reporter(module.file, findings)
+		walk(module.program, (node) => checkAmbientModule(node, report))
 	}
 	// The contract rules read each module's shell slice: a colocated handler, and what only it uses, is application
 	// code, which the other rules check in full.
 	const shell = new Map([...modules].map(([path, module]) => [path, shellModule(module, tree.files.get(path) ?? '')]))
 	const graph = new ModuleGraph(new Map([...shell].map(([path, slice]) => [path, slice.module])))
 	const contract = graph.module(CONTRACT_FILE)
-	const tables = graph.module(TABLES_FILE)
+	const owned = contract !== undefined && contractOwnsDatabase(graph)
+	const tables = owned ? undefined : graph.module(TABLES_FILE)
 	const shellGraph = new Set(
 		[contract, tables].flatMap((entry) => (entry === undefined ? [] : contractModules(graph, entry))).map((module) => module.file),
 	)
 
-	const structure = { files: tree.files, mappings, referencesOf: (path: string) => references.get(path) ?? [], shellModules: shellGraph }
-	for (const path of modules.keys()) {
-		checkStructureReferences(structure, structurePlace(path, path === GENERATED_ENTRY_FILE, generated.has(path)), reporter(path, findings))
+	if (!owned) {
+		for (const [path, module] of modules) {
+			const isGenerated = generated.has(path)
+			if (isToolModule(path)) checkToolModule(module, isGenerated, application)
+			else checkSourceModule(module, isGenerated, references.get(path) ?? [], mappings, tree.files, application, dependent)
+		}
+		const structure = { files: tree.files, mappings, referencesOf: (path: string) => references.get(path) ?? [], shellModules: shellGraph }
+		for (const path of modules.keys()) {
+			checkStructureReferences(structure, structurePlace(path, path === GENERATED_ENTRY_FILE, generated.has(path)), reporter(path, application))
+		}
+		application.push(...checkSingleSliceQueries(structure, new Map([...modules].map(([path, module]) => [path, module.program]))))
+		findings.push(...application)
 	}
-	findings.push(...checkSingleSliceQueries(structure, new Map([...modules].map(([path, module]) => [path, module.program]))))
 
 	const literal = [
 		...[...shellGraph].flatMap((path) => shell.get(path)?.refusals ?? []),
-		...checkLiteralGraph([CONTRACT_FILE, TABLES_FILE], graph),
+		...checkLiteralGraph(owned ? [CONTRACT_FILE] : [CONTRACT_FILE, TABLES_FILE], graph),
 	]
 	findings.push(...literal)
 	const contractRead = contract !== undefined && literal.length === 0 ? checkContractRead(graph) : []
 	findings.push(...contractRead)
 	for (const module of contract === undefined ? [] : contractModules(graph, contract)) findings.push(...checkClientIdentity(module, graph))
 	findings.push(...checkContractCompiles(tree.files, literal.length === 0 && trust.length === 0 && contractRead.length === 0))
+	if (owned) return findings.sort(compareFindings)
+
 	findings.push(...checkMigrationNames(checkedPaths))
 	if (input.migrationBase !== undefined) findings.push(...checkMigrationHistory(tree.files, input.migrationBase))
 	findings.push(...checkToolPackages(checkedPaths))
@@ -382,4 +398,14 @@ export const checkApplication = async (input: CheckInput): Promise<Finding[]> =>
 	const bunfig = tree.files.get(BUNFIG_FILE)
 	if (bunfig !== undefined) findings.push(...checkTestSuiteConfig(bunfig))
 	return findings.sort(compareFindings)
+}
+
+/**
+ * Whether the contract, read before any rule that depends on its form, owns its database. A contract the literal or the
+ * contract rule refuses does not: every rule then runs, and those rules report it.
+ */
+const contractOwnsDatabase = (graph: ModuleGraph): boolean => {
+	if (checkLiteralGraph([CONTRACT_FILE], graph).length > 0) return false
+	const read = readContractModule(graph)
+	return read.ok && ownsDatabase(read.contract)
 }

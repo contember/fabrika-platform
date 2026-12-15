@@ -284,6 +284,7 @@ class ArtifactBuilder {
 		const people = this.#people()
 		const terminal = this.#terminal()
 		const notifications = this.#notifications()
+		const owned = this.#database()
 		const artifact: ContractArtifact = {
 			format: CONTRACT_FORMAT,
 			app: contract.app,
@@ -310,8 +311,12 @@ class ArtifactBuilder {
 			...people,
 			...(terminal === null ? {} : { terminal }),
 			...(notifications ? { notifications: true } : {}),
+			...(owned ? { database: 'owned' } : {}),
 			...(Object.keys(this.#procedureRules).length === 0 ? {} : { procedures: this.#procedureRules }),
 			...(Object.keys(tokens).length === 0 ? {} : { tokens }),
+		}
+		if (owned) {
+			this.#checkOwnedDatabase(artifact)
 		}
 		try {
 			assertNoAmbiguity(artifact)
@@ -344,6 +349,48 @@ class ArtifactBuilder {
 					this.#problem(
 						`mount '${name}'`,
 						`'${path}' is served by ${served}; the framework serves the mount's ${file} there, so no other endpoint may take it`,
+					)
+				}
+			}
+		}
+	}
+
+	/** `database: 'owned'` (ADR-0098); every other value is refused. */
+	#database(): boolean {
+		const declared = this.#contract.database
+		if (declared === undefined) return false
+		if (declared !== 'owned') {
+			this.#problem('database', `${JSON.stringify(declared) ?? 'a value'} is not 'owned' (allowed: database: 'owned', or no database field)`)
+			return false
+		}
+		return true
+	}
+
+	/**
+	 * An application that owns its database (ADR-0098) declares no data layer (layer 3), which the platform would read or
+	 * the framework would serve from its own tables, and its RPC mounts admit people only. Its exports stay.
+	 */
+	#checkOwnedDatabase(artifact: ContractArtifact): void {
+		const layer: readonly (readonly [field: string, declared: boolean, what: string])[] = [
+			['files', Object.keys(artifact.fileKinds ?? {}).length > 0, 'file kinds, whose files the framework keeps in its own tables'],
+			['jobs', Object.keys(artifact.jobs).length > 0, 'jobs, which the framework schedules in its own tables'],
+			['services', Object.keys(artifact.services ?? {}).length > 0, 'private services'],
+			['tables', Object.keys(artifact.tables).length > 0, 'table policies (src/db/tables.ts is not read)'],
+			['imports', Object.keys(artifact.imports).length > 0, 'imports'],
+			['declared', artifact.declared !== undefined, 'sites of the staged kit: it declares its contract with defineContract'],
+			['procedures', artifact.procedures !== undefined, 'procedure rules: public procedures, push notifications and rate buckets run on the framework'],
+		]
+		for (const [field, declared, what] of layer) {
+			if (declared) this.#problem(field, `an application that owns its database (database: 'owned') declares no ${what}`)
+		}
+		for (const [name, mount] of Object.entries(artifact.mounts)) {
+			if (mount.kind === 'link') {
+				this.#problem(`mount '${name}'`, "is a link mount; an application that owns its database (database: 'owned') admits no link callers")
+			} else if (mount.kind === 'rpc') {
+				for (const caller of mount.callers.filter((caller) => caller !== 'human')) {
+					this.#problem(
+						`mount '${name}'`,
+						`admits '${caller}' callers; an application that owns its database (database: 'owned') admits only 'human' callers on an RPC mount`,
 					)
 				}
 			}

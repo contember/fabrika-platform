@@ -120,7 +120,7 @@ class SurfaceReader {
 			if (callback?.kind !== 'callback' || vocabularyValue === undefined) {
 				throw new Refused(value.at, 'defineContract takes the vocabulary and a builder callback', 'defineContract(vocabulary, (c) => ({ … }))')
 			}
-			return { vocabulary: this.#vocabulary(vocabularyValue), surface: this.#surface(callback.result, 'surface') }
+			return { vocabulary: this.#vocabulary(vocabularyValue, 'surface'), surface: this.#surface(callback.result, 'surface') }
 		})
 		if (read === null || !this.#complete) {
 			return null
@@ -137,7 +137,7 @@ class SurfaceReader {
 		if (callback?.kind !== 'callback') {
 			throw new Refused(value.at, 'app.contract takes a builder callback', 'app.contract((c) => ({ … }))')
 		}
-		const vocabulary = this.#vocabulary(app.vocabulary)
+		const vocabulary = this.#vocabulary(app.vocabulary, 'kit')
 		const imports = this.#attempt(() => kitImports(app.options)) ?? undefined
 		const tokens = this.#attempt(() => kitTokens(app.options)) ?? undefined
 		const surface = this.#surface(callback.result, 'kit')
@@ -212,7 +212,8 @@ class SurfaceReader {
 
 	// ── Vocabulary ──────────────────────────────────────────────────────────────────────────────
 
-	#vocabulary(value: LiteralValue): Vocabulary<string, string, string> {
+	/** `defineContract`'s vocabulary, or the staged kit's (`form: 'kit'`), which declares no `database`, as its builder copies none. */
+	#vocabulary(value: LiteralValue, form: Form): Vocabulary<string, string, string> {
 		const fields = strictFields(value, 'the vocabulary', ['app', 'dimensions', 'actions', 'roles'], [
 			'locale',
 			'displayName',
@@ -222,6 +223,7 @@ class SurfaceReader {
 			'terminal',
 			'notifications',
 			'relations',
+			...(form === 'surface' ? ['database'] : []),
 		])
 		const relations = fields.get('relations')
 		const locale = fields.get('locale')
@@ -232,6 +234,7 @@ class SurfaceReader {
 		const directory = fields.get('directory')
 		const terminal = fields.get('terminal')
 		const notifications = fields.get('notifications')
+		const database = fields.get('database')
 		return {
 			app: text(fields.get('app'), value, 'app'),
 			...(locale === undefined ? {} : { locale: localeOf(locale, value) }),
@@ -243,6 +246,7 @@ class SurfaceReader {
 			...(directory === undefined ? {} : { directory: directoryOf(directory, value) }),
 			...(terminal === undefined ? {} : { terminal: terminalOf(terminal) }),
 			...(notifications === undefined ? {} : { notifications: notificationsOf(notifications) }),
+			...(database === undefined ? {} : { database: databaseOf(database) }),
 			dimensions: this.#each(entries(fields.get('dimensions'), value, 'dimensions'), (name, dimension) => this.#dimension(name, dimension)),
 			actions: this.#each(entries(fields.get('actions'), value, 'actions'), (_, description) => text(description, description, 'an action description')),
 			roles: this.#each(entries(fields.get('roles'), value, 'roles'), (name, role) => this.#role(name, role)),
@@ -1004,6 +1008,18 @@ function notificationsOf(value: LiteralValue): true {
 		)
 	}
 	return true
+}
+
+/** The vocabulary's `database: 'owned'` (ADR-0098); every other value is refused here, as the types refuse it. */
+function databaseOf(value: LiteralValue): 'owned' {
+	if (value.kind !== 'string' || value.value !== 'owned') {
+		throw new Refused(
+			value.at,
+			`database is ${value.kind === 'string' ? `'${value.value}'` : `a ${describeKind(value)}`}`,
+			"database: 'owned', or no database field",
+		)
+	}
+	return 'owned'
 }
 
 function optionalText(value: LiteralValue | undefined, field: string): string | undefined {

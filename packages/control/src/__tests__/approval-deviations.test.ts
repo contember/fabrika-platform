@@ -650,6 +650,63 @@ describe('the files a snapshot may read', () => {
 		return { ...files, ...modules, 'fabrika.contract.ts': imports + contract }
 	}
 
+	test('the contract and its tables each import a deep chain of modules: each graph has its own rounds', async () => {
+		const depth = SNAPSHOT_LIMITS.readerRounds - 8
+		const chain = (name: string): Record<string, string> =>
+			Object.fromEntries(
+				Array.from({ length: depth }, (_, index) => [
+					`src/${name}/m${index}.ts`,
+					index === depth - 1
+						? `export const v${index} = 1\n`
+						: `import { v${index + 1} } from './m${index + 1}'\nexport const v${index} = v${index + 1}\n`,
+				]),
+			)
+		const files = commitOf()
+		const deep = {
+			...files,
+			...chain('contract-chain'),
+			...chain('tables-chain'),
+			'fabrika.contract.ts': `import { v0 } from './src/contract-chain/m0'\n${files['fabrika.contract.ts'] ?? ''}`,
+			'src/db/tables.ts': `import { v0 } from '../tables-chain/m0'\n${files['src/db/tables.ts'] ?? ''}`,
+		}
+		// Together the two graphs take more rounds than one phase has.
+		expect(2 * depth).toBeGreaterThan(SNAPSHOT_LIMITS.readerRounds)
+		expect((await snapshotOf(deep)).contract?.app).toBe('notes')
+	})
+
+	test('a chain the contract shares with its tables is read in the rounds it took before owned contracts', async () => {
+		// The contract reaches 20 modules through a chain of 20; the tables import those 20 directly.
+		const files = commitOf()
+		const length = 20
+		const contractChain = Object.fromEntries(
+			Array.from({ length }, (_, index) => [
+				`src/lead/m${index}.ts`,
+				index === length - 1
+					? `import { s0 } from '../shared/s0'\nexport const v${index} = s0\n`
+					: `import { v${index + 1} } from './m${index + 1}'\nexport const v${index} = v${index + 1}\n`,
+			]),
+		)
+		const shared = Object.fromEntries(
+			Array.from({ length }, (_, index) => [
+				`src/shared/s${index}.ts`,
+				index === length - 1
+					? `export const s${index} = 1\n`
+					: `import { s${index + 1} } from './s${index + 1}'\nexport const s${index} = s${index + 1}\n`,
+			]),
+		)
+		const tablesImports = Array.from({ length }, (_, index) => `import { s${index} } from '../shared/s${index}'\n`).join('')
+		const deep = {
+			...files,
+			...contractChain,
+			...shared,
+			'fabrika.contract.ts': `import { v0 } from './src/lead/m0'\n${files['fabrika.contract.ts'] ?? ''}`,
+			'src/db/tables.ts': `${tablesImports}${files['src/db/tables.ts'] ?? ''}`,
+		}
+		// The contract's graph alone is deeper than one phase's rounds.
+		expect(2 * length).toBeGreaterThan(SNAPSHOT_LIMITS.readerRounds)
+		expect((await snapshotOf(deep)).contract?.app).toBe('notes')
+	})
+
 	test('a contract over the former 2 MiB limit is read', async () => {
 		const snapshot = await snapshotOf(padded(Array.from({ length: 6 }, () => 400 * 1024)))
 		expect(snapshot.contract?.app).toBe('notes')

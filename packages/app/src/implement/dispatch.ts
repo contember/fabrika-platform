@@ -25,7 +25,6 @@ import {
 	type PermissionEntry,
 	permits,
 	planEndpoint,
-	PROXY_SECRET_HEADER,
 	rawRequestTarget,
 	type RedirectShape,
 	RELATION_INSIDE_SCOPE_TYPE,
@@ -45,7 +44,6 @@ import type { TokenVerifier } from '@fabrika/jwks'
 import { uuidv7 } from '@fabrika/platform'
 import { applyAnswerCache, INLINE_FILE_TYPES, inlineFileTypes, withResponseHeaders } from '@fabrika/proxy-core/headers'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { createHash, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod/v4'
 import { fileFieldsOf } from '../contract/build'
 import type { CallerDeclaration } from '../contract/caller'
@@ -94,6 +92,7 @@ import { type CertificateVariables, runAsSite, type SiteEgress, siteEgress } fro
 import type { FailureReports } from './failures'
 import { ServerFault } from './faults'
 import { type HeaderPolicy, withHeaderPolicy } from './headers'
+import { frameworkErrorResponse, selectedEndpoint, serverError } from './hop'
 import type { ContractDatabase } from './implement'
 import {
 	boundTo,
@@ -218,11 +217,6 @@ function invocationKind(served: ServedEndpoint): InvocationKind {
 		default:
 			return 'read'
 	}
-}
-
-/** SHA-256 of a proxy secret: 32 bytes whatever the secret's length, as `timingSafeEqual` needs. */
-export function proxySecretDigest(secret: string): Uint8Array {
-	return createHash('sha256').update(secret).digest()
 }
 
 export type { SpaAssets } from './statics'
@@ -470,17 +464,8 @@ export class ContractRuntime {
 		let where = 'request'
 		let selected = false
 		try {
-			const served = plan.outcome === 'endpoint' ? this.#parts.endpoints.get(plan.endpoint.id) : undefined
-			// Before any other answer: a direct dial learns nothing, not even whether its path exists.
-			if (served?.kind !== 'health' && !this.#throughProxy(request)) {
-				throw new ForbiddenError('This application answers only its proxy')
-			}
-			if (plan.outcome === 'non-canonical') {
-				throw new BadRequestError('The request path is not canonical')
-			}
-			if (plan.outcome !== 'endpoint' || served === undefined) {
-				throw new NotFoundError(`No endpoint serves ${request.method} ${rawRequestTarget(request.url).pathname}`)
-			}
+			const candidate = plan.outcome === 'endpoint' ? this.#parts.endpoints.get(plan.endpoint.id) : undefined
+			const { served, plan: selection } = selectedEndpoint(request, plan, candidate, this.#parts.proxySecretDigest)
 			where = served.row.id
 			selected = true
 			checkEndpointDecision(served, request, this.#parts.digests)
@@ -490,7 +475,7 @@ export class ContractRuntime {
 				return maintenanceRefusal()
 			}
 			try {
-				return await this.#served(served, request, plan, exec)
+				return await this.#served(served, request, selection, exec)
 			} finally {
 				admission.release()
 			}
@@ -543,19 +528,6 @@ export class ContractRuntime {
 				await readInput({ row: served.row, input: null }, request)
 				return jsonResponse({ result: served.description }, 200)
 		}
-	}
-
-	/**
-	 * The proxy proves it sent the request with the secret of this application environment (ADR-0022 rule 5). The
-	 * fixed-size digests are compared in constant time, so neither the length nor a prefix of the secret leaks.
-	 */
-	#throughProxy(request: Request): boolean {
-		const expected = this.#parts.proxySecretDigest
-		if (expected === null) {
-			return true
-		}
-		const presented = request.headers.get(PROXY_SECRET_HEADER) ?? ''
-		return presented !== '' && timingSafeEqual(proxySecretDigest(presented), expected)
 	}
 
 	/** What a static endpoint is served with: the same token check, files and actions as every other endpoint. */
@@ -2368,12 +2340,6 @@ function takeField(
 }
 
 /** The only body a 5xx carries: what failed stays on the server, because it may quote a credential. */
-function serverError(status: number): Response {
-	return status === 503
-		? jsonResponse({ error: { type: 'unavailable', message: 'Service unavailable' } }, 503)
-		: jsonResponse({ error: { type: 'internal', message: 'Internal error' } }, status)
-}
-
 /**
  * The data layer refusing an action in an `anyOf` endpoint to a caller who holds only some of the listed actions: a
  * holder of more might have been allowed, so it is the caller's 403. Under every listed action no caller could be, so
@@ -2415,8 +2381,5 @@ export function errorResponse(error: unknown, where: string): Response {
 			new HttpError(400, 'list_cursor', 'The cursor is not the next cursor of a page of this list; list from the first page again'),
 		)
 	}
-	if (error instanceof ServerFault) {
-		return serverError(error.status)
-	}
-	return serverError(isStructuralError(error) ? error.httpStatus : 500)
+	return frameworkErrorResponse(error)
 }

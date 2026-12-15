@@ -1,0 +1,297 @@
+{
+	"actions": { "catalog.product.read": "Read the products", "catalog.product.write": "Edit the products" },
+	"app": "catalog",
+	"csp": { "connectSrc": [], "frameAncestors": [], "imgSrc": [] },
+	"dimensions": { "catalog": { "creator": null, "in": null, "members": null } },
+	"endpoints": [
+		{
+			"admission": { "contentTypes": ["application/json"], "maxBytes": null },
+			"callers": ["human"],
+			"id": "api.products.get",
+			"input": {
+				"fields": {
+					"sku": {
+						"endsWith": null,
+						"format": null,
+						"includes": null,
+						"maxLength": 64,
+						"minLength": 1,
+						"pattern": null,
+						"startsWith": null,
+						"type": "string"
+					}
+				},
+				"type": "object"
+			},
+			"kind": "query",
+			"method": "POST",
+			"output": {
+				"inner": {
+					"fields": {
+						"name": {
+							"endsWith": null,
+							"format": null,
+							"includes": null,
+							"maxLength": null,
+							"minLength": null,
+							"pattern": null,
+							"startsWith": null,
+							"type": "string"
+						},
+						"note": {
+							"inner": {
+								"endsWith": null,
+								"format": null,
+								"includes": null,
+								"maxLength": null,
+								"minLength": null,
+								"pattern": null,
+								"startsWith": null,
+								"type": "string"
+							},
+							"type": "optional"
+						},
+						"price": {
+							"exclusiveMax": false,
+							"exclusiveMin": false,
+							"int": true,
+							"max": null,
+							"min": 0,
+							"multipleOf": null,
+							"type": "number"
+						},
+						"sku": {
+							"endsWith": null,
+							"format": null,
+							"includes": null,
+							"maxLength": null,
+							"minLength": null,
+							"pattern": null,
+							"startsWith": null,
+							"type": "string"
+						},
+						"tags": {
+							"items": { "type": "enum", "values": ["new", "sale"] },
+							"maxItems": 4,
+							"minItems": null,
+							"type": "array"
+						}
+					},
+					"type": "object"
+				},
+				"type": "nullable"
+			},
+			"path": "/api/products.get",
+			"requirement": {
+				"access": { "dimension": "catalog", "form": "over" },
+				"action": "catalog.product.read",
+				"kind": "action"
+			},
+			"source": { "kind": "mount", "name": "api" }
+		},
+		{
+			"admission": { "contentTypes": ["application/json"], "maxBytes": null },
+			"callers": ["app:shop"],
+			"id": "products.v1",
+			"input": null,
+			"kind": "query",
+			"method": "POST",
+			"output": null,
+			"path": "/__fabrika/connect/products.v1",
+			"requirement": {
+				"access": { "dimension": "catalog", "form": "over" },
+				"action": "catalog.product.read",
+				"kind": "action"
+			},
+			"source": { "kind": "export", "name": "products" }
+		},
+		{
+			"admission": { "contentTypes": ["application/json"], "maxBytes": null },
+			"callers": ["app:shop"],
+			"id": "products.v1.get",
+			"input": {
+				"fields": {
+					"sku": {
+						"endsWith": null,
+						"format": null,
+						"includes": null,
+						"maxLength": 64,
+						"minLength": 1,
+						"pattern": null,
+						"startsWith": null,
+						"type": "string"
+					}
+				},
+				"type": "object"
+			},
+			"kind": "query",
+			"method": "POST",
+			"output": {
+				"inner": {
+					"fields": {
+						"name": {
+							"endsWith": null,
+							"format": null,
+							"includes": null,
+							"maxLength": null,
+							"minLength": null,
+							"pattern": null,
+							"startsWith": null,
+							"type": "string"
+						},
+						"note": {
+							"inner": {
+								"endsWith": null,
+								"format": null,
+								"includes": null,
+								"maxLength": null,
+								"minLength": null,
+								"pattern": null,
+								"startsWith": null,
+								"type": "string"
+							},
+							"type": "optional"
+						},
+						"price": {
+							"exclusiveMax": false,
+							"exclusiveMin": false,
+							"int": true,
+							"max": null,
+							"min": 0,
+							"multipleOf": null,
+							"type": "number"
+						},
+						"sku": {
+							"endsWith": null,
+							"format": null,
+							"includes": null,
+							"maxLength": null,
+							"minLength": null,
+							"pattern": null,
+							"startsWith": null,
+							"type": "string"
+						},
+						"tags": {
+							"items": { "type": "enum", "values": ["new", "sale"] },
+							"maxItems": 4,
+							"minItems": null,
+							"type": "array"
+						}
+					},
+					"type": "object"
+				},
+				"type": "nullable"
+			},
+			"path": "/__fabrika/connect/products.v1.get",
+			"requirement": {
+				"access": { "dimension": "catalog", "form": "over" },
+				"action": "catalog.product.read",
+				"kind": "action"
+			},
+			"source": { "kind": "export", "name": "products" }
+		},
+		{
+			"admission": { "contentTypes": ["application/json"], "maxBytes": null },
+			"callers": ["app:shop"],
+			"id": "products.v1.list",
+			"input": null,
+			"kind": "query",
+			"method": "POST",
+			"output": {
+				"fields": {
+					"items": {
+						"items": {
+							"fields": {
+								"name": {
+									"endsWith": null,
+									"format": null,
+									"includes": null,
+									"maxLength": null,
+									"minLength": null,
+									"pattern": null,
+									"startsWith": null,
+									"type": "string"
+								},
+								"note": {
+									"inner": {
+										"endsWith": null,
+										"format": null,
+										"includes": null,
+										"maxLength": null,
+										"minLength": null,
+										"pattern": null,
+										"startsWith": null,
+										"type": "string"
+									},
+									"type": "optional"
+								},
+								"price": {
+									"exclusiveMax": false,
+									"exclusiveMin": false,
+									"int": true,
+									"max": null,
+									"min": 0,
+									"multipleOf": null,
+									"type": "number"
+								},
+								"sku": {
+									"endsWith": null,
+									"format": null,
+									"includes": null,
+									"maxLength": null,
+									"minLength": null,
+									"pattern": null,
+									"startsWith": null,
+									"type": "string"
+								},
+								"tags": {
+									"items": { "type": "enum", "values": ["new", "sale"] },
+									"maxItems": 4,
+									"minItems": null,
+									"type": "array"
+								}
+							},
+							"type": "object"
+						},
+						"maxItems": null,
+						"minItems": null,
+						"type": "array"
+					},
+					"next": {
+						"inner": {
+							"endsWith": null,
+							"format": null,
+							"includes": null,
+							"maxLength": null,
+							"minLength": null,
+							"pattern": null,
+							"startsWith": null,
+							"type": "string"
+						},
+						"type": "nullable"
+					}
+				},
+				"type": "object"
+			},
+			"path": "/__fabrika/connect/products.v1.list",
+			"requirement": {
+				"access": { "dimension": "catalog", "form": "over" },
+				"action": "catalog.product.read",
+				"kind": "action"
+			},
+			"source": { "kind": "export", "name": "products" }
+		}
+	],
+	"exports": { "products": { "audience": "any consumer user", "consumers": ["shop"], "version": 1 } },
+	"files": {},
+	"format": 2,
+	"imports": {},
+	"jobs": {},
+	"mounts": { "api": { "callers": ["human"], "kind": "rpc", "prefix": "/api" } },
+	"reservedPrefixes": ["/__fabrika/connect", "/api"],
+	"roles": {
+		"editor": { "grants": ["catalog.product.read", "catalog.product.write"], "member": null },
+		"reader": { "grants": ["catalog.product.read"], "member": null }
+	},
+	"tables": {}
+}

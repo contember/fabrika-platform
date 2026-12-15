@@ -7,8 +7,18 @@ import type { ContractArtifact, TablePolicyArtifact } from '@fabrika/auth-core'
 import { type TablePolicies, tablePolicies, type Tables } from '@fabrika/db/tables'
 import { child, children, nodeCount, nodeDepth, type ParsedModule, utf8Bytes } from './ast'
 import { type Finding, formatFinding } from './finding'
-import { ModuleGraph } from './graph'
-import { CONTRACT_EXPORT, CONTRACT_FILE, isRelativeSpecifier, isSourceFile, resolveRelative, TABLES_EXPORT, TABLES_FILE } from './layout'
+import { type Located, ModuleGraph } from './graph'
+import { sourceGraphInputs } from './inputs'
+import {
+	CONTRACT_EXPORT,
+	CONTRACT_FILE,
+	isRelativeSpecifier,
+	isSourceFile,
+	MIGRATIONS_DIR,
+	resolveRelative,
+	TABLES_EXPORT,
+	TABLES_FILE,
+} from './layout'
 import { CONTRACT_LIMITS } from './limits'
 import { ReaderProblems } from './reader/problems'
 import { readContractValue } from './reader/surface'
@@ -22,7 +32,6 @@ import { checkTrustedResolution } from './trust'
 export { ContractError } from '@fabrika/app/contract'
 export { accessTables } from '@fabrika/db/tables'
 export { type Finding, formatFinding } from './finding'
-export { contractReaderInputs } from './inputs'
 export { CONTRACT_FILE, MIGRATIONS_DIR, TABLES_FILE } from './layout'
 export { CONTRACT_LIMITS } from './limits'
 export { lockedRegistryVersion, LOCKFILE } from './lockfile'
@@ -53,8 +62,70 @@ export function readContractSource(
 	files: ReadonlyMap<string, string>,
 	tables?: Tables<unknown, unknown> | Readonly<Record<string, TablePolicyArtifact>>,
 ): ContractArtifact {
-	const contract = readContract(files)
-	return compileContract(contract, tables ?? readTablesDefinition(files) ?? {})
+	if (tables !== undefined) return compileContract(readContract(files), tables)
+	return readContractSources(files).artifact
+}
+
+/** The contract artifact, and the table policies of `src/db/tables.ts` it was compiled with (`null` when none were read). */
+export interface ContractSources {
+	readonly artifact: ContractArtifact
+	readonly tables: Tables<unknown, unknown> | null
+}
+
+/**
+ * The contract artifact of an application and the table policies it was compiled with, read from source. Ownership is
+ * decided from the contract first: a contract that owns its database (ADR-0098) is compiled without `src/db/tables.ts`,
+ * which is not read even when present. Throws as `readContractSource` does.
+ */
+export function readContractSources(
+	files: ReadonlyMap<string, string>,
+	exists: (path: string) => boolean = (path) => files.has(path),
+): ContractSources {
+	const contract = readContract(files, exists)
+	if (ownsDatabase(contract)) return { artifact: compileContract(contract, {}), tables: null }
+	const tables = readTablesDefinition(files)
+	return { artifact: compileContract(contract, tables ?? {}), tables }
+}
+
+/** Whether the contract declares that its application owns its database (`database: 'owned'`, ADR-0098). */
+export function ownsDatabase(contract: AnyContract): boolean {
+	return contract.vocabulary.database === 'owned'
+}
+
+/** The data layer an owned contract never reads, nor may import: `src/db/tables.ts` and the migrations (ADR-0098). */
+export const isDataLayerPath = (path: string): boolean => path === TABLES_FILE || path.startsWith(MIGRATIONS_DIR)
+
+/**
+ * What the reader asks for next, and the phase of discovery it is in: 0 while the contract's ownership is not known yet,
+ * 1 once it is. A caller that bounds its rounds bounds each phase on its own.
+ */
+export interface ContractReaderRequest {
+	readonly paths: string[]
+	readonly phase: 0 | 1
+}
+
+/**
+ * The paths `readContractSources` reads that `files` does not hold yet, among the paths that `exists` at the commit
+ * (`sourceGraphInputs`). Until the contract's source says whether it owns its database (`declaredOwnership`), only the
+ * graph of `fabrika.contract.ts` is followed, never into the data layer (`isDataLayerPath`). A contract that owns it goes
+ * on so; one that does not reads the graphs of `fabrika.contract.ts` and `src/db/tables.ts` together, as a release before
+ * owned contracts did. A contract whose ownership its complete graph does not say reads the data layer only when it
+ * imports it, as a vocabulary kept in `src/db/tables.ts` would be; a contract the reader refuses then reports its refusal.
+ */
+export function contractReaderRequest(files: ReadonlyMap<string, string>, exists: (path: string) => boolean): ContractReaderRequest {
+	const parsed = files.has(CONTRACT_FILE) ? parseSourceGraph(files, CONTRACT_FILE) : undefined
+	const ownership = parsed?.ok === true ? declaredOwnership(parsed.graph) : 'unknown'
+	if (ownership === 'unowned') return { paths: sourceGraphInputs(files, exists, [CONTRACT_FILE, TABLES_FILE]), phase: 1 }
+	const held = new Set<string>()
+	const contract = sourceGraphInputs(files, exists, [CONTRACT_FILE], { holds: isDataLayerPath, held })
+	if (ownership === 'owned') return { paths: contract, phase: 1 }
+	if (contract.length > 0 || held.size === 0) return { paths: contract, phase: 0 }
+	return { paths: sourceGraphInputs(files, exists, [CONTRACT_FILE, TABLES_FILE]), phase: 1 }
+}
+
+/** `contractReaderRequest`'s paths. */
+export function contractReaderInputs(files: ReadonlyMap<string, string>, exists: (path: string) => boolean): string[] {
+	return contractReaderRequest(files, exists).paths
 }
 
 /**
@@ -126,7 +197,7 @@ export function readTablesDeclaration(files: ReadonlyMap<string, string>): Table
  * `bunfig.toml` that applies to them (the root and each directory of a contract module): one of them can redirect the
  * packages the reader trusts by name, and the reader cannot tell a missing file from an absent one.
  */
-export function readContract(files: ReadonlyMap<string, string>): AnyContract {
+export function readContract(files: ReadonlyMap<string, string>, exists: (path: string) => boolean = (path) => files.has(path)): AnyContract {
 	const trust = checkTrustedResolution(files)
 	if (trust.length > 0) {
 		throw new ContractSourceError(trust)
@@ -134,6 +205,13 @@ export function readContract(files: ReadonlyMap<string, string>): AnyContract {
 	const parsed = parseSourceGraph(files, CONTRACT_FILE)
 	if (!parsed.ok) {
 		throw new ContractSourceError(parsed.findings)
+	}
+	// Before the literal rule, which reports the data layer an owned contract imports only as a module it cannot resolve.
+	const entry = parsed.graph.module(CONTRACT_FILE)
+	const owned = entry !== undefined && declaredOwnership(parsed.graph) === 'owned'
+	const reached = owned ? dataLayerImports(parsed.graph, entry, (path) => parsed.graph.module(path) !== undefined || exists(path)) : []
+	if (reached.length > 0) {
+		throw new ContractSourceError(reached)
 	}
 	const literal = checkLiteralGraph([CONTRACT_FILE], parsed.graph)
 	if (literal.length > 0) {
@@ -161,7 +239,76 @@ export function readContractModule(graph: ModuleGraph): ContractRead {
 	}
 	const value = new ValueReader(graph, problems).exported(module, CONTRACT_EXPORT, module.program)
 	const contract = value === null ? null : readContractValue(value, problems)
+	const owned = contract === null ? declaredOwnership(graph) === 'owned' : ownsDatabase(contract)
+	const reached = owned ? dataLayerImports(graph, module, (path) => graph.module(path) !== undefined) : []
+	if (reached.length > 0) return { ok: false, findings: reached }
 	return contract === null || problems.findings.length > 0 ? { ok: false, findings: problems.findings } : { ok: true, contract }
+}
+
+/**
+ * Whether the contract's source declares `database: 'owned'`, read from the syntax of its vocabulary alone: a property
+ * of that object literal, or of an object it spreads, whatever the other properties' values. `unknown` until the
+ * vocabulary's modules are read. A staged-kit contract (`app.contract(…)`) never owns its database. The reader refuses a
+ * `database` of any other value, so a contract this calls owned is read as owned or refused.
+ */
+function declaredOwnership(graph: ModuleGraph): 'owned' | 'unowned' | 'unknown' {
+	const module = graph.module(CONTRACT_FILE)
+	const binding = module === undefined ? undefined : graph.exported(module, CONTRACT_EXPORT)
+	if (binding?.kind !== 'const' || binding.init === undefined) return 'unknown'
+	const call = graph.resolveValue({ module: binding.module, node: binding.init })
+	if (call === undefined || call.node.type !== 'CallExpression') return 'unknown'
+	const vocabulary = children(call.node, 'arguments')[0]
+	if (vocabulary === undefined || vocabulary === null) return 'unknown'
+	return objectOwnership(graph, { module: call.module, node: vocabulary }, 0)
+}
+
+function objectOwnership(graph: ModuleGraph, located: Located, depth: number): 'owned' | 'unowned' | 'unknown' {
+	const object = depth > 32 ? undefined : graph.resolveValue(located)
+	if (object === undefined) return 'unknown'
+	if (object.node.type === 'ArrowFunctionExpression' || object.node.type === 'FunctionExpression') return 'unowned'
+	if (object.node.type !== 'ObjectExpression') return 'unknown'
+	let spreads: 'unowned' | 'unknown' = 'unowned'
+	for (const property of children(object.node, 'properties')) {
+		if (property === null) continue
+		if (property.type === 'SpreadElement') {
+			const argument = child(property, 'argument')
+			const spread = argument === undefined ? 'unknown' : objectOwnership(graph, { module: object.module, node: argument }, depth + 1)
+			if (spread === 'owned') return 'owned'
+			if (spread === 'unknown') spreads = 'unknown'
+			continue
+		}
+		if (property.type !== 'Property' || property['computed'] === true) continue
+		const key = child(property, 'key')
+		const name = key?.type === 'Identifier' ? key['name'] : key?.type === 'Literal' ? key['value'] : undefined
+		if (name !== 'database') continue
+		const value = child(property, 'value')
+		const literal = value === undefined ? undefined : graph.resolveValue({ module: object.module, node: value })
+		if (literal?.node.type === 'Literal' && literal.node['value'] === 'owned') return 'owned'
+	}
+	return spreads
+}
+
+/**
+ * The imports of the contract's modules that name the data layer, which a contract that owns its database may not read,
+ * resolved against the paths that `exists`: a sibling such as `src/db/tables.mts` is no data layer.
+ */
+function dataLayerImports(graph: ModuleGraph, entry: ParsedModule, exists: (path: string) => boolean): Finding[] {
+	const problems = new ReaderProblems()
+	for (const module of contractModules(graph, entry)) {
+		for (const imported of graph.links(module)) {
+			if (!isRelativeSpecifier(imported.specifier)) continue
+			const resolution = resolveRelative(exists, module.file, imported.specifier)
+			const targets = resolution.kind === 'file' ? [resolution.path] : resolution.kind === 'missing' ? [] : resolution.paths
+			const named = targets.find(isDataLayerPath)
+			if (named === undefined) continue
+			problems.add(
+				{ module, node: imported.node },
+				`imports ${named}; an application that owns its database (database: 'owned') has no data layer the platform reads`,
+				'the declarations the contract needs written in its own modules, outside src/db/tables.ts and db/migrations/',
+			)
+		}
+	}
+	return problems.findings
 }
 
 /** The contract module and every module its value imports and re-exports reach. */

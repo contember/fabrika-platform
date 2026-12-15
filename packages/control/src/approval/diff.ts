@@ -276,6 +276,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	changes.add(application, ...peopleChanges(baseline, candidate))
 	changes.add(application, ...terminalChanges(baseline, candidate))
 	changes.add(application, ...notificationsChanges(baseline, candidate))
+	changes.add(application, ...databaseChanges(baseline, candidate))
 	const mountsShown = compareEndpoints(changes, baseline, candidate)
 	changes.add(
 		application,
@@ -347,7 +348,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		],
 	})
 	compareKeyed(changes, 'export', record(baseline.exports), record(candidate.exports), {
-		added: (name, declaration) => `New export \`${name}\` for ${listOf(declaration.consumers, 'no consumers')}`,
+		added: (name, declaration) => `New export \`${name}\` for ${listOf(declaration.consumers, 'no consumers')}${ownedExport(candidate)}`,
 		removed: (name) => `Export \`${name}\` is removed`,
 		changed: (name, from, to) => [
 			...ruled('export.consumers', setChanges(`Export \`${name}\``, from.consumers, to.consumers, 'gains consumer', 'loses consumer')),
@@ -2658,6 +2659,26 @@ function notificationsChanges(baseline: ContractArtifact, candidate: ContractArt
 			)
 			: narrowing('The application no longer notifies people through Web Push'),
 	])
+}
+
+/**
+ * `database: 'owned'` (ADR-0098 rule 3): the line that says, once, that the platform reads none of the application's data
+ * layer, on the deploy that declares it and on the one that drops it. A step off the paved road either way.
+ */
+function databaseChanges(baseline: ContractArtifact, candidate: ContractArtifact): RuledLine[] {
+	const before = baseline.database === 'owned'
+	const after = candidate.database === 'owned'
+	if (before === after) return []
+	return ruled('application.database', [
+		after
+			? closer('off-road', 'This application owns its database; its data reach is not read')
+			: closer('off-road', 'This application no longer owns its database; its data reach is read from now on'),
+	])
+}
+
+/** An owned application's export reads data the platform does not read: read-only only by the owner's own declaration. */
+function ownedExport(candidate: ContractArtifact): string {
+	return candidate.database === 'owned' ? ", read-only by the owner's own declaration: the platform does not read its data layer" : ''
 }
 
 /**

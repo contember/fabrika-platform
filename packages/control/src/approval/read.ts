@@ -2,7 +2,8 @@
 // the static reader of the framework release the application pins (ADR-0062), which executes nothing (ADR-0005), the
 // migration list with checksums, and the database code the migrations declare, through the classifier the runner
 // applies them with (ADR-0017). A migration the environment applied and the commit changed is refused here, before the
-// build, by the checksum rule the runners refuse it with.
+// build, by the checksum rule the runners refuse it with. The contract is read first: one that owns its database
+// (ADR-0098) has neither its tables nor its migrations read.
 
 import { sha256Hex } from '@fabrika/auth-core'
 import {
@@ -35,6 +36,7 @@ export const SNAPSHOT_LIMITS = {
 	 * read of the commit, a sequential GitHub request on Cloudflare.
 	 */
 	readerFiles: 512,
+	/** Per phase of discovery (`ReaderInputs`). */
 	readerRounds: 32,
 	/** One module's limit, which every reader of the window holds: an older reader parses what it is given before it counts. */
 	readerFileBytes: CONTRACT_LIMITS.moduleBytes,
@@ -190,17 +192,22 @@ export async function readAccessSnapshot(
 	if (!exists(CONTRACT_FILE)) throw new ContractMissing()
 	const framework = await readFrameworkRelease(commit, inRepository)
 	const reader = await readerFor(framework)
-	const migrations = await readMigrations(commit, root)
-	const changed = changedAppliedMigrations(applied, migrations)
-	if (changed.length > 0) throw new AppliedMigrationsChanged(changed.map((name) => `${MIGRATIONS_DIR}${name}`))
 	const files = new Map<string, string>()
 	let chars = 0
-	for (let round = 0;; round++) {
-		const missing = reader.inputs(files, exists)
+	// Each phase of discovery (the contract's graph, then the tables') has its own rounds; files and bytes are bounded in all.
+	let phase = 0
+	let round = 0
+	for (;;) {
+		const { paths: missing, phase: asked } = reader.inputs(files, exists)
 		if (missing.length === 0) break
+		if (asked > phase) {
+			phase = asked
+			round = 0
+		}
 		if (round >= SNAPSHOT_LIMITS.readerRounds || files.size + missing.length > SNAPSHOT_LIMITS.readerFiles) {
 			throw new SnapshotRefused('contract-too-large')
 		}
+		round++
 		for (const path of missing) {
 			const text = await commit.read(inRepository(path), SNAPSHOT_LIMITS.readerFileBytes)
 			chars += text.length
@@ -208,10 +215,14 @@ export async function readAccessSnapshot(
 			files.set(path, text)
 		}
 	}
-	const { contract: read, accessTables } = readContract(reader, files)
+	const { contract: read, accessTables } = readContract(reader, files, exists)
 	if (read.contract.app !== appId) {
 		throw new SnapshotRefused('contract-app-mismatch')
 	}
+	// An application that owns its database (ADR-0098) runs its own migrations: the platform reads none of them.
+	const migrations = read.contract.database === 'owned' ? [] : await readMigrations(commit, root)
+	const changed = changedAppliedMigrations(applied, migrations)
+	if (changed.length > 0) throw new AppliedMigrationsChanged(changed.map((name) => `${MIGRATIONS_DIR}${name}`))
 	const { databaseCode, fileAdoptions, dataLoss } = readDatabaseCode(migrations, appId, settled, accessTables, dialect)
 	const declaresSql = Object.values(read.contract.declared ?? {}).some((reach) => reach.sql !== null)
 	const sqlStatements = declaresSql ? await readSqlStatementEntries(commit, root, files) : undefined
@@ -234,10 +245,11 @@ export async function readAccessSnapshot(
 function readContract(
 	reader: ContractReader,
 	files: ReadonlyMap<string, string>,
+	exists: (path: string) => boolean,
 ): { readonly contract: SnapshotContract; readonly accessTables: readonly string[] } {
 	let outcome: ReaderOutcome
 	try {
-		outcome = reader.read(files)
+		outcome = reader.read(files, exists)
 	} catch {
 		// An unexpected reader error may quote the checkout; only the code leaves this function.
 		throw new SnapshotRefused('contract-unreadable')

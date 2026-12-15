@@ -1979,6 +1979,30 @@ Provider authoring remains separate: an app's `fabrika.config.ts` imports its
 selected provider package. Portable request code imports `@fabrika/app`; only the
 deployment entrypoint imports its runtime adapter.
 
+### A foreign runtime's host
+
+An application on another runtime framework that owns its database (`database: 'owned'`,
+[ADR-0098](../decisions/0098-an-application-on-a-foreign-runtime-owns-its-database.md)) serves its own requests and
+runs none of `@fabrika/app`'s dispatch. `@fabrika/app/foreign` gives it the checks the framework runs on the proxy hop,
+as the same code, so its answers cannot drift from a contract application's. The subpath is platform protocol
+([ADR-0062](../decisions/0062-a-platform-release-serves-older-framework-releases.md)): it changes only additively.
+
+- `foreignHost(contract, env)` compiles the owned contract and refuses to start, with one `ForeignHostError` listing
+  every problem, when the contract does not own its database, its digest differs from `FABRIKA_CONTRACT_DIGEST`, or
+  `FABRIKA_IAM_ISSUER`, `FABRIKA_IAM_APP_ID` or `FABRIKA_PROXY_SECRET` is missing or malformed. A problem names the
+  variable; it may quote the application id or a digest, never the proxy secret.
+- `host.admit(request)` resolves to `{ endpoint, row, principal }`, or to a `Response` the runtime returns unchanged:
+  403 without the proxy's secret (the health row excepted), 503 on a missing or disagreeing `X-Fabrika-Endpoint`, 404
+  when no row serves the request, 401 on a missing or invalid token, 403 on a caller or permission the row does not
+  admit, 503 when IAM's keys are unavailable, and 400 on a refused content type. `principal` is `null` on an anonymous
+  row, otherwise the token's `sub`, `perms` and caller kind (`human`, or `app:<id>` on an export row). Errors carry the
+  framework's own bodies.
+- `host.exportDescription(name)` answers an export's description endpoint, and `host.connectorAnswer(value)` an export
+  procedure's result, both in the `{ result }` envelope a consumer's connector reads.
+
+The host does not check what an application checks in its own data: a tenant role or a per-record assignment is the
+runtime's authorization (ADR-0098 rule 5).
+
 ## Runtime conformance tests
 
 The installation's services prove that a request answers the same on every runtime.

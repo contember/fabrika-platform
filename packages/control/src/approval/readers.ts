@@ -7,10 +7,9 @@ import {
 	accessTables,
 	CHECKER_VERSION,
 	ContractError,
-	contractReaderInputs,
+	contractReaderRequest,
 	ContractSourceError,
-	readContractSource,
-	readTablesDefinition,
+	readContractSources,
 } from '@fabrika/check/contract'
 import type { SnapshotContract } from './formats'
 
@@ -33,26 +32,40 @@ export type ReaderOutcome =
 	/** The reader refused the contract; only the number of problems leaves it, never the checkout's text. */
 	| { readonly ok: false; readonly problems: number }
 
+/**
+ * What a reader asks for next. `phase` grows as discovery moves to another graph (this release reads the contract's,
+ * then the tables'); the snapshot read bounds the rounds of each phase on its own.
+ */
+export interface ReaderInputs {
+	readonly paths: readonly string[]
+	readonly phase: number
+}
+
+/** An older release's `contractReaderInputs`, which discovers every graph at once: one phase. */
+export const onePhase = (inputs: (files: ReadonlyMap<string, string>, exists: (path: string) => boolean) => string[]): ContractReader['inputs'] =>
+(
+	files,
+	exists,
+) => ({ paths: inputs(files, exists), phase: 0 })
+
 /** One release's static reader. Any error it throws besides a refusal is unexpected and may quote the checkout. */
 export interface ContractReader {
 	/** The `@fabrika/check` release of the reader, which a snapshot records as its `checker`. */
 	readonly checker: string
-	/** The paths the reader needs that `files` does not hold yet (`contractReaderInputs` of its release). */
-	inputs(files: ReadonlyMap<string, string>, exists: (path: string) => boolean): string[]
-	read(files: ReadonlyMap<string, string>): ReaderOutcome
+	/** The paths the reader needs that `files` does not hold yet (`contractReaderInputs` of its release), and its phase. */
+	inputs(files: ReadonlyMap<string, string>, exists: (path: string) => boolean): ReaderInputs
+	/** `exists` names every path at the commit, so an import is resolved against what is there, read or not. */
+	read(files: ReadonlyMap<string, string>, exists: (path: string) => boolean): ReaderOutcome
 }
 
 const currentReader: ContractReader = {
 	checker: CHECKER_VERSION,
-	inputs: contractReaderInputs,
-	read(files) {
+	inputs: contractReaderRequest,
+	read(files, exists) {
 		try {
-			const tables = readTablesDefinition(files)
-			return {
-				ok: true,
-				contract: { contract: readContractSource(files, tables ?? {}) },
-				accessTables: tables === null ? [] : accessTables(tables),
-			}
+			// A contract that owns its database is read without `src/db/tables.ts` (ADR-0098).
+			const { artifact, tables } = readContractSources(files, exists)
+			return { ok: true, contract: { contract: artifact }, accessTables: tables === null ? [] : accessTables(tables) }
 		} catch (error) {
 			if (error instanceof ContractSourceError) return { ok: false, problems: error.findings.length }
 			if (error instanceof ContractError) return { ok: false, problems: error.problems.length }

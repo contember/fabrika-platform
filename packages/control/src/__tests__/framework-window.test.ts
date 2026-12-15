@@ -23,7 +23,7 @@ import { healthOnly } from './helpers/contracts'
 
 const reader = (minor: string, checker: string): WindowReader => ({
 	minor,
-	load: async () => ({ checker, inputs: () => [], read: () => ({ ok: false, problems: 1 }) }),
+	load: async () => ({ checker, inputs: () => ({ paths: [], phase: 0 }), read: () => ({ ok: false, problems: 1 }) }),
 })
 
 /** A platform on 0.9.0 that bundles the 0.7 reader and, past the window's rule, not the 0.8 one. */

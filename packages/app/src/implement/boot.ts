@@ -10,21 +10,15 @@ import {
 	compileEndpointTable,
 	type ContractArtifact,
 	contractDigest,
-	type CredentialedEndpoint,
 	endpointAppDirectory,
 	endpointDigest,
 	endpointDirectory,
 	endpointMembers,
 	type EndpointRow,
-	FABRIKA_CONTRACT_DIGEST,
-	FABRIKA_IAM_APP_ID,
-	FABRIKA_PROXY_SECRET,
 	FABRIKA_PUSH_KEYS,
 	type IamMembershipRpc,
 	type IamTerminalRpc,
 	isLoopbackHost,
-	type Jwks,
-	parseAppEnvironmentId,
 	planEndpoint,
 } from '@fabrika/auth-core'
 import type { Database } from '@fabrika/db'
@@ -78,7 +72,6 @@ import {
 	type HeldPath,
 	NO_FACILITIES,
 	type ProcedureQuery,
-	proxySecretDigest,
 	type RevealedNode,
 	type ServedEndpoint,
 	type ServedSite,
@@ -98,6 +91,7 @@ import {
 import type { CapturedEnvironment } from './environment'
 import { FailureReports, type HandlerErrorSink } from './failures'
 import { applicationPolicy, type HeaderPolicy } from './headers'
+import { checkContractDigest, type FrameworkVariables, type IamKeySource, isCredentialed, readFramework, readProxySecret } from './hop'
 import type { ContractDatabase, ContractImplementation, ImplementationDatabase } from './implement'
 import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration } from './invocation'
 import type { ReadDirectory } from './membership'
@@ -110,11 +104,6 @@ import { readTokenKeys, type RuntimePurpose, SignedTokens } from './tokens'
 import { appUrl, readAppOrigin } from './urls'
 import type { BindableWebhook } from './webhook'
 import { type WorkloadCredential, workloadCredentials, workloadSite, type WorkloadTokenSource } from './workload'
-
-/** Where the token verifier gets IAM's public keys: the IAM binding on Cloudflare, the issuer's JWKS elsewhere. */
-export interface IamKeySource {
-	getJwks(): Promise<Jwks>
-}
 
 export interface BootOptions {
 	/** The variables `captureEnvironment` took before the application's modules loaded. */
@@ -282,46 +271,6 @@ export class BootError extends Error {
 	}
 }
 
-interface FrameworkVariables {
-	/** The token audience: this application's IAM id in this environment, `<app>@<env>`. */
-	readonly iamAppId: string
-	readonly issuer: string
-	readonly operationsOrigin: string | null
-}
-
-function httpOrigin(name: string, raw: unknown, problems: string[]): string | null {
-	if (typeof raw !== 'string' || raw.trim() === '') {
-		problems.push(`${name} is not set; the platform writes it into every deploy`)
-		return null
-	}
-	try {
-		const url = new URL(raw.trim())
-		if (url.protocol === 'https:' || url.protocol === 'http:') {
-			return url.origin
-		}
-	} catch {
-		// Reported below, without the value: it may carry a key.
-	}
-	problems.push(`${name} is not an http(s) URL`)
-	return null
-}
-
-function readFramework(framework: Readonly<Record<string, string>>, contractApp: string, problems: string[]): FrameworkVariables {
-	const iamAppId = framework[FABRIKA_IAM_APP_ID]?.trim() ?? ''
-	const parsed = parseAppEnvironmentId(iamAppId)
-	if (iamAppId === '') {
-		problems.push(`${FABRIKA_IAM_APP_ID} is not set; it is the audience every token must carry, <app>@<env>`)
-	} else if (parsed === null) {
-		problems.push(`${FABRIKA_IAM_APP_ID} '${iamAppId}' is not an application environment id (allowed: <app>@<env>)`)
-	} else if (parsed.app !== contractApp) {
-		problems.push(`${FABRIKA_IAM_APP_ID} names the application '${parsed.app}', but the contract declares '${contractApp}'`)
-	}
-	const issuer = httpOrigin('FABRIKA_IAM_ISSUER', framework['FABRIKA_IAM_ISSUER'], problems)
-	const dsn = framework['FABRIKA_OPERATIONS_DSN']
-	const operationsOrigin = dsn === undefined ? null : httpOrigin('FABRIKA_OPERATIONS_DSN', dsn, problems)
-	return { iamAppId, issuer: issuer ?? '', operationsOrigin }
-}
-
 /** The contract compiled from the evaluated one, which must be the approved one. */
 function compiledArtifact(app: ContractImplementation, framework: Readonly<Record<string, string>>, problems: string[]): ContractArtifact {
 	const artifact = compileContract(app.contract, app.database?.tables ?? {})
@@ -355,37 +304,6 @@ function approvedArtifact(text: string, framework: Readonly<Record<string, strin
 	}
 	checkContractDigest(framework, canonicalArtifactDigest(artifact), problems)
 	return artifact
-}
-
-/** The deploy was approved with one contract; this build must be that contract, or it does not start (ADR-0022 rule 5). */
-function checkContractDigest(framework: Readonly<Record<string, string>>, actual: string, problems: string[]): void {
-	const expected = framework[FABRIKA_CONTRACT_DIGEST]?.trim() ?? ''
-	if (expected === '') {
-		problems.push(`${FABRIKA_CONTRACT_DIGEST} is not set; it is the digest of the contract the deploy was approved with`)
-	} else if (expected !== actual) {
-		problems.push(
-			`the contract's digest is ${actual}, but ${FABRIKA_CONTRACT_DIGEST} is ${expected}: this build is not the contract the deploy was approved with`,
-		)
-	}
-}
-
-/** The shortest secret accepted; Control generates 32 random bytes. */
-const MIN_PROXY_SECRET_LENGTH = 32
-
-/** The digest of the proxy secret the application compares every request's with, or `null` when it has none. */
-function readProxySecret(framework: Readonly<Record<string, string>>, required: boolean, problems: string[]): Uint8Array | null {
-	const secret = framework[FABRIKA_PROXY_SECRET] ?? ''
-	if (secret === '') {
-		if (required) {
-			problems.push(`${FABRIKA_PROXY_SECRET} is not set; the proxy authenticates itself to the application with it`)
-		}
-		return null
-	}
-	if (secret.length < MIN_PROXY_SECRET_LENGTH) {
-		problems.push(`${FABRIKA_PROXY_SECRET} is shorter than ${MIN_PROXY_SECRET_LENGTH} characters`)
-		return null
-	}
-	return proxySecretDigest(secret)
 }
 
 /** What an application's SQLite database (a Durable Object's, ADR-0065) cannot serve: a scanning file kind. */
@@ -705,10 +623,6 @@ function frameworkProblems(artifact: ContractArtifact, framework: FrameworkTable
 			problems.push(`mount '${name}' is a webhook, which writes through @fabrika/db: pass serve(contract, { database: scoped(tables) })`)
 		}
 	}
-}
-
-function isCredentialed(row: EndpointRow | undefined): row is CredentialedEndpoint {
-	return row !== undefined && row.requirement !== null
 }
 
 /** A POST procedure's `http.query`, as the field its served endpoint carries: parsed by the approved shape. */

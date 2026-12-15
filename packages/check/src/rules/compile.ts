@@ -1,16 +1,21 @@
 import { ContractError } from '@fabrika/app/contract'
-import { ContractSourceError, readContractSource, readTablesDefinition } from '../contract'
+import { ContractSourceError, ownsDatabase, readContract, readContractSource, readContractSources, readTablesDefinition } from '../contract'
 import type { Finding } from '../finding'
 import { CONTRACT_FILE } from '../layout'
 
 /**
  * What the reader refuses of `src/db/tables.ts`, and a contract that does not compile against its policies: Control
- * reads the commit with the same calls and refuses the deploy. `readable` is false while the literal, trust or
- * contract rules report the sources, so a refusal is not reported twice.
+ * reads the commit with the same calls and refuses the deploy. A contract that owns its database is compiled without
+ * them, and its tables are not read. `readable` is false while the literal, trust or contract rules report the sources,
+ * so a refusal is not reported twice.
  */
 export const checkContractCompiles = (files: ReadonlyMap<string, string>, readable: boolean): Finding[] => {
 	if (!readable) return []
 	try {
+		if (files.has(CONTRACT_FILE) && ownsDatabase(readContract(files))) {
+			readContractSources(files)
+			return []
+		}
 		const tables = readTablesDefinition(files)
 		if (files.has(CONTRACT_FILE) && tables !== null) readContractSource(files, tables)
 		return []
