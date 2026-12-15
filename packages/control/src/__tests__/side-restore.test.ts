@@ -1316,7 +1316,12 @@ for (const backend of backends) {
 				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
 				await f.drive(started.operation.id)
 				const clone = restoreClone(started.operation.id)
-				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: HOLDS_ROWS_CODE }])
+				expect(await f.operations()).toMatchObject([{
+					state: 'failed',
+					error_code: HOLDS_ROWS_CODE,
+					import_refusal: HOLDS_ROWS_CODE,
+					import_refusal_table: 't1',
+				}])
 				// No part of the dump reached the clone, which was discarded.
 				expect(f.fake.requests().filter((request) => request.startsWith(`import ${clone} part`))).toEqual([])
 				expect(f.fake.requests()).toContain(`import ${clone} discard @3`)
@@ -1373,7 +1378,12 @@ for (const backend of backends) {
 				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
 				await f.drive(started.operation.id)
 				const clone = restoreClone(started.operation.id)
-				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: HOLDS_ROWS_CODE }])
+				expect(await f.operations()).toMatchObject([{
+					state: 'failed',
+					error_code: HOLDS_ROWS_CODE,
+					import_refusal: HOLDS_ROWS_CODE,
+					import_refusal_table: 't1',
+				}])
 				expect(f.fake.requests().filter((request) => request.startsWith(`import ${clone} part`))).toEqual([])
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 			})
@@ -1424,7 +1434,12 @@ for (const backend of backends) {
 				if (started.kind !== 'started') throw new Error('the import did not start')
 				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
 				await f.drive(started.operation.id)
-				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: HOLDS_ROWS_CODE }])
+				expect(await f.operations()).toMatchObject([{
+					state: 'failed',
+					error_code: HOLDS_ROWS_CODE,
+					import_refusal: HOLDS_ROWS_CODE,
+					import_refusal_table: null,
+				}])
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 			})
 

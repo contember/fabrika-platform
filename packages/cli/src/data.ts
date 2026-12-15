@@ -370,11 +370,11 @@ const note = (text: string): void => {
 	console.warn(printable(text))
 }
 
-/** Why the clone refused a failed operation's import; a refusal a later attempt got past is no reason. */
+/** Why a failed operation's import was refused; a refusal a later attempt got past is no reason. */
 const importRefusalNote = (operation: DataOperationLine): string | null => {
 	if (operation.state !== 'failed' || operation.importRefusal === null) return null
 	const { code, table } = operation.importRefusal
-	return `the clone refused the import: ${code}${table === null ? '' : ` (table ${table})`}`
+	return `the import was refused: ${code}${table === null ? '' : ` (table ${table})`}`
 }
 
 /** An operation is an answer whatever its state; stderr names what follows it. */

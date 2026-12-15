@@ -97,6 +97,7 @@ import type {
 	DataOperationResolution,
 	DataOperationRow,
 	DataOperationStep,
+	ImportRefusal,
 	RelocationRow,
 	RestoreDeploy,
 	RestoreRow,
@@ -1075,7 +1076,7 @@ type Step = { readonly kind: 'next'; readonly row: DataOperationRow } | { readon
  * refused the step), the pass's end, or no answer to act on.
  */
 type DataStop =
-	| { readonly kind: 'failed'; readonly code: string; readonly refusal?: OpsDataRefusal }
+	| { readonly kind: 'failed'; readonly code: string; readonly refusal?: ImportRefusal }
 	| { readonly kind: 'paused' }
 	| { readonly kind: 'interrupted' }
 
@@ -1307,10 +1308,14 @@ class OperationDriver {
 
 	/**
 	 * Why `begin`'s answer leaves an import's clone unloaded: the serving object's backup holds other rows than the
-	 * clone's migrations wrote, or the importer did not say; `null` when not.
+	 * clone's migrations wrote, naming the first such table, or the importer did not say; `null` when not.
 	 */
-	private rowsGuard(held: readonly OpsDumpTable[]): (seeded: readonly OpsSeededTable[] | undefined) => string | null {
-		return (seeded) => seeded === undefined || rowsBeyondMigrations(held, seeded).length > 0 ? HOLDS_ROWS_CODE : null
+	private rowsGuard(held: readonly OpsDumpTable[]): (seeded: readonly OpsSeededTable[] | undefined) => ImportRefusal | null {
+		return (seeded) => {
+			if (seeded === undefined) return { code: HOLDS_ROWS_CODE, table: null }
+			const [table] = rowsBeyondMigrations(held, seeded)
+			return table === undefined ? null : { code: HOLDS_ROWS_CODE, table }
+		}
 	}
 
 	/** Whether `row`'s `open` checks the binding first: a relocation's, or a recovery's of one. */
@@ -2198,7 +2203,7 @@ class OperationDriver {
 		restore: RestoreRow,
 		source: { readonly object: string; readonly dump: string },
 		parts: number | null,
-		upload?: { readonly digest: string; readonly guard: (seeded: readonly OpsSeededTable[] | undefined) => string | null },
+		upload?: { readonly digest: string; readonly guard: (seeded: readonly OpsSeededTable[] | undefined) => ImportRefusal | null },
 	): Promise<DataResult<null>> {
 		const fenced = await this.publish(row, 'inspect', restore.clone)
 		if (fenced.kind === 'refused') return { kind: 'failed', code: fenced.code }
@@ -2219,7 +2224,7 @@ class OperationDriver {
 		if (begun.kind !== 'ok') return begun
 		if (begun.value.step !== 'begin' || (parts !== null && begun.value.parts !== parts)) return invalidAnswer()
 		const refused = upload?.guard(begun.value.seeded) ?? null
-		if (refused !== null) return { kind: 'failed', code: refused }
+		if (refused !== null) return { kind: 'failed', code: refused.code, refusal: refused }
 		const deferred: number[] = []
 		for (let part = 1; part <= begun.value.parts; part++) {
 			const loaded = await this.importStep({ ...scope, step: 'part', part })
@@ -3046,7 +3051,9 @@ class OperationDriver {
 			const answer = await send(this.lease.signal)
 			this.lease.assertHeld()
 			if (answer.kind === 'ok') return answer
-			if (answer.kind === 'refused') return { kind: 'failed', code: answer.refusal.refused, refusal: answer.refusal }
+			if (answer.kind === 'refused') {
+				return { kind: 'failed', code: answer.refusal.refused, refusal: { code: answer.refusal.refused, table: answer.refusal.table } }
+			}
 			if (answer.kind === 'stale') return { kind: 'failed', code: 'stale_generation' }
 			if (answer.reason !== 'unreachable') return { kind: 'failed', code: answer.reason }
 		}
