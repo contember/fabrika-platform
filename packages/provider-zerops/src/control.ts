@@ -46,7 +46,7 @@ import {
 import { namespaceError, ZEROPS_DEV_TARGET_RETIRED } from './namespace/errors'
 import { assertNamespaceProxyAcceptsSandboxes, assertNamespaceProxyReads, type OlderProxyReaders } from './namespace/proxy-reads'
 import type { ZeropsNamespaceSandboxHost } from './namespace/types'
-import { missingLoginPasswords } from './owned-database'
+import { assertOwnedDatabaseNamesUnused, isOwnedDatabaseVariableName, missingLoginPasswords } from './owned-database'
 import { createZeropsDeployer } from './provider'
 import { zeropsRunAttempt } from './run-attempt'
 import { deploySandbox, parseSandboxCheckpoint } from './sandbox/deploy'
@@ -261,6 +261,10 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 		return artifact
 	}
 
+	/** Whether the approved contract or the artifact says the application owns its database; a mismatch is refused later. */
+	const ownsDatabase = (environment: ProviderEnvironment, artifact: FabrikaManifest = artifactFor(environment)): boolean =>
+		environment.access?.contract.database === 'owned' || artifact.target.owned !== undefined
+
 	/** The environment's own PostgreSQL service, or the namespace's shared one; a dev environment's sandboxes have neither. */
 	const environmentDatabase = (environment: ProviderEnvironment): ZeropsEnvironmentDatabase => {
 		const placement = resolvedEnvironment(environment, { requireReady: false })
@@ -436,11 +440,9 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 			const placement = resolvedEnvironment(input.environment, { requireReady: true })
 			assertNamespaceProxyReads(placement.namespace.id, input.environment.access, placement.namespaceTarget.proxySource, options.namespaces)
 			const artifact = artifactFor(input.environment)
-			assertOwnedDatabasePlacement(
-				placement.namespace.id,
-				placement.namespaceTarget,
-				input.environment.access?.contract.database === 'owned' || artifact.target.owned !== undefined,
-			)
+			const owned = ownsDatabase(input.environment, artifact)
+			if (owned) assertOwnedDatabaseNamesUnused([...Object.keys(input.vars), ...Object.keys(input.secrets)])
+			assertOwnedDatabasePlacement(placement.namespace.id, placement.namespaceTarget, owned)
 			await verifyZeropsArtifactSourceDescriptor(artifact.target.sourceDescriptor)
 			let source: ZeropsRuntimeTarget['source']
 			if (!input.dryRun) {
@@ -566,6 +568,7 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 		secrets: {
 			put: async (input) => {
 				assertApplicationSecretName(input.name)
+				if (isOwnedDatabaseVariableName(input.name) && ownsDatabase(input.environment)) assertOwnedDatabaseNamesUnused([input.name])
 				assertNoFrameworkReference(input.name)
 				assertNoFrameworkReference(input.value)
 				assertNoPlatformOnlyReference(input.name)
@@ -595,6 +598,8 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 			},
 			delete: async (input) => {
 				assertAuthoredManagedName(input.name)
+				// An owned database's login password is no secret to delete: the bootstrap set the login's password from it.
+				if (isOwnedDatabaseVariableName(input.name) && ownsDatabase(input.environment)) assertOwnedDatabaseNamesUnused([input.name])
 				const stored = decodeEnvironment(input.environment).target
 				// A dev environment's put refuses, so there is nothing to delete.
 				if ('kind' in stored) return

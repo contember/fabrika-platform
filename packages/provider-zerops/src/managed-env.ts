@@ -8,18 +8,14 @@ import {
 	type PreparedZeropsDescriptor,
 	selectZeropsDescriptorSetup,
 } from './descriptor'
-import { isOwnedDatabaseVariableName } from './owned-database'
 
 const refuse = (): never => {
 	throw new Error('zerops: application configuration uses a Fabrika-managed environment name')
 }
 
-/**
- * Refuse every framework-only name (ADR-0043), not only the ones a deploy writes today, and the names of an owned
- * database's bootstrap and login passwords, which the platform alone writes.
- */
+/** Refuse every framework-only name (ADR-0043), not only the ones a deploy writes today. */
 export function assertAuthoredManagedName(name: string): void {
-	if (isFrameworkVariableName(name) || isOwnedDatabaseVariableName(name)) refuse()
+	if (isFrameworkVariableName(name)) refuse()
 }
 
 /**
@@ -95,6 +91,16 @@ export function assertNoFrameworkReference(text: string): void {
  * key or a value: Zerops resolves the reference into a variable the application controls, and lifts it into a build.
  */
 export function assertAuthoredManagedDocument(value: AuthoredDocumentValue): void {
+	for (const [key, item] of environmentEntries(value)) {
+		assertAuthoredManagedName(key)
+		assertNoFrameworkReference(key)
+		if (typeof item === 'string') assertNoFrameworkReference(item)
+	}
+}
+
+/** Every entry of every `envVariables`/`envSecrets` mapping, at any depth. */
+export function environmentEntries(value: AuthoredDocumentValue): [string, AuthoredDocumentValue][] {
+	const entries: [string, AuthoredDocumentValue][] = []
 	const visit = (entry: AuthoredDocumentValue, environmentMapping: boolean): void => {
 		if (isSequence(entry)) {
 			for (const item of entry) visit(item, false)
@@ -102,15 +108,12 @@ export function assertAuthoredManagedDocument(value: AuthoredDocumentValue): voi
 		}
 		if (typeof entry !== 'object' || entry === null) return
 		for (const [key, item] of Object.entries(entry)) {
-			if (environmentMapping) {
-				assertAuthoredManagedName(key)
-				assertNoFrameworkReference(key)
-				if (typeof item === 'string') assertNoFrameworkReference(item)
-			}
+			if (environmentMapping) entries.push([key, item])
 			visit(item, key === 'envVariables' || key === 'envSecrets')
 		}
 	}
 	visit(value, false)
+	return entries
 }
 
 export function assertAuthoredManagedInputs(input: { variableNames: readonly string[]; secretNames: readonly string[] }): void {

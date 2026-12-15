@@ -91,7 +91,7 @@ import {
 	manifestServiceHostnames,
 	verifyZeropsArtifactSourceDescriptor,
 } from './manifest'
-import { FABRIKA_BOOTSTRAP_DATABASE_URL, loginPasswordVariables, missingLoginPasswords } from './owned-database'
+import { assertOwnedDatabaseNamesUnused, FABRIKA_BOOTSTRAP_DATABASE_URL, loginPasswordVariables, missingLoginPasswords } from './owned-database'
 import { buildZeropsPlan, resolveDeployHostname, type ZeropsStep } from './plan'
 import { ZEROPS_VERSION_DEADLINE_MS, zeropsRunAttempt } from './run-attempt'
 import { allowedReferenceHosts, assertNoPlatformOnlyReference, foreignReferenceHost } from './service-references'
@@ -1187,6 +1187,9 @@ async (run: ZeropsDeployRun): Promise<ZeropsDeployResult> => {
 	}
 	assertAuthoredManagedInputs({ variableNames: Object.keys(run.vars), secretNames: Object.keys(run.secrets) })
 	for (const name of Object.keys(run.secrets)) assertApplicationSecretName(name)
+	if (run.artifact.target.owned !== undefined || run.access?.contract.database === 'owned') {
+		assertOwnedDatabaseNamesUnused([...Object.keys(run.vars), ...Object.keys(run.secrets)])
+	}
 	const hostnames = manifestServiceHostnames(run.artifact)
 	const document = interpolateManifest(run.artifact.target.importDocument, run.artifact.app.pipeline.vars, run.vars, hostnames)
 	const compiled = { yaml: renderYaml(document), hostnames }

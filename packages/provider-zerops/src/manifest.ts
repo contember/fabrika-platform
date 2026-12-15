@@ -23,8 +23,8 @@ import {
 	type ZeropsOwnedExecution,
 	type ZeropsRuntimePackage,
 } from './execution'
-import { assertAuthoredManagedDocument, assertAuthoredManagedInputs } from './managed-env'
-import { loginPasswordVariable, ownedRuntimeSchema } from './owned-database'
+import { assertAuthoredManagedDocument, assertAuthoredManagedInputs, environmentEntries } from './managed-env'
+import { assertOwnedDatabaseNamesUnused, loginPasswordVariable, ownedRuntimeSchema } from './owned-database'
 import { assertNoAuthoredPlainCredential } from './plain-credentials'
 import { allowedReferenceHosts, foreignReferenceHost, platformOnlyServiceReference } from './service-references'
 import type { ZeropsAppConfig, ZeropsNamespaceResourceRequirement, ZeropsOwnedRuntime, ZeropsProxySpec, ZeropsSharedPostgresBinding } from './types'
@@ -654,7 +654,16 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 			"invalid fabrika manifest: a contract that declares database: 'owned' runs the application's own commands; declare runtime: { owned }",
 		)
 	}
-	if (owned !== undefined) ownedDatabaseHostname(importDocument.services, namespaceResources)
+	if (owned !== undefined) {
+		ownedDatabaseHostname(importDocument.services, namespaceResources)
+		assertOwnedDatabaseNamesUnused([
+			...vars,
+			...secrets,
+			...environmentEntries(importDocument.services).map(([name]) => name),
+			...(importDocument.project === undefined ? [] : environmentEntries(importDocument.project).map(([name]) => name)),
+			...environmentEntries(parsedDescriptor.document).map(([name]) => name),
+		])
+	}
 	if (contract !== undefined) {
 		if (!LOCKED_APP_ID_PATTERN.test(id)) throw new Error('invalid fabrika manifest: a contract application id must match [a-z0-9][a-z0-9-]*')
 		applicationDatabaseUrl(importDocument.services, namespaceResources)

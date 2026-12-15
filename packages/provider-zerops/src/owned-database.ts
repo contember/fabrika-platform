@@ -13,9 +13,25 @@ const LOGIN_PASSWORD_SUFFIX = '_PASSWORD'
 /** The service variable that holds a login's password: `FABRIKA_DATABASE_<LOGIN>_PASSWORD`. */
 export const loginPasswordVariable = (login: string): string => `${LOGIN_PASSWORD_PREFIX}${login.toUpperCase()}${LOGIN_PASSWORD_SUFFIX}`
 
-/** Whether only the platform and the bootstrap use `name`, so no application configuration may author it. */
-export const isOwnedDatabaseVariableName = (name: string): boolean =>
-	name === FABRIKA_BOOTSTRAP_DATABASE_URL || name.startsWith(LOGIN_PASSWORD_PREFIX)
+/** A login password variable of any login, current or renamed: the family the start script strips. */
+const LOGIN_PASSWORD_FAMILY = /^FABRIKA_DATABASE_[A-Z0-9_]+_PASSWORD$/
+
+/**
+ * Whether an application that owns its database may not author `name`: the platform writes the login passwords, its
+ * start script strips the whole family, and the bootstrap alone receives the superuser. Other applications keep the names.
+ */
+export const isOwnedDatabaseVariableName = (name: string): boolean => name === FABRIKA_BOOTSTRAP_DATABASE_URL || LOGIN_PASSWORD_FAMILY.test(name)
+
+/** Refuse, for an application that owns its database, a configuration or secret name the platform keeps for it. */
+export function assertOwnedDatabaseNamesUnused(names: Iterable<string>): void {
+	for (const name of names) {
+		if (isOwnedDatabaseVariableName(name)) {
+			throw new Error(
+				`zerops: \`${name}\` is kept for the login passwords and the bootstrap of an application that owns its database (ADR-0098 rule 8); rename it`,
+			)
+		}
+	}
+}
 
 /**
  * The start script's line that takes the migrating login out of the server's environment: the migrating URL and every

@@ -2417,6 +2417,38 @@ describe('Zerops ControlProvider: an application that owns its database (ADR-009
 		expect(recorded.imports).toEqual([])
 	})
 
+	test('its secrets take no login password name of any login, nor the bootstrap credential, before any platform call', async () => {
+		const control = createTestControlProvider({ accessToken: 'zt-secret', api: makeApi(recorded) })
+		if (control.secrets === undefined) throw new Error('missing secrets')
+		const owned = environment({
+			namespace: namespace(false),
+			artifact: await ownedArtifact(),
+			access: approvedContract({ ...OWNED_CONTRACT, app: 'notes' }),
+		})
+		for (const name of ['FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD', 'FABRIKA_DATABASE_SHOP_OLD_PASSWORD', 'FABRIKA_BOOTSTRAP_DATABASE_URL']) {
+			const refusal = `\`${name}\` is kept for the login passwords and the bootstrap of an application that owns its database`
+			await expect(control.secrets.put({ environment: owned, name, value: 'x' })).rejects.toThrow(refusal)
+			await expect(control.secrets.delete({ environment: owned, name })).rejects.toThrow(refusal)
+			await expect(control.deploy({ ...deployInput(recorded), environment: owned, secrets: { [name]: 'x' } })).rejects.toThrow(refusal)
+		}
+		expect(recorded.calls).toEqual([])
+		expect(recorded.envWrites).toEqual([])
+		expect(recorded.envDeletes).toEqual([])
+	})
+
+	test('an application that does not own its database stores and deletes a secret of such a name, as before the rule', async () => {
+		for (const name of ['FABRIKA_DATABASE_REGION', 'FABRIKA_DATABASE_NOTES_PASSWORD', 'FABRIKA_BOOTSTRAP_DATABASE_URL']) {
+			recorded = fresh()
+			const api: ZeropsApi = { ...makeApi(recorded), listServiceEnv: async () => [{ id: 'env-legacy', key: name, sensitive: true }] }
+			const control = createTestControlProvider({ accessToken: 'zt-secret', api })
+			if (control.secrets === undefined) throw new Error('missing secrets')
+			await control.secrets.put({ environment: environment(), name, value: 'x' })
+			expect(recorded.envWrites.map(({ key }) => key)).toEqual([name])
+			await control.secrets.delete({ environment: environment(), name })
+			expect(recorded.envDeletes).toEqual(['env-legacy'])
+		}
+	})
+
 	test('a failed password write leaves the bucket provenance recorded, so a retried registration deploys', async () => {
 		const bucketConfig: ZeropsAppConfig = {
 			...ownedConfig,

@@ -261,10 +261,22 @@ describe('the database of an application that owns it', () => {
 		])
 	})
 
-	test('no application secret takes the name of a login password or of the bootstrap credential', () => {
-		for (const name of ['FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD', 'FABRIKA_BOOTSTRAP_DATABASE_URL']) {
-			expect(() => assertApplicationSecretName(name)).toThrow('Fabrika-managed environment name')
+	test('its configuration takes no login password name of any login, nor the bootstrap credential', async () => {
+		for (const name of ['FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD', 'FABRIKA_DATABASE_SHOP_OLD_PASSWORD', 'FABRIKA_BOOTSTRAP_DATABASE_URL']) {
+			await expect(compile({ ...ownedApp(), pipeline: { vars: [name] } })).rejects.toThrow(
+				`zerops: \`${name}\` is kept for the login passwords and the bootstrap of an application that owns its database`,
+			)
+			await expect(compile({ ...ownedApp(), pipeline: { secrets: [name] } })).rejects.toThrow('is kept for the login passwords')
 		}
+		// Not a login password: the family is `FABRIKA_DATABASE_<LOGIN>_PASSWORD`.
+		expect((await compile({ ...ownedApp(), pipeline: { vars: ['FABRIKA_DATABASE_REGION'] } })).app.pipeline.vars).toEqual(['FABRIKA_DATABASE_REGION'])
+	})
+
+	test('an application that does not own its database keeps those names, so an artifact of an earlier release still decodes', async () => {
+		const names = ['FABRIKA_DATABASE_REGION', 'FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD', 'FABRIKA_BOOTSTRAP_DATABASE_URL']
+		const unowned = await compile({ ...withoutRuntime(ownedApp({ contract: UNOWNED_CONTRACT })), pipeline: { vars: names, secrets: names } })
+		expect(parseFabrikaManifest(zeropsArtifactCodec.encode(unowned))).toEqual(unowned)
+		for (const name of names) expect(() => assertApplicationSecretName(name)).not.toThrow()
 	})
 })
 
