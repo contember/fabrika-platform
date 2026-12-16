@@ -151,11 +151,19 @@ describe('the hostname the bootstrap reserves', () => {
 	const compile = async (config: ZeropsAppConfig) =>
 		compileFabrikaManifest(config, 'prod', await createZeropsArtifactSourceDescriptor(`zerops:\n  - setup: ${config.target.deployService}\n`))
 
-	test('is the deploy service with `boot`, cut to its first 21 characters so it always is a Zerops hostname', async () => {
+	test('is the deploy service with `boot` up to 21 characters, unchanged', () => {
 		expect(ownedBootHostname('shopapi')).toBe('shopapiboot')
-		const longest = `${'a'.repeat(21)}bcde`
-		expect(ownedBootHostname(longest)).toBe(`${'a'.repeat(21)}boot`)
-		expect((await compile(ownedApp(longest))).target.deployService).toBe(longest)
+		expect(ownedBootHostname('a'.repeat(21))).toBe(`${'a'.repeat(21)}boot`)
+	})
+
+	test('keeps 17 characters and a hash of the whole name for a longer one, so names sharing a beginning differ', async () => {
+		const [first, second] = [`${'a'.repeat(21)}bcde`, `${'a'.repeat(21)}bcdf`]
+		// FNV-1a of the whole hostname, 4 base36 characters: stable across releases, since a claim names the result.
+		expect(ownedBootHostname(first)).toBe('aaaaaaaaaaaaaaaaafxesboot')
+		expect(ownedBootHostname(second)).toMatch(/^a{17}[a-z0-9]{4}boot$/)
+		expect(ownedBootHostname(second)).not.toBe(ownedBootHostname(first))
+		expect(ownedBootHostname(`${'a'.repeat(21)}b`)).toHaveLength(25)
+		expect((await compile(ownedApp(first))).target.deployService).toBe(first)
 	})
 
 	test('refuses a declared service under the bootstrap hostname at build', async () => {

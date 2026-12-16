@@ -2,6 +2,7 @@
 // platform never reads its data layer; it only names the logins the application's own bootstrap creates.
 
 import { z } from 'zod'
+import { fnv1a } from './stable-hash'
 import type { ZeropsOwnedRuntime } from './types'
 
 /** The service's superuser, which the bootstrap alone receives and no runtime service holds. */
@@ -9,11 +10,23 @@ export const FABRIKA_BOOTSTRAP_DATABASE_URL = 'FABRIKA_BOOTSTRAP_DATABASE_URL'
 
 const BOOT_SUFFIX = 'boot'
 
-/** Zerops hostnames are `[a-z0-9]{1,25}`: the boot hostname keeps this much of the deploy service's, so it always fits. */
+/** Zerops hostnames are `[a-z0-9]{1,25}`: a deploy service this long or shorter keeps its whole name before `boot`. */
 const BOOT_PREFIX_LENGTH = 25 - BOOT_SUFFIX.length
 
-/** The throwaway service the bootstrap runs on, in the application's project: the deploy service's first 21 characters and `boot`. */
-export const ownedBootHostname = (deployService: string): string => `${deployService.slice(0, BOOT_PREFIX_LENGTH)}${BOOT_SUFFIX}`
+/** A longer one keeps this much, then `BOOT_HASH_LENGTH` base36 characters of a hash of its whole name. */
+const BOOT_TRUNCATED_LENGTH = 17
+const BOOT_HASH_LENGTH = 4
+
+/**
+ * The throwaway service the bootstrap runs on, in the application's project: the deploy service and `boot`. A deploy
+ * service over 21 characters keeps its first 17 and 4 base36 characters of an FNV-1a hash of its whole name, so two
+ * long names that share a beginning rarely derive the same one, and the result is always a Zerops hostname.
+ */
+export const ownedBootHostname = (deployService: string): string => {
+	if (deployService.length <= BOOT_PREFIX_LENGTH) return `${deployService}${BOOT_SUFFIX}`
+	const hash = (fnv1a(deployService) % 36 ** BOOT_HASH_LENGTH).toString(36).padStart(BOOT_HASH_LENGTH, '0')
+	return `${deployService.slice(0, BOOT_TRUNCATED_LENGTH)}${hash}${BOOT_SUFFIX}`
+}
 
 /**
  * Refuse, for an application that owns its database, a declared service under the boot hostname: every deploy deletes

@@ -1,16 +1,8 @@
 import { ZEROPS_SERVICE_HOSTNAME_PATTERN } from './manifest'
+import { fnv1a } from './stable-hash'
 
 const SHARED_PREFIX_MAX_LENGTH = 12
 const LOCAL_SERVICE_PATTERN = /^[a-z0-9]+$/
-
-const fnv1a = (value: string): number => {
-	let hash = 0x811c9dc5
-	for (let index = 0; index < value.length; index += 1) {
-		hash ^= value.charCodeAt(index)
-		hash = Math.imul(hash, 0x01000193)
-	}
-	return hash >>> 0
-}
 
 /** Deterministic app prefix for services placed in a shared Zerops namespace. */
 export const zeropsSharedServicePrefix = (appId: string): string => {
