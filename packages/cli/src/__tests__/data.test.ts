@@ -489,9 +489,11 @@ const BACKUP: DataBackupDto = {
 	tableRows: [{ name: 'notes', rows: 3 }],
 	rehearsal: 'passed',
 	rehearsalCode: null,
+	rehearsalPassedAt: 1_761_307_260,
+	rehearsalStale: false,
 	expired: false,
 }
-const BACKUP_LINE = `${BACKUP.id}\tapplication\tsucceeded\t2025-10-24T12:00:00.000Z\t52428800\t7\t12\tpassed\t-\t-\t-\t-`
+const BACKUP_LINE = `${BACKUP.id}\tapplication\tsucceeded\t2025-10-24T12:00:00.000Z\t52428800\t7\t12\tpassed\t-\t-\t-\t-\t2025-10-24T12:01:00.000Z\t-`
 
 describe('env backups', () => {
 	test("lists the environment's backups, newest first, one row each with its rehearsal and expiry", async () => {
@@ -506,19 +508,28 @@ describe('env backups', () => {
 			tables: null,
 			rehearsal: 'failed',
 			rehearsalCode: 'hash_mismatch',
+			rehearsalPassedAt: null,
 			expired: true,
 		}
+		const skipped: DataBackupDto = {
+			...BACKUP,
+			id: '0192c4a0-0000-7000-8000-0000000000d1',
+			rehearsal: 'skipped',
+			rehearsalPassedAt: 1_758_715_200,
+			rehearsalStale: true,
+		}
 		const rewound: DataBackupDto = { ...BACKUP, id: '0192c4a0-0000-7000-8000-0000000000c1', object: 'application-x', rewound: true }
-		const control = fakeControl({ result: { items: [rewound, BACKUP, failed], nextCursor: null } })
+		const control = fakeControl({ result: { items: [skipped, rewound, BACKUP, failed], nextCursor: null } })
 		const { out, err } = await captureOutput(() => runEnvCli('backups', ['notes', 'prod'], CONTROL_ENV))
 		expect(control.calls[0]?.body).toEqual({ method: 'data.backups.list', input: { appId: 'notes', env: 'prod' } })
 		expect(out).toBe([
-			`${rewound.id}\tapplication-x\tsucceeded\t2025-10-24T12:00:00.000Z\t52428800\t7\t12\tpassed\t-\t-\t-\trewound`,
+			`${skipped.id}\tapplication\tsucceeded\t2025-10-24T12:00:00.000Z\t52428800\t7\t12\tskipped\t-\t-\t-\t-\t2025-09-24T12:00:00.000Z\tstale`,
+			`${rewound.id}\tapplication-x\tsucceeded\t2025-10-24T12:00:00.000Z\t52428800\t7\t12\tpassed\t-\t-\t-\trewound\t2025-10-24T12:01:00.000Z\t-`,
 			BACKUP_LINE,
-			`${failed.id}\tapplication\tfailed\t2025-10-24T12:00:00.000Z\t-\t-\t-\tfailed\thash_mismatch\trehearsal_failed\texpired\tpre-migration`,
+			`${failed.id}\tapplication\tfailed\t2025-10-24T12:00:00.000Z\t-\t-\t-\tfailed\thash_mismatch\trehearsal_failed\texpired\tpre-migration\t-\t-`,
 		].join('\n'))
 		expect(err).toBe('')
-		expect(ENV_USAGE).toContain('<error code> <expired>\n<origin>.')
+		expect(ENV_USAGE).toContain('<error code> <expired>\n<origin> <rehearsal passed at> <stale>.')
 	})
 
 	test("a Control before the restore's export lists backups without their table counts", async () => {
@@ -541,7 +552,8 @@ describe('env backups', () => {
 	test('refuses a page that does not parse, or that holds a backup of another environment', async () => {
 		for (
 			const item of [
-				{ ...BACKUP, rehearsal: 'skipped' },
+				{ ...BACKUP, rehearsal: 'abandoned' },
+				{ ...BACKUP, rehearsalPassedAt: -1 },
 				{ ...BACKUP, errorCode: 'Error: tenant 7' },
 				{ ...BACKUP, object: 'Application\x1b[2J' },
 				{ ...BACKUP, sizeBytes: -1 },
