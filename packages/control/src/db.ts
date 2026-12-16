@@ -36,6 +36,7 @@ export {
 	type BackupState,
 	type BackupTableRows,
 	readTableRows,
+	type RehearsalBasis,
 	type RehearsalOutcome,
 	type RehearsalProgress,
 	type RehearsalStep,

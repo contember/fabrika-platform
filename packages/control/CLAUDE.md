@@ -582,7 +582,12 @@ other environment, before the provider prepares anything, and the write maps a r
   steps are `restrict` (`read-only`), `backup` (the export's steps), `open` at a new generation, then `verify`, the
   rehearsal into the object `rehearsal`. Every step and part is recorded fenced on the lease (`app_env_backups`,
   `app_env_backup_parts`), so a successor resumes where the record stops; a pass is bounded and leaves the rest to the
-  next. Only an environment whose approved release the provider's `dataOperations` serves gets one, and a provider
+  next. A daily backup whose dump has the DDL and migration ledger (`schema_digest`, `dumpSchemaDigest`) of the
+  environment's newest passed rehearsal, with no failed rehearsal after it, passed within `REHEARSAL_INTERVAL_S` (30
+  days), skips its own: `rehearsal` stays `pending` (SQLite cannot widen its CHECK) and `rehearsal_basis` /
+  `rehearsal_passed_at` name that rehearsal, which the DTO reads as `skipped` with `rehearsalPassedAt` and
+  `rehearsalStale` (ADR-0070 §7). Only a rehearsal that never began is skipped; a migration's and a restore's backups
+  always rehearse. Only an environment whose approved release the provider's `dataOperations` serves gets one, and a provider
   without it (Zerops) drives no data operation. A resumed dump sends `begin` again with its recorded `dump_id`, which the exporter replays while the dump's
   stretch of modes that write nothing holds (ADR-0070 §2), then continues from the recorded parts. Only that `begin`'s
   `ledger_mismatch` starts the dump again under a new `dump_id`, its recorded parts dropped and its old upload

@@ -50,6 +50,12 @@ export interface BackupRow {
 	rehearsal_parts: number | null
 	/** The last verify answer, as the object gave it; read again with the wire's parser. */
 	rehearsal_cursor: string | null
+	/** The SHA-256 of the dump's DDL and migration ledger, once the upload completed; `null` on a backup recorded before it. */
+	schema_digest: string | null
+	/** The backup whose passed rehearsal this one relies on, when it was not rehearsed itself (`rehearsal` stays `pending`). */
+	rehearsal_basis: string | null
+	/** When that rehearsal passed: the basis's `finished_at`. */
+	rehearsal_passed_at: number | null
 }
 
 export interface BackupPartRow {
@@ -111,6 +117,16 @@ export interface BackupCompletion {
 	sizeBytes: number
 	parts: number
 	tables: readonly BackupTableRows[]
+	/** The SHA-256 of the manifest's DDL and migration ledger. */
+	schemaDigest: string
+}
+
+/** A backup whose rehearsal passed, which a later backup of the same schema may rely on instead of rehearsing. */
+export interface RehearsalBasis {
+	readonly id: string
+	readonly schemaDigest: string
+	/** When its rehearsal passed. */
+	readonly passedAt: number
 }
 
 export interface RehearsalProgress {
@@ -139,6 +155,7 @@ export type BackupCheckpoint =
 	| { readonly backupId: string; readonly outcome: 'failed'; readonly code: string }
 	| { readonly backupId: string; readonly outcome: 'rehearsal_failed'; readonly code: string }
 	| { readonly backupId: string; readonly outcome: 'succeeded' }
+	| { readonly backupId: string; readonly outcome: 'skipped'; readonly basis: RehearsalBasis }
 
 /**
  * The fenced statement that records `checkpoint` on a running backup, and the condition that holds once it is recorded,
@@ -171,6 +188,14 @@ export function backupCheckpoint(
 			return {
 				write: d1.prepare(`UPDATE app_env_backups SET state = 'succeeded', rehearsal = 'passed', finished_at = ? WHERE id = ? AND state = 'running'
 					AND ${backupLease} RETURNING id`).bind(now, backupId, fence.holder, fence.nowMs),
+				recorded: { sql: `EXISTS (SELECT 1 FROM app_env_backups WHERE id = ? AND state = 'succeeded')`, values: [backupId] },
+			}
+		case 'skipped':
+			// Only a rehearsal that never began is skipped: one under way finishes.
+			return {
+				write: d1.prepare(`UPDATE app_env_backups SET state = 'succeeded', rehearsal_basis = ?, rehearsal_passed_at = ?, finished_at = ?
+					WHERE id = ? AND state = 'running' AND rehearsal = 'pending' AND rehearsal_step IS NULL AND ${backupLease} RETURNING id`)
+					.bind(checkpoint.basis.id, checkpoint.basis.passedAt, now, backupId, fence.holder, fence.nowMs),
 				recorded: { sql: `EXISTS (SELECT 1 FROM app_env_backups WHERE id = ? AND state = 'succeeded')`, values: [backupId] },
 			}
 	}
@@ -255,6 +280,23 @@ export class BackupRepository {
 		return { lastSucceeded: row.last_succeeded, lastFailed: row.last_failed }
 	}
 
+	/**
+	 * The environment's newest backup whose rehearsal passed and recorded its schema digest, unless a rehearsal of the
+	 * environment failed after it began: a failure is rehearsed again until one passes. `null` when there is none.
+	 */
+	async rehearsalBasis(appId: string, env: string): Promise<RehearsalBasis | null> {
+		const row = await this.d1
+			.prepare(`SELECT id, schema_digest, finished_at FROM app_env_backups passed
+				WHERE app_id = ? AND env = ? AND rehearsal = 'passed' AND schema_digest IS NOT NULL AND finished_at IS NOT NULL
+					AND NOT EXISTS (SELECT 1 FROM app_env_backups failed
+						WHERE failed.app_id = passed.app_id AND failed.env = passed.env AND failed.rehearsal = 'failed' AND failed.id > passed.id)
+				ORDER BY id DESC LIMIT 1`)
+			.bind(appId, env)
+			.first<{ id: string; schema_digest: string | null; finished_at: number | null }>()
+		if (row === null || row.schema_digest === null || row.finished_at === null) return null
+		return { id: row.id, schemaDigest: row.schema_digest, passedAt: row.finished_at }
+	}
+
 	/** Every part recorded so far, in order. */
 	async parts(id: string): Promise<BackupPartRow[]> {
 		const { results } = await this.d1.prepare('SELECT * FROM app_env_backup_parts WHERE backup_id = ? ORDER BY part').bind(id).all<BackupPartRow>()
@@ -307,8 +349,8 @@ export class BackupRepository {
 		const tableRows = JSON.stringify(completion.tables.map(({ name, rows }) => ({ name, rows })))
 		return await this.mutate(
 			id,
-			'UPDATE app_env_backups SET size_bytes = ?, parts = ?, tables = ?, table_rows = ? WHERE id = ? AND state = ? AND parts IS NULL',
-			[completion.sizeBytes, completion.parts, completion.tables.length, tableRows, id, 'running'],
+			'UPDATE app_env_backups SET size_bytes = ?, parts = ?, tables = ?, table_rows = ?, schema_digest = ? WHERE id = ? AND state = ? AND parts IS NULL',
+			[completion.sizeBytes, completion.parts, completion.tables.length, tableRows, completion.schemaDigest, id, 'running'],
 			fence,
 		)
 	}

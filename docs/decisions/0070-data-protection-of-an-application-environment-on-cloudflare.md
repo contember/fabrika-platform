@@ -330,6 +330,17 @@ clear the marker `discard` requires. Control fences `rehearsal` in `inspect` at 
 object not fresh, after an earlier one died, discards it first. A backup whose rehearsal fails is recorded as failed.
 The read-only migration phase (ADR-0069 §3) verifies its backup with this rehearsal.
 
+**A daily backup of an unchanged schema relies on the last rehearsal instead, for at most 30 days.** A rehearsal
+re-imports every row, and a Durable Object bills each row it writes, so a daily rehearsal writes the whole database
+again every day. Control records, with each completed dump, the SHA-256 of its manifest's DDL
+and migration ledger. A daily backup whose digest equals that of the environment's newest backup whose rehearsal passed,
+with no failed rehearsal after it, and whose rehearsal passed less than 30 days ago, is recorded succeeded with its
+rehearsal `skipped`, naming that backup and when its rehearsal passed. Changed rows alone are rehearsed at the next
+interval; a changed schema, a failed rehearsal and a backup recorded before the digest are rehearsed at once. The
+release and the contract digest do not count, so a new importer is first rehearsed by the next backup whose schema or
+age requires one. The backup list shows when the rehearsal a dump relies on passed and flags one older than 30 days. A
+migration's and a restore's backups are always rehearsed.
+
 ### 8. Schedule
 
 - **Daily.** Control's existing `*/5` cron starts a backup for each Cloudflare environment at a gated release that has
