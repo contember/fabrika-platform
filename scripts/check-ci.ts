@@ -93,6 +93,14 @@ export const RELEASE_CHECK_STEPS: readonly CiStep[] = [
 	{ job: 'release-artifacts', name: 'Verify npm publish inputs', run: 'bun run release:publish --tag=v0.0.0-ci.0 --dry-run' },
 ]
 export const RELEASE_ARTIFACT_STEPS: readonly CiStep[] = [RELEASE_PACK_STEP, ...RELEASE_CHECK_STEPS]
+/** This needs tofu on PATH, at the version `packages/provider-aws/tofu/.opentofu-version` pins, as CI's job installs it. */
+export const TOFU_STEPS: readonly CiStep[] = [
+	{
+		job: 'tofu',
+		name: 'Check the OpenTofu modules against the CloudFormation path',
+		run: 'bun run --filter @fabrika/provider-aws tofu:check',
+	},
+]
 
 /** The test job's PostgreSQL majors in the gate: the one Zerops runs. `ci.yml`'s nightly run adds 17, which this script does not run. */
 export const POSTGRES_MAJORS: readonly string[] = ['18']
@@ -435,6 +443,7 @@ const run = async (results: StepResult[], skipped: string[]): Promise<void> => {
 	await runInstall(env, results)
 	const docker = await dockerAvailable()
 	const npm = Bun.which('npm') !== null
+	const tofu = Bun.which('tofu') !== null
 
 	// Every lane runs to its end, as CI's jobs do, so one run names every failure. A failure is recorded as it happens: a
 	// lane may fail while the run still waits for another phase.
@@ -448,6 +457,8 @@ const run = async (results: StepResult[], skipped: string[]): Promise<void> => {
 	const lanes = docker ? PROXY_IMAGE_STEPS.map((step) => lane(runLane([step], env, results))) : []
 	if (!docker) skipped.push(`the image jobs (${PROXY_IMAGE_STEPS.map((step) => step.name).join(', ')}): docker is not available`)
 	if (!npm) skipped.push(`the release-artifacts job (${RELEASE_ARTIFACT_STEPS.map((step) => step.name).join(', ')}): npm is not on PATH`)
+	if (tofu) lanes.push(lane(runLane(TOFU_STEPS, env, results)))
+	else skipped.push(`the tofu job (${TOFU_STEPS.map((step) => step.name).join(', ')}): tofu is not on PATH`)
 
 	// Suites write scratch files into the source tree, which the quality steps and the pack walk; these end before tests start.
 	const quality = lane(runLane(QUALITY_STEPS, env, results))
