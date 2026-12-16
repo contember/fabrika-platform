@@ -1152,6 +1152,17 @@ export const PLATFORM_FACTS: readonly PlatformFact[] = [
 		emulatorNote: 'the double generates no `zeropsSubdomain`',
 	},
 	{
+		id: 'subdomain-reference-resolves-in-first-port-deploy',
+		section: SECTION_SUBDOMAIN_NAME,
+		request: { method: 'PUT', path: '/app-version/{appVersionId}/deploy', body: {} },
+		expect: { status: 200 },
+		live: 'not-probed',
+		liveNote:
+			'manually verified 2026-12-16 on a one-port service: its start log carried the port-bearing URL before the subdomain was enabled; needs a build and an enable',
+		emulator: false,
+		emulatorNote: 'the double generates no `zeropsSubdomain`',
+	},
+	{
 		id: 'import-start-without-code-is-destructive',
 		section: SECTION_OVERRIDE,
 		request: { method: 'POST', path: '/project/{projectId}/service-stack/import' },

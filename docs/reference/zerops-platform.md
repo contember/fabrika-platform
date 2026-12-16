@@ -586,15 +586,17 @@ Two consequences the client shape depends on:
 `READ_ONLY` on 2026-08-21 — once the service has deployed something. It is not evidence that a subdomain is
 live:
 
-| Behaviour                                                        | Result                                                                                |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `zeropsSubdomain` on a service whose subdomain was NEVER enabled | **Present and non-empty** — a full URL, on live `notesapi` (`subdomainAccess: false`) |
-| `zeropsSubdomain` after `DisableSubdomainAccess`                 | **Unchanged.** Same value, while the host answers 502                                 |
-| `zeropsSubdomain` on a service with several HTTP ports           | **Newline-separated, one URL per HTTP port** — six lines on the live `proxy`          |
-| The host form                                                    | `<hostname>-<4 chars>-<port>.<region>.zerops.app`                                     |
+| Behaviour                                                          | Result                                                                                |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| `zeropsSubdomain` on a service whose subdomain was NEVER enabled   | **Present and non-empty** — a full URL, on live `notesapi` (`subdomainAccess: false`) |
+| `zeropsSubdomain` after `DisableSubdomainAccess`                   | **Unchanged.** Same value, while the host answers 502                                 |
+| `zeropsSubdomain` on a service with several HTTP ports             | **Newline-separated, one URL per HTTP port** — six lines on the live `proxy`          |
+| `${zeropsSubdomain}` in the first port-publishing deploy's process | **Resolved** at start to the `-<port>` URL (one port), before any enable (2026-12-16) |
+| The host form                                                      | `<hostname>-<4 chars>-<port>.<region>.zerops.app`                                     |
 
 Read the service's `subdomainAccess` to know whether a subdomain is live, and `zeropsSubdomain` only to
-learn what it is called.
+learn what it is called. A `${zeropsSubdomain}` reference in `run.envVariables` gives a service its own origin
+in the deploy that first publishes its port; the empty `startWithoutCode` version before it runs no process.
 
 #### Verified live (2026-10-16) — the balancer forwards `Authorization` unchanged
 
