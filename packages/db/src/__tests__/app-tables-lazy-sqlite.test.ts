@@ -119,11 +119,14 @@ describe('ctx.db.app builds a table handle on its first read', () => {
 	})
 
 	test('an operation the capability does not reach is refused when called', async () => {
-		const refused = invoke('mutation', async (db) => await method(db.app(alice.app('desks.read')), 'entries', 'insert')({ amount: 1 }))
-		await expect(refused).rejects.toThrow(CapabilityError)
+		await invoke('mutation', async (db) => {
+			const insert = method(db.app(alice.app('desks.read')), 'entries', 'insert')
+			await expect(insert({ amount: 1 })).rejects.toThrow(CapabilityError)
+		})
 	})
 
 	test('no table context is built before a table is read, and one per table read', async () => {
+		// Each request reads a table no earlier one read: a layer may keep a context once built.
 		const built = spyOn(policy, 'pathWriters')
 		try {
 			await invoke('query', async (db) => {
@@ -131,10 +134,16 @@ describe('ctx.db.app builds a table handle on its first read', () => {
 				expect(Object.keys(app)).toHaveLength(3)
 				expect(built).toHaveBeenCalledTimes(0)
 				Reflect.get(app, 'desks')
-				const once = built.mock.calls.length
-				expect(once).toBeGreaterThan(0)
+				expect(built).toHaveBeenCalledTimes(1)
 				Reflect.get(app, 'desks')
-				expect(built.mock.calls.length).toBe(once)
+				expect(built).toHaveBeenCalledTimes(1)
+			})
+			await invoke('query', async (db) => {
+				const scopedApp = db.app(alice.ref('branch', 'branches.read', 'b1'))
+				expect(Object.keys(scopedApp)).toHaveLength(2)
+				expect(built).toHaveBeenCalledTimes(1)
+				Reflect.get(scopedApp, 'entries')
+				expect(built).toHaveBeenCalledTimes(2)
 			})
 		} finally {
 			built.mockRestore()
