@@ -50,7 +50,7 @@ import {
 	type TokenCaller,
 } from '@fabrika/auth-core'
 import { cacheKey, grantCacheCredential, type TokenCache } from './cache'
-import { LOGIN_REDIRECT_PARAM, SIGNOUT_RELEASE_PATH } from './constants'
+import { IAM_LOGOUT_PATH, LOGIN_REDIRECT_PARAM, SIGNOUT_RELEASE_PATH } from './constants'
 import { carriesPlatformKey, readBearer, readCookie } from './credentials'
 import { createHandoffAttempt, type HandoffAttempt, handoffCookieName, setHandoffParams, unmatchedVerifier } from './handoff'
 import { type DelegationIssuer, type IamGateway, IamUnavailableError } from './iam'
@@ -154,6 +154,11 @@ export type Decision =
 		challenge?: OAuthBearerChallenge
 		/** Set when the request's origin is admitted, so the page can read why it was refused. */
 		crossOrigin?: string
+		/**
+		 * Set on `insufficient_permission` when the caller is a person signed in by the session cookie: a navigation's page
+		 * then offers signing in with another account (`AUTH_SWITCH_ACCOUNT_PATH`).
+		 */
+		signedIn?: true
 	}
 	/**
 	 * A contract application's preflight that the selected endpoint admits (ADR-0022 "Cross-origin endpoints"). The
@@ -174,9 +179,10 @@ export type Decision =
 	| { outcome: 'handoff'; status: 302; location: string; session: string; expiresAt: number; handoffState: string }
 	/**
 	 * A same-origin sign-out (ADR-0067 §5): the app session cookie is cleared and the browser goes to IAM's release,
-	 * which returns it to `location`'s own redirect on this app's origin.
+	 * which returns it to `location`'s own redirect on this app's origin. The account switch goes to IAM's sign-out
+	 * instead and starts a sign-in, whose verifier `handoff` the answer sets.
 	 */
-	| { outcome: 'signout'; status: 302; location: string }
+	| { outcome: 'signout'; status: 302; location: string; handoff?: HandoffAttempt }
 
 /** The original request, reconstructed from what `forward_auth` forwarded. */
 export interface ForwardedRequest {
@@ -391,7 +397,9 @@ export class Authorizer {
 			return scopeDenial(row.kind, binding, caller.claims.act?.scope.within ?? null)
 		}
 		if (!satisfies(row.requirement, caller.claims.perms)) {
-			return { outcome: 'deny', status: 403, reason: 'insufficient_permission' }
+			return caller.session
+				? { outcome: 'deny', status: 403, reason: 'insufficient_permission', signedIn: true }
+				: { outcome: 'deny', status: 403, reason: 'insufficient_permission' }
 		}
 		if (caller.session && request.method !== 'GET' && request.headers.get(FETCH_SITE_HEADER) !== 'same-origin') {
 			return { outcome: 'deny', status: 403, reason: 'cross_site' }
@@ -740,26 +748,56 @@ export class Authorizer {
 	 * sign a person out, as for a session request that is not a `GET` (ADR-0022 rule 3, step 6).
 	 */
 	signOut(resolved: ResolvedApp, request: ForwardedRequest): Decision {
+		const app = resolved.app
+		const ended = this.endAppSession(app, request)
+		if (!ended.ok) {
+			return ended.denial
+		}
+		const release = new URL(SIGNOUT_RELEASE_PATH, this.options.issuer.replace(/\/+$/, ''))
+		release.searchParams.set('app', audienceOf(app))
+		release.searchParams.set(LOGIN_REDIRECT_PARAM, ended.target)
+		return { outcome: 'signout', status: 302, location: release.toString() }
+	}
+
+	/**
+	 * Sign the browser out of this host and of IAM, then in again with the account the person picks
+	 * (`AUTH_SWITCH_ACCOUNT_PATH`): the sign-out above leaves IAM's login, from which the next sign-in hands off unasked.
+	 * IAM's sign-out returns only to its own origin, so its return is the sign-in, carrying a handoff started here. The
+	 * cookie is cleared here because a cached token of it would outlive IAM's revocation until the feed's next read.
+	 */
+	async switchAccount(resolved: ResolvedApp, request: ForwardedRequest): Promise<Decision> {
+		const app = resolved.app
+		const ended = this.endAppSession(app, request)
+		if (!ended.ok) {
+			return ended.denial
+		}
+		const handoff = await createHandoffAttempt()
+		const logout = new URL(IAM_LOGOUT_PATH, this.options.issuer.replace(/\/+$/, ''))
+		logout.searchParams.set(LOGIN_REDIRECT_PARAM, this.loginUrl(app, new URL(ended.target), signInLocale(request.headers), handoff))
+		return { outcome: 'signout', status: 302, location: logout.toString(), handoff }
+	}
+
+	/**
+	 * The admission of both sign-outs and the end of this host's session: a same-origin `GET` whose return is a path on
+	 * the app's own origin. Drops the session's cached token; the answer clears the cookie.
+	 */
+	private endAppSession(app: ProxyApp, request: ForwardedRequest): { ok: true; target: string } | { ok: false; denial: Denial } {
 		if (request.method !== 'GET') {
-			return { outcome: 'deny', status: 403, reason: 'no_endpoint' }
+			return { ok: false, denial: { outcome: 'deny', status: 403, reason: 'no_endpoint' } }
 		}
 		if (request.headers.get(FETCH_SITE_HEADER) !== 'same-origin') {
-			return { outcome: 'deny', status: 403, reason: 'cross_site' }
+			return { ok: false, denial: { outcome: 'deny', status: 403, reason: 'cross_site' } }
 		}
-		const app = resolved.app
 		const returnTo = request.url.searchParams.get(LOGIN_REDIRECT_PARAM)
 		const target = returnTo === null ? null : sameOriginTarget(new URL(`${app.scheme}://${request.url.host}`).origin, returnTo)
 		if (target === null) {
-			return { outcome: 'deny', status: 400, reason: 'bad_redirect' }
+			return { ok: false, denial: { outcome: 'deny', status: 400, reason: 'bad_redirect' } }
 		}
 		const session = readCookie(request.headers.get('Cookie'), SESSION_COOKIE)
 		if (session !== null) {
 			this.cache?.delete(cacheKey(app.id, 'session', session))
 		}
-		const release = new URL(SIGNOUT_RELEASE_PATH, this.options.issuer.replace(/\/+$/, ''))
-		release.searchParams.set('app', audienceOf(app))
-		release.searchParams.set(LOGIN_REDIRECT_PARAM, target)
-		return { outcome: 'signout', status: 302, location: release.toString() }
+		return { ok: true, target }
 	}
 
 	private async loginDecision(

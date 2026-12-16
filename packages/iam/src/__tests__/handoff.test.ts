@@ -493,6 +493,52 @@ describe('a handoff for a browser already signed in to IAM', () => {
 		expect(await page.text()).toContain('name="password"')
 	})
 
+	// The proxy's account switch (`/__fabrika/auth/switch-account`) relies on this: IAM's sign-out admits a return on
+	// IAM's own origin only, and a sign-in that carries the handoff is one.
+	test('a sign-out whose return is the sign-in of a handoff ends the login, and that sign-in asks for a password', async () => {
+		const { harness, services, sessionToken, sessionId } = await scenario()
+		ageLogin(harness, sessionId)
+		const child = await exchangeAuthCode(services, {
+			app: 'notes',
+			code: await codeFor(services, sessionId),
+			verifier: HANDOFF_VERIFIER,
+			requestId: 'r1',
+		})
+		if (!child.result.ok) throw new Error('exchange failed')
+		const signIn = handoffLoginUrl(`${APP_ORIGIN}/private?x=1`)
+		const cookie = { Cookie: `${SESSION_COOKIE}=${sessionToken}` }
+
+		const confirmation = await handleAuth(
+			new Request(`${ISSUER}/auth/logout?redirect=${encodeURIComponent(signIn)}`, { headers: cookie }),
+			services,
+			AUTH_ENV,
+			new TestContext(),
+		)
+		expect(confirmation.status).toBe(200)
+		// The POST answers a 302 to IAM's own origin, which `form-action 'self'` admits.
+		expect(confirmation.headers.get('content-security-policy')).toContain(`form-action 'self';`)
+		const action = /<form method="post" action="([^"]*)"/.exec(await confirmation.text())?.[1]?.replaceAll('&amp;', '&') ?? ''
+		expect(action).toBe(`/auth/logout?redirect=${encodeURIComponent(signIn)}`)
+
+		const response = await handleAuth(
+			new Request(new URL(action, ISSUER), { method: 'POST', headers: { ...cookie, Origin: 'null', 'Sec-Fetch-Site': 'same-origin' } }),
+			services,
+			AUTH_ENV,
+			new TestContext(),
+		)
+		expect(response.status).toBe(302)
+		expect(response.headers.get('location')).toBe(signIn)
+		expect(await services.repositories.sessions.getActiveSessionById(sessionId)).toBeNull()
+		expect(await services.repositories.sessions.getActiveSessionByHash(await hashToken(child.result.session))).toBeNull()
+
+		const page = await handleAuth(new Request(signIn), services, AUTH_ENV, new TestContext())
+		expect(page.status).toBe(200)
+		expect(issuedCodes(harness)).toBe(1)
+		const html = await page.text()
+		expect(html).toContain('name="password"')
+		expect(html).toContain(`name="redirect" value="${APP_ORIGIN}/private?x=1"`)
+	})
+
 	test('the question answers only POST', async () => {
 		const { services } = await scenario()
 		expect((await handleAuth(new Request(`${ISSUER}/auth/login/account`), services, AUTH_ENV, new TestContext())).status).toBe(405)

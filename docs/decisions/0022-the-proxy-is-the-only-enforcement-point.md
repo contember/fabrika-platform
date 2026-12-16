@@ -620,8 +620,11 @@ of its TTL.
 
 **Invariant: the proxy writes a long-lived cookie on exactly one path** — a successful redemption at
 the callback. The only other cookie it writes is the transient handoff verifier of ADR-0023. It clears the
-session cookie on one other path, the same-origin sign-out `/__fabrika/auth/signout`
-([ADR-0067](0067-a-terminal-signs-a-person-in-on-an-application-s-word.md) §5).
+session cookie on two other paths, both same-origin: the sign-out `/__fabrika/auth/signout`
+([ADR-0067](0067-a-terminal-signs-a-person-in-on-an-application-s-word.md) §5), and the account switch
+`/__fabrika/auth/switch-account`, which the 403 page of a signed-in person's `insufficient_permission` links. The
+switch also starts a handoff and sends the browser through IAM's `/auth/logout` to that handoff's sign-in, so the
+person can sign in with another account ([Cross-host SSO](../reference/cross-host-sso.md#another-account-after-a-refusal)).
 
 ### 5. An app verifies what the proxy sent; it never enforces
 
@@ -933,8 +936,8 @@ nothing. The surface serves no `requestDelegation`: only the proxy obtains a gra
   session. Keep it thin. If the auth service dies, Caddy answers 502 and every request is denied.
 - **Zerops carries a second toolchain** (generated Caddy JSON, a pinned binary, an Alpine runtime) and
   one loopback `forward_auth` hop per request.
-- **`/__fabrika/auth/callback` and `/__fabrika/auth/signout` are reserved on every app host.** An app route there
-  never runs.
+- **`/__fabrika/auth/callback`, `/__fabrika/auth/signout` and `/__fabrika/auth/switch-account` are reserved on every
+  app host.** An app route there never runs.
 - **An application is closed to other origins unless both its contract and its environment open it.** A contract
   change alone opens nothing until an operator lists an origin, and an operator listing an origin opens no endpoint
   the approved contract did not mark. A changed list is a proxy rebuild on Zerops and a proxy Worker deploy on

@@ -58,6 +58,19 @@ export const AUTH_SIGNOUT_PATH = '/__fabrika/auth/signout'
 /** IAM's path that revokes the browser's terminal sessions and returns it to the application (ADR-0067 §5). */
 export const SIGNOUT_RELEASE_PATH = '/auth/terminals/release'
 
+/**
+ * Reserved on every app host beside the sign-out, and answered before endpoint selection: it clears the app session as
+ * the sign-out does, then sends the browser to IAM's sign-out with a sign-in for the same return as its destination, so
+ * the person can sign in with another account. The 403 page of a signed-in person links it (`./pages`).
+ */
+export const AUTH_SWITCH_ACCOUNT_PATH = '/__fabrika/auth/switch-account'
+
+/**
+ * IAM's sign-out: a confirmation whose same-origin POST ends the browser's IAM login and every app session under it,
+ * then returns to a `LOGIN_REDIRECT_PARAM` on IAM's own origin, which a sign-in URL is.
+ */
+export const IAM_LOGOUT_PATH = '/auth/logout'
+
 /** The JWKS cache TTL and the unknown-`kid` refetch cooldown, owned by the verifier both planes share. */
 export { JWKS_REFETCH_COOLDOWN_SECONDS, JWKS_TTL_SECONDS } from '@fabrika/jwks'
 
