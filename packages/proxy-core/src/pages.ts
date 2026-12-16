@@ -38,13 +38,15 @@ export interface PageAction {
 	readonly label: string
 	/** Draws the console's refresh glyph before the label, as its Retry does. */
 	readonly retry?: boolean
+	/** Draws it in the brand fill as the page's step, in an `.actions` row also when it stands alone. */
+	readonly primary?: boolean
 }
 
 export interface PageContent {
 	readonly title: string
 	readonly detail: string
 	readonly action?: PageAction
-	/** A second link after `action`, outlined; `action` is then drawn in the brand fill as the page's step. */
+	/** A second link after `action`, outlined, in one `.actions` row with it. */
 	readonly secondaryAction?: PageAction
 }
 
@@ -128,6 +130,7 @@ export function accountRefusalPage(returnPath: string, signedIn: 'login' | 'term
 				// `encodeURIComponent` leaves nothing HTML reads inside a double-quoted attribute, so the path needs no escaping.
 				href: `${path}?${LOGIN_REDIRECT_PARAM}=${encodeURIComponent(returnPath)}`,
 				label: 'Sign in with a different account',
+				primary: true,
 			},
 			...(returnPath === '/' ? {} : { secondaryAction: START_PAGE }),
 		},
@@ -159,7 +162,8 @@ function textAnswer(status: number, body: string): Response {
  */
 export function renderPage(content: PageContent, shownStatus: string, brand: InstallationBrand | null = null): string {
 	const links = [content.action, content.secondaryAction].flatMap((action) => action === undefined ? [] : [link(action)])
-	const action = links.length === 0 ? '' : links.length === 1 ? `\n${links[0]}` : `\n<div class="actions">${links.join('')}</div>`
+	const row = links.length > 1 || content.action?.primary === true
+	const action = links.length === 0 ? '' : row ? `\n<div class="actions">${links.join('')}</div>` : `\n${links[0]}`
 	return `<!doctype html>
 <html lang="en">
 <head>

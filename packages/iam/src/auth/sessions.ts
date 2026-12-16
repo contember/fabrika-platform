@@ -268,7 +268,8 @@ export async function handleLogout(request: Request, services: Services, request
 
 /** IAM's sign-in for an application, which a proxy's account switch returns to; it may leave IAM at once. */
 function isHandoffSignIn(url: URL): boolean {
-	return url.pathname === '/auth/login' && url.searchParams.has('app')
+	// As `readHandoff` reads it: an empty `app` names no application, and that sign-in is an ordinary one.
+	return url.pathname === '/auth/login' && (url.searchParams.get('app') ?? '') !== ''
 }
 
 /**

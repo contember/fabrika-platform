@@ -99,6 +99,8 @@ describe("a signed-in person's refusal", () => {
 		const verify = createVerifyService({ manifest: MANIFEST, iam: await signedIn(), issuer: ISSUER })
 		const page = await (await verify(verifyRequest({ path: '/', cookie: COOKIE, headers: NAVIGATE }))).text()
 		expect(hrefs(page)).toEqual([`${AUTH_SWITCH_ACCOUNT_PATH}?redirect=%2F`])
+		// Alone, it is still the page's step: in the `.actions` row the brand fill applies to.
+		expect(page).toContain(`<div class="actions"><a class="button" href="${AUTH_SWITCH_ACCOUNT_PATH}?redirect=%2F">`)
 	})
 
 	test('every request that is not a navigation still reads the text', async () => {

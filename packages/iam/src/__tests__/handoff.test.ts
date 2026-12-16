@@ -564,7 +564,8 @@ describe('a handoff for a browser already signed in to IAM', () => {
 
 	test('a sign-out to any other return keeps the 302, the plain sign-in included', async () => {
 		const { services, sessionToken } = await scenario()
-		for (const target of [`${ISSUER}/auth/account`, `${ISSUER}/auth/login`]) {
+		// An empty `app` names no application (`readHandoff`), so that sign-in is an ordinary one too.
+		for (const target of [`${ISSUER}/auth/account`, `${ISSUER}/auth/login`, `${ISSUER}/auth/login?app=`, `${ISSUER}/auth/login?app=&app=notes`]) {
 			const response = await handleAuth(
 				new Request(`${ISSUER}/auth/logout?redirect=${encodeURIComponent(target)}`, {
 					method: 'POST',
