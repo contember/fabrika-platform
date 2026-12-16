@@ -203,8 +203,11 @@ bun test
   writes in `envSecrets`, boot variable names only) and refuses anything else, then reads the gate
   (`readOwnedBootstrapGate`): the bootstrap runs only when the deploy service's plain `FABRIKA_OWNED_BOOTSTRAP_DIGEST`
   is absent, sensitive, or not `ownedBootstrapFingerprint` of the command, the logins and the database service's
-  hostname and id (pinned in `owned-bootstrap.test.ts`; a change of the canonical form reruns every bootstrap). It
-  imports that service (`override: false`,
+  hostname and id (pinned in `owned-bootstrap.test.ts`; a change of the canonical form reruns every bootstrap). A due
+  bootstrap deletes the stored digest record before it imports anything (a failed deletion fails the step), so a
+  bootstrap whose digest write failed is never skipped by a rollback. The leftover allowlist is
+  `isBootServiceVariableName`, not the application reservation `isOwnedDatabaseVariableName`, which adds the digest.
+  It imports that service (`override: false`,
   the deploy service's minimum RAM and at least `ZEROPS_START_MIN_RAM_GB`), builds the same commit on it with
   `renderOwnedBootstrapDescriptor` (the package-replacement check before the bootstrap is written; the ONLY document that
   references the superuser, as Zerops references), waits for the version under the run's deadline, writes the digest

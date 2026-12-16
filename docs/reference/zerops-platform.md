@@ -1610,9 +1610,14 @@ declaration changes (point 2).
    secret goes in. The fingerprint of the last bootstrap that reached `ACTIVE` is the plain (not sensitive) variable
    `FABRIKA_OWNED_BOOTSTRAP_DIGEST` of the deploy service. When it holds this fingerprint, the step logs `bootstrap
    declaration unchanged (<12 hex digits>); skipped` and imports nothing. It runs the bootstrap when the variable is
-   absent (the first deploy, and every owned environment deployed before the gate existed), reads as sensitive, or
-   holds another fingerprint. No application may author the name (a Fabrika-managed name, as the marker). A dry run
-   reads the same two things and says whether it would run or skip, and why.
+   absent (the first deploy, and every owned environment deployed before the gate existed), reads as sensitive, holds
+   a value that is not `sha256:` and 64 lowercase hex digits (reported as `is not a fingerprint`, its content never
+   quoted), or holds another fingerprint. A due bootstrap first deletes a digest record the service holds, before it
+   imports anything, and a failed deletion fails the step: otherwise a bootstrap that ran but could not record its own
+   digest would leave the earlier one, and a rollback to that earlier declaration would skip a bootstrap the database
+   needs. The boot service never carries the digest: a leftover that does is refused (point 1). No application may
+   author the name (a Fabrika-managed name, as the marker). A dry run reads the same two things and says whether it
+   would run or skip, and why.
 3. It imports `<boot>`, one container of the deploy service's type, `override: false`, so a service that appears under
    the name meanwhile fails the import instead of being taken over. The import's `envSecrets` holds the marker
    `FABRIKA_OWNED_BOOTSTRAP_OF` (the deploy service's hostname, not a secret): it is the only way an import writes a
@@ -1634,7 +1639,9 @@ declaration changes (point 2).
    request starts past it and no poll sleeps past it, and a version that turns `ACTIVE` after the deadline fails the
    step. Once the version is `ACTIVE`, it writes the fingerprint to `FABRIKA_OWNED_BOOTSTRAP_DIGEST` (created or
    updated, never sensitive); a failed or cancelled bootstrap writes nothing. A write that fails only warns: the
-   bootstrap ran, and the next deploy runs it again, which is safe.
+   bootstrap ran, and the next deploy runs it again, which is safe. The digest records the bootstrap's success, not the
+   deploy's: a build, migration or boot deletion that fails later leaves it valid, and the next deploy with the same
+   declaration skips the bootstrap. When that failure calls for the bootstrap again, delete the variable.
 6. It deletes the service it imported and waits for the deletion, on success, failure and cancellation alike, so the
    deploy service's version is reserved only after the boot service is gone. The deletion has its own bound of 6
    minutes, not the run's deadline. Before it, a step boundary reads the lease, because after a cancel the run's signal

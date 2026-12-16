@@ -3,7 +3,8 @@
 // `runtime.owned.bootstrap` with the PostgreSQL superuser. It runs on the first deploy and whenever its declaration
 // changes: the command, the logins, or the database service (its hostname and id, so a recreated one reruns). The deploy
 // service's plain `FABRIKA_OWNED_BOOTSTRAP_DIGEST` holds the fingerprint of the one that last reached `ACTIVE`; a deploy
-// with an equal one skips the bootstrap, and deleting the variable forces a rerun. The leftover sweep runs either way.
+// with an equal one skips the bootstrap, a due one removes it before it imports anything, and deleting the variable
+// forces a rerun. The leftover sweep runs either way.
 // The step deletes the service it imported on success, failure and cancel. It survives, holding the superuser, when the
 // lease is lost first (ADR-0044), when its deletion fails or times out, when the import request fails after the
 // platform created it, and when the invocation stops inside the step: Control settles such a run, which recorded no
@@ -38,7 +39,7 @@ import { readableContent } from './api/service-env-response'
 import type { Sleeper } from './collaborators'
 import { ENV_ISOLATION, renderYaml } from './compile'
 import type { PreparedZeropsDescriptor } from './descriptor'
-import { isOwnedDatabaseVariableName, OWNED_BOOTSTRAP_DIGEST, OWNED_BOOTSTRAP_MARKER, ownedBootHostname } from './owned-database'
+import { isBootServiceVariableName, OWNED_BOOTSTRAP_DIGEST, OWNED_BOOTSTRAP_MARKER, ownedBootHostname } from './owned-database'
 import { zeropsRunAttempt } from './run-attempt'
 import { isZeropsUploadDestination } from './source'
 import type { ZeropsSourcePort, ZeropsSourcePrivateBinding } from './source/port'
@@ -86,6 +87,9 @@ export async function ownedBootstrapFingerprint(declaration: OwnedBootstrapDecla
 	return `sha256:${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
 }
 
+/** What `ownedBootstrapFingerprint` returns; a stored value of any other shape is never quoted. */
+const FINGERPRINT_PATTERN = /^sha256:[0-9a-f]{64}$/
+
 /** The fingerprint's first hex characters, for a log line. */
 const shortDigest = (fingerprint: string): string => fingerprint.slice('sha256:'.length, 'sha256:'.length + 12)
 
@@ -98,6 +102,8 @@ export interface OwnedBootstrapGate {
 	readonly reason: string
 	/** Null when the database service does not exist yet, which only a dry run before the first import meets. */
 	readonly fingerprint: string | null
+	/** The deploy service's digest record a due bootstrap removes before it imports anything, when there is one. */
+	readonly staleDigestId: string | null
 }
 
 /**
@@ -113,7 +119,9 @@ export async function readOwnedBootstrapGate(input: {
 }): Promise<OwnedBootstrapGate> {
 	const { api, declaration } = input
 	const database = await input.bound((signal) => api.findService({ projectId: input.projectId, hostname: declaration.databaseHostname, signal }))
-	if (database === null) return { due: true, reason: `the database service ${declaration.databaseHostname} does not exist yet`, fingerprint: null }
+	if (database === null) {
+		return { due: true, reason: `the database service ${declaration.databaseHostname} does not exist yet`, fingerprint: null, staleDigestId: null }
+	}
 	const fingerprint = await ownedBootstrapFingerprint({
 		bootstrap: declaration.bootstrap,
 		logins: declaration.logins,
@@ -122,15 +130,17 @@ export async function readOwnedBootstrapGate(input: {
 	const records = await input.bound((signal) => api.listServiceEnv({ serviceId: input.deployServiceId, signal }))
 	const stored = records.find((record) => record.key === OWNED_BOOTSTRAP_DIGEST)
 	if (!ownedBootstrapDue(stored, fingerprint)) {
-		return { due: false, reason: `bootstrap declaration unchanged (${shortDigest(fingerprint)})`, fingerprint }
+		return { due: false, reason: `bootstrap declaration unchanged (${shortDigest(fingerprint)})`, fingerprint, staleDigestId: null }
 	}
 	const previous = readableContent(stored)
 	const reason = stored === undefined
 		? 'no bootstrap has run on this deploy service'
 		: previous === undefined
 		? `${OWNED_BOOTSTRAP_DIGEST} is not readable`
+		: !FINGERPRINT_PATTERN.test(previous)
+		? `${OWNED_BOOTSTRAP_DIGEST} is not a fingerprint`
 		: `the bootstrap declaration changed (${shortDigest(previous)} → ${shortDigest(fingerprint)})`
-	return { due: true, reason, fingerprint }
+	return { due: true, reason, fingerprint, staleDigestId: stored?.id ?? null }
 }
 
 /**
@@ -160,6 +170,7 @@ export interface OwnedBootstrapRun {
 		| 'findService'
 		| 'listServiceEnv'
 		| 'putServiceEnv'
+		| 'deleteServiceEnv'
 		| 'deleteService'
 		| 'importServices'
 		| 'getProcess'
@@ -236,6 +247,9 @@ export async function runOwnedBootstrap(input: OwnedBootstrapRun): Promise<void>
 	const { fingerprint } = gate
 	if (fingerprint === null) throw new Error(`zerops: the bootstrap cannot run: ${gate.reason}`)
 	log(`  the bootstrap runs: ${gate.reason}`)
+	// A bootstrap that ran without recording its digest left the database ahead of the stored one, which a rollback to
+	// that declaration would then skip. Remove it first; the final write only warns.
+	if (gate.staleDigestId !== null) await invalidateDigest(input, gate.staleDigestId)
 	const imported: BootImport = { requested: false, serviceId: null }
 	let failure: { readonly error: unknown } | null = null
 	try {
@@ -257,6 +271,24 @@ export async function runOwnedBootstrap(input: OwnedBootstrapRun): Promise<void>
 	if (removal !== null) throw removal
 	assertBeforeDeadline(input)
 	log(`  the bootstrap ran; ${hostname} is deleted`)
+}
+
+/** Remove the stored digest before anything is imported; a failure fails the step, and the next deploy tries again. */
+const invalidateDigest = async (input: OwnedBootstrapRun, envId: string): Promise<void> => {
+	await input.events.boundary()
+	input.assertRunning(input.signal)
+	try {
+		await bounded(input, input.signal, (bound) => input.api.deleteServiceEnv({ envId, signal: bound }))
+	} catch (error) {
+		// A cancel, a lost lease or the deadline fails as itself.
+		input.assertRunning(input.signal)
+		assertBeforeDeadline(input)
+		throw new Error(
+			`zerops: ${OWNED_BOOTSTRAP_DIGEST} could not be removed before the bootstrap (${
+				error instanceof Error ? error.message : 'unknown error'
+			}); nothing was imported, so deploy again`,
+		)
+	}
 }
 
 /**
@@ -306,7 +338,7 @@ const assertBootLeftover = async (input: OwnedBootstrapRun, hostname: string, le
 	const records = await bounded(input, signal, (bound) => api.listServiceEnv({ serviceId: leftover.id, signal: bound }))
 	if (!records.some((record) => record.key === OWNED_BOOTSTRAP_MARKER)) refuse(`it carries no ${OWNED_BOOTSTRAP_MARKER}`)
 	const foreign = records.filter((record) =>
-		record.type !== SYSTEM_VARIABLE_TYPE && record.key !== IMPORT_ISOLATION_VARIABLE && !isOwnedDatabaseVariableName(record.key)
+		record.type !== SYSTEM_VARIABLE_TYPE && record.key !== IMPORT_ISOLATION_VARIABLE && !isBootServiceVariableName(record.key)
 	)
 	if (foreign.length > 0) refuse(`it holds ${foreign.length} variable(s) the bootstrap does not write`)
 }

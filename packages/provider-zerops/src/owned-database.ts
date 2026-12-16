@@ -66,13 +66,19 @@ export const loginPasswordVariable = (login: string): string => `${LOGIN_PASSWOR
 const LOGIN_PASSWORD_FAMILY = /^FABRIKA_DATABASE_[A-Z][A-Z0-9_]*_PASSWORD$/
 
 /**
+ * Whether the boot service's import or descriptor writes `name` on it: the marker, the superuser's URL and the login
+ * passwords. `SYSTEM` records and `envIsolation` aside, a leftover holding any other name is not one a deploy left.
+ */
+export const isBootServiceVariableName = (name: string): boolean =>
+	name === FABRIKA_BOOTSTRAP_DATABASE_URL || name === OWNED_BOOTSTRAP_MARKER || LOGIN_PASSWORD_FAMILY.test(name)
+
+/**
  * Whether an application that owns its database may not author `name`: the platform writes the login passwords, its
  * start script strips the whole family, the bootstrap alone receives the superuser, the bootstrap's service alone
  * carries the marker, and the step alone writes the digest. Other applications keep the names but the marker and the
  * digest, which no application may author.
  */
-export const isOwnedDatabaseVariableName = (name: string): boolean =>
-	name === FABRIKA_BOOTSTRAP_DATABASE_URL || name === OWNED_BOOTSTRAP_MARKER || name === OWNED_BOOTSTRAP_DIGEST || LOGIN_PASSWORD_FAMILY.test(name)
+export const isOwnedDatabaseVariableName = (name: string): boolean => isBootServiceVariableName(name) || name === OWNED_BOOTSTRAP_DIGEST
 
 /** Refuse, for an application that owns its database, a configuration or secret name the platform keeps for it. */
 export function assertOwnedDatabaseNamesUnused(names: Iterable<string>): void {

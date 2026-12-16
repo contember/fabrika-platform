@@ -99,6 +99,7 @@ import {
 	FABRIKA_BOOTSTRAP_DATABASE_URL,
 	loginPasswordVariables,
 	missingLoginPasswords,
+	OWNED_BOOTSTRAP_DIGEST,
 	ownedBootHostname,
 } from './owned-database'
 import { buildZeropsPlan, resolveDeployHostname, type ZeropsStep } from './plan'
@@ -1013,7 +1014,9 @@ const bootstrapDatabase = async (env: StepEnv): Promise<void> => {
 		})
 		log(
 			gate.due
-				? `  [dry-run] would delete a leftover ${boot}, then run the bootstrap (${gate.reason}): import ${boot} (${deployService.type}), build the commit on it with \`${owned.runtime.bootstrap}\` as its init command, wait until it is active, record its digest, and delete it`
+				? `  [dry-run] would delete a leftover ${boot}, then run the bootstrap (${gate.reason}): ${
+					gate.staleDigestId === null ? '' : `remove the stored ${OWNED_BOOTSTRAP_DIGEST}, `
+				}import ${boot} (${deployService.type}), build the commit on it with \`${owned.runtime.bootstrap}\` as its init command, wait until it is active, record its digest, and delete it`
 				: `  [dry-run] would delete a leftover ${boot}, then skip the bootstrap: ${gate.reason}`,
 		)
 		return

@@ -145,6 +145,8 @@ interface Overrides {
 	serviceEnv?: StoredServiceEnv[]
 	/** A write of this key fails, the way issue #3's oversized value answered 500. */
 	envWriteFailure?: string
+	/** The deletion of this record id fails. */
+	envDeleteFailure?: string
 	/** Awaited by every variable write before it lands, so a test can hold writes in flight. */
 	envWriteGate?: (key: string) => Promise<void>
 	/** What `findService` answers per hostname; every service reads `subdomainAccess: false` by default. */
@@ -437,6 +439,7 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 		deleteServiceEnv: async ({ envId }) => {
 			recorded.calls.push(`deleteServiceEnv:${envId}`)
 			recorded.timeline.push(`delete:${envId}`)
+			if (envId === overrides.envDeleteFailure) throw new ZeropsApiError('zerops: delete service env failed (500)', 500, '')
 			recorded.envDeletes.push(envId)
 			const index = records.findIndex((record) => record.id === envId)
 			if (index !== -1) records.splice(index, 1)
@@ -2167,7 +2170,8 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		expect(recorded.envWrites.map(({ key }) => key).filter((key) => key.startsWith('FABRIKA_DATABASE_'))).toEqual([
 			'FABRIKA_DATABASE_SHOP_OWNER_PASSWORD',
 		])
-		expect(recorded.calls.filter((call) => call.startsWith('deleteServiceEnv'))).toEqual([])
+		// Only the bootstrap's digest, which a changed declaration removes before it runs; no password.
+		expect(recorded.calls.filter((call) => call.startsWith('deleteServiceEnv'))).toEqual(['deleteServiceEnv:env-FABRIKA_OWNED_BOOTSTRAP_DIGEST'])
 		expect(serviceEnv.find((record) => record.key === 'FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD')?.content).toBe(earlier)
 		// The start script strips every login password the service holds, the earlier login's too.
 		expect(deployBuild()?.zeropsYaml).toContain('for (k in ENVIRON)')
@@ -2307,6 +2311,14 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 				overrides: { bootLeftover: { base: 'alpine/bun@1.3' }, bootLeftoverEnv: [SYSTEM_SUBDOMAIN, MARKER, bootRecord('API_KEY', 'USER')] },
 				reason: 'it holds 1 variable(s) the bootstrap does not write',
 			},
+			// The deploy service's digest is reserved for applications, but the boot service never carries it.
+			{
+				overrides: {
+					bootLeftover: { base: 'alpine/bun@1.3' },
+					bootLeftoverEnv: [MARKER, ISOLATION, bootRecord('FABRIKA_OWNED_BOOTSTRAP_DIGEST', 'USER')],
+				},
+				reason: 'it holds 1 variable(s) the bootstrap does not write',
+			},
 		]
 		for (const { overrides, reason } of cases) {
 			recorded = fresh()
@@ -2370,6 +2382,37 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 			expect(serviceEnv.find((record) => record.key === DIGEST)?.content).toBe(await fingerprintOf(changed))
 		})
 	}
+
+	test('a bootstrap that ran without recording its digest is not skipped by a rollback to the declaration before it', async () => {
+		const serviceEnv: StoredServiceEnv[] = []
+		expect((await ownedRun(serviceEnv)).status).toBe('succeeded')
+
+		recorded = fresh()
+		const changed: ZeropsOwnedRuntime = { ...OWNED_RUNTIME, bootstrap: 'bun run db:bootstrap --again' }
+		expect((await ownedRun(serviceEnv, changed, { envWriteFailure: DIGEST })).status).toBe('succeeded')
+		// The earlier digest goes before anything is imported, so no state holds a digest the database is not at.
+		const order = recorded.timeline.filter((entry) => entry === `delete:env-${DIGEST}` || entry === 'boot-import')
+		expect(order).toEqual([`delete:env-${DIGEST}`, 'boot-import'])
+		expect(serviceEnv.find((record) => record.key === DIGEST)).toBeUndefined()
+
+		recorded = fresh()
+		expect((await ownedRun(serviceEnv)).status).toBe('succeeded')
+		expect(bootRan()).toBe(true)
+		expect(recorded.logs).toContain('  the bootstrap runs: no bootstrap has run on this deploy service')
+		expect(serviceEnv.find((record) => record.key === DIGEST)?.content).toBe(await fingerprintOf(OWNED_RUNTIME))
+	})
+
+	test('a digest it cannot remove before a due bootstrap fails the run, and nothing is imported', async () => {
+		const serviceEnv: StoredServiceEnv[] = [{ id: `env-${DIGEST}`, key: DIGEST, content: `sha256:${'0'.repeat(64)}`, sensitive: false }]
+		const result = await ownedRun(serviceEnv, OWNED_RUNTIME, { envDeleteFailure: `env-${DIGEST}` })
+		expect(result.status).toBe('failed')
+		expect(stepError(result, 'bootstrap-database')).toBe(
+			`zerops: ${DIGEST} could not be removed before the bootstrap (zerops: delete service env failed (500)); nothing was imported, so deploy again`,
+		)
+		expect(bootRan()).toBe(false)
+		expect(recorded.imports.filter((entry) => entry.yaml.includes('apiboot'))).toEqual([])
+		expect(recorded.calls).not.toContain('createAppVersion:service-1')
+	})
 
 	test('a sensitive digest cannot be compared, so the bootstrap runs and records a plain one', async () => {
 		const serviceEnv: StoredServiceEnv[] = [{ id: 'env-digest', key: DIGEST, content: await fingerprintOf(OWNED_RUNTIME), sensitive: true }]
@@ -2534,6 +2577,15 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 				(await fingerprintOf(OWNED_RUNTIME)).slice(7, 19)
 			})`,
 		)
+	})
+
+	test('a dry run with a changed declaration says it would remove the stored digest first, and removes nothing', async () => {
+		const serviceEnv: StoredServiceEnv[] = [{ id: 'env-digest', key: DIGEST, content: `sha256:${'0'.repeat(64)}`, sensitive: false }]
+		const result = await ownedRun(serviceEnv, OWNED_RUNTIME, {}, new AbortController().signal, true)
+		expect(result.status).toBe('succeeded')
+		expect(recorded.calls.filter((call) => call !== 'findService:db' && call !== 'findService:api' && call !== 'listServiceEnv')).toEqual([])
+		expect(recorded.logs.join('\n')).toContain(`: remove the stored ${DIGEST}, import apiboot (alpine/bun@1.3)`)
+		expect(serviceEnv).toHaveLength(1)
 	})
 
 	test('an application that does not own its database runs no bootstrap', async () => {

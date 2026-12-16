@@ -252,6 +252,7 @@ describe("the bootstrap's gate", () => {
 			due: true,
 			reason: 'no bootstrap has run on this deploy service',
 			fingerprint: await ownedBootstrapFingerprint(DECLARATION),
+			staleDigestId: null,
 		})
 	})
 
@@ -260,6 +261,7 @@ describe("the bootstrap's gate", () => {
 			due: false,
 			reason: 'bootstrap declaration unchanged (f7e04c8d31f5)',
 			fingerprint: await ownedBootstrapFingerprint(DECLARATION),
+			staleDigestId: null,
 		})
 	})
 
@@ -267,14 +269,29 @@ describe("the bootstrap's gate", () => {
 		const answer = await gate([await digest()], { id: 'service-db-2' })
 		expect(answer.due).toBe(true)
 		expect(answer.reason).toMatch(/^the bootstrap declaration changed \(f7e04c8d31f5 → [0-9a-f]{12}\)$/)
+		expect(answer.staleDigestId).toBe('env-digest')
+	})
+
+	test('is due when the stored value is not a fingerprint, and never quotes it', async () => {
+		const answer = await gate([await digest('sha256:NOT-A-DIGEST-but-someones-text')])
+		expect(answer).toMatchObject({ due: true, reason: `${OWNED_BOOTSTRAP_DIGEST} is not a fingerprint`, staleDigestId: 'env-digest' })
+		expect(answer.reason).not.toContain('NOT-A')
+		// Upper-case hex and a short digest are not `ownedBootstrapFingerprint`'s form either.
+		expect((await gate([await digest(`sha256:${'A'.repeat(64)}`)])).reason).toBe(`${OWNED_BOOTSTRAP_DIGEST} is not a fingerprint`)
+		expect((await gate([await digest('sha256:abc')])).reason).toBe(`${OWNED_BOOTSTRAP_DIGEST} is not a fingerprint`)
 	})
 
 	test('is due when the digest reads as sensitive, whatever it holds', async () => {
 		const sensitive: ZeropsServiceEnv = { id: 'env-digest', key: OWNED_BOOTSTRAP_DIGEST, type: 'USER', sensitive: true }
-		expect(await gate([sensitive])).toMatchObject({ due: true, reason: `${OWNED_BOOTSTRAP_DIGEST} is not readable` })
+		expect(await gate([sensitive])).toMatchObject({ due: true, reason: `${OWNED_BOOTSTRAP_DIGEST} is not readable`, staleDigestId: 'env-digest' })
 	})
 
 	test('is due, with nothing to fingerprint, while the database service does not exist yet', async () => {
-		expect(await gate([await digest()], null)).toEqual({ due: true, reason: 'the database service shopdb does not exist yet', fingerprint: null })
+		expect(await gate([await digest()], null)).toEqual({
+			due: true,
+			reason: 'the database service shopdb does not exist yet',
+			fingerprint: null,
+			staleDigestId: null,
+		})
 	})
 })

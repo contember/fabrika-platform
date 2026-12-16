@@ -10,7 +10,7 @@
 // deploy's own bootstrap step (`runOwnedBootstrap`) against the same two services, in order: with a bootstrap that
 // creates both logins with `Bun.SQL` and connects as the migrating one (it runs and records its digest on the deploy
 // service), again unchanged (it skips and imports nothing), with an extra argument (it runs again and records the new
-// digest), with one that exits 1, and once more after it imported an `ob<run id>boot` itself with the step's own import
+// digest), with one that exits 1 (it removes that digest first and records none), and once more after it imported an `ob<run id>boot` itself with the step's own import
 // (its `FABRIKA_OWNED_BOOTSTRAP_OF` marker included), a leftover the step must recognise and delete first. The cases
 // build on each other's digest, so they run in this order. Each run that is due creates and deletes its own
 // `ob<run id>boot`. Afterwards it deletes, by id, only the services it created, a failed case included. It settles what
@@ -288,12 +288,13 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 	const fingerprintOf = (bootstrapCommand: string): Promise<string> =>
 		ownedBootstrapFingerprint({ bootstrap: bootstrapCommand, logins: LOGINS, database: { hostname: database, serviceId: databaseServiceId } })
 
-	/** The deploy service's digest record: present, plain, and its value. The digest is no secret. */
+	/** The deploy service's digest, when it holds one: plain, and its value. The digest is no secret. */
 	const storedDigest = async (): Promise<string | undefined> => {
 		const records = await api.listServiceEnv({ serviceId: deployServiceId, signal: AbortSignal.timeout(30_000) })
 		const record = records.find((candidate) => candidate.key === OWNED_BOOTSTRAP_DIGEST)
-		expect(record?.sensitive).toBe(false)
-		return record === undefined || record.sensitive ? undefined : record.content
+		if (record === undefined) return undefined
+		expect(record.sensitive).toBe(false)
+		return record.sensitive ? undefined : record.content
 	}
 
 	test('runs on the first deploy and records its digest, skips an unchanged declaration, and runs a changed one again', async () => {
@@ -326,11 +327,12 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 		expect(await storedDigest()).toBe(second)
 	}, CASE_TIMEOUT_MS * 2 + SETUP_TIMEOUT_MS)
 
-	test('a bootstrap that exits 1 fails the step, relays no runtime line, records no digest, and its service is deleted too', async () => {
+	test('a bootstrap that exits 1 fails the step, relays no runtime line, leaves no digest, and its service is deleted too', async () => {
 		await expect(bootstrap(runtime('bun marker.ts && exit 1'))).rejects.toThrow('zerops: the database bootstrap failed')
 		expect(await exists(boot)).toBe(false)
 		expectBuildLinesWithoutMarker()
-		expect(await storedDigest()).toBe(await fingerprintOf('bun bootstrap.ts --again'))
+		// The earlier digest went before the import: the database may be ahead of it now.
+		expect(await storedDigest()).toBeUndefined()
 	}, CASE_TIMEOUT_MS)
 
 	test('deletes a leftover under the bootstrap hostname (its runtime, the marker) first, then runs on a service of its own', async () => {
@@ -346,7 +348,7 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 		created.push({ hostname: boot, id: leftover.id })
 		for (const process of leftover.processes) await waitForProcess({ api, processId: process.id, sleep: defaultSleep, signal, label: 'the leftover' })
 
-		// A declaration other than the stored one, so the run is due; the sweep runs before the gate either way.
+		// No digest is stored after the failed case, so the run is due; the sweep runs before the gate either way.
 		await bootstrap(runtime('bun bootstrap.ts'))
 		expect(lines).toContain(`  deleting ${boot}, the bootstrap service an interrupted deploy left`)
 		const own = created.at(-1)
