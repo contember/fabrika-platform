@@ -2,7 +2,8 @@
  * Deploy the Cloudflare runner executor out of band.
  *
  * Required environment: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN.
- * Optional: FABRIKA_CONTROL_ENV (defaults to prod).
+ * Optional: FABRIKA_CONTROL_ENV (defaults to prod), FABRIKA_CLOUDFLARE_NAME_PREFIX, and FABRIKA_CLOUDFLARE_TRACE_SAMPLING
+ * (unset deploys the runner with traces off, whatever the installation's workflow set).
  */
 
 import { deployCloudflareConfig, NAME_PREFIX_ENV, parseNamePrefix, RUNNER_ROLLOUT_GRACE_S } from '@fabrika/provider-cloudflare'

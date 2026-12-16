@@ -865,7 +865,9 @@ days and counted as observability usage
 request's full URL (the proxy's sign-in callback with its single-use code included), each D1 statement's text, each
 object SQL statement with its bound values (`cloudflare.durable_object.query.bindings`), so the application's data, and
 every outbound request's URL with its query, storage keys (KV, the object's key-value API, the Cache API), R2 object keys
-and metadata, and the caller's location and user agent. An existing installation picks the variable up after `init` is re-run (the workflow passes it)
+and metadata, and the caller's location and user agent. On Control that includes the GitHub App manifest code, in the
+callback's URL and in the conversion request's: until Control redeems it, the code converts into the App's private key
+and webhook secret. An existing installation picks the variable up after `init` is re-run (the workflow passes it)
 and an application deploy after the Control stage that follows.
 
 `FABRIKA_CLOUDFLARE_LOCATION_HINT`, another variable of the GitHub Environment, names where an application's files
