@@ -415,11 +415,10 @@ export const createZeropsApi = (options: ZeropsApiOptions): ZeropsApi => {
 					await request('find service', 'GET', `/service-stack-by-name/${projectId}/${encodeURIComponent(hostname)}`, { signal }),
 				)
 			} catch (error) {
-				// A missing service is an answer, not a failure; anything else propagates. The live platform
-				// says it as 400 `serviceStackNotFound` (docs/reference/zerops-platform.md), not as a 404.
-				if (error instanceof ZeropsApiError && (error.status === 404 || error.code === ZEROPS_SERVICE_STACK_NOT_FOUND)) {
-					return null
-				}
+				// A missing service is an answer, not a failure; anything else propagates. The live platform says it only
+				// as 400 `serviceStackNotFound` (docs/reference/zerops-platform.md); a 404 is some other layer's, such as
+				// a gateway's, and reading it as absent would let a claim over a live service be released.
+				if (error instanceof ZeropsApiError && error.code === ZEROPS_SERVICE_STACK_NOT_FOUND) return null
 				throw error
 			}
 		},

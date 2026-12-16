@@ -83,13 +83,22 @@ describe('Zerops API discovery', () => {
 		expect(urls).toEqual(['https://zerops.test/service-stack-by-name/project-1/notesapi'])
 	})
 
-	test('findService still treats a 404 as missing and lets every other refusal propagate', async () => {
+	test('findService reads no 404 as missing, and lets every other refusal propagate', async () => {
 		const notFound = createZeropsApi({
 			token: 'secret',
 			baseUrl: 'https://zerops.test',
 			fetchImpl: async () => jsonResponse({ error: { code: 'notFound', message: 'not found' } }, 404),
 		})
-		await expect(notFound.findService({ projectId: 'project-1', hostname: 'notesapi', signal: signal() })).resolves.toBeNull()
+		await expect(notFound.findService({ projectId: 'project-1', hostname: 'notesapi', signal: signal() })).rejects.toMatchObject({
+			name: 'ZeropsApiError',
+			status: 404,
+		})
+		const gateway = createZeropsApi({
+			token: 'secret',
+			baseUrl: 'https://zerops.test',
+			fetchImpl: async () => new Response('Not Found', { status: 404 }),
+		})
+		await expect(gateway.findService({ projectId: 'project-1', hostname: 'notesapi', signal: signal() })).rejects.toMatchObject({ status: 404 })
 
 		const forbidden = createZeropsApi({
 			token: 'secret',
