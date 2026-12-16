@@ -67,6 +67,16 @@ export function zeropsStartMinRam(execution: ZeropsLockedExecution): number | nu
 	return execution.databaseUrl === null && execution.owned === null ? null : ZEROPS_START_MIN_RAM_GB
 }
 
+/**
+ * The minimum RAM in GB the boot service of an application that owns its database starts with: the deploy service's
+ * declared minimum, and at least `ZEROPS_START_MIN_RAM_GB`, because its init command runs the application's code too.
+ */
+export function ownedBootMinRam(services: readonly { readonly [key: string]: JsonValue }[], deployService: string): number {
+	const scaling = services.find((candidate) => candidate['hostname'] === deployService)?.['verticalAutoscaling']
+	const declared = isMapping(scaling) ? scaling['minRam'] : undefined
+	return typeof declared === 'number' && declared > ZEROPS_START_MIN_RAM_GB ? declared : ZEROPS_START_MIN_RAM_GB
+}
+
 /** What a scanning application adds: ClamAV in the image with its first signatures, refreshed at start and daily. */
 const SCANNER_PACKAGE = 'clamav'
 const FRESHCLAM = 'sudo freshclam --stdout --quiet'
@@ -492,16 +502,21 @@ export function ownedAuthoredBuild(entry: { readonly [key: string]: JsonValue },
 
 const ownedScript = (lines: readonly string[]): readonly string[] => ['#!/bin/sh', 'set -eu', `cd ${RUNTIME_ROOT}`, ...lines]
 
+/** The package-replacement check of the application's pinned `@fabrika/check` (ADR-0098 rule 9). */
+const packageReplacementCheck = (checkRelease: string): string => {
+	const [, , check] = contractChecks(SOURCE_ROOT, checkRelease).checks
+	return check.command
+}
+
 /**
  * The build of an application that owns its database: its own build, then the package-replacement check of the pinned
  * `@fabrika/check` (ADR-0098 rule 9), then the platform's scripts. No authored command runs after the check.
  */
 export function ownedBuildCommands(execution: ZeropsLockedExecution, owned: ZeropsOwnedExecution): readonly string[] {
-	const [, , check] = contractChecks(SOURCE_ROOT, execution.checkRelease).checks
 	const { runtime } = owned
 	return [
 		runtime.build,
-		check.command,
+		packageReplacementCheck(execution.checkRelease),
 		'mkdir -p fabrika',
 		writeFileCommand(OWNED_MIGRATE_SCRIPT, ownedScript([`exec ${runtime.migrate}`])),
 		// The server holds the serving login only: the migrating login and every login password leave its environment.
@@ -589,8 +604,9 @@ const assertReferencesOnly = (envVariables: Readonly<Record<string, string>>, ho
 
 /**
  * The descriptor of the bootstrap's throwaway service, built from the same commit and authored setup as the deploy: the
- * application's build, then a script that runs `runtime.owned.bootstrap` as the one init command, so a failed bootstrap
- * fails the version. Its variables are Zerops references only: the PostgreSQL superuser and the deploy service's login
+ * application's build, the package-replacement check of the application's `@fabrika/check` release (`checkRelease`,
+ * ADR-0098 rule 9) before anything runs with the superuser, then a script that runs `runtime.owned.bootstrap` as the one
+ * init command, so a failed bootstrap fails the version. Its variables are Zerops references only: the PostgreSQL superuser and the deploy service's login
  * passwords, resolved inside the container. This is the only document that references the superuser.
  */
 export function renderOwnedBootstrapDescriptor(
@@ -598,6 +614,7 @@ export function renderOwnedBootstrapDescriptor(
 	setup: string | undefined,
 	deployService: string,
 	owned: ZeropsOwnedExecution,
+	checkRelease: string,
 ): PreparedZeropsDescriptor {
 	const { selected, entry } = selectedSetupEntry(contents, setup)
 	const authored = ownedAuthoredBuild(entry, selected)
@@ -614,9 +631,9 @@ export function renderOwnedBootstrapDescriptor(
 		build: {
 			base: [base],
 			...(authored.os === null ? {} : { os: authored.os }),
-			// No package-replacement check: the boot service serves nothing and is deleted once the bootstrap ran.
 			buildCommands: [
 				runtime.build,
+				packageReplacementCheck(checkRelease),
 				'mkdir -p fabrika',
 				// Not `exec`ed: the bootstrap may be a shell list, and as the last line its exit status is the script's.
 				writeFileCommand(OWNED_BOOTSTRAP_SCRIPT, ownedScript([runtime.bootstrap])),

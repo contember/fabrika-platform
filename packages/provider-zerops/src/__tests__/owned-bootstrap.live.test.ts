@@ -7,11 +7,13 @@
 //
 // WHAT IT DOES TO THE PROJECT. It imports a `postgresql:single@18` and an `alpine/bun@1.3` deploy service named
 // `ob<run id>*`, writes the two login passwords on the deploy service as SENSITIVE variables it generates, and runs the
-// deploy's own bootstrap step (`runOwnedBootstrap`) twice: once with a bootstrap that creates both logins with
-// `Bun.SQL` and connects as the migrating one, once with one that exits 1. Each run creates and deletes its own
-// `ob<run id>boot`. It deletes every service it created afterwards, a failed case included. It settles what the
-// reference documents leave UNVERIFIED: that a SENSITIVE variable of the deploy service resolves through a cross-service
-// reference inside the bootstrap's container.
+// deploy's own bootstrap step (`runOwnedBootstrap`) three times: once with a bootstrap that creates both logins with
+// `Bun.SQL` and connects as the migrating one, once with one that exits 1, and once more after it imported an
+// `ob<run id>boot` itself, as a leftover the step must delete first. Each run creates and deletes its own
+// `ob<run id>boot`. Afterwards it deletes, by id, only the services it created, a failed case included. It settles what
+// the reference documents leave UNVERIFIED: that a SENSITIVE variable of the deploy service resolves through a
+// cross-service reference inside the bootstrap's container. Both bootstraps print a marker their command does not
+// spell, and the relayed build log must not carry it: the runtime window, with the superuser, is never relayed.
 //
 // The token is read here and put in one header. No variable value is ever logged or asserted on.
 
@@ -19,7 +21,7 @@ import type { ProviderRunEvents } from '@fabrika/provider-contract'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createZeropsApi, waitForProcess, type ZeropsApi } from '../api'
 import { defaultSleep } from '../collaborators'
-import { renderOwnedBootstrapDescriptor, type ZeropsOwnedExecution } from '../execution'
+import { FABRIKA_CHECK_VERSION, renderOwnedBootstrapDescriptor, ZEROPS_START_MIN_RAM_GB, type ZeropsOwnedExecution } from '../execution'
 import { createZeropsArtifactSourceDescriptor } from '../manifest'
 import { type OwnedBootstrapRun, runOwnedBootstrap } from '../owned-bootstrap'
 import { generateLoginPassword, loginPasswordVariable, ownedBootHostname } from '../owned-database'
@@ -54,7 +56,7 @@ const RUN_PREFIX = 'ob'
 if (account === null) {
 	console.warn(
 		`owned-bootstrap.live.test.ts skipped: set ${TOKEN_VAR} and ${PROJECT_VAR} to run the database bootstrap against a real Zerops account — `
-			+ `it imports a throwaway PostgreSQL and a deploy service named ${RUN_PREFIX}*, runs the bootstrap twice (each on its own `
+			+ `it imports a throwaway PostgreSQL and a deploy service named ${RUN_PREFIX}*, runs the bootstrap three times (each on its own `
 			+ 'throwaway service), and deletes every service it created again',
 	)
 }
@@ -71,13 +73,23 @@ const CLEANUP_TIMEOUT_MS = 3 * 60 * 1000
 const LOGINS: ZeropsOwnedRuntime['logins'] = { migrate: 'obmigrator', serve: 'obruntime' }
 
 /**
- * The application's bootstrap: creates or updates both logins with the passwords it was handed, then connects as the
- * migrating login and runs `select 1`. Any failure exits non-zero. It prints no value.
+ * What both bootstraps print in their container. The script joins it at runtime, so no build command, which the build
+ * log shows, spells it: a relayed line that holds it came from the runtime window.
+ */
+const markerOf = (runId: string): string => `owned-bootstrap-runtime-${runId}`
+
+/** Prints the marker, joined at runtime. */
+const markerScript = (runId: string): string => `console.log(['owned', 'bootstrap', 'runtime', ${JSON.stringify(runId)}].join('-'))\n`
+
+/**
+ * The application's bootstrap: prints the marker, creates or updates both logins with the passwords it was handed, then
+ * connects as the migrating login and runs `select 1`. Any failure exits non-zero. It prints no value.
  */
 const bootstrapScript = (): string => {
 	const [migrateVariable, serveVariable] = [loginPasswordVariable(LOGINS.migrate), loginPasswordVariable(LOGINS.serve)]
 	return [
 		"import { SQL } from 'bun'",
+		"import './marker.ts'",
 		'',
 		'const required = (name) => {',
 		'\tconst value = process.env[name]',
@@ -113,21 +125,36 @@ const bootstrapScript = (): string => {
 	].join('\n')
 }
 
-const FILES: readonly ArchiveFile[] = [
+/**
+ * An application that owns its database: the boot build runs the package-replacement check, which holds an owned
+ * application to its contract and trusted packages only, so the bootstrap may use a database driver.
+ */
+const CONTRACT = [
+	"import { defineContract } from '@fabrika/app/contract'",
+	'',
+	"export const contract = defineContract({ app: 'probe', database: 'owned', dimensions: {}, actions: {}, roles: {} }, (c) => ({",
+	"\thealth: c.health('/health'),",
+	'}))',
+	'',
+].join('\n')
+
+const filesOf = (runId: string): readonly ArchiveFile[] => [
 	{ path: 'package.json', contents: `${JSON.stringify({ name: 'fabrika-owned-bootstrap-probe', private: true, type: 'module' }, null, 2)}\n` },
+	{ path: 'fabrika.contract.ts', contents: CONTRACT },
+	{ path: 'marker.ts', contents: markerScript(runId) },
 	{ path: 'bootstrap.ts', contents: bootstrapScript() },
 ]
 
 /** Uploads the probe archive to the reserved version, answering the coordinates it was asked for, as Control's source does. */
-const archiveSource: ZeropsSourcePort = {
+const archiveSource = (files: readonly ArchiveFile[]): ZeropsSourcePort => ({
 	resolve: () => Promise.reject(new Error('the live bootstrap resolves no repository')),
 	upload: async (input) => {
-		const uploaded = await fetch(input.uploadUrl, { method: 'PUT', body: probeArchive({ directoryEntries: true, files: FILES }), signal: input.signal })
+		const uploaded = await fetch(input.uploadUrl, { method: 'PUT', body: probeArchive({ directoryEntries: true, files }), signal: input.signal })
 		// Never the URL and never the body: both can carry the presigned credential.
 		if (!uploaded.ok) throw new Error(`owned-bootstrap.live: uploading the archive answered ${uploaded.status}`)
-		return { commitSha: input.commitSha, descriptorSha256: input.descriptorSha256, entryCount: FILES.length, expandedBytes: 0 }
+		return { commitSha: input.commitSha, descriptorSha256: input.descriptorSha256, entryCount: files.length, expandedBytes: 0 }
 	},
-}
+})
 
 const events: ProviderRunEvents = {
 	log: () => {},
@@ -140,21 +167,31 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 	const runId = newRunId()
 	const database = `${RUN_PREFIX}${runId}db`
 	const deployService = `${RUN_PREFIX}${runId}`
-	const created = [ownedBootHostname(deployService), deployService, database]
+	const boot = ownedBootHostname(deployService)
+	const planned = [boot, deployService, database]
+	const marker = markerOf(runId)
+	/** Every service this file created, by the id its import answered: teardown deletes these and nothing else. */
+	const created: { hostname: string; id: string }[] = []
 	let api: ZeropsApi
 
-	const lines: string[] = []
+	let lines: string[] = []
+	/** The step's own `imported <boot> (<id>)` line names the service it created. */
+	const recordImport = (line: string): void => {
+		const imported = /^ {2}imported ([a-z0-9]+) \(([A-Za-z0-9_-]+)\)$/.exec(line)
+		if (imported?.[1] !== undefined && imported[2] !== undefined) created.push({ hostname: imported[1], id: imported[2] })
+	}
 	const bootstrap = async (runtime: ZeropsOwnedRuntime): Promise<void> => {
+		lines = []
 		const contents = `zerops:\n  - setup: ${deployService}\n`
 		const owned: ZeropsOwnedExecution = { runtime, databaseHostname: database, migrateDatabaseUrl: '', serveDatabaseUrl: '' }
 		const signal = AbortSignal.timeout(CASE_TIMEOUT_MS)
 		const run: OwnedBootstrapRun = {
 			api,
-			source: archiveSource,
+			source: archiveSource(filesOf(runId)),
 			sleep: defaultSleep,
 			projectId: account?.projectId ?? '',
-			deployService: { hostname: deployService, type: 'alpine/bun@1.3' },
-			descriptor: renderOwnedBootstrapDescriptor(contents, undefined, deployService, owned),
+			deployService: { hostname: deployService, type: 'alpine/bun@1.3', minRam: ZEROPS_START_MIN_RAM_GB },
+			descriptor: renderOwnedBootstrapDescriptor(contents, undefined, deployService, owned, FABRIKA_CHECK_VERSION),
 			upload: {
 				name: `${deployService}-boot`,
 				repository: { owner: 'fabrika', name: 'owned-bootstrap-probe' },
@@ -167,6 +204,7 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 			deadlineMs: Date.now() + CASE_TIMEOUT_MS,
 			log: (line) => {
 				lines.push(line)
+				recordImport(line)
 				console.info(`owned-bootstrap.live:${line}`)
 			},
 		}
@@ -180,7 +218,7 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 		if (account === null) return
 		api = createZeropsApi({ token: account.token })
 		const signal = AbortSignal.timeout(SETUP_TIMEOUT_MS)
-		console.info(`owned-bootstrap.live: run ${runId} creates ${created.join(', ')} in the configured project`)
+		console.info(`owned-bootstrap.live: run ${runId} creates ${planned.join(', ')} in the configured project`)
 		const imported = await api.importServices({
 			projectId: account.projectId,
 			yaml: [
@@ -199,6 +237,7 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 			].join('\n'),
 			signal,
 		})
+		for (const service of imported.services) created.push({ hostname: service.name, id: service.id })
 		for (const process of imported.services.flatMap((service) => service.processes)) {
 			await waitForProcess({ api, processId: process.id, sleep: defaultSleep, signal, label: 'the import' })
 		}
@@ -213,34 +252,68 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 	afterAll(async () => {
 		if (account === null) return
 		const survivors: string[] = []
-		for (const hostname of created) {
-			// One name's failure must not cost the others their delete.
+		for (const { hostname, id } of created) {
+			// One service's failure must not cost the others their delete.
 			try {
 				const signal = AbortSignal.timeout(CLEANUP_TIMEOUT_MS)
-				const service = await api.findService({ projectId: account.projectId, hostname, signal })
-				if (service === null) continue
-				const process = await api.deleteService({ serviceId: service.id, signal })
+				const process = await api.deleteService({ serviceId: id, signal })
 				if (process !== null) await waitForProcess({ api, processId: process.id, sleep: defaultSleep, signal, label: `the deletion of ${hostname}` })
-				if (await exists(hostname)) survivors.push(hostname)
 			} catch (error) {
-				survivors.push(hostname)
+				survivors.push(`${hostname} (${id})`)
 				console.warn(`owned-bootstrap.live: could not delete ${hostname} — ${error instanceof Error ? error.name : 'unknown failure'}`)
 			}
 		}
-		console.info(`owned-bootstrap.live: cleaned up ${created.join(', ')}`)
+		console.info(`owned-bootstrap.live: cleaned up ${created.map(({ hostname }) => hostname).join(', ')}`)
 		if (survivors.length > 0) console.warn(`owned-bootstrap.live: STILL PRESENT, delete by hand — ${survivors.join(', ')}`)
-	}, CLEANUP_TIMEOUT_MS * 3)
+	}, CLEANUP_TIMEOUT_MS * 5)
+
+	/** The relayed build lines: present, so the marker's absence means something, and without the marker. */
+	const expectBuildLinesWithoutMarker = (): void => {
+		expect(lines.some((line) => line.startsWith('  │ '))).toBe(true)
+		expect(lines.filter((line) => line.includes(marker))).toEqual([])
+	}
 
 	const runtime = (bootstrap: string): ZeropsOwnedRuntime => ({ bootstrap, build: 'true', migrate: 'true', start: 'true', logins: LOGINS })
 
-	test('creates both logins with the passwords of the deploy service, and deletes its service', async () => {
+	test('creates both logins with the passwords of the deploy service, relays no runtime line, and deletes its service', async () => {
 		await bootstrap(runtime('bun bootstrap.ts'))
-		expect(await exists(ownedBootHostname(deployService))).toBe(false)
-		expect(lines).toContain(`  the bootstrap ran; ${ownedBootHostname(deployService)} is deleted`)
+		expect(await exists(boot)).toBe(false)
+		expect(lines).toContain(`  the bootstrap ran; ${boot} is deleted`)
+		expectBuildLinesWithoutMarker()
 	}, CASE_TIMEOUT_MS)
 
-	test('a bootstrap that exits 1 fails the step, and its service is deleted too', async () => {
-		await expect(bootstrap(runtime('exit 1'))).rejects.toThrow('zerops: the database bootstrap failed')
-		expect(await exists(ownedBootHostname(deployService))).toBe(false)
+	test('a bootstrap that exits 1 fails the step, relays no runtime line, and its service is deleted too', async () => {
+		await expect(bootstrap(runtime('bun marker.ts && exit 1'))).rejects.toThrow('zerops: the database bootstrap failed')
+		expect(await exists(boot)).toBe(false)
+		expectBuildLinesWithoutMarker()
 	}, CASE_TIMEOUT_MS)
+
+	test('deletes a leftover under the bootstrap hostname first, then runs on a service of its own', async () => {
+		const signal = AbortSignal.timeout(SETUP_TIMEOUT_MS)
+		const imported = await api.importServices({
+			projectId: account?.projectId ?? '',
+			yaml: [
+				'services:',
+				`  - hostname: ${boot}`,
+				'    type: alpine/bun@1.3',
+				'    envIsolation: service',
+				'    override: false',
+				'    startWithoutCode: true',
+				'',
+			]
+				.join('\n'),
+			signal,
+		})
+		const leftover = imported.services.find((service) => service.name === boot)
+		if (leftover === undefined) throw new Error('owned-bootstrap.live: the import did not report the leftover')
+		created.push({ hostname: boot, id: leftover.id })
+		for (const process of leftover.processes) await waitForProcess({ api, processId: process.id, sleep: defaultSleep, signal, label: 'the leftover' })
+
+		await bootstrap(runtime('bun bootstrap.ts'))
+		expect(lines).toContain(`  deleting ${boot}, the bootstrap service an interrupted deploy left`)
+		const own = created.at(-1)
+		expect(own?.hostname).toBe(boot)
+		expect(own?.id).not.toBe(leftover.id)
+		expect(await exists(boot)).toBe(false)
+	}, CASE_TIMEOUT_MS + SETUP_TIMEOUT_MS)
 })

@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseZeropsDescriptor } from '../descriptor'
-import { renderOwnedBootstrapDescriptor, type ZeropsOwnedExecution } from '../execution'
+import { ownedBootMinRam, renderOwnedBootstrapDescriptor, ZEROPS_START_MIN_RAM_GB, type ZeropsOwnedExecution } from '../execution'
 import { compileFabrikaManifest, createZeropsArtifactSourceDescriptor, zeropsArtifactCodec } from '../manifest'
 import { renderOwnedBootImportYaml } from '../owned-bootstrap'
 import { ownedBootHostname } from '../owned-database'
@@ -17,10 +17,13 @@ import { OWNED_CONTRACT, OWNED_RUNTIME } from './fixtures/owned'
 
 const OWNED: ZeropsOwnedExecution = { runtime: OWNED_RUNTIME, databaseHostname: 'shopdb', migrateDatabaseUrl: '', serveDatabaseUrl: '' }
 
+/** The application's own `@fabrika/check` release, which the deploy's build checks with too. */
+const CHECK_RELEASE = '0.9.0'
+
 describe("the bootstrap service's descriptor", () => {
-	test('builds the commit, runs the bootstrap as its one init command, and holds references only', () => {
+	test('builds the commit, checks its packages before the bootstrap is written, runs it as its one init command, and holds references only', () => {
 		const descriptor = 'zerops:\n  - setup: shopapi\n    build:\n      base: alpine/bun@1.4\n      os: alpine\n'
-		const rendered = renderOwnedBootstrapDescriptor(descriptor, undefined, 'shopapi', OWNED)
+		const rendered = renderOwnedBootstrapDescriptor(descriptor, undefined, 'shopapi', OWNED, CHECK_RELEASE)
 		expect(rendered.setup).toBe('shopapiboot')
 		expect(rendered.contents).toBe(
 			[
@@ -32,6 +35,7 @@ describe("the bootstrap service's descriptor", () => {
 				'      os: alpine',
 				'      buildCommands:',
 				'        - "bun install --frozen-lockfile && bun run build"',
+				'        - "cd /tmp && bun x --bun -p @fabrika/check@0.9.0 fabrika-check /build/source"',
 				'        - "mkdir -p fabrika"',
 				`        - "printf '%s\\\\n' '#!/bin/sh' 'set -eu' 'cd /var/www' 'bun run db:bootstrap' > fabrika/owned-bootstrap.generated.sh"`,
 				'      deployFiles:',
@@ -51,7 +55,7 @@ describe("the bootstrap service's descriptor", () => {
 	})
 
 	test('starts on the runtime of every contract application when the setup names no base', () => {
-		const rendered = renderOwnedBootstrapDescriptor('zerops:\n  - setup: shopapi\n', 'shopapi', 'shopapi', OWNED)
+		const rendered = renderOwnedBootstrapDescriptor('zerops:\n  - setup: shopapi\n', 'shopapi', 'shopapi', OWNED, CHECK_RELEASE)
 		const [setup] = arrayOf(parseZeropsDescriptor(rendered.contents).document['zerops'])
 		expect(mappingOf(mappingOf(setup)['build'])['base']).toEqual(['alpine/bun@1.3'])
 		expect(mappingOf(mappingOf(setup)['run'])['base']).toBe('alpine/bun@1.3')
@@ -59,7 +63,9 @@ describe("the bootstrap service's descriptor", () => {
 
 	test('refuses a variable that would hold anything but references to the database and the deploy service', () => {
 		// `${shop_db_…}` names the host `shop`, which is neither.
-		expect(() => renderOwnedBootstrapDescriptor('zerops:\n  - setup: shopapi\n', undefined, 'shopapi', { ...OWNED, databaseHostname: 'shop_db' }))
+		expect(() =>
+			renderOwnedBootstrapDescriptor('zerops:\n  - setup: shopapi\n', undefined, 'shopapi', { ...OWNED, databaseHostname: 'shop_db' }, CHECK_RELEASE)
+		)
 			.toThrow(
 				'zerops: the bootstrap variable `FABRIKA_BOOTSTRAP_DATABASE_URL` holds something other than references to the database and the deploy service',
 			)
@@ -80,9 +86,9 @@ describe("the bootstrap service's script", () => {
 		const rendered = renderOwnedBootstrapDescriptor('zerops:\n  - setup: shopapi\n', undefined, 'shopapi', {
 			...OWNED,
 			runtime: { ...OWNED_RUNTIME, bootstrap },
-		})
+		}, CHECK_RELEASE)
 		const setup = mappingOf(arrayOf(parseZeropsDescriptor(rendered.contents).document['zerops'])[0])
-		const write = arrayOf(mappingOf(setup['build'])['buildCommands'])[2]
+		const write = arrayOf(mappingOf(setup['build'])['buildCommands'])[3]
 		const [init] = arrayOf(mappingOf(setup['run'])['initCommands'])
 		if (typeof write !== 'string' || typeof init !== 'string') throw new Error('expected the script write and the init command')
 		const sh = (command: string): Promise<number> =>
@@ -101,7 +107,7 @@ describe("the bootstrap service's script", () => {
 
 describe("the bootstrap service's import", () => {
 	test('creates one isolated container of the deploy service type, and never adopts an existing service', () => {
-		expect(renderOwnedBootImportYaml('shopapi', 'alpine/bun@1.3')).toBe(
+		expect(renderOwnedBootImportYaml({ hostname: 'shopapi', type: 'alpine/bun@1.3', minRam: 0.25 })).toBe(
 			[
 				'services:',
 				'  - hostname: shopapiboot',
@@ -110,9 +116,22 @@ describe("the bootstrap service's import", () => {
 				'    override: false',
 				'    minContainers: 1',
 				'    maxContainers: 1',
+				'    verticalAutoscaling:',
+				'      minRam: 0.25',
 				'',
 			].join('\n'),
 		)
+	})
+
+	test("starts with the deploy service's declared minimum RAM, and never below what a started container needs", () => {
+		const services = (verticalAutoscaling?: JsonValue) => [{
+			hostname: 'shopapi',
+			type: 'alpine/bun@1.3',
+			...(verticalAutoscaling === undefined ? {} : { verticalAutoscaling }),
+		}]
+		expect(ownedBootMinRam(services(), 'shopapi')).toBe(ZEROPS_START_MIN_RAM_GB)
+		expect(ownedBootMinRam(services({ minRam: 0.125 }), 'shopapi')).toBe(ZEROPS_START_MIN_RAM_GB)
+		expect(ownedBootMinRam(services({ minRam: 1 }), 'shopapi')).toBe(1)
 	})
 })
 

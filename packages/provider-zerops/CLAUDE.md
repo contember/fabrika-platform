@@ -195,12 +195,15 @@ bun test
   applications only (`assertOwnedDatabaseNamesUnused`); never add them to the shared `assertAuthoredManagedName`, which
   would break older artifacts. No variable, import or deploy-service descriptor holds the superuser; a `cheap` namespace and
   a `dev` environment refuse it. The bootstrap is the deploy's `bootstrap-database` step (`src/owned-bootstrap.ts`), after
-  `write-service-env` and before `reserve-version`: it deletes a leftover `<deployService>boot` (of the deploy service's
-  type only), imports that service (`override: false`), builds the same commit on it with `renderOwnedBootstrapDescriptor`
-  (the ONLY document that references the superuser, as Zerops references), waits for the version, and deletes the service
-  on success, failure and cancel, never on a lost lease. It relays the build log only (`readBuildLog` without `since`): the
-  runtime log holds the bootstrap's output. The manifest refuses a deploy service over 21 characters and a declared
-  `<deployService>boot`. The run checkpoint does not change.
+  `write-service-env` and before `reserve-version`: it deletes a leftover `ownedBootHostname(deployService)` (the first
+  21 characters and `boot`, of any type: the registration claims that name, `namespace/claims.ts`), imports that service
+  (`override: false`, the deploy service's minimum RAM and at least `ZEROPS_START_MIN_RAM_GB`), builds the same commit on
+  it with `renderOwnedBootstrapDescriptor` (the package-replacement check before the bootstrap is written; the ONLY
+  document that references the superuser, as Zerops references), waits for the version under the run's deadline, and
+  deletes the id the import answered on success, failure and cancel, fenced by `events.boundary()` (which reads the lease
+  after a cancel too), never on a lost lease. It relays the build log only (`readBuildLog` without `since`): the runtime
+  log holds the bootstrap's output. Build and registration refuse a declared boot hostname; decode does not (ADR-0062).
+  The run checkpoint does not change.
 - **A contract build uploads its SPA source maps last, and never fails on them (backlog 36).** When Control hands
   `artifactUpload`, `write-service-env` writes its bearer as the SENSITIVE service variable
   `FABRIKA_SOURCE_MAP_UPLOAD_KEY` (and removes it from a run without one), and the generated build lifts it with

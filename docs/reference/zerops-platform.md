@@ -1587,30 +1587,53 @@ the superuser.
 
 **The bootstrap is a deploy step** (`bootstrap-database`, `packages/provider-zerops/src/owned-bootstrap.ts`). It runs
 after `write-service-env`, which creates the login passwords when they are absent, and before `reserve-version`, only
-when the approved contract owns its database:
+when the approved contract owns its database. Its service is `<boot>`: the deploy service's first 21 characters and
+`boot`, so it is always a Zerops hostname (`ownedBootHostname`).
 
-1. A leftover `<deployService>boot` (a run cut off before it deleted its own) is deleted. A service under that name of
-   another type than the deploy service stops the run instead: it is not the step's.
-2. It imports `<deployService>boot`, one container of the deploy service's type, `override: false`, so a service that
-   appears under the name meanwhile fails the import instead of being taken over.
+1. A leftover `<boot>` (a run cut off before it deleted its own) is deleted, whatever its type: the registration claims
+   the name, so whatever stands under it is this environment's.
+2. It imports `<boot>`, one container of the deploy service's type, `override: false`, so a service that appears under
+   the name meanwhile fails the import instead of being taken over. Its `verticalAutoscaling.minRam` is the deploy
+   service's declared minimum, and at least `ZEROPS_START_MIN_RAM_GB` (0.25 GB), because its init command runs the
+   application's code in a fresh container. The step keeps the id the import answered and deletes only that id.
 3. It reserves a version on it, uploads the deploy's own commit, and builds it with a generated descriptor
-   (`renderOwnedBootstrapDescriptor`, `packages/provider-zerops/src/execution.ts`): `runtime.owned.build`, then a script
-   whose last line is `runtime.owned.bootstrap`, run as the one init command, so a failed bootstrap fails the version.
+   (`renderOwnedBootstrapDescriptor`, `packages/provider-zerops/src/execution.ts`): `runtime.owned.build`, then the
+   package-replacement check of the application's `@fabrika/check` release, the same command the deploy's own build
+   runs (ADR-0098 rule 9), then a script whose last line is `runtime.owned.bootstrap`, run as the one init command, so a
+   failed bootstrap fails the version and a commit that replaces a trusted package never runs with the superuser.
    `run.start` is `zsc noop --silent`, with no port and no check. Its `run.envVariables` hold Zerops references only:
    `FABRIKA_BOOTSTRAP_DATABASE_URL` from `${<db>_superUser}` and `${<db>_superUserPassword}` on the direct port, and each
    `FABRIKA_DATABASE_<LOGIN>_PASSWORD` as `${<deployService>_FABRIKA_DATABASE_<LOGIN>_PASSWORD}`. No value reaches
    Control.
 4. It polls the version to `ACTIVE` or a terminal state and relays only its build log: its runtime log holds the
    bootstrap's output in an environment with the superuser, which Control cannot scrub because it never knows the value.
-5. It deletes the service and waits for the deletion, on success, failure and cancellation alike, so the deploy
-   service's version is reserved only after the boot service is gone. A lost lease deletes nothing (ADR-0044); the next
-   deploy's first point deletes it.
+   Every request ends by the run's deadline (a build-log read after 10 s, and it never fails the step), and a version
+   that turns `ACTIVE` after the deadline fails the step.
+5. It deletes the service it imported and waits for the deletion, on success, failure and cancellation alike, so the
+   deploy service's version is reserved only after the boot service is gone. The deletion has its own bound of 6
+   minutes, not the run's deadline. Before it, a step boundary reads the lease, because after a cancel the run's signal
+   cannot report a later lease loss: only a held lease deletes (ADR-0044).
+
+**The boot service's name is a claim.** `registrationResourceClaims` adds `service:<boot>` for an application that owns
+its database, so Control refuses the name to every other registration, every deploy asserts it, and `release-claims`
+keeps it while a `<boot>` exists. `fabrika app build` and registration refuse a manifest that declares `<boot>`; a stored
+artifact that does still decodes (ADR-0062). An environment of an owned application registered before the claim existed
+fails its next deploy with `application resource claim "service:<boot>" is missing or has another owner`; re-register
+it with `fabrika control apps environments put` (the same artifact), which takes the claim, or answers 409 when another
+registration already holds that name.
+
+**When a `<boot>` survives the step**, holding the superuser in its environment: the lease is lost before the deletion;
+the deletion fails or runs out of its 6 minutes (the step then fails and says so); the import request fails after the
+platform created the service, so no id names it; or the invocation stops inside the step, which Control settles
+without calling the provider, because the run has recorded no external id yet, so neither reconcile nor cancel reaches
+it. In each case the next deploy of the environment deletes it first. Deleting the environment does not delete it; the
+claim keeps `release-claims` from freeing the name while it exists.
 
 A failed bootstrap fails the deploy before a version is reserved. Its output was in the deleted service's runtime log,
 so debug it by running the bootstrap locally against a local PostgreSQL. The bootstrap creates or updates, so the step
 runs it on every deploy of the application, and a role the application changes reaches the database with its next
-deploy. The manifest of an owned application refuses a deploy service longer than 21 characters, so
-`<deployService>boot` fits Zerops' 25, and refuses a declared `<deployService>boot`.
+deploy. A bootstrap must stay compatible with the release currently serving: it runs before the new release activates,
+and its changes stay when the build or the migration then fails.
 
 To choose the login passwords instead of the generated ones, set both `FABRIKA_DATABASE_<LOGIN>_PASSWORD` variables,
 sensitive and as hex, before the first deploy; no deploy replaces one. A login password changed on the service reaches

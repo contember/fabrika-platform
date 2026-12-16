@@ -61,6 +61,7 @@ import {
 	zeropsProcessConnections,
 } from './database-budget'
 import {
+	ownedBootMinRam,
 	PLATFORM_TYPESCRIPT_VERSION,
 	renderLockedExecutionDescriptor,
 	renderOwnedBootstrapDescriptor,
@@ -985,13 +986,16 @@ export const storeTaggedBackup = async (input: {
 /**
  * Runs the bootstrap of a database the application owns on a throwaway service (`runOwnedBootstrap`), from the commit the
  * deploy builds. A failure fails the run before a version is reserved. The run's checkpoint stays the deploy's own: the
- * boot service is deleted within the step, and a leftover by the next deploy.
+ * boot service is deleted within the step, and a leftover by the next deploy. A bootstrap must stay compatible with the
+ * release currently serving: it runs before the new release activates, and its changes stay when the build or the
+ * migration then fails.
  */
 const bootstrapDatabase = async (env: StepEnv): Promise<void> => {
 	const { run, zerops, log, signal, dryRun } = env
 	const { artifact } = run
-	const owned = lockedExecutionFor(artifact, run, dryRun)?.owned ?? null
-	if (owned === null) throw new Error('zerops: bootstrap-database runs only for an application that owns its database')
+	const locked = lockedExecutionFor(artifact, run, dryRun)
+	const owned = locked?.owned ?? null
+	if (locked === null || owned === null) throw new Error('zerops: bootstrap-database runs only for an application that owns its database')
 	const hostname = artifact.target.deployService
 	const deployService = artifact.target.importDocument.services.find((service) => service.hostname === hostname)
 	if (deployService === undefined) throw new Error(`zerops: \`deployService: ${hostname}\` names no declared service`)
@@ -1011,8 +1015,8 @@ const bootstrapDatabase = async (env: StepEnv): Promise<void> => {
 		source: source.client,
 		sleep: zerops.sleep,
 		projectId: run.target.projectId,
-		deployService: { hostname, type: deployService.type },
-		descriptor: renderOwnedBootstrapDescriptor(contents, artifact.target.zeropsSetup, hostname, owned),
+		deployService: { hostname, type: deployService.type, minRam: ownedBootMinRam(artifact.target.importDocument.services, hostname) },
+		descriptor: renderOwnedBootstrapDescriptor(contents, artifact.target.zeropsSetup, hostname, owned, locked.checkRelease),
 		upload: {
 			name: source.runtime.runId,
 			repository: source.runtime.repository,
