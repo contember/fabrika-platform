@@ -24,7 +24,7 @@ export interface BackupRow {
 	object: string
 	/** The dump id: a UUIDv7 Control generates, which keys the dump in the environment's bucket; a restarted dump gets a new one. */
 	dump_id: string
-	/** `succeeded` only once the rehearsal passed. */
+	/** `succeeded` only once the rehearsal passed, or relies on an earlier one (`rehearsal_basis`). */
 	state: BackupState
 	/** A code once failed; never free text. */
 	error_code: string | null
@@ -282,8 +282,8 @@ export class BackupRepository {
 
 	/**
 	 * The environment's newest backup whose rehearsal passed, unless a later rehearsal failed, or began and never passed
-	 * (a recovery retired its operation): such a dump is rehearsed again until one passes. `null` when there is none, or when it recorded no schema digest (an
-	 * older Control's), which an older pass must not stand in for.
+	 * (a recovery retired its operation): such a dump is rehearsed again until one passes. `null` when there is none, or
+	 * when it recorded no schema digest (an older Control's), which an older pass must not stand in for.
 	 */
 	async rehearsalBasis(appId: string, env: string): Promise<RehearsalBasis | null> {
 		const row = await this.d1

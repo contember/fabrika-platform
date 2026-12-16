@@ -2971,10 +2971,11 @@ class OperationDriver {
 	}
 
 	/**
-	 * The passed rehearsal a daily backup may rely on instead of rehearsing: the environment's newest, with no failed
-	 * rehearsal after it, of a dump with the same DDL and migration ledger, passed within `REHEARSAL_INTERVAL_S`. A changed
-	 * schema is what can break an import of the same importer, so it is rehearsed at once; changed rows are rehearsed
-	 * at the next interval. `null` once the rehearsal began, or when the backup recorded no digest.
+	 * The passed rehearsal a daily backup may rely on instead of rehearsing: the environment's newest, with no rehearsal
+	 * after it that failed or began and did not pass, of a dump with the same DDL and migration ledger, passed within
+	 * `REHEARSAL_INTERVAL_S`. A changed schema is what can break an import of the same importer, so it is rehearsed at
+	 * once; changed rows are rehearsed at the next interval. `null` once the rehearsal began, or when the backup recorded
+	 * no digest.
 	 */
 	private async unchangedSchemaBasis(backup: BackupRow): Promise<RehearsalBasis | null> {
 		if (backup.rehearsal_step !== null || backup.schema_digest === null) return null
