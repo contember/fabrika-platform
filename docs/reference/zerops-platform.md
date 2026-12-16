@@ -1648,8 +1648,8 @@ declaration changes (point 2).
    cannot report a later lease loss: only a held lease deletes (ADR-0044).
 
 **The boot service's name is a claim.** `registrationResourceClaims` adds `service:<boot>` for an application that owns
-its database, so Control refuses the name to every other registration, every deploy asserts it, and `release-claims`
-keeps it while a `<boot>` exists. `fabrika app build` and registration refuse a manifest that declares `<boot>`; a stored
+its database, so Control refuses the name to every other registration, every deploy asserts it, and neither
+`release-claims` nor an environment delete frees it while a `<boot>` exists. `fabrika app build` and registration refuse a manifest that declares `<boot>`; a stored
 artifact that does still decodes (ADR-0062). An environment of an owned application registered before the claim existed
 fails its next deploy with `application resource claim "service:<boot>" is missing or has another owner`; re-register
 it with `fabrika control apps environments put` (the same artifact), which takes the claim, or answers 409 when another
@@ -1660,7 +1660,7 @@ the deletion fails or runs out of its 6 minutes (the step then fails and says so
 platform created the service, so no id names it; or the invocation stops inside the step, which Control settles
 without calling the provider, because the run has recorded no external id yet, so neither reconcile nor cancel reaches
 it. In each case the next deploy of the environment deletes it first, as the leftover it recognises (point 1). Deleting the environment does not delete it; the
-claim keeps `release-claims` from freeing the name while it exists.
+claim refuses the delete, and `release-claims`, naming it while it exists.
 
 A failed bootstrap fails the deploy before a version is reserved. Its output was in the deleted service's runtime log,
 so debug it by running the bootstrap locally against a local PostgreSQL. The bootstrap must create or update, because it

@@ -1,5 +1,5 @@
-// A claim outlives the services it names until the provider confirms them gone. Releasing it is the step between
-// deleting the resources at the provider and deleting the app environment, which a held claim refuses.
+// A claim outlives the services it names until the provider confirms them gone. Deleting the app environment (or its app)
+// releases it then, as `namespaces.releaseClaims` does alone; a claimed service that still exists refuses both.
 
 import type { AuthContext } from '@fabrika/auth'
 import type { ControlProvider, ProviderDeploymentNamespace, ProviderEnvelope } from '@fabrika/provider-contract'
@@ -25,9 +25,13 @@ interface AuditRecord {
 	metadata?: unknown
 }
 
-/** A provider whose claimed resources exist while `live` names them; `failure` makes the read-back throw. */
+/**
+ * A provider whose claimed resources exist while `live` names them, in the namespace `liveIn` names (any while null);
+ * `failure` makes the read-back throw.
+ */
 interface ProviderWorld {
 	live: Set<string>
+	liveIn: string | null
 	failure: Error | null
 	checked: string[][]
 }
@@ -47,7 +51,8 @@ const provider = (world: ProviderWorld, withCheck = true): ControlProvider => ({
 				claimedResources: (input) => {
 					world.checked.push([...input.resourceKeys])
 					if (world.failure !== null) return Promise.reject(world.failure)
-					return Promise.resolve(input.resourceKeys.map((resourceKey) => ({ resourceKey, exists: world.live.has(resourceKey) })))
+					const here = world.liveIn === null || world.liveIn === input.namespace.id
+					return Promise.resolve(input.resourceKeys.map((resourceKey) => ({ resourceKey, exists: here && world.live.has(resourceKey) })))
 				},
 			}
 			: {}),
@@ -96,7 +101,7 @@ for (const backend of backends) {
 		async function world(withCheck = true) {
 			opened = await backend.open()
 			const db = opened.repositories
-			const resources: ProviderWorld = { live: new Set(['service:notesapi', 'service:notesfiles']), failure: null, checked: [] }
+			const resources: ProviderWorld = { live: new Set(['service:notesapi', 'service:notesfiles']), liveIn: null, failure: null, checked: [] }
 			const audits: AuditRecord[] = []
 			const auth: AuthContext = {
 				ok: true,
@@ -313,6 +318,188 @@ for (const backend of backends) {
 			expect((await w.call('namespaces.releaseClaims', { namespaceId: 'missing', appId: 'notes', env: 'dev' })).status).toBe(404)
 			expect(await w.claims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
 		}, WORLD_TEST_TIMEOUT_MS)
+
+		describe('deleting an environment or an app releases the claims the provider confirms gone', () => {
+			const releases = (audits: readonly AuditRecord[]) => audits.filter((audit) => audit.action === 'namespace.claims.release')
+
+			/** `notes@prod` registered in a second namespace `prod`, holding `service:notesapi` and `service:notesfiles` there. */
+			async function withProd(w: Awaited<ReturnType<typeof world>>) {
+				await w.db.registry.createDeploymentNamespace({
+					id: 'prod',
+					env: 'prod',
+					provider: 'harbor',
+					exclusiveAppId: null,
+					providerTargetJson: JSON.stringify(target('project-2')),
+					state: 'ready',
+				})
+				await w.db.registry.createNamespaceResourceClaim({ namespaceId: 'prod', resourceKey: 'service:proxy', ownerAppId: null, ownerEnv: null })
+				const registered = await w.call('apps.environments.put', {
+					appId: 'notes',
+					env: 'prod',
+					environment: {
+						namespaceId: 'prod',
+						target: target('project-2'),
+						artifact: { provider: 'harbor', version: 1, payload: { image: 'registry.example/notes:v1' } },
+					},
+				})
+				expect(registered.status).toBe(200)
+				return async () => (await w.db.registry.listNamespaceResourceClaims('prod')).map((claim) => claim.resource_key)
+			}
+
+			test('with every claimed resource gone, the environment delete releases its claims and deletes it, under app.manage alone', async () => {
+				const w = await world()
+				w.resources.live.clear()
+				const appManager: ControlRpcDeps = { ...w.deps, auth: { ...w.deps.auth, can: (action) => action !== 'namespace.manage' } }
+
+				const deleted = await w.call('apps.environments.delete', { appId: 'notes', env: 'dev' }, appManager)
+
+				expect(deleted.status).toBe(200)
+				expect(await w.db.registry.getAppEnv('notes', 'dev')).toBeNull()
+				expect(await w.claims()).toEqual(['service:proxy'])
+				expect(w.audits.slice(-2)).toEqual([
+					expect.objectContaining({
+						action: 'namespace.claims.release',
+						resourceId: 'dev',
+						metadata: expect.objectContaining({ appId: 'notes', env: 'dev', released: ['service:notesapi', 'service:notesfiles'] }),
+					}),
+					expect.objectContaining({ action: 'app.env.delete', resourceId: 'notes/dev' }),
+				])
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('a claimed resource that still exists refuses the environment delete naming it, and releases and deletes nothing', async () => {
+				const w = await world()
+				w.resources.live.delete('service:notesapi')
+
+				const refused = await w.call('apps.environments.delete', { appId: 'notes', env: 'dev' })
+
+				expect(refused.status).toBe(409)
+				expect(await refused.json()).toEqual({
+					error: 'app env notes/dev still has service:notesfiles in deployment namespace dev; delete it at the provider first, fabrika deletes none',
+				})
+				expect(await w.db.registry.getAppEnv('notes', 'dev')).not.toBeNull()
+				expect(await w.claims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
+				expect(w.audits.filter((audit) => audit.action === 'namespace.claims.release' || audit.action === 'app.env.delete')).toEqual([])
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('a provider that cannot confirm refuses the environment delete and releases nothing', async () => {
+				const w = await world()
+				w.resources.live.clear()
+				w.resources.failure = new ProviderNamespaceError('zerops: get project failed (403)', 'insufficientPermissions', false)
+
+				const failed = await w.call('apps.environments.delete', { appId: 'notes', env: 'dev' })
+
+				expect(failed.status).toBe(502)
+				const body: { error: string } = await failed.json()
+				expect(body.error).toContain('could not confirm that the claimed resources are gone')
+				expect(await w.db.registry.getAppEnv('notes', 'dev')).not.toBeNull()
+				expect(await w.claims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
+				expect(releases(w.audits)).toEqual([])
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('a provider without a read-back refuses the environment delete, naming the claims', async () => {
+				const w = await world(false)
+
+				const refused = await w.call('apps.environments.delete', { appId: 'notes', env: 'dev' })
+
+				expect(refused.status).toBe(409)
+				expect(await refused.json()).toEqual({
+					error: 'app env notes/dev still holds deployment namespace resource claims: dev (service:notesapi, service:notesfiles); '
+						+ 'provider harbor cannot confirm that a claimed resource is gone, so it releases no claim',
+				})
+				expect(await w.db.registry.getAppEnv('notes', 'dev')).not.toBeNull()
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('a protected environment deleted by a caller without access.approve is refused before any claim is released', async () => {
+				const w = await world()
+				w.resources.live.clear()
+				const lease = await acquireLease(w.db.registry.namespaceLocks(), runLeaseKey('notes', 'dev'))
+				if (lease === null) throw new Error('the run lease is free while no run holds it')
+				expect(await w.db.registry.setAppEnvProtected('notes', 'dev', true, undefined, undefined, lease.fence())).not.toBeNull()
+				await lease.release()
+				const noApprover: ControlRpcDeps = { ...w.deps, auth: { ...w.deps.auth, can: (action) => action !== 'access.approve' } }
+
+				const refused = await w.call('apps.environments.delete', { appId: 'notes', env: 'dev' }, noApprover)
+
+				expect(refused.status).toBe(403)
+				expect(await refused.json()).toEqual({ error: 'environment `dev` is protected; deleting it takes `access.approve`' })
+				expect(w.resources.checked).toEqual([])
+				expect(await w.claims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
+				expect(await w.db.registry.getAppEnv('notes', 'dev')).not.toBeNull()
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('a run in flight refuses the environment delete before the provider is asked', async () => {
+				const w = await world()
+				w.resources.live.clear()
+				await w.db.runs.createRun({ id: 'run-1', appId: 'notes', env: 'dev', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:operator' })
+
+				const refused = await w.call('apps.environments.delete', { appId: 'notes', env: 'dev' })
+
+				expect(refused.status).toBe(409)
+				expect(await refused.json()).toEqual({
+					error: 'app env notes/dev has a run that is pending, running or waiting for approval; let it end or refuse it before releasing its claims',
+				})
+				expect(w.resources.checked).toEqual([])
+				expect(await w.db.registry.getAppEnv('notes', 'dev')).not.toBeNull()
+				expect(await w.claims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('with every claimed resource gone in each namespace, the app delete releases every claim and deletes the app', async () => {
+				const w = await world()
+				const prodClaims = await withProd(w)
+				w.resources.live.clear()
+
+				const deleted = await w.call('apps.delete', { appId: 'notes' })
+
+				expect(deleted.status).toBe(200)
+				expect(await w.db.registry.getApp('notes')).toBeNull()
+				expect(await w.claims()).toEqual(['service:proxy'])
+				expect(await prodClaims()).toEqual(['service:proxy'])
+				expect(releases(w.audits).map((audit) => audit.resourceId).sort()).toEqual(['dev', 'prod'])
+				expect(w.audits.at(-1)).toEqual(expect.objectContaining({ action: 'app.delete', resourceId: 'notes' }))
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('one resource still existing in any namespace refuses the app delete, and no namespace releases anything', async () => {
+				const w = await world()
+				const prodClaims = await withProd(w)
+				// The two namespaces hold services under the same names; only prod's project still has one.
+				w.resources.live = new Set(['service:notesfiles'])
+				w.resources.liveIn = 'prod'
+
+				const refused = await w.call('apps.delete', { appId: 'notes' })
+
+				expect(refused.status).toBe(409)
+				expect(await refused.json()).toEqual({
+					error: 'app notes still has service:notesfiles in deployment namespace prod; delete it at the provider first, fabrika deletes none',
+				})
+				expect(await w.db.registry.getApp('notes')).not.toBeNull()
+				expect(await w.claims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
+				expect(await prodClaims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
+				expect(releases(w.audits)).toEqual([])
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('a provider that cannot confirm, or a run in flight in one environment, refuses the app delete and releases nothing', async () => {
+				const w = await world()
+				const prodClaims = await withProd(w)
+				w.resources.live.clear()
+				w.resources.failure = new ProviderNamespaceError('zerops: get project failed (403)', 'insufficientPermissions', false)
+				expect((await w.call('apps.delete', { appId: 'notes' })).status).toBe(502)
+
+				w.resources.failure = null
+				w.resources.checked = []
+				await w.db.runs.createRun({ id: 'run-1', appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:operator' })
+				const refused = await w.call('apps.delete', { appId: 'notes' })
+				expect(refused.status).toBe(409)
+				expect(await refused.json()).toEqual({
+					error: 'app env notes/prod has a run that is pending, running or waiting for approval; let it end or refuse it before releasing its claims',
+				})
+				expect(w.resources.checked).toEqual([])
+
+				expect(await w.db.registry.getApp('notes')).not.toBeNull()
+				expect(await w.claims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
+				expect(await prodClaims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
+				expect(releases(w.audits)).toEqual([])
+			}, WORLD_TEST_TIMEOUT_MS)
+		})
 
 		test('a provider without a read-back releases no claim', async () => {
 			const w = await world(false)

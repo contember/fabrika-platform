@@ -27,9 +27,9 @@ IAM is not told either:
 
 The use cases (`packages/control/src/api/registry/apps.ts:48-66`, `environments.ts:148-166`) audit, notify the
 catalog and republish namespace proxies, and call nothing in IAM. This hits Cloudflare and the local stack on every
-delete; on Zerops a delete is refused with 409 while the environment holds namespace resource claims
-(`assertNoHeldResourceClaims`), until `fabrika control namespaces release-claims` releases them, which it does only once the
-provider confirms each claimed resource gone.
+delete; on Zerops a delete of an environment that holds namespace resource claims releases them first
+(`releaseClaimsBeforeDelete`), which it does only once the provider confirms each claimed resource gone, and is refused
+with 409 otherwise.
 
 ## Approach / acceptance
 

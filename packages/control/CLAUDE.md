@@ -807,13 +807,15 @@ other environment, before the provider prepares anything, and the write maps a r
   place (the row is already the truth); a namespace whose proxy is busy is no failure, since the busy republish already
   queued its reconcile, and `reconcile` still queues the provider mutation when its own
   republish fails. Never log the IAM key or the manifest.
-  **A CLAIMED environment is refused, not deleted**: `namespace_resource_claims (owner_app_id, owner_env)`
-  is `ON DELETE RESTRICT` and every Zerops app env acquires claims, so `deleteApp` / `deleteAppEnv` READ the
-  held claims first and answer 409 naming each namespace and its resource keys — before the row is touched,
-  audited, or the hook runs. The republish is therefore reachable only for an environment holding no claims
-  until claim release is decided — releasing them is a USER decision, not a fix: fabrika deletes no provider
-  resource (ADR-0034), so a freed name makes an orphaned service adoptable by the next app, carrying its old
-  secrets.
+  **A CLAIMED environment is deleted only once its claimed resources are gone**: `namespace_resource_claims
+  (owner_app_id, owner_env)` is `ON DELETE RESTRICT` and every Zerops app env acquires claims, so `deleteApp` /
+  `deleteAppEnv` run every other refusal first, then `releaseClaimsBeforeDelete` (`api/registry/apps.ts`): the core of
+  `namespaces.releaseClaims` (`releaseGoneResourceClaims`: run leases, no run in flight, namespace leases, the provider's
+  `claimedResources`) releases them all, audited `namespace.claims.release`, or refuses — 409 naming each live resource,
+  502 when the read-back fails, 409 naming the claims for a provider without one — before the row is touched or the
+  hook runs. It needs only the delete's `app.manage`: fabrika deletes no provider resource (ADR-0034), and a name freed
+  only over a resource the provider confirmed gone makes nothing adoptable. Never release a claim the provider did not
+  confirm gone, here or anywhere: a freed name over a live service hands it to the next app with its old secrets.
 - **Every namespace mutation hands the provider the installation's client logo** (ADR-0066,
   `src/installation-brand.ts`). IAM keeps it; Control reads it with the provisioning key (`iamBrandSource`, wired by
   `installationBrandDeps` when `FABRIKA_IAM_ISSUER` and `FABRIKA_IAM_PROVISIONING_KEY` are set) inside each provider

@@ -551,6 +551,18 @@ export interface DeploymentNamespaceDetailDto extends DeploymentNamespaceDto {
 	 * point is not published yet.
 	 */
 	readonly hosts?: readonly DeploymentNamespaceHostDto[]
+	/** The resource names each application environment reserves here, by environment. Absent from an older Control. */
+	readonly claims?: readonly DeploymentNamespaceClaimsDto[]
+}
+
+/**
+ * The resource names one application environment reserves in a namespace. `namespaces.releaseClaims` frees them once the
+ * provider confirms each resource gone; deleting the environment does the same on its own.
+ */
+export interface DeploymentNamespaceClaimsDto {
+	readonly appId: string
+	readonly env: string
+	readonly resourceKeys: readonly string[]
 }
 
 /** One host a namespace serves, and the application environment whose domain already takes it. */

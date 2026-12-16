@@ -261,9 +261,10 @@ the provider resources it stopped tracking. \`namespaces update --proxy-source=c
 proxy to the source this control plane deploys new placements from — a placement keeps the one it was created
 with until you do — and queues the reconcile that rebuilds the proxy from it; a \`failed\` placement accepts it.
 
-\`namespaces release-claims\` frees the resource names one app environment holds in a placement, which an
-environment or app delete otherwise refuses over. Delete those resources at the provider first: the release
-reads each one back and refuses, naming it, while any still exists. It prints one released key per line.
+\`namespaces release-claims\` frees the resource names one app environment holds in a placement. Delete those
+resources at the provider first: the release reads each one back and refuses, naming it, while any still exists.
+It prints one released key per line. Deleting the environment or its app does the same release by itself, under
+the delete's own permission, so this is needed only to free the names of an environment that stays.
 
 ${DUMP_USAGE}
 

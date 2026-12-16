@@ -6,7 +6,7 @@ import { anonymousSourceRefusal, ownerConnectionBinding } from '../../github/con
 import { SourceFailure } from '../../github/source/failure'
 import { normalizeRepoUrl, parseGitHubRepo } from '../../github/triggers/push-event'
 import { fail } from '../domain'
-import { syncChangedNamespaceProxies } from '../namespaces'
+import { releaseGoneResourceClaims, type ResourceClaimOwner, syncChangedNamespaceProxies } from '../namespaces'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertAppEnvironmentPart } from './validation'
 
@@ -97,10 +97,10 @@ export async function updateAppUseCase(c: RegistryUseCaseContext, id: string, in
 }
 
 export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): Promise<OkResponse> {
-	assertNoHeldResourceClaims(`app ${id}`, await c.repositories.registry.listNamespaceResourceClaimsForApp(id))
 	const envs = await c.repositories.registry.listAppEnvs(id)
 	await assertNoDevSandboxes(c, envs)
 	requireHumanForProtectedDelete(c.auth, c.admission, envs)
+	await releaseClaimsBeforeDelete(c, `app ${id}`, await c.repositories.registry.listNamespaceResourceClaimsForApp(id))
 	// Read the routed namespaces BEFORE the delete: afterwards the rows that name them are gone.
 	const namespaceIds = routedNamespaceIds(envs)
 	try {
@@ -288,20 +288,37 @@ function repoOwnerChanged(currentRepoUrl: string, nextRepoUrl: string): boolean 
 }
 
 /**
- * Refuse a delete a resource claim holds, naming what holds it. Releasing the claim is a user decision:
- * fabrika deletes no provider resource (ADR-0034), so a freed name makes the orphaned live service
- * adoptable by the next app, carrying its old secrets.
+ * Release the resource claims a delete would otherwise be refused over (`ON DELETE RESTRICT`), but only once the provider
+ * confirms every claimed resource gone; a resource that still exists, or a provider that cannot tell, refuses the delete
+ * and releases nothing. Fabrika deletes no provider resource (ADR-0034), so a freed name over a live service would make
+ * it adoptable by the next app with its old secrets; a name whose resource is gone frees nothing anyone could adopt,
+ * which is why the delete's own `app.manage` suffices here and `namespace.manage` guards only the standalone release.
  */
-export function assertNoHeldResourceClaims(subject: string, claims: readonly NamespaceResourceClaimRow[]): void {
+export async function releaseClaimsBeforeDelete(
+	c: RegistryUseCaseContext,
+	subject: string,
+	claims: readonly NamespaceResourceClaimRow[],
+): Promise<void> {
 	if (claims.length === 0) return
-	const byNamespace = new Map<string, string[]>()
-	for (const claim of claims) {
-		const keys = byNamespace.get(claim.namespace_id) ?? []
-		keys.push(claim.resource_key)
-		byNamespace.set(claim.namespace_id, keys)
+	if (c.provider.namespaces?.claimedResources === undefined) {
+		const byNamespace = new Map<string, string[]>()
+		for (const claim of claims) {
+			const keys = byNamespace.get(claim.namespace_id) ?? []
+			keys.push(claim.resource_key)
+			byNamespace.set(claim.namespace_id, keys)
+		}
+		const held = [...byNamespace].map(([namespaceId, keys]) => `${namespaceId} (${keys.join(', ')})`).join(', ')
+		fail(
+			409,
+			`${subject} still holds deployment namespace resource claims: ${held}; provider ${c.provider.id} cannot confirm that a claimed resource is gone, so it releases no claim`,
+		)
 	}
-	const held = [...byNamespace].map(([namespaceId, keys]) => `${namespaceId} (${keys.join(', ')})`).join(', ')
-	fail(409, `${subject} still holds deployment namespace resource claims: ${held}`)
+	const owners = new Map<string, ResourceClaimOwner>()
+	for (const claim of claims) {
+		if (claim.owner_app_id === null || claim.owner_env === null) continue
+		owners.set(`${claim.owner_app_id}/${claim.owner_env}`, { appId: claim.owner_app_id, env: claim.owner_env })
+	}
+	await releaseGoneResourceClaims(c, subject, [...owners.values()])
 }
 
 /**

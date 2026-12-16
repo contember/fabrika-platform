@@ -228,10 +228,8 @@ provider resource inside one namespace. Its key is
   `fabrika control namespaces reconcile --namespace=<id>` does.
 - Omitted claims are retained. A pre-deploy namespace move therefore leaves a
   historical reservation in the old namespace.
-- A claim outlives its owner's deletion. Deleting an application or an
-  application environment that still holds one answers **409**, naming the
-  namespace and the resource keys that hold it. The delete does not release it:
-  fabrika deletes no provider resource
+- A claim outlives the resource it names, and is released only once the
+  provider confirms that resource gone: fabrika deletes no provider resource
   ([ADR-0034](../decisions/0034-the-control-plane-creates-the-projects-it-owns.md)),
   so freeing the name over a live service would make that service adoptable by
   the next application, carrying its old secrets.
@@ -242,23 +240,46 @@ An operator removes an application environment from a namespace in this order:
 
 1. Delete its resources at the provider (for Zerops, the services, or the whole
    project of an exclusive namespace). Fabrika deletes none.
-2. `fabrika control namespaces release-claims --namespace=<id> --app=<id> --env=<name>`
-   (`namespaces.releaseClaims`, behind `namespace.manage`). Control takes the
-   environment's run lease, refuses with **409** while another operation holds
-   it or a run of the environment is pending, running or awaiting approval,
-   and then, under the namespace lease, asks the provider's
-   `claimedResources` whether each claimed resource still exists. A deploy
-   releases the namespace lease before its provider deploy, so the run lease is
-   what keeps a service from being recreated meanwhile. It
-   releases the owner's claims only when every one is confirmed gone; one that
-   exists is refused with **409** naming it, and a read-back that fails (a
-   forbidden project, an unknown key, an outage) is **502** and releases
-   nothing. The namespace's own claims are never touched. The release is
-   audited as `namespace.claims.release` with the released keys.
-3. `apps.environments.delete`, then, when the namespace is empty and no longer
-   wanted, `fabrika control namespaces remove --namespace=<id>`.
+2. Delete the environment (`apps.environments.delete`, the console's Delete
+   environment) or its application (`apps.delete`). A delete whose environment
+   holds claims releases them first, exactly as the release below does, and
+   only then deletes. A claimed resource that still exists refuses the delete
+   with **409** naming it and the namespace, a read-back that fails is **502**,
+   and either releases and deletes nothing. An application's delete releases
+   the claims of all its environments, or none. Every other refusal of the
+   delete (a dev sandbox, a protected environment without a person) comes
+   before the release. When the release went through and the delete itself is
+   then refused (another operation took the environment meanwhile), the
+   claims stay released and a retry deletes.
+3. When the namespace is empty and no longer wanted,
+   `fabrika control namespaces remove --namespace=<id>`.
 
-A provider without `claimedResources` releases no claim. Cloudflare has no
+The release on its own is
+`fabrika control namespaces release-claims --namespace=<id> --app=<id> --env=<name>`
+(`namespaces.releaseClaims`, behind `namespace.manage`; the console's namespace
+page lists each environment's reserved names with a Release action). It frees
+the names of an environment that stays. Control takes the environment's run
+lease, refuses with **409** while another operation holds it or a run of the
+environment is pending, running or awaiting approval, and then, under the
+namespace lease, asks the provider's `claimedResources` whether each claimed
+resource still exists. A deploy releases the namespace lease before its
+provider deploy, so the run lease is what keeps a service from being recreated
+meanwhile. It releases the owner's claims only when every one is confirmed
+gone; one that exists is refused with **409** naming it, and a read-back that
+fails (a forbidden project, an unknown key, an outage) is **502** and releases
+nothing. The namespace's own claims are never touched. The release is audited
+as `namespace.claims.release` with the released keys; a delete that releases
+audits the same row before its own.
+
+A delete releases under the delete's own permission (`app.manage` at the
+application), not `namespace.manage`: it frees only names whose resources the
+provider confirmed gone, so it makes nothing adoptable, and it frees only the
+deleted environment's own names. An environment whose names are released and
+that stays registered has its next deploy refused (`application resource claim
+"<key>" is missing`) until a put acquires them again.
+
+A provider without `claimedResources` releases no claim, so on it a delete of a
+claimed environment is refused with **409** naming the claims. Cloudflare has no
 deployment namespaces, so it holds no claim to release. On Zerops a claimed
 `service:<hostname>` is gone when the namespace's project reads
 `projectNotFound` (a deleted project), or when the project exists and has no
@@ -351,11 +372,10 @@ one keeps both its place in the project and the environment's claim on it: a put
 `release-claims` releases an environment's claims only when every one of its services is gone. The steps that converge:
 
 1. Dump the data the environment's services hold, then delete all of them in Zerops. Fabrika deletes none.
-2. `fabrika control namespaces release-claims --namespace=<id> --app=<id> --env=<name>` (see
-   [Releasing a claim](#releasing-a-claim)).
-3. `apps.environments.delete`. Its keys, proxy secret, backup records and workspaces go with it; a protected
-   environment needs a human, and its protection is kept for the next one of the same name.
-4. `fabrika control apps environments put` with a manifest that names the services anew, then deploy and restore the
+2. `apps.environments.delete`, which releases the claims once Zerops confirms the services gone (see
+   [Releasing a claim](#releasing-a-claim)). Its keys, proxy secret, backup records and workspaces go with it; a
+   protected environment needs a human, and its protection is kept for the next one of the same name.
+3. `fabrika control apps environments put` with a manifest that names the services anew, then deploy and restore the
    data.
 
 ## Zerops lifecycle and routing
