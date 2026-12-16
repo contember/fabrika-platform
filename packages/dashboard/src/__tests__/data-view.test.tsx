@@ -117,6 +117,7 @@ const backup = (id: string, overrides: Partial<DataBackupDto> = {}): DataBackupD
 	tables: 12,
 	rehearsal: 'passed',
 	rehearsalCode: null,
+	rehearsalBasis: null,
 	rehearsalPassedAt: 1_790_000_060,
 	rehearsalStale: false,
 	expired: false,
@@ -755,7 +756,7 @@ describe('backups', () => {
 	})
 
 	test('a skipped rehearsal reads with the date of the rehearsal it relies on, and an old one is flagged', () => {
-		const fresh = backup('bk-2', { rehearsal: 'skipped', rehearsalPassedAt: 1_790_000_060 })
+		const fresh = backup('bk-2', { rehearsal: 'pending', rehearsalBasis: 'bk-1', rehearsalPassedAt: 1_790_000_060 })
 		const html = markup(holding(['data.read']), undefined, undefined, backupPage([fresh]))
 		expect(html).toContain('skipped')
 		expect(html).toContain(`schema unchanged since the rehearsal of ${fmtDate(1_790_000_060)}`)

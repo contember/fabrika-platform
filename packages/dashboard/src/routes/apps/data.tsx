@@ -1337,8 +1337,10 @@ function BackupsTable({ page, daily, reachable }: { page: CursorList<DataBackupD
 						<td className="numeric">{backup.sizeBytes === null ? <span className="muted">none yet</span> : fmtBytes(backup.sizeBytes)}</td>
 						<td className="numeric">{backup.parts === null ? <span className="muted">none yet</span> : backup.parts}</td>
 						<td>
-							<Status lamp={rehearsalLamp(backup.rehearsal)}>{backup.rehearsal}</Status>
-							{backup.rehearsal === 'skipped' && backup.rehearsalPassedAt !== null && (
+							{backup.rehearsalBasis === null
+								? <Status lamp={rehearsalLamp(backup.rehearsal)}>{backup.rehearsal}</Status>
+								: <Status lamp="ok">skipped</Status>}
+							{backup.rehearsalBasis !== null && backup.rehearsalPassedAt !== null && (
 								<div className="muted small">schema unchanged since the rehearsal of {fmtDate(backup.rehearsalPassedAt)}</div>
 							)}
 							{backup.rehearsalStale && (
@@ -1617,7 +1619,6 @@ function modeLamp(mode: MaintenanceMode): Lamp {
 function rehearsalLamp(outcome: DataRehearsalOutcome): Lamp {
 	switch (outcome) {
 		case 'passed':
-		case 'skipped':
 			return 'ok'
 		case 'pending':
 			return 'idle'

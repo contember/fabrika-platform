@@ -270,9 +270,10 @@ const dataBackupSchema: z.ZodType<DataBackupDto, z.ZodTypeDef, unknown> = z.obje
 	// Absent from a Control before the export of a restore's rewound original.
 	rewound: z.boolean().default(false),
 	tableRows: z.array(z.object({ name: z.string(), rows: z.number().int().nonnegative() })).nullable().default(null),
-	rehearsal: z.enum(['pending', 'passed', 'failed', 'skipped']),
+	rehearsal: z.enum(['pending', 'passed', 'failed']),
 	rehearsalCode: z.string().regex(ERROR_CODE).nullable(),
 	// Absent from a Control before a daily backup could skip its rehearsal.
+	rehearsalBasis: z.string().uuid().nullable().default(null),
 	rehearsalPassedAt: z.number().int().nonnegative().nullable().default(null),
 	rehearsalStale: z.boolean().default(false),
 	expired: z.boolean(),
@@ -330,7 +331,7 @@ const backupLine = (backup: DataBackupDto): string =>
 		backup.sizeBytes === null ? '-' : String(backup.sizeBytes),
 		backup.parts === null ? '-' : String(backup.parts),
 		backup.tables === null ? '-' : String(backup.tables),
-		backup.rehearsal,
+		backup.rehearsalBasis === null ? backup.rehearsal : 'skipped',
 		backup.rehearsalCode ?? '-',
 		backup.errorCode ?? '-',
 		backup.expired ? 'expired' : '-',

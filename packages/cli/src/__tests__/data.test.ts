@@ -489,6 +489,7 @@ const BACKUP: DataBackupDto = {
 	tableRows: [{ name: 'notes', rows: 3 }],
 	rehearsal: 'passed',
 	rehearsalCode: null,
+	rehearsalBasis: null,
 	rehearsalPassedAt: 1_761_307_260,
 	rehearsalStale: false,
 	expired: false,
@@ -514,7 +515,8 @@ describe('env backups', () => {
 		const skipped: DataBackupDto = {
 			...BACKUP,
 			id: '0192c4a0-0000-7000-8000-0000000000d1',
-			rehearsal: 'skipped',
+			rehearsal: 'pending',
+			rehearsalBasis: BACKUP.id,
 			rehearsalPassedAt: 1_758_715_200,
 			rehearsalStale: true,
 		}
@@ -554,6 +556,7 @@ describe('env backups', () => {
 			const item of [
 				{ ...BACKUP, rehearsal: 'abandoned' },
 				{ ...BACKUP, rehearsalPassedAt: -1 },
+				{ ...BACKUP, rehearsalBasis: 'not-a-uuid' },
 				{ ...BACKUP, errorCode: 'Error: tenant 7' },
 				{ ...BACKUP, object: 'Application\x1b[2J' },
 				{ ...BACKUP, sizeBytes: -1 },

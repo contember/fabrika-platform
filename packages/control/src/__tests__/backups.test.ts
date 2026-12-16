@@ -275,15 +275,22 @@ for (const backend of backends) {
 				expect(await recordedMaintenance(b, TARGET)).toBe('open')
 
 				const listed = await listBackups(b, TARGET, { limit: 10 }, T0 + DAY)
-				expect(listed.map(({ rehearsal, rehearsalPassedAt, rehearsalStale }) => ({ rehearsal, rehearsalPassedAt, rehearsalStale }))).toEqual([
-					{ rehearsal: 'skipped', rehearsalPassedAt: T0, rehearsalStale: false },
-					{ rehearsal: 'passed', rehearsalPassedAt: T0, rehearsalStale: false },
+				expect(
+					listed.map(({ rehearsal, rehearsalBasis, rehearsalPassedAt, rehearsalStale }) => ({
+						rehearsal,
+						rehearsalBasis,
+						rehearsalPassedAt,
+						rehearsalStale,
+					})),
+				).toEqual([
+					{ rehearsal: 'pending', rehearsalBasis: first?.id, rehearsalPassedAt: T0, rehearsalStale: false },
+					{ rehearsal: 'passed', rehearsalBasis: null, rehearsalPassedAt: T0, rehearsalStale: false },
 				])
-				// Once that rehearsal is over 30 days old, the backups that rely on it are flagged.
+				// Once that rehearsal is over 30 days old, the backups that rely on it are flagged; an expired one is not.
 				const later = await listBackups(b, TARGET, { limit: 10 }, T0 + 30 * DAY)
-				expect(later.map(({ rehearsal, rehearsalStale }) => ({ rehearsal, rehearsalStale }))).toEqual([
-					{ rehearsal: 'skipped', rehearsalStale: true },
-					{ rehearsal: 'passed', rehearsalStale: true },
+				expect(later.map(({ rehearsalBasis, rehearsalStale, expired }) => ({ rehearsalBasis, rehearsalStale, expired }))).toEqual([
+					{ rehearsalBasis: first?.id, rehearsalStale: true, expired: false },
+					{ rehearsalBasis: null, rehearsalStale: false, expired: true },
 				])
 			})
 
@@ -336,11 +343,78 @@ for (const backend of backends) {
 				expect((await backupsOf(b))[0]).toMatchObject({ rehearsal: 'passed', rehearsal_basis: null })
 			})
 
+			test('changed rows, another release or another contract leave the schema, and the skip, as they were', async () => {
+				const { b, fake, deps } = await open()
+				await backupOn(0, fake, deps)
+				const [basis] = await backupsOf(b)
+				fake.rows.set('application', 5)
+				await backupOn(1, fake, deps)
+				expect(rehearsed(fake)).toBe(false)
+				fake.dumpRelease = '0.9.1'
+				await backupOn(2, fake, deps)
+				expect(rehearsed(fake)).toBe(false)
+				fake.dumpContract = 'another contract'
+				await backupOn(3, fake, deps)
+				expect(rehearsed(fake)).toBe(false)
+				expect((await backupsOf(b)).slice(0, 3).map((backup) => backup.rehearsal_basis)).toEqual([basis?.id, basis?.id, basis?.id])
+			})
+
+			test('a rehearsal under way finishes, even once a basis would let it skip', async () => {
+				const { b, fake, deps } = await open()
+				await backupOn(0, fake, deps)
+				// Day 1 has no basis while its rehearsal begins: the day-0 rehearsal reads as 31 days old.
+				await b.db.prepare('UPDATE app_env_backups SET finished_at = ?').bind(T0 - 31 * DAY).run()
+				seconds = T0 + DAY
+				fake.sent.length = 0
+				const stopped = await startBackup(
+					{ ...deps({ passSpent: () => fake.requests().some((request) => request.startsWith('import part 1')) }), clock: () => seconds * 1000 },
+					{ ...TARGET, actor: 'schedule' },
+				)
+				expect(stopped).toMatchObject({ result: 'paused' })
+				expect((await backupsOf(b))[0]).toMatchObject({ state: 'running', rehearsal_step: 'part' })
+				// The basis is fresh again, but the next pass carries the rehearsal on.
+				await b.db.prepare('UPDATE app_env_backups SET finished_at = ? WHERE rehearsal = ?').bind(T0, 'passed').run()
+				const operation = stopped.kind === 'driven' ? stopped.operation.id : ''
+				expect(await advanceDataOperation({ ...deps(), clock: () => seconds * 1000 }, operation)).toMatchObject({ result: 'succeeded' })
+				expect(fake.requests().filter((request) => request.startsWith('import part'))).toEqual([
+					'import part 1 @6',
+					'import part 2 @7',
+					'import part 3 @7',
+				])
+				expect((await backupsOf(b))[0]).toMatchObject({ state: 'succeeded', rehearsal: 'passed', rehearsal_basis: null })
+			})
+
 			test('a backup recorded without a schema digest is no basis', async () => {
 				const { b, fake, deps } = await open()
 				await backupOn(0, fake, deps)
 				await b.db.prepare('UPDATE app_env_backups SET schema_digest = NULL').run()
 				await backupOn(1, fake, deps)
+				expect(rehearsed(fake)).toBe(true)
+			})
+
+			test('a newer passed rehearsal without a digest hides an older one of the same schema', async () => {
+				const { b, fake, deps } = await open()
+				await backupOn(0, fake, deps)
+				fake.dumpColumn = 'id, title'
+				await backupOn(1, fake, deps)
+				expect(rehearsed(fake)).toBe(true)
+				const [newer] = await backupsOf(b)
+				await b.db.prepare('UPDATE app_env_backups SET schema_digest = NULL WHERE id = ?').bind(newer?.id).run()
+				fake.dumpColumn = 'id'
+				await backupOn(2, fake, deps)
+				expect(rehearsed(fake)).toBe(true)
+			})
+
+			test('a rehearsal abandoned after it began counts as one that did not pass', async () => {
+				const { b, fake, deps } = await open()
+				await backupOn(0, fake, deps)
+				fake.dumpColumn = 'id, title'
+				await backupOn(1, fake, deps)
+				const [abandoned] = await backupsOf(b)
+				await b.db.prepare(`UPDATE app_env_backups SET state = 'failed', rehearsal = 'pending', rehearsal_step = 'part' WHERE id = ?`).bind(abandoned?.id)
+					.run()
+				fake.dumpColumn = 'id'
+				await backupOn(2, fake, deps)
 				expect(rehearsed(fake)).toBe(true)
 			})
 		})
@@ -818,8 +892,9 @@ describe('data.backups RPC', () => {
 			tables: 3,
 			tableRows: [1, 2, 3].map((part) => ({ name: table(part).name, rows: table(part).rows })),
 			// Three backups of one schema: the newest two rely on the oldest's rehearsal.
-			rehearsal: 'skipped',
+			rehearsal: 'pending',
 			rehearsalCode: null,
+			rehearsalBasis: oldest?.id,
 			rehearsalPassedAt: oldest?.finished_at,
 			rehearsalStale: false,
 			expired: false,

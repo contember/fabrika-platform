@@ -179,14 +179,17 @@ export function toBackupDto(row: BackupRow, now: number): DataBackupDto {
 	}
 }
 
-/** A backup that relies on an earlier passed rehearsal is `skipped`; either kind is stale once that rehearsal is older than the interval. */
-function rehearsalOf(row: BackupRow, now: number): Pick<DataBackupDto, 'rehearsal' | 'rehearsalPassedAt' | 'rehearsalStale'> {
-	const skipped = row.rehearsal_basis !== null
-	const passedAt = skipped ? row.rehearsal_passed_at : row.rehearsal === 'passed' ? row.finished_at : null
+/** The rehearsal a backup's dump was proven by, its own or its basis's; stale once older than the interval, unless expired. */
+function rehearsalOf(
+	row: BackupRow,
+	now: number,
+): Pick<DataBackupDto, 'rehearsal' | 'rehearsalBasis' | 'rehearsalPassedAt' | 'rehearsalStale'> {
+	const passedAt = row.rehearsal_basis !== null ? row.rehearsal_passed_at : row.rehearsal === 'passed' ? row.finished_at : null
 	return {
-		rehearsal: skipped ? 'skipped' : row.rehearsal,
+		rehearsal: row.rehearsal,
+		rehearsalBasis: row.rehearsal_basis,
 		rehearsalPassedAt: passedAt,
-		rehearsalStale: passedAt !== null && passedAt <= now - REHEARSAL_INTERVAL_S,
+		rehearsalStale: passedAt !== null && passedAt <= now - REHEARSAL_INTERVAL_S && row.created_at > now - BACKUP_RETENTION_S,
 	}
 }
 

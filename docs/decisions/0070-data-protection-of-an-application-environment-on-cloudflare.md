@@ -334,8 +334,8 @@ The read-only migration phase (ADR-0069 §3) verifies its backup with this rehea
 re-imports every row, and a Durable Object bills each row it writes, so a daily rehearsal writes the whole database
 again every day. Control records, with each completed dump, the SHA-256 of its manifest's DDL
 and migration ledger. A daily backup whose digest equals that of the environment's newest backup whose rehearsal passed,
-with no failed rehearsal after it, and whose rehearsal passed less than 30 days ago, is recorded succeeded with its
-rehearsal `skipped`, naming that backup and when its rehearsal passed. Changed rows alone are rehearsed at the next
+with no failed or abandoned rehearsal after it, and whose rehearsal passed less than 30 days ago, is recorded succeeded with no
+rehearsal of its own, naming that backup and when its rehearsal passed; the CLI and the console read it as `skipped`. Changed rows alone are rehearsed at the next
 interval; a changed schema, a failed rehearsal and a backup recorded before the digest are rehearsed at once. The
 release and the contract digest do not count, so a new importer is first rehearsed by the next backup whose schema or
 age requires one. The backup list shows when the rehearsal a dump relies on passed and flags one older than 30 days. A

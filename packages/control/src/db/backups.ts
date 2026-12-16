@@ -281,15 +281,17 @@ export class BackupRepository {
 	}
 
 	/**
-	 * The environment's newest backup whose rehearsal passed and recorded its schema digest, unless a rehearsal of the
-	 * environment failed after it began: a failure is rehearsed again until one passes. `null` when there is none.
+	 * The environment's newest backup whose rehearsal passed, unless a later rehearsal failed, or began and never passed
+	 * (a recovery retired its operation): such a dump is rehearsed again until one passes. `null` when there is none, or when it recorded no schema digest (an
+	 * older Control's), which an older pass must not stand in for.
 	 */
 	async rehearsalBasis(appId: string, env: string): Promise<RehearsalBasis | null> {
 		const row = await this.d1
 			.prepare(`SELECT id, schema_digest, finished_at FROM app_env_backups passed
-				WHERE app_id = ? AND env = ? AND rehearsal = 'passed' AND schema_digest IS NOT NULL AND finished_at IS NOT NULL
+				WHERE app_id = ? AND env = ? AND rehearsal = 'passed'
 					AND NOT EXISTS (SELECT 1 FROM app_env_backups failed
-						WHERE failed.app_id = passed.app_id AND failed.env = passed.env AND failed.rehearsal = 'failed' AND failed.id > passed.id)
+						WHERE failed.app_id = passed.app_id AND failed.env = passed.env AND failed.id > passed.id
+							AND (failed.rehearsal = 'failed' OR (failed.rehearsal_step IS NOT NULL AND failed.rehearsal <> 'passed')))
 				ORDER BY id DESC LIMIT 1`)
 			.bind(appId, env)
 			.first<{ id: string; schema_digest: string | null; finished_at: number | null }>()

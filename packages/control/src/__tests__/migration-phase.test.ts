@@ -14,6 +14,7 @@ import {
 	type OpsTarget,
 	recordedMaintenance,
 	REHEARSAL_FAILED_CODE,
+	startBackup,
 	startRecovery,
 } from '../data-operations'
 import { type ControlRepositories, createControlRepositories } from '../db'
@@ -275,6 +276,23 @@ for (const backend of backends) {
 			expect(log(second)).toContain(`data operation ${operation?.id} succeeded`)
 			// The lease is released once the run settled.
 			expect(await b.db.prepare('SELECT holder FROM deploy_locks WHERE lock_key = ?').bind(KEY).first()).toBeNull()
+		})
+
+		test("a migration's backup is rehearsed although a daily backup of the same schema passed", async () => {
+			const { b, fake, state, deps, run, deployFirst, backups } = await open()
+			await deployFirst()
+			const daily = { repositories: b.repositories, lock: new SqlDeployLocks(b.db), ops: fake, provider: deps().provider }
+			expect(await startBackup(daily, { ...TARGET, actor: 'schedule' })).toMatchObject({ result: 'succeeded' })
+			const [basis] = await backups()
+			expect(basis).toMatchObject({ pre_migration: 0, rehearsal: 'passed' })
+			fake.sent.length = 0
+			state.deploys.length = 0
+			state.migrations = [FIRST, SECOND]
+			const second = await run()
+			expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'succeeded' })
+			expect(fake.requests().filter((request) => request.startsWith('import'))).toHaveLength(8)
+			const [migration] = await backups()
+			expect(migration).toMatchObject({ pre_migration: 1, rehearsal: 'passed', rehearsal_basis: null, schema_digest: basis?.schema_digest })
 		})
 
 		test('a failed rehearsal reopens the object and fails the run without deploying', async () => {
