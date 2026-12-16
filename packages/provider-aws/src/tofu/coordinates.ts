@@ -1,14 +1,16 @@
 // The coordinates of infrastructure the operator owns (ADR-0092 §3): where the networks, the balancers, the database and
 // the runtime's groups are, which fabrika's own stacks answer as their outputs today. Version 1 carries each stack's
 // outputs under the keys those stacks use, read by the same parsers, so an operator's module hands the applier exactly
-// what a CloudFormation installation does. It also names, never holds, the database's master credential.
+// what a CloudFormation installation does. It also names, never holds, the database's master credential. What the
+// stacks do not answer (the buckets, the cluster, the roles) keeps fabrika's own names, as on the CloudFormation path;
+// a module that names them otherwise needs a later version.
 //
 // Not wired into `platform install` yet: nothing reads an operator's coordinates until the install takes them.
 
 import { z } from 'zod'
 import { type AwsBalancersOutputs, awsBalancersOutputs } from '../installation/balancers'
 import { type AwsDatabaseOutputs, awsDatabaseOutputs } from '../installation/database'
-import { type AwsNetworkOutputs, awsNetworkOutputs } from '../installation/network'
+import { type AwsNetworkOutputs, awsNetworkOutputs, checkAwsNetworksApart } from '../installation/network'
 import { AWS_ACCOUNT_ID_FORM, AWS_REGION_FORM, type AwsRuntimeOutputs, awsRuntimeOutputs } from '../installation/runtime'
 
 export const AWS_COORDINATES_VERSION = 1
@@ -43,6 +45,12 @@ const OUTPUT_KEYS = {
 	runtime: ['NamespaceArn', 'IamGroupId', 'ControlGroupId', 'OperationsGroupId', 'ProxyGroupId', 'SetupGroupId'],
 } as const
 
+/** The balancers' outputs that come together: the platform's own balancer, and the shared one. */
+const BALANCER_GROUPS = [
+	['PlatformBalancerGroupId', 'PlatformProxyTargetGroupArn', 'PlatformBalancerDnsName'],
+	['SharedProxyTargetGroupArn', 'SharedRuleArns'],
+] as const
+
 const outputs = (keys: readonly string[]) =>
 	z.record(z.string().max(2048)).refine((value) => Object.keys(value).every((key) => keys.includes(key)), {
 		message: 'an output key it does not take',
@@ -75,23 +83,40 @@ function refusedFields(error: z.ZodError): string {
 	return [...new Set(error.issues.map((issue) => issue.path.join('.') || '(the envelope)'))].join(', ')
 }
 
-/** Reads a coordinates envelope strictly: another provider, another version, a missing or an extra field fails. */
+/**
+ * Reads a coordinates envelope strictly: another provider, another version, a missing or an extra field fails, and so
+ * does a balancer whose outputs come in part, two networks that overlap, or an ARN of another account or region.
+ */
 export function parseAwsCoordinates(value: unknown): AwsCoordinates {
 	const parsed = envelopeSchema.safeParse(value)
 	if (!parsed.success) throw new Error(`aws: the coordinates are refused at ${refusedFields(parsed.error)}`)
 	const { accountId, region, outputs: stacks, databaseAdmin } = parsed.data.payload
-	return {
-		accountId,
-		region,
-		networks: { apps: awsNetworkOutputs(stacks.appsNetwork), platform: awsNetworkOutputs(stacks.platformNetwork) },
-		balancers: awsBalancersOutputs(stacks.balancers),
-		database: awsDatabaseOutputs(stacks.database),
-		databaseAdmin,
-		runtime: awsRuntimeOutputs(stacks.runtime),
+	for (const group of BALANCER_GROUPS) {
+		const given = group.filter((key) => Object.hasOwn(stacks.balancers, key)).length
+		if (given !== 0 && given !== group.length) {
+			throw new Error(`aws: the coordinates are refused at payload.outputs.balancers: ${group.join(', ')} come together`)
+		}
 	}
+	const networks = { apps: awsNetworkOutputs(stacks.appsNetwork), platform: awsNetworkOutputs(stacks.platformNetwork) }
+	checkAwsNetworksApart(networks.apps, networks.platform)
+	const balancers = awsBalancersOutputs(stacks.balancers)
+	const runtime = awsRuntimeOutputs(stacks.runtime)
+	const arns = [
+		balancers.appsListenerArn,
+		balancers.platformProxyTargetGroupArn,
+		balancers.sharedProxyTargetGroupArn,
+		...(balancers.sharedRuleArns ?? []),
+		runtime.namespaceArn,
+	]
+	// arn:<partition>:<service>:<region>:<account>:<resource>, each form already checked by its parser.
+	if (!arns.every((arn) => arn === undefined || (arn.split(':')[3] === region && arn.split(':')[4] === accountId))) {
+		throw new Error("aws: the coordinates are refused at payload.outputs: an ARN of another account or region than the payload's")
+	}
+	return { accountId, region, networks, balancers, database: awsDatabaseOutputs(stacks.database), databaseAdmin, runtime }
 }
 
-const tofuOutputSchema = z.object({ sensitive: z.boolean(), type: z.unknown(), value: z.unknown() }).strict()
+/** One output as `tofu output -json` prints it; a field a later OpenTofu adds is ignored. */
+const tofuOutputSchema = z.object({ sensitive: z.boolean(), type: z.union([z.string(), z.array(z.unknown())]), value: z.unknown() })
 
 /**
  * The coordinates in what `tofu output -json` (or `terraform output -json`) prints: the `fabrika_coordinates` output

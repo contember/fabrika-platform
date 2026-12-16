@@ -77,6 +77,33 @@ describe('the AWS coordinates', () => {
 		expect(() => parseAwsCoordinates(badVpc)).toThrow(/VpcId output is not a VPC id/)
 	})
 
+	test('refuse a balancer named in part, one network on both sides, and an ARN of another account or region', () => {
+		const shared = envelope()
+		shared.payload.outputs.balancers = { ...shared.payload.outputs.balancers, SharedRuleArns: 'invalid' }
+		expect(() => parseAwsCoordinates(shared)).toThrow(/SharedProxyTargetGroupArn, SharedRuleArns come together/)
+		const own = envelope()
+		const { PlatformBalancerDnsName: _, ...withoutDnsName } = own.payload.outputs.balancers
+		own.payload.outputs.balancers = withoutDnsName
+		expect(() => parseAwsCoordinates(own)).toThrow(/PlatformBalancerDnsName come together/)
+
+		const oneNetwork = envelope()
+		oneNetwork.payload.outputs.platformNetwork = { ...oneNetwork.payload.outputs.appsNetwork }
+		expect(() => parseAwsCoordinates(oneNetwork)).toThrow(/VPC ranges overlap/)
+
+		for (const payload of [{ accountId: '210987654321' }, { region: 'eu-west-1' }]) {
+			const elsewhere = envelope()
+			elsewhere.payload = { ...elsewhere.payload, ...payload }
+			expect(() => parseAwsCoordinates(elsewhere)).toThrow(/an ARN of another account or region/)
+		}
+	})
+
+	test('read the output with or without a field a later OpenTofu adds, never without its type', () => {
+		const output = { sensitive: false, type: ['object', {}], value: envelope() }
+		expect(readTofuCoordinates(JSON.stringify({ fabrika_coordinates: { ...output, deprecated: null } })).region).toBe('eu-central-1')
+		const { type: _, ...untyped } = output
+		expect(() => readTofuCoordinates(JSON.stringify({ fabrika_coordinates: untyped }))).toThrow(/not one tofu printed/)
+	})
+
 	test('refuse a database admin that is not a name, or a parameter that is not a path', () => {
 		const user = envelope()
 		user.payload.databaseAdmin = { ...user.payload.databaseAdmin, user: 'admin; drop' }
