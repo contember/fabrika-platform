@@ -7,7 +7,7 @@
 import { afterAll, describe, expect, test } from 'bun:test'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { AWS_PLATFORM_BOUNDARY, AWS_PLATFORM_PATH, awsPlatformBoundaryArn } from '../../installation/access'
 import { AWS_AUDIT_TRAIL, AWS_DEPLOYER_ROLE, awsTrailBucket } from '../../installation/ceilings'
 import { AWS_ADMINISTRATOR_ACCESS, AWS_DEPLOYER_SESSION_SECONDS } from '../../installation/deployer'
@@ -112,7 +112,7 @@ describe.skipIf(TOFU === '')('the OpenTofu bootstrap module', () => {
 	test('plans the ceilings, the trail, the audit bucket and the deployer the CloudFormation path applies', async () => {
 		const dir = await mkdtemp(join(tmpdir(), 'fabrika-tofu-bootstrap-'))
 		scratch.push(dir)
-		await cp(MODULE, dir, { recursive: true, filter: (source) => !source.includes(`${MODULE}/.terraform`) })
+		await cp(MODULE, dir, { recursive: true, filter: (source) => relative(MODULE, source).split(sep)[0] !== '.terraform' })
 		await mkdir(join(dir, 'expected'))
 		await mkdir(join(dir, 'tests'))
 		for (const [name, document] of Object.entries(awsBootstrapPolicies(INPUT))) {
