@@ -237,6 +237,7 @@ const makeApi = (
 			return { id: 'process-stop', status: 'PENDING' }
 		},
 		deleteService: () => Promise.reject(new Error('the control provider deletes no service')),
+		listAppVersions: () => Promise.reject(new Error('the control provider lists no app versions')),
 		getService: async ({ serviceId }) => ({ id: serviceId, name: 'notes', projectId: 'project-1', activeAppVersionId: 'bootstrap-1' }),
 		findService: async ({ hostname }) => ({ id: 'service-1', name: hostname, subdomainAccess: false }),
 		getProject: async ({ projectId }) => ({ id: projectId, name: 'project' }),

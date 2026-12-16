@@ -3,8 +3,9 @@
 // `runtime.owned.bootstrap` with the PostgreSQL superuser. The step deletes the service it imported on success, failure
 // and cancel. It survives, holding the superuser, when the lease is lost first (ADR-0044), when its deletion fails or
 // times out, when the import request fails after the platform created it, and when the invocation stops inside the
-// step: Control settles such a run, which recorded no external id, without calling the provider. The next deploy of the
-// environment deletes it first; the registration's claim on its name keeps it this environment's until then.
+// step: Control settles such a run, which recorded no external id, without calling the provider. The registration's
+// claim keeps the name this environment's, but the claim does not prove what stands under it: the next deploy deletes
+// a leftover only when it looks like one (`assertBootLeftover`), and otherwise stops until an operator removes it.
 
 import {
 	awaitSettlement,
@@ -25,11 +26,12 @@ import {
 	type ZeropsAppVersion,
 	type ZeropsLogAccess,
 	type ZeropsProcess,
+	type ZeropsService,
 } from './api'
 import type { Sleeper } from './collaborators'
 import { ENV_ISOLATION, renderYaml } from './compile'
 import type { PreparedZeropsDescriptor } from './descriptor'
-import { ownedBootHostname } from './owned-database'
+import { isOwnedDatabaseVariableName, ownedBootHostname } from './owned-database'
 import { zeropsRunAttempt } from './run-attempt'
 import { isZeropsUploadDestination } from './source'
 import type { ZeropsSourcePort, ZeropsSourcePrivateBinding } from './source/port'
@@ -40,6 +42,12 @@ const BOOT_POLL_INTERVAL_MS = 3000
 
 /** The newest build records each relay read asks for. */
 const BOOT_LOG_WINDOW = 2000
+
+/** Every app version the step creates is named this and the run id; a leftover with another version is not the step's. */
+const BOOT_VERSION_PREFIX = 'fabrika-bootstrap-'
+
+/** The service variable type the platform itself sets (`zeropsSubdomain`); every other record was written for the service. */
+const SYSTEM_VARIABLE_TYPE = 'SYSTEM'
 
 /** How long one read of the optional build-log relay may take. */
 const BOOT_LOG_TIMEOUT_MS = 10_000
@@ -79,6 +87,8 @@ export interface OwnedBootstrapRun {
 	readonly api: Pick<
 		ZeropsApi,
 		| 'findService'
+		| 'listAppVersions'
+		| 'listServiceEnv'
 		| 'deleteService'
 		| 'importServices'
 		| 'getProcess'
@@ -100,9 +110,9 @@ export interface OwnedBootstrapRun {
 	readonly deployService: { readonly hostname: string; readonly type: string; readonly minRam: number }
 	/** `renderOwnedBootstrapDescriptor`'s output. Never logged: it names the superuser. */
 	readonly descriptor: PreparedZeropsDescriptor
-	/** The commit the deploy builds, uploaded the way `upload-source` uploads it. */
+	/** The commit the deploy builds, uploaded the way `upload-source` uploads it; the boot version is named after `runId`. */
 	readonly upload: {
-		readonly name: string
+		readonly runId: string
 		readonly repository: ZeropsSourceRepository
 		readonly commitSha: string
 		readonly descriptorSha256: string
@@ -128,7 +138,7 @@ export async function runOwnedBootstrap(input: OwnedBootstrapRun): Promise<void>
 	input.assertRunning(signal)
 	const leftover = await bounded(input, signal, (bound) => api.findService({ projectId, hostname, signal: bound }))
 	if (leftover !== null) {
-		// The registration claims the name, so whatever stands under it is this environment's: a deploy left it.
+		await assertBootLeftover(input, hostname, leftover)
 		log(`  deleting ${hostname}, the bootstrap service an interrupted deploy left`)
 		await input.events.boundary()
 		input.assertRunning(signal)
@@ -160,6 +170,34 @@ export async function runOwnedBootstrap(input: OwnedBootstrapRun): Promise<void>
 	log(`  the bootstrap ran; ${hostname} is deleted`)
 }
 
+/** The part of a service type before its version: `alpine/bun` of `alpine/bun@1.3`. */
+const typeFamily = (type: string): string => type.split('@', 1)[0] ?? type
+
+/**
+ * Refuse a service under the boot hostname that does not look like one a deploy left. The claim only reserves the name:
+ * an environment that declared a service of that name before it owned its database, or an adopted project, can hold a
+ * persistent one. A leftover is the deploy service's runtime family, every app version it has carries the name the
+ * step gives its own (none passes), and every variable written for it is one the boot descriptor writes, read by name
+ * only. Anything else stops the run: an operator removes or renames the service.
+ */
+const assertBootLeftover = async (input: OwnedBootstrapRun, hostname: string, leftover: ZeropsService): Promise<void> => {
+	const refuse = (reason: string): never => {
+		throw new Error(
+			`zerops: the project holds a service \`${hostname}\` that is not a bootstrap service a deploy left (${reason}); the name is reserved for the bootstrap of the application's database, so an operator must remove or rename that service`,
+		)
+	}
+	const family = typeFamily(input.deployService.type)
+	if (leftover.base === undefined || typeFamily(leftover.base) !== family) {
+		refuse(`its type is ${leftover.base ?? 'unknown'}, not one of ${family}`)
+	}
+	const { api, signal } = input
+	const versions = await bounded(input, signal, (bound) => api.listAppVersions({ serviceId: leftover.id, signal: bound }))
+	if (versions.some((version) => version.name?.startsWith(BOOT_VERSION_PREFIX) !== true)) refuse('it has an app version the bootstrap did not create')
+	const records = await bounded(input, signal, (bound) => api.listServiceEnv({ serviceId: leftover.id, signal: bound }))
+	const foreign = records.filter((record) => record.type !== SYSTEM_VARIABLE_TYPE && !isOwnedDatabaseVariableName(record.key))
+	if (foreign.length > 0) refuse(`it holds ${foreign.length} variable(s) the bootstrap does not write`)
+}
+
 /** The boot service this run imported: only the id the import answered is ever deleted. */
 interface BootImport {
 	requested: boolean
@@ -167,8 +205,24 @@ interface BootImport {
 }
 
 const assertBeforeDeadline = (input: OwnedBootstrapRun): void => {
-	if (Date.now() >= input.deadlineMs) throw new Error('zerops: the database bootstrap did not finish before the run deadline')
+	if (pastDeadline(input)) throw new Error('zerops: the database bootstrap did not finish before the run deadline')
 }
+
+const pastDeadline = (input: OwnedBootstrapRun): boolean => Date.now() >= input.deadlineMs
+
+/**
+ * The step's sleeper, which never sleeps past the deadline, and its status reads, which refuse to start past it: a
+ * timeout signal aborts asynchronously, so a poll that crosses the deadline would otherwise send one more request.
+ */
+const sleepWithin = (input: OwnedBootstrapRun): Sleeper => (ms, signal) =>
+	input.sleep(Math.max(0, Math.min(ms, input.deadlineMs - Date.now())), signal)
+
+const processWithin = (input: OwnedBootstrapRun): Pick<ZeropsApi, 'getProcess'> => ({
+	getProcess: (request) => {
+		assertBeforeDeadline(input)
+		return input.api.getProcess(request)
+	},
+})
 
 /** `signal`, also aborted at the step's deadline, or after `ms` when that comes first. */
 const within = (input: OwnedBootstrapRun, signal: AbortSignal, ms = Number.POSITIVE_INFINITY): AbortSignal =>
@@ -208,13 +262,24 @@ const bootstrapOnce = async (input: OwnedBootstrapRun, hostname: string, importe
 		await bounded(
 			input,
 			settling,
-			(bound) => waitForProcess({ api, processId: process.id, sleep: input.sleep, signal: bound, label: `the import of ${hostname}` }),
+			(bound) =>
+				waitForProcess({
+					api: processWithin(input),
+					processId: process.id,
+					sleep: sleepWithin(input),
+					signal: bound,
+					label: `the import of ${hostname}`,
+				}),
 		)
 	}
 
 	await events.boundary()
 	input.assertRunning(signal)
-	const version = await bounded(input, signal, (bound) => api.createAppVersion({ serviceId: service.id, name: input.upload.name, signal: bound }))
+	const version = await bounded(
+		input,
+		signal,
+		(bound) => api.createAppVersion({ serviceId: service.id, name: `${BOOT_VERSION_PREFIX}${input.upload.runId}`, signal: bound }),
+	)
 	// The upload URL carries its own credential; it is checked here and never put in an error.
 	if (!isZeropsUploadDestination(version.uploadUrl)) throw new Error('zerops: the bootstrap app version has an unexpected upload destination')
 	const { upload } = input
@@ -276,8 +341,11 @@ const awaitBootVersion = async (
 	const observe = async (signal: AbortSignal): Promise<RunObservation> => {
 		let process: ZeropsProcess
 		let version: ZeropsAppVersion
+		// No status request past the deadline: the wait then gives up on its own check.
+		if (pastDeadline(input)) return { state: 'unobservable', cause: new Error('the run deadline passed') }
 		try {
 			process = await api.getProcess({ processId, signal: within(input, signal) })
+			if (pastDeadline(input)) return { state: 'unobservable', cause: new Error('the run deadline passed') }
 			version = await api.getAppVersion({ appVersionId, signal: within(input, signal) })
 		} catch (cause) {
 			log(`  ${appVersionId}: status observation unavailable; retrying`)
@@ -294,7 +362,7 @@ const awaitBootVersion = async (
 		await relayBuildLog(input, access, seen, serviceId, appVersionId, signal)
 		if (version.status === ZEROPS_ACTIVE) {
 			// The bootstrap ran, but the deploy has no time left to build and activate its own version.
-			if (Date.now() >= input.deadlineMs) {
+			if (pastDeadline(input)) {
 				return { state: 'failed', reason: `zerops: the database bootstrap finished after the run deadline (app-version ${appVersionId} of ${hostname})` }
 			}
 			return { state: 'active' }
@@ -312,7 +380,7 @@ const awaitBootVersion = async (
 		signal: input.signal,
 		giveUpAtMs: input.deadlineMs,
 		intervalMs: BOOT_POLL_INTERVAL_MS,
-		sleep: input.sleep,
+		sleep: sleepWithin(input),
 		observe,
 	})
 }
@@ -324,6 +392,7 @@ const bootstrapFailure = (hostname: string, appVersionId: string, status: string
 }
 
 const openLog = async (input: OwnedBootstrapRun): Promise<ZeropsLogAccess | null> => {
+	if (pastDeadline(input)) return null
 	try {
 		return await input.api.getLogAccess({ projectId: input.projectId, signal: within(input, input.signal, BOOT_LOG_TIMEOUT_MS) })
 	} catch (error) {
@@ -341,7 +410,7 @@ const relayBuildLog = async (
 	appVersionId: string,
 	signal: AbortSignal,
 ): Promise<void> => {
-	if (access === null) return
+	if (access === null || pastDeadline(input)) return
 	try {
 		// No `since`: that would add the runtime window, which holds the bootstrap's output.
 		const lines = await input.api.readBuildLog({

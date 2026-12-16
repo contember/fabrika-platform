@@ -58,6 +58,11 @@ export interface ZeropsAppVersion {
 	projectId?: string
 	/** Monotonic per service — how Zerops orders the 10 versions it retains. */
 	sequence?: number
+	/**
+	 * The name `createAppVersion` gave it. UNVERIFIED that the list and the poll carry it (`ResponseAppVersion.name`):
+	 * a reader that needs it treats an absent name as a name it did not give.
+	 */
+	name?: string
 	/** Build-pipeline timestamps (ISO dateTime), when a build ran. */
 	build?: { startDate?: string; endDate?: string; pipelineStart?: string; pipelineFinish?: string; pipelineFailed?: string }
 }
@@ -492,6 +497,9 @@ export interface ZeropsApi {
 	 * `sequence`, which the schema documents as monotonic per service.
 	 */
 	latestAppVersion(input: { serviceId: string; signal: AbortSignal }): Promise<ZeropsAppVersion | null>
+
+	/** Every application version of a service. VERIFIED: `GET /service-stack/{id}/app-version`, paged by `total`. */
+	listAppVersions(input: { serviceId: string; signal: AbortSignal }): Promise<ZeropsAppVersion[]>
 
 	/** Cancel an in-flight build — what a cancelled run does with the work it started. VERIFIED: `PUT /app-version/{id}/cancel-build`. */
 	cancelBuild(input: { appVersionId: string; signal: AbortSignal }): Promise<void>

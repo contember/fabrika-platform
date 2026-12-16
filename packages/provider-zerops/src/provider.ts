@@ -1018,7 +1018,7 @@ const bootstrapDatabase = async (env: StepEnv): Promise<void> => {
 		deployService: { hostname, type: deployService.type, minRam: ownedBootMinRam(artifact.target.importDocument.services, hostname) },
 		descriptor: renderOwnedBootstrapDescriptor(contents, artifact.target.zeropsSetup, hostname, owned, locked.checkRelease),
 		upload: {
-			name: source.runtime.runId,
+			runId: source.runtime.runId,
 			repository: source.runtime.repository,
 			commitSha: source.runtime.commitSha,
 			descriptorSha256: sha256,

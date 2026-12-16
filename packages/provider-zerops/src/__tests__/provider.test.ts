@@ -18,6 +18,7 @@ import {
 	type ZeropsProcess,
 	type ZeropsService,
 	type ZeropsServiceAutoscaling,
+	type ZeropsServiceEnv,
 } from '../api'
 import { withoutSensitiveContent } from '../api/service-env-response'
 import { useSharedPostgres } from '../authoring'
@@ -181,6 +182,12 @@ interface Overrides {
 	backupListErrors?: number
 	/** A service under the boot hostname an earlier deploy left, as `BOOT_LEFTOVER_ID`; none by default. */
 	bootLeftover?: Partial<ZeropsService>
+	/** Called on each sleep of the deploy, so a test can move the time the step reads. */
+	onSleep?: (ms: number) => void
+	/** The app versions of the leftover; none by default. */
+	bootLeftoverVersions?: ZeropsAppVersion[]
+	/** The variables of the leftover; none by default. */
+	bootLeftoverEnv?: ZeropsServiceEnv[]
 	/** The import of the boot service fails with this error, after the platform created the service anyway. */
 	bootImportError?: Error
 	/** What the bootstrap's version reads, poll after poll; `ACTIVE` by default. */
@@ -306,6 +313,11 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 			return { id: appVersionId, status, ...(overrides.pipelineStart === undefined ? {} : { build: { pipelineStart: overrides.pipelineStart } }) }
 		},
 		latestAppVersion: async () => overrides.latestVersion ?? { id: 'version-1', sequence: 1 },
+		listAppVersions: async ({ serviceId }) => {
+			recorded.calls.push(`listAppVersions:${serviceId}`)
+			if (serviceId !== BOOT_LEFTOVER_ID) throw new Error('the deploy driver lists the versions of a boot leftover only')
+			return overrides.bootLeftoverVersions ?? []
+		},
 		cancelBuild: async ({ appVersionId }) => {
 			recorded.calls.push(appVersionId === BOOT_VERSION_ID ? `cancelBuild:${appVersionId}` : 'cancelBuild')
 		},
@@ -404,7 +416,11 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 		listProjects: async () => [],
 		findProjects: async () => [],
 		listProjectServices: async () => [],
-		listServiceEnv: async () => {
+		listServiceEnv: async ({ serviceId }) => {
+			if (serviceId === BOOT_LEFTOVER_ID) {
+				recorded.calls.push(`listServiceEnv:${serviceId}`)
+				return overrides.bootLeftoverEnv ?? []
+			}
 			recorded.calls.push('listServiceEnv')
 			return records.map(withoutSensitiveContent)
 		},
@@ -471,6 +487,7 @@ const makeCollaborators = (recorded: Recorded, overrides: Overrides = {}): Zerop
 	sleep: async (ms) => {
 		recorded.sleeps.push(ms)
 		recorded.clock.advance(ms)
+		overrides.onSleep?.(ms)
 	},
 	clock: recorded.clock,
 })
@@ -2211,7 +2228,7 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		// The same commit, descriptor digest and archive kind as the deploy's own upload.
 		expect(recorded.uploads).toHaveLength(2)
 		expect(recorded.uploads[0]).toEqual(recorded.uploads[1])
-		expect(recorded.creates[0]).toEqual({ serviceId: 'service-boot', name: 'run-1' })
+		expect(recorded.creates[0]).toEqual({ serviceId: 'service-boot', name: 'fabrika-bootstrap-run-1' })
 		expect(recorded.builds[0]?.zeropsYamlSetup).toBe('apiboot')
 		expect(recorded.imports[1]?.yaml).toBe(renderOwnedBootImportYaml({ hostname: 'api', type: 'alpine/bun@1.3', minRam: ZEROPS_START_MIN_RAM_GB }))
 		// The package-replacement check runs in the boot build too, before the bootstrap's script is written.
@@ -2236,8 +2253,19 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		expect(recorded.externalIds).toEqual(['version-1'])
 	})
 
-	test('deletes the service an interrupted deploy left under the claimed name, of any type, before it imports a new one', async () => {
-		const result = await ownedRun([], OWNED_RUNTIME, { bootLeftover: { base: 'postgresql:single@18' } })
+	const BOOT_LEFTOVER_REFUSAL = 'zerops: the project holds a service `apiboot` that is not a bootstrap service a deploy left'
+	const BOOT_LEFTOVER_ACTION =
+		"the name is reserved for the bootstrap of the application's database, so an operator must remove or rename that service"
+	const SYSTEM_SUBDOMAIN: ZeropsServiceEnv = { id: 'env-subdomain', key: 'zeropsSubdomain', type: 'SYSTEM', sensitive: false, content: 'x' }
+	const bootRecord = (key: string, type = 'ENV'): ZeropsServiceEnv => ({ id: `env-${key}`, key, type, sensitive: false, content: '' })
+
+	test('deletes a leftover that looks like one a deploy left (its runtime family, boot versions only, boot variables only), before it imports a new one', async () => {
+		const result = await ownedRun([], OWNED_RUNTIME, {
+			// A changed runtime version keeps the family; the boot descriptor's variables and the platform's own may show.
+			bootLeftover: { base: 'alpine/bun@1.4' },
+			bootLeftoverVersions: [{ id: 'boot-version-0', name: 'fabrika-bootstrap-run-0', status: 'DEPLOY_FAILED' }],
+			bootLeftoverEnv: [SYSTEM_SUBDOMAIN, bootRecord('FABRIKA_BOOTSTRAP_DATABASE_URL'), bootRecord('FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD')],
+		})
 		expect(result.status).toBe('succeeded')
 		expect(recorded.calls.filter((call) => call.startsWith('deleteService'))).toEqual([
 			'deleteService:service-boot-leftover',
@@ -2251,6 +2279,50 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 			'boot-delete',
 		])
 		expect(recorded.logs).toContain('  deleting apiboot, the bootstrap service an interrupted deploy left')
+	})
+
+	test('deletes a leftover that never got a version or a variable', async () => {
+		const result = await ownedRun([], OWNED_RUNTIME, { bootLeftover: { base: 'alpine/bun@1.3' } })
+		expect(result.status).toBe('succeeded')
+		expect(recorded.calls.filter((call) => call.startsWith('deleteService'))).toEqual([
+			'deleteService:service-boot-leftover',
+			'deleteService:service-boot',
+		])
+	})
+
+	test('refuses, and deletes nothing, a service under the bootstrap hostname that a deploy did not leave', async () => {
+		const cases: Array<{ overrides: Overrides; reason: string }> = [
+			// A persistent service an environment declared before it owned its database: a managed type.
+			{ overrides: { bootLeftover: { base: 'postgresql:single@18' } }, reason: 'its type is postgresql:single@18, not one of alpine/bun' },
+			// A runtime service of another family.
+			{ overrides: { bootLeftover: { base: 'nodejs@22' } }, reason: 'its type is nodejs@22, not one of alpine/bun' },
+			// A runtime service with a version the step did not create, or one whose name the platform did not report.
+			{
+				overrides: { bootLeftover: { base: 'alpine/bun@1.3' }, bootLeftoverVersions: [{ id: 'v-app', name: 'run-7', status: 'ACTIVE' }] },
+				reason: 'it has an app version the bootstrap did not create',
+			},
+			{
+				overrides: {
+					bootLeftover: { base: 'alpine/bun@1.3' },
+					bootLeftoverVersions: [{ id: 'v-boot', name: 'fabrika-bootstrap-run-0' }, { id: 'v-unnamed', status: 'ACTIVE' }],
+				},
+				reason: 'it has an app version the bootstrap did not create',
+			},
+			// A runtime service holding a variable the boot descriptor never writes.
+			{
+				overrides: { bootLeftover: { base: 'alpine/bun@1.3' }, bootLeftoverEnv: [SYSTEM_SUBDOMAIN, bootRecord('API_KEY', 'USER')] },
+				reason: 'it holds 1 variable(s) the bootstrap does not write',
+			},
+		]
+		for (const { overrides, reason } of cases) {
+			recorded = fresh()
+			const result = await ownedRun([], OWNED_RUNTIME, overrides)
+			expect(result.status).toBe('failed')
+			expect(stepError(result, 'bootstrap-database')).toBe(`${BOOT_LEFTOVER_REFUSAL} (${reason}); ${BOOT_LEFTOVER_ACTION}`)
+			expect(recorded.calls.filter((call) => call.startsWith('deleteService'))).toEqual([])
+			expect(recorded.imports.filter((entry) => entry.yaml.includes('apiboot'))).toEqual([])
+			expect(recorded.calls).not.toContain('createAppVersion:service-1')
+		}
 	})
 
 	test('a failed import deletes nothing: the service it may have created is left to the next deploy', async () => {
@@ -2331,6 +2403,34 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 			)
 			expect(recorded.timeline.at(-1)).toBe('boot-delete')
 			expect(recorded.calls).not.toContain('createAppVersion:service-1')
+		} finally {
+			setSystemTime()
+		}
+	})
+
+	test('its poll never sleeps past the run deadline, nor sends a status request after it', async () => {
+		let deadline = 0
+		try {
+			const result = await ownedRun([], OWNED_RUNTIME, {
+				bootStatuses: ['BUILDING'],
+				// The first read lands a second before the deadline, which the step set when it began.
+				onBootVersionRead: () => {
+					if (deadline === 0) {
+						deadline = Date.now() + ZEROPS_VERSION_DEADLINE_MS
+						setSystemTime(new Date(deadline - 1000))
+					}
+				},
+				onSleep: (ms) => setSystemTime(new Date(Date.now() + ms + 1)),
+			})
+			expect(stepError(result, 'bootstrap-database')).toBe('zerops: gave up waiting for app-version boot-version-1 at the run deadline')
+			expect(recorded.calls.filter((call) => call === 'getAppVersion:boot-version-1' || call === 'getProcess:process-boot-build')).toEqual([
+				'getProcess:process-boot-build',
+				'getAppVersion:boot-version-1',
+			])
+			// The poll's 3 s interval, cut to the second left.
+			expect(recorded.sleeps.some((ms) => ms > 0 && ms <= 1000)).toBe(true)
+			expect(recorded.sleeps).not.toContain(3000)
+			expect(recorded.timeline.at(-1)).toBe('boot-delete')
 		} finally {
 			setSystemTime()
 		}

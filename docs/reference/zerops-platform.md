@@ -1587,11 +1587,20 @@ the superuser.
 
 **The bootstrap is a deploy step** (`bootstrap-database`, `packages/provider-zerops/src/owned-bootstrap.ts`). It runs
 after `write-service-env`, which creates the login passwords when they are absent, and before `reserve-version`, only
-when the approved contract owns its database. Its service is `<boot>`: the deploy service's first 21 characters and
-`boot`, so it is always a Zerops hostname (`ownedBootHostname`).
+when the approved contract owns its database. Its service is `<boot>` (`ownedBootHostname`): the deploy service and
+`boot` when the deploy service has at most 21 characters; a longer one keeps its first 17 characters and 4 base36
+characters of an FNV-1a hash of its whole name before `boot`. So `<boot>` is always a Zerops hostname, and two long
+names that share their first 21 characters rarely derive the same one; when they do, the second registration answers
+409 on the claim.
 
-1. A leftover `<boot>` (a run cut off before it deleted its own) is deleted, whatever its type: the registration claims
-   the name, so whatever stands under it is this environment's.
+1. A leftover `<boot>` (a run cut off before it deleted its own) is deleted only when it looks like one: its type is of
+   the deploy service's runtime family (`alpine/bun` of `alpine/bun@1.3`; never a managed type), every app version it
+   has is named `fabrika-bootstrap-<run id>`, the name the step gives its own (a service with none passes), and every
+   variable written for it, read by name only and `SYSTEM` ones aside, is one the boot descriptor writes
+   (`FABRIKA_BOOTSTRAP_DATABASE_URL` or a `FABRIKA_DATABASE_<LOGIN>_PASSWORD`). The claim reserves the name but does not
+   prove what stands under it: an environment that declared a service of that name before it owned its database, or an
+   adopted project, can hold a persistent one. Anything else stops the run with a refusal that names the service: an
+   operator removes or renames it.
 2. It imports `<boot>`, one container of the deploy service's type, `override: false`, so a service that appears under
    the name meanwhile fails the import instead of being taken over. Its `verticalAutoscaling.minRam` is the deploy
    service's declared minimum, and at least `ZEROPS_START_MIN_RAM_GB` (0.25 GB), because its init command runs the
@@ -1607,8 +1616,9 @@ when the approved contract owns its database. Its service is `<boot>`: the deplo
    Control.
 4. It polls the version to `ACTIVE` or a terminal state and relays only its build log: its runtime log holds the
    bootstrap's output in an environment with the superuser, which Control cannot scrub because it never knows the value.
-   Every request ends by the run's deadline (a build-log read after 10 s, and it never fails the step), and a version
-   that turns `ACTIVE` after the deadline fails the step.
+   Every request ends by the run's deadline (a build-log read after 10 s, and it never fails the step); no status
+   request starts past it and no poll sleeps past it, and a version that turns `ACTIVE` after the deadline fails the
+   step.
 5. It deletes the service it imported and waits for the deletion, on success, failure and cancellation alike, so the
    deploy service's version is reserved only after the boot service is gone. The deletion has its own bound of 6
    minutes, not the run's deadline. Before it, a step boundary reads the lease, because after a cancel the run's signal
@@ -1626,7 +1636,7 @@ registration already holds that name.
 the deletion fails or runs out of its 6 minutes (the step then fails and says so); the import request fails after the
 platform created the service, so no id names it; or the invocation stops inside the step, which Control settles
 without calling the provider, because the run has recorded no external id yet, so neither reconcile nor cancel reaches
-it. In each case the next deploy of the environment deletes it first. Deleting the environment does not delete it; the
+it. In each case the next deploy of the environment deletes it first, as the leftover it recognises (point 1). Deleting the environment does not delete it; the
 claim keeps `release-claims` from freeing the name while it exists.
 
 A failed bootstrap fails the deploy before a version is reserved. Its output was in the deleted service's runtime log,

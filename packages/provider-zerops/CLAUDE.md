@@ -195,8 +195,10 @@ bun test
   applications only (`assertOwnedDatabaseNamesUnused`); never add them to the shared `assertAuthoredManagedName`, which
   would break older artifacts. No variable, import or deploy-service descriptor holds the superuser; a `cheap` namespace and
   a `dev` environment refuse it. The bootstrap is the deploy's `bootstrap-database` step (`src/owned-bootstrap.ts`), after
-  `write-service-env` and before `reserve-version`: it deletes a leftover `ownedBootHostname(deployService)` (the first
-  21 characters and `boot`, of any type: the registration claims that name, `namespace/claims.ts`), imports that service
+  `write-service-env` and before `reserve-version`: it deletes a leftover `ownedBootHostname(deployService)` (the
+  deploy service and `boot`, hashed past 21 characters; the registration claims the name, `namespace/claims.ts`) only
+  when it looks like one (`assertBootLeftover`: the runtime family, `fabrika-bootstrap-` versions only, boot variable
+  names only) and refuses anything else, imports that service
   (`override: false`, the deploy service's minimum RAM and at least `ZEROPS_START_MIN_RAM_GB`), builds the same commit on
   it with `renderOwnedBootstrapDescriptor` (the package-replacement check before the bootstrap is written; the ONLY
   document that references the superuser, as Zerops references), waits for the version under the run's deadline, and
