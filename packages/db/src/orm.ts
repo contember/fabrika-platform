@@ -7,7 +7,21 @@ import { uuidv7 } from '@fabrika/platform'
 import type { OperationNode } from 'kysely'
 import { AndNode, BinaryOperationNode, OperatorNode, ValueNode } from 'kysely'
 import { refScope } from './authority'
-import { freeze, hasOwn, inSet, isSafeInteger, type NameSet, nameSet, namesOf, ownDescriptor, ownKeys, ownNames, parseList, setOwn } from './builtins'
+import {
+	defineLazy,
+	freeze,
+	hasOwn,
+	inSet,
+	isSafeInteger,
+	type NameSet,
+	nameSet,
+	namesOf,
+	ownDescriptor,
+	ownKeys,
+	ownNames,
+	parseList,
+	setOwn,
+} from './builtins'
 import { type CapabilityGrant, describeGrant, type RefGrant } from './capability'
 import type { InvocationTransaction, Session } from './database'
 import {
@@ -561,19 +575,23 @@ function applicationTables(parts: DataLayerParts, site: DataSite, run: Runner, c
 	if (grant.kind !== 'app') {
 		return scopedApplicationTables(parts, site, run, capability)
 	}
-	const handle: Record<string, unknown> = {}
+	// Every table is listed, and its handle built on its first read: a handler reads a few tables of many.
+	const handle = {}
 	const tables = ownKeys(parts.models)
 	for (let index = 0; index < tables.length; index++) {
 		const model = modelOf(parts.models, tables[index] ?? '')
 		if (model === undefined) {
 			continue
 		}
-		const context = parts.contextOf(model.name)
+		const table = model.name
 		if (model.scope.mode === 'app') {
-			const rows = applicationRows(parts, context, site, run, capability)
-			setOwn(handle, model.name, site.public === true ? publicApplicationRows(context, site, run, capability, rows) : freeze(rows))
+			defineLazy(handle, table, () => {
+				const context = parts.contextOf(table)
+				const rows = applicationRows(parts, context, site, run, capability)
+				return site.public === true ? publicApplicationRows(context, site, run, capability, rows) : freeze(rows)
+			})
 		} else if (site.public !== true && (model.scope.mode === 'dimension' || model.scope.mode === 'child')) {
-			setOwn(handle, model.name, appRecordRows(context, site, run, capability))
+			defineLazy(handle, table, () => appRecordRows(parts.contextOf(table), site, run, capability))
 		}
 	}
 	return freeze(handle)
@@ -609,12 +627,13 @@ function appRecordRows(context: TableContext, site: DataSite, run: Runner, capab
 
 /** `ctx.db.app` of a scoped site: every application table, each read only under its read action (`scopedApplicationRead`). */
 function scopedApplicationTables(parts: DataLayerParts, site: DataSite, run: Runner, capability: unknown): object {
-	const handle: Record<string, unknown> = {}
+	const handle = {}
 	const tables = ownKeys(parts.models)
 	for (let index = 0; index < tables.length; index++) {
 		const model = modelOf(parts.models, tables[index] ?? '')
 		if (model?.scope.mode === 'app') {
-			setOwn(handle, model.name, scopedApplicationRows(parts.contextOf(model.name), site, run, capability))
+			const table = model.name
+			defineLazy(handle, table, () => scopedApplicationRows(parts.contextOf(table), site, run, capability))
 		}
 	}
 	return freeze(handle)

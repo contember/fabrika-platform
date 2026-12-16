@@ -90,6 +90,25 @@ export function defineValue(target: object, key: string, value: unknown): void {
 	define(target, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
+/**
+ * Defines an enumerable, non-configurable own getter that builds its value on the first read and answers that same
+ * value after: a frozen record of many entries of which a caller reads few.
+ */
+export function defineLazy(target: object, key: string, build: () => unknown): void {
+	let built = false
+	let value: unknown
+	define(target, key, {
+		get: () => {
+			if (!built) {
+				value = build()
+				built = true
+			}
+			return value
+		},
+		enumerable: true,
+	})
+}
+
 /** An own property of a record, or undefined: an inherited one is never read. */
 export function ownEntry<V>(record: Readonly<Record<string, V>>, key: string): V | undefined {
 	return hasOwn(record, key) ? record[key] : undefined
