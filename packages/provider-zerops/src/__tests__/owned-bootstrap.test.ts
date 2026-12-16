@@ -1,0 +1,162 @@
+// The bootstrap of an application that owns its database (ADR-0098 rule 8): the throwaway service's descriptor and
+// import, and the hostname it reserves. The step itself runs in `provider.test.ts`, against the fake platform.
+
+import type { JsonValue } from '@fabrika/provider-contract'
+import { contractProxyTable } from '@fabrika/proxy-core/manifest'
+import { afterAll, describe, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { parseZeropsDescriptor } from '../descriptor'
+import { renderOwnedBootstrapDescriptor, type ZeropsOwnedExecution } from '../execution'
+import { compileFabrikaManifest, createZeropsArtifactSourceDescriptor } from '../manifest'
+import { renderOwnedBootImportYaml } from '../owned-bootstrap'
+import { ownedBootHostname } from '../owned-database'
+import type { ZeropsAppConfig, ZeropsServiceSpec } from '../types'
+import { OWNED_CONTRACT, OWNED_RUNTIME } from './fixtures/owned'
+
+const OWNED: ZeropsOwnedExecution = { runtime: OWNED_RUNTIME, databaseHostname: 'shopdb', migrateDatabaseUrl: '', serveDatabaseUrl: '' }
+
+describe("the bootstrap service's descriptor", () => {
+	test('builds the commit, runs the bootstrap as its one init command, and holds references only', () => {
+		const descriptor = 'zerops:\n  - setup: shopapi\n    build:\n      base: alpine/bun@1.4\n      os: alpine\n'
+		const rendered = renderOwnedBootstrapDescriptor(descriptor, undefined, 'shopapi', OWNED)
+		expect(rendered.setup).toBe('shopapiboot')
+		expect(rendered.contents).toBe(
+			[
+				'zerops:',
+				'  - setup: shopapiboot',
+				'    build:',
+				'      base:',
+				'        - alpine/bun@1.4',
+				'      os: alpine',
+				'      buildCommands:',
+				'        - "bun install --frozen-lockfile && bun run build"',
+				'        - "mkdir -p fabrika"',
+				`        - "printf '%s\\\\n' '#!/bin/sh' 'set -eu' 'cd /var/www' 'bun run db:bootstrap' > fabrika/owned-bootstrap.generated.sh"`,
+				'      deployFiles:',
+				'        - "./"',
+				'    run:',
+				'      base: alpine/bun@1.4',
+				'      initCommands:',
+				'        - "sh /var/www/fabrika/owned-bootstrap.generated.sh"',
+				'      start: "zsc noop --silent"',
+				'      envVariables:',
+				'        FABRIKA_BOOTSTRAP_DATABASE_URL: "postgresql://${shopdb_superUser}:${shopdb_superUserPassword}@${shopdb_hostname}:${shopdb_port}/${shopdb_dbName}?sslmode=disable"',
+				'        FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD: "${shopapi_FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD}"',
+				'        FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD: "${shopapi_FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD}"',
+				'',
+			].join('\n'),
+		)
+	})
+
+	test('starts on the runtime of every contract application when the setup names no base', () => {
+		const rendered = renderOwnedBootstrapDescriptor('zerops:\n  - setup: shopapi\n', 'shopapi', 'shopapi', OWNED)
+		const [setup] = arrayOf(parseZeropsDescriptor(rendered.contents).document['zerops'])
+		expect(mappingOf(mappingOf(setup)['build'])['base']).toEqual(['alpine/bun@1.3'])
+		expect(mappingOf(mappingOf(setup)['run'])['base']).toBe('alpine/bun@1.3')
+	})
+
+	test('refuses a variable that would hold anything but references to the database and the deploy service', () => {
+		// `${shop_db_…}` names the host `shop`, which is neither.
+		expect(() => renderOwnedBootstrapDescriptor('zerops:\n  - setup: shopapi\n', undefined, 'shopapi', { ...OWNED, databaseHostname: 'shop_db' }))
+			.toThrow(
+				'zerops: the bootstrap variable `FABRIKA_BOOTSTRAP_DATABASE_URL` holds something other than references to the database and the deploy service',
+			)
+	})
+})
+
+describe("the bootstrap service's script", () => {
+	const roots: string[] = []
+	afterAll(() => {
+		for (const root of roots) rmSync(root, { recursive: true, force: true })
+	})
+
+	/** Writes the script as the build would, then runs the init command; answers its exit status. */
+	const initStatus = async (bootstrap: string): Promise<number> => {
+		const root = mkdtempSync(join(tmpdir(), 'fabrika-boot-'))
+		roots.push(root)
+		mkdirSync(join(root, 'fabrika'))
+		const rendered = renderOwnedBootstrapDescriptor('zerops:\n  - setup: shopapi\n', undefined, 'shopapi', {
+			...OWNED,
+			runtime: { ...OWNED_RUNTIME, bootstrap },
+		})
+		const setup = mappingOf(arrayOf(parseZeropsDescriptor(rendered.contents).document['zerops'])[0])
+		const write = arrayOf(mappingOf(setup['build'])['buildCommands'])[2]
+		const [init] = arrayOf(mappingOf(setup['run'])['initCommands'])
+		if (typeof write !== 'string' || typeof init !== 'string') throw new Error('expected the script write and the init command')
+		const sh = (command: string): Promise<number> =>
+			Bun.spawn(['/bin/sh', '-c', command.replaceAll('/var/www', root)], { cwd: root, env: { PATH: process.env['PATH'] ?? '' } }).exited
+		expect(await sh(write)).toBe(0)
+		return await sh(init)
+	}
+
+	test("a shell list runs whole, and its exit status is the init command's", async () => {
+		expect(await initStatus('true && true')).toBe(0)
+		expect(await initStatus('true && false')).not.toBe(0)
+		expect(await initStatus('false || exit 3')).toBe(3)
+		expect(await initStatus('exit 1')).toBe(1)
+	})
+})
+
+describe("the bootstrap service's import", () => {
+	test('creates one isolated container of the deploy service type, and never adopts an existing service', () => {
+		expect(renderOwnedBootImportYaml('shopapi', 'alpine/bun@1.3')).toBe(
+			[
+				'services:',
+				'  - hostname: shopapiboot',
+				'    type: alpine/bun@1.3',
+				'    envIsolation: service',
+				'    override: false',
+				'    minContainers: 1',
+				'    maxContainers: 1',
+				'',
+			].join('\n'),
+		)
+	})
+})
+
+describe('the hostname the bootstrap reserves', () => {
+	const DATABASE: ZeropsServiceSpec = { hostname: 'shopdb', type: 'postgresql:single@18' }
+	const ownedApp = (deployService: string, extra: ZeropsServiceSpec[] = []): ZeropsAppConfig => ({
+		id: 'shop',
+		target: {
+			platform: 'zerops',
+			services: () => [DATABASE, { hostname: deployService, type: 'alpine/bun@1.3' }, ...extra],
+			deployService,
+			contract: OWNED_CONTRACT,
+			proxy: { upstream: `${deployService}:3000`, ...contractProxyTable(OWNED_CONTRACT) },
+			runtime: { owned: OWNED_RUNTIME },
+		},
+	})
+	const compile = async (config: ZeropsAppConfig) =>
+		compileFabrikaManifest(config, 'prod', await createZeropsArtifactSourceDescriptor(`zerops:\n  - setup: ${config.target.deployService}\n`))
+
+	test('is the deploy service with `boot`, and a deploy service of 21 characters still fits', async () => {
+		expect(ownedBootHostname('shopapi')).toBe('shopapiboot')
+		const longest = 'a'.repeat(21)
+		expect((await compile(ownedApp(longest))).target.deployService).toBe(longest)
+	})
+
+	test('refuses a longer deploy service, whose bootstrap service would not be a Zerops hostname', async () => {
+		await expect(compile(ownedApp('a'.repeat(22)))).rejects.toThrow(
+			`invalid fabrika manifest: the deploy service \`${'a'.repeat(22)}\` of an application that owns its database has at most 21 characters`,
+		)
+	})
+
+	test('refuses a declared service under the bootstrap hostname', async () => {
+		await expect(compile(ownedApp('shopapi', [{ hostname: 'shopapiboot', type: 'alpine/bun@1.3' }]))).rejects.toThrow(
+			'invalid fabrika manifest: the service `shopapiboot` is reserved for the bootstrap of the database of an application that owns it',
+		)
+	})
+})
+
+const mappingOf = (value: JsonValue | undefined): { readonly [key: string]: JsonValue } => {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('expected a mapping')
+	return value
+}
+
+const arrayOf = (value: JsonValue | undefined): readonly JsonValue[] => {
+	if (!Array.isArray(value)) throw new Error('expected a list')
+	return value
+}

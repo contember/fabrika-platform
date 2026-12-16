@@ -27,6 +27,7 @@ import { parseZeropsCheckpoint } from '../control'
 import { FABRIKA_CHECK_VERSION, PLATFORM_TYPESCRIPT_VERSION, ZEROPS_SCAN_MIN_RAM_GB, ZEROPS_START_MIN_RAM_GB } from '../execution'
 import type { ExposureAlert } from '../exposure'
 import { compileFabrikaManifest, createZeropsArtifactSourceDescriptor } from '../manifest'
+import { renderOwnedBootImportYaml } from '../owned-bootstrap'
 import {
 	createZeropsDeployer,
 	storeTaggedBackup,
@@ -88,6 +89,8 @@ interface Recorded {
 	databaseAutoscaling: ZeropsServiceAutoscaling[]
 	/** Each backup the deploy requested. */
 	backups: Array<{ serviceId: string; tags: string[] }>
+	/** Each read of a build log, by its coordinates. */
+	logReads: Array<{ serviceId: string; appVersionId?: string; since?: string }>
 }
 
 const fresh = (): Recorded => ({
@@ -110,6 +113,7 @@ const fresh = (): Recorded => ({
 	autoscaling: [],
 	databaseAutoscaling: [],
 	backups: [],
+	logReads: [],
 })
 
 const UPLOAD_URL = 'https://proxy.app-prg1.zerops.io/api/rest/object-storage/upload?signature=test'
@@ -174,10 +178,23 @@ interface Overrides {
 	backupListedAt?: number | null
 	/** How many lists of backups fail before one answers. */
 	backupListErrors?: number
+	/** A service under the boot hostname an earlier deploy left; none by default. */
+	bootLeftover?: Partial<ZeropsService>
+	/** What the bootstrap's version reads, poll after poll; `ACTIVE` by default. */
+	bootStatuses?: Array<ZeropsAppVersion['status']>
+	/** Called on each read of the bootstrap's version, so a test can cancel or lose the lease while it runs. */
+	onBootVersionRead?: () => void
+	/** The deletion of the boot service fails with this error. */
+	bootDeleteError?: Error
 }
 
 /** The id of the database `db` in the fake platform; the deploy service is `service-1`. */
 const DATABASE_SERVICE_ID = 'service-db'
+
+/** The bootstrap's throwaway service, and the version built on it. */
+const BOOT_SERVICE_ID = 'service-boot'
+const BOOT_VERSION_ID = 'boot-version-1'
+const BOOT_PROCESSES: ReadonlySet<string> = new Set(['process-boot-import', 'process-boot-build', 'process-boot-delete'])
 
 const AUTOSCALING_PROCESS = 'process-autoscaling'
 
@@ -214,6 +231,8 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 	let maxContainers = overrides.maxContainers === undefined ? 4 : overrides.maxContainers
 	let backupLists = 0
 	let backupListErrors = overrides.backupListErrors ?? 0
+	let bootService: Partial<ZeropsService> | null = overrides.bootLeftover ?? null
+	let bootPoll = 0
 	const database = (): ZeropsService => ({
 		id: DATABASE_SERVICE_ID,
 		name: 'db',
@@ -226,6 +245,12 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 		importServices: async ({ projectId, yaml }) => {
 			recorded.calls.push('importServices')
 			recorded.imports.push({ projectId, yaml })
+			const boot = /hostname: ([a-z0-9]+boot)\n/.exec(yaml)?.[1]
+			if (boot !== undefined) {
+				recorded.timeline.push('boot-import')
+				bootService = { base: 'alpine/bun@1.3' }
+				return { projectId, services: [{ id: BOOT_SERVICE_ID, name: boot, processes: [{ id: 'process-boot-import', status: 'PENDING' }] }] }
+			}
 			return { projectId, services: overrides.importedServices ?? [{ id: 'service-1', name: 'api', processes: overrides.importProcesses ?? [] }] }
 		},
 		importProject: async ({ clientId }) => ({ projectId: clientId, services: [] }),
@@ -236,16 +261,17 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 		},
 		createAppVersion: async ({ serviceId, name }) => {
 			recorded.calls.push(`createAppVersion:${serviceId}`)
-			recorded.timeline.push('create')
+			recorded.timeline.push(serviceId === BOOT_SERVICE_ID ? 'boot-create' : 'create')
 			recorded.creates.push({ serviceId, ...(name === undefined ? {} : { name }) })
+			if (serviceId === BOOT_SERVICE_ID) return { id: BOOT_VERSION_ID, uploadUrl: overrides.uploadUrl ?? UPLOAD_URL }
 			return { id: overrides.triggerVersionId ?? 'version-1', uploadUrl: overrides.uploadUrl ?? UPLOAD_URL }
 		},
 		buildAndDeployAppVersion: async ({ appVersionId, zeropsYaml, zeropsYamlSetup }) => {
 			recorded.calls.push(`buildAndDeployAppVersion:${appVersionId}`)
-			recorded.timeline.push('build-call')
+			recorded.timeline.push(appVersionId === BOOT_VERSION_ID ? 'boot-build-call' : 'build-call')
 			recorded.builds.push({ appVersionId, zeropsYaml, ...(zeropsYamlSetup === undefined ? {} : { zeropsYamlSetup }) })
 			if (overrides.buildError !== undefined) throw overrides.buildError
-			return { id: 'process-1', appVersionId }
+			return { id: appVersionId === BOOT_VERSION_ID ? 'process-boot-build' : 'process-1', appVersionId }
 		},
 		deleteAppVersion: async ({ appVersionId }) => {
 			recorded.calls.push(`deleteAppVersion:${appVersionId}`)
@@ -253,6 +279,14 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 			deleted.add(appVersionId)
 		},
 		getAppVersion: async ({ appVersionId }) => {
+			if (appVersionId === BOOT_VERSION_ID) {
+				recorded.calls.push(`getAppVersion:${appVersionId}`)
+				overrides.onBootVersionRead?.()
+				const statuses = overrides.bootStatuses ?? ['ACTIVE']
+				const status = statuses[Math.min(bootPoll, statuses.length - 1)]
+				bootPoll++
+				return { id: appVersionId, serviceStackId: BOOT_SERVICE_ID, status }
+			}
 			recorded.calls.push('getAppVersion')
 			if (deleted.has(appVersionId)) throw new ZeropsApiError('absent', 400, 'appVersionNotFound')
 			if (versionErrors > 0) {
@@ -265,11 +299,15 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 			return { id: appVersionId, status, ...(overrides.pipelineStart === undefined ? {} : { build: { pipelineStart: overrides.pipelineStart } }) }
 		},
 		latestAppVersion: async () => overrides.latestVersion ?? { id: 'version-1', sequence: 1 },
-		cancelBuild: async () => {
-			recorded.calls.push('cancelBuild')
+		cancelBuild: async ({ appVersionId }) => {
+			recorded.calls.push(appVersionId === BOOT_VERSION_ID ? `cancelBuild:${appVersionId}` : 'cancelBuild')
 		},
 		getProcess: async ({ processId }) => {
 			if (processId === AUTOSCALING_PROCESS) return { id: processId, status: 'FINISHED' }
+			if (BOOT_PROCESSES.has(processId)) {
+				recorded.calls.push(`getProcess:${processId}`)
+				return { id: processId, status: 'FINISHED' }
+			}
 			recorded.calls.push('getProcess')
 			const statuses = overrides.processStatuses ?? ['FINISHED']
 			const status = statuses[Math.min(processPoll, statuses.length - 1)]
@@ -339,11 +377,21 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 			},
 		findService: async ({ hostname }) => {
 			recorded.calls.push(`findService:${hostname}`)
+			if (hostname.endsWith('boot')) return bootService === null ? null : { id: BOOT_SERVICE_ID, name: hostname, ...bootService }
 			const answer = overrides.services?.[hostname]
 			if (answer === null) return null
 			return hostname === 'db' || hostname === 'postgres'
 				? { ...database(), name: hostname, ...answer }
 				: { id: 'service-1', name: hostname, subdomainAccess: false, ...answer }
+		},
+		deleteService: async ({ serviceId }) => {
+			recorded.calls.push(`deleteService:${serviceId}`)
+			if (serviceId !== BOOT_SERVICE_ID) throw new Error('the deploy driver deletes no service but the bootstrap one')
+			if (overrides.bootDeleteError !== undefined) throw overrides.bootDeleteError
+			recorded.timeline.push('boot-delete')
+			if (bootService === null) return null
+			bootService = null
+			return { id: 'process-boot-delete', status: 'PENDING' }
 		},
 		getProject: async ({ projectId }) => ({ id: projectId, name: 'project' }),
 		listProjects: async () => [],
@@ -380,7 +428,10 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 		getProjectEnv: async ({ projectEnvId }) => ({ id: projectEnvId, key: 'KEY', sensitive: false, content: 'value' }),
 		getLogAccess: async () => LOG_ACCESS,
 		readBuildLog: overrides.logFetch === undefined
-			? async () => (overrides.buildLog ?? ['building']).map((message) => ({ message }))
+			? async ({ serviceId, appVersionId, since }) => {
+				recorded.logReads.push({ serviceId, ...(appVersionId === undefined ? {} : { appVersionId }), ...(since === undefined ? {} : { since }) })
+				return (overrides.buildLog ?? ['building']).map((message) => ({ message }))
+			}
 			: createZeropsApi({ token: 'unused', baseUrl: 'https://zerops.test', fetchImpl: overrides.logFetch }).readBuildLog,
 	}
 }
@@ -2052,14 +2103,22 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		}
 		return compileFabrikaManifest(config, 'prod', await createZeropsArtifactSourceDescriptor('zerops:\n  - setup: api\n'))
 	}
-	const ownedRun = async (serviceEnv: StoredServiceEnv[], runtime = OWNED_RUNTIME): Promise<ZeropsDeployResult> =>
-		createZeropsDeployer(() => makeCollaborators(recorded, { serviceEnv }))({
-			...deployRun(recorded),
+	const ownedRun = async (
+		serviceEnv: StoredServiceEnv[],
+		runtime = OWNED_RUNTIME,
+		overrides: Overrides = {},
+		signal: AbortSignal = new AbortController().signal,
+		dryRun = false,
+	): Promise<ZeropsDeployResult> =>
+		createZeropsDeployer(() => makeCollaborators(recorded, { serviceEnv, ...overrides }))({
+			...deployRun(recorded, target(), dryRun, signal),
 			appId: 'shop',
 			access: approvedContract(OWNED_CONTRACT),
 			artifact: await ownedArtifact(runtime),
 		})
 	const PASSWORDS = ['FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD', 'FABRIKA_DATABASE_SHOP_RUNTIME_PASSWORD']
+	/** The deploy's own build, beside the bootstrap's. */
+	const deployBuild = () => recorded.builds.find((build) => build.appVersionId === 'version-1')
 
 	test("generates each login's password once, sensitive, and a redeploy keeps both", async () => {
 		const serviceEnv: StoredServiceEnv[] = []
@@ -2090,20 +2149,152 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		expect(recorded.calls.filter((call) => call.startsWith('deleteServiceEnv'))).toEqual([])
 		expect(serviceEnv.find((record) => record.key === 'FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD')?.content).toBe(earlier)
 		// The start script strips every login password the service holds, the earlier login's too.
-		expect(recorded.builds[0]?.zeropsYaml).toContain('for (k in ENVIRON)')
-		expect(recorded.builds[0]?.zeropsYaml).toContain('/^FABRIKA_DATABASE_[A-Z][A-Z0-9_]*_PASSWORD/')
+		expect(deployBuild()?.zeropsYaml).toContain('for (k in ENVIRON)')
+		expect(deployBuild()?.zeropsYaml).toContain('/^FABRIKA_DATABASE_[A-Z][A-Z0-9_]*_PASSWORD/')
 	})
 
-	test('writes the PostgreSQL superuser into no service variable, and builds the generated owned setup', async () => {
+	test('references the PostgreSQL superuser in the bootstrap descriptor alone: no variable, import, log line or checkpoint', async () => {
 		expect((await ownedRun([])).status).toBe('succeeded')
 		for (const write of recorded.envWrites) {
 			expect(write.key).not.toBe('FABRIKA_BOOTSTRAP_DATABASE_URL')
 			expect(write.value).not.toContain('superUser')
 		}
-		const [build] = recorded.builds
-		expect(build?.zeropsYaml).toContain('sh /var/www/fabrika/owned-start.generated.sh')
-		expect(build?.zeropsYaml).not.toContain('superUser')
+		const elsewhere = [
+			...recorded.logs,
+			...recorded.imports.map((entry) => entry.yaml),
+			...[...recorded.checkpoints, ...recorded.externalStates].map((state) => JSON.stringify(state)),
+			deployBuild()?.zeropsYaml ?? '',
+		]
+		for (const text of elsewhere) {
+			expect(text).not.toContain('superUser')
+			expect(text).not.toContain('FABRIKA_BOOTSTRAP_DATABASE_URL')
+		}
+		expect(deployBuild()?.zeropsYaml).toContain('sh /var/www/fabrika/owned-start.generated.sh')
+		expect(recorded.builds.map((build) => build.appVersionId)).toEqual(['boot-version-1', 'version-1'])
+		expect(recorded.builds[0]?.zeropsYaml).toContain('${db_superUserPassword}')
 		expect(recorded.logs).toContain('  the application owns its database and sizes its own connections')
+	})
+
+	test('runs the bootstrap after the login passwords exist and deletes its service before a version is reserved', async () => {
+		const result = await ownedRun([])
+		expect(result.status).toBe('succeeded')
+		expect(result.steps.map((step) => step.id)).toEqual([
+			'apply-import',
+			'verify-exposure',
+			'write-service-env',
+			'raise-start-memory',
+			'size-database',
+			'bootstrap-database',
+			'reserve-version',
+			'upload-source',
+			'trigger-build',
+			'await-version',
+		])
+		expect(recorded.timeline.filter((entry) => entry.startsWith('boot-') || entry === 'create')).toEqual([
+			'boot-import',
+			'boot-create',
+			'boot-build-call',
+			'boot-delete',
+			'create',
+		])
+		// The same commit, descriptor digest and archive kind as the deploy's own upload.
+		expect(recorded.uploads).toHaveLength(2)
+		expect(recorded.uploads[0]).toEqual(recorded.uploads[1])
+		expect(recorded.creates[0]).toEqual({ serviceId: 'service-boot', name: 'run-1' })
+		expect(recorded.builds[0]?.zeropsYamlSetup).toBe('apiboot')
+		expect(recorded.imports[1]?.yaml).toBe(renderOwnedBootImportYaml('api', 'alpine/bun@1.3'))
+		expect(recorded.calls).toContain('getProcess:process-boot-import')
+		expect(recorded.calls).toContain('getProcess:process-boot-delete')
+		// Its build lines only: no read of the boot service's runtime window.
+		expect(recorded.logReads.filter((read) => read.serviceId === 'service-boot')).toEqual([{
+			serviceId: 'service-boot',
+			appVersionId: 'boot-version-1',
+		}])
+		expect(recorded.logs).toContain('  the bootstrap ran; apiboot is deleted')
+		// The run's candidate is the deploy's own version; the boot version is never recorded.
+		expect(recorded.externalIds).toEqual(['version-1'])
+	})
+
+	test('deletes the bootstrap service an interrupted deploy left before it imports a new one', async () => {
+		const result = await ownedRun([], OWNED_RUNTIME, { bootLeftover: { base: 'alpine/bun@1.3' } })
+		expect(result.status).toBe('succeeded')
+		expect(recorded.timeline.filter((entry) => entry.startsWith('boot-'))).toEqual([
+			'boot-delete',
+			'boot-import',
+			'boot-create',
+			'boot-build-call',
+			'boot-delete',
+		])
+		expect(recorded.logs).toContain('  deleting apiboot, the bootstrap service an interrupted deploy left')
+	})
+
+	test('refuses to delete a service of another type under the bootstrap hostname', async () => {
+		const result = await ownedRun([], OWNED_RUNTIME, { bootLeftover: { base: 'postgresql:single@18' } })
+		expect(stepError(result, 'bootstrap-database')).toContain(
+			'zerops: the project holds a service `apiboot` of type postgresql:single@18, which is not a bootstrap service an earlier deploy left',
+		)
+		expect(recorded.calls.filter((call) => call.startsWith('deleteService'))).toEqual([])
+		expect(recorded.calls).not.toContain('createAppVersion:service-1')
+	})
+
+	test('a failed bootstrap fails the run before a version is reserved, and deletes its service', async () => {
+		const result = await ownedRun([], OWNED_RUNTIME, { bootStatuses: ['DEPLOYING', 'DEPLOY_FAILED'] })
+		expect(result.status).toBe('failed')
+		expect(stepError(result, 'bootstrap-database')).toBe(
+			"zerops: the database bootstrap failed: app-version boot-version-1 of apiboot is DEPLOY_FAILED. The bootstrap's own output is in that service's runtime log, which is not relayed because its environment holds the PostgreSQL superuser, and the service is deleted; run runtime.owned.bootstrap locally to debug it",
+		)
+		expect(recorded.timeline.at(-1)).toBe('boot-delete')
+		expect(recorded.calls).not.toContain('createAppVersion:service-1')
+		expect(recorded.externalIds).toEqual([])
+	})
+
+	test('a service that cannot be deleted after a bootstrap that ran fails the run', async () => {
+		const result = await ownedRun([], OWNED_RUNTIME, { bootDeleteError: new Error('delete unavailable') })
+		expect(stepError(result, 'bootstrap-database')).toBe(
+			'zerops: apiboot could not be deleted (delete unavailable); its environment holds the PostgreSQL superuser, so delete it now (the next deploy deletes it too)',
+		)
+		expect(recorded.calls).not.toContain('createAppVersion:service-1')
+	})
+
+	test('a cancel during the bootstrap cancels its build and still deletes its service', async () => {
+		const controller = new AbortController()
+		const result = await ownedRun([], OWNED_RUNTIME, {
+			bootStatuses: ['BUILDING'],
+			onBootVersionRead: () => controller.abort(new ProviderInvocationAbort('cancel_requested')),
+		}, controller.signal)
+		await settled()
+		expect(result.status).toBe('failed')
+		expect(recorded.calls).toContain('cancelBuild:boot-version-1')
+		expect(recorded.timeline.at(-1)).toBe('boot-delete')
+		expect(recorded.calls).not.toContain('createAppVersion:service-1')
+	})
+
+	test('a lost lease during the bootstrap leaves its service to the next deploy', async () => {
+		const controller = new AbortController()
+		const result = await ownedRun([], OWNED_RUNTIME, {
+			bootStatuses: ['BUILDING'],
+			onBootVersionRead: () => controller.abort(new ProviderInvocationAbort('lease_lost')),
+		}, controller.signal)
+		await settled()
+		expect(result.status).toBe('failed')
+		expect(recorded.calls.filter((call) => call.startsWith('deleteService') || call.startsWith('cancelBuild'))).toEqual([])
+		expect(recorded.logs).toContain('  [warn] the lease was lost: apiboot stays until the next deploy deletes it')
+	})
+
+	test('a dry run says what the bootstrap would do and touches nothing', async () => {
+		const result = await ownedRun([], OWNED_RUNTIME, {}, new AbortController().signal, true)
+		expect(result.status).toBe('succeeded')
+		expect(result.steps.map((step) => step.id)).toContain('bootstrap-database')
+		expect(recorded.calls.filter((call) => call !== 'findService:db' && call !== 'findService:api')).toEqual([])
+		expect(recorded.logs.join('\n')).toContain(
+			'[dry-run] would delete a leftover apiboot, import apiboot (alpine/bun@1.3), build the commit on it with `bun run db:bootstrap` as its init command',
+		)
+	})
+
+	test('an application that does not own its database runs no bootstrap', async () => {
+		const result = await createZeropsDeployer(() => makeCollaborators(recorded))(deployRun(recorded))
+		expect(result.steps.map((step) => step.id)).not.toContain('bootstrap-database')
+		expect(recorded.calls.filter((call) => call.startsWith('deleteService') || call.endsWith('boot'))).toEqual([])
 	})
 
 	test('refuses a deploy service that holds the bootstrap credential, before any write or build', async () => {

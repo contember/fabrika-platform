@@ -7,6 +7,7 @@ export type ZeropsStepKind =
 	| 'write-service-env'
 	| 'raise-start-memory'
 	| 'size-database'
+	| 'bootstrap-database'
 	| 'reserve-version'
 	| 'upload-source'
 	| 'trigger-build'
@@ -31,9 +32,14 @@ export const resolveDeployHostname = (manifest: FabrikaManifest): string => {
 /**
  * Build the provider-owned deploy order without touching the platform. `backup` adds the backup of the application's
  * database, which a deploy takes when its migrations may change stored data: before anything but the verified import changes, and
- * before a version is reserved, so a backup that does not finish leaves nothing to clean up.
+ * before a version is reserved, so a backup that does not finish leaves nothing to clean up. `ownedBootstrap` adds the
+ * bootstrap of a database the application owns (ADR-0098 rule 8): after `write-service-env` created the login passwords,
+ * and before a version is reserved, whose init command migrates with them.
  */
-export const buildZeropsPlan = (manifest: FabrikaManifest, options: { readonly backup?: boolean } = {}): readonly ZeropsStep[] => {
+export const buildZeropsPlan = (
+	manifest: FabrikaManifest,
+	options: { readonly backup?: boolean; readonly ownedBootstrap?: boolean } = {},
+): readonly ZeropsStep[] => {
 	const serviceHostnames = manifestServiceHostnames(manifest)
 	const steps: ZeropsStep[] = []
 
@@ -65,6 +71,13 @@ export const buildZeropsPlan = (manifest: FabrikaManifest, options: { readonly b
 		kind: 'size-database',
 		description: "Size each process's database connections to the database's limit, raising its minimum RAM where it is too low",
 	})
+	if (options.ownedBootstrap === true) {
+		steps.push({
+			id: 'bootstrap-database',
+			kind: 'bootstrap-database',
+			description: "Run the application's database bootstrap on a throwaway service with the PostgreSQL superuser, then delete the service",
+		})
+	}
 	steps.push({ id: 'reserve-version', kind: 'reserve-version', description: 'Reserve a Zerops app version' })
 	steps.push({ id: 'upload-source', kind: 'upload-source', description: 'Upload the resolved repository snapshot' })
 	steps.push({ id: 'trigger-build', kind: 'trigger-build', description: 'Trigger the Zerops build+deploy pipeline' })

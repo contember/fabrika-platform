@@ -193,8 +193,14 @@ bun test
   (`createServiceEnv`, never `putServiceEnv`) and nothing removes: the bootstrap set the login's password from it and it
   cannot be read back. Registration records bucket provenance before those writes. The names are reserved for owned
   applications only (`assertOwnedDatabaseNamesUnused`); never add them to the shared `assertAuthoredManagedName`, which
-  would break older artifacts. Nothing here writes or references the superuser for it; a `cheap` namespace and a `dev`
-  environment refuse it. The bootstrap is an operator step (`docs/reference/zerops-platform.md`).
+  would break older artifacts. No variable, import or deploy-service descriptor holds the superuser; a `cheap` namespace and
+  a `dev` environment refuse it. The bootstrap is the deploy's `bootstrap-database` step (`src/owned-bootstrap.ts`), after
+  `write-service-env` and before `reserve-version`: it deletes a leftover `<deployService>boot` (of the deploy service's
+  type only), imports that service (`override: false`), builds the same commit on it with `renderOwnedBootstrapDescriptor`
+  (the ONLY document that references the superuser, as Zerops references), waits for the version, and deletes the service
+  on success, failure and cancel, never on a lost lease. It relays the build log only (`readBuildLog` without `since`): the
+  runtime log holds the bootstrap's output. The manifest refuses a deploy service over 21 characters and a declared
+  `<deployService>boot`. The run checkpoint does not change.
 - **A contract build uploads its SPA source maps last, and never fails on them (backlog 36).** When Control hands
   `artifactUpload`, `write-service-env` writes its bearer as the SENSITIVE service variable
   `FABRIKA_SOURCE_MAP_UPLOAD_KEY` (and removes it from a run without one), and the generated build lifts it with

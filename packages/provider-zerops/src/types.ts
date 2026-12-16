@@ -139,9 +139,10 @@ export interface ZeropsSourceTarget {
  */
 export interface ZeropsOwnedRuntime {
 	/**
-	 * Run once per database, before the first deploy, with `FABRIKA_BOOTSTRAP_DATABASE_URL` (the PostgreSQL service's
-	 * superuser) and each login's password (`FABRIKA_DATABASE_<LOGIN>_PASSWORD`): it creates or updates both logins and the
-	 * application's roles. An operator step today (`docs/reference/zerops-platform.md`); no deploy runs it.
+	 * Run with `FABRIKA_BOOTSTRAP_DATABASE_URL` (the PostgreSQL service's superuser) and each login's password
+	 * (`FABRIKA_DATABASE_<LOGIN>_PASSWORD`): it creates or updates both logins and the application's roles, so it may run
+	 * again. A deploy runs it before a version is reserved, as the one init command of a throwaway service it deletes
+	 * afterwards (`bootstrap-database`), so no runtime service of the application holds the superuser.
 	 */
 	bootstrap: string
 	/** The build, in the checkout; the platform's package-replacement check runs after it. */

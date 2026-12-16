@@ -424,6 +424,15 @@ export const createZeropsApi = (options: ZeropsApiOptions): ZeropsApi => {
 			}
 		},
 
+		deleteService: async ({ serviceId, signal }) => {
+			try {
+				return readResponse('delete service', processSchema, await request('delete service', 'DELETE', `/service-stack/${serviceId}`, { signal }))
+			} catch (error) {
+				if (error instanceof ZeropsApiError && error.code === ZEROPS_SERVICE_STACK_NOT_FOUND) return null
+				throw error
+			}
+		},
+
 		getProject: async ({ projectId, signal }) => {
 			const payload = await request('get project', 'GET', `/project/${projectId}`, { signal })
 			return readResponse('get project', projectSchema, payload)

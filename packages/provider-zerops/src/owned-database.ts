@@ -7,6 +7,34 @@ import type { ZeropsOwnedRuntime } from './types'
 /** The service's superuser, which the bootstrap alone receives and no runtime service holds. */
 export const FABRIKA_BOOTSTRAP_DATABASE_URL = 'FABRIKA_BOOTSTRAP_DATABASE_URL'
 
+const BOOT_SUFFIX = 'boot'
+
+/** Zerops hostnames are `[a-z0-9]{1,25}`, and the boot service's adds `BOOT_SUFFIX` to the deploy service's. */
+const MAX_OWNED_DEPLOY_SERVICE_LENGTH = 25 - BOOT_SUFFIX.length
+
+/** The throwaway service the bootstrap runs on: `<deployService>boot`, in the application's project. */
+export const ownedBootHostname = (deployService: string): string => `${deployService}${BOOT_SUFFIX}`
+
+/**
+ * Refuse, for an application that owns its database, a deploy service whose boot hostname would not be a hostname, and a
+ * declared service under the boot hostname: every deploy deletes a service of that name before it runs the bootstrap.
+ */
+export function assertOwnedBootHostnameFree(deployService: string, hostnames: readonly string[]): void {
+	if (deployService.length > MAX_OWNED_DEPLOY_SERVICE_LENGTH) {
+		throw new Error(
+			`invalid fabrika manifest: the deploy service \`${deployService}\` of an application that owns its database has at most ${MAX_OWNED_DEPLOY_SERVICE_LENGTH} characters, so its bootstrap service \`${
+				ownedBootHostname(deployService)
+			}\` is a Zerops hostname`,
+		)
+	}
+	const boot = ownedBootHostname(deployService)
+	if (hostnames.includes(boot)) {
+		throw new Error(
+			`invalid fabrika manifest: the service \`${boot}\` is reserved for the bootstrap of the database of an application that owns it, which every deploy creates and deletes; rename it`,
+		)
+	}
+}
+
 const LOGIN_PASSWORD_PREFIX = 'FABRIKA_DATABASE_'
 const LOGIN_PASSWORD_SUFFIX = '_PASSWORD'
 

@@ -103,6 +103,34 @@ describe('Zerops API discovery', () => {
 		})
 	})
 
+	test('deleteService answers the delete process, an absent service as null, and lets every other refusal propagate', async () => {
+		const requests: string[] = []
+		const deleting = createZeropsApi({
+			token: 'secret',
+			baseUrl: 'https://zerops.test',
+			fetchImpl: async (url, init) => {
+				requests.push(`${init?.method ?? 'GET'} ${url}`)
+				return jsonResponse({ id: 'process-1', status: 'PENDING', actionName: 'stack.delete', serviceStackId: 'service-1' })
+			},
+		})
+		await expect(deleting.deleteService({ serviceId: 'service-1', signal: signal() })).resolves.toMatchObject({ id: 'process-1', status: 'PENDING' })
+		expect(requests).toEqual(['DELETE https://zerops.test/service-stack/service-1'])
+
+		const absent = createZeropsApi({
+			token: 'secret',
+			baseUrl: 'https://zerops.test',
+			fetchImpl: async () => jsonResponse({ error: { code: 'serviceStackNotFound', message: 'Service stack not found.' } }, 400),
+		})
+		await expect(absent.deleteService({ serviceId: 'service-1', signal: signal() })).resolves.toBeNull()
+
+		const forbidden = createZeropsApi({
+			token: 'secret',
+			baseUrl: 'https://zerops.test',
+			fetchImpl: async () => jsonResponse({ error: { code: 'insufficientPermissions', message: 'Insufficient permissions' } }, 403),
+		})
+		await expect(forbidden.deleteService({ serviceId: 'service-1', signal: signal() })).rejects.toMatchObject({ status: 403 })
+	})
+
 	test('reads project details using the documented mode field', async () => {
 		const fetchImpl: FetchLike = async () =>
 			jsonResponse({

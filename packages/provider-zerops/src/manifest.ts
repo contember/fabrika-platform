@@ -24,9 +24,15 @@ import {
 	type ZeropsRuntimePackage,
 } from './execution'
 import { assertAuthoredManagedDocument, assertAuthoredManagedInputs, environmentEntries } from './managed-env'
-import { assertOwnedDatabaseNamesUnused, loginPasswordVariable, ownedRuntimeSchema } from './owned-database'
+import { assertOwnedBootHostnameFree, assertOwnedDatabaseNamesUnused, loginPasswordVariable, ownedRuntimeSchema } from './owned-database'
 import { assertNoAuthoredPlainCredential } from './plain-credentials'
-import { allowedReferenceHosts, foreignReferenceHost, platformOnlyServiceReference } from './service-references'
+import {
+	allowedReferenceHosts,
+	foreignReferenceHost,
+	platformOnlyServiceReference,
+	zeropsDirectDatabaseUrl,
+	zeropsProvisioningDatabaseUrl,
+} from './service-references'
 import type { ZeropsAppConfig, ZeropsNamespaceResourceRequirement, ZeropsOwnedRuntime, ZeropsProxySpec, ZeropsSharedPostgresBinding } from './types'
 
 export const FABRIKA_MANIFEST_VERSION = 3
@@ -408,20 +414,6 @@ export const verifyZeropsArtifactSourceDescriptor = async (descriptor: ZeropsArt
 const isDescriptorSetup = (value: JsonValue, setup: string): value is { readonly [key: string]: JsonValue } =>
 	typeof value === 'object' && value !== null && !Array.isArray(value) && value['setup'] === setup
 
-/**
- * `FABRIKA_APP_DATABASE_URL`, the provisioning credential of the application's role family (ADR-0017), as `${host_…}`
- * references: the service's superuser, because its own user `db` can neither create roles nor create in the database
- * (measured 2026-10-15). The direct port, because pgBouncer on `portTls` admits only the service's own users and refuses
- * the roles the migration creates, which reuse this URL's host, port and options. `disable`, because `ha` offers no TLS
- * on that port and `Bun.SQL`'s `prefer` does not fall back to plaintext; the port stays inside the project's network.
- */
-const zeropsProvisioningDatabaseUrl = (host: string): string =>
-	zeropsDirectDatabaseUrl(host, `\${${host}_superUser}`, `\${${host}_superUserPassword}`)
-
-/** A login on the direct port of `host`, with `${…}` references Zerops resolves at runtime. */
-const zeropsDirectDatabaseUrl = (host: string, user: string, password: string): string =>
-	`postgresql://${user}:${password}@\${${host}_hostname}:\${${host}_port}/\${${host}_dbName}?sslmode=disable`
-
 /** The PostgreSQL service a contract application uses: its own, or the namespace's shared one. */
 export interface ApplicationDatabaseService {
 	readonly hostname: string
@@ -489,7 +481,7 @@ const ownedDatabaseHostname = (
 const ownedExecution = (manifest: FabrikaManifest, runtime: ZeropsOwnedRuntime): ZeropsOwnedExecution => {
 	const host = ownedDatabaseHostname(manifest.target.importDocument.services, manifest.target.namespaceResources)
 	const url = (login: string): string => zeropsDirectDatabaseUrl(host, login, `\${${loginPasswordVariable(login)}}`)
-	return { runtime, migrateDatabaseUrl: url(runtime.logins.migrate), serveDatabaseUrl: url(runtime.logins.serve) }
+	return { runtime, databaseHostname: host, migrateDatabaseUrl: url(runtime.logins.migrate), serveDatabaseUrl: url(runtime.logins.serve) }
 }
 
 /**
@@ -656,6 +648,7 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 	}
 	if (owned !== undefined) {
 		ownedDatabaseHostname(importDocument.services, namespaceResources)
+		assertOwnedBootHostnameFree(deployService, serviceHostnames)
 		assertOwnedDatabaseNamesUnused([
 			...vars,
 			...secrets,

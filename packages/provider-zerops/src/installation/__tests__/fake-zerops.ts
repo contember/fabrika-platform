@@ -255,6 +255,7 @@ export const fakeZerops = (options: {
 		configureCustomAutoscaling: NEVER('configureCustomAutoscaling'),
 		startService: NEVER('startService'),
 		stopService: NEVER('stopService'),
+		deleteService: NEVER('deleteService'),
 		getProjectEnv: NEVER('getProjectEnv'),
 		getLogAccess: NEVER('getLogAccess'),
 		readBuildLog: NEVER('readBuildLog'),

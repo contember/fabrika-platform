@@ -52,3 +52,17 @@ export function assertNoPlatformOnlyReference(text: string): void {
 		throw new Error(`zerops: application configuration references \`${reference}\`, the PostgreSQL superuser's password, which only the platform uses`)
 	}
 }
+
+/** A login on the direct port of `host`, with `${…}` references Zerops resolves at runtime. */
+export const zeropsDirectDatabaseUrl = (host: string, user: string, password: string): string =>
+	`postgresql://${user}:${password}@\${${host}_hostname}:\${${host}_port}/\${${host}_dbName}?sslmode=disable`
+
+/**
+ * `FABRIKA_APP_DATABASE_URL`, the provisioning credential of the application's role family (ADR-0017), as `${host_…}`
+ * references: the service's superuser, because its own user `db` can neither create roles nor create in the database
+ * (measured 2026-10-15). The direct port, because pgBouncer on `portTls` admits only the service's own users and refuses
+ * the roles the migration creates, which reuse this URL's host, port and options. `disable`, because `ha` offers no TLS
+ * on that port and `Bun.SQL`'s `prefer` does not fall back to plaintext; the port stays inside the project's network.
+ */
+export const zeropsProvisioningDatabaseUrl = (host: string): string =>
+	zeropsDirectDatabaseUrl(host, `\${${host}_superUser}`, `\${${host}_superUserPassword}`)
