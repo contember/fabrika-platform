@@ -248,3 +248,28 @@ jobs:
 
       - name: Verify npm publish inputs
         run: bun run release:publish --tag=v0.0.0-ci.0 --dry-run
+
+  # The AWS provider's OpenTofu modules against its CloudFormation path: formatted, valid, and planned with a mock AWS
+  # provider whose policy documents, names and paths must equal what the CloudFormation renderers make. The version is
+  # `packages/provider-aws/tofu/.opentofu-version`'s, which the check compares; no AWS account is reached.
+  tofu:
+    name: Check the OpenTofu modules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: 1.13.2
+          tofu_wrapper: false
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check the OpenTofu modules against the CloudFormation path
+        run: bun run --filter @fabrika/provider-aws tofu:check

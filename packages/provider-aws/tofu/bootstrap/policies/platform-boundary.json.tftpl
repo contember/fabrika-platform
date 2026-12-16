@@ -1,0 +1,310 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "*",
+      "Resource": "*"
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreateRole",
+        "iam:PutRolePolicy",
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:PutRolePermissionsBoundary"
+      ],
+      "Resource": [
+        "*"
+      ],
+      "Condition": {
+        "StringNotEquals": {
+          "iam:PermissionsBoundary": [
+            "arn:aws:iam::${account_id}:policy/fabrika/platform/fabrika-platform-boundary",
+            "arn:aws:iam::${account_id}:policy/fabrika/fabrika-apps-boundary"
+          ]
+        }
+      }
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "iam:DeleteRolePermissionsBoundary"
+      ],
+      "Resource": [
+        "*"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreateRole",
+        "iam:PutRolePolicy",
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:PutRolePermissionsBoundary",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:TagRole",
+        "iam:UntagRole"
+      ],
+      "NotResource": [
+        "arn:aws:iam::${account_id}:role/fabrika/*"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreatePolicyVersion",
+        "iam:DeletePolicyVersion",
+        "iam:SetDefaultPolicyVersion",
+        "iam:DeletePolicy"
+      ],
+      "Resource": [
+        "arn:aws:iam::${account_id}:policy/fabrika/platform/fabrika-platform-boundary",
+        "arn:aws:iam::${account_id}:policy/fabrika/fabrika-apps-boundary"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreatePolicy",
+        "iam:CreatePolicyVersion",
+        "iam:SetDefaultPolicyVersion",
+        "iam:DeletePolicyVersion",
+        "iam:DeletePolicy"
+      ],
+      "NotResource": [
+        "arn:aws:iam::${account_id}:policy/fabrika/*"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "iam:*"
+      ],
+      "Resource": [
+        "arn:aws:iam::${account_id}:role/fabrika/platform/fabrika-platform-deployer",
+        "arn:aws:iam::${account_id}:oidc-provider/token.actions.githubusercontent.com",
+        "arn:aws:iam::${account_id}:role/fabrika/platform/fabrika-platform-backup"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "NotAction": [
+        "cloudformation:Describe*",
+        "cloudformation:Get*",
+        "cloudformation:List*"
+      ],
+      "Resource": [
+        "arn:aws:cloudformation:*:${account_id}:stack/fabrika-platform-ceilings/*",
+        "arn:aws:cloudformation:*:${account_id}:stack/fabrika-platform-deployer/*",
+        "arn:aws:cloudformation:*:${account_id}:stack/fabrika-platform-backup/*",
+        "arn:aws:cloudformation:*:${account_id}:stack/fabrika-platform-backup-copy/*"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "backup:DeleteBackupVaultLockConfiguration",
+        "backup:PutBackupVaultLockConfiguration",
+        "backup:DeleteBackupVault",
+        "backup:PutBackupVaultAccessPolicy",
+        "backup:DeleteBackupVaultAccessPolicy",
+        "backup:DeleteRecoveryPoint",
+        "backup:UpdateRecoveryPointLifecycle",
+        "backup:DisassociateRecoveryPoint",
+        "backup:UpdateBackupPlan",
+        "backup:DeleteBackupPlan",
+        "backup:DeleteBackupSelection",
+        "backup:StopBackupJob",
+        "backup:StopCopyJob",
+        "backup:UpdateRegionSettings"
+      ],
+      "Resource": [
+        "*"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreateUser",
+        "iam:CreateGroup",
+        "iam:AddUserToGroup",
+        "iam:AttachUserPolicy",
+        "iam:PutUserPolicy",
+        "iam:AttachGroupPolicy",
+        "iam:PutGroupPolicy",
+        "iam:PutUserPermissionsBoundary",
+        "iam:DeleteUserPermissionsBoundary",
+        "iam:CreateAccessKey",
+        "iam:UpdateAccessKey",
+        "iam:CreateLoginProfile",
+        "iam:UpdateLoginProfile",
+        "iam:CreateServiceSpecificCredential",
+        "iam:UpdateServiceSpecificCredential",
+        "iam:ResetServiceSpecificCredential",
+        "iam:UploadSigningCertificate",
+        "iam:UploadSSHPublicKey",
+        "iam:DeactivateMFADevice"
+      ],
+      "Resource": [
+        "*"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreateOpenIDConnectProvider",
+        "iam:DeleteOpenIDConnectProvider",
+        "iam:UpdateOpenIDConnectProviderThumbprint",
+        "iam:AddClientIDToOpenIDConnectProvider",
+        "iam:RemoveClientIDFromOpenIDConnectProvider",
+        "iam:CreateSAMLProvider",
+        "iam:UpdateSAMLProvider",
+        "iam:DeleteSAMLProvider",
+        "rolesanywhere:*",
+        "sso:*",
+        "sso-directory:*",
+        "identitystore:*",
+        "cognito-identity:*"
+      ],
+      "Resource": [
+        "*"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "iam:PassRole"
+      ],
+      "NotResource": [
+        "arn:aws:iam::${account_id}:role/fabrika/*"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Resource": [
+        "*"
+      ],
+      "Condition": {
+        "StringNotEquals": {
+          "iam:PassedToService": [
+            "ecs-tasks.amazonaws.com",
+            "codebuild.amazonaws.com",
+            "lambda.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "sts:AssumeRole"
+      ],
+      "Resource": [
+        "*"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "logs:DeleteLogGroup",
+        "logs:DeleteLogStream",
+        "logs:PutRetentionPolicy",
+        "logs:DeleteRetentionPolicy",
+        "logs:AssociateKmsKey",
+        "logs:DisassociateKmsKey",
+        "logs:PutDataProtectionPolicy",
+        "logs:DeleteDataProtectionPolicy"
+      ],
+      "Resource": [
+        "arn:aws:logs:*:${account_id}:log-group:/fabrika/audit/*"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "logs:PutLogEvents",
+        "logs:CreateLogStream"
+      ],
+      "Resource": [
+        "arn:aws:logs:*:${account_id}:log-group:/fabrika/audit/*"
+      ],
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::${account_id}:role/fabrika/platform/fabrika-platform-iam"
+        }
+      }
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "cloudtrail:StopLogging",
+        "cloudtrail:DeleteTrail",
+        "cloudtrail:UpdateTrail",
+        "cloudtrail:PutEventSelectors",
+        "cloudtrail:PutInsightSelectors",
+        "cloudtrail:DeleteEventDataStore",
+        "cloudtrail:UpdateEventDataStore",
+        "cloudtrail:StopEventDataStoreIngestion"
+      ],
+      "Resource": [
+        "arn:aws:cloudtrail:*:${account_id}:trail/*",
+        "arn:aws:cloudtrail:*:${account_id}:eventdatastore/*"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "s3:DeleteBucket",
+        "s3:PutBucketPolicy",
+        "s3:DeleteBucketPolicy",
+        "s3:PutBucketObjectLockConfiguration",
+        "s3:PutBucketVersioning",
+        "s3:PutLifecycleConfiguration",
+        "s3:PutBucketAcl",
+        "s3:PutBucketOwnershipControls",
+        "s3:PutBucketPublicAccessBlock",
+        "s3:PutEncryptionConfiguration"
+      ],
+      "Resource": [
+        "arn:aws:s3:::fabrika-trail-${account_id}",
+        "arn:aws:s3:::fabrika-audit-${account_id}"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion",
+        "s3:PutObjectRetention",
+        "s3:PutObjectLegalHold",
+        "s3:BypassGovernanceRetention"
+      ],
+      "Resource": [
+        "arn:aws:s3:::fabrika-trail-${account_id}/*",
+        "arn:aws:s3:::fabrika-audit-${account_id}/*"
+      ]
+    },
+    {
+      "Effect": "Deny",
+      "Action": [
+        "account:*",
+        "organizations:*",
+        "iam:CreateAccountAlias",
+        "iam:DeleteAccountAlias",
+        "iam:UpdateAccountPasswordPolicy",
+        "iam:DeleteAccountPasswordPolicy"
+      ],
+      "Resource": [
+        "*"
+      ]
+    }
+  ]
+}

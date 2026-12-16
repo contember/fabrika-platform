@@ -1,0 +1,93 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ecr:GetAuthorizationToken"
+      ],
+      "Resource": [
+        "*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage",
+        "ecr:InitiateLayerUpload",
+        "ecr:UploadLayerPart",
+        "ecr:CompleteLayerUpload",
+        "ecr:PutImage"
+      ],
+      "Resource": [
+        "arn:aws:ecr:${region}:${account_id}:repository/fabrika/apps/*",
+        "arn:aws:ecr:${region}:${account_id}:repository/fabrika/namespaces/*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": [
+        "arn:aws:logs:${region}:${account_id}:log-group:/fabrika/apps/*",
+        "arn:aws:logs:${region}:${account_id}:log-group:/fabrika/namespaces/*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameters"
+      ],
+      "Resource": [
+        "arn:aws:ssm:${region}:${account_id}:parameter/fabrika/apps/*/env/*",
+        "arn:aws:ssm:${region}:${account_id}:parameter/fabrika/namespaces/*/env/*"
+      ],
+      "Condition": {
+        "ArnLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::${account_id}:role/fabrika/apps/*_execution",
+            "arn:aws:iam::${account_id}:role/fabrika/namespaces/*_execution"
+          ]
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameters"
+      ],
+      "Resource": [
+        "arn:aws:ssm:${region}:${account_id}:parameter/fabrika/apps/*/builds/*",
+        "arn:aws:ssm:${region}:${account_id}:parameter/fabrika/namespaces/*/builds/*"
+      ],
+      "Condition": {
+        "ArnLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::${account_id}:role/fabrika/apps/*_build",
+            "arn:aws:iam::${account_id}:role/fabrika/namespaces/*_build"
+          ]
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "Resource": [
+        "arn:aws:secretsmanager:${region}:${account_id}:secret:fabrika/apps/*"
+      ],
+      "Condition": {
+        "ArnLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::${account_id}:role/fabrika/apps/*_execution"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -24,7 +24,9 @@
 		"typecheck": "tsrs --build tsconfig.test.json",
 		"test": "bun test",
 		"proxy-image:check": "bun src/__tests__/helpers/proxy-image-check.ts",
-		"platform-image:check": "bun src/__tests__/helpers/platform-image-check.ts"
+		"platform-image:check": "bun src/__tests__/helpers/platform-image-check.ts",
+		"tofu:policies": "bun src/tofu/policies.ts",
+		"tofu:check": "FABRIKA_TEST_TOFU_BIN=tofu bun test src/tofu/__tests__/tofu.live.test.ts"
 	},
 	"dependencies": {
 		"zod": "^3.25.76",

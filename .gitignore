@@ -39,3 +39,11 @@ packages/runner-container/docker/vendor/
 # The template's AGENTS.md is rendered from the `fabrika-app` skill of `@fabrika/app` where it is used: by the example
 # export (`release.ts example-pin`) into the standalone repository, and by the local stack into its Notes fixture.
 /examples/zerops-app/AGENTS.md
+
+# OpenTofu's working directories; the lock files are committed.
+.terraform/
+# An operator's state and variables never belong here (packages/provider-aws/tofu/README.md).
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
