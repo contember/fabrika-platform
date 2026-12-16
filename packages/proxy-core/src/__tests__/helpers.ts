@@ -27,6 +27,7 @@ import {
 	requirementDigest,
 	RESOURCE_ACCESS_TOKEN_TYP,
 	type RevocationsResult,
+	type TerminalTokenClaims,
 	type TokenPrincipalType,
 } from '@fabrika/auth-core'
 import { exportJWK, generateKeyPair, type KeyLike, SignJWT } from 'jose'
@@ -100,6 +101,8 @@ export interface SignOptions {
 	permissions?: PermissionEntry[]
 	/** The agent claim of a person's token IAM exchanged an agent's grant for (ADR-0090). */
 	act?: AgentActClaims
+	/** The terminal of a person's session asserted on one (ADR-0067); marks the token a session's too. */
+	terminal?: TerminalTokenClaims
 }
 
 export async function signToken(options: SignOptions = {}): Promise<string> {
@@ -115,6 +118,7 @@ export async function signToken(options: SignOptions = {}): Promise<string> {
 		issuedAt: now,
 		expiresAt: now + (options.ttlSeconds ?? 300),
 		...(options.act === undefined ? {} : { act: options.act }),
+		...(options.terminal === undefined ? {} : { session: true, terminal: options.terminal }),
 	})
 	return new SignJWT({ ...accessTokenPayload(claims, 'entries') })
 		.setProtectedHeader({ alg: 'ES256', kid: options.kid ?? 'k1' })

@@ -246,7 +246,13 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 				? handoff(logger, fields, decision)
 				: decision.outcome === 'signout'
 				? signedOut(logger, fields, decision)
-				: denied(logger, fields, decision, { isCallback, asPage: asPage && !download, brand, returnPath: `${forwarded.rawPath}${forwarded.url.search}` })
+				: denied(logger, fields, decision, {
+					isCallback,
+					asPage: asPage && !download,
+					brand,
+					// A sign-in returns by GET, so only a GET's page offers one: a refused form post would come back to a GET of its path.
+					returnPath: forwarded.method === 'GET' ? `${forwarded.rawPath}${forwarded.url.search}` : null,
+				})
 			const treated = download ? withFileTreatment(answer, appFileTreatment(resolved.app)) : withPolicy(answer, policy)
 			if (decision.outcome === 'deny' && decision.crossOrigin !== undefined) {
 				applyCrossOriginHeaders(treated.headers, crossOriginHeaders(decision.crossOrigin))
@@ -346,17 +352,17 @@ function handoffResponse(decision: Extract<Decision, { outcome: 'handoff' }>): R
 /**
  * Emit the log line for a refusal and render its response. The reason is logged, never returned. `asPage` is a
  * navigation that is not a download (`./pages`), which reads the status's page in place of its text; a signed-in
- * person's refusal reads the page that offers another account, returning to `returnPath`.
+ * person's refusal of a `GET` reads the page that offers another account, returning to `returnPath`.
  */
 function denied(
 	logger: ProxyLogger,
 	fields: LogFields,
 	decision: Extract<Decision, { outcome: 'deny' | 'login' }>,
-	{ isCallback = false, asPage, brand, returnPath = '/' }: {
+	{ isCallback = false, asPage, brand, returnPath = null }: {
 		isCallback?: boolean
 		asPage: boolean
 		brand: InstallationBrand | null
-		returnPath?: string
+		returnPath?: string | null
 	},
 ): Response {
 	const reason: DenyReason = decision.reason
@@ -369,8 +375,8 @@ function denied(
 	logger.warn('deny', { ...fields, reason, status: decision.status })
 	const response = isCallback
 		? callbackFailure(decision.status, brand)
-		: asPage && decision.signedIn === true
-		? pageResponse(decision.status, accountRefusalPage(returnPath, brand))
+		: asPage && decision.signedIn !== undefined && returnPath !== null
+		? pageResponse(decision.status, accountRefusalPage(returnPath, decision.signedIn, brand))
 		: errorAnswer(decision.status, DENY_TEXT[decision.status], asPage, brand)
 	if (decision.clearHandoffState !== undefined) {
 		response.headers.append('set-cookie', clearHandoffCookie(decision.clearHandoffState))

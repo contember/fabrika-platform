@@ -622,7 +622,7 @@ of its TTL.
 the callback. The only other cookie it writes is the transient handoff verifier of ADR-0023. It clears the
 session cookie on two other paths, both same-origin: the sign-out `/__fabrika/auth/signout`
 ([ADR-0067](0067-a-terminal-signs-a-person-in-on-an-application-s-word.md) §5), and the account switch
-`/__fabrika/auth/switch-account`, which the 403 page of a signed-in person's `insufficient_permission` links. The
+`/__fabrika/auth/switch-account`, which the 403 page of a personal login's `insufficient_permission` links. The
 switch also starts a handoff and sends the browser through IAM's `/auth/logout` to that handoff's sign-in, so the
 person can sign in with another account ([Cross-host SSO](../reference/cross-host-sso.md#another-account-after-a-refusal)).
 

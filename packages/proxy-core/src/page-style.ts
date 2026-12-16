@@ -451,7 +451,8 @@ button:hover,
 }
 
 form > button:first-of-type,
-.actions > button:first-of-type {
+.actions > button:first-of-type,
+.actions > a.button:first-child {
 	color: var(--brand-on);
 	background: var(--brand);
 	border-color: var(--brand);
@@ -459,7 +460,8 @@ form > button:first-of-type,
 }
 
 form > button:first-of-type:hover,
-.actions > button:first-of-type:hover {
+.actions > button:first-of-type:hover,
+.actions > a.button:first-child:hover {
 	color: var(--brand-on);
 	background: var(--brand-hover);
 	border-color: var(--brand-hover);

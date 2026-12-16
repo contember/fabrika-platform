@@ -1,5 +1,5 @@
 import type { InstallationBrand } from './brand'
-import { AUTH_SWITCH_ACCOUNT_PATH, LOGIN_REDIRECT_PARAM } from './constants'
+import { AUTH_SIGNOUT_PATH, AUTH_SWITCH_ACCOUNT_PATH, LOGIN_REDIRECT_PARAM } from './constants'
 import { PAGE_STYLE, pageBody } from './page-style'
 
 /**
@@ -44,7 +44,7 @@ export interface PageContent {
 	readonly title: string
 	readonly detail: string
 	readonly action?: PageAction
-	/** A second link beside `action`, drawn the same. */
+	/** A second link after `action`, outlined; `action` is then drawn in the brand fill as the page's step. */
 	readonly secondaryAction?: PageAction
 }
 
@@ -113,10 +113,12 @@ export function errorPage(status: ErrorPageStatus, options: ErrorPageOptions = {
 }
 
 /**
- * The 403 page of a person signed in whose account lacks the permission. Its action signs them out of the application
- * and of IAM and back in with another account, returning to `returnPath`, the refused path and query on this origin.
+ * The 403 page of a person signed in whose account lacks the permission, returning to `returnPath`, the refused path and
+ * query on this origin. A login's action is the account switch; a terminal's is the sign-out, whose release lets the
+ * next person identify (ADR-0067 §5).
  */
-export function accountRefusalPage(returnPath: string, brand: InstallationBrand | null = null): string {
+export function accountRefusalPage(returnPath: string, signedIn: 'login' | 'terminal', brand: InstallationBrand | null = null): string {
+	const path = signedIn === 'login' ? AUTH_SWITCH_ACCOUNT_PATH : AUTH_SIGNOUT_PATH
 	return renderPage(
 		{
 			title: 'Your account has no access to this page',
@@ -124,7 +126,7 @@ export function accountRefusalPage(returnPath: string, brand: InstallationBrand 
 				'You are signed in, but this account has no access here. Sign in with a different account, or ask whoever runs this application for access.',
 			action: {
 				// `encodeURIComponent` leaves nothing HTML reads inside a double-quoted attribute, so the path needs no escaping.
-				href: `${AUTH_SWITCH_ACCOUNT_PATH}?${LOGIN_REDIRECT_PARAM}=${encodeURIComponent(returnPath)}`,
+				href: `${path}?${LOGIN_REDIRECT_PARAM}=${encodeURIComponent(returnPath)}`,
 				label: 'Sign in with a different account',
 			},
 			...(returnPath === '/' ? {} : { secondaryAction: START_PAGE }),

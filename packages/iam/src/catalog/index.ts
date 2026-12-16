@@ -64,6 +64,10 @@ export interface PageText {
 		readonly title: string
 		readonly text: string
 		readonly submit: string
+		/** The page a sign-out whose return is IAM's sign-in answers, with a link to it. */
+		readonly signedOutTitle: string
+		readonly signedOutText: string
+		readonly continue: string
 	}
 	/** Enrolling this browser as a shared terminal (ADR-0067): the administrator's form, and the page that ends it. */
 	readonly terminal: {

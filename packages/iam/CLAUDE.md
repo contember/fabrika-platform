@@ -640,6 +640,10 @@ fails if that stops being true — it is the guard, not documentation of one.
   with a warning. The principal fields are still the caller's word.
 - **A mutating auth route requires `sameOrigin`, `/auth/logout` included.** The session cookie is
   `SameSite=Lax`, so a cross-site top-level GET carried it; GET renders a confirm form, POST acts.
+  A POST whose return is IAM's `/auth/login` of a handoff (`?app=`) answers a page with a link to it (`signedOutPage`),
+  not a 302: the sign-in
+  may redirect off IAM at once (the IdP, a terminal's identification), and the browser applies the form's
+  `form-action 'self'` to every redirect of the submission.
   Every 302 out of `src/auth/**` carries `cache-control: no-store` — those are the responses holding
   the session cookie and the single-use handoff code.
 - **EVERY IAM-OWNED CHANGE WRITES ITS `audit_events` ROW IN THE CHANGE'S OWN TRANSACTION** (`repositories/audit.ts`).

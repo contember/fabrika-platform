@@ -155,10 +155,10 @@ export type Decision =
 		/** Set when the request's origin is admitted, so the page can read why it was refused. */
 		crossOrigin?: string
 		/**
-		 * Set on `insufficient_permission` when the caller is a person signed in by the session cookie: a navigation's page
-		 * then offers signing in with another account (`AUTH_SWITCH_ACCOUNT_PATH`).
+		 * Set on `insufficient_permission` when the caller is a person signed in by the session cookie, `terminal` for a
+		 * session asserted at a terminal (ADR-0067): a navigation's page then offers signing in as someone else.
 		 */
-		signedIn?: true
+		signedIn?: 'login' | 'terminal'
 	}
 	/**
 	 * A contract application's preflight that the selected endpoint admits (ADR-0022 "Cross-origin endpoints"). The
@@ -398,7 +398,7 @@ export class Authorizer {
 		}
 		if (!satisfies(row.requirement, caller.claims.perms)) {
 			return caller.session
-				? { outcome: 'deny', status: 403, reason: 'insufficient_permission', signedIn: true }
+				? { outcome: 'deny', status: 403, reason: 'insufficient_permission', signedIn: caller.claims.terminal === undefined ? 'login' : 'terminal' }
 				: { outcome: 'deny', status: 403, reason: 'insufficient_permission' }
 		}
 		if (caller.session && request.method !== 'GET' && request.headers.get(FETCH_SITE_HEADER) !== 'same-origin') {
@@ -760,10 +760,9 @@ export class Authorizer {
 	}
 
 	/**
-	 * Sign the browser out of this host and of IAM, then in again with the account the person picks
-	 * (`AUTH_SWITCH_ACCOUNT_PATH`): the sign-out above leaves IAM's login, from which the next sign-in hands off unasked.
-	 * IAM's sign-out returns only to its own origin, so its return is the sign-in, carrying a handoff started here. The
-	 * cookie is cleared here because a cached token of it would outlive IAM's revocation until the feed's next read.
+	 * Sign out of this host and of IAM, then in with another account (`AUTH_SWITCH_ACCOUNT_PATH`); IAM's sign-out returns
+	 * only to its own origin, so to a sign-in carrying a handoff started here. Clearing the cookie here, not at IAM's
+	 * revocation, keeps a cached token from serving the old account until the feed's next read.
 	 */
 	async switchAccount(resolved: ResolvedApp, request: ForwardedRequest): Promise<Decision> {
 		const app = resolved.app

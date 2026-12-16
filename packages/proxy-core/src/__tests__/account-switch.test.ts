@@ -5,11 +5,12 @@
 import { AUTH_HANDOFF_CHALLENGE_PARAM, AUTH_HANDOFF_STATE_PARAM, type MintTokenResult, SESSION_COOKIE } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { cacheKey, MemoryTokenCache } from '../cache'
-import { AUTH_SWITCH_ACCOUNT_PATH } from '../constants'
+import { AUTH_SIGNOUT_PATH, AUTH_SWITCH_ACCOUNT_PATH } from '../constants'
 import { handoffCookieName } from '../handoff'
+import { PAGE_STYLE } from '../page-style'
 import { errorPage } from '../pages'
 import { createVerifyService } from '../service'
-import { APP, contractAppWith, endpointRow, FakeIam, HOST, ISSUER, signToken, verifyRequest } from './helpers'
+import { APP, contractAppWith, endpointRow, FakeIam, HOST, ISSUER, manifestWith, protocolRow, serviceRow, signToken, verifyRequest } from './helpers'
 
 const ROOT = endpointRow({
 	id: 'web',
@@ -38,7 +39,26 @@ const REPORTS = endpointRow({
 	requirement: { kind: 'action', action: 'reports.read', access: { form: 'app' } },
 	admission: null,
 })
-const MANIFEST = { apps: [contractAppWith([ROOT, ME, REPORTS])] }
+const RUN = endpointRow({
+	id: 'reports.run',
+	kind: 'mutation',
+	method: 'POST',
+	path: '/reports/run',
+	callers: ['human'],
+	requirement: { kind: 'action', action: 'reports.read', access: { form: 'app' } },
+	admission: null,
+})
+const EXPORTS = endpointRow({
+	id: 'exports',
+	kind: 'query',
+	method: 'GET',
+	path: '/exports',
+	callers: ['machine'],
+	requirement: { kind: 'member' },
+	admission: null,
+})
+const MANIFEST = { apps: [contractAppWith([ROOT, ME, REPORTS, RUN, EXPORTS])] }
+const KEY = `px_${'k'.repeat(43)}`
 const SESSION = 'app-session-value'
 const COOKIE = `${SESSION_COOKIE}=${SESSION}`
 const NAVIGATE = { 'Sec-Fetch-Mode': 'navigate' }
@@ -104,12 +124,51 @@ describe("a signed-in person's refusal", () => {
 		const token = await signToken({ type: 'service' })
 		const iam = new FakeIam({ mintFromKey: { ok: true, token, expiresAt: future() } })
 		const verify = createVerifyService({ manifest: MANIFEST, iam, issuer: ISSUER })
-		const response = await verify(verifyRequest({ path: '/reports', bearer: `px_${'k'.repeat(43)}`, headers: NAVIGATE }))
+		const response = await verify(verifyRequest({ path: '/reports', bearer: KEY, headers: NAVIGATE }))
 		expect(response.status).toBe(403)
 		expect(iam.mintFromKeyCalls).toBe(1)
 		const page = await response.text()
 		expect(page).toBe(errorPage(403))
 		expect(page).not.toContain(AUTH_SWITCH_ACCOUNT_PATH)
+	})
+
+	test('a key whose caller kind the endpoint refuses keeps the 403 that names no account', async () => {
+		// A session reaches only a row `human` may call, as a user, so `caller_kind` is a key's refusal: a person's own key here.
+		const iam = new FakeIam({ mintFromKey: { ok: true, token: await signToken({ type: 'user' }), expiresAt: future() } })
+		const verify = createVerifyService({ manifest: MANIFEST, iam, issuer: ISSUER })
+		const response = await verify(verifyRequest({ path: '/exports', bearer: KEY, cookie: COOKIE, headers: NAVIGATE }))
+		expect(response.status).toBe(403)
+		expect(await response.text()).toBe(errorPage(403))
+	})
+
+	test('a refused form post keeps the 403 that names no account: a sign-in returns by GET, not to the post', async () => {
+		const verify = createVerifyService({ manifest: MANIFEST, iam: await signedIn(), issuer: ISSUER })
+		const headers = { ...NAVIGATE, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded' }
+		const response = await verify(verifyRequest({ path: '/reports/run', method: 'POST', cookie: COOKIE, headers }))
+		expect(response.status).toBe(403)
+		expect(await response.text()).toBe(errorPage(403))
+	})
+
+	test("a terminal session's action is the sign-out, whose release lets the next person identify (ADR-0067 §5)", async () => {
+		const token = await signToken({ type: 'user', terminal: { id: 'terminal-1', label: 'Front desk' } })
+		const verify = createVerifyService({
+			manifest: MANIFEST,
+			iam: new FakeIam({ mintToken: { ok: true, token, expiresAt: future() } }),
+			issuer: ISSUER,
+		})
+		const page = await (await verify(verifyRequest({ path: '/reports', cookie: COOKIE, headers: NAVIGATE }))).text()
+		const [action] = hrefs(page)
+		expect(action).toBe(`${AUTH_SIGNOUT_PATH}?redirect=%2Freports`)
+		const release = await verify(verifyRequest({ path: action ?? '', cookie: COOKIE, headers: { ...NAVIGATE, 'Sec-Fetch-Site': 'same-origin' } }))
+		expect(release.status).toBe(302)
+		expect(new URL(release.headers.get('location') ?? '').pathname).toBe('/auth/terminals/release')
+	})
+
+	test('the action is drawn in the brand fill, before the outlined way to the start page', async () => {
+		const verify = createVerifyService({ manifest: MANIFEST, iam: await signedIn(), issuer: ISSUER })
+		const page = await (await verify(verifyRequest({ path: '/reports', cookie: COOKIE, headers: NAVIGATE }))).text()
+		expect(page).toMatch(/<div class="actions"><a class="button" href="\/__fabrika\/auth\/switch-account[^"]*">[^<]*<\/a><a class="button" href="\/">/)
+		expect(PAGE_STYLE).toMatch(/\.actions > a\.button:first-child \{\s*color: var\(--brand-on\);\s*background: var\(--brand\);/)
 	})
 })
 
@@ -161,6 +220,18 @@ describe('the account switch', () => {
 		expect(next.status).toBe(302)
 		expect(new URL(next.headers.get('location') ?? '').pathname).toBe('/auth/login')
 		expect(iam.mintTokenCalls).toBe(mints + 1)
+	})
+
+	test('is answered on an installation entry whose `/*` row would otherwise serve the path', async () => {
+		const verify = createVerifyService({
+			manifest: manifestWith([protocolRow('/healthz'), serviceRow('/*', ['human'])]),
+			iam: new FakeIam(),
+			issuer: ISSUER,
+		})
+		const response = await verify(switchAccount(`${AUTH_SWITCH_ACCOUNT_PATH}?redirect=%2F`))
+		expect(response.status).toBe(302)
+		expect(new URL(response.headers.get('location') ?? '').pathname).toBe('/auth/logout')
+		expect(setCookie(response, SESSION_COOKIE)).toContain('Max-Age=0')
 	})
 
 	test('refuses a request that is not same-origin, absent fetch metadata included', async () => {

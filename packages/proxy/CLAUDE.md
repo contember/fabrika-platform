@@ -240,7 +240,8 @@ keys on, and records, the header its own ingress writes: `CF-Connecting-IP` on C
   selection, only with `Sec-Fetch-Site: same-origin` (absent is refused), clears the session cookie, drops its cached
   token and redirects to IAM's `/auth/terminals/release`. A return that is not a path on the app's origin is a 400.
 - **The account switch clears it too**: `GET /__fabrika/auth/switch-account?redirect=<path>`, the action of the 403 page
-  a navigation reads when a session is refused `insufficient_permission`. Same admission and the same clearing as the
+  a `GET` navigation reads when a personal login's session is refused `insufficient_permission` (a terminal session's
+  page links the sign-out instead). Same admission and the same clearing as the
   sign-out, then it starts a handoff (its verifier cookie) and redirects to IAM's `/auth/logout` with that handoff's
   `/auth/login` URL as the return, so IAM's login ends and the next sign-in asks for an account.
 - **Fabrika cookies stop before application upstreams.** Caddy and the Cloudflare proxy Worker remove every

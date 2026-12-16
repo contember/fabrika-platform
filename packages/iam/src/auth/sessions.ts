@@ -5,9 +5,10 @@ import { installationLanding, installationPresentation } from '../app-presentati
 import { sessionUsable } from '../auth'
 import { type AuthenticationMethod, type PrincipalRow, principalStatus, type SessionRow } from '../db'
 import { type RequestContext } from '../env'
+import { installationBrand } from '../installation-brand'
 import { logError } from '../log'
 import { randomToken } from '../oidc'
-import { parseLocale, signInLocaleCookie } from '../person-locale'
+import { parseLocale, readerLocale, signInLocaleCookie } from '../person-locale'
 import type { RequestClient } from '../repositories/audit'
 import { resolvePermissionsAt } from '../resolve'
 import { hashToken } from '../secret'
@@ -15,7 +16,7 @@ import { type Services } from '../services'
 import { clearCookie, readCookie, serializeCookie } from './cookies'
 import { type Handoff, handoffLocation } from './handoff'
 
-import { authFailurePage } from '../password-pages'
+import { authFailurePage, signedOutPage } from '../password-pages'
 import { redirectHeaders, safeRedirect, sameOrigin } from './http'
 
 import { knownDeviceCookie } from './known-device'
@@ -256,7 +257,18 @@ export async function handleLogout(request: Request, services: Services, request
 		return authFailurePage(await installationPresentation(services, { request }), { kind: 'logout_unavailable' }, 503)
 	}
 	const url = new URL(request.url)
-	return signedOutRedirect(safeRedirect(url.searchParams.get('redirect'), services.config) ?? await installationLanding(services))
+	const redirect = safeRedirect(url.searchParams.get('redirect'), services.config)
+	if (redirect !== null && isHandoffSignIn(new URL(redirect))) {
+		const page = signedOutPage({ signIn: redirect, brand: await installationBrand(services), locale: readerLocale(request) })
+		endLoginCookies(page.headers)
+		return page
+	}
+	return signedOutRedirect(redirect ?? await installationLanding(services))
+}
+
+/** IAM's sign-in for an application, which a proxy's account switch returns to; it may leave IAM at once. */
+function isHandoffSignIn(url: URL): boolean {
+	return url.pathname === '/auth/login' && url.searchParams.has('app')
 }
 
 /**
@@ -278,10 +290,14 @@ export async function endLogin(request: Request, services: Services, requestId: 
 /** The 302 out of an ended login, which clears its cookie. */
 export function signedOutRedirect(location: string): Response {
 	const headers = redirectHeaders(location)
+	endLoginCookies(headers)
+	return new Response(null, { status: 302, headers })
+}
+
+function endLoginCookies(headers: Headers): void {
 	headers.append('Set-Cookie', clearCookie(SESSION_COOKIE, { path: '/' }))
 	// A sign-out moments after a sign-in removed the login on purpose; the next sign-in page is the form, not a report.
 	headers.append('Set-Cookie', endingLoginArrivalCookie())
-	return new Response(null, { status: 302, headers })
 }
 
 /**

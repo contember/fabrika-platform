@@ -59,8 +59,9 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   `isPageNavigation` is `Sec-Fetch-Mode: navigate` exactly; unlike the login bounce, an absent header is NOT a
   browser here, so a client that sends none keeps reading `forbidden`. A page's text is fixed per status and names no
   deny reason, and its 403 says "does not exist, or no access", because a path no endpoint serves is a 403 too. The one
-  exception is a session refused `insufficient_permission` (`signedIn` on the denial): its page (`accountRefusalPage`)
-  says the account has no access and links `AUTH_SWITCH_ACCOUNT_PATH` with the refused path and query as the return. A
+  exception is a `GET` of a session refused `insufficient_permission` (`signedIn` on the denial): its page
+  (`accountRefusalPage`) says the account has no access and links, with the refused path and query as the return,
+  `AUTH_SWITCH_ACCOUNT_PATH` for a personal login and `AUTH_SIGNOUT_PATH` for a terminal's session. A
   download endpoint's refusal stays the text: the file treatment makes every one of its answers an attachment. The
   callback refusal is always a page. Pages load nothing (no script, no external reference) and are served under the
   answer's own header policy; the same `errorPage` renders Caddy's own refusals and the Cloudflare Worker's failures.

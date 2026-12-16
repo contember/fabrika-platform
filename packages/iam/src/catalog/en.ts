@@ -110,6 +110,9 @@ export const en: Catalog = {
 			title: 'Sign out',
 			text: 'This ends your session on every application you are signed in to.',
 			submit: 'Sign out',
+			signedOutTitle: 'Signed out',
+			signedOutText: 'You are signed out. Continue to sign in with the account you want to use.',
+			continue: 'Continue',
 		},
 		terminal: {
 			enrolTitle: 'Enrol this computer as a terminal',
