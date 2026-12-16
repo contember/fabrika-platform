@@ -256,7 +256,6 @@ export const fakeZerops = (options: {
 		startService: NEVER('startService'),
 		stopService: NEVER('stopService'),
 		deleteService: NEVER('deleteService'),
-		listAppVersions: NEVER('listAppVersions'),
 		getProjectEnv: NEVER('getProjectEnv'),
 		getLogAccess: NEVER('getLogAccess'),
 		readBuildLog: NEVER('readBuildLog'),

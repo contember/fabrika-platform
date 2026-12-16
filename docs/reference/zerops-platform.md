@@ -1594,15 +1594,19 @@ names that share their first 21 characters rarely derive the same one; when they
 409 on the claim.
 
 1. A leftover `<boot>` (a run cut off before it deleted its own) is deleted only when it looks like one: its type is of
-   the deploy service's runtime family (`alpine/bun` of `alpine/bun@1.3`; never a managed type), every app version it
-   has is named `fabrika-bootstrap-<run id>`, the name the step gives its own (a service with none passes), and every
-   variable written for it, read by name only and `SYSTEM` ones aside, is one the boot descriptor writes
-   (`FABRIKA_BOOTSTRAP_DATABASE_URL` or a `FABRIKA_DATABASE_<LOGIN>_PASSWORD`). The claim reserves the name but does not
-   prove what stands under it: an environment that declared a service of that name before it owned its database, or an
-   adopted project, can hold a persistent one. Anything else stops the run with a refusal that names the service: an
-   operator removes or renames it.
+   the deploy service's runtime family (`alpine/bun` of `alpine/bun@1.3`; never a managed type), it carries the
+   variable `FABRIKA_OWNED_BOOTSTRAP_OF` that the step's import writes, and every variable written for it, `SYSTEM`
+   ones aside, is that marker or one the boot descriptor writes (`FABRIKA_BOOTSTRAP_DATABASE_URL` or a
+   `FABRIKA_DATABASE_<LOGIN>_PASSWORD`). Variables are read by name only; the marker's value is never read. No
+   application may author the marker: every application's vars, secrets, import document and descriptor refuse it as a
+   Fabrika-managed name. The claim reserves the name but does not prove what stands under it: an environment that
+   declared a service of that name before it owned its database, or an adopted project, can hold a persistent one.
+   Anything else stops the run with a refusal that names the service: an operator removes or renames it. An app
+   version's name cannot serve as the evidence: Zerops never returns it (below).
 2. It imports `<boot>`, one container of the deploy service's type, `override: false`, so a service that appears under
-   the name meanwhile fails the import instead of being taken over. Its `verticalAutoscaling.minRam` is the deploy
+   the name meanwhile fails the import instead of being taken over. The import's `envSecrets` holds the marker
+   `FABRIKA_OWNED_BOOTSTRAP_OF` (the deploy service's hostname, not a secret): it is the only way an import writes a
+   variable together with the service, so no boot service ever exists without it. Its `verticalAutoscaling.minRam` is the deploy
    service's declared minimum, and at least `ZEROPS_START_MIN_RAM_GB` (0.25 GB), because its init command runs the
    application's code in a fresh container. The step keeps the id the import answered and deletes only that id.
 3. It reserves a version on it, uploads the deploy's own commit, and builds it with a generated descriptor
@@ -1666,6 +1670,8 @@ package-replacement check in the boot build (`@fabrika/check@0.9.0-dev.100`, 0 r
 | The bootstrap's printed marker, against the relayed build log                                   | **Absent**: `readBuildLog` without `since` relays build lines only                            |
 | A leftover `<deployService>boot` before the step                                                | Deleted by the sweep; the step imported its own and ended `ACTIVE` (`oDreb9RxRmmAapn5DBcqtg`) |
 | The boot service after every outcome                                                            | Deleted by the step; each project held only its core afterwards                               |
+| An app version's `name`, sent to `createAppVersion`                                             | Not returned by `getAppVersion` or the version list                                           |
+| A services-only import's `envSecrets` key                                                       | Created with the service; listed by name, its value REDACTED                                  |
 
 The same mechanism ran by hand on a test installation the same day, for an application on a foreign runtime, before
 its first deploy, which then migrated and served.

@@ -131,30 +131,6 @@ describe('Zerops API discovery', () => {
 		await expect(forbidden.deleteService({ serviceId: 'service-1', signal: signal() })).rejects.toMatchObject({ status: 403 })
 	})
 
-	test('listAppVersions reads every page of a service, with each version name, and an absent name as none', async () => {
-		const requests: string[] = []
-		const pages = [
-			{ list: [{ id: 'v-1', name: 'fabrika-bootstrap-run-1', status: 'ACTIVE' }], total: 2 },
-			{ list: [{ id: 'v-2', name: null, status: 'BUILD_FAILED' }], total: 2 },
-		]
-		const api = createZeropsApi({
-			token: 'secret',
-			baseUrl: 'https://zerops.test',
-			fetchImpl: async (url) => {
-				requests.push(String(url))
-				return jsonResponse(pages[requests.length - 1])
-			},
-		})
-		await expect(api.listAppVersions({ serviceId: 'service-1', signal: signal() })).resolves.toEqual([
-			{ id: 'v-1', name: 'fabrika-bootstrap-run-1', status: 'ACTIVE' },
-			{ id: 'v-2', status: 'BUILD_FAILED' },
-		])
-		expect(requests).toEqual([
-			'https://zerops.test/service-stack/service-1/app-version?limit=100&offset=0',
-			'https://zerops.test/service-stack/service-1/app-version?limit=100&offset=1',
-		])
-	})
-
 	test('reads project details using the documented mode field', async () => {
 		const fetchImpl: FetchLike = async () =>
 			jsonResponse({

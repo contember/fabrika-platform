@@ -237,7 +237,6 @@ const makeApi = (
 			return { id: 'process-stop', status: 'PENDING' }
 		},
 		deleteService: () => Promise.reject(new Error('the control provider deletes no service')),
-		listAppVersions: () => Promise.reject(new Error('the control provider lists no app versions')),
 		getService: async ({ serviceId }) => ({ id: serviceId, name: 'notes', projectId: 'project-1', activeAppVersionId: 'bootstrap-1' }),
 		findService: async ({ hostname }) => ({ id: 'service-1', name: hostname, subdomainAccess: false }),
 		getProject: async ({ projectId }) => ({ id: projectId, name: 'project' }),
@@ -2091,6 +2090,17 @@ describe('Zerops ControlProvider lifecycle', () => {
 		)
 		await expect(secrets.put({ environment: environment(), name: 'TOKEN', value: '${notesdb_password}' })).rejects.toThrow(
 			'references service `notesdb`',
+		)
+		expect(recorded.envWrites).toEqual([])
+	})
+
+	test("refuses a secret named as the owned bootstrap's marker, for an application that does not own its database too", async () => {
+		const control = createTestControlProvider({ accessToken: 'zt-secret', api: makeApi(recorded) })
+		if (control.secrets === undefined) {
+			throw new Error('expected Zerops managed secrets')
+		}
+		await expect(control.secrets.put({ environment: environment(), name: 'FABRIKA_OWNED_BOOTSTRAP_OF', value: 'notes' })).rejects.toThrow(
+			'zerops: application configuration uses a Fabrika-managed environment name',
 		)
 		expect(recorded.envWrites).toEqual([])
 	})

@@ -341,8 +341,6 @@ export const createZeropsApi = (options: ZeropsApiOptions): ZeropsApi => {
 			)
 		},
 
-		listAppVersions: ({ serviceId, signal }) => readAllPages('list app-versions', `/service-stack/${serviceId}/app-version`, signal, appVersionSchema),
-
 		cancelBuild: async ({ appVersionId, signal }) => {
 			await request('cancel-build', 'PUT', `/app-version/${appVersionId}/cancel-build`, { signal })
 		},

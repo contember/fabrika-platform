@@ -5,7 +5,8 @@
 // times out, when the import request fails after the platform created it, and when the invocation stops inside the
 // step: Control settles such a run, which recorded no external id, without calling the provider. The registration's
 // claim keeps the name this environment's, but the claim does not prove what stands under it: the next deploy deletes
-// a leftover only when it looks like one (`assertBootLeftover`), and otherwise stops until an operator removes it.
+// a leftover only when it carries the marker the step's import writes and looks like one (`assertBootLeftover`), and
+// otherwise stops until an operator removes it.
 
 import {
 	awaitSettlement,
@@ -31,7 +32,7 @@ import {
 import type { Sleeper } from './collaborators'
 import { ENV_ISOLATION, renderYaml } from './compile'
 import type { PreparedZeropsDescriptor } from './descriptor'
-import { isOwnedDatabaseVariableName, ownedBootHostname } from './owned-database'
+import { isOwnedDatabaseVariableName, OWNED_BOOTSTRAP_MARKER, ownedBootHostname } from './owned-database'
 import { zeropsRunAttempt } from './run-attempt'
 import { isZeropsUploadDestination } from './source'
 import type { ZeropsSourcePort, ZeropsSourcePrivateBinding } from './source/port'
@@ -43,7 +44,7 @@ const BOOT_POLL_INTERVAL_MS = 3000
 /** The newest build records each relay read asks for. */
 const BOOT_LOG_WINDOW = 2000
 
-/** Every app version the step creates is named this and the run id; a leftover with another version is not the step's. */
+/** A label for the app versions the step creates; Zerops never returns it, so nothing may depend on it. */
 const BOOT_VERSION_PREFIX = 'fabrika-bootstrap-'
 
 /** The service variable type the platform itself sets (`zeropsSubdomain`); every other record was written for the service. */
@@ -79,6 +80,8 @@ export const renderOwnedBootImportYaml = (deployService: OwnedBootstrapRun['depl
 			minContainers: 1,
 			maxContainers: 1,
 			verticalAutoscaling: { minRam: deployService.minRam },
+			// Not secret: `envSecrets` is the only way an import writes a variable with the service, in one step.
+			envSecrets: { [OWNED_BOOTSTRAP_MARKER]: deployService.hostname },
 		}],
 	})
 
@@ -87,7 +90,6 @@ export interface OwnedBootstrapRun {
 	readonly api: Pick<
 		ZeropsApi,
 		| 'findService'
-		| 'listAppVersions'
 		| 'listServiceEnv'
 		| 'deleteService'
 		| 'importServices'
@@ -176,9 +178,9 @@ const typeFamily = (type: string): string => type.split('@', 1)[0] ?? type
 /**
  * Refuse a service under the boot hostname that does not look like one a deploy left. The claim only reserves the name:
  * an environment that declared a service of that name before it owned its database, or an adopted project, can hold a
- * persistent one. A leftover is the deploy service's runtime family, every app version it has carries the name the
- * step gives its own (none passes), and every variable written for it is one the boot descriptor writes, read by name
- * only. Anything else stops the run: an operator removes or renames the service.
+ * persistent one. A leftover is the deploy service's runtime family, carries the marker the step's import writes (its
+ * key; the value is never read), and holds no variable but the marker and those the boot descriptor writes. Anything
+ * else stops the run: an operator removes or renames the service.
  */
 const assertBootLeftover = async (input: OwnedBootstrapRun, hostname: string, leftover: ZeropsService): Promise<void> => {
 	const refuse = (reason: string): never => {
@@ -191,9 +193,8 @@ const assertBootLeftover = async (input: OwnedBootstrapRun, hostname: string, le
 		refuse(`its type is ${leftover.base ?? 'unknown'}, not one of ${family}`)
 	}
 	const { api, signal } = input
-	const versions = await bounded(input, signal, (bound) => api.listAppVersions({ serviceId: leftover.id, signal: bound }))
-	if (versions.some((version) => version.name?.startsWith(BOOT_VERSION_PREFIX) !== true)) refuse('it has an app version the bootstrap did not create')
 	const records = await bounded(input, signal, (bound) => api.listServiceEnv({ serviceId: leftover.id, signal: bound }))
+	if (!records.some((record) => record.key === OWNED_BOOTSTRAP_MARKER)) refuse(`it carries no ${OWNED_BOOTSTRAP_MARKER}`)
 	const foreign = records.filter((record) => record.type !== SYSTEM_VARIABLE_TYPE && !isOwnedDatabaseVariableName(record.key))
 	if (foreign.length > 0) refuse(`it holds ${foreign.length} variable(s) the bootstrap does not write`)
 }

@@ -106,7 +106,7 @@ describe("the bootstrap service's script", () => {
 })
 
 describe("the bootstrap service's import", () => {
-	test('creates one isolated container of the deploy service type, and never adopts an existing service', () => {
+	test("creates one isolated container of the deploy service type, marked as the bootstrap's, and never adopts an existing service", () => {
 		expect(renderOwnedBootImportYaml({ hostname: 'shopapi', type: 'alpine/bun@1.3', minRam: 0.25 })).toBe(
 			[
 				'services:',
@@ -118,6 +118,8 @@ describe("the bootstrap service's import", () => {
 				'    maxContainers: 1',
 				'    verticalAutoscaling:',
 				'      minRam: 0.25',
+				'    envSecrets:',
+				'      FABRIKA_OWNED_BOOTSTRAP_OF: shopapi',
 				'',
 			].join('\n'),
 		)

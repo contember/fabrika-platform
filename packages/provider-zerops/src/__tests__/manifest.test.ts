@@ -332,6 +332,33 @@ describe('managed key manifest boundary', () => {
 		}
 	})
 
+	test("refuses the owned bootstrap's marker from any application, so none can mark a service as a leftover to delete", async () => {
+		const manifest = await compileNotes(OWN_SETUP)
+		for (const kind of ['vars', 'secrets']) {
+			expect(() =>
+				parseFabrikaManifest({ ...manifest, app: { ...manifest.app, pipeline: { ...manifest.app.pipeline, [kind]: ['FABRIKA_OWNED_BOOTSTRAP_OF'] } } })
+			).toThrow('Fabrika-managed')
+		}
+		// `envSecrets` is refused in an application's import whatever it holds.
+		const mappings: ReadonlyArray<readonly [string, string]> = [['envVariables', 'Fabrika-managed'], ['envSecrets', 'forbidden environment field']]
+		for (const [mapping, refusal] of mappings) {
+			expect(() =>
+				parseFabrikaManifest({
+					...manifest,
+					target: {
+						...manifest.target,
+						importDocument: {
+							services: manifest.target.importDocument.services.map((service) => ({ ...service, [mapping]: { FABRIKA_OWNED_BOOTSTRAP_OF: 'notesapi' } })),
+						},
+					},
+				})
+			).toThrow(refusal)
+		}
+		await expect(compileNotes(`${OWN_SETUP}    run:\n      envVariables:\n        FABRIKA_OWNED_BOOTSTRAP_OF: notesapi\n`)).rejects.toThrow(
+			'Fabrika-managed',
+		)
+	})
+
 	test('refuses an application that sets or copies a storage variable itself: only the platform names its bucket', async () => {
 		const manifest = await compileNotes(OWN_SETUP)
 		const names = [

@@ -9,12 +9,13 @@
 // `ob<run id>*`, writes the two login passwords on the deploy service as SENSITIVE variables it generates, and runs the
 // deploy's own bootstrap step (`runOwnedBootstrap`) three times: once with a bootstrap that creates both logins with
 // `Bun.SQL` and connects as the migrating one, once with one that exits 1, and once more after it imported an
-// `ob<run id>boot` itself and reserved one boot-named version on it, a leftover the step must recognise and delete
-// first. Each run creates and deletes its own `ob<run id>boot`. Afterwards it deletes, by id, only the services it
-// created, a failed case included. It settles what the reference documents leave UNVERIFIED: that a SENSITIVE variable
-// of the deploy service resolves through a cross-service reference inside the bootstrap's container, and that the
-// version list reports the name a version was created with. Both bootstraps print a marker their command does not
-// spell, and the relayed build log must not carry it: the runtime window, with the superuser, is never relayed.
+// `ob<run id>boot` itself with the step's own import (its `FABRIKA_OWNED_BOOTSTRAP_OF` marker included), a leftover the
+// step must recognise and delete first. Each run creates and deletes its own `ob<run id>boot`. Afterwards it deletes,
+// by id, only the services it created, a failed case included. It settles what the reference documents leave
+// UNVERIFIED: that a SENSITIVE variable of the deploy service resolves through a cross-service reference inside the
+// bootstrap's container, and that the marker an import writes is listed by name. Both bootstraps print a marker their
+// command does not spell, and the relayed build log must not carry it: the runtime window, with the superuser, is never
+// relayed.
 //
 // The token is read here and put in one header. No variable value is ever logged or asserted on.
 
@@ -24,7 +25,7 @@ import { createZeropsApi, waitForProcess, type ZeropsApi } from '../api'
 import { defaultSleep } from '../collaborators'
 import { FABRIKA_CHECK_VERSION, renderOwnedBootstrapDescriptor, ZEROPS_START_MIN_RAM_GB, type ZeropsOwnedExecution } from '../execution'
 import { createZeropsArtifactSourceDescriptor } from '../manifest'
-import { type OwnedBootstrapRun, runOwnedBootstrap } from '../owned-bootstrap'
+import { type OwnedBootstrapRun, renderOwnedBootImportYaml, runOwnedBootstrap } from '../owned-bootstrap'
 import { generateLoginPassword, loginPasswordVariable, ownedBootHostname } from '../owned-database'
 import type { ZeropsSourcePort } from '../source/port'
 import type { ZeropsOwnedRuntime } from '../types'
@@ -289,28 +290,18 @@ describe.skipIf(account === null)('the database bootstrap, against a real Zerops
 		expectBuildLinesWithoutMarker()
 	}, CASE_TIMEOUT_MS)
 
-	test('deletes a leftover under the bootstrap hostname (its runtime, a boot-named version) first, then runs on a service of its own', async () => {
+	test('deletes a leftover under the bootstrap hostname (its runtime, the marker) first, then runs on a service of its own', async () => {
 		const signal = AbortSignal.timeout(SETUP_TIMEOUT_MS)
+		// The step's own import, as a run cut off right after it would leave it.
 		const imported = await api.importServices({
 			projectId: account?.projectId ?? '',
-			yaml: [
-				'services:',
-				`  - hostname: ${boot}`,
-				'    type: alpine/bun@1.3',
-				'    envIsolation: service',
-				'    override: false',
-				'    startWithoutCode: true',
-				'',
-			]
-				.join('\n'),
+			yaml: renderOwnedBootImportYaml({ hostname: deployService, type: 'alpine/bun@1.3', minRam: ZEROPS_START_MIN_RAM_GB }),
 			signal,
 		})
 		const leftover = imported.services.find((service) => service.name === boot)
 		if (leftover === undefined) throw new Error('owned-bootstrap.live: the import did not report the leftover')
 		created.push({ hostname: boot, id: leftover.id })
 		for (const process of leftover.processes) await waitForProcess({ api, processId: process.id, sleep: defaultSleep, signal, label: 'the leftover' })
-		// A version named as the step names its own, never uploaded: the sweep must read that name back from the list.
-		await api.createAppVersion({ serviceId: leftover.id, name: `fabrika-bootstrap-${runId}-leftover`, signal })
 
 		await bootstrap(runtime('bun bootstrap.ts'))
 		expect(lines).toContain(`  deleting ${boot}, the bootstrap service an interrupted deploy left`)

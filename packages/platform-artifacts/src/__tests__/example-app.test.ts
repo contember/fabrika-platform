@@ -169,7 +169,6 @@ const makeApi = (rec: Recorded, statuses: ZeropsAppVersionStatus[]): ZeropsApi =
 		startService: () => Promise.reject(new Error('an application deploy never starts a service')),
 		stopService: () => Promise.reject(new Error('an application deploy never stops a service')),
 		deleteService: () => Promise.reject(new Error('an application without an owned database deletes no service')),
-		listAppVersions: () => Promise.reject(new Error('an application without an owned database lists no app versions')),
 		configureCustomAutoscaling: ({ serviceId, autoscaling: sent }) => {
 			rec.minRams.push([serviceId, sent.vertical.minResource.memoryGBytes])
 			minRams.set(serviceId, sent.vertical.minResource.memoryGBytes)

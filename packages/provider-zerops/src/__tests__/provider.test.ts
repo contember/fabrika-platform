@@ -184,8 +184,6 @@ interface Overrides {
 	bootLeftover?: Partial<ZeropsService>
 	/** Called on each sleep of the deploy, so a test can move the time the step reads. */
 	onSleep?: (ms: number) => void
-	/** The app versions of the leftover; none by default. */
-	bootLeftoverVersions?: ZeropsAppVersion[]
 	/** The variables of the leftover; none by default. */
 	bootLeftoverEnv?: ZeropsServiceEnv[]
 	/** The import of the boot service fails with this error, after the platform created the service anyway. */
@@ -313,11 +311,6 @@ const makeApi = (recorded: Recorded, overrides: Overrides = {}): ZeropsApi => {
 			return { id: appVersionId, status, ...(overrides.pipelineStart === undefined ? {} : { build: { pipelineStart: overrides.pipelineStart } }) }
 		},
 		latestAppVersion: async () => overrides.latestVersion ?? { id: 'version-1', sequence: 1 },
-		listAppVersions: async ({ serviceId }) => {
-			recorded.calls.push(`listAppVersions:${serviceId}`)
-			if (serviceId !== BOOT_LEFTOVER_ID) throw new Error('the deploy driver lists the versions of a boot leftover only')
-			return overrides.bootLeftoverVersions ?? []
-		},
 		cancelBuild: async ({ appVersionId }) => {
 			recorded.calls.push(appVersionId === BOOT_VERSION_ID ? `cancelBuild:${appVersionId}` : 'cancelBuild')
 		},
@@ -2259,12 +2252,14 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 	const SYSTEM_SUBDOMAIN: ZeropsServiceEnv = { id: 'env-subdomain', key: 'zeropsSubdomain', type: 'SYSTEM', sensitive: false, content: 'x' }
 	const bootRecord = (key: string, type = 'ENV'): ZeropsServiceEnv => ({ id: `env-${key}`, key, type, sensitive: false, content: '' })
 
-	test('deletes a leftover that looks like one a deploy left (its runtime family, boot versions only, boot variables only), before it imports a new one', async () => {
+	/** The variable the step's import writes on its service; a sensitive one reads back with its key alone. */
+	const MARKER: ZeropsServiceEnv = { id: 'env-marker', key: 'FABRIKA_OWNED_BOOTSTRAP_OF', type: 'USER', sensitive: true }
+
+	test('deletes a leftover that looks like one a deploy left (its runtime family, the marker, boot variables only), before it imports a new one', async () => {
 		const result = await ownedRun([], OWNED_RUNTIME, {
 			// A changed runtime version keeps the family; the boot descriptor's variables and the platform's own may show.
 			bootLeftover: { base: 'alpine/bun@1.4' },
-			bootLeftoverVersions: [{ id: 'boot-version-0', name: 'fabrika-bootstrap-run-0', status: 'DEPLOY_FAILED' }],
-			bootLeftoverEnv: [SYSTEM_SUBDOMAIN, bootRecord('FABRIKA_BOOTSTRAP_DATABASE_URL'), bootRecord('FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD')],
+			bootLeftoverEnv: [SYSTEM_SUBDOMAIN, MARKER, bootRecord('FABRIKA_BOOTSTRAP_DATABASE_URL'), bootRecord('FABRIKA_DATABASE_SHOP_MIGRATOR_PASSWORD')],
 		})
 		expect(result.status).toBe('succeeded')
 		expect(recorded.calls.filter((call) => call.startsWith('deleteService'))).toEqual([
@@ -2281,8 +2276,8 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 		expect(recorded.logs).toContain('  deleting apiboot, the bootstrap service an interrupted deploy left')
 	})
 
-	test('deletes a leftover that never got a version or a variable', async () => {
-		const result = await ownedRun([], OWNED_RUNTIME, { bootLeftover: { base: 'alpine/bun@1.3' } })
+	test('deletes a leftover that holds the marker alone, as one cut off before its first build', async () => {
+		const result = await ownedRun([], OWNED_RUNTIME, { bootLeftover: { base: 'alpine/bun@1.3' }, bootLeftoverEnv: [MARKER] })
 		expect(result.status).toBe('succeeded')
 		expect(recorded.calls.filter((call) => call.startsWith('deleteService'))).toEqual([
 			'deleteService:service-boot-leftover',
@@ -2293,24 +2288,21 @@ describe('a deploy of an application that owns its database (ADR-0098 rule 8)', 
 	test('refuses, and deletes nothing, a service under the bootstrap hostname that a deploy did not leave', async () => {
 		const cases: Array<{ overrides: Overrides; reason: string }> = [
 			// A persistent service an environment declared before it owned its database: a managed type.
-			{ overrides: { bootLeftover: { base: 'postgresql:single@18' } }, reason: 'its type is postgresql:single@18, not one of alpine/bun' },
+			{
+				overrides: { bootLeftover: { base: 'postgresql:single@18' }, bootLeftoverEnv: [MARKER] },
+				reason: 'its type is postgresql:single@18, not one of alpine/bun',
+			},
 			// A runtime service of another family.
-			{ overrides: { bootLeftover: { base: 'nodejs@22' } }, reason: 'its type is nodejs@22, not one of alpine/bun' },
-			// A runtime service with a version the step did not create, or one whose name the platform did not report.
+			{ overrides: { bootLeftover: { base: 'nodejs@22' }, bootLeftoverEnv: [MARKER] }, reason: 'its type is nodejs@22, not one of alpine/bun' },
+			// A runtime service of the family without the marker, even one that holds only the boot descriptor's names.
+			{ overrides: { bootLeftover: { base: 'alpine/bun@1.3' } }, reason: 'it carries no FABRIKA_OWNED_BOOTSTRAP_OF' },
 			{
-				overrides: { bootLeftover: { base: 'alpine/bun@1.3' }, bootLeftoverVersions: [{ id: 'v-app', name: 'run-7', status: 'ACTIVE' }] },
-				reason: 'it has an app version the bootstrap did not create',
+				overrides: { bootLeftover: { base: 'alpine/bun@1.3' }, bootLeftoverEnv: [SYSTEM_SUBDOMAIN, bootRecord('FABRIKA_BOOTSTRAP_DATABASE_URL')] },
+				reason: 'it carries no FABRIKA_OWNED_BOOTSTRAP_OF',
 			},
+			// A runtime service with the marker that holds a variable the boot descriptor never writes.
 			{
-				overrides: {
-					bootLeftover: { base: 'alpine/bun@1.3' },
-					bootLeftoverVersions: [{ id: 'v-boot', name: 'fabrika-bootstrap-run-0' }, { id: 'v-unnamed', status: 'ACTIVE' }],
-				},
-				reason: 'it has an app version the bootstrap did not create',
-			},
-			// A runtime service holding a variable the boot descriptor never writes.
-			{
-				overrides: { bootLeftover: { base: 'alpine/bun@1.3' }, bootLeftoverEnv: [SYSTEM_SUBDOMAIN, bootRecord('API_KEY', 'USER')] },
+				overrides: { bootLeftover: { base: 'alpine/bun@1.3' }, bootLeftoverEnv: [SYSTEM_SUBDOMAIN, MARKER, bootRecord('API_KEY', 'USER')] },
 				reason: 'it holds 1 variable(s) the bootstrap does not write',
 			},
 		]

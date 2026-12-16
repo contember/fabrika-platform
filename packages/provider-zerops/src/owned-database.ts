@@ -8,6 +8,12 @@ import type { ZeropsOwnedRuntime } from './types'
 /** The service's superuser, which the bootstrap alone receives and no runtime service holds. */
 export const FABRIKA_BOOTSTRAP_DATABASE_URL = 'FABRIKA_BOOTSTRAP_DATABASE_URL'
 
+/**
+ * The variable the bootstrap's import writes on its throwaway service, which marks a leftover as the step's: its key is
+ * read back, never its value. No application may author it (`assertAuthoredManagedName`), so none can forge the mark.
+ */
+export const OWNED_BOOTSTRAP_MARKER = 'FABRIKA_OWNED_BOOTSTRAP_OF'
+
 const BOOT_SUFFIX = 'boot'
 
 /** Zerops hostnames are `[a-z0-9]{1,25}`: a deploy service this long or shorter keeps its whole name before `boot`. */
@@ -55,9 +61,11 @@ const LOGIN_PASSWORD_FAMILY = /^FABRIKA_DATABASE_[A-Z][A-Z0-9_]*_PASSWORD$/
 
 /**
  * Whether an application that owns its database may not author `name`: the platform writes the login passwords, its
- * start script strips the whole family, and the bootstrap alone receives the superuser. Other applications keep the names.
+ * start script strips the whole family, the bootstrap alone receives the superuser, and the bootstrap's service alone
+ * carries the marker. Other applications keep the names but the marker, which no application may author.
  */
-export const isOwnedDatabaseVariableName = (name: string): boolean => name === FABRIKA_BOOTSTRAP_DATABASE_URL || LOGIN_PASSWORD_FAMILY.test(name)
+export const isOwnedDatabaseVariableName = (name: string): boolean =>
+	name === FABRIKA_BOOTSTRAP_DATABASE_URL || name === OWNED_BOOTSTRAP_MARKER || LOGIN_PASSWORD_FAMILY.test(name)
 
 /** Refuse, for an application that owns its database, a configuration or secret name the platform keeps for it. */
 export function assertOwnedDatabaseNamesUnused(names: Iterable<string>): void {

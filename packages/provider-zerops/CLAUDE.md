@@ -193,15 +193,16 @@ bun test
   (`createServiceEnv`, never `putServiceEnv`) and nothing removes: the bootstrap set the login's password from it and it
   cannot be read back. Registration records bucket provenance before those writes. The names are reserved for owned
   applications only (`assertOwnedDatabaseNamesUnused`); never add them to the shared `assertAuthoredManagedName`, which
-  would break older artifacts. No variable, import or deploy-service descriptor holds the superuser; a `cheap` namespace and
+  would break older artifacts. The exception is `FABRIKA_OWNED_BOOTSTRAP_OF`, the boot service's marker, which no
+  artifact ever used and no application may author, so none can mark a service for the sweep. No variable, import or deploy-service descriptor holds the superuser; a `cheap` namespace and
   a `dev` environment refuse it. The bootstrap is the deploy's `bootstrap-database` step (`src/owned-bootstrap.ts`), after
   `write-service-env` and before `reserve-version`: it deletes a leftover `ownedBootHostname(deployService)` (the
   deploy service and `boot`, hashed past 21 characters; the registration claims the name, `namespace/claims.ts`) only
-  when it looks like one (`assertBootLeftover`: the runtime family, `fabrika-bootstrap-` versions only, boot variable
-  names only) and refuses anything else, imports that service
-  (`override: false`, the deploy service's minimum RAM and at least `ZEROPS_START_MIN_RAM_GB`), builds the same commit on
-  it with `renderOwnedBootstrapDescriptor` (the package-replacement check before the bootstrap is written; the ONLY
-  document that references the superuser, as Zerops references), waits for the version under the run's deadline, and
+  when it looks like one (`assertBootLeftover`: the runtime family, the `FABRIKA_OWNED_BOOTSTRAP_OF` marker its import
+  writes in `envSecrets`, boot variable names only) and refuses anything else, imports that service (`override: false`,
+  the deploy service's minimum RAM and at least `ZEROPS_START_MIN_RAM_GB`), builds the same commit on it with
+  `renderOwnedBootstrapDescriptor` (the package-replacement check before the bootstrap is written; the ONLY document that
+  references the superuser, as Zerops references), waits for the version under the run's deadline, and
   deletes the id the import answered on success, failure and cancel, fenced by `events.boundary()` (which reads the lease
   after a cancel too), never on a lost lease. It relays the build log only (`readBuildLog` without `since`): the runtime
   log holds the bootstrap's output. Build and registration refuse a declared boot hostname; decode does not (ADR-0062).

@@ -109,7 +109,6 @@ export const appVersionSchema = z.object({
 	serviceStackId: optional(idSchema),
 	projectId: optional(idSchema),
 	sequence: optional(z.number()),
-	name: optional(z.string()),
 	build: optional(z.object({
 		startDate: optional(z.string()),
 		endDate: optional(z.string()),
