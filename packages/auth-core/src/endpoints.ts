@@ -28,8 +28,11 @@ export interface EndpointPatternTable<Row extends EndpointPattern> {
 	readonly reservedPrefixes: readonly string[]
 }
 
+/** A row as compiled: its method and path are read once, so a later change to the row selects nothing differently. */
 interface CompiledEndpoint<Row extends EndpointPattern> {
 	readonly row: Row
+	readonly method: string
+	readonly path: string
 	readonly segments: readonly Segment[]
 }
 
@@ -90,14 +93,14 @@ function indexOf<Row extends EndpointPattern>(endpoints: readonly CompiledEndpoi
 		{ exact: Map<string, CompiledEndpoint<Row>>; byFirst: Map<string, CompiledEndpoint<Row>[]>; rest: CompiledEndpoint<Row>[] }
 	>()
 	for (const endpoint of endpoints) {
-		let entry = index.get(endpoint.row.method)
+		let entry = index.get(endpoint.method)
 		if (entry === undefined) {
 			entry = { exact: new Map(), byFirst: new Map(), rest: [] }
-			index.set(endpoint.row.method, entry)
+			index.set(endpoint.method, entry)
 		}
 		const first = endpoint.segments[0]
 		if (endpoint.segments.every((segment) => segment.kind === 'literal')) {
-			entry.exact.set(endpoint.row.path, endpoint)
+			entry.exact.set(endpoint.path, endpoint)
 		} else if (first?.kind === 'literal') {
 			const bucket = entry.byFirst.get(first.value)
 			if (bucket === undefined) {
@@ -179,7 +182,7 @@ function analyse<Row extends EndpointPattern>(table: EndpointPatternTable<Row>):
 			problems.push(`'${row.id}' and '${previous.id}' both serve ${row.method} ${row.path}`)
 		}
 		shapes.set(shape, [...sameShape, row])
-		endpoints.push({ row, segments: pattern.segments })
+		endpoints.push({ row, method: row.method, path: row.path, segments: pattern.segments })
 	}
 	const prefixes = new Set<string>()
 	for (const prefix of table.reservedPrefixes) {
@@ -209,7 +212,7 @@ function select<Row extends EndpointPattern>(
 	let tied = false
 	for (const endpoints of candidates) {
 		for (const endpoint of endpoints) {
-			if (!servesMethod(endpoint.row.method, method) || (reserved !== null && !isUnder(endpoint.row.path, reserved))) {
+			if (!servesMethod(endpoint.method, method) || (reserved !== null && !isUnder(endpoint.path, reserved))) {
 				continue
 			}
 			const params = matchSegments(endpoint.segments, path)

@@ -335,7 +335,7 @@ describe('selection by method and first segment chooses among every endpoint tha
 		expect(select(method, path)).toBe(id)
 	})
 
-	test('a parameter beats a wildcard of another first segment, and a literal one of another method', () => {
+	test('an exact path beats both, and a literal first segment beats a parameter first whatever follows', () => {
 		const crossed = compileEndpointTable({
 			endpoints: [pattern('param', 'GET', '/:a/b'), any('wild', '/a/*'), any('lit', '/a/b')],
 			reservedPrefixes: [],
@@ -347,5 +347,20 @@ describe('selection by method and first segment chooses among every endpoint tha
 		expect(plans('/a/b')).toBe('lit')
 		expect(plans('/z/b')).toBe('param')
 		expect(plans('/a/c')).toBe('wild')
+		const pair = compileEndpointTable({ endpoints: [pattern('param', 'GET', '/:a/b'), any('wild', '/a/*')], reservedPrefixes: [] })
+		const selected = planEndpoint(pair, 'GET', '/a/b')
+		expect(selected.outcome === 'endpoint' ? selected.endpoint.id : selected.outcome).toBe('wild')
+	})
+
+	test('a row changed after compilation selects as it was compiled', () => {
+		const rows: { id: string; method: 'GET' | 'POST'; path: string }[] = [{ id: 'read', method: 'GET', path: '/a/b' }, {
+			id: 'list',
+			method: 'GET',
+			path: '/a/:id',
+		}]
+		const compiled = compileEndpointTable({ endpoints: rows, reservedPrefixes: [] })
+		Object.assign(rows[0] ?? {}, { method: 'POST', path: '/z/b' })
+		const selected = planEndpoint(compiled, 'GET', '/a/b')
+		expect(selected.outcome === 'endpoint' ? selected.endpoint.id : selected.outcome).toBe('read')
 	})
 })
