@@ -111,8 +111,9 @@ interface SqlPart {
 	readonly values: readonly (string | number)[]
 }
 
+/** Matches exactly the given lease rows; no lease matches none, never every row. */
 const leasePairs = (leases: readonly HeldLeaseFence[]): SqlPart => ({
-	sql: leases.map(() => '(lock_key = ? AND holder = ?)').join(' OR '),
+	sql: leases.length === 0 ? '1 = 0' : leases.map(() => '(lock_key = ? AND holder = ?)').join(' OR '),
 	values: leases.flatMap((lease) => [lease.key, lease.holder]),
 })
 
@@ -1308,7 +1309,7 @@ export class ControlRegistryRepository {
 				leaseRowLockStatement(this.d1, release),
 				...lock,
 				this.d1
-					.prepare(`UPDATE deploy_locks SET holder = ? WHERE (${runs.sql || '1 = 0'}) AND ${fenced.sql}
+					.prepare(`UPDATE deploy_locks SET holder = ? WHERE (${runs.sql}) AND ${fenced.sql}
 						AND EXISTS (SELECT 1 FROM app_envs WHERE app_id = ? AND env = ?${at.sql})
 						AND NOT EXISTS (SELECT 1 FROM dev_sandboxes WHERE app_id = ? AND env = ?)
 						AND NOT EXISTS (SELECT 1 FROM dev_sandboxes JOIN workspaces ON workspaces.id = dev_sandboxes.workspace_id

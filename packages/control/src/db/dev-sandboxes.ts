@@ -1,5 +1,6 @@
 import type { SqlDatabase } from '@fabrika/platform'
 import type { LeaseFence } from '../lease'
+import { appRowLockStatement, coordinateLockStatements } from './coordinate-lock'
 
 export type DevSandboxState = 'creating' | 'ready' | 'removing'
 
@@ -115,15 +116,32 @@ export class DevSandboxRepository {
 	/**
 	 * Record a sandbox about to be created, under the bind's `attempt`; a row already there is returned with the bind
 	 * counted as activity, unless it is being removed, and keeps the attempt that inserted it. Null when the workspace does
-	 * not exist or was abandoned: an abandoned workspace gets no sandbox, even from a bind that raced the abandon.
+	 * not exist or was abandoned: an abandoned workspace gets no sandbox, even from a bind that raced the abandon. Null
+	 * too when the hosting environment is gone.
 	 */
 	async insertCreating(input: { workspaceId: string; appId: string; env: string; now: number; attempt: string }): Promise<DevSandboxRow | null> {
-		await this.d1
-			.prepare(`INSERT INTO dev_sandboxes (workspace_id, app_id, env, state, activity_at, create_attempt)
-				SELECT ?, ?, ?, 'creating', ?, ? WHERE EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND abandoned_at IS NULL)
-				ON CONFLICT (workspace_id) DO UPDATE SET activity_at = excluded.activity_at WHERE dev_sandboxes.state <> 'removing'`)
-			.bind(input.workspaceId, input.appId, input.env, input.now, input.attempt, input.workspaceId)
-			.run()
+		const workspace = await this.d1
+			.prepare('SELECT app_id, env FROM workspaces WHERE id = ?')
+			.bind(input.workspaceId)
+			.first<{ app_id: string; env: string }>()
+		if (workspace === null) return null
+		// The hosting and the authoring environment's coordinate locks, as their deletions take them, so a deletion either
+		// commits first or sees this sandbox. The apps rows come first and every key in order, so no two lockers deadlock.
+		const hosting = { appId: input.appId, env: input.env }
+		const authoring = { appId: workspace.app_id, env: workspace.env }
+		const environments = (hosting.appId === authoring.appId && hosting.env === authoring.env ? [hosting] : [hosting, authoring])
+			.sort((a, b) => a.appId === b.appId ? (a.env < b.env ? -1 : 1) : (a.appId < b.appId ? -1 : 1))
+		const apps = [...new Set(environments.map((environment) => environment.appId))]
+		await this.d1.batch([
+			...apps.map((appId) => appRowLockStatement(this.d1, appId)),
+			...environments.flatMap((environment) => coordinateLockStatements(this.d1, environment.appId, environment.env)),
+			this.d1
+				.prepare(`INSERT INTO dev_sandboxes (workspace_id, app_id, env, state, activity_at, create_attempt)
+					SELECT ?, ?, ?, 'creating', ?, ? WHERE EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND abandoned_at IS NULL)
+						AND EXISTS (SELECT 1 FROM app_envs WHERE app_id = ? AND env = ?)
+					ON CONFLICT (workspace_id) DO UPDATE SET activity_at = excluded.activity_at WHERE dev_sandboxes.state <> 'removing'`)
+				.bind(input.workspaceId, input.appId, input.env, input.now, input.attempt, input.workspaceId, input.appId, input.env),
+		])
 		return this.d1
 			.prepare(`SELECT dev_sandboxes.* FROM dev_sandboxes JOIN workspaces ON workspaces.id = dev_sandboxes.workspace_id
 				WHERE dev_sandboxes.workspace_id = ? AND workspaces.abandoned_at IS NULL`)

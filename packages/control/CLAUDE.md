@@ -815,7 +815,8 @@ other environment, before the provider prepares anything, and the write maps a r
   any lost lease aborts). Its write is ONE batch (`deleteAppEnvReleasingClaims` / `deleteAppReleasingClaims`): it locks
   the lease rows, takes the coordinate lock, then hands the run leases to the deletion only while every lease is held,
   the generations are the ones whose protection was checked, no sandbox is bound and no other claim exists; every later
-  statement reads that handover, so a refused one changes nothing (409 retry). Audits follow what committed. It needs
+  statement reads that handover, so a refused one changes nothing (409 retry). Audits follow what committed, each
+  attempted on its own: a failed one is logged under a reference and answered as `warning`, never as an error. It needs
   only the delete's `app.manage`: a name freed only over a resource the provider confirmed gone makes nothing adoptable
   (ADR-0034). Never release a claim the provider did not confirm gone: it hands a live service to the next app.
 - **Every namespace mutation hands the provider the installation's client logo** (ADR-0066,

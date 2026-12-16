@@ -971,6 +971,8 @@ const runEnvironments = async (
 		const target = { appId: required(flags, 'app'), env: required(flags, 'env') }
 		// Never a request: no approval request may name a delete, so a protected environment's refusal comes back as it is.
 		const result = await client.apps.environments.delete(target)
+		// The delete committed; an audit entry Control could not record is the operator's to follow up, not a failure.
+		if (result.warning !== undefined) console.warn(`warning\t${result.warning}`)
 		emit(flags, result, () => deletedEnvironmentLines(target, result))
 		return
 	}
@@ -1306,6 +1308,7 @@ const runNamespaces = async (verb: string | undefined, flags: Flags, env: Readon
 			appId: required(flags, 'app'),
 			env: required(flags, 'env'),
 		})
+		if (result.warning !== undefined) console.warn(`warning\t${result.warning}`)
 		emit(flags, result, () => result.released.map((key) => `released\t${key}`).join('\n'))
 		return
 	}

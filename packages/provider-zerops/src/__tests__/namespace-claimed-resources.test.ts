@@ -64,7 +64,7 @@ describe('claimed resources of a Zerops namespace', () => {
 		expect(failure instanceof ProviderNamespaceError ? failure.code : null).toBe('insufficientPermissions')
 	})
 
-	test("through the real client, only the platform's serviceStackNotFound is gone; any other 404 fails the check", async () => {
+	test("through the real client, only the platform's 400 serviceStackNotFound is gone; any other answer fails the check", async () => {
 		const client = (service: () => Response) =>
 			createZeropsApi({
 				token: 'secret',
@@ -78,6 +78,13 @@ describe('claimed resources of a Zerops namespace', () => {
 		const gateway = client(() => new Response('Not Found', { status: 404 }))
 		const failure = await check(gateway, PROJECT_ID, ['service:notesapi']).then(() => null, (error: unknown) => error)
 		expect(failure).toBeInstanceOf(ProviderNamespaceError)
+
+		// The platform's code under any status but 400 is not the platform's answer either.
+		for (const status of [404, 500]) {
+			const coded = client(() => Response.json({ error: { code: 'serviceStackNotFound', message: 'Service stack not found.' } }, { status }))
+			const refused = await check(coded, PROJECT_ID, ['service:notesapi']).then(() => null, (error: unknown) => error)
+			expect(refused).toBeInstanceOf(ProviderNamespaceError)
+		}
 	})
 
 	test('a namespace that recorded no project, or a key that names no service, cannot be checked', async () => {

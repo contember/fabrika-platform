@@ -4,7 +4,7 @@
 import type { AuthContext } from '@fabrika/auth'
 import type { ControlProvider, ProviderDeploymentNamespace, ProviderEnvelope } from '@fabrika/provider-contract'
 import { ProviderNamespaceError } from '@fabrika/provider-contract'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { type ControlRepositories, createControlRepositories } from '../db'
 import { acquireLease, namespaceLeaseKey, runLeaseKey } from '../lease'
 import type { ControlRpcDeps } from '../services'
@@ -618,6 +618,53 @@ for (const backend of backends) {
 				expect(w.audits.at(-1)).toEqual(expect.objectContaining({ action: 'app.delete', resourceId: 'notes' }))
 			}, WORLD_TEST_TIMEOUT_MS)
 
+			test('a failed audit entry after the delete committed stops no other entry or hook, and the answer says so', async () => {
+				const w = await world()
+				const prodClaims = await withProd(w)
+				w.resources.live.clear()
+				const synced: string[] = []
+				let auditCalls = 0
+				const failingFirstAudit: ControlRpcDeps = {
+					...w.deps,
+					auth: {
+						...w.deps.auth,
+						audit: (event) => {
+							auditCalls += 1
+							if (auditCalls === 1) return Promise.reject(new Error('audit store refused token secret-value'))
+							return w.deps.auth.audit(event)
+						},
+					},
+					namespaceProxyChanged: (namespaceId) => {
+						synced.push(namespaceId)
+						return Promise.resolve()
+					},
+				}
+				const logged = spyOn(console, 'error').mockImplementation(() => {})
+				try {
+					const deleted = await w.call('apps.delete', { appId: 'notes' }, failingFirstAudit)
+
+					expect(deleted.status).toBe(200)
+					const body: { ok: boolean; warning?: string } = await deleted.json()
+					expect(body.ok).toBe(true)
+					expect(body.warning).toMatch(
+						/^The delete committed, but Control could not record one of its audit entries; tell the operator and quote reference [0-9a-f-]{36}\.$/,
+					)
+					// Each later entry was still written: the other namespace's release and the app's delete.
+					expect(auditCalls).toBe(3)
+					expect(releases(w.audits)).toHaveLength(1)
+					expect(w.audits.at(-1)).toEqual(expect.objectContaining({ action: 'app.delete', resourceId: 'notes' }))
+					expect(synced.sort()).toEqual(['dev', 'prod'])
+					expect(await w.db.registry.getApp('notes')).toBeNull()
+					expect(await w.claims()).toEqual(['service:proxy'])
+					expect(await prodClaims()).toEqual(['service:proxy'])
+					// The log names the failure's class and reference, never its message.
+					expect(logged).toHaveBeenCalledTimes(1)
+					expect(String(logged.mock.calls[0]?.[0])).not.toContain('secret-value')
+				} finally {
+					logged.mockRestore()
+				}
+			}, WORLD_TEST_TIMEOUT_MS)
+
 			test('one resource still existing in any namespace refuses the app delete, and no namespace releases anything', async () => {
 				const w = await world()
 				const prodClaims = await withProd(w)
@@ -658,6 +705,24 @@ for (const backend of backends) {
 				expect(await w.claims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
 				expect(await prodClaims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
 				expect(releases(w.audits)).toEqual([])
+			}, WORLD_TEST_TIMEOUT_MS)
+
+			test('a snapshot that saw no environment, though one has claims by the write, deletes and releases nothing', async () => {
+				const w = await world()
+				// The app's environments were read empty, so the fence holds no run lease; the namespace's lease is held.
+				await w.backend.exec(
+					`INSERT INTO deploy_locks (lock_key, holder, expires_at) VALUES ('${namespaceLeaseKey('dev')}', 'releaser', ${Date.now() + 60_000})`,
+				)
+				const written = await w.db.registry.deleteAppReleasingClaims('notes', [], {
+					runLeases: [],
+					namespaceLeases: [{ key: namespaceLeaseKey('dev'), holder: 'releaser' }],
+					nowMs: Date.now(),
+					claims: [{ namespaceId: 'dev', ownerAppId: 'notes', ownerEnv: 'dev', resourceKeys: ['service:notesapi', 'service:notesfiles'] }],
+				})
+
+				expect(written).toBeNull()
+				expect(await w.db.registry.getApp('notes')).not.toBeNull()
+				expect(await w.claims()).toEqual(['service:notesapi', 'service:notesfiles', 'service:proxy'])
 			}, WORLD_TEST_TIMEOUT_MS)
 		})
 

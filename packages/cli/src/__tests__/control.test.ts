@@ -957,6 +957,16 @@ describe('control apps environments', () => {
 		captureFetch({ result: { ok: true } })
 		expect(await captureStdout(() => runControlCli('apps', ['environments', 'delete', '--app=notes', '--env=stage'], undefined, CONTROL_ENV)))
 			.toBe('deleted\tnotes\tstage')
+
+		// A committed delete whose audit entry failed still prints the delete, and the warning goes to stderr.
+		const warning = 'The delete committed, but Control could not record one of its audit entries; tell the operator and quote reference r-1.'
+		captureFetch({ result: { ok: true, released: [], warning } })
+		let printed = ''
+		const err = await captureStderr(async () => {
+			printed = await captureStdout(() => runControlCli('apps', ['environments', 'delete', '--app=notes', '--env=stage'], undefined, CONTROL_ENV))
+		})
+		expect(printed).toBe('deleted\tnotes\tstage')
+		expect(err).toBe(`warning\t${warning}`)
 	})
 
 	test("delete surfaces Control's refusal as it is: a live resource, and a protected environment a key may not delete", async () => {

@@ -156,6 +156,13 @@ export interface OkResponse {
  */
 export interface DeleteAppEnvResponse extends OkResponse {
 	readonly released?: readonly { readonly namespaceId: string; readonly resourceKeys: readonly string[] }[]
+	/** Present when the delete committed but Control could not record some of its audit entries; it names log references. */
+	readonly warning?: string
+}
+
+export interface DeleteAppResponse extends OkResponse {
+	/** Present when the delete committed but Control could not record some of its audit entries; it names log references. */
+	readonly warning?: string
 }
 
 export interface NamespaceIdInput {
@@ -243,7 +250,7 @@ export interface ControlRpcContract {
 		get: RpcProcedure<AppIdInput, AppDto>
 		create: RpcProcedure<CreateAppRequest, AppDto>
 		update: RpcProcedure<AppIdInput & { app: UpdateAppRequest }, AppDto>
-		delete: RpcProcedure<AppIdInput, OkResponse>
+		delete: RpcProcedure<AppIdInput, DeleteAppResponse>
 		environments: {
 			list: RpcProcedure<AppIdInput, ListResponse<AppEnvDto>>
 			put: RpcProcedure<PutAppEnvironmentInput, AppEnvDto>

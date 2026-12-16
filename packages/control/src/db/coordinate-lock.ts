@@ -35,7 +35,8 @@ export function runCoordinateLockStatements(d1: SqlDatabase, runId: string): Sql
 
 /**
  * Every protection row of an app, for its deletion, after the `apps` row lock that keeps new environments out. Only an
- * app deletion locks more than one protection row, and the `apps` row serializes those, so their order cannot deadlock.
+ * app deletion and a dev sandbox insertion lock more than one protection row, each after the `apps` row, which serializes
+ * them, so their order cannot deadlock.
  */
 export function appCoordinateLockStatements(d1: SqlDatabase, appId: string): SqlStatement[] {
 	return [

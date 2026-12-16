@@ -127,7 +127,7 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [248](248-confirm-the-ops-key-reconcile-skips-laned-runs-on-zerops.md): Confirm, with a test, that a laned dev bootstrap on Zerops never reconciles an ops key.
 - [249](249-the-challenge-hostname-reads-the-request-host.md): `@fabrika/app` issues a challenge for the request's Host, which in a dev sandbox is the Box router's.
 - [251](251-the-launcher-runs-authored-commands-as-root.md): In a dev sandbox the launcher runs `apply_changes`' SPA commands and `run_checks` as root with the app's secrets.
-- [252](252-a-bind-can-race-the-deletion-of-its-dev-environment.md): The dev environment delete checks for sandbox rows apart from the delete; a bind between them leaves an unnamed Box sandbox.
+- [252](252-a-bind-can-race-the-deletion-of-its-dev-environment.md): A dev environment delete that releases no claim checks for sandbox rows apart from the delete; a bind between them leaves an unnamed Box sandbox.
 - [255](255-a-failed-inserting-bind-removes-a-joined-binds-sandbox.md): A failed `bind_dev` that inserted the sandbox row removes the sandbox of a bind that joined it.
 - [256](256-a-sandbox-host-fault-fails-the-shared-namespace.md): A Box sandbox host failure marks the whole namespace `failed`, refusing every member's deploy.
 - [257](257-a-failed-sandbox-delete-is-replayed-forever.md): The sandbox delete's fixed `Idempotency-Key` replays a failed delete, so the sandbox is never removed.

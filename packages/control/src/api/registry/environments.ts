@@ -18,8 +18,9 @@ import {
 	type AppRow,
 	NamespaceResourceClaimConflictError,
 } from '../../db'
+import { auditCommitted, committedAuditWarning } from '../committed-audit'
 import { fail } from '../domain'
-import { assertNamespaceHostsFree, namespaceMemberRouting, type ReleasedResourceClaims, syncChangedNamespaceProxies } from '../namespaces'
+import { assertNamespaceHostsFree, type CommittedClaimRelease, namespaceMemberRouting, syncChangedNamespaceProxies } from '../namespaces'
 import { assertNoDevSandboxes, releaseClaimsAndDelete, requireApp } from './apps'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertDomainAvailable } from './domain-ownership'
@@ -284,7 +285,7 @@ export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: stri
 	requireHumanForProtectedDelete(c.auth, c.admission, existing === null ? [] : [existing])
 	if (existing === null) fail(404, 'app env not found')
 	const routed = existing.namespace_id
-	let released: readonly ReleasedResourceClaims[] = []
+	let committed: CommittedClaimRelease = { released: [], auditFailures: [] }
 	if ((await registry.listNamespaceResourceClaimsForApp(appId, env)).length === 0) {
 		try {
 			// At the generation whose protection was checked: a protection change in between refuses the delete.
@@ -308,12 +309,20 @@ export async function deleteAppEnvUseCase(c: RegistryUseCaseContext, appId: stri
 			await assertNoDevSandboxes(c, [now])
 			fail(409, `app env ${appId}/${env} changed while the request ran; nothing was released or deleted, retry`)
 		}
-		released = done
+		committed = done
 	}
-	await c.auth.audit({ action: 'app.env.delete', resourceType: 'app_env', resourceId: `${appId}/${env}` })
+	// Committed: every audit entry and hook runs whatever the others do; only a republish failure answers an error.
+	const deleteAuditFailure = await auditCommitted(
+		'app.env.delete',
+		() => c.auth.audit({ action: 'app.env.delete', resourceType: 'app_env', resourceId: `${appId}/${env}` }),
+	)
 	notifyCatalogChanged(c)
 	await syncChangedNamespaceProxies(c.namespaceProxyChanged, routed === null ? [] : [routed])
-	return { ok: true, released: released.map((entry) => ({ namespaceId: entry.namespaceId, resourceKeys: entry.released })) }
+	return {
+		ok: true,
+		released: committed.released.map((entry) => ({ namespaceId: entry.namespaceId, resourceKeys: entry.released })),
+		...committedAuditWarning('The delete', [...committed.auditFailures, deleteAuditFailure]),
+	}
 }
 
 /**

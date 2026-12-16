@@ -278,6 +278,8 @@ fails (a forbidden project, an unknown key, an outage) is **502** and releases
 nothing. The namespace's own claims are never touched. The release is audited
 as `namespace.claims.release` with the released keys, once committed; a delete
 that releases audits the same row, with `via` naming the delete, before its own.
+Each entry is attempted on its own: one that fails is logged under a reference
+and the answer carries a `warning` quoting it, since what committed stays.
 
 A delete releases under the delete's own permission (`app.manage` at the
 application), not `namespace.manage`: it frees only names whose resources the

@@ -1,4 +1,4 @@
-import type { AppDto, AppOptionalFields, CreateAppRequest, ListResponse, OkResponse, UpdateAppRequest } from '@fabrika/control-contract'
+import type { AppDto, AppOptionalFields, CreateAppRequest, DeleteAppResponse, ListResponse, UpdateAppRequest } from '@fabrika/control-contract'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { gatePasses, isConsolePerson, requireHumanForProtectedDelete, requirePersonToRedirect } from '../../approval/human'
 import {
@@ -12,8 +12,9 @@ import {
 import { anonymousSourceRefusal, ownerConnectionBinding } from '../../github/connections/owner-source'
 import { SourceFailure } from '../../github/source/failure'
 import { normalizeRepoUrl, parseGitHubRepo } from '../../github/triggers/push-event'
+import { auditCommitted, committedAuditWarning } from '../committed-audit'
 import { fail } from '../domain'
-import { type ReleasedResourceClaims, releaseGoneResourceClaims, type ResourceClaimOwner, syncChangedNamespaceProxies } from '../namespaces'
+import { type CommittedClaimRelease, releaseGoneResourceClaims, type ResourceClaimOwner, syncChangedNamespaceProxies } from '../namespaces'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertAppEnvironmentPart } from './validation'
 
@@ -103,7 +104,7 @@ export async function updateAppUseCase(c: RegistryUseCaseContext, id: string, in
 	return toAppDto(row)
 }
 
-export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): Promise<OkResponse> {
+export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): Promise<DeleteAppResponse> {
 	const registry = c.repositories.registry
 	const envs = await registry.listAppEnvs(id)
 	await assertNoDevSandboxes(c, envs)
@@ -114,6 +115,7 @@ export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): P
 	// Only the environments whose protection was checked, at those generations.
 	const expected = envs.map((row) => ({ env: row.env, generation: row.generation }))
 	const claims = await registry.listNamespaceResourceClaimsForApp(id)
+	let releaseAuditFailures: readonly string[] = []
 	if (claims.length === 0) {
 		try {
 			if (!(await registry.deleteApp(id, expected))) fail(404, 'app not found')
@@ -139,11 +141,13 @@ export async function deleteAppUseCase(c: RegistryUseCaseContext, id: string): P
 			await assertNoExclusiveNamespace(c, id)
 			fail(409, `app ${id} changed while the request ran; nothing was released or deleted, retry`)
 		}
+		releaseAuditFailures = released.auditFailures
 	}
-	await c.auth.audit({ action: 'app.delete', resourceType: 'app', resourceId: id })
+	// Committed: every audit entry and hook runs whatever the others do; only a republish failure answers an error.
+	const deleteAuditFailure = await auditCommitted('app.delete', () => c.auth.audit({ action: 'app.delete', resourceType: 'app', resourceId: id }))
 	notifyCatalogChanged(c)
 	await syncChangedNamespaceProxies(c.namespaceProxyChanged, namespaceIds)
-	return { ok: true }
+	return { ok: true, ...committedAuditWarning('The delete', [...releaseAuditFailures, deleteAuditFailure]) }
 }
 
 /** The deployment namespaces whose proxy manifest lists one of these environments. */
@@ -325,7 +329,7 @@ export async function releaseClaimsAndDelete(
 	leased: readonly ResourceClaimOwner[],
 	via: 'app.env.delete' | 'app.delete',
 	write: (fence: ClaimReleaseFence) => Promise<readonly NamespaceResourceClaimRow[] | null>,
-): Promise<ReleasedResourceClaims[] | null> {
+): Promise<CommittedClaimRelease | null> {
 	if (c.provider.namespaces?.claimedResources === undefined) {
 		const claims = (await Promise.all(leased.map((owner) => c.repositories.registry.listNamespaceResourceClaimsForApp(owner.appId, owner.env)))).flat()
 		const byNamespace = new Map<string, string[]>()

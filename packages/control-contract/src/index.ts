@@ -703,6 +703,8 @@ export interface DataDumpDto {
 /** The resource keys released; each was confirmed gone at the provider in the same call. */
 export interface ReleaseNamespaceClaimsResponse {
 	readonly released: readonly string[]
+	/** Present when the release committed but Control could not record its audit entry; it names a log reference. */
+	readonly warning?: string
 }
 
 export interface PlanDeploymentNamespaceRequest {
@@ -1106,6 +1108,7 @@ export type {
 	ControlRpcContract,
 	CreateAppRequest,
 	DeleteAppEnvResponse,
+	DeleteAppResponse,
 	DescribeConnectorRequest,
 	GitHubSourceConnectionInput,
 	GitHubSourceConnectionRpcContract,

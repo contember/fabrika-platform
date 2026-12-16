@@ -27,7 +27,7 @@ import type { Env } from '../env'
 import { type PublishGitHubConnectionInput } from '../github/connections/model'
 import { githubAppCredentialSecretLabel, githubManifestStateSecretLabel, githubWebhookSecretLabel } from '../github/connections/secrets'
 import { GitHubConnectionStore } from '../github/connections/store'
-import { acquireLease, CATALOG_LEASE_KEY, LEASE_TTL_MS } from '../lease'
+import { acquireLease, CATALOG_LEASE_KEY, LEASE_TTL_MS, namespaceLeaseKey, runLeaseKey } from '../lease'
 import type { DeployJobMessage } from '../run-lifecycle'
 import { Vault } from '../vault'
 import { cancelStoreScenario, handoffStoreScenario } from './helpers/handoff-store'
@@ -849,6 +849,78 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		)
 		expect(outcome?.status === 'rejected' ? outcome.reason : null).toBeInstanceOf(AppEnvChangedError)
 		expect(await db.registry.getAppEnv('acme', 'stage')).toMatchObject({ protected: 1, protection_revision: 1 })
+	})
+
+	/** `acme@dev`, holding one claim, hosts the sandbox of a workspace of the authoring environment `acme@stage`. */
+	async function sandboxWorld() {
+		await reset()
+		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })
+		await db.registry.createDeploymentNamespace({
+			id: 'acme-dev',
+			env: 'dev',
+			provider: 'harbor',
+			exclusiveAppId: null,
+			providerTargetJson: JSON.stringify({ provider: 'harbor', version: 1, payload: { region: 'eu' } }),
+			state: 'ready',
+		})
+		const dev = await db.registry.upsertAppEnvWithNamespaceResourceClaims(
+			{ ...providerEnvironment('acme', 'dev'), namespaceId: 'acme-dev' },
+			['service:acmeapi'],
+			{ absent: true },
+		)
+		const authoring = await db.registry.upsertAppEnv(stage, { absent: true })
+		const workspace = await db.workspaces.createWorkspace({
+			id: uuidv7(),
+			appId: 'acme',
+			env: 'stage',
+			ownerId: 'ada',
+			branch: 'fabrika/sandbox',
+			baseSha: 'a'.repeat(40),
+			title: 'sandbox',
+		})
+		const bind = (repositories: ControlRepositories) =>
+			repositories.devSandboxes.insertCreating({ workspaceId: workspace.id, appId: 'acme', env: 'dev', now: 1, attempt: 'bind' })
+		// The leases a claim release holds while the provider confirms `service:acmeapi` gone.
+		const runLease = { key: runLeaseKey('acme', 'dev'), holder: 'releaser' }
+		const namespaceLease = { key: namespaceLeaseKey('acme-dev'), holder: 'releaser' }
+		for (const lease of [runLease, namespaceLease]) {
+			await raw.prepare('INSERT INTO deploy_locks (lock_key, holder, expires_at) VALUES (?, ?, ?)').bind(lease.key, lease.holder, Date.now() + 60_000)
+				.run()
+		}
+		const deleteDev = (repositories: ControlRepositories) =>
+			repositories.registry.deleteAppEnvReleasingClaims('acme', 'dev', dev.appEnv.generation, {
+				runLeases: [runLease],
+				namespaceLeases: [namespaceLease],
+				nowMs: Date.now(),
+				claims: [{ namespaceId: 'acme-dev', ownerAppId: 'acme', ownerEnv: 'dev', resourceKeys: ['service:acmeapi'] }],
+			})
+		const sandboxes = async () => (await raw.prepare('SELECT workspace_id FROM dev_sandboxes').all()).results.length
+		return { authoring, bind, deleteDev, sandboxes }
+	}
+
+	test('dev sandboxes: an insertion waits for the deletion of its hosting environment, and then inserts nothing', async () => {
+		const w = await sandboxWorld()
+		const outcome = await interleaved((deleting) => w.deleteDev(deleting), w.bind)
+		expect(outcome).toEqual({ status: 'fulfilled', value: null })
+		expect(await db.registry.getAppEnv('acme', 'dev')).toBeNull()
+		expect(await w.sandboxes()).toBe(0)
+	})
+
+	test('dev sandboxes: an insertion waits for the deletion of its authoring environment, and then inserts nothing', async () => {
+		const w = await sandboxWorld()
+		const outcome = await interleaved((deleting) => deleting.registry.deleteAppEnv('acme', 'stage', w.authoring.generation), w.bind)
+		expect(outcome).toEqual({ status: 'fulfilled', value: null })
+		expect(await db.registry.getAppEnv('acme', 'stage')).toBeNull()
+		expect(await w.sandboxes()).toBe(0)
+	})
+
+	test('dev sandboxes: a claim-releasing deletion waits for an insertion, and then refuses, keeping the sandbox and the claim', async () => {
+		const w = await sandboxWorld()
+		const outcome = await interleaved(w.bind, (deleting) => w.deleteDev(deleting))
+		expect(outcome).toEqual({ status: 'fulfilled', value: null })
+		expect(await db.registry.getAppEnv('acme', 'dev')).not.toBeNull()
+		expect(await w.sandboxes()).toBe(1)
+		expect((await db.registry.listNamespaceResourceClaims('acme-dev')).map((claim) => claim.resource_key)).toEqual(['service:acmeapi'])
 	})
 
 	test('approved access: a recreation that waits for a deletion starts from what that deletion left', async () => {

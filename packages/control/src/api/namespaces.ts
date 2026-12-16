@@ -61,6 +61,7 @@ import { ingestOrigin } from '../operations-catalog'
 import type { ProxySecrets } from '../proxy-secret'
 import type { ControlJobMessage, NamespaceJobMessage, NamespaceJobMutation } from '../run-lifecycle'
 import type { Vault } from '../vault'
+import { auditCommitted, committedAuditWarning } from './committed-audit'
 import { fail } from './domain'
 import { parseStoredEnvelope } from './provider-envelope'
 
@@ -1279,7 +1280,10 @@ export async function releaseNamespaceClaimsUseCase(
 		},
 	})
 	if (released === null) fail(409, `${owner} changed while its claims were released; nothing was released, retry`)
-	return { released: released.flatMap((entry) => entry.released) }
+	return {
+		released: released.released.flatMap((entry) => entry.released),
+		...committedAuditWarning('The release', released.auditFailures),
+	}
 }
 
 /** An app environment whose run lease a claim release takes. */
@@ -1294,6 +1298,12 @@ export interface ReleasedResourceClaims extends ResourceClaimOwner {
 	readonly released: readonly string[]
 }
 
+/** What one claim release committed, and the log references of its audit entries that failed. */
+export interface CommittedClaimRelease {
+	readonly released: readonly ReleasedResourceClaims[]
+	readonly auditFailures: readonly string[]
+}
+
 interface ClaimReleaseOptions {
 	/** Only the claims in this namespace. */
 	readonly namespaceId?: string
@@ -1306,14 +1316,15 @@ interface ClaimReleaseOptions {
 /**
  * Under the run leases of `leased` (no run in flight) and then their namespaces' leases, ask the provider whether each
  * claim those environments hold still exists, and hand `write` the fence of the ones confirmed gone: all of them, or a
- * 409 naming what still exists. Audits what `write` released; null when `write` did not apply.
+ * 409 naming what still exists. Audits what `write` released, each entry attempted on its own; null when `write` did not
+ * apply.
  */
 export async function releaseGoneResourceClaims(
 	c: Pick<NamespaceUseCaseContext, 'repositories' | 'provider' | 'signal' | 'auth'>,
 	subject: string,
 	leased: readonly ResourceClaimOwner[],
 	options: ClaimReleaseOptions,
-): Promise<ReleasedResourceClaims[] | null> {
+): Promise<CommittedClaimRelease | null> {
 	const check = c.provider.namespaces?.claimedResources
 	if (check === undefined) fail(409, `provider ${c.provider.id} cannot confirm that a claimed resource is gone, so it releases no claim`)
 	const registry = c.repositories.registry
@@ -1357,7 +1368,7 @@ async function releaseUnderNamespaceLeases(
 	namespaceIds: readonly string[],
 	runLeases: readonly Lease[],
 	options: ClaimReleaseOptions,
-): Promise<ReleasedResourceClaims[] | null> {
+): Promise<CommittedClaimRelease | null> {
 	const registry = c.repositories.registry
 	const namespaceLeases = await acquireEachLease(registry.namespaceLocks(), namespaceIds.map(namespaceLeaseKey))
 	if (namespaceLeases === null) {
@@ -1412,13 +1423,13 @@ async function releaseUnderNamespaceLeases(
 	}
 }
 
-/** One audit row per namespace and owner of what a write released, as it committed. */
+/** One audit row per namespace and owner of what a write released, as it committed; a failed one stops no other. */
 async function auditReleased(
 	c: Pick<NamespaceUseCaseContext, 'auth'>,
 	namespaces: ReadonlyMap<string, DeploymentNamespaceRow>,
 	written: readonly NamespaceResourceClaimRow[],
 	via: 'app.env.delete' | 'app.delete' | undefined,
-): Promise<ReleasedResourceClaims[]> {
+): Promise<CommittedClaimRelease> {
 	const grouped = new Map<string, { namespaceId: string; appId: string; env: string; released: string[] }>()
 	for (const claim of written) {
 		if (claim.owner_app_id === null || claim.owner_env === null) continue
@@ -1428,17 +1439,20 @@ async function auditReleased(
 		grouped.set(key, entry)
 	}
 	const released = [...grouped.values()].map((entry) => ({ ...entry, released: entry.released.sort() }))
+	const auditFailures: string[] = []
 	for (const entry of released) {
 		const row = namespaces.get(entry.namespaceId)
 		if (row === undefined) continue
-		await auditMutation(c, 'namespace.claims.release', row, {
-			appId: entry.appId,
-			env: entry.env,
-			released: entry.released,
-			...(via === undefined ? {} : { via }),
-		})
+		const failed = await auditCommitted('namespace.claims.release', () =>
+			auditMutation(c, 'namespace.claims.release', row, {
+				appId: entry.appId,
+				env: entry.env,
+				released: entry.released,
+				...(via === undefined ? {} : { via }),
+			}))
+		if (failed !== null) auditFailures.push(failed)
 	}
-	return released
+	return { released, auditFailures }
 }
 
 /** `a`, or `one of a, b`: what a refusal names when any one of several held it. */
