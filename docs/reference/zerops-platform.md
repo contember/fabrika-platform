@@ -591,10 +591,12 @@ live:
 | `zeropsSubdomain` on a service whose subdomain was NEVER enabled | **Present and non-empty** — a full URL, on live `notesapi` (`subdomainAccess: false`) |
 | `zeropsSubdomain` after `DisableSubdomainAccess`                 | **Unchanged.** Same value, while the host answers 502                                 |
 | `zeropsSubdomain` on a service with several HTTP ports           | **Newline-separated, one URL per HTTP port** — six lines on the live `proxy`          |
+| `${zeropsSubdomain}` referenced by the first deploy's process    | **Resolved** to the `-<port>` URL, with the subdomain never enabled (2026-12-16)      |
 | The host form                                                    | `<hostname>-<4 chars>-<port>.<region>.zerops.app`                                     |
 
 Read the service's `subdomainAccess` to know whether a subdomain is live, and `zeropsSubdomain` only to
-learn what it is called.
+learn what it is called. A `${zeropsSubdomain}` reference in `run.envVariables` therefore hands a
+service its own origin in its first deploy, before the subdomain is enabled (a one-port `alpine/bun@1.3` service).
 
 #### Verified live (2026-10-16) — the balancer forwards `Authorization` unchanged
 
