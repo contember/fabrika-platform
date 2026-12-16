@@ -1641,17 +1641,21 @@ the database at the next deploy's bootstrap.
 
 ##### Verified live (2026-12-16, account `prg1`, a throwaway project since deleted) — the bootstrap on a throwaway service
 
-`owned-bootstrap.live.test.ts` ran the real step (`runOwnedBootstrap`) against a `postgresql:single@18` service and an
-`alpine/bun@1.3` deploy service holding both login passwords as SENSITIVE variables. The bootstrap, a Bun script, created
-both logins with `Bun.SQL` over `FABRIKA_BOOTSTRAP_DATABASE_URL` and then connected as the migrating login.
+`owned-bootstrap.live.test.ts` ran the real step (`runOwnedBootstrap`) twice, each time in a throwaway project deleted
+afterwards, against a `postgresql:single@18` service and an `alpine/bun@1.3` deploy service holding both login passwords
+as SENSITIVE variables. The bootstrap, a Bun script, created both logins with `Bun.SQL` over
+`FABRIKA_BOOTSTRAP_DATABASE_URL`, connected as the migrating login, and printed a marker line. The second run carried the
+package-replacement check in the boot build (`@fabrika/check@0.9.0-dev.100`, 0 refusals) and a leftover case.
 
-| Observation                                                                                     | Result                                                                     |
-| ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `${<db>_superUser}` and `${<db>_superUserPassword}` in another service's `run.envVariables`     | **Resolve** in its init command; the superuser connected                   |
-| `${<deployService>_FABRIKA_DATABASE_<LOGIN>_PASSWORD}`, a SENSITIVE variable of another service | **Resolves**; the login then connected with the deploy service's password  |
-| The bootstrap succeeds in the one init command                                                  | Version `ACTIVE` (`aQXnJMUbQfieBs2kTxZxIA`)                                |
-| The bootstrap exits 1 in the one init command                                                   | Version `DEPLOY_FAILED` (`6P7liGqYToGLGPVHQejtrg`); the build log is clean |
-| The boot service after either outcome                                                           | Deleted by the step; the project held only its core afterwards             |
+| Observation                                                                                     | Result                                                                                        |
+| ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `${<db>_superUser}` and `${<db>_superUserPassword}` in another service's `run.envVariables`     | **Resolve** in its init command; the superuser connected                                      |
+| `${<deployService>_FABRIKA_DATABASE_<LOGIN>_PASSWORD}`, a SENSITIVE variable of another service | **Resolves**; the login then connected with the deploy service's password                     |
+| The bootstrap succeeds in the one init command                                                  | Version `ACTIVE` (`aQXnJMUbQfieBs2kTxZxIA`, then `p9sRArQzRQefoUewlAaLdw`)                    |
+| The bootstrap exits 1 in the one init command                                                   | Version `DEPLOY_FAILED` (`6P7liGqYToGLGPVHQejtrg`, then `2qvsQ3w4SLWBtdd2lzkyfg`)             |
+| The bootstrap's printed marker, against the relayed build log                                   | **Absent**: `readBuildLog` without `since` relays build lines only                            |
+| A leftover `<deployService>boot` before the step                                                | Deleted by the sweep; the step imported its own and ended `ACTIVE` (`oDreb9RxRmmAapn5DBcqtg`) |
+| The boot service after every outcome                                                            | Deleted by the step; each project held only its core afterwards                               |
 
 The same mechanism ran by hand on a test installation the same day, for an application on a foreign runtime, before
 its first deploy, which then migrated and served.
