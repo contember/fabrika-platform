@@ -124,7 +124,7 @@ describe('the generated setup of an application that owns its database', () => {
 		})
 	})
 
-	test('holds the PostgreSQL superuser nowhere, and the bootstrap runs in no deploy', async () => {
+	test("the deploy service's descriptor holds the PostgreSQL superuser nowhere, and does not run the bootstrap", async () => {
 		const manifest = await compile(ownedApp())
 		const execution = approvedExecution(manifest)
 		expect(execution.databaseUrl).toBeNull()

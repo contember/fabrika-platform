@@ -236,6 +236,7 @@ const makeApi = (
 			recorded.calls.push(`stopService:${serviceId}`)
 			return { id: 'process-stop', status: 'PENDING' }
 		},
+		deleteService: () => Promise.reject(new Error('the control provider deletes no service')),
 		getService: async ({ serviceId }) => ({ id: serviceId, name: 'notes', projectId: 'project-1', activeAppVersionId: 'bootstrap-1' }),
 		findService: async ({ hostname }) => ({ id: 'service-1', name: hostname, subdomainAccess: false }),
 		getProject: async ({ projectId }) => ({ id: projectId, name: 'project' }),
@@ -2093,14 +2094,31 @@ describe('Zerops ControlProvider lifecycle', () => {
 		expect(recorded.envWrites).toEqual([])
 	})
 
+	test("refuses a secret named as the owned bootstrap's marker or digest, for an application that does not own its database too", async () => {
+		const control = createTestControlProvider({ accessToken: 'zt-secret', api: makeApi(recorded) })
+		if (control.secrets === undefined) {
+			throw new Error('expected Zerops managed secrets')
+		}
+		for (const name of ['FABRIKA_OWNED_BOOTSTRAP_OF', 'FABRIKA_OWNED_BOOTSTRAP_DIGEST']) {
+			await expect(control.secrets.put({ environment: environment(), name, value: 'notes' })).rejects.toThrow(
+				'zerops: application configuration uses a Fabrika-managed environment name',
+			)
+		}
+		expect(recorded.envWrites).toEqual([])
+	})
+
 	test("refuses a secret that references a PostgreSQL superuser's password, before anything is written", async () => {
 		const control = createTestControlProvider({ accessToken: 'zt-secret', api: makeApi(recorded) })
 		if (control.secrets === undefined) {
 			throw new Error('expected Zerops managed secrets')
 		}
 		const secrets = control.secrets
-		await expect(secrets.put({ environment: environment(), name: 'ROOT', value: 'sk-live-${postgres_superUserPassword}' })).rejects.toThrow(
-			"`${postgres_superUserPassword}`, the PostgreSQL superuser's password",
+		const refused = await secrets.put({ environment: environment(), name: 'ROOT', value: 'sk-live-${postgres_superUserPassword}' })
+			.then(() => null, (error: unknown) => error)
+		// The secret and the credential, never the reference itself.
+		expect(refused).toBeInstanceOf(Error)
+		expect(refused instanceof Error ? refused.message : '').toBe(
+			"zerops: secret `ROOT` references the PostgreSQL superuser's password, which only the platform uses",
 		)
 		await expect(secrets.put({ environment: environment(), name: 'ROOT', value: '${RUNTIME_postgres_superUserPassword}' })).rejects.toThrow(
 			"the PostgreSQL superuser's password",
@@ -2415,6 +2433,40 @@ describe('Zerops ControlProvider: an application that owns its database (ADR-009
 			signal: new AbortController().signal,
 		})).rejects.toThrow(CHEAP_REFUSAL)
 		expect(recorded.imports).toEqual([])
+	})
+
+	test('its registration claims the boot service, and refuses a stored artifact that declares it', async () => {
+		const capabilities = registrationControl(makeApi(recorded)).namespaces
+		if (capabilities === undefined) throw new Error('expected namespace capabilities')
+		const exclusive = { ...namespace(false), exclusiveAppId: 'notes' }
+		const claimsOf = (payload: JsonValue) =>
+			capabilities.registrationResourceClaims({
+				app,
+				environment: environment({ namespace: exclusive, artifact: { provider: 'zerops', version: zeropsArtifactCodec.version, payload } }),
+			})
+		const artifact = await ownedArtifact()
+		expect(claimsOf(artifact.payload)).toEqual(['service:notes', 'service:notesboot', 'service:notesdb'])
+
+		const built = zeropsArtifactCodec.decode(artifact.payload)
+		const declaring = {
+			...built,
+			target: {
+				...built.target,
+				importDocument: {
+					...built.target.importDocument,
+					services: [
+						...built.target.importDocument.services,
+						...built.target.importDocument.services.filter((service) => service.hostname === 'notes').map((service) => ({
+							...service,
+							hostname: 'notesboot',
+						})),
+					],
+				},
+			},
+		}
+		expect(() => claimsOf(zeropsArtifactCodec.encode(declaring))).toThrow(
+			'zerops: the service `notesboot` is reserved for the bootstrap of an application that owns its database',
+		)
 	})
 
 	test('its secrets take no login password name of any login, nor the bootstrap credential, before any platform call', async () => {

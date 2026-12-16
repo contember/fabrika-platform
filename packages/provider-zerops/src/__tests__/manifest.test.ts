@@ -332,6 +332,32 @@ describe('managed key manifest boundary', () => {
 		}
 	})
 
+	test("refuses the owned bootstrap's marker and digest from any application, so none can mark a leftover to delete or skip its bootstrap", async () => {
+		const manifest = await compileNotes(OWN_SETUP)
+		for (const name of ['FABRIKA_OWNED_BOOTSTRAP_OF', 'FABRIKA_OWNED_BOOTSTRAP_DIGEST']) {
+			for (const kind of ['vars', 'secrets']) {
+				expect(() => parseFabrikaManifest({ ...manifest, app: { ...manifest.app, pipeline: { ...manifest.app.pipeline, [kind]: [name] } } }))
+					.toThrow('Fabrika-managed')
+			}
+			// `envSecrets` is refused in an application's import whatever it holds.
+			const mappings: ReadonlyArray<readonly [string, string]> = [['envVariables', 'Fabrika-managed'], ['envSecrets', 'forbidden environment field']]
+			for (const [mapping, refusal] of mappings) {
+				expect(() =>
+					parseFabrikaManifest({
+						...manifest,
+						target: {
+							...manifest.target,
+							importDocument: {
+								services: manifest.target.importDocument.services.map((service) => ({ ...service, [mapping]: { [name]: 'notesapi' } })),
+							},
+						},
+					})
+				).toThrow(refusal)
+			}
+			await expect(compileNotes(`${OWN_SETUP}    run:\n      envVariables:\n        ${name}: notesapi\n`)).rejects.toThrow('Fabrika-managed')
+		}
+	})
+
 	test('refuses an application that sets or copies a storage variable itself: only the platform names its bucket', async () => {
 		const manifest = await compileNotes(OWN_SETUP)
 		const names = [
@@ -633,10 +659,20 @@ describe('cross-service variable references', () => {
 		const own = { zerops: [{ setup: 'notesapi', run: { envVariables: { ROOT: '${notesdb_superUserPassword}' } } }] }
 		const shared = { zerops: [{ setup: 'notesapi', run: { envVariables: { ROOT: 'x${postgres_superUserPassword}' } } }] }
 		for (const field of [own, shared]) {
-			expect(() => parseFabrikaManifest(withUnmodelledField(manifest, field))).toThrow("the PostgreSQL superuser's password")
+			const refusal = (() => {
+				try {
+					parseFabrikaManifest(withUnmodelledField(manifest, field))
+				} catch (error) {
+					return error instanceof Error ? error.message : ''
+				}
+				return null
+			})()
+			// The field and the credential, never the reference itself.
+			expect(refusal).toContain("references the PostgreSQL superuser's password")
+			expect(refusal).not.toContain('superUserPassword')
 		}
 		await expect(compileNotes(`${OWN_SETUP}    run:\n      envVariables:\n        ROOT: \${notesdb_superUserPassword}\n`)).rejects.toThrow(
-			"zerops.yaml references `${notesdb_superUserPassword}`, the PostgreSQL superuser's password",
+			"invalid fabrika manifest: `zerops[0].run.envVariables.ROOT` of zerops.yaml references the PostgreSQL superuser's password, which only the platform uses (ADR-0017)",
 		)
 	})
 

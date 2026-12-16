@@ -45,10 +45,26 @@ export function platformOnlyServiceReference(text: string): string | null {
 	return null
 }
 
-/** Refuse an application value that references a platform-only service variable, naming only the reference. */
-export function assertNoPlatformOnlyReference(text: string): void {
-	const reference = platformOnlyServiceReference(text)
-	if (reference !== null) {
-		throw new Error(`zerops: application configuration references \`${reference}\`, the PostgreSQL superuser's password, which only the platform uses`)
+/**
+ * Refuse an application value that references a platform-only service variable. The refusal names `field` and the
+ * credential, never the reference: a variable or secret name ends up in logs and audit rows the reference must not reach.
+ */
+export function assertNoPlatformOnlyReference(text: string, field: string): void {
+	if (platformOnlyServiceReference(text) !== null) {
+		throw new Error(`zerops: ${field} references the PostgreSQL superuser's password, which only the platform uses`)
 	}
 }
+
+/** A login on the direct port of `host`, with `${…}` references Zerops resolves at runtime. */
+export const zeropsDirectDatabaseUrl = (host: string, user: string, password: string): string =>
+	`postgresql://${user}:${password}@\${${host}_hostname}:\${${host}_port}/\${${host}_dbName}?sslmode=disable`
+
+/**
+ * `FABRIKA_APP_DATABASE_URL`, the provisioning credential of the application's role family (ADR-0017), as `${host_…}`
+ * references: the service's superuser, because its own user `db` can neither create roles nor create in the database
+ * (measured 2026-10-15). The direct port, because pgBouncer on `portTls` admits only the service's own users and refuses
+ * the roles the migration creates, which reuse this URL's host, port and options. `disable`, because `ha` offers no TLS
+ * on that port and `Bun.SQL`'s `prefer` does not fall back to plaintext; the port stays inside the project's network.
+ */
+export const zeropsProvisioningDatabaseUrl = (host: string): string =>
+	zeropsDirectDatabaseUrl(host, `\${${host}_superUser}`, `\${${host}_superUserPassword}`)

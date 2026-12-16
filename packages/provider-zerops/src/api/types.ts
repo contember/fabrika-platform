@@ -619,6 +619,13 @@ export interface ZeropsApi {
 	/** One service by hostname within a project, or `null` if absent. VERIFIED: `GET /service-stack-by-name/{projectId}/{name}`. */
 	findService(input: { projectId: string; hostname: string; signal: AbortSignal }): Promise<ZeropsService | null>
 
+	/**
+	 * Delete a service with everything it holds. VERIFIED (2026-08-21, the platform-facts table): `DELETE /service-stack/{id}`
+	 * answers a `stack.delete` process, and the service is gone once it finishes (~21 s); an absent service answers 400
+	 * `serviceStackNotFound`, which this reads as `null`. Only the database bootstrap's throwaway service is deleted this way.
+	 */
+	deleteService(input: { serviceId: string; signal: AbortSignal }): Promise<ZeropsProcess | null>
+
 	/** One project by id. VERIFIED: `GET /project/{id}`. */
 	getProject(input: { projectId: string; signal: AbortSignal }): Promise<ZeropsProject>
 

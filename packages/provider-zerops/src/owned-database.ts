@@ -2,10 +2,56 @@
 // platform never reads its data layer; it only names the logins the application's own bootstrap creates.
 
 import { z } from 'zod'
+import { fnv1a } from './stable-hash'
 import type { ZeropsOwnedRuntime } from './types'
 
 /** The service's superuser, which the bootstrap alone receives and no runtime service holds. */
 export const FABRIKA_BOOTSTRAP_DATABASE_URL = 'FABRIKA_BOOTSTRAP_DATABASE_URL'
+
+/**
+ * The variable the bootstrap's import writes on its throwaway service, which marks a leftover as the step's: its key is
+ * read back, never its value. No application may author it (`assertAuthoredManagedName`), so none can forge the mark.
+ */
+export const OWNED_BOOTSTRAP_MARKER = 'FABRIKA_OWNED_BOOTSTRAP_OF'
+
+/**
+ * The deploy service's plain variable holding the fingerprint of the bootstrap declaration that last ran to `ACTIVE`
+ * (`ownedBootstrapFingerprint`). No application may author it: one that could would skip its own bootstrap.
+ */
+export const OWNED_BOOTSTRAP_DIGEST = 'FABRIKA_OWNED_BOOTSTRAP_DIGEST'
+
+const BOOT_SUFFIX = 'boot'
+
+/** Zerops hostnames are `[a-z0-9]{1,25}`: a deploy service this long or shorter keeps its whole name before `boot`. */
+const BOOT_PREFIX_LENGTH = 25 - BOOT_SUFFIX.length
+
+/** A longer one keeps this much, then `BOOT_HASH_LENGTH` base36 characters of a hash of its whole name. */
+const BOOT_TRUNCATED_LENGTH = 17
+const BOOT_HASH_LENGTH = 4
+
+/**
+ * The throwaway service the bootstrap runs on, in the application's project: the deploy service and `boot`. A deploy
+ * service over 21 characters keeps its first 17 and 4 base36 characters of an FNV-1a hash of its whole name, so two
+ * long names that share a beginning rarely derive the same one, and the result is always a Zerops hostname.
+ */
+export const ownedBootHostname = (deployService: string): string => {
+	if (deployService.length <= BOOT_PREFIX_LENGTH) return `${deployService}${BOOT_SUFFIX}`
+	const hash = (fnv1a(deployService) % 36 ** BOOT_HASH_LENGTH).toString(36).padStart(BOOT_HASH_LENGTH, '0')
+	return `${deployService.slice(0, BOOT_TRUNCATED_LENGTH)}${hash}${BOOT_SUFFIX}`
+}
+
+/**
+ * Refuse, for an application that owns its database, a declared service under the boot hostname: every deploy deletes
+ * a service of that name before it runs the bootstrap. Build and registration refuse it; a stored artifact still decodes.
+ */
+export function assertOwnedBootHostnameFree(deployService: string, hostnames: readonly string[]): void {
+	const boot = ownedBootHostname(deployService)
+	if (hostnames.includes(boot)) {
+		throw new Error(
+			`zerops: the service \`${boot}\` is reserved for the bootstrap of an application that owns its database, which a deploy creates and deletes; rename it`,
+		)
+	}
+}
 
 const LOGIN_PASSWORD_PREFIX = 'FABRIKA_DATABASE_'
 const LOGIN_PASSWORD_SUFFIX = '_PASSWORD'
@@ -20,10 +66,19 @@ export const loginPasswordVariable = (login: string): string => `${LOGIN_PASSWOR
 const LOGIN_PASSWORD_FAMILY = /^FABRIKA_DATABASE_[A-Z][A-Z0-9_]*_PASSWORD$/
 
 /**
- * Whether an application that owns its database may not author `name`: the platform writes the login passwords, its
- * start script strips the whole family, and the bootstrap alone receives the superuser. Other applications keep the names.
+ * Whether the boot service's import or descriptor writes `name` on it: the marker, the superuser's URL and the login
+ * passwords. `SYSTEM` records and `envIsolation` aside, a leftover holding any other name is not one a deploy left.
  */
-export const isOwnedDatabaseVariableName = (name: string): boolean => name === FABRIKA_BOOTSTRAP_DATABASE_URL || LOGIN_PASSWORD_FAMILY.test(name)
+export const isBootServiceVariableName = (name: string): boolean =>
+	name === FABRIKA_BOOTSTRAP_DATABASE_URL || name === OWNED_BOOTSTRAP_MARKER || LOGIN_PASSWORD_FAMILY.test(name)
+
+/**
+ * Whether an application that owns its database may not author `name`: the platform writes the login passwords, its
+ * start script strips the whole family, the bootstrap alone receives the superuser, the bootstrap's service alone
+ * carries the marker, and the step alone writes the digest. Other applications keep the names but the marker and the
+ * digest, which no application may author.
+ */
+export const isOwnedDatabaseVariableName = (name: string): boolean => isBootServiceVariableName(name) || name === OWNED_BOOTSTRAP_DIGEST
 
 /** Refuse, for an application that owns its database, a configuration or secret name the platform keeps for it. */
 export function assertOwnedDatabaseNamesUnused(names: Iterable<string>): void {

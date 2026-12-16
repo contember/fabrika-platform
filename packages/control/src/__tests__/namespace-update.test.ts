@@ -165,6 +165,7 @@ function fakeZerops(): FakeZerops {
 		createBackupDownloadUrl: () => Promise.reject(new Error('a namespace update downloads no backup')),
 		startService: () => Promise.reject(new Error('a namespace update never starts a service')),
 		stopService: () => Promise.reject(new Error('a namespace update never stops a service')),
+		deleteService: () => Promise.reject(new Error('a namespace update never deletes a service')),
 		getProcess: async ({ processId }) => {
 			if (faults.processLost && processId.startsWith('autoscaling-')) {
 				faults.processLost = false

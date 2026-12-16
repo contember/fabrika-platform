@@ -1570,43 +1570,135 @@ the superuser.
   not use `FABRIKA_BOOTSTRAP_DATABASE_URL` or any `FABRIKA_DATABASE_<LOGIN>_PASSWORD`, and `secrets.delete` does not
   remove one; an application that does not own its database keeps those names.
 - **What this guarantees, and what not.** The guarantees above are about what the provider generates and writes: no
-  generated command, generated variable or provider write holds the superuser, and the server does not inherit the
-  migrating login. They do not confine the application's own code. Inside one project a container can write a
-  `${<host>_<KEY>}` reference into its own service and receive the value at its next start (above), so an application
-  that wants the superuser can reach it; the migrating login's password also stays a variable of the service the server
-  runs on.
+  generated command or variable of a runtime service of the application, no import document, service variable, log
+  line or checkpoint holds the superuser, and the server does not inherit the migrating login. The one document that
+  names it is the boot service's descriptor (below), and only as Zerops references. The guarantees do not confine the
+  application's own code. Inside one project a container can write a `${<host>_<KEY>}` reference into its own service
+  and receive the value at its next start (above), so an application that wants the superuser can reach it; the
+  migrating login's password also stays a variable of the service the server runs on.
 - **A release that drains** (`drain: true`) requests `deploy.temporaryShutdown: true`, which asks Zerops to stop the
   old containers before it starts the new ones, whose init command migrates. UNVERIFIED: that the old containers have
   stopped before a new container's init commands run, and how long a stopping container may drain. Until a live deploy
   shows the order, a migration must stay safe beside the old release.
-- UNVERIFIED, no live deploy yet: that the login URLs resolve on a deploy service, and that a failed `fabrika-check` or
-  a failed init command keeps the version from activating, as for the generated chain.
-- UNVERIFIED: a `run.envVariables` reference to a SENSITIVE variable of the same service. The reference to a plain one
-  resolves in the init commands and the process (verified 2026-09-23, above).
+- The login URLs resolve on a deploy service: on a test installation (2026-12-16) an owned application's init command
+  migrated and its server served through them, each URL holding a reference to a SENSITIVE variable of its own
+  service. A failed init command keeps a version from activating (`DEPLOY_FAILED`, the boot service below).
+  UNVERIFIED: that a failed `fabrika-check` keeps an owned version from activating, as it does for the generated chain.
 
-**The bootstrap is an operator step.** The platform has no step that runs a command with the superuser outside every
-runtime service's variables: a service's init commands, start and processes share one environment (above), Zerops'
-REST API has no exec into a runtime container (Box has one, but only a `dev` namespace runs a Box host), whether a
-build container reaches the project's private network is unverified, and so is whether Zerops resolves
-`${<db>_superUserPassword}` inside an init command's text. The candidate provider step is a throwaway service in the
-application's project, built from the same commit, whose init command runs the bootstrap; it needs its own version
-lifecycle and recovery (ADR-0044) and a live experiment first. Until then, once per database:
+**The bootstrap is a deploy step** (`bootstrap-database`, `packages/provider-zerops/src/owned-bootstrap.ts`). It runs
+after `write-service-env`, which creates the login passwords when they are absent, and before `reserve-version`, only
+when the approved contract owns its database. Its service is `<boot>` (`ownedBootHostname`): the deploy service and
+`boot` when the deploy service has at most 21 characters; a longer one keeps its first 17 characters and 4 base36
+characters of an FNV-1a hash of its whole name before `boot`. So `<boot>` is always a Zerops hostname, and two long
+names that share their first 21 characters rarely derive the same one; when they do, the second registration answers
+409 on the claim. The step sweeps a leftover on every deploy, and runs the bootstrap only on the first deploy and when its
+declaration changes (point 2).
 
-1. Register the environment (`fabrika control register`). The registration creates the services and both
-   `FABRIKA_DATABASE_<LOGIN>_PASSWORD` variables on the deploy service. To choose the passwords instead, set both
-   variables, sensitive and as hex, before the first deploy; no deploy replaces one.
-2. In the Zerops GUI, read the PostgreSQL service's `superUser` and `superUserPassword`, and the two password
-   variables of the deploy service. The API reads a sensitive value `REDACTED` outside sudo mode (above); UNVERIFIED:
-   that the GUI shows it. Where it does not, choose the passwords as step 1 says.
-3. Join the project's network (`zcli vpn up <project id>`) and run the application's `bootstrap` command in its
-   checkout at the commit to deploy, with
-   `FABRIKA_BOOTSTRAP_DATABASE_URL=postgresql://<superUser>:<superUserPassword>@<db hostname>:5432/db?sslmode=disable`
-   and each `FABRIKA_DATABASE_<LOGIN>_PASSWORD` in its environment only. Never write either into a Zerops variable.
-4. Deploy. A deploy before the bootstrap fails in its init command: the logins do not exist yet, so `migrate` cannot
-   connect, and the version never activates.
+1. A leftover `<boot>` (a run cut off before it deleted its own) is deleted only when it looks like one: its type is of
+   the deploy service's runtime family (`alpine/bun` of `alpine/bun@1.3`; never a managed type), it carries the
+   variable `FABRIKA_OWNED_BOOTSTRAP_OF` that the step's import writes, and every variable written for it, `SYSTEM`
+   ones aside, is that marker or one the boot descriptor writes (`FABRIKA_BOOTSTRAP_DATABASE_URL` or a
+   `FABRIKA_DATABASE_<LOGIN>_PASSWORD`). Variables are read by name only; the marker's value is never read. No
+   application may author the marker: every application's vars, secrets, import document and descriptor refuse it as a
+   Fabrika-managed name. The claim reserves the name but does not prove what stands under it: an environment that
+   declared a service of that name before it owned its database, or an adopted project, can hold a persistent one.
+   Anything else stops the run with a refusal that names the service: an operator removes or renames it. An app
+   version's name cannot serve as the evidence: Zerops never returns it (below).
+2. The gate. The step fingerprints the bootstrap's declaration: `sha256:<hex>` of a canonical JSON of
+   `runtime.owned.bootstrap`, `runtime.owned.logins` (`migrate`, `serve`), and the database service's hostname and its
+   Zerops service id, read at the step, so a database service recreated under the same name runs it again. Nothing
+   secret goes in. The fingerprint of the last bootstrap that reached `ACTIVE` is the plain (not sensitive) variable
+   `FABRIKA_OWNED_BOOTSTRAP_DIGEST` of the deploy service. When it holds this fingerprint, the step logs `bootstrap
+   declaration unchanged (<12 hex digits>); skipped` and imports nothing. It runs the bootstrap when the variable is
+   absent (the first deploy, and every owned environment deployed before the gate existed), reads as sensitive, holds
+   a value that is not `sha256:` and 64 lowercase hex digits (reported as `is not a fingerprint`, its content never
+   quoted), or holds another fingerprint. A due bootstrap first deletes a digest record the service holds, before it
+   imports anything, and a failed deletion fails the step: otherwise a bootstrap that ran but could not record its own
+   digest would leave the earlier one, and a rollback to that earlier declaration would skip a bootstrap the database
+   needs. The boot service never carries the digest: a leftover that does is refused (point 1). No application may
+   author the name (a Fabrika-managed name, as the marker). A dry run reads the same two things and says whether it
+   would run or skip, and why.
+3. It imports `<boot>`, one container of the deploy service's type, `override: false`, so a service that appears under
+   the name meanwhile fails the import instead of being taken over. The import's `envSecrets` holds the marker
+   `FABRIKA_OWNED_BOOTSTRAP_OF` (the deploy service's hostname, not a secret): it is the only way an import writes a
+   variable together with the service, so no boot service ever exists without it. Its `verticalAutoscaling.minRam` is the deploy
+   service's declared minimum, and at least `ZEROPS_START_MIN_RAM_GB` (0.25 GB), because its init command runs the
+   application's code in a fresh container. The step keeps the id the import answered and deletes only that id.
+4. It reserves a version on it, uploads the deploy's own commit, and builds it with a generated descriptor
+   (`renderOwnedBootstrapDescriptor`, `packages/provider-zerops/src/execution.ts`): `runtime.owned.build`, then the
+   package-replacement check of the application's `@fabrika/check` release, the same command the deploy's own build
+   runs (ADR-0098 rule 9), then a script whose last line is `runtime.owned.bootstrap`, run as the one init command, so a
+   failed bootstrap fails the version and a commit that replaces a trusted package never runs with the superuser.
+   `run.start` is `zsc noop --silent`, with no port and no check. Its `run.envVariables` hold Zerops references only:
+   `FABRIKA_BOOTSTRAP_DATABASE_URL` from `${<db>_superUser}` and `${<db>_superUserPassword}` on the direct port, and each
+   `FABRIKA_DATABASE_<LOGIN>_PASSWORD` as `${<deployService>_FABRIKA_DATABASE_<LOGIN>_PASSWORD}`. No value reaches
+   Control.
+5. It polls the version to `ACTIVE` or a terminal state and relays only its build log: its runtime log holds the
+   bootstrap's output in an environment with the superuser, which Control cannot scrub because it never knows the value.
+   Every request ends by the run's deadline (a build-log read after 10 s, and it never fails the step); no status
+   request starts past it and no poll sleeps past it, and a version that turns `ACTIVE` after the deadline fails the
+   step. Once the version is `ACTIVE`, it writes the fingerprint to `FABRIKA_OWNED_BOOTSTRAP_DIGEST` (created or
+   updated, never sensitive); a failed or cancelled bootstrap writes nothing. A write that fails only warns: the
+   bootstrap ran, and the next deploy runs it again, which is safe. The digest records the bootstrap's success, not the
+   deploy's: a build, migration or boot deletion that fails later leaves it valid, and the next deploy with the same
+   declaration skips the bootstrap. When that failure calls for the bootstrap again, delete the variable.
+6. It deletes the service it imported and waits for the deletion, on success, failure and cancellation alike, so the
+   deploy service's version is reserved only after the boot service is gone. The deletion has its own bound of 6
+   minutes, not the run's deadline. Before it, a step boundary reads the lease, because after a cancel the run's signal
+   cannot report a later lease loss: only a held lease deletes (ADR-0044).
 
-Run the bootstrap again (it creates or updates) when the application changes its roles. A login password that changes
-on the service needs the bootstrap run again before the next deploy.
+**The boot service's name is a claim.** `registrationResourceClaims` adds `service:<boot>` for an application that owns
+its database, so Control refuses the name to every other registration, every deploy asserts it, and `release-claims`
+keeps it while a `<boot>` exists. `fabrika app build` and registration refuse a manifest that declares `<boot>`; a stored
+artifact that does still decodes (ADR-0062). An environment of an owned application registered before the claim existed
+fails its next deploy with `application resource claim "service:<boot>" is missing or has another owner`; re-register
+it with `fabrika control apps environments put` (the same artifact), which takes the claim, or answers 409 when another
+registration already holds that name.
+
+**When a `<boot>` survives the step**, holding the superuser in its environment: the lease is lost before the deletion;
+the deletion fails or runs out of its 6 minutes (the step then fails and says so); the import request fails after the
+platform created the service, so no id names it; or the invocation stops inside the step, which Control settles
+without calling the provider, because the run has recorded no external id yet, so neither reconcile nor cancel reaches
+it. In each case the next deploy of the environment deletes it first, as the leftover it recognises (point 1). Deleting the environment does not delete it; the
+claim keeps `release-claims` from freeing the name while it exists.
+
+A failed bootstrap fails the deploy before a version is reserved. Its output was in the deleted service's runtime log,
+so debug it by running the bootstrap locally against a local PostgreSQL. The bootstrap must create or update, because it
+runs again whenever its declaration changes, and a failed deploy leaves no digest. The fingerprint covers the command,
+not what the command runs: a bootstrap script whose content changes under the same command does not run again. Change
+the command (an argument will do), or force a rerun: delete `FABRIKA_OWNED_BOOTSTRAP_DIGEST` on the deploy service, and
+the next deploy runs the bootstrap and writes it again. A bootstrap must stay compatible with the release currently serving: it runs before the new release activates,
+and its changes stay when the build or the migration then fails.
+
+To choose the login passwords instead of the generated ones, set both `FABRIKA_DATABASE_<LOGIN>_PASSWORD` variables,
+sensitive and as hex, before the first deploy; no deploy replaces one. A login password changed on the service later is
+NOT detected: the step cannot read a sensitive value, and the fingerprint holds none. Force a rerun (delete
+`FABRIKA_OWNED_BOOTSTRAP_DIGEST`), or the login keeps its earlier password in the database while its URL carries the new
+one.
+
+##### Verified live (2026-12-16, account `prg1`, a throwaway project since deleted) — the bootstrap on a throwaway service
+
+`owned-bootstrap.live.test.ts` ran the real step (`runOwnedBootstrap`) on each change, each time in a throwaway project deleted
+afterwards, against a `postgresql:single@18` service and an `alpine/bun@1.3` deploy service holding both login passwords
+as SENSITIVE variables. The bootstrap, a Bun script, created both logins with `Bun.SQL` over
+`FABRIKA_BOOTSTRAP_DATABASE_URL`, connected as the migrating login, and printed a marker line. Later runs carried the
+package-replacement check in the boot build (`@fabrika/check@0.9.0-dev.100`, 0 refusals) and a leftover case.
+
+| Observation                                                                                     | Result                                                                                          |
+| ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `${<db>_superUser}` and `${<db>_superUserPassword}` in another service's `run.envVariables`     | **Resolve** in its init command; the superuser connected                                        |
+| `${<deployService>_FABRIKA_DATABASE_<LOGIN>_PASSWORD}`, a SENSITIVE variable of another service | **Resolves**; the login then connected with the deploy service's password                       |
+| The bootstrap succeeds in the one init command                                                  | Version `ACTIVE` (`aQXnJMUbQfieBs2kTxZxIA`, then `p9sRArQzRQefoUewlAaLdw`)                      |
+| The bootstrap exits 1 in the one init command                                                   | Version `DEPLOY_FAILED` (`6P7liGqYToGLGPVHQejtrg`, then `2qvsQ3w4SLWBtdd2lzkyfg`)               |
+| The bootstrap's printed marker, against the relayed build log                                   | **Absent**: `readBuildLog` without `since` relays build lines only                              |
+| A leftover `<deployService>boot` before the step                                                | Swept only with the marker; the step then imported its own, `ACTIVE` (`UwvR4zlDTBu5LOixjnHqNg`) |
+| The boot service after every outcome                                                            | Deleted by the step; each project held only its core afterwards                                 |
+| An app version's `name`, sent to `createAppVersion`                                             | Not returned by `getAppVersion` or the version list                                             |
+| A services-only import's `envSecrets` key                                                       | Created with the service; listed by name, its value REDACTED                                    |
+| A services-only import's per-service `envIsolation: service`                                    | Recorded as a USER variable `envIsolation` on the service                                       |
+
+The same mechanism ran by hand on a test installation the same day, for an application on a foreign runtime, before
+its first deploy, which then migrated and served.
 
 #### A contract with files sweeps hourly
 

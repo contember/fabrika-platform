@@ -571,8 +571,8 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 				if (isOwnedDatabaseVariableName(input.name) && ownsDatabase(input.environment)) assertOwnedDatabaseNamesUnused([input.name])
 				assertNoFrameworkReference(input.name)
 				assertNoFrameworkReference(input.value)
-				assertNoPlatformOnlyReference(input.name)
-				assertNoPlatformOnlyReference(input.value)
+				assertNoPlatformOnlyReference(input.name, 'a secret name')
+				assertNoPlatformOnlyReference(input.value, `secret \`${input.name}\``)
 				assertOwnReferencesOnly(input.environment, input.name, input.value)
 				const stored = decodeEnvironment(input.environment).target
 				if ('kind' in stored) {

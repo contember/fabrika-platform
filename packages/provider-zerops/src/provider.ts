@@ -61,8 +61,10 @@ import {
 	zeropsProcessConnections,
 } from './database-budget'
 import {
+	ownedBootMinRam,
 	PLATFORM_TYPESCRIPT_VERSION,
 	renderLockedExecutionDescriptor,
+	renderOwnedBootstrapDescriptor,
 	zeropsJobProcesses,
 	type ZeropsLockedExecution,
 	zeropsStartMinRam,
@@ -91,7 +93,15 @@ import {
 	manifestServiceHostnames,
 	verifyZeropsArtifactSourceDescriptor,
 } from './manifest'
-import { assertOwnedDatabaseNamesUnused, FABRIKA_BOOTSTRAP_DATABASE_URL, loginPasswordVariables, missingLoginPasswords } from './owned-database'
+import { readOwnedBootstrapGate, runOwnedBootstrap } from './owned-bootstrap'
+import {
+	assertOwnedDatabaseNamesUnused,
+	FABRIKA_BOOTSTRAP_DATABASE_URL,
+	loginPasswordVariables,
+	missingLoginPasswords,
+	OWNED_BOOTSTRAP_DIGEST,
+	ownedBootHostname,
+} from './owned-database'
 import { buildZeropsPlan, resolveDeployHostname, type ZeropsStep } from './plan'
 import { ZEROPS_VERSION_DEADLINE_MS, zeropsRunAttempt } from './run-attempt'
 import { allowedReferenceHosts, assertNoPlatformOnlyReference, foreignReferenceHost } from './service-references'
@@ -279,7 +289,7 @@ export function interpolateManifest(
 			if (foreign !== null) {
 				throw new Error(`zerops: manifest variable \`${name}\` references service \`${foreign}\`, which this app does not own`)
 			}
-			assertNoPlatformOnlyReference(value)
+			assertNoPlatformOnlyReference(value, `manifest variable \`${name}\``)
 			return value
 		})
 		if (substituted === text) return substituted
@@ -288,7 +298,7 @@ export function interpolateManifest(
 		if (foreign !== null) {
 			throw new Error(`zerops: a substituted value references service \`${foreign}\`, which this app does not own`)
 		}
-		assertNoPlatformOnlyReference(substituted)
+		assertNoPlatformOnlyReference(substituted, 'a substituted value')
 		return substituted
 	}
 	const services = document.services.map((service) => substituteRecord(service, resolve))
@@ -974,6 +984,75 @@ export const storeTaggedBackup = async (input: {
 	throw notStored()
 }
 
+/**
+ * Runs the bootstrap of a database the application owns on a throwaway service (`runOwnedBootstrap`), from the commit the
+ * deploy builds, on the first deploy and whenever its declaration changes (`readOwnedBootstrapGate`). A failure fails the
+ * run before a version is reserved. The run's checkpoint stays the deploy's own: the
+ * boot service is deleted within the step, and a leftover by the next deploy. A bootstrap must stay compatible with the
+ * release currently serving: it runs before the new release activates, and its changes stay when the build or the
+ * migration then fails.
+ */
+const bootstrapDatabase = async (env: StepEnv): Promise<void> => {
+	const { run, zerops, log, signal, dryRun } = env
+	const { artifact } = run
+	const locked = lockedExecutionFor(artifact, run, dryRun)
+	const owned = locked?.owned ?? null
+	if (locked === null || owned === null) throw new Error('zerops: bootstrap-database runs only for an application that owns its database')
+	const hostname = artifact.target.deployService
+	const deployService = artifact.target.importDocument.services.find((service) => service.hostname === hostname)
+	if (deployService === undefined) throw new Error(`zerops: \`deployService: ${hostname}\` names no declared service`)
+	const boot = ownedBootHostname(hostname)
+	const declaration = { bootstrap: owned.runtime.bootstrap, logins: owned.runtime.logins, databaseHostname: owned.databaseHostname }
+	if (dryRun) {
+		// Reads only: the database service's id and the stored digest.
+		const gate = await readOwnedBootstrapGate({
+			api: zerops.api,
+			projectId: run.target.projectId,
+			deployServiceId: run.target.serviceId,
+			declaration,
+			bound: (request) => request(signal),
+		})
+		log(
+			gate.due
+				? `  [dry-run] would delete a leftover ${boot}, then run the bootstrap (${gate.reason}): ${
+					gate.staleDigestId === null ? '' : `remove the stored ${OWNED_BOOTSTRAP_DIGEST}, `
+				}import ${boot} (${deployService.type}), build the commit on it with \`${owned.runtime.bootstrap}\` as its init command, wait until it is active, record its digest, and delete it`
+				: `  [dry-run] would delete a leftover ${boot}, then skip the bootstrap: ${gate.reason}`,
+		)
+		return
+	}
+	const source = requireSource(env)
+	await verifyZeropsArtifactSourceDescriptor(artifact.target.sourceDescriptor)
+	const { contents, sha256 } = artifact.target.sourceDescriptor
+	const binding = source.runtime.privateBinding
+	await runOwnedBootstrap({
+		api: zerops.api,
+		source: source.client,
+		sleep: zerops.sleep,
+		projectId: run.target.projectId,
+		deployService: {
+			hostname,
+			serviceId: run.target.serviceId,
+			type: deployService.type,
+			minRam: ownedBootMinRam(artifact.target.importDocument.services, hostname),
+		},
+		declaration,
+		descriptor: renderOwnedBootstrapDescriptor(contents, artifact.target.zeropsSetup, hostname, owned, locked.checkRelease),
+		upload: {
+			runId: source.runtime.runId,
+			repository: source.runtime.repository,
+			commitSha: source.runtime.commitSha,
+			descriptorSha256: sha256,
+			...(binding === undefined ? {} : { privateBinding: binding }),
+		},
+		events: run.events,
+		signal,
+		assertRunning,
+		deadlineMs: env.deadlineMs,
+		log,
+	})
+}
+
 /** The locked execution with the connections `size-database` sized; an application with a database is never sent without. */
 const sizedExecution = (locked: ZeropsLockedExecution, attempt: Attempt): ZeropsLockedExecution => {
 	if (locked.databaseUrl === null) return locked
@@ -1048,6 +1127,11 @@ const runStep = async (spec: ZeropsStep, env: StepEnv, deployRun: DeployRunConte
 
 		case 'size-database': {
 			await sizeDatabase(env)
+			return
+		}
+
+		case 'bootstrap-database': {
+			await bootstrapDatabase(env)
 			return
 		}
 
@@ -1209,7 +1293,9 @@ async (run: ZeropsDeployRun): Promise<ZeropsDeployResult> => {
 		deadlineMs: Date.now() + ZEROPS_VERSION_DEADLINE_MS,
 		candidate: zeropsRunAttempt(zerops.api, () => run.target.serviceId),
 	}
-	const steps = buildZeropsPlan(run.artifact, { backup: run.backupBeforeMigrations !== undefined })
+	// The approved contract selects the owned chain (`lockedExecutionFor`); a refusal of it fails `write-service-env` first.
+	const ownedBootstrap = run.access?.contract.database === 'owned'
+	const steps = buildZeropsPlan(run.artifact, { backup: run.backupBeforeMigrations !== undefined, ownedBootstrap })
 	const options = { appId: run.appId, env: run.env, dryRun: run.dryRun, signal: run.signal, log: run.events.log }
 	// A failed run deletes a version it never triggered; a cancelled one leaves it to `cancel()`, a lost lease to the next owner.
 	const { status, steps: results } = await runDeploy({

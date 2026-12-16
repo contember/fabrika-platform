@@ -19,7 +19,8 @@ import packageManifest from '../package.json'
 import { renderYaml } from './compile'
 import { parseZeropsDescriptor, type PreparedZeropsDescriptor, selectZeropsDescriptorSetup } from './descriptor'
 import { assertAuthoredManagedDocument } from './managed-env'
-import { stripMigratingEnvironmentLines } from './owned-database'
+import { FABRIKA_BOOTSTRAP_DATABASE_URL, loginPasswordVariables, ownedBootHostname, stripMigratingEnvironmentLines } from './owned-database'
+import { zeropsProvisioningDatabaseUrl } from './service-references'
 import type { ZeropsOwnedRuntime } from './types'
 
 /** The port the generated entrypoint listens on (`PORT`), and the one the proxy dials. */
@@ -66,6 +67,16 @@ export function zeropsStartMinRam(execution: ZeropsLockedExecution): number | nu
 	return execution.databaseUrl === null && execution.owned === null ? null : ZEROPS_START_MIN_RAM_GB
 }
 
+/**
+ * The minimum RAM in GB the boot service of an application that owns its database starts with: the deploy service's
+ * declared minimum, and at least `ZEROPS_START_MIN_RAM_GB`, because its init command runs the application's code too.
+ */
+export function ownedBootMinRam(services: readonly { readonly [key: string]: JsonValue }[], deployService: string): number {
+	const scaling = services.find((candidate) => candidate['hostname'] === deployService)?.['verticalAutoscaling']
+	const declared = isMapping(scaling) ? scaling['minRam'] : undefined
+	return typeof declared === 'number' && declared > ZEROPS_START_MIN_RAM_GB ? declared : ZEROPS_START_MIN_RAM_GB
+}
+
 /** What a scanning application adds: ClamAV in the image with its first signatures, refreshed at start and daily. */
 const SCANNER_PACKAGE = 'clamav'
 const FRESHCLAM = 'sudo freshclam --stdout --quiet'
@@ -89,6 +100,8 @@ export interface ZeropsContractRun {
 /** The run of an application that owns its database: its commands, and its two logins' URLs as `${…}` references. */
 export interface ZeropsOwnedExecution {
 	readonly runtime: ZeropsOwnedRuntime
+	/** The application's own PostgreSQL service, which the bootstrap runs on. */
+	readonly databaseHostname: string
 	/** `FABRIKA_APP_DATABASE_URL`: the migrating login on the application's own PostgreSQL service. */
 	readonly migrateDatabaseUrl: string
 	/** `FABRIKA_APP_RUNTIME_DATABASE_URL`: the serving login on the same service. */
@@ -433,6 +446,17 @@ export function renderLockedSetup(
 	}
 }
 
+/** The authored setup the source descriptor selects, checked for managed names. */
+const selectedSetupEntry = (contents: string, setup: string | undefined): { selected: string; entry: { readonly [key: string]: JsonValue } } => {
+	const parsed = parseZeropsDescriptor(contents)
+	assertAuthoredManagedDocument(parsed.document)
+	const selected = selectZeropsDescriptorSetup(parsed, setup)
+	const entries = parsed.document['zerops']
+	const entry = Array.isArray(entries) ? entries.find((candidate) => isMapping(candidate) && candidate['setup'] === selected) : undefined
+	if (!isMapping(entry)) throw new Error('zerops: descriptor requires setup entries')
+	return { selected, entry }
+}
+
 /**
  * The execution descriptor of a contract application: only the selected setup, generated. The source descriptor's
  * bytes and digest stay the artifact's identity; this document is what the build request carries.
@@ -444,12 +468,7 @@ export function renderLockedExecutionDescriptor(
 	execution: ZeropsLockedExecution,
 ): PreparedZeropsDescriptor {
 	if (release?.includes('${') === true) throw new Error('zerops: a release name must not contain `${`')
-	const parsed = parseZeropsDescriptor(contents)
-	assertAuthoredManagedDocument(parsed.document)
-	const selected = selectZeropsDescriptorSetup(parsed, setup)
-	const entries = parsed.document['zerops']
-	const entry = Array.isArray(entries) ? entries.find((candidate) => isMapping(candidate) && candidate['setup'] === selected) : undefined
-	if (!isMapping(entry)) throw new Error('zerops: descriptor requires setup entries')
+	const { selected, entry } = selectedSetupEntry(contents, setup)
 	const { owned } = execution
 	const rendered = owned === null
 		? renderLockedSetup(selected, lockedAuthoredBuild(entry, selected), release, execution)
@@ -483,16 +502,21 @@ export function ownedAuthoredBuild(entry: { readonly [key: string]: JsonValue },
 
 const ownedScript = (lines: readonly string[]): readonly string[] => ['#!/bin/sh', 'set -eu', `cd ${RUNTIME_ROOT}`, ...lines]
 
+/** The package-replacement check of the application's pinned `@fabrika/check` (ADR-0098 rule 9). */
+const packageReplacementCheck = (checkRelease: string): string => {
+	const [, , check] = contractChecks(SOURCE_ROOT, checkRelease).checks
+	return check.command
+}
+
 /**
  * The build of an application that owns its database: its own build, then the package-replacement check of the pinned
  * `@fabrika/check` (ADR-0098 rule 9), then the platform's scripts. No authored command runs after the check.
  */
 export function ownedBuildCommands(execution: ZeropsLockedExecution, owned: ZeropsOwnedExecution): readonly string[] {
-	const [, , check] = contractChecks(SOURCE_ROOT, execution.checkRelease).checks
 	const { runtime } = owned
 	return [
 		runtime.build,
-		check.command,
+		packageReplacementCheck(execution.checkRelease),
 		'mkdir -p fabrika',
 		writeFileCommand(OWNED_MIGRATE_SCRIPT, ownedScript([`exec ${runtime.migrate}`])),
 		// The server holds the serving login only: the migrating login and every login password leave its environment.
@@ -504,8 +528,9 @@ export function ownedBuildCommands(execution: ZeropsLockedExecution, owned: Zero
  * The generated setup of an application that owns its database: its build, then its migrate in every container's init
  * commands and its start, behind the contract's health endpoint. A release that drains requests
  * `deploy.temporaryShutdown`, which asks Zerops to stop the old containers before the new ones start; that they have
- * stopped before a new container's migrate runs is UNVERIFIED (`docs/reference/zerops-platform.md`). No command
- * generated here holds the PostgreSQL superuser: the bootstrap runs outside every deploy.
+ * stopped before a new container's migrate runs is UNVERIFIED (`docs/reference/zerops-platform.md`). No command or
+ * variable generated here holds the PostgreSQL superuser: the bootstrap runs on a throwaway service of its own
+ * (`renderOwnedBootstrapDescriptor`), which the deploy's `bootstrap-database` step deletes before a version is reserved.
  */
 export function renderOwnedSetup(
 	setup: string,
@@ -553,4 +578,75 @@ export function renderOwnedSetup(
 			envVariables,
 		},
 	}
+}
+
+// ── The bootstrap's throwaway service (ADR-0098 rule 8) ──────────────────────────────────────────
+
+const OWNED_BOOTSTRAP_SCRIPT = 'fabrika/owned-bootstrap.generated.sh'
+
+/** A `${<host>_<KEY>}` reference, the only thing besides the URL's punctuation a bootstrap variable may hold. */
+const BOOTSTRAP_REFERENCE = /\$\{([a-z0-9]{1,25})_[A-Za-z0-9_]+\}/g
+const BOOTSTRAP_URL_PUNCTUATION = 'postgresql://:@:/?sslmode=disable'
+
+/** Refuse a bootstrap variable that holds anything but references to `hosts`, so the descriptor carries no value. */
+const assertReferencesOnly = (envVariables: Readonly<Record<string, string>>, hosts: readonly string[]): void => {
+	for (const [key, value] of Object.entries(envVariables)) {
+		const named = [...value.matchAll(BOOTSTRAP_REFERENCE)].map((match) => match[1])
+		const literal = value.replace(BOOTSTRAP_REFERENCE, '')
+		if (
+			named.length === 0 || named.some((host) => host === undefined || !hosts.includes(host))
+			|| (literal !== '' && literal !== BOOTSTRAP_URL_PUNCTUATION)
+		) {
+			throw new Error(`zerops: the bootstrap variable \`${key}\` holds something other than references to the database and the deploy service`)
+		}
+	}
+}
+
+/**
+ * The descriptor of the bootstrap's throwaway service, built from the same commit and authored setup as the deploy: the
+ * application's build, the package-replacement check of the application's `@fabrika/check` release (`checkRelease`,
+ * ADR-0098 rule 9) before anything runs with the superuser, then a script that runs `runtime.owned.bootstrap` as the one
+ * init command, so a failed bootstrap fails the version. Its variables are Zerops references only: the PostgreSQL superuser and the deploy service's login
+ * passwords, resolved inside the container. This is the only document that references the superuser.
+ */
+export function renderOwnedBootstrapDescriptor(
+	contents: string,
+	setup: string | undefined,
+	deployService: string,
+	owned: ZeropsOwnedExecution,
+	checkRelease: string,
+): PreparedZeropsDescriptor {
+	const { selected, entry } = selectedSetupEntry(contents, setup)
+	const authored = ownedAuthoredBuild(entry, selected)
+	const base = typeof authored.base === 'string' ? authored.base : ZEROPS_APPLICATION_RUNTIME
+	const { runtime, databaseHostname } = owned
+	const envVariables: Record<string, string> = {
+		[FABRIKA_BOOTSTRAP_DATABASE_URL]: zeropsProvisioningDatabaseUrl(databaseHostname),
+		...Object.fromEntries(loginPasswordVariables(runtime).map((key) => [key, `\${${deployService}_${key}}`])),
+	}
+	assertReferencesOnly(envVariables, [databaseHostname, deployService])
+	const hostname = ownedBootHostname(deployService)
+	const rendered = {
+		setup: hostname,
+		build: {
+			base: [base],
+			...(authored.os === null ? {} : { os: authored.os }),
+			buildCommands: [
+				runtime.build,
+				packageReplacementCheck(checkRelease),
+				'mkdir -p fabrika',
+				// Not `exec`ed: the bootstrap may be a shell list, and as the last line its exit status is the script's.
+				writeFileCommand(OWNED_BOOTSTRAP_SCRIPT, ownedScript([runtime.bootstrap])),
+			],
+			deployFiles: ['./'],
+		},
+		run: {
+			base,
+			initCommands: [`sh ${RUNTIME_ROOT}/${OWNED_BOOTSTRAP_SCRIPT}`],
+			// Keeps the container idle until the step deletes the service; it serves nothing, so it has no port or check.
+			start: 'zsc noop --silent',
+			envVariables,
+		},
+	}
+	return { contents: renderYaml({ zerops: [rendered] }), setup: hostname }
 }

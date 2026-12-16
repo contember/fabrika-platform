@@ -24,9 +24,15 @@ import {
 	type ZeropsRuntimePackage,
 } from './execution'
 import { assertAuthoredManagedDocument, assertAuthoredManagedInputs, environmentEntries } from './managed-env'
-import { assertOwnedDatabaseNamesUnused, loginPasswordVariable, ownedRuntimeSchema } from './owned-database'
+import { assertOwnedBootHostnameFree, assertOwnedDatabaseNamesUnused, loginPasswordVariable, ownedRuntimeSchema } from './owned-database'
 import { assertNoAuthoredPlainCredential } from './plain-credentials'
-import { allowedReferenceHosts, foreignReferenceHost, platformOnlyServiceReference } from './service-references'
+import {
+	allowedReferenceHosts,
+	foreignReferenceHost,
+	platformOnlyServiceReference,
+	zeropsDirectDatabaseUrl,
+	zeropsProvisioningDatabaseUrl,
+} from './service-references'
 import type { ZeropsAppConfig, ZeropsNamespaceResourceRequirement, ZeropsOwnedRuntime, ZeropsProxySpec, ZeropsSharedPostgresBinding } from './types'
 
 export const FABRIKA_MANIFEST_VERSION = 3
@@ -282,8 +288,31 @@ const firstInValue = (value: unknown, find: (text: string) => string | null): st
 const foreignReferenceInValue = (value: unknown, allowed: ReadonlySet<string>): string | null =>
 	firstInValue(value, (text) => foreignReferenceHost(text, allowed))
 
-const platformOnlyReferenceMessage = (where: string, reference: string): string =>
-	`invalid fabrika manifest: ${where} references \`${reference}\`, the PostgreSQL superuser's password, which only the platform uses (ADR-0017)`
+/**
+ * Where in `value` a platform-only reference first stands, as `a.b[0].c`, or null. A key holding one is named by the
+ * mapping that holds it, so the refusal names the field and never repeats the reference.
+ */
+const platformOnlyField = (value: unknown, path = ''): string | null => {
+	if (typeof value === 'string') return platformOnlyServiceReference(value) === null ? null : `\`${path}\``
+	if (Array.isArray(value)) {
+		for (const [index, entry] of value.entries()) {
+			const found = platformOnlyField(entry, `${path}[${index}]`)
+			if (found !== null) return found
+		}
+		return null
+	}
+	if (typeof value === 'object' && value !== null) {
+		for (const [key, entry] of Object.entries(value)) {
+			if (platformOnlyServiceReference(key) !== null) return path === '' ? 'a top-level key' : `a key of \`${path}\``
+			const found = platformOnlyField(entry, path === '' ? key : `${path}.${key}`)
+			if (found !== null) return found
+		}
+	}
+	return null
+}
+
+const platformOnlyReferenceMessage = (where: string, field: string): string =>
+	`invalid fabrika manifest: ${field} of ${where} references the PostgreSQL superuser's password, which only the platform uses (ADR-0017)`
 
 const importDocumentSchema = z.object({ project: importProjectSchema.optional(), services: z.array(importServiceSchema).min(1) })
 	.strict()
@@ -307,7 +336,7 @@ const importDocumentSchema = z.object({ project: importProjectSchema.optional(),
 				})
 				return
 			}
-			const platformOnly = firstInValue(service, platformOnlyServiceReference)
+			const platformOnly = platformOnlyField(service)
 			if (platformOnly !== null) {
 				ctx.addIssue({ code: 'custom', message: platformOnlyReferenceMessage(`Zerops service \`${service.hostname}\``, platformOnly) })
 				return
@@ -408,20 +437,6 @@ export const verifyZeropsArtifactSourceDescriptor = async (descriptor: ZeropsArt
 const isDescriptorSetup = (value: JsonValue, setup: string): value is { readonly [key: string]: JsonValue } =>
 	typeof value === 'object' && value !== null && !Array.isArray(value) && value['setup'] === setup
 
-/**
- * `FABRIKA_APP_DATABASE_URL`, the provisioning credential of the application's role family (ADR-0017), as `${host_…}`
- * references: the service's superuser, because its own user `db` can neither create roles nor create in the database
- * (measured 2026-10-15). The direct port, because pgBouncer on `portTls` admits only the service's own users and refuses
- * the roles the migration creates, which reuse this URL's host, port and options. `disable`, because `ha` offers no TLS
- * on that port and `Bun.SQL`'s `prefer` does not fall back to plaintext; the port stays inside the project's network.
- */
-const zeropsProvisioningDatabaseUrl = (host: string): string =>
-	zeropsDirectDatabaseUrl(host, `\${${host}_superUser}`, `\${${host}_superUserPassword}`)
-
-/** A login on the direct port of `host`, with `${…}` references Zerops resolves at runtime. */
-const zeropsDirectDatabaseUrl = (host: string, user: string, password: string): string =>
-	`postgresql://${user}:${password}@\${${host}_hostname}:\${${host}_port}/\${${host}_dbName}?sslmode=disable`
-
 /** The PostgreSQL service a contract application uses: its own, or the namespace's shared one. */
 export interface ApplicationDatabaseService {
 	readonly hostname: string
@@ -489,7 +504,7 @@ const ownedDatabaseHostname = (
 const ownedExecution = (manifest: FabrikaManifest, runtime: ZeropsOwnedRuntime): ZeropsOwnedExecution => {
 	const host = ownedDatabaseHostname(manifest.target.importDocument.services, manifest.target.namespaceResources)
 	const url = (login: string): string => zeropsDirectDatabaseUrl(host, login, `\${${loginPasswordVariable(login)}}`)
-	return { runtime, migrateDatabaseUrl: url(runtime.logins.migrate), serveDatabaseUrl: url(runtime.logins.serve) }
+	return { runtime, databaseHostname: host, migrateDatabaseUrl: url(runtime.logins.migrate), serveDatabaseUrl: url(runtime.logins.serve) }
 }
 
 /**
@@ -635,7 +650,7 @@ export function parseFabrikaManifest(value: unknown, expected: ManifestExpectati
 	if (foreignInDescriptor !== null) {
 		throw new Error(`invalid fabrika manifest: zerops.yaml references service \`${foreignInDescriptor}\`, which this app does not own`)
 	}
-	const platformOnlyInDescriptor = firstInValue(executed, platformOnlyServiceReference)
+	const platformOnlyInDescriptor = platformOnlyField(executed)
 	if (platformOnlyInDescriptor !== null) throw new Error(platformOnlyReferenceMessage('zerops.yaml', platformOnlyInDescriptor))
 	if (contract === undefined && (proxy !== undefined || schema?.contract === true)) {
 		// An endpoint table without the contract would deploy a contract application with an authored run section.
@@ -746,6 +761,7 @@ export function compileFabrikaManifest(config: ZeropsAppConfig, env: string, sou
 		}
 		// The JSON copy is the artifact's own form: authored objects lose inherited fields and undefined keys once, here.
 		const manifest = parseFabrikaManifest(jsonValue(candidate), { appId: config.id, env })
+		if (manifest.target.owned !== undefined) assertOwnedBootHostnameFree(deployService, serviceHostnames)
 		// After the parse, whose refusals are more precise (a Fabrika-managed name), and at build only: a stored manifest is
 		// never refused for it when decoded, so an application built by an older release keeps deploying.
 		assertNoAuthoredPlainCredential(

@@ -338,6 +338,7 @@ const makeApi = (state: FakeState): ZeropsApi => ({
 	createBackupDownloadUrl: () => Promise.reject(new Error('a namespace downloads no backup')),
 	startService: () => Promise.reject(new Error('a namespace never starts a service')),
 	stopService: () => Promise.reject(new Error('a namespace never stops a service')),
+	deleteService: () => Promise.reject(new Error('a namespace never deletes a service')),
 	getService: async ({ serviceId }) => {
 		for (const services of state.services.values()) {
 			const service = services.find((candidate) => candidate.id === serviceId)
